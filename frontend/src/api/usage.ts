@@ -169,7 +169,7 @@ export async function query(
  * @returns Usage statistics
  */
 export async function getStats(
-  paramsOrPeriod: (UsageQueryParams & { period?: string; timezone?: string }) | string = 'today',
+  paramsOrPeriod: (UsageQueryParams & { period?: string; timezone?: string; include_cache_hit_rate?: number }) | string = 'today',
   apiKeyId?: number
 ): Promise<UsageStatsResponse> {
   const params: Record<string, unknown> = typeof paramsOrPeriod === 'string'
@@ -376,8 +376,14 @@ export async function getCacheHitRate(params: UsageQueryParams): Promise<CacheHi
   return data
 }
 
+export async function checkCacheHitRateAccess(): Promise<{ allowed: boolean }> {
+  const { data } = await apiClient.get<{ allowed: boolean }>('/usage/cache-hit-rate', { params: { check_only: 1 } })
+  return data
+}
+
 export const usageAPI = {
   getCacheHitRate,
+  checkCacheHitRateAccess,
   list,
   query,
   getStats,

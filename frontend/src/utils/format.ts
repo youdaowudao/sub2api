@@ -449,6 +449,13 @@ export function formatRelativeWithDateTime(date: string | Date | null | undefine
 }
 
 
+export function calculateCacheHitRate(input: number | null | undefined, creation: number | null | undefined, read: number | null | undefined): number | null {
+  if (typeof input !== 'number' || typeof creation !== 'number' || typeof read !== 'number' ||
+    !Number.isFinite(input) || !Number.isFinite(creation) || !Number.isFinite(read)) return null
+  const total = input + creation + read
+  return total > 0 && Number.isFinite(total) ? read / total * 100 : null
+}
+
 export function formatCacheHitRate(rate: number | null | undefined): string {
   return rate == null ? '-' : `${rate.toFixed(1)}%`
 }

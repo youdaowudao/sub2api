@@ -75,7 +75,7 @@ import { Line } from 'vue-chartjs'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/icons/Icon.vue'
 import type { MonitorCoverage, MonitorMetric, MonitorHealth } from '@/api/channelMonitorV2'
-import { formatMonitorMs, formatMonitorPercent } from '@/features/channel-monitor-v2/monitorFormat'
+import { formatMonitorMs, formatMonitorPercent, monitorCacheRate, formatMonitorCacheRate } from '@/features/channel-monitor-v2/monitorFormat'
 import {
   applyWheelZoom,
   clientXRatio,
@@ -92,6 +92,7 @@ const props = defineProps<{
   trend: Array<{ bucket_start: string; metrics: MonitorMetric; health: MonitorHealth }>
   coverage: MonitorCoverage | null
   loading?: boolean
+  admin?: boolean
 }>()
 
 const chartRef = ref<HTMLElement | null>(null)
@@ -123,7 +124,7 @@ const chartData = computed(() => {
     }).format(new Date(p.bucket_start))
   )
   const errorRates = smoothTrend(points.map((p) => (p.metrics.error_rate || 0) * 100))
-  const cacheRates = smoothTrend(points.map((p) => (p.metrics.cache_rate || 0) * 100))
+  const cacheRates = smoothTrend(points.map(p => { const rate = monitorCacheRate(p.metrics, !!props.admin); return rate == null ? null : rate * 100 }))
   const ttftP50 = smoothTrend(points.map((p) => p.metrics.ttft?.p50_ms ?? null))
   return {
     labels,
@@ -225,11 +226,15 @@ const chartOptions = computed(() => {
         padding: 10,
         displayColors: true,
         callbacks: {
-          label(ctx: { dataset: { label?: string }; parsed: { y: number | null } }) {
+          label(ctx: { dataset: { label?: string }; parsed: { y: number | null }; dataIndex: number }) {
             const label = ctx.dataset.label || ''
             const y = ctx.parsed.y
+            if (label === t('channelMonitorV2.chart.cacheDataset')) {
+              const point = visibleTrend.value[ctx.dataIndex]
+              return `${label}: ${point ? formatMonitorCacheRate(point.metrics, !!props.admin) : '—'}`
+            }
             if (y == null) return `${label}: -`
-            if (label === t('channelMonitorV2.chart.errorDataset') || label === t('channelMonitorV2.chart.cacheDataset')) {
+            if (label === t('channelMonitorV2.chart.errorDataset')) {
               return `${label}: ${formatMonitorPercent(y / 100)}`
             }
             return `${label}: ${formatMonitorMs(y)}`

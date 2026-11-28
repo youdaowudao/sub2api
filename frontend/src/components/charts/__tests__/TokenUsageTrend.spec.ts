@@ -85,7 +85,7 @@ describe('TokenUsageTrend', () => {
     const hitRateDataset = chartData.datasets.find(
       (ds: any) => ds.label === 'Cache Hit Rate'
     )
-    expect(hitRateDataset.data[0]).toBe(0)
+    expect(hitRateDataset.data[0]).toBeNull()
   })
 
   it('includes cache_creation_tokens in denominator for Anthropic models', () => {

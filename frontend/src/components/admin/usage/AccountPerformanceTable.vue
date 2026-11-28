@@ -67,7 +67,12 @@ const columns: { key: SortKey; label: string }[] = [
 const sortKey = ref<SortKey>('requests'), descending = ref(true)
 const search = ref(''), platform = ref<string | null>(null), errorsOnly = ref(false)
 const errorsAvailable = computed(() => props.result?.error_state === 'available')
-const rangeLabel = computed(() => displayAdminWindow(props.result?.window_start, props.result?.window_end) || (props.result ? props.result.start_date + ' – ' + props.result.end_date : ''))
+const rangeLabel = computed(() => {
+  if (!props.result) return ''
+  const range = displayAdminWindow(props.result.window_start, props.result.window_end) || props.result.start_date + ' – ' + props.result.end_date
+  if (props.filters?.start_date && (props.result.start_date !== props.filters.start_date || props.result.end_date !== props.filters.end_date)) return t('usage.cacheRateLimitedWindow', { range })
+  return range
+})
 const platforms = computed(() => [{ value: null, label: t('common.all') }, ...Array.from(new Set((props.result?.items ?? []).map(x => x.platform).filter(Boolean))).sort().map(x => ({ value: x, label: x }))])
 const rows = computed(() => (props.result?.items ?? []).filter(x =>
   (!platform.value || x.platform === platform.value) &&

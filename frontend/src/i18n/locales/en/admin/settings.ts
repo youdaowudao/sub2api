@@ -43,7 +43,7 @@ export default {
       features: {
         cacheHitRate: {
           title: 'Cache rate',
-          description: 'Cache rate = cache read ÷ (input + cache read + cache creation), counting at most yesterday and today.',
+          description: 'Cache rate = cache read ÷ (uncached input + cache read + cache creation). Account and group management cover at most yesterday and today.',
           allowUser: 'Allow users to view cache rate',
           allowUserHint: "When enabled, the user's usage page shows the cache rate next to the cache data in the stats card. When disabled, the user page stays unchanged. Off by default.",
           defaultRange: 'Default period for admin pages',

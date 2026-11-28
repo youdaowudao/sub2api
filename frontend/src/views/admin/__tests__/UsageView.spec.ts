@@ -195,6 +195,8 @@ describe('admin UsageView route filters', () => {
       total_input_tokens: 0,
       total_output_tokens: 0,
       total_cache_tokens: 0,
+      total_cache_creation_tokens: 0,
+      total_cache_read_tokens: 0,
       total_tokens: 0,
       total_cost: 0,
       total_actual_cost: 0,
@@ -230,17 +232,17 @@ describe('admin UsageView route filters', () => {
     expect(vm.modelNameOptions.map((m: any) => m.value)).toEqual(['beta','zeta','alpha'])
     expect(vm.accountCandidates.map((a: any) => a.id)).toEqual([1,2,3])
     expect(vm.accountCandidates[0]).toMatchObject({name:'#1',deleted:true})
-    expect(getCacheHitRate).toHaveBeenCalledTimes(3)
+    expect(getCacheHitRate).toHaveBeenCalledTimes(1)
     vm.filters.account_id = 2
     vm.applyFilters()
     await flushPromises()
     expect(vm.accountCandidates.map((a: any) => a.id)).toEqual([1,2,3])
-    expect(getCacheHitRate).toHaveBeenCalledTimes(6)
+    expect(getCacheHitRate).toHaveBeenCalledTimes(2)
     vm.filters.group_id = 22
     vm.applyFilters()
     await flushPromises()
     expect(vm.accountCandidates).toEqual([])
-    expect(getCacheHitRate).toHaveBeenCalledTimes(9)
+    expect(getCacheHitRate).toHaveBeenCalledTimes(3)
     wrapper.unmount()
     getCacheHitRate.mockReset().mockResolvedValue({items:[]})
   })
@@ -283,7 +285,7 @@ describe('admin UsageView route filters', () => {
     const vm = wrapper.vm as any
     vm.openCleanupDialog()
     expect(vm.cleanupDialogVisible).toBe(false)
-    expect(getCacheHitRate.mock.calls.slice(-3).filter(([params]) => params.dimension === 'account')[0][0]).toMatchObject({...range,include_performance:1})
+    expect(getCacheHitRate.mock.lastCall?.[0]).toMatchObject({...range,include_performance:1})
     wrapper.unmount()
   })
 
@@ -296,46 +298,68 @@ describe('admin UsageView route filters', () => {
     wrapper.unmount()
   })
 
-  it('aligns cache-rate filters with the stats card and bypasses on refresh', async () => {
+  it('does not force a group query when changing chart granularity', async () => {
     const wrapper = mountRouteFilteredUsageView(); await flushPromises()
-    const vm = wrapper.vm as any
-    getCacheHitRate.mockClear()
-    vm.filters = { ...vm.filters, group_id: 3, account_id: 7, model: 'fixture', billing_mode: 'token', request_type: 'stream', native_compaction_v2: true, billing_type: 1, upstream_model_mismatch: true }
-    vm.applyFilters(); await flushPromises()
-    for (const dimension of ['total', 'group', 'account']) {
-      expect(getCacheHitRate).toHaveBeenCalledWith(expect.objectContaining({ dimension, group_id: 3, account_id: 7, model: 'fixture', billing_mode: 'token', native_compaction_v2: true, upstream_model_mismatch: true }))
-    }
-    vm.refreshData(); await flushPromises()
-    expect(getCacheHitRate).toHaveBeenLastCalledWith(expect.objectContaining({ nocache: 1 }))
+    const select = wrapper.findComponent({name:'Select'})
+    expect(select.exists()).toBe(true)
+    getSnapshotV2.mockClear()
+    select.vm.$emit('change','day',{value:'day'})
+    await flushPromises()
+    expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+    expect(getSnapshotV2.mock.lastCall?.[0]).not.toHaveProperty('nocache')
     wrapper.unmount()
   })
 
-  it('rejects stale replies and keeps each cache-rate failure independent', async () => {
-    const pending: Array<{ dimension: string; resolve: (value: unknown) => void; reject: (error: unknown) => void }> = []
-    getCacheHitRate.mockImplementationOnce(({ dimension }) => new Promise((resolve, reject) => { pending.push({ dimension, resolve, reject }) }))
-      .mockImplementationOnce(({ dimension }) => new Promise((resolve, reject) => { pending.push({ dimension, resolve, reject }) }))
-      .mockImplementationOnce(({ dimension }) => new Promise((resolve, reject) => { pending.push({ dimension, resolve, reject }) }))
+  it('aligns cache-rate filters, reuses totals and groups and bypasses on refresh', async () => {
     const wrapper = mountRouteFilteredUsageView(); await flushPromises()
-    getCacheHitRate.mockImplementation(async ({ dimension }) => {
-      if (dimension === 'group') throw { message: 'fixture query unavailable' }
-      return { items: [{ id: 7, name: 'Latest', requests: 2, cache_hit_rate: 80 }] }
-    })
-    ;(wrapper.vm as any).applyFilters(); await flushPromises()
-    expect((wrapper.vm as any).cacheHitRateTotal.rate).toBe(80)
-    expect((wrapper.vm as any).cacheHitRateGroups.error).toBe('fixture query unavailable')
+    const vm = wrapper.vm as any
+    getCacheHitRate.mockClear()
+    getStats.mockResolvedValue({ total_requests: 2, total_input_tokens: 20, total_cache_creation_tokens: 0, total_cache_read_tokens: 80 })
+    getSnapshotV2.mockResolvedValue({ trend: [], groups: [{ group_id: 3, cache_hit_rate: 80 }] })
+    vm.filters = { ...vm.filters, group_id: 3, account_id: 7, model: 'fixture', billing_mode: 'token', request_type: 'stream', native_compaction_v2: true, billing_type: 1, upstream_model_mismatch: true }
+    vm.applyFilters(); await flushPromises()
+    const scope = { group_id: 3, account_id: 7, model: 'fixture', billing_mode: 'token', native_compaction_v2: true, upstream_model_mismatch: true }
+    expect(getCacheHitRate).toHaveBeenCalledTimes(1)
+    expect(getCacheHitRate).toHaveBeenCalledWith(expect.objectContaining({ ...scope, dimension: 'account' }))
+    expect(getStats).toHaveBeenLastCalledWith(expect.objectContaining(scope))
+    expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({ ...scope, match_usage_filters: 1 }))
+    expect(vm.cacheHitRateTotal.rate).toBe(80)
+    expect(vm.groupStats[0].cache_hit_rate).toBe(80)
+    vm.refreshData(); await flushPromises()
+    expect(getCacheHitRate).toHaveBeenLastCalledWith(expect.objectContaining({ nocache: 1 }))
+    expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({ nocache: 1 }))
+    wrapper.unmount()
+  })
+
+  it('rejects stale replies, keeps account and chart failures independent, and clears unavailable trend reasons', async () => {
+    let resolveOld!: (v: unknown) => void
+    let resolveStats!: (v: unknown) => void
+    getCacheHitRate.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+    getStats.mockImplementationOnce(() => new Promise(resolve => { resolveStats = resolve }))
+    const wrapper = mountRouteFilteredUsageView(); await flushPromises()
+    const vm = wrapper.vm as any
+    getCacheHitRate.mockResolvedValue({ items: [{ id: 7, name: 'Latest', requests: 2, cache_hit_rate: 80 }] })
+    getStats.mockResolvedValue({ total_requests: 2, total_input_tokens: 20, total_cache_creation_tokens: 0, total_cache_read_tokens: 80 })
+    getSnapshotV2.mockRejectedValueOnce({ message: 'fixture query unavailable' })
+    vm.applyFilters(); await flushPromises()
+    expect(vm.cacheHitRateTotal.rate).toBe(80)
+    expect(vm.chartCacheRateError).toBe('fixture query unavailable')
     expect(wrapper.text()).toContain('Latest')
-    for (const reply of pending) reply.resolve({ items: [{ id: 9, name: 'Stale', cache_hit_rate: 10 }] })
+    resolveOld({ items: [{ id: 9, name: 'Stale', cache_hit_rate: 10 }] })
+    resolveStats({ total_requests: 9, total_input_tokens: 90, total_cache_read_tokens: 10, total_cache_creation_tokens: 0 })
     await flushPromises()
-    expect((wrapper.vm as any).cacheHitRateTotal.rate).toBe(80)
+    expect(vm.cacheHitRateTotal.rate).toBe(80)
     expect(wrapper.text()).not.toContain('Stale')
-    expect((wrapper.vm as any).usageStats.total_requests).toBe(0)
-    getCacheHitRate.mockImplementation(async ({ dimension }) => {
-      if (dimension === 'total') throw new Error('total unavailable')
-      return {start_date:'2026-11-25',end_date:'2026-11-26',items:[{id:7,name:'Latest',platform:'openai',requests:2,input_tokens:20,cache_creation_tokens:0,cache_read_tokens:80,cache_hit_rate:80}]}
-    })
-    ;(wrapper.vm as any).applyFilters(); await flushPromises()
-    expect((wrapper.vm as any).cacheHitRateTotal.window).toBe('')
-    expect((wrapper.vm as any).cacheHitRateGroups.window).toBe('2026-11-25 – 2026-11-26')
+    getStats.mockRejectedValueOnce(new Error('total unavailable'))
+    getSnapshotV2.mockResolvedValueOnce({ groups: [{group_id:3, cache_hit_rate:80}], trend_unavailable_reason: 'billing_mode_date_scope' })
+    vm.applyFilters(); await flushPromises()
+    expect(vm.cacheHitRateTotal.window).toBe('')
+    expect(vm.groupStats[0].cache_hit_rate).toBe(80)
+    expect(vm.groupCacheRateWindow).not.toBe('')
+    expect(vm.trendUnavailableReason).toBe('billing_mode_date_scope')
+    getSnapshotV2.mockResolvedValueOnce({ groups: [], trend: [] })
+    vm.applyFilters(); await flushPromises()
+    expect(vm.trendUnavailableReason).toBe('')
     getCacheHitRate.mockReset().mockResolvedValue({ items: [] }); wrapper.unmount()
   })
 

@@ -159,11 +159,12 @@ describe('GroupDistributionChart', () => {
 it('adds a cache rate column only when supplied and retains the old columns', async () => {
   const wrapper = mount(GroupDistributionChart, { props: { groupStats: [{ group_id: 3, group_name: 'Fixture', requests: 4, total_tokens: 100, cost: 1, actual_cost: 1 }] } })
   expect(wrapper.findAll('thead th')).toHaveLength(6)
-  await wrapper.setProps({ cacheHitRate: { loading: false, error: null, byId: { 3: 90 } } })
+  await wrapper.setProps({ showCacheHitRate: true, dateMode: true, cacheRateWindow: '2026-11-01 – 2026-11-10', groupStats: [{ group_id: 3, group_name: 'Fixture', requests: 4, total_tokens: 100, cost: 1, actual_cost: 1, cache_hit_rate: 90 }] })
   expect(wrapper.findAll('thead th')).toHaveLength(7)
   expect(wrapper.findAll('thead th')[2].text()).toBe('usage.cacheRate')
   expect(wrapper.find('[data-testid="group-cache-hit-rate"]').text()).toBe('90.0%')
-  await wrapper.setProps({ cacheHitRate: { loading: true, error: null, byId: {} } })
-  expect(wrapper.findAll('tbody tr')[0].findAll('td')[2].text()).toBe('…')
+  expect(wrapper.text()).toContain('usage.cacheRateGroupDateCache')
+  await wrapper.setProps({ loading: true })
+  expect(wrapper.find('[data-testid="group-cache-hit-rate"]').exists()).toBe(false)
 
 })

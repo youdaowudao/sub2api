@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -236,48 +237,10 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		return
 	}
 
-	// Parse date range
-	userTZ := c.Query("timezone")
-	now := timezone.NowInUserLocation(userTZ)
-	var startTime, endTime time.Time
-
-	startDateStr := c.Query("start_date")
-	endDateStr := c.Query("end_date")
-
-	preciseStart, preciseEnd, exact, err := parseAdminRecentRange(c, false)
+	startTime, endTime, exact, err := resolveAdminUsageStatsWindow(c, false)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
-	}
-	if exact {
-		startTime, endTime = preciseStart, preciseEnd
-	} else if startDateStr != "" && endDateStr != "" {
-		var err error
-		startTime, err = timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return
-		}
-		endTime, err = timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return
-		}
-		// 与 SQL 条件 created_at < end 对齐，使用次日 00:00 作为上边界（DST-safe）。
-		endTime = endTime.AddDate(0, 0, 1)
-	} else {
-		period := c.DefaultQuery("period", "today")
-		switch period {
-		case "today":
-			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
-		case "week":
-			startTime = now.AddDate(0, 0, -7)
-		case "month":
-			startTime = now.AddDate(0, -1, 0)
-		default:
-			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
-		}
-		endTime = now
 	}
 
 	filters.StartTime = &startTime
@@ -304,6 +267,57 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 	}
 
 	response.Success(c, stats)
+}
+
+// resolveAdminUsageStatsWindow preserves the stats endpoint's date semantics.
+func resolveAdminUsageStatsWindow(c *gin.Context, explicit bool) (startTime, endTime time.Time, exact bool, err error) {
+	// Parse date range
+	userTZ := c.Query("timezone")
+	now := timezone.NowInUserLocation(userTZ)
+
+	startDateStr := c.Query("start_date")
+	endDateStr := c.Query("end_date")
+
+	preciseStart, preciseEnd, exact, err := parseAdminRecentRange(c, false)
+	if err != nil {
+		return startTime, endTime, exact, err
+	}
+	if exact {
+		startTime, endTime = preciseStart, preciseEnd
+	} else if startDateStr != "" && endDateStr != "" {
+		var err error
+		startTime, err = timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
+		if err != nil {
+			return startTime, endTime, exact, errors.New("Invalid start_date format, use YYYY-MM-DD")
+		}
+		endTime, err = timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
+		if err != nil {
+			return startTime, endTime, exact, errors.New("Invalid end_date format, use YYYY-MM-DD")
+		}
+		// 与 SQL 条件 created_at < end 对齐，使用次日 00:00 作为上边界（DST-safe）。
+		endTime = endTime.AddDate(0, 0, 1)
+	} else {
+		if explicit {
+			return startTime, endTime, exact, errors.New("start_date and end_date are required")
+		}
+		period := c.DefaultQuery("period", "today")
+		switch period {
+		case "today":
+			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
+		case "week":
+			startTime = now.AddDate(0, 0, -7)
+		case "month":
+			startTime = now.AddDate(0, -1, 0)
+		default:
+			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
+		}
+		endTime = now
+	}
+
+	if explicit && !startTime.Before(endTime) {
+		return startTime, endTime, exact, errors.New("invalid date range")
+	}
+	return startTime, endTime, exact, nil
 }
 
 // SearchUsers handles searching users by email keyword

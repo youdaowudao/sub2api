@@ -200,6 +200,7 @@
           @toggle-schedulable="handleBulkToggleSchedulable"
         />
         <div ref="accountTableRef" class="flex min-h-0 flex-1 flex-col overflow-hidden" :aria-busy="listPreparationPending || loading" :inert="listPreparationPending || loading && accounts.length > 0">
+        <p v-if="!hiddenColumns.has('cache_hit_rate') && cacheScopeLabel" class="px-3 py-2 text-xs text-gray-500">{{ cacheScopeLabel }}</p>
         <p v-if="metricListError" role="alert" class="px-3 py-2 text-sm text-rose-600">{{ metricListError }}</p>
         <p v-if="sortState.sort_by === 'cache_hit_rate' && cacheRangePending" class="px-3 py-2 text-xs text-amber-600">{{ t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange }) }}</p>
         <DataTable
@@ -536,6 +537,7 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
 import type { CacheHitRateItem } from '@/types'
+import type { AccountCacheHitRateWindow } from '@/api/admin/accounts'
 import CacheHitRateCell from '@/components/admin/usage/CacheHitRateCell.vue'
 import { useCacheHitRateDefaultRange } from '@/composables/useCacheHitRateDefaultRange'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
@@ -1040,6 +1042,28 @@ const cacheHitRateByAccountId = ref<Record<number, CacheHitRateItem>>({})
 const cacheHitRateLoading = ref(false)
 const cacheHitRateError = ref<string | null>(null)
 let cacheHitRateReqSeq = 0
+const cacheActualRange = ref('')
+const cacheGroupId = ref(0)
+const acceptedAccountGroup = ref(0)
+const actualGroupID = (value: unknown) => { const id = Number(value); return Number.isSafeInteger(id) && id > 0 ? id : 0 }
+const cacheScopeLabel = computed(() => {
+  if (!cacheActualRange.value || cacheGroupId.value !== actualGroupID(params.group) || cacheHitRateLoading.value || cacheHitRateError.value) return ''
+  if (cacheActualRange.value === t('usage.cacheRateWindowUnknown')) return cacheActualRange.value
+  const group = cacheGroupId.value
+  const scope = group ? t('usage.cacheRateSelectedGroup', { name: groups.value.find(g => g.id === group)?.name || '#' + group }) : t('usage.cacheRateAllGroups')
+  return t('usage.cacheRateDateWindow', { range: cacheActualRange.value }) + ' · ' + scope
+})
+const invalidateCacheRate = () => {
+  cacheHitRateReqSeq++
+  cacheHitRateByAccountId.value = {}
+  cacheActualRange.value = ''
+  cacheHitRateLoading.value = false
+  cacheHitRateError.value = null
+}
+const applyCacheRateWindow = (window: AccountCacheHitRateWindow | undefined, group: number) => {
+  cacheActualRange.value = window?.start_date && window.end_date ? `${window.start_date} – ${window.end_date}` : t('usage.cacheRateWindowUnknown')
+  cacheGroupId.value = window?.group_id ?? group
+}
 const { dates: cacheHitRateDates, loading: cacheSettingsLoading } = useCacheHitRateDefaultRange(() => {
   if (sortState.sort_by === 'cache_hit_rate') { if (appliedCacheRange.value) cacheRangePending.value = true }
   else void refreshCacheHitRateBatch()
@@ -1051,12 +1075,14 @@ const waitForCacheSettings = () => {
     resolveRangeWait = () => { stop(); resolve() }
   })
 }
-const sortedMetricsFromRows = (rows: AccountListItem[], key: string, range?: string) => {
+const sortedMetricsFromRows = (rows: AccountListItem[], key: string, window?: AccountCacheHitRateWindow) => {
   if (key === 'cache_hit_rate') {
     cacheHitRateReqSeq++
     cacheHitRateByAccountId.value = Object.fromEntries(rows.flatMap(row => row.cache_hit_rate_stats ? [[row.id, row.cache_hit_rate_stats]] : []))
     cacheHitRateLoading.value = false; cacheHitRateError.value = null
-    if (range) { appliedCacheRange.value = range; cacheRangePending.value = range !== `${cacheHitRateDates.value.start} – ${cacheHitRateDates.value.end}` }
+    applyCacheRateWindow(window, acceptedAccountGroup.value)
+    appliedCacheRange.value = window ? cacheActualRange.value : ''
+    cacheRangePending.value = !!appliedCacheRange.value && appliedCacheRange.value !== `${cacheHitRateDates.value.start} – ${cacheHitRateDates.value.end}`
   } else if (isTodaySort(key)) {
     todayStatsReqSeq.value++
     todayStatsByAccountId.value = Object.fromEntries(rows.map(row => [String(row.id), row.today_stats ?? buildDefaultTodayStats()]))
@@ -1068,16 +1094,20 @@ const refreshCacheHitRateBatch = async () => {
   if (sortState.sort_by === 'cache_hit_rate') return
   if (hiddenColumns.has('cache_hit_rate')) { cacheHitRateLoading.value = false; return }
   const ids = accounts.value.map(account => account.id)
-  cacheHitRateByAccountId.value = {}; cacheHitRateError.value = null
-  if (!ids.length) { cacheHitRateLoading.value = false; return }
+  const listKey = lastListKey.value
+  const groupID = acceptedAccountGroup.value
+  const stillCurrent = () => seq === cacheHitRateReqSeq && listKey === lastListKey.value && groupID === actualGroupID(params.group) && sortState.sort_by !== 'cache_hit_rate'
+  cacheHitRateByAccountId.value = {}; cacheActualRange.value = ''; cacheHitRateError.value = null
+  if (!ids.length || !stillCurrent()) { cacheHitRateLoading.value = false; return }
   cacheHitRateLoading.value = true
   const dates = cacheHitRateDates.value
   try {
-    const result = await adminAPI.usage.getCacheHitRate({ dimension: 'account', account_ids: ids.join(','), start_date: dates.start, end_date: dates.end })
-    if (seq !== cacheHitRateReqSeq) return
+    const result = await adminAPI.usage.getCacheHitRate({ dimension: 'account', account_ids: ids.join(','), ...(groupID ? { group_id: groupID } : {}), start_date: dates.start, end_date: dates.end })
+    if (!stillCurrent()) return
     cacheHitRateByAccountId.value = Object.fromEntries(result.items.map(item => [item.id, item]))
+    applyCacheRateWindow(result.start_date && result.end_date ? { start_date: result.start_date, end_date: result.end_date, group_id: groupID } : undefined, groupID)
   } catch (error) {
-    if (seq !== cacheHitRateReqSeq) return
+    if (!stillCurrent()) return
     cacheHitRateError.value = extractApiErrorMessage(error)
   } finally { if (seq === cacheHitRateReqSeq) cacheHitRateLoading.value = false }
 }
@@ -1316,6 +1346,7 @@ const {
     const routeRevision = locationRevision
     const request = { ...filters }
     const key = JSON.stringify([page, size, request])
+    if (key !== lastListKey.value) invalidateCacheRate()
     const stillCurrent = () => !listPreparationPending.value && routeRevision === locationRevision && !options?.signal?.aborted && key === JSON.stringify([pagination.page, pagination.page_size, toRaw(params)])
     let result
     try {
@@ -1334,7 +1365,8 @@ const {
     }
     if (!stillCurrent()) throw new DOMException('Aborted', 'AbortError')
     lastListKey.value = key; metricListError.value = ''
-    sortedMetricsFromRows(result.items, request.sort_by, request.start_date ? `${request.start_date} – ${request.end_date}` : undefined)
+    acceptedAccountGroup.value = actualGroupID(request.group)
+    sortedMetricsFromRows(result.items, request.sort_by, result.cache_hit_rate_window)
     if (revision === scheduleRevision) return result
     // An already in-flight list must not put a successfully cancelled timer back.
     const rows = result.items.flatMap(row => {
@@ -1357,6 +1389,8 @@ const {
     sort_order: sortState.sort_order
   }
 })
+
+watch(() => params.group, invalidateCacheRate, { flush: 'sync' })
 
 const locatedAccountMissing = computed(() => !!locatedAccountID.value && !listPreparationPending.value && !loading.value && accounts.value.length === 0 && !metricListError.value && lastListKey.value === JSON.stringify([pagination.page, pagination.page_size, toRaw(params)]))
 
@@ -1768,7 +1802,8 @@ const refreshAccountsIncrementally = async () => {
     if (!result.notModified && result.data) {
       pagination.total = result.data.total || 0
       pagination.pages = result.data.pages || 0
-      sortedMetricsFromRows(result.data.items || [], sortState.sort_by, requestFilters.start_date ? `${requestFilters.start_date} – ${requestFilters.end_date}` : undefined)
+      acceptedAccountGroup.value = actualGroupID(requestFilters.group)
+      sortedMetricsFromRows(result.data.items || [], sortState.sort_by, result.data.cache_hit_rate_window)
       metricListError.value = ''
       mergeAccountsIncrementally(result.data.items || [])
       hasPendingListSync.value = false

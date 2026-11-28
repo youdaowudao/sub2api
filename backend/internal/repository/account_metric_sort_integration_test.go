@@ -31,7 +31,7 @@ func (s *AccountRepoSuite) TestMetricSortBeforePagination() {
 	end := start.Add(24 * time.Hour)
 	logs := newUsageLogRepositoryWithSQL(s.client, s.repo.sql)
 	insert := func(id int64, input, cache int, cost, userCost float64, at time.Time) {
-		_, err := logs.Create(s.ctx, &service.UsageLog{UserID: user.ID, APIKeyID: key.ID, AccountID: id, Model: "metric", InputTokens: input, CacheReadTokens: cache, TotalCost: cost, ActualCost: userCost, CreatedAt: at})
+		_, err := logs.Create(s.ctx, &service.UsageLog{UserID: user.ID, APIKeyID: key.ID, AccountID: id, GroupID: &group.ID, Model: "metric", InputTokens: input, CacheReadTokens: cache, TotalCost: cost, ActualCost: userCost, CreatedAt: at})
 		s.Require().NoError(err)
 	}
 	// Four different accounts lead the four today metrics. The cache window is
@@ -47,7 +47,7 @@ func (s *AccountRepoSuite) TestMetricSortBeforePagination() {
 	insert(a.ID, 10000, 0, 500, 500, start.Add(-time.Second))
 	insert(d.ID, 1, 0, 0, 0, end)
 	insert(outside.ID, 0, 10000, 500, 500, start)
-	oldCache, err := logs.GetCacheHitRateStats(s.ctx, UsageLogFilters{StartTime: &start, EndTime: &end}, "account", ids)
+	oldCache, err := logs.GetCacheHitRateStats(s.ctx, UsageLogFilters{StartTime: &start, EndTime: &end, GroupID: group.ID}, "account", ids)
 	s.Require().NoError(err)
 	oldCacheByID := map[int64]usagestats.CacheHitRateItem{}
 	for _, row := range oldCache {
@@ -132,6 +132,45 @@ func (s *AccountRepoSuite) TestMetricSortBeforePagination() {
 	}
 	s.Require().Empty(load("cache_hit_rate", "desc", 5).FieldByName("Accounts").Interface())
 
+}
+
+// The two largest accounts reverse order when restricted to the selected group's actual logs.
+func (s *AccountRepoSuite) TestMetricSortCacheScope() {
+	u := mustCreateUser(s.T(), s.client, &service.User{Email: "metric-scope@example.test"})
+	key := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: u.ID})
+	vip := mustCreateGroup(s.T(), s.client, &service.Group{Name: "metric-scope-vip"})
+	other := mustCreateGroup(s.T(), s.client, &service.Group{Name: "metric-scope-other"})
+	a := mustCreateAccount(s.T(), s.client, &service.Account{Name: "metric-scope-a"})
+	b := mustCreateAccount(s.T(), s.client, &service.Account{Name: "metric-scope-b"})
+	c := mustCreateAccount(s.T(), s.client, &service.Account{Name: "metric-scope-c"})
+	for _, id := range []int64{a.ID, b.ID, c.ID} {
+		s.Require().NoError(s.repo.AddToGroup(s.ctx, id, vip.ID, 1))
+	}
+	s.Require().NoError(s.repo.AddToGroup(s.ctx, a.ID, other.ID, 1))
+	start := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	logs := newUsageLogRepositoryWithSQL(s.client, s.repo.sql)
+	for _, row := range []struct {
+		account, group int64
+		input, read    int
+	}{{a.ID, vip.ID, 80, 20}, {a.ID, other.ID, 10, 990}, {b.ID, vip.ID, 20, 80}} {
+		_, err := logs.Create(s.ctx, &service.UsageLog{UserID: u.ID, APIKeyID: key.ID, AccountID: row.account, GroupID: &row.group, Model: "scope", InputTokens: row.input, CacheReadTokens: row.read, CreatedAt: start})
+		s.Require().NoError(err)
+	}
+	params := pagination.PaginationParams{Page: 1, PageSize: 3, SortBy: "cache_hit_rate", SortOrder: "desc"}
+	capture := &accountPerformanceSQLCapture{sqlExecutor: s.repo.sql}
+	reader := newAccountRepositoryWithSQL(s.client, capture, nil)
+	got, err := reader.ListWithMetricSort(s.ctx, params, "", "", "", "metric-scope-", vip.ID, "", 0, start, end)
+	s.Require().NoError(err)
+	s.Require().Equal([]int64{b.ID, a.ID, c.ID}, accountMetricTestIDs(got.Accounts))
+	s.Require().Equal(20.0, *got.CacheStats[a.ID].CacheHitRate)
+	s.Require().Equal(80.0, *got.CacheStats[b.ID].CacheHitRate)
+	s.Require().NotContains(got.CacheStats, c.ID)
+	s.Require().Equal(1, capture.queries)
+	got, err = reader.ListWithMetricSort(s.ctx, params, "", "", "", "metric-scope-", 0, "", 0, start, end)
+	s.Require().NoError(err)
+	s.Require().Equal([]int64{a.ID, b.ID, c.ID}, accountMetricTestIDs(got.Accounts))
+	s.Require().InDelta(91.81818, *got.CacheStats[a.ID].CacheHitRate, 0.0001)
 }
 
 func accountMetricTestIDs(rows []service.Account) []int64 {

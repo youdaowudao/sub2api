@@ -2071,6 +2071,7 @@ export interface DashboardStats {
 }
 
 export interface UsageStatsResponse {
+  cache_hit_rate_allowed?: boolean
   period?: string
   total_requests: number
   total_input_tokens: number

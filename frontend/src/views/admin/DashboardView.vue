@@ -162,7 +162,7 @@
             :error="rankingError"
             @row-click="goToUserUsage"
           />
-          <AdminDashboardGroupCacheRate :groups="groupStats" :loading="chartsLoading" />
+          <AdminDashboardGroupCacheRate :groups="groupStats" :loading="chartsLoading" :range-label="groupCacheRateWindow" :date-mode="recentMode === null" />
         </div>
         <AccountPerformancePanel :range="performanceRange" :refresh-token="performanceRefresh" />
       </template>
@@ -209,6 +209,7 @@ const rankingError = ref(false)
 const trendData = ref<TrendDataPoint[]>([])
 const modelStats = ref<ModelStat[]>([])
 const groupStats = ref<GroupStat[]>([])
+const groupCacheRateWindow = ref('')
 const rankingItems = ref<UserSpendingRankingItem[]>([])
 const rankingTotalActualCost = ref(0)
 const rankingTotalRequests = ref(0)
@@ -291,10 +292,12 @@ const loadDashboardSnapshot = async (range: DashboardRange, includeStats: boolea
   const currentSeq = ++chartLoadSeq
   if (includeStats && !stats.value) loading.value = true
   chartsLoading.value = true
+  groupCacheRateWindow.value = ''
   try {
     const precise = 'start_time' in range
     const response = await adminAPI.dashboard.getSnapshotV2({
       ...range,
+      match_usage_filters: 1,
       granularity: precise ? 'minute' : granularity.value,
       include_stats: includeStats,
       include_trend: true,
@@ -309,11 +312,13 @@ const loadDashboardSnapshot = async (range: DashboardRange, includeStats: boolea
       : response.trend || []
     modelStats.value = response.models || []
     groupStats.value = response.groups || []
+    groupCacheRateWindow.value = 'start_time' in range ? displayAdminWindow(range.start_time, range.end_time) : [response.start_date || range.start_date, response.end_date || range.end_date].join(' – ')
   } catch (error) {
     if (currentSeq !== chartLoadSeq) return
     trendData.value = []
     modelStats.value = []
     groupStats.value = []
+    groupCacheRateWindow.value = ''
     appStore.showError(t('admin.dashboard.failedToLoad'))
     console.error('Error loading dashboard snapshot:', error)
   } finally {

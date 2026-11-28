@@ -2,6 +2,7 @@
   <AppLayout>
     <div class="space-y-6">
       <UsageStatsCards :cache-hit-rate="showCacheHitRate ? cacheHitRate : undefined" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+      <p v-if="showCacheHitRate && cacheStatsReady && cacheStatsWindow" class="text-xs text-gray-500">{{ t('usage.cacheRateDateWindow', { range: cacheStatsWindow }) }}</p>
 
       <div class="space-y-4">
         <div class="card p-4">
@@ -63,7 +64,7 @@
             :start-date="startDate"
             :end-date="endDate"
           />
-          <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
+          <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" :date-buckets="true" />
         </div>
       </div>
 
@@ -242,7 +243,7 @@ import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
-import { formatReasoningEffort } from '@/utils/format'
+import { formatReasoningEffort, calculateCacheHitRate } from '@/utils/format'
 import { getBillingModeLabel, getDisplayBillingMode as resolveDisplayBillingMode } from '@/utils/billingMode'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import type {
@@ -463,49 +464,83 @@ const loadLogs = async () => {
 
 const cacheHitRateEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_cache_hit_rate ?? false)
 const cacheHitRateForbidden = ref(false)
-const showCacheHitRate = computed(() => cacheHitRateEnabled.value && !cacheHitRateForbidden.value)
+const cacheRateAllowed = ref(false)
+const cacheStatsReady = ref(false)
+const cacheStatsWindow = ref('')
+const cacheStatsError = ref<string | null>(null)
 const cacheHitRate = reactive({ loading: false, error: null as string | null, rate: null as number | null })
+const showCacheHitRate = computed(() => cacheHitRateEnabled.value && !cacheHitRateForbidden.value && (cacheRateAllowed.value || cacheHitRate.loading || !!cacheHitRate.error))
 let cacheHitRateReqSeq = 0
-const loadCacheHitRate = async () => {
-  if (!showCacheHitRate.value) return
-  const seq = ++cacheHitRateReqSeq
-  cacheHitRate.loading = true; cacheHitRate.error = null
+let optInGeneration = -1
+const updateCacheRate = () => {
+  const stats = usageStats.value
+  if (cacheRateAllowed.value) cacheHitRate.error = cacheStatsError.value
+  cacheHitRate.rate = cacheRateAllowed.value && cacheStatsReady.value && stats
+    ? calculateCacheHitRate(stats.total_input_tokens, stats.total_cache_creation_tokens, stats.total_cache_read_tokens) : null
+}
+const checkLateCacheAccess = async () => {
+  const generation = cacheHitRateReqSeq
+  if (!cacheHitRateEnabled.value || cacheHitRateForbidden.value || optInGeneration === generation || statsReqSeq === 0) return
+  cacheHitRate.loading = true
   try {
-    const result = await usageAPI.getCacheHitRate({ ...normalizedFilters.value })
-    if (seq !== cacheHitRateReqSeq) return
-    cacheHitRate.rate = result.items[0]?.cache_hit_rate ?? null
+    const response = await usageAPI.checkCacheHitRateAccess()
+    if (generation !== cacheHitRateReqSeq || !cacheHitRateEnabled.value) return
+    cacheRateAllowed.value = response.allowed === true
+    if (!cacheRateAllowed.value) cacheHitRateForbidden.value = true
+    updateCacheRate()
   } catch (error) {
-    if (seq !== cacheHitRateReqSeq) return
+    if (generation !== cacheHitRateReqSeq) return
     const status = (error as { status?: number; response?: { status?: number } })?.status ?? (error as { response?: { status?: number } })?.response?.status
-    if (status === 403) { cacheHitRateForbidden.value = true; cacheHitRate.rate = null }
+    if (status === 403) cacheHitRateForbidden.value = true
     else cacheHitRate.error = extractApiErrorMessage(error)
   } finally {
-    if (seq === cacheHitRateReqSeq) cacheHitRate.loading = false
+    if (generation === cacheHitRateReqSeq) cacheHitRate.loading = false
   }
 }
 watch(cacheHitRateEnabled, enabled => {
+  cacheHitRateReqSeq++
   cacheHitRateForbidden.value = false
-  if (enabled) void loadCacheHitRate()
-  else {
-    cacheHitRateReqSeq++
-    cacheHitRate.rate = null; cacheHitRate.error = null; cacheHitRate.loading = false
-  }
+  cacheRateAllowed.value = false
+  Object.assign(cacheHitRate, { loading: false, error: null, rate: null })
+  if (enabled) void checkLateCacheAccess()
 })
 
 const loadStats = async () => {
-  void loadCacheHitRate()
   const seq = ++statsReqSeq
+  cacheStatsReady.value = false
+  cacheStatsWindow.value = ''
+  cacheStatsError.value = null
+  const requestFilters = { ...normalizedFilters.value }
+  cacheHitRate.rate = null
+  const include = cacheHitRateEnabled.value && !cacheHitRateForbidden.value
+  const generation = include ? ++cacheHitRateReqSeq : cacheHitRateReqSeq
+  if (include) {
+    optInGeneration = generation
+    cacheRateAllowed.value = false
+    cacheHitRate.loading = true; cacheHitRate.error = null
+  }
   endpointStatsLoading.value = true
   try {
-    const stats = await usageAPI.getStats(normalizedFilters.value)
+    const stats = await usageAPI.getStats({ ...requestFilters, ...(include ? { include_cache_hit_rate: 1 } : {}) })
     if (seq !== statsReqSeq) return
     usageStats.value = stats
+    cacheStatsReady.value = true
+    cacheStatsWindow.value = [requestFilters.start_date, requestFilters.end_date].join(' – ')
+    if (include && generation === cacheHitRateReqSeq && cacheHitRateEnabled.value) {
+      cacheRateAllowed.value = stats.cache_hit_rate_allowed === true
+      cacheHitRateForbidden.value = !cacheRateAllowed.value
+      cacheHitRate.loading = false
+    }
+    updateCacheRate()
     inboundEndpointStats.value = stats.endpoints || []
     upstreamEndpointStats.value = []
     endpointPathStats.value = []
   } catch (error) {
     if (seq !== statsReqSeq) return
     console.error('Failed to load usage stats:', error)
+    cacheStatsError.value = extractApiErrorMessage(error)
+    if (include && generation === cacheHitRateReqSeq) { cacheHitRate.loading = false; cacheHitRate.error = cacheStatsError.value }
+    else if (cacheRateAllowed.value) updateCacheRate()
     inboundEndpointStats.value = []
     upstreamEndpointStats.value = []
     endpointPathStats.value = []
@@ -955,7 +990,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  cacheHitRateReqSeq++
+  cacheHitRateReqSeq++; statsReqSeq++
   abortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)
 })

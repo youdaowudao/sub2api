@@ -194,6 +194,7 @@
       </section>
 
       <!-- Overview KPI: success · TTFT · tokens/s(optional) · cache · (+ RPM when throughput visible) -->
+      <p v-if="snapshot" class="text-xs text-gray-500">{{ coverageLabel(snapshot.coverage) }}</p>
       <section
         v-if="snapshot"
         class="grid grid-cols-2 gap-3 sm:grid-cols-3"
@@ -222,8 +223,9 @@
         />
         <MetricCell
           :label="t('channelMonitorV2.metrics.cacheRate')"
-          :value="formatPercent(snapshot.metrics.cache_rate)"
+          :value="formatMonitorCacheRate(snapshot.metrics, isAdmin)"
           :detail="t('channelMonitorV2.metrics.cacheDetail')"
+          :title="coverageLabel(snapshot.coverage)"
           :state="snapshot.health.cache || snapshot.health.overall"
         />
         <MetricCell
@@ -247,22 +249,25 @@
         />
       </section>
 
+      <p v-if="trendView === 'line' ? snapshot?.coverage : matrix?.coverage" class="text-xs text-gray-500">{{ coverageLabel(trendView === 'line' ? snapshot?.coverage : matrix?.coverage) }}</p>
       <div class="relative min-h-[320px]">
         <MonitorTrendChart
           v-if="trendView === 'line'"
           :trend="snapshot?.trend || []"
           :coverage="snapshot?.coverage || null"
+          :admin="isAdmin"
           :loading="loading && !snapshot"
         />
         <RelayPulseMatrix
           v-else-if="matrix"
           :rows="matrixRows"
           :coverage="matrix.coverage"
+          :admin="isAdmin"
           :health-mode="healthMode"
           :show-throughput="showThroughput"
         />
         <div
-          v-else-if="loading"
+          v-else-if="loading || refreshing"
           class="card flex min-h-[320px] items-center justify-center !rounded-3xl !border-0 text-sm text-gray-400 shadow-sm ring-1 ring-gray-900/5 dark:ring-dark-700"
         >
           <span class="animate-pulse">{{ t('common.loading') }}</span>
@@ -288,6 +293,7 @@
         </div>
         <div class="min-h-0 max-h-[min(52vh,520px)] overflow-auto p-4 sm:p-5">
           <div v-if="activeTab === 'models'" class="table-container border-0">
+            <p v-if="modelCoverage" class="mb-2 text-xs text-gray-500">{{ coverageLabel(modelCoverage) }}</p>
             <table class="table monitor-table min-w-[720px]">
               <thead>
                 <tr>
@@ -326,7 +332,7 @@
                     <small class="text-xs text-gray-400">{{ latencyDetail(row.metrics.ttft) }}</small>
                   </td>
                   <td v-if="showThroughput" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
-                  <td>{{ formatPercent(row.metrics.cache_rate) }}</td>
+                  <td>{{ formatMonitorCacheRate(row.metrics, isAdmin) }}</td>
                   <td v-if="showThroughput">{{ formatRate(row.metrics.rpm) }}</td>
                 </tr>
               </tbody>
@@ -385,6 +391,7 @@
           </div>
 
           <div v-else class="table-container border-0">
+            <p v-if="userCoverage" class="mb-2 text-xs text-gray-500">{{ coverageLabel(userCoverage) }}</p>
             <table class="table monitor-table min-w-[640px]">
               <thead>
                 <tr>
@@ -427,7 +434,7 @@
                     <small class="text-xs text-gray-400">{{ latencyDetail(row.metrics.ttft) }}</small>
                   </td>
                   <td v-if="showThroughput" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
-                  <td>{{ formatPercent(row.metrics.cache_rate) }}</td>
+                  <td>{{ formatMonitorCacheRate(row.metrics, isAdmin) }}</td>
                   <td v-if="showThroughput">{{ formatRate(row.metrics.rpm) }}</td>
                 </tr>
               </tbody>
@@ -478,6 +485,7 @@ import * as api from '@/api/channelMonitorV2'
 import type {
   HealthState,
   MonitorDimensions,
+  MonitorCoverage,
   MonitorErrorRow,
   MonitorFilter,
   MonitorHealth,
@@ -493,6 +501,7 @@ import {
   formatLatencyPrivacy,
   formatMonitorMs,
   formatMonitorPercent,
+  formatMonitorCacheRate,
   formatMonitorThroughput,
   formatMonitorTokensPerSecond,
   tokensPerSecondFromTpm,
@@ -561,6 +570,9 @@ const matrix = ref<MonitorMatrixResponse | null>(null)
 const modelRows = ref<MonitorModelRow[]>([])
 const errorRows = ref<MonitorErrorRow[]>([])
 const userRows = ref<MonitorUserRow[]>([])
+const modelCoverage = ref<MonitorCoverage | null>(null)
+const userCoverage = ref<MonitorCoverage | null>(null)
+let tabSequence = 0
 const loading = ref(false)
 const tabLoading = ref(false)
 const refreshing = ref(false)
@@ -733,8 +745,9 @@ async function reload(silent = true) {
   const request = new AbortController()
   controller = request
   const id = ++sequence
+  tabLoading.value = false
   refreshing.value = true
-  if (!silent) loading.value = true
+  if (!silent || !snapshot.value) loading.value = true
   try {
     // Catalog + metrics in parallel; catalog ignores dimension filters so options never shrink.
     await Promise.all([
@@ -748,7 +761,6 @@ async function reload(silent = true) {
   } finally {
     if (id === sequence) {
       loading.value = false
-      tabLoading.value = false
       refreshing.value = false
     }
   }
@@ -760,8 +772,9 @@ async function reloadMetricsOnly(silent = true) {
   const request = new AbortController()
   controller = request
   const id = ++sequence
+  tabLoading.value = false
   refreshing.value = true
-  if (!silent) loading.value = true
+  if (!silent || !snapshot.value) loading.value = true
   try {
     await loadMetrics(request.signal, id)
   } catch (error) {
@@ -771,31 +784,37 @@ async function reloadMetricsOnly(silent = true) {
   } finally {
     if (id === sequence) {
       loading.value = false
-      tabLoading.value = false
       refreshing.value = false
     }
   }
 }
 async function loadTab(signal?: AbortSignal, id = sequence) {
+  const tab = activeTab.value, request = ++tabSequence
+  const current = () => id === sequence && request === tabSequence && tab === activeTab.value
   tabLoading.value = true
   try {
-    if (activeTab.value === 'models') {
-      modelRows.value = (await api.getModels(filter.value, isAdmin.value, signal)).items || []
-    } else if (activeTab.value === 'errors') {
-      errorRows.value = (await api.getErrors(filter.value, isAdmin.value, signal)).items || []
+    if (tab === 'models') {
+      const data = await api.getModels(filter.value, isAdmin.value, signal)
+      if (current()) { modelRows.value = data.items || []; modelCoverage.value = data.coverage }
+    } else if (tab === 'errors') {
+      const data = await api.getErrors(filter.value, isAdmin.value, signal)
+      if (current()) errorRows.value = data.items || []
     } else if (showUserRanking.value) {
-      userRows.value = (await api.getUsers(filter.value, isAdmin.value, signal)).items || []
-    } else {
-      userRows.value = []
+      const data = await api.getUsers(filter.value, isAdmin.value, signal)
+      if (current()) { userRows.value = data.items || []; userCoverage.value = data.coverage }
+    } else if (current()) {
+      userRows.value = []; userCoverage.value = null
     }
   } catch (error) {
+    if (!current()) return
     const e = error as { name?: string; code?: string }
     if (e?.name === 'AbortError' || e?.name === 'CanceledError' || e?.code === 'ERR_CANCELED') return
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.detailLoadFailed')))
   } finally {
-    if (id === sequence) tabLoading.value = false
+    if (current()) tabLoading.value = false
   }
 }
+
 function setRange(value: MonitorRange) {
   filter.value.range = value
 }
@@ -866,6 +885,11 @@ function latencyKpiSecondary(metric: {
 }) {
   return formatLatencyKpiSecondary(metric.avg_ms, metric.p90_ms, metric.p95_ms)
 }
+function coverageLabel(coverage?: MonitorCoverage | null) {
+  if (!coverage) return ''
+  const show = (value?: string) => value && Number.isFinite(Date.parse(value)) ? formatTime(value) : '—'
+  return t('channelMonitorV2.cacheCoverage', { range: show(coverage.requested_start) + ' – ' + show(coverage.requested_end), start: show(coverage.coverage_start), time: show(coverage.data_through) })
+}
 function formatTime(value: string) {
   return new Intl.DateTimeFormat(locale.value || undefined, {
     month: '2-digit',
@@ -902,6 +926,8 @@ watch(
   filter,
   () => {
     syncQuery()
+    snapshot.value = null; matrix.value = null
+    modelRows.value = []; errorRows.value = []; userRows.value = []; modelCoverage.value = null; userCoverage.value = null
     const rangeChanged = filter.value.range !== lastRange
     lastRange = filter.value.range
     if (rangeChanged) void reload(true)
@@ -910,6 +936,7 @@ watch(
   { deep: true }
 )
 watch(matrixGroupBy, () => {
+  matrix.value = null
   syncQuery()
   void reloadMetricsOnly(true)
 })
@@ -926,6 +953,7 @@ watch(showUserRanking, (allowed) => {
 })
 onMounted(() => void reload(false))
 onBeforeUnmount(() => {
+  sequence++; tabSequence++
   controller?.abort()
   if (autoRefreshTimer) window.clearInterval(autoRefreshTimer)
 })

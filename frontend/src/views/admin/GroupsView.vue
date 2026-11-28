@@ -115,6 +115,7 @@
       </template>
 
       <template #table>
+        <p v-if="!hiddenColumns.has('cache_hit_rate') && cacheRateWindow" class="px-3 py-2 text-xs text-gray-500">{{ t('usage.cacheRateDateWindow', { range: cacheRateWindow }) }} · {{ t('usage.cacheRateRequestGroup') }}</p>
         <DataTable
           :columns="columns"
           :data="groups"
@@ -4533,11 +4534,13 @@ const hasVisibleCapacityColumn = computed(() => !authStore.isSimpleMode && isCol
 
 const cacheHitRateByGroupId = ref<Record<number, CacheHitRateItem>>({});
 const cacheHitRateLoading = ref(false);
+const cacheRateWindow = ref('');
 const cacheHitRateError = ref<string | null>(null);
 let cacheHitRateReqSeq = 0;
 const { dates: cacheHitRateDates } = useCacheHitRateDefaultRange(() => { void loadCacheHitRates(); });
 const loadCacheHitRates = async () => {
   const seq = ++cacheHitRateReqSeq;
+  cacheRateWindow.value = '';
   if (hiddenColumns.has('cache_hit_rate')) { cacheHitRateLoading.value = false; return; }
   cacheHitRateLoading.value = true; cacheHitRateError.value = null; cacheHitRateByGroupId.value = {};
   const dates = cacheHitRateDates.value;
@@ -4545,6 +4548,7 @@ const loadCacheHitRates = async () => {
     const result = await adminAPI.usage.getCacheHitRate({ dimension: 'group', start_date: dates.start, end_date: dates.end });
     if (seq !== cacheHitRateReqSeq) return;
     cacheHitRateByGroupId.value = Object.fromEntries(result.items.map(item => [item.id, item]));
+    cacheRateWindow.value = result.start_date && result.end_date ? [result.start_date, result.end_date].join(' – ') : t('usage.cacheRateWindowUnknown');
   } catch (error) {
     if (seq !== cacheHitRateReqSeq) return;
     cacheHitRateError.value = extractApiErrorMessage(error);
