@@ -37,16 +37,22 @@ class RedTestSourceTests(unittest.TestCase):
         self.regression = "backend/internal/service/regression_test.go"
         self.fixture = "backend/internal/service/testdata/input.json"
         self.official = "backend/internal/service/official_new_test.go"
+        self.prior_handler = "backend/internal/handler/imported_test.go"
+        self.excluded_repo = "backend/internal/repository/imported_test.go"
+        self.video_before = "backend/internal/handler/video_before_align_test.go"
         self.write(self.regression, "regression test unchanged after upstream import\n")
         self.write(self.fixture, '{"input":"same"}\n')
         self.source = self.commit("regression\n\nRED: ./internal/service TestRegression")
         self.write(self.official, "official test requiring newly imported production code\n")
+        self.write(self.prior_handler, "independent handler includes this existing change\n")
+        self.write(self.excluded_repo, "excluded repository test requires imported production code\n")
         self.git("add", ".")
         tree = self.git("write-tree")
         upstream = self.git("commit-tree", tree, "-p", self.base, "-m", "upstream")
         self.head = self.git("commit-tree", tree, "-p", self.source, "-p", upstream,
                              "-m", "merge\n\nRED-TEST-SOURCE: " + self.source)
         self.git("update-ref", "HEAD", self.head, self.source)
+        self.marker = self.head
         self.commits = self.git("rev-list", "--topo-order", self.base + ".." + self.head).splitlines()
         self.targets = {("./internal/service", "TestRegression"): self.commits.index(self.source)}
         self.positive_packages = {"./internal/service": {self.commits.index(self.source)}}
@@ -66,10 +72,18 @@ class RedTestSourceTests(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def resolve(self, declarations=None, base=None, targets=None):
-        return red_check.resolve_test_sources(base or self.base, self.head, self.commits,
-                                             self.targets if targets is None else targets,
-                                             self.declarations if declarations is None else declarations,
-                                             self.positive_packages)
+        history = red_check.RedHistory(
+            self.commits, self.targets if targets is None else targets, [],
+            self.declarations if declarations is None else declarations, self.positive_packages,
+        )
+        return red_check.select_history_paths(base or self.base, self.head, history)
+
+    def actual_selection(self, head):
+        history = red_check.read_history(self.base, head)
+        return red_check.select_history_paths(self.base, head, history)
+
+    def actual_changes(self, head):
+        return red_check.collect_test_changes(self.base, head, self.actual_selection(head))
 
     def refresh_head(self, head):
         self.head = head
@@ -83,16 +97,27 @@ class RedTestSourceTests(unittest.TestCase):
         self.targets[(pkg, name)] = index
         self.positive_packages.setdefault(pkg, set()).add(index)
 
+    def begin_independent_branch(self):
+        # Match the real video branch: a separate first-parent history from
+        # production, then import the snapshot marker through its second parent.
+        self.git("checkout", "--detach", self.base)
+        self.write(self.video_before, "independent pre-alignment test\n")
+        self.commit("independent before alignment")
+        self.git("merge", "--no-ff", "-m", "align independent with marker", self.marker)
+        self.refresh_head(self.git("rev-parse", "HEAD"))
+
     def test_default_keeps_current_head_and_all_changed_tests(self):
-        self.assertEqual({"./internal/service": self.head}, self.resolve([]))
-        removed, restored = red_check.test_changes(self.base, self.head, self.head, {"./internal/service"})
+        selections = self.resolve([])
+        self.assertEqual({(self.base, self.head)}, selections["./internal/service"].ranges)
+        removed, restored = red_check.collect_test_changes(self.base, self.head, selections)
         self.assertIn(self.official, restored)
         self.assertIn(self.regression, restored)
         self.assertIn("backend/internal/service/obsolete_test.go", removed)
 
     def test_import_snapshot_preserves_regression_and_fixture_but_excludes_new_official_tests(self):
-        self.assertEqual({"./internal/service": self.source}, self.resolve())
-        removed, restored = red_check.test_changes(self.base, self.head, self.source, {"./internal/service"})
+        selections = self.resolve()
+        self.assertEqual({(self.base, self.source)}, selections["./internal/service"].ranges)
+        removed, restored = red_check.collect_test_changes(self.base, self.head, selections)
         self.assertEqual({self.regression, self.fixture}, set(restored))
         self.assertNotIn(self.official, restored)
         self.assertEqual(["backend/internal/service/obsolete_test.go"], removed)
@@ -112,6 +137,7 @@ class RedTestSourceTests(unittest.TestCase):
             self.resolve(base=self.head)
 
     def test_new_target_in_frozen_package_after_snapshot_is_rejected(self):
+        self.begin_independent_branch()
         self.write("note.txt", "new regression\n")
         later = self.commit("later\n\nRED: ./internal/service TestNewRegression")
         self.refresh_head(later)
@@ -120,6 +146,7 @@ class RedTestSourceTests(unittest.TestCase):
             self.resolve()
 
     def test_independent_package_after_merge_gets_all_head_changes(self):
+        self.begin_independent_branch()
         added = "backend/internal/handler/new_test.go"
         fixture = "backend/internal/handler/testdata/input.json"
         self.write(added, "new test\n")
@@ -130,13 +157,16 @@ class RedTestSourceTests(unittest.TestCase):
         self.refresh_head(later)
         self.declare_target("./internal/handler", "TestNewRegression", later)
         sources = self.resolve()
-        self.assertEqual({"./internal/service": self.source, "./internal/handler": later}, sources)
+        self.assertEqual({(self.base, self.source)}, sources["./internal/service"].ranges)
+        self.assertEqual({(self.base, later)}, sources["./internal/handler"].ranges)
         removed, restored = red_check.collect_test_changes(self.base, later, sources)
         self.assertEqual({"backend/internal/service/obsolete_test.go", self.new_deleted}, set(removed))
-        self.assertEqual({self.regression, self.fixture, added, fixture, self.new_modified}, set(restored))
+        self.assertEqual({self.regression, self.fixture, added, fixture, self.new_modified,
+                          self.video_before, self.prior_handler}, set(restored))
         self.assertNotIn(self.official, restored)
 
     def test_withdraw_and_redeclare_frozen_package_is_rejected_by_main(self):
+        self.begin_independent_branch()
         self.write("note.txt", "withdraw\n")
         self.commit("withdraw\n\nRED: 撤回 ./internal/service TestRegression")
         self.write("note.txt", "redeclare\n")
@@ -171,29 +201,188 @@ class RedTestSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.resolve()
 
+    def test_second_parent_target_remains_rejected(self):
+        upstream = self.git("rev-parse", self.head + "^2")
+        targets = {("./internal/service", "TestExcluded"): self.commits.index(upstream)}
+        with self.assertRaises(ValueError):
+            self.resolve(targets=targets)
+
+    def test_continuation_adds_only_post_merge_targets_and_uses_head_bytes(self):
+        later = "backend/internal/service/later_test.go"
+        self.write(self.regression, "regression test plus later regression\n")
+        self.write(later, "new regression after merge\n")
+        head = self.commit("later regression\n\nRED: ./internal/service TestLater")
+        commits = self.git("rev-list", "--topo-order", self.base + ".." + head).splitlines()
+        targets = {("./internal/service", "TestRegression"): commits.index(self.source),
+                   ("./internal/service", "TestLater"): commits.index(head)}
+        history = red_check.read_history(self.base, head)
+        self.assertEqual(targets, history.targets)
+        self.assertEqual((self.marker, self.source), red_check.validate_snapshot(self.base, head, history))
+        removed, restored = self.actual_changes(head)
+        self.assertEqual({self.regression, self.fixture, later}, set(restored))
+        self.assertNotIn(self.official, restored)
+        self.assertEqual(["backend/internal/service/obsolete_test.go"], removed)
+        with mock.patch.object(red_check, "run_target") as run, contextlib.redirect_stdout(io.StringIO()):
+            seen = []
+            def actual_check(module, pkg, name, tag):
+                if module == self.repo / "backend":
+                    return "pass", 0, ""
+                self.assertEqual((self.repo / self.regression).read_bytes(), (module.parent / self.regression).read_bytes())
+                self.assertEqual((self.repo / later).read_bytes(), (module.parent / later).read_bytes())
+                self.assertFalse((module.parent / self.official).exists())
+                seen.append(name)
+                return "fail", 1, ""
+            run.side_effect = actual_check
+            self.assertEqual(0, red_check.main())
+            self.assertEqual({"TestRegression", "TestLater"}, set(seen))
+
+    def test_post_merge_target_in_another_package_does_not_relax_original_guard(self):
+        self.write(self.regression, "unexpected changed old test\n")
+        other = "backend/internal/handler/new_test.go"
+        self.write(other, "new test\n")
+        head = self.commit("new handler regression\n\nRED: ./internal/handler TestLater")
+        with self.assertRaises(ValueError):
+            self.actual_changes(head)
+
     def test_changed_regression_bytes_are_rejected(self):
         self.write(self.regression, "changed regression assertions\n")
         head = self.commit("change regression")
         with self.assertRaises(ValueError):
-            red_check.test_changes(self.base, head, self.source, {"./internal/service"})
+            self.actual_changes(head)
 
     def test_changed_fixture_bytes_are_rejected(self):
         self.write(self.fixture, '{"input":"changed"}\n')
         head = self.commit("change fixture")
         with self.assertRaises(ValueError):
-            red_check.test_changes(self.base, head, self.source, {"./internal/service"})
+            self.actual_changes(head)
 
     def test_changed_file_mode_is_rejected(self):
         (self.repo / self.regression).chmod(0o755)
         head = self.commit("change mode")
         with self.assertRaises(ValueError):
-            red_check.test_changes(self.base, head, self.source, {"./internal/service"})
+            self.actual_changes(head)
 
     def test_deleted_selected_file_is_rejected(self):
         (self.repo / self.regression).unlink()
         head = self.commit("delete regression")
         with self.assertRaises(ValueError):
-            red_check.test_changes(self.base, head, self.source, {"./internal/service"})
+            self.actual_changes(head)
+
+    def parallel_parents(self):
+        dev_new = "backend/internal/service/dev_new_test.go"
+        dev_handler = "backend/internal/handler/dev_usage_test.go"
+        dev_repo = "backend/internal/repository/dev_metric_test.go"
+        dev_repo_fixture = "backend/internal/repository/testdata/dev_metric.json"
+        self.write(self.regression, "original regression plus valid dev continuation\n")
+        (self.repo / self.regression).chmod(0o755)
+        self.write(dev_new, "dev continuation\n")
+        self.write(dev_handler, "dev handler test\n")
+        self.write(dev_repo, "dev repository regression\n")
+        self.write(dev_repo_fixture, "dev repository fixture\n")
+        dev = self.commit("dev continuation\n\nRED: ./internal/service TestLater\nRED: ./internal/handler TestUsage\nRED: ./internal/repository TestMetric")
+        self.begin_independent_branch()
+        video_new = "backend/internal/handler/video_new_test.go"
+        video_fixture = "backend/internal/handler/testdata/input.json"
+        excluded_video_repo = "backend/internal/repository/video_mapping_test.go"
+        excluded_video_admin = "backend/internal/service/video_mapping_test.go"
+        self.write(video_new, "video regression\n")
+        self.write(video_fixture, "video fixture\n")
+        (self.repo / video_fixture).chmod(0o755)
+        self.write(self.new_modified, "video modified test\n")
+        (self.repo / self.new_deleted).unlink()
+        self.write(excluded_video_repo, "requires video repository changes\n")
+        self.write(excluded_video_admin, "requires video admin changes\n")
+        video = self.commit("video\n\nRED: ./internal/handler TestVideoH TestVideoS")
+        removed = {"backend/internal/service/obsolete_test.go", self.new_deleted}
+        restored = {self.regression, self.fixture, dev_new, dev_handler, dev_repo, dev_repo_fixture, self.video_before,
+                    self.prior_handler, video_new, video_fixture, self.new_modified}
+        excluded = {self.official, self.excluded_repo, excluded_video_repo, excluded_video_admin}
+        return video, dev, removed, restored, excluded, video_fixture
+
+    def test_parallel_join_retains_both_approved_sources_and_actual_overlay(self):
+        video, dev, removed, restored, excluded, video_fixture = self.parallel_parents()
+        self.assertEqual(self.marker, self.git("merge-base", video, dev))
+        # Both sides are real, existing parent commits; no target is added on
+        # the junction itself. A normal subsequent commit must retain it.
+        self.git("merge", "--no-ff", "-m", "join branches", dev)
+        merged = self.git("rev-parse", "HEAD")
+        self.write("note.txt", "ordinary successor\n")
+        head = self.commit("ordinary successor")
+        selected = self.actual_selection(head)
+        self.assertEqual({(self.base, self.source), (self.marker, dev)}, selected["./internal/service"].ranges)
+        self.assertEqual({(self.base, video), (self.base, self.source), (self.marker, dev)}, selected["./internal/handler"].ranges)
+        self.assertEqual({(self.base, self.source), (self.marker, dev)}, selected["./internal/repository"].ranges)
+        delete_paths, restore_paths = self.actual_changes(head)
+        self.assertEqual(removed, set(delete_paths))
+        self.assertEqual(restored, set(restore_paths))
+        self.assertTrue(excluded.isdisjoint(restore_paths))
+        self.assertEqual((merged, video, dev), red_check.parallel_join(self.base, head, self.marker))
+        targets = {"TestRegression", "TestLater", "TestUsage", "TestMetric", "TestVideoH", "TestVideoS"}
+        seen = set()
+        def actual_check(module, pkg, name, tag):
+            self.assertEqual("unit", tag)
+            if module == self.repo / "backend":
+                return "pass", 0, ""
+            for path in restored:
+                self.assertEqual((self.repo / path).read_bytes(), (module.parent / path).read_bytes(), path)
+            self.assertEqual(0o755, (module.parent / video_fixture).stat().st_mode & 0o777)
+            self.assertEqual(0o755, (module.parent / self.regression).stat().st_mode & 0o777)
+            for path in removed | excluded:
+                self.assertFalse((module.parent / path).exists(), path)
+            seen.add(name)
+            return "fail", 1, ""
+        with mock.patch.object(red_check, "run_target", side_effect=actual_check), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, red_check.main())
+        self.assertEqual(targets, seen)
+        self.assertIn(merged, output.getvalue())
+
+    def test_parallel_join_followup_uses_only_post_join_delta(self):
+        _, dev, removed, restored, excluded, _ = self.parallel_parents()
+        self.git("merge", "--no-ff", "-m", "join branches", dev)
+        merge = self.git("rev-parse", "HEAD")
+        new_repo_test = "backend/internal/repository/followup_test.go"
+        self.write(new_repo_test, "new followup regression\n")
+        self.write(self.regression, "later unauthorized change in different package\n")
+        bad = self.commit("repo followup\n\nRED: ./internal/repository TestFollowup")
+        with self.assertRaisesRegex(ValueError, "已被修改"):
+            self.actual_changes(bad)
+        # Restore selected bytes. A later normal commit can carry the
+        # authorized repository addition without pulling pre-join exclusions.
+        self.write(self.regression, "original regression plus valid dev continuation\n")
+        head = self.commit("restore unrelated selected test")
+        delete_paths, restore_paths = self.actual_changes(head)
+        self.assertEqual(removed, set(delete_paths))
+        self.assertEqual(restored | {new_repo_test}, set(restore_paths))
+        self.assertTrue(excluded.isdisjoint(restore_paths))
+        self.assertIn((merge, head), self.actual_selection(head)["./internal/repository"].ranges)
+
+    def test_parallel_join_cannot_modify_selected_path_in_merge_itself(self):
+        _, dev, _, _, _, _ = self.parallel_parents()
+        self.git("merge", "--no-commit", "--no-ff", dev)
+        self.write(self.regression, "unauthorized merge-only rewrite\n")
+        head = self.commit("join with changed selected source")
+        with self.assertRaisesRegex(ValueError, "汇合修改了两父已选中"):
+            self.actual_changes(head)
+
+    def test_parallel_join_rejects_unselected_other_parent_change_to_same_path(self):
+        _, dev, _, _, _, _ = self.parallel_parents()
+        # dev has a repository target and selected file. The video side
+        # changes the same path but has no repository RED target.
+        path = "backend/internal/repository/dev_metric_test.go"
+        self.write(path, "unselected video alteration\n")
+        other = self.commit("unselected change")
+        # Build a two-parent merge with the dev bytes at this conflicting path.
+        # Even if a merge happens to choose the approved bytes, the other
+        # parent's non-attributed change is not legal provenance.
+        self.git("checkout", dev, "--", self.regression,
+                 "backend/internal/service/dev_new_test.go", "backend/internal/handler/dev_usage_test.go",
+                 "backend/internal/repository/testdata/dev_metric.json")
+        self.write(path, "dev repository regression\n")
+        self.git("add", "-A")
+        tree = self.git("write-tree")
+        head = self.git("commit-tree", tree, "-p", other, "-p", dev, "-m", "join conflicting source")
+        with self.assertRaisesRegex(ValueError, "未归属的同路径变更"):
+            self.actual_changes(head)
 
     def test_invalid_marker_fails_even_when_there_are_no_red_targets(self):
         self.write("note.txt", "invalid second marker\n")

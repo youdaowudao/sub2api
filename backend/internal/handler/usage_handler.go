@@ -456,6 +456,18 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 	stats.UpstreamEndpoints = nil
 	stats.EndpointPaths = nil
 
+	includeCache, valid := parseBoolQueryWithDefault(c, "include_cache_hit_rate", false)
+	if !valid {
+		return
+	}
+	if includeCache && h.settingService != nil && h.settingService.IsUserCacheHitRateViewAllowed(c.Request.Context()) {
+		response.Success(c, struct {
+			*usagestats.UsageStats
+			CacheHitRateAllowed bool `json:"cache_hit_rate_allowed"`
+		}{stats, true})
+		return
+	}
+
 	response.Success(c, stats)
 }
 
@@ -765,6 +777,19 @@ func (h *UsageHandler) CacheHitRate(c *gin.Context) {
 		response.Forbidden(c, "cache rate is not enabled by administrator")
 		return
 	}
+	checkOnly, valid := parseBoolQueryWithDefault(c, "check_only", false)
+	if !valid {
+		return
+	}
+	if checkOnly {
+		if _, ok := middleware2.GetAuthSubjectFromContext(c); !ok {
+			response.Unauthorized(c, "User not authenticated")
+			return
+		}
+		response.Success(c, gin.H{"allowed": true})
+		return
+	}
+
 	start, end, err := service.ResolveCacheHitRateWindow(c.Query("start_date"), c.Query("end_date"), c.Query("timezone"), time.Now())
 	if err != nil {
 		response.BadRequest(c, err.Error())

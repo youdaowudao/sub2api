@@ -36,7 +36,7 @@ func (r *accountRepository) ListWithMetricSort(ctx context.Context, params pagin
 	var cacheByID map[int64]usagestats.CacheHitRateItem
 	var todayByID map[int64]*usagestats.AccountStats
 	if params.SortBy == service.AccountSortCacheHitRate {
-		items, err := readCacheHitRateStats(ctx, r.sql, UsageLogFilters{StartTime: &start, EndTime: &end}, "account", ids)
+		items, err := readCacheHitRateStats(ctx, r.sql, UsageLogFilters{StartTime: &start, EndTime: &end, GroupID: max(groupID, 0)}, "account", ids)
 		if err != nil {
 			return out, err
 		}

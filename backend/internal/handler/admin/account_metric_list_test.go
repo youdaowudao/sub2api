@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -80,4 +81,37 @@ func TestAccountMetricListResponse(t *testing.T) {
 			require.Equal(t, 400, rec.Code)
 		}
 	}
+}
+
+func TestAccountMetricCacheWindowMetadata(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &AccountHandler{adminService: &metricListStub{stubAdminService: newStubAdminService()}}
+	r := gin.New()
+	r.GET("/accounts", h.List)
+	today := time.Now().UTC().Format("2006-01-02")
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02")
+	load := func(date, group, etag string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/accounts?sort_by=cache_hit_rate&lite=1&timezone=UTC&start_date="+date+"&end_date="+date+"&group="+group, nil)
+		req.Header.Set("If-None-Match", etag)
+		r.ServeHTTP(w, req)
+		return w
+	}
+	for _, group := range []string{"7", "8"} {
+		w := load(today, group, "")
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var payload struct {
+			Data struct {
+				Window map[string]any `json:"cache_hit_rate_window"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+		require.Equal(t, today, payload.Data.Window["start_date"])
+		require.Equal(t, today, payload.Data.Window["end_date"])
+		require.Equal(t, group, fmt.Sprint(payload.Data.Window["group_id"]))
+		require.Equal(t, 304, load(today, group, w.Header().Get("ETag")).Code)
+		require.Equal(t, 200, load(yesterday, group, w.Header().Get("ETag")).Code)
+	}
+	a := load(today, "7", "")
+	require.Equal(t, 200, load(today, "8", a.Header().Get("ETag")).Code)
 }

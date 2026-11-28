@@ -6,6 +6,7 @@
     <p class="mb-4 text-xs text-gray-500 dark:text-gray-400">
       {{ t('admin.dashboard.groupCacheHitRateHint') }}
     </p>
+    <p v-if="rangeLabel" class="mb-2 text-xs text-gray-500">{{ t(dateMode ? 'usage.cacheRateDateWindow' : 'usage.cacheRateWindow', { range: rangeLabel }) }}</p>
     <div v-if="loading" class="flex h-48 items-center justify-center">
       <LoadingSpinner />
     </div>
@@ -57,6 +58,8 @@ const { t } = useI18n()
 const props = defineProps<{
   groups: GroupStat[]
   loading: boolean
+  rangeLabel?: string
+  dateMode?: boolean
 }>()
 
 const topGroups = computed(() => [...props.groups].sort((a, b) => b.requests - a.requests).slice(0, 5))

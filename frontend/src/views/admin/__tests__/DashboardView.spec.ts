@@ -187,6 +187,7 @@ describe('admin DashboardView', () => {
       expect(params).toStrictEqual({
         start_time: windowStart,
         end_time: windowEnd,
+        match_usage_filters: 1,
         granularity: 'minute',
         include_stats: true,
         include_trend: true,
@@ -520,7 +521,7 @@ describe('admin DashboardView', () => {
       expect(getSnapshotV2).toHaveBeenCalledTimes(2)
       expect(getSnapshotV2.mock.lastCall?.[0]).toStrictEqual({
         start_time: '2026-11-27T00:39:00.000Z', end_time: '2026-11-27T01:39:00.000Z',
-        granularity: 'minute', include_stats: true, include_trend: true,
+        match_usage_filters: 1, granularity: 'minute', include_stats: true, include_trend: true,
         include_model_stats: true, include_group_stats: true, include_users_trend: false
       })
       expect(getUserSpendingRanking.mock.calls.slice(2)).toEqual([
