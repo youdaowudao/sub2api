@@ -288,11 +288,11 @@ func resolveAdminUsageStatsWindow(c *gin.Context, explicit bool) (startTime, end
 		var err error
 		startTime, err = timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
 		if err != nil {
-			return startTime, endTime, exact, errors.New("Invalid start_date format, use YYYY-MM-DD")
+			return startTime, endTime, exact, errors.New("invalid start_date format, use YYYY-MM-DD")
 		}
 		endTime, err = timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
 		if err != nil {
-			return startTime, endTime, exact, errors.New("Invalid end_date format, use YYYY-MM-DD")
+			return startTime, endTime, exact, errors.New("invalid end_date format, use YYYY-MM-DD")
 		}
 		// 与 SQL 条件 created_at < end 对齐，使用次日 00:00 作为上边界（DST-safe）。
 		endTime = endTime.AddDate(0, 0, 1)
