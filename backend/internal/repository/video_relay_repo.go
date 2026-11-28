@@ -15,7 +15,7 @@ const videoRelayColumns = `task_id, user_id, api_key_id, group_id, account_id,
 	model, upstream_model, seconds, resolution, total_cost, hold_amount, rate_multiplier,
 	upstream_site_fingerprint, upstream_credential_fingerprint, upstream_route_fingerprint,
 	upstream_task_id, upstream_request_id, status, billing_state, progress, error_message, failure_reason,
-	sent_at, last_lookup_at, created_at, updated_at, settled_at, next_check_at`
+	sent_at, last_lookup_at, created_at, updated_at, settled_at, next_check_at, upstream_cost`
 
 const videoRelayTrustedTaskIDSQL = `(upstream_task_id COLLATE "C" ~ '^[A-Za-z0-9_.-]{1,128}$' AND upstream_task_id ~ '[^.]')`
 
@@ -37,7 +37,7 @@ func scanVideoRelayTask(row interface{ Scan(...any) error }, additional ...any) 
 		&task.Model, &task.UpstreamModel, &task.Seconds, &task.Resolution, &task.TotalCost, &task.HoldAmount, &task.RateMultiplier,
 		&task.SiteFingerprint, &task.CredentialFingerprint, &task.RouteFingerprint,
 		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &task.Progress, &task.ErrorMessage, &task.FailureReason,
-		&task.SentAt, &task.LastLookupAt, &task.CreatedAt, &task.UpdatedAt, &task.SettledAt, &task.NextCheckAt,
+		&task.SentAt, &task.LastLookupAt, &task.CreatedAt, &task.UpdatedAt, &task.SettledAt, &task.NextCheckAt, &task.UpstreamCost,
 	}
 	err := row.Scan(append(fields, additional...)...)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -69,11 +69,11 @@ func (r *videoRelayRepository) Reserve(ctx context.Context, task *service.VideoR
 		INSERT INTO video_relay_tasks (
 			task_id, user_id, api_key_id, group_id, account_id, model, upstream_model, seconds, resolution,
 			total_cost, hold_amount, rate_multiplier, upstream_site_fingerprint,
-			upstream_credential_fingerprint, upstream_route_fingerprint
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+			upstream_credential_fingerprint, upstream_route_fingerprint, upstream_cost
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 		RETURNING `+videoRelayColumns, task.TaskID, task.UserID, task.APIKeyID, task.GroupID, task.AccountID,
 		task.Model, task.UpstreamModel, task.Seconds, task.Resolution, task.TotalCost,
-		task.HoldAmount, task.RateMultiplier, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint))
+		task.HoldAmount, task.RateMultiplier, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, task.UpstreamCost))
 	if err != nil {
 		return err
 	}
@@ -570,7 +570,8 @@ func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *ser
 		GroupID: &task.GroupID, Model: task.Model, RequestedModel: task.Model, UpstreamModel: &task.UpstreamModel,
 		VideoCount: 1, VideoResolution: &task.Resolution, VideoDurationSeconds: &task.Seconds,
 		TotalCost: task.TotalCost, ActualCost: task.HoldAmount, RateMultiplier: task.RateMultiplier,
-		BillingType: service.BillingTypeBalance, BillingMode: &mode, RequestType: service.RequestTypeSync,
+		AccountStatsCost: task.UpstreamCost,
+		BillingType:      service.BillingTypeBalance, BillingMode: &mode, RequestType: service.RequestTypeSync,
 		InboundEndpoint: &endpoint, UpstreamEndpoint: &endpoint,
 	}
 	inserted, err := insertSingleUsageLog(ctx, tx, log)

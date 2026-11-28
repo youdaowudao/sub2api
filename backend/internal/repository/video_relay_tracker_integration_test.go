@@ -91,10 +91,11 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 			var state, status, reason, upstreamID string
 			var scheduled bool
 			var hold float64
+			var upstreamCost *float64
 			require.NoError(t, db.QueryRowContext(ctx, `
-				SELECT billing_state,status,failure_reason,upstream_task_id,hold_amount,next_check_at IS NOT NULL
+				SELECT billing_state,status,failure_reason,upstream_task_id,hold_amount,next_check_at IS NOT NULL,upstream_cost
 				FROM video_relay_tasks WHERE task_id=$1`, row.id).
-				Scan(&state, &status, &reason, &upstreamID, &hold, &scheduled),
+				Scan(&state, &status, &reason, &upstreamID, &hold, &scheduled, &upstreamCost),
 				"upgraded orders must expose the scheduler column without dropping old billing data")
 			require.Equal(t, row.eligible, scheduled, "unexpected scheduling for %q / %q", row.state, row.reason)
 			require.Equal(t, row.state, state)
@@ -102,6 +103,7 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 			require.Equal(t, row.reason, reason)
 			require.Equal(t, row.upstreamID, upstreamID)
 			require.Equal(t, 5.0, hold)
+			require.Nil(t, upstreamCost, "old tasks must remain unknown, not zero")
 		}
 		var balance, frozen float64
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT balance,frozen_balance FROM users WHERE id=$1", userID).Scan(&balance, &frozen))
@@ -109,6 +111,17 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 		require.Equal(t, 5.0, frozen)
 	}
 	checkHistory()
+	var nullable string
+	var precision, scale int
+	var defaultValue *string
+	require.NoError(t, db.QueryRowContext(ctx, `
+		SELECT is_nullable,numeric_precision,numeric_scale,column_default FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='video_relay_tasks' AND column_name='upstream_cost'`).
+		Scan(&nullable, &precision, &scale, &defaultValue))
+	require.Equal(t, "YES", nullable)
+	require.Equal(t, 20, precision)
+	require.Equal(t, 8, scale)
+	require.Nil(t, defaultValue)
 	require.NoError(t, ApplyMigrations(ctx, db))
 	checkHistory()
 
@@ -122,6 +135,7 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 		task, err := tracker.ClaimDue(ctx)
 		require.NoError(t, err)
 		require.NotNil(t, task)
+		require.Nil(t, task.UpstreamCost)
 		claimed = append(claimed, task.TaskID)
 	}
 	require.ElementsMatch(t, []string{rows[0].id, rows[1].id, rows[2].id}, claimed)

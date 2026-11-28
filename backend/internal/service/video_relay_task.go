@@ -51,6 +51,9 @@ type VideoRelayTask struct {
 	TotalCost      float64
 	HoldAmount     float64
 	RateMultiplier float64
+	// UpstreamCost is the optional submission-time estimate, not a customer charge.
+	// A nil value means unknown; an explicit zero remains a known cost.
+	UpstreamCost *float64
 
 	SiteFingerprint       string
 	CredentialFingerprint string
