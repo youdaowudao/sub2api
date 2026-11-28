@@ -98,6 +98,47 @@ class RedTestSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.resolve(targets=targets)
 
+    def test_second_parent_target_remains_rejected(self):
+        upstream = self.git("rev-parse", self.head + "^2")
+        targets = {("./internal/service", "TestExcluded"): self.commits.index(upstream)}
+        with self.assertRaises(ValueError):
+            self.resolve(targets=targets)
+
+    def test_continuation_adds_only_post_merge_targets_and_uses_head_bytes(self):
+        later = "backend/internal/service/later_test.go"
+        self.write(self.regression, "regression test plus later regression\n")
+        self.write(later, "new regression after merge\n")
+        head = self.commit("later regression\n\nRED: ./internal/service TestLater")
+        commits = self.git("rev-list", "--topo-order", self.base + ".." + head).splitlines()
+        targets = {("./internal/service", "TestRegression"): commits.index(self.source),
+                   ("./internal/service", "TestLater"): commits.index(head)}
+        self.assertEqual(self.source, red_check.resolve_test_source(self.base, head, commits, targets, self.declarations))
+        removed, restored = red_check.test_changes(self.base, head, self.source, {"./internal/service"}, self.head, {"./internal/service"})
+        self.assertEqual({self.regression, self.fixture, later}, set(restored))
+        self.assertNotIn(self.official, restored)
+        self.assertEqual(["backend/internal/service/obsolete_test.go"], removed)
+        with mock.patch.object(red_check, "run_target") as run, contextlib.redirect_stdout(io.StringIO()):
+            seen = []
+            def actual_check(module, pkg, name, tag):
+                if module == self.repo / "backend":
+                    return "pass", 0, ""
+                self.assertEqual((self.repo / self.regression).read_bytes(), (module.parent / self.regression).read_bytes())
+                self.assertEqual((self.repo / later).read_bytes(), (module.parent / later).read_bytes())
+                self.assertFalse((module.parent / self.official).exists())
+                seen.append(name)
+                return "fail", 1, ""
+            run.side_effect = actual_check
+            self.assertEqual(0, red_check.main())
+            self.assertEqual({"TestRegression", "TestLater"}, set(seen))
+
+    def test_post_merge_target_in_another_package_does_not_relax_original_guard(self):
+        self.write(self.regression, "unexpected changed old test\n")
+        other = "backend/internal/handler/new_test.go"
+        self.write(other, "new test\n")
+        head = self.commit("new handler regression\n\nRED: ./internal/handler TestLater")
+        with self.assertRaises(ValueError):
+            red_check.test_changes(self.base, head, self.source, {"./internal/service", "./internal/handler"}, self.head, {"./internal/handler"})
+
     def test_changed_regression_bytes_are_rejected(self):
         self.write(self.regression, "changed regression assertions\n")
         head = self.commit("change regression")
