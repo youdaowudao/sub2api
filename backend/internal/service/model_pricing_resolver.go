@@ -144,6 +144,19 @@ func (r *ModelPricingResolver) resolveConfiguredPricing(config *ChannelModelPric
 	return resolved
 }
 
+// resolveGroupVideoPricing uses the authenticated group card only. In particular,
+// a missing group card must not trigger channel or base pricing lookups.
+func (s *OpenAIGatewayService) resolveGroupVideoPricing(group *Group, model string) (*ResolvedPricing, error) {
+	pricing := matchGroupModelPricing(group, model)
+	if pricing == nil || pricing.BillingMode != BillingModeVideo {
+		return nil, nil
+	}
+	if s.resolver == nil || s.billingService == nil {
+		return nil, ErrBillingServiceUnavailable
+	}
+	return s.resolver.resolveConfiguredPricing(pricing, model, PricingSourceGroup), nil
+}
+
 func matchGroupModelPricing(group *Group, model string) *ChannelModelPricing {
 	if group == nil {
 		return nil

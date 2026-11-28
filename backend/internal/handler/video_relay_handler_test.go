@@ -143,11 +143,13 @@ func (repo *videoRelayHandlerStore) Get(_ context.Context, id string, userID, ke
 
 type videoRelayHandlerAccounts struct {
 	service.AccountRepository
-	account *service.Account
+	account    *service.Account
+	groupReads int
 }
 
 func (repo *videoRelayHandlerAccounts) ListSchedulableByGroupIDAndPlatform(_ context.Context, _ int64, platform string) ([]service.Account, error) {
-	if repo.account.Platform != platform {
+	repo.groupReads++
+	if repo.account == nil || repo.account.Platform != platform {
 		return nil, nil
 	}
 	return []service.Account{*repo.account}, nil
@@ -603,4 +605,129 @@ func TestVideoRelayHandlerUnavailableMessageIsBilingual(t *testing.T) {
 	handler.Submit(c)
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 	require.JSONEq(t, `{"error":{"type":"api_error","message":"Video relay is temporarily unavailable. 视频服务暂时不可用，请稍后重试。"}}`, recorder.Body.String())
+}
+
+func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
+	const (
+		unavailable = "The model does not exist or is not available for video in this group. Copy the model name from /v1/models. 模型不存在，或本分组没有开放这个视频模型，请从 /v1/models 复制模型名。"
+		fullWidth   = " The model name contains full-width characters. Check the parentheses and slashes. 模型名里有全角字符，请检查括号、斜杠是否为半角。"
+		noRoute     = "No video route is available. Try again later. 暂时没有可用的视频线路，请稍后重试。本次未扣费。"
+		noSpecs     = "No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。"
+		noPrice     = "This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。"
+	)
+	price := 0.1
+	for _, tc := range []struct {
+		name, model, pattern, fields               string
+		mode                                       service.BillingMode
+		mapped, noAccount, busy, missingTier, free bool
+		status                                     int
+		message                                    string
+	}{
+		{name: "unknown", model: "unlisted", pattern: "public-video", status: 400, message: unavailable},
+		{name: "non video card", model: "unlisted", pattern: "unlisted", mode: service.BillingModePerRequest, status: 400, message: unavailable},
+		{name: "full width typo", model: "public-video（HD）", pattern: "public-video(HD)", status: 400, message: unavailable + fullWidth},
+		{name: "full width slash", model: "public／video", pattern: "public/video", status: 400, message: unavailable + fullWidth},
+		{name: "ordinary Chinese", model: "未知模型", pattern: "public-video", status: 400, message: unavailable},
+		{name: "priced no account", model: "public-video", pattern: "public-video", noAccount: true, status: 503, message: noRoute},
+		{name: "priced no capacity", model: "public-video", pattern: "public-video", mapped: true, busy: true, status: 503, message: noRoute},
+		{name: "incompatible specs", model: "public-video", pattern: "public-video", mapped: true, fields: `,"seconds":31`, status: 400, message: noSpecs},
+		{name: "missing requested tier", model: "public-video", pattern: "public-video", mapped: true, missingTier: true, status: 400, message: noPrice},
+		{name: "configured full width", model: "public-video（HD）", pattern: "public-video（HD）", mapped: true, status: 200},
+		{name: "wildcard", model: "public-video-hd", pattern: "public-video-*", mapped: true, status: 200},
+		{name: "zero rate", model: "public-video", pattern: "public-video", mapped: true, free: true, status: 200},
+		{name: "normal mapped model", model: "public-video", pattern: "public-video", mapped: true, status: 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			card := service.ChannelModelPricing{Models: []string{tc.pattern}, BillingMode: service.BillingModeVideo, PerRequestPrice: &price}
+			if tc.mode != "" {
+				card.BillingMode = tc.mode
+			}
+			if tc.missingTier {
+				card.PerRequestPrice = nil
+				card.Intervals = []service.PricingInterval{{TierLabel: "720p", PerRequestPrice: &price}}
+			}
+			group := &service.Group{ID: 21, Platform: service.PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 1, ModelPricing: []service.ChannelModelPricing{card}}
+			if tc.free {
+				group.VideoRateIndependent = true
+			}
+			user := &service.User{ID: 71, Balance: 10}
+			key := &service.APIKey{ID: 81, UserID: user.ID, User: user, GroupID: &group.ID, Group: group}
+			mapping := map[string]any{"another-video": "mapped-video"}
+			if tc.mapped {
+				mapping = map[string]any{tc.model: "mapped-video"}
+			}
+			accounts := &videoRelayHandlerAccounts{}
+			if !tc.noAccount {
+				accounts.account = &service.Account{
+					ID: 41, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1,
+					GroupIDs: []int64{group.ID},
+					Credentials: map[string]any{
+						"base_url": "https://fixture.test", "api_key": "local-simulator", "model_mapping": mapping,
+						"openai_capabilities": []any{"videos"},
+						"openai_videos":       map[string]any{"resolutions": []any{"480p"}, "min_seconds": 5, "max_seconds": 30, "default_seconds": 5},
+					},
+				}
+			}
+			upstream := &grokMediaSlotUpstream{call: func(req *http.Request, _ int64) (*http.Response, error) {
+				require.Equal(t, http.MethodPost, req.Method)
+				body, err := io.ReadAll(req.Body)
+				require.NoError(t, err)
+				var payload map[string]any
+				require.NoError(t, json.Unmarshal(body, &payload))
+				require.Equal(t, "mapped-video", payload["model"])
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"fixture-task","status":"queued"}`))}, nil
+			}}
+			billing := service.NewBillingService(cfg, nil)
+			cache := service.NewBillingCacheService(nil, &videoRelayHandlerUsers{user: user}, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(cache.Stop)
+			slots := &grokMediaSlotsCache{accounts: map[string]int64{}, users: map[string]int64{}, full: tc.busy}
+			concurrency := service.NewConcurrencyService(slots)
+			gateway := service.NewOpenAIGatewayService(accounts, nil, nil, nil, nil, nil, nil, cfg, nil, concurrency, billing, nil, cache,
+				upstream, nil, nil, nil, service.NewModelPricingResolver(nil, billing), nil, nil, nil, nil)
+			g := &OpenAIGatewayHandler{
+				gatewayService: gateway, billingCacheService: cache, apiKeyService: &service.APIKeyService{},
+				concurrencyHelper: NewConcurrencyHelper(concurrency, SSEPingFormatNone, time.Second),
+			}
+			store := &videoRelayHandlerStore{}
+			h := NewVideoRelayHandler(service.NewVideoRelayService(store, gateway, nil), g)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":`+strconv.Quote(tc.model)+`,"prompt":"waves"`+tc.fields+`}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set(string(middleware2.ContextKeyAPIKey), key)
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user.ID, Concurrency: 1})
+			h.Submit(c)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			if strings.HasPrefix(tc.message, unavailable) {
+				require.Zero(t, accounts.groupReads, "unavailable models must not enter scheduling")
+				require.Zero(t, slots.acquired)
+			} else {
+				require.Positive(t, accounts.groupReads, "priced models must still enter scheduling")
+			}
+			slots.assertReleased(t)
+			if tc.status != http.StatusOK {
+				code := "invalid_request_error"
+				if tc.status == http.StatusServiceUnavailable {
+					code = "upstream_error"
+				}
+				require.JSONEq(t, `{"error":{"type":`+strconv.Quote(code)+`,"message":`+strconv.Quote(tc.message)+`}}`, w.Body.String())
+				require.Empty(t, store.task.TaskID)
+				require.Zero(t, upstream.calls)
+				return
+			}
+			require.Equal(t, 1, upstream.calls)
+			require.Equal(t, service.VideoRelayHeld, store.task.BillingState)
+			require.Equal(t, "fixture-task", store.task.UpstreamTaskID)
+			require.Equal(t, tc.model, store.task.Model)
+			require.Equal(t, "mapped-video", store.task.UpstreamModel)
+			require.InDelta(t, 0.5, store.task.TotalCost, 1e-8)
+			if tc.free {
+				require.Zero(t, store.task.HoldAmount)
+			} else {
+				require.InDelta(t, 0.5, store.task.HoldAmount, 1e-8)
+			}
+		})
+	}
 }

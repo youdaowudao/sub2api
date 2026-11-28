@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -651,6 +652,27 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 		VideoResolution:      resolution,
 		VideoDurationSeconds: durationSeconds,
 	}
+}
+
+// CheckGrokVideoSubmitPrice checks only a matching group video card, using the
+// request's normalized resolution and a single unit at rate 1. Old price
+// sources and completion-time billing keep their existing paths.
+func (s *OpenAIGatewayService) CheckGrokVideoSubmitPrice(ctx context.Context, group *Group, model, resolution string) (bool, error) {
+	resolved, err := s.resolveGroupVideoPricing(group, model)
+	if err != nil {
+		return false, err
+	}
+	if resolved == nil {
+		return true, nil
+	}
+	cost, err := s.billingService.CalculateCostUnified(CostInput{
+		Ctx: ctx, Model: model, GroupID: &group.ID, Group: group, UsageUnits: 1, SizeTier: resolution,
+		RateMultiplier: 1, Resolver: s.resolver, Resolved: resolved,
+	})
+	if err != nil || cost == nil {
+		return false, ErrBillingServiceUnavailable
+	}
+	return cost.TotalCost > 0 && !math.IsNaN(cost.TotalCost) && !math.IsInf(cost.TotalCost, 0), nil
 }
 
 func (s *OpenAIGatewayService) ForwardGrokMedia(

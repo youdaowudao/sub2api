@@ -33,16 +33,22 @@ func TestVideoRelayPriceUsesFullDurationAndGroupPrice(t *testing.T) {
 	billing := &BillingService{}
 	gateway := &OpenAIGatewayService{billingService: billing, resolver: NewModelPricingResolver(nil, billing)}
 	key := &APIKey{ID: 100, UserID: 1, Group: group, GroupID: &group.ID}
-	cost, multiplier, err := gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, "480p")
+	price := func(resolution string) (*CostBreakdown, float64, *VideoRelayError) {
+		resolved, err := gateway.resolveGroupVideoPricing(group, "fixture-video")
+		require.NoError(t, err)
+		require.NotNil(t, resolved)
+		return gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, resolution, resolved)
+	}
+	cost, multiplier, err := price("480p")
 	require.Nil(t, err)
 	require.InDelta(t, 6.0, cost.TotalCost, 1e-8)
 	require.InDelta(t, 12.0, cost.ActualCost, 1e-8)
 	require.Equal(t, 2.0, multiplier)
-	fallbackCost, _, err := gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, "720p")
+	fallbackCost, _, err := price("720p")
 	require.Nil(t, err)
 	require.InDelta(t, 18.0, fallbackCost.ActualCost, 1e-8)
 	group.ModelPricing[0].PerRequestPrice = nil
-	_, _, err = gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, "720p")
+	_, _, err = price("720p")
 	require.NotNil(t, err)
 	require.Equal(t, http.StatusBadRequest, err.Status)
 	require.Equal(t, "invalid_request_error", err.Code)
@@ -50,11 +56,31 @@ func TestVideoRelayPriceUsesFullDurationAndGroupPrice(t *testing.T) {
 
 	group.VideoRateIndependent = true
 	group.VideoRateMultiplier = 0
-	free, multiplier, err := gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, "480p")
+	free, multiplier, err := price("480p")
 	require.Nil(t, err)
 	require.Zero(t, multiplier)
 	require.Zero(t, free.ActualCost)
 	require.InDelta(t, 6.0, free.TotalCost, 1e-8)
+}
+
+func TestVideoRelaySelectRouteRequiresBillingDependenciesForMatchedCard(t *testing.T) {
+	price := 0.1
+	group := &Group{ID: 10, ModelPricing: []ChannelModelPricing{{
+		Models: []string{"fixture-video"}, BillingMode: BillingModeVideo, PerRequestPrice: &price,
+	}}}
+	for _, gateway := range []*OpenAIGatewayService{
+		{billingService: &BillingService{}},
+		{resolver: NewModelPricingResolver(nil, nil)},
+	} {
+		svc := &VideoRelayService{gateway: gateway}
+		route, task, release, failure := svc.selectRoute(context.Background(), &APIKey{Group: group, GroupID: &group.ID}, VideoRelayRequest{Model: "fixture-video"})
+		require.Nil(t, route)
+		require.Nil(t, task)
+		require.Nil(t, release)
+		require.NotNil(t, failure)
+		require.Equal(t, http.StatusServiceUnavailable, failure.Status)
+		require.Equal(t, "billing_error", failure.Code)
+	}
 }
 
 func TestVideoRelayErrorRuleKeepsSafeMessageAndValidStatus(t *testing.T) {

@@ -28,6 +28,9 @@ const (
 	videoRelayResponseLimit      = 1024 * 1024
 )
 
+// VideoResolutionPriceMissingMessage is shared by the two video submission paths.
+const VideoResolutionPriceMissingMessage = "This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。"
+
 type VideoRelayService struct {
 	repo    VideoRelayRepository
 	gateway *OpenAIGatewayService
@@ -65,12 +68,8 @@ func (s *VideoRelayService) CheckSubmitMode(key *APIKey) *VideoRelayError {
 	return nil
 }
 
-func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey, model string, seconds int, resolution string) (*CostBreakdown, float64, *VideoRelayError) {
-	missing := invalidVideoRelayRequest("This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。")
-	resolved := s.resolveOpenAIChannelPricing(ctx, model, key)
-	if resolved == nil || resolved.Source != PricingSourceGroup || resolved.Mode != BillingModeVideo {
-		return nil, 0, missing
-	}
+func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey, model string, seconds int, resolution string, resolved *ResolvedPricing) (*CostBreakdown, float64, *VideoRelayError) {
+	missing := invalidVideoRelayRequest(VideoResolutionPriceMissingMessage)
 	group := key.Group
 	multiplier := resolveVideoRateMultiplier(key, group.RateMultiplier)
 	if !group.VideoRateIndependent {
@@ -89,6 +88,20 @@ func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey,
 }
 
 func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input VideoRelayRequest) (*videoRelayRoute, *VideoRelayTask, func(), *VideoRelayError) {
+	resolved, err := s.gateway.resolveGroupVideoPricing(key.Group, input.Model)
+	if err != nil {
+		return nil, nil, nil, videoRelayBillingUnavailable()
+	}
+	if resolved == nil {
+		message := "The model does not exist or is not available for video in this group. Copy the model name from /v1/models. 模型不存在，或本分组没有开放这个视频模型，请从 /v1/models 复制模型名。"
+		for _, r := range input.Model {
+			if r >= '\uFF01' && r <= '\uFF5E' {
+				message += " The model name contains full-width characters. Check the parentheses and slashes. 模型名里有全角字符，请检查括号、斜杠是否为半角。"
+				break
+			}
+		}
+		return nil, nil, nil, invalidVideoRelayRequest(message)
+	}
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
 	mapping, _ := s.gateway.ResolveChannelMappingAndRestrict(ctx, key.GroupID, input.Model)
 	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution}
@@ -131,7 +144,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			releaseVideoRelaySlot(release)
 			continue
 		}
-		cost, multiplier, priceError := s.gateway.videoRelayPrice(ctx, key, input.Model, seconds, resolution)
+		cost, multiplier, priceError := s.gateway.videoRelayPrice(ctx, key, input.Model, seconds, resolution, resolved)
 		if priceError != nil {
 			releaseVideoRelaySlot(release)
 			return nil, nil, nil, priceError

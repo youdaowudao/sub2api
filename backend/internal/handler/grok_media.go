@@ -173,6 +173,20 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		return
 	}
 
+	// Grok 异步视频只检查提交时的组内价卡；Seedance、查询和下载沿用原路径。
+	if isGrokVideoCreateEndpoint(endpoint) && !endpoint.IsSeedance() {
+		priced, err := h.gatewayService.CheckGrokVideoSubmitPrice(c.Request.Context(), apiKey.Group, requestModel, requestInfo.Resolution)
+		if err != nil {
+			status, code, message, _ := billingErrorDetails(err)
+			h.errorResponse(c, status, code, message)
+			return
+		}
+		if !priced {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.VideoResolutionPriceMissingMessage)
+			return
+		}
+	}
+
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body))
 	if inflightErr != nil {
