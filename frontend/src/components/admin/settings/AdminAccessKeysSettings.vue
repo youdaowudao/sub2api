@@ -18,6 +18,7 @@
     <p v-if="loading">{{ t('adminAccessKeys.loading') }}</p>
     <div v-for="item in items" :key="item.id" class="space-y-2 rounded-lg border border-gray-200 p-4 dark:border-dark-700">
       <p class="font-medium">{{ item.name }} <code>{{ item.key_prefix }}…</code> · {{ status(item) }}</p>
+      <p v-if="item.enabled_until" class="text-sm text-gray-500">{{ t('adminAccessKeys.enabledUntil', { value: item.enabled_until }) }}</p>
       <p class="text-sm text-gray-500">{{ item.description || t('adminAccessKeys.noDescription') }} · {{ t('adminAccessKeys.expires', { value: item.expires_at || t('adminAccessKeys.never') }) }}</p>
       <p class="text-sm text-gray-500">{{ t('adminAccessKeys.lastUsed', { value: item.last_used_at || t('adminAccessKeys.neverUsed') }) }} {{ item.last_used_ip }}</p>
       <div class="space-y-1 text-sm text-gray-500" :aria-label="t('adminAccessKeys.summaryLabel')">
@@ -27,7 +28,12 @@
       </div>
       <div v-if="!item.revoked_at" class="flex flex-wrap gap-2">
         <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="edit(item)">{{ t('adminAccessKeys.editPermissions') }}</button>
-        <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="toggle(item)">{{ item.enabled ? t('adminAccessKeys.disable') : t('adminAccessKeys.enable') }}</button>
+        <button v-if="!isExpired(item) && isActive(item)" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="setStatus(item, false)">{{ t('adminAccessKeys.disable') }}</button>
+        <template v-if="!isExpired(item)">
+          <button v-if="!isActive(item) || item.enabled_until" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="setStatus(item, true)">{{ t('adminAccessKeys.enable') }}</button>
+          <button v-for="hours in [2, 4]" :key="hours" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="setStatus(item, true, hours)">{{ t('adminAccessKeys.enableHours', { hours }) }}</button>
+        </template>
+        <span v-else class="text-sm text-gray-500">{{ t('adminAccessKeys.expiredHint') }}</span>
         <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="rotateKey(item)">{{ t('adminAccessKeys.rotate') }}</button>
         <button type="button" class="btn btn-secondary btn-sm text-red-600" :disabled="busy" @click="revokeKey(item)">{{ t('adminAccessKeys.revoke') }}</button>
       </div>
@@ -42,6 +48,7 @@
       <label class="block">{{ t('adminAccessKeys.expiration') }}<input v-model="expiration" type="datetime-local" class="input mt-1" /></label>
       <label class="block">{{ t('adminAccessKeys.allowedIps') }}<textarea v-model="ips" class="input mt-1" placeholder="192.0.2.1&#10;2001:db8::/32" /></label>
       <label class="flex gap-2"><input v-model="draft.enabled" type="checkbox" />{{ t('adminAccessKeys.enabled') }}</label>
+      <p v-if="editingID" class="text-sm text-gray-500">{{ t('adminAccessKeys.windowEditHint') }}</p>
       <div class="space-y-2 rounded-lg border border-red-300 p-3">
         <label class="flex gap-2"><input data-test="full-access" type="checkbox" :checked="draft.policy.full_access || fullAccessPrompt" :disabled="busy" @change="changeFullAccess" />{{ t('adminAccessKeys.fullAccessLabel') }}</label>
         <p class="text-sm text-red-700 dark:text-red-300">{{ t('adminAccessKeys.fullAccessWarning') }}</p>
@@ -88,7 +95,7 @@
 
 <script setup lang="ts">
 import { groupGroupsByCategory } from '@/utils/groupDisplay'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import * as api from '@/api/admin/adminAccessKeys'
 import type { AccessRule, AdminKey, AdminKeyInput, Permission } from '@/api/admin/adminAccessKeys'
@@ -173,7 +180,7 @@ function edit(item?: AdminKey) {
   cancelFullAccess()
   fullAccessConfirmed.value = false
   editingID.value = item?.id || ''
-  draft.value = item ? JSON.parse(JSON.stringify({ name: item.name, description: item.description, enabled: item.enabled, expires_at: item.expires_at, allowed_ips: item.allowed_ips, policy: item.policy })) : { name: '', description: '', enabled: true, expires_at: null, allowed_ips: [], policy: { rules: [emptyRule()], global_permissions: [] } }
+  draft.value = item ? JSON.parse(JSON.stringify({ name: item.name, description: item.description, enabled: item.enabled, expires_at: item.expires_at, allowed_ips: item.allowed_ips, policy: item.policy, expected_updated_at: item.updated_at })) : { name: '', description: '', enabled: true, expires_at: null, allowed_ips: [], policy: { rules: [emptyRule()], global_permissions: [] } }
   const date = item?.expires_at ? new Date(item.expires_at) : null
   expiration.value = date ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
   initialExpiration.value = expiration.value
@@ -222,7 +229,13 @@ async function save() {
     notice.value = t('adminAccessKeys.saved')
   })
 }
-async function toggle(item: AdminKey) { await mutate(async () => { replace(await api.update(item.id, { name: item.name, description: item.description, enabled: !item.enabled, expires_at: item.expires_at, allowed_ips: item.allowed_ips, policy: item.policy })); notice.value = t('adminAccessKeys.statusUpdated') }) }
+async function setStatus(item: AdminKey, enabled: boolean, hours?: number) {
+  if (busy.value) return
+  await mutate(async () => {
+    replace(await api.updateStatus(item.id, { enabled, ...(hours === undefined ? {} : { hours }), expected_updated_at: item.updated_at }))
+    notice.value = t('adminAccessKeys.statusUpdated')
+  })
+}
 async function rotateKey(item: AdminKey) {
   if (!confirm(t('adminAccessKeys.rotateConfirm', { name: item.name }))) return
   await mutate(async () => { const result = await api.rotate(item.id); replace(result.item); secret.value = result.key; notice.value = t('adminAccessKeys.rotated') })
@@ -242,6 +255,14 @@ async function deleteRecord(item: AdminKey) {
   })
 }
 async function copySecret() { try { await navigator.clipboard.writeText(secret.value); notice.value = t('adminAccessKeys.copied') } catch { error.value = t('adminAccessKeys.copyFailed') } }
-function status(item: AdminKey) { return item.revoked_at ? t('adminAccessKeys.statusRevoked') : !item.enabled ? t('adminAccessKeys.statusDisabled') : item.expires_at && new Date(item.expires_at).getTime() <= Date.now() ? t('adminAccessKeys.statusExpired') : t('adminAccessKeys.statusEnabled') }
-onMounted(load)
+const now = ref(Date.now())
+let statusTimer: ReturnType<typeof setInterval> | undefined
+function isExpired(item: AdminKey) { return !!item.expires_at && new Date(item.expires_at).getTime() <= now.value }
+function windowElapsed(item: AdminKey) { return !!item.enabled_until && new Date(item.enabled_until).getTime() <= now.value }
+function isActive(item: AdminKey) { return item.enabled && !item.revoked_at && !isExpired(item) && !windowElapsed(item) }
+function status(item: AdminKey) {
+  return item.revoked_at ? t('adminAccessKeys.statusRevoked') : isExpired(item) ? t('adminAccessKeys.statusExpired') : !item.enabled ? t('adminAccessKeys.statusDisabled') : windowElapsed(item) ? t('adminAccessKeys.statusWindowElapsed') : t('adminAccessKeys.statusEnabled')
+}
+onMounted(() => { void load(); statusTimer = setInterval(() => { now.value = Date.now() }, 1000) })
+onUnmounted(() => { if (statusTimer !== undefined) clearInterval(statusTimer) })
 </script>

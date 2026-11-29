@@ -23,6 +23,7 @@ func TestScopedAdminKeyManagementRoutesRequireStepUp(t *testing.T) {
 		{"DELETE", "/api/v1/admin/settings/admin-api-key"},
 		{"POST", "/api/v1/admin/settings/admin-api-keys"},
 		{"PUT", "/api/v1/admin/settings/admin-api-keys/key-1"},
+		{"PATCH", "/api/v1/admin/settings/admin-api-keys/key-1/status"},
 		{"POST", "/api/v1/admin/settings/admin-api-keys/key-1/rotate"},
 		{"DELETE", "/api/v1/admin/settings/admin-api-keys/key-1"},
 		{"DELETE", "/api/v1/admin/settings/admin-api-keys/key-1/record"},

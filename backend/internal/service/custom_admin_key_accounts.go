@@ -45,6 +45,22 @@ func scopedAccountFieldPermissions(fields map[string]json.RawMessage, create boo
 			permission = "accounts.schedule"
 		case "proxy_id", "proxy_mode", "random_proxy":
 			permission = "accounts.network"
+		case "model_mapping_patch", "compact_model_mapping_patch":
+			if create {
+				return nil, errScopedConfigInvalid
+			}
+			if _, err := parseScopedMappingPatch(raw); err != nil {
+				return nil, err
+			}
+			permission = "accounts.model_config.write"
+		case "video_settings_patch":
+			if create {
+				return nil, errScopedConfigInvalid
+			}
+			if _, err := parseScopedVideoPatch(raw); err != nil {
+				return nil, err
+			}
+			permission = "accounts.videos.write"
 		case "rate_multiplier":
 			var rate float64
 			if string(raw) == "null" || json.Unmarshal(raw, &rate) != nil || rate < 0 {
@@ -211,6 +227,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		}
 		return s.scopedAdminCreateTransaction(ctx, &CreateAccountInput{ProxyID: input.ProxyID, ProxyMode: proxyMode, Name: input.Name, Notes: input.Notes, Platform: input.Platform, Type: input.Type, Credentials: input.Credentials, Extra: input.Extra, RateMultiplier: input.RateMultiplier, GroupIDs: input.GroupIDs, Concurrency: input.Concurrency, Priority: input.Priority, LoadFactor: input.LoadFactor, ExpiresAt: input.ExpiresAt, AutoPauseOnExpired: input.AutoPause, SkipDefaultGroupBind: true})
 	}
+	var configBefore *Account
 	result, err := s.scopedAdminTransaction(ctx, id, action == "accounts.delete", func(txctx context.Context) (*Account, error) {
 		a, e := s.accountRepo.GetByID(txctx, id)
 		if e != nil {
@@ -259,6 +276,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		if action == "accounts.recover" {
 			return s.ClearAccountError(txctx, id)
 		}
+		configBefore = a
 		var input struct {
 			ProxyID        *int64         `json:"proxy_id"`
 			ProxyMode      string         `json:"proxy_mode"`
@@ -296,7 +314,12 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 			return nil, e
 		}
 		// 受限更新按已授权字段补丁合并，避免上游完整编辑语义删除未授予的连接配置。
-		if input.Credentials != nil {
+		if hasScopedConfigPatch(fields) {
+			input.Credentials, e = applyScopedAccountConfig(a, input.Credentials, fields)
+			if e != nil {
+				return nil, e
+			}
+		} else if input.Credentials != nil {
 			merged := maps.Clone(a.Credentials)
 			if merged == nil {
 				merged = make(map[string]any)
@@ -313,6 +336,9 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		}
 		return updated, nil
 	})
+	if err == nil && result != nil && configBefore != nil && (hasScopedConfigPatch(fields) || fields["status"] != nil || fields["schedulable"] != nil || fields["rate_multiplier"] != nil || scopedOldMappingSubmitted(fields)) {
+		RecordScopedConfigAudit(ctx, scopedAccountConfigChange(configBefore, result, fields))
+	}
 	return result, err
 }
 

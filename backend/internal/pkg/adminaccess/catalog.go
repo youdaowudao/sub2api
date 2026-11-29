@@ -20,6 +20,13 @@ type permissionDefinition struct {
 // 接口按方法和 Gin 完整路径精确登记；新增接口不会继承同目录权限。
 // 全站权限与账户规则独立，选中分组绝不会隐式授予全站操作。
 var definitions = []permissionDefinition{
+	{Permission{"groups.pricing.read", "读取所选分组定价", "分组", "group"}, []string{"GET /groups/:id"}},
+	{Permission{"groups.pricing.write", "修改所选分组定价（按模型增减）", "分组", "group"}, []string{"PATCH /groups/:id"}},
+	{Permission{"groups.status.write", "启用或停用所选分组", "分组", "group"}, []string{"PATCH /groups/:id"}},
+	{Permission{"accounts.config.read", "读取账户本地模型和视频配置（不含凭证）", "账户", "account"}, []string{"GET /accounts", "GET /accounts/:id"}},
+	{Permission{"accounts.model_config.write", "修改普通及 Compact 模型映射", "账户", "account"}, []string{"PUT /accounts/:id"}},
+	{Permission{"accounts.videos.write", "修改视频端点与规格", "账户", "account"}, []string{"PUT /accounts/:id"}},
+	{Permission{"models.pricing.defaults.read", "读取模型默认参考价", "模型", "global"}, []string{"GET /channels/model-pricing"}},
 	{Permission{"accounts.identity.read", "读取账户邮箱、套餐及创建时间（不含令牌）", "账户", "account"}, []string{"GET /accounts/:id"}},
 	{Permission{"accounts.usage.read", "读取及主动刷新授权账户额度与快照", "账户", "account"}, []string{"GET /accounts/:id/usage", "POST /accounts/usage/batch"}},
 	{Permission{"accounts.stats.read", "读取账户用量与费用统计", "账户", "account"}, []string{"GET /accounts/:id/today-stats", "POST /accounts/today-stats/batch", "GET /accounts/:id/stats"}},
