@@ -78,6 +78,18 @@ type VideoRelayTask struct {
 	SettledAt    *time.Time
 	NextCheckAt  *time.Time
 
+	// Private storage fields. A blank state denotes a legacy/unmanaged task.
+	StorageState       string     `json:"-"`
+	StorageDueAt       *time.Time `json:"-"`
+	StorageKey         string     `json:"-"`
+	StorageTarget      string     `json:"-"`
+	StorageSize        *int64     `json:"-"`
+	StorageVersion     string     `json:"-"`
+	StorageAttempts    int        `json:"-"`
+	StorageError       string     `json:"-"`
+	StorageReadAt      time.Time  `json:"-"`
+	StorageMayTransfer bool       `json:"-"`
+
 	// TrackingLease is set only for an owned background claim. A foreground
 	// read can see NextCheckAt without acquiring the right to use this lease.
 	TrackingLease         *time.Time
@@ -168,12 +180,13 @@ type VideoRelayChargeRecord struct {
 }
 
 type VideoRelaySettlement struct {
-	Completed     bool
-	FailureReason string
-	ErrorMessage  string
-	AccountType   string
-	Billing       UsageBillingCommand
-	BuildBilling  func(*VideoRelayBillingSources) UsageBillingCommand
+	Completed      bool
+	FailureReason  string
+	ErrorMessage   string
+	AccountType    string
+	Billing        UsageBillingCommand
+	BuildBilling   func(*VideoRelayBillingSources) UsageBillingCommand
+	StorageBinding *VideoRelayStorageBinding
 }
 
 type VideoRelayBillingSources struct {
@@ -215,6 +228,14 @@ type VideoRelayAdminRow struct {
 	SettledAt           *time.Time               `json:"settled_at"`
 	Risk                bool                     `json:"risk"`
 	UpstreamChargeCheck *VideoRelayChargeSummary `json:"upstream_charge_check,omitempty"`
+	StorageState        *string                  `json:"storage_state"`
+	StorageDueAt        *time.Time               `json:"storage_due_at"`
+	StorageSize         *int64                   `json:"storage_size"`
+	StorageAttempts     int                      `json:"storage_attempts"`
+	StorageError        *string                  `json:"storage_error"`
+	StorageVersioned    bool                     `json:"storage_versioned"`
+	RetentionExpiresAt  *int64                   `json:"retention_expires_at"`
+	StorageExpired      bool                     `json:"storage_expired"`
 }
 
 type VideoRelayTrackingFinish struct {

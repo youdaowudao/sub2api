@@ -2,13 +2,19 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"go.uber.org/zap"
 )
@@ -27,8 +33,9 @@ type ImageStorageFactory func(ctx context.Context, cfg *config.ImageStorageConfi
 // ReuseBackupS3 为真时不保存自己的凭证，直接借用数据库备份已配置的 S3 端点与密钥，
 // 只用自己的 Bucket/Prefix 区分对象；这样"数据走 backups/、图片走 images/"无需重复配置。
 type ImageStorageSettings struct {
-	Enabled       bool `json:"enabled"`
-	ReuseBackupS3 bool `json:"reuse_backup_s3"`
+	Enabled             bool `json:"enabled"`
+	VideoStorageEnabled bool `json:"video_storage_enabled"`
+	ReuseBackupS3       bool `json:"reuse_backup_s3"`
 
 	Bucket           string `json:"bucket"` // 留空且复用备份时，沿用备份桶
 	Prefix           string `json:"prefix"`
@@ -62,6 +69,17 @@ type ImageStorageSettingService struct {
 	resolved bool
 	uploader *ImageResultUploader
 	enabled  bool
+
+	// Video has an independent resolver: hot financial and download paths only
+	// read an immutable snapshot. Loading outside the publication lock must not
+	// publish an old snapshot after configuration invalidation.
+	videoMu         sync.Mutex
+	videoGeneration uint64
+	videoUsesBackup bool // meaningful only while a snapshot is published
+	videoSnapshot   atomic.Pointer[VideoStorageSnapshot]
+	videoClientCfg  *config.ImageStorageConfig
+	videoClient     VideoStorage
+	videoWake       chan struct{}
 }
 
 func NewImageStorageSettingService(
@@ -71,13 +89,18 @@ func NewImageStorageSettingService(
 	factory ImageStorageFactory,
 	fallback config.ImageStorageConfig,
 ) *ImageStorageSettingService {
-	return &ImageStorageSettingService{
+	svc := &ImageStorageSettingService{
 		settingRepo: settingRepo,
 		encryptor:   encryptor,
 		backup:      backup,
 		factory:     factory,
 		fallback:    fallback,
+		videoWake:   make(chan struct{}, 1),
 	}
+	if backup != nil {
+		backup.setVideoStorageInvalidator(svc.invalidateVideoStorageForBackup)
+	}
+	return svc
 }
 
 // Resolver 返回可注入 ImageTaskService 的解析函数。
@@ -115,12 +138,16 @@ func (s *ImageStorageSettingService) resolve() (*ImageResultUploader, bool) {
 		return nil, false
 	}
 
-	storage, err := s.factory(ctx, cfg)
+	storage := s.currentVideoImageClient(cfg)
+	if storage == nil {
+		storage, err = s.factory(ctx, cfg)
+	}
 	if err != nil {
 		logger.L().Error("image_storage.client_build_failed; async image tasks stay disabled", zap.Error(err))
 		return nil, false
 	}
 	s.uploader = NewImageResultUploader(storage, cfg.Prefix, cfg.MaxDownloadByte, nil)
+	s.rememberImageClientForVideo(cfg, storage)
 	s.enabled = true
 	return s.uploader, true
 }
@@ -130,6 +157,7 @@ func (s *ImageStorageSettingService) Invalidate() {
 	if s == nil {
 		return
 	}
+	s.invalidateVideoStorage()
 	s.mu.Lock()
 	s.resolved = false
 	s.uploader = nil
@@ -139,7 +167,7 @@ func (s *ImageStorageSettingService) Invalidate() {
 
 // Get 返回后台设置（SecretAccessKey 已脱敏）。从未保存过时返回 config.yaml 的等价值。
 func (s *ImageStorageSettingService) Get(ctx context.Context) (*ImageStorageSettings, error) {
-	settings, err := s.load(ctx)
+	settings, err := s.loadStrict(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -152,8 +180,11 @@ func (s *ImageStorageSettingService) Get(ctx context.Context) (*ImageStorageSett
 
 // SecretConfigured 供前端展示"已配置"占位符。
 func (s *ImageStorageSettingService) SecretConfigured(ctx context.Context) bool {
-	settings, err := s.load(ctx)
-	if err != nil || settings == nil {
+	settings, err := s.loadStrict(ctx)
+	if err != nil {
+		return false
+	}
+	if settings == nil {
 		return s.fallback.SecretAccessKey != ""
 	}
 	if settings.ReuseBackupS3 {
@@ -168,24 +199,26 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 	normalizeImageStorageSettings(&in)
 
 	if in.ReuseBackupS3 {
-		// 复用备份凭证时不落自己的密钥，避免同一份密钥在库里存两份。
+		// Reusing backup credentials must not persist a second copy.
 		in.Endpoint, in.Region, in.AccessKeyID, in.SecretAccessKey = "", "", "", ""
 		in.ForcePathStyle = false
-	} else if in.SecretAccessKey == "" {
-		if old, err := s.load(ctx); err == nil && old != nil {
-			in.SecretAccessKey = old.SecretAccessKey
-		}
 	} else {
-		// 拒绝用自动生成的临时密钥加密：重启后密文无法解密（#4524）。
-		// 与备份 S3 配置共用同一把密钥，故复用其配置状态判断。
-		if s.backup == nil || !s.backup.EncryptionKeyConfigured() {
-			return nil, ErrSecretEncryptionKeyNotConfigured
-		}
-		encrypted, err := s.encryptor.Encrypt(in.SecretAccessKey)
+		stored, err := s.inheritImageStorageSecret(ctx, &in)
 		if err != nil {
-			return nil, fmt.Errorf("encrypt secret: %w", err)
+			return nil, err
 		}
-		in.SecretAccessKey = encrypted
+		if !stored && in.SecretAccessKey != "" {
+			// Newly provided or legally inherited YAML plaintext must be
+			// encrypted under the existing durable-key requirement.
+			if s.backup == nil || !s.backup.EncryptionKeyConfigured() {
+				return nil, ErrSecretEncryptionKeyNotConfigured
+			}
+			encrypted, err := s.encryptor.Encrypt(in.SecretAccessKey)
+			if err != nil {
+				return nil, fmt.Errorf("encrypt secret: %w", err)
+			}
+			in.SecretAccessKey = encrypted
+		}
 	}
 
 	data, err := json.Marshal(in)
@@ -205,13 +238,15 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 // 与 Update 一样支持留空 SecretAccessKey 表示沿用已保存的值。
 func (s *ImageStorageSettingService) TestConnection(ctx context.Context, in ImageStorageSettings) error {
 	normalizeImageStorageSettings(&in)
-	if !in.ReuseBackupS3 && in.SecretAccessKey == "" {
-		old, err := s.load(ctx)
-		if err == nil && old != nil {
-			in.SecretAccessKey = old.SecretAccessKey
+	stored := false
+	if !in.ReuseBackupS3 {
+		var err error
+		stored, err = s.inheritImageStorageSecret(ctx, &in)
+		if err != nil {
+			return err
 		}
 	}
-	cfg, err := s.toImageStorageConfig(ctx, &in)
+	cfg, err := s.imageStorageConfig(ctx, &in, stored, in.VideoStorageEnabled)
 	if err != nil {
 		return err
 	}
@@ -238,22 +273,36 @@ func (s *ImageStorageSettingService) effectiveConfig(ctx context.Context) (*conf
 }
 
 func (s *ImageStorageSettingService) toImageStorageConfig(ctx context.Context, in *ImageStorageSettings) (*config.ImageStorageConfig, error) {
+	return s.imageStorageConfig(ctx, in, true, false)
+}
+
+func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in *ImageStorageSettings, storedSecret, strictVideo bool) (*config.ImageStorageConfig, error) {
 	cfg := &config.ImageStorageConfig{
-		Enabled:         in.Enabled,
-		Bucket:          in.Bucket,
-		Prefix:          in.Prefix,
-		PublicBaseURL:   in.PublicBaseURL,
-		PresignExpiry:   in.PresignExpiry,
-		MaxDownloadByte: in.MaxDownloadBytes,
-		Endpoint:        in.Endpoint,
-		Region:          in.Region,
-		AccessKeyID:     in.AccessKeyID,
-		SecretAccessKey: in.SecretAccessKey,
-		ForcePathStyle:  in.ForcePathStyle,
+		Enabled:             in.Enabled,
+		VideoStorageEnabled: in.VideoStorageEnabled,
+		Bucket:              in.Bucket,
+		Prefix:              in.Prefix,
+		PublicBaseURL:       in.PublicBaseURL,
+		PresignExpiry:       in.PresignExpiry,
+		MaxDownloadByte:     in.MaxDownloadBytes,
+		Endpoint:            in.Endpoint,
+		Region:              in.Region,
+		AccessKeyID:         in.AccessKeyID,
+		SecretAccessKey:     in.SecretAccessKey,
+		ForcePathStyle:      in.ForcePathStyle,
 	}
 
 	if in.ReuseBackupS3 {
-		backupCfg, err := s.backupCredentials(ctx)
+		var backupCfg *BackupS3Config
+		var err error
+		if strictVideo {
+			if s.backup == nil {
+				return nil, errors.New("backup service is unavailable")
+			}
+			backupCfg, err = s.backup.loadS3ConfigForVideo(ctx)
+		} else {
+			backupCfg, err = s.backupCredentials(ctx)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -268,9 +317,12 @@ func (s *ImageStorageSettingService) toImageStorageConfig(ctx context.Context, i
 		if cfg.Bucket == "" {
 			cfg.Bucket = backupCfg.Bucket
 		}
-	} else if cfg.SecretAccessKey != "" {
+	} else if storedSecret && cfg.SecretAccessKey != "" {
 		decrypted, err := s.encryptor.Decrypt(cfg.SecretAccessKey)
 		if err != nil {
+			if strictVideo {
+				return nil, errors.New("video storage credentials could not be decrypted")
+			}
 			// 兼容未加密的旧数据，与备份配置的处理保持一致。
 			logger.L().Warn("image_storage secret decrypt failed; treating the stored value as plaintext", zap.Error(err))
 		} else {
@@ -306,17 +358,18 @@ func (s *ImageStorageSettingService) load(ctx context.Context) (*ImageStorageSet
 
 func settingsFromConfig(cfg config.ImageStorageConfig) *ImageStorageSettings {
 	return &ImageStorageSettings{
-		Enabled:          cfg.Enabled,
-		Bucket:           cfg.Bucket,
-		Prefix:           cfg.Prefix,
-		PublicBaseURL:    cfg.PublicBaseURL,
-		PresignExpiry:    cfg.PresignExpiry,
-		MaxDownloadBytes: cfg.MaxDownloadByte,
-		Endpoint:         cfg.Endpoint,
-		Region:           cfg.Region,
-		AccessKeyID:      cfg.AccessKeyID,
-		SecretAccessKey:  cfg.SecretAccessKey,
-		ForcePathStyle:   cfg.ForcePathStyle,
+		Enabled:             cfg.Enabled,
+		VideoStorageEnabled: cfg.VideoStorageEnabled,
+		Bucket:              cfg.Bucket,
+		Prefix:              cfg.Prefix,
+		PublicBaseURL:       cfg.PublicBaseURL,
+		PresignExpiry:       cfg.PresignExpiry,
+		MaxDownloadBytes:    cfg.MaxDownloadByte,
+		Endpoint:            cfg.Endpoint,
+		Region:              cfg.Region,
+		AccessKeyID:         cfg.AccessKeyID,
+		SecretAccessKey:     cfg.SecretAccessKey,
+		ForcePathStyle:      cfg.ForcePathStyle,
 	}
 }
 
@@ -343,5 +396,237 @@ func normalizeImageStorageSettings(in *ImageStorageSettings) {
 	}
 	if in.MaxDownloadBytes <= 0 {
 		in.MaxDownloadBytes = defaultImageMaxDownloadBytes
+	}
+}
+
+// loadStrict rejects unavailable or corrupt settings and falls back to YAML
+// only if no database record has ever been saved. The legacy image resolver
+// keeps its prior behavior in load, independently of video activation.
+func (s *ImageStorageSettingService) loadStrict(ctx context.Context) (*ImageStorageSettings, error) {
+	if s.settingRepo == nil {
+		return nil, errors.New("image storage settings repository is unavailable")
+	}
+	raw, err := s.settingRepo.GetValue(ctx, settingKeyImageStorageConfig)
+	if errors.Is(err, ErrSettingNotFound) {
+		return nil, nil //nolint:nilnil // explicitly absent record
+	}
+	if err != nil {
+		return nil, errors.New("image storage settings could not be read")
+	}
+	var settings *ImageStorageSettings
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil || settings == nil {
+		return nil, errors.New("image storage settings are invalid")
+	}
+	return settings, nil
+}
+
+// inheritImageStorageSecret returns whether the caller must preserve/decrypt
+// the original database bytes, rather than encrypt plaintext. Omitted secrets
+// on a first save may reuse the YAML secret only for the same target/account.
+func (s *ImageStorageSettingService) inheritImageStorageSecret(ctx context.Context, in *ImageStorageSettings) (bool, error) {
+	if in.SecretAccessKey != "" {
+		return false, nil
+	}
+	old, err := s.loadStrict(ctx)
+	if err != nil {
+		return false, err
+	}
+	if old != nil {
+		in.SecretAccessKey = old.SecretAccessKey
+		return true, nil
+	}
+	fallback := settingsFromConfig(s.fallback)
+	secret := fallback.SecretAccessKey
+	normalizeImageStorageSettings(fallback)
+	if secret == "" {
+		return false, nil
+	}
+	if normalizeVideoStorageEndpoint(fallback.Endpoint) != normalizeVideoStorageEndpoint(in.Endpoint) || fallback.Region != in.Region ||
+		fallback.Bucket != in.Bucket || fallback.AccessKeyID != in.AccessKeyID {
+		return false, infraerrors.BadRequest("IMAGE_STORAGE_SECRET_REQUIRED", "Enter the storage secret when changing the initial storage target or access key.")
+	}
+	in.SecretAccessKey = secret
+	return false, nil
+}
+
+// VideoStorageSnapshot is a pure in-memory read, deliberately not a resolver.
+func (s *ImageStorageSettingService) VideoStorageSnapshot() *VideoStorageSnapshot {
+	if s == nil {
+		return nil
+	}
+	return s.videoSnapshot.Load()
+}
+
+// VideoStorageWake notifies the serial storage worker of a configuration
+// change without introducing a polling request or an unbounded queue.
+func (s *ImageStorageSettingService) VideoStorageWake() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.videoWake
+}
+
+func (s *ImageStorageSettingService) invalidateVideoStorage() {
+	s.invalidateVideoStorageCache(false)
+}
+
+func (s *ImageStorageSettingService) invalidateVideoStorageForBackup() {
+	s.invalidateVideoStorageCache(true)
+}
+
+func (s *ImageStorageSettingService) invalidateVideoStorageCache(backupOnly bool) {
+	s.videoMu.Lock()
+	if backupOnly && s.videoSnapshot.Load() != nil && !s.videoUsesBackup {
+		// Independent storage credentials are unaffected by a backup update.
+		s.videoMu.Unlock()
+		return
+	}
+	s.videoGeneration++
+	s.videoSnapshot.Store(nil)
+	s.videoMu.Unlock()
+	select {
+	case s.videoWake <- struct{}{}:
+	default:
+	}
+}
+
+// LoadVideoStorage lazily resolves only the video configuration. Successful
+// disabled/incomplete configurations are also cached until invalidation;
+// failures are retried by the serial worker rather than financial requests.
+func (s *ImageStorageSettingService) LoadVideoStorage(ctx context.Context) (*VideoStorageSnapshot, error) {
+	if s == nil {
+		return nil, errors.New("video storage settings are unavailable")
+	}
+	if loaded := s.VideoStorageSnapshot(); loaded != nil {
+		return loaded, nil
+	}
+	s.videoMu.Lock()
+	generation := s.videoGeneration
+	cachedCfg, cachedClient := s.videoClientCfg, s.videoClient
+	s.videoMu.Unlock()
+
+	settings, err := s.loadStrict(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cfg := s.fallback
+	if settings != nil {
+		resolved, err := s.imageStorageConfig(ctx, settings, true, true)
+		if err != nil {
+			return nil, err
+		}
+		cfg = *resolved
+	}
+	normalizeVideoStorageTarget(&cfg)
+	prefix := strings.TrimSpace(cfg.Prefix)
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	snapshot := &VideoStorageSnapshot{Prefix: prefix}
+	if cfg.IsConfigured() {
+		if !utf8.ValidString(cfg.Endpoint) || !utf8.ValidString(cfg.Region) || !utf8.ValidString(cfg.Bucket) {
+			return nil, errors.New("video storage target is invalid")
+		}
+		if cfg.Endpoint != "" {
+			endpoint, err := url.Parse(cfg.Endpoint)
+			if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Host == "" || endpoint.User != nil || endpoint.Fragment != "" || endpoint.RawQuery != "" {
+				return nil, errors.New("video storage endpoint is invalid")
+			}
+		}
+		targetBytes, err := json.Marshal([3]string{cfg.Endpoint, cfg.Region, cfg.Bucket})
+		if err != nil {
+			return nil, errors.New("video storage target is invalid")
+		}
+		target := sha256.Sum256(targetBytes)
+		snapshot.Target = hex.EncodeToString(target[:])
+		if cachedCfg != nil && *cachedCfg == cfg && cachedClient != nil {
+			snapshot.Store = cachedClient
+		} else {
+			if s.factory == nil {
+				return nil, errors.New("video storage factory is unavailable")
+			}
+			storage, err := s.factory(ctx, &cfg)
+			if err != nil {
+				return nil, errors.New("video storage client could not be created")
+			}
+			video, ok := storage.(VideoStorage)
+			if !ok {
+				return nil, errors.New("shared storage does not support video")
+			}
+			snapshot.Store = video
+		}
+		const suffix = "videos/0123456789abcdef0123456789abcdef.mp4"
+		snapshot.Enabled = cfg.VideoStorageEnabled && utf8.ValidString(prefix) && len(prefix)+len(suffix) <= 1024
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.videoMu.Lock()
+	defer s.videoMu.Unlock()
+	if generation != s.videoGeneration {
+		return nil, errors.New("video storage configuration changed while loading")
+	}
+	if loaded := s.videoSnapshot.Load(); loaded != nil {
+		return loaded, nil
+	}
+	if snapshot.Store != nil {
+		s.videoClientCfg = &cfg
+		s.videoClient = snapshot.Store
+	} else {
+		s.videoClientCfg = nil
+		s.videoClient = nil
+	}
+	s.videoUsesBackup = settings != nil && settings.ReuseBackupS3
+	s.videoSnapshot.Store(snapshot)
+	return snapshot, nil
+}
+
+func normalizeVideoStorageTarget(cfg *config.ImageStorageConfig) {
+	cfg.Endpoint = normalizeVideoStorageEndpoint(cfg.Endpoint)
+	cfg.Region = strings.TrimSpace(cfg.Region)
+	if cfg.Region == "" {
+		cfg.Region = "auto"
+	}
+	cfg.Bucket = strings.TrimSpace(cfg.Bucket)
+}
+
+func normalizeVideoStorageEndpoint(value string) string {
+	value = strings.TrimRight(strings.TrimSpace(value), "/")
+	if value == "" {
+		return ""
+	}
+	parsed, err := url.Parse(value)
+	if err == nil && parsed.Host != "" {
+		parsed.Host = strings.ToLower(parsed.Host)
+		parsed.Scheme = strings.ToLower(parsed.Scheme)
+		return parsed.String()
+	}
+	return value
+}
+
+// Share the previously constructed client when all effective settings match.
+// The legacy image reinitialization path otherwise remains unchanged.
+func (s *ImageStorageSettingService) currentVideoImageClient(cfg *config.ImageStorageConfig) ImageStorage {
+	s.videoMu.Lock()
+	defer s.videoMu.Unlock()
+	if s.videoSnapshot.Load() == nil || s.videoClientCfg == nil || *s.videoClientCfg != *cfg {
+		return nil
+	}
+	image, _ := s.videoClient.(ImageStorage)
+	return image
+}
+
+func (s *ImageStorageSettingService) rememberImageClientForVideo(cfg *config.ImageStorageConfig, image ImageStorage) {
+	video, ok := image.(VideoStorage)
+	if !ok {
+		return
+	}
+	s.videoMu.Lock()
+	defer s.videoMu.Unlock()
+	if s.videoSnapshot.Load() == nil && s.videoClient == nil {
+		copyCfg := *cfg
+		s.videoClientCfg = &copyCfg
+		s.videoClient = video
 	}
 }

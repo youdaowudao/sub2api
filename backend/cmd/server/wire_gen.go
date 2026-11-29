@@ -300,7 +300,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	auditLogService := service.ProvideAuditLogService(auditLogRepository, settingService)
 	auditLogHandler := admin.NewAuditLogHandler(auditLogService, totpService)
 	videoRelayRepository := repository.NewVideoRelayRepository(db)
-	videoRelayService := service.NewVideoRelayService(videoRelayRepository, openAIGatewayService, apiKeyService)
+	videoRelayService := service.ProvideVideoRelayService(videoRelayRepository, openAIGatewayService, apiKeyService, imageStorageSettingService)
 	videoTaskHandler := admin.NewVideoTaskHandler(videoRelayRepository, videoRelayService, configConfig)
 	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, accountTestService, settingService, leaderLockCache, db)
 	openCodeGoUsageService := service.ProvideOpenCodeGoUsageService(accountRepository, httpUpstream, settingService, leaderLockCache, db)

@@ -15,8 +15,10 @@ import (
 )
 
 type stubSettingRepo struct {
-	mu     sync.Mutex
-	values map[string]string
+	mu      sync.Mutex
+	values  map[string]string
+	readErr error
+	reads   int
 }
 
 func newStubSettingRepo() *stubSettingRepo {
@@ -27,7 +29,15 @@ func (r *stubSettingRepo) Get(context.Context, string) (*Setting, error) { retur
 func (r *stubSettingRepo) GetValue(_ context.Context, key string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.values[key], nil
+	r.reads++
+	if r.readErr != nil {
+		return "", r.readErr
+	}
+	value, exists := r.values[key]
+	if !exists {
+		return "", ErrSettingNotFound
+	}
+	return value, nil
 }
 
 func (r *stubSettingRepo) Set(_ context.Context, key, value string) error {

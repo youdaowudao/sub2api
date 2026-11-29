@@ -209,6 +209,9 @@ export default {
     "download": "Download",
     "cancelDownload": "Cancel download",
     "retention": "Download promptly; the video may become unavailable after the provider’s retention period.",
+    "retentionStored": "Stored by this site until {time}",
+    "retentionUnstored": "Not stored by this site; the original provider may expire earlier",
+    "retentionExpired": "Retention period ended",
     "previous": "Previous",
     "next": "Next",
     "stages": {
@@ -229,11 +232,12 @@ export default {
     "downloadErrors": {
       "404": "Video request not found.",
       "409": "This video cannot be downloaded in its current state. Check the task status.",
+      "410": "The video has exceeded its 7-day retention period.",
       "416": "Invalid download range. Start the download again.",
       "502": "The video is unavailable from the original provider. Try again later; it may no longer be retrievable if this persists.",
       "503": "The video service is temporarily unavailable. Try again later.",
-      "rateLimited": "Too many requests. Please try again later.",
-      "retryAfter": "Too many requests. Try again in {seconds} seconds.",
+      "rateLimited": "Too many requests or download connections. Try again later.",
+      "retryAfter": "Too many requests or download connections. Try again in {seconds} seconds.",
       "other": "The download did not finish. Please try again."
     }
   },

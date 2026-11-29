@@ -39,3 +39,17 @@ func TestLoadImageStorageFromEnv(t *testing.T) {
 	require.True(t, cfg.ImageStorage.IsConfigured())
 	require.True(t, cfg.ImageStorage.Active(), "async image tasks must be active when every credential is supplied via env")
 }
+
+// The video switch is independently configurable and does not enable async images.
+func TestLoadVideoStorageIndependentSwitch(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("IMAGE_STORAGE_ENABLED", "false")
+	t.Setenv("IMAGE_STORAGE_VIDEO_STORAGE_ENABLED", "true")
+	t.Setenv("IMAGE_STORAGE_BUCKET", "test-bucket")
+	t.Setenv("IMAGE_STORAGE_ACCESS_KEY_ID", "test-ak")
+	t.Setenv("IMAGE_STORAGE_SECRET_ACCESS_KEY", "test-sk")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.True(t, cfg.ImageStorage.VideoStorageEnabled)
+	require.False(t, cfg.ImageStorage.Active())
+}

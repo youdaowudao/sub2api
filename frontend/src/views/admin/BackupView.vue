@@ -54,10 +54,10 @@
         </div>
       </div>
 
-      <!-- Async image object storage -->
-      <div class="card p-6">
+      <!-- Image and video object storage -->
+      <div class="card min-w-0 p-3 sm:p-6" data-testid="media-storage-settings">
         <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div class="min-w-0">
             <h3 class="text-base font-semibold text-gray-900 dark:text-white">
               {{ t('admin.backup.imageStorage.title') }}
             </h3>
@@ -65,57 +65,69 @@
               {{ t('admin.backup.imageStorage.description') }}
             </p>
           </div>
-          <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-            <input v-model="imageStorageForm.enabled" type="checkbox" />
-            <span>{{ t('admin.backup.imageStorage.enabled') }}</span>
-          </label>
+          <div class="flex min-w-0 flex-wrap gap-3">
+            <label class="inline-flex min-w-0 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input v-model="imageStorageForm.enabled" data-testid="image-storage-enabled" type="checkbox" />
+              <span>{{ t('admin.backup.imageStorage.enabled') }}</span>
+            </label>
+            <label class="inline-flex min-w-0 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input v-model="imageStorageForm.video_storage_enabled" data-testid="video-storage-enabled" type="checkbox" />
+              <span>{{ t('admin.backup.imageStorage.videoEnabled') }}</span>
+            </label>
+          </div>
+        </div>
+        <div class="mb-4 space-y-2 break-words text-sm text-gray-600 dark:text-gray-300">
+          <p data-testid="video-storage-description">{{ t('admin.backup.imageStorage.videoDescription') }}</p>
+          <p>{{ t('admin.backup.imageStorage.videoRequirements') }}</p>
+          <p>{{ t('admin.backup.imageStorage.videoReloadNotice') }}</p>
+          <p v-if="imageStorageForm.public_base_url?.trim()" class="text-amber-700 dark:text-amber-400" data-testid="video-storage-public-warning">{{ t('admin.backup.imageStorage.videoPublicWarning') }}</p>
         </div>
 
-        <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+        <label class="inline-flex min-w-0 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
           <input v-model="imageStorageForm.reuse_backup_s3" type="checkbox" />
           <span>{{ t('admin.backup.imageStorage.reuseBackupS3') }}</span>
         </label>
 
-        <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div>
+        <div class="mt-3 grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
+          <div class="min-w-0">
             <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.imageStorage.bucket') }}</label>
-            <input v-model="imageStorageForm.bucket" class="input w-full" :placeholder="imageStorageForm.reuse_backup_s3 ? t('admin.backup.imageStorage.bucketInherited') : ''" />
+            <input v-model="imageStorageForm.bucket" class="input w-full min-w-0" :placeholder="imageStorageForm.reuse_backup_s3 ? t('admin.backup.imageStorage.bucketInherited') : ''" />
           </div>
-          <div>
+          <div class="min-w-0">
             <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.imageStorage.prefix') }}</label>
-            <input v-model="imageStorageForm.prefix" class="input w-full" placeholder="images/" />
+            <input v-model="imageStorageForm.prefix" class="input w-full min-w-0" placeholder="images/" />
           </div>
 
           <template v-if="!imageStorageForm.reuse_backup_s3">
-            <div>
+            <div class="min-w-0">
               <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.s3.endpoint') }}</label>
-              <input v-model="imageStorageForm.endpoint" class="input w-full" placeholder="https://<account_id>.r2.cloudflarestorage.com" />
+              <input v-model="imageStorageForm.endpoint" class="input w-full min-w-0" placeholder="https://<account_id>.r2.cloudflarestorage.com" />
             </div>
-            <div>
+            <div class="min-w-0">
               <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.s3.region') }}</label>
-              <input v-model="imageStorageForm.region" class="input w-full" placeholder="auto" />
+              <input v-model="imageStorageForm.region" class="input w-full min-w-0" placeholder="auto" />
             </div>
-            <div>
+            <div class="min-w-0">
               <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.s3.accessKeyId') }}</label>
-              <input v-model="imageStorageForm.access_key_id" class="input w-full" />
+              <input v-model="imageStorageForm.access_key_id" class="input w-full min-w-0" />
             </div>
-            <div>
+            <div class="min-w-0">
               <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.s3.secretAccessKey') }}</label>
-              <input v-model="imageStorageForm.secret_access_key" type="password" class="input w-full" :placeholder="imageStorageSecretConfigured ? t('admin.backup.s3.secretConfigured') : ''" />
+              <input v-model="imageStorageForm.secret_access_key" type="password" class="input w-full min-w-0" :placeholder="imageStorageSecretConfigured ? t('admin.backup.s3.secretConfigured') : ''" />
             </div>
-            <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 md:col-span-2">
+            <label class="inline-flex min-w-0 items-center gap-2 text-sm text-gray-700 dark:text-gray-300 md:col-span-2">
               <input v-model="imageStorageForm.force_path_style" type="checkbox" />
               <span>{{ t('admin.backup.s3.forcePathStyle') }}</span>
             </label>
           </template>
 
-          <div>
+          <div class="min-w-0">
             <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.imageStorage.publicBaseUrl') }}</label>
-            <input v-model="imageStorageForm.public_base_url" class="input w-full" :placeholder="t('admin.backup.imageStorage.publicBaseUrlPlaceholder')" />
+            <input v-model="imageStorageForm.public_base_url" data-testid="image-storage-public-url" class="input w-full min-w-0" :placeholder="t('admin.backup.imageStorage.publicBaseUrlPlaceholder')" />
           </div>
-          <div>
+          <div class="min-w-0">
             <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.imageStorage.presignExpiryHours') }}</label>
-            <input v-model.number="imageStorageForm.presign_expiry_hours" type="number" min="1" class="input w-full" />
+            <input v-model.number="imageStorageForm.presign_expiry_hours" type="number" min="1" class="input w-full min-w-0" />
           </div>
         </div>
 
@@ -123,7 +135,7 @@
           <button type="button" class="btn btn-secondary btn-sm" :disabled="testingImageStorage" @click="testImageStorage">
             {{ testingImageStorage ? t('common.loading') : t('admin.backup.s3.testConnection') }}
           </button>
-          <button type="button" class="btn btn-primary btn-sm" :disabled="savingImageStorage" @click="saveImageStorageConfig">
+          <button type="button" class="btn btn-primary btn-sm" data-testid="media-storage-save" :disabled="savingImageStorage" @click="saveImageStorageConfig">
             {{ savingImageStorage ? t('common.loading') : t('common.save') }}
           </button>
         </div>
@@ -459,10 +471,11 @@ const s3SecretConfigured = ref(false)
 const savingS3 = ref(false)
 const testingS3 = ref(false)
 
-// Async image object storage. Shares the S3 client with backups, so the default is
+// Image and video object storage. Shares the S3 client with backups, so the default is
 // to reuse the credentials configured above and only differ by prefix.
 const imageStorageForm = ref<ImageStorageConfig>({
   enabled: false,
+  video_storage_enabled: false,
   reuse_backup_s3: true,
   bucket: '',
   prefix: 'images/',
@@ -693,6 +706,7 @@ async function loadImageStorageConfig() {
     const { config, secret_configured } = await adminAPI.backup.getImageStorageConfig()
     imageStorageForm.value = {
       ...config,
+      video_storage_enabled: config.video_storage_enabled === true,
       prefix: config.prefix || 'images/',
       region: config.region || 'auto',
       secret_access_key: '',

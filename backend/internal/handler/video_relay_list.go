@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -118,7 +119,14 @@ func (h *VideoRelayHandler) ListForUser(c *gin.Context) {
 		item["amount"] = row.Amount
 		item["display_stage"] = row.DisplayStage()
 		item["queue_position"] = row.QueuePosition
-		item["can_download"] = row.Task.CanDownload()
+		now := row.Task.StorageReadAt
+		if now.IsZero() {
+			now = time.Unix(page.ServerTime, 0)
+		}
+		retentionState, retentionExpiresAt := row.Task.RetentionState(now)
+		item["retention_state"] = retentionState
+		item["retention_expires_at"] = retentionExpiresAt
+		item["can_download"] = row.Task.CanDownload() && retentionState != "expired"
 		items = append(items, item)
 	}
 	if page.HasMore && len(page.Rows) > 0 {
@@ -134,8 +142,10 @@ func (h *VideoRelayHandler) DownloadForUser(c *gin.Context) {
 	}
 	download, failure := h.relay.DownloadByUser(c, userID, c.Param("request_id"), c.Request.Header.Values("Range"))
 	if failure == nil {
-		writeVideoRelayDownload(c, download)
-		return
+		failure = writeVideoRelayDownload(c, download)
+		if failure == nil {
+			return
+		}
 	}
 	// The web client must see 401 only from its actual JWT middleware.
 	// Preserve the verified range error, but never propagate provider status or text.
@@ -150,6 +160,10 @@ func (h *VideoRelayHandler) DownloadForUser(c *gin.Context) {
 		if failure.ContentRange != "" {
 			c.Header("Content-Range", failure.ContentRange)
 		}
+	case http.StatusGone:
+		message = service.VideoRelayRetentionError().Message
+	case http.StatusTooManyRequests:
+		message = "Too many requests or download connections. Try again later. 请求或下载连接过多，请稍后重试。"
 	case http.StatusServiceUnavailable:
 		message = "The video service is temporarily unavailable. Try again later. 视频服务暂不可用，请稍后再试。"
 	default:

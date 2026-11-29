@@ -43,6 +43,41 @@ export default {
     columnSettings: 'Column settings',
     deleted: '(Deleted)',
     deletedAccount: 'Deleted account',
+    storage: {
+      states: {
+        legacy: 'Not managed',
+        pending: 'Pending storage',
+        retry: 'Retry pending',
+        stored: 'Stored',
+        failed: 'Storage failed',
+        cleanupPending: 'Cleanup pending',
+        expiredPending: 'Expired: storage pending',
+        expiredCleanupPending: 'Expired: cleanup pending',
+        expiredCleanupFailed: 'Expired: cleanup failed or needs attention',
+        deleted: 'Cleaned up'
+      },
+      expiresAt: 'Expires: {time}',
+      size: 'Object size: {size}',
+      attempts: 'Storage claims: {count}',
+      versioned: 'Versioning detected: the storage configuration does not meet retention requirements',
+      unknownReason: 'Storage status needs verification',
+      reasons: {
+        config_unavailable: 'Storage configuration unavailable',
+        target_changed: 'Storage target changed',
+        disabled: 'Video storage disabled',
+        route_unavailable: 'Original provider unavailable',
+        slot_busy: 'Provider busy',
+        media_invalid: 'Invalid video response',
+        too_large: 'Video exceeds storage limit',
+        local_io: 'Temporary file error',
+        head_failed: 'Storage verification failed',
+        upload_failed: 'Upload failed',
+        object_conflict: 'Object ownership not confirmed',
+        retry_exhausted: 'Storage attempts ended',
+        cleanup_failed: 'Cleanup failed',
+        version_unknown: 'Unresolved object version'
+      }
+    },
     columns: {
       task_id: 'Task ID',
       user_id: 'User',
@@ -60,7 +95,8 @@ export default {
       failure_reason: 'Reason',
       upstream_task_id: 'Provider task ID',
       created_at: 'Created',
-      settled_at: 'Settled'
+      settled_at: 'Settled',
+      storage_state: 'Storage and retention'
     },
     statuses: {
       processing: 'Processing',

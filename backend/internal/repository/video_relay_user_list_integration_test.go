@@ -185,7 +185,9 @@ func TestVideoRelayUserAndKeyListRealRoutes(t *testing.T) {
 	for _, raw := range all["items"].([]any) {
 		row := raw.(map[string]any)
 		require.ElementsMatch(t, []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error",
-			"api_key_id", "api_key_name", "api_key_deleted", "billing_state", "amount", "display_stage", "queue_position", "can_download"}, slices.Collect(maps.Keys(row)))
+			"api_key_id", "api_key_name", "api_key_deleted", "billing_state", "amount", "display_stage", "queue_position", "can_download", "retention_state", "retention_expires_at"}, slices.Collect(maps.Keys(row)))
+		require.Equal(t, "legacy", row["retention_state"])
+		require.Nil(t, row["retention_expires_at"])
 		require.Equal(t, "0.00000001", row["amount"])
 		require.NotContains(t, fmt.Sprint(row), "provider-only-fixture-text")
 		require.NotContains(t, row, "upstream_task_id")

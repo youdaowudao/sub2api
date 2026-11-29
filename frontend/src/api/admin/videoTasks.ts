@@ -26,6 +26,14 @@ export interface ChargeCheckResult {
   risk: boolean
 }
 
+export type VideoStorageState = 'pending' | 'stored' | 'failed' | 'deleted'
+export const videoStorageErrors = [
+  'config_unavailable', 'target_changed', 'disabled', 'route_unavailable', 'slot_busy',
+  'media_invalid', 'too_large', 'local_io', 'head_failed', 'upload_failed',
+  'object_conflict', 'retry_exhausted', 'cleanup_failed', 'version_unknown',
+] as const
+export type VideoStorageError = typeof videoStorageErrors[number]
+
 export interface VideoTask {
   task_id: string
   user_id: number
@@ -51,6 +59,14 @@ export interface VideoTask {
   settled_at: string | null
   risk: boolean
   upstream_charge_check?: UpstreamChargeCheck
+  storage_state: VideoStorageState | null
+  storage_due_at: string | null
+  storage_size: number | null
+  storage_attempts: number
+  storage_error: VideoStorageError | null
+  storage_versioned: boolean
+  retention_expires_at: number | null
+  storage_expired: boolean
 }
 
 export interface VideoTasksQuery {

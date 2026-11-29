@@ -116,6 +116,18 @@
                 class="break-words text-gray-600 dark:text-gray-300">{{ checkMessages.get(row.task_id) }}</p>
             </div>
           </template>
+          <template #cell-storage_state="{ row }">
+            <div class="max-w-[15rem] min-w-0 space-y-1 whitespace-normal break-words text-xs" data-testid="video-task-storage">
+              <p class="font-medium" data-testid="video-storage-state">{{ t('admin.videoTasks.storage.states.' + storageDisplayState(row)) }}</p>
+              <template v-if="row.storage_state">
+                <p v-if="row.retention_expires_at != null">{{ t('admin.videoTasks.storage.expiresAt', { time: formatDateTime(new Date(row.retention_expires_at * 1000)) }) }}</p>
+                <p v-if="row.storage_size != null">{{ t('admin.videoTasks.storage.size', { size: formatBytes(row.storage_size) }) }}</p>
+                <p>{{ t('admin.videoTasks.storage.attempts', { count: row.storage_attempts }) }}</p>
+                <p v-if="row.storage_error" class="text-amber-700 dark:text-amber-400" data-testid="video-storage-reason">{{ storageReason(row) }}</p>
+                <p v-if="row.storage_versioned" class="text-amber-700 dark:text-amber-400" data-testid="video-storage-versioned">{{ t('admin.videoTasks.storage.versioned') }}</p>
+              </template>
+            </div>
+          </template>
           <template #cell-upstream_task_id="{ value }">
             <span class="font-mono text-xs break-all md:break-normal">{{ value || '—' }}</span>
           </template>
@@ -146,7 +158,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
-import type { VideoTask, VideoTasksQuery, VideoTaskStatus, UpstreamChargeCheck } from '@/api/admin/videoTasks'
+import { videoStorageErrors, type VideoTask, type VideoTasksQuery, type VideoTaskStatus, type UpstreamChargeCheck } from '@/api/admin/videoTasks'
 import Icon from '@/components/icons/Icon.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -154,7 +166,7 @@ import Select from '@/components/common/Select.vue'
 import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
-import { formatCostFixed, formatDateTime } from '@/utils/format'
+import { formatBytes, formatCostFixed, formatDateTime } from '@/utils/format'
 
 const { t } = useI18n()
 const authStore=useAuthStore()
@@ -192,7 +204,7 @@ const statuses = computed(() => [
 const allColumns = computed<Column[]>(() => [
   'task_id', 'user_id', 'group_id', 'account_id', 'model', 'upstream_model', 'seconds',
   'resolution', 'hold_amount', ...(!authStore.isSimpleMode?['upstream_cost','profit']:[]), 'status', 'billing_state', 'failure_reason', 'upstream_task_id',
-  'created_at', 'settled_at'
+  'created_at', 'settled_at', 'storage_state'
 ].map(key => ({ key, label: t(`admin.videoTasks.columns.${key}`) })))
 
 const HIDDEN_COLUMNS_KEY = 'video-tasks-hidden-columns'
@@ -242,6 +254,26 @@ function handleClickOutside(event: MouseEvent) {
   if (columnDropdownRef.value && !columnDropdownRef.value.contains(event.target as Node)) {
     showColumnDropdown.value = false
   }
+}
+
+function storageDisplayState(row: VideoTask) {
+  switch (row.storage_state) {
+    case 'deleted': return 'deleted'
+    case 'failed':
+      return row.storage_due_at != null ? 'cleanupPending' : 'failed'
+    case 'stored':
+      if (!row.storage_expired) return 'stored'
+      return row.storage_error || row.storage_due_at == null ? 'expiredCleanupFailed' : 'expiredCleanupPending'
+    case 'pending':
+      if (row.storage_expired) return 'expiredPending'
+      return row.storage_attempts > 0 || row.storage_error ? 'retry' : 'pending'
+    default: return 'legacy'
+  }
+}
+function storageReason(row: VideoTask) {
+  // Only render the known reason vocabulary, never raw provider/storage errors.
+  return t(row.storage_error && videoStorageErrors.includes(row.storage_error)
+    ? 'admin.videoTasks.storage.reasons.' + row.storage_error : 'admin.videoTasks.storage.unknownReason')
 }
 
 function applyChargeChange(row: VideoTask, change: ChargeChange) {

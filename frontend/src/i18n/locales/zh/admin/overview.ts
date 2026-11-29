@@ -126,17 +126,22 @@ export default {
         saved: 'S3 配置已保存'
       },
       imageStorage: {
-        title: '异步生图对象存储',
-        description: '开启后，异步生图接口可用，生成结果转存到对象存储，只把短链接写入 Redis。与备份共用同一套 S3 客户端，保存后立即生效，无需重启。',
+        title: '图片与视频对象存储',
+        description: '开启图片后，异步生图接口可用，生成结果转存到对象存储，只把短链接写入 Redis。图片与视频可独立开启。',
         enabled: '启用异步生图',
+        videoEnabled: '保存视频成片 7 天',
+        videoDescription: '视频只经本站下载；启用前请确认视频前缀私有、非版本化且无保留锁。关闭后不再开始新的转存，已有成片到期仍清理。',
+        videoRequirements: '视频前缀必须禁止公开读取和列举，存储凭据须允许上传、读取、核对和删除。请仅为该视频前缀设置生命周期过期兜底（例如对象创建 8 天），不影响图片或备份。测试连接不能证明这些条件已满足。',
+        videoReloadNotice: '多实例部署保存后仅本实例立即更新，变更开关、目标或备份凭据后请重载全部实例。未清理视频仍需原目标访问权限，请勿直接更换存储账户或存储桶。',
+        videoPublicWarning: '当前配置了图片公开域名。启用视频之前必须确认视频前缀无法经该域名或其他公共地址直接访问。',
         reuseBackupS3: '复用上方备份的 S3 配置（只用不同的存储桶/前缀）',
         bucket: '存储桶',
         bucketInherited: '留空则沿用备份存储桶',
         prefix: 'Key 前缀',
-        publicBaseUrl: '公开访问域名',
+        publicBaseUrl: '公开访问域名（仅图片）',
         publicBaseUrlPlaceholder: '留空则返回预签名临时链接',
-        presignExpiryHours: '预签名链接有效期（小时）',
-        saved: '异步生图对象存储配置已保存'
+        presignExpiryHours: '预签名链接有效期（小时，仅图片）',
+        saved: '图片与视频对象存储配置已保存'
       },
       schedule: {
         title: '定时备份',

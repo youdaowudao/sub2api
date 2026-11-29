@@ -88,10 +88,10 @@
               <span class="block whitespace-normal break-all" data-testid="video-amount">{{ t('myVideos.billing.' + row.billing_state) }} ${{ row.amount }}</span>
             </template>
             <template #cell-actions="{ row }">
-              <div v-if="row.can_download" class="min-w-0 max-w-[16rem] space-y-2 whitespace-normal">
+              <div v-if="downloading === row.id || canDownload(row) || retentionState(row) !== 'legacy'" class="min-w-0 max-w-[16rem] space-y-2 whitespace-normal">
                 <button v-if="downloading === row.id" type="button" class="btn btn-secondary max-w-full" data-testid="video-cancel-download" @click="cancelDownload">{{ t('myVideos.cancelDownload') }}</button>
-                <button v-else type="button" :disabled="downloading !== null" class="btn btn-secondary max-w-full" data-testid="video-download" @click="download(row)">{{ t('myVideos.download') }}</button>
-                <p class="break-words text-xs text-gray-500">{{ t('myVideos.retention') }}</p>
+                <button v-else-if="canDownload(row)" type="button" :disabled="downloading !== null" class="btn btn-secondary max-w-full" data-testid="video-download" @click="download(row)">{{ t('myVideos.download') }}</button>
+                <p v-if="retentionMessage(row)" class="break-words text-xs text-gray-500" data-testid="video-retention">{{ retentionMessage(row) }}</p>
               </div>
               <span v-else class="text-gray-400">—</span>
             </template>
@@ -114,7 +114,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
-import { userVideoTasksAPI, type UserVideoTask, type UserVideoFilters, type VideoView } from '@/api/userVideoTasks'
+import { userVideoTasksAPI, type UserVideoTask, type UserVideoFilters, type VideoView, type VideoRetentionState } from '@/api/userVideoTasks'
 import { keysAPI } from '@/api/keys'
 import { saveBlob } from '@/api/batchImage'
 import { useClipboard } from '@/composables/useClipboard'
@@ -141,6 +141,7 @@ const snapshot = ref('')
 let snapshotTick = 0
 let refreshAt = 0
 let timer: ReturnType<typeof setInterval> | undefined
+let expiryTimer: ReturnType<typeof setTimeout> | undefined
 let request: AbortController | undefined
 let mounted = false
 const filters = computed<UserVideoFilters>(() => ({
@@ -167,18 +168,60 @@ function stageColor(row: UserVideoTask) {
   if (row.billing_state === 'refunded') return 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-300'
   return 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
 }
+function currentServerTime() {
+  return serverTime.value + Math.max(0, Math.floor((performance.now() - snapshotTick) / 1000))
+}
+function retentionState(row: UserVideoTask, at = clockTime.value): VideoRetentionState {
+  const state = row.retention_state ?? 'legacy'
+  return state !== 'legacy' && row.retention_expires_at != null && at >= row.retention_expires_at ? 'expired' : state
+}
+function canDownload(row: UserVideoTask, at = clockTime.value) {
+  return row.can_download && retentionState(row, at) !== 'expired'
+}
+function retentionMessage(row: UserVideoTask) {
+  switch (retentionState(row)) {
+    case 'stored':
+      // A missing deadline cannot support a retention promise.
+      return row.retention_expires_at != null ? t('myVideos.retentionStored', { time: dateTime(row.retention_expires_at) }) : t('myVideos.retentionUnstored')
+    case 'pending':
+    case 'failed': return t('myVideos.retentionUnstored')
+    case 'expired': return t('myVideos.retentionExpired')
+    default: return row.can_download ? t('myVideos.retention') : ''
+  }
+}
 function tick() {
   if (!mounted || document.hidden) return
-  if (hasSnapshot.value) clockTime.value = serverTime.value + Math.max(0, Math.floor((performance.now() - snapshotTick) / 1000))
+  if (hasSnapshot.value) clockTime.value = currentServerTime()
   if (held.value && !loading.value && performance.now() >= refreshAt) void loadPage(false)
 }
-function configureClock() {
+function clearClock() {
   if (timer !== undefined) clearInterval(timer)
+  if (expiryTimer !== undefined) clearTimeout(expiryTimer)
   timer = undefined
-  if (!mounted || document.hidden || !held.value) return
-  refreshAt = performance.now() + 60000
-  tick()
-  timer = setInterval(tick, 1000)
+  expiryTimer = undefined
+}
+function configureClock() {
+  clearClock()
+  if (!mounted || document.hidden) return
+  if (hasSnapshot.value) clockTime.value = currentServerTime()
+  if (held.value) {
+    refreshAt = performance.now() + 60000
+    timer = setInterval(tick, 1000)
+    return
+  }
+  // Completed-only pages never poll the network. Use at most one local
+  // timeout for the next retention boundary, then recompute the remaining ones.
+  if (!hasSnapshot.value) return
+  let nextExpiry = Infinity
+  for (const row of rows.value) {
+    if (retentionState(row) !== 'legacy' && retentionState(row) !== 'expired' && row.retention_expires_at != null) {
+      nextExpiry = Math.min(nextExpiry, row.retention_expires_at)
+    }
+  }
+  if (Number.isFinite(nextExpiry)) {
+    const delay = (nextExpiry - serverTime.value) * 1000 - Math.max(0, performance.now() - snapshotTick)
+    expiryTimer = setTimeout(configureClock, Math.max(1, Math.ceil(delay)))
+  }
 }
 function listFailure(error: unknown): string {
   const failure = error as { status?: number; message?: string } | null
@@ -287,12 +330,13 @@ function downloadFailure(error: unknown) {
   const e = error as { status?: number; retry_after_seconds?: number } | null
   if (e?.status === 429) return typeof e.retry_after_seconds === 'number' ? t('myVideos.downloadErrors.retryAfter', { seconds: e.retry_after_seconds }) : t('myVideos.downloadErrors.rateLimited')
   switch (e?.status) {
-    case 404: case 409: case 416: case 502: case 503: return t('myVideos.downloadErrors.' + e.status)
+    case 404: case 409: case 410: case 416: case 502: case 503: return t('myVideos.downloadErrors.' + e.status)
     default: return t('myVideos.downloadErrors.other')
   }
 }
 async function download(row: UserVideoTask) {
-  if (downloading.value !== null || !row.can_download) return
+  if (hasSnapshot.value) clockTime.value = currentServerTime()
+  if (downloading.value !== null || !canDownload(row)) return
   const controller = new AbortController()
   downloadRequest = controller
   downloading.value = row.id
@@ -301,7 +345,17 @@ async function download(row: UserVideoTask) {
     const blob = await userVideoTasksAPI.download(row.id, controller.signal)
     if (mounted && downloadRequest === controller && !controller.signal.aborted) saveBlob(blob, row.id + '.mp4')
   } catch (error) {
-    if (mounted && downloadRequest === controller && !controller.signal.aborted) downloadError.value = downloadFailure(error)
+    if (mounted && downloadRequest === controller && !controller.signal.aborted) {
+      downloadError.value = downloadFailure(error)
+      if ((error as { status?: number } | null)?.status === 410) {
+        const current = rows.value.find(item => item.id === row.id)
+        if (current) {
+          current.retention_state = 'expired'
+          current.can_download = false
+        }
+        if (!held.value) configureClock()
+      }
+    }
   } finally {
     if (downloadRequest === controller) { downloadRequest = undefined; downloading.value = null }
   }
@@ -315,7 +369,7 @@ onMounted(() => {
 onUnmounted(() => {
   mounted = false
   document.removeEventListener('visibilitychange', configureClock)
-  if (timer !== undefined) clearInterval(timer)
+  clearClock()
   request?.abort()
   closeKeys()
   downloadRequest?.abort()

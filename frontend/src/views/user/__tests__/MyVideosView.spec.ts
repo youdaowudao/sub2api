@@ -32,6 +32,7 @@ function task(n: number, stage: VideoStage = 'generating', patch: Partial<UserVi
     api_key_id: '5', api_key_name: 'Current Key', api_key_deleted: false,
     billing_state: completed ? 'charged' : refunded ? 'refunded' : 'held', amount: '0.12345678',
     display_stage: stage, queue_position: stage === 'local_queued' ? 7 : null, can_download: completed,
+    retention_state: 'legacy', retention_expires_at: null,
     ...patch,
   }
 }
@@ -95,7 +96,7 @@ async function setVisible(value: boolean) {
   await nextTick()
 }
 function fakeClock() {
-  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setInterval', 'clearInterval'] })
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
 }
 async function advance(ms: number) { await vi.advanceTimersByTimeAsync(ms); await flushPromises() }
 
@@ -499,6 +500,76 @@ describe('My Videos — stages, exact amounts and download permission', () => {
   })
 })
 
+describe('My Videos — retention', () => {
+  it('uses a single local deadline for completed-only pages, without refreshing or promising unstored files', async () => {
+    fakeClock()
+    const stored = task(1, 'completed', { retention_state: 'stored', retention_expires_at: now + 2 })
+    const pending = task(2, 'completed', { retention_state: 'pending', retention_expires_at: now + 4 })
+    const failed = task(3, 'completed', { retention_state: 'failed', retention_expires_at: now + 10 })
+    const expired = task(4, 'completed', { retention_state: 'expired', retention_expires_at: now - 1, can_download: false })
+    const legacy = task(5, 'completed')
+    list.mockResolvedValue(page([stored, pending, failed, expired, legacy]))
+    await open()
+    expect(row(stored.id).get(selector('video-retention')).text()).toContain('Stored by this site until')
+    for (const video of [pending, failed]) expect(row(video.id).get(selector('video-retention')).text()).toBe('Not stored by this site; the original provider may expire earlier')
+    expect(row(expired.id).get(selector('video-retention')).text()).toBe('Retention period ended')
+    expect(row(expired.id).find(selector('video-download')).exists()).toBe(false)
+    expect(row(legacy.id).get(selector('video-retention')).text()).toContain('Download promptly')
+    const originalCalls = list.mock.calls.length
+    await advance(1999)
+    expect(row(stored.id).find(selector('video-download')).exists()).toBe(true)
+    await advance(1)
+    expect(row(stored.id).find(selector('video-download')).exists()).toBe(false)
+    expect(row(stored.id).get(selector('video-retention')).text()).toBe('Retention period ended')
+    expect(row(pending.id).find(selector('video-download')).exists()).toBe(true)
+    await advance(2000)
+    expect(row(pending.id).find(selector('video-download')).exists()).toBe(false)
+    await setVisible(false)
+    await advance(6000)
+    await setVisible(true)
+    expect(row(failed.id).find(selector('video-download')).exists()).toBe(false)
+    expect(row(legacy.id).find(selector('video-download')).exists()).toBe(true)
+    expect(list).toHaveBeenCalledTimes(originalCalls)
+    expect(download).not.toHaveBeenCalled()
+  })
+
+  it('uses the existing held-row tick to expire managed videos and preserves the cancellation of an in-flight download', async () => {
+    fakeClock()
+    const stored = task(1, 'completed', { retention_state: 'stored', retention_expires_at: now + 2 })
+    list.mockResolvedValue(page([stored, task(2)]))
+    await open()
+    const pending = deferred<AxiosResponse>()
+    download.mockReturnValueOnce(pending.promise)
+    await click('video-download')
+    await advance(2000)
+    expect(row(stored.id).get(selector('video-retention')).text()).toBe('Retention period ended')
+    expect(row(stored.id).find(selector('video-cancel-download')).exists()).toBe(true)
+    expect(row(stored.id).find(selector('video-download')).exists()).toBe(false)
+    expect(list).toHaveBeenCalledTimes(1)
+    const request = download.mock.calls[0][0]
+    await click('video-cancel-download')
+    pending.resolve(response(request, fixtureMP4(), 'video/mp4'))
+    await flushPromises()
+    expect(request.signal.aborted).toBe(true)
+    expect(saved).toHaveLength(0)
+  })
+
+  it('maps a server-authoritative 410 to the safe retention message and removes the download action', async () => {
+    const stored = task(1, 'completed', { retention_state: 'stored', retention_expires_at: now + 60 })
+    list.mockResolvedValue(page([stored]))
+    await open('zh')
+    download.mockImplementationOnce(config => rejected(config, 410, new Blob(['private fixture error'], { type: 'application/json' })))
+    await click('video-download')
+    expect(wrapper!.get(selector('videos-download-error')).text()).toBe('视频已超过7天保留期。')
+    expect(row(stored.id).get(selector('video-retention')).text()).toBe('已超过7天保留期')
+    expect(row(stored.id).find(selector('video-download')).exists()).toBe(false)
+    expect(wrapper!.text()).not.toContain('private fixture error')
+    expect(saved).toHaveLength(0)
+    expect(axios.post).not.toHaveBeenCalled()
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('My Videos — authenticated Blob download', () => {
   const completed = task(1, 'completed')
   async function history(items = [completed]) {
@@ -562,8 +633,8 @@ describe('My Videos — authenticated Blob download', () => {
     [416, 'Invalid download range. Start the download again.', {}],
     [502, 'The video is unavailable from the original provider. Try again later; it may no longer be retrievable if this persists.', {}],
     [503, 'The video service is temporarily unavailable. Try again later.', {}],
-    [429, 'Too many requests. Try again in 17 seconds.', { 'retry-after': '17' }],
-    [429, 'Too many requests. Please try again later.', {}],
+    [429, 'Too many requests or download connections. Try again in 17 seconds.', { 'retry-after': '17' }],
+    [429, 'Too many requests or download connections. Try again later.', {}],
     [500, 'The download did not finish. Please try again.', {}],
   ])('maps HTTP %s to its safe message without saving the error Blob or renewing the session', async (status, message, headers) => {
     await history()

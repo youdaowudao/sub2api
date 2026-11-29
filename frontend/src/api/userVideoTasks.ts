@@ -1,6 +1,7 @@
 import { apiClient } from './client'
 
 export type VideoView = 'active' | 'all'
+export type VideoRetentionState = 'legacy' | 'pending' | 'stored' | 'failed' | 'expired'
 export type VideoStage = 'local_queued' | 'local_timeout' | 'not_sent_processing' | 'confirming' | 'accepted' | 'generating' | 'completed' | 'refunded'
 export interface UserVideoTask {
   id: string
@@ -21,6 +22,8 @@ export interface UserVideoTask {
   display_stage: VideoStage
   queue_position: number | null
   can_download: boolean
+  retention_expires_at: number | null
+  retention_state: VideoRetentionState
 }
 export interface UserVideoPage {
   items: UserVideoTask[]

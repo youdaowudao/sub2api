@@ -74,6 +74,10 @@ func (t *VideoRelayTracker) Start() {
 				go func() { defer senders.Done(); t.runQueueWorker(ctx, queue) }()
 			}
 		}
+		if storageRepo, ok := t.relay.repo.(VideoRelayStorageRepository); ok && t.relay.storage != nil {
+			senders.Add(1)
+			go func() { defer senders.Done(); t.relay.runStorageWorker(ctx, storageRepo) }()
+		}
 		defer senders.Wait()
 		for ctx.Err() == nil {
 			timer := time.NewTimer(t.runRound(ctx))

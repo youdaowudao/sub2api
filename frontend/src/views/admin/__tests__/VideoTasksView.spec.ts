@@ -21,7 +21,9 @@ const refund: VideoTask = {
   model: 'site-video', upstream_model: 'provider-video', seconds: 5, resolution: '480p',
   hold_amount: 2.5, status: 'failed', billing_state: 'refunded',
   failure_reason: 'tracking_expired', upstream_task_id: '',
-  created_at: '2026-11-24T03:00:00Z', settled_at: '2026-11-24T08:00:00Z', risk: true
+  created_at: '2026-11-24T03:00:00Z', settled_at: '2026-11-24T08:00:00Z', risk: true,
+  storage_state: null, storage_due_at: null, storage_size: null, storage_attempts: 0, storage_error: null,
+  storage_versioned: false, retention_expires_at: null, storage_expired: false
 }
 
 function page(items: VideoTask[], total = items.length): PaginatedResponse<VideoTask> {
@@ -61,6 +63,41 @@ describe('VideoTasksView', () => {
     }))
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('displays safe managed storage states and reasons in the original list, without new requests', async () => {
+    const managed: VideoTask = {
+      ...refund, status: 'completed', billing_state: 'charged', risk: false, failure_reason: '',
+      storage_state: 'pending', storage_due_at: '2026-11-29T00:00:00Z', retention_expires_at: 1796000000,
+    }
+    const records: VideoTask[] = [
+      refund,
+      managed,
+      {...managed, storage_attempts: 2, storage_error: 'upload_failed'},
+      {...managed, storage_state: 'stored', storage_size: 1024, storage_attempts: 1},
+      {...managed, storage_state: 'failed', storage_due_at: null, storage_error: 'retry_exhausted'},
+      {...managed, storage_state: 'failed', storage_size: 1024, storage_error: 'cleanup_failed'},
+      {...managed, storage_state: 'stored', storage_size: 1024, storage_expired: true, storage_error: 'target_changed'},
+      {...managed, storage_state: 'stored', storage_size: 1024, storage_expired: true},
+      {...managed, storage_state: 'deleted', storage_expired: true, storage_due_at: null, storage_versioned: true}
+    ].map((row, index) => ({...row, task_id: 'video_' + index.toString(16).padStart(32, '0')})) as VideoTask[]
+    list.mockResolvedValue(page(records))
+    const view = render()
+    await flushPromises()
+    expect(view.findAll('[data-testid="video-storage-state"]').map(node => node.text())).toEqual(
+      ['legacy', 'pending', 'retry', 'stored', 'failed', 'cleanupPending', 'expiredCleanupFailed', 'expiredCleanupPending', 'deleted']
+        .map(state => 'admin.videoTasks.storage.states.' + state)
+    )
+    const rows = view.findAll('tbody tr')
+    expect(rows[3].text()).toContain('admin.videoTasks.storage.expiresAt')
+    expect(rows[3].text()).toContain('admin.videoTasks.storage.size 1 KB')
+    expect(rows[3].text()).toContain('admin.videoTasks.storage.attempts 1')
+    expect(rows[2].text()).toContain('admin.videoTasks.storage.reasons.upload_failed')
+    expect(rows[5].text()).toContain('admin.videoTasks.storage.reasons.cleanup_failed')
+    expect(rows[6].text()).toContain('admin.videoTasks.storage.reasons.target_changed')
+    expect(rows[8].text()).toContain('admin.videoTasks.storage.versioned')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+  })
 
   it('distinguishes zero, negative profit and unknown; hides both columns in simple mode', async()=>{
     list.mockResolvedValue(page([

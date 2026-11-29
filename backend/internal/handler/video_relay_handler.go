@@ -155,11 +155,16 @@ func (h *VideoRelayHandler) Download(c *gin.Context) {
 		h.writeError(c, failure)
 		return
 	}
-	writeVideoRelayDownload(c, download)
+	if failure := writeVideoRelayDownload(c, download); failure != nil {
+		h.writeError(c, failure)
+	}
 }
 
-func writeVideoRelayDownload(c *gin.Context, download *service.VideoRelayDownload) {
+func writeVideoRelayDownload(c *gin.Context, download *service.VideoRelayDownload) *service.VideoRelayError {
 	defer download.Close()
+	if download.RetentionExpired() {
+		return service.VideoRelayRetentionError()
+	}
 	c.Header("Content-Type", "video/mp4")
 	c.Header("Accept-Ranges", "bytes")
 	c.Header("Content-Disposition", `attachment; filename="`+download.TaskID+`.mp4"`)
@@ -169,6 +174,13 @@ func writeVideoRelayDownload(c *gin.Context, download *service.VideoRelayDownloa
 	}
 	if download.Length >= 0 {
 		c.Header("Content-Length", strconv.FormatInt(download.Length, 10))
+	}
+	if download.RetentionExpired() {
+		// Do not leave video response headers on the error response.
+		for _, name := range []string{"Content-Type", "Accept-Ranges", "Content-Disposition", "Cache-Control", "Content-Range", "Content-Length"} {
+			c.Writer.Header().Del(name)
+		}
+		return service.VideoRelayRetentionError()
 	}
 	c.Status(download.Status)
 	c.Writer.WriteHeaderNow()
@@ -181,6 +193,7 @@ func writeVideoRelayDownload(c *gin.Context, download *service.VideoRelayDownloa
 	if err != nil && c.Request.Context().Err() == nil {
 		middleware2.AbortHTTPResponse(c)
 	}
+	return nil
 }
 
 func (h *VideoRelayHandler) writeError(c *gin.Context, failure *service.VideoRelayError) {

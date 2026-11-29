@@ -6,6 +6,7 @@ import BackupView from '../BackupView.vue'
 const {
   getS3Config,
   getImageStorageConfig,
+  updateImageStorageConfig,
   getSchedule,
   updateSchedule,
   deleteBackup,
@@ -14,6 +15,7 @@ const {
 } = vi.hoisted(() => ({
   getS3Config: vi.fn(),
   getImageStorageConfig: vi.fn(),
+  updateImageStorageConfig: vi.fn(),
   getSchedule: vi.fn(),
   updateSchedule: vi.fn(),
   deleteBackup: vi.fn(),
@@ -28,7 +30,7 @@ vi.mock('@/api', () => ({
       updateS3Config: vi.fn(),
       testS3Connection: vi.fn(),
       getImageStorageConfig,
-      updateImageStorageConfig: vi.fn(),
+      updateImageStorageConfig,
       testImageStorageConnection: vi.fn(),
       getSchedule,
       updateSchedule,
@@ -93,7 +95,8 @@ function mountBackupView() {
 describe('admin BackupView', () => {
   beforeEach(() => {
     getS3Config.mockResolvedValue({})
-    getImageStorageConfig.mockResolvedValue({ config: {}, secret_configured: false })
+    getImageStorageConfig.mockReset().mockResolvedValue({ config: {}, secret_configured: false })
+    updateImageStorageConfig.mockReset().mockResolvedValue({})
     getSchedule.mockResolvedValue({ enabled: false, cron_expr: '', retain_days: 14, retain_count: 10 })
     updateSchedule.mockReset().mockResolvedValue({})
     deleteBackup.mockReset().mockResolvedValue(undefined)
@@ -106,6 +109,34 @@ describe('admin BackupView', () => {
     wrappers.splice(0).forEach(wrapper => wrapper.unmount())
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+  })
+
+  it('keeps video and image switches independent, defaults legacy settings off, and saves then reloads the original config', async () => {
+    const config = { enabled: false, reuse_backup_s3: false, bucket: 'fixture-bucket', prefix: 'media/',
+      region: 'auto', endpoint: 'https://objects.example.invalid', access_key_id: 'fixture-id',
+      public_base_url: 'https://images.example.invalid', presign_expiry_hours: 24, force_path_style: false }
+    getImageStorageConfig.mockResolvedValueOnce({ config, secret_configured: true })
+      .mockResolvedValueOnce({ config: { ...config, video_storage_enabled: true }, secret_configured: true })
+    const view = mountBackupView()
+    await flushPromises()
+    const image = view.get<HTMLInputElement>('[data-testid="image-storage-enabled"]')
+    const video = view.get<HTMLInputElement>('[data-testid="video-storage-enabled"]')
+    expect(image.element.checked).toBe(false)
+    expect(video.element.checked).toBe(false)
+    expect(view.get('[data-testid="video-storage-description"]').text()).toContain('admin.backup.imageStorage.videoDescription')
+    expect(view.get('[data-testid="video-storage-public-warning"]').text()).toContain('admin.backup.imageStorage.videoPublicWarning')
+    await video.setValue(true)
+    expect(image.element.checked).toBe(false)
+    await view.get('[data-testid="media-storage-save"]').trigger('click')
+    await flushPromises()
+    expect(updateImageStorageConfig).toHaveBeenCalledWith(expect.objectContaining({ ...config, video_storage_enabled: true, secret_access_key: '' }))
+    expect(getImageStorageConfig).toHaveBeenCalledTimes(2)
+    expect(image.element.checked).toBe(false)
+    expect(video.element.checked).toBe(true)
+    await image.setValue(true)
+    await video.setValue(false)
+    expect(image.element.checked).toBe(true)
+    expect(video.element.checked).toBe(false)
   })
 
   it.each(['backup', 'restore'])('does not resume %s polling after navigation during initial loading', async (operation) => {

@@ -137,8 +137,8 @@ func videoRelayAmount(task *service.VideoRelayTask) *service.BatchImageBalanceHo
 }
 
 func (r *videoRelayRepository) Get(ctx context.Context, taskID string, userID, apiKeyID int64) (*service.VideoRelayTask, error) {
-	return scanVideoRelayTask(r.db.QueryRowContext(ctx, `SELECT `+videoRelayColumns+
-		` FROM video_relay_tasks WHERE task_id=$1 AND user_id=$2 AND api_key_id=$3`, taskID, userID, apiKeyID))
+	return scanVideoRelayStorageTask(r.db.QueryRowContext(ctx, `SELECT `+videoRelayColumns+videoRelayStorageColumns+
+		`,clock_timestamp() FROM video_relay_tasks WHERE task_id=$1 AND user_id=$2 AND api_key_id=$3`, taskID, userID, apiKeyID), false)
 }
 
 // This is the original management list risk predicate. It also gates the
@@ -602,11 +602,20 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 		}
 		result.NewBalance = hold.NewBalance
 	}
+	// Only the actual charged transition may attach the storage binding.
+	var storageKey, storageTarget any
+	if billingState == service.VideoRelayCharged && change.StorageBinding != nil {
+		storageKey, storageTarget = change.StorageBinding.Key, change.StorageBinding.Target
+	}
 	finished, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		WITH settled AS MATERIALIZED (SELECT clock_timestamp() AS at)
 		UPDATE video_relay_tasks
 		SET status=$2, billing_state=$3, progress=$4, failure_reason=$5, error_message=$6, queued_payload=NULL,
 			settled_at=(SELECT at FROM settled), updated_at=(SELECT at FROM settled),
+			storage_state=CASE WHEN $8::text IS NOT NULL THEN 'pending' END,
+			storage_key=$8, storage_target=$9,
+			storage_due_at=CASE WHEN $8::text IS NOT NULL THEN (SELECT at FROM settled) END,
+			storage_attempts=0,
 			next_check_at=CASE
 				WHEN $7::timestamptz IS NULL THEN next_check_at
 				WHEN $3='refunded' AND sent_at IS NOT NULL AND NOT `+videoRelayTrustedTaskIDSQL+`
@@ -615,7 +624,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 				ELSE NULL
 			END
 		WHERE task_id=$1 AND ($7::timestamptz IS NULL OR (next_check_at=$7 AND next_check_at>clock_timestamp()))
-		RETURNING `+videoRelayColumns, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease))
+		RETURNING `+videoRelayColumns, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease, storageKey, storageTarget))
 	if errors.Is(err, service.ErrVideoRelayNotFound) && task.TrackingLease != nil {
 		return current, nil, service.ErrVideoRelayLeaseLost
 	}

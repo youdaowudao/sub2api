@@ -43,6 +43,41 @@ export default {
     columnSettings: '列设置',
     deleted: '（已删除）',
     deletedAccount: '已删除账号',
+    storage: {
+      states: {
+        legacy: '未纳入',
+        pending: '待转存',
+        retry: '待重试',
+        stored: '已转存',
+        failed: '转存失败',
+        cleanupPending: '失败待清理',
+        expiredPending: '已过期（待结束转存）',
+        expiredCleanupPending: '已过期（待清理）',
+        expiredCleanupFailed: '已过期（清理失败或待处理）',
+        deleted: '已清理'
+      },
+      expiresAt: '期限：{time}',
+      size: '对象大小：{size}',
+      attempts: '转存领取次数：{count}',
+      versioned: '检测到版本化存储，不满足保留配置要求',
+      unknownReason: '存储状态需核实',
+      reasons: {
+        config_unavailable: '配置不可用',
+        target_changed: '原存储目标变化',
+        disabled: '转存已关闭',
+        route_unavailable: '原线路不可用',
+        slot_busy: '线路繁忙',
+        media_invalid: '成片不完整或格式不符',
+        too_large: '超出转存大小限制',
+        local_io: '临时文件读写失败',
+        head_failed: '核对已存对象失败',
+        upload_failed: '保存失败',
+        object_conflict: '对象归属无法确认、需处理',
+        retry_exhausted: '转存窗口或次数已尽',
+        cleanup_failed: '清理失败、待重试',
+        version_unknown: '未知版本待处理'
+      }
+    },
     columns: {
       task_id: '任务号',
       user_id: '用户',
@@ -60,7 +95,8 @@ export default {
       failure_reason: '原因',
       upstream_task_id: '上游任务号',
       created_at: '创建时间',
-      settled_at: '结算时间'
+      settled_at: '结算时间',
+      storage_state: '转存与期限'
     },
     statuses: {
       processing: '进行中',

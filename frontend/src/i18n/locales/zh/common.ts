@@ -209,6 +209,9 @@ export default {
     "download": "下载",
     "cancelDownload": "取消下载",
     "retention": "成片暂由原线路保存，请尽快下载；过期可能无法取回。",
+    "retentionStored": "本站已保存，保留至 {time}",
+    "retentionUnstored": "尚未保存到本站，暂从原线路取片，可能提前失效",
+    "retentionExpired": "已超过7天保留期",
     "previous": "上一页",
     "next": "下一页",
     "stages": {
@@ -229,11 +232,12 @@ export default {
     "downloadErrors": {
       "404": "找不到这个视频任务。",
       "409": "当前任务状态不允许下载，请查看任务状态。",
+      "410": "视频已超过7天保留期。",
       "416": "下载范围无效，请重新下载。",
       "502": "原线路或上游无法提供成片，请稍后再试；持续失败时可能已无法取回。",
       "503": "视频服务暂不可用，请稍后再试。",
-      "rateLimited": "请求过于频繁，请稍后重试。",
-      "retryAfter": "请求过于频繁，请在 {seconds} 秒后重试。",
+      "rateLimited": "请求或下载连接过多，请稍后重试。",
+      "retryAfter": "请求或下载连接过多，请在 {seconds} 秒后重试。",
       "other": "本次下载未完成，请重新尝试。"
     }
   },

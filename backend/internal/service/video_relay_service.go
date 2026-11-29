@@ -34,10 +34,13 @@ const relayRulePriceMissingMessage = "No price is configured for this resolution
 const VideoResolutionPriceMissingMessage = "This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。"
 
 type VideoRelayService struct {
-	repo      VideoRelayRepository
-	gateway   *OpenAIGatewayService
-	keys      *APIKeyService
-	queueWake chan struct{}
+	repo             VideoRelayRepository
+	gateway          *OpenAIGatewayService
+	keys             *APIKeyService
+	queueWake        chan struct{}
+	storage          *ImageStorageSettingService
+	storageWake      chan struct{}
+	storageDownloads videoStorageDownloadLimiter
 }
 
 func VideoRelayFailureMessage(reason string) string {
@@ -59,6 +62,15 @@ func VideoRelayFailureMessage(reason string) string {
 
 func NewVideoRelayService(repo VideoRelayRepository, gateway *OpenAIGatewayService, keys *APIKeyService) *VideoRelayService {
 	return &VideoRelayService{repo: repo, gateway: gateway, keys: keys, queueWake: make(chan struct{}, 2)}
+}
+
+// ProvideVideoRelayService keeps the original constructor available to
+// fixtures and non-storage callers, and attaches storage only in production.
+func ProvideVideoRelayService(repo VideoRelayRepository, gateway *OpenAIGatewayService, keys *APIKeyService, storage *ImageStorageSettingService) *VideoRelayService {
+	s := NewVideoRelayService(repo, gateway, keys)
+	s.storage = storage
+	s.storageWake = make(chan struct{}, 1)
+	return s
 }
 
 func (s *VideoRelayService) CheckSubmitMode(key *APIKey) *VideoRelayError {
@@ -774,6 +786,7 @@ func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task 
 	}
 	var params *postUsageBillingParams
 	if change.Completed {
+		change.StorageBinding = s.storageBinding()
 		change.BuildBilling = func(sources *VideoRelayBillingSources) UsageBillingCommand {
 			params = s.videoRelayBillingParams(task, sources)
 			return *buildUsageBillingCommand(task.UsageRequestID(), nil, params)
@@ -788,6 +801,12 @@ func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task 
 		s.wakeQueue()
 	}
 	charged := updated.BillingState == VideoRelayCharged
+	if charged && change.StorageBinding != nil {
+		select {
+		case s.storageWake <- struct{}{}:
+		default:
+		}
+	}
 	s.invalidateFunds(cleanup, task, charged)
 	if charged && params != nil && VideoRelayTrackingCanceled(cleanup) == nil {
 		s.finishCharge(cleanup, params, result)

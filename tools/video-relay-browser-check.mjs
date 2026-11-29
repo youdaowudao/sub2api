@@ -24,12 +24,20 @@ let account = { id: 21, name: 'Video provider account', platform: 'openai', type
 function accountDetail() {return {...account, groups:[group], video_pricing_comparison:[quote()]}}
 const warning = {account_id:21,account_name:account.name,group_id:11,group_name:group.name,model:'video-public',resolution:'1440p',min_seconds:5,max_seconds:5,selling_amount:0.7,cost_amount:0.6,selling_unit:'per_item',cost_unit:'per_item',reason:'below_threshold'}
 const task = {task_id:'video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',user_id:2,user_email:'buyer@example.invalid',user_name:'Buyer',group_id:11,group_name:group.name,account_id:21,account_name:account.name,account_deleted:false,model:'video-public',upstream_model:'provider-video',seconds:5,resolution:'1440p',hold_amount:0.7,status:'completed',billing_state:'charged',upstream_task_id:'fixture-task',failure_reason:'',risk:false,created_at:time,settled_at:time}
-const tasks = [{...task,upstream_cost:0.8,profit:-0.1},{...task,task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',upstream_cost:0,profit:0.7},{...task,task_id:'video_cccccccccccccccccccccccccccccccc',status:'failed',billing_state:'refunded',upstream_cost:0.6,failure_reason:'upstream_failed'}]
-tasks.push({...task,task_id:'video_dddddddddddddddddddddddddddddddd'})
+const retentionEnd=Date.parse(time)/1000+168*3600
+const storageLegacy={storage_state:null,storage_due_at:null,storage_size:null,storage_attempts:0,storage_error:null,storage_versioned:false,storage_expired:false,retention_expires_at:null}
+Object.assign(task,storageLegacy)
+const tasks = [
+  {...task,upstream_cost:0.8,profit:-0.1,storage_state:'stored',storage_due_at:time,storage_size:1048576,storage_attempts:1,retention_expires_at:retentionEnd},
+  {...task,task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',upstream_cost:0,profit:0.7,storage_state:'failed',storage_due_at:time,storage_error:'cleanup_failed',storage_size:1048576,storage_attempts:5,retention_expires_at:retentionEnd},
+  {...task,task_id:'video_cccccccccccccccccccccccccccccccc',status:'failed',billing_state:'refunded',upstream_cost:0.6,failure_reason:'upstream_failed'},
+]
+tasks.push({...task,task_id:'video_dddddddddddddddddddddddddddddddd',storage_state:'stored',storage_due_at:time,storage_expired:true,storage_error:'target_changed',storage_size:1048576,storage_attempts:1,storage_versioned:true,retention_expires_at:retentionEnd})
 const chargePositiveID='video_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
 const chargeZeroID='video_ffffffffffffffffffffffffffffffff'
 tasks.push({...task,task_id:chargePositiveID,status:'failed',billing_state:'refunded',failure_reason:'tracking_expired',risk:true,upstream_cost:0.6})
 tasks.push({...task,task_id:chargeZeroID,status:'failed',billing_state:'refunded',failure_reason:'upstream_rejected',risk:true})
+tasks.push({...task,task_id:'video_11111111111111111111111111111111',storage_state:'failed',storage_error:'upload_failed',storage_attempts:5,retention_expires_at:retentionEnd})
 const maximumQuota='9223372036854775807'
 const positiveEvidence={checked_at:time,quota:maximumQuota,quota_per_unit:'1',amount:maximumQuota,ratio_checked_at:time,display_type:'USD'}
 const zeroEvidence={checked_at:time,quota:'0'}
@@ -56,10 +64,15 @@ const videoRows = Array.from({length:21},(_,index)=>{
     api_key_name:index===0?longKeyName:index===2?'':'Fixture video Key',
     api_key_deleted:index===0||index===2,billing_state:billing,
     amount:index===0?'999999999999.99999999':[3,7,8].includes(index)?'0.00000000':'0.70000000',
-    display_stage:stage,queue_position:stage==='local_queued'?7:null,can_download:billing==='charged'
+    display_stage:stage,queue_position:stage==='local_queued'?7:null,can_download:billing==='charged'&&index!==10,
+    retention_state:({6:'stored',8:'failed',9:'pending',10:'expired'})[index]??'legacy',
+    retention_expires_at:[6,8,9].includes(index)?snapshotTime+86400:index===10?snapshotTime-60:null
   }
 })
 const videoListCalls=[],videoDownloadCalls=[],fixtureKeyCalls=[],fixtureMeCalls=[]
+let storageConfig={enabled:false,video_storage_enabled:false,reuse_backup_s3:false,bucket:'fixture-bucket',prefix:'media/',public_base_url:'https://images.example.invalid',presign_expiry_hours:24,max_download_bytes:33554432,endpoint:'https://objects.example.invalid',region:'auto',access_key_id:'fixture-id',force_path_style:false}
+let storageSaves=0,storageReads=0
+
 let fixtureMeGate
 // Synthetic binary response only; playable media validation belongs to the
 // backend's isolated integration fixture. Chrome must save these exact bytes.
@@ -67,7 +80,9 @@ const videoBytes=Buffer.from('00000018667479706d703432000000006d70343269736f6d',
 const geminiGroup={...group,id:31,name:'Fixture Gemini group',platform:'gemini',allow_batch_image_generation:true}
 const geminiKey={id:81,key:'fixture-only-placeholder',name:'Fixture Gemini Key',group_id:geminiGroup.id,group:geminiGroup,status:'active',ip_whitelist:[],ip_blacklist:[],last_used_at:null,last_used_ip:null,quota:0,quota_used:0,expires_at:null,created_at:time,updated_at:time,current_concurrency:0,rate_limit_5h:0,rate_limit_1d:0,rate_limit_7d:0,usage_5h:0,usage_1d:0,usage_7d:0}
 
-const taskExpected=tasks.map(row=>({id:row.task_id,cost:row.upstream_cost==null?'—':'$'+row.upstream_cost.toFixed(8),profit:row.profit==null?'—':'$'+row.profit.toFixed(8)}))
+const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cost==null?'—':'$'+row.upstream_cost.toFixed(8),profit:row.profit==null?'—':'$'+row.profit.toFixed(8),
+  storage:({0:'Stored',1:'Cleanup pending',3:'Expired: cleanup failed or needs attention',6:'Storage failed'})[index]??'Not managed',
+  reason:({1:'Cleanup failed',3:'Storage target changed',6:'Upload failed'})[index]??null,versioned:row.storage_versioned}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
 const changes = []
 const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.json':'application/json'}
@@ -109,6 +124,11 @@ const server = createServer(async(req,res)=>{
         assert(req.headers.authorization==='Bearer '+fixtureSession&&req.headers['x-user-ui-request']==='1'&&!req.headers.range,'unexpected web download headers')
         assert(videoRows.some(row=>row.id===id&&row.can_download),'unexpected download request')
         videoDownloadCalls.push(id)
+        if(id===videoRows[9].id){
+          res.statusCode=410
+          res.setHeader('content-type','application/json')
+          res.end(JSON.stringify({code:410,message:'The video has exceeded its 7-day retention period. 视频已超过7天保留期。'}));return
+        }
         res.setHeader('content-type','video/mp4')
         res.setHeader('content-disposition',`attachment; filename="${id}.mp4"`)
         res.setHeader('cache-control','private,no-store')
@@ -123,6 +143,21 @@ const server = createServer(async(req,res)=>{
       else if(path==='/api/v1/admin/groups/all')data=[{...group,video_pricing_comparison:quote()}]
       else if(path==='/api/v1/admin/groups')data=page([group])
       else if(path==='/api/v1/admin/groups/11')data=group
+      else if(path==='/api/v1/admin/backups/image-storage'&&req.method==='GET'){
+        storageReads++
+        data={config:storageConfig,secret_configured:true}
+      }else if(path==='/api/v1/admin/backups/image-storage'&&req.method==='PUT'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw)
+        assert(input.enabled===false&&input.bucket===storageConfig.bucket&&input.access_key_id===storageConfig.access_key_id&&input.secret_access_key==='','storage save changed original image or credentials fields')
+        assert(typeof input.video_storage_enabled==='boolean','video switch missing')
+        storageSaves++
+        storageConfig={...storageConfig,video_storage_enabled:input.video_storage_enabled}
+        data=storageConfig
+      }else if(path==='/api/v1/admin/backups/s3-config')data={}
+      else if(path==='/api/v1/admin/backups/schedule')data={enabled:false,retain_days:14,retain_count:10,cron_expr:'0 2 * * *'}
+      else if(path==='/api/v1/admin/backups')data=page([])
+      else if(path==='/api/v1/admin/payment/providers')data=[]
       else if(path==='/api/v1/admin/video-tasks'){
         taskListCalls++
         data=page(tasks.filter(row=>requestURL.searchParams.get('risk_only')!=='true'||row.risk))
@@ -235,12 +270,14 @@ try {
             const charge=row?.querySelector('[data-testid="upstream-charge-quota"]')
             const amount=row?.querySelector('[data-testid="upstream-charge-amount"]')
             const checkButton=row?.querySelector('[data-testid="check-upstream-charge"]')
+            const storage=row?.querySelector('[data-testid="video-task-storage"]')
+            if(!storage||storage.querySelector('[data-testid="video-storage-state"]')?.textContent.trim()!==expected.storage||expected.reason&&storage.querySelector('[data-testid="video-storage-reason"]')?.textContent.trim()!==expected.reason||!!storage.querySelector('[data-testid="video-storage-versioned"]')!==expected.versioned)amounts.push(expected.id+": storage")
             if(expected.id===${JSON.stringify(chargePositiveID)}&&(!charge?.textContent.includes(${JSON.stringify(maximumQuota)})||!amount?.textContent.includes(${JSON.stringify(maximumQuota)})||!checkButton))amounts.push(expected.id+": exact verified consumption")
             if(expected.id===${JSON.stringify(chargeZeroID)}&&(!charge?.textContent.includes("No upstream charge in the verified record")||!checkButton||amount))amounts.push(expected.id+": zero evidence")
             if(row&&!${expectedDesktop}){
               const card=row.getBoundingClientRect()
               if(card.left<r.left-2||card.right>r.right+2||row.scrollWidth>row.clientWidth+2)outside.push(expected.id+": card")
-              for(const cell of [cost,profit,charge,amount,checkButton]){
+              for(const cell of [cost,profit,charge,amount,checkButton,storage]){
                 if(!cell)continue
                 const rect=cell.getBoundingClientRect()
                 if(rect.left<card.left-2||rect.right>card.right+2)outside.push(expected.id+": amount")
@@ -366,6 +403,45 @@ try {
   assert(positiveChecks===4&&zeroChecks===1,'language reload must not trigger checks')
   console.log('PASS upstream charge check Chinese locale: exact quota, amount, zero, button, gross note and page overflow check')
 
+  // The existing task table checks above also cover the managed states in
+  // both desktop rows and mobile cards. Confirm original storage settings
+  // save/reload using the real Backup tab and the isolated HTTP fixture.
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  await evaluate('localStorage.setItem("admin_guide_1_admin_v4_interactive","true")')
+  await navigate('/admin/settings','#settings-tab-backup')
+  const storageCard='[data-testid="media-storage-settings"]'
+  const storageTest=name=>storageCard+' [data-testid="'+name+'"]'
+  await click('#settings-tab-backup')
+  await until(()=>evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(storageCard)});return root?.getClientRects().length&&root.querySelector('input[data-testid="image-storage-public-url"]')?.value==="https://images.example.invalid"})()`),'media storage settings did not load')
+  assert(await rowText(storageCard,'图片与视频对象存储'),'Chinese media storage title missing')
+  for(const label of ['保存视频成片 7 天','私有、非版本化且无保留锁','生命周期过期兜底','测试连接不能证明','重载全部实例'])assert(await rowText(storageCard,label),'media storage operating condition missing '+label)
+  assert(await evaluate(`!!document.querySelector(${JSON.stringify(storageTest('video-storage-public-warning'))})`),'public image URL warning missing')
+  async function requireStorageLayout(width){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:880,deviceScaleFactor:1,mobile:false})
+    await sleep(400)
+    const layout=await evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(storageCard)}),r=root.getBoundingClientRect();return {width:innerWidth,doc:document.documentElement.scrollWidth,outside:[...root.querySelectorAll("input,button,label,p")].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect()).filter(v=>v.width>0&&(v.left<r.left-2||v.right>r.right+2)).length}})()`)
+    assert(layout.width===width&&layout.doc<=width+2&&layout.outside===0,'media storage layout '+JSON.stringify(layout))
+  }
+  async function saveVideoSwitch(expected){
+    const beforeReads=storageReads,beforeSaves=storageSaves
+    await pointerClick(storageTest('video-storage-enabled'))
+    assert(await evaluate(`document.querySelector(${JSON.stringify(storageTest('image-storage-enabled'))}).checked===false`),'video switch changed image setting')
+    await pointerClick(storageTest('media-storage-save'))
+    await until(()=>storageSaves===beforeSaves+1&&storageReads===beforeReads+1,'storage save and reload did not use original API')
+    await until(()=>evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-enabled'))}).checked===${expected}&&!document.querySelector(${JSON.stringify(storageTest('media-storage-save'))}).disabled`),'storage switch persistence not displayed')
+    assert(storageConfig.video_storage_enabled===expected,'storage switch was not persisted')
+  }
+  await requireStorageLayout(1440)
+  await saveVideoSwitch(true)
+  await send('Page.reload')
+  await until(()=>evaluate('!!document.querySelector("#settings-tab-backup")'),'settings route did not reopen')
+  await click('#settings-tab-backup')
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-enabled'))})?.checked===true`),'saved storage switch was not restored')
+  await requireStorageLayout(320)
+  await saveVideoSwitch(false)
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  console.log('PASS image and video object storage: independent switch, private-prefix warning, original save/reopen, desktop and narrow layout')
+
   // The old admin matrix and its Chinese checks above remain independent.
   const videoPage='[data-testid="my-videos-page"]'
   const videoData='[data-testid="my-videos-data"]'
@@ -373,8 +449,8 @@ try {
   const videoRow=row=>`${videoData} [data-row-id="${row.id}"]`
   const videoRowTest=(row,name)=>`${videoRow(row)} [data-testid="${name}"]`
   const words={
-    en:{stage:['Queued locally','Queue timed out, refund pending','Not sent, processing','Confirming submission','Accepted, waiting to generate','Generating','Completed','Failed, refunded'],billing:{held:'Frozen',charged:'Charged',refunded:'Refunded'},deleted:' (Deleted)',missing:id=>`Original Key #${id} (deleted or unavailable)`,queue:'Local queue position: 7',elapsed:'Elapsed: ',duration:'Total elapsed: 0:00:37',progress:p=>`Progress: ${p}%`,download:'Download',retention:'Download promptly; the video may become unavailable after the provider’s retention period.'},
-    zh:{stage:['本站排队中','排队已超时，等待退款确认','未发出，正在处理','提交待确认','已受理，等待生成','生成中','已完成','已失败，已退回'],billing:{held:'冻结',charged:'实扣',refunded:'已退回'},deleted:' (已删除)',missing:id=>`原 Key #${id}（已删除或不可用）`,queue:'本站等待第 7 位',elapsed:'已用时间：',duration:'总耗时：0:00:37',progress:p=>`进度：${p}%`,download:'下载',retention:'成片暂由原线路保存，请尽快下载；过期可能无法取回。'}
+    en:{stage:['Queued locally','Queue timed out, refund pending','Not sent, processing','Confirming submission','Accepted, waiting to generate','Generating','Completed','Failed, refunded'],billing:{held:'Frozen',charged:'Charged',refunded:'Refunded'},deleted:' (Deleted)',missing:id=>`Original Key #${id} (deleted or unavailable)`,queue:'Local queue position: 7',elapsed:'Elapsed: ',duration:'Total elapsed: 0:00:37',progress:p=>`Progress: ${p}%`,download:'Download',retention:'Download promptly; the video may become unavailable after the provider’s retention period.',stored:'Stored by this site until',unstored:'Not stored by this site; the original provider may expire earlier',expired:'Retention period ended'},
+    zh:{stage:['本站排队中','排队已超时，等待退款确认','未发出，正在处理','提交待确认','已受理，等待生成','生成中','已完成','已失败，已退回'],billing:{held:'冻结',charged:'实扣',refunded:'已退回'},deleted:' (已删除)',missing:id=>`原 Key #${id}（已删除或不可用）`,queue:'本站等待第 7 位',elapsed:'已用时间：',duration:'总耗时：0:00:37',progress:p=>`进度：${p}%`,download:'下载',retention:'成片暂由原线路保存，请尽快下载；过期可能无法取回。',stored:'本站已保存，保留至',unstored:'尚未保存到本站，暂从原线路取片，可能提前失效',expired:'已超过7天保留期'}
   }
   async function waitVideoRows(rows){
     await until(()=>evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(videoData)});return !!root&&JSON.stringify([...root.querySelectorAll('[data-row-id]')].map(row=>row.getAttribute('data-row-id')))===${JSON.stringify(JSON.stringify(rows.map(row=>row.id)))}&&!document.querySelector(${JSON.stringify(videoTest('videos-refresh'))})?.disabled})()`),'unexpected video page rows or loading state')
@@ -403,7 +479,7 @@ try {
   }
   async function videoLayout(rows,locale,width){
     const lang=words[locale],desktop=width>=768
-    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:lang.billing[row.billing_state]+' $'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null}))
+    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:lang.billing[row.billing_state]+' $'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null,retention:row.retention_state==='stored'?lang.stored:row.retention_state==='expired'?lang.expired:['pending','failed'].includes(row.retention_state)?lang.unstored:row.can_download?lang.retention:null}))
     return evaluate(`(()=>{
       const root=document.querySelector(${JSON.stringify(videoPage)})
       const data=document.querySelector(${JSON.stringify(videoData)})
@@ -427,7 +503,8 @@ try {
         }
         const elapsed=text(cell('video-elapsed'))
         if(!elapsed||(row.held?!elapsed.startsWith(row.elapsed):elapsed!==row.elapsed)||!card.textContent.includes(row.progress)||!card.textContent.includes('5s · 1440p')||!card.textContent.includes('video-public'))failures.push(row.id+': timing / progress / model')
-        if(card.textContent.includes(${JSON.stringify(lang.retention)})!==!!row.download)failures.push(row.id+': retention notice')
+        const retention=text(cell('video-retention'))
+        if(row.retention===null?retention!==null:!retention?.startsWith(row.retention))failures.push(row.id+': retention notice')
         if(desktop){
           // A desktop table may scroll inside its own wrapper, but its text
           // and controls must not spill into adjacent table cells.
@@ -536,6 +613,24 @@ try {
   await requireVideoLayout(firstVideoPage,'zh',256,'Chinese minimum-width video history')
   assert(videoDownloadCalls.length===2,'video history must not download automatically')
   console.log('PASS real My Videos route: all stages and exact billing in English / Chinese, valid long IDs and Key names, real cursor paging, desktop and mobile Blob downloads; matrix '+userMatrices+'/38')
+  const pendingVideo=videoRows[9]
+  await pointerClick(videoRowTest(pendingVideo,'video-download'))
+  await until(()=>rowText(videoTest('videos-download-error'),'视频已超过7天保留期。'),'authoritative 410 safe message missing')
+  assert(!(await evaluate('!!document.querySelector('+JSON.stringify(videoRowTest(pendingVideo,'video-download'))+')')),'410 did not disable the expired video')
+  assert(await rowText(videoRowTest(pendingVideo,'video-retention'),'已超过7天保留期'),'410 expiry row state missing')
+  // Limit the fixture to completed-only rows via its existing exact task
+  // filter. A near deadline must expire locally without making another GET.
+  const expiring=videoRows[8]
+  expiring.retention_state='stored';expiring.retention_expires_at=snapshotTime+2
+  await setInput(videoTest('videos-task-id'),expiring.id)
+  await pointerClick(videoTest('videos-filter'))
+  await waitVideoRows([expiring])
+  const expiryLists=videoListCalls.length
+  await until(()=>rowText(videoRowTest(expiring,'video-retention'),'已超过7天保留期'),'local deadline did not expire')
+  assert(!(await evaluate('!!document.querySelector('+JSON.stringify(videoRowTest(expiring,'video-download'))+')')),'expired local download still visible')
+  assert(videoListCalls.length===expiryLists&&videoDownloadCalls.length===3,'local expiry made an unexpected network request')
+  console.log('PASS video retention: stored download, pending/failed and expired states, authoritative 410, local completed-only expiry without refresh')
+
 
   // Representatives only, not a second viewport matrix. These are real
   // SPA navigation checks in the isolated fixture, NOT server-side JWT or

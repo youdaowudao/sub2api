@@ -233,7 +233,10 @@ const videoRelayAdminProjectionSQL = `
 			CASE WHEN failure_reason IN ('not_sent','upstream_rejected','upstream_failed','unconfirmed_unresolvable',
 				'tracking_expired','account_deleted','api_key_deleted','user_deleted') THEN failure_reason ELSE '' END AS failure_reason,
 			CASE WHEN ` + videoRelayTrustedTaskIDSQL + ` THEN upstream_task_id ELSE '' END AS upstream_task_id,
-			created_at,settled_at,
+			created_at,settled_at,storage_state,storage_due_at,storage_size,storage_attempts,storage_error,
+			COALESCE(storage_version<>'',false) AS storage_versioned,
+			CASE WHEN storage_state IS NOT NULL AND settled_at IS NOT NULL THEN floor(EXTRACT(EPOCH FROM settled_at+interval '168 hours'))::bigint END AS retention_expires_at,
+			COALESCE(storage_state IS NOT NULL AND settled_at+interval '168 hours'<=now(),false) AS storage_expired,
 			` + videoRelayRefundRiskSQL + ` AS original_risk,
 			CASE WHEN NOT $5 AND ` + videoRelayRefundRiskSQL + ` AND ` + videoRelayChargeEvidenceCompatibleSQL + `
 				THEN upstream_charge_check ELSE NULL END AS charge_check
@@ -253,7 +256,8 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 			CASE WHEN p.billing_state='charged' AND p.upstream_cost IS NOT NULL
 			THEN p.hold_amount-p.upstream_cost ELSE NULL END,
 			COALESCE(u.email,''),COALESCE(u.username,''),COALESCE(a.name,''),
-			COALESCE(a.deleted_at IS NOT NULL,false),COALESCE(g.name,'')
+			COALESCE(a.deleted_at IS NOT NULL,false),COALESCE(g.name,''),
+			p.storage_state,p.storage_due_at,p.storage_size,p.storage_attempts,p.storage_error,p.storage_versioned,p.retention_expires_at,p.storage_expired
 		FROM (SELECT p.* FROM projected p`+videoRelayAdminFilterSQL+`
 			ORDER BY p.created_at DESC,p.task_id DESC LIMIT $6 OFFSET $7) p
 		LEFT JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
@@ -270,7 +274,8 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 		var chargeCheck []byte
 		err := rows.Scan(&item.TaskID, &item.UserID, &item.GroupID, &item.AccountID, &item.Model, &item.UpstreamModel,
 			&item.Seconds, &item.Resolution, &item.HoldAmount, &item.UpstreamCost, &item.Status, &item.BillingState, &item.FailureReason,
-			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &chargeCheck, &item.Profit, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName)
+			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &chargeCheck, &item.Profit, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName,
+			&item.StorageState, &item.StorageDueAt, &item.StorageSize, &item.StorageAttempts, &item.StorageError, &item.StorageVersioned, &item.RetentionExpiresAt, &item.StorageExpired)
 		if err != nil {
 			return nil, 0, err
 		}
