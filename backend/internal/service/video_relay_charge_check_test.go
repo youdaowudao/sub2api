@@ -310,10 +310,10 @@ func TestVideoRelayChargeCheckActionUsesOnlyOriginalRouteAndOneSlot(t *testing.T
 					remaining := time.Until(deadline)
 					require.LessOrEqual(t, remaining, 15*time.Second)
 					require.Greater(t, remaining, 14*time.Second)
-					require.Equal(t, "Bearer fixture-key", req.Header.Get("Authorization"))
-					require.Equal(t, "7", req.Header.Get("X-User"))
-					require.Equal(t, "8", req.Header.Get("X-Key"))
-					require.Equal(t, "9", req.Header.Get("X-Group"))
+					require.Equal(t, "Bearer fixture-key", getHeaderRaw(req.Header, "authorization"))
+					require.Equal(t, "7", getHeaderRaw(req.Header, "x-user"))
+					require.Equal(t, "8", getHeaderRaw(req.Header, "x-key"))
+					require.Equal(t, "9", getHeaderRaw(req.Header, "x-group"))
 					body = chargeCheckLog(chargeCheckFixtureLog("2", tc.quota, "req-a", "video-a", "actual-model", "/v1/videos"))
 					switch tc.mode {
 					case "no_record":
@@ -333,10 +333,10 @@ func TestVideoRelayChargeCheckActionUsesOnlyOriginalRouteAndOneSlot(t *testing.T
 					}
 				case "/tenant/api/status":
 					require.Equal(t, totalDeadline, deadline)
-					require.Empty(t, req.Header.Get("Authorization"))
-					require.Empty(t, req.Header.Get("X-User"))
-					require.Empty(t, req.Header.Get("X-Key"))
-					require.Empty(t, req.Header.Get("X-Group"))
+					require.Empty(t, getHeaderRaw(req.Header, "authorization"))
+					require.Empty(t, getHeaderRaw(req.Header, "x-user"))
+					require.Empty(t, getHeaderRaw(req.Header, "x-key"))
+					require.Empty(t, getHeaderRaw(req.Header, "x-group"))
 					body = `{"success":true,"data":{"quota_per_unit":500000,"quota_display_type":"USD"}}`
 					if tc.mode == "ratio_deadline" {
 						<-req.Context().Done()

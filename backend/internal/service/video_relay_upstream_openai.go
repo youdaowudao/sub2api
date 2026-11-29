@@ -762,10 +762,11 @@ func parseVideoRelayChargeRatio(body []byte) (string, string) {
 		displayType = ""
 	}
 	for _, c := range displayType {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
-			displayType = ""
-			break
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' {
+			continue
 		}
+		displayType = ""
+		break
 	}
 	return strconv.FormatInt(ratio, 10), displayType
 }
