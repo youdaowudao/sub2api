@@ -39,7 +39,7 @@ func (h *AuthHandler) createOAuthRegistrationCaptchaPending(c *gin.Context, iden
 func (h *AuthHandler) completeOAuthRegistrationCaptchaPending(c *gin.Context, pendingSvc *service.AuthPendingIdentityService, session *dbent.PendingAuthSession, browserKey, provider, invitation string, proof OAuthRegistrationCaptchaProof) {
 	payload, _ := readCompletionResponse(session.LocalFlowState)
 	kind := pendingSessionStringValue(payload, "registration_captcha_kind")
-	if !isOAuthRegistrationCaptchaSession(session) || session.Intent != oauthIntentLogin || session.TargetUserID != nil || session.ProviderType != provider || strings.TrimSpace(session.ResolvedEmail) == "" || strings.TrimSpace(session.ProviderSubject) == "" || pendingSvc == nil || !((provider == "linuxdo" && kind == "linuxdo") || (provider == "oidc" && kind == "oidc_verified")) {
+	if !isOAuthRegistrationCaptchaSession(session) || session.Intent != oauthIntentLogin || session.TargetUserID != nil || session.ProviderType != provider || strings.TrimSpace(session.ResolvedEmail) == "" || strings.TrimSpace(session.ProviderSubject) == "" || pendingSvc == nil || ((provider != "linuxdo" || kind != "linuxdo") && (provider != "oidc" || kind != "oidc_verified")) {
 		response.ErrorFrom(c, invalidOAuthRegistrationCaptchaSession())
 		return
 	}
