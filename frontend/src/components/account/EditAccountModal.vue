@@ -3346,13 +3346,14 @@
       </div>
 
       <!-- Group Selection - 仅标准模式显示 -->
-      <GroupSelector
+      <GroupSelector :ready="groupsReady !== false" :inert="groupsReady === false"
         v-model="form.group_ids"
         :groups="selectableGroups"
         :platform="account?.platform"
         :mixed-scheduling="mixedScheduling"
         data-tour="account-form-groups"
       />
+          <GroupOptionsStatus v-if="groupsReady === false" :loading="!!groupsLoading" :failed="!!groupsFailed" @retry="retryGroups?.()" />
 
     </form>
 
@@ -3364,7 +3365,7 @@
         <button
           type="submit"
           form="edit-account-form"
-          :disabled="submitting"
+          :disabled="submitting || groupsReady === false"
           class="btn btn-primary"
           data-tour="account-form-submit"
         >
@@ -3419,8 +3420,7 @@ import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
 import type {
   Account,
   Proxy,
-  AdminGroup,
-  Group,
+  AdminGroupOption,
   CheckMixedChannelResponse,
   OpenAICompactMode,
   OpenAIResponsesMode,
@@ -3453,6 +3453,7 @@ import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import GrokModelDiagnosticsPanel from '@/components/account/GrokModelDiagnosticsPanel.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
@@ -3538,10 +3539,14 @@ interface Props {
   show: boolean
   account: Account | null
   proxies: Proxy[]
-  groups: AdminGroup[]
+  groups: AdminGroupOption[]
+  groupsReady?: boolean
+  groupsLoading?: boolean
+  groupsFailed?: boolean
+  retryGroups?: () => void
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { groupsReady: true })
 const emit = defineEmits<{
   close: []
   updated: [account: Account]
@@ -3553,7 +3558,7 @@ const authStore = useAuthStore()
 const browserTimeZone = getBrowserTimeZone()
 
 const selectableGroups = computed(() => {
-  const groups = new Map<number, Group>(props.groups.map(group => [group.id, group]))
+  const groups = new Map<number, AdminGroupOption>(props.groups.map(group => [group.id, group]))
   const assignedIds = new Set(props.account?.group_ids ?? [])
   for (const group of props.account?.groups ?? []) {
     if (assignedIds.has(group.id) && !groups.has(group.id)) {
@@ -5739,6 +5744,7 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
 }
 
 const handleSubmit = async () => {
+  if (props.groupsReady === false) return
   if (!props.account) return
   const accountID = props.account.id
 

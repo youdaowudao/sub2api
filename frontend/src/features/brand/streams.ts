@@ -39,7 +39,7 @@ const LABEL_MIN_WIDTH = 900
 const LABEL_Y = [0.25, 0.4, 0.55, 0.7]
 const FONT = '600 13px system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif'
 const PALETTE: { light: readonly RGB[]; dark: readonly RGB[] } = {
-  light: [[13, 148, 136], [8, 145, 178], [37, 99, 235]],
+  light: [[48, 91, 194], [8, 145, 178], [37, 99, 235]],
   dark: [[121, 244, 189], [57, 217, 231], [56, 117, 246]]
 }
 const TAU = Math.PI * 2

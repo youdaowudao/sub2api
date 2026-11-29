@@ -177,9 +177,14 @@
         </div>
 
         <!-- Group Filter -->
-        <div class="w-full sm:w-auto sm:min-w-[200px]">
+        <div class="w-full sm:w-56">
           <label class="input-label">{{ t('admin.usage.group') }}</label>
           <AdminGroupPicker :model-value="filters.group_id ?? null" :groups="fetchedGroups" :special-options="[{ value: null, label: t('admin.usage.allGroups') }]" :options="groupOptions" @update:model-value="filters.group_id = $event" @change="emitChange" />
+          <div class="h-5 truncate text-xs text-gray-500" role="status">
+            <span v-if="groupLoading">{{ t('common.loading') }}</span>
+            <button v-else-if="groupError" type="button" class="text-amber-600" :title="t('admin.accounts.groupOptionsFailed')" @click="loadGroups">{{ t('admin.accounts.groupOptionsFailed') }} {{ t('admin.accounts.groupOptionsRetry') }}</button>
+            <span v-else-if="defaultGroupMissing" class="text-amber-600" :title="t('admin.accounts.defaultGroupUnavailable')">{{ t('admin.accounts.defaultGroupUnavailable') }}</span>
+          </div>
         </div>
 
       </div>
@@ -214,7 +219,7 @@
 <script setup lang="ts">
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 import { useFilterChoiceNavigation } from '@/composables/useFilterChoiceNavigation'
-import type { AdminGroup } from '@/types'
+import type { AdminGroupOption } from '@/types'
 
 import { ref, onMounted, onUnmounted, toRef, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -241,6 +246,7 @@ interface Props {
   candidateWindow?: string
   candidatePrevious?: boolean
   modelRankingAvailable?: boolean
+  defaultGroupId?: number
   /**
    * errors 模式:隐藏用量专属字段/按钮,显示错误类型+状态码(错误请求 tab 用)
    * ranking 模式:同 usage 但隐藏计费模式筛选与清理/导出按钮(用户排行 tab 用)
@@ -316,7 +322,7 @@ const modelOptions = computed<SelectOption[]>(() => [
   ...(props.modelOptions ?? []).map((m) => typeof m === 'string' ? { value: m, label: m } : m),
   ...(filters.value.model && !(props.modelOptions ?? []).some(m => (typeof m === 'string' ? m : m.value) === filters.value.model) ? [{ value: filters.value.model, label: filters.value.model }] : []),
 ])
-const fetchedGroups = ref<AdminGroup[]>([])
+const fetchedGroups = ref<AdminGroupOption[]>([])
 const groupOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allGroups') },
   ...buildAdminGroupSelectOptions(fetchedGroups.value, g => ({ value: g.id, label: g.name }), t),
@@ -647,23 +653,27 @@ watch(
   }
 )
 
-let groupsLoading: Promise<void> | undefined
+const groupLoading = ref(false)
+const groupError = ref(false)
+const groupsComplete = ref(false)
+const defaultGroupMissing = computed(() => groupsComplete.value && !!props.defaultGroupId && filters.value.group_id === props.defaultGroupId && !fetchedGroups.value.some(g => g.id === props.defaultGroupId))
 const loadGroups = async () => {
+  if (groupLoading.value) return
+  groupLoading.value = true
+  groupError.value = false
+  groupsComplete.value = false
   try {
-    const gs = await adminAPI.groups.list(1, 1000)
+    const gs = await adminAPI.groups.listOptions(1, 1000)
     fetchedGroups.value = gs.items
+    groupsComplete.value = gs.total === gs.items.length
   } catch {
-    // Ignore filter option loading errors (page still usable)
-  }
+    groupError.value = true
+  } finally { groupLoading.value = false }
 }
 onMounted(() => {
   document.addEventListener('click', onDocumentClick)
-  groupsLoading = loadGroups()
+  void loadGroups()
 })
-const waitForGroups = async () => {
-  await groupsLoading
-  return fetchedGroups.value
-}
 
 onUnmounted(() => {
   clearPendingUserSearch()
@@ -716,7 +726,7 @@ const clearChip = (key: string) => {
 }
 const setGroupLabel = (name: string) => { selectedGroupLabel.value = name }
 watch(() => filters.value.group_id, id => { if (!id) setGroupLabel('') })
-defineExpose({ getUserSearchRevision, setUserKeyword, setAccountKeyword, setApiKeyKeyword, setGroupLabel, waitForGroups })
+defineExpose({ getUserSearchRevision, setUserKeyword, setAccountKeyword, setApiKeyKeyword, setGroupLabel })
 </script>
 
 <style scoped>

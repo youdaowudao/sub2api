@@ -1,5 +1,5 @@
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
-import type { AdminGroup } from '@/types'
+import type { AdminGroupOption } from '@/types'
 
 export interface ApiKeyGroupFilterOption {
   value: number | string | null
@@ -18,7 +18,7 @@ export interface ApiKeyGroupFilterLabels {
 }
 
 export function buildApiKeyGroupFilterOptions(
-  groups: AdminGroup[],
+  groups: AdminGroupOption[],
   labels: ApiKeyGroupFilterLabels
 ): ApiKeyGroupFilterOption[] {
   return [

@@ -38,7 +38,7 @@ vi.mock('@/api/admin', () => ({
       delete: deleteUser
     },
     groups: {
-      getAll: getAllGroups
+      getAllOptions: getAllGroups
     },
     dashboard: {
       getBatchUsersUsage

@@ -50,6 +50,7 @@ type accountRepository struct {
 	// Used to proactively sync account snapshot to cache when status changes,
 	// ensuring sticky sessions can promptly detect unavailable accounts.
 	schedulerCache service.SchedulerCache
+	metricRate     *accountMetricRateCache
 }
 
 var schedulerNeutralExtraKeyPrefixes = []string{
@@ -123,7 +124,7 @@ func NewAdminAccountRepository(client *dbent.Client, sqlDB *sql.DB, schedulerCac
 // newAccountRepositoryWithSQL 是内部构造函数，支持依赖注入 SQL 执行器。
 // 这种设计便于单元测试时注入 mock 对象。
 func newAccountRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor, schedulerCache service.SchedulerCache) *accountRepository {
-	return &accountRepository{client: client, sql: sqlq, schedulerCache: schedulerCache}
+	return &accountRepository{client: client, sql: sqlq, schedulerCache: schedulerCache, metricRate: &accountMetricRateCache{}}
 }
 
 func (r *accountRepository) Create(ctx context.Context, account *service.Account) error {

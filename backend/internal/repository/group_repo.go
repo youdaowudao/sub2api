@@ -501,8 +501,7 @@ func (r *groupRepository) ListBindableWithFilters(ctx context.Context, params pa
 	return r.listWithFiltersQuery(ctx, q, params, platform, status, search, isExclusive)
 }
 
-func (r *groupRepository) listWithFiltersQuery(ctx context.Context, q *dbent.GroupQuery, params pagination.PaginationParams, platform, status, search string, isExclusive *bool) ([]service.Group, *pagination.PaginationResult, error) {
-
+func filterGroupList(q *dbent.GroupQuery, platform, status, search string, isExclusive *bool) *dbent.GroupQuery {
 	if platform != "" {
 		q = q.Where(group.PlatformEQ(platform))
 	}
@@ -518,6 +517,11 @@ func (r *groupRepository) listWithFiltersQuery(ctx context.Context, q *dbent.Gro
 	if isExclusive != nil {
 		q = q.Where(group.IsExclusiveEQ(*isExclusive))
 	}
+	return q
+}
+
+func (r *groupRepository) listWithFiltersQuery(ctx context.Context, q *dbent.GroupQuery, params pagination.PaginationParams, platform, status, search string, isExclusive *bool) ([]service.Group, *pagination.PaginationResult, error) {
+	q = filterGroupList(q, platform, status, search, isExclusive)
 
 	total, err := q.Clone().Count(ctx)
 	if err != nil {

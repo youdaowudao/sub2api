@@ -17,7 +17,7 @@
       <button
         type="button"
         class="btn btn-primary"
-        :disabled="saving || !dirty"
+        :disabled="saving || !dirty || !groupsLoaded || !configLoaded"
         @click="save"
       >
         <Icon name="check" size="sm" />
@@ -47,6 +47,9 @@
     </div>
 
     <template v-else-if="draft">
+      <p v-if="groupsFailed" class="text-xs text-amber-600">
+        <button type="button" @click="loadGroups">{{ t('admin.accounts.groupOptionsUnavailable') }} {{ t('admin.accounts.groupOptionsRetry') }}</button>
+      </p>
       <div class="card divide-y divide-gray-100 !rounded-3xl !border-0 shadow-sm ring-1 ring-gray-900/5 dark:divide-dark-700 dark:!bg-dark-800 dark:ring-dark-700">
         <div class="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
           <div>
@@ -148,7 +151,7 @@
           <button
             v-if="draft.group_ids.length"
             type="button"
-            class="btn btn-ghost btn-sm"
+            class="btn btn-ghost btn-sm" :disabled="!groupsLoaded"
             @click="draft.group_ids = []"
           >
             {{ t('channelMonitorV2.settings.groupsAll') }}
@@ -156,7 +159,7 @@
         </div>
         <div class="max-h-[min(40vh,280px)] overflow-y-auto px-3 py-2 sm:px-4">
           <div class="grid grid-cols-1 gap-1 sm:grid-cols-2">
-            <CategorizedGroupList :groups="groups" #default="{ group }">
+            <CategorizedGroupList v-if="groupsLoaded" :groups="groups" #default="{ group }">
               <label
               :key="group.id"
               class="flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition hover:bg-gray-50 dark:hover:bg-dark-800/60"
@@ -172,7 +175,7 @@
             </label>
             </CategorizedGroupList>
           </div>
-          <p v-if="groups.length === 0" class="empty-state py-8 text-sm text-gray-400">{{ t('channelMonitorV2.settings.groupsEmpty') }}</p>
+          <p v-if="groupsLoaded && groups.length === 0" class="empty-state py-8 text-sm text-gray-400">{{ t('channelMonitorV2.settings.groupsEmpty') }}</p>
         </div>
       </div>
 
@@ -297,7 +300,7 @@ import {
   type MonitorConfig,
 } from '@/api/channelMonitorV2'
 import { adminAPI } from '@/api/admin'
-import type { AdminGroup } from '@/types'
+import type { AdminGroupOption } from '@/types'
 
 const { t, te } = useI18n()
 const appStore = useAppStore()
@@ -305,7 +308,11 @@ const loading = ref(true)
 const saving = ref(false)
 const draft = ref<MonitorConfig | null>(null)
 const original = ref('')
-const groups = ref<AdminGroup[]>([])
+const groups = ref<AdminGroupOption[]>([])
+const groupsLoaded = ref(false)
+const configLoaded = ref(false)
+const groupsLoading = ref(false)
+const groupsFailed = ref(false)
 const selectedPlatform = ref('')
 const availablePlatforms = computed(() =>
   CONCRETE_PLATFORM_OPTIONS.filter(
@@ -389,6 +396,7 @@ function setModels(platform: MonitorConfig['platforms'][number], event: Event) {
 }
 
 function toggleGroup(id: number) {
+  if (!groupsLoaded.value) return
   if (!draft.value) return
   draft.value.group_ids = draft.value.group_ids.includes(id)
     ? draft.value.group_ids.filter((value) => value !== id)
@@ -442,14 +450,25 @@ function normalizeConfig(value: MonitorConfig): MonitorConfig {
   }
 }
 
+async function loadGroups() {
+  if (groupsLoading.value) return
+  groupsLoading.value = true; groupsLoaded.value = false; groupsFailed.value = false
+  try {
+    groups.value = await adminAPI.groups.getAllOptions({ includeInactive: true })
+    groupsLoaded.value = true
+  } catch { groupsFailed.value = true } finally { groupsLoading.value = false }
+}
 async function load() {
   loading.value = true
+  configLoaded.value = false
+  const groupRead = loadGroups()
   try {
-    const [value, groupRows] = await Promise.all([getConfig(), adminAPI.groups.getAllIncludingInactive()])
+    const value = await getConfig()
     const normalized = normalizeConfig(value)
     draft.value = structuredClone(normalized)
-    groups.value = groupRows
     original.value = JSON.stringify(normalized)
+    configLoaded.value = true
+    await groupRead
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.settings.loadFailed')))
   } finally {
@@ -458,7 +477,7 @@ async function load() {
 }
 
 async function save() {
-  if (!draft.value) return
+  if (!draft.value || !groupsLoaded.value || !configLoaded.value) return
   saving.value = true
   try {
     const payload = normalizeConfig(draft.value)

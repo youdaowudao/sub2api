@@ -122,3 +122,12 @@ describe('usage currencies', () => {
     wrapper.unmount()
   })
 })
+
+it('uses an unknown value until current admin stats exist, without replacing actual zero', async () => {
+  const wrapper = mount(UsageStatsCards, { props: { stable: true, stats: null } })
+  expect(wrapper.findAll('.text-xl').map(el => el.text())).toEqual(['—', '—', '—', '—'])
+  expect(wrapper.text()).not.toContain('¥0.0000')
+  await wrapper.setProps({ stats: { ...stats, total_requests: 0, total_tokens: 0, total_actual_cost: 0, average_duration_ms: 0 } })
+  expect(wrapper.findAll('.text-xl').map(el => el.text())).toEqual(['0', '0', '¥0.0000', '0ms'])
+  wrapper.unmount()
+})

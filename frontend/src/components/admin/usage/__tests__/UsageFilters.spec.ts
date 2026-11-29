@@ -80,7 +80,7 @@ vi.mock('@/api/admin', () => ({
       searchUsers: (...args: any[]) => mockSearchUsers(...args),
       searchApiKeys: (...args: any[]) => mockSearchApiKeys(...args),
     },
-    groups: { list: (...args: any[]) => mockGroupsList(...args) },
+    groups: { listOptions: (...args: any[]) => mockGroupsList(...args) },
     dashboard: { getModelStats: (...args: any[]) => mockGetModelStats(...args), getSnapshotV2: (...args: any[]) => mockGetSnapshot(...args) },
     accounts: { list: (...args: any[]) => mockAccountsList(...args) },
   },
@@ -577,7 +577,7 @@ describe('UsageView — account default group on initial entry', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('waits for the existing group fetch and applies the default exactly once; reset and clear still clear it', async () => {
+  it('applies the default immediately without waiting for the existing group fetch; reset and clear still clear it', async () => {
     const pending = deferred<{ items: typeof group[] }>()
     mockGroupsList.mockReturnValueOnce(pending.promise)
     localStorage.setItem(storageKey, JSON.stringify({ default_group: '42' }))
@@ -585,8 +585,8 @@ describe('UsageView — account default group on initial entry', () => {
     const wrapper = await mountUsage()
     try {
       const filters = wrapper.findComponent(UsageFilters)
-      expect(filters.props('modelValue').group_id).toBeUndefined()
-      expect(mockUsageList).not.toHaveBeenCalled()
+      expect(filters.props('modelValue').group_id).toBe(42)
+      expect(mockUsageList).toHaveBeenCalledWith(expect.objectContaining({ group_id: 42 }), expect.anything())
       pending.resolve({ items: [group] })
       await flushPromises()
       expect(filters.props('modelValue').group_id).toBe(42)
@@ -619,11 +619,41 @@ describe('UsageView — account default group on initial entry', () => {
       pending.resolve({ items: [group] })
       await flushPromises()
       expect(filters.props('modelValue').group_id).toBeUndefined()
-      expect(mockUsageList).not.toHaveBeenCalledWith(expect.objectContaining({ group_id: 42 }), expect.anything())
+      expect(mockUsageList).toHaveBeenLastCalledWith(expect.not.objectContaining({ group_id: 42 }), expect.anything())
     } finally { wrapper.unmount() }
   })
 
-  it.each(['', 'ungrouped', '0', '01', '-1', '999', 42, null])('ignores invalid or missing default %s without a write', async value => {
+  it.each([1,1001])('preserves an unavailable saved ID and only warns after a complete options page (%d total)',async total=>{
+    mockGroupsList.mockResolvedValueOnce({items:[group],total})
+    localStorage.setItem(storageKey,JSON.stringify({default_group:'999'}))
+    const wrapper=await mountUsage()
+    try{
+      await flushPromises()
+      const filters=wrapper.findComponent(UsageFilters)
+      expect(filters.props('modelValue').group_id).toBe(999)
+      expect(mockUsageList).toHaveBeenCalledTimes(1)
+      expect(mockUsageList).toHaveBeenCalledWith(expect.objectContaining({group_id:999}),expect.anything())
+      expect((filters.vm as any).defaultGroupMissing).toBe(total===1)
+    }finally{wrapper.unmount()}
+  })
+  it('retains a saved ID after group read failure and retries only the options',async()=>{
+    mockGroupsList.mockRejectedValueOnce(new Error('fixture group read unavailable')).mockResolvedValueOnce({items:[group],total:1})
+    localStorage.setItem(storageKey,JSON.stringify({default_group:'42'}))
+    const wrapper=await mountUsage()
+    try{
+      await flushPromises()
+      const filters=wrapper.findComponent(UsageFilters)
+      expect(filters.props('modelValue').group_id).toBe(42)
+      expect((filters.vm as any).groupError).toBe(true)
+      expect((filters.vm as any).defaultGroupMissing).toBe(false)
+      await (filters.vm as any).loadGroups();await flushPromises()
+      expect(mockGroupsList).toHaveBeenCalledTimes(2)
+      expect(mockUsageList).toHaveBeenCalledTimes(1)
+      expect(filters.props('modelValue').group_id).toBe(42)
+    }finally{wrapper.unmount()}
+  })
+
+  it.each(['', 'ungrouped', '0', '01', '-1', '9007199254740992', 42, null])('ignores invalid or missing default %s without a write', async value => {
     const raw = JSON.stringify({ default_group: value })
     localStorage.setItem(storageKey, raw)
     const storageWrite = vi.spyOn(Storage.prototype, 'setItem')

@@ -60,7 +60,7 @@ const cropStyle = {
 }
 
 .brand-gradient-btn {
-  background: linear-gradient(135deg, #0d9488 0%, #0891b2 100%);
+  background: linear-gradient(135deg, rgb(var(--p600)) 0%, #0891b2 100%);
   transition: filter 0.2s;
 }
 

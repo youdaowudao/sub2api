@@ -311,3 +311,14 @@ func TestGroupHandlerSimpleModeBlocksAdvancedOperations(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupOptionsRejectAccountCountOrdering(t *testing.T) {
+	svc := newStubAdminService()
+	r := newSimpleModeGroupRouter(svc)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/groups?view=options&sort_by=account_count", nil))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/groups?sort_by=account_count", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+}

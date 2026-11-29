@@ -20,7 +20,7 @@ vi.mock('@/api/admin/payment', () => ({
 vi.mock('@/api/admin', () => ({
   default: {
     groups: {
-      getAll: getGroups,
+      getAllOptions: getGroups,
     },
   },
 }))
@@ -41,6 +41,7 @@ const DataTableStub = {
     <div>
       <div v-for="row in data" :key="row.id">
         <slot name="cell-price" :value="row.price" :row="row" />
+        <slot name="cell-group_id" :value="row.group_id" :row="row" />
       </div>
     </div>
   `,
@@ -80,6 +81,29 @@ describe('AdminPaymentPlansView', () => {
         },
       ],
     })
+  })
+
+  it('preserves the bound group ID during delay/failure, then shows the actual option after one retry', async () => {
+    vi.clearAllMocks()
+    let reject!: (reason:unknown)=>void
+    getGroups.mockImplementationOnce(()=>new Promise((_,fail)=>{reject=fail})).mockResolvedValueOnce([
+      {id:1,name:'Fixture subscription',platform:'openai',status:'active',subscription_type:'subscription',rate_multiplier:2,daily_limit_usd:12,weekly_limit_usd:null,monthly_limit_usd:55}
+    ])
+    const wrapper=mount(AdminPaymentPlansView,{global:{plugins:[createPinia()],stubs:{AppLayout:{template:'<div><slot/></div>'},DataTable:DataTableStub,ConfirmDialog:true,GroupBadge:{props:['name'],template:'<span>{{name}}</span>'},Icon:true,PlanEditDialog:true}}})
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('#1')
+      expect(wrapper.text()).not.toContain('payment.admin.groupMissing')
+      expect(wrapper.findAll('button').find(b=>b.text()==='payment.admin.createPlan')?.attributes('disabled')).toBeDefined()
+      reject(new Error('fixture'));await flushPromises()
+      expect(wrapper.text()).not.toContain('payment.admin.groupMissing')
+      await wrapper.findAll('button').find(b=>b.text().includes('admin.accounts.groupOptionsRetry'))!.trigger('click');await flushPromises()
+      expect(wrapper.text()).toContain('Fixture subscription')
+      expect(wrapper.findAll('button').find(b=>b.text()==='payment.admin.createPlan')?.attributes('disabled')).toBeUndefined()
+      expect(getGroups).toHaveBeenCalledTimes(2)
+      expect(getPlans).toHaveBeenCalledTimes(1)
+      expect(getConfig).toHaveBeenCalledTimes(1)
+    } finally {wrapper.unmount()}
   })
 
   it('uses the configured currency symbol and keeps legacy prices in USD', async () => {

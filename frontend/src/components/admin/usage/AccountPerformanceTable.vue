@@ -1,19 +1,23 @@
 <template>
   <div class="card p-4">
-    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-2" :class="stable && 'h-12 overflow-auto'">
       <h3 class="text-sm font-semibold">{{ t('admin.usage.performance.title') }}</h3>
       <span v-if="rangeLabel" class="text-xs text-gray-500">{{ rangeLabel }}</span>
     </div>
-    <div v-if="loading" class="flex h-32 items-center justify-center"><LoadingSpinner /></div>
-    <div v-else-if="error" class="py-6 text-center text-sm text-gray-500">{{ t('admin.usage.performance.failed') }} {{ error }}</div>
-    <template v-else>
+    <template v-if="stable || (!loading && !error)">
+      <div :class="stable && 'h-8 overflow-auto'">
       <p v-if="result?.error_state && result.error_state !== 'available'" class="mb-2 text-xs text-amber-600">{{ t('admin.usage.performance.' + result.error_state) }}</p>
-      <div class="mb-3 flex flex-wrap items-center gap-3">
+      </div>
+      <div class="mb-3 flex flex-wrap items-center gap-3" :class="stable && 'h-32 overflow-auto sm:h-12'" :inert="loading || !!error">
         <input v-model="search" class="input max-w-48" :placeholder="t('admin.usage.searchAccountPlaceholder')" />
         <Select v-model="platform" :options="platforms" class="w-40" />
         <label v-if="errorsAvailable" class="flex items-center gap-2 text-xs"><input v-model="errorsOnly" type="checkbox" />{{ t('admin.usage.performance.errorsOnly') }}</label>
       </div>
-      <p v-if="!rows.length" class="py-6 text-center text-sm text-gray-500">{{ t('admin.usage.performance.empty') }}</p>
+    </template>
+    <div :class="stable && 'h-96 overflow-auto'">
+      <div v-if="loading" class="flex items-center justify-center" :class="stable ? 'h-full' : 'h-32'"><LoadingSpinner /></div>
+      <div v-else-if="error" class="py-6 text-center text-sm text-gray-500">{{ t('admin.usage.performance.failed') }} {{ error }}</div>
+      <p v-else-if="!rows.length" class="py-6 text-center text-sm text-gray-500">{{ t('admin.usage.performance.empty') }}</p>
       <div v-else class="max-h-96 overflow-auto">
         <table class="w-full whitespace-nowrap text-xs">
           <thead class="sticky top-0 bg-white dark:bg-dark-800"><tr class="text-gray-500">
@@ -39,8 +43,10 @@
           </tbody>
         </table>
       </div>
-      <p v-if="errorsAvailable" class="mt-2 text-xs text-gray-500">{{ t('admin.usage.performance.errorHint') }}</p>
-    </template>
+    </div>
+    <div :class="stable && 'h-8 overflow-auto'">
+      <p v-if="errorsAvailable && !loading && !error" class="mt-2 text-xs text-gray-500">{{ t('admin.usage.performance.errorHint') }}</p>
+    </div>
   </div>
 </template>
 <script setup lang="ts">
@@ -53,7 +59,7 @@ import { formatCacheHitRate } from '@/utils/format'
 import { displayAdminWindow } from '@/utils/adminRecentRange'
 import type { CacheHitRateResult, CacheHitRateItem } from '@/types'
 import type { AdminUsageQueryParams } from '@/api/admin/usage'
-const props = defineProps<{ result: CacheHitRateResult | null; loading: boolean; error: string | null; filters?: AdminUsageQueryParams & { platform?: string } }>()
+const props = defineProps<{ result: CacheHitRateResult | null; loading: boolean; error: string | null; filters?: AdminUsageQueryParams & { platform?: string }; stable?: boolean }>()
 const { t } = useI18n()
 const router = useRouter()
 type SortKey = 'requests' | 'upstream_error_count' | 'rate_limit_count' | 'cache_hit_rate' | 'average_duration_ms'

@@ -17,6 +17,8 @@ const {
   getUpstreamBillingProbeSettings,
   getAllProxies,
   getAllGroups,
+  getVideoQuoteGroups,
+  simpleMode,
   refreshCredentials,
   startScheduleTimer,
   setSchedulable,
@@ -34,6 +36,8 @@ const {
   getUpstreamBillingProbeSettings: vi.fn(),
   getAllProxies: vi.fn(),
   getAllGroups: vi.fn(),
+  getVideoQuoteGroups: vi.fn(),
+  simpleMode: { value: false },
   refreshCredentials: vi.fn(),
   startScheduleTimer: vi.fn(),
   setSchedulable: vi.fn(),
@@ -65,7 +69,7 @@ vi.mock('@/api/admin', () => ({
       update: updateAccount
     },
     proxies: { getAllWithCount: getAllProxies },
-    groups: { getAll: getAllGroups }
+    groups: { getAllOptions: getAllGroups, getAll: getVideoQuoteGroups }
   }
 }))
 
@@ -76,7 +80,7 @@ vi.mock('@/stores/app', () => ({
 }))
 
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ token: 'test-token', isSimpleMode: false })
+  useAuthStore: () => ({ token: 'test-token', get isSimpleMode() { return simpleMode.value } })
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -108,7 +112,7 @@ const AccountGroupsCellStub = defineComponent({
 })
 
 const EditAccountModalStub = defineComponent({
-  props: { show: Boolean, account: { type: Object, default: null }, proxies: Array },
+  props: { show: Boolean, account: { type: Object, default: null }, proxies: Array, groups: Array },
   template: '<div data-test="edit-account">{{ show ? account?.name : "" }}</div>'
 })
 
@@ -204,6 +208,8 @@ describe('admin AccountsView lite account list', () => {
     getUpstreamBillingProbeSettings.mockReset().mockResolvedValue({ enabled: true })
     getAllProxies.mockReset().mockResolvedValue([])
     getAllGroups.mockReset().mockResolvedValue([{ id: 7, name: 'codex', platform: 'openai' }])
+    getVideoQuoteGroups.mockReset().mockResolvedValue([])
+    simpleMode.value = false
     refreshCredentials.mockReset()
     startScheduleTimer.mockReset()
     setSchedulable.mockReset()
@@ -216,6 +222,81 @@ describe('admin AccountsView lite account list', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('loads video quotes only on actual create/edit opening, sharing one pending or successful request', async () => {
+    const option = { id: 7, name: 'codex', platform: 'openai' }
+    const quote = { id: 7, name: 'codex', platform: 'openai', rate_multiplier: 2,
+      video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [], channel: null }
+    let finishQuotes!: (value: unknown[]) => void
+    getVideoQuoteGroups.mockImplementationOnce(() => new Promise(resolve => { finishQuotes = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(getAllGroups).toHaveBeenCalledWith({ withAccountCount: true })
+    expect(getVideoQuoteGroups).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-test="open-create"]').trigger('click')
+    const create = wrapper.getComponent({ name: 'CreateAccountModal' })
+    expect(create.props('show')).toBe(true)
+    expect(create.props('groups')).toEqual([option])
+    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
+    expect(getVideoQuoteGroups).toHaveBeenCalledWith(undefined, true)
+
+    await wrapper.get('[data-testid="account-edit"]').trigger('click')
+    await flushPromises()
+    const edit = wrapper.getComponent(EditAccountModalStub)
+    expect(edit.props('show')).toBe(true)
+    expect(edit.props('groups')).toEqual([option])
+    expect(getById).toHaveBeenCalledWith(42, true)
+    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
+
+    finishQuotes([{ ...option, video_pricing_comparison: quote }, { id: 99, video_pricing_comparison: { ...quote, id: 99 } }])
+    await flushPromises()
+    expect(create.props('groups')).toEqual([{ ...option, video_pricing_comparison: quote }])
+    expect(edit.props('groups')).toEqual([{ ...option, video_pricing_comparison: quote }])
+    expect(wrapper.getComponent({ name: 'BulkEditAccountModal' }).props('groups')).toEqual([option])
+    create.vm.$emit('close')
+    edit.vm.$emit('close')
+    await flushPromises()
+    await wrapper.get('[data-test="open-create"]').trigger('click')
+    await flushPromises()
+    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('opens edit before quotes, and retries a failed quote request only on a later dialog opening', async () => {
+    getVideoQuoteGroups.mockRejectedValueOnce(new Error('quote unavailable')).mockResolvedValueOnce([])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(getVideoQuoteGroups).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="account-edit"]').trigger('click')
+    await flushPromises()
+    const edit = wrapper.getComponent(EditAccountModalStub)
+    expect(edit.props('show')).toBe(true)
+    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
+    expect(edit.props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
+    await flushPromises()
+    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
+    edit.vm.$emit('close')
+    await flushPromises()
+    await wrapper.get('[data-test="open-create"]').trigger('click')
+    await flushPromises()
+    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('never loads or projects video quotes in simple mode', async () => {
+    simpleMode.value = true
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-test="open-create"]').trigger('click')
+    await wrapper.get('[data-testid="account-edit"]').trigger('click')
+    await flushPromises()
+    expect(getVideoQuoteGroups).not.toHaveBeenCalled()
+    expect(getById).toHaveBeenCalledWith(42, false)
+    expect(wrapper.getComponent({ name: 'CreateAccountModal' }).props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
+    expect(wrapper.getComponent(EditAccountModalStub).props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
+    wrapper.unmount()
   })
 
   it('uses the saved default group directly and reuses sorted cache metrics', async () => {
@@ -418,76 +499,81 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
-  it('waits for the initial default group once while route location changes', async () => {
+  it('loads the saved group and handles location changes before options arrive', async () => {
     localStorage.setItem('account-filter-values',JSON.stringify({platform:'',status:'',default_group:'7'}))
     let finishGroups!: (rows: unknown[])=>void
     getAllGroups.mockImplementationOnce(()=>new Promise(resolve=>{finishGroups=resolve}))
+    getAllProxies.mockImplementationOnce(()=>new Promise(()=>{}))
     const router=createRouter({history:createMemoryHistory(),routes:[{path:'/admin/accounts',component:{template:'<div />'}}]})
     await router.push('/admin/accounts')
     const wrapper=mountView(true,false,router)
     try {
       await flushPromises()
-      expect(listAccounts).not.toHaveBeenCalled()
-      expect(wrapper.find('[aria-busy="true"][inert]').exists()).toBe(true)
-      await router.push('/admin/accounts?account_id=42');await flushPromises()
-      await router.replace('/admin/accounts');await flushPromises()
-      expect(listAccounts).not.toHaveBeenCalled()
-      finishGroups([{id:7,name:'codex',platform:'openai'}]);await flushPromises()
       expect(listAccounts).toHaveBeenCalledTimes(1)
       expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:'7',sort_by:'cache_hit_rate'})
-      expect(listAccounts.mock.lastCall?.[2].account_id).toBeUndefined()
+      await router.push('/admin/accounts?account_id=42');await flushPromises()
+      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({account_id:42,group:''})
+      await router.replace('/admin/accounts');await flushPromises()
+      expect(listAccounts).toHaveBeenCalledTimes(3)
+      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:'7'})
+      finishGroups([{id:7,name:'codex',platform:'openai'}]);await flushPromises()
+      expect(listAccounts).toHaveBeenCalledTimes(3)
+      expect((wrapper.vm as any).groups[0].name).toBe('codex')
     } finally {wrapper.unmount()}
   })
 
-  it('applies only the latest location exit after a slow group read', async () => {
+  it('does not apply a late unavailable default warning to a different filter', async () => {
     localStorage.setItem('account-filter-values',JSON.stringify({platform:'',status:'',default_group:'999'}))
     let finishGroups!: (rows: unknown[])=>void
     getAllGroups.mockImplementationOnce(()=>new Promise(resolve=>{finishGroups=resolve}))
-    const router=createRouter({history:createMemoryHistory(),routes:[{path:'/admin/accounts',component:{template:'<div />'}}]})
-    await router.push('/admin/accounts?account_id=42')
-    const wrapper=mountView(true,false,router)
+    const wrapper=mountView()
     try {
       await flushPromises()
-      expect(listAccounts).toHaveBeenCalledTimes(1)
-      await router.replace('/admin/accounts');await flushPromises()
-      expect(listAccounts).toHaveBeenCalledTimes(1)
-      expect(wrapper.find('[aria-busy="true"][inert]').exists()).toBe(true)
-      expect(wrapper.find('account-bulk-actions-bar-stub').exists()).toBe(false)
-      await (wrapper.vm as any).openBulkEditFiltered()
-      expect(listAccounts).toHaveBeenCalledTimes(1)
-      await router.push('/admin/accounts?account_id=43');await flushPromises()
-      expect(listAccounts).toHaveBeenCalledTimes(2)
-      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({account_id:43,group:''})
-      await router.replace('/admin/accounts');await flushPromises()
-      expect(listAccounts).toHaveBeenCalledTimes(2)
+      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:'999'})
+      ;(wrapper.vm as any).params.group = '7'
+      await (wrapper.vm as any).reload()
       finishGroups([{id:7,name:'codex',platform:'openai'}]);await flushPromises()
-      expect(listAccounts).toHaveBeenCalledTimes(3)
-      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:''})
-      expect(listAccounts.mock.lastCall?.[2].account_id).toBeUndefined()
-      expect(showWarning).toHaveBeenCalledTimes(1)
-      expect(getAllGroups).toHaveBeenCalledTimes(1)
+      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:'7'})
+      expect(showWarning).not.toHaveBeenCalled()
     } finally {wrapper.unmount()}
   })
 
-  it('does not preview the wrong bulk scope while restoring a valid default group', async () => {
+  it('retains the saved group on an options failure and retries only that read',async()=>{
     localStorage.setItem('account-filter-values',JSON.stringify({platform:'',status:'',default_group:'7'}))
-    let finishGroups!: (rows:unknown[])=>void
-    getAllGroups.mockImplementationOnce(()=>new Promise(resolve=>{finishGroups=resolve}))
+    getAllGroups.mockRejectedValueOnce(new Error('fixture options failed')).mockResolvedValueOnce([{id:7,name:'Confirmed',platform:'openai'}])
+    const w=mountView()
+    try {
+      await flushPromises()
+      const vm=w.vm as any
+      expect(vm.params.group).toBe('7')
+      expect(vm.groupOptionsError).toBe(true)
+      expect(showWarning).not.toHaveBeenCalled()
+      expect(listAccounts).toHaveBeenCalledTimes(1)
+      await vm.loadGroups();await flushPromises()
+      expect(getAllGroups).toHaveBeenCalledTimes(2)
+      expect(listAccounts).toHaveBeenCalledTimes(1)
+      expect(vm.params.group).toBe('7')
+      expect(vm.groups[0].name).toBe('Confirmed')
+    }finally{w.unmount()}
+  })
+
+  it('does not preview a restored filter until its own list is accepted', async () => {
+    localStorage.setItem('account-filter-values',JSON.stringify({platform:'',status:'',default_group:'7'}))
+    let finishList!: (result:any)=>void
     const router=createRouter({history:createMemoryHistory(),routes:[{path:'/admin/accounts',component:{template:'<div />'}}]})
     await router.push('/admin/accounts?account_id=42')
     const w=mountView(true,false,router)
     try {
       await flushPromises()
+      listAccounts.mockImplementationOnce(()=>new Promise(resolve=>{finishList=resolve}))
       await router.replace('/admin/accounts');await flushPromises()
+      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:'7'})
       expect(w.find('account-bulk-actions-bar-stub').exists()).toBe(false)
       await (w.vm as any).openBulkEditFiltered()
-      expect(listAccounts).toHaveBeenCalledTimes(1)
-      finishGroups([{id:7,name:'codex',platform:'openai'}]);await flushPromises()
+      expect(listAccounts).toHaveBeenCalledTimes(2)
+      finishList({items:[listRow],total:1,page:1,page_size:20,pages:1});await flushPromises()
       expect(w.find('account-bulk-actions-bar-stub').exists()).toBe(true)
-      await (w.vm as any).openBulkEditFiltered();await flushPromises()
-      expect(listAccounts).toHaveBeenCalledTimes(3)
-      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:'7',sort_by:'id',sort_order:'asc'})
-      expect(w.getComponent({name:'BulkEditAccountModal'}).props('show')).toBe(true)
+      expect(listAccounts).toHaveBeenCalledTimes(2)
     } finally {w.unmount()}
   })
 
@@ -543,7 +629,7 @@ describe('admin AccountsView lite account list', () => {
     } finally {wrapper.unmount()}
   })
 
-  it('restores all groups when leaving a location with a saved unavailable default', async () => {
+  it('retains the unavailable saved group when leaving a location', async () => {
     localStorage.setItem('account-filter-values', JSON.stringify({platform:'',status:'',default_group:'999'}))
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/accounts', component: { template: '<div />' } }] })
     await router.push('/admin/accounts?account_id=42')
@@ -554,7 +640,7 @@ describe('admin AccountsView lite account list', () => {
       expect(showWarning).not.toHaveBeenCalled()
       await router.replace('/admin/accounts')
       await flushPromises()
-      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:''})
+      expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:'999'})
       expect(listAccounts.mock.lastCall?.[2].account_id).toBeUndefined()
       expect(getAllGroups).toHaveBeenCalledTimes(1)
       expect(showWarning).toHaveBeenCalledWith('admin.accounts.defaultGroupUnavailable')

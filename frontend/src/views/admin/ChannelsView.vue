@@ -48,6 +48,9 @@
       </template>
 
       <template #table>
+        <div v-if="groupsFailed" class="text-xs text-amber-600">
+          <button type="button" @click="loadGroups">{{ t('admin.accounts.groupOptionsUnavailable') }} {{ t('admin.accounts.groupOptionsRetry') }}</button>
+        </div>
         <DataTable
           :columns="columns"
           :data="channels"
@@ -657,7 +660,7 @@ import { adminAPI } from '@/api/admin'
 import type { Channel, ChannelModelPricing, CreateChannelRequest, UpdateChannelRequest, AccountStatsPricingRule } from '@/api/admin/channels'
 import type { PricingFormEntry } from '@/components/admin/channel/types'
 import { apiIntervalsToForm, apiTimePricingToForm, createDefaultTimePricingForm, findModelConflict, formIntervalsToAPI, formReasoningEffortMultipliersToAPI, formTimePricingToAPI, isValidPositiveMultiplier, mTokToPerToken, perTokenToMTok, validateIntervals, validateReasoningEffortMultipliers, validateTimePricing } from '@/components/admin/channel/types'
-import type { AdminGroup, GroupPlatform } from '@/types'
+import type { AdminGroupOption, GroupPlatform } from '@/types'
 import type { Column } from '@/components/common/types'
 import { platformTextClass, platformBadgeLightClass, platformLabel as catalogPlatformLabel } from '@/utils/platformColors'
 import { listPlatformIds, supportsPricingModelSync } from '@/constants/platformCatalog'
@@ -782,8 +785,10 @@ const deletingChannel = ref<Channel | null>(null)
 const activeTab = ref<string>('basic')
 
 // Groups
-const allGroups = ref<AdminGroup[]>([])
+const allGroups = ref<AdminGroupOption[]>([])
 const groupsLoading = ref(false)
+const groupsReady = ref(false)
+const groupsFailed = ref(false)
 
 // All channels for group-conflict detection (independent of current page)
 const allChannelsForConflict = ref<Channel[]>([])
@@ -845,7 +850,7 @@ function togglePlatform(platform: GroupPlatform) {
   }
 }
 
-function getGroupsForPlatform(platform: GroupPlatform): AdminGroup[] {
+function getGroupsForPlatform(platform: GroupPlatform): AdminGroupOption[] {
   return sortGroupsForDisplay(allGroups.value).filter(
     g => g.platform === platform || (g.platform === 'composite' && compositePlatforms.value.includes(platform))
   )
@@ -1355,15 +1360,20 @@ async function loadChannels() {
   }
 }
 
-async function loadGroups() {
-  groupsLoading.value = true
-  try {
-    allGroups.value = await adminAPI.groups.getAll()
-  } catch (error) {
+let groupsRead: Promise<void> | undefined
+function loadGroups() {
+  if (groupsRead) return groupsRead
+  groupsLoading.value = true; groupsReady.value = false; groupsFailed.value = false
+  groupsRead = adminAPI.groups.getAllOptions({ withAccountCount: true }).then(rows => {
+    allGroups.value = rows; groupsReady.value = true
+  }).catch(error => {
+    groupsFailed.value = true
     console.error('Error loading groups:', error)
-  } finally {
+  }).finally(() => {
     groupsLoading.value = false
-  }
+    groupsRead = undefined
+  })
+  return groupsRead
 }
 
 async function loadAllChannelsForConflict() {
@@ -1423,6 +1433,7 @@ async function openCreateDialog() {
   editingChannel.value = null
   resetForm()
   await Promise.all([loadGroups(), loadAllChannelsForConflict()])
+  if (!groupsReady.value) return
   showDialog.value = true
 }
 
@@ -1437,6 +1448,7 @@ async function openEditDialog(channel: Channel) {
   form.apply_pricing_to_account_stats = channel.apply_pricing_to_account_stats || false
   // Must load groups first so apiToForm can map groupID → platform
   await Promise.all([loadGroups(), loadAllChannelsForConflict()])
+  if (!groupsReady.value) return
   form.platforms = apiToForm(channel)
 
   // Distribute channel-level rules into per-platform sections
@@ -1532,6 +1544,7 @@ function closeDialog() {
 }
 
 async function handleSubmit() {
+  if (!groupsReady.value) return
   if (submitting.value) return
   if (!form.name.trim()) {
     appStore.showError(t('admin.channels.nameRequired', 'Please enter a channel name'))

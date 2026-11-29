@@ -1,0 +1,991 @@
+[
+ {
+  "id": "animal-01",
+  "cat": "animal",
+  "file": "avatars/presets/animal-01.webp",
+  "src": "codex-animals/01-蓝眼哈士奇.png"
+ },
+ {
+  "id": "animal-02",
+  "cat": "animal",
+  "file": "avatars/presets/animal-02.webp",
+  "src": "codex-animals/02-暖橙柴犬.png"
+ },
+ {
+  "id": "animal-03",
+  "cat": "animal",
+  "file": "avatars/presets/animal-03.webp",
+  "src": "codex-animals/03-微笑金毛.png"
+ },
+ {
+  "id": "animal-04",
+  "cat": "animal",
+  "file": "avatars/presets/animal-04.webp",
+  "src": "codex-animals/04-棕色垂耳犬.png"
+ },
+ {
+  "id": "animal-05",
+  "cat": "animal",
+  "file": "avatars/presets/animal-05.webp",
+  "src": "codex-animals/05-圆框巴哥犬.png"
+ },
+ {
+  "id": "animal-06",
+  "cat": "animal",
+  "file": "avatars/presets/animal-06.webp",
+  "src": "codex-animals/06-笑眼狐狸.png"
+ },
+ {
+  "id": "animal-07",
+  "cat": "animal",
+  "file": "avatars/presets/animal-07.webp",
+  "src": "codex-animals/07-正脸狐狸.png"
+ },
+ {
+  "id": "animal-08",
+  "cat": "animal",
+  "file": "avatars/presets/animal-08.webp",
+  "src": "codex-animals/08-捂脸海獭.png"
+ },
+ {
+  "id": "animal-09",
+  "cat": "animal",
+  "file": "avatars/presets/animal-09.webp",
+  "src": "codex-animals/09-蝴蝶结小熊.png"
+ },
+ {
+  "id": "animal-10",
+  "cat": "animal",
+  "file": "avatars/presets/animal-10.webp",
+  "src": "codex-animals/10-胡萝卜白兔.png"
+ },
+ {
+  "id": "animal-11",
+  "cat": "animal",
+  "file": "avatars/presets/animal-11.webp",
+  "src": "codex-animals/11-胡萝卜蓝兔.png"
+ },
+ {
+  "id": "animal-12",
+  "cat": "animal",
+  "file": "avatars/presets/animal-12.webp",
+  "src": "codex-animals/12-胡萝卜灰兔.png"
+ },
+ {
+  "id": "animal-13",
+  "cat": "animal",
+  "file": "avatars/presets/animal-13.webp",
+  "src": "codex-animals/13-胡萝卜棕兔.png"
+ },
+ {
+  "id": "animal-14",
+  "cat": "animal",
+  "file": "avatars/presets/animal-14.webp",
+  "src": "codex-animals/14-棕马侧脸.png"
+ },
+ {
+  "id": "animal-15",
+  "cat": "animal",
+  "file": "avatars/presets/animal-15.webp",
+  "src": "codex-animals/15-白马侧脸.png"
+ },
+ {
+  "id": "animal-16",
+  "cat": "animal",
+  "file": "avatars/presets/animal-16.webp",
+  "src": "codex-animals/16-蓝框白猫.png"
+ },
+ {
+  "id": "animal-17",
+  "cat": "animal",
+  "file": "avatars/presets/animal-17.webp",
+  "src": "codex-animals/17-黄框橘猫.png"
+ },
+ {
+  "id": "animal-18",
+  "cat": "animal",
+  "file": "avatars/presets/animal-18.webp",
+  "src": "codex-animals/18-招手三花猫.png"
+ },
+ {
+  "id": "animal-19",
+  "cat": "animal",
+  "file": "avatars/presets/animal-19.webp",
+  "src": "codex-animals/19-蓝项圈三花猫.png"
+ },
+ {
+  "id": "animal-20",
+  "cat": "animal",
+  "file": "avatars/presets/animal-20.webp",
+  "src": "codex-animals/20-纸箱黑猫.png"
+ },
+ {
+  "id": "animal-21",
+  "cat": "animal",
+  "file": "avatars/presets/animal-21.webp",
+  "src": "codex-animals/21-笑脸虎斑猫.png"
+ },
+ {
+  "id": "animal-22",
+  "cat": "animal",
+  "file": "avatars/presets/animal-22.webp",
+  "src": "codex-animals/22-圆框橘猫.png"
+ },
+ {
+  "id": "animal-23",
+  "cat": "animal",
+  "file": "avatars/presets/animal-23.webp",
+  "src": "codex-animals/23-正脸灰猫.png"
+ },
+ {
+  "id": "animal-24",
+  "cat": "animal",
+  "file": "avatars/presets/animal-24.webp",
+  "src": "codex-animals/24-正脸黑猫.png"
+ },
+ {
+  "id": "animal-25",
+  "cat": "animal",
+  "file": "avatars/presets/animal-25.webp",
+  "src": "codex-animals/25-正脸三花猫.png"
+ },
+ {
+  "id": "animal-26",
+  "cat": "animal",
+  "file": "avatars/presets/animal-26.webp",
+  "src": "codex-animals/26-正脸橘猫.png"
+ },
+ {
+  "id": "animal-27",
+  "cat": "animal",
+  "file": "avatars/presets/animal-27.webp",
+  "src": "codex-animals/27-正脸博美犬.png"
+ },
+ {
+  "id": "animal-28",
+  "cat": "animal",
+  "file": "avatars/presets/animal-28.webp",
+  "src": "codex-animals/28-吐舌哈士奇.png"
+ },
+ {
+  "id": "animal-29",
+  "cat": "animal",
+  "file": "avatars/presets/animal-29.webp",
+  "src": "codex-animals/29-正脸柴犬.png"
+ },
+ {
+  "id": "animal-30",
+  "cat": "animal",
+  "file": "avatars/presets/animal-30.webp",
+  "src": "codex-animals/30-吐舌柴犬.png"
+ },
+ {
+  "id": "animal-31",
+  "cat": "animal",
+  "file": "avatars/presets/animal-31.webp",
+  "src": "codex-animals/31-竖耳白兔.png"
+ },
+ {
+  "id": "animal-32",
+  "cat": "animal",
+  "file": "avatars/presets/animal-32.webp",
+  "src": "codex-animals/32-折耳白兔.png"
+ },
+ {
+  "id": "animal-33",
+  "cat": "animal",
+  "file": "avatars/presets/animal-33.webp",
+  "src": "sonnet-animals/01-猫咪抱爱心-pb10078054.png"
+ },
+ {
+  "id": "animal-34",
+  "cat": "animal",
+  "file": "avatars/presets/animal-34.webp",
+  "src": "sonnet-animals/02-橘猫蝴蝶结-pb8485110.jpg"
+ },
+ {
+  "id": "animal-35",
+  "cat": "animal",
+  "file": "avatars/presets/animal-35.webp",
+  "src": "sonnet-animals/03-橘白小猫-pb8485070.jpg"
+ },
+ {
+  "id": "animal-36",
+  "cat": "animal",
+  "file": "avatars/presets/animal-36.webp",
+  "src": "sonnet-animals/04-柴犬制服-pb8471517.jpg"
+ },
+ {
+  "id": "animal-37",
+  "cat": "animal",
+  "file": "avatars/presets/animal-37.webp",
+  "src": "sonnet-animals/05-柴犬抱爱心-pb10079778.png"
+ },
+ {
+  "id": "animal-38",
+  "cat": "animal",
+  "file": "avatars/presets/animal-38.webp",
+  "src": "sonnet-animals/06-微笑柴犬-pb10477089.png"
+ },
+ {
+  "id": "animal-39",
+  "cat": "animal",
+  "file": "avatars/presets/animal-39.webp",
+  "src": "sonnet-animals/07-狐狸抱爱心-pb10078059.png"
+ },
+ {
+  "id": "animal-40",
+  "cat": "animal",
+  "file": "avatars/presets/animal-40.webp",
+  "src": "sonnet-animals/08-坐姿小狐狸-pb10297294.png"
+ },
+ {
+  "id": "animal-41",
+  "cat": "animal",
+  "file": "avatars/presets/animal-41.webp",
+  "src": "sonnet-animals/09-垂耳兔抱爱心-pb10085203.png"
+ },
+ {
+  "id": "animal-42",
+  "cat": "animal",
+  "file": "avatars/presets/animal-42.webp",
+  "src": "sonnet-animals/10-火箭兔-pb8554058.jpg"
+ },
+ {
+  "id": "animal-43",
+  "cat": "animal",
+  "file": "avatars/presets/animal-43.webp",
+  "src": "sonnet-animals/11-熊猫抱爱心-pb10078060.png"
+ },
+ {
+  "id": "animal-44",
+  "cat": "animal",
+  "file": "avatars/presets/animal-44.webp",
+  "src": "sonnet-animals/12-熊猫抱竹叶-pb9623097.png"
+ },
+ {
+  "id": "animal-45",
+  "cat": "animal",
+  "file": "avatars/presets/animal-45.webp",
+  "src": "sonnet-animals/13-小熊与蜜蜂-pb9623028.png"
+ },
+ {
+  "id": "animal-46",
+  "cat": "animal",
+  "file": "avatars/presets/animal-46.webp",
+  "src": "sonnet-animals/14-手风琴小熊-pb9623177.png"
+ },
+ {
+  "id": "animal-47",
+  "cat": "animal",
+  "file": "avatars/presets/animal-47.webp",
+  "src": "sonnet-animals/15-灰仓鼠抱爱心-pb10084269.png"
+ },
+ {
+  "id": "animal-48",
+  "cat": "animal",
+  "file": "avatars/presets/animal-48.webp",
+  "src": "sonnet-animals/16-橙仓鼠抱爱心-pb10084623.png"
+ },
+ {
+  "id": "animal-49",
+  "cat": "animal",
+  "file": "avatars/presets/animal-49.webp",
+  "src": "sonnet-animals/17-小企鹅-pb10357115.png"
+ },
+ {
+  "id": "animal-50",
+  "cat": "animal",
+  "file": "avatars/presets/animal-50.webp",
+  "src": "sonnet-animals/18-猫头鹰抱爱心-pb10084833.png"
+ },
+ {
+  "id": "animal-51",
+  "cat": "animal",
+  "file": "avatars/presets/animal-51.webp",
+  "src": "sonnet-animals/19-驯鹿围巾-pb10565510.png"
+ },
+ {
+  "id": "animal-52",
+  "cat": "animal",
+  "file": "avatars/presets/animal-52.webp",
+  "src": "sonnet-animals/20-水獭抱爱心-pb10084276.png"
+ },
+ {
+  "id": "animal-53",
+  "cat": "animal",
+  "file": "avatars/presets/animal-53.webp",
+  "src": "sonnet-animals/21-小老虎抱爱心-pb10084796.png"
+ },
+ {
+  "id": "animal-54",
+  "cat": "animal",
+  "file": "avatars/presets/animal-54.webp",
+  "src": "sonnet-animals/22-大眼小老虎-pb9637143.png"
+ },
+ {
+  "id": "animal-55",
+  "cat": "animal",
+  "file": "avatars/presets/animal-55.webp",
+  "src": "sonnet-animals/23-铅笔小老虎-pb9623112.png"
+ },
+ {
+  "id": "animal-56",
+  "cat": "animal",
+  "file": "avatars/presets/animal-56.webp",
+  "src": "sonnet-animals/24-小狮子抱爱心-pb10084283.png"
+ },
+ {
+  "id": "animal-57",
+  "cat": "animal",
+  "file": "avatars/presets/animal-57.webp",
+  "src": "sonnet-animals/25-小象抱爱心-pb10083407.png"
+ },
+ {
+  "id": "animal-58",
+  "cat": "animal",
+  "file": "avatars/presets/animal-58.webp",
+  "src": "sonnet-animals/26-小象圆徽章-pb8530912.jpg"
+ },
+ {
+  "id": "animal-59",
+  "cat": "animal",
+  "file": "avatars/presets/animal-59.webp",
+  "src": "sonnet-animals/27-羊驼抱爱心-pb10084426.png"
+ },
+ {
+  "id": "animal-60",
+  "cat": "animal",
+  "file": "avatars/presets/animal-60.webp",
+  "src": "sonnet-animals/28-小羊看书-pb9623106.png"
+ },
+ {
+  "id": "animal-61",
+  "cat": "animal",
+  "file": "avatars/presets/animal-61.webp",
+  "src": "sonnet-animals/29-刺猬喝水-pb10358391.png"
+ },
+ {
+  "id": "animal-62",
+  "cat": "animal",
+  "file": "avatars/presets/animal-62.webp",
+  "src": "sonnet-animals/30-松鼠抱橡果-pb10490710.png"
+ },
+ {
+  "id": "animal-63",
+  "cat": "animal",
+  "file": "avatars/presets/animal-63.webp",
+  "src": "sonnet-animals/31-挥手浣熊-pb9761203.png"
+ },
+ {
+  "id": "animal-64",
+  "cat": "animal",
+  "file": "avatars/presets/animal-64.webp",
+  "src": "sonnet-animals/32-长颈鹿抱爱心-pb10084817.png"
+ },
+ {
+  "id": "animal-65",
+  "cat": "animal",
+  "file": "avatars/presets/animal-65.webp",
+  "src": "sonnet-animals/33-河马冰淇淋-pb9623632.png"
+ },
+ {
+  "id": "animal-66",
+  "cat": "animal",
+  "file": "avatars/presets/animal-66.webp",
+  "src": "sonnet-animals/34-粉红小猪-pb8670831.png"
+ },
+ {
+  "id": "animal-67",
+  "cat": "animal",
+  "file": "avatars/presets/animal-67.webp",
+  "src": "sonnet-animals/35-蓬松小狗-pb10321801.png"
+ },
+ {
+  "id": "animal-68",
+  "cat": "animal",
+  "file": "avatars/presets/animal-68.webp",
+  "src": "sonnet-animals/36-小狗圆徽章-pb8499608.jpg"
+ },
+ {
+  "id": "animal-69",
+  "cat": "animal",
+  "file": "avatars/presets/animal-69.webp",
+  "src": "sonnet-animals/37-小狗花丛徽章-pb8499572.jpg"
+ },
+ {
+  "id": "animal-70",
+  "cat": "animal",
+  "file": "avatars/presets/animal-70.webp",
+  "src": "sonnet-animals/38-小狗浴盆徽章-pb8511333.jpg"
+ },
+ {
+  "id": "animal-71",
+  "cat": "animal",
+  "file": "avatars/presets/animal-71.webp",
+  "src": "sonnet-animals/39-哈巴狗点赞-pb8526849.jpg"
+ },
+ {
+  "id": "animal-72",
+  "cat": "animal",
+  "file": "avatars/presets/animal-72.webp",
+  "src": "sonnet-animals/40-比格犬头像-pb8661433.png"
+ },
+ {
+  "id": "male-01",
+  "cat": "male",
+  "file": "avatars/presets/male-01.webp",
+  "src": "codex/01-青绿发侧颜男生.png"
+ },
+ {
+  "id": "male-02",
+  "cat": "male",
+  "file": "avatars/presets/male-02.webp",
+  "src": "codex/02-绿发眼镜男生.png"
+ },
+ {
+  "id": "male-03",
+  "cat": "male",
+  "file": "avatars/presets/male-03.webp",
+  "src": "codex/03-银发男生.png"
+ },
+ {
+  "id": "male-04",
+  "cat": "male",
+  "file": "avatars/presets/male-04.webp",
+  "src": "codex/04-蓝发微卷男生.png"
+ },
+ {
+  "id": "male-05",
+  "cat": "male",
+  "file": "avatars/presets/male-05.webp",
+  "src": "codex/05-黑发蓝眼卫衣男生.png"
+ },
+ {
+  "id": "male-06",
+  "cat": "male",
+  "file": "avatars/presets/male-06.webp",
+  "src": "codex/06-白发卫衣男生.png"
+ },
+ {
+  "id": "male-07",
+  "cat": "male",
+  "file": "avatars/presets/male-07.webp",
+  "src": "codex/07-棕发眼镜男生.png"
+ },
+ {
+  "id": "male-08",
+  "cat": "male",
+  "file": "avatars/presets/male-08.webp",
+  "src": "codex/08-温柔微笑男生.png"
+ },
+ {
+  "id": "male-09",
+  "cat": "male",
+  "file": "avatars/presets/male-09.webp",
+  "src": "codex/09-浅发针织衫男生.png"
+ },
+ {
+  "id": "male-10",
+  "cat": "male",
+  "file": "avatars/presets/male-10.webp",
+  "src": "codex/10-金发耳机男生.png"
+ },
+ {
+  "id": "male-11",
+  "cat": "male",
+  "file": "avatars/presets/male-11.webp",
+  "src": "sonnet-a/13-白发少年毛衣-8937914.jpg"
+ },
+ {
+  "id": "male-12",
+  "cat": "male",
+  "file": "avatars/presets/male-12.webp",
+  "src": "sonnet-a/14-白发少年红围巾-8937913.jpg"
+ },
+ {
+  "id": "male-13",
+  "cat": "male",
+  "file": "avatars/presets/male-13.webp",
+  "src": "sonnet-a/15-黑发少年雪景-8937912.jpg"
+ },
+ {
+  "id": "male-14",
+  "cat": "male",
+  "file": "avatars/presets/male-14.webp",
+  "src": "sonnet-a/16-银发少年金甲-8913688.jpg"
+ },
+ {
+  "id": "male-15",
+  "cat": "male",
+  "file": "avatars/presets/male-15.webp",
+  "src": "sonnet-a/17-黑发少年铠甲-8913711.jpg"
+ },
+ {
+  "id": "male-16",
+  "cat": "male",
+  "file": "avatars/presets/male-16.webp",
+  "src": "sonnet-a/18-金瞳黑发少年-8960414.jpg"
+ },
+ {
+  "id": "male-17",
+  "cat": "male",
+  "file": "avatars/presets/male-17.webp",
+  "src": "sonnet-a/19-狐耳少年读书-8990549.jpg"
+ },
+ {
+  "id": "male-18",
+  "cat": "male",
+  "file": "avatars/presets/male-18.webp",
+  "src": "sonnet-a/27-黑发活泼少年-3669744.jpg"
+ },
+ {
+  "id": "male-19",
+  "cat": "male",
+  "file": "avatars/presets/male-19.webp",
+  "src": "sonnet-c/08-Q版金发绿瞳少年.png",
+  "credit": "Aeihu · Blue & AVALANCHE Game Studio（CC BY 3.0）"
+ },
+ {
+  "id": "male-20",
+  "cat": "male",
+  "file": "avatars/presets/male-20.webp",
+  "src": "sonnet-c/11-金发少年与橙子.png",
+  "credit": "KishiShiotani（CC BY-SA 3.0）"
+ },
+ {
+  "id": "male-21",
+  "cat": "male",
+  "file": "avatars/presets/male-21.webp",
+  "src": "sonnet-c/14-金发少年-CC0.png"
+ },
+ {
+  "id": "male-22",
+  "cat": "male",
+  "file": "avatars/presets/male-22.webp",
+  "src": "sonnet-c/15-棕发少年-CC0.png"
+ },
+ {
+  "id": "male-23",
+  "cat": "male",
+  "file": "avatars/presets/male-23.webp",
+  "src": "sonnet-c/16-绿发短发小麦肤色-CC0.png"
+ },
+ {
+  "id": "male-24",
+  "cat": "male",
+  "file": "avatars/presets/male-24.webp",
+  "src": "sonnet-c/18-银蓝发少年-CC0.png"
+ },
+ {
+  "id": "male-25",
+  "cat": "male",
+  "file": "avatars/presets/male-25.webp",
+  "src": "sonnet-c/19-紫发少年-CC0.png"
+ },
+ {
+  "id": "male-26",
+  "cat": "male",
+  "file": "avatars/presets/male-26.webp",
+  "src": "sonnet-b/18-白发红瞳西装男.png"
+ },
+ {
+  "id": "male-27",
+  "cat": "male",
+  "file": "avatars/presets/male-27.webp",
+  "src": "sonnet-b/19-银发眼罩燕尾服男.png"
+ },
+ {
+  "id": "male-28",
+  "cat": "male",
+  "file": "avatars/presets/male-28.webp",
+  "src": "sonnet-b/20-紫瞳刺猬头少年.png"
+ },
+ {
+  "id": "female-01",
+  "cat": "female",
+  "file": "avatars/presets/female-01.webp",
+  "src": "codex/11-棕发眼镜女生.png"
+ },
+ {
+  "id": "female-02",
+  "cat": "female",
+  "file": "avatars/presets/female-02.webp",
+  "src": "codex/12-星星发饰女生.png"
+ },
+ {
+  "id": "female-03",
+  "cat": "female",
+  "file": "avatars/presets/female-03.webp",
+  "src": "codex/13-粉色短发女生.png"
+ },
+ {
+  "id": "female-04",
+  "cat": "female",
+  "file": "avatars/presets/female-04.webp",
+  "src": "codex/14-绿色卫衣女生.png"
+ },
+ {
+  "id": "female-05",
+  "cat": "female",
+  "file": "avatars/presets/female-05.webp",
+  "src": "codex/15-泪痣女生.png"
+ },
+ {
+  "id": "female-06",
+  "cat": "female",
+  "file": "avatars/presets/female-06.webp",
+  "src": "codex/16-棕发圆框女生.png"
+ },
+ {
+  "id": "female-07",
+  "cat": "female",
+  "file": "avatars/presets/female-07.webp",
+  "src": "codex/17-白色短发女生.png"
+ },
+ {
+  "id": "female-08",
+  "cat": "female",
+  "file": "avatars/presets/female-08.webp",
+  "src": "codex/18-蓝发侧颜女生.png"
+ },
+ {
+  "id": "female-09",
+  "cat": "female",
+  "file": "avatars/presets/female-09.webp",
+  "src": "codex/19-浅发蓝眼女生.png"
+ },
+ {
+  "id": "female-10",
+  "cat": "female",
+  "file": "avatars/presets/female-10.webp",
+  "src": "codex/20-蓝发围巾女生.png"
+ },
+ {
+  "id": "female-11",
+  "cat": "female",
+  "file": "avatars/presets/female-11.webp",
+  "src": "sonnet-a/01-粉发猫耳少女-8937915.jpg"
+ },
+ {
+  "id": "female-12",
+  "cat": "female",
+  "file": "avatars/presets/female-12.webp",
+  "src": "sonnet-a/02-和服红伞少女-8937917.jpg"
+ },
+ {
+  "id": "female-13",
+  "cat": "female",
+  "file": "avatars/presets/female-13.webp",
+  "src": "sonnet-a/03-雨中黑发少女-8937916.jpg"
+ },
+ {
+  "id": "female-14",
+  "cat": "female",
+  "file": "avatars/presets/female-14.webp",
+  "src": "sonnet-a/04-紫发耳机游戏少女-8937918.jpg"
+ },
+ {
+  "id": "female-15",
+  "cat": "female",
+  "file": "avatars/presets/female-15.webp",
+  "src": "sonnet-a/05-秋叶黑发少女-8913713.jpg"
+ },
+ {
+  "id": "female-16",
+  "cat": "female",
+  "file": "avatars/presets/female-16.webp",
+  "src": "sonnet-a/06-绿发精灵少女-8960413.jpg"
+ },
+ {
+  "id": "female-17",
+  "cat": "female",
+  "file": "avatars/presets/female-17.webp",
+  "src": "sonnet-a/07-白发天使少女-8960415.jpg"
+ },
+ {
+  "id": "female-18",
+  "cat": "female",
+  "file": "avatars/presets/female-18.webp",
+  "src": "sonnet-a/08-蓝发耳机编发少女-8960418.jpg"
+ },
+ {
+  "id": "female-19",
+  "cat": "female",
+  "file": "avatars/presets/female-19.webp",
+  "src": "sonnet-a/09-银发毛衣少女-8990550.jpg"
+ },
+ {
+  "id": "female-20",
+  "cat": "female",
+  "file": "avatars/presets/female-20.webp",
+  "src": "sonnet-a/10-蓝发狐耳和服少女-8990551.jpg"
+ },
+ {
+  "id": "female-21",
+  "cat": "female",
+  "file": "avatars/presets/female-21.webp",
+  "src": "sonnet-a/11-紫发耳机少女-8990552.jpg"
+ },
+ {
+  "id": "female-22",
+  "cat": "female",
+  "file": "avatars/presets/female-22.webp",
+  "src": "sonnet-a/12-粉发狐耳少女-8960416.jpg"
+ },
+ {
+  "id": "female-23",
+  "cat": "female",
+  "file": "avatars/presets/female-23.webp",
+  "src": "sonnet-a/20-Q版冰淇淋少女-9017952.jpg"
+ },
+ {
+  "id": "female-24",
+  "cat": "female",
+  "file": "avatars/presets/female-24.webp",
+  "src": "sonnet-a/21-眨眼围巾眼镜少女-3734213.jpg"
+ },
+ {
+  "id": "female-25",
+  "cat": "female",
+  "file": "avatars/presets/female-25.webp",
+  "src": "sonnet-a/22-眼镜挥手少女-3669736.jpg"
+ },
+ {
+  "id": "female-26",
+  "cat": "female",
+  "file": "avatars/presets/female-26.webp",
+  "src": "sonnet-a/23-冰淇淋红发少女-3734279.jpg"
+ },
+ {
+  "id": "female-27",
+  "cat": "female",
+  "file": "avatars/presets/female-27.webp",
+  "src": "sonnet-a/24-眨眼短发少女-3835094.jpg"
+ },
+ {
+  "id": "female-28",
+  "cat": "female",
+  "file": "avatars/presets/female-28.webp",
+  "src": "sonnet-a/25-水手服短发少女-3264358.jpg"
+ },
+ {
+  "id": "female-29",
+  "cat": "female",
+  "file": "avatars/presets/female-29.webp",
+  "src": "sonnet-a/26-黑长发水手服少女-3251269.jpg"
+ },
+ {
+  "id": "female-30",
+  "cat": "female",
+  "file": "avatars/presets/female-30.webp",
+  "src": "sonnet-c/01-橙发猫耳少女.png",
+  "credit": "Niabot（CC BY / BY-SA 3.0）"
+ },
+ {
+  "id": "female-31",
+  "cat": "female",
+  "file": "avatars/presets/female-31.webp",
+  "src": "sonnet-c/02-蓝发猫耳少女Q萌.png",
+  "credit": "Niabot（CC BY / BY-SA 3.0）"
+ },
+ {
+  "id": "female-32",
+  "cat": "female",
+  "file": "avatars/presets/female-32.webp",
+  "src": "sonnet-c/03-紫发水手服少女.png",
+  "credit": "Niabot（CC BY / BY-SA 3.0）"
+ },
+ {
+  "id": "female-33",
+  "cat": "female",
+  "file": "avatars/presets/female-33.webp",
+  "src": "sonnet-c/04-青绿短发少女.png",
+  "credit": "Niabot（CC BY / BY-SA 3.0）"
+ },
+ {
+  "id": "female-34",
+  "cat": "female",
+  "file": "avatars/presets/female-34.webp",
+  "src": "sonnet-c/05-橙红长发紫瞳少女.png",
+  "credit": "Niabot（CC BY / BY-SA 3.0）"
+ },
+ {
+  "id": "female-35",
+  "cat": "female",
+  "file": "avatars/presets/female-35.webp",
+  "src": "sonnet-c/06-粉橙长发少女.png",
+  "credit": "Niabot（CC BY / BY-SA 3.0）"
+ },
+ {
+  "id": "female-36",
+  "cat": "female",
+  "file": "avatars/presets/female-36.webp",
+  "src": "sonnet-c/07-金棕短发粉瞳少女.png",
+  "credit": "Niabot（CC BY / BY-SA 3.0）"
+ },
+ {
+  "id": "female-37",
+  "cat": "female",
+  "file": "avatars/presets/female-37.webp",
+  "src": "sonnet-c/09-Q版女仆YOYO.png",
+  "credit": "Aeihu · Blue & AVALANCHE Game Studio（CC BY 3.0）"
+ },
+ {
+  "id": "female-38",
+  "cat": "female",
+  "file": "avatars/presets/female-38.webp",
+  "src": "sonnet-c/10-Q版蓝发人鱼.png",
+  "credit": "Aeihu · Blue & AVALANCHE Game Studio（CC BY 3.0）"
+ },
+ {
+  "id": "female-39",
+  "cat": "female",
+  "file": "avatars/presets/female-39.webp",
+  "src": "sonnet-c/12-橙发双马尾少女-CC0.png"
+ },
+ {
+  "id": "female-40",
+  "cat": "female",
+  "file": "avatars/presets/female-40.webp",
+  "src": "sonnet-c/13-橙发长发少女-CC0.png"
+ },
+ {
+  "id": "female-41",
+  "cat": "female",
+  "file": "avatars/presets/female-41.webp",
+  "src": "sonnet-c/17-青发少女-CC0.png"
+ },
+ {
+  "id": "female-42",
+  "cat": "female",
+  "file": "avatars/presets/female-42.webp",
+  "src": "sonnet-c/20-AI生成橙发双马尾少女.jpg"
+ },
+ {
+  "id": "female-43",
+  "cat": "female",
+  "file": "avatars/presets/female-43.webp",
+  "src": "sonnet-c/21-AI生成橙短发少女.jpg"
+ },
+ {
+  "id": "female-44",
+  "cat": "female",
+  "file": "avatars/presets/female-44.webp",
+  "src": "sonnet-c/22-AI生成黑长发少女.jpg"
+ },
+ {
+  "id": "female-45",
+  "cat": "female",
+  "file": "avatars/presets/female-45.webp",
+  "src": "sonnet-b/01-薰衣草粉发微笑.png"
+ },
+ {
+  "id": "female-46",
+  "cat": "female",
+  "file": "avatars/presets/female-46.webp",
+  "src": "sonnet-b/02-薰衣草紫瞳.png"
+ },
+ {
+  "id": "female-47",
+  "cat": "female",
+  "file": "avatars/presets/female-47.webp",
+  "src": "sonnet-b/03-粉蓝短发回眸.png"
+ },
+ {
+  "id": "female-48",
+  "cat": "female",
+  "file": "avatars/presets/female-48.webp",
+  "src": "sonnet-b/04-粉蓝短发高领.png"
+ },
+ {
+  "id": "female-49",
+  "cat": "female",
+  "file": "avatars/presets/female-49.webp",
+  "src": "sonnet-b/05-樱粉短发少年感.png"
+ },
+ {
+  "id": "female-50",
+  "cat": "female",
+  "file": "avatars/presets/female-50.webp",
+  "src": "sonnet-b/06-嫩绿短发藤蔓.png"
+ },
+ {
+  "id": "female-51",
+  "cat": "female",
+  "file": "avatars/presets/female-51.webp",
+  "src": "sonnet-b/07-薄荷竹叶侧颜.png"
+ },
+ {
+  "id": "female-52",
+  "cat": "female",
+  "file": "avatars/presets/female-52.webp",
+  "src": "sonnet-b/08-青叶白发温柔.png"
+ },
+ {
+  "id": "female-53",
+  "cat": "female",
+  "file": "avatars/presets/female-53.webp",
+  "src": "sonnet-b/09-薄荷刘海大眼.png"
+ },
+ {
+  "id": "female-54",
+  "cat": "female",
+  "file": "avatars/presets/female-54.webp",
+  "src": "sonnet-b/10-绿瞳树叶.png"
+ },
+ {
+  "id": "female-55",
+  "cat": "female",
+  "file": "avatars/presets/female-55.webp",
+  "src": "sonnet-b/11-草帽墨镜绿饮.png"
+ },
+ {
+  "id": "female-56",
+  "cat": "female",
+  "file": "avatars/presets/female-56.webp",
+  "src": "sonnet-b/12-青绿帽墨镜饮料.png"
+ },
+ {
+  "id": "female-57",
+  "cat": "female",
+  "file": "avatars/presets/female-57.webp",
+  "src": "sonnet-b/13-圆框眼镜编发饮料.png"
+ },
+ {
+  "id": "female-58",
+  "cat": "female",
+  "file": "avatars/presets/female-58.webp",
+  "src": "sonnet-b/14-粉墨镜饮料.png"
+ },
+ {
+  "id": "female-59",
+  "cat": "female",
+  "file": "avatars/presets/female-59.webp",
+  "src": "sonnet-b/15-黑发猫耳眼镜.png"
+ },
+ {
+  "id": "female-60",
+  "cat": "female",
+  "file": "avatars/presets/female-60.webp",
+  "src": "sonnet-b/16-蓝发猫耳眼镜.png"
+ },
+ {
+  "id": "female-61",
+  "cat": "female",
+  "file": "avatars/presets/female-61.webp",
+  "src": "sonnet-b/17-猫耳眼镜托腮.png"
+ },
+ {
+  "id": "female-62",
+  "cat": "female",
+  "file": "avatars/presets/female-62.webp",
+  "src": "sonnet-b/21-Q版编发贝雷帽.png"
+ },
+ {
+  "id": "female-63",
+  "cat": "female",
+  "file": "avatars/presets/female-63.webp",
+  "src": "sonnet-b/22-Q版花朵耳饰.png"
+ }
+]

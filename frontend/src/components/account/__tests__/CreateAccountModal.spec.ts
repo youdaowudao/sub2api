@@ -227,6 +227,29 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('shows newly loaded video quotes for the default and selected groups in the real create form', async () => {
+    authIsSimpleMode.value = false
+    const options = [
+      { id: 1, name: 'openai-default', platform: 'openai' },
+      { id: 2, name: 'second', platform: 'openai' },
+    ]
+    const quotes = options.map(group => ({ ...group, rate_multiplier: 1,
+      video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [], channel: null }))
+    const wrapper = mountModal(options)
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('video quote fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('video-fixture-key')
+    await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
+    const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
+    expect(field().props('quoteGroups')).toEqual([])
+    await wrapper.setProps({ groups: options.map((group, i) => ({ ...group, video_pricing_comparison: quotes[i] })) as any })
+    expect(field().props('quoteGroups')).toEqual([quotes[0]])
+    await wrapper.get('[data-testid="select-pricing-groups"]').trigger('click')
+    expect(field().props('quoteGroups')).toEqual(quotes)
+    wrapper.unmount()
+  })
+
   it('creates a dedicated video account with the chosen limits', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
@@ -295,6 +318,25 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(wrapper.get<HTMLInputElement>('[data-tour="account-form-name"]').element.value).toBe('标准组')
     expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('共享账号')
     expect(createAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('blocks create while group options are unavailable and resumes after they load', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('local')
+    await wrapper.get('form input[type="password"]').setValue('synthetic-key')
+    await wrapper.setProps({ groupsReady: false, groupsFailed: true })
+    expect(wrapper.get<HTMLButtonElement>('[data-tour="account-form-submit"]').element.disabled).toBe(true)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).not.toHaveBeenCalled()
+    await wrapper.setProps({ groupsReady: true, groupsFailed: false })
+    expect(wrapper.get<HTMLButtonElement>('[data-tour="account-form-submit"]').element.disabled).toBe(false)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

@@ -19,7 +19,7 @@ const { listChannels, getGroups, syncPricingModels, showSuccess, showError } = v
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     channels: { list: listChannels, syncPricingModels },
-    groups: { getAll: getGroups },
+    groups: { getAllOptions: getGroups },
     settings: { getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false }) }
   }
 }))

@@ -108,7 +108,7 @@ const { t } = useI18n()
 
 .ring-inner {
   inset: -22px;
-  background: conic-gradient(from 0deg, transparent 0 58%, rgba(13, 148, 136, 0.75) 86%, transparent 100%);
+  background: conic-gradient(from 0deg, transparent 0 58%, rgb(var(--p600) / 0.75) 86%, transparent 100%);
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.6px), #000 calc(100% - 1.4px));
   mask: radial-gradient(farthest-side, transparent calc(100% - 1.6px), #000 calc(100% - 1.4px));
   animation: brand-spin 7s linear infinite;
@@ -170,13 +170,13 @@ const { t } = useI18n()
 
 .hero-btn-primary {
   color: #fff;
-  background: linear-gradient(135deg, #0d9488 0%, #0891b2 100%);
-  box-shadow: 0 12px 30px -12px rgba(13, 148, 136, 0.75);
+  background: linear-gradient(135deg, rgb(var(--p600)) 0%, #0891b2 100%);
+  box-shadow: 0 12px 30px -12px rgb(var(--p600) / 0.75);
 }
 
 .hero-btn-primary:hover {
   transform: translateY(-1px);
-  box-shadow: 0 16px 36px -12px rgba(13, 148, 136, 0.9);
+  box-shadow: 0 16px 36px -12px rgb(var(--p600) / 0.9);
 }
 
 .hero-btn-ghost {
@@ -198,7 +198,7 @@ const { t } = useI18n()
   margin-top: 16px;
   font-size: 14px;
   font-weight: 550;
-  color: #0f766e;
+  color: rgb(var(--p700));
 }
 
 .dark .brand-hero::before {

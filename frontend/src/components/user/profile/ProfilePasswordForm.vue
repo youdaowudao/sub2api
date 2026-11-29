@@ -9,23 +9,20 @@
       </h2>
     </div>
     <div :class="props.embedded ? '' : 'px-6 py-6'">
-      <form @submit.prevent="handleChangePassword" class="space-y-4">
-        <div v-if="props.embedded">
-          <p class="text-sm font-semibold text-gray-900 dark:text-white">
-            {{ t('profile.changePassword') }}
-          </p>
-        </div>
+      <div v-if="props.embedded" class="set-row"><span class="set-ic"><Icon name="lock" size="md" /></span><div class="set-main"><b>{{ t('profile.changePassword') }}</b><small>{{ t('profile.passwordHint') }}</small></div></div>
+      <form @submit.prevent="handleChangePassword" :class="props.embedded ? 'form c3' : 'space-y-4'">
         <div>
           <label for="old_password" class="input-label">
             {{ t('profile.currentPassword') }}
           </label>
           <input
             id="old_password"
+            :placeholder="t('profile.currentPassword')"
             v-model="form.old_password"
             type="password"
             required
             autocomplete="current-password"
-            class="input"
+            class="input inp"
           />
         </div>
 
@@ -35,13 +32,14 @@
           </label>
           <input
             id="new_password"
+            :placeholder="t('profile.newPassword')"
             v-model="form.new_password"
             type="password"
             required
             autocomplete="new-password"
-            class="input"
+            class="input inp"
           />
-          <p class="input-hint">
+          <p v-if="!props.embedded" class="input-hint">
             {{ t('profile.passwordHint') }}
           </p>
         </div>
@@ -52,16 +50,17 @@
           </label>
           <input
             id="confirm_password"
+            :placeholder="t('profile.confirmNewPassword')"
             v-model="form.confirm_password"
             type="password"
             required
             autocomplete="new-password"
-            class="input"
+            class="input inp"
           />
         </div>
 
-        <div class="flex justify-end pt-4">
-          <button type="submit" :disabled="loading" class="btn btn-primary">
+        <div class="flex justify-start">
+          <button type="submit" :disabled="loading" class="btn btn-primary btn-sm">
             {{ loading ? t('profile.changingPassword') : t('profile.changePasswordButton') }}
           </button>
         </div>
@@ -72,6 +71,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import Icon from '@/components/icons/Icon.vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { userAPI } from '@/api'

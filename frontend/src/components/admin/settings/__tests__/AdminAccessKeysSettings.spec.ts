@@ -11,15 +11,15 @@ const mountSettings = () => {
   return wrapper
 }
 afterEach(() => wrappers.splice(0).forEach(wrapper => wrapper.unmount()))
-import { getAllIncludingInactive } from '@/api/admin/groups'
+import { getAllOptions } from '@/api/admin/groups'
 const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), updateStatus: vi.fn(), rotate: vi.fn(), revoke: vi.fn(), deleteRecord: vi.fn(), stepUp: vi.fn((fn: () => unknown) => fn()) }))
 vi.mock('@/api/admin/adminAccessKeys', () => mocks)
-vi.mock('@/api/admin/groups', () => ({ getAllIncludingInactive: vi.fn().mockResolvedValue([{ id: 7, name: '测试分组' }]) }))
+vi.mock('@/api/admin/groups', () => ({ getAllOptions: vi.fn().mockResolvedValue([{ id: 7, name: '测试分组' }]) }))
 vi.mock('@/components/auth/TotpStepUpDialog.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/composables/useStepUp', () => ({ useStepUp: () => ({ run: mocks.stepUp }), isStepUpCancelled: () => false }))
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(getAllIncludingInactive).mockResolvedValue([{ id: 7, name: '测试分组' }] as Awaited<ReturnType<typeof getAllIncludingInactive>>)
+  vi.mocked(getAllOptions).mockResolvedValue([{ id: 7, name: '测试分组' }] as Awaited<ReturnType<typeof getAllOptions>>)
   mocks.list.mockResolvedValue({ items: [], permissions: [{ id: 'accounts.read', label: '读取账户', scope: 'account', category: '账户' }, { id: 'settings.write', label: '修改设置', scope: 'global', category: '设置' }] })
 })
 describe('管理员受限密钥配置', () => {
@@ -28,6 +28,21 @@ describe('管理员受限密钥配置', () => {
     expect(en.modelAllowlistHint).toContain('restricts')
     expect(zh.modelAllowlistHint).toContain('白名单')
   })
+  it('列表先返回时显示记录，组选项加载成功前不开放管理操作', async () => {
+    let finish!: (rows: Awaited<ReturnType<typeof getAllOptions>>) => void
+    vi.mocked(getAllOptions).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    mocks.list.mockResolvedValueOnce({items:[{id:'fixture',name:'独立列表',key_prefix:'fixture',enabled:true,policy:{rules:[],global_permissions:[]}}],permissions:[]})
+    const wrapper=mountSettings()
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('独立列表')
+      expect(wrapper.get('[data-test="create"]').attributes('disabled')).toBeDefined()
+      finish([]); await flushPromises()
+      expect(wrapper.get('[data-test="create"]').attributes('disabled')).toBeUndefined()
+      expect(mocks.list).toHaveBeenCalledTimes(1)
+    } finally {wrapper.unmount()}
+  })
+
   it('加载失败时不允许创建密钥', async () => {
     mocks.list.mockRejectedValueOnce(new Error('加载失败'))
     const wrapper = mountSettings()

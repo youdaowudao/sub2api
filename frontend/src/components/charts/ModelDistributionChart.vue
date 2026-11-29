@@ -96,17 +96,17 @@
       </div>
     </div>
 
-    <div v-if="activeView === 'model_distribution' && loading" class="flex h-48 items-center justify-center">
+    <div v-if="activeView === 'model_distribution' && loading" class="flex items-center justify-center" :class="stable ? 'h-[25rem] sm:h-48' : 'h-48'">
       <LoadingSpinner />
     </div>
     <div
       v-else-if="activeView === 'model_distribution' && displayModelStats.length > 0 && chartData"
-      class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6"
+      class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6" :class="stable && 'h-[25rem] sm:h-48'"
     >
       <div class="h-48 w-48 shrink-0">
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
-      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto">
+      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto" :class="stable && 'h-48'">
         <table class="w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
@@ -168,7 +168,7 @@
     </div>
     <div
       v-else-if="activeView === 'model_distribution'"
-      class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-gray-400"
+      class="flex items-center justify-center text-sm text-gray-500 dark:text-gray-400" :class="stable ? 'h-[25rem] sm:h-48' : 'h-48'"
     >
       {{ t('admin.dashboard.noDataAvailable') }}
     </div>
@@ -260,6 +260,7 @@ type DistributionMetric = 'tokens' | 'actual_cost'
 type ModelSource = 'requested' | 'upstream' | 'mapping'
 type RankingDisplayItem = UserSpendingRankingItem & { isOther?: boolean }
 const props = withDefaults(defineProps<{
+  stable?: boolean
   modelStats: ModelStat[]
   upstreamModelStats?: ModelStat[]
   mappingModelStats?: ModelStat[]

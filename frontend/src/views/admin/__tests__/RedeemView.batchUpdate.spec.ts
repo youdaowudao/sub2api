@@ -24,7 +24,7 @@ vi.mock('@/api/admin', () => ({
       exportCodes: vi.fn()
     },
     groups: {
-      getAll: getAllGroups
+      getAllOptions: getAllGroups
     }
   }
 }))

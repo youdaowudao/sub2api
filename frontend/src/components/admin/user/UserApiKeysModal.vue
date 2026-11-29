@@ -1,5 +1,6 @@
 <template>
   <BaseDialog :show="show" :title="t('admin.users.userApiKeys')" width="wide" @close="handleClose">
+    <GroupOptionsStatus :loading="groupsLoading" :failed="groupsFailed" @retry="loadGroups" />
     <div v-if="user" class="space-y-4">
       <div class="flex items-center gap-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-700">
         <div class="flex h-10 w-10 items-center justify-center rounded-full bg-primary-100 dark:bg-primary-900/30">
@@ -24,7 +25,7 @@
                 :ref="(el) => setGroupButtonRef(key.id, el)"
                 @click="openGroupSelector(key)"
                 class="-mx-1 -my-0.5 flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
-                :disabled="updatingKeyIds.has(key.id)"
+                :disabled="updatingKeyIds.has(key.id) || !groupsReady"
               >
                 <GroupBadge
                   v-if="key.group_id && key.group"
@@ -37,6 +38,7 @@
                   :peak-end="key.group.peak_end"
                   :peak-rate-multiplier="key.group.peak_rate_multiplier"
                 />
+                <span v-else-if="key.group_id" class="text-gray-500">{{ t('admin.accounts.groupIdLabel', { id: key.group_id }) }}</span>
                 <span v-else class="text-gray-400 italic">{{ t('admin.users.none') }}</span>
                 <svg v-if="updatingKeyIds.has(key.id)" class="h-3 w-3 animate-spin text-primary-500" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
                 <svg v-else class="h-3 w-3 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 15L12 18.75 15.75 15m-7.5-6L12 5.25 15.75 9" /></svg>
@@ -107,6 +109,7 @@
 </template>
 
 <script setup lang="ts">
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import CategorizedGroupList from '@/components/common/CategorizedGroupList.vue'
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 
@@ -115,7 +118,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime } from '@/utils/format'
-import type { AdminUser, AdminGroup, ApiKey } from '@/types'
+import type { AdminUser, AdminGroupOption, ApiKey } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
@@ -126,7 +129,10 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 const apiKeys = ref<ApiKey[]>([])
-const allGroups = ref<AdminGroup[]>([])
+const allGroups = ref<AdminGroupOption[]>([])
+const groupsLoading = ref(false)
+const groupsReady = ref(false)
+const groupsFailed = ref(false)
 const displayGroups = computed(() => sortGroupsForDisplay(allGroups.value))
 const loading = ref(false)
 let requestVersion = 0
@@ -177,18 +183,22 @@ const load = async () => {
 }
 
 const loadGroups = async () => {
+  if (groupsLoading.value) return
+  groupsLoading.value = true; groupsReady.value = false; groupsFailed.value = false
   try {
-    const groups = await adminAPI.groups.getAll()
-    allGroups.value = groups
+    allGroups.value = await adminAPI.groups.getAllOptions()
+    groupsReady.value = true
   } catch (error) {
+    groupsFailed.value = true
     console.error('Failed to load groups:', error)
-  }
+  } finally { groupsLoading.value = false }
 }
 
 const DROPDOWN_HEIGHT = 272 // max-h-64 = 16rem = 256px + padding
 const DROPDOWN_GAP = 4
 
 const openGroupSelector = (key: ApiKey) => {
+  if (!groupsReady.value) return
   if (groupSelectorKeyId.value === key.id) {
     closeGroupSelector()
   } else {
@@ -212,6 +222,7 @@ const closeGroupSelector = () => {
 }
 
 const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
+  if (!groupsReady.value) return
   closeGroupSelector()
   if (key.group_id === newGroupId || (!key.group_id && newGroupId === null)) return
 

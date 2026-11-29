@@ -278,6 +278,27 @@ describe('admin GroupsView column settings', () => {
     }), expect.anything())
   })
 
+  it('only fetches create model candidates while the create form is open', async () => {
+    let resolveOld!: (models:string[])=>void
+    getModelAllowlistCandidates.mockImplementationOnce(()=>new Promise(resolve=>{resolveOld=resolve})).mockResolvedValueOnce(['new-model'])
+    const wrapper=await mountView()
+    try {
+      const vm=wrapper.vm as any
+      expect(getModelAllowlistCandidates).not.toHaveBeenCalled()
+      expect(getLiveCapability).toHaveBeenCalledTimes(1)
+      vm.openCreateModal();await flushPromises()
+      expect(getModelAllowlistCandidates).toHaveBeenCalledTimes(1)
+      expect(getModelAllowlistCandidates).toHaveBeenLastCalledWith(0,'anthropic')
+      vm.createForm.platform='openai';await flushPromises()
+      expect(getModelAllowlistCandidates).toHaveBeenCalledTimes(2)
+      expect(getModelAllowlistCandidates).toHaveBeenLastCalledWith(0,'openai')
+      vm.closeCreateModal();await flushPromises()
+      resolveOld(['stale-model']);await flushPromises()
+      expect(getModelAllowlistCandidates).toHaveBeenCalledTimes(2)
+      expect(vm.createModelAllowlistState.items).toEqual([])
+    } finally {wrapper.unmount()}
+  })
+
   it('does not call advanced group APIs or expose the exclusive filter in simple mode', async () => {
     authState.isSimpleMode = true
     const wrapper = await mountView()

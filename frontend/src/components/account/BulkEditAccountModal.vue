@@ -1496,11 +1496,12 @@
           />
         </div>
         <div id="bulk-edit-groups" :class="!enableGroups && 'pointer-events-none opacity-50'">
-          <GroupSelector
+          <GroupSelector :ready="groupsReady !== false" :inert="groupsReady === false"
             v-model="groupIds"
             :groups="groups"
             aria-labelledby="bulk-edit-groups-label"
           />
+          <GroupOptionsStatus v-if="groupsReady === false" :loading="!!groupsLoading" :failed="!!groupsFailed" @retry="retryGroups?.()" />
         </div>
       </div>
     </form>
@@ -1513,7 +1514,7 @@
         <button
           type="submit"
           form="bulk-edit-account-form"
-          :disabled="submitting"
+          :disabled="submitting || (enableGroups && groupsReady === false)"
           class="btn btn-primary"
         >
           <svg
@@ -1564,7 +1565,7 @@ import type { VideoPriceSaveResult } from '@/types/videoRelay'
 import { adminAPI } from '@/api/admin'
 import type {
   Proxy as ProxyConfig,
-  AdminGroup,
+  AdminGroupOption,
   AccountPlatform,
   AccountType,
   OpenAICompactMode,
@@ -1576,6 +1577,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import Icon from '@/components/icons/Icon.vue'
 import {
@@ -1621,10 +1623,14 @@ interface Props {
     selectedTypes?: AccountType[]
   }
   proxies: ProxyConfig[]
-  groups: AdminGroup[]
+  groups: AdminGroupOption[]
+  groupsReady?: boolean
+  groupsLoading?: boolean
+  groupsFailed?: boolean
+  retryGroups?: () => void
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { groupsReady: true })
 const emit = defineEmits<{
   close: []
   updated: [result?: VideoPriceSaveResult]
@@ -2313,6 +2319,7 @@ const preCheckMixedChannelRisk = async (built: Record<string, unknown>): Promise
 }
 
 const handleSubmit = async () => {
+  if (enableGroups.value && props.groupsReady === false) return
   if (targetMode.value === 'selected' && props.accountIds.length === 0) {
     appStore.showError(t('admin.accounts.bulkEdit.noSelection'))
     return

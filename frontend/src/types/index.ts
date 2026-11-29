@@ -649,6 +649,11 @@ export interface Group {
   updated_at: string
 }
 
+/** Narrow management selector response; commercial fields are omitted in simple mode. */
+export type AdminGroupOption = Pick<Group, 'id' | 'name' | 'description' | 'platform' | 'status' | 'sort_order' | 'display_icon' | 'display_category'>
+  & Partial<Pick<Group, 'subscription_type' | 'is_exclusive' | 'rate_multiplier' | 'peak_rate_enabled' | 'peak_start' | 'peak_end' | 'peak_rate_multiplier' | 'long_context_pricing_enabled' | 'daily_limit_usd' | 'weekly_limit_usd' | 'monthly_limit_usd'>>
+  & { account_count?: number; video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup }
+
 export interface AdminGroup extends Group {
   video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup
   video_price_warnings?: import("@/types/videoRelay").VideoRelayPriceWarning[]

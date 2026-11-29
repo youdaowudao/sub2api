@@ -62,6 +62,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 import EditAccountModal from '../EditAccountModal.vue'
+import OpenAIVideoSettingsField from '../OpenAIVideoSettingsField.vue'
 
 const BaseDialogStub = defineComponent({
   name: 'BaseDialog',
@@ -357,6 +358,26 @@ describe('EditAccountModal', () => {
     expect(previewUpstreamGroup).toHaveBeenLastCalledWith({
       platform: 'openai', base_url: 'https://new-relay.example', api_key: 'replacement-key', proxy_id: null
     }, expect.anything())
+    wrapper.unmount()
+  })
+
+  it('blocks edit while group options are unavailable and preserves group IDs after recovery', async () => {
+    const account = buildAccount()
+    account.group_ids = [17]
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await wrapper.setProps({ groupsReady: false, groupsFailed: true })
+    expect(wrapper.get<HTMLButtonElement>('[data-tour="account-form-submit"]').element.disabled).toBe(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    await wrapper.setProps({ groupsReady: true, groupsFailed: false })
+    expect(wrapper.get<HTMLButtonElement>('[data-tour="account-form-submit"]').element.disabled).toBe(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.group_ids).toEqual([17])
     wrapper.unmount()
   })
 
@@ -1609,6 +1630,32 @@ describe('EditAccountModal', () => {
 	  expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.auto_pause_5h_disabled).toBe(true)
 	  expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.auto_pause_7d_disabled).toBeUndefined()
 	})
+
+  it('keeps the current bound video quote and picks up a newly selected group after quotes arrive', async () => {
+    authIsSimpleMode.value = false
+    const account = buildAccount()
+    account.credentials.openai_capabilities = ['videos']
+    account.credentials.openai_videos = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10 }
+    account.group_ids = [7]
+    const quote = { id: 7, name: 'bound', platform: 'openai', rate_multiplier: 2,
+      video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [], channel: null }
+    const nextQuote = { ...quote, id: 8, name: 'next', rate_multiplier: 3 }
+    account.video_pricing_comparison = [quote]
+    const wrapper = mountModal(account)
+    const options = [{ id: 7, name: 'bound', platform: 'openai' }, { id: 8, name: 'next', platform: 'openai' }]
+    await wrapper.setProps({ groups: options as any })
+    const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
+    expect(field().props('quoteGroups')).toEqual([quote])
+    await wrapper.setProps({ groups: [
+      { ...options[0], video_pricing_comparison: { ...quote, rate_multiplier: 1 } },
+      { ...options[1], video_pricing_comparison: nextQuote },
+    ] as any })
+    expect(field().props('quoteGroups')).toEqual([quote])
+    wrapper.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [7, 8])
+    await flushPromises()
+    expect(field().props('quoteGroups')).toEqual([quote, nextQuote])
+    wrapper.unmount()
+  })
 
   it('turns off video submissions while keeping dedicated settings for the account', async () => {
     const account = buildAccount()

@@ -144,7 +144,8 @@ watch(
 )
 
 // Route change trigger (throttled by store)
-router.afterEach(() => {
+router.afterEach((to, from) => {
+  if (to.path === '/profile' && from.path === '/profile') return
   if (authStore.isAuthenticated) {
     announcementStore.fetchAnnouncements()
   }

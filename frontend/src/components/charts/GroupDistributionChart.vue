@@ -30,17 +30,19 @@
         </button>
       </div>
     </div>
+    <div :class="stable && 'h-16 overflow-auto'">
     <p v-if="showCacheHitRate && cacheRateWindow" class="mb-2 text-xs text-gray-500">{{ t(dateMode ? 'usage.cacheRateDateWindow' : 'usage.cacheRateWindow', { range: cacheRateWindow }) }}</p>
     <p v-if="showCacheHitRate && dateMode && cacheRateWindow" class="mb-2 text-xs text-gray-500">{{ t('usage.cacheRateGroupDateCache') }}</p>
     <p v-if="showCacheHitRate && cacheRateError" class="text-xs text-gray-500">{{ t('usage.cacheRateLoadFailed', { reason: cacheRateError }) }}</p>
-    <div v-if="loading" class="flex h-48 items-center justify-center">
+    </div>
+    <div v-if="loading" class="flex items-center justify-center" :class="stable ? 'h-[25rem] sm:h-48' : 'h-48'">
       <LoadingSpinner />
     </div>
-    <div v-else-if="displayGroupStats.length > 0 && chartData" class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6">
+    <div v-else-if="displayGroupStats.length > 0 && chartData" class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6" :class="stable && 'h-[25rem] sm:h-48'">
       <div class="h-48 w-48 shrink-0">
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
-      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto">
+      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto" :class="stable && 'h-48'">
         <table class="w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
@@ -105,7 +107,7 @@
     </div>
     <div
       v-else
-      class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-gray-400"
+      class="flex items-center justify-center text-sm text-gray-500 dark:text-gray-400" :class="stable ? 'h-[25rem] sm:h-48' : 'h-48'"
     >
       {{ t('admin.dashboard.noDataAvailable') }}
     </div>
@@ -130,6 +132,7 @@ const { t } = useI18n()
 type DistributionMetric = 'tokens' | 'actual_cost'
 
 const props = withDefaults(defineProps<{
+  stable?: boolean
   groupStats: GroupStat[]
   showCacheHitRate?: boolean
   cacheRateWindow?: string

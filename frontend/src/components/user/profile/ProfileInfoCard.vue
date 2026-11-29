@@ -1,195 +1,56 @@
 <template>
-  <div class="space-y-6">
-    <section
-      data-testid="profile-overview-hero"
-      class="card overflow-hidden border border-primary-100/80 bg-gradient-to-br from-primary-50 via-white to-amber-50/70 dark:border-primary-900/40 dark:from-primary-950/40 dark:via-dark-900 dark:to-dark-950"
-    >
-      <div class="px-6 py-6 md:px-8">
-        <div class="flex flex-col gap-6 lg:flex-row lg:items-start">
-          <div
-            class="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-[1.75rem] bg-gradient-to-br from-primary-500 to-primary-600 text-2xl font-bold text-white shadow-lg shadow-primary-500/20"
-          >
-            <img
-              v-if="avatarUrl"
-              :src="avatarUrl"
-              :alt="displayName"
-              class="h-full w-full object-cover"
-            >
-            <span v-else>{{ avatarInitial }}</span>
-          </div>
-
-          <div class="min-w-0 flex-1 space-y-5">
-            <div class="space-y-3">
-              <div class="flex flex-wrap items-center gap-2">
-                <h2 class="truncate text-2xl font-semibold text-gray-900 dark:text-white">
-                  {{ displayName }}
-                </h2>
-                <span :class="['badge', user?.role === 'admin' ? 'badge-primary' : 'badge-gray']">
-                  {{ user?.role === 'admin' ? t('profile.administrator') : t('profile.user') }}
-                </span>
-                <span
-                  :class="['badge', user?.status === 'active' ? 'badge-success' : 'badge-danger']"
-                >
-                  {{
-                    user?.status === 'active'
-                      ? t('common.active')
-                      : t('common.disabled')
-                  }}
-                </span>
-              </div>
-
-              <div class="space-y-1">
-                <p class="truncate text-sm text-gray-600 dark:text-gray-300">
-                  {{ primaryEmailDisplay }}
-                </p>
-                <div
-                  v-if="sourceHints.length"
-                  class="flex flex-wrap gap-2 text-xs text-gray-500 dark:text-gray-400"
-                >
-                  <span
-                    v-for="hint in sourceHints"
-                    :key="hint.key"
-                    class="inline-flex items-center gap-1 rounded-full bg-white/80 px-3 py-1 ring-1 ring-primary-100 dark:bg-dark-900/70 dark:ring-primary-900/40"
-                  >
-                    <Icon name="link" size="sm" />
-                    {{ hint.text }}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div class="grid gap-3 sm:grid-cols-3">
-              <div
-                data-testid="profile-overview-metric-balance"
-                class="rounded-2xl bg-white/85 px-4 py-3 shadow-sm ring-1 ring-white/70 dark:bg-dark-900/60 dark:ring-dark-700"
-              >
-                <p class="text-xs font-medium uppercase tracking-[0.16em] text-gray-400 dark:text-gray-500">
-                  {{ t('profile.accountBalance') }}
-                </p>
-                <p class="mt-1 text-lg font-semibold text-gray-900 dark:text-white">
-                  {{ formatCurrency(user?.balance || 0) }}
-                </p>
-              </div>
-              <div
-                data-testid="profile-overview-metric-concurrency"
-                class="rounded-2xl bg-white/85 px-4 py-3 shadow-sm ring-1 ring-white/70 dark:bg-dark-900/60 dark:ring-dark-700"
-              >
-                <p class="text-xs font-medium uppercase tracking-[0.16em] text-gray-400 dark:text-gray-500">
-                  {{ t('profile.concurrencyLimit') }}
-                </p>
-                <p class="mt-1 text-lg font-semibold text-gray-900 dark:text-white">
-                  {{ user?.concurrency || 0 }}
-                </p>
-              </div>
-              <div
-                data-testid="profile-overview-metric-member-since"
-                class="rounded-2xl bg-white/85 px-4 py-3 shadow-sm ring-1 ring-white/70 dark:bg-dark-900/60 dark:ring-dark-700"
-              >
-                <p class="text-xs font-medium uppercase tracking-[0.16em] text-gray-400 dark:text-gray-500">
-                  {{ t('profile.memberSince') }}
-                </p>
-                <p class="mt-1 text-lg font-semibold text-gray-900 dark:text-white">
-                  {{ memberSinceLabel }}
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <div class="space-y-6">
-      <div data-testid="profile-main-column" class="space-y-6">
-        <section
-          data-testid="profile-basics-panel"
-          class="card border border-gray-100 bg-white/90 p-6 dark:border-dark-700 dark:bg-dark-900/50"
-        >
-          <div class="mb-5 flex items-start justify-between gap-4">
-            <div>
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
-                {{ t('profile.basicsTitle') }}
-              </h3>
-              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                {{ t('profile.basicsDescription') }}
-              </p>
-            </div>
-          </div>
-
-          <div class="grid gap-6 sm:grid-cols-1 md:grid-cols-2">
-            <div class="rounded-3xl border border-gray-100 bg-gray-50/80 p-5 dark:border-dark-700 dark:bg-dark-900/30">
-              <ProfileAvatarCard
-                :user="user"
-                embedded
-              />
-            </div>
-
-            <div class="rounded-3xl border border-gray-100 bg-gray-50/80 p-5 dark:border-dark-700 dark:bg-dark-900/30">
-              <ProfileEditForm
-                :initial-username="user?.username || ''"
-                embedded
-              />
-            </div>
-          </div>
-        </section>
-
-        <section
-          data-testid="profile-auth-bindings-panel"
-          class="card border border-gray-100 bg-white/90 p-6 dark:border-dark-700 dark:bg-dark-900/50"
-        >
-          <ProfileIdentityBindingsSection
-            :user="user"
-            :linuxdo-enabled="linuxdoEnabled"
-            :dingtalk-enabled="dingtalkEnabled"
-            :oidc-enabled="oidcEnabled"
-            :oidc-provider-name="oidcProviderName"
-            :wechat-enabled="wechatEnabled"
-            :wechat-open-enabled="wechatOpenEnabled"
-            :wechat-mp-enabled="wechatMpEnabled"
-            embedded
-            compact
-          />
-        </section>
-      </div>
-
-      <div data-testid="profile-side-column" class="space-y-6">
-        <section
-          v-if="sourceHints.length"
-          class="card border border-gray-100 bg-white/90 p-6 dark:border-dark-700 dark:bg-dark-900/50"
-        >
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
-            {{ t('profile.linkedProfileSources') }}
-          </h3>
-          <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            {{ t('profile.linkedProfileSourcesDescription') }}
-          </p>
-
-          <div class="mt-5 grid gap-3">
-            <div
-              v-for="hint in sourceHints"
-              :key="hint.key"
-              class="flex items-start gap-3 rounded-2xl border border-gray-100 bg-gray-50/80 px-4 py-3 text-sm text-gray-600 dark:border-dark-700 dark:bg-dark-900/30 dark:text-gray-300"
-            >
-              <Icon name="link" size="sm" class="mt-0.5 text-gray-400 dark:text-gray-500" />
-              <span>{{ hint.text }}</span>
-            </div>
-          </div>
-        </section>
+  <section data-testid="profile-overview-hero" class="card idc">
+    <div class="id-l">
+      <button :title="t('profile.redesign.changeAvatar')" type="button" class="av-lg av-btn" @click="avatarOpen = true"><img :src="avatarUrl" :alt="displayName" /></button>
+      <div class="min-w-0">
+        <div class="id-name"><h2>{{ displayName }}</h2><span class="chip" :class="{ 'role-admin': user?.role === 'admin' }">{{ user?.role === 'admin' ? t('profile.administrator') : t('profile.user') }}</span><span class="chip" :class="user?.status === 'active' ? 'chip-ok' : 'chip-bad text-red-600'">{{ user?.status === 'active' ? t('common.active') : t('common.disabled') }}</span></div>
+        <div class="id-mail">{{ primaryEmailDisplay }}</div>
+        <div v-if="sourceHints.length" class="id-hints"><span v-for="hint in sourceHints" :key="hint.key" class="chip"><Icon name="link" size="xs" />{{ hint.text }}</span></div>
       </div>
     </div>
-  </div>
+    <div class="bal" data-testid="profile-overview-metric-balance">
+      <div class="bal-l"><span class="bal-ic"><Icon name="creditCard" size="sm" /></span>{{ t('profile.accountBalance') }}</div>
+      <div class="bal-amt big num"><small>¥</small>{{ formatBalance(user?.balance || 0) }}</div>
+      <div class="hero-acts"><router-link v-if="canRecharge" class="btn btn-primary btn-sm" to="/purchase">{{ t('dashboard.quickStart.step2') }}</router-link><slot name="balance-actions" /></div>
+    </div>
+    <div class="id-facts">
+      <div class="fact" data-testid="profile-overview-metric-concurrency"><span>{{ t('profile.concurrencyLimit') }}</span><b>{{ user?.concurrency || 0 }}</b></div>
+      <div class="fact" data-testid="profile-overview-metric-member-since"><span>{{ t('profile.memberSince') }}</span><b class="num">{{ memberSinceLabel }}<small v-if="memberDays !== null">{{ t('profile.redesign.joinedDays', { days: memberDays }) }}</small></b></div>
+      <div v-if="contactInfo" class="fact"><span>{{ t('common.contactSupport') }}</span><b>{{ contactInfo }}<button class="copy" type="button" @click="copyToClipboard(contactInfo)">{{ t('common.copy') }}</button></b></div>
+    </div>
+  </section>
+  <slot />
+  <section v-show="accountVisible" class="card" data-testid="profile-main-column">
+    <div class="card-h"><h3>{{ t('profile.basicsTitle') }}</h3><span class="sub">{{ t('profile.basicsDescription') }}</span></div>
+    <div class="two" data-testid="profile-basics-panel">
+      <div class="box"><ProfileAvatarCard :user="user" v-model:open="avatarOpen" embedded /></div>
+      <div class="box"><ProfileEditForm :initial-username="user?.username || ''" embedded /></div>
+    </div>
+    <div data-testid="profile-auth-bindings-panel" class="profile-bindings">
+      <ProfileIdentityBindingsSection :user="user" :linuxdo-enabled="linuxdoEnabled" :dingtalk-enabled="dingtalkEnabled" :oidc-enabled="oidcEnabled" :oidc-provider-name="oidcProviderName" :wechat-enabled="wechatEnabled" :wechat-open-enabled="wechatOpenEnabled" :wechat-mp-enabled="wechatMpEnabled" embedded compact />
+    </div>
+  </section>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAppStore } from '@/stores/app'
+import { useClipboard } from '@/composables/useClipboard'
+import { canRechargeBalance } from '@/utils/balanceRecharge'
+import { isEmailBound } from '@/utils/profileEmailBound'
+import { resolveAvatar } from '@/utils/defaultAvatar'
+import { localDay, formatBalance } from '@/utils/dashboardMetrics'
 import Icon from '@/components/icons/Icon.vue'
 import ProfileAvatarCard from '@/components/user/profile/ProfileAvatarCard.vue'
 import ProfileEditForm from '@/components/user/profile/ProfileEditForm.vue'
 import ProfileIdentityBindingsSection from '@/components/user/profile/ProfileIdentityBindingsSection.vue'
-import type { User, UserAuthBindingStatus, UserAuthProvider, UserProfileSourceContext } from '@/types'
+import type { User, UserAuthProvider, UserProfileSourceContext } from '@/types'
 
 const props = withDefaults(defineProps<{
   user: User | null
+  contactInfo?: string
+  accountVisible?: boolean
   linuxdoEnabled?: boolean
   dingtalkEnabled?: boolean
   oidcEnabled?: boolean
@@ -198,6 +59,8 @@ const props = withDefaults(defineProps<{
   wechatOpenEnabled?: boolean
   wechatMpEnabled?: boolean
 }>(), {
+  contactInfo: '',
+  accountVisible: true,
   linuxdoEnabled: false,
   dingtalkEnabled: false,
   oidcEnabled: false,
@@ -209,30 +72,11 @@ const props = withDefaults(defineProps<{
 
 const { t } = useI18n()
 
-function normalizeBindingStatus(binding: boolean | UserAuthBindingStatus | undefined): boolean | null {
-  if (typeof binding === 'boolean') {
-    return binding
-  }
-  if (!binding) {
-    return null
-  }
-  if (typeof binding.bound === 'boolean') {
-    return binding.bound
-  }
-  return Boolean(binding.provider_subject || binding.issuer || binding.provider_key)
-}
-
-function isEmailBound(user: User | null | undefined): boolean {
-  if (typeof user?.email_bound === 'boolean') {
-    return user.email_bound
-  }
-
-  const nested = user?.auth_bindings?.email ?? user?.identity_bindings?.email
-  const normalized = normalizeBindingStatus(nested)
-  return normalized ?? false
-}
-
-const avatarUrl = computed(() => props.user?.avatar_url?.trim() || '')
+const avatarUrl = computed(() => resolveAvatar(props.user))
+const avatarOpen = ref(false)
+const appStore = useAppStore()
+const canRecharge = computed(() => canRechargeBalance(appStore.cachedPublicSettings))
+const { copyToClipboard } = useClipboard()
 const displayName = computed(() => props.user?.username?.trim() || props.user?.email?.trim() || t('profile.user'))
 const primaryEmailDisplay = computed(() => {
   const email = props.user?.email?.trim() || ''
@@ -244,22 +88,13 @@ const primaryEmailDisplay = computed(() => {
   }
   return email
 })
-const avatarInitial = computed(() => displayName.value.charAt(0).toUpperCase() || 'U')
 const memberSinceLabel = computed(() => {
-  const raw = props.user?.created_at?.trim()
-  if (!raw) {
-    return '-'
-  }
-
-  const date = new Date(raw)
-  if (Number.isNaN(date.getTime())) {
-    return '-'
-  }
-
-  return new Intl.DateTimeFormat(undefined, {
-    year: 'numeric',
-    month: 'short',
-  }).format(date)
+  const date = new Date(props.user?.created_at || '')
+  return Number.isFinite(date.getTime()) ? localDay(date) : '—'
+})
+const memberDays = computed(() => {
+  const date = Date.parse(props.user?.created_at || '')
+  return Number.isFinite(date) ? Math.max(0, Math.floor((Date.now() - date) / 86400000)) : null
 })
 
 const providerLabels = computed<Record<UserAuthProvider, string>>(() => ({
@@ -271,10 +106,6 @@ const providerLabels = computed<Record<UserAuthProvider, string>>(() => ({
   github: 'GitHub',
   google: 'Google'
 }))
-
-function formatCurrency(value: number): string {
-  return `¥${value.toFixed(2)}`
-}
 
 function normalizeProvider(value: string): UserAuthProvider | null {
   const normalized = value.trim().toLowerCase()

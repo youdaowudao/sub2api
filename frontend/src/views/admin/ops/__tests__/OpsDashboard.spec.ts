@@ -6,7 +6,7 @@ import OpsDashboard from '../OpsDashboard.vue'
 import { opsAPI } from '@/api/admin/ops'
 
 const { getGroups } = vi.hoisted(() => ({ getGroups: vi.fn() }))
-vi.mock('@/api', () => ({ adminAPI: { groups: { getAll: getGroups } } }))
+vi.mock('@/api', () => ({ adminAPI: { groups: { getAllOptions: getGroups } } }))
 
 const route = reactive({ query: {} as Record<string, string> })
 const settings = { opsMonitoringEnabled: true, opsQueryModeDefault: 'auto', fetch: vi.fn(async () => { settings.opsQueryModeDefault = 'raw' }) }

@@ -167,7 +167,7 @@ describe('ProfileAvatarCard', () => {
       },
       global: {
         stubs: {
-          Icon: true
+          Icon: true, Teleport: true
         }
       }
     })
@@ -187,11 +187,12 @@ describe('ProfileAvatarCard', () => {
       },
       global: {
         stubs: {
-          Icon: true
+          Icon: true, Teleport: true
         }
       }
     })
 
+    await wrapper.get('[data-testid="profile-avatar-open"]').trigger('click')
     const fileInput = wrapper.get('[data-testid="profile-avatar-file-input"]')
     Object.defineProperty(fileInput.element, 'files', {
       value: [new File([new Uint8Array(220 * 1024)], 'avatar.png', { type: 'image/png' })],
@@ -219,11 +220,12 @@ describe('ProfileAvatarCard', () => {
       },
       global: {
         stubs: {
-          Icon: true
+          Icon: true, Teleport: true
         }
       }
     })
 
+    await wrapper.get('[data-testid="profile-avatar-open"]').trigger('click')
     const fileInput = wrapper.get('[data-testid="profile-avatar-file-input"]')
     Object.defineProperty(fileInput.element, 'files', {
       value: [new File([new Uint8Array(220 * 1024)], 'avatar.png', { type: 'image/png' })],
@@ -233,7 +235,7 @@ describe('ProfileAvatarCard', () => {
     await fileInput.trigger('change')
     await flushAsyncWork()
 
-    const preview = wrapper.get('[data-testid="profile-avatar-preview"]')
+    const preview = wrapper.get('[data-testid="profile-avatar-modal-preview"]')
     expect(preview.attributes('src')).toBe('data:image/webp;base64,Y29tcHJlc3NlZC1hdmF0YXI=')
   })
 
@@ -248,7 +250,7 @@ describe('ProfileAvatarCard', () => {
       },
       global: {
         stubs: {
-          Icon: true
+          Icon: true, Teleport: true
         }
       }
     })
@@ -259,4 +261,21 @@ describe('ProfileAvatarCard', () => {
     expect(authStoreState.user?.avatar_url).toBeNull()
     expect(showSuccessMock).toHaveBeenCalledWith('Avatar removed')
   })
+  it('converts a preset to a data URL before invoking the existing profile write', async () => {
+    installAvatarCompressionMocks()
+    const dataUrl='data:image/webp;base64,Y29tcHJlc3NlZC1hdmF0YXI='
+    authStoreState.user=createUser()
+    updateProfileMock.mockResolvedValue(createUser({avatar_url:dataUrl}))
+    const fetchMock=vi.spyOn(globalThis,'fetch').mockResolvedValue({ok:true,blob:async()=>new Blob(['fixture'],{type:'image/webp'})} as Response)
+    const wrapper=mount(ProfileAvatarCard,{props:{user:authStoreState.user},global:{stubs:{Icon:true,Teleport:true}}})
+    await wrapper.get('[data-testid=profile-avatar-open]').trigger('click')
+    expect(wrapper.findAll('.av-opt')).toHaveLength(163)
+    await wrapper.get('.av-opt[aria-label=animal-02]').trigger('click')
+    await wrapper.get('[data-testid=profile-avatar-save]').trigger('click')
+    await flushAsyncWork()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(updateProfileMock).toHaveBeenCalledWith({avatar_url:dataUrl})
+    wrapper.unmount()
+  })
+
 })

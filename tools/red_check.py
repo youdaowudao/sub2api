@@ -13,6 +13,7 @@
 
 判定：
   - 旧代码 = 本分支与 origin/main 的分叉点，只把目标包目录下本批改动的 _test.go 和该包 testdata/ 换成新版本；
+    旧侧额外使用 red_old 构建标签，让只依赖新功能、不是 RED 回归目标的测试文件可用 !red_old 排除；普通测试与新侧仍按原标签运行。
     指定测试必须实际执行且自身报告失败。编译失败、未执行、跳过、只有包级失败都不算 RED。
   - 新代码 = 当前提交；指定测试必须实际执行并通过，且 go test 正常退出。
   - 没有 RED 行且不需要时，输出“不适用”并通过。
@@ -441,7 +442,7 @@ def main() -> int:
                 new_result, new_code, new_tail, new_children = run_target(root / MODULE, pkg, name, tag)
                 if new_result != "not-run":
                     break
-            old_result, old_code, old_tail, old_children = run_target(old_dir / MODULE, pkg, name, tag)
+            old_result, old_code, old_tail, old_children = run_target(old_dir / MODULE, pkg, name, f"{tag},red_old")
             red_ok = old_result == "fail"
             green_ok = new_result == "pass" and new_code == 0
             print(f"{'通过' if red_ok and green_ok else '不通过'}  {pkg} {name}（-tags={tag}）：旧代码={old_result}，旧代码退出码={old_code}，新代码={new_result}，新代码退出码={new_code}")

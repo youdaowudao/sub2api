@@ -3,7 +3,9 @@
     <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">
       {{ t('admin.dashboard.tokenUsageTrend') }}
     </h3>
+    <div :class="stable && 'h-10 overflow-auto'">
     <p v-if="dateBuckets && !unavailableReason" class="mb-2 text-xs text-gray-500">{{ t(mayUsePreaggregates ? 'usage.cacheRateTrendBuckets' : 'usage.cacheRateTrendServerBuckets') }}</p>
+    </div>
     <div v-if="loading" class="flex h-48 items-center justify-center">
       <LoadingSpinner />
     </div>
@@ -53,6 +55,7 @@ ChartJS.register(
 const { t } = useI18n()
 
 const props = withDefaults(defineProps<{
+  stable?: boolean
   trendData: TrendDataPoint[]
   loading?: boolean
   showCacheHitRate?: boolean
