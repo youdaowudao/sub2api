@@ -1,8 +1,14 @@
 <template>
   <AppLayout>
     <div class="space-y-6" data-testid="admin-checkin">
+      <div v-if="savedConfig" class="card p-4 space-y-3">
+        <CheckinConfigToggle data-testid="checkin-activity-toggle" :model-value="savedConfig.config.enabled" :disabled="saving||pending.settings||!savedConfig.config_valid" :label="t('admin.checkin.activity')+' · '+t(savedConfig.config.enabled?'admin.checkin.activityOn':'admin.checkin.activityOff')" :help="t('admin.checkin.fields.enabled.help')" @update:model-value="toggleField('enabled',$event)" />
+        <p v-if="!savedConfig.config_valid" class="text-sm text-amber-700">{{t('admin.checkin.repairConfig')}}</p>
+        <p v-if="saveError" role="alert" class="text-sm text-red-600">{{saveError}} <button type="button" class="underline" :disabled="saving" @click="reloadConfig">{{t('admin.checkin.reloadConfig')}}</button></p>
+        <p v-else-if="saved" role="status" class="text-sm text-primary-600">{{t('admin.checkin.saved')}}</p>
+      </div>
       <div class="flex flex-wrap gap-2 border-b border-gray-200 dark:border-dark-700" role="tablist">
-        <button v-for="tab in tabs" :key="tab" type="button" role="tab" :aria-selected="activeTab===tab" :data-testid="'checkin-tab-'+tab" class="px-4 py-3 text-sm font-medium" :class="activeTab===tab?'border-b-2 border-primary-500 text-primary-600 dark:text-primary-400':'text-gray-500 dark:text-gray-400'" @click="selectTab(tab)">{{ t('admin.checkin.'+tab) }}</button>
+        <button v-for="tab in tabs" :key="tab" type="button" role="tab" :aria-selected="activeTab===tab" :disabled="tab==='settings'&&saving" :data-testid="'checkin-tab-'+tab" class="px-4 py-3 text-sm font-medium" :class="activeTab===tab?'border-b-2 border-primary-500 text-primary-600 dark:text-primary-400':'text-gray-500 dark:text-gray-400'" @click="selectTab(tab)">{{ t('admin.checkin.'+tab) }}</button>
       </div>
       <div v-if="errors[activeTab]" class="card p-4 text-sm" role="alert">{{t('admin.checkin.loadFailed')}} <span v-if="errors[activeTab]!==t('admin.checkin.loadFailed')">{{errors[activeTab]}}</span> <button class="btn btn-secondary ml-2" @click="load(activeTab)">{{t('admin.checkin.retry')}}</button></div>
       <template v-if="activeTab==='overview'">
@@ -87,6 +93,11 @@
           <p v-if="!configValid" data-testid="checkin-config-invalid" role="alert" class="rounded-xl bg-amber-50 p-4 text-amber-800 dark:bg-amber-900/30 dark:text-amber-200">{{t('admin.checkin.invalidConfig')}}</p>
           <p v-if="config.newcomer_captcha && !captchaAvailable" role="alert" class="rounded-xl bg-amber-50 p-4 text-amber-800 dark:bg-amber-900/30 dark:text-amber-200">{{t('admin.checkin.captchaUnavailable')}}</p>
           <div class="card p-4 text-sm">{{t('admin.checkin.captchaProvider')}}：{{captchaProvider||t('admin.checkin.none')}}</div>
+          <div class="card p-4 space-y-3">
+            <CheckinConfigToggle v-if="configValid && savedConfig" data-testid="checkin-newcomer-captcha-toggle" :model-value="savedConfig.config.newcomer_captcha" :disabled="saving" :label="t('admin.checkin.fields.newcomer_captcha.label')" :help="t('admin.checkin.fields.newcomer_captcha.help')" @update:model-value="toggleField('newcomer_captcha',$event)" />
+            <CheckinConfigToggle v-else-if="!configValid" :model-value="config.newcomer_captcha" :disabled="saving" :label="t('admin.checkin.fields.newcomer_captcha.label')" :help="t('admin.checkin.repairConfig')" @update:model-value="setField('newcomer_captcha',$event)" />
+            <router-link to="/admin/settings?tab=security" class="text-sm text-primary-600">{{t('admin.checkin.captchaSettingsLink')}}</router-link>
+          </div>
           <div v-for="group in configGroups" :key="group.key" class="card space-y-4 p-5">
             <h3 class="font-semibold">{{t('admin.checkin.groups.'+group.key)}}</h3>
             <div v-for="field in group.fields" :key="field.key" class="grid grid-cols-1 items-center gap-2 border-t border-gray-100 pt-4 first:border-t-0 dark:border-dark-700 sm:grid-cols-[1fr_200px]" :class="fieldDisabled(field.key)?'opacity-50':''">
@@ -105,6 +116,7 @@
 </template>
 
 <script setup lang="ts">
+import { useRoute } from 'vue-router'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Line } from 'vue-chartjs'
@@ -115,14 +127,16 @@ import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import type { Column } from '@/components/common/types'
 import { formatDateTime } from '@/utils/format'
-import { adminCheckinAPI, type CheckinTier, type CheckinConfig, type CheckinOverview, type CheckinPeriod, type CheckinAdminUser, type CheckinAdminRecord, type CheckinAdminIP, type CheckinUserParams, type CheckinRecordParams, type CheckinIPParams } from '@/api/admin/checkin'
+import CheckinConfigToggle from '@/components/admin/checkin/CheckinConfigToggle.vue'
+import { adminCheckinAPI, type CheckinConfigSnapshot, type CheckinTier, type CheckinConfig, type CheckinOverview, type CheckinPeriod, type CheckinAdminUser, type CheckinAdminRecord, type CheckinAdminIP, type CheckinUserParams, type CheckinRecordParams, type CheckinIPParams } from '@/api/admin/checkin'
 
 ChartJS.register(CategoryScale,LinearScale,PointElement,LineElement,Tooltip,Legend)
 const { t } = useI18n()
 const tabs = ['overview','users','records','ips','settings'] as const
 type Tab = typeof tabs[number]
 type ListTab = 'users'|'records'|'ips'
-const activeTab = ref<Tab>('overview')
+const checkinRoute = useRoute()
+const activeTab = ref<Tab>(checkinRoute?.query?.tab === 'settings' ? 'settings' : 'overview')
 const pending = reactive<Record<Tab, boolean>>({overview:false,users:false,records:false,ips:false,settings:false})
 const errors = reactive<Record<Tab,string>>({overview:'',users:'',records:'',ips:'',settings:''}), loaded = reactive({...pending})
 const seq: Record<Tab, number> = {overview:0,users:0,records:0,ips:0,settings:0}
@@ -136,6 +150,8 @@ const filters={users:usersFilter,records:recordsFilter,ips:ipsFilter}
 const totals=reactive({users:0,records:0,ips:0})
 const config=ref<CheckinConfig|null>(null), configValid=ref(true), captchaAvailable=ref(false), captchaProvider=ref('')
 const saving=ref(false), saveError=ref(''), saved=ref(false)
+const savedConfig=ref<CheckinConfigSnapshot|null>(null)
+let configEpoch=0
 const periods=['today','yesterday','last_7_days','last_30_days','all_time'] as const
 const tiers:CheckinTier[]=['veteran','new_funded','new_unfunded']
 const tierText=(tier:CheckinTier)=>t('admin.checkin.tiers.'+tier)
@@ -153,19 +169,20 @@ const ipsColumns=computed(()=>['ip','usersCount','total_days','total_amount','fi
 
 async function load(tab:Tab){
   const id=++seq[tab]
+  const epoch=configEpoch
   const current=()=>active&&seq[tab]===id
   pending[tab]=true; errors[tab]=''
   try{
-    if(tab==='overview'){const data=await adminCheckinAPI.overview(days.value);if(current())overview.value=data}
+    if(tab==='overview'){const data=await adminCheckinAPI.overview(days.value);if(current()){overview.value=data;if(data.config_snapshot&&(!savedConfig.value||!config.value)&&!saving.value&&epoch===configEpoch)savedConfig.value=data.config_snapshot}}
     else if(tab==='users'){const data=await adminCheckinAPI.users({...usersFilter});if(current()){userRows.value=data.items||[];totals.users=data.total}}
     else if(tab==='records'){const data=await adminCheckinAPI.records({...recordsFilter});if(current()){recordRows.value=data.items||[];totals.records=data.total}}
     else if(tab==='ips'){const data=await adminCheckinAPI.ips({...ipsFilter});if(current()){ipRows.value=data.items||[];totals.ips=data.total}}
-    else {const data=await adminCheckinAPI.config();if(current()){config.value={...data.config};configValid.value=data.config_valid;captchaProvider.value=data.captcha_provider;captchaAvailable.value=data.captcha_available}}
+    else {const data=await adminCheckinAPI.config();if(current()&&epoch===configEpoch&&!saving.value){savedConfig.value={config:{...data.config},config_valid:data.config_valid,config_revision:data.config_revision};config.value={...data.config};configValid.value=data.config_valid;captchaProvider.value=data.captcha_provider;captchaAvailable.value=data.captcha_available}}
     if(current())loaded[tab]=true
   } catch(error) {if(current())errors[tab]=(error as {message?:string})?.message || t('admin.checkin.loadFailed')}
   finally {if(current())pending[tab]=false}
 }
-function selectTab(tab:Tab){activeTab.value=tab;if(!loaded[tab]&&!pending[tab])void load(tab)}
+function selectTab(tab:Tab){if(tab==='settings'&&saving.value)return;activeTab.value=tab;if(!loaded[tab]&&!pending[tab])void load(tab)}
 function setDays(value:number){if(days.value!==value){days.value=value;void load('overview')}}
 function filter(tab:ListTab){filters[tab].page=1;void load(tab)}
 function page(tab:ListTab,value:number){filters[tab].page=value;void load(tab)}
@@ -184,32 +201,46 @@ const bool=(key:ConfigKey):Field=>({key,kind:'bool'})
 const amount=(key:ConfigKey,max=100):Field=>({key,kind:'money',max})
 const int=(key:ConfigKey,max:number,min=0):Field=>({key,kind:'int',min,max})
 const configGroups=[
-  {key:'basic',fields:[bool('enabled')]},
   {key:'veteran',fields:[amount('veteran_threshold',1000000),amount('veteran_min'),amount('veteran_max')]},
   {key:'reward',fields:[amount('newcomer_min'),amount('newcomer_max'),amount('newcomer_cap'),amount('newcomer_after_cap')]},
-  {key:'protection',fields:[bool('newcomer_captcha'),int('min_account_age_days',3650),int('ip_daily_limit',1000)]},
+  {key:'protection',fields:[int('min_account_age_days',3650),int('ip_daily_limit',1000)]},
   {key:'email',fields:[bool('email_verify_enabled'),int('email_verify_first',3650,1),int('email_verify_every',3650),bool('email_verify_skip_reserved')]},
 ]
 const emailChildren:ConfigKey[]=['email_verify_first','email_verify_every','email_verify_skip_reserved']
-function fieldDisabled(key:ConfigKey){return key!=='enabled'&&(!config.value?.enabled||emailChildren.includes(key)&&!config.value.email_verify_enabled)}
+function fieldDisabled(key:ConfigKey){return configValid.value&&(!config.value?.enabled||emailChildren.includes(key)&&!config.value?.email_verify_enabled)}
 function setField(key:ConfigKey,value:boolean|number){if(config.value&&!fieldDisabled(key)){config.value={...config.value,[key]:value};saved.value=false}}
-async function save(){
-  if(!config.value||saving.value)return
+function invalidateUsers(){
+  ++seq.users;loaded.users=false;pending.users=false;errors.users=''
+  userRows.value=[];totals.users=0
+  if(activeTab.value==='users')void load('users')
+}
+async function persistConfig(next:CheckinConfig, field?:'enabled'|'newcomer_captcha'){
+  if(!savedConfig.value||saving.value)return
   saving.value=true;saveError.value='';saved.value=false
+  ++configEpoch
   try{
-    const data=await adminCheckinAPI.save({...config.value})
+    const data=await adminCheckinAPI.saveWithRevision(next,savedConfig.value.config_revision)
     if(active){
-      config.value={...data};configValid.value=true;saved.value=true
-      // The users endpoint calculates current tier and next verification from the config.
-      // Invalidate any older request/cache; keep its filter and pagination.
-      ++seq.users;loaded.users=false;pending.users=false;errors.users=''
-      userRows.value=[];totals.users=0
-      if(activeTab.value==='users')void load('users')
+      savedConfig.value={config:{...data.config},config_valid:true,config_revision:data.config_revision}
+      if(field&&config.value){config.value={...config.value,[field]:data.config[field]}}
+      else if(!field)config.value={...data.config}
+      configValid.value=true;saved.value=true
+      invalidateUsers()
     }
   }catch(error){
     if(active){const e=error as {metadata?:{field?:string};message?:string};saveError.value=t('admin.checkin.saveFailed')+(e.metadata?.field?' · '+e.metadata.field:'')+(e.message?' · '+e.message:'')}
   }finally{saving.value=false}
 }
-onMounted(()=>{void load('overview')})
+function toggleField(field:'enabled'|'newcomer_captcha', value:boolean){
+  if(!savedConfig.value?.config_valid||saving.value||pending.settings)return
+  void persistConfig({...savedConfig.value.config,[field]:value},field)
+}
+function reloadConfig(){if(!saving.value){saveError.value='';void load('settings')}}
+async function save(){
+  if(!config.value||saving.value)return
+  await persistConfig({...config.value,...(!configValid.value?{enabled:false}:{})})
+}
+
+onMounted(()=>{void load(activeTab.value)})
 onBeforeUnmount(()=>{active=false})
 </script>

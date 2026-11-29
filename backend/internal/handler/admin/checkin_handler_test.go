@@ -17,15 +17,20 @@ import (
 
 type checkinAdminFake struct {
 	checkinAdminService
-	filter service.CheckinRecordFilter
-	page   pagination.PaginationParams
-	raw    string
-	days   int
+	filter   service.CheckinRecordFilter
+	page     pagination.PaginationParams
+	raw      string
+	revision string
+	days     int
 }
 
 func (f *checkinAdminFake) SaveConfig(_ context.Context, raw []byte) (service.CheckinConfig, error) {
 	f.raw = string(raw)
 	return service.CheckinConfig{}, infraerrors.BadRequest("CHECKIN_CONFIG_INVALID", "veteran_min: invalid").WithMetadata(map[string]string{"field": "veteran_min"})
+}
+func (f *checkinAdminFake) SaveConfigWithRevision(_ context.Context, raw []byte, revision string) (service.CheckinConfigSaveResult, error) {
+	f.raw, f.revision = string(raw), revision
+	return service.CheckinConfigSaveResult{ConfigRevision: "next"}, nil
 }
 func (f *checkinAdminFake) ListAdminRecords(_ context.Context, filter service.CheckinRecordFilter, page pagination.PaginationParams) ([]service.CheckinAdminRecord, int64, error) {
 	f.filter = filter
@@ -54,6 +59,13 @@ func TestCheckinAdminHandler(t *testing.T) {
 	require.Equal(t, `{"veteran_min":0.291}`, f.raw)
 	require.Contains(t, w.Body.String(), "CHECKIN_CONFIG_INVALID")
 	require.Contains(t, w.Body.String(), `"field":"veteran_min"`)
+	w = call("PUT", "/config", `{"config":{"enabled":false},"config_revision":"missing"}`)
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, `{"enabled":false}`, f.raw)
+	require.Equal(t, "missing", f.revision)
+	require.Contains(t, w.Body.String(), `"config_revision":"next"`)
+	require.Equal(t, 400, call("PUT", "/config", `{"config":{"enabled":true}}`).Code)
+
 	w = call("GET", "/records?date_from=2026-11-01&date_to=2026-11-26&search=fixture&tier=veteran&verification=none&ip=192.0.2.1&page=10&page_size=20", "")
 	require.Equal(t, 200, w.Code)
 	require.Equal(t, "2026-11-26", f.filter.DateTo)

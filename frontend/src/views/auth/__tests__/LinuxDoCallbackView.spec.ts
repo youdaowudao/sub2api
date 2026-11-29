@@ -16,6 +16,7 @@ const login2FA = vi.fn()
 const apiClientPost = vi.fn()
 const sendVerifyCode = vi.fn()
 const sendPendingOAuthVerifyCode = vi.fn()
+let cachedPublicSettings: Record<string, unknown> | null = null
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({
@@ -49,7 +50,8 @@ vi.mock('@/stores', () => ({
   }),
   useAppStore: () => ({
     showSuccess,
-    showError
+    showError,
+    cachedPublicSettings
   })
 }))
 
@@ -91,9 +93,26 @@ describe('LinuxDoCallbackView', () => {
       turnstile_enabled: false,
       turnstile_site_key: ''
     })
+    cachedPublicSettings = null
     window.location.hash = ''
     localStorage.clear()
     sessionStorage.clear()
+  })
+
+  it('completes a verified third-party new-account step using the configured registration challenge', async () => {
+    cachedPublicSettings = { captcha_scene_policy: {provider:'turnstile',register:true,login:false,forgot_password:false}, turnstile_site_key:'fixture-site' }
+    exchangePendingOAuthCompletion.mockResolvedValue({step:'registration_captcha_required',redirect:'/dashboard'})
+    apiClientPost.mockResolvedValue({data:{access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:3600,token_type:'Bearer'}})
+    setToken.mockResolvedValue({})
+    const wrapper=mount(LinuxDoCallbackView,{global:{stubs:{AuthLayout:{template:'<div><slot/></div>'},Icon:true,RouterLink:true,transition:false,CaptchaChallenge:{template:`<button type="button" data-testid="registration-captcha-fixture" @click="$emit('verify','fixture-proof','')">verify</button>`,methods:{reset(){}}}}}})
+    await flushPromises()
+    expect(wrapper.text()).toContain('auth.registrationCaptchaRequired')
+    expect(wrapper.find('input[type="text"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="registration-captcha-fixture"]').trigger('click')
+    await wrapper.findAll('button').find(b=>b.text()==='auth.continue')!.trigger('click');await flushPromises()
+    expect(apiClientPost).toHaveBeenCalledWith('/auth/oauth/linuxdo/complete-registration',expect.objectContaining({turnstile_token:'fixture-proof',invitation_code:''}))
+    expect(setToken).toHaveBeenCalledWith('fixture-access')
+    expect(replace).toHaveBeenCalledWith('/dashboard')
   })
 
   it('shows the registration IP refusal and does not continue to pending or token login', async () => {

@@ -346,6 +346,15 @@ export default {
         secretKeyConfiguredHint: '密钥已配置，留空以保留当前值。'
       },
       captcha: {
+        register: '注册人机验证',
+        registerHint: '新建账号时验证，不影响已有账号登录。',
+        login: '登录人机验证',
+        loginHint: '按服务商支持的登录方式验证。',
+        forgot_password: '找回密码人机验证',
+        forgot_passwordHint: '请求找回密码时验证。',
+        invalidPolicy: '场景配置无效，请重新选择服务商和开关后保存。',
+        saveFirst: '请先保存人机验证配置。',
+
         title: '人机验证',
         description: '登录和注册的机器人防护',
         enable: '启用人机验证',

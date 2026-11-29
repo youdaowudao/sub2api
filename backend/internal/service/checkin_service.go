@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math"
@@ -172,6 +173,10 @@ type checkinCaptchaSelection struct {
 
 func selectCheckinCaptcha(values map[string]string) checkinCaptchaSelection {
 	c := parseCaptchaProviderConfig(values)
+	if c.PolicyInvalid {
+		return checkinCaptchaSelection{}
+	}
+	c = c.selectConfiguredProvider()
 	enabled := 0
 	for _, on := range []bool{c.TurnstileEnabled, c.Tencent.Enabled, c.Aliyun.Enabled} {
 		if on {
@@ -267,17 +272,20 @@ type CheckinStateResponse struct {
 	*CheckinStateDetails
 }
 type CheckinStateDetails struct {
-	Today             string                `json:"today"`
-	SecondsUntilReset int64                 `json:"seconds_until_reset"`
-	RegisteredMonth   string                `json:"registered_month"`
-	NeedsCaptcha      bool                  `json:"needs_captcha"`
-	NeedsEmail        bool                  `json:"needs_email"`
-	CaptchaProvider   string                `json:"captcha_provider,omitempty"`
-	CaptchaPublic     *CheckinCaptchaPublic `json:"captcha_public,omitempty"`
-	MaskedEmail       string                `json:"masked_email,omitempty"`
-	AvailableAt       string                `json:"available_at,omitempty"`
-	TodayAmount       *float64              `json:"today_amount"`
-	Stats             CheckinSummary        `json:"stats"`
+	Today                  string                `json:"today"`
+	SecondsUntilReset      int64                 `json:"seconds_until_reset"`
+	RegisteredMonth        string                `json:"registered_month"`
+	NeedsCaptcha           bool                  `json:"needs_captcha"`
+	NeedsEmail             bool                  `json:"needs_email"`
+	CaptchaProvider        string                `json:"captcha_provider,omitempty"`
+	CaptchaPublic          *CheckinCaptchaPublic `json:"captcha_public,omitempty"`
+	MaskedEmail            string                `json:"masked_email,omitempty"`
+	AvailableAt            string                `json:"available_at,omitempty"`
+	CaptchaExemptThreshold string                `json:"captcha_exempt_threshold,omitempty"`
+	MinAccountAgeDays      int                   `json:"min_account_age_days,omitempty"`
+	SecondsUntilAvailable  *int64                `json:"seconds_until_available,omitempty"`
+	TodayAmount            *float64              `json:"today_amount"`
+	Stats                  CheckinSummary        `json:"stats"`
 	CheckinMonthResponse
 }
 type CheckinResult struct {
@@ -298,6 +306,7 @@ type CheckinConfigResult struct {
 	ConfigValid      bool          `json:"config_valid"`
 	CaptchaProvider  string        `json:"captcha_provider"`
 	CaptchaAvailable bool          `json:"captcha_available"`
+	ConfigRevision   string        `json:"config_revision"`
 }
 
 func checkinMonth(now time.Time, month string) (string, error) {
@@ -352,12 +361,16 @@ func (s *CheckinService) GetState(ctx context.Context, id int64, month string) (
 	if r.NeedsCaptcha {
 		details.CaptchaProvider = selected.Provider
 		details.CaptchaPublic = &selected.Public
+		details.CaptchaExemptThreshold = config.VeteranThreshold.String()
 	}
 	if r.NeedsEmail {
 		details.MaskedEmail = checkinMaskedEmail(state.User.Email)
 	}
 	if r.Status == "too_new" {
 		details.AvailableAt = r.AvailableAt.In(timezone.Location()).Format(time.RFC3339)
+		details.MinAccountAgeDays = config.MinAccountAgeDays
+		remaining := max(int64(0), int64(math.Ceil(r.AvailableAt.Sub(now).Seconds())))
+		details.SecondsUntilAvailable = &remaining
 	}
 	if state.Stats.LaterExists {
 		details.SecondsUntilReset = 0
@@ -389,7 +402,8 @@ func (s *CheckinService) ListMonth(ctx context.Context, id int64, month string) 
 func (s *CheckinService) SendEmailCode(ctx context.Context, id int64, locale string) (CheckinSendCodeResult, error) {
 	now := s.Clock()
 	today := timezone.StartOfDay(now).Format("2006-01-02")
-	state, e := s.repo.LoadState(ctx, id, checkinSettingKeys, today, "")
+	keys := append(append([]string(nil), checkinSettingKeys...), SettingKeySiteName)
+	state, e := s.repo.LoadState(ctx, id, keys, today, "")
 	if e != nil {
 		return CheckinSendCodeResult{}, ErrCheckinFailed
 	}
@@ -401,7 +415,11 @@ func (s *CheckinService) SendEmailCode(ctx context.Context, id int64, locale str
 	if s.email == nil || s.settingService == nil {
 		return CheckinSendCodeResult{}, ErrCheckinFailed
 	}
-	if e = s.email.SendVerifyCode(ctx, state.User.Email, s.settingService.GetSiteName(ctx), locale); e != nil {
+	siteName := state.User.Settings[SettingKeySiteName]
+	if siteName == "" {
+		siteName = "Sub2API"
+	}
+	if e = s.email.SendVerifyCode(ctx, state.User.Email, siteName, locale); e != nil {
 		return CheckinSendCodeResult{}, e
 	}
 	return CheckinSendCodeResult{MaskedEmail: checkinMaskedEmail(state.User.Email), CooldownSeconds: 60}, nil
@@ -562,14 +580,78 @@ func (s *CheckinService) GetConfig(ctx context.Context) (CheckinConfigResult, er
 	if e != nil {
 		return CheckinConfigResult{}, ErrCheckinFailed
 	}
-	c, e := readCheckinConfig(values)
-	valid := e == nil
-	if !valid {
+	return checkinConfigResultFromSettings(values), nil
+}
+
+type CheckinConfigSnapshot struct {
+	Config         CheckinConfig `json:"config"`
+	ConfigValid    bool          `json:"config_valid"`
+	ConfigRevision string        `json:"config_revision"`
+}
+
+type CheckinConfigSaveResult struct {
+	Config         CheckinConfig `json:"config"`
+	ConfigRevision string        `json:"config_revision"`
+}
+
+func checkinConfigRevision(values map[string]string) string {
+	if raw, ok := values[SettingKeyCheckinConfig]; ok {
+		return "v:" + base64.RawURLEncoding.EncodeToString([]byte(raw))
+	}
+	return "missing"
+}
+
+func CheckinConfigSnapshotFromSettings(values map[string]string) CheckinConfigSnapshot {
+	c, err := readCheckinConfig(values)
+	if err != nil {
 		c = defaultCheckinConfig()
 	}
-	provider := selectCheckinCaptcha(values).Provider
-	return CheckinConfigResult{Config: c, ConfigValid: valid, CaptchaProvider: provider, CaptchaAvailable: provider != ""}, nil
+	return CheckinConfigSnapshot{Config: c, ConfigValid: err == nil, ConfigRevision: checkinConfigRevision(values)}
 }
+
+func checkinConfigResultFromSettings(values map[string]string) CheckinConfigResult {
+	snapshot := CheckinConfigSnapshotFromSettings(values)
+	provider := selectCheckinCaptcha(values).Provider
+	return CheckinConfigResult{Config: snapshot.Config, ConfigValid: snapshot.ConfigValid, ConfigRevision: snapshot.ConfigRevision, CaptchaProvider: provider, CaptchaAvailable: provider != ""}
+}
+
+func (s *CheckinService) SaveConfigWithRevision(ctx context.Context, raw []byte, revision string) (CheckinConfigSaveResult, error) {
+	c, err := parseCheckinConfig(raw)
+	if err != nil {
+		return CheckinConfigSaveResult{}, err
+	}
+	var previous *string
+	if revision != "missing" {
+		if !strings.HasPrefix(revision, "v:") {
+			return CheckinConfigSaveResult{}, checkinConfigInvalid("config_revision", "invalid revision")
+		}
+		old, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(revision, "v:"))
+		if err != nil || "v:"+base64.RawURLEncoding.EncodeToString(old) != revision {
+			return CheckinConfigSaveResult{}, checkinConfigInvalid("config_revision", "invalid revision")
+		}
+		value := string(old)
+		previous = &value
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return CheckinConfigSaveResult{}, ErrCheckinFailed
+	}
+	repo, ok := s.settings.(interface {
+		CompareAndSetCheckinConfig(context.Context, *string, string) (bool, error)
+	})
+	if !ok {
+		return CheckinConfigSaveResult{}, ErrCheckinFailed
+	}
+	saved, err := repo.CompareAndSetCheckinConfig(ctx, previous, string(data))
+	if err != nil {
+		return CheckinConfigSaveResult{}, ErrCheckinFailed
+	}
+	if !saved {
+		return CheckinConfigSaveResult{}, infraerrors.Conflict("CHECKIN_CONFIG_CHANGED", "签到设置已被修改，本次未保存，请重新加载后再试")
+	}
+	return CheckinConfigSaveResult{Config: c, ConfigRevision: checkinConfigRevision(map[string]string{SettingKeyCheckinConfig: string(data)})}, nil
+}
+
 func (s *CheckinService) SaveConfig(ctx context.Context, raw []byte) (CheckinConfig, error) {
 	c, e := parseCheckinConfig(raw)
 	if e != nil {
@@ -601,13 +683,14 @@ type CheckinTrendPoint struct {
 	Users  int64   `json:"users"`
 }
 type CheckinOverview struct {
-	Today              CheckinOverviewPeriod `json:"today"`
-	Yesterday          CheckinOverviewPeriod `json:"yesterday"`
-	Last7Days          CheckinOverviewPeriod `json:"last_7_days"`
-	Last30Days         CheckinOverviewPeriod `json:"last_30_days"`
-	AllTime            CheckinOverviewPeriod `json:"all_time"`
-	EmailVerifications int64                 `json:"email_verifications"`
-	Trend              []CheckinTrendPoint   `json:"trend"`
+	ConfigSnapshot     *CheckinConfigSnapshot `json:"config_snapshot,omitempty"`
+	Today              CheckinOverviewPeriod  `json:"today"`
+	Yesterday          CheckinOverviewPeriod  `json:"yesterday"`
+	Last7Days          CheckinOverviewPeriod  `json:"last_7_days"`
+	Last30Days         CheckinOverviewPeriod  `json:"last_30_days"`
+	AllTime            CheckinOverviewPeriod  `json:"all_time"`
+	EmailVerifications int64                  `json:"email_verifications"`
+	Trend              []CheckinTrendPoint    `json:"trend"`
 }
 type CheckinUserFilter struct{ Search, Tier string }
 type CheckinRecordFilter struct{ DateFrom, DateTo, Search, IP, Tier, Verification string }

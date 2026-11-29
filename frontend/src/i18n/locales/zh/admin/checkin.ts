@@ -1,4 +1,11 @@
 export default {
+  "activity":"签到活动",
+  "activityOn":"已开启",
+  "activityOff":"未开启",
+  "repairConfig":"请在签到设置中修复配置，修复后活动保持关闭。",
+  "reloadConfig":"重新加载配置",
+  "captchaSettingsLink":"前往系统人机验证设置",
+  "checkinSettingsLink":"前往签到管理",
   "title": "签到管理",
   "description": "查看签到发放、用户、明细和配置",
   "overview": "概览",
@@ -132,8 +139,8 @@ export default {
       "help": "首次验证后允许签到的次数；0 表示只验一次。"
     },
     "email_verify_skip_reserved": {
-      "label": "占位邮箱跳过验证",
-      "help": "关闭后需先绑定真实邮箱，再继续签到。"
+      "label": "第三方登录且未绑定真实邮箱的用户免签到邮箱验证",
+      "help": "开启后免签到邮箱验证；关闭后，到需要邮箱验证时须先绑定真实邮箱。其他签到验证和限制仍然适用。"
     }
   }
 }

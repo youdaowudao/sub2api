@@ -1,4 +1,9 @@
 export default {
+  "accountAgeWait": "新用户注册满 {hours} 小时后才可签到",
+  "waitingRemaining": "距离可签到还有 {time}",
+  "waitingConfirm": "正在确认签到资格",
+  "waitRefresh": "请刷新确认签到资格",
+  "captchaExemption": "为防止恶意注册，累计充值满 {amount} 元即可跳过签到的人机验证。",
   "title": "每日签到",
   "streak": "连续 {count} 天",
   "loadFailed": "签到信息加载失败",

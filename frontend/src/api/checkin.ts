@@ -24,6 +24,9 @@ export interface CheckinDetails extends CheckinMonth {
   captcha_public?: CheckinPublic
   masked_email?: string
   available_at?: string
+  captcha_exempt_threshold?: string
+  min_account_age_days?: number
+  seconds_until_available?: number
   today_amount: number | null
   stats: CheckinStats
 }

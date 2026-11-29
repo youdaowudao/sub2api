@@ -375,6 +375,9 @@ const ImageUploadStub = defineComponent({
   },
 });
 
+const { saveCheckinConfig, reloadCheckinConfig }=vi.hoisted(()=>({saveCheckinConfig:vi.fn(),reloadCheckinConfig:vi.fn()}));
+vi.mock('@/api/admin/checkin',()=>({adminCheckinAPI:{saveWithRevision:saveCheckinConfig,config:reloadCheckinConfig}}));
+
 const baseSettingsResponse = {
   registration_enabled: true,
   email_verify_enabled: false,
@@ -912,12 +915,43 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it("keeps the shared check-in toggle independent of unsaved captcha credentials and handles a stale revision",async()=>{
+    const checkin={config:{enabled:false,newcomer_captcha:false,veteran_threshold:5},config_valid:true,config_revision:'r1'};
+    getSettings.mockResolvedValueOnce({...baseSettingsResponse,turnstile_site_key:'fixture-old',checkin});
+    saveCheckinConfig.mockReset().mockRejectedValueOnce({message:'config changed'}).mockResolvedValueOnce({config:{...checkin.config,newcomer_captcha:true},config_revision:'r3'});
+    reloadCheckinConfig.mockReset().mockResolvedValue({...checkin,config_revision:'r2'});
+    const wrapper=mountView();await flushPromises();await openSecurityTab(wrapper);
+    const toggle=()=>wrapper.get('[data-testid="settings-checkin-captcha-toggle"] input');
+    const publicKey=wrapper.get('input[placeholder="0x4AAAAAAA..."]');
+    await publicKey.setValue('fixture-new');expect(toggle().attributes('disabled')).toBeDefined();
+    await publicKey.setValue('fixture-old');expect(toggle().attributes('disabled')).toBeUndefined();
+    await toggle().setValue(true);await flushPromises();
+    expect(saveCheckinConfig).toHaveBeenCalledWith({...checkin.config,newcomer_captcha:true},'r1');
+    expect(wrapper.text()).toContain('config changed');expect(updateSettings).not.toHaveBeenCalled();
+    await wrapper.findAll('button').find(b=>b.text()==='admin.checkin.reloadConfig')!.trigger('click');await flushPromises();
+    expect(reloadCheckinConfig).toHaveBeenCalledTimes(1);
+    // The checkbox test double retains its native checked property after a rejected write.
+    // Dispatch the second explicit toggle event rather than relying on that stale DOM property.
+    await toggle().trigger('change');await flushPromises();
+    expect(saveCheckinConfig).toHaveBeenLastCalledWith({...checkin.config,newcomer_captcha:true},'r2');
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("repairs a conflicting legacy provider selection by explicitly selecting the displayed provider",async()=>{
+    getSettings.mockResolvedValueOnce({...baseSettingsResponse,turnstile_enabled:true,tencent_captcha_enabled:true,tencent_captcha_app_id:'123456789'});
+    const wrapper=mountView();await flushPromises();await openSecurityTab(wrapper);
+    expect(wrapper.text()).toContain('admin.settings.captcha.invalidPolicy');
+    await wrapper.get('[data-testid="captcha-provider-tencent"]').trigger('click');
+    await wrapper.find('form').trigger('submit.prevent');await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({captcha_scene_policy:{provider:'tencent',register:true,login:true,forgot_password:true}}));
+  });
+
   it("人机验证切换到腾讯天御并保存四项配置", async () => {
     const wrapper = mountView();
     await flushPromises();
     await openSecurityTab(wrapper);
 
-    const masterToggle = wrapper.get('[data-testid="captcha-enabled-toggle"]');
+    const masterToggle = wrapper.get('[data-testid="captcha-scene-register"]');
     await masterToggle.setValue(true);
     // 默认选中 Turnstile
     expect(wrapper.text()).toContain("admin.settings.turnstile.siteKey");
@@ -947,8 +981,9 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         turnstile_enabled: false,
-        tencent_captcha_enabled: true,
+        tencent_captcha_enabled: false,
         aliyun_captcha_enabled: false,
+        captcha_scene_policy: {provider:"tencent",register:true,login:false,forgot_password:false},
         tencent_captcha_app_id: "123456789",
         tencent_captcha_app_secret_key: "app-secret-value",
         tencent_captcha_cloud_secret_id: "cloud-secret-id-value",
@@ -963,7 +998,7 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     await openSecurityTab(wrapper);
 
-    await wrapper.get('[data-testid="captcha-enabled-toggle"]').setValue(true);
+    await wrapper.get('[data-testid="captcha-scene-register"]').setValue(true);
     await wrapper.get('[data-testid="captcha-provider-tencent"]').trigger("click");
     await wrapper.get('[data-testid="tencent-captcha-region-intl"]').trigger("click");
 
@@ -981,7 +1016,8 @@ describe("admin SettingsView payment visible method controls", () => {
 
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({
-        tencent_captcha_enabled: true,
+        tencent_captcha_enabled: false,
+        captcha_scene_policy: {provider:"tencent",register:true,login:false,forgot_password:false},
         tencent_captcha_region: "intl",
       }),
     );
@@ -992,7 +1028,7 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     await openSecurityTab(wrapper);
 
-    const masterToggle = wrapper.get('[data-testid="captcha-enabled-toggle"]');
+    const masterToggle = wrapper.get('[data-testid="captcha-scene-register"]');
     await masterToggle.setValue(true);
 
     await wrapper.get('[data-testid="captcha-provider-aliyun"]').trigger("click");
@@ -1017,7 +1053,8 @@ describe("admin SettingsView payment visible method controls", () => {
       expect.objectContaining({
         turnstile_enabled: false,
         tencent_captcha_enabled: false,
-        aliyun_captcha_enabled: true,
+        aliyun_captcha_enabled: false,
+        captcha_scene_policy: {provider:"aliyun",register:true,login:false,forgot_password:false},
         aliyun_captcha_prefix: "prefix-1",
         aliyun_captcha_scene_id: "scene-1",
         aliyun_captcha_access_key_id: "ak-id",
@@ -1040,20 +1077,23 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     await openSecurityTab(wrapper);
 
-    const masterToggle = wrapper.get('[data-testid="captcha-enabled-toggle"]');
+    const masterToggle = wrapper.get('[data-testid="captcha-scene-register"]');
     expect((masterToggle.element as HTMLInputElement).checked).toBe(true);
     // 加载后选中项跟随已启用的服务商
     expect(wrapper.text()).toContain("admin.settings.tencentCaptcha.appId");
 
     await masterToggle.setValue(false);
+    await wrapper.get('[data-testid="captcha-scene-login"]').setValue(false);
+    await wrapper.get('[data-testid="captcha-scene-forgot_password"]').setValue(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         turnstile_enabled: false,
-        tencent_captcha_enabled: false,
+        tencent_captcha_enabled: true,
         aliyun_captcha_enabled: false,
+        captcha_scene_policy: {provider:"tencent",register:false,login:false,forgot_password:false},
       }),
     );
   });

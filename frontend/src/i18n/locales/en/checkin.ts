@@ -1,4 +1,9 @@
 export default {
+  "accountAgeWait": "New users can check in {hours} hours after registration",
+  "waitingRemaining": "Check-in available in {time}",
+  "waitingConfirm": "Checking eligibility",
+  "waitRefresh": "Refresh to confirm check-in eligibility",
+  "captchaExemption": "To prevent abusive registrations, top up a total of {amount} yuan to skip check-in human verification.",
   "title": "Daily check-in",
   "streak": "{count}-day streak",
   "loadFailed": "Could not load check-in information",

@@ -119,6 +119,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.modelDefaultPrice.spec.ts \
 	src/utils/__tests__/checkinCalendar.spec.ts \
+	src/utils/__tests__/captchaScenes.spec.ts \
 	src/utils/__tests__/dashboardMetrics.spec.ts \
 	src/utils/__tests__/profileRedesign.spec.ts \
 	src/composables/__tests__/useDashboardCheckin.redesign.spec.ts \

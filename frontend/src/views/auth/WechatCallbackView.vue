@@ -91,6 +91,7 @@
                 @keyup.enter="handleSubmitInvitation"
               />
             </div>
+            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" />
             <button
               class="btn btn-primary w-full"
               :disabled="isSubmitting || !invitationCode.trim()"
@@ -316,6 +317,7 @@
 </template>
 
 <script setup lang="ts">
+import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -357,6 +359,7 @@ const appStore = useAppStore()
 const isProcessing = ref(true)
 const errorMessage = ref('')
 const needsInvitation = ref(false)
+const registrationCaptchaRef = ref<InstanceType<typeof OAuthRegistrationCaptcha>|null>(null)
 const needsChooser = ref(false)
 const invitationCode = ref('')
 const isSubmitting = ref(false)
@@ -870,12 +873,15 @@ async function handleSubmitInvitation() {
 
   isSubmitting.value = true
   try {
+    const proof = registrationCaptchaRef.value?.acquireProof ? await registrationCaptchaRef.value.acquireProof() : {}
+    if (!proof) return
     const affCode = loadOAuthAffiliateCode()
     const decision = currentAdoptionDecision()
-    const completion: PendingWeChatCompletion = legacyPendingOAuthToken.value
+    const completion: PendingWeChatCompletion = (legacyPendingOAuthToken.value || Object.keys(proof).length)
       ? (
           await apiClient.post<PendingWeChatCompletion>('/auth/oauth/wechat/complete-registration', {
-            pending_oauth_token: legacyPendingOAuthToken.value,
+            pending_oauth_token: legacyPendingOAuthToken.value || undefined,
+            ...proof,
             invitation_code: invitationCode.value.trim(),
             ...oauthAffiliatePayload(affCode),
             ...serializeAdoptionDecision(decision)
@@ -890,6 +896,7 @@ async function handleSubmitInvitation() {
     invitationError.value =
       err.response?.data?.message || err.message || t('auth.oidc.completeRegistrationFailed')
   } finally {
+    registrationCaptchaRef.value?.reset?.()
     isSubmitting.value = false
   }
 }

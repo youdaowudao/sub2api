@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, type UnwrapNestedRefs } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type UnwrapNestedRefs } from 'vue'
 import { checkinAPI, type CheckinDetails, type CheckinMonth, type CheckinProof, type CheckinState } from '@/api/checkin'
 import { useAuthStore } from '@/stores/auth'
 import { shiftCheckinMonth } from '@/utils/checkinCalendar'
@@ -30,6 +30,44 @@ export function useDashboardCheckin() {
   let inFlight = new Map<string, Promise<CheckinMonth | null>>()
   let active = true
   let resetDue = false
+  const waitingSeconds = ref<number | null>(null)
+  const waitingChecking = ref(false)
+  const waitingTime = computed(() => {
+    if (waitingSeconds.value === null) return ''
+    const n = waitingSeconds.value
+    return [Math.floor(n / 3600), Math.floor(n % 3600 / 60), n % 60].map(v => String(v).padStart(2, '0')).join(':')
+  })
+  let waitTimer: ReturnType<typeof setInterval> | undefined
+  let waitDeadline = 0
+  let waitKey = ''
+  let attemptedWait = ''
+  let waitUserId: number | undefined
+
+  function clearWait() {
+    clearInterval(waitTimer); waitTimer = undefined
+    waitingSeconds.value = null; waitingChecking.value = false
+    waitKey = ''; waitDeadline = 0; waitUserId = undefined
+  }
+  function tickWait() {
+    if (!active || !waitKey || details.value?.status !== 'too_new' || auth.user?.id !== waitUserId) { clearWait(); return }
+    waitingSeconds.value = Math.max(0, Math.ceil((waitDeadline - performance.now()) / 1000))
+    if (waitingSeconds.value !== 0 || document.visibilityState === 'hidden' || loading.value || submitting.value || attemptedWait === waitKey) return
+    attemptedWait = waitKey
+    waitingChecking.value = true
+    void load()
+  }
+  function scheduleWait(data: CheckinDetails) {
+    if (data.status !== 'too_new' || !data.available_at || data.seconds_until_available === undefined) { clearWait(); return }
+    const key = `${auth.user?.id ?? ''}:${data.available_at}`
+    const deadline = performance.now() + Math.max(0, data.seconds_until_available) * 1000
+    waitDeadline = key === waitKey ? Math.min(waitDeadline, deadline) : deadline
+    waitKey = key; waitUserId = auth.user?.id
+    waitingChecking.value = false
+    clearInterval(waitTimer)
+    waitTimer = setInterval(tickWait, 1000)
+    tickWait()
+  }
+
 
   function clearReset() { clearTimeout(resetTimer); resetTimer = undefined }
   function stopCooldown() { clearInterval(cooldownTimer); cooldownTimer = undefined; cooldown.value = 0 }
@@ -43,6 +81,8 @@ export function useDashboardCheckin() {
 
   async function load() {
     if (!active || loading.value || submitting.value) return
+    const userId = auth.user?.id
+    if (waitKey && performance.now() >= waitDeadline) attemptedWait = waitKey
     clearReset()
     loading.value = true
     ++monthSeq
@@ -52,21 +92,22 @@ export function useDashboardCheckin() {
     monthError.value = false
     try {
       const result = await checkinAPI.get()
-      if (!active) return
+      if (!active || auth.user?.id !== userId) return
       state.value = result
       loadError.value = false
       months.value = 'today' in result ? { [result.month]: result } : {}
       viewingMonth.value = 'today' in result ? result.month : ''
       maskedEmail.value = 'today' in result ? result.masked_email || '' : ''
-      if ('today' in result) scheduleReset(result)
-      else stopCooldown()
+      if ('today' in result) { scheduleReset(result); scheduleWait(result) }
+      else { stopCooldown(); clearWait() }
     } catch {
-      if (active) {
+      if (active && auth.user?.id === userId) {
         state.value = null
+        clearWait()
         loadError.value = true
       }
     } finally {
-      if (active) loading.value = false
+      if (active) { loading.value = false; if (waitKey) tickWait() }
     }
   }
 
@@ -174,9 +215,10 @@ export function useDashboardCheckin() {
     }
   }
 
-  onMounted(() => { void load() })
-  onBeforeUnmount(() => { active = false; ++monthSeq; ++monthBatch; clearReset(); stopCooldown() })
+  watch(() => auth.user?.id, () => { clearWait(); clearReset(); stopCooldown(); attemptedWait = ''; state.value = null; months.value = {}; viewingMonth.value = ''; maskedEmail.value = ''; ++monthSeq; ++monthBatch })
+  onMounted(() => { document.addEventListener('visibilitychange', tickWait); void load() })
+  onBeforeUnmount(() => { active = false; ++monthSeq; ++monthBatch; clearReset(); stopCooldown(); clearWait(); document.removeEventListener('visibilitychange', tickWait) })
   return { state, details, enabled, loading, loadError, submitting, viewingMonth, currentMonth,
-    monthLoading, monthError, cooldown, sending, maskedEmail, months: computed<Readonly<Record<string, CheckinMonth>>>(() => months.value), load, ensureMonth, showMonth, changeMonth, submit, sendCode }
+    monthLoading, monthError, cooldown, sending, maskedEmail, waitingSeconds, waitingChecking, waitingTime, months: computed<Readonly<Record<string, CheckinMonth>>>(() => months.value), load, ensureMonth, showMonth, changeMonth, submit, sendCode }
 }
 export type DashboardCheckin = UnwrapNestedRefs<ReturnType<typeof useDashboardCheckin>>

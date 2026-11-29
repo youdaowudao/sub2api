@@ -255,6 +255,7 @@
           />
         </div>
 
+        <TurnstileWidget v-if="oauthActionCaptchaEnabled && !actionCaptchaEnabled" ref="oauthCaptchaRef" :turnstile-enabled="false" :turnstile-site-key="''" :tencent-enabled="oauthFlags.tencent" :tencent-app-id="tencentCaptchaAppId" :tencent-region="tencentCaptchaRegion" :aliyun-enabled="oauthFlags.aliyun" :aliyun-scene-id="aliyunCaptchaSceneId" :aliyun-prefix="aliyunCaptchaPrefix" :aliyun-region="aliyunCaptchaRegion" />
         <LoginAgreementPrompt
           v-if="loginAgreementEnabled"
           :accepted="agreementAccepted"
@@ -366,6 +367,7 @@
 </template>
 
 <script setup lang="ts">
+import { captchaSceneFlags } from '@/utils/captchaScenes'
 import { recordGuideRegistration } from '@/features/guide/registration'
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -463,6 +465,9 @@ const showAgreementModal = ref<boolean>(false)
 
 // Turnstile
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
+const oauthCaptchaRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
+const oauthFlags = ref({turnstile:false,tencent:false,aliyun:false})
+const oauthActionCaptchaEnabled = computed(() => (oauthFlags.value.tencent && !!tencentCaptchaAppId.value) || (oauthFlags.value.aliyun && !!aliyunCaptchaSceneId.value && !!aliyunCaptchaPrefix.value))
 const turnstileToken = ref<string>('')
 const tencentCaptchaRandstr = ref<string>('')
 const aliyunCaptchaReady = computed(
@@ -571,12 +576,14 @@ onMounted(async () => {
     promoCodeEnabled.value = settings.promo_code_enabled
     invitationCodeEnabled.value = settings.invitation_code_enabled
     affiliateEnabled.value = settings.affiliate_enabled
-    turnstileEnabled.value = settings.turnstile_enabled
+    const sceneFlags = captchaSceneFlags(settings, 'register')
+    oauthFlags.value = captchaSceneFlags(settings, 'login')
+    turnstileEnabled.value = sceneFlags.turnstile
     turnstileSiteKey.value = settings.turnstile_site_key || ''
-    tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
+    tencentCaptchaEnabled.value = sceneFlags.tencent
     tencentCaptchaAppId.value = settings.tencent_captcha_app_id || ''
     tencentCaptchaRegion.value = settings.tencent_captcha_region || 'cn'
-    aliyunCaptchaEnabled.value = settings.aliyun_captcha_enabled === true
+    aliyunCaptchaEnabled.value = sceneFlags.aliyun
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
@@ -868,19 +875,19 @@ async function acquireActionProof(): Promise<boolean> {
 async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
   if (registrationActionDisabled.value) return
 
-  if (!actionCaptchaEnabled.value) {
+  if (!oauthActionCaptchaEnabled.value) {
     window.location.href = buildOAuthLoginStartURL(request)
     return
   }
 
   isLoading.value = true
   try {
-    const proof = await turnstileRef.value?.verifyAction()
+    const proof = await (actionCaptchaEnabled.value ? turnstileRef.value : oauthCaptchaRef.value)?.verifyAction()
     if (!proof) return
 
     const result = await startOAuthLogin(
       request,
-      tencentCaptchaEnabled.value
+      oauthFlags.value.tencent
         ? {
             tencent_captcha_ticket: proof.token,
             tencent_captcha_randstr: proof.randstr

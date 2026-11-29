@@ -48,7 +48,14 @@
             <p>{{ t('checkin.errors.CHECKIN_EMAIL_BIND_REQUIRED') }}</p>
             <router-link class="daily-sign-button" to="/profile?tab=account">{{ t('checkin.bindEmail') }}</router-link>
           </div>
-          <div v-else-if="details.status === 'too_new'" class="daily-state-note"><button class="daily-sign-button" disabled>{{ t('checkin.sign') }}</button><p>{{ t('checkin.availableAt', {date: availableAt}) }}</p></div>
+          <div v-else-if="details.status === 'too_new'" class="daily-state-note">
+            <button type="button" data-testid="checkin-submit" class="daily-sign-button is-waiting" disabled>{{ t('checkin.sign') }}</button>
+            <p v-if="details.min_account_age_days">{{ t('checkin.accountAgeWait', {hours: details.min_account_age_days * 24}) }}</p>
+            <p v-if="checkin.waitingChecking">{{ t('checkin.waitingConfirm') }}</p>
+            <p v-else-if="checkin.waitingSeconds !== null && checkin.waitingSeconds > 0" data-testid="checkin-countdown">{{ t('checkin.waitingRemaining', {time: checkin.waitingTime}) }}</p>
+            <p v-else-if="checkin.waitingSeconds === 0">{{ t('checkin.waitRefresh') }} <button type="button" class="text-primary-600" @click="checkin.load()">{{ t('checkin.retry') }}</button></p>
+            <p>{{ t('checkin.availableAt', {date: availableAt}) }}</p>
+          </div>
           <div v-else-if="details.status === 'unavailable'" class="daily-state-note">{{ t('checkin.errors.CHECKIN_UNAVAILABLE') }}</div>
           <div v-else-if="details.needs_email" v-show="!challengeActive" class="daily-verification daily-email">
             <p class="daily-email-message">{{ t('checkin.errors.CHECKIN_EMAIL_REQUIRED') }}</p>
@@ -64,6 +71,7 @@
           </div>
           <div v-if="details.status === 'available' && details.needs_captcha && challengeMounted && (details.captcha_provider !== 'turnstile' || challengeActive)" v-show="challengeActive" class="daily-state-note">
             <p>{{ t('checkin.errors.CHECKIN_CAPTCHA_REQUIRED') }}</p>
+            <p v-if="details.captcha_exempt_threshold !== undefined" data-testid="checkin-captcha-exemption">{{ t('checkin.captchaExemption', {amount:details.captcha_exempt_threshold}) }}</p>
             <div class="daily-captcha-host">
               <CaptchaChallenge :key="captchaKey" ref="captcha" v-bind="captchaProps" @verify="verifyTurnstile" @expire="captchaFailed" @error="captchaFailed" />
             </div>

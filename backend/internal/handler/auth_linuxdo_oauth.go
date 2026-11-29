@@ -371,6 +371,14 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			redirectOAuthTokenPair(c, frontendCallback, tokenPair, redirectTo, user.ID)
 			return
 		}
+		if errors.Is(err, service.ErrOAuthRegistrationCaptchaRequired) {
+			if e := h.createOAuthRegistrationCaptchaPending(c, identityKey, email, redirectTo, browserSessionKey, "linuxdo", upstreamClaims); e != nil {
+				redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(e), infraerrors.Message(e))
+				return
+			}
+			redirectToFrontendCallback(c, frontendCallback)
+			return
+		}
 		if !errors.Is(err, service.ErrOAuthInvitationRequired) {
 			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 			return
@@ -502,7 +510,8 @@ func (h *AuthHandler) createLinuxDoOAuthChoicePendingSession(
 }
 
 type completeLinuxDoOAuthRequest struct {
-	InvitationCode   string `json:"invitation_code" binding:"required"`
+	OAuthRegistrationCaptchaProof
+	InvitationCode   string `json:"invitation_code"`
 	AffCode          string `json:"aff_code,omitempty"`
 	AdoptDisplayName *bool  `json:"adopt_display_name,omitempty"`
 	AdoptAvatar      *bool  `json:"adopt_avatar,omitempty"`
@@ -543,6 +552,14 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		clearOAuthPendingSessionCookie(c, secureCookie)
 		clearOAuthPendingBrowserCookie(c, secureCookie)
 		response.ErrorFrom(c, err)
+		return
+	}
+	if isOAuthRegistrationCaptchaSession(session) {
+		h.completeOAuthRegistrationCaptchaPending(c, pendingSvc, session, browserSessionKey, "linuxdo", req.InvitationCode, req.OAuthRegistrationCaptchaProof)
+		return
+	}
+	if strings.TrimSpace(req.InvitationCode) == "" {
+		response.BadRequest(c, "Invalid request: invitation_code is required")
 		return
 	}
 	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
@@ -595,6 +612,7 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		req.AffCode,
 		pendingOAuthPromoCode(session),
 		"linuxdo",
+		req.registrationCaptcha(c),
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)

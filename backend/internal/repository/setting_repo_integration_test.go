@@ -67,6 +67,41 @@ func (s *SettingRepoSuite) TestCompareAndSetRegistrationIPBlacklist() {
 	s.Require().False(added)
 }
 
+func (s *SettingRepoSuite) TestCompareAndSetCheckinConfig() {
+	const key = service.SettingKeyCheckinConfig
+	s.Require().NoError(s.repo.Delete(s.ctx, key))
+	old := `{"enabled":false}`
+	ok, err := s.repo.CompareAndSetCheckinConfig(s.ctx, nil, old)
+	s.Require().NoError(err)
+	s.Require().True(ok)
+	ok, err = s.repo.CompareAndSetCheckinConfig(s.ctx, nil, "unused")
+	s.Require().NoError(err)
+	s.Require().False(ok)
+	type result struct {
+		ok    bool
+		err   error
+		value string
+	}
+	results := make(chan result, 2)
+	for _, value := range []string{`{"enabled":true}`, `{"enabled":false,"newcomer_captcha":true}`} {
+		go func(value string) {
+			ok, err := s.repo.CompareAndSetCheckinConfig(s.ctx, &old, value)
+			results <- result{ok, err, value}
+		}(value)
+	}
+	a, b := <-results, <-results
+	s.Require().NoError(a.err)
+	s.Require().NoError(b.err)
+	s.Require().NotEqual(a.ok, b.ok)
+	winner := a.value
+	if b.ok {
+		winner = b.value
+	}
+	got, err := s.repo.GetValue(s.ctx, key)
+	s.Require().NoError(err)
+	s.Require().Equal(winner, got)
+}
+
 func (s *SettingRepoSuite) TestGetValue_Missing() {
 	_, err := s.repo.GetValue(s.ctx, "nonexistent")
 	s.Require().Error(err, "expected error for missing key")

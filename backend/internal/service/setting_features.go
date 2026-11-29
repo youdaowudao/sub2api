@@ -486,6 +486,8 @@ type AliyunCaptchaConfig struct {
 }
 
 type CaptchaProviderConfig struct {
+	Policy             *CaptchaScenePolicy
+	PolicyInvalid      bool
 	TurnstileEnabled   bool
 	TurnstileSecretKey string
 	Tencent            TencentCaptchaConfig
@@ -493,6 +495,7 @@ type CaptchaProviderConfig struct {
 }
 
 var captchaProviderConfigKeys = []string{
+	SettingKeyCaptchaScenePolicy,
 	SettingKeyTurnstileEnabled,
 	SettingKeyTurnstileSecretKey,
 	SettingKeyTencentCaptchaEnabled,
@@ -517,7 +520,9 @@ func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaP
 }
 
 func parseCaptchaProviderConfig(values map[string]string) CaptchaProviderConfig {
+	policy, invalid := captchaScenePolicyFromSettings(values)
 	return CaptchaProviderConfig{
+		Policy: policy, PolicyInvalid: invalid,
 		TurnstileEnabled:   values[SettingKeyTurnstileEnabled] == "true",
 		TurnstileSecretKey: values[SettingKeyTurnstileSecretKey],
 		Tencent: TencentCaptchaConfig{

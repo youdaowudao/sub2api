@@ -224,18 +224,27 @@ func (r *checkinRepository) Overview(ctx context.Context, date string, days int)
        LEFT JOIN checkin_records r ON r.checkin_date=d.day::date GROUP BY d.day ORDER BY d.day
     ) SELECT ((SELECT jsonb_object_agg(label,data) FROM period_summary) || jsonb_build_object(
        'email_verifications',(SELECT COUNT(*) FROM checkin_records WHERE verification='email'),
-       'trend',(SELECT COALESCE(jsonb_agg(to_jsonb(trend) ORDER BY date),'[]'::jsonb) FROM trend)))::text`
-	rows, e := clientFromContext(ctx, r.client).QueryContext(ctx, query, date, days)
+       'trend',(SELECT COALESCE(jsonb_agg(to_jsonb(trend) ORDER BY date),'[]'::jsonb) FROM trend)))::text, (SELECT value FROM settings WHERE key=$3)`
+	rows, e := clientFromContext(ctx, r.client).QueryContext(ctx, query, date, days, service.SettingKeyCheckinConfig)
 	if e != nil {
 		return service.CheckinOverview{}, e
 	}
 	var raw string
-	if e = scanCheckinFirst(rows, &raw); e != nil {
+	var configRaw sql.NullString
+	if e = scanCheckinFirst(rows, &raw, &configRaw); e != nil {
 		return service.CheckinOverview{}, e
 	}
 	var result service.CheckinOverview
-	e = json.Unmarshal([]byte(raw), &result)
-	return result, e
+	if e = json.Unmarshal([]byte(raw), &result); e != nil {
+		return result, e
+	}
+	values := map[string]string{}
+	if configRaw.Valid {
+		values[service.SettingKeyCheckinConfig] = configRaw.String
+	}
+	snapshot := service.CheckinConfigSnapshotFromSettings(values)
+	result.ConfigSnapshot = &snapshot
+	return result, nil
 }
 
 // A lateral page always returns the total row, including pages beyond the end.
