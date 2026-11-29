@@ -37,7 +37,21 @@ type accountMetricListRepository interface {
 	ListWithMetricSort(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (AccountMetricSortResult, error)
 }
 
+type AccountMetricFreshListService interface {
+	ListAccountsByMetricFresh(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (AccountMetricSortResult, error)
+}
+
+type accountMetricFreshListRepository interface {
+	ListWithMetricSortFresh(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (AccountMetricSortResult, error)
+}
+
 func (s *adminServiceImpl) ListAccountsByMetric(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (AccountMetricSortResult, error) {
+	return s.listAccountsByMetric(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, false)
+}
+func (s *adminServiceImpl) ListAccountsByMetricFresh(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (AccountMetricSortResult, error) {
+	return s.listAccountsByMetric(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, true)
+}
+func (s *adminServiceImpl) listAccountsByMetric(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time, force bool) (AccountMetricSortResult, error) {
 	if groupID > 0 {
 		if err := s.ValidateAccountGroupBindings(ctx, []int64{groupID}); err != nil {
 			return AccountMetricSortResult{}, err
@@ -45,6 +59,13 @@ func (s *adminServiceImpl) ListAccountsByMetric(ctx context.Context, params pagi
 	}
 	if params.SortBy != AccountSortCacheHitRate {
 		start = timezone.Today()
+	}
+	if force && params.SortBy == AccountSortCacheHitRate {
+		repo, ok := s.accountRepo.(accountMetricFreshListRepository)
+		if !ok {
+			return AccountMetricSortResult{}, errors.New("fresh account metric ordering is unavailable")
+		}
+		return repo.ListWithMetricSortFresh(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
 	}
 	repo, ok := s.accountRepo.(accountMetricListRepository)
 	if !ok {

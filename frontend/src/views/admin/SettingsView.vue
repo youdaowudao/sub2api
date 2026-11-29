@@ -3877,11 +3877,12 @@
                     type="button"
                     class="btn btn-secondary btn-sm"
                     @click="addDefaultSubscription"
-                    :disabled="subscriptionGroups.length === 0"
+                    :disabled="!groupListLoaded || subscriptionGroups.length === 0"
                   >
                     {{ t("admin.settings.defaults.addDefaultSubscription") }}
                   </button>
                 </div>
+                <GroupOptionsStatus v-if="!groupListLoaded" :loading="groupsLoading" :failed="groupListFailed" @retry="loadSettingsGroups" />
 
                 <div
                   v-if="form.default_subscriptions.length === 0"
@@ -3905,7 +3906,7 @@
                       <Select
                         v-model="item.group_id"
                         class="default-sub-group-select"
-                        :options="defaultSubscriptionGroupOptions"
+                        :options="defaultSubscriptionOptionsFor(item.group_id)" :disabled="!groupListLoaded"
                         :placeholder="
                           t('admin.settings.defaults.subscriptionGroup')
                         "
@@ -4200,13 +4201,14 @@
                         @click="
                           addAuthSourceDefaultSubscription(authSource.source)
                         "
-                        :disabled="subscriptionGroups.length === 0"
+                        :disabled="!groupListLoaded || subscriptionGroups.length === 0"
                       >
                         {{
                           t("admin.settings.defaults.addDefaultSubscription")
                         }}
                       </button>
                     </div>
+                <GroupOptionsStatus v-if="!groupListLoaded" :loading="groupsLoading" :failed="groupListFailed" @retry="loadSettingsGroups" />
 
                     <div
                       v-if="
@@ -4235,7 +4237,7 @@
                           <Select
                             v-model="item.group_id"
                             class="default-sub-group-select"
-                            :options="defaultSubscriptionGroupOptions"
+                            :options="defaultSubscriptionOptionsFor(item.group_id)" :disabled="!groupListLoaded"
                             :placeholder="
                               t('admin.settings.defaults.subscriptionGroup')
                             "
@@ -6737,6 +6739,7 @@
                 <p v-if="groupListFailed" class="mt-1.5 text-sm text-red-600 dark:text-red-400">
                   {{ t("admin.settings.site.quickImportImageGroupLoadFailed") }}
                 </p>
+                <button v-if="groupListFailed" type="button" class="text-xs text-amber-600" @click="loadSettingsGroups">{{ t("admin.accounts.groupOptionsRetry") }}</button>
                 <p v-else-if="quickImportImageGroupUnavailable" class="mt-1.5 text-sm text-red-600 dark:text-red-400">
                   {{ t("admin.settings.site.quickImportImageGroupUnavailable") }}
                 </p>
@@ -9029,6 +9032,7 @@
 </template>
 
 <script setup lang="ts">
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 import { normalizeCacheHitRateRange } from '@/utils/dateRange';
 import { sortGroupsForDisplay } from "@/utils/groupDisplayOrder";
@@ -9064,7 +9068,7 @@ import type {
   WebSearchTestResult,
 } from "@/api/admin/settings";
 import type {
-  AdminGroup,
+  AdminGroupOption,
   LoginAgreementDocument,
   NotifyEmailEntry,
   Proxy,
@@ -9247,9 +9251,10 @@ const adminApiKeyExists = ref(false);
 const adminApiKeyMasked = ref("");
 const adminApiKeyOperating = ref(false);
 const newAdminApiKey = ref("");
-const eligibleGroups = ref<AdminGroup[]>([]);
+const eligibleGroups = ref<AdminGroupOption[]>([]);
 const groupListLoaded = ref(false);
 const groupListFailed = ref(false);
+const groupsLoading = ref(false);
 const subscriptionGroups = computed(() => eligibleGroups.value.filter(
   (group) => group.subscription_type === "subscription",
 ));
@@ -9773,9 +9778,9 @@ interface DefaultSubscriptionGroupOption {
   value: number;
   label: string;
   description: string | null;
-  platform: AdminGroup["platform"];
-  subscriptionType: AdminGroup["subscription_type"];
-  rate: number;
+  platform: AdminGroupOption["platform"];
+  subscriptionType: AdminGroupOption["subscription_type"];
+  rate?: number;
   [key: string]: unknown;
 }
 
@@ -10557,9 +10562,9 @@ const quickImportImageGroupOptions = computed(() => [
   { value: 0, label: t("admin.settings.site.quickImportImageGroupUnset") },
   { value: -1, label: t("admin.settings.site.quickImportImageGroupNone") },
   ...buildAdminGroupSelectOptions(quickImportImageGroups.value, (group) => ({ value: group.id, label: group.name }), t),
-  ...(quickImportImageGroupUnavailable.value ? [{
+  ...((form.quick_import_image_group_id ?? 0) > 0 && !quickImportImageGroups.value.some(group => group.id === form.quick_import_image_group_id) ? [{
     value: form.quick_import_image_group_id ?? 0,
-    label: t("admin.settings.site.quickImportImageGroupUnavailable"),
+    label: groupListLoaded.value ? t("admin.settings.site.quickImportImageGroupUnavailable") : t("admin.accounts.groupIdLabel", { id: form.quick_import_image_group_id }),
     disabled: true,
   }] : []),
 ]);
@@ -10574,6 +10579,12 @@ const defaultSubscriptionGroupOptions = computed(() =>
     rate: group.rate_multiplier,
   }), t),
 );
+
+const defaultSubscriptionOptionsFor = (id: number) => {
+  const options = defaultSubscriptionGroupOptions.value
+  if (!id || subscriptionGroups.value.some(group => group.id === id)) return options
+  return [...options, { value: id, label: t("admin.accounts.groupIdLabel", { id }), disabled: true }]
+};
 
 const registrationEmailSuffixWhitelistSeparatorKeys = new Set([
   " ",
@@ -11330,18 +11341,21 @@ async function loadSettings() {
 }
 
 async function loadSettingsGroups() {
+  if (groupsLoading.value) return;
+  groupsLoading.value = true;
+  groupListFailed.value = false;
   try {
-    const groups = await adminAPI.groups.getAll();
+    const groups = await adminAPI.groups.getAllOptions();
     eligibleGroups.value = groups.filter((group) => group.status === "active");
     groupListLoaded.value = true;
   } catch {
     groupListFailed.value = true;
-  }
+  } finally { groupsLoading.value = false; }
 }
 
 function findNextAvailableSubscriptionGroup(
   existingGroupIDs: number[],
-): AdminGroup | undefined {
+): AdminGroupOption | undefined {
   const existing = new Set(existingGroupIDs);
   return subscriptionGroups.value.find((group) => !existing.has(group.id));
 }

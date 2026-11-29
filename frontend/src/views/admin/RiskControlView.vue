@@ -16,10 +16,12 @@
               <Icon name="refresh" size="sm" :class="statusLoading ? 'animate-spin' : ''" />
               {{ t('admin.riskControl.refreshStatus') }}
             </button>
-            <button type="button" class="btn btn-primary inline-flex items-center gap-2" @click="openSettings">
+            <button type="button" class="btn btn-primary inline-flex items-center gap-2"  :disabled="!configReady || !groupsReady" @click="openSettings">
               <Icon name="cog" size="sm" />
               {{ t('admin.riskControl.openSettings') }}
             </button>
+            <span v-if="groupsLoading" class="text-xs text-gray-500">{{ t('common.loading') }}</span>
+            <button v-else-if="groupsFailed" type="button" class="text-xs text-amber-600" @click="loadGroups">{{ t('admin.accounts.groupOptionsUnavailable') }} {{ t('admin.accounts.groupOptionsRetry') }}</button>
           </div>
         </div>
 
@@ -440,7 +442,11 @@
               </div>
               <div>
                 <label class="input-label">{{ t('admin.riskControl.proxy') }}</label>
-                <ProxySelector v-model="configForm.proxy_id" :proxies="proxies" />
+                <div :inert="proxiesLoading">
+                  <ProxySelector v-model="configForm.proxy_id" :proxies="proxies" />
+                </div>
+                <p v-if="proxiesLoading" class="text-xs text-gray-500">{{ t('common.loading') }}</p>
+                <p v-else-if="proxiesFailed" class="text-xs text-amber-600">{{ t('admin.accounts.proxyOptionsFailed') }}</p>
                 <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('admin.riskControl.proxyHint') }}</p>
               </div>
             </div>
@@ -1070,7 +1076,7 @@
         <template #footer>
           <div class="flex justify-end gap-2">
             <button type="button" class="btn btn-secondary" @click="settingsOpen = false">{{ t('common.cancel') }}</button>
-            <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="saving" @click="saveConfig">
+            <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="saving || !configReady || !groupsReady" @click="saveConfig">
               <Icon v-if="saving" name="refresh" size="sm" class="animate-spin" />
               <Icon v-else name="check" size="sm" />
               {{ saving ? t('common.saving') : t('admin.riskControl.saveConfig') }}
@@ -1178,7 +1184,7 @@ import type {
   UpdateModerationEngineConfig,
   UpdateContentModerationConfig,
 } from '@/api/admin/riskControl'
-import type { AdminGroup, Proxy, SelectOption } from '@/types'
+import type { AdminGroupOption, Proxy, SelectOption } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime as formatDateTimeValue } from '@/utils/format'
@@ -1245,7 +1251,13 @@ const settingsOpen = ref(false)
 const activeSettingsTab = ref<SettingsTab>('basic')
 const groupSearch = ref('')
 const flaggedHashInput = ref('')
-const groups = ref<AdminGroup[]>([])
+const groups = ref<AdminGroupOption[]>([])
+const groupsReady = ref(false)
+const groupsFailed = ref(false)
+const groupsLoading = ref(false)
+const proxiesLoading = ref(false)
+const proxiesFailed = ref(false)
+const configReady = ref(false)
 const proxies = ref<Proxy[]>([])
 const logs = ref<ContentModerationLog[]>([])
 const status = ref<ContentModerationRuntimeStatus | null>(null)
@@ -1836,25 +1848,39 @@ function applyConfig(config: ContentModerationConfig) {
   pendingDeleteApiKeyHashes.value = [...pendingDeletes]
 }
 
+async function loadGroups() {
+  if (groupsLoading.value) return
+  groupsLoading.value = true
+  groupsFailed.value = false
+  try {
+    groups.value = await adminAPI.groups.getAllOptions()
+    groupsReady.value = true
+  } catch { groupsFailed.value = true } finally { groupsLoading.value = false }
+}
+async function loadProxyOptions() {
+  proxiesLoading.value = true
+  proxiesFailed.value = false
+  try { proxies.value = await adminAPI.proxies.getAll() }
+  catch { proxies.value = []; proxiesFailed.value = true }
+  finally { proxiesLoading.value = false }
+}
 async function loadAll() {
   loading.value = true
+  void loadGroups()
+  void loadProxyOptions()
   try {
-    const [config, groupItems, runtimeStatus, proxyItems] = await Promise.all([
+    const [config, runtimeStatus] = await Promise.all([
       adminAPI.riskControl.getConfig(),
-      adminAPI.groups.getAll(),
       adminAPI.riskControl.getStatus(),
-      // 代理列表加载失败不阻塞风控页面（仅影响下拉可选项）
-      adminAPI.proxies.getAll().catch(() => [] as Proxy[]),
     ])
     applyConfig(config)
-    groups.value = groupItems
     status.value = runtimeStatus
-    proxies.value = proxyItems
+    configReady.value = true
     if ((runtimeStatus.engine ?? 'openai') === configForm.engine && Array.isArray(runtimeStatus.api_key_statuses)) {
       configForm.api_key_statuses = [...runtimeStatus.api_key_statuses]
       prunePendingDeleteAPIKeyHashes()
     }
-    await loadLogs()
+    void loadLogs()
   } catch (err: unknown) {
     appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.loadFailed')))
   } finally {
@@ -1881,6 +1907,7 @@ async function loadStatus(silent = true) {
 }
 
 async function saveConfig() {
+  if (!configReady.value || !groupsReady.value) return
   saving.value = true
   try {
     const modelFilterPayload = buildModelFilterPayload()
@@ -2039,6 +2066,7 @@ async function clearFlaggedHashes() {
 }
 
 function openSettings() {
+  if (!configReady.value || !groupsReady.value) return
   activeSettingsTab.value = 'basic'
   settingsOpen.value = true
 }

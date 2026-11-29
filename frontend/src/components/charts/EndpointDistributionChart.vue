@@ -68,14 +68,14 @@
         </div>
       </div>
     </div>
-    <div v-if="loading" class="flex h-48 items-center justify-center">
+    <div v-if="loading" class="flex items-center justify-center" :class="stable ? 'h-[25rem] sm:h-48' : 'h-48'">
       <LoadingSpinner />
     </div>
-    <div v-else-if="displayEndpointStats.length > 0 && chartData" class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6">
+    <div v-else-if="displayEndpointStats.length > 0 && chartData" class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6" :class="stable && 'h-[25rem] sm:h-48'">
       <div class="h-48 w-48 shrink-0">
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
-      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto">
+      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto" :class="stable && 'h-48'">
         <table class="w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
@@ -131,7 +131,7 @@
         </table>
       </div>
     </div>
-    <div v-else class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-gray-400">
+    <div v-else class="flex items-center justify-center text-sm text-gray-500 dark:text-gray-400" :class="stable ? 'h-[25rem] sm:h-48' : 'h-48'">
       {{ t('admin.dashboard.noDataAvailable') }}
     </div>
   </div>
@@ -156,6 +156,7 @@ type EndpointSource = 'inbound' | 'upstream' | 'path'
 
 const props = withDefaults(
   defineProps<{
+  stable?: boolean
     endpointStats: EndpointStat[]
     upstreamEndpointStats?: EndpointStat[]
     endpointPathStats?: EndpointStat[]

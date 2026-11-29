@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/platform/liveattestation"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -394,6 +395,17 @@ func (h *GroupHandler) List(c *gin.Context) {
 		isExclusive = &val
 	}
 
+	if c.Query("view") == "options" {
+		if strings.EqualFold(strings.TrimSpace(sortBy), "account_count") {
+			response.BadRequest(c, "account_count sorting requires the full group list")
+			return
+		}
+		h.groupOptions(c, service.GroupOptionsQuery{
+			Pagination: pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder},
+			Platform:   platform, Status: status, Search: search, IsExclusive: isExclusive,
+		})
+		return
+	}
 	groups, total, err := h.adminService.ListGroups(c.Request.Context(), page, pageSize, platform, status, search, isExclusive, sortBy, sortOrder)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -571,6 +583,11 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 	platform := c.Query("platform")
 	includeInactive := c.Query("include_inactive") == "true"
 
+	if c.Query("view") == "options" {
+		h.groupOptions(c, service.GroupOptionsQuery{All: true, IncludeInactive: includeInactive, Platform: platform})
+		return
+	}
+
 	var groups []service.Group
 	var err error
 
@@ -602,6 +619,30 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 		outGroups = append(outGroups, *dto.GroupFromServiceAdmin(&groups[i]))
 	}
 	response.Success(c, outGroups)
+}
+
+func (h *GroupHandler) groupOptions(c *gin.Context, query service.GroupOptionsQuery) {
+	reader, ok := h.adminService.(service.AdminGroupOptionsService)
+	if !ok {
+		response.ErrorFrom(c, infraerrors.ServiceUnavailable("GROUP_OPTIONS_UNAVAILABLE", "group options reading is unavailable"))
+		return
+	}
+	query.WithAccountCount = c.Query("with_account_count") == "true"
+	query.SimpleMode = h.isSimpleMode()
+	groups, total, err := reader.ListGroupOptions(c.Request.Context(), query)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	out := make([]dto.GroupOption, 0, len(groups))
+	for _, group := range groups {
+		out = append(out, dto.GroupOption(group))
+	}
+	if query.All {
+		response.Success(c, out)
+		return
+	}
+	response.Paginated(c, out, total, query.Pagination.Page, query.Pagination.PageSize)
 }
 
 // GetByID handles getting a group by ID

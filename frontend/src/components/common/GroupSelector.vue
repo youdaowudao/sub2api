@@ -5,7 +5,7 @@
       <span class="font-normal text-gray-400">{{ t('common.selectedCount', { count: modelValue.length }) }}</span>
     </label>
     <div
-      v-if="isSearchable"
+      v-if="ready && isSearchable"
       class="flex items-center gap-2 rounded-t-lg border border-b-0 border-gray-200 bg-gray-50 px-3 py-2 dark:border-dark-600 dark:bg-dark-800"
     >
       <Icon name="search" size="sm" class="shrink-0 text-gray-400" />
@@ -16,7 +16,10 @@
         class="flex-1 bg-transparent text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none dark:text-gray-100 dark:placeholder:text-dark-400"
       />
     </div>
-    <div
+    <div v-if="!ready" class="h-12 truncate rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-500 dark:border-dark-700" :title="modelValue.map(id => '#' + id).join(', ')">
+      {{ modelValue.length ? modelValue.map(id => '#' + id).join(', ') : '—' }}
+    </div>
+    <div v-else
       :class="[
         'grid max-h-32 grid-cols-2 gap-1 overflow-y-auto p-2',
         isSearchable
@@ -64,7 +67,7 @@ import { useI18n } from 'vue-i18n'
 import GroupBadge from './GroupBadge.vue'
 import CategorizedGroupList from './CategorizedGroupList.vue'
 import Icon from '@/components/icons/Icon.vue'
-import type { Group, GroupPlatform } from '@/types'
+import type { AdminGroupOption, GroupPlatform } from '@/types'
 import { useAuthStore } from '@/stores'
 
 const { t } = useI18n()
@@ -72,14 +75,16 @@ const authStore = useAuthStore()
 
 interface Props {
   modelValue: number[]
-  groups: (Group & { account_count?: number })[]
+  groups: AdminGroupOption[]
   platform?: GroupPlatform // Optional platform filter
   mixedScheduling?: boolean // For antigravity accounts: allow anthropic/gemini groups
   searchable?: boolean | 'auto'
+  ready?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  searchable: 'auto'
+  searchable: 'auto',
+  ready: true
 })
 const emit = defineEmits<{
   'update:modelValue': [value: number[]]

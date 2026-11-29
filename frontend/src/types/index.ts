@@ -649,6 +649,11 @@ export interface Group {
   updated_at: string
 }
 
+/** Narrow management selector response; commercial fields are omitted in simple mode. */
+export type AdminGroupOption = Pick<Group, 'id' | 'name' | 'description' | 'platform' | 'status' | 'sort_order' | 'display_icon' | 'display_category'>
+  & Partial<Pick<Group, 'subscription_type' | 'is_exclusive' | 'rate_multiplier' | 'peak_rate_enabled' | 'peak_start' | 'peak_end' | 'peak_rate_multiplier' | 'long_context_pricing_enabled' | 'daily_limit_usd' | 'weekly_limit_usd' | 'monthly_limit_usd'>>
+  & { account_count?: number }
+
 export interface AdminGroup extends Group {
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n

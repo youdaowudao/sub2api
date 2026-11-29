@@ -49,7 +49,7 @@ vi.mock('@/api/admin', () => ({
       getAllWithCount: getAllProxies
     },
     groups: {
-      getAll: getAllGroups
+      getAllOptions: getAllGroups
     }
   }
 }))

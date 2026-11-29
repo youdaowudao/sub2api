@@ -21,7 +21,7 @@ vi.mock('@/api/admin', () => ({
       toggleSchedulable: vi.fn()
     },
     proxies: { getAllWithCount: vi.fn().mockResolvedValue([]) },
-    groups: { getAll: vi.fn().mockResolvedValue([]) }
+    groups: { getAllOptions: vi.fn().mockResolvedValue([]) }
   }
 }))
 

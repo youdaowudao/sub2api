@@ -13,14 +13,15 @@
       </div>
 
       <!-- 加载状态 -->
-      <div v-if="loading" class="flex justify-center py-12">
+      <GroupOptionsStatus v-if="groupsFailed" :loading="loading" :failed="groupsFailed" @retry="load" />
+    <div v-if="loading" class="flex justify-center py-12">
         <svg class="h-10 w-10 animate-spin text-primary-500" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
       </div>
 
-      <div v-else class="space-y-6">
+      <div v-else-if="loaded" class="space-y-6">
         <!-- 专属分组区域 -->
         <div v-if="exclusiveGroups.length > 0">
           <div class="mb-3 flex items-center gap-2">
@@ -203,6 +204,7 @@
 </template>
 
 <script setup lang="ts">
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import CategorizedGroupList from '@/components/common/CategorizedGroupList.vue'
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 
@@ -210,7 +212,7 @@ import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import type { AdminUser, Group, GroupPlatform } from '@/types'
+import type { AdminUser, AdminGroupOption, GroupPlatform } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 
@@ -229,11 +231,12 @@ const emit = defineEmits(['close', 'success'])
 const { t } = useI18n()
 const appStore = useAppStore()
 
-const groups = ref<Group[]>([])
+const groups = ref<AdminGroupOption[]>([])
 const groupConfigs = ref<GroupRateConfig[]>([])
 const originalGroupRates = ref<Record<number, number>>({}) // 记录原始专属倍率，用于检测删除
 const loading = ref(false)
 const loaded = ref(false)
+const groupsFailed = ref(false)
 const submitting = ref(false)
 const restrictPublicGroups = ref(false)
 
@@ -253,17 +256,22 @@ watch(
   (v) => {
     if (v && props.user) {
       load()
-    }
+    } else { loadRevision++; loaded.value = false }
   }
 )
 
+let loadRevision = 0
 const load = async () => {
+  const revision = ++loadRevision
+  const userID = props.user?.id
   loaded.value = false
+  groupsFailed.value = false
   loading.value = true
   try {
-    const res = await adminAPI.groups.list(1, 1000)
+    const res = await adminAPI.groups.listOptions(1, 1000)
+    if (revision !== loadRevision || props.user?.id !== userID || !props.show) return
     // 只显示标准类型且活跃的分组
-    groups.value = res.items.filter((g) => g.subscription_type === 'standard' && g.status === 'active')
+    groups.value = res.items.filter((g) => g.subscription_type === 'standard' && g.status === 'active' && typeof g.rate_multiplier === 'number' && typeof g.is_exclusive === 'boolean')
 
     // 初始化配置
     const userAllowedGroups = props.user?.allowed_groups || []
@@ -277,8 +285,8 @@ const load = async () => {
       groupId: g.id,
       groupName: g.name,
       platform: g.platform,
-      isExclusive: g.is_exclusive,
-      defaultRate: g.rate_multiplier,
+      isExclusive: g.is_exclusive!,
+      defaultRate: g.rate_multiplier!,
       customRate: userGroupRates[g.id] ?? null,
       // 专属分组：检查是否在 allowed_groups 中
       // 公开分组：未开启限制时恒可用；开启后同样以 allowed_groups 为准
@@ -287,9 +295,11 @@ const load = async () => {
     }))
     loaded.value = true
   } catch (error) {
+    if (revision !== loadRevision || props.user?.id !== userID || !props.show) return
+    groupsFailed.value = true
     console.error('Failed to load groups:', error)
   } finally {
-    loading.value = false
+    if (revision === loadRevision) loading.value = false
   }
 }
 

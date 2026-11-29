@@ -212,6 +212,91 @@ describe('admin UsageView route filters', () => {
     vi.useRealTimers()
   })
 
+  it('waits for the latest details before statistics and defers hidden overview queries', async () => {
+    let finish!: (response: any) => void
+    list.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountRouteFilteredUsageView()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as any
+      expect(list).toHaveBeenCalledTimes(1)
+      expect(getStats).not.toHaveBeenCalled()
+      expect(getModelStats).not.toHaveBeenCalled()
+      vm.toggleOverview()
+      finish({ items: [], total: 0, pages: 0 })
+      await flushPromises()
+      expect(getModelStats).toHaveBeenCalledTimes(1)
+      expect(getStats).not.toHaveBeenCalled()
+      expect(getSnapshotV2).not.toHaveBeenCalled()
+      vm.toggleOverview()
+      await flushPromises()
+      expect(getStats).toHaveBeenCalledTimes(1)
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+      vm.toggleOverview(); await flushPromises()
+      vm.toggleOverview(); await flushPromises()
+      expect(getStats).toHaveBeenCalledTimes(1)
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('starts only the latest context statistics after replacement paging and uses the latest chart intent', async () => {
+    let first!: (response:any)=>void, second!: (response:any)=>void
+    list.mockImplementationOnce(()=>new Promise(resolve=>{first=resolve})).mockImplementationOnce(()=>new Promise(resolve=>{second=resolve}))
+    const wrapper=mountRouteFilteredUsageView()
+    try {
+      await flushPromises()
+      const vm=wrapper.vm as any
+      vm.modelDistributionSource='upstream'
+      vm.granularity='day'; vm.changeChartGranularity()
+      vm.handlePageChange(2); await flushPromises()
+      first({items:[],total:0,pages:1});await flushPromises()
+      expect(getModelStats).not.toHaveBeenCalled()
+      expect(getStats).not.toHaveBeenCalled()
+      second({items:[],total:0,pages:1});await flushPromises()
+      expect(getModelStats).toHaveBeenCalledTimes(1)
+      expect(getModelStats).toHaveBeenLastCalledWith(expect.objectContaining({model_source:'upstream'}))
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+      expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({granularity:'day'}))
+      vm.modelDistributionSource='requested'; await flushPromises()
+      vm.modelDistributionSource='upstream'; await flushPromises()
+      expect(getModelStats).toHaveBeenCalledTimes(2)
+      expect(getStats).toHaveBeenCalledTimes(1)
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+      expect(list).toHaveBeenCalledTimes(2)
+    } finally {wrapper.unmount()}
+  })
+
+  it('waits for a later detail page before starting deferred overview work and does not force a normal granularity change', async () => {
+    localStorage.setItem('admin-usage-overview-expanded','false')
+    const wrapper=mountRouteFilteredUsageView()
+    try {
+      await flushPromises()
+      const vm=wrapper.vm as any
+      if (vm.overviewVisible) {vm.toggleOverview();await flushPromises()}
+      getStats.mockClear();getSnapshotV2.mockClear()
+      let finish!: (response:any)=>void
+      list.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+      vm.handlePageChange(2); await flushPromises()
+      vm.toggleOverview(); vm.granularity='day';vm.changeChartGranularity();await flushPromises()
+      expect(getSnapshotV2).not.toHaveBeenCalled()
+      expect(getStats).not.toHaveBeenCalled()
+      finish({items:[],total:0,pages:1});await flushPromises()
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+      vm.refreshData();await flushPromises()
+      expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({nocache:1}))
+      vm.granularity='hour';vm.changeChartGranularity();await flushPromises()
+      expect(getSnapshotV2.mock.lastCall?.[0]).not.toHaveProperty('nocache')
+      vm.toggleOverview();await flushPromises()
+      vm.refreshData();await flushPromises()
+      getSnapshotV2.mockClear()
+      vm.granularity='day';vm.changeChartGranularity();await flushPromises()
+      expect(getSnapshotV2).not.toHaveBeenCalled()
+      vm.toggleOverview();await flushPromises()
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+      expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({nocache:1,granularity:'day'}))
+    } finally {wrapper.unmount();localStorage.removeItem('admin-usage-overview-expanded')}
+  })
+
   it('ranks requested models by tokens and accounts by requests without a second performance query', async () => {
     getModelStats.mockResolvedValueOnce({ models: [
       { model: 'alpha', total_tokens: 10, requests: 20 },
@@ -295,6 +380,15 @@ describe('admin UsageView route filters', () => {
     const wrapper=mountRouteFilteredUsageView(); await flushPromises();await vi.advanceTimersByTimeAsync(150)
     expect(wrapper.text()).toContain('admin.usage.recentRange.invalid')
     expect(list).not.toHaveBeenCalled();expect(getStats).not.toHaveBeenCalled();expect(getSnapshotV2).not.toHaveBeenCalled()
+    const vm=wrapper.vm as any
+    expect(vm.cacheHitRateTotal.loading).toBe(false)
+    expect(vm.cacheHitRateAccounts.loading).toBe(false)
+    expect(vm.chartsLoading).toBe(false)
+    expect(vm.modelStatsLoading).toBe(false)
+    expect(vm.endpointStatsLoading).toBe(false)
+    vm.changeChartGranularity();await flushPromises()
+    expect(vm.chartsLoading).toBe(false)
+    expect(getSnapshotV2).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

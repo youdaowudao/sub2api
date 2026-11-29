@@ -16,7 +16,7 @@ const { listSubscriptions, assignSubscription, getAllGroups, listUsers, searchUs
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     subscriptions: { list: listSubscriptions, assign: assignSubscription },
-    groups: { getAll: getAllGroups },
+    groups: { getAllOptions: getAllGroups },
     users: { list: listUsers },
     usage: { searchUsers: searchUsageUsers }
   }

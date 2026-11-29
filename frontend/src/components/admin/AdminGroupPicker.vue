@@ -17,7 +17,7 @@
         error && 'input-error',
         disabled && 'opacity-60',
       ]"
-      :title="t('keys.clickToChangeGroup')"
+      :title="selectedOption?.label || t('keys.clickToChangeGroup')"
     >
       <span class="flex min-w-0 flex-1 items-center overflow-hidden">
       <GroupBadge
@@ -38,7 +38,7 @@
         class="truncate"
         :class="selectedSpecialOption || selectedOption ? 'text-gray-900 dark:text-gray-100' : 'text-gray-400 dark:text-dark-400'"
       >{{
-        selectedSpecialOption?.label ?? selectedOption?.label ?? placeholder ?? t('keys.noGroup')
+        selectedSpecialOption?.label ?? selectedOption?.label ?? (/^[1-9]\d*$/.test(String(modelValue)) ? t('admin.accounts.groupIdLabel', { id: modelValue }) : placeholder ?? t('keys.noGroup'))
       }}</span>
       </span>
       <svg

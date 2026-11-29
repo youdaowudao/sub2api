@@ -16,6 +16,12 @@ import (
 // reuses the selected metric's existing batch aggregation before pagination.
 // Only the resulting page receives full account hydration.
 func (r *accountRepository) ListWithMetricSort(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (service.AccountMetricSortResult, error) {
+	return r.listWithMetricSort(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, false)
+}
+func (r *accountRepository) ListWithMetricSortFresh(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (service.AccountMetricSortResult, error) {
+	return r.listWithMetricSort(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, true)
+}
+func (r *accountRepository) listWithMetricSort(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time, force bool) (service.AccountMetricSortResult, error) {
 	out := service.AccountMetricSortResult{Accounts: []service.Account{}}
 	if !service.IsAccountMetricSort(params.SortBy) {
 		return out, fmt.Errorf("unsupported account metric order")
@@ -36,13 +42,9 @@ func (r *accountRepository) ListWithMetricSort(ctx context.Context, params pagin
 	var cacheByID map[int64]usagestats.CacheHitRateItem
 	var todayByID map[int64]*usagestats.AccountStats
 	if params.SortBy == service.AccountSortCacheHitRate {
-		items, err := readCacheHitRateStats(ctx, r.sql, UsageLogFilters{StartTime: &start, EndTime: &end, GroupID: max(groupID, 0)}, "account", ids)
+		cacheByID, err = r.cacheRateForMetricSort(ctx, start, end, max(groupID, 0), ids, force)
 		if err != nil {
 			return out, err
-		}
-		cacheByID = make(map[int64]usagestats.CacheHitRateItem, len(items))
-		for _, item := range items {
-			cacheByID[item.ID] = item
 		}
 	} else {
 		todayByID, err = readAccountWindowStatsBatch(ctx, r.sql, ids, start)
@@ -80,6 +82,11 @@ func (r *accountRepository) ListWithMetricSort(ctx context.Context, params pagin
 		}
 		out.Accounts = append(out.Accounts, account)
 		if item, ok := cacheByID[id]; ok {
+			item.Name, item.Platform = account.Name, account.Platform
+			if item.CacheHitRate != nil {
+				rate := *item.CacheHitRate
+				item.CacheHitRate = &rate
+			}
 			out.CacheStats[id] = item
 		}
 		if item, ok := todayByID[id]; ok {

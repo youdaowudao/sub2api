@@ -3,6 +3,38 @@
 FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.spec.ts \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.i18n.spec.ts \
+	src/api/__tests__/admin.groups.options.spec.ts \
+	src/views/admin/__tests__/AnnouncementsView.spec.ts \
+	src/components/account/__tests__/BulkEditAccountModal.spec.ts \
+	src/components/account/__tests__/longContextBilling.spec.ts \
+	src/components/admin/__tests__/AdminGroupPicker.spec.ts \
+	src/components/admin/user/__tests__/UserAllowedGroupsModal.spec.ts \
+	src/components/admin/user/__tests__/UserApiKeysModal.spec.ts \
+	src/components/charts/__tests__/EndpointDistributionChart.spec.ts \
+	src/components/charts/__tests__/ModelDistributionChart.spec.ts \
+	src/composables/__tests__/useCacheHitRateDefaultRange.spec.ts \
+	src/features/channel-monitor-v2/__tests__/MonitorSettingsPanel.spec.ts \
+	src/features/prompt-audit/__tests__/PromptAuditView.spec.ts \
+	src/stores/__tests__/adminSettings.cacheHitRate.spec.ts \
+	src/views/admin/__tests__/AccountsView.bulkEdit.spec.ts \
+	src/views/admin/__tests__/AccountsView.priorityColumn.spec.ts \
+	src/views/admin/__tests__/AccountsView.schedulerScore.spec.ts \
+	src/views/admin/__tests__/AccountsView.selectAllResults.spec.ts \
+	src/views/admin/__tests__/AccountsView.sparkShadow.spec.ts \
+	src/views/admin/__tests__/AccountsView.usageWindowsHint.spec.ts \
+	src/views/admin/__tests__/ChannelsView.bedrockCompat.spec.ts \
+	src/views/admin/__tests__/ChannelsView.exposeResponseModel.spec.ts \
+	src/views/admin/__tests__/ChannelsView.modelSync.spec.ts \
+	src/views/admin/__tests__/ChannelsView.ultrafastPricing.spec.ts \
+	src/views/admin/__tests__/ChannelsView.webSearchEmulation.spec.ts \
+	src/views/admin/__tests__/RedeemView.batchUpdate.spec.ts \
+	src/views/admin/__tests__/RiskControlView.spec.ts \
+	src/views/admin/__tests__/SubscriptionsView.bulkActions.spec.ts \
+	src/views/admin/__tests__/SubscriptionsView.userUsageLink.spec.ts \
+	src/views/admin/__tests__/UsersView.groupDisplay.spec.ts \
+	src/views/admin/ops/components/__tests__/OpsAlertRulesCard.duration.spec.ts \
+	src/views/admin/orders/__tests__/AdminPaymentPlansView.spec.ts \
+	src/views/admin/orders/__tests__/PlanEditDialog.spec.ts \
 	src/features/guide/__tests__/GuideHost.spec.ts \
 	src/features/guide/__tests__/GuideSettingsCard.spec.ts \
 	src/features/guide/__tests__/QuickStartArticle.spec.ts \

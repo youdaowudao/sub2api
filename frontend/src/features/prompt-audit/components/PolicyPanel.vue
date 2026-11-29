@@ -7,7 +7,7 @@
 
     <div class="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(260px,0.45fr)]">
       <div class="rounded-xl border border-gray-200 p-4 dark:border-dark-700/60 dark:bg-dark-900/20 sm:p-5">
-        <fieldset>
+        <fieldset :disabled="groupsReady === false">
           <legend class="text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.promptAudit.policy.scope') }}</legend>
           <div class="mt-3 flex flex-wrap gap-5 text-sm text-gray-700 dark:text-dark-200">
             <label class="flex items-center gap-2">
@@ -22,6 +22,10 @@
         </fieldset>
 
         <div v-if="!draft.all_groups" class="mt-4">
+          <div v-if="groupsReady === false" class="rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-500 dark:border-dark-700">
+            {{ draft.group_ids.map(id => '#' + id).join(', ') || '—' }}
+          </div>
+          <template v-else>
           <label class="block text-sm text-gray-700 dark:text-dark-200">
             <span>{{ t('admin.promptAudit.policy.searchGroups') }}</span>
             <input v-model="groupSearch" type="search" class="input mt-1.5 w-full" :aria-label="t('admin.promptAudit.policy.searchGroups')" />
@@ -41,6 +45,7 @@
           <div v-if="missingGroupIds.length" class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
             {{ t('admin.promptAudit.policy.missingGroups') }}: {{ missingGroupIds.join(', ') }}
           </div>
+          </template>
           <p class="mt-2 text-xs text-gray-500 dark:text-dark-400">{{ t('admin.promptAudit.policy.selectedCount', { count: draft.group_ids.length }) }}</p>
         </div>
 
@@ -82,7 +87,7 @@ import { useI18n } from 'vue-i18n'
 import type { PromptAuditDraft, PromptAuditGroup } from '../types'
 import { cloneData, SCANNER_CATALOG } from '../viewModel'
 
-const props = defineProps<{ draft: PromptAuditDraft; groups: PromptAuditGroup[] }>()
+const props = defineProps<{ draft: PromptAuditDraft; groups: PromptAuditGroup[]; groupsReady?: boolean }>()
 const emit = defineEmits<{ (event: 'update:draft', value: PromptAuditDraft): void }>()
 const { t } = useI18n()
 const groupSearch = ref('')
@@ -93,12 +98,13 @@ const filteredGroups = computed(() => {
   return sortGroupsForDisplay(props.groups).filter((group) => `${group.name} ${group.id} ${group.platform}`.toLowerCase().includes(query))
 })
 const knownGroupIds = computed(() => new Set(props.groups.map((group) => group.id)))
-const missingGroupIds = computed(() => props.draft.group_ids.filter((id) => !knownGroupIds.value.has(id)))
+const missingGroupIds = computed(() => props.groupsReady === false ? [] : props.draft.group_ids.filter((id) => !knownGroupIds.value.has(id)))
 
 function patch(value: Partial<PromptAuditDraft>) {
   emit('update:draft', { ...cloneData(props.draft), ...value })
 }
 function toggleGroup(id: number) {
+  if (props.groupsReady === false) return
   const selected = new Set(props.draft.group_ids)
   if (selected.has(id)) selected.delete(id)
   else selected.add(id)

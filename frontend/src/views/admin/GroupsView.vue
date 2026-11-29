@@ -5396,17 +5396,17 @@ const loadModelAllowlistCandidates = async (
   loadingRef.value = true;
   try {
     const models = await adminAPI.groups.getModelAllowlistCandidates(groupID, platform);
-    if (!modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
+    if ((mode === "create" && !showCreateModal.value) || !modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
       return;
     }
     setModelAllowlistCandidates(state, models);
   } catch (error) {
-    if (!modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
+    if ((mode === "create" && !showCreateModal.value) || !modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
       return;
     }
     console.error("Error loading group models list candidates:", error);
   } finally {
-    if (modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
+    if ((mode !== "create" || showCreateModal.value) && modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
       loadingRef.value = false;
     }
   }
@@ -5956,6 +5956,7 @@ const openCreateModal = () => {
 const closeCreateModal = () => {
   invalidateFormCandidates();
   showCreateModal.value = false;
+  createModelAllowlistLoading.value = false;
   createModelRoutingRules.value.forEach((rule) => {
     accountSearchRunner.clearKey(getCreateRuleSearchKey(rule));
   });
@@ -6950,7 +6951,7 @@ watch(
     createForm.allow_image_generation = defaultAllowImageGenerationForPlatform(newVal);
     resetDisabledBatchImagePricing(createForm);
     resetModelAllowlistState(createModelAllowlistState);
-    loadModelAllowlistCandidates("create", 0, newVal);
+    if (showCreateModal.value) loadModelAllowlistCandidates("create", 0, newVal);
   },
 );
 
@@ -7117,7 +7118,6 @@ onMounted(() => {
   loadGroups();
   if (!authStore.isSimpleMode) {
     void loadLiveCapability();
-    loadModelAllowlistCandidates("create", 0, createForm.platform);
   }
   document.addEventListener("click", handleClickOutside);
 });

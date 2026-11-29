@@ -50,6 +50,7 @@ type accountRepository struct {
 	// Used to proactively sync account snapshot to cache when status changes,
 	// ensuring sticky sessions can promptly detect unavailable accounts.
 	schedulerCache service.SchedulerCache
+	metricRate     accountMetricRateCache
 }
 
 var schedulerNeutralExtraKeyPrefixes = []string{

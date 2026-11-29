@@ -7,6 +7,7 @@
             v-model:searchQuery="params.search"
             :filters="params"
             :groups="groups"
+            :group-options-loading="groupOptionsLoading" :group-options-error="groupOptionsError" @retry-groups="loadGroups"
             :default-group="defaultGroup" :located="!!locatedAccountID" :disabled="listPreparationPending"
             @set-default-group="setDefaultGroup"
             @update:filters="(newFilters) => Object.assign(params, newFilters)"
@@ -200,9 +201,11 @@
           @toggle-schedulable="handleBulkToggleSchedulable"
         />
         <div ref="accountTableRef" class="flex min-h-0 flex-1 flex-col overflow-hidden" :aria-busy="listPreparationPending || loading" :inert="listPreparationPending || loading && accounts.length > 0">
-        <p v-if="!hiddenColumns.has('cache_hit_rate') && cacheScopeLabel" class="px-3 py-2 text-xs text-gray-500">{{ cacheScopeLabel }}</p>
+        <div v-if="!hiddenColumns.has('cache_hit_rate')" class="flex h-9 shrink-0 items-center gap-2 overflow-hidden px-3 py-2 text-xs text-gray-500">
+          <span class="min-w-0 truncate" :title="cacheScopeLabel">{{ cacheScopeLabel || (cacheHitRateError ? t('usage.cacheRateLoadFailed', { reason: cacheHitRateError }) : t('admin.accounts.cacheRangeLoading')) }}</span>
+          <span v-if="sortState.sort_by === 'cache_hit_rate' && cacheRangePending" class="min-w-0 truncate text-amber-600" :title="t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange })">{{ t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange }) }}</span>
+        </div>
         <p v-if="metricListError" role="alert" class="px-3 py-2 text-sm text-rose-600">{{ metricListError }}</p>
-        <p v-if="sortState.sort_by === 'cache_hit_rate' && cacheRangePending" class="px-3 py-2 text-xs text-amber-600">{{ t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange }) }}</p>
         <DataTable
           ref="dataTableRef"
           :columns="cols"
@@ -343,7 +346,7 @@
             />
           </template>
           <template #cell-groups="{ row }">
-            <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="4" />
+            <AccountGroupsCell  :groups="accountGroupsForRow(row)" :max-display="4" stable />
           </template>
           <template #header-usage="{ column }">
             <div class="flex items-center">
@@ -493,8 +496,8 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -509,7 +512,7 @@
       :selected-types="selTypes"
       :target="bulkEditTarget ?? undefined"
       :proxies="proxies"
-      :groups="groups"
+      :groups="groups" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups"
       @close="showBulkEdit = false"
       @updated="handleBulkUpdated"
     />
@@ -583,7 +586,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { formatMultiplier } from '@/utils/formatters'
-import type { Account, AccountListItem, BasePaginationResponse, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
+import type { Account, AccountListItem, BasePaginationResponse, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroupOption, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
 
 const accountRoute = useRoute()
 const accountRouter = useRouter()
@@ -595,23 +598,31 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const proxies = ref<AccountProxy[]>([])
-const groups = ref<AdminGroup[]>([])
-let groupsRead: Promise<PromiseSettledResult<AdminGroup[]>[]> | undefined
-const validatedDefaultGroup = async () => {
-  const value = defaultGroup.value
-  if (value && value !== 'ungrouped' && groupsRead) {
-    const [result] = await groupsRead
-    if (result.status === 'fulfilled' && !result.value.some(group => String(group.id) === value)) {
-      return ''
-    }
+const groups = ref<AdminGroupOption[]>([])
+const groupOptionsReady = ref(false)
+const groupOptionsError = ref(false)
+const groupOptionsLoading = ref(false)
+const loadGroups = async () => {
+  if (groupOptionsLoading.value) return
+  groupOptionsLoading.value = true
+  groupOptionsError.value = false
+  try {
+    const result = await adminAPI.groups.getAllOptions({ withAccountCount: true })
+    if (disposed) return
+    groups.value = result
+    groupOptionsReady.value = true
+  } catch (error) {
+    if (!disposed) groupOptionsError.value = true
+    console.error('Failed to load groups:', error)
+  } finally {
+    groupOptionsLoading.value = false
   }
-  return value
 }
 const groupsByID = computed(() => new Map(groups.value.map(group => [group.id, group])))
-const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): AdminGroup[] => {
+const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): (Pick<AdminGroupOption, 'id' | 'name'> & Partial<AdminGroupOption>)[] => {
   const groupIDs = account.group_ids ?? []
   if (groupIDs.length === 0) return []
-  return groupIDs.map(id => groupsByID.value.get(id)).filter((group): group is AdminGroup => Boolean(group))
+  return groupIDs.map(id => groupsByID.value.get(id) ?? { id, name: t('admin.accounts.groupIdLabel', { id }) })
 }
 const accountTableRef = ref<HTMLElement | null>(null)
 const dataTableRef = ref<InstanceType<typeof DataTable> | null>(null)
@@ -852,12 +863,10 @@ const cacheRangePending = ref(false)
 const appliedCacheRange = ref('')
 const lastListKey = ref('')
 const initialListPending = ref(true)
-const restoringDefaultGroup = ref(false)
-const listPreparationPending = computed(() => initialListPending.value || restoringDefaultGroup.value)
-const bulkActionsUnavailable = computed(() => listPreparationPending.value || !!locatedAccountID.value)
+const listPreparationPending = computed(() => initialListPending.value)
+const bulkActionsUnavailable = computed(() => listPreparationPending.value || !!locatedAccountID.value || lastListKey.value !== JSON.stringify([pagination.page, pagination.page_size, params]))
 let locationRevision = 0
 let disposed = false
-let resolveRangeWait: (() => void) | undefined
 
 // Auto refresh settings
 const showAutoRefreshDropdown = ref(false)
@@ -1043,11 +1052,12 @@ const cacheHitRateLoading = ref(false)
 const cacheHitRateError = ref<string | null>(null)
 let cacheHitRateReqSeq = 0
 const cacheActualRange = ref('')
+let acceptedCacheBatchScope = ''
 const cacheGroupId = ref(0)
 const acceptedAccountGroup = ref(0)
 const actualGroupID = (value: unknown) => { const id = Number(value); return Number.isSafeInteger(id) && id > 0 ? id : 0 }
 const cacheScopeLabel = computed(() => {
-  if (!cacheActualRange.value || cacheGroupId.value !== actualGroupID(params.group) || cacheHitRateLoading.value || cacheHitRateError.value) return ''
+  if (!cacheActualRange.value || cacheGroupId.value !== actualGroupID(params.group) || cacheHitRateError.value) return ''
   if (cacheActualRange.value === t('usage.cacheRateWindowUnknown')) return cacheActualRange.value
   const group = cacheGroupId.value
   const scope = group ? t('usage.cacheRateSelectedGroup', { name: groups.value.find(g => g.id === group)?.name || '#' + group }) : t('usage.cacheRateAllGroups')
@@ -1057,6 +1067,7 @@ const invalidateCacheRate = () => {
   cacheHitRateReqSeq++
   cacheHitRateByAccountId.value = {}
   cacheActualRange.value = ''
+  acceptedCacheBatchScope = ''
   cacheHitRateLoading.value = false
   cacheHitRateError.value = null
 }
@@ -1064,17 +1075,10 @@ const applyCacheRateWindow = (window: AccountCacheHitRateWindow | undefined, gro
   cacheActualRange.value = window?.start_date && window.end_date ? `${window.start_date} – ${window.end_date}` : t('usage.cacheRateWindowUnknown')
   cacheGroupId.value = window?.group_id ?? group
 }
-const { dates: cacheHitRateDates, loading: cacheSettingsLoading } = useCacheHitRateDefaultRange(() => {
+const { dates: cacheHitRateDates, resolveInitialRange } = useCacheHitRateDefaultRange(() => {
   if (sortState.sort_by === 'cache_hit_rate') { if (appliedCacheRange.value) cacheRangePending.value = true }
   else void refreshCacheHitRateBatch()
-})
-const waitForCacheSettings = () => {
-  if (!cacheSettingsLoading?.value) return Promise.resolve()
-  return new Promise<void>(resolve => {
-    const stop = watch(cacheSettingsLoading, value => { if (!value) { stop(); resolveRangeWait = undefined; resolve() } })
-    resolveRangeWait = () => { stop(); resolve() }
-  })
-}
+}, true)
 const sortedMetricsFromRows = (rows: AccountListItem[], key: string, window?: AccountCacheHitRateWindow) => {
   if (key === 'cache_hit_rate') {
     cacheHitRateReqSeq++
@@ -1097,14 +1101,17 @@ const refreshCacheHitRateBatch = async () => {
   const listKey = lastListKey.value
   const groupID = acceptedAccountGroup.value
   const stillCurrent = () => seq === cacheHitRateReqSeq && listKey === lastListKey.value && groupID === actualGroupID(params.group) && sortState.sort_by !== 'cache_hit_rate'
-  cacheHitRateByAccountId.value = {}; cacheActualRange.value = ''; cacheHitRateError.value = null
+  const dates = cacheHitRateDates.value
+  const batchScope = JSON.stringify([listKey, dates.start, dates.end, groupID])
+  cacheHitRateByAccountId.value = {}; cacheHitRateError.value = null
+  if (batchScope !== acceptedCacheBatchScope) cacheActualRange.value = ''
   if (!ids.length || !stillCurrent()) { cacheHitRateLoading.value = false; return }
   cacheHitRateLoading.value = true
-  const dates = cacheHitRateDates.value
   try {
     const result = await adminAPI.usage.getCacheHitRate({ dimension: 'account', account_ids: ids.join(','), ...(groupID ? { group_id: groupID } : {}), start_date: dates.start, end_date: dates.end })
     if (!stillCurrent()) return
     cacheHitRateByAccountId.value = Object.fromEntries(result.items.map(item => [item.id, item]))
+    acceptedCacheBatchScope = batchScope
     applyCacheRateWindow(result.start_date && result.end_date ? { start_date: result.start_date, end_date: result.end_date, group_id: groupID } : undefined, groupID)
   } catch (error) {
     if (!stillCurrent()) return
@@ -1113,7 +1120,7 @@ const refreshCacheHitRateBatch = async () => {
 }
 
 const refreshTodayStatsBatch = async () => {
-  if (listPreparationPending.value || metricListError.value) return
+  if (disposed || listPreparationPending.value || metricListError.value || lastListKey.value !== JSON.stringify([pagination.page, pagination.page_size, toRaw(params)])) return
   void refreshCacheHitRateBatch()
   if (isTodaySort(sortState.sort_by)) { todayStatsReqSeq.value++; return }
   // Why this checks both columns:
@@ -1348,9 +1355,11 @@ const {
     const key = JSON.stringify([page, size, request])
     if (key !== lastListKey.value) invalidateCacheRate()
     const stillCurrent = () => !listPreparationPending.value && routeRevision === locationRevision && !options?.signal?.aborted && key === JSON.stringify([pagination.page, pagination.page_size, toRaw(params)])
+    const force = forceNextMetricLoad && request.sort_by === 'cache_hit_rate'
+    forceNextMetricLoad = false
     let result
     try {
-      result = await adminAPI.accounts.list(page, size, request, options)
+      result = await adminAPI.accounts.list(page, size, force ? { ...request, nocache: 1 } : request, options)
     } catch (error) {
       if (!stillCurrent()) throw new DOMException('Aborted', 'AbortError')
       if (isMetricSort(request.sort_by)) {
@@ -1388,6 +1397,10 @@ const {
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order
   }
+})
+
+watch(() => groupOptionsReady.value && !locatedAccountID.value && defaultGroup.value !== 'ungrouped' && !!defaultGroup.value && params.group === defaultGroup.value && !groupsByID.value.has(Number(defaultGroup.value)), (missing) => {
+  if (missing && !disposed) appStore.showWarning(t('admin.accounts.defaultGroupUnavailable'))
 })
 
 watch(() => params.group, invalidateCacheRate, { flush: 'sync' })
@@ -1454,7 +1467,9 @@ const resetAutoRefreshCache = () => {
   upstreamBillingRateETag.value = null
 }
 
+let forceNextMetricLoad = false
 type AccountLoadOptions = {
+  forceMetric?: boolean
   refreshTodayStats?: boolean
 }
 
@@ -1466,8 +1481,10 @@ const load = async (options: AccountLoadOptions = {}) => {
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = false
   requestParams.lite = '1'
+  forceNextMetricLoad = options.forceMetric === true
+  const revision = autoRefreshVersion
   await baseLoad()
-  if (options.refreshTodayStats !== false) await refreshTodayStatsBatch()
+  if (revision === autoRefreshVersion && options.refreshTodayStats !== false) await refreshTodayStatsBatch()
 }
 
 const reload = async () => {
@@ -1476,8 +1493,9 @@ const reload = async () => {
   hasPendingListSync.value = false
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = false
+  const revision = autoRefreshVersion
   await baseReload()
-  await refreshTodayStatsBatch()
+  if (revision === autoRefreshVersion) await refreshTodayStatsBatch()
 }
 
 const buildUpstreamBillingRateFilters = () => {
@@ -1824,7 +1842,7 @@ const refreshAccountsIncrementally = async () => {
 }
 
 const handleManualRefresh = async () => {
-  await Promise.all([load(), loadUpstreamBillingProbeGlobalState()])
+  await Promise.all([load({ forceMetric: true }), loadUpstreamBillingProbeGlobalState()])
   // Force usage cells to refetch /usage on explicit user refresh.
   usageManualRefreshToken.value += 1
 }
@@ -2975,9 +2993,8 @@ const clearLocatedAccount = () => {
 watch(() => accountRoute?.query.account_id, async value => {
   const next = parseLocatedAccount(value)
   if (next === locatedAccountID.value) return
-  const revision = ++locationRevision
+  ++locationRevision
   locatedAccountID.value = next
-  restoringDefaultGroup.value = false
   hasPendingListSync.value = false
   resetAutoRefreshCache()
   closeAccountToolsDropdown(); showAutoRefreshDropdown.value = false; showExportDataDialog.value = false
@@ -2995,16 +3012,7 @@ watch(() => accountRoute?.query.account_id, async value => {
   closeTestModal(); closeStatsModal(); closeSchedulePanel()
   params.account_id = next
   if (next) Object.assign(params, { platform:'', type:'', status:'', group:'', search:'', privacy_mode:'' })
-  else {
-    const saved = defaultGroup.value
-    restoringDefaultGroup.value = !initialListPending.value
-    const restored = initialListPending.value ? saved : await validatedDefaultGroup()
-    // A newer location transition owns the preparation state and the next load.
-    if (disposed || revision !== locationRevision) return
-    if (saved && !restored) appStore.showWarning(t('admin.accounts.defaultGroupUnavailable'))
-    Object.assign(params, { platform: initialFilters.platform, status: initialFilters.status, group: restored, type:'', search:'', privacy_mode:'' })
-    restoringDefaultGroup.value = false
-  }
+  else Object.assign(params, { platform: initialFilters.platform, status: initialFilters.status, group: defaultGroup.value, type:'', search:'', privacy_mode:'' })
   if (!initialListPending.value) void reload()
 })
 
@@ -3023,30 +3031,8 @@ onMounted(async () => {
   }
 
   loadUpstreamBillingProbeGlobalState()
-  const proxiesPromise = loadProxies()
-  const groupsPromise = adminAPI.groups.getAll()
-  const groupsSettled = groupsRead = Promise.allSettled([groupsPromise])
-  const proxiesSettled = Promise.allSettled([proxiesPromise])
-  if (sortState.sort_by === 'cache_hit_rate') await waitForCacheSettings()
-  if (!locatedAccountID.value && defaultGroup.value && defaultGroup.value !== 'ungrouped') {
-    const saved = defaultGroup.value
-    const restored = await validatedDefaultGroup()
-    if (!disposed && !locatedAccountID.value) {
-      params.group = restored
-      if (saved && !restored) appStore.showWarning(t('admin.accounts.defaultGroupUnavailable'))
-    }
-  }
-  if (disposed) return
-  initialListPending.value = false
-  void load().catch(() => {})
-  await proxiesSettled
-  const [groupsResult] = await groupsSettled
-  if (disposed) return
-  if (groupsResult.status === 'fulfilled') {
-    groups.value = groupsResult.value
-  } else {
-    console.error('Failed to load groups:', groupsResult.reason)
-  }
+  void loadProxies()
+  void loadGroups()
   window.addEventListener('scroll', handleScroll, true)
   window.addEventListener('resize', handleViewportResize)
   document.addEventListener('click', handleClickOutside)
@@ -3057,10 +3043,15 @@ onMounted(async () => {
   } else {
     pauseAutoRefresh()
   }
+  if (sortState.sort_by === 'cache_hit_rate') await resolveInitialRange?.()
+  if (disposed) return
+  initialListPending.value = false
+  void load().catch(() => {})
+
 })
 
 onUnmounted(() => {
-  disposed = true; resolveRangeWait?.()
+  disposed = true
   cacheHitRateReqSeq++
   upstreamBillingRateAbortController?.abort()
   if (usageBatchFlushTimer !== null) {

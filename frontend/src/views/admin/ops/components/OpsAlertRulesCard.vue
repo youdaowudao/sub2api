@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 
 import { computed, onMounted, ref } from 'vue'
@@ -9,7 +10,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import { adminAPI } from '@/api'
-import type { AdminGroup } from '@/types'
+import type { AdminGroupOption } from '@/types'
 import AdminGroupPicker from '@/components/admin/AdminGroupPicker.vue'
 import { opsAPI } from '@/api/admin/ops'
 import type { AlertRule, MetricType, Operator } from '../types'
@@ -78,18 +79,23 @@ function parsePositiveInt(value: unknown): number | null {
 }
 
 const groupOptionsBase = ref<SelectOption[]>([])
-const groups = ref<AdminGroup[]>([])
+const groups = ref<AdminGroupOption[]>([])
+const groupsLoading = ref(false)
+const groupsFailed = ref(false)
+const groupsReady = ref(false)
 
 async function loadGroups() {
+  if (groupsLoading.value) return
+  groupsLoading.value = true; groupsFailed.value = false; groupsReady.value = false
   try {
-    const list = await adminAPI.groups.getAll()
+    const list = await adminAPI.groups.getAllOptions()
     groups.value = list
+    groupsReady.value = true
     groupOptionsBase.value = buildAdminGroupSelectOptions(list, (g) => ({ value: g.id, label: g.name }), t)
   } catch (err) {
     console.error('[OpsAlertRulesCard] Failed to load groups', err)
-    groups.value = []
-    groupOptionsBase.value = []
-  }
+    groupsFailed.value = true
+  } finally { groupsLoading.value = false }
 }
 
 const isGroupMetricSelected = computed(() => {
@@ -566,7 +572,7 @@ function cancelDelete() {
               {{ t('admin.ops.alertRules.form.groupId') }}
               <span v-if="isGroupMetricSelected" class="ml-1 text-red-500">*</span>
             </label>
-            <AdminGroupPicker
+            <AdminGroupPicker :disabled="!groupsReady"
               :model-value="draftGroupId"
               :groups="groups"
               :options="groupOptions"
@@ -575,6 +581,7 @@ function cancelDelete() {
               :error="isGroupMetricSelected && !draftGroupId"
               @update:model-value="draftGroupId = $event as number | null"
             />
+            <GroupOptionsStatus :loading="groupsLoading" :failed="groupsFailed" @retry="loadGroups" />
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ isGroupMetricSelected ? t('admin.ops.alertRules.hints.groupRequired') : t('admin.ops.alertRules.hints.groupOptional') }}
             </p>

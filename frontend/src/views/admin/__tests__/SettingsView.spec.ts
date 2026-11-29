@@ -114,7 +114,7 @@ vi.mock("@/api", () => ({
       updateOllamaCloudUsageSettings,
     },
     groups: {
-      getAll: getGroups,
+      getAllOptions: getGroups,
     },
     proxies: {
       list: listProxies,
@@ -2125,6 +2125,26 @@ describe("admin SettingsView wechat connect controls", () => {
       wrapper.find('[data-testid="auth-source-email-panel"]').exists(),
     ).toBe(true);
     expect(wrapper.text()).toContain("首次绑定时授权");
+  });
+
+  it("preserves a saved subscription ID when group options fail and retries only groups", async () => {
+    getSettings.mockResolvedValueOnce({...baseSettingsResponse,default_subscriptions:[{group_id:30,validity_days:30}]});
+    getGroups.mockRejectedValueOnce(new Error("fixture options failure")).mockResolvedValueOnce([
+      {id:30,name:"Confirmed group",platform:"openai",subscription_type:"subscription",status:"active",rate_multiplier:1}
+    ]);
+    const wrapper=mountView();
+    await flushPromises();await openUsersTab(wrapper);
+    const select=wrapper.findComponent(".default-sub-group-select");
+    expect(select.props("modelValue")).toBe(30);
+    expect(select.props("options")).toContainEqual(expect.objectContaining({value:30,disabled:true}));
+    const settingsCalls=getSettings.mock.calls.length;
+    const groupsCalls=getGroups.mock.calls.length;
+    await wrapper.findAll("button").find(b=>b.text().includes("admin.accounts.groupOptionsRetry"))!.trigger("click");
+    await flushPromises();
+    expect(select.props("modelValue")).toBe(30);
+    expect(select.props("options")).toContainEqual(expect.objectContaining({value:30,label:"Confirmed group"}));
+    expect(getGroups.mock.calls.length).toBe(groupsCalls+1);
+    expect(getSettings.mock.calls.length).toBe(settingsCalls);
   });
 
   it("sorts subscription choices without changing either automatic gift target", async () => {

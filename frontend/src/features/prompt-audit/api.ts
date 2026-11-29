@@ -1,3 +1,4 @@
+import { getAllOptions } from '@/api/admin/groups'
 import { apiClient } from '@/api/client'
 import type {
   PromptAuditConfig,
@@ -97,10 +98,7 @@ export async function deleteEventsByFilter(
 }
 
 export async function listGroups(): Promise<PromptAuditGroup[]> {
-  const { data } = await apiClient.get<PromptAuditGroup[]>('/admin/groups/all', {
-    params: { include_inactive: true },
-  })
-  return data
+  return getAllOptions({ includeInactive: true })
 }
 
 export const promptAuditAPI = {

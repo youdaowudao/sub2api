@@ -713,7 +713,16 @@ func (h *AccountHandler) List(c *gin.Context) {
 			}
 			cacheWindow = &accountCacheHitRateWindow{StartDate: start.Format("2006-01-02"), EndDate: end.Add(-time.Nanosecond).Format("2006-01-02"), GroupID: max(groupID, 0)}
 		}
-		metric, err = reader.ListAccountsByMetric(c.Request.Context(), pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
+		metricReader := reader.ListAccountsByMetric
+		if sortBy == service.AccountSortCacheHitRate && c.Query("nocache") == "1" {
+			fresh, ok := h.adminService.(service.AccountMetricFreshListService)
+			if !ok {
+				response.Error(c, http.StatusServiceUnavailable, "fresh account metric ordering is unavailable")
+				return
+			}
+			metricReader = fresh.ListAccountsByMetricFresh
+		}
+		metric, err = metricReader(c.Request.Context(), pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
 		accounts, total = metric.Accounts, metric.Total
 	} else {
 		accounts, total, err = h.adminService.ListAccounts(c.Request.Context(), page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder, locateID)

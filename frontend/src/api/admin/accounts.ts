@@ -62,6 +62,7 @@ export async function list(
     sort_order?: 'asc' | 'desc'
     start_date?: string
     end_date?: string
+    nocache?: 1
   },
   options?: {
     signal?: AbortSignal

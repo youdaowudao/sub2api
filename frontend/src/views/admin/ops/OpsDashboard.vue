@@ -556,7 +556,7 @@ function onPlatformChange(v: string | number | boolean | null) {
 async function loadGroupOptions() {
   groupOptionsFailed.value = false
   try {
-    groups.value = sortGroupsForDisplay(await adminAPI.groups.getAll())
+    groups.value = sortGroupsForDisplay(await adminAPI.groups.getAllOptions())
   } catch {
     groupOptionsFailed.value = true
   }
