@@ -221,7 +221,7 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 		{name: "subscription", status: 403, subscription: true},
 		{name: "simple mode", status: 403, simple: true},
 		{name: "moderation blocked", fields: `,"input_reference":"` + reference + `"`, status: 403, wantAudit: 1, wantImage: true, blocked: true},
-		{name: "unrecognized resolution", fields: `,"resolution":"1440p"`, status: 400},
+		{name: "unrecognized resolution", fields: `,"resolution":"1440i"`, status: 400},
 		{name: "size field", fields: `,"size":"480p"`, status: 400},
 		{name: "duration field", fields: `,"duration":5`, status: 400},
 		{name: "unknown field", fields: `,"other":"value"`, status: 400},
@@ -612,7 +612,7 @@ func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
 		unavailable = "The model does not exist or is not available for video in this group. Copy the model name from /v1/models. 模型不存在，或本分组没有开放这个视频模型，请从 /v1/models 复制模型名。"
 		fullWidth   = " The model name contains full-width characters. Check the parentheses and slashes. 模型名里有全角字符，请检查括号、斜杠是否为半角。"
 		noRoute     = "No video route is available. Try again later. 暂时没有可用的视频线路，请稍后重试。本次未扣费。"
-		noSpecs     = "No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。"
+		noSpecs     = "Available options include 480p at 5–30 seconds. 可尝试 480p 的 5–30 秒。本次未提交、未扣费。"
 		noPrice     = "This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。"
 	)
 	price := 0.1

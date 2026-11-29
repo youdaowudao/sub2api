@@ -268,6 +268,9 @@ func (r *groupRepository) GetByID(ctx context.Context, id int64) (*service.Group
 	if err != nil {
 		return nil, err
 	}
+	if state := service.VideoRelayComparisonFromContext(ctx); state != nil {
+		state.PrepareGroupRead(service.VideoRelayQuoteFromGroup(out, nil))
+	}
 	counts, err := r.loadAccountCounts(ctx, []int64{out.ID})
 	if err == nil {
 		c := counts[out.ID]
@@ -280,13 +283,13 @@ func (r *groupRepository) GetByID(ctx context.Context, id int64) (*service.Group
 
 func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.Group, error) {
 	// AccountCount is intentionally not loaded here; use GetByID when needed.
-	m, err := r.client.Group.Query().
-		Where(group.IDEQ(id)).
-		Only(ctx)
+	m, err := withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.IDEQ(id))).Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
-	return groupEntityToService(m), nil
+	out := groupEntityToService(m)
+	captureVideoQuoteGroup(ctx, m, out)
+	return out, nil
 }
 
 func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) error {
@@ -463,6 +466,10 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		return translatePersistenceError(err, service.ErrGroupNotFound, service.ErrGroupExists)
 	}
 	groupIn.UpdatedAt = updated.UpdatedAt
+	if service.VideoRelayComparisonFromContext(ctx) != nil {
+		groupIn.RateMultiplier = updated.RateMultiplier
+		groupIn.VideoRateMultiplier = updated.VideoRateMultiplier
+	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group update failed: group=%d err=%v", groupIn.ID, err)
 	}
@@ -528,7 +535,7 @@ func (r *groupRepository) listWithFiltersQuery(ctx context.Context, q *dbent.Gro
 		groupsQuery = groupsQuery.Order(order)
 	}
 
-	groups, err := groupsQuery.All(ctx)
+	groups, err := withVideoQuoteGroup(ctx, groupsQuery).All(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -537,6 +544,7 @@ func (r *groupRepository) listWithFiltersQuery(ctx context.Context, q *dbent.Gro
 	outGroups := make([]service.Group, 0, len(groups))
 	for i := range groups {
 		g := groupEntityToService(groups[i])
+		captureVideoQuoteGroup(ctx, groups[i], g)
 		outGroups = append(outGroups, *g)
 		groupIDs = append(groupIDs, g.ID)
 	}
@@ -721,10 +729,7 @@ func groupListOrder(params pagination.PaginationParams) []func(*entsql.Selector)
 }
 
 func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
-	groups, err := r.client.Group.Query().
-		Where(group.StatusEQ(service.StatusActive)).
-		Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)).
-		All(ctx)
+	groups, err := withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.StatusEQ(service.StatusActive)).Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -733,6 +738,7 @@ func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, erro
 	outGroups := make([]service.Group, 0, len(groups))
 	for i := range groups {
 		g := groupEntityToService(groups[i])
+		captureVideoQuoteGroup(ctx, groups[i], g)
 		outGroups = append(outGroups, *g)
 		groupIDs = append(groupIDs, g.ID)
 	}
@@ -794,10 +800,7 @@ func (r *groupRepository) ListActiveIDs(ctx context.Context) ([]int64, error) {
 }
 
 func (r *groupRepository) ListActiveByPlatform(ctx context.Context, platform string) ([]service.Group, error) {
-	groups, err := r.client.Group.Query().
-		Where(group.StatusEQ(service.StatusActive), group.PlatformEQ(platform)).
-		Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)).
-		All(ctx)
+	groups, err := withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.StatusEQ(service.StatusActive), group.PlatformEQ(platform)).Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -806,6 +809,7 @@ func (r *groupRepository) ListActiveByPlatform(ctx context.Context, platform str
 	outGroups := make([]service.Group, 0, len(groups))
 	for i := range groups {
 		g := groupEntityToService(groups[i])
+		captureVideoQuoteGroup(ctx, groups[i], g)
 		outGroups = append(outGroups, *g)
 		groupIDs = append(groupIDs, g.ID)
 	}
@@ -852,11 +856,12 @@ func (r *groupRepository) ExistsByIDs(ctx context.Context, ids []int64) (map[int
 		return result, nil
 	}
 
-	rows, err := r.sql.QueryContext(ctx, `
-		SELECT id
-		FROM groups
-		WHERE id = ANY($1) AND deleted_at IS NULL
-	`, pq.Array(uniqueIDs))
+	projection := "id"
+	state := service.VideoRelayComparisonFromContext(ctx)
+	if state != nil {
+		projection += "," + videoQuoteGroupSQL("groups")
+	}
+	rows, err := r.sql.QueryContext(ctx, "SELECT "+projection+" FROM groups WHERE id=ANY($1) AND deleted_at IS NULL", pq.Array(uniqueIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -864,7 +869,17 @@ func (r *groupRepository) ExistsByIDs(ctx context.Context, ids []int64) (map[int
 
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		if state != nil {
+			var raw []byte
+			if err := rows.Scan(&id, &raw); err != nil {
+				return nil, err
+			}
+			var quote service.VideoRelayQuoteGroup
+			state.GroupReadAttempted[id] = true
+			if json.Unmarshal(raw, &quote) == nil {
+				state.Groups[id] = quote
+			}
+		} else if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
 		result[id] = true
@@ -1079,16 +1094,21 @@ func (r *groupRepository) loadAccountCounts(ctx context.Context, groupIDs []int6
 		return counts, nil
 	}
 
+	state := service.VideoRelayComparisonFromContext(ctx)
+	accountProjection := ""
+	if state != nil && state.ForGroup && !state.ForRead && state.CollectGroupAccounts && len(groupIDs) == 1 && groupIDs[0] == state.GroupTargetID {
+		accountProjection = ",COALESCE(jsonb_agg(" + videoQuoteAccountSQL("a", "'[]'::jsonb") + " ORDER BY a.id) FILTER (WHERE " + videoQuoteAccountEligibleSQL("a") + "),'[]'::jsonb)"
+	}
 	rows, err := r.sql.QueryContext(
 		ctx,
 		fmt.Sprintf(`SELECT ag.group_id,
 			COUNT(*) FILTER (WHERE a.deleted_at IS NULL) AS total,
 			COUNT(*) FILTER (WHERE %s) AS active,
-			COUNT(*) FILTER (WHERE %s) AS rate_limited
+			COUNT(*) FILTER (WHERE %s) AS rate_limited%s
 		FROM account_groups ag
 		JOIN accounts a ON a.id = ag.account_id
 		WHERE ag.group_id = ANY($1)
-		GROUP BY ag.group_id`, groupAccountAvailableSQL, groupAccountTemporarilyLimitedSQL),
+		GROUP BY ag.group_id`, groupAccountAvailableSQL, groupAccountTemporarilyLimitedSQL, accountProjection),
 		pq.Array(groupIDs),
 	)
 	if err != nil {
@@ -1099,12 +1119,31 @@ func (r *groupRepository) loadAccountCounts(ctx context.Context, groupIDs []int6
 			err = closeErr
 			counts = nil
 		}
+		if err != nil && accountProjection != "" {
+			for _, id := range groupIDs {
+				delete(state.GroupAccounts, id)
+			}
+		}
 	}()
 
 	for rows.Next() {
 		var groupID int64
 		var c groupAccountCounts
-		if err = rows.Scan(&groupID, &c.Total, &c.Active, &c.RateLimited); err != nil {
+		if accountProjection != "" {
+			var raw []byte
+			if err = rows.Scan(&groupID, &c.Total, &c.Active, &c.RateLimited, &raw); err != nil {
+				return nil, err
+			}
+			var accounts []service.VideoRelayQuoteAccount
+			if json.Unmarshal(raw, &accounts) == nil {
+				ids := make([]int64, 0, len(accounts))
+				for _, a := range accounts {
+					state.Accounts[a.ID] = a
+					ids = append(ids, a.ID)
+				}
+				state.GroupAccounts[groupID] = ids
+			}
+		} else if err = rows.Scan(&groupID, &c.Total, &c.Active, &c.RateLimited); err != nil {
 			return nil, err
 		}
 		counts[groupID] = c
@@ -1113,6 +1152,13 @@ func (r *groupRepository) loadAccountCounts(ctx context.Context, groupIDs []int6
 		return nil, err
 	}
 
+	if accountProjection != "" {
+		for _, id := range groupIDs {
+			if _, present := counts[id]; !present {
+				state.GroupAccounts[id] = []int64{}
+			}
+		}
+	}
 	return counts, nil
 }
 
@@ -1122,11 +1168,12 @@ func (r *groupRepository) GetAccountIDsByGroupIDs(ctx context.Context, groupIDs 
 		return nil, nil
 	}
 
-	rows, err := r.sql.QueryContext(
-		ctx,
-		"SELECT DISTINCT account_id FROM account_groups WHERE group_id = ANY($1) ORDER BY account_id",
-		pq.Array(groupIDs),
-	)
+	query := "SELECT DISTINCT account_id FROM account_groups WHERE group_id = ANY($1) ORDER BY account_id"
+	state := service.VideoRelayComparisonFromContext(ctx)
+	if state != nil && state.ForGroup && !state.ForRead && state.CollectGroupAccounts {
+		query = "SELECT ids.account_id,CASE WHEN " + videoQuoteAccountEligibleSQL("a") + " THEN " + videoQuoteAccountSQL("a", "'[]'::jsonb") + " ELSE NULL END FROM (SELECT DISTINCT account_id FROM account_groups WHERE group_id=ANY($1)) ids LEFT JOIN accounts a ON a.id=ids.account_id AND a.deleted_at IS NULL ORDER BY ids.account_id"
+	}
+	rows, err := r.sql.QueryContext(ctx, query, pq.Array(groupIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -1135,7 +1182,18 @@ func (r *groupRepository) GetAccountIDsByGroupIDs(ctx context.Context, groupIDs 
 	var accountIDs []int64
 	for rows.Next() {
 		var accountID int64
-		if err := rows.Scan(&accountID); err != nil {
+		if state != nil && state.ForGroup && !state.ForRead && state.CollectGroupAccounts {
+			var raw []byte
+			if err := rows.Scan(&accountID, &raw); err != nil {
+				return nil, err
+			}
+			var account service.VideoRelayQuoteAccount
+			if raw == nil {
+				state.NonVideoSourceIDs[accountID] = true
+			} else if json.Unmarshal(raw, &account) == nil {
+				state.Accounts[accountID] = account
+			}
+		} else if err := rows.Scan(&accountID); err != nil {
 			return nil, err
 		}
 		accountIDs = append(accountIDs, accountID)

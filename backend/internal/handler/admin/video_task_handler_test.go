@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -17,18 +18,19 @@ type adminVideoTaskStore struct {
 	service.VideoRelayRepository
 	filter        service.VideoRelayAdminFilter
 	offset, limit int
+	rows          []service.VideoRelayAdminRow
 }
 
 func (repo *adminVideoTaskStore) ListAdmin(_ context.Context, filter service.VideoRelayAdminFilter, offset, limit int) ([]service.VideoRelayAdminRow, int64, error) {
 	repo.filter, repo.offset, repo.limit = filter, offset, limit
-	return []service.VideoRelayAdminRow{}, 501, nil
+	return repo.rows, 501, nil
 }
 
 func TestAdminVideoTasksFiltersAndPageLimit(t *testing.T) {
 	const task = "video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	repo := &adminVideoTaskStore{}
 	router := gin.New()
-	router.GET("/video-tasks", NewVideoTaskHandler(repo).List)
+	router.GET("/video-tasks", NewVideoTaskHandler(repo, nil).List)
 	for _, query := range []string{"status=queued", "user_id=0", "user_id=", "task_id=bad", "risk_only=1", "risk_only="} {
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/video-tasks?"+query, nil))
@@ -42,4 +44,26 @@ func TestAdminVideoTasksFiltersAndPageLimit(t *testing.T) {
 	require.Equal(t, 200, repo.offset)
 	require.Equal(t, 200, repo.limit)
 	require.Contains(t, response.Body.String(), `"total":501`)
+}
+
+func TestVideoRelayAdminProfitHiddenInSimpleMode(t *testing.T) {
+	zero, negative := 0.0, -0.2
+	repo := &adminVideoTaskStore{rows: []service.VideoRelayAdminRow{{UpstreamCost: &zero, Profit: &negative}}}
+	for _, tc := range []struct {
+		mode string
+		want bool
+	}{{config.RunModeStandard, true}, {config.RunModeSimple, false}} {
+		router := gin.New()
+		router.GET("/video-tasks", NewVideoTaskHandler(repo, &config.Config{RunMode: tc.mode}).List)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		if tc.want {
+			require.Contains(t, rec.Body.String(), `"upstream_cost":0`)
+			require.Contains(t, rec.Body.String(), `"profit":-0.2`)
+		} else {
+			require.NotContains(t, rec.Body.String(), "upstream_cost")
+			require.NotContains(t, rec.Body.String(), "profit")
+		}
+	}
 }

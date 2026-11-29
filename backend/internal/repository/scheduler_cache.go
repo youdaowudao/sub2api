@@ -1503,7 +1503,7 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 		}
 	}
 	if settings, present := credentials[service.OpenAIVideoRelayCredentialsKey]; present {
-		filtered[service.OpenAIVideoRelayCredentialsKey] = settings
+		filtered[service.OpenAIVideoRelayCredentialsKey] = service.VideoRelaySchedulerProjection(settings)
 	}
 	if len(filtered) == 0 {
 		return nil

@@ -1,0 +1,756 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/shopspring/decimal"
+)
+
+// VideoRelayQuoteChannel is the narrow channel projection needed to reproduce
+// relay mapping and admission. It contains no provider addresses or secrets.
+type VideoRelayQuoteChannel struct {
+	ID                 int64                        `json:"id"`
+	Mapping            map[string]map[string]string `json:"mapping"`
+	BillingModelSource string                       `json:"billing_model_source"`
+	RestrictModels     bool                         `json:"restrict_models"`
+	Pricing            []ChannelModelPricing        `json:"pricing"`
+}
+
+type VideoRelayQuoteGroup struct {
+	ID                   int64                   `json:"id"`
+	Name                 string                  `json:"name"`
+	Platform             string                  `json:"platform"`
+	RateMultiplier       float64                 `json:"rate_multiplier"`
+	VideoRateIndependent bool                    `json:"video_rate_independent"`
+	VideoRateMultiplier  float64                 `json:"video_rate_multiplier"`
+	ModelPricing         []ChannelModelPricing   `json:"model_pricing"`
+	Channel              *VideoRelayQuoteChannel `json:"channel"`
+}
+
+type VideoRelayQuoteAccount struct {
+	ID          int64          `json:"id"`
+	Name        string         `json:"name"`
+	Platform    string         `json:"platform"`
+	Type        string         `json:"type"`
+	Credentials map[string]any `json:"credentials"`
+	Extra       map[string]any `json:"extra"`
+	GroupIDs    []int64        `json:"group_ids"`
+}
+
+type VideoRelayPriceWarning struct {
+	AccountID      int64            `json:"account_id,omitempty"`
+	AccountName    string           `json:"account_name,omitempty"`
+	GroupID        int64            `json:"group_id,omitempty"`
+	GroupName      string           `json:"group_name,omitempty"`
+	Model          string           `json:"model,omitempty"`
+	Resolution     string           `json:"resolution,omitempty"`
+	MinSeconds     int              `json:"min_seconds,omitempty"`
+	MaxSeconds     int              `json:"max_seconds,omitempty"`
+	SellingUnit    string           `json:"selling_unit,omitempty"`
+	CostUnit       string           `json:"cost_unit,omitempty"`
+	SellingAmount  *float64         `json:"selling_amount,omitempty"`
+	CostAmount     *float64         `json:"cost_amount,omitempty"`
+	Reason         string           `json:"reason"`
+	Count          int64            `json:"count,omitempty"`
+	MissingReasons map[string]int64 `json:"missing_reasons,omitempty"`
+}
+
+func VideoRelayQuoteFromGroup(group *Group, channel *VideoRelayQuoteChannel) VideoRelayQuoteGroup {
+	return VideoRelayQuoteGroup{ID: group.ID, Name: group.Name, Platform: group.Platform, RateMultiplier: group.RateMultiplier,
+		VideoRateIndependent: group.VideoRateIndependent, VideoRateMultiplier: group.VideoRateMultiplier, ModelPricing: group.ModelPricing, Channel: channel}
+}
+
+var videoRelayAdmissionExtraKeys = []string{"openai_passthrough", "openai_oauth_passthrough", "openai_passthrough_model_filter"}
+
+// Explicit changes to these existing switches affect the model set used in
+// video price comparison, even without changing a credential or binding.
+func VideoRelayAdmissionExtraProvided(extra map[string]any) bool {
+	for _, key := range videoRelayAdmissionExtraKeys {
+		if _, provided := extra[key]; provided {
+			return true
+		}
+	}
+	return false
+}
+
+func VideoRelayQuoteFromAccount(account *Account) VideoRelayQuoteAccount {
+	credentials := make(map[string]any)
+	for _, key := range []string{"openai_videos", "openai_capabilities", "model_mapping"} {
+		if value, exists := account.Credentials[key]; exists {
+			credentials[key] = value
+		}
+	}
+	if strings.TrimSpace(account.GetCredential("base_url")) != "" {
+		credentials["base_url"] = "configured"
+	}
+	// Preserve the original model-admission flags, but never keep arbitrary extra.
+	extra := make(map[string]any)
+	for _, key := range videoRelayAdmissionExtraKeys {
+		if value, exists := account.Extra[key]; exists {
+			extra[key] = value
+		}
+	}
+	return VideoRelayQuoteAccount{ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type,
+		Credentials: credentials, Extra: extra, GroupIDs: append([]int64(nil), account.GroupIDs...)}
+}
+
+func (group VideoRelayQuoteGroup) group() *Group {
+	return &Group{ID: group.ID, Name: group.Name, Platform: group.Platform, RateMultiplier: group.RateMultiplier,
+		VideoRateIndependent: group.VideoRateIndependent, VideoRateMultiplier: group.VideoRateMultiplier, ModelPricing: group.ModelPricing}
+}
+func (group VideoRelayQuoteGroup) lookup() *channelLookup {
+	if group.Channel == nil {
+		return nil
+	}
+	ch := Channel{ID: group.Channel.ID, Status: StatusActive, GroupIDs: []int64{group.ID}, ModelMapping: group.Channel.Mapping,
+		BillingModelSource: group.Channel.BillingModelSource, RestrictModels: group.Channel.RestrictModels, ModelPricing: group.Channel.Pricing}
+	cache := populateChannelCache([]Channel{ch}, map[int64]string{group.ID: group.Platform})
+	return &channelLookup{cache: cache, channel: cache.channelByGroupID[group.ID], platform: group.Platform}
+}
+func (account VideoRelayQuoteAccount) account() *Account {
+	return &Account{ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type, Credentials: account.Credentials, Extra: account.Extra}
+}
+
+type videoRelaySecondsRange struct{ min, max int }
+
+// videoRelaySegments divides only at changes in applicable rules or model
+// names; even an INT32_MAX range is not enumerated.
+func videoRelaySegments(settings OpenAIVideoRelaySettings, selling, costs []VideoRelayPriceRule) []videoRelaySecondsRange {
+	if len(settings.AllowedSeconds) > 0 {
+		out := make([]videoRelaySecondsRange, 0, len(settings.AllowedSeconds))
+		for _, sec := range settings.AllowedSeconds {
+			out = append(out, videoRelaySecondsRange{sec, sec})
+		}
+		return out
+	}
+	points := []int{settings.MinSeconds, settings.MaxSeconds + 1}
+	add := func(value int) {
+		if value > settings.MinSeconds && value <= settings.MaxSeconds {
+			points = append(points, value)
+		}
+	}
+	for _, rules := range [][]VideoRelayPriceRule{selling, costs} {
+		for _, r := range rules {
+			add(r.MinSeconds)
+			add(r.MaxSeconds + 1)
+		}
+	}
+	for sec := range settings.ModelsBySeconds {
+		if v, err := strconv.Atoi(sec); err == nil {
+			add(v)
+			add(v + 1)
+		}
+	}
+	slices.Sort(points)
+	points = slices.Compact(points)
+	out := make([]videoRelaySecondsRange, 0, len(points)-1)
+	for i := 0; i+1 < len(points); i++ {
+		out = append(out, videoRelaySecondsRange{points[i], points[i+1] - 1})
+	}
+	return out
+}
+
+func videoRelaySellingRule(card *ChannelModelPricing, resolution string, sec int) *VideoRelayPriceRule {
+	if card == nil || card.BillingMode != BillingModeVideo {
+		return nil
+	}
+	if card.VideoRules != nil {
+		rule := MatchVideoRelayPriceRule(card.VideoRules, resolution, sec, false)
+		if rule == nil || rule.Price == nil || !videoRelayFiniteNonnegative(*rule.Price) || *rule.Price <= 0 {
+			return nil
+		}
+		return rule
+	}
+	resolver := &ModelPricingResolver{}
+	resolved := resolver.resolveConfiguredPricing(card, "", PricingSourceGroup)
+	unit := videoRelayLegacyUnitPrice(resolved, resolution)
+	if unit <= 0 || !videoRelayFiniteNonnegative(unit) {
+		return nil
+	}
+	return &VideoRelayPriceRule{Resolution: resolution, MinSeconds: 1, MaxSeconds: 2147483647, Unit: VideoRelayPricePerSecond, Price: &unit}
+}
+func videoRelayLegacyUnitPrice(resolved *ResolvedPricing, resolution string) float64 {
+	if resolved == nil {
+		return 0
+	}
+	resolver := &ModelPricingResolver{}
+	unit := resolver.GetRequestTierPrice(resolved, resolution)
+	if unit == 0 {
+		unit = resolver.GetRequestTierPriceByContext(resolved, 0)
+	}
+	if unit == 0 {
+		unit = resolved.DefaultPerRequestPrice
+	}
+	return unit
+}
+func videoRelayPermitted(lookup *channelLookup, groupID int64, requested, mapped, base, final string) bool {
+	if lookup == nil {
+		return true
+	}
+	billing := billingModelForRestriction(lookup.channel.BillingModelSource, requested, mapped)
+	if billing != "" && checkRestricted(lookup, groupID, billing) {
+		return false
+	}
+	return lookup.channel.BillingModelSource != BillingModelSourceUpstream ||
+		(!checkRestricted(lookup, groupID, base) && (final == base || !checkRestricted(lookup, groupID, final)))
+}
+func (a *Account) videoRelayCostRules(base string) ([]VideoRelayPriceRule, error) {
+	raw, ok := videoRelayObject(a.Credentials[OpenAIVideoRelayCredentialsKey])
+	if !ok {
+		return nil, fmt.Errorf("invalid video settings")
+	}
+	override, ok := videoRelayOverride(raw, base)
+	if !ok {
+		return nil, fmt.Errorf("invalid video model override")
+	}
+	value, present := override["cost_rules"]
+	if !present {
+		value = raw["cost_rules"]
+	}
+	return decodeVideoRelayCostRules(value)
+}
+func relayRuleDecimalAmount(rule *VideoRelayPriceRule, sec int) decimal.Decimal {
+	amount := decimal.NewFromFloat(*rule.Price)
+	if rule.Unit == VideoRelayPricePerSecond {
+		amount = amount.Mul(decimal.NewFromInt(int64(sec)))
+	}
+	return amount
+}
+func videoRelayLowPriceRange(selling, cost *VideoRelayPriceRule, multiplier decimal.Decimal, segment videoRelaySecondsRange) (videoRelaySecondsRange, bool) {
+	low := func(s int) bool {
+		return relayRuleDecimalAmount(selling, s).Mul(multiplier).LessThan(relayRuleDecimalAmount(cost, s).Mul(decimal.NewFromFloat(1.5)))
+	}
+	first, last := low(segment.min), low(segment.max)
+	if first == last {
+		return segment, first
+	}
+	lo, hi := segment.min, segment.max
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if low(mid) == first {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if first {
+		return videoRelaySecondsRange{segment.min, lo - 1}, true
+	}
+	return videoRelaySecondsRange{lo, segment.max}, true
+}
+
+// A bounded request-level collector retains low-price details first. Total
+// counts merged warnings, including any detail excluded by the response cap.
+// Missing segments and reasons are counted within their per-model aggregate.
+const videoRelayWarningLimit = 200
+
+type VideoRelayWarningSummary struct {
+	Warnings  []VideoRelayPriceWarning
+	Total     int64
+	Truncated bool
+}
+type videoRelayWarningCollector struct {
+	low, other []VideoRelayPriceWarning
+	total      int64
+	truncated  bool
+}
+
+func (c *videoRelayWarningCollector) add(w VideoRelayPriceWarning) {
+	if w.Count == 0 {
+		w.Count = 1
+	}
+	c.total++
+	if w.Reason == "below_threshold" {
+		if len(c.low) == videoRelayWarningLimit {
+			c.truncated = true
+			return
+		}
+		if len(c.low)+len(c.other) == videoRelayWarningLimit {
+			c.other = c.other[:len(c.other)-1]
+			c.truncated = true
+		}
+		c.low = append(c.low, w)
+	} else {
+		if len(c.low)+len(c.other) == videoRelayWarningLimit {
+			c.truncated = true
+			return
+		}
+		c.other = append(c.other, w)
+	}
+}
+func (c *videoRelayWarningCollector) summary() VideoRelayWarningSummary {
+	return VideoRelayWarningSummary{Warnings: append(c.low, c.other...), Total: c.total, Truncated: c.truncated}
+}
+
+// CompareVideoRelayPrices is the single-pair comparison. A saving request
+// streams all pairs through the same collector instead of accumulating them.
+func CompareVideoRelayPrices(a VideoRelayQuoteAccount, group VideoRelayQuoteGroup) []VideoRelayPriceWarning {
+	var c videoRelayWarningCollector
+	compareVideoRelayPrices(a, group, c.add)
+	return c.summary().Warnings
+}
+
+func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGroup, emit func(VideoRelayPriceWarning)) {
+	account := a.account()
+	group := quote.group()
+	if group.Platform != PlatformOpenAI || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+		return
+	}
+	baseWarning := VideoRelayPriceWarning{AccountID: a.ID, AccountName: a.Name, GroupID: group.ID, GroupName: group.Name}
+	lookup := quote.lookup()
+	models := make(map[string]string)
+	patterns := make(map[string]bool)
+	add := func(name string) {
+		if strings.HasSuffix(name, "*") {
+			patterns[name] = true
+		} else if name != "" {
+			models[name] = name
+		}
+	}
+	for _, card := range group.ModelPricing {
+		if card.BillingMode == BillingModeVideo {
+			for _, name := range card.Models {
+				add(name)
+			}
+		}
+	}
+	for name := range account.GetModelMapping() {
+		add(name)
+	}
+	if quote.Channel != nil {
+		for name := range quote.Channel.Mapping[PlatformOpenAI] {
+			add(name)
+		}
+		if quote.Channel.RestrictModels {
+			for _, card := range quote.Channel.Pricing {
+				if card.Platform == PlatformOpenAI {
+					for _, name := range card.Models {
+						add(name)
+					}
+				}
+			}
+		}
+	}
+	if raw, ok := videoRelayObject(account.Credentials[OpenAIVideoRelayCredentialsKey]); ok {
+		if rows, ok := videoRelayObject(raw["model_overrides"]); ok {
+			for name := range rows {
+				add(name)
+			}
+		}
+	}
+	// A wildcard with a fixed channel or account target and an applicable
+	// group wildcard can be compared as a single prefix, except for any
+	// concrete exceptions (which are also enumerated separately).
+	for _, pattern := range slices.Sorted(maps.Keys(patterns)) {
+		prefix := strings.TrimSuffix(pattern, "*")
+		probe := prefix + "video-relay-price-check"
+		for models[probe] != "" {
+			probe += "-check"
+		}
+		mapped := probe
+		if lookup != nil {
+			mapped = resolveMapping(lookup, group.ID, probe).MappedModel
+		}
+		actual := account.GetMappedModel(mapped)
+		card := matchGroupModelPricingForRelay(group, probe, true)
+		if card != nil && (actual != probe || mapped != probe) {
+			// Exact candidates still get their own check; overlapping
+			// wildcard subranges cannot be represented by one fixed probe.
+			determinate := true
+			for other := range patterns {
+				if other != pattern && strings.HasPrefix(strings.TrimSuffix(other, "*"), prefix) {
+					determinate = false
+					break
+				}
+			}
+			if determinate && account.IsModelSupported(mapped) {
+				models[probe] = pattern
+				continue
+			}
+		}
+		w := baseWarning
+		w.Model = pattern
+		w.Reason = "unknown_pattern"
+		emit(w)
+	}
+	if len(models) == 0 {
+		w := baseWarning
+		w.Reason = "missing_price"
+		emit(w)
+		return
+	}
+	rate := group.RateMultiplier
+	if group.VideoRateIndependent {
+		rate = group.VideoRateMultiplier
+	}
+	if !videoRelayFiniteNonnegative(rate) {
+		w := baseWarning
+		w.Reason = "comparison_unavailable"
+		emit(w)
+		return
+	}
+	multiplier := decimal.NewFromFloat(rate).Round(4)
+	considered := false
+	for _, requested := range slices.Sorted(maps.Keys(models)) {
+		mapped := requested
+		if lookup != nil {
+			mapped = resolveMapping(lookup, group.ID, requested).MappedModel
+		}
+		if !account.IsModelSupported(mapped) {
+			continue
+		}
+		base := strings.TrimSpace(account.GetMappedModel(mapped))
+		if base == "" {
+			continue
+		}
+		considered = true
+		w := baseWarning
+		w.Model = models[requested]
+		card := matchGroupModelPricingForRelay(group, requested, true)
+		var sellingRules []VideoRelayPriceRule
+		if card != nil && card.BillingMode == BillingModeVideo {
+			sellingRules = card.VideoRules
+		}
+		settings, valid := account.VideoRelaySettingsForModel(base)
+		if !valid {
+			w.Reason = "invalid_specs"
+			emit(w)
+			continue
+		}
+		costs, err := account.videoRelayCostRules(base)
+		if err != nil {
+			costs = nil
+		}
+		// Bounded per-model aggregation: only reason types, never a global
+		// table of warnings or all duration combinations.
+		missing := map[string]int64{}
+		var missingSegments int64
+		segments := videoRelaySegments(settings, sellingRules, costs)
+		for _, resolution := range settings.Resolutions {
+			for _, segment := range segments {
+				final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, segment.min)
+				if !videoRelayPermitted(lookup, group.ID, requested, mapped, base, final) {
+					missing["restricted"]++
+					missingSegments++
+					continue
+				}
+				selling := videoRelaySellingRule(card, resolution, segment.min)
+				cost := MatchVideoRelayPriceRule(costs, resolution, segment.min, false)
+				if cost != nil && (cost.Price == nil || !videoRelayFiniteNonnegative(*cost.Price)) {
+					cost = nil
+				}
+				if selling == nil {
+					missing["missing_price"]++
+				}
+				if cost == nil {
+					missing["missing_cost"]++
+				}
+				if selling == nil || cost == nil {
+					missingSegments++
+					continue
+				}
+				rangeLow, low := videoRelayLowPriceRange(selling, cost, multiplier, segment)
+				if !low {
+					continue
+				}
+				item := w
+				item.Resolution = resolution
+				item.MinSeconds, item.MaxSeconds = rangeLow.min, rangeLow.max
+				item.SellingUnit, item.CostUnit = selling.Unit, cost.Unit
+				sale, _ := relayRuleDecimalAmount(selling, rangeLow.min).Mul(multiplier).Float64()
+				c, _ := relayRuleDecimalAmount(cost, rangeLow.min).Float64()
+				item.SellingAmount, item.CostAmount = &sale, &c
+				item.Reason = "below_threshold"
+				emit(item)
+			}
+		}
+		if len(missing) > 0 {
+			item := w
+			item.Reason = "missing_information"
+			item.MissingReasons = missing
+			item.Count = missingSegments
+			emit(item)
+		}
+	}
+	if !considered {
+		w := baseWarning
+		w.Reason = "missing_price"
+		emit(w)
+	}
+}
+
+// Request-local data collected from existing administrative reads. Only
+// ordinary complete-admin standard-mode operations create this context.
+type VideoRelayComparison struct {
+	ForGroup              bool
+	ForRead               bool
+	Groups                map[int64]VideoRelayQuoteGroup
+	GroupReadAttempted    map[int64]bool
+	NonVideoSourceIDs     map[int64]bool
+	GroupPricingUpdate    *[]ChannelModelPricing
+	GroupPlatformUpdate   string
+	GroupTargetID         int64
+	CollectGroupAccounts  bool
+	PreviousGroupHadVideo bool
+	Accounts              map[int64]VideoRelayQuoteAccount
+	GroupAccounts         map[int64][]int64
+	Targets               map[int64]VideoRelayQuoteAccount
+	PreviousBindings      map[int64][]int64
+	TargetIDs             []int64
+	TargetGroup           *Group
+	TargetGroupAccountIDs []int64
+	TargetGroupUseCopy    bool
+	Recovered             bool
+}
+type videoRelayComparisonKey struct{}
+
+func WithVideoRelayComparison(ctx context.Context, forGroup, forRead bool) (context.Context, *VideoRelayComparison) {
+	state := &VideoRelayComparison{ForGroup: forGroup, ForRead: forRead, Groups: make(map[int64]VideoRelayQuoteGroup), GroupReadAttempted: make(map[int64]bool), NonVideoSourceIDs: make(map[int64]bool),
+		Accounts: make(map[int64]VideoRelayQuoteAccount), GroupAccounts: make(map[int64][]int64), Targets: make(map[int64]VideoRelayQuoteAccount), PreviousBindings: make(map[int64][]int64)}
+	return context.WithValue(ctx, videoRelayComparisonKey{}, state), state
+}
+func WithoutVideoRelayComparison(ctx context.Context) context.Context {
+	return context.WithValue(ctx, videoRelayComparisonKey{}, (*VideoRelayComparison)(nil))
+}
+func VideoRelayComparisonFromContext(ctx context.Context) *VideoRelayComparison {
+	state, _ := ctx.Value(videoRelayComparisonKey{}).(*VideoRelayComparison)
+	return state
+}
+func (state *VideoRelayComparison) RecordAccount(account *Account) {
+	if state != nil && account != nil && account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+		state.Targets[account.ID] = VideoRelayQuoteFromAccount(account)
+	}
+}
+func HasVideoRelayGroupPrice(platform string, cards []ChannelModelPricing) bool {
+	if platform != PlatformOpenAI {
+		return false
+	}
+	for _, card := range cards {
+		if card.BillingMode == BillingModeVideo {
+			return true
+		}
+	}
+	return false
+}
+func (state *VideoRelayComparison) PrepareGroupRead(group VideoRelayQuoteGroup) {
+	if !state.ForGroup || state.ForRead || state.GroupTargetID != 0 && state.GroupTargetID != group.ID {
+		return
+	}
+	state.GroupTargetID = group.ID
+	state.PreviousGroupHadVideo = HasVideoRelayGroupPrice(group.Platform, group.ModelPricing)
+	platform := group.Platform
+	if state.GroupPlatformUpdate != "" {
+		platform = state.GroupPlatformUpdate
+	}
+	pricing := group.ModelPricing
+	if state.GroupPricingUpdate != nil {
+		pricing = *state.GroupPricingUpdate
+	}
+	state.CollectGroupAccounts = platform == PlatformOpenAI && (state.PreviousGroupHadVideo || HasVideoRelayGroupPrice(platform, pricing))
+}
+func (state *VideoRelayComparison) RecordGroup(group *Group, ids []int64, copied bool) {
+	if state != nil && group.Platform == PlatformOpenAI && (state.PreviousGroupHadVideo || HasVideoRelayGroupPrice(group.Platform, group.ModelPricing)) {
+		state.TargetGroup = group
+		state.TargetGroupAccountIDs = ids
+		state.TargetGroupUseCopy = copied
+	}
+}
+func (state *VideoRelayComparison) ReadGroups(ids []int64) []VideoRelayQuoteGroup {
+	if state == nil {
+		return nil
+	}
+	var result []VideoRelayQuoteGroup
+	for _, id := range ids {
+		if g, ok := state.Groups[id]; ok && g.Platform == PlatformOpenAI {
+			result = append(result, g)
+		}
+	}
+	return result
+}
+
+type VideoRelayComparisonRepository interface {
+	LoadVideoRelayComparison(ctx context.Context, groupIDs, accountIDs []int64) ([]VideoRelayQuoteGroup, []VideoRelayQuoteAccount, error)
+}
+type VideoRelayComparisonService interface {
+	FinishVideoRelayComparison(ctx context.Context, state *VideoRelayComparison) VideoRelayWarningSummary
+}
+
+func (s *adminServiceImpl) FinishVideoRelayComparison(ctx context.Context, state *VideoRelayComparison) VideoRelayWarningSummary {
+	var c videoRelayWarningCollector
+	if state == nil || state.Recovered || state.ForRead {
+		return c.summary()
+	}
+	var needGroups, needAccounts []int64
+	for _, id := range state.TargetIDs {
+		if a, ok := state.Accounts[id]; ok {
+			state.Targets[id] = a
+		} else {
+			needAccounts = append(needAccounts, id)
+		}
+	}
+	for _, a := range state.Targets {
+		for _, id := range a.GroupIDs {
+			if _, ok := state.Groups[id]; !ok && !state.GroupReadAttempted[id] {
+				needGroups = append(needGroups, id)
+			}
+		}
+	}
+	if len(needGroups) > 0 || len(needAccounts) > 0 {
+		slices.Sort(needGroups)
+		needGroups = slices.Compact(needGroups)
+		slices.Sort(needAccounts)
+		needAccounts = slices.Compact(needAccounts)
+		if repo, ok := s.groupRepo.(VideoRelayComparisonRepository); ok {
+			groups, accounts, err := repo.LoadVideoRelayComparison(ctx, needGroups, needAccounts)
+			if err == nil {
+				for _, g := range groups {
+					state.Groups[g.ID] = g
+				}
+				for _, a := range accounts {
+					state.Targets[a.ID] = a
+				}
+			}
+		}
+	}
+	for _, id := range needAccounts {
+		if _, ok := state.Targets[id]; !ok {
+			c.add(VideoRelayPriceWarning{AccountID: id, Reason: "comparison_unavailable"})
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(state.Targets)) {
+		a := state.Targets[id]
+		if !a.account().SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+			continue
+		}
+		for _, gid := range a.GroupIDs {
+			if g, ok := state.Groups[gid]; ok {
+				compareVideoRelayPrices(a, g, c.add)
+			} else {
+				c.add(VideoRelayPriceWarning{AccountID: id, AccountName: a.Name, GroupID: gid, Reason: "comparison_unavailable"})
+			}
+		}
+	}
+	if g := state.TargetGroup; g != nil {
+		ids := state.TargetGroupAccountIDs
+		if !state.TargetGroupUseCopy {
+			var ok bool
+			ids, ok = state.GroupAccounts[g.ID]
+			if !ok {
+				c.add(VideoRelayPriceWarning{GroupID: g.ID, GroupName: g.Name, Reason: "comparison_unavailable"})
+				return c.summary()
+			}
+		}
+		projected, known := state.Groups[g.ID]
+		if !known && len(ids) > 0 {
+			c.add(VideoRelayPriceWarning{GroupID: g.ID, GroupName: g.Name, Reason: "comparison_unavailable"})
+			return c.summary()
+		}
+		quote := VideoRelayQuoteFromGroup(g, projected.Channel)
+		slices.Sort(ids)
+		for _, id := range ids {
+			if a, ok := state.Accounts[id]; ok {
+				compareVideoRelayPrices(a, quote, c.add)
+			} else if !state.NonVideoSourceIDs[id] {
+				c.add(VideoRelayPriceWarning{GroupID: g.ID, GroupName: g.Name, AccountID: id, Reason: "comparison_unavailable"})
+			}
+		}
+	}
+	return c.summary()
+}
+
+func videoRelayAccountQuoteSignature(account *Account) string {
+	quote := VideoRelayQuoteFromAccount(account)
+	slices.Sort(quote.GroupIDs)
+	quote.GroupIDs = slices.Compact(quote.GroupIDs)
+	data, _ := json.Marshal(struct {
+		Credentials map[string]any
+		Extra       map[string]any
+		Groups      []int64
+	}{quote.Credentials, quote.Extra, quote.GroupIDs})
+	return string(data)
+}
+func videoRelayEqualBindings(a, b []int64) bool {
+	a = slices.Clone(a)
+	b = slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+func videoRelayGroupQuoteSignature(group *Group) string {
+	data, _ := json.Marshal(struct {
+		Platform    string
+		Rate        float64
+		Independent bool
+		VideoRate   float64
+		Pricing     []ChannelModelPricing
+	}{
+		group.Platform, group.RateMultiplier, group.VideoRateIndependent, group.VideoRateMultiplier, group.ModelPricing})
+	return string(data)
+}
+
+func (specs *videoRelaySelectionSpecs) collectOptions(settings OpenAIVideoRelaySettings, mapped, requested, base string, lookup *channelLookup) {
+	if specs.pricing == nil || base == "" {
+		return
+	}
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	if specs.options == nil {
+		specs.options = make(map[string][]videoRelaySecondsRange)
+	}
+	for _, resolution := range settings.Resolutions {
+		for _, segment := range videoRelaySegments(settings, specs.pricing.VideoRules, nil) {
+			final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, segment.min)
+			if videoRelaySellingRule(specs.pricing, resolution, segment.min) == nil ||
+				!videoRelayPermitted(lookup, specs.groupID, requested, mapped, base, final) {
+				continue
+			}
+			if !slices.Contains(specs.options[resolution], segment) {
+				specs.options[resolution] = append(specs.options[resolution], segment)
+			}
+		}
+	}
+}
+func (specs *videoRelaySelectionSpecs) mismatchMessage() string {
+	const fallback = "No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。"
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	if len(specs.options) == 0 {
+		return fallback
+	}
+	resolutions, _ := NormalizeVideoRelayResolutions(slices.Collect(maps.Keys(specs.options)))
+	var english, chinese []string
+	for _, resolution := range resolutions {
+		ranges := specs.options[resolution]
+		sort.Slice(ranges, func(i, j int) bool {
+			return ranges[i].min < ranges[j].min || ranges[i].min == ranges[j].min && ranges[i].max < ranges[j].max
+		})
+		// Preserve explicit discrete choices; merge overlapping continuous
+		// intervals without inventing a cross-account combination.
+		merged := make([]videoRelaySecondsRange, 0, len(ranges))
+		for _, r := range ranges {
+			if n := len(merged); n > 0 && r.min <= merged[n-1].max {
+				merged[n-1].max = max(merged[n-1].max, r.max)
+			} else {
+				merged = append(merged, r)
+			}
+		}
+		var values []string
+		for _, r := range merged {
+			value := strconv.Itoa(r.min)
+			if r.min != r.max {
+				value += "–" + strconv.Itoa(r.max)
+			}
+			values = append(values, value)
+		}
+		english = append(english, resolution+" at "+strings.Join(values, " or ")+" seconds")
+		chinese = append(chinese, resolution+" 的 "+strings.Join(values, " 或 ")+" 秒")
+	}
+	return "Available options include " + strings.Join(english, "; ") + ". 可尝试 " + strings.Join(chinese, "；") + "。本次未提交、未扣费。"
+}

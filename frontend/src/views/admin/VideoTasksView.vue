@@ -60,21 +60,25 @@
             {{ t('common.tryAgain') }}
           </button>
         </div>
-        <DataTable v-else :columns="columns" :data="tasks" :loading="loading" row-key="task_id">
+        <DataTable v-else :columns="columns" :data="tasks" :loading="loading" row-key="task_id" data-testid="video-task-data">
           <template #cell-task_id="{ value }">
-            <span class="font-mono text-xs">{{ value }}</span>
+            <span class="font-mono text-xs break-all md:break-normal">{{ value }}</span>
           </template>
           <template #cell-user_id="{ row }">
-            <span>{{ row.user_email || (!row.user_name ? '—' : '') }}</span>
+            <span class="break-all md:break-normal">{{ row.user_email || (!row.user_name ? '—' : '') }}</span>
             <span v-if="row.user_name" class="block text-xs text-gray-500 dark:text-gray-400">{{ row.user_name }}</span>
           </template>
-          <template #cell-group_id="{ row }">{{ row.group_name || '—' }}</template>
+          <template #cell-group_id="{ row }"><span class="break-all md:break-normal">{{ row.group_name || '—' }}</span></template>
           <template #cell-account_id="{ row }">
-            <span>{{ row.account_name || t('admin.videoTasks.deletedAccount') }}</span>
+            <span class="break-all md:break-normal">{{ row.account_name || t('admin.videoTasks.deletedAccount') }}</span>
             <span v-if="row.account_name && row.account_deleted" class="ml-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.videoTasks.deleted') }}</span>
           </template>
+          <template #cell-model="{ value }"><span class="break-all md:break-normal">{{ value }}</span></template>
+          <template #cell-upstream_model="{ value }"><span class="break-all md:break-normal">{{ value }}</span></template>
           <template #cell-seconds="{ value }">{{ t('admin.videoTasks.duration', { seconds: value }) }}</template>
           <template #cell-hold_amount="{ value }">${{ formatCostFixed(value) }}</template>
+          <template #cell-upstream_cost="{ value }"><span data-testid="video-task-cost" class="break-all md:break-normal">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
+          <template #cell-profit="{ value }"><span data-testid="video-task-profit" class="break-all md:break-normal" :class="value != null && value < 0 ? 'text-red-600' : ''">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
           <template #cell-status="{ value }">{{ t(`admin.videoTasks.statuses.${value}`) }}</template>
           <template #cell-billing_state="{ value }">{{ t(`admin.videoTasks.billing.${value}`) }}</template>
           <template #cell-failure_reason="{ row }">
@@ -84,7 +88,7 @@
             </span>
           </template>
           <template #cell-upstream_task_id="{ value }">
-            <span class="font-mono text-xs">{{ value || '—' }}</span>
+            <span class="font-mono text-xs break-all md:break-normal">{{ value || '—' }}</span>
           </template>
           <template #cell-created_at="{ value }">{{ formatDateTime(value) }}</template>
           <template #cell-settled_at="{ value }">{{ value ? formatDateTime(value) : '—' }}</template>
@@ -111,6 +115,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
 import type { VideoTask, VideoTasksQuery, VideoTaskStatus } from '@/api/admin/videoTasks'
 import Icon from '@/components/icons/Icon.vue'
@@ -123,6 +128,7 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import { formatCostFixed, formatDateTime } from '@/utils/format'
 
 const { t } = useI18n()
+const authStore=useAuthStore()
 const tasks = ref<VideoTask[]>([])
 const loading = ref(false)
 const failed = ref(false)
@@ -147,7 +153,7 @@ const statuses = computed(() => [
 
 const allColumns = computed<Column[]>(() => [
   'task_id', 'user_id', 'group_id', 'account_id', 'model', 'upstream_model', 'seconds',
-  'resolution', 'hold_amount', 'status', 'billing_state', 'failure_reason', 'upstream_task_id',
+  'resolution', 'hold_amount', ...(!authStore.isSimpleMode?['upstream_cost','profit']:[]), 'status', 'billing_state', 'failure_reason', 'upstream_task_id',
   'created_at', 'settled_at'
 ].map(key => ({ key, label: t(`admin.videoTasks.columns.${key}`) })))
 

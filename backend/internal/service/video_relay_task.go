@@ -195,6 +195,8 @@ type VideoRelayAdminRow struct {
 	Seconds        int        `json:"seconds"`
 	Resolution     string     `json:"resolution"`
 	HoldAmount     float64    `json:"hold_amount"`
+	UpstreamCost   *float64   `json:"upstream_cost,omitempty"`
+	Profit         *float64   `json:"profit,omitempty"`
 	Status         string     `json:"status"`
 	BillingState   string     `json:"billing_state"`
 	FailureReason  string     `json:"failure_reason"`

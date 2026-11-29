@@ -677,6 +677,7 @@ type videoRelayChannelModelKey struct{}
 type videoRelayChannelModel struct {
 	requested string
 	mapping   ChannelMappingResult
+	lookup    *channelLookup
 	specs     *videoRelaySelectionSpecs
 }
 
@@ -686,7 +687,8 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 	}
 	var mapping ChannelMappingResult
 	if video, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok {
-		requestedModel, mapping = video.requested, video.mapping
+		billingModel := billingModelForRestriction(video.mapping.BillingModelSource, video.requested, video.mapping.MappedModel)
+		return video.lookup != nil && billingModel != "" && checkRestricted(video.lookup, *groupID, billingModel)
 	} else {
 		mapping = s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
 	}
@@ -703,7 +705,17 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 	}
 	if video, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok {
 		upstreamModel := strings.TrimSpace(account.GetMappedModel(video.mapping.MappedModel))
-		return upstreamModel != "" && s.channelService.IsModelRestricted(ctx, groupID, upstreamModel)
+		if upstreamModel == "" || video.lookup == nil {
+			return false
+		}
+		// The relay candidate check already resolves the effective settings
+		// and checks the final seconds-specific model before checking price.
+
+		restricted := checkRestricted(video.lookup, groupID, upstreamModel)
+		if restricted {
+			videoRelayForgetCandidate(ctx, account.ID, false)
+		}
+		return restricted
 	}
 	if compactForwardModel, ok := openAIForwardModelFromContext(ctx); ok {
 		requestedModel = compactForwardModel.model
@@ -719,6 +731,9 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 func (s *OpenAIGatewayService) needsUpstreamChannelRestrictionCheck(ctx context.Context, groupID *int64) bool {
 	if groupID == nil || s.channelService == nil {
 		return false
+	}
+	if video, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok {
+		return video.lookup != nil && video.lookup.channel.RestrictModels && video.lookup.channel.BillingModelSource == BillingModelSourceUpstream
 	}
 	ch, err := s.channelService.GetChannelForGroup(ctx, *groupID)
 	if err != nil {

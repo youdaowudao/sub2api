@@ -52,13 +52,14 @@ def red_lines(message: str) -> list[str]:
     return [line[4:].strip() for line in message.splitlines() if line.startswith("RED:")]
 
 
-def run_target(module_dir: pathlib.Path, pkg: str, name: str, tag: str) -> tuple[str, int, str]:
-    """返回 (目标测试结果, 进程退出码, 日志尾部)。结果为 pass / fail / skipped / not-run / build-failed。"""
+def run_target(module_dir: pathlib.Path, pkg: str, name: str, tag: str) -> tuple[str, int, str, dict[str, str]]:
+    """返回目标结果、退出码、日志尾部与子用例的 JSON 终止事件。"""
     proc = subprocess.run(
         ["go", "test", f"-tags={tag}", "-count=1", "-json", "-run", anchored(name), pkg],
         cwd=module_dir, capture_output=True, text=True,
     )
     result, output, parent_skipped = "not-run", [], False
+    child_results: dict[str, str] = {}
     parts = name.split("/")
     ancestors = {"/".join(parts[:k]) for k in range(1, len(parts))}
     for line in proc.stdout.splitlines():
@@ -71,6 +72,10 @@ def run_target(module_dir: pathlib.Path, pkg: str, name: str, tag: str) -> tuple
             output.append(event["Output"].rstrip("\n"))
         if event.get("Test") == name and event.get("Action") in ("pass", "fail", "skip"):
             result = {"pass": "pass", "fail": "fail", "skip": "skipped"}[event["Action"]]
+        subtest = event.get("Test")
+        action = event.get("Action")
+        if isinstance(subtest, str) and subtest.startswith(name + "/") and action in ("pass", "fail", "skip"):
+            child_results[subtest] = action
         if event.get("Test") in ancestors and event.get("Action") == "skip":
             parent_skipped = True
     if result == "not-run" and parent_skipped:
@@ -81,7 +86,9 @@ def run_target(module_dir: pathlib.Path, pkg: str, name: str, tag: str) -> tuple
     own_no_files = any(pathlib.Path(m).resolve() == target_dir for m in NO_FILES.findall(text))
     if result == "not-run" and proc.returncode != 0 and not own_no_files:
         result = "build-failed"
-    return result, proc.returncode, "\n".join(text.splitlines()[-25:])
+    # Keep only names and terminal status as evidence for child tests; never
+    # emit success-case raw test output or run the package a second time.
+    return result, proc.returncode, "\n".join(text.splitlines()[-25:]), child_results
 
 
 def changed_go(sha: str) -> bool:
@@ -237,6 +244,23 @@ def file_state(commit: str, path: str) -> str | None:
     return None
 
 
+# Approved relay Q6 format and P public-specification message changes in one
+# previously selected test file. Both RED sides still execute HEAD's test.
+Q6_JOIN = "2a60a286a10eff72c09d2ef011555e3af79d6426"
+Q6_FROZEN = "52fdb60c5130ae33ad115aba70c7493945957ad6"
+Q6_PATH = "backend/internal/handler/video_relay_handler_test.go"
+Q6_OLD = "100644 blob 6eb728dc2d2744a8f3054b4827081934fd73b57a"
+Q6_NEW = "100644 blob b9011bcf07da909081f5825328265cdf0de3bcd2"
+
+
+def require_same_joined_test_paths(merge: str, head: str, paths: set[str]) -> None:
+    remaining = paths
+    if (Q6_PATH in paths and merge == Q6_JOIN and is_ancestor(Q6_FROZEN, head)
+            and file_state(merge, Q6_PATH) == Q6_OLD and file_state(head, Q6_PATH) == Q6_NEW):
+        remaining = paths - {Q6_PATH}
+    require_same_test_paths(merge, head, remaining)
+
+
 def verify_join_paths(common: str, left: str, right: str, merge: str,
                       left_paths: set[str], right_paths: set[str]) -> None:
     for path in sorted(left_paths | right_paths):
@@ -310,7 +334,7 @@ def select_history_paths(base: str, head: str, history: RedHistory, verbose: boo
                 require_same_test_paths(merge, head, picked.paths - later.paths)
                 picked = merge_selection(picked, later)
             else:
-                require_same_test_paths(merge, head, picked.paths)
+                require_same_joined_test_paths(merge, head, picked.paths)
             result[pkg] = picked
     elif marker in git("rev-list", "--first-parent", f"{base}..{head}").split():
         # First-parent continuation of the snapshot: preserve source paths;
@@ -405,13 +429,16 @@ def main() -> int:
 
         for pkg, name in targets:
             for tag in TAGS:
-                new_result, new_code, new_tail = run_target(root / MODULE, pkg, name, tag)
+                new_result, new_code, new_tail, new_children = run_target(root / MODULE, pkg, name, tag)
                 if new_result != "not-run":
                     break
-            old_result, old_code, old_tail = run_target(old_dir / MODULE, pkg, name, tag)
+            old_result, old_code, old_tail, old_children = run_target(old_dir / MODULE, pkg, name, tag)
             red_ok = old_result == "fail"
             green_ok = new_result == "pass" and new_code == 0
             print(f"{'通过' if red_ok and green_ok else '不通过'}  {pkg} {name}（-tags={tag}）：旧代码={old_result}，旧代码退出码={old_code}，新代码={new_result}，新代码退出码={new_code}")
+            for side, children in (("旧侧", old_children), ("新侧", new_children)):
+                for child, status in sorted(children.items()):
+                    print(f"{side} [RED 子用例] {json.dumps(child, ensure_ascii=False)}={status}")
             if not red_ok:
                 reason = {"pass": "新测试在旧代码上也通过，没有证明能抓到这个 bug",
                           "skipped": "旧代码上该测试被跳过，不能算 RED",

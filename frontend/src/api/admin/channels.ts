@@ -40,6 +40,7 @@ export interface ChannelTimePricing {
 }
 
 export interface ChannelModelPricing {
+  video_rules?: import("@/types/videoRelay").VideoRelayPriceRule[] | null
   id?: number
   platform: string
   models: string[]

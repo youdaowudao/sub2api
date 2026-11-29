@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -77,6 +78,7 @@ type channelModelPricingRequest struct {
 	ImageOutputPrice           *float64                   `json:"image_output_price" binding:"omitempty,min=0"`
 	PerRequestPrice            *float64                   `json:"per_request_price" binding:"omitempty,min=0"`
 	Intervals                  []pricingIntervalRequest   `json:"intervals"`
+	VideoRules                 json.RawMessage            `json:"video_rules"`
 	TimePricing                *channelTimePricingRequest `json:"time_pricing"`
 }
 
@@ -374,6 +376,10 @@ func pricingRequestToService(reqs []channelModelPricingRequest, allowChannelMult
 			flexMultiplier = r.FlexMultiplier
 			ultrafastMultiplier = r.UltrafastMultiplier
 		}
+		var videoRules []service.VideoRelayPriceRule
+		if r.VideoRules != nil {
+			videoRules = []service.VideoRelayPriceRule{}
+		}
 		result = append(result, service.ChannelModelPricing{
 			Platform:                   platform,
 			Models:                     r.Models,
@@ -392,6 +398,7 @@ func pricingRequestToService(reqs []channelModelPricingRequest, allowChannelMult
 			ImageOutputPrice:           r.ImageOutputPrice,
 			PerRequestPrice:            r.PerRequestPrice,
 			Intervals:                  intervals,
+			VideoRules:                 videoRules,
 			TimePricing:                timePricingRequestToService(r.TimePricing),
 		})
 	}

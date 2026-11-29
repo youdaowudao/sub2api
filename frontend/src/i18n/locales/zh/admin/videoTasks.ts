@@ -23,6 +23,8 @@ export default {
       seconds: '时长',
       resolution: '清晰度',
       hold_amount: '原冻结金额',
+      upstream_cost: '估算成本',
+      profit: '估算利润',
       status: '状态',
       billing_state: '结算',
       failure_reason: '原因',

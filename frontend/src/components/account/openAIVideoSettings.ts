@@ -1,24 +1,47 @@
+import type { VideoRelayPriceRule } from '@/types/videoRelay'
+
 export const OPENAI_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'] as const
 export const OPENAI_VIDEO_MAX_SECONDS = 2_147_483_647
 
-type VideoResolution = (typeof OPENAI_VIDEO_RESOLUTIONS)[number]
-
-export interface OpenAIVideoSettings {
-  resolutions: VideoResolution[]
+export interface VideoRelaySpecFields {
+  resolutions: string[]
   min_seconds: number
   max_seconds: number
   default_seconds: number
+  allowed_seconds?: number[]
+  models_by_seconds?: Record<string, string>
+  cost_rules?: VideoRelayPriceRule[]
+  expected_minutes?: number | null
+  longest_observed_minutes?: number | null
+  timing_note?: string
+}
+
+export type VideoRelayModelOverride = Partial<VideoRelaySpecFields>
+
+export interface OpenAIVideoSettings extends VideoRelaySpecFields {
+  model_overrides?: Record<string, VideoRelayModelOverride>
 }
 
 export function defaultOpenAIVideoSettings(): OpenAIVideoSettings {
   return { resolutions: ['480p'], min_seconds: 5, max_seconds: 30, default_seconds: 5 }
 }
 
+export function normalizeVideoResolution(raw: string): string | null {
+  const value = raw.trim().toLowerCase()
+  const aliases: Record<string, string> = {
+    sd: '480p', hd: '720p', fhd: '1080p', full_hd: '1080p', 'full-hd': '1080p',
+    '2k': '1440p', '4k': '2160p', uhd: '2160p'
+  }
+  if (aliases[value]) return aliases[value]
+  return /^[1-9][0-9]{2,3}p?$/.test(value) ? value.replace(/p?$/, 'p') : null
+}
+
 export function readOpenAIVideoSettings(raw: unknown): OpenAIVideoSettings {
   if (!raw || typeof raw !== 'object') return defaultOpenAIVideoSettings()
-  const value = raw as Partial<OpenAIVideoSettings>
+  const value = raw as OpenAIVideoSettings
   const resolutions = Array.isArray(value.resolutions)
-    ? OPENAI_VIDEO_RESOLUTIONS.filter((item) => value.resolutions?.includes(item))
+    ? [...new Set(value.resolutions.map(item => typeof item === "string" ? normalizeVideoResolution(item) : null).filter((item): item is string => !!item))]
+      .sort((a, b) => parseInt(a) - parseInt(b))
     : []
   const min = value.min_seconds
   const max = value.max_seconds
@@ -30,5 +53,15 @@ export function readOpenAIVideoSettings(raw: unknown): OpenAIVideoSettings {
   ) {
     return defaultOpenAIVideoSettings()
   }
-  return { resolutions, min_seconds: min, max_seconds: max, default_seconds: initial }
+  // A detached draft keeps inherited fields absent and preserves [] / {} /
+  // null / zero rather than rebuilding only the old four fields.
+  return { ...JSON.parse(JSON.stringify(value)) as OpenAIVideoSettings, resolutions, min_seconds: min, max_seconds: max, default_seconds: initial }
+}
+
+
+// Preview only the valid mapping that the existing form builder will save.
+// A preserved mapping in disabled edit mode is read from the actual credentials.
+export function videoRelayMappingRows(raw: unknown): Array<{from:string;to:string}> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+  return Object.entries(raw).flatMap(([from,to])=>typeof to==='string'&&from.trim()&&to.trim()?[{from,to}]:[])
 }

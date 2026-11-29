@@ -559,7 +559,7 @@ func TestVideoRelaySelectRouteFiltersUnsupportedSpecsInOneSchedulingPass(t *test
 				} else {
 					require.Equal(t, http.StatusBadRequest, failure.Status)
 					require.Equal(t, "invalid_request_error", failure.Code)
-					require.Equal(t, "No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。", failure.Message)
+					require.Equal(t, "Available options include 720p at 5–30 seconds. 可尝试 720p 的 5–30 秒。本次未提交、未扣费。", failure.Message)
 				}
 			}
 			require.Equal(t, 1, accounts.groupReads, "video specs can be checked on the already loaded scheduling candidates")

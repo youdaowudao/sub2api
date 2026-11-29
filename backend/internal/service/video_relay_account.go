@@ -2,9 +2,12 @@ package service
 
 import (
 	"encoding/json"
-	"math"
+	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -12,11 +15,16 @@ import (
 const OpenAIVideoRelayCredentialsKey = "openai_videos"
 
 type OpenAIVideoRelaySettings struct {
-	Resolutions    []string `json:"resolutions"`
-	MinSeconds     int      `json:"min_seconds"`
-	MaxSeconds     int      `json:"max_seconds"`
-	DefaultSeconds int      `json:"default_seconds"`
+	Resolutions     []string          `json:"resolutions"`
+	MinSeconds      int               `json:"min_seconds"`
+	MaxSeconds      int               `json:"max_seconds"`
+	DefaultSeconds  int               `json:"default_seconds"`
+	AllowedSeconds  []int             `json:"allowed_seconds,omitempty"`
+	ModelsBySeconds map[string]string `json:"models_by_seconds,omitempty"`
 }
+
+var videoRelaySpecKeys = []string{"resolutions", "min_seconds", "max_seconds", "default_seconds", "allowed_seconds", "models_by_seconds"}
+var videoRelayMetadataKeys = []string{"cost_rules", "expected_minutes", "longest_observed_minutes", "timing_note"}
 
 func (a *Account) IsOpenAIVideoRelayDedicated() bool {
 	if a == nil {
@@ -26,39 +34,108 @@ func (a *Account) IsOpenAIVideoRelayDedicated() bool {
 	return present
 }
 
+// videoRelayObject keeps the common decoded JSON path free of whole-table
+// encoding; the typed settings form is also used by callers and fixtures.
+func videoRelayObject(raw any) (map[string]any, bool) {
+	switch v := raw.(type) {
+	case map[string]any:
+		return v, v != nil
+	case OpenAIVideoRelaySettings:
+		m := map[string]any{"resolutions": v.Resolutions, "min_seconds": v.MinSeconds, "max_seconds": v.MaxSeconds, "default_seconds": v.DefaultSeconds}
+		if v.AllowedSeconds != nil {
+			m["allowed_seconds"] = v.AllowedSeconds
+		}
+		if v.ModelsBySeconds != nil {
+			m["models_by_seconds"] = v.ModelsBySeconds
+		}
+		return m, true
+	case map[string]map[string]any:
+		m := make(map[string]any, len(v))
+		for k, row := range v {
+			m[k] = row
+		}
+		return m, v != nil
+	default:
+		return nil, false
+	}
+}
+
+func videoRelayOverride(raw map[string]any, model string) (map[string]any, bool) {
+	if model == "" {
+		return nil, true
+	}
+	switch overrides := raw["model_overrides"].(type) {
+	case nil:
+		return nil, true
+	case map[string]any:
+		v, exists := overrides[model]
+		if !exists {
+			return nil, true
+		}
+		return videoRelayObject(v)
+	case map[string]map[string]any:
+		return overrides[model], true
+	default:
+		return nil, false
+	}
+}
+
+func pickVideoRelaySettings(defaults, override map[string]any, keys []string) map[string]any {
+	result := make(map[string]any, len(keys))
+	for _, key := range keys {
+		if v, ok := override[key]; ok {
+			result[key] = v
+		} else if v, ok := defaults[key]; ok {
+			result[key] = v
+		}
+	}
+	return result
+}
+
 func (a *Account) OpenAIVideoRelaySettings() (OpenAIVideoRelaySettings, bool) {
+	return a.VideoRelaySettingsForModel("")
+}
+
+func (a *Account) VideoRelaySettingsForModel(model string) (OpenAIVideoRelaySettings, bool) {
 	if a == nil {
 		return OpenAIVideoRelaySettings{}, false
 	}
-	return parseOpenAIVideoRelaySettings(a.Credentials[OpenAIVideoRelayCredentialsKey])
-}
-
-func parseOpenAIVideoRelaySettings(raw any) (OpenAIVideoRelaySettings, bool) {
-	var result OpenAIVideoRelaySettings
-	if raw == nil {
-		return result, false
-	}
-	payload, err := json.Marshal(raw)
-	if err != nil || json.Unmarshal(payload, &result) != nil ||
-		result.MinSeconds < 1 || result.MinSeconds > result.DefaultSeconds ||
-		result.DefaultSeconds > result.MaxSeconds || result.MaxSeconds > math.MaxInt32 ||
-		len(result.Resolutions) == 0 {
+	raw, ok := videoRelayObject(a.Credentials[OpenAIVideoRelayCredentialsKey])
+	if !ok {
 		return OpenAIVideoRelaySettings{}, false
 	}
-	resolutions := make([]string, 0, len(result.Resolutions))
-	for _, rawResolution := range result.Resolutions {
-		resolution, ok := LookupVideoBillingResolution(rawResolution)
-		if !ok {
-			return OpenAIVideoRelaySettings{}, false
-		}
-		if !slices.Contains(resolutions, resolution) {
-			resolutions = append(resolutions, resolution)
-		}
+	override, ok := videoRelayOverride(raw, model)
+	if !ok {
+		return OpenAIVideoRelaySettings{}, false
 	}
-	order := []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P}
-	slices.SortFunc(resolutions, func(a, b string) int { return slices.Index(order, a) - slices.Index(order, b) })
-	result.Resolutions = resolutions
-	return result, true
+	settings, err := parseVideoRelaySpec(pickVideoRelaySettings(raw, override, videoRelaySpecKeys))
+	return settings, err == nil
+}
+
+func parseVideoRelaySpec(raw map[string]any) (OpenAIVideoRelaySettings, error) {
+	var result OpenAIVideoRelaySettings
+	payload, err := json.Marshal(raw)
+	if err != nil {
+		return result, err
+	}
+	if err = json.Unmarshal(payload, &result); err != nil {
+		return result, err
+	}
+	duration, err := (VideoRelayDurationSpec{MinSeconds: result.MinSeconds, MaxSeconds: result.MaxSeconds, DefaultSeconds: result.DefaultSeconds, AllowedSeconds: result.AllowedSeconds}).Normalize()
+	if err != nil {
+		return result, err
+	}
+	result.Resolutions, err = NormalizeVideoRelayResolutions(result.Resolutions)
+	if err != nil {
+		return result, err
+	}
+	result.MinSeconds, result.MaxSeconds, result.AllowedSeconds = duration.MinSeconds, duration.MaxSeconds, duration.AllowedSeconds
+	result.ModelsBySeconds, err = NormalizeVideoRelayModelsBySeconds(result.ModelsBySeconds, duration)
+	return result, err
+}
+
+func (config OpenAIVideoRelaySettings) duration() VideoRelayDurationSpec {
+	return VideoRelayDurationSpec{MinSeconds: config.MinSeconds, MaxSeconds: config.MaxSeconds, DefaultSeconds: config.DefaultSeconds, AllowedSeconds: config.AllowedSeconds}
 }
 
 func (config OpenAIVideoRelaySettings) resolve(request VideoRelayRequest) (seconds int, resolution string, allowed bool) {
@@ -69,8 +146,170 @@ func (config OpenAIVideoRelaySettings) resolve(request VideoRelayRequest) (secon
 	if resolution == "" {
 		resolution = config.Resolutions[0]
 	}
-	allowed = seconds >= config.MinSeconds && seconds <= config.MaxSeconds && slices.Contains(config.Resolutions, resolution)
+	allowed = config.duration().Allows(seconds) && slices.Contains(config.Resolutions, resolution)
 	return
+}
+
+// EstimateVideoRelayAccountCost is called only after accepting a route.
+// The scheduler's selected account is hydrated with full credentials by its
+// existing path. Never use a trimmed candidate projection to calculate a cost.
+func (a *Account) EstimateVideoRelayAccountCost(base string, resolution string, seconds int) (*float64, error) {
+	rules, err := a.videoRelayCostRules(base)
+	if err != nil {
+		return nil, err
+	}
+	return EstimateVideoRelayCost(rules, resolution, seconds, false)
+}
+
+func decodeVideoRelayCostRules(value any) ([]VideoRelayPriceRule, error) {
+	if value == nil {
+		return nil, nil
+	}
+	if rules, ok := value.([]VideoRelayPriceRule); ok {
+		return rules, nil
+	}
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var rules []VideoRelayPriceRule
+	if err = json.Unmarshal(payload, &rules); err != nil {
+		return nil, err
+	}
+	return rules, nil
+}
+
+// VideoRelaySchedulerProjection drops data that is never used to choose a
+// route (cost and observational timing), keeping the full account unchanged.
+func VideoRelaySchedulerProjection(raw any) any {
+	defaults, ok := videoRelayObject(raw)
+	if !ok {
+		return raw
+	}
+	result := pickVideoRelaySettings(defaults, nil, videoRelaySpecKeys)
+	if overrides, ok := videoRelayObject(defaults["model_overrides"]); ok {
+		rows := make(map[string]any)
+		for name, value := range overrides {
+			if row, ok := videoRelayObject(value); ok {
+				spec := pickVideoRelaySettings(row, nil, videoRelaySpecKeys)
+				if len(spec) != 0 {
+					rows[name] = spec
+				}
+			}
+		}
+		if len(rows) != 0 {
+			result["model_overrides"] = rows
+		}
+	}
+	return result
+}
+
+// Validate raw sizes before encoding, copying or sorting the submitted settings.
+func validateVideoRelayCollectionLimit(raw any, key string, limit int) error {
+	if raw == nil {
+		return nil
+	}
+	value := reflect.ValueOf(raw)
+	if (value.Kind() == reflect.Slice || value.Kind() == reflect.Array || value.Kind() == reflect.Map) && value.Len() > limit {
+		return fmt.Errorf("%s supports at most %d entries", key, limit)
+	}
+	return nil
+}
+func validateVideoRelayRawRow(row map[string]any) error {
+	for _, entry := range []struct {
+		key   string
+		limit int
+	}{{"allowed_seconds", 32}, {"models_by_seconds", 32}, {"cost_rules", 64}, {"model_overrides", 500}} {
+		if err := validateVideoRelayCollectionLimit(row[entry.key], entry.key, entry.limit); err != nil {
+			return err
+		}
+	}
+	if note, ok := row["timing_note"].(string); ok && utf8.RuneCountInString(note) > 200 {
+		return fmt.Errorf("timing_note supports at most 200 characters")
+	}
+	return nil
+}
+
+func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error) {
+	if err := validateVideoRelayRawRow(row); err != nil {
+		return nil, err
+	}
+	effective := pickVideoRelaySettings(defaults, row, videoRelaySpecKeys)
+	for _, key := range videoRelaySpecKeys {
+		if value, exists := row[key]; exists && value == nil {
+			return nil, fmt.Errorf("%s cannot be null", key)
+		}
+	}
+	spec, err := parseVideoRelaySpec(effective)
+	if err != nil {
+		return nil, err
+	}
+	normalized := map[string]any{"resolutions": spec.Resolutions, "min_seconds": spec.MinSeconds, "max_seconds": spec.MaxSeconds, "default_seconds": spec.DefaultSeconds}
+	if _, ok := effective["allowed_seconds"]; ok {
+		normalized["allowed_seconds"] = spec.AllowedSeconds
+	}
+	if _, ok := effective["models_by_seconds"]; ok {
+		normalized["models_by_seconds"] = spec.ModelsBySeconds
+	}
+	out := make(map[string]any)
+	for key, value := range normalized {
+		if defaults == nil {
+			out[key] = value
+		} else if _, ok := row[key]; ok {
+			out[key] = value
+		}
+	}
+	// Default boundaries are canonical; an override stores only explicitly
+	// supplied fields, preserving inheritance and explicit empty collections.
+	metadata := pickVideoRelaySettings(defaults, row, videoRelayMetadataKeys)
+	if value, ok := row["cost_rules"]; ok {
+		if value == nil {
+			return nil, fmt.Errorf("cost_rules must be an array")
+		}
+		payload, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		var rules []VideoRelayPriceRule
+		if err = json.Unmarshal(payload, &rules); err != nil {
+			return nil, err
+		}
+		rules, err = NormalizeVideoRelayPriceRules(rules, true)
+		if err != nil {
+			return nil, err
+		}
+		out["cost_rules"] = rules
+	}
+	var timing struct {
+		Expected *int   `json:"expected_minutes"`
+		Longest  *int   `json:"longest_observed_minutes"`
+		Note     string `json:"timing_note"`
+	}
+	payload, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(payload, &timing); err != nil {
+		return nil, err
+	}
+	if utf8.RuneCountInString(timing.Note) > 200 {
+		return nil, fmt.Errorf("timing_note supports at most 200 characters")
+	}
+	timing.Note = strings.TrimSpace(timing.Note)
+	if timing.Expected != nil && *timing.Expected <= 0 || timing.Longest != nil && *timing.Longest <= 0 ||
+		timing.Expected != nil && timing.Longest != nil && *timing.Longest < *timing.Expected ||
+		(timing.Expected != nil || timing.Longest != nil) && timing.Note == "" {
+		return nil, fmt.Errorf("provide positive waiting times, longest not shorter than expected, and sample conditions")
+	}
+	for _, key := range []string{"expected_minutes", "longest_observed_minutes", "timing_note"} {
+		if value, ok := row[key]; ok {
+			if key == "timing_note" {
+				value = timing.Note
+			}
+			out[key] = value
+		}
+	}
+	return out, nil
 }
 
 func NormalizeOpenAIVideoRelayCredentials(platform, accountType string, credentials map[string]any) error {
@@ -80,18 +319,89 @@ func NormalizeOpenAIVideoRelayCredentials(platform, accountType string, credenti
 	if !enabled && !account.IsOpenAIVideoRelayDedicated() {
 		return nil
 	}
-	config, valid := account.OpenAIVideoRelaySettings()
-	if !valid {
-		return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS",
-			"Choose at least one video resolution and keep the minimum, default, and maximum seconds in order.")
+	raw, ok := videoRelayObject(credentials[OpenAIVideoRelayCredentialsKey])
+	if !ok {
+		return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", "Choose at least one video resolution and keep the minimum, default, and maximum seconds in order.")
 	}
-	if enabled && (platform != PlatformOpenAI || accountType != AccountTypeAPIKey ||
-		strings.TrimSpace(account.GetCredential("base_url")) == "") {
+	normalized, err := normalizeVideoRelayRow(raw, nil)
+	if err != nil {
+		return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", err.Error())
+	}
+	if value, exists := raw["model_overrides"]; exists {
+		overrides, ok := videoRelayObject(value)
+		if !ok {
+			return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", "Model overrides must be an object.")
+		}
+		if len(overrides) > 500 {
+			return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", "model_overrides supports at most 500 entries.")
+		}
+		rows := make(map[string]any, len(overrides))
+		for name, value := range overrides {
+			name = strings.TrimSpace(name)
+			row, ok := videoRelayObject(value)
+			if !ok || name == "" || utf8.RuneCountInString(name) > 100 {
+				return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", "Invalid video model override.")
+			}
+			if _, exists := rows[name]; exists {
+				return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", "Duplicate video model override.")
+			}
+			normalizedRow, err := normalizeVideoRelayRow(row, normalized)
+			if err != nil {
+				return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", fmt.Sprintf("%s: %v", name, err))
+			}
+			rows[name] = normalizedRow
+		}
+		normalized["model_overrides"] = rows
+	}
+	if enabled && (platform != PlatformOpenAI || accountType != AccountTypeAPIKey || strings.TrimSpace(account.GetCredential("base_url")) == "") {
 		return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_ACCOUNT", "Enable video only for an OpenAI API Key account with a base URL.")
 	}
-	credentials[OpenAIVideoRelayCredentialsKey] = map[string]any{
-		"resolutions": config.Resolutions, "min_seconds": config.MinSeconds,
-		"max_seconds": config.MaxSeconds, "default_seconds": config.DefaultSeconds,
-	}
+	credentials[OpenAIVideoRelayCredentialsKey] = normalized
 	return nil
+}
+
+// StripVideoRelayAdminSettings keeps the legacy four-field account response
+// without mutating service credentials. It is also used in idempotent
+// confirmation responses; full authorized readback remains available.
+func StripVideoRelayAdminSettings(credentials map[string]any) map[string]any {
+	raw, ok := videoRelayObject(credentials[OpenAIVideoRelayCredentialsKey])
+	if !ok {
+		return credentials
+	}
+	result := maps.Clone(credentials)
+	result[OpenAIVideoRelayCredentialsKey] = pickVideoRelaySettings(raw, nil, videoRelaySpecKeys[:4])
+	return result
+}
+
+func HasVideoRelayAdminExtensions(credentials map[string]any) bool {
+	raw, ok := videoRelayObject(credentials[OpenAIVideoRelayCredentialsKey])
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"allowed_seconds", "models_by_seconds", "model_overrides", "cost_rules", "expected_minutes", "longest_observed_minutes", "timing_note"} {
+		if _, exists := raw[key]; exists {
+			return true
+		}
+	}
+	return false
+}
+
+// PreserveVideoRelayExtensions merges only the old fields into the existing
+// stored settings for a simple-mode form.
+func PreserveVideoRelayExtensions(input, existing map[string]any) {
+	next, ok := videoRelayObject(input[OpenAIVideoRelayCredentialsKey])
+	if !ok {
+		return
+	}
+	old, ok := videoRelayObject(existing[OpenAIVideoRelayCredentialsKey])
+	if !ok {
+		return
+	}
+	merged := maps.Clone(old)
+	for _, key := range videoRelaySpecKeys[:4] {
+		if value, exists := next[key]; exists {
+			merged[key] = value
+		}
+	}
+	input[OpenAIVideoRelayCredentialsKey] = merged
 }

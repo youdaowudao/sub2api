@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -11,10 +12,11 @@ import (
 
 type VideoTaskHandler struct {
 	repo service.VideoRelayRepository
+	cfg  *config.Config
 }
 
-func NewVideoTaskHandler(repo service.VideoRelayRepository) *VideoTaskHandler {
-	return &VideoTaskHandler{repo: repo}
+func NewVideoTaskHandler(repo service.VideoRelayRepository, cfg *config.Config) *VideoTaskHandler {
+	return &VideoTaskHandler{repo: repo, cfg: cfg}
 }
 
 func (h *VideoTaskHandler) List(c *gin.Context) {
@@ -56,6 +58,11 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if h.cfg != nil && h.cfg.RunMode == config.RunModeSimple {
+		for i := range tasks {
+			tasks[i].UpstreamCost, tasks[i].Profit = nil, nil
+		}
 	}
 	response.Paginated(c, tasks, total, page, pageSize)
 }

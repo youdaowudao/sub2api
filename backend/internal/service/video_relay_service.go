@@ -29,6 +29,8 @@ const (
 )
 
 // VideoResolutionPriceMissingMessage is shared by the two video submission paths.
+const relayRulePriceMissingMessage = "No price is configured for this resolution and duration. Choose a priced combination. 本分组没有为这个分辨率和时长配置价格，请更换规格后重试。本次未提交、未扣费。"
+
 const VideoResolutionPriceMissingMessage = "This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。"
 
 type VideoRelayService struct {
@@ -75,6 +77,17 @@ func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey,
 	if !group.VideoRateIndependent {
 		multiplier = s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)
 	}
+	if resolved.channelPricing != nil && resolved.channelPricing.VideoRules != nil {
+		rule := MatchVideoRelayPriceRule(resolved.channelPricing.VideoRules, resolution, seconds, false)
+		if rule == nil {
+			return nil, 0, invalidVideoRelayRequest(relayRulePriceMissingMessage)
+		}
+		total, actual, err := rule.Amount(seconds, multiplier)
+		if err != nil {
+			return nil, 0, &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "billing_error", Message: "The video pricing configuration is invalid. This request was not submitted or charged. 视频计费配置异常，本次未提交、未扣费。"}
+		}
+		return &CostBreakdown{TotalCost: total, ActualCost: actual}, multiplier, nil
+	}
 	cost, err := s.billingService.CalculateCostUnified(CostInput{
 		Ctx: ctx, Model: model, GroupID: &group.ID, Group: group, UsageUnits: float64(seconds), SizeTier: resolution,
 		RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
@@ -88,7 +101,7 @@ func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey,
 }
 
 func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input VideoRelayRequest) (*videoRelayRoute, *VideoRelayTask, func(), *VideoRelayError) {
-	resolved, err := s.gateway.resolveGroupVideoPricing(key.Group, input.Model)
+	resolved, err := s.gateway.resolveRelayGroupVideoPricing(key.Group, input.Model)
 	if err != nil {
 		return nil, nil, nil, videoRelayBillingUnavailable()
 	}
@@ -103,11 +116,22 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		return nil, nil, nil, invalidVideoRelayRequest(message)
 	}
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
-	mapping, _ := s.gateway.ResolveChannelMappingAndRestrict(ctx, key.GroupID, input.Model)
-	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution}
+	mapping := ChannelMappingResult{MappedModel: input.Model}
+	var lookup *channelLookup
+	if s.gateway.channelService != nil && key.GroupID != nil {
+		lookup, err = s.gateway.channelService.lookupGroupChannel(ctx, *key.GroupID)
+		if err != nil {
+			return nil, nil, nil, videoRelayBillingUnavailable()
+		}
+		if lookup != nil {
+			mapping = resolveMapping(lookup, *key.GroupID, input.Model)
+		}
+	}
+	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution, pricing: resolved.channelPricing, resolved: resolved, groupID: key.Group.ID}
 	ctx = context.WithValue(ctx, videoRelayChannelModelKey{}, videoRelayChannelModel{
 		requested: input.Model,
 		mapping:   mapping,
+		lookup:    lookup,
 		specs:     specs,
 	})
 	excluded := make(map[int64]struct{})
@@ -115,30 +139,57 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		selection, _, err := s.gateway.SelectAccountWithSchedulerForCapability(ctx, key.GroupID, "", "", mapping.MappedModel,
 			excluded, OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityVideos, false, false, false)
 		if err != nil || selection == nil || selection.Account == nil {
-			if specs.mismatch.Load() {
-				return nil, nil, nil, invalidVideoRelayRequest("No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。")
+			priced, unpriced := specs.priceAvailability()
+			if (err == nil || errors.Is(err, ErrNoAvailableAccounts)) && !priced && !specs.dependencyError.Load() {
+				if unpriced {
+					message := VideoResolutionPriceMissingMessage
+					if specs.pricing != nil && specs.pricing.VideoRules != nil {
+						message = relayRulePriceMissingMessage
+					}
+					return nil, nil, nil, invalidVideoRelayRequest(message)
+				}
+				if specs.mismatch.Load() {
+					return nil, nil, nil, invalidVideoRelayRequest(specs.mismatchMessage())
+				}
 			}
 			return nil, nil, nil, &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "upstream_error", Message: "No video route is available. Try again later. 暂时没有可用的视频线路，请稍后重试。本次未扣费。"}
 		}
 		account := selection.Account
 		excluded[account.ID] = struct{}{}
 		release := selection.ReleaseFunc
-		settings, validSettings := account.OpenAIVideoRelaySettings()
+		mapped := strings.TrimSpace(account.GetMappedModel(mapping.MappedModel))
+		settings, validSettings := account.VideoRelaySettingsForModel(mapped)
 		if !validSettings || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+			specs.forgetPrice(account.ID)
 			releaseVideoRelaySlot(release)
 			continue
 		}
 		seconds, resolution, allowed := settings.resolve(input)
 		if !allowed {
+			specs.forgetPrice(account.ID)
 			specs.mismatch.Store(true)
+			specs.collectOptions(settings, mapping.MappedModel, input.Model, mapped, lookup)
 			releaseVideoRelaySlot(release)
 			continue
 		}
-		mapped := strings.TrimSpace(account.GetMappedModel(mapping.MappedModel))
 		if mapped == "" || utf8.RuneCountInString(mapped) > 100 {
+			specs.forgetPrice(account.ID)
 			releaseVideoRelaySlot(release)
 			continue
 		}
+		finalModel := VideoRelayModelForSeconds(mapped, settings.ModelsBySeconds, seconds)
+		if lookup != nil && lookup.channel.BillingModelSource == BillingModelSourceUpstream &&
+			(checkRestricted(lookup, key.Group.ID, mapped) || finalModel != mapped && checkRestricted(lookup, key.Group.ID, finalModel)) {
+			specs.forgetPrice(account.ID)
+			releaseVideoRelaySlot(release)
+			continue
+		}
+		if !specs.hasPrice(seconds, resolution) {
+			specs.recordPrice(account.ID, false)
+			releaseVideoRelaySlot(release)
+			continue
+		}
+		specs.recordPrice(account.ID, true)
 		route, err := s.gateway.videoRelayRoute(account)
 		if err != nil {
 			releaseVideoRelaySlot(release)
@@ -156,6 +207,11 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			}
 			release = slot.ReleaseFunc
 		}
+		upstreamCost, costErr := account.EstimateVideoRelayAccountCost(mapped, resolution, seconds)
+		if costErr != nil {
+			releaseVideoRelaySlot(release)
+			return nil, nil, nil, videoRelayBillingUnavailable()
+		}
 		// Use 128 random bits for the ID and encode them in the public task format.
 		var randomID [16]byte
 		if _, err := rand.Read(randomID[:]); err != nil {
@@ -164,8 +220,8 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		}
 		task := &VideoRelayTask{
 			TaskID: "video_" + hex.EncodeToString(randomID[:]), UserID: key.UserID, APIKeyID: key.ID, GroupID: key.Group.ID, AccountID: account.ID,
-			Model: input.Model, UpstreamModel: mapped, Seconds: seconds, Resolution: resolution,
-			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier,
+			Model: input.Model, UpstreamModel: finalModel, Seconds: seconds, Resolution: resolution,
+			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier, UpstreamCost: upstreamCost,
 			SiteFingerprint: route.site, CredentialFingerprint: route.credential, RouteFingerprint: route.fingerprint,
 		}
 		return route, task, release, nil
@@ -173,25 +229,149 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 }
 
 type videoRelaySelectionSpecs struct {
-	seconds    int
-	resolution string
-	mismatch   atomic.Bool
+	seconds         int
+	resolution      string
+	mismatch        atomic.Bool
+	dependencyError atomic.Bool
+	pricing         *ChannelModelPricing
+	resolved        *ResolvedPricing
+	candidatePrices map[int64]bool
+	dbFreshAccounts map[int64]*Account
+	prices          map[videoRelayPriceKey]bool
+	groupID         int64
+	mu              sync.Mutex
+	options         map[string][]videoRelaySecondsRange
 }
 
-func videoRelaySpecsMismatch(ctx context.Context, account *Account) bool {
+// videoRelayCandidateRejection checks actual candidate defaults before slot
+// acquisition and again on the existing fresh-account rechecks.
+func videoRelayCandidateRejection(ctx context.Context, account *Account) string {
 	selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel)
 	if !ok || selection.specs == nil {
-		return false
+		return ""
 	}
-	settings, valid := account.OpenAIVideoRelaySettings()
-	if !valid {
-		return false
+	specs := selection.specs
+	base := strings.TrimSpace(account.GetMappedModel(selection.mapping.MappedModel))
+	settings, valid := account.VideoRelaySettingsForModel(base)
+	if !valid || base == "" || utf8.RuneCountInString(base) > 100 {
+		specs.forgetPrice(account.ID)
+		return "video_specs_mismatch"
 	}
-	_, _, allowed := settings.resolve(VideoRelayRequest{Seconds: selection.specs.seconds, Resolution: selection.specs.resolution})
+	seconds, resolution, allowed := settings.resolve(VideoRelayRequest{Seconds: specs.seconds, Resolution: specs.resolution})
 	if !allowed {
-		selection.specs.mismatch.Store(true)
+		specs.forgetPrice(account.ID)
+		specs.mismatch.Store(true)
+		specs.collectOptions(settings, selection.mapping.MappedModel, selection.requested, base, selection.lookup)
+		return "video_specs_mismatch"
 	}
-	return !allowed
+	final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, seconds)
+	if !videoRelayPermitted(selection.lookup, specs.groupID, selection.requested, selection.mapping.MappedModel, base, final) {
+		specs.forgetPrice(account.ID)
+		return "channel_upstream_restricted"
+	}
+	if !specs.hasPrice(seconds, resolution) {
+		specs.recordPrice(account.ID, false)
+		return "video_price_missing"
+	}
+	specs.recordPrice(account.ID, true)
+	return ""
+}
+
+// Only a successful actual repository read may establish this provenance.
+func videoRelayRecordDBFresh(ctx context.Context, account *Account) {
+	if selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok && selection.specs != nil {
+		specs := selection.specs
+		specs.mu.Lock()
+		defer specs.mu.Unlock()
+		if specs.dbFreshAccounts == nil {
+			specs.dbFreshAccounts = make(map[int64]*Account)
+		}
+		specs.dbFreshAccounts[account.ID] = account
+	}
+}
+func videoRelayIsSameDBFresh(ctx context.Context, account *Account) bool {
+	if account == nil {
+		return false
+	}
+	if selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok && selection.specs != nil {
+		specs := selection.specs
+		specs.mu.Lock()
+		defer specs.mu.Unlock()
+		return specs.dbFreshAccounts[account.ID] == account
+	}
+	return false
+}
+func videoRelayForgetCandidate(ctx context.Context, id int64, dependencyError bool) {
+	if selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok && selection.specs != nil {
+		selection.specs.forgetPrice(id)
+		if dependencyError {
+			selection.specs.dependencyError.Store(true)
+		}
+	}
+}
+
+type videoRelayPriceKey struct {
+	seconds    int
+	resolution string
+}
+
+func (specs *videoRelaySelectionSpecs) recordPrice(id int64, priced bool) {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	if specs.candidatePrices == nil {
+		specs.candidatePrices = make(map[int64]bool)
+	}
+	specs.candidatePrices[id] = priced
+}
+func (specs *videoRelaySelectionSpecs) forgetPrice(id int64) {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	delete(specs.candidatePrices, id)
+}
+func (specs *videoRelaySelectionSpecs) priceAvailability() (priced, unpriced bool) {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	for _, available := range specs.candidatePrices {
+		if available {
+			priced = true
+		} else {
+			unpriced = true
+		}
+	}
+	return
+}
+
+func (specs *videoRelaySelectionSpecs) hasPrice(seconds int, resolution string) bool {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	key := videoRelayPriceKey{seconds, resolution}
+	if result, known := specs.prices[key]; known {
+		return result
+	}
+	result := specs.calculateBasePrice(seconds, resolution)
+	if specs.prices == nil {
+		specs.prices = make(map[videoRelayPriceKey]bool)
+	}
+	specs.prices[key] = result
+	return result
+}
+func (specs *videoRelaySelectionSpecs) calculateBasePrice(seconds int, resolution string) bool {
+	var value float64
+	if specs.pricing != nil && specs.pricing.VideoRules != nil {
+		rule := MatchVideoRelayPriceRule(specs.pricing.VideoRules, resolution, seconds, false)
+		if rule == nil || rule.Price == nil {
+			return false
+		}
+		value = *rule.Price
+		if rule.Unit == VideoRelayPricePerSecond {
+			value *= float64(seconds)
+		} else if rule.Unit != VideoRelayPricePerItem {
+			return false
+		}
+	} else {
+		value = videoRelayLegacyUnitPrice(specs.resolved, resolution) * float64(seconds)
+	}
+	return value > 0 && videoRelayFiniteNonnegative(value)
 }
 
 func releaseVideoRelaySlot(release func()) {

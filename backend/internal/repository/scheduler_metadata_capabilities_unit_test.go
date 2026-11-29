@@ -71,3 +71,29 @@ func TestSchedulerMetadataKeepsDisabledVideoAccountDedicated(t *testing.T) {
 	require.False(t, projected.SupportsOpenAIEndpointCapability(""))
 	require.False(t, projected.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityResponses))
 }
+
+func TestSchedulerMetadataOmitsVideoCostAndTimingButFullKeepsThem(t *testing.T) {
+	account := service.Account{ID: 4, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{
+		"base_url": "https://fixture.test", "openai_capabilities": []string{"videos"},
+		service.OpenAIVideoRelayCredentialsKey: map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 15, "default_seconds": 5,
+			"cost_rules":       []map[string]any{{"resolution": "", "min_seconds": 5, "max_seconds": 15, "unit": "per_item", "price": 0}},
+			"expected_minutes": 2, "timing_note": "fixture",
+			"model_overrides": map[string]any{"base": map[string]any{"allowed_seconds": []int{5, 10}, "default_seconds": 5,
+				"models_by_seconds": map[string]string{"10": "base-10s"}, "cost_rules": []map[string]any{}, "timing_note": ""}},
+		},
+	}}
+	require.NoError(t, service.NormalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials))
+	full, meta, err := marshalSchedulerCacheAccount(account)
+	require.NoError(t, err)
+	require.Contains(t, string(full), "cost_rules")
+	require.Contains(t, string(full), "timing_note")
+	require.NotContains(t, string(meta), "cost_rules")
+	require.NotContains(t, string(meta), "timing_note")
+	require.NotContains(t, string(meta), "expected_minutes")
+	require.Contains(t, string(meta), "models_by_seconds")
+	projected := buildSchedulerMetadataAccount(account)
+	resolved, valid := projected.VideoRelaySettingsForModel("base")
+	require.True(t, valid)
+	require.Equal(t, []int{5, 10}, resolved.AllowedSeconds)
+	require.Equal(t, "base-10s", service.VideoRelayModelForSeconds("base", resolved.ModelsBySeconds, 10))
+}

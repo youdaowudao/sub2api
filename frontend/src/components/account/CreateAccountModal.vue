@@ -3661,7 +3661,8 @@
           </div>
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
         </div>
-        <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings" />
+        <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings"
+          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :quote-groups="videoQuoteGroups" />
       </div>
 
       <!-- OpenAI APIKey images: backfill b64_json from url -->
@@ -4143,6 +4144,8 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import type { VideoPriceSaveResult, VideoRelayQuoteGroup } from '@/types/videoRelay'
 
 import {
   claudeModels,
@@ -4184,7 +4187,7 @@ import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIVideoSettingsField from '@/components/account/OpenAIVideoSettingsField.vue'
-import { defaultOpenAIVideoSettings } from '@/components/account/openAIVideoSettings'
+import { defaultOpenAIVideoSettings, videoRelayMappingRows } from '@/components/account/openAIVideoSettings'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -4359,10 +4362,11 @@ interface Props {
 const props = defineProps<Props>()
 const emit = defineEmits<{
   close: []
-  created: []
+  created: [result?: VideoPriceSaveResult]
 }>()
 
 const appStore = useAppStore()
+const authStore = useAuthStore()
 
 const hideAccountLongContextBilling = computed(() => {
   return allSelectedGroupsEnableLongContextPricing(form.group_ids, props.groups)
@@ -4774,6 +4778,9 @@ const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TI
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openAIVideoEnabled = ref(false)
 const openAIVideoSettings = ref(defaultOpenAIVideoSettings())
+const videoQuoteGroups = computed<VideoRelayQuoteGroup[]>(() => (props.groups || [])
+  .filter(group=>form.group_ids.length?form.group_ids.includes(group.id):group.name==='openai-default')
+  .flatMap(group=>group.video_pricing_comparison?[group.video_pricing_comparison]:[]))
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const codexCLIOnlyEnabled = ref(false)
@@ -5023,6 +5030,12 @@ const openAIWSModeHintKey = computed(() =>
 const isOpenAIModelRestrictionDisabled = computed(() =>
   form.platform === 'openai' && openaiPassthroughEnabled.value && !openaiPassthroughModelFilterEnabled.value
 )
+const buildCurrentCreateModelMapping = () =>
+  buildModelMappingWithOrder(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+const videoRelaySavedMappings = computed(() => videoRelayMappingRows(
+  isOpenAIModelRestrictionDisabled.value ? null : buildCurrentCreateModelMapping().mapping
+))
+
 
 const mixedChannelWarningMessageText = computed(() => {
   if (mixedChannelWarningDetails.value) {
@@ -5667,7 +5680,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       }
     }
     appStore.showSuccess(t('admin.accounts.accountCreated'))
-    emit('created')
+    emit('created', account)
     handleClose()
   } catch (error: any) {
     if (error.response?.status === 409 && error.response?.data?.error === 'mixed_channel_warning' && needsMixedChannelCheck(form.platform)) {
@@ -6255,7 +6268,7 @@ const handleSubmit = async () => {
 
   // Add model mapping if configured（OpenAI 开启自动透传时不应用）
   if (!isOpenAIModelRestrictionDisabled.value) {
-    const { mapping: modelMapping, order: modelMappingOrder } = buildModelMappingWithOrder(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+    const { mapping: modelMapping, order: modelMappingOrder } = buildCurrentCreateModelMapping()
     if (modelMapping) {
       credentials.model_mapping = modelMapping
       credentials.model_mapping_order = modelMappingOrder

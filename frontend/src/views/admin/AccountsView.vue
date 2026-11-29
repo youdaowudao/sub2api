@@ -2,6 +2,7 @@
   <AppLayout>
     <TablePageLayout>
       <template #filters>
+        <VideoPriceWarnings :warnings="videoPriceWarnings" :replayed="videoPriceReplayed" :total="videoPriceWarningTotal" :truncated="videoPriceTruncated" @close="clearVideoPriceWarnings" />
         <div class="flex flex-wrap-reverse items-start justify-between gap-3" :inert="listPreparationPending" :aria-busy="listPreparationPending">
           <AccountTableFilters
             v-model:searchQuery="params.search"
@@ -474,7 +475,7 @@
           </template>
           <template #cell-actions="{ row }">
             <div class="flex items-center gap-1">
-              <button @click="handleEdit(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400">
+              <button data-testid="account-edit" @click="handleEdit(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400">
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" /></svg>
                 <span class="text-xs">{{ t('common.edit') }}</span>
               </button>
@@ -552,6 +553,8 @@ import DataTable from '@/components/common/DataTable.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import VideoPriceWarnings from '@/components/admin/channel/VideoPriceWarnings.vue'
+import type { VideoPriceSaveResult, VideoRelayPriceWarning } from '@/types/videoRelay'
 import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
@@ -593,6 +596,18 @@ const accountTargetAllowed = (id: number) => !listPreparationPending.value && (!
 const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const videoPriceWarnings=ref<VideoRelayPriceWarning[]>([])
+const videoPriceReplayed=ref(false)
+const videoPriceWarningTotal=ref(0)
+const videoPriceTruncated=ref(false)
+function keepVideoPriceWarnings(result?:VideoPriceSaveResult){
+  if(authStore.isSimpleMode)return
+  videoPriceWarningTotal.value+=result?.video_price_warning_total??result?.video_price_warnings?.length??0
+  if(result?.video_price_warning_truncated)videoPriceTruncated.value=true
+  if(result?.video_price_warnings?.length) videoPriceWarnings.value.push(...result.video_price_warnings)
+  if(result?.video_price_replayed)videoPriceReplayed.value=true
+}
+function clearVideoPriceWarnings(){videoPriceWarnings.value=[];videoPriceReplayed.value=false;videoPriceWarningTotal.value=0;videoPriceTruncated.value=false}
 
 const proxies = ref<AccountProxy[]>([])
 const groups = ref<AdminGroup[]>([])
@@ -695,7 +710,8 @@ watch([showCreate, showEdit, showBulkEdit], (open: boolean[], wasOpen: boolean[]
 })
 // Batch creation can partially succeed and keep the dialog open for the
 // remaining items, so refresh counts on every successful creation too.
-const handleAccountsCreated = (): void => {
+const handleAccountsCreated = (result?:VideoPriceSaveResult): void => {
+  keepVideoPriceWarnings(result)
   void reload()
   void loadProxies()
 }
@@ -1320,6 +1336,8 @@ const syncAccountListDerivedParams = () => {
   // Keep every load path, including auto-refresh and sorting, aligned with the current column visibility.
   const requestParams = params as any
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
+  if(!authStore.isSimpleMode)requestParams.include_video_pricing_comparison='true'
+  else delete requestParams.include_video_pricing_comparison
   if (sortState.sort_by === 'cache_hit_rate') {
     const dates = cacheHitRateDates.value
     if (requestParams.start_date !== dates.start || requestParams.end_date !== dates.end) {
@@ -2173,7 +2191,7 @@ const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>): Promise
   if (!accountTargetAllowed(account.id) || accountDetailLoading.has(account.id)) return null
   accountDetailLoading.add(account.id)
   try {
-    const result = await adminAPI.accounts.getById(account.id)
+    const result = await adminAPI.accounts.getById(account.id,!authStore.isSimpleMode)
     return accountTargetAllowed(result.id) ? result : null
   } catch (error) {
     console.error('Failed to load account details:', error)
@@ -2484,7 +2502,8 @@ const openBulkEditFiltered = async () => {
   showBulkEdit.value = true
 }
 
-const handleBulkUpdated = () => {
+const handleBulkUpdated = (result?:VideoPriceSaveResult) => {
+  keepVideoPriceWarnings(result)
   showBulkEdit.value = false
   bulkEditTarget.value = null
   clearSelection()
@@ -2622,6 +2641,7 @@ const handleProbeUpstreamBilling = async (account: Account) => {
 }
 const handleAccountUpdated = (updatedAccount?: Account) => {
   if (!updatedAccount) return
+  keepVideoPriceWarnings(updatedAccount)
   const current = accounts.value.find(row => row.id === updatedAccount.id)
   if (!current) return
   // Priority, quota and ordinary edit callbacks do not own scheduling. Keep
@@ -2740,6 +2760,7 @@ const handleDuplicateAccount = async (a: Account) => {
   duplicatingAccountIDs.add(a.id)
   try {
     const duplicate = await adminAPI.accounts.duplicate(a.id)
+    keepVideoPriceWarnings(duplicate)
     appStore.showSuccess(t('admin.accounts.duplicateSuccess', { name: duplicate.name }))
     reload()
   } catch (error: any) {
@@ -3024,7 +3045,7 @@ onMounted(async () => {
 
   loadUpstreamBillingProbeGlobalState()
   const proxiesPromise = loadProxies()
-  const groupsPromise = adminAPI.groups.getAll()
+  const groupsPromise = adminAPI.groups.getAll(undefined,!authStore.isSimpleMode)
   const groupsSettled = groupsRead = Promise.allSettled([groupsPromise])
   const proxiesSettled = Promise.allSettled([proxiesPromise])
   if (sortState.sort_by === 'cache_hit_rate') await waitForCacheSettings()

@@ -831,7 +831,7 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 	outside := submit("31")
 	require.Zero(t, posts.Load(), "an unsupported video duration must make zero collection POSTs")
 	require.Equal(t, http.StatusBadRequest, outside.Code, outside.Body.String())
-	require.Contains(t, outside.Body.String(), "No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。")
+	require.Contains(t, outside.Body.String(), "Available options include 480p at 5–30 seconds. 可尝试 480p 的 5–30 秒。本次未提交、未扣费。")
 	var count int
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM video_relay_tasks WHERE user_id=$1`, fixture.UserID).Scan(&count))
 	require.Zero(t, count)

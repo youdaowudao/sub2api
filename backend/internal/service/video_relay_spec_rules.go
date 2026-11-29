@@ -74,6 +74,9 @@ type VideoRelayDurationSpec struct {
 // Normalize validates effective boundaries, preserving a nil or explicit empty
 // list in memory. Nonempty lists define their own endpoints.
 func (spec VideoRelayDurationSpec) Normalize() (VideoRelayDurationSpec, error) {
+	if len(spec.AllowedSeconds) > 32 {
+		return VideoRelayDurationSpec{}, fmt.Errorf("allowed_seconds supports at most 32 values")
+	}
 	spec.AllowedSeconds = slices.Clone(spec.AllowedSeconds)
 	for _, seconds := range spec.AllowedSeconds {
 		if seconds < 1 || seconds > math.MaxInt32 {
@@ -111,6 +114,9 @@ func (spec VideoRelayDurationSpec) Allows(seconds int) bool {
 func NormalizeVideoRelayModelsBySeconds(raw map[string]string, spec VideoRelayDurationSpec) (map[string]string, error) {
 	if raw == nil {
 		return nil, nil
+	}
+	if len(raw) > 32 {
+		return nil, fmt.Errorf("models_by_seconds supports at most 32 entries")
 	}
 	result := make(map[string]string, len(raw))
 	for key, model := range raw {
@@ -162,6 +168,12 @@ type VideoRelayPriceRule struct {
 func NormalizeVideoRelayPriceRules(raw []VideoRelayPriceRule, isCost bool) ([]VideoRelayPriceRule, error) {
 	if raw == nil {
 		return nil, nil
+	}
+	if len(raw) > 64 {
+		if isCost {
+			return nil, fmt.Errorf("cost_rules supports at most 64 rows")
+		}
+		return nil, fmt.Errorf("video_rules supports at most 64 rows")
 	}
 	if len(raw) == 0 && !isCost {
 		return nil, fmt.Errorf("add at least one video selling price rule")

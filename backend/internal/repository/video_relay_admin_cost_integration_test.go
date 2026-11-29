@@ -73,7 +73,7 @@ func TestVideoRelayRepoVideoTaskListUsesOnlyNecessaryAdminChecks(t *testing.T) {
 	pass := func(c *gin.Context) { c.Next() }
 	list := &videoRelayAdminListProbe{VideoRelayRepository: repo}
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{
-		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(list)},
+		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(list, nil)},
 	}, auth, middleware.AuditLogMiddleware(pass), middleware.StepUpAuthMiddleware(pass), settings, middleware.NewPanelRateLimiter(redisClient, settings))
 	request := func(path, token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -134,3 +134,35 @@ func TestVideoRelayRepoVideoTaskListUsesOnlyNecessaryAdminChecks(t *testing.T) {
 	require.Equal(t, reads, list.reads, "a revoked token must not reach the video list query")
 	assertVideoRelayFunds(t, integrationDB, task, 5, 5, 0)
 }
+
+func TestVideoRelayAdminProfitUsesExactStoredDecimalDifference(t *testing.T) {
+	ctx := context.Background()
+	task := newVideoRelayTask(t, 10, 1)
+	repo := NewVideoRelayRepository(integrationDB)
+	require.NoError(t, repo.Reserve(ctx, &task))
+	// Isolate the list projection with exact NUMERIC fixtures. Passing both
+	// large inputs through float64 before writing would erase the regression.
+	for _, tc := range []struct {
+		name, hold, billing, status string
+		upstream                    any
+		profit                      *float64
+	}{
+		{"near positive", "999999999.00000100", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "999999999.00000000", ptrVideoRelayProfit(0.00000100)},
+		{"near negative", "999999999.00000000", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "999999999.00000100", ptrVideoRelayProfit(-0.00000100)},
+		{"explicit zero", "999999999.00000000", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "999999999.00000000", ptrVideoRelayProfit(0)},
+		{"unknown", "999999999.00000100", service.VideoRelayCharged, service.VideoRelayStatusCompleted, nil, nil},
+		{"refunded", "999999999.00000100", service.VideoRelayRefunded, service.VideoRelayStatusFailed, "999999999.00000000", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET hold_amount=$1::numeric,upstream_cost=$2::numeric,billing_state=$3,status=$4,settled_at=NOW() WHERE task_id=$5", tc.hold, tc.upstream, tc.billing, tc.status, task.TaskID)
+			require.NoError(t, err)
+			rows, total, err := repo.ListAdmin(ctx, service.VideoRelayAdminFilter{TaskID: task.TaskID}, 0, 20)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, total)
+			require.Len(t, rows, 1)
+			require.Equal(t, tc.profit, rows[0].Profit)
+		})
+	}
+}
+
+func ptrVideoRelayProfit(v float64) *float64 { return &v }

@@ -23,6 +23,8 @@ export default {
       seconds: 'Duration',
       resolution: 'Resolution',
       hold_amount: 'Originally frozen',
+      upstream_cost: 'Estimated cost',
+      profit: 'Estimated profit',
       status: 'Status',
       billing_state: 'Billing',
       failure_reason: 'Reason',

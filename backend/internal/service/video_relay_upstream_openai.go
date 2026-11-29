@@ -72,9 +72,9 @@ func ParseVideoRelayRequest(contentType string, body []byte) (VideoRelayRequest,
 				return result, invalidVideoRelayRequest("Provide seconds as a positive whole number. 秒数必须是正整数。")
 			}
 		case "resolution":
-			resolution, ok := LookupVideoBillingResolution(videoRelayString(value))
+			resolution, ok := NormalizeVideoRelayResolution(videoRelayString(value))
 			if !ok {
-				return result, invalidVideoRelayRequest("Choose 480p, 720p, or 1080p for resolution. 分辨率请选择 480p、720p 或 1080p。")
+				return result, invalidVideoRelayRequest("Use a resolution such as 720p or 1080p. 分辨率格式有误，请填写 720p、1080p 这样的档位。")
 			}
 			result.Resolution = resolution
 		case "aspect_ratio":

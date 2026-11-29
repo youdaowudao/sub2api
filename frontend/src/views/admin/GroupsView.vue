@@ -2,6 +2,7 @@
   <AppLayout>
     <TablePageLayout>
       <template #filters>
+        <VideoPriceWarnings :warnings="videoPriceWarnings" :replayed="videoPriceReplayed" :total="videoPriceWarningTotal" :truncated="videoPriceTruncated" @close="clearVideoPriceWarnings" />
         <div
           class="flex flex-col justify-between gap-4 lg:flex-row lg:items-start"
         >
@@ -386,7 +387,7 @@
           <template #cell-actions="{ row }">
             <div class="flex items-center gap-1">
               <button
-                @click="handleEdit(row)"
+                @click="handleEdit(row)" data-testid="group-edit"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
               >
                 <Icon name="edit" size="sm" />
@@ -1467,7 +1468,7 @@
             <span><span class="block text-sm text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelPricing.longContext") }}</span><span class="block text-xs text-gray-500">{{ t("admin.groups.modelPricing.longContextHint") }}</span></span>
           </label>
           <div class="mt-3 space-y-2">
-            <PricingEntryCard v-for="(entry, index) in createForm.model_pricing" :key="index" :entry="entry" :platform="createForm.platform" hide-token-intervals customer-video-pricing @update="createForm.model_pricing[index] = $event" @remove="createForm.model_pricing.splice(index, 1)" />
+            <PricingEntryCard v-for="(entry, index) in createForm.model_pricing" :key="index" :entry="entry" :platform="createForm.platform" hide-token-intervals customer-video-pricing enable-video-rules @update="createForm.model_pricing[index] = $event" @remove="createForm.model_pricing.splice(index, 1)" />
           </div>
         </div>
 
@@ -3097,7 +3098,7 @@
             <span><span class="block text-sm text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelPricing.longContext") }}</span><span class="block text-xs text-gray-500">{{ t("admin.groups.modelPricing.longContextHint") }}</span></span>
           </label>
           <div class="mt-3 space-y-2">
-            <PricingEntryCard v-for="(entry, index) in editForm.model_pricing" :key="index" :entry="entry" :platform="editForm.platform" hide-token-intervals customer-video-pricing @update="editForm.model_pricing[index] = $event" @remove="editForm.model_pricing.splice(index, 1)" />
+            <PricingEntryCard v-for="(entry, index) in editForm.model_pricing" :key="index" :entry="entry" :platform="editForm.platform" hide-token-intervals customer-video-pricing enable-video-rules @update="editForm.model_pricing[index] = $event" @remove="editForm.model_pricing.splice(index, 1)" />
           </div>
         </div>
 
@@ -4262,6 +4263,8 @@ import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
 import { orderedMappingKeys } from "@/composables/useModelWhitelist";
+import VideoPriceWarnings from "@/components/admin/channel/VideoPriceWarnings.vue";
+import type { VideoPriceSaveResult, VideoRelayPriceWarning } from "@/types/videoRelay";
 import PricingEntryCard from "@/components/admin/channel/PricingEntryCard.vue";
 import type { PricingFormEntry } from "@/components/admin/channel/types";
 import {
@@ -4378,6 +4381,7 @@ const groupPricingFromAPI = (
     image_input_price: perTokenToMTok(entry.image_input_price),
     image_output_price: perTokenToMTok(entry.image_output_price),
     per_request_price: entry.per_request_price,
+    ...(entry.video_rules!=null?{video_rules:entry.video_rules.map(rule=>({...rule}))}:{}),
     intervals: apiIntervalsToForm(entry.intervals || []),
     time_pricing: createDefaultTimePricingForm(),
   }));
@@ -4403,9 +4407,10 @@ const groupPricingToAPI = (
       ),
       image_input_price: mTokToPerToken(entry.image_input_price),
       image_output_price: mTokToPerToken(entry.image_output_price),
-      per_request_price: toNullableNumber(entry.per_request_price),
+      per_request_price: entry.video_rules!=null ? null : toNullableNumber(entry.per_request_price),
+      ...(entry.video_rules!=null?{video_rules:entry.video_rules.map(rule=>({...rule, price:toNullableNumber(rule.price)}))}:{}),
       intervals:
-        entry.billing_mode === "token"
+        entry.billing_mode === "token" || entry.video_rules!=null
           ? []
           : formIntervalsToAPI(entry.intervals || []),
       time_pricing: null,
@@ -4414,6 +4419,18 @@ const groupPricingToAPI = (
 const { t } = useI18n();
 const appStore = useAppStore();
 const authStore = useAuthStore();
+const videoPriceWarnings=ref<VideoRelayPriceWarning[]>([])
+const videoPriceReplayed=ref(false)
+const videoPriceWarningTotal=ref(0)
+const videoPriceTruncated=ref(false)
+function keepVideoPriceWarnings(result?:VideoPriceSaveResult){
+  if(authStore.isSimpleMode)return
+  videoPriceWarningTotal.value+=result?.video_price_warning_total??result?.video_price_warnings?.length??0
+  if(result?.video_price_warning_truncated)videoPriceTruncated.value=true
+  if(result?.video_price_warnings?.length)videoPriceWarnings.value.push(...result.video_price_warnings)
+  if(result?.video_price_replayed)videoPriceReplayed.value=true
+}
+function clearVideoPriceWarnings(){videoPriceWarnings.value=[];videoPriceReplayed.value=false;videoPriceWarningTotal.value=0;videoPriceTruncated.value=false}
 const onboardingStore = useOnboardingStore();
 
 const ALWAYS_VISIBLE_COLUMNS = new Set(["name", "actions"]);
@@ -6235,7 +6252,7 @@ const handleCreateGroup = async () => {
           display_category: createForm.display_category,
         }
       : requestData;
-    await adminAPI.groups.create(payload);
+    keepVideoPriceWarnings(await adminAPI.groups.create(payload));
     markFormCandidatesStale();
     appStore.showSuccess(t("admin.groups.groupCreated"));
     closeCreateModal();
@@ -6610,7 +6627,7 @@ const handleUpdateGroup = async () => {
           display_category: editForm.display_category,
         }
       : payload;
-    await adminAPI.groups.update(editingGroup.value.id, requestData);
+    keepVideoPriceWarnings(await adminAPI.groups.update(editingGroup.value.id, requestData));
     markFormCandidatesStale();
     appStore.showSuccess(t("admin.groups.groupUpdated"));
     closeEditModal();
@@ -6665,6 +6682,7 @@ const handleDuplicate = async (group: AdminGroup) => {
   duplicatingGroupIds.add(group.id);
   try {
     const duplicate = await adminAPI.groups.duplicate(group.id);
+    keepVideoPriceWarnings(duplicate);
     markFormCandidatesStale();
     appStore.showSuccess(
       t("admin.groups.duplicateSuccess", { name: duplicate.name }),

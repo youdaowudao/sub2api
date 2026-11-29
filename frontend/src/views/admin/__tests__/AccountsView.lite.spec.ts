@@ -838,7 +838,7 @@ describe('admin AccountsView lite account list', () => {
     expect(editButton).toBeTruthy()
     await editButton!.trigger('click')
     await flushPromises()
-    expect(getById).toHaveBeenCalledWith(42)
+    expect(getById).toHaveBeenCalledWith(42, true)
     expect(wrapper.get('[data-test="edit-account"]').text()).toBe('compact row')
 
     const menu = wrapper.findComponent(AccountActionMenu)

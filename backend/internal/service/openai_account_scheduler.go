@@ -1770,9 +1770,16 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatible(ctx context.C
 // request, and when it cannot, names the veto point. The reason feeds
 // openAISelectionFilterStats so that "no available accounts" errors state why
 // each candidate was dropped instead of failing silently (#4599).
-func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx context.Context, account *Account, req OpenAIAccountScheduleRequest) (bool, string) {
+func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx context.Context, account *Account, req OpenAIAccountScheduleRequest) (compatible bool, reason string) {
 	if account == nil {
 		return false, "account_nil"
+	}
+	if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+		defer func() {
+			if !compatible && reason != "video_price_missing" {
+				videoRelayForgetCandidate(ctx, account.ID, false)
+			}
+		}()
 	}
 	if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount {
 		if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !explicitModelMappingClaims(*account, publicModel) {
@@ -1821,8 +1828,10 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if !accountSupportsOpenAICapabilities(account, req.RequiredCapability, req.RequiredImageCapability) {
 		return false, "capability_mismatch"
 	}
-	if req.RequiredCapability == OpenAIEndpointCapabilityVideos && videoRelaySpecsMismatch(ctx, account) {
-		return false, "video_specs_mismatch"
+	if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+		if reason := videoRelayCandidateRejection(ctx, account); reason != "" {
+			return false, reason
+		}
 	}
 	if vetoed, reason := openAIImageSizeVetoReason(ctx, account); vetoed {
 		return false, reason

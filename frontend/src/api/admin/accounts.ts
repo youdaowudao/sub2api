@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from '../client'
+import { withVideoPriceReplay, type VideoPriceSaveResult } from '@/types/videoRelay'
 import type { OpenAIReferralRefreshResult, OpenAIReferralSendResult } from '@/types/openaiReferrals'
 import type {
   Account,
@@ -58,6 +59,7 @@ export async function list(
     privacy_mode?: string
     lite?: string
     include_scheduler_score?: string
+    include_video_pricing_comparison?: string
     sort_by?: string
     sort_order?: 'asc' | 'desc'
     start_date?: string
@@ -137,6 +139,7 @@ export async function listWithEtag(
     privacy_mode?: string
     lite?: string
     include_scheduler_score?: string
+    include_video_pricing_comparison?: string
     sort_by?: string
     sort_order?: 'asc' | 'desc'
     start_date?: string
@@ -184,8 +187,10 @@ export async function listWithEtag(
  * @param id - Account ID
  * @returns Account details
  */
-export async function getById(id: number): Promise<Account> {
-  const { data } = await apiClient.get<Account>(`/admin/accounts/${id}`)
+export async function getById(id: number, includeVideoPricingComparison = false): Promise<Account> {
+  const { data } = includeVideoPricingComparison
+    ? await apiClient.get<Account>(`/admin/accounts/${id}`, {params:{include_video_pricing_comparison:true}})
+    : await apiClient.get<Account>(`/admin/accounts/${id}`)
   return data
 }
 
@@ -195,8 +200,8 @@ export async function getById(id: number): Promise<Account> {
  * @returns Created account
  */
 export async function create(accountData: CreateAccountRequest): Promise<Account> {
-  const { data } = await apiClient.post<Account>('/admin/accounts', accountData)
-  return data
+  const { data, headers } = await apiClient.post<Account>('/admin/accounts', accountData)
+  return data.credentials?.openai_videos ? withVideoPriceReplay(data, headers) : data
 }
 
 /**
@@ -235,12 +240,12 @@ export async function duplicate(id: number): Promise<Account> {
   }
   duplicateOperationKeys.set(id, idempotencyKey)
   storeDuplicateOperationKey(id, idempotencyKey)
-  const { data } = await apiClient.post<Account>(`/admin/accounts/${id}/duplicate`, undefined, {
+  const { data, headers } = await apiClient.post<Account>(`/admin/accounts/${id}/duplicate`, undefined, {
     headers: { 'Idempotency-Key': idempotencyKey }
   })
   duplicateOperationKeys.delete(id)
   storeDuplicateOperationKey(id, null)
-  return data
+  return data.credentials?.openai_videos ? withVideoPriceReplay(data, headers) : data
 }
 
 /**
@@ -500,17 +505,17 @@ export async function exchangeCode(
  * @param accounts - Array of account data
  * @returns Results of batch creation
  */
-export async function batchCreate(accounts: CreateAccountRequest[]): Promise<{
+export async function batchCreate(accounts: CreateAccountRequest[]): Promise<VideoPriceSaveResult & {
   success: number
   failed: number
   results: Array<{ success: boolean; account?: Account; error?: string }>
 }> {
-  const { data } = await apiClient.post<{
+  const { data, headers } = await apiClient.post<VideoPriceSaveResult & {
     success: number
     failed: number
     results: Array<{ success: boolean; account?: Account; error?: string }>
   }>('/admin/accounts/batch', { accounts })
-  return data
+  return accounts.some(a=>a.credentials?.openai_videos) ? withVideoPriceReplay(data,headers) : data
 }
 
 /**
@@ -544,7 +549,7 @@ export async function batchUpdateCredentials(request: {
 export async function bulkUpdate(
   accountIdsOrPayload: number[] | Record<string, unknown>,
   updates?: Record<string, unknown>
-): Promise<{
+): Promise<VideoPriceSaveResult & {
   success: number
   failed: number
   success_ids?: number[]
@@ -558,7 +563,7 @@ export async function bulkUpdate(
         ...(updates ?? {})
       }
     : accountIdsOrPayload
-  const { data } = await apiClient.post<{
+  const { data } = await apiClient.post<VideoPriceSaveResult & {
     success: number
     failed: number
     success_ids?: number[]

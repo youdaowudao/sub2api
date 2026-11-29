@@ -650,6 +650,11 @@ export interface Group {
 }
 
 export interface AdminGroup extends Group {
+  video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup
+  video_price_warnings?: import("@/types/videoRelay").VideoRelayPriceWarning[]
+  video_price_warning_total?: number
+  video_price_warning_truncated?: boolean
+  video_price_replayed?: boolean
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n
   force_openai_fast: boolean
@@ -1286,6 +1291,11 @@ export interface GrokModelDiagnostics {
 }
 
 export interface Account {
+  video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup[]
+  video_price_warnings?: import("@/types/videoRelay").VideoRelayPriceWarning[]
+  video_price_warning_total?: number
+  video_price_warning_truncated?: boolean
+  video_price_replayed?: boolean
   id: number
   name: string
   notes?: string | null

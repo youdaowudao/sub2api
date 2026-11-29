@@ -1560,6 +1560,7 @@
 import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import type { VideoPriceSaveResult } from '@/types/videoRelay'
 import { adminAPI } from '@/api/admin'
 import type {
   Proxy as ProxyConfig,
@@ -1626,7 +1627,7 @@ interface Props {
 const props = defineProps<Props>()
 const emit = defineEmits<{
   close: []
-  updated: []
+  updated: [result?: VideoPriceSaveResult]
 }>()
 
 const { t } = useI18n()
@@ -2430,7 +2431,7 @@ const submitBulkUpdate = async (baseUpdates: Record<string, unknown>) => {
 
     if (success > 0) {
       pendingUpdatesForConfirm.value = null
-      emit('updated')
+      emit('updated', res)
       handleClose()
     }
   } catch (error: any) {

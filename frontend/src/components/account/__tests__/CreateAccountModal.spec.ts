@@ -80,6 +80,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 import CreateAccountModal from '../CreateAccountModal.vue'
+import OpenAIVideoSettingsField from '../OpenAIVideoSettingsField.vue'
 
 const BaseDialogStub = defineComponent({
   name: 'BaseDialog',
@@ -250,6 +251,31 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(credentials?.openai_videos).toEqual({
       resolutions: ['480p', '720p'], min_seconds: 5, max_seconds: 45, default_seconds: 5,
     })
+    wrapper.unmount()
+  })
+
+  it('uses only the current saved video mapping mode in the actual creation preview and payload', async () => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('video preview fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('video-fixture-key')
+    await wrapper.get('[data-testid="model-whitelist-selector"]').trigger('click')
+    await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
+    expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([{from:'public-glm',to:'public-glm'}])
+    await selectButtonByText(wrapper, 'admin.accounts.modelMapping')
+    await selectButtonByText(wrapper, 'admin.accounts.addMapping')
+    await wrapper.get('input[placeholder="admin.accounts.requestModel"]').setValue('public-video')
+    await wrapper.get('input[placeholder="admin.accounts.actualModel"]').setValue('base-video')
+    expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([{from:'public-video',to:'base-video'}])
+    await wrapper.get('[data-testid="create-openai-passthrough-toggle"]').trigger('click')
+    expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([])
+    await wrapper.get('[data-testid="create-openai-passthrough-toggle"]').trigger('click')
+    expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([{from:'public-video',to:'base-video'}])
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0]?.[0]?.credentials.model_mapping).toEqual({'public-video':'base-video'})
     wrapper.unmount()
   })
 

@@ -21,6 +21,8 @@ export interface VideoTask {
   seconds: number
   resolution: string
   hold_amount: number
+  upstream_cost?: number | null
+  profit?: number | null
   status: VideoTaskStatus
   billing_state: VideoTaskBillingState
   failure_reason: VideoTaskFailureReason

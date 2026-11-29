@@ -429,6 +429,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if err != nil {
 		return nil, err
 	}
+	if state := VideoRelayComparisonFromContext(ctx); state != nil {
+		state.CollectGroupAccounts = HasVideoRelayGroupPrice(platform, modelPricing)
+	}
 	maxReasoningEffort, err := normalizeMaxReasoningEffortForPlatform(platform, input.MaxReasoningEffort)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadRequest, "INVALID_MAX_REASONING_EFFORT", "%v", err)
@@ -696,6 +699,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		group.AccountCount = int64(len(accountIDsToCopy))
 	}
 
+	if state := VideoRelayComparisonFromContext(ctx); state != nil && len(input.CopyAccountsFromGroupIDs) > 0 {
+		state.Groups[group.ID] = VideoRelayQuoteFromGroup(group, nil)
+		state.RecordGroup(group, accountIDsToCopy, true)
+	}
 	return group, nil
 }
 
@@ -799,6 +806,11 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			return nil, err
 		}
 	}
+	if state := VideoRelayComparisonFromContext(ctx); state != nil {
+		state.GroupPricingUpdate = input.ModelPricing
+		state.GroupPlatformUpdate = input.Platform
+		state.GroupTargetID = id
+	}
 	group, err := s.groupRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -814,6 +826,11 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 
 	// 渠道缓存里存了 groupID → platform 的映射，改了平台要让它失效（见函数末尾）
+	state := VideoRelayComparisonFromContext(ctx)
+	previousVideoQuote := ""
+	if state != nil {
+		previousVideoQuote = videoRelayGroupQuoteSignature(group)
+	}
 	previousPlatform := group.Platform
 
 	if input.Name != "" {
@@ -855,6 +872,12 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.ModelPricing != nil {
 		modelPricing, normalizeErr := normalizeGroupModelPricing(group.Platform, *input.ModelPricing)
+		if normalizeErr != nil {
+			return nil, normalizeErr
+		}
+		group.ModelPricing = modelPricing
+	} else if input.Platform != "" && groupHasVideoRules(group.ModelPricing) {
+		modelPricing, normalizeErr := normalizeGroupModelPricing(group.Platform, group.ModelPricing)
 		if normalizeErr != nil {
 			return nil, normalizeErr
 		}
@@ -1206,12 +1229,33 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 				return nil, fmt.Errorf("failed to bind accounts to group: %w", err)
 			}
 		}
+		if state != nil {
+			state.RecordGroup(group, accountIDsToCopy, true)
+		}
 	}
 
+	if state != nil && len(input.CopyAccountsFromGroupIDs) == 0 && previousVideoQuote != videoRelayGroupQuoteSignature(group) {
+		state.RecordGroup(group, nil, false)
+	}
 	return group, nil
 }
 
+func groupHasVideoRules(pricing []ChannelModelPricing) bool {
+	for _, card := range pricing {
+		if card.VideoRules != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) ([]ChannelModelPricing, error) {
+	// Check every submitted raw rule count before cloning any price card.
+	for i := range pricing {
+		if len(pricing[i].VideoRules) > 64 {
+			return nil, infraerrors.BadRequest("INVALID_VIDEO_RULES", "video_rules supports at most 64 rows")
+		}
+	}
 	out := make([]ChannelModelPricing, len(pricing))
 	for i := range pricing {
 		out[i] = pricing[i].Clone()
@@ -1226,6 +1270,17 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 		if strings.TrimSpace(out[i].Platform) == "" {
 			out[i].Platform = platform
 		}
+		if out[i].VideoRules != nil {
+			if platform != PlatformOpenAI || out[i].Platform != PlatformOpenAI || out[i].BillingMode != BillingModeVideo ||
+				out[i].PerRequestPrice != nil || len(out[i].Intervals) != 0 {
+				return nil, infraerrors.BadRequest("INVALID_VIDEO_RULES", "video rules require OpenAI group video pricing and cannot be combined with old prices")
+			}
+			rules, err := NormalizeVideoRelayPriceRules(out[i].VideoRules, false)
+			if err != nil {
+				return nil, infraerrors.BadRequest("INVALID_VIDEO_RULES", err.Error())
+			}
+			out[i].VideoRules = rules
+		}
 		for j := range out[i].Models {
 			out[i].Models[j] = strings.TrimSpace(out[i].Models[j])
 		}
@@ -1233,7 +1288,7 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 			return nil, infraerrors.New(http.StatusBadRequest, "GROUP_MODEL_PRICING_MODELS_REQUIRED", "group model pricing entry requires at least one model")
 		}
 	}
-	if err := validatePricingEntries(out); err != nil {
+	if err := validateGroupPricingEntries(out); err != nil {
 		return nil, err
 	}
 	return out, nil

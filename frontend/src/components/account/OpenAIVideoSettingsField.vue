@@ -1,9 +1,45 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { OPENAI_VIDEO_MAX_SECONDS, OPENAI_VIDEO_RESOLUTIONS, type OpenAIVideoSettings } from './openAIVideoSettings'
+import VideoRelayAdvancedSettings from './VideoRelayAdvancedSettings.vue'
+import VideoRelayOverrideEditor from './VideoRelayOverrideEditor.vue'
+import VideoRelayQuoteRows from './VideoRelayQuoteRows.vue'
+import type { VideoRelayQuoteGroup } from '@/types/videoRelay'
+import { OPENAI_VIDEO_MAX_SECONDS, OPENAI_VIDEO_RESOLUTIONS, normalizeVideoResolution, type OpenAIVideoSettings } from './openAIVideoSettings'
 
 const settings = defineModel<OpenAIVideoSettings>({ required: true })
 const { t } = useI18n()
+const props=withDefaults(defineProps<{
+  advanced?:boolean
+  mappings?:Array<{from:string;to:string}>
+  allowedModels?:string[]
+  quoteGroups?:VideoRelayQuoteGroup[]
+  unrestrictedModels?:boolean
+}>(),{advanced:true,mappings:()=>[],allowedModels:()=>[],quoteGroups:()=>[]})
+const customModel=ref('')
+const names=computed(()=>[...new Set([
+  ...props.mappings.map(m=>m.to.trim()).filter(Boolean),...props.allowedModels,
+  ...Object.keys(settings.value.model_overrides??{})
+])])
+const resolutionOptions=computed(()=>[...new Set([...OPENAI_VIDEO_RESOLUTIONS,...settings.value.resolutions])])
+function addResolution(event: Event) {
+  const input=event.target as HTMLInputElement
+  if(!input.value.trim())return
+  const resolution=normalizeVideoResolution(input.value)
+  input.setCustomValidity(resolution?'':t('admin.videoRelay.invalidResolution'))
+  if(resolution){settings.value.resolutions=[...new Set([...settings.value.resolutions,resolution])].sort((a,b)=>parseInt(a)-parseInt(b));input.value=''}
+}
+function enableOverride(model:string){
+  if(!settings.value.model_overrides)settings.value.model_overrides={}
+  if(!settings.value.model_overrides[model] && Object.keys(settings.value.model_overrides).length < 500)settings.value.model_overrides[model]={}
+}
+function removeOverride(model:string){
+  if(settings.value.model_overrides)delete settings.value.model_overrides[model]
+}
+function addModel(){
+  const value=customModel.value.trim()
+  if(value && [...value].length<=100){enableOverride(value);customModel.value=''}
+}
 const secondsFields = [
   { field: 'min_seconds', name: 'min', label: 'admin.accounts.openai.videoMinSeconds' },
   { field: 'default_seconds', name: 'default', label: 'admin.accounts.openai.videoDefaultSeconds' },
@@ -12,12 +48,12 @@ const secondsFields = [
 </script>
 
 <template>
-  <div class="space-y-3">
+  <div class="space-y-3" data-testid="video-settings-specification">
     <fieldset>
       <legend class="input-label mb-2">{{ t('admin.accounts.openai.videoResolutions') }}</legend>
       <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <label
-          v-for="resolution in OPENAI_VIDEO_RESOLUTIONS"
+          v-for="resolution in resolutionOptions"
           :key="resolution"
           class="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-dark-600"
         >
@@ -32,6 +68,9 @@ const secondsFields = [
           <span class="text-gray-700 dark:text-gray-200">{{ resolution }}</span>
         </label>
       </div>
+    <label v-if="advanced" class="mt-2 block text-xs">{{ t('admin.videoRelay.addResolution') }}
+        <input class="input mt-1" placeholder="1440p / 4k" @change="addResolution" />
+      </label>
     </fieldset>
     <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
       <label v-for="item in secondsFields" :key="item.field" class="block">
@@ -48,6 +87,31 @@ const secondsFields = [
         />
       </label>
     </div>
+    <template v-if="advanced">
+      <VideoRelayAdvancedSettings :model-value="settings" />
+      <VideoRelayQuoteRows :groups="quoteGroups" :mappings="mappings"  :allowed-models="allowedModels" :unrestricted-models="unrestrictedModels" :models-by-seconds="settings.models_by_seconds" :excluded-bases="Object.keys(settings.model_overrides??{})" />
+      <section class="space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600">
+        <h4 class="font-medium">{{ t('admin.videoRelay.overrides') }}</h4>
+        <p class="text-xs text-gray-500">{{ t('admin.videoRelay.overrideHelp') }} · {{ t('admin.videoRelay.limit500') }}</p>
+        <div v-for="model in names" :key="model" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="min-w-0 break-all text-sm font-medium">{{ model }}</span>
+            <button type="button" class="btn btn-secondary text-xs" @click="settings.model_overrides?.[model] ? removeOverride(model) : enableOverride(model)">
+              {{ t(settings.model_overrides?.[model]?'admin.videoRelay.removeOverride':'admin.videoRelay.addOverride') }}
+            </button>
+          </div>
+          <template v-if="settings.model_overrides?.[model]">
+            <VideoRelayOverrideEditor :model-value="settings.model_overrides![model]!" :defaults="settings" />
+            <VideoRelayQuoteRows :groups="quoteGroups" :mappings="mappings"  :allowed-models="allowedModels" :unrestricted-models="unrestrictedModels" :models-by-seconds="settings.model_overrides?.[model]?.models_by_seconds ?? settings.models_by_seconds" :base="model" />
+          </template>
+          <p v-else class="text-xs text-gray-500">{{ t('admin.videoRelay.inherit') }}</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input v-model="customModel" class="input min-w-0 flex-1" maxlength="100" :placeholder="t('admin.videoRelay.modelName')" />
+          <button type="button" class="btn btn-secondary" :disabled="!customModel.trim()" @click="addModel">{{ t('admin.videoRelay.addOverride') }}</button>
+        </div>
+      </section>
+    </template>
     <div
       class="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
       data-testid="openai-video-requirements"

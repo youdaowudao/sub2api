@@ -205,7 +205,7 @@ func refundDeletedVideoRelayUser(ctx context.Context, tx *sql.Tx, task *service.
 
 const videoRelayAdminProjectionSQL = `
 	WITH projected AS (
-		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,
+		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,upstream_cost,
 			CASE
 				WHEN billing_state='charged' THEN 'completed'
 				WHEN billing_state='refunded' THEN 'failed'
@@ -228,7 +228,9 @@ const videoRelayAdminFilterSQL = ` WHERE ($3='' OR p.display_status=$3) AND (NOT
 func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.VideoRelayAdminFilter, offset, limit int) ([]service.VideoRelayAdminRow, int64, error) {
 	args := []any{filter.UserID, filter.TaskID, filter.Status, filter.RiskOnly}
 	rows, err := r.db.QueryContext(ctx, videoRelayAdminProjectionSQL+`
-		SELECT p.*,COALESCE(u.email,''),COALESCE(u.username,''),COALESCE(a.name,''),
+		SELECT p.*,CASE WHEN p.billing_state='charged' AND p.upstream_cost IS NOT NULL
+			THEN p.hold_amount-p.upstream_cost ELSE NULL END,
+			COALESCE(u.email,''),COALESCE(u.username,''),COALESCE(a.name,''),
 			COALESCE(a.deleted_at IS NOT NULL,false),COALESCE(g.name,'')
 		FROM (SELECT p.* FROM projected p`+videoRelayAdminFilterSQL+`
 			ORDER BY p.created_at DESC,p.task_id DESC LIMIT $5 OFFSET $6) p
@@ -244,8 +246,8 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 	for rows.Next() {
 		var item service.VideoRelayAdminRow
 		err := rows.Scan(&item.TaskID, &item.UserID, &item.GroupID, &item.AccountID, &item.Model, &item.UpstreamModel,
-			&item.Seconds, &item.Resolution, &item.HoldAmount, &item.Status, &item.BillingState, &item.FailureReason,
-			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName)
+			&item.Seconds, &item.Resolution, &item.HoldAmount, &item.UpstreamCost, &item.Status, &item.BillingState, &item.FailureReason,
+			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &item.Profit, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName)
 		if err != nil {
 			return nil, 0, err
 		}

@@ -84,6 +84,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.modelDefaultPrice.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.videoMode.spec.ts \
+	src/components/admin/channel/__tests__/VideoRelayRules.spec.ts \
+	src/components/account/__tests__/VideoRelaySettings.spec.ts \
 	src/components/admin/channel/__tests__/IntervalRow.spec.ts \
 	src/views/admin/__tests__/VideoTasksView.spec.ts \
 	src/views/admin/__tests__/ChannelsView.mappingOrder.spec.ts \

@@ -5,6 +5,8 @@ import type { VideoTask } from '@/api/admin/videoTasks'
 import VideoTasksView from '../VideoTasksView.vue'
 
 const { list } = vi.hoisted(() => ({ list: vi.fn() }))
+const {mode}=vi.hoisted(()=>({mode:{simple:false}}))
+vi.mock('@/stores/auth',()=>({useAuthStore:()=>({get isSimpleMode(){return mode.simple}})}))
 vi.mock('@/api/admin', () => ({ adminAPI: { videoTasks: { list } } }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
@@ -49,6 +51,7 @@ function render() {
 describe('VideoTasksView', () => {
   beforeEach(() => {
     list.mockReset()
+    mode.simple=false
     localStorage.clear()
     vi.stubGlobal('matchMedia', () => ({
       matches: true,
@@ -58,6 +61,23 @@ describe('VideoTasksView', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it('distinguishes zero, negative profit and unknown; hides both columns in simple mode', async()=>{
+    list.mockResolvedValue(page([
+      {...refund, upstream_cost: 0},
+      {...refund, task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',status:'completed',billing_state:'charged',upstream_cost:3,profit:-0.5},
+      {...refund, task_id:'video_cccccccccccccccccccccccccccccccc',status:'completed',billing_state:'charged',upstream_cost:2.5,profit:0},
+    ]))
+    const view=render();await flushPromises()
+    const rows=view.findAll('tbody tr')
+    expect(rows[0].text()).toContain('$0.00000000')
+    expect(rows[0].text()).toContain('—')
+    expect(rows[1].text()).toContain('$-0.50000000')
+    expect(rows[2].text()).toContain('$0.00000000')
+    mode.simple=true;view.unmount()
+    const simple=render();await flushPromises()
+    expect(simple.text()).not.toContain('admin.videoTasks.columns.upstream_cost')
+    expect(simple.text()).not.toContain('admin.videoTasks.columns.profit')
+  })
   it('renders the original freeze and warns about provider cost only where returned by the API', async () => {
     const completed: VideoTask = {
       ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', status: 'completed',
