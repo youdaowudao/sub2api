@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -147,4 +148,85 @@ func TestScopedAdminBulkUpdateValidatesTargetsAndRedactsResults(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScopedConfigReadDoesNotGrantLegacyIdentityOrUsage(t *testing.T) {
+	p := adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.config.read", "accounts.identity.read", "accounts.usage.read"}, GroupIDs: []int64{7}, AccountTypes: []string{"apikey"}}}}
+	a := &service.Account{ID: 5, Platform: "openai", Type: "apikey", GroupIDs: []int64{7, 8}, Credentials: map[string]any{
+		"api_key": "FAKE_SECRET_MARKER", "access_token": "FAKE_TOKEN_MARKER", "base_url": "https://private.example.invalid",
+		"email": "not-visible@example.invalid", "model_mapping": map[string]any{"example": "upstream"},
+		"compact_model_mapping": map[string]any{"example": "compact"}, "openai_capabilities": []string{"videos"},
+		"openai_videos": map[string]any{"resolutions": []string{"720p"}, "min_seconds": 2, "max_seconds": 5, "default_seconds": 3},
+	}, Extra: map[string]any{"email": "not-visible@example.invalid", "codex_7d_used_percent": 42}}
+	r := gin.New()
+	h := &AccountHandler{adminService: &scopedConfigReadFixture{account: a}}
+	r.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{Policy: p}))
+		c.Next()
+	})
+	r.GET("/api/v1/admin/accounts/:id", h.ScopedAdminKeyAccounts, h.GetByID)
+	r.PUT("/api/v1/admin/accounts/:id", h.ScopedAdminKeyAccounts, h.Update)
+	read := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/accounts/5", nil))
+		return w
+	}
+	w := read()
+	require.Equal(t, 200, w.Code)
+	raw := w.Body.Bytes()
+	for _, sentinel := range []string{"FAKE_SECRET_MARKER", "FAKE_TOKEN_MARKER", "private.example.invalid", "not-visible@example.invalid", "codex_7d_used_percent", "extra"} {
+		require.NotContains(t, string(raw), sentinel)
+	}
+	require.Contains(t, string(raw), `"group_ids":[7]`)
+	require.Contains(t, string(raw), `"compact_model_mapping":{"example":"compact"}`)
+	require.Contains(t, string(raw), `"video_supported":true`)
+	a.Credentials["openai_videos"] = map[string]any{"cost_rules": map[string]any{"secret": "FAKE_SECRET_MARKER"}}
+	w = read()
+	require.Equal(t, 409, w.Code)
+	require.NotContains(t, w.Body.String(), "FAKE_SECRET_MARKER")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("PUT", "/api/v1/admin/accounts/5", strings.NewReader(`{"video_settings_patch":{"overrides":{}}}`)))
+	require.Equal(t, 400, w.Code)
+	require.Contains(t, w.Body.String(), "当前版本不支持")
+}
+
+type scopedConfigReadFixture struct {
+	service.AdminService
+	account *service.Account
+}
+
+func (f *scopedConfigReadFixture) GetAccount(context.Context, int64) (*service.Account, error) {
+	return f.account, nil
+}
+func (f *scopedConfigReadFixture) ScopedAdminList(context.Context, pagination.PaginationParams, string, string, string, string, int64) ([]service.Account, int64, error) {
+	return []service.Account{*f.account}, 1, nil
+}
+func (f *scopedConfigReadFixture) ScopedAdminWrite(context.Context, int64, string, map[string]json.RawMessage, func(context.Context, *service.Account) (*service.Account, error)) (*service.Account, error) {
+	return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_CONFIG_INVALID", "safe")
+}
+
+type scopedMappingTokenCacheSpy struct{ ids []int64 }
+
+func (s *scopedMappingTokenCacheSpy) InvalidateToken(_ context.Context, a *service.Account) error {
+	s.ids = append(s.ids, a.ID)
+	return nil
+}
+
+func TestScopedNewMappingUsesExistingTokenInvalidationAfterSuccess(t *testing.T) {
+	svc := &scopedBulkAccountService{}
+	cache := &scopedMappingTokenCacheSpy{}
+	h := &AccountHandler{adminService: svc, tokenCacheInvalidator: cache}
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		p := adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.model_config.write"}, AllGroups: true, AccountTypes: []string{"oauth"}}}}
+		c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{Policy: p}))
+		c.Next()
+	})
+	r.PUT("/api/v1/admin/accounts/:id", h.ScopedAdminKeyAccounts, h.Update)
+	for _, tc := range []struct{ id, code string }{{"1", "200"}, {"2", "404"}} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("PUT", "/api/v1/admin/accounts/"+tc.id, strings.NewReader(`{"compact_model_mapping_patch":{"upsert":{"example":"target"}}}`)))
+		require.Equal(t, tc.code, fmt.Sprint(w.Code))
+	}
+	require.Equal(t, []int64{1}, cache.ids)
 }

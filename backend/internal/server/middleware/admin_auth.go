@@ -260,9 +260,15 @@ func authenticateScopedAdminRequest(c *gin.Context, key string, settings *servic
 		recordAdminKeyRequest(c, audit, nil)
 		return
 	}
+	configAudit := &service.ScopedConfigAudit{}
+	c.Set("scoped_config_audit", configAudit)
+	c.Request = c.Request.WithContext(service.WithScopedConfigAudit(c.Request.Context(), configAudit))
 	item, err := settings.AuthenticateScopedAdminKey(c.Request.Context(), key, SecurityClientIP(c))
 	defer func() { recordAdminKeyRequest(c, audit, item) }()
 	if err != nil {
+		if item != nil {
+			c.Set("admin_key_denial_reason", item.DenialReason)
+		}
 		AbortWithError(c, 401, "INVALID_ADMIN_KEY", "Invalid admin API key")
 		return
 	}
@@ -305,6 +311,14 @@ func recordAdminKeyRequest(c *gin.Context, audit *service.AuditLogService, item 
 			entry.Extra = map[string]any{}
 		}
 		entry.Extra["denial_reason"] = reason
+	}
+	if value, ok := c.Get("scoped_config_audit"); ok {
+		if summary, ok := value.(*service.ScopedConfigAudit); ok && (len(summary.Changes) > 0 || len(summary.FailedIDs) > 0) {
+			if entry.Extra == nil {
+				entry.Extra = map[string]any{}
+			}
+			entry.Extra["configuration_changes"] = summary
+		}
 	}
 	audit.Record(entry)
 }

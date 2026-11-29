@@ -148,3 +148,36 @@ func TestAdminFullAccessKeepsIdentityAndJWTBoundary(t *testing.T) {
 		require.Equal(t, tc.status, w.Code, w.Body.String())
 	}
 }
+
+func TestScopedAdminKeyWindowAuditOneDeniedEvent(t *testing.T) {
+	repo := &adminAuthKeyRepo{}
+	settings := service.NewSettingService(nil, nil)
+	settings.SetScopedAdminKeyRepository(repo)
+	key, item, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{Name: "window", Enabled: true, Policy: adminaccess.Policy{GlobalPermissions: []string{"users.read"}}}, 9)
+	require.NoError(t, err)
+	past := time.Now().Add(-time.Minute)
+	repo.item.EnabledUntil = &past
+	capture := &auditCaptureRepository{}
+	audit := service.NewAuditLogService(capture, nil)
+	audit.Start()
+	defer audit.Stop()
+	users := service.NewUserService(&stubUserRepo{getByID: func(context.Context, int64) (*service.User, error) {
+		t.Fatal("expired window must not load actor")
+		return nil, nil
+	}}, nil, nil, nil)
+	r := gin.New()
+	r.Use(gin.HandlerFunc(NewAdminAuthMiddleware(nil, users, settings, audit)))
+	r.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+	r.GET("/api/v1/admin/users", func(c *gin.Context) { t.Fatal("expired window must not enter handler") })
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/admin/users", nil)
+	req.Header.Set("x-api-key", key)
+	r.ServeHTTP(w, req)
+	require.Equal(t, 401, w.Code)
+	audit.Stop()
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	require.Len(t, capture.logs, 1)
+	require.Equal(t, item.ID, capture.logs[0].Extra["admin_key_id"])
+	require.Equal(t, "window_elapsed", capture.logs[0].Extra["denial_reason"])
+}

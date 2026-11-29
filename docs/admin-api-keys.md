@@ -179,3 +179,72 @@ curl 'https://example.invalid/api/v1/admin/accounts/import/codex-session' \
 ```
 
 生命周期接口位于 `/api/v1/admin/settings/admin-api-keys`：`GET` 列表及目录、`POST` 创建、`PUT /<KEY_ID>` 更新、`POST /<KEY_ID>/rotate` 轮换、`DELETE /<KEY_ID>` 永久撤销、`DELETE /<KEY_ID>/record` 删除已撤销记录。更新请求包含完整配置与策略；不要将未提交字段当作保持原值的 PATCH 语义。
+
+
+## 受限定价与模型配置
+
+在原密钥页面按需单独勾选下列权限，继续使用资源规则中的分组、平台和账户类型限制。不应给仅用于配置价格和模型的自动化工具勾选全权、凭证管理、用量、订单或财务权限。
+
+| 权限 | API（前缀 /api/v1/admin） |
+| --- | --- |
+| groups.pricing.read | GET /groups/:id |
+| groups.pricing.write | PATCH /groups/:id |
+| groups.status.write | PATCH /groups/:id 的 status |
+| accounts.config.read | GET /accounts、GET /accounts/:id |
+| accounts.model_config.write | PUT /accounts/:id 的两类映射补丁 |
+| accounts.videos.write | PUT /accounts/:id 的视频设置补丁 |
+| models.pricing.defaults.read | GET /channels/model-pricing?model=example |
+
+先用原分组列表权限定位分组 ID，再读取详情备份当前价卡（平台、完整模型集合、所有业务字段）。需要知道对外模型如何映射到账号时，可显式添加 `?include_channel_mapping=true`，只返回该授权组关联的有效渠道映射和模型限制开关；不主动探测上游。参考价用于人工或自动化工具对照，不会自动写入组价。
+
+按模型修改当前价卡：
+
+```json
+{
+  "model_pricing_patch": {
+    "upsert": [{"platform":"openai","models":["example-a"],"billing_mode":"per_request","per_request_price":0.2}],
+    "remove": [{"platform":"openai","models":["retired-example"]}]
+  }
+}
+```
+
+每个 upsert 包含目标模型集合的完整价卡；只修改共享价卡中的一个模型时，其他模型保持原价。定位使用平台标签和归一化字面模型名（通配模式不会展开）。备份恢复时提交原完整 models，并去掉价卡及 intervals 的 id、channel_id、pricing_id、created_at、updated_at；对新加的模型用 remove 删除。读取后核对。
+
+当前卡片业务字段：models、platform、billing_mode、input_price、output_price、cache_write_price、cache_write_1h_price、cache_write_12h_price、cache_read_price、image_input_price、image_output_price、per_request_price、fast_multiplier、flex_multiplier、ultrafast_multiplier、reasoning_effort_multipliers、intervals。intervals 使用原 min_tokens、max_tokens、tier_label、input/output/cache 各档价及倍率、per_request_price、sort_order。Token 价格 API 使用美元/Token（网页显示美元/百万 Token）；旧 video 模式的 per_request_price 及分辨率分档价在分组视频计费中为美元/秒。
+
+独立的 `video_model_prices_patch` 接受
+`{"upsert":{"example-video":{"720p":0.1}},"remove":["retired-video"]}`。
+upsert 替换该模型族的完整分辨率价格字典；改一个分辨率时须保留该族其他分辨率。
+
+同一个分组 PATCH 还可独立修改原收费参数：
+
+- rate_multiplier、long_context_pricing_enabled、image_count_billing、image_rate_independent、image_rate_multiplier、batch_image_discount_multiplier、batch_image_hold_multiplier。
+- video_rate_independent、video_rate_multiplier、peak_rate_enabled、peak_start、peak_end、peak_rate_multiplier。
+- image_price_1k、image_price_2k、image_price_4k、video_price_480p、video_price_720p、video_price_1080p、web_search_price_per_call、search_price_per_1k、audio_realtime_price_per_min、audio_tts_price_per_million_chars、audio_stt_price_per_hour、free_openai_fast。
+
+沿用原校验与计费单位。可空旧价用负数清除覆盖；不接受修改分组平台、利润控制、路由等其他字段。单独授权的 status 接受 active/inactive。
+
+账号详情是本站安全配置读取，不返回上游密钥、令牌或接入地址。普通及 Compact 映射支持分别增量修改：
+
+```json
+{
+  "model_mapping_patch":{"upsert":{"example-public":"example-upstream"},"remove":["retired-model"]},
+  "compact_model_mapping_patch":{"upsert":{"example-public":"example-compact"}}
+}
+```
+
+恢复时重新 upsert 改前的对应键值并 remove 新增键；不会覆盖其他映射。客户对外模型名可能先经渠道映射，再经账户映射得到上游基础名。新本地读取权限不授予 /accounts/:id/models 主动发现接口。
+
+当前 OpenAI API Key 账号的视频设置：
+
+```json
+{"video_settings_patch":{"enabled":true,"defaults":{"resolutions":["720p"],"min_seconds":2,"max_seconds":8,"default_seconds":5}}}
+```
+
+第一次转换为视频专用账号必须明确 enabled:true 并提供合法的四项默认规格，沿原界面转换语义停止普通端点。已专用账号可仅修改默认规格，enabled:false 关闭视频但保留专用设置。当前分辨率为 480p、720p、1080p。**当前阶段尚不支持 video_rules、映射顺序 order、逐模型覆盖、离散时长、上游成本等高级字段**，须等待现有视频二期配置正常进入主线再接入，不得提交这些字段。
+
+## 暂停及限时启用
+
+管理员登录后通过原密钥卡片暂停、恢复、启用 2 小时或 4 小时，不会更改密钥本身的有效期、IP 白名单和权限。到点后新认证自动拒绝，无需定时任务；已经认证的在途请求不被强行中断。
+
+PATCH /settings/admin-api-keys/:id/status 仍要求管理员 JWT 会话和原二次验证。请求体为 `{"enabled":false}`、`{"enabled":true}` 或 `{"enabled":true,"hours":2}`（也可指定 4 小时）；同时建议传入当前 item 的原样 updated_at 字符串作为 expected_updated_at。发生并发冲突先刷新。已经到绝对有效期的密钥须先修改有效期，已永久撤销的密钥不可恢复。普通权限编辑保留本次启用截止；恢复不限时使用卡片按钮。

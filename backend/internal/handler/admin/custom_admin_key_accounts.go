@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -76,6 +77,84 @@ func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy) gin.H {
 	return result
 }
 
+func scopedAdminAccountConfigDTO(a *service.Account, p adminaccess.Policy, detail bool) (gin.H, bool) {
+	resource := adminaccess.Account{ID: a.ID, Type: a.Type, Platform: a.Platform, GroupIDs: a.GroupIDs}
+	old := p.AllowsAccount("accounts.read", resource)
+	config := p.AllowsAccount("accounts.config.read", resource)
+	if !old && !config {
+		return nil, false
+	}
+	var out gin.H
+	if old {
+		out = scopedAdminAccountDTO(a, p)
+	} else {
+		out = gin.H{"id": a.ID, "name": a.Name, "platform": a.Platform, "type": a.Type, "status": a.Status, "schedulable": a.Schedulable}
+	}
+	if !config {
+		return out, true
+	}
+	groups := []int64{}
+	for _, g := range a.GroupIDs {
+		if p.AllowsGroup("accounts.config.read", resource, g) || p.AllowsGroup("accounts.read", resource, g) {
+			groups = append(groups, g)
+		}
+	}
+	out["group_ids"] = groups
+	credentials, _ := out["credentials"].(gin.H)
+	if credentials == nil {
+		credentials = gin.H{}
+	}
+	for _, key := range []string{"model_mapping", "compact_model_mapping"} {
+		if key == "compact_model_mapping" && !detail {
+			continue
+		}
+		mapping := map[string]string{}
+		switch raw := a.Credentials[key].(type) {
+		case map[string]string:
+			for src, dst := range raw {
+				mapping[src] = dst
+			}
+		case map[string]any:
+			for src, dst := range raw {
+				if v, ok := dst.(string); ok {
+					mapping[src] = v
+				} else if detail {
+					return nil, false
+				}
+			}
+		default:
+			if detail && a.Credentials[key] != nil {
+				return nil, false
+			}
+		}
+		credentials[key] = mapping
+	}
+	if detail {
+		out["rate_multiplier"] = a.BillingRateMultiplier()
+		out["openai_passthrough_model_filter"] = a.IsOpenAIPassthroughModelFilterEnabled()
+		if a.Platform == service.PlatformOpenAI && a.Type == service.AccountTypeAPIKey {
+			cfg, safe := service.ScopedVideoConfig(a)
+			if !safe {
+				return nil, false
+			}
+			credentials["openai_videos"] = cfg
+			enabled := service.ScopedVideoEnabled(a)
+			endpoints := []string{}
+			if enabled {
+				endpoints = append(endpoints, "videos")
+			}
+			credentials["openai_capabilities"] = endpoints
+			out["video_dedicated"] = a.IsOpenAIVideoRelayDedicated()
+			_, valid := a.OpenAIVideoRelaySettings()
+			out["video_settings_valid"] = valid
+			out["video_supported"] = a.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityVideos)
+			out["video_base_url_configured"] = strings.TrimSpace(a.GetCredential("base_url")) != ""
+		}
+	}
+	out["credentials"] = credentials
+	return out, true
+}
+
 // ScopedAdminKeyAccounts 在原处理器前完成独立授权和安全输出。
 func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	principal := adminaccess.RestrictedFromContext(c.Request.Context())
@@ -136,8 +215,8 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		}
 		items := make([]gin.H, 0, len(accounts))
 		for i := range accounts {
-			if principal.Policy.AllowsAccount("accounts.read", adminaccess.Account{ID: accounts[i].ID, GroupIDs: accounts[i].GroupIDs, Type: accounts[i].Type, Platform: accounts[i].Platform}) {
-				items = append(items, scopedAdminAccountDTO(&accounts[i], principal.Policy))
+			if item, ok := scopedAdminAccountConfigDTO(&accounts[i], principal.Policy, false); ok {
+				items = append(items, item)
 			}
 		}
 		response.Paginated(c, items, total, page, size)
@@ -147,7 +226,10 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 
 	if (path == base+"/:id" || path == base+"/:id/models") && c.Request.Method == "GET" {
 		a, err := h.adminService.GetAccount(ctx, id)
-		if err != nil || a == nil || !principal.Policy.AllowsAccount("accounts.read", adminaccess.Account{ID: id, GroupIDs: accountGroupIDs(a), Type: accountType(a), Platform: accountPlatform(a)}) {
+		resource := adminaccess.Account{ID: id, GroupIDs: accountGroupIDs(a), Type: accountType(a), Platform: accountPlatform(a)}
+		old := principal.Policy.AllowsAccount("accounts.read", resource)
+		config := path == base+"/:id" && principal.Policy.AllowsAccount("accounts.config.read", resource)
+		if err != nil || a == nil || (!old && !config) {
 			response.Error(c, 404, "账户不存在")
 			return
 		}
@@ -155,7 +237,12 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 			h.respondAvailableModels(c, a)
 			return
 		}
-		response.Success(c, scopedAdminAccountDTO(a, principal.Policy))
+		item, safe := scopedAdminAccountConfigDTO(a, principal.Policy, true)
+		if !safe {
+			response.Error(c, 409, "现有视频配置无法安全读取，请由管理员修正后重试")
+			return
+		}
+		response.Success(c, item)
 		return
 	}
 	if path == base+"/bulk-update" && c.Request.Method == "POST" {
@@ -174,7 +261,9 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 			return
 		}
 	case path == base+"/:id" && c.Request.Method == "PUT":
-		if c.ShouldBindJSON(&fields) != nil || len(fields) == 0 {
+		raw, err := c.GetRawData()
+		if err != nil || json.NewDecoder(bytes.NewReader(raw)).Decode(&fields) != nil || len(fields) == 0 ||
+			((fields["model_mapping_patch"] != nil || fields["compact_model_mapping_patch"] != nil || fields["video_settings_patch"] != nil) && adminaccess.DecodeStrictJSON(raw, &fields) != nil) {
 			response.Error(c, 400, "请求格式无效")
 			return
 		}
@@ -221,7 +310,7 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		scopedAdminAccountError(c, err)
 		return
 	}
-	if id > 0 && fields["credentials"] != nil {
+	if id > 0 && (fields["credentials"] != nil || fields["model_mapping_patch"] != nil || fields["compact_model_mapping_patch"] != nil || fields["video_settings_patch"] != nil) {
 		h.invalidateScopedAccountToken(ctx, a)
 	}
 	response.Success(c, gin.H{"id": a.ID, "status": a.Status})
@@ -256,12 +345,23 @@ func scopedAdminAccountErrorDetails(err error) (int, string) {
 	switch code {
 	case 400:
 		message = "请求参数无效"
+		switch infraerrors.Reason(err) {
+		case "SCOPED_ACCOUNT_CONFIG_INVALID":
+			message = "模型或视频配置无效；当前版本不支持映射顺序、高级视频规格或成本配置"
+		case "INVALID_OPENAI_VIDEO_SETTINGS":
+			message = "视频规格无效，请至少选择一种分辨率，并保证最短时长、默认时长、最长时长依次有效；本次未保存"
+		case "INVALID_OPENAI_VIDEO_ACCOUNT":
+			message = "视频端点仅适用于已配置接入地址的 OpenAI API Key 账号；本次未保存"
+		}
 	case 403:
 		message = "操作未授权"
 	case 404:
 		message = "账户不存在"
 	case 409:
 		message = "账户正在处理，请稍后重试"
+		if infraerrors.Reason(err) == "SCOPED_ACCOUNT_CONFIG_STORED" {
+			message = "现有配置包含无法安全保留的字段，请由管理员修正后重试"
+		}
 	case 502:
 		message = "上游刷新失败"
 	default:
@@ -283,6 +383,12 @@ func (h *AccountHandler) scopedAdminBulkUpdate(c *gin.Context, api service.Scope
 		return
 	}
 	delete(fields, "account_ids")
+	for _, key := range []string{"model_mapping_patch", "compact_model_mapping_patch", "video_settings_patch"} {
+		if fields[key] != nil {
+			response.BadRequest(c, "模型及视频配置补丁仅支持单个账户")
+			return
+		}
+	}
 	// 不把全站筛选条件传给原批量服务，以免绕开账户范围。
 	if _, exists := fields["filters"]; exists || len(fields) == 0 {
 		response.Error(c, 400, "受限批量更新须明确指定账户及修改字段")
@@ -304,6 +410,7 @@ func (h *AccountHandler) scopedAdminBulkUpdate(c *gin.Context, api service.Scope
 		item := service.BulkUpdateAccountResult{AccountID: id, Success: err == nil}
 		if err != nil {
 			_, item.Error = scopedAdminAccountErrorDetails(err)
+			service.RecordScopedConfigFailure(c.Request.Context(), id)
 			result.Failed++
 			result.FailedIDs = append(result.FailedIDs, id)
 		} else {
