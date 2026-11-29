@@ -498,8 +498,11 @@ try {
   await until(()=>evaluate('!!document.querySelector('+JSON.stringify(zeroRow+checkButton)+')&&!document.querySelector('+JSON.stringify(originalCompletedRow)+')'),'risk filter did not load')
   const listsBeforeZero=taskListCalls
   await click(zeroRow+checkButton)
-  await until(()=>evaluate('!document.querySelector('+JSON.stringify(zeroRow)+')&&document.body.textContent.includes("Removed from this risk filter.")'),'zero check did not remove row')
-  assert(taskListCalls===listsBeforeZero+1,'zero confirmation must perform exactly one list refresh')
+  // During the refresh the table can temporarily hide every row. Wait for
+  // the surviving risk row to render again, not just the zero row to disappear.
+  // Only then compare the exact number of list requests for this action.
+  await until(async()=>taskListCalls>=listsBeforeZero+1&&await evaluate('!!document.querySelector('+JSON.stringify(positiveRow)+')&&!document.querySelector('+JSON.stringify(zeroRow)+')&&document.body.textContent.includes("Removed from this risk filter.")'),'zero check did not finish refreshing the risk list')
+  assert(taskListCalls===listsBeforeZero+1,'zero confirmation must perform exactly one list refresh; observed '+(taskListCalls-listsBeforeZero))
   assert(positiveChecks===4&&zeroChecks===1,'filter must not trigger checks')
   await click('form input[type="checkbox"]')
   await until(()=>rowText(zeroRow+quotaSelector,'No upstream charge in the verified record'),'zero evidence did not survive refresh')

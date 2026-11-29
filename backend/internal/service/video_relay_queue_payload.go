@@ -188,9 +188,9 @@ func PrepareVideoRelayAdmission(ctx context.Context, key *APIKey, input VideoRel
 		}
 		position++
 		if position > 1 {
-			inline.WriteByte('\n')
+			_ = inline.WriteByte('\n')
 		}
-		inline.WriteString(value)
+		_, _ = inline.WriteString(value)
 		return videoRelayManifestMaterial{Position: position, Bytes: len(value)}
 	}
 	m := videoRelayManifestRequest{Prompt: input.Prompt, AspectRatio: input.AspectRatio, Videos: input.Videos, Audios: input.Audios, Summary: summary}

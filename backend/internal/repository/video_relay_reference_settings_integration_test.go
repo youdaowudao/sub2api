@@ -27,7 +27,7 @@ func TestVideoRelayReferenceAdministratorSettingsRoundTrip(t *testing.T) {
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	svc := service.NewAdminService(cfg, nil, NewAdminGroupRepository(client, integrationDB), repo, NewProxyRepository(client, integrationDB), nil,
 		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	h := admin.ProvideAccountHandler(cfg, svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := admin.ProvideAccountHandler(cfg, svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	router.PUT("/api/v1/admin/accounts/:id", h.Update)
 	router.GET("/api/v1/admin/accounts/:id", h.GetByID)

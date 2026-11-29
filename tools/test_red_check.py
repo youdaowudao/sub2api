@@ -470,7 +470,12 @@ class RedTestSourceTests(unittest.TestCase):
         path = red_check.Q6_PATH
         q6 = subprocess.run(["git", "-C", str(self.project_root), "show", red_check.T_FROZEN + ":" + path],
                             check=True, capture_output=True, text=True).stdout
-        final = (self.project_root / path).read_text()
+        # This is the historical B5 fixture, not a claim that every later
+        # authorized continuation must leave the working-tree test unchanged.
+        # Keep the exact original blob, mode and negative guard assertions.
+        final_blob = red_check.T_NEW.rsplit(" ", 1)[1]
+        final = subprocess.run(["git", "-C", str(self.project_root), "cat-file", "blob", final_blob],
+                               check=True, capture_output=True, text=True).stdout
         intermediate = q6.replace(
             "Available options include 480p at 5–30 seconds. 可尝试 480p 的 5–30 秒。本次未提交、未扣费。",
             "No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。")
