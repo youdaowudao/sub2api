@@ -92,6 +92,19 @@ func (s *AuditLogService) List(ctx context.Context, filter *AuditLogFilter) (*Au
 	return s.repo.List(ctx, filter)
 }
 
+// ListIPRelatedUsers sets the server-side usage window once for this request.
+func (s *AuditLogService) ListIPRelatedUsers(ctx context.Context, filter IPRelatedUsersFilter) (*IPRelatedUsersPage, error) {
+	if filter.Kind == "used" {
+		duration := 24 * time.Hour
+		if filter.Window == "7d" {
+			duration *= 7
+		}
+		filter.UsageEnd = time.Now().UTC()
+		filter.UsageStart = filter.UsageEnd.Add(-duration)
+	}
+	return s.repo.ListIPRelatedUsers(ctx, filter)
+}
+
 // GetByID 查询单条详情。
 func (s *AuditLogService) GetByID(ctx context.Context, id int64) (*AuditLog, error) {
 	return s.repo.GetByID(ctx, id)

@@ -48,6 +48,27 @@ func TestAdminAuthJWTValidatesTokenVersion(t *testing.T) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
+	const relatedPath = "/api/v1/admin/audit-logs/ip-related-users"
+	entered := 0
+	router.GET(relatedPath, func(c *gin.Context) { entered++; c.Status(http.StatusNoContent) })
+	t.Run("IP_investigation_requires_admin", func(t *testing.T) {
+		for _, tc := range []struct {
+			role string
+			want int
+		}{{service.RoleUser, http.StatusForbidden}, {service.RoleAdmin, http.StatusNoContent}} {
+			admin.Role = tc.role
+			token, err := authService.GenerateToken(context.Background(), admin)
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodGet, relatedPath, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, tc.want, w.Code)
+		}
+		admin.Role = service.RoleAdmin
+		require.Equal(t, 1, entered)
+	})
+
 	t.Run("token_version_mismatch_rejected", func(t *testing.T) {
 		token, err := authService.GenerateToken(context.Background(), &service.User{
 			ID:           admin.ID,

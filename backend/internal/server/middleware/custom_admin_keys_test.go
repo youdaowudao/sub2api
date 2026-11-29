@@ -50,10 +50,11 @@ func TestScopedAdminKeyAuthDefaultDenyAndCreatorStatus(t *testing.T) {
 	for _, path := range []string{"/api/v1/admin/users", "/api/v1/admin/unknown", "/api/v1/admin/settings/admin-api-keys"} {
 		r.GET(path, func(c *gin.Context) { c.Status(204) })
 	}
+	r.GET("/api/v1/admin/audit-logs/ip-related-users", func(c *gin.Context) { t.Fatal("受限 key 不应进入 IP 排查 handler") })
 	for _, tc := range []struct {
 		path   string
 		status int
-	}{{"/api/v1/admin/users", 204}, {"/api/v1/admin/unknown", 403}, {"/api/v1/admin/settings/admin-api-keys", 403}} {
+	}{{"/api/v1/admin/users", 204}, {"/api/v1/admin/unknown", 403}, {"/api/v1/admin/audit-logs/ip-related-users", 403}, {"/api/v1/admin/settings/admin-api-keys", 403}} {
 		req := httptest.NewRequest("GET", tc.path, nil)
 		req.Header.Set("x-api-key", key)
 		w := httptest.NewRecorder()
@@ -127,12 +128,14 @@ func TestAdminFullAccessKeepsIdentityAndJWTBoundary(t *testing.T) {
 	}}, nil, nil, nil)
 	r := gin.New()
 	r.Use(gin.HandlerFunc(NewAdminAuthMiddleware(nil, users, settings, nil)))
-	r.GET("/api/v1/admin/future", func(c *gin.Context) {
+	fullHandler := func(c *gin.Context) {
 		require.NotNil(t, adminaccess.FromContext(c.Request.Context()))
 		require.Nil(t, adminaccess.RestrictedFromContext(c.Request.Context()))
 		require.Equal(t, service.AuditAuthMethodAdminAPIKey, c.GetString("auth_method"))
 		c.Status(204)
-	})
+	}
+	r.GET("/api/v1/admin/future", fullHandler)
+	r.GET("/api/v1/admin/audit-logs/ip-related-users", fullHandler)
 	r.POST("/api/v1/admin/settings/admin-api-keys", func(c *gin.Context) { t.Fatal("全权key不能管理密钥") })
 	r.GET("/api/v1/admin/interactive", func(c *gin.Context) {
 		require.False(t, enforceStepUp(c, nil, nil, nil))
@@ -140,7 +143,7 @@ func TestAdminFullAccessKeepsIdentityAndJWTBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		method, path string
 		status       int
-	}{{"GET", "/api/v1/admin/future", 204}, {"POST", "/api/v1/admin/settings/admin-api-keys", 403}, {"GET", "/api/v1/admin/interactive", 403}} {
+	}{{"GET", "/api/v1/admin/future", 204}, {"GET", "/api/v1/admin/audit-logs/ip-related-users", 204}, {"POST", "/api/v1/admin/settings/admin-api-keys", 403}, {"GET", "/api/v1/admin/interactive", 403}} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req.Header.Set("x-api-key", key)

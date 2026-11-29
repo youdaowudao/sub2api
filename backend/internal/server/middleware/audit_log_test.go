@@ -89,6 +89,9 @@ func (r *auditCaptureRepository) Insert(_ context.Context, log *service.AuditLog
 func (r *auditCaptureRepository) List(context.Context, *service.AuditLogFilter) (*service.AuditLogList, error) {
 	return &service.AuditLogList{}, nil
 }
+func (r *auditCaptureRepository) ListIPRelatedUsers(context.Context, service.IPRelatedUsersFilter) (*service.IPRelatedUsersPage, error) {
+	return &service.IPRelatedUsersPage{}, nil
+}
 func (r *auditCaptureRepository) GetByID(context.Context, int64) (*service.AuditLog, error) {
 	return nil, service.ErrAuditLogNotFound
 }

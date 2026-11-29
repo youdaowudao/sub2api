@@ -15,6 +15,8 @@ const {
   listEnabledDefinitions,
   getBatchUserAttributes,
   listAuditLogs,
+  listIPRelatedUsers,
+  geoFetch,
   appendRegistrationIPBlacklist
 } = vi.hoisted(() => ({
   listUsers: vi.fn(),
@@ -27,6 +29,8 @@ const {
   listEnabledDefinitions: vi.fn(),
   getBatchUserAttributes: vi.fn(),
   listAuditLogs: vi.fn(),
+  listIPRelatedUsers: vi.fn(),
+  geoFetch: vi.fn(),
   appendRegistrationIPBlacklist: vi.fn()
 }))
 
@@ -47,7 +51,7 @@ vi.mock('@/api/admin', () => ({
       listEnabledDefinitions,
       getBatchUserAttributes
     },
-    audit: { list: listAuditLogs },
+    audit: { list: listAuditLogs, listIPRelatedUsers },
     settings: { appendRegistrationIPBlacklist }
   }
 }))
@@ -64,6 +68,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
+      locale: { value: 'zh-CN' },
       t: (key: string, params?: { count?: number }) =>
         params?.count === undefined ? key : `${key}:${params.count}`
     })
@@ -198,7 +203,18 @@ describe('admin UsersView', () => {
     listEnabledDefinitions.mockReset()
     getBatchUserAttributes.mockReset()
     listAuditLogs.mockReset()
+    listIPRelatedUsers.mockReset()
+    geoFetch.mockReset()
     appendRegistrationIPBlacklist.mockReset()
+    listIPRelatedUsers.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    geoFetch.mockImplementation(async (input: string) => {
+      const url = new URL(input)
+      const ips = url.searchParams.get('ip')?.split(',')
+      const record = (ip: string) => ({ ip, country_code: 'CN', region: 'Henan', city: 'Zhengzhou', organization: 'Fixture ISP' })
+      const ip = decodeURIComponent(url.pathname.split('/').pop() || '').replace(/\.json$/, '')
+      return { ok: true, json: async () => ips ? ips.map(record) : record(ip) }
+    })
+    vi.stubGlobal('fetch', geoFetch)
 
     listUsers.mockResolvedValue({
       items: [createAdminUser()],
@@ -214,6 +230,7 @@ describe('admin UsersView', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     vi.useRealTimers()
   })
 
@@ -231,11 +248,14 @@ describe('admin UsersView', () => {
   async function openRegistrationIPDialog(wrapper: ReturnType<typeof mountBulkDeleteView>) {
     await wrapper.get('[data-test="actions-42"] .action-menu-trigger').trigger('click')
     expect(listAuditLogs).not.toHaveBeenCalled()
-    await wrapper.get('[data-test="add-registration-ip"]').trigger('click')
+    expect(wrapper.find('[data-test="add-registration-ip"]').exists()).toBe(false)
+    expect(listIPRelatedUsers).not.toHaveBeenCalled()
+    expect(geoFetch).not.toHaveBeenCalled()
+    await wrapper.get('[data-test="actions-42"] [data-test="investigate-registration-ip"]').trigger('click')
     await flushPromises()
   }
 
-  it('only reads registration audit on explicit menu click and only adds on confirmation', async () => {
+  it('only reads registration audit on explicit investigation click and only adds on confirmation', async () => {
     listAuditLogs.mockResolvedValue({ items: [registrationLog('192.0.2.10')], pages: 1 })
     appendRegistrationIPBlacklist.mockResolvedValue({ ip: '192.0.2.10', added: true })
     const wrapper = mountBulkDeleteView()
@@ -256,6 +276,199 @@ describe('admin UsersView', () => {
     expect(showSuccess).toHaveBeenCalledWith('admin.settings.registration.ipBlacklist.addSuccess')
     expect(wrapper.find('[data-test="registration-ip-confirm"]').exists()).toBe(false)
     expect(listUsers).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  const relatedPage = (items: Array<Record<string, unknown>>, total = items.length, page = 1) => ({
+    items, total, page, page_size: 20, pages: Math.max(1, Math.ceil(total / 20))
+  })
+
+  it('automatically shows geo and related registrations, but only reads usage on demand', async () => {
+    const ip = '198.51.100.41'
+    listAuditLogs.mockResolvedValue({ items: [registrationLog(ip)], pages: 1 })
+    listIPRelatedUsers.mockImplementation(async ({ kind, window, page }) => kind === 'registered'
+      ? relatedPage([{ user_id: 42, email: 'scoped@example.com', created_at: '2026-04-17T00:00:00Z', status: 'active' }, { user_id: 77, email: 'related@example.com', created_at: '2026-04-17T00:00:00Z', status: 'disabled' }], 21, page)
+      : relatedPage([{ user_id: 99, email: window === '7d' ? 'week@example.com' : 'today@example.com', last_used_at: '2026-04-17T00:00:00Z', usage_count: 135 }], 21, page))
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    expect(listIPRelatedUsers).not.toHaveBeenCalled()
+    await openRegistrationIPDialog(wrapper)
+    expect(wrapper.get('[data-test="registration-ip-user"]').text()).toContain('42')
+    const geo = wrapper.get('[data-test="registration-ip-geo"]')
+    expect(geo.text()).toContain('CN')
+    expect(geo.text()).toContain('Henan')
+    expect(geo.text()).toContain('Fixture ISP')
+    expect(geoFetch).toHaveBeenCalledTimes(1)
+    expect(new URL(geoFetch.mock.calls[0][0]).searchParams.get('ip')).toBe(ip)
+    expect(listIPRelatedUsers).toHaveBeenCalledTimes(1)
+    expect(listIPRelatedUsers).toHaveBeenCalledWith({ ip, kind: 'registered', page: 1, page_size: 20 }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    const registration = wrapper.get('[data-test="ip-related-registered"]')
+    expect(registration.text()).toContain('related@example.com')
+    expect(registration.text()).toContain('currentUser')
+    expect(registration.text()).toContain('21')
+    expect(registration.text()).toContain('common.disabled')
+    await registration.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(listIPRelatedUsers).toHaveBeenLastCalledWith({ ip, kind: 'registered', page: 2, page_size: 20 }, expect.anything())
+    const usage = wrapper.get('[data-test="ip-related-used"]')
+    expect(usage.text()).toContain('usageIdle')
+    await usage.get('[data-test="ip-usage-query"]').trigger('click')
+    await flushPromises()
+    expect(listIPRelatedUsers).toHaveBeenLastCalledWith({ ip, kind: 'used', window: '24h', page: 1, page_size: 20 }, expect.anything())
+    expect(usage.text()).toContain('today@example.com')
+    expect(usage.text()).toContain('135')
+    await usage.get('[data-test="ip-usage-window"]').setValue('7d')
+    expect(listIPRelatedUsers).toHaveBeenCalledTimes(3)
+    expect(usage.text()).not.toContain('today@example.com')
+    await usage.get('[data-test="ip-usage-query"]').trigger('click')
+    await flushPromises()
+    expect(usage.text()).toContain('week@example.com')
+    expect(listIPRelatedUsers).toHaveBeenLastCalledWith({ ip, kind: 'used', window: '7d', page: 1, page_size: 20 }, expect.anything())
+    await usage.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(listIPRelatedUsers).toHaveBeenLastCalledWith({ ip, kind: 'used', window: '7d', page: 2, page_size: 20 }, expect.anything())
+    expect(appendRegistrationIPBlacklist).not.toHaveBeenCalled()
+    await wrapper.get('[data-test="registration-ip-cancel"]').trigger('click')
+    await flushPromises()
+    // Fresh lookup uses the existing browser cache, not a new external request.
+    await wrapper.get('[data-test="actions-42"] [data-test="investigate-registration-ip"]').trigger('click')
+    await flushPromises()
+    expect(geoFetch).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-test="registration-ip-geo"]').text()).toContain('Fixture ISP')
+    expect(wrapper.get('[data-test="ip-related-used"]').text()).toContain('usageIdle')
+    wrapper.unmount()
+  })
+
+  it.each([0, 1])('keeps the true total (%s) on an out-of-range page and returns only on click', async (total) => {
+    const ip = `198.51.100.${81 + total}`
+    listAuditLogs.mockResolvedValue({ items: [registrationLog(ip)], pages: 1 })
+    listIPRelatedUsers.mockResolvedValueOnce(relatedPage([{ user_id: 42, email: 'scoped@example.com' }], 21))
+      .mockResolvedValueOnce(relatedPage([], total, 2))
+      .mockResolvedValueOnce(relatedPage(total ? [{ user_id: 42, email: 'scoped@example.com' }] : [], total, 1))
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    await openRegistrationIPDialog(wrapper)
+    const registration = wrapper.get('[data-test="ip-related-registered"]')
+    await registration.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(registration.get('[data-test="ip-related-total"]').text()).toContain(`:${total}`)
+    expect(registration.text()).toContain('emptyPage')
+    expect(registration.text()).not.toContain('registeredEmpty')
+    expect(listIPRelatedUsers).toHaveBeenCalledTimes(2)
+    await registration.get('[data-test="ip-related-first-page"]').trigger('click')
+    await flushPromises()
+    expect(listIPRelatedUsers).toHaveBeenCalledTimes(3)
+    expect(listIPRelatedUsers).toHaveBeenLastCalledWith({ ip, kind: 'registered', page: 1, page_size: 20 }, expect.anything())
+    expect(registration.find('[data-test="ip-related-first-page"]').exists()).toBe(false)
+    if (!total) expect(registration.text()).toContain('registeredEmpty')
+    wrapper.unmount()
+  })
+
+  it('batches only valid candidates, skips private IPs, and ignores stale selected-IP results', async () => {
+    const first = '198.51.100.51', second = '2001:db8::52', privateIP = '10.8.7.6'
+    listAuditLogs.mockResolvedValue({ items: [registrationLog(first), registrationLog(second), registrationLog(first), registrationLog(privateIP), registrationLog('not-an-ip')], pages: 1 })
+    let finishOld!: (value: ReturnType<typeof relatedPage>) => void
+    listIPRelatedUsers.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+      .mockResolvedValueOnce(relatedPage([{ user_id: 53, email: 'new-ip@example.com', status: 'active' }]))
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    await openRegistrationIPDialog(wrapper)
+    expect(listIPRelatedUsers).not.toHaveBeenCalled()
+    const candidates = wrapper.get('[data-test="registration-ip-candidates"]')
+    expect(candidates.findAll('input')).toHaveLength(4)
+    expect(candidates.get('input[value="not-an-ip"]').attributes('disabled')).toBeDefined()
+    expect(candidates.text()).toContain('usage.ipGeo.private')
+    expect(geoFetch).toHaveBeenCalledTimes(1)
+    expect(new URL(geoFetch.mock.calls[0][0]).searchParams.get('ip')?.split(',')).toEqual([first, second])
+    await candidates.get(`input[value="${first}"]`).setValue(true)
+    const oldSignal = listIPRelatedUsers.mock.calls[0][1].signal as AbortSignal
+    await candidates.get(`input[value="${second}"]`).setValue(true)
+    await flushPromises()
+    expect(oldSignal.aborted).toBe(true)
+    expect(wrapper.get('[data-test="ip-related-registered"]').text()).toContain('new-ip@example.com')
+    finishOld(relatedPage([{ user_id: 52, email: 'stale@example.com' }]))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('stale@example.com')
+    expect(wrapper.get('[data-test="ip-related-used"]').text()).toContain('usageIdle')
+    wrapper.unmount()
+  })
+
+  it('keeps a failed related lookup separate from registration and usage failures; retries without blocking append', async () => {
+    const ip = '198.51.100.61'
+    listAuditLogs.mockResolvedValue({ items: [registrationLog(ip)], pages: 1 })
+    geoFetch.mockRejectedValueOnce(new Error('geo unavailable'))
+    listIPRelatedUsers.mockRejectedValueOnce(new Error('related unavailable')).mockResolvedValueOnce(relatedPage([], 0))
+      .mockRejectedValueOnce(new Error('usage unavailable')).mockResolvedValueOnce(relatedPage([], 0))
+    appendRegistrationIPBlacklist.mockResolvedValue({ ip, added: true })
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    await openRegistrationIPDialog(wrapper)
+    const reg = wrapper.get('[data-test="ip-related-registered"]')
+    expect(reg.text()).toContain('related unavailable')
+    expect(reg.find('[data-test="ip-related-total"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="registration-ip-geo"]').text()).toContain('usage.ipGeo.failed')
+    await wrapper.get('[data-test="registration-ip-geo"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="registration-ip-geo"]').text()).toContain('Fixture ISP')
+    await reg.get('[data-test="ip-related-retry"]').trigger('click')
+    await flushPromises()
+    expect(reg.text()).toContain('registeredEmpty')
+    const usage = wrapper.get('[data-test="ip-related-used"]')
+    await usage.get('[data-test="ip-usage-query"]').trigger('click')
+    await flushPromises()
+    expect(usage.text()).toContain('usage unavailable')
+    expect(usage.find('[data-test="ip-related-total"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="registration-ip-confirm"]').attributes('disabled')).toBeUndefined()
+    await usage.get('[data-test="ip-related-retry"]').trigger('click')
+    await flushPromises()
+    expect(usage.text()).toContain('usedEmpty')
+    await wrapper.get('[data-test="registration-ip-confirm"]').trigger('click')
+    await flushPromises()
+    expect(appendRegistrationIPBlacklist).toHaveBeenCalledWith(ip)
+    wrapper.unmount()
+  })
+
+  it('discards a late usage result on range change and aborts the new query on close', async () => {
+    const ip = '198.51.100.71'
+    listAuditLogs.mockResolvedValue({ items: [registrationLog(ip)], pages: 1 })
+    let finishOld!: (value: ReturnType<typeof relatedPage>) => void
+    let finishNew!: (value: ReturnType<typeof relatedPage>) => void
+    listIPRelatedUsers.mockResolvedValueOnce(relatedPage([], 0))
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve }))
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    await openRegistrationIPDialog(wrapper)
+    const usage = wrapper.get('[data-test="ip-related-used"]')
+    await usage.get('[data-test="ip-usage-query"]').trigger('click')
+    const oldSignal = listIPRelatedUsers.mock.calls[1][1].signal as AbortSignal
+    await usage.get('[data-test="ip-usage-window"]').setValue('7d')
+    expect(oldSignal.aborted).toBe(true)
+    expect(listIPRelatedUsers).toHaveBeenCalledTimes(2)
+    finishOld(relatedPage([{ user_id: 11, email: 'stale-usage@example.com' }]))
+    await flushPromises()
+    expect(usage.text()).not.toContain('stale-usage@example.com')
+    await usage.get('[data-test="ip-usage-query"]').trigger('click')
+    const newSignal = listIPRelatedUsers.mock.calls[2][1].signal as AbortSignal
+    await wrapper.get('[data-test="registration-ip-cancel"]').trigger('click')
+    expect(newSignal.aborted).toBe(true)
+    finishNew(relatedPage([{ user_id: 12, email: 'closed-usage@example.com' }]))
+    await flushPromises()
+    expect(wrapper.find('[data-test="ip-related-used"]').exists()).toBe(false)
+    expect(appendRegistrationIPBlacklist).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not query related users or geo for invalid-only registration records', async () => {
+    listAuditLogs.mockResolvedValue({ items: [registrationLog('300.0.0.1'), registrationLog('192.0.2.1:80')], pages: 1 })
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    await openRegistrationIPDialog(wrapper)
+    expect(wrapper.get('[data-test="registration-ip-candidates"]').text()).toContain('invalidCandidate')
+    expect(wrapper.find('[data-test="registration-ip-empty"]').exists()).toBe(false)
+    expect(listIPRelatedUsers).not.toHaveBeenCalled()
+    expect(geoFetch).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="registration-ip-confirm"]').attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
 
