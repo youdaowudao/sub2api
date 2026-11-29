@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../client'
-import { withVideoPriceReplay, type VideoPriceSaveResult } from '@/types/videoRelay'
+import { withVideoPriceReplay, type VideoPriceSaveResult, type VideoPricingPreviewRequest, type VideoPricingPreviewResult } from '@/types/videoRelay'
 import type { OpenAIReferralRefreshResult, OpenAIReferralSendResult } from '@/types/openaiReferrals'
 import type {
   Account,
@@ -669,6 +669,11 @@ export async function syncUpstreamModels(id: number): Promise<SyncUpstreamModels
   return data
 }
 
+export async function previewVideoPricing(params: VideoPricingPreviewRequest, signal?: AbortSignal): Promise<VideoPricingPreviewResult> {
+  const { data } = await apiClient.post<VideoPricingPreviewResult>('/admin/accounts/video-pricing-preview', params, { signal })
+  return data
+}
+
 export interface SyncUpstreamPreviewParams {
   platform: string
   type: string
@@ -1208,6 +1213,7 @@ export const accountsAPI = {
   getAvailableModels,
   syncUpstreamModels,
   syncUpstreamModelsPreview,
+  previewVideoPricing,
   generateAuthUrl,
   exchangeCode,
   refreshOpenAIToken,

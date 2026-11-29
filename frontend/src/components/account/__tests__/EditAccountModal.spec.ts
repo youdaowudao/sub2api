@@ -24,6 +24,7 @@ vi.mock('@/stores/app', () => ({
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
+    isAdmin: true,
     get isSimpleMode() {
       return authIsSimpleMode.value
     }
@@ -48,7 +49,8 @@ vi.mock('@/api/admin', () => ({
 }))
 
 vi.mock('@/api/admin/accounts', () => ({
-  getAntigravityDefaultModelMapping: vi.fn()
+  getAntigravityDefaultModelMapping: vi.fn(),
+  previewVideoPricing: vi.fn()
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -63,6 +65,7 @@ vi.mock('vue-i18n', async () => {
 
 import EditAccountModal from '../EditAccountModal.vue'
 import OpenAIVideoSettingsField from '../OpenAIVideoSettingsField.vue'
+import { previewVideoPricing } from '@/api/admin/accounts'
 
 const BaseDialogStub = defineComponent({
   name: 'BaseDialog',
@@ -1635,7 +1638,7 @@ describe('EditAccountModal', () => {
     authIsSimpleMode.value = false
     const account = buildAccount()
     account.credentials.openai_capabilities = ['videos']
-    account.credentials.openai_videos = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10 }
+    account.credentials.openai_videos = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10, model_overrides: { 'fixture-base': {} } }
     account.group_ids = [7]
     const quote = { id: 7, name: 'bound', platform: 'openai', rate_multiplier: 2,
       video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [], channel: null }
@@ -1646,6 +1649,19 @@ describe('EditAccountModal', () => {
     await wrapper.setProps({ groups: options as any })
     const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
     expect(field().props('quoteGroups')).toEqual([quote])
+    expect(field().props('bulkEnabled')).toBe(true)
+    expect(field().props('pricingBaseUrl')).toBe(account.credentials.base_url)
+    expect(field().props('pricingProxyId')).toBe(account.proxy_id)
+    await wrapper.get('[data-testid="account-base-url"]').setValue('')
+    expect(field().props('pricingBaseUrl')).toBe('')
+    await wrapper.get('input[data-testid="video-relay-select-model"][value="fixture-base"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-open-cost"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-cost-factor"]').setValue('1')
+    expect(wrapper.get('[data-testid="video-relay-cost-preview"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
+    expect(previewVideoPricing).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="video-relay-cost-cancel"]').trigger('click')
+    await wrapper.get('[data-testid="account-base-url"]').setValue(account.credentials.base_url)
     await wrapper.setProps({ groups: [
       { ...options[0], video_pricing_comparison: { ...quote, rate_multiplier: 1 } },
       { ...options[1], video_pricing_comparison: nextQuote },

@@ -1519,6 +1519,7 @@
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
             v-model="apiKeyBaseUrl"
+            data-testid="account-base-url"
             type="text"
             class="input"
             :required="form.platform === 'openai' && openAIVideoEnabled"
@@ -3662,7 +3663,7 @@
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
         </div>
         <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings"
-          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :quote-groups="videoQuoteGroups" />
+          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="apiKeyBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :quote-groups="videoQuoteGroups" />
       </div>
 
       <!-- OpenAI APIKey images: backfill b64_json from url -->

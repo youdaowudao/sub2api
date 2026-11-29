@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import VideoRelayAdvancedSettings from './VideoRelayAdvancedSettings.vue'
 import VideoRelayOverrideEditor from './VideoRelayOverrideEditor.vue'
 import VideoRelayQuoteRows from './VideoRelayQuoteRows.vue'
+import VideoRelayBulkEditor from './VideoRelayBulkEditor.vue'
+import VideoRelayCostImport from './VideoRelayCostImport.vue'
 import type { VideoRelayQuoteGroup } from '@/types/videoRelay'
 import { OPENAI_VIDEO_MAX_SECONDS, OPENAI_VIDEO_RESOLUTIONS, normalizeVideoResolution, type OpenAIVideoSettings } from './openAIVideoSettings'
 
@@ -15,12 +17,37 @@ const props=withDefaults(defineProps<{
   allowedModels?:string[]
   quoteGroups?:VideoRelayQuoteGroup[]
   unrestrictedModels?:boolean
+  bulkEnabled?:boolean
+  pricingBaseUrl?:string
+  pricingProxyId?:number|null
 }>(),{advanced:true,mappings:()=>[],allowedModels:()=>[],quoteGroups:()=>[]})
 const customModel=ref('')
 const names=computed(()=>[...new Set([
   ...props.mappings.map(m=>m.to.trim()).filter(Boolean),...props.allowedModels,
   ...Object.keys(settings.value.model_overrides??{})
 ])])
+const eligibleNames = computed(() => names.value.filter(name => name.trim() === name && name.length > 0 && [...name].length <= 100 && !/[*?]|\p{Cc}/u.test(name)))
+const checkedModels = ref<string[]>([])
+const selectedModels = computed(() => eligibleNames.value.filter(name => checkedModels.value.includes(name)))
+const bulkTool = ref<'spec' | 'cost' | null>(null)
+const showBulkTools = computed(() => props.advanced && props.bulkEnabled)
+watch(eligibleNames, available => {
+  checkedModels.value = checkedModels.value.filter(name => available.includes(name))
+})
+watch(showBulkTools, enabled => {
+  if (!enabled) {
+    bulkTool.value = null
+    checkedModels.value = []
+  }
+}, { flush: 'sync' })
+function selectAllModels() {
+  checkedModels.value = [...eligibleNames.value]
+}
+function applyBulk(next: OpenAIVideoSettings) {
+  if (!showBulkTools.value) return
+  settings.value = next
+  bulkTool.value = null
+}
 const resolutionOptions=computed(()=>[...new Set([...OPENAI_VIDEO_RESOLUTIONS,...settings.value.resolutions])])
 function addResolution(event: Event) {
   const input=event.target as HTMLInputElement
@@ -93,9 +120,26 @@ const secondsFields = [
       <section class="space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600">
         <h4 class="font-medium">{{ t('admin.videoRelay.overrides') }}</h4>
         <p class="text-xs text-gray-500">{{ t('admin.videoRelay.overrideHelp') }} · {{ t('admin.videoRelay.limit500') }}</p>
+        <div v-if="showBulkTools" class="space-y-2 rounded-lg border border-gray-200 p-2 dark:border-dark-600" data-testid="video-relay-bulk-tools">
+          <div class="flex flex-wrap items-center gap-2 text-sm">
+            <span>{{ t('admin.videoRelay.bulk.selectedCount', { count: selectedModels.length }) }}</span>
+            <button type="button" class="btn btn-secondary text-xs" data-testid="video-relay-select-all" :disabled="!eligibleNames.length" @click="selectAllModels">{{ t('admin.videoRelay.bulk.selectAll') }}</button>
+            <button type="button" class="btn btn-secondary text-xs" @click="checkedModels = []">{{ t('admin.videoRelay.bulk.clearSelection') }}</button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn btn-secondary max-w-full whitespace-normal text-xs" data-testid="video-relay-open-bulk" :disabled="!selectedModels.length || selectedModels.length > 500" @click="bulkTool = 'spec'">{{ t('admin.videoRelay.bulk.title') }}</button>
+            <button type="button" class="btn btn-secondary max-w-full whitespace-normal text-xs" data-testid="video-relay-open-cost" :disabled="!selectedModels.length || selectedModels.length > 500" @click="bulkTool = 'cost'">{{ t('admin.videoRelay.costImport.title') }}</button>
+          </div>
+          <p v-if="selectedModels.length > 500" class="text-xs text-amber-600">{{ t('admin.videoRelay.limit500') }}</p>
+          <VideoRelayBulkEditor v-if="bulkTool === 'spec'" :settings="settings" :selected-models="selectedModels" @apply="applyBulk" @cancel="bulkTool = null" />
+          <VideoRelayCostImport v-if="bulkTool === 'cost'" :settings="settings" :selected-models="selectedModels" :base-url="pricingBaseUrl ?? ''" :proxy-id="pricingProxyId ?? null" @apply="applyBulk" @cancel="bulkTool = null" />
+        </div>
         <div v-for="model in names" :key="model" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="min-w-0 break-all text-sm font-medium">{{ model }}</span>
+            <label class="flex min-w-0 items-center gap-2">
+              <input v-if="showBulkTools && eligibleNames.includes(model)" v-model="checkedModels" type="checkbox" :value="model" class="shrink-0 rounded border-gray-300 text-primary-600 dark:border-dark-500" data-testid="video-relay-select-model" />
+              <span class="min-w-0 break-all text-sm font-medium">{{ model }}</span>
+            </label>
             <button type="button" class="btn btn-secondary text-xs" @click="settings.model_overrides?.[model] ? removeOverride(model) : enableOverride(model)">
               {{ t(settings.model_overrides?.[model]?'admin.videoRelay.removeOverride':'admin.videoRelay.addOverride') }}
             </button>

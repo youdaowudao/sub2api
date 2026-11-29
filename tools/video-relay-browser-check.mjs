@@ -20,7 +20,7 @@ const priceCard = { platform: 'openai', models: ['video-public'], billing_mode: 
 let group = { id: 11, name: 'Video group', description: 'Fixture', platform: 'openai', status: 'active', subscription_type: 'standard', rate_multiplier: 1, video_rate_independent: false, video_rate_multiplier: 1, sort_order: 1, is_exclusive: false, account_count: 1, model_pricing: [priceCard], long_context_pricing_enabled: false, supported_model_scopes: [], model_allowlist: { enabled: false, models: [] }, created_at: time, updated_at: time }
 function quote() { return { id: group.id, name:group.name, platform:group.platform, rate_multiplier:group.rate_multiplier, video_rate_independent:group.video_rate_independent, video_rate_multiplier:group.video_rate_multiplier, model_pricing:group.model_pricing, channel:null } }
 let account = { id: 21, name: 'Video provider account', platform: 'openai', type: 'apikey', status: 'active', schedulable: true, priority: 1, concurrency: 1, current_concurrency: 0, rate_multiplier: 1, credentials_status: { has_api_key: true }, group_ids: [11], extra: {}, proxy_id: null, created_at: time, updated_at: time,
-  credentials: { base_url:'https://provider.example.invalid', openai_capabilities:['videos'], model_mapping:{'video-public':'provider-video'}, openai_videos:{resolutions:['1440p'],min_seconds:5,max_seconds:10,default_seconds:5,allowed_seconds:[5,10],cost_rules:[rule(0.60)],model_overrides:{'provider-video':{cost_rules:[rule(0.60)],expected_minutes:2,longest_observed_minutes:5,timing_note:'Fixture sample'}}} } }
+  credentials: { base_url:'https://provider.example.invalid', openai_capabilities:['videos'], model_mapping:{'video-public':'provider-video','video-public-alt':'provider-video-alt'}, openai_videos:{resolutions:['1440p'],min_seconds:5,max_seconds:10,default_seconds:5,allowed_seconds:[5,10],cost_rules:[rule(0.60)],model_overrides:{'provider-video':{cost_rules:[rule(0.60)],models_by_seconds:{'10':'provider-video-10'},expected_minutes:2,longest_observed_minutes:5,timing_note:'Fixture sample'}}} } }
 function accountDetail() {return {...account, groups:[group], video_pricing_comparison:[quote()]}}
 const warning = {account_id:21,account_name:account.name,group_id:11,group_name:group.name,model:'video-public',resolution:'1440p',min_seconds:5,max_seconds:5,selling_amount:0.7,cost_amount:0.6,selling_unit:'per_item',cost_unit:'per_item',reason:'below_threshold'}
 const task = {task_id:'video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',user_id:2,user_email:'buyer@example.invalid',user_name:'Buyer',group_id:11,group_name:group.name,account_id:21,account_name:account.name,account_deleted:false,model:'video-public',upstream_model:'provider-video',seconds:5,resolution:'1440p',hold_amount:0.7,status:'completed',billing_state:'charged',upstream_task_id:'fixture-task',failure_reason:'',risk:false,created_at:time,settled_at:time}
@@ -85,6 +85,7 @@ const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cos
   reason:({1:'Cleanup failed',3:'Storage target changed',6:'Upload failed'})[index]??null,versioned:row.storage_versioned}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
 const changes = []
+const pricingPreviews = []
 const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.json':'application/json'}
 const server = createServer(async(req,res)=>{
   try {
@@ -92,10 +93,29 @@ const server = createServer(async(req,res)=>{
     const path = requestURL.pathname
     if(path.startsWith('/api/v1/')){
       let data = {}
-      if(req.method==='PUT' && path==='/api/v1/admin/accounts/21'){
+      if(req.method==='POST' && path==='/api/v1/admin/accounts/video-pricing-preview'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw);pricingPreviews.push(input)
+        assert(JSON.stringify(Object.keys(input).sort())===JSON.stringify(['base_url','conversion_factor','models','openai_videos','proxy_id']),'preview only selected credential-free draft')
+        assert(input.base_url===account.credentials.base_url&&input.proxy_id===null&&input.conversion_factor==='2','preview pricing destination and conversion')
+        assert(JSON.stringify(input.models)===JSON.stringify(['provider-video','provider-video-alt']),'preview models')
+        assert(Object.keys(input.openai_videos.model_overrides).length===2,'preview selected overrides only')
+        const spec={resolutions:['1440p'],min_seconds:5,max_seconds:10,default_seconds:10,allowed_seconds:[5,10]}
+        data={upstream_groups:['default'],upstream_group:'default',group_ratio:'1',conversion_factor:'2',fetched_at:time,rows:[
+          {model:'provider-video',spec,old_cost_rules:[rule(0.6)],cost_inherited:false,segments:[],reason:'unsupported_pricing'},
+          {model:'provider-video-alt',spec,old_cost_rules:[rule(0.6)],cost_inherited:true,
+            segments:[{resolution:'1440p',min_seconds:5,max_seconds:10,final_model:'provider-video-alt',unit:'per_item',upstream_price:'0.8',price:1.6}],
+            cost_rules:[{...rule(1.6),max_seconds:10}],removed_cost_rules:[rule(0.6)]}
+        ]}
+      }else if(req.method==='PUT' && path==='/api/v1/admin/accounts/21'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw);changes.push({kind:'account',input})
-        account={...account,...input,credentials:{...account.credentials,...input.credentials}}
+        account={...account,...input,credentials:{...account.credentials,...structuredClone(input.credentials)}}
+        const v=account.credentials.openai_videos
+        for(const row of Object.values(v?.model_overrides??{})){
+          const allowed=row.allowed_seconds??v.allowed_seconds
+          if(allowed?.length){if(Object.hasOwn(row,'min_seconds'))row.min_seconds=allowed[0];if(Object.hasOwn(row,'max_seconds'))row.max_seconds=allowed.at(-1)}
+        }
         data={...accountDetail(),video_price_warnings:[warning]}
       }else if(req.method==='PUT' && path==='/api/v1/admin/groups/11'){
         let raw='';for await(const chunk of req)raw+=chunk
@@ -227,6 +247,7 @@ try {
     await send('Page.navigate',{url:base+path})
     await until(()=>evaluate('!!document.querySelector('+JSON.stringify(selector)+')'),'page did not render '+path+' '+selector,30000)
   }
+  const rowText=(selector,text)=>evaluate('document.querySelector('+JSON.stringify(selector)+')?.textContent.includes('+JSON.stringify(text)+')')
   async function click(selector){
     await until(()=>evaluate('!!document.querySelector('+JSON.stringify(selector)+')'),'missing '+selector)
     await evaluate('document.querySelector('+JSON.stringify(selector)+').click()')
@@ -331,6 +352,58 @@ try {
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-warnings"]\')'),'account parent warning missing')
   await click('[data-testid="account-edit"]')
   await until(()=>evaluate('document.querySelector(\'[data-testid="openai-video-default-seconds"]\')?.value==="10"'),'account reopen not updated')
+  const bulkTools='[data-testid="video-relay-bulk-tools"]'
+  const bulkTest=name=>'[data-testid="'+name+'"]'
+  async function checkBulkLayout(selector){
+    for(const width of [1440,320,256]){
+      await send('Emulation.setDeviceMetricsOverride',{width,height:880,deviceScaleFactor:1,mobile:false})
+      await sleep(350)
+      const status=await evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(selector)});if(!root)return false; const r=root.getBoundingClientRect();return document.documentElement.scrollWidth<=innerWidth+2&&r.width>0&&[...root.querySelectorAll("input,select,textarea,button")].filter(e=>e.getClientRects().length).every(e=>{const b=e.getBoundingClientRect();return b.width>0&&b.left>=r.left-2&&b.right<=r.right+2})})()`)
+      assert(status,'bulk video layout at '+width+' '+selector)
+    }
+    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  }
+  assert(pricingPreviews.length===0,'opening accounts must not fetch costs')
+  await click(bulkTest('video-relay-select-all'))
+  await click(bulkTest('video-relay-open-bulk'))
+  await click(bulkTest('video-relay-bulk-mode-paste'))
+  await setInput(bulkTest('video-relay-bulk-paste'),JSON.stringify([{model:'provider-video',min_seconds:4},{model:'provider-video-alt',resolutions:['4k']}]))
+  await click(bulkTest('video-relay-bulk-preview'))
+  await until(()=>rowText(bulkTest('video-relay-bulk-result'),'normalized to 5'),'effective discrete boundary missing')
+  await checkBulkLayout(bulkTest('video-relay-bulk-editor'))
+  await click(bulkTest('video-relay-bulk-cancel'))
+  assert(pricingPreviews.length===0&&changes.filter(x=>x.kind==='account').length===1,'cancelled batch must not save or fetch')
+  await click(bulkTest('video-relay-open-bulk'))
+  await click(bulkTest('video-relay-bulk-mode-paste'))
+  await setInput(bulkTest('video-relay-bulk-paste'),JSON.stringify([{model:'provider-video',min_seconds:4},{model:'provider-video-alt',min_seconds:4}]))
+  await click(bulkTest('video-relay-bulk-preview'))
+  await click(bulkTest('video-relay-bulk-apply'))
+  await click(bulkTest('video-relay-open-cost'))
+  await setInput(bulkTest('video-relay-cost-factor'),'2')
+  await click(bulkTest('video-relay-cost-preview'))
+  await until(()=>rowText(bulkTest('video-relay-cost-result'),'Proposed full cost rules'),'cost proposal missing')
+  assert(pricingPreviews.length===1,'cost preview must be explicit and single')
+  await checkBulkLayout(bulkTest('video-relay-cost-import'))
+  await click(bulkTest('video-relay-cost-candidate'))
+  await click(bulkTest('video-relay-cost-apply'))
+  assert(changes.filter(x=>x.kind==='account').length===1,'apply is only local')
+  await click('button[form="edit-account-form"][type="submit"]')
+  await until(()=>changes.filter(x=>x.kind==='account').length===2,'bulk save did not reach original account endpoint')
+  const bulkSaved=changes.filter(x=>x.kind==='account').at(-1).input.credentials
+  assert(bulkSaved.model_mapping['video-public']==='provider-video'&&bulkSaved.model_mapping['video-public-alt']==='provider-video-alt','mappings unchanged')
+  assert(bulkSaved.openai_videos.model_overrides['provider-video'].min_seconds===4&&bulkSaved.openai_videos.model_overrides['provider-video'].cost_rules[0].price===0.6,'bulk original costs retained')
+  assert(bulkSaved.openai_videos.model_overrides['provider-video'].models_by_seconds['10']==='provider-video-10'&&bulkSaved.openai_videos.model_overrides['provider-video'].timing_note==='Fixture sample','bulk old switch and timing retained')
+  assert(bulkSaved.openai_videos.model_overrides['provider-video-alt'].cost_rules[0].price===1.6,'selected cost on original save')
+  await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-warnings"]\')'),'original warning after bulk save missing')
+  await click('[data-testid="account-edit"]')
+  await until(()=>rowText(bulkTools,'Apply specifications in bulk'),'bulk form reopen')
+  await click(bulkTest('video-relay-select-all'))
+  await click(bulkTest('video-relay-open-bulk'))
+  await click(bulkTest('video-relay-bulk-preview'))
+  await until(()=>evaluate(`(()=>{const row=[...document.querySelectorAll('[data-testid="video-relay-bulk-result-row"]')].find(r=>r.querySelector('p')?.textContent.trim()==='provider-video');const field=row?.querySelector('[data-testid="video-relay-bulk-diff-min_seconds"]');return field?.querySelector('[data-testid="video-relay-bulk-value-before"]')?.textContent.trim()==='5'&&field?.querySelector('[data-testid="video-relay-bulk-value-after"]')?.textContent.trim()==='5'})()`),'model-specific canonical min=5 on fixture readback')
+  await click(bulkTest('video-relay-bulk-cancel'))
+  console.log('PASS video bulk and cost: original form selection, paste preview/cancel/apply, one cost request, cost-only application, original save and fixture readback; 1440/320/256 layouts')
+
   await navigate('/admin/groups','[data-testid="group-edit"]')
   await click('[data-testid="group-edit"]')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="pricing-entry-toggle"]\')'),'group pricing editor missing')
@@ -356,7 +429,6 @@ try {
   const quotaSelector=' [data-testid="upstream-charge-quota"]'
   const amountSelector=' [data-testid="upstream-charge-amount"]'
   const messageSelector=' [data-testid="upstream-charge-message"]'
-  const rowText=(selector,text)=>evaluate('document.querySelector('+JSON.stringify(selector)+')?.textContent.includes('+JSON.stringify(text)+')')
   await send('Emulation.setDeviceMetricsOverride',{width:1180,height:1100,deviceScaleFactor:1,mobile:false})
   await until(()=>evaluate('!!document.querySelector('+JSON.stringify(positiveRow+checkButton)+')'),'charge button missing')
   await click(positiveRow+checkButton)
@@ -402,6 +474,20 @@ try {
   assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),'Chinese task page overflow')
   assert(positiveChecks===4&&zeroChecks===1,'language reload must not trigger checks')
   console.log('PASS upstream charge check Chinese locale: exact quota, amount, zero, button, gross note and page overflow check')
+  await navigate('/admin/accounts','[data-testid="account-edit"]')
+  await click('[data-testid="account-edit"]')
+  await until(()=>rowText(bulkTools,'批量填写规格'),'Chinese bulk functionality missing')
+  await click(bulkTest('video-relay-select-all'))
+  await click(bulkTest('video-relay-open-bulk'))
+  await checkBulkLayout(bulkTest('video-relay-bulk-editor'))
+  await click(bulkTest('video-relay-bulk-cancel'))
+  await click(bulkTest('video-relay-open-cost'))
+  await until(()=>rowText(bulkTest('video-relay-cost-import'),'只填写成本，不修改售价'),'Chinese cost explanation missing')
+  await checkBulkLayout(bulkTest('video-relay-cost-import'))
+  await click(bulkTest('video-relay-cost-cancel'))
+  assert(pricingPreviews.length===1,'locale or panel opening must not fetch costs')
+  console.log('PASS video bulk and cost Chinese controls and 1440/320/256 layouts')
+
 
   // The existing task table checks above also cover the managed states in
   // both desktop rows and mobile cards. Confirm original storage settings

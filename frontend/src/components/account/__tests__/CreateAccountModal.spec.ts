@@ -39,6 +39,7 @@ vi.mock('@/stores/app', () => ({
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
+    isAdmin: true,
     get isSimpleMode() {
       return authIsSimpleMode.value
     },
@@ -69,6 +70,7 @@ vi.mock('@/api/admin', () => ({
 
 vi.mock('@/api/admin/accounts', () => ({
   getAntigravityDefaultModelMapping: vi.fn().mockResolvedValue([]),
+  previewVideoPricing: vi.fn(),
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -81,6 +83,7 @@ vi.mock('vue-i18n', async () => {
 
 import CreateAccountModal from '../CreateAccountModal.vue'
 import OpenAIVideoSettingsField from '../OpenAIVideoSettingsField.vue'
+import { previewVideoPricing } from '@/api/admin/accounts'
 
 const BaseDialogStub = defineComponent({
   name: 'BaseDialog',
@@ -296,9 +299,31 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([])
     await wrapper.get('[data-testid="create-openai-passthrough-toggle"]').trigger('click')
     expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([{from:'public-video',to:'base-video'}])
+    const field = wrapper.getComponent(OpenAIVideoSettingsField)
+    expect(field.props('bulkEnabled')).toBe(true)
+    expect(field.props('pricingBaseUrl')).toBe('https://api.openai.com')
+    expect(field.props('pricingProxyId')).toBeNull()
+    await wrapper.get('[data-testid="account-base-url"]').setValue('')
+    expect(field.props('pricingBaseUrl')).toBe('')
+    await wrapper.get('[data-testid="video-relay-select-model"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-open-cost"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-cost-factor"]').setValue('1')
+    expect(wrapper.get('[data-testid="video-relay-cost-preview"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
+    expect(previewVideoPricing).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="video-relay-cost-cancel"]').trigger('click')
+    await wrapper.get('[data-testid="account-base-url"]').setValue('https://fixture.example.com')
+    expect(field.props('pricingBaseUrl')).toBe('https://fixture.example.com')
+    await wrapper.get('[data-testid="video-relay-select-model"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-open-bulk"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-mode-paste"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-paste"]').setValue(JSON.stringify([{model:'base-video', max_seconds:45}]))
+    await wrapper.get('[data-testid="video-relay-bulk-preview"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-apply"]').trigger('click')
     await wrapper.get('form#create-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(createAccountMock.mock.calls[0]?.[0]?.credentials.model_mapping).toEqual({'public-video':'base-video'})
+    expect(createAccountMock.mock.calls[0]?.[0]?.credentials.openai_videos.model_overrides).toEqual({'base-video':{max_seconds:45}})
     wrapper.unmount()
   })
 

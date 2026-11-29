@@ -33,6 +33,39 @@ func TestDeriveAuditAction(t *testing.T) {
 	}
 }
 
+func TestVideoPricingPreviewAuditKeepsOperationSummary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repository := &auditCaptureRepository{}
+	auditService := service.NewAuditLogService(repository, nil)
+	auditService.Start()
+	r := gin.New()
+	r.Use(gin.HandlerFunc(NewAuditLogMiddleware(auditService)))
+	const path = "/api/v1/admin/accounts/video-pricing-preview"
+	r.POST(path, func(c *gin.Context) {
+		var draft struct {
+			Models []string `json:"models"`
+		}
+		require.NoError(t, c.ShouldBindJSON(&draft))
+		require.Equal(t, []string{"fixture-model"}, draft.Models)
+		SetAuditExtra(c, map[string]any{"requested_count": len(draft.Models), "result": "previewed"})
+		c.Status(http.StatusOK)
+	})
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"models":["fixture-model"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	auditService.Stop()
+	require.Equal(t, http.StatusOK, w.Code)
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	require.Len(t, repository.logs, 1)
+	entry := repository.logs[0]
+	require.Equal(t, "admin.accounts.video_pricing_preview", entry.Action)
+	require.Equal(t, "<credential-bearing body omitted>", entry.RequestBody)
+	require.Equal(t, 1, entry.Extra["requested_count"])
+	require.Equal(t, "previewed", entry.Extra["result"])
+}
+
 func TestPluginArbitraryPayloadRemainsAvailableButIsOmittedFromAudit(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct{ method, pattern, path string }{

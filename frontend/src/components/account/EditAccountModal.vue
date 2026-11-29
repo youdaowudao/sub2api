@@ -46,6 +46,7 @@
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
             v-model="editBaseUrl"
+            data-testid="account-base-url"
             type="text"
             class="input"
             :required="account.platform === 'openai' && openAIVideoEnabled"
@@ -2242,8 +2243,8 @@
           </div>
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
         </div>
-        <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings"
-          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :unrestricted-models="isOpenAIModelRestrictionDisabled" :quote-groups="videoQuoteGroups" />
+        <OpenAIVideoSettingsField v-if="openAIVideoEnabled" :key="account?.id" v-model="openAIVideoSettings"
+          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="editBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :unrestricted-models="isOpenAIModelRestrictionDisabled" :quote-groups="videoQuoteGroups" />
       </div>
 
       <!-- OpenAI APIKey images: backfill b64_json from url -->

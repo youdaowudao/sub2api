@@ -1,3 +1,4 @@
+import type { OpenAIVideoSettings } from '@/components/account/openAIVideoSettings'
 import type { ChannelModelPricing } from '@/api/admin/channels'
 
 export interface VideoRelayPriceRule {
@@ -56,4 +57,47 @@ export function withVideoPriceReplay<T extends VideoPriceSaveResult>(data: T, he
     return { ...data, video_price_replayed: true }
   }
   return data
+}
+
+// Unsaved video settings only; no account ID, credential or selling price.
+export interface VideoPricingPreviewRequest {
+  base_url: string
+  proxy_id: number | null
+  openai_videos: OpenAIVideoSettings
+  models: string[]
+  conversion_factor: string
+  upstream_group?: string
+}
+
+export interface VideoPricingPreviewSegment {
+  resolution: string
+  min_seconds: number
+  max_seconds: number
+  final_model: string
+  unit?: VideoRelayPriceRule['unit']
+  upstream_price?: string
+  price?: number
+  old_rule?: VideoRelayPriceRule
+  reason?: string
+}
+
+export interface VideoPricingPreviewRow {
+  model: string
+  spec: Pick<OpenAIVideoSettings, 'resolutions' | 'min_seconds' | 'max_seconds' | 'default_seconds' | 'allowed_seconds' | 'models_by_seconds'>
+  old_cost_rules: VideoRelayPriceRule[] | null
+  cost_inherited: boolean
+  segments: VideoPricingPreviewSegment[] | null
+  removed_cost_rules?: VideoRelayPriceRule[]
+  cost_rules?: VideoRelayPriceRule[]
+  reason?: string
+}
+
+export interface VideoPricingPreviewResult {
+  upstream_groups: string[] | null
+  upstream_group?: string
+  group_ratio?: string
+  conversion_factor: string
+  fetched_at: string
+  reason?: string
+  rows: VideoPricingPreviewRow[] | null
 }
