@@ -133,17 +133,30 @@ func TestAuditIPRelatedUsers(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 3, got.Total)
 	require.Equal(t, c.ID, got.Items[0].UserID)
-	// Capture the actual plan over synthetic repeated-IP usage, not production timing.
-	_, err = integrationDB.ExecContext(ctx, `INSERT INTO usage_logs(user_id,api_key_id,account_id,model,request_id,ip_address,created_at)
- SELECT $1,$2,$3,'fixture',$4::text||'-'||n::text,$5,$6::timestamptz - (n % 8) * INTERVAL '1 day' - INTERVAL '1 second'
+	// Sample the real query on a transaction-local copy of the migrated usage
+	// schema/indexes. Bulk synthetic rows must not perturb later shared-table
+	// planner assertions, even after their deletion.
+	planTx := testTx(t)
+	_, err = planTx.ExecContext(ctx, `CREATE TEMP TABLE usage_logs (LIKE public.usage_logs INCLUDING ALL) ON COMMIT DROP`)
+	require.NoError(t, err)
+	_, err = planTx.ExecContext(ctx, `INSERT INTO pg_temp.usage_logs(id,user_id,api_key_id,account_id,model,request_id,ip_address,created_at)
+ SELECT id,user_id,api_key_id,account_id,model,request_id,ip_address,created_at FROM public.usage_logs WHERE account_id=$1`, account.ID)
+	require.NoError(t, err)
+	result, err := planTx.ExecContext(ctx, `INSERT INTO pg_temp.usage_logs(id,user_id,api_key_id,account_id,model,request_id,ip_address,created_at)
+ SELECT (SELECT COALESCE(MAX(id),0) FROM pg_temp.usage_logs)+n,$1,$2,$3,'fixture',$4::text||'-'||n::text,$5,$6::timestamptz - (n % 8) * INTERVAL '1 day' - INTERVAL '1 second'
  FROM generate_series(1,2000) n`, a.ID, ka, account.ID, suffix, canonical, now)
+	require.NoError(t, err)
+	inserted, err := result.RowsAffected()
+	require.NoError(t, err)
+	require.EqualValues(t, 2000, inserted)
+	_, err = planTx.ExecContext(ctx, `ANALYZE pg_temp.usage_logs`)
 	require.NoError(t, err)
 	used.Page = 1
 	for _, duration := range []time.Duration{24 * time.Hour, 7 * 24 * time.Hour} {
 		used.UsageStart = now.Add(-duration)
 		query, args, err := buildIPRelatedUsersQuery(used)
 		require.NoError(t, err)
-		rows, err := integrationDB.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+query, args...)
+		rows, err := planTx.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+query, args...)
 		require.NoError(t, err)
 		var lines []string
 		for rows.Next() {
