@@ -111,6 +111,9 @@ const server = createServer(async(req,res)=>{
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw);changes.push({kind:'account',input})
         account={...account,...input,credentials:{...account.credentials,...structuredClone(input.credentials)}}
+        // The real account update treats a nonpositive load factor as clearing
+        // it, and the read DTO omits the resulting nil value.
+        if(Object.hasOwn(input,'load_factor')&&input.load_factor<=0)delete account.load_factor
         const v=account.credentials.openai_videos
         for(const row of Object.values(v?.model_overrides??{})){
           const allowed=row.allowed_seconds??v.allowed_seconds
@@ -348,6 +351,7 @@ try {
   await click('button[form="edit-account-form"][type="submit"]')
   await until(()=>changes.some(x=>x.kind==='account'),'account save did not reach fixture')
   assert(changes.find(x=>x.kind==='account').input.credentials.openai_videos.default_seconds===10,'account saved duration')
+  assert(changes.find(x=>x.kind==='account').input.load_factor===0&&!Object.hasOwn(account,'load_factor'),'fixture readback honors the original clear load factor contract')
   assert(changes.find(x=>x.kind==='account').input.credentials.openai_videos.model_overrides['provider-video'].cost_rules[0].price===0.6,'account cost override preserved')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-warnings"]\')'),'account parent warning missing')
   await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'original account editor did not finish closing')
@@ -394,9 +398,16 @@ try {
   await checkBulkLayout(bulkTest('video-relay-cost-import'))
   await pointerClick(bulkTest('video-relay-cost-candidate'))
   await pointerClick(bulkTest('video-relay-cost-apply'))
+  await until(()=>evaluate('!document.querySelector('+JSON.stringify(bulkTest('video-relay-cost-import'))+')'),'cost application did not close preview')
   assert(changes.filter(x=>x.kind==='account').length===1,'apply is only local')
-  await click('button[form="edit-account-form"][type="submit"]')
-  await until(()=>changes.filter(x=>x.kind==='account').length===2,'bulk save did not reach original account endpoint')
+  const bulkFormValidity=await evaluate(`(()=>{const form=document.querySelector('#edit-account-form');if(!form)return {missing:true};const invalid=[...form.elements].filter(e=>e.willValidate&&!e.validity.valid).map(e=>({type:e.type,testId:e.dataset.testid,ariaLabel:e.getAttribute('aria-label'),label:e.closest('label')?.textContent.trim().slice(0,120),message:e.validationMessage}));return {valid:form.checkValidity(),invalid}})()`)
+  assert(bulkFormValidity.valid,'bulk account form failed native validation: '+JSON.stringify(bulkFormValidity))
+  // Use the same visible, enabled submit button as an administrator; never bypass validation.
+  await pointerClick('button[form="edit-account-form"][type="submit"]')
+  await until(()=>changes.filter(x=>x.kind==='account').length===2,'bulk save did not reach original account endpoint').catch(async error=>{
+    const diagnostic=await evaluate(`(()=>{const form=document.querySelector('#edit-account-form'),button=document.querySelector('button[form="edit-account-form"][type="submit"]');return {formPresent:!!form,valid:form?.checkValidity(),submitDisabled:button?.disabled,submitText:button?.textContent.trim(),visibleAlerts:[...document.querySelectorAll('[role="alert"]')].filter(e=>e.getClientRects().length).length}})()`)
+    throw new Error(error.message+' '+JSON.stringify(diagnostic))
+  })
   const bulkSaved=changes.filter(x=>x.kind==='account').at(-1).input.credentials
   assert(bulkSaved.model_mapping['video-public']==='provider-video'&&bulkSaved.model_mapping['video-public-alt']==='provider-video-alt','mappings unchanged')
   assert(bulkSaved.openai_videos.model_overrides['provider-video'].min_seconds===4&&bulkSaved.openai_videos.model_overrides['provider-video'].cost_rules[0].price===0.6,'bulk original costs retained')

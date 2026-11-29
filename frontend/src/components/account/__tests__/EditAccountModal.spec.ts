@@ -1673,6 +1673,56 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it('applies selected bulk specs and cost preview through the existing actual edit save', async () => {
+    authIsSimpleMode.value = false
+    const account = buildAccount()
+    const old = { resolution: '720p', min_seconds: 5, max_seconds: 10, unit: 'per_item', price: 0.6, has_reference_video: false }
+    account.credentials.model_mapping = { 'public-a': 'base-a', 'public-b': 'base-b' }
+    account.credentials.openai_capabilities = ['videos']
+    account.credentials.openai_videos = {
+      resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10],
+      model_overrides: { 'base-a': { cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' } }
+    }
+    const candidate = { ...old, price: 1.6 }
+    const spec = { resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10] }
+    vi.mocked(previewVideoPricing).mockReset().mockResolvedValue({
+      upstream_groups: ['default'], upstream_group: 'default', group_ratio: '1', conversion_factor: '2', fetched_at: '2026-11-29T12:00:00Z',
+      rows: [{ model: 'base-b', spec, old_cost_rules: [], cost_inherited: true, segments: [], cost_rules: [candidate] }]
+    })
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="video-relay-select-all"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-open-bulk"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-mode-paste"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-paste"]').setValue(JSON.stringify([{ model: 'base-a', min_seconds: 4 }, { model: 'base-b', min_seconds: 4 }]))
+    await wrapper.get('[data-testid="video-relay-bulk-preview"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-apply"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-open-cost"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-cost-factor"]').setValue('2')
+    await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="video-relay-cost-candidate"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-cost-apply"]').trigger('click')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="video-relay-cost-import"]').exists()).toBe(false)
+    const form = wrapper.get<HTMLFormElement>('form#edit-account-form')
+    const invalid = Array.from(form.element.elements).filter((field): field is HTMLInputElement => field instanceof HTMLInputElement && field.willValidate && !field.validity.valid).map(field => ({ type: field.type, label: field.closest('label')?.textContent?.trim(), reason: field.validationMessage }))
+    expect(form.element.checkValidity(), JSON.stringify(invalid)).toBe(true)
+    await form.trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const credentials = updateAccountMock.mock.calls[0][1].credentials
+    expect(credentials.model_mapping).toEqual(account.credentials.model_mapping)
+    expect(credentials.openai_videos.model_overrides).toEqual({
+      'base-a': { min_seconds: 4, cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' },
+      'base-b': { min_seconds: 4, cost_rules: [candidate] }
+    })
+    expect(previewVideoPricing).toHaveBeenCalledTimes(1)
+    vi.mocked(previewVideoPricing).mockReset()
+    wrapper.unmount()
+  })
+
   it('turns off video submissions while keeping dedicated settings for the account', async () => {
     const account = buildAccount()
     const settings = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10 }
