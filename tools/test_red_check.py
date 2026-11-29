@@ -121,7 +121,9 @@ class RedTestSourceTests(unittest.TestCase):
             seen = []
             def actual_check(module, pkg, name, tag):
                 if module == self.repo / "backend":
+                    self.assertEqual("unit", tag)
                     return "pass", 0, ""
+                self.assertEqual("unit,red_old", tag)
                 self.assertEqual((self.repo / self.regression).read_bytes(), (module.parent / self.regression).read_bytes())
                 self.assertEqual((self.repo / later).read_bytes(), (module.parent / later).read_bytes())
                 self.assertFalse((module.parent / self.official).exists())
@@ -130,6 +132,18 @@ class RedTestSourceTests(unittest.TestCase):
             run.side_effect = actual_check
             self.assertEqual(0, red_check.main())
             self.assertEqual({"TestRegression", "TestLater"}, set(seen))
+
+    def test_old_side_tag_cannot_turn_an_unexecuted_target_into_red(self):
+        with mock.patch.object(red_check, "run_target") as run, contextlib.redirect_stdout(io.StringIO()) as output:
+            def actual_check(module, pkg, name, tag):
+                if module == self.repo / "backend":
+                    self.assertEqual("unit", tag)
+                    return "pass", 0, ""
+                self.assertEqual("unit,red_old", tag)
+                return "not-run", 0, ""
+            run.side_effect = actual_check
+            self.assertEqual(1, red_check.main())
+            self.assertIn("旧代码上没有执行到该测试", output.getvalue())
 
     def test_post_merge_target_in_another_package_does_not_relax_original_guard(self):
         self.write(self.regression, "unexpected changed old test\n")
