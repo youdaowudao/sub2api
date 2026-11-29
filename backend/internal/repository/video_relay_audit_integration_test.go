@@ -379,13 +379,25 @@ func TestVideoRelayRepoReopenedGatewayKeepsDownloadAndOwnership(t *testing.T) {
 	old := newVideoRelayAuditRouter(t, oldDB, NewVideoRelayRepository(oldDB))
 	accepted := videoRelayAuditRequest(old, key.Key, http.MethodPost, "/v1/videos",
 		`{"model":"video-public","prompt":"reopen","seconds":5,"resolution":"480p"}`)
-	assertPublicStatus := func(result *httptest.ResponseRecorder, status string) string {
+	assertPublicStatus := func(result *httptest.ResponseRecorder, status string, acceptedPost bool) string {
 		t.Helper()
 		require.Equal(t, http.StatusOK, result.Code, result.Body.String())
 		var output map[string]any
 		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &output))
-		require.ElementsMatch(t, []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error"},
-			slices.Collect(maps.Keys(output)))
+		expected := []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error"}
+		if acceptedPost {
+			expected = append(expected, "warnings")
+			warnings, ok := output["warnings"].([]any)
+			require.True(t, ok)
+			require.Len(t, warnings, 1, "a link-only successful POST has only the generation-time warning")
+			warning, ok := warnings[0].(map[string]any)
+			require.True(t, ok)
+			require.ElementsMatch(t, []string{"code", "message"}, slices.Collect(maps.Keys(warning)))
+			require.Equal(t, "generation_may_take_time", warning["code"])
+			require.Contains(t, warning["message"], "Generation time")
+			require.Contains(t, warning["message"], "生成时间")
+		}
+		require.ElementsMatch(t, expected, slices.Collect(maps.Keys(output)))
 		id, ok := output["id"].(string)
 		require.True(t, ok)
 		require.True(t, service.ValidVideoRelayTaskID(id))
@@ -397,7 +409,7 @@ func TestVideoRelayRepoReopenedGatewayKeepsDownloadAndOwnership(t *testing.T) {
 		assertHeaders(result.Header())
 		return id
 	}
-	task.TaskID = assertPublicStatus(accepted, service.VideoRelayStatusQueued)
+	task.TaskID = assertPublicStatus(accepted, service.VideoRelayStatusQueued, true)
 	require.Zero(t, posts.Load())
 	old.sendAccepted(t, accepted)
 	assertVideoRelayFunds(t, integrationDB, task, 9.5, 0.5, 0)
@@ -408,7 +420,7 @@ func TestVideoRelayRepoReopenedGatewayKeepsDownloadAndOwnership(t *testing.T) {
 	}
 	require.Zero(t, statusRequests.Load(), "foreign keys must make zero upstream status requests for a pending order")
 	completed := videoRelayAuditRequest(old, key.Key, http.MethodGet, taskPath, "")
-	require.Equal(t, task.TaskID, assertPublicStatus(completed, service.VideoRelayStatusCompleted))
+	require.Equal(t, task.TaskID, assertPublicStatus(completed, service.VideoRelayStatusCompleted, false))
 	require.EqualValues(t, 1, statusRequests.Load(), "the original key must receive the real upstream status before settlement")
 	assertVideoRelayFunds(t, integrationDB, task, 9.5, 0, 1)
 	contentPath := taskPath + "/content"
