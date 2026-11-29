@@ -40,7 +40,7 @@ func TestScopedVideoContractIntegrationPreservesStoredExtensions(t *testing.T) {
 		AllGroups:   true, IncludeUngrouped: true, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"},
 	}}}}
 	admin := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	h := adminhandler.NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := adminhandler.NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), p))
