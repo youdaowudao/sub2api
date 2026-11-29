@@ -668,7 +668,7 @@ func mergeVideoPricingRow(row videoPricingPreparedRow, quotes map[string]videoPr
 				allUnchanged = false
 				continue
 			}
-			if !(allKnown && changed) && videoPricingSameEffectivePrice(*segment) {
+			if (!allKnown || !changed) && videoPricingSameEffectivePrice(*segment) {
 				segment.Reason = "unchanged"
 				continue
 			}

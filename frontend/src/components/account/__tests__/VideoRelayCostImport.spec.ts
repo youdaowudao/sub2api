@@ -48,7 +48,7 @@ async function open(wrapper: ReturnType<typeof setup>['wrapper']) {
 }
 
 describe('video cost import in the original account settings', () => {
-  beforeEach(() => preview.mockReset())
+  beforeEach(() => { preview.mockReset() })
 
   it('is explicit, limits the request to selected draft rows, previews and applies only selected costs', async () => {
     const { wrapper, settings, original } = setup()
