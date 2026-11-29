@@ -134,7 +134,7 @@ func applyScopedAccountConfig(a *Account, credentials map[string]any, fields map
 		}
 		dedicated := a.IsOpenAIVideoRelayDedicated()
 		capabilities, _ := a.openAIEndpointCapabilitySet()
-		if !dedicated && !(p.Enabled != nil && *p.Enabled) {
+		if !dedicated && (p.Enabled == nil || !*p.Enabled) {
 			if p.Defaults != nil || p.Enabled == nil {
 				return nil, errScopedConfigInvalid
 			}
