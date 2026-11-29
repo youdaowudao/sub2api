@@ -24,13 +24,23 @@ const warning = {account_id:21,account_name:account.name,group_id:11,group_name:
 const task = {task_id:'video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',user_id:2,user_email:'buyer@example.invalid',user_name:'Buyer',group_id:11,group_name:group.name,account_id:21,account_name:account.name,account_deleted:false,model:'video-public',upstream_model:'provider-video',seconds:5,resolution:'1440p',hold_amount:0.7,status:'completed',billing_state:'charged',upstream_task_id:'fixture-task',failure_reason:'',risk:false,created_at:time,settled_at:time}
 const tasks = [{...task,upstream_cost:0.8,profit:-0.1},{...task,task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',upstream_cost:0,profit:0.7},{...task,task_id:'video_cccccccccccccccccccccccccccccccc',status:'failed',billing_state:'refunded',upstream_cost:0.6,failure_reason:'upstream_failed'}]
 tasks.push({...task,task_id:'video_dddddddddddddddddddddddddddddddd'})
+const chargePositiveID='video_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+const chargeZeroID='video_ffffffffffffffffffffffffffffffff'
+tasks.push({...task,task_id:chargePositiveID,status:'failed',billing_state:'refunded',failure_reason:'tracking_expired',risk:true,upstream_cost:0.6})
+tasks.push({...task,task_id:chargeZeroID,status:'failed',billing_state:'refunded',failure_reason:'upstream_rejected',risk:true})
+const maximumQuota='9223372036854775807'
+const positiveEvidence={checked_at:time,quota:maximumQuota,quota_per_unit:'1',amount:maximumQuota,ratio_checked_at:time,display_type:'USD'}
+const zeroEvidence={checked_at:time,quota:'0'}
+let taskListCalls=0,positiveChecks=0,zeroChecks=0
+
 const taskExpected=tasks.map(row=>({id:row.task_id,cost:row.upstream_cost==null?'—':'$'+row.upstream_cost.toFixed(8),profit:row.profit==null?'—':'$'+row.profit.toFixed(8)}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
 const changes = []
 const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.json':'application/json'}
 const server = createServer(async(req,res)=>{
   try {
-    const path = new URL(req.url,'http://127.0.0.1').pathname
+    const requestURL = new URL(req.url,'http://127.0.0.1')
+    const path = requestURL.pathname
     if(path.startsWith('/api/v1/')){
       let data = {}
       if(req.method==='PUT' && path==='/api/v1/admin/accounts/21'){
@@ -49,7 +59,24 @@ const server = createServer(async(req,res)=>{
       else if(path==='/api/v1/admin/groups/all')data=[{...group,video_pricing_comparison:quote()}]
       else if(path==='/api/v1/admin/groups')data=page([group])
       else if(path==='/api/v1/admin/groups/11')data=group
-      else if(path==='/api/v1/admin/video-tasks')data=page(tasks)
+      else if(path==='/api/v1/admin/video-tasks'){
+        taskListCalls++
+        data=page(tasks.filter(row=>requestURL.searchParams.get('risk_only')!=='true'||row.risk))
+      }else if(req.method==='POST'&&path.startsWith('/api/v1/admin/video-tasks/')&&path.endsWith('/check-upstream-charge')){
+        const id=path.split('/')[5]
+        const row=tasks.find(row=>row.task_id===id)
+        if(id===chargePositiveID){
+          positiveChecks++
+          await sleep(400)
+          if(positiveChecks===2)data={outcome:'no_record',reason:'no_record',risk:true}
+          else if(positiveChecks===3){delete row.upstream_charge_check;data={outcome:'invalidated',reason:'conflict',risk:true}}
+          else{row.upstream_charge_check=positiveEvidence;data={outcome:'confirmed',risk:true,upstream_charge_check:positiveEvidence}}
+        }else if(id===chargeZeroID){
+          zeroChecks++
+          row.upstream_charge_check=zeroEvidence;row.risk=false
+          data={outcome:'confirmed',risk:false,upstream_charge_check:zeroEvidence}
+        }else throw new Error('unexpected charge request '+id)
+      }
       else if(path.includes('/proxies'))data=[]
       else if(path.endsWith('/today-stats'))data={requests:0,input_tokens:0,output_tokens:0,actual_cost:0,total_cost:0,standard_cost:0}
       else if(path.endsWith('/live-capability'))data={supported:false}
@@ -96,7 +123,7 @@ try {
     return result.result.value
   }
   await send('Page.enable');await send('Runtime.enable')
-  await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token","fixture-session"); localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(user))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");}'})
+  const bootstrapScript=await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token","fixture-session"); localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(user))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");}'})
   async function navigate(path,selector){
     await send('Page.navigate',{url:base+path})
     await until(()=>evaluate('!!document.querySelector('+JSON.stringify(selector)+')'),'page did not render '+path+' '+selector,30000)
@@ -141,10 +168,15 @@ try {
             const cost=row?.querySelector('[data-testid="video-task-cost"]')
             const profit=row?.querySelector('[data-testid="video-task-profit"]')
             if(!row||!cost||!profit||cost.textContent.trim()!==expected.cost||profit.textContent.trim()!==expected.profit)amounts.push(expected.id)
+            const charge=row?.querySelector('[data-testid="upstream-charge-quota"]')
+            const amount=row?.querySelector('[data-testid="upstream-charge-amount"]')
+            const checkButton=row?.querySelector('[data-testid="check-upstream-charge"]')
+            if(expected.id===${JSON.stringify(chargePositiveID)}&&(!charge?.textContent.includes(${JSON.stringify(maximumQuota)})||!amount?.textContent.includes(${JSON.stringify(maximumQuota)})||!checkButton))amounts.push(expected.id+": exact verified consumption")
+            if(expected.id===${JSON.stringify(chargeZeroID)}&&(!charge?.textContent.includes("No upstream charge in the verified record")||!checkButton||amount))amounts.push(expected.id+": zero evidence")
             if(row&&!${expectedDesktop}){
               const card=row.getBoundingClientRect()
               if(card.left<r.left-2||card.right>r.right+2||row.scrollWidth>row.clientWidth+2)outside.push(expected.id+": card")
-              for(const cell of [cost,profit]){
+              for(const cell of [cost,profit,charge,amount,checkButton]){
                 if(!cell)continue
                 const rect=cell.getBoundingClientRect()
                 if(rect.left<card.left-2||rect.right>card.right+2)outside.push(expected.id+": amount")
@@ -216,9 +248,60 @@ try {
   assert(await evaluate('document.querySelector(\'[data-testid="video-price-rules"] input[step="any"]\')?.value')==='0.9','group reopen price')
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
   await until(()=>evaluate('document.body.textContent.includes("$-0.10000000")&&document.body.textContent.includes("$0.00000000")'),'task cost / profit missing')
+  assert(positiveChecks===0&&zeroChecks===0,'page load must not check upstream')
+  const positiveRow='[data-row-id="'+chargePositiveID+'"]'
+  const zeroRow='[data-row-id="'+chargeZeroID+'"]'
+  const checkButton=' [data-testid="check-upstream-charge"]'
+  const quotaSelector=' [data-testid="upstream-charge-quota"]'
+  const amountSelector=' [data-testid="upstream-charge-amount"]'
+  const messageSelector=' [data-testid="upstream-charge-message"]'
+  const rowText=(selector,text)=>evaluate('document.querySelector('+JSON.stringify(selector)+')?.textContent.includes('+JSON.stringify(text)+')')
+  await send('Emulation.setDeviceMetricsOverride',{width:1180,height:1100,deviceScaleFactor:1,mobile:false})
+  await until(()=>evaluate('!!document.querySelector('+JSON.stringify(positiveRow+checkButton)+')'),'charge button missing')
+  await click(positiveRow+checkButton)
+  await until(()=>evaluate('document.querySelector('+JSON.stringify(positiveRow+checkButton)+')?.disabled===true'),'charge button not disabled while checking')
+  await until(()=>rowText(positiveRow+amountSelector,maximumQuota),'exact positive charge missing')
+  assert(await rowText(positiveRow+quotaSelector,maximumQuota),'exact quota missing')
+  assert(await rowText(positiveRow,'Whether upstream refunds are visible through this interface is unverified.'),'consumption gross-amount note missing')
+  assert(!(await rowText(positiveRow,'$'+maximumQuota)),'consumption incorrectly displayed as cash')
+  await click(positiveRow+checkButton)
+  await until(()=>rowText(positiveRow+messageSelector,'previous dated verification is preserved'),'unconfirmed check did not preserve evidence')
+  assert(await rowText(positiveRow+amountSelector,maximumQuota),'previous amount lost')
+  await click(positiveRow+checkButton)
+  await until(()=>rowText(positiveRow+messageSelector,'previous verification is no longer valid'),'conflict did not invalidate evidence')
+  assert(!(await evaluate('!!document.querySelector('+JSON.stringify(positiveRow+quotaSelector)+')')),'stale evidence still rendered')
+  await click(positiveRow+checkButton)
+  await until(()=>rowText(positiveRow+amountSelector,maximumQuota),'recheck did not restore confirmed evidence')
+  assert(positiveChecks===4&&zeroChecks===0,'unexpected automatic charge requests')
+  await click('form input[type="checkbox"]')
+  const originalCompletedRow='[data-row-id="video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]'
+  await until(()=>evaluate('!!document.querySelector('+JSON.stringify(zeroRow+checkButton)+')&&!document.querySelector('+JSON.stringify(originalCompletedRow)+')'),'risk filter did not load')
+  const listsBeforeZero=taskListCalls
+  await click(zeroRow+checkButton)
+  await until(()=>evaluate('!document.querySelector('+JSON.stringify(zeroRow)+')&&document.body.textContent.includes("Removed from this risk filter.")'),'zero check did not remove row')
+  assert(taskListCalls===listsBeforeZero+1,'zero confirmation must perform exactly one list refresh')
+  assert(positiveChecks===4&&zeroChecks===1,'filter must not trigger checks')
+  await click('form input[type="checkbox"]')
+  await until(()=>rowText(zeroRow+quotaSelector,'No upstream charge in the verified record'),'zero evidence did not survive refresh')
+  console.log('PASS upstream charge check: explicit action, per-row progress, exact maximum quota and amount, unconfirmed preservation, conflict invalidation, recheck, zero/risk refresh')
   await matrix('video tasks','[data-testid="video-task-data"]',true)
   assert(matrices===114&&layoutFailures.length===0,'layout matrix '+matrices+'/114, failures '+layoutFailures.length+' (see FAIL layout results above)')
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')
+  // Keep the original English matrix unchanged; additionally verify the
+  // real Chinese locale and exact strings on the actual task page.
+  await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:bootstrapScript.identifier})
+  await evaluate('localStorage.setItem("sub2api_locale","zh")')
+  await send('Page.reload')
+  await until(()=>rowText(positiveRow+quotaSelector,'上游消费记录 '+maximumQuota+' 额度'),'Chinese quota missing')
+  assert(await rowText(positiveRow+amountSelector,'上游计价单位（按核查时比例折算）：'+maximumQuota),'Chinese exact amount missing')
+  assert(await rowText(positiveRow,'核查时未见同号退还记录；上游退还记录能否经此接口看到尚未核实'),'Chinese gross consumption note missing')
+  assert(await rowText(positiveRow+checkButton,'核查上游扣费'),'Chinese button missing')
+  assert(await rowText(zeroRow+quotaSelector,'上游未扣费（核查记录为 0）'),'Chinese zero confirmation missing')
+  await sleep(350)
+  assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),'Chinese task page overflow')
+  assert(positiveChecks===4&&zeroChecks===1,'language reload must not trigger checks')
+  console.log('PASS upstream charge check Chinese locale: exact quota, amount, zero, button, gross note and page overflow check')
+
 } finally {
   ws?.close()
   chrome.kill('SIGTERM')

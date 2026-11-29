@@ -26,10 +26,10 @@
             </label>
             <label class="flex items-center gap-2 self-center text-sm">
               <input v-model="riskOnly" type="checkbox" class="rounded border-gray-300 text-primary-600 dark:border-dark-600" />
-              {{ t('admin.videoTasks.riskFilter') }}
+              {{ t(authStore.isSimpleMode ? 'admin.videoTasks.riskFilter' : 'admin.videoTasks.checkedRiskFilter') }}
             </label>
             <button class="btn btn-primary" type="submit">{{ t('common.search') }}</button>
-            <button class="btn btn-secondary" type="button" @click="loadPage">{{ t('common.refresh') }}</button>
+            <button class="btn btn-secondary" type="button" @click="loadPage()">{{ t('common.refresh') }}</button>
             <div ref="columnDropdownRef" class="relative">
               <button type="button" class="btn btn-secondary" :aria-expanded="showColumnDropdown"
                 :title="t('admin.videoTasks.columnSettings')" @click="showColumnDropdown = !showColumnDropdown">
@@ -50,13 +50,14 @@
             {{ t(`admin.videoTasks.${filterError}`) }}
           </p>
           <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('admin.videoTasks.riskExplanation') }}</p>
+          <p v-if="checkNotice" class="break-words text-sm text-gray-700 dark:text-gray-300" role="status">{{ checkNotice }}</p>
         </form>
       </template>
 
       <template #table>
         <div v-if="failed" class="card py-8 text-center" role="alert">
           <p class="mb-3">{{ t('admin.videoTasks.loadFailed') }}</p>
-          <button class="btn btn-secondary" type="button" data-test="retry-video-tasks" @click="loadPage">
+          <button class="btn btn-secondary" type="button" data-test="retry-video-tasks" @click="loadPage()">
             {{ t('common.tryAgain') }}
           </button>
         </div>
@@ -83,9 +84,37 @@
           <template #cell-billing_state="{ value }">{{ t(`admin.videoTasks.billing.${value}`) }}</template>
           <template #cell-failure_reason="{ row }">
             <span>{{ row.failure_reason ? t(`admin.videoTasks.reasons.${row.failure_reason}`) : '—' }}</span>
-            <span v-if="row.risk" class="badge badge-warning mt-1 block w-fit">
+            <span v-if="row.risk && (authStore.isSimpleMode || !row.upstream_charge_check)" class="badge badge-warning mt-1 block w-fit">
               {{ t('admin.videoTasks.providerCostBadge') }}
             </span>
+            <div v-if="!authStore.isSimpleMode && (row.risk || row.upstream_charge_check)" class="mt-1 min-w-0 space-y-1 text-xs">
+              <template v-if="row.upstream_charge_check">
+                <p data-testid="upstream-charge-quota" class="break-all font-medium">
+                  {{ row.upstream_charge_check.quota === '0'
+                    ? t('admin.videoTasks.chargeZero')
+                    : t('admin.videoTasks.chargeQuota', { quota: row.upstream_charge_check.quota }) }}
+                </p>
+                <template v-if="row.upstream_charge_check.quota !== '0'">
+                  <p data-testid="upstream-charge-amount" class="break-all">
+                    {{ row.upstream_charge_check.quota_per_unit
+                      ? t('admin.videoTasks.chargeAmount', { amount: row.upstream_charge_check.below_display_precision ? '<0.00000001' : row.upstream_charge_check.amount })
+                      : t('admin.videoTasks.chargeConversionUnknown') }}
+                  </p>
+                  <p v-if="row.upstream_charge_check.quota_per_unit" class="break-all text-gray-500 dark:text-gray-400">
+                    {{ t('admin.videoTasks.chargeRatio', { ratio: row.upstream_charge_check.quota_per_unit, time: row.upstream_charge_check.ratio_checked_at ? formatDateTime(row.upstream_charge_check.ratio_checked_at) : '—' }) }}
+                    <span v-if="row.upstream_charge_check.display_type">{{ t('admin.videoTasks.chargeDisplayType', { type: row.upstream_charge_check.display_type }) }}</span>
+                  </p>
+                  <p class="break-words text-gray-500 dark:text-gray-400">{{ t('admin.videoTasks.chargeGrossNote') }}</p>
+                </template>
+                <p class="break-words text-gray-500 dark:text-gray-400">{{ t('admin.videoTasks.chargeCheckedAt', { time: formatDateTime(row.upstream_charge_check.checked_at) }) }}</p>
+              </template>
+              <button type="button" class="btn btn-secondary max-w-full whitespace-normal break-words px-2 py-1 text-xs"
+                data-testid="check-upstream-charge" :disabled="checking.has(row.task_id)" @click="checkCharge(row)">
+                {{ t(checking.has(row.task_id) ? 'admin.videoTasks.chargeChecking' : 'admin.videoTasks.chargeCheck') }}
+              </button>
+              <p v-if="checkMessages.get(row.task_id)" data-testid="upstream-charge-message" role="status"
+                class="break-words text-gray-600 dark:text-gray-300">{{ checkMessages.get(row.task_id) }}</p>
+            </div>
           </template>
           <template #cell-upstream_task_id="{ value }">
             <span class="font-mono text-xs break-all md:break-normal">{{ value || '—' }}</span>
@@ -117,7 +146,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
-import type { VideoTask, VideoTasksQuery, VideoTaskStatus } from '@/api/admin/videoTasks'
+import type { VideoTask, VideoTasksQuery, VideoTaskStatus, UpstreamChargeCheck } from '@/api/admin/videoTasks'
 import Icon from '@/components/icons/Icon.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -139,9 +168,18 @@ const status = ref<VideoTaskStatus | ''>('')
 const userId = ref('')
 const taskId = ref('')
 const riskOnly = ref(false)
+const checking = ref(new Set<string>())
+const checkMessages = ref(new Map<string, string>())
+const checkNotice = ref('')
 const filterError = ref<'invalidUserId' | 'invalidTaskId' | ''>('')
 
 let latestRequest = 0
+let viewGeneration = 0
+let checkRevision = 0
+// Only keep results that raced with a list fetch. A user navigation discards
+// the previous view, but a zero-charge-triggered refresh does not.
+type ChargeChange = { revision: number; risk: boolean; evidence?: UpstreamChargeCheck }
+const recentChargeChanges = new Map<string, ChargeChange>()
 let applied: Omit<VideoTasksQuery, 'page' | 'page_size'> = {}
 
 const statuses = computed(() => [
@@ -206,13 +244,34 @@ function handleClickOutside(event: MouseEvent) {
   }
 }
 
-async function loadPage() {
+function applyChargeChange(row: VideoTask, change: ChargeChange) {
+  row.risk = change.risk
+  if (change.evidence) row.upstream_charge_check = change.evidence
+  else delete row.upstream_charge_check
+}
+
+async function loadPage(fromCheck = false) {
+  if (!fromCheck) {
+    ++viewGeneration
+    recentChargeChanges.clear()
+    checkMessages.value.clear()
+    checkNotice.value = ''
+  }
   const request = ++latestRequest
+  const revisionAtStart = checkRevision
   loading.value = true
   failed.value = false
   try {
     const result = await adminAPI.videoTasks.list({ page: page.value, page_size: pageSize.value, ...applied })
     if (request === latestRequest) {
+      // A different row may finish its POST while the zero-triggered GET
+      // is in flight. Preserve the newer result instead of replacing it with
+      // the GET's older snapshot. A newer zero result already starts a newer GET.
+      for (const row of result.items) {
+        const change = recentChargeChanges.get(row.task_id)
+        if (change && change.revision > revisionAtStart) applyChargeChange(row, change)
+      }
+      recentChargeChanges.clear()
       tasks.value = result.items
       total.value = result.total
     }
@@ -227,6 +286,54 @@ async function loadPage() {
   }
 }
 
+async function checkCharge(row: VideoTask) {
+  if (authStore.isSimpleMode || (!row.risk && !row.upstream_charge_check) || checking.value.has(row.task_id)) return
+  const taskId = row.task_id
+  const generation = viewGeneration
+  checking.value.add(taskId)
+  checkMessages.value.delete(taskId)
+  checkNotice.value = ''
+  try {
+    const result = await adminAPI.videoTasks.checkUpstreamCharge(taskId)
+    if (generation !== viewGeneration) return
+    const current = tasks.value.find(task => task.task_id === taskId)
+    if (result.outcome === 'confirmed' && result.upstream_charge_check) {
+      const wasRisk = current?.risk === true
+      const change = { revision: ++checkRevision, risk: result.risk, evidence: result.upstream_charge_check }
+      if (current) applyChargeChange(current, change)
+      if (loading.value) recentChargeChanges.set(taskId, change)
+      if (applied.risk_only && !result.risk) {
+        checkNotice.value = t('admin.videoTasks.chargeZeroRemoved', { task: taskId })
+        if (wasRisk) total.value = Math.max(0, total.value - 1)
+        page.value = Math.min(page.value, Math.max(1, Math.ceil(total.value / pageSize.value)))
+        await loadPage(true)
+      }
+    } else if (result.outcome === 'invalidated') {
+      const change = { revision: ++checkRevision, risk: true }
+      if (current) applyChargeChange(current, change)
+      if (loading.value) recentChargeChanges.set(taskId, change)
+      checkMessages.value.set(taskId, t('admin.videoTasks.chargeInvalidated'))
+    } else {
+      const message = t(`admin.videoTasks.chargeReasons.${result.reason ?? 'read_failed'}`)
+      checkMessages.value.set(taskId, (current ?? row).upstream_charge_check
+        ? t('admin.videoTasks.chargePreviousKept', { reason: message }) : message)
+    }
+  } catch (error: unknown) {
+    if (generation !== viewGeneration) return
+    const code = typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined
+    const message = t(code === 409 || code === 404
+      ? 'admin.videoTasks.chargeChanged'
+      : code === 403 || code === 423 || code === 401
+        ? 'admin.videoTasks.chargeNotAllowed'
+        : code === 429 ? 'admin.videoTasks.chargeRateLimited' : 'admin.videoTasks.chargeSaveFailed')
+    const current = tasks.value.find(task => task.task_id === taskId)
+    checkMessages.value.set(taskId, (current ?? row).upstream_charge_check
+      ? t('admin.videoTasks.chargePreviousKept', { reason: message }) : message)
+  } finally {
+    checking.value.delete(taskId)
+  }
+}
+
 function isValidUserId(value: string) {
   if (!/^\+?[0-9]+$/.test(value)) return false
   const id = BigInt(value)
@@ -234,6 +341,7 @@ function isValidUserId(value: string) {
 }
 
 function search() {
+  checkNotice.value = ''
   if (userId.value && !isValidUserId(userId.value)) {
     filterError.value = 'invalidUserId'
     return
@@ -254,11 +362,13 @@ function search() {
 }
 
 function changePage(value: number) {
+  checkNotice.value = ''
   page.value = value
   void loadPage()
 }
 
 function changePageSize(value: number) {
+  checkNotice.value = ''
   pageSize.value = value
   page.value = 1
   void loadPage()
@@ -270,5 +380,9 @@ onMounted(() => {
   document.addEventListener('click', handleClickOutside)
   void loadPage()
 })
-onUnmounted(() => document.removeEventListener('click', handleClickOutside))
+onUnmounted(() => {
+  ++latestRequest
+  ++viewGeneration
+  document.removeEventListener('click', handleClickOutside)
+})
 </script>

@@ -30,7 +30,7 @@ func TestAdminVideoTasksFiltersAndPageLimit(t *testing.T) {
 	const task = "video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	repo := &adminVideoTaskStore{}
 	router := gin.New()
-	router.GET("/video-tasks", NewVideoTaskHandler(repo, nil).List)
+	router.GET("/video-tasks", NewVideoTaskHandler(repo, nil, nil).List)
 	for _, query := range []string{"status=queued", "user_id=0", "user_id=", "task_id=bad", "risk_only=1", "risk_only="} {
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/video-tasks?"+query, nil))
@@ -54,7 +54,7 @@ func TestVideoRelayAdminProfitHiddenInSimpleMode(t *testing.T) {
 		want bool
 	}{{config.RunModeStandard, true}, {config.RunModeSimple, false}} {
 		router := gin.New()
-		router.GET("/video-tasks", NewVideoTaskHandler(repo, &config.Config{RunMode: tc.mode}).List)
+		router.GET("/video-tasks", NewVideoTaskHandler(repo, nil, &config.Config{RunMode: tc.mode}).List)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks", nil))
 		require.Equal(t, http.StatusOK, rec.Code)

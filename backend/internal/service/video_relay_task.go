@@ -174,36 +174,38 @@ type VideoRelayBillingSources struct {
 }
 
 type VideoRelayAdminFilter struct {
-	UserID   int64
-	TaskID   string
-	Status   string
-	RiskOnly bool
+	UserID          int64
+	TaskID          string
+	Status          string
+	RiskOnly        bool
+	HideChargeCheck bool
 }
 
 type VideoRelayAdminRow struct {
-	TaskID         string     `json:"task_id"`
-	UserID         int64      `json:"user_id"`
-	UserEmail      string     `json:"user_email"`
-	UserName       string     `json:"user_name"`
-	AccountName    string     `json:"account_name"`
-	AccountDeleted bool       `json:"account_deleted"`
-	GroupName      string     `json:"group_name"`
-	GroupID        int64      `json:"group_id"`
-	AccountID      int64      `json:"account_id"`
-	Model          string     `json:"model"`
-	UpstreamModel  string     `json:"upstream_model"`
-	Seconds        int        `json:"seconds"`
-	Resolution     string     `json:"resolution"`
-	HoldAmount     float64    `json:"hold_amount"`
-	UpstreamCost   *float64   `json:"upstream_cost,omitempty"`
-	Profit         *float64   `json:"profit,omitempty"`
-	Status         string     `json:"status"`
-	BillingState   string     `json:"billing_state"`
-	FailureReason  string     `json:"failure_reason"`
-	UpstreamTaskID string     `json:"upstream_task_id"`
-	CreatedAt      time.Time  `json:"created_at"`
-	SettledAt      *time.Time `json:"settled_at"`
-	Risk           bool       `json:"risk"`
+	TaskID              string                   `json:"task_id"`
+	UserID              int64                    `json:"user_id"`
+	UserEmail           string                   `json:"user_email"`
+	UserName            string                   `json:"user_name"`
+	AccountName         string                   `json:"account_name"`
+	AccountDeleted      bool                     `json:"account_deleted"`
+	GroupName           string                   `json:"group_name"`
+	GroupID             int64                    `json:"group_id"`
+	AccountID           int64                    `json:"account_id"`
+	Model               string                   `json:"model"`
+	UpstreamModel       string                   `json:"upstream_model"`
+	Seconds             int                      `json:"seconds"`
+	Resolution          string                   `json:"resolution"`
+	HoldAmount          float64                  `json:"hold_amount"`
+	UpstreamCost        *float64                 `json:"upstream_cost,omitempty"`
+	Profit              *float64                 `json:"profit,omitempty"`
+	Status              string                   `json:"status"`
+	BillingState        string                   `json:"billing_state"`
+	FailureReason       string                   `json:"failure_reason"`
+	UpstreamTaskID      string                   `json:"upstream_task_id"`
+	CreatedAt           time.Time                `json:"created_at"`
+	SettledAt           *time.Time               `json:"settled_at"`
+	Risk                bool                     `json:"risk"`
+	UpstreamChargeCheck *VideoRelayChargeSummary `json:"upstream_charge_check,omitempty"`
 }
 
 type VideoRelayTrackingFinish struct {
@@ -226,4 +228,6 @@ type VideoRelayRepository interface {
 	ClaimTrackingLookup(ctx context.Context, claim *VideoRelayTask) (*VideoRelayTask, bool, error)
 	FinishClaim(ctx context.Context, claim *VideoRelayTask, finish VideoRelayTrackingFinish) (*VideoRelayTask, error)
 	ListAdmin(ctx context.Context, filter VideoRelayAdminFilter, offset, limit int) ([]VideoRelayAdminRow, int64, error)
+	GetAdminChargeCheck(ctx context.Context, taskID string) (*VideoRelayChargeSnapshot, error)
+	SaveAdminChargeCheck(ctx context.Context, snapshot *VideoRelayChargeSnapshot, evidence *VideoRelayChargeEvidence) (saved *VideoRelayChargeEvidence, conflict bool, err error)
 }

@@ -427,13 +427,15 @@ func (r *videoRelayRoute) taskRequest(ctx context.Context, upstreamID string, do
 	return req, err
 }
 
+var errVideoRelayBodyTooLarge = errors.New("upstream video response is too large")
+
 func readVideoRelayBody(body io.Reader, maxBytes int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, errors.New("upstream video response is too large")
+		return nil, errVideoRelayBodyTooLarge
 	}
 	return data, nil
 }
@@ -544,57 +546,140 @@ func videoRelayHasTaskField(object map[string]json.RawMessage) bool {
 	return object["id"] != nil || object["task_id"] != nil
 }
 
-func parseVideoRelayChargeLogs(body []byte) ([]VideoRelayChargeRecord, error) {
+// Both charge readers use the existing envelope, coverage bound and object
+// decoder. The administrator path additionally validates optional coverage
+// metadata and all record identities; ordinary lookup keeps its old semantics.
+func decodeVideoRelayChargeItems(body []byte, strict bool) ([]json.RawMessage, videoRelayChargeCoverage, error) {
 	envelope, err := decodeVideoRelayObject(body)
 	var items []json.RawMessage
+	var coverage videoRelayChargeCoverage
 	if err != nil || !bytes.Equal(bytes.TrimSpace(envelope["success"]), []byte("true")) ||
 		json.Unmarshal(envelope["data"], &items) != nil || items == nil {
-		return nil, errors.New("upstream video billing records are unavailable")
+		return nil, coverage, errors.New("upstream video billing records are unavailable")
 	}
+	coverage.Count = len(items)
 	var hasMore bool
 	var total int
-	if raw := envelope["has_more"]; raw != nil && json.Unmarshal(raw, &hasMore) != nil {
-		return nil, errors.New("invalid upstream billing record coverage")
+	if raw := envelope["has_more"]; raw != nil {
+		if json.Unmarshal(raw, &hasMore) != nil || strict && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return nil, coverage, errors.New("invalid upstream billing record coverage")
+		}
+		if strict {
+			coverage.HasMore = &hasMore
+		}
 	}
-	if raw := envelope["total"]; raw != nil && json.Unmarshal(raw, &total) != nil {
-		return nil, errors.New("invalid upstream billing record coverage")
+	if raw := envelope["total"]; raw != nil {
+		if json.Unmarshal(raw, &total) != nil || strict && (bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || total != len(items)) {
+			return nil, coverage, errors.New("invalid upstream billing record coverage")
+		}
+		if strict {
+			coverage.Total = &total
+		}
 	}
 	if len(items) >= 1000 || hasMore || total > len(items) {
-		return nil, errors.New("upstream video billing records are incomplete")
+		return nil, coverage, errors.New("upstream video billing records are incomplete")
+	}
+	return items, coverage, nil
+}
+
+func decodeVideoRelayChargeItem(item json.RawMessage) (map[string]json.RawMessage, int, error) {
+	log, err := decodeVideoRelayObject(item)
+	var recordType *int
+	if err != nil || json.Unmarshal(log["type"], &recordType) != nil || recordType == nil {
+		return nil, 0, errors.New("invalid upstream billing record")
+	}
+	return log, *recordType, nil
+}
+
+func parseVideoRelayChargeIdentity(log map[string]json.RawMessage, strict bool) (VideoRelayChargeRecord, error) {
+	var record VideoRelayChargeRecord
+	if raw := log["request_id"]; raw != nil && json.Unmarshal(raw, &record.RequestID) != nil {
+		return record, errors.New("invalid upstream billing record request ID")
+	}
+	if raw := log["model_name"]; raw != nil && json.Unmarshal(raw, &record.Model) != nil {
+		return record, errors.New("invalid upstream billing record model")
+	}
+	other := log["other"]
+	if quoted := videoRelayString(other); quoted != "" {
+		other = json.RawMessage(quoted)
+	}
+	if details, err := decodeVideoRelayObject(other); err == nil {
+		taskErr := json.Unmarshal(details["task_id"], &record.TaskID)
+		pathErr := json.Unmarshal(details["request_path"], &record.Path)
+		if strict && (details["task_id"] != nil && taskErr != nil || details["request_path"] != nil && pathErr != nil) {
+			return record, errors.New("invalid upstream billing record identity")
+		}
+	} else if strict {
+		raw := bytes.TrimSpace(other)
+		if len(raw) != 0 && !bytes.Equal(raw, []byte("null")) && !bytes.Equal(raw, []byte(`""`)) {
+			return record, errors.New("invalid upstream billing record details")
+		}
+	}
+	if strict && (record.RequestID != "" && !validVideoRelayChargeRequestID(record.RequestID) ||
+		record.TaskID != "" && !ValidVideoRelayUpstreamTaskID(record.TaskID)) {
+		return record, errors.New("invalid upstream billing record identifier")
+	}
+	return record, nil
+}
+
+func parseVideoRelayChargeLogs(body []byte) ([]VideoRelayChargeRecord, error) {
+	items, _, err := decodeVideoRelayChargeItems(body, false)
+	if err != nil {
+		return nil, err
 	}
 	records := make([]VideoRelayChargeRecord, 0, len(items))
 	for _, item := range items {
-		log, err := decodeVideoRelayObject(item)
-		var recordType *int
-		if err != nil || json.Unmarshal(log["type"], &recordType) != nil || recordType == nil {
-			return nil, errors.New("invalid upstream billing record")
+		log, recordType, err := decodeVideoRelayChargeItem(item)
+		if err != nil {
+			return nil, err
 		}
-		if *recordType != 2 {
+		if recordType != 2 {
 			continue
 		}
 		// Preserve an unparseable consumption entry so the repository can reject
 		// an unnumbered match while still checking an unrelated exact request ID.
-		var record VideoRelayChargeRecord
-		if raw := log["request_id"]; raw != nil && json.Unmarshal(raw, &record.RequestID) != nil {
-			return nil, errors.New("invalid upstream billing record request ID")
-		}
-		if raw := log["model_name"]; raw != nil && json.Unmarshal(raw, &record.Model) != nil {
-			return nil, errors.New("invalid upstream billing record model")
-		}
-		other := log["other"]
-		if quoted := videoRelayString(other); quoted != "" {
-			other = json.RawMessage(quoted)
-		}
-		if details, err := decodeVideoRelayObject(other); err == nil {
-			_ = json.Unmarshal(details["task_id"], &record.TaskID)
-			_ = json.Unmarshal(details["request_path"], &record.Path)
+		record, err := parseVideoRelayChargeIdentity(log, false)
+		if err != nil {
+			return nil, err
 		}
 		records = append(records, record)
 	}
 	return records, nil
 }
 
-func (r *videoRelayRoute) queryCharges(ctx context.Context, upstream HTTPUpstream) ([]VideoRelayChargeRecord, error) {
+func parseVideoRelayChargeObservations(body []byte) ([]videoRelayChargeObservation, videoRelayChargeCoverage, error) {
+	var empty videoRelayChargeCoverage
+	if !utf8.Valid(body) {
+		return nil, empty, errors.New("invalid upstream billing record encoding")
+	}
+	items, coverage, err := decodeVideoRelayChargeItems(body, true)
+	if err != nil {
+		return nil, coverage, err
+	}
+	rows := make([]videoRelayChargeObservation, 0, len(items))
+	for _, item := range items {
+		log, kind, err := decodeVideoRelayChargeItem(item)
+		if err != nil {
+			return nil, coverage, err
+		}
+		record, err := parseVideoRelayChargeIdentity(log, true)
+		if err != nil {
+			return nil, coverage, err
+		}
+		row := videoRelayChargeObservation{VideoRelayChargeRecord: record, kind: kind}
+		if kind == 2 {
+			quota, err := strconv.ParseInt(string(bytes.TrimSpace(log["quota"])), 10, 64)
+			row.quota, row.validQuota = quota, err == nil && quota >= 0
+			if ts, err := strconv.ParseInt(string(bytes.TrimSpace(log["created_at"])), 10, 64); err == nil && ts > 0 {
+				row.recordTime = ts
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows, coverage, nil
+}
+
+func (r *videoRelayRoute) queryChargeLogBody(ctx context.Context, upstream HTTPUpstream) ([]byte, error) {
 	req, err := r.request(ctx, http.MethodGet, r.logURL, nil)
 	if err != nil {
 		return nil, err
@@ -607,9 +692,80 @@ func (r *videoRelayRoute) queryCharges(ctx context.Context, upstream HTTPUpstrea
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("upstream video billing log returned HTTP %d", resp.StatusCode)
 	}
-	body, err := readVideoRelayBody(resp.Body, 8*1024*1024)
+	return readVideoRelayBody(resp.Body, 8*1024*1024)
+}
+
+func (r *videoRelayRoute) queryCharges(ctx context.Context, upstream HTTPUpstream) ([]VideoRelayChargeRecord, error) {
+	body, err := r.queryChargeLogBody(ctx, upstream)
 	if err != nil {
 		return nil, err
 	}
 	return parseVideoRelayChargeLogs(body)
+}
+
+func (r *videoRelayRoute) queryChargeObservations(ctx context.Context, upstream HTTPUpstream) ([]videoRelayChargeObservation, videoRelayChargeCoverage, string) {
+	body, err := r.queryChargeLogBody(ctx, upstream)
+	if err != nil {
+		reason := "read_failed"
+		if errors.Is(err, errVideoRelayBodyTooLarge) {
+			reason = "incomplete"
+		}
+		return nil, videoRelayChargeCoverage{}, reason
+	}
+	rows, coverage, err := parseVideoRelayChargeObservations(body)
+	if err != nil {
+		return nil, coverage, "incomplete"
+	}
+	return rows, coverage, ""
+}
+
+// The status endpoint is public configuration, not a user-scoped request.
+// Do not apply route overrides or attach the provider key.
+func (r *videoRelayRoute) queryChargeRatio(ctx context.Context, upstream HTTPUpstream) (string, string) {
+	target := strings.TrimSuffix(r.collection.String(), videoRelayCollectionPath) + "/api/status"
+	ctx = WithHTTPUpstreamProfile(ctx, HTTPUpstreamProfileOpenAI)
+	req, err := http.NewRequestWithContext(WithHTTPUpstreamRedirectsDisabled(ctx), http.MethodGet, target, nil)
+	if err != nil {
+		return "", ""
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := upstream.Do(req, r.proxyURL, r.account.ID, r.account.Concurrency)
+	if err != nil {
+		return "", ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", ""
+	}
+	body, err := readVideoRelayBody(resp.Body, videoRelayResponseLimit)
+	if err != nil {
+		return "", ""
+	}
+	return parseVideoRelayChargeRatio(body)
+}
+
+func parseVideoRelayChargeRatio(body []byte) (string, string) {
+	object, err := decodeVideoRelayObject(body)
+	if err != nil || !bytes.Equal(bytes.TrimSpace(object["success"]), []byte("true")) {
+		return "", ""
+	}
+	data, err := decodeVideoRelayObject(object["data"])
+	if err != nil {
+		return "", ""
+	}
+	ratio, err := strconv.ParseInt(string(bytes.TrimSpace(data["quota_per_unit"])), 10, 64)
+	if err != nil || ratio <= 0 {
+		return "", ""
+	}
+	var displayType string
+	if json.Unmarshal(data["quota_display_type"], &displayType) != nil || len(displayType) > 32 {
+		displayType = ""
+	}
+	for _, c := range displayType {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			displayType = ""
+			break
+		}
+	}
+	return strconv.FormatInt(ratio, 10), displayType
 }

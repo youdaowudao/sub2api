@@ -97,6 +97,7 @@ func RegisterAdminRoutes(
 		// 使用记录管理
 		registerUsageRoutes(admin, h)
 		admin.GET("/video-tasks", h.Admin.VideoTask.List)
+		admin.POST("/video-tasks/:task_id/check-upstream-charge", h.Admin.VideoTask.CheckUpstreamCharge)
 
 		// 用户属性管理
 		registerUserAttributeRoutes(admin, h)

@@ -61,7 +61,7 @@ func TestVideoRelayRepoAdminEndpointIsReadOnly(t *testing.T) {
 	auth := middleware.NewAdminAuthMiddleware(nil, users, settings, nil)
 	router := gin.New()
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{
-		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(repo, nil)},
+		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(repo, nil, nil)},
 	}, auth, middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
 		middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), nil, nil)
 	path := "/api/v1/admin/video-tasks"

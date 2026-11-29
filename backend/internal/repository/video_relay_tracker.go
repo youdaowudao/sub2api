@@ -203,8 +203,23 @@ func refundDeletedVideoRelayUser(ctx context.Context, tx *sql.Tx, task *service.
 	return &balance, nil
 }
 
+// A later tracking update may supply a contradictory reliable number. The
+// management projection ignores stale evidence without changing tracking or
+// rewriting the old stored record. Count and rows use exactly the same risk.
+const videoRelayChargeEvidenceCompatibleSQL = `
+	(upstream_request_id='' OR (octet_length(upstream_request_id)<=128
+		AND position(chr(65533) in upstream_request_id)=0))
+	AND (
+		(upstream_request_id<>'' AND upstream_request_id=upstream_charge_check->>'request_id')
+		OR (` + videoRelayTrustedTaskIDSQL + ` AND upstream_task_id=upstream_charge_check->>'task_id')
+	)
+	AND (upstream_request_id='' OR COALESCE(upstream_charge_check->>'request_id','')=''
+		OR upstream_request_id=upstream_charge_check->>'request_id')
+	AND (NOT ` + videoRelayTrustedTaskIDSQL + ` OR COALESCE(upstream_charge_check->>'task_id','')=''
+		OR upstream_task_id=upstream_charge_check->>'task_id')`
+
 const videoRelayAdminProjectionSQL = `
-	WITH projected AS (
+	WITH observed AS (
 		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,upstream_cost,
 			CASE
 				WHEN billing_state='charged' THEN 'completed'
@@ -217,23 +232,28 @@ const videoRelayAdminProjectionSQL = `
 				'tracking_expired','account_deleted','api_key_deleted','user_deleted') THEN failure_reason ELSE '' END AS failure_reason,
 			CASE WHEN ` + videoRelayTrustedTaskIDSQL + ` THEN upstream_task_id ELSE '' END AS upstream_task_id,
 			created_at,settled_at,
-			billing_state='refunded' AND sent_at IS NOT NULL AND failure_reason IN ('upstream_rejected',
-				'unconfirmed_unresolvable','tracking_expired','account_deleted','api_key_deleted','user_deleted') AS risk
+			` + videoRelayRefundRiskSQL + ` AS original_risk,
+			CASE WHEN NOT $5 AND ` + videoRelayRefundRiskSQL + ` AND ` + videoRelayChargeEvidenceCompatibleSQL + `
+				THEN upstream_charge_check ELSE NULL END AS charge_check
 		FROM video_relay_tasks WHERE ($1::bigint=0 OR user_id=$1) AND ($2='' OR task_id=$2)
+	), projected AS (
+		SELECT observed.*,original_risk AND NOT COALESCE(charge_check->>'quota'='0',false) AS risk FROM observed
 	)
 `
 
 const videoRelayAdminFilterSQL = ` WHERE ($3='' OR p.display_status=$3) AND (NOT $4 OR p.risk)`
 
 func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.VideoRelayAdminFilter, offset, limit int) ([]service.VideoRelayAdminRow, int64, error) {
-	args := []any{filter.UserID, filter.TaskID, filter.Status, filter.RiskOnly}
+	args := []any{filter.UserID, filter.TaskID, filter.Status, filter.RiskOnly, filter.HideChargeCheck}
 	rows, err := r.db.QueryContext(ctx, videoRelayAdminProjectionSQL+`
-		SELECT p.*,CASE WHEN p.billing_state='charged' AND p.upstream_cost IS NOT NULL
+		SELECT p.task_id,p.user_id,p.group_id,p.account_id,p.model,p.upstream_model,p.seconds,p.resolution,p.hold_amount,p.upstream_cost,
+			p.display_status,p.billing_state,p.failure_reason,p.upstream_task_id,p.created_at,p.settled_at,p.risk,p.charge_check,
+			CASE WHEN p.billing_state='charged' AND p.upstream_cost IS NOT NULL
 			THEN p.hold_amount-p.upstream_cost ELSE NULL END,
 			COALESCE(u.email,''),COALESCE(u.username,''),COALESCE(a.name,''),
 			COALESCE(a.deleted_at IS NOT NULL,false),COALESCE(g.name,'')
 		FROM (SELECT p.* FROM projected p`+videoRelayAdminFilterSQL+`
-			ORDER BY p.created_at DESC,p.task_id DESC LIMIT $5 OFFSET $6) p
+			ORDER BY p.created_at DESC,p.task_id DESC LIMIT $6 OFFSET $7) p
 		LEFT JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
 		LEFT JOIN accounts a ON a.id=p.account_id
 		LEFT JOIN groups g ON g.id=p.group_id
@@ -245,12 +265,18 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 	result := make([]service.VideoRelayAdminRow, 0, limit)
 	for rows.Next() {
 		var item service.VideoRelayAdminRow
+		var chargeCheck []byte
 		err := rows.Scan(&item.TaskID, &item.UserID, &item.GroupID, &item.AccountID, &item.Model, &item.UpstreamModel,
 			&item.Seconds, &item.Resolution, &item.HoldAmount, &item.UpstreamCost, &item.Status, &item.BillingState, &item.FailureReason,
-			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &item.Profit, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName)
+			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &chargeCheck, &item.Profit, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName)
 		if err != nil {
 			return nil, 0, err
 		}
+		evidence, err := decodeVideoRelayChargeEvidence(chargeCheck)
+		if err != nil {
+			return nil, 0, err
+		}
+		item.UpstreamChargeCheck = evidence.Summary()
 		result = append(result, item)
 	}
 	if err := rows.Err(); err != nil {

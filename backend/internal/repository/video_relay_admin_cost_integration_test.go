@@ -73,7 +73,7 @@ func TestVideoRelayRepoVideoTaskListUsesOnlyNecessaryAdminChecks(t *testing.T) {
 	pass := func(c *gin.Context) { c.Next() }
 	list := &videoRelayAdminListProbe{VideoRelayRepository: repo}
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{
-		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(list, nil)},
+		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(list, nil, nil)},
 	}, auth, middleware.AuditLogMiddleware(pass), middleware.StepUpAuthMiddleware(pass), settings, middleware.NewPanelRateLimiter(redisClient, settings))
 	request := func(path, token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
