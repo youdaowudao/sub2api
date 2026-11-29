@@ -244,7 +244,7 @@ export default {
 
   // Navigation
   nav: {
-    dashboard: '仪表盘',
+    dashboard: '首页',
     announcements: '公告',
     apiKeys: 'API 密钥',
     batchImage: '批量生图',
@@ -358,6 +358,7 @@ export default {
     accountCreatedSuccess: '账户创建成功！欢迎使用 {siteName}。',
     reloginRequired: '会话已过期，请重新登录。',
     turnstileExpired: '验证已过期，请重试',
+    registrationCaptchaRequired: '请完成人机验证后继续注册',
     turnstileFailed: '验证失败，请重试',
     captchaVerified: '验证已完成',
     captchaLoading: '正在加载验证码…',

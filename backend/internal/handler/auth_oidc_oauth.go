@@ -605,7 +605,8 @@ func (h *AuthHandler) createOIDCOAuthChoicePendingSession(
 }
 
 type completeOIDCOAuthRequest struct {
-	InvitationCode   string `json:"invitation_code" binding:"required"`
+	OAuthRegistrationCaptchaProof
+	InvitationCode   string `json:"invitation_code"`
 	AffCode          string `json:"aff_code,omitempty"`
 	AdoptDisplayName *bool  `json:"adopt_display_name,omitempty"`
 	AdoptAvatar      *bool  `json:"adopt_avatar,omitempty"`
@@ -646,6 +647,14 @@ func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
 		clearOAuthPendingSessionCookie(c, secureCookie)
 		clearOAuthPendingBrowserCookie(c, secureCookie)
 		response.ErrorFrom(c, err)
+		return
+	}
+	if isOAuthRegistrationCaptchaSession(session) {
+		h.completeOAuthRegistrationCaptchaPending(c, pendingSvc, session, browserSessionKey, "oidc", req.InvitationCode, req.OAuthRegistrationCaptchaProof)
+		return
+	}
+	if strings.TrimSpace(req.InvitationCode) == "" {
+		response.BadRequest(c, "Invalid request: invitation_code is required")
 		return
 	}
 	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
@@ -698,6 +707,7 @@ func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
 		req.AffCode,
 		pendingOAuthPromoCode(session),
 		"oidc",
+		req.registrationCaptcha(c),
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1274,6 +1284,19 @@ func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
 		readOAuthPromoCode(c),
 	)
 	if err != nil {
+		if errors.Is(err, service.ErrOAuthRegistrationCaptchaRequired) {
+			browserKey, e := readOAuthPendingBrowserCookie(c)
+			if e != nil || strings.TrimSpace(browserKey) == "" {
+				redirectOAuthError(c, frontendCallback, "missing_browser_session", "missing browser session", "")
+				return true
+			}
+			if e = h.createOAuthRegistrationCaptchaPending(c, identity, verifiedEmail, redirectTo, browserKey, "oidc_verified", upstreamMetadata); e != nil {
+				redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(e), infraerrors.Message(e))
+				return true
+			}
+			redirectToFrontendCallback(c, frontendCallback)
+			return true
+		}
 		if infraerrors.Reason(err) == "REGISTRATION_IP_BLOCKED" {
 			clearOAuthPendingSessionCookie(c, isRequestHTTPS(c))
 			clearOAuthPendingBrowserCookie(c, isRequestHTTPS(c))

@@ -44,8 +44,9 @@ func (s *AuthService) LoginOrRegisterVerifiedEmailOAuthWithSignupCodes(
 	invitationCode string,
 	affiliateCode string,
 	promoCode string,
+	captcha ...OAuthRegistrationCaptcha,
 ) (*TokenPair, *User, error) {
-	return s.loginOrRegisterVerifiedEmailOAuth(ctx, input, invitationCode, affiliateCode, promoCode)
+	return s.loginOrRegisterVerifiedEmailOAuth(ctx, input, invitationCode, affiliateCode, promoCode, captcha...)
 }
 
 func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
@@ -54,6 +55,7 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 	invitationCode string,
 	affiliateCode string,
 	promoCode string,
+	captcha ...OAuthRegistrationCaptcha,
 ) (*TokenPair, *User, error) {
 	if s == nil || s.userRepo == nil || s.entClient == nil {
 		return nil, nil, ErrServiceUnavailable
@@ -98,13 +100,17 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 		return nil, nil, infraerrors.Conflict("AUTH_IDENTITY_EMAIL_MISMATCH", "oauth identity belongs to a different email")
 	}
 
+	captchaInput := oauthCaptchaInput(captcha)
 	user := identityUser
 	created := false
+	if user != nil && captchaInput.Continuation {
+		return nil, nil, ErrOAuthRegistrationChanged
+	}
 	if user == nil {
 		user, err = s.userRepo.GetByEmail(ctx, email)
 		if err != nil {
 			if errors.Is(err, ErrUserNotFound) {
-				user, err = s.createEmailOAuthUser(ctx, email, input.Username, providerType, invitationCode, affiliateCode)
+				user, err = s.createEmailOAuthUser(ctx, email, input.Username, providerType, invitationCode, affiliateCode, captchaInput)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -116,6 +122,9 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 		}
 	}
 
+	if captchaInput.Continuation && !created {
+		return nil, nil, ErrOAuthRegistrationChanged
+	}
 	if !user.IsActive() {
 		return nil, nil, ErrUserNotActive
 	}
@@ -130,6 +139,9 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 		AvatarURL:        input.AvatarURL,
 		UpstreamMetadata: input.UpstreamMetadata,
 	}); err != nil {
+		if captchaInput.Continuation && created {
+			return nil, user, err
+		}
 		return nil, nil, err
 	}
 
@@ -150,13 +162,17 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 
 	tokenPair, err := s.GenerateTokenPair(ctx, user, "")
 	if err != nil {
+		if captchaInput.Continuation && created {
+			return nil, user, fmt.Errorf("generate token pair: %w", err)
+		}
 		return nil, nil, fmt.Errorf("generate token pair: %w", err)
 	}
 	return tokenPair, user, nil
 }
 
-func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username, providerType, invitationCode, affiliateCode string) (*User, error) {
-	if err := s.checkRegistrationAllowed(ctx, providerType, false); err != nil {
+func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username, providerType, invitationCode, affiliateCode string, captcha ...OAuthRegistrationCaptcha) (*User, error) {
+	captchaInput := oauthCaptchaInput(captcha)
+	if err := s.checkOAuthRegistrationAllowed(ctx, providerType, false, captchaInput); err != nil {
 		return nil, err
 	}
 	if s.settingService.IsRegistrationEmailBlacklisted(ctx, email) {
@@ -196,6 +212,9 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 	}
 	if err := s.userRepo.Create(ctx, user); err != nil {
 		if errors.Is(err, ErrEmailExists) {
+			if captchaInput.Continuation {
+				return nil, ErrOAuthRegistrationChanged
+			}
 			existing, loadErr := s.userRepo.GetByEmail(ctx, email)
 			if loadErr != nil {
 				return nil, ErrServiceUnavailable

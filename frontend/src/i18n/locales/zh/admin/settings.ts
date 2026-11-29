@@ -91,7 +91,7 @@ export default {
           },
           hints: {
             rechargeAndSubscription: '用户端同时提供余额充值与订阅套餐。',
-            rechargeOnly: '用户端隐藏「我的订阅」、购买页订阅套餐、顶栏订阅进度与用量页「计费类型」筛选，直接访问「我的订阅」会跳回仪表盘；管理端侧边栏同时隐藏「订阅管理」入口（页面仍可通过地址访问）。已有订阅的计费与兑换码发放的订阅不受影响。',
+            rechargeOnly: '用户端隐藏「我的订阅」、购买页订阅套餐、顶栏订阅进度与用量页「计费类型」筛选，直接访问「我的订阅」会跳回首页；管理端侧边栏同时隐藏「订阅管理」入口（页面仍可通过地址访问）。已有订阅的计费与兑换码发放的订阅不受影响。',
             subscriptionOnly: '用户端购买页只保留订阅套餐，侧边栏入口显示为「订阅」，余额充值下单会被拒绝；兑换码、返利等余额入账不受影响。',
           },
         },
@@ -346,6 +346,15 @@ export default {
         secretKeyConfiguredHint: '密钥已配置，留空以保留当前值。'
       },
       captcha: {
+        register: '注册人机验证',
+        registerHint: '新建账号时验证，不影响已有账号登录。',
+        login: '登录人机验证',
+        loginHint: '按服务商支持的登录方式验证。',
+        forgot_password: '找回密码人机验证',
+        forgot_passwordHint: '请求找回密码时验证。',
+        invalidPolicy: '场景配置无效，请重新选择服务商和开关后保存。',
+        saveFirst: '请先保存人机验证配置。',
+
         title: '人机验证',
         description: '登录和注册的机器人防护',
         enable: '启用人机验证',

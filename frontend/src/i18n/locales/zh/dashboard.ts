@@ -109,7 +109,7 @@ export default {
     },
     chartsLoadFailed: '所选日期的图表加载失败，请刷新重试。',
     recentLoadFailed: '所选日期的最近使用加载失败，请刷新重试。',
-    title: '仪表盘',
+    title: '首页',
     welcomeMessage: '欢迎回来！这是您账户的概览。',
     balance: '余额',
     apiKeys: 'API 密钥',

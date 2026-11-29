@@ -211,6 +211,19 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeySMTPUseTLS] = strconv.FormatBool(settings.SMTPUseTLS)
 
 	// Cloudflare Turnstile 设置（只有非空才更新密钥）
+	if settings.CaptchaScenePolicy != nil {
+		if err := s.ValidateCaptchaScenePolicy(settings.CaptchaScenePolicy); err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(settings.CaptchaScenePolicy)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = ParseCaptchaScenePolicy(raw); err != nil {
+			return nil, err
+		}
+		updates[SettingKeyCaptchaScenePolicy] = string(raw)
+	}
 	updates[SettingKeyTurnstileEnabled] = strconv.FormatBool(settings.TurnstileEnabled)
 	updates[SettingKeyTurnstileSiteKey] = settings.TurnstileSiteKey
 	if settings.TurnstileSecretKey != "" {

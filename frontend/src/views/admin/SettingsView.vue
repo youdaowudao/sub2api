@@ -2014,27 +2014,21 @@
               </p>
             </div>
             <div class="space-y-5 p-6">
-              <!-- Enable Captcha -->
-              <div class="flex items-center justify-between">
-                <div>
-                  <label class="font-medium text-gray-900 dark:text-white">{{
-                    t("admin.settings.captcha.enable")
-                  }}</label>
-                  <p class="text-sm text-gray-500 dark:text-gray-400">
-                    {{ t("admin.settings.captcha.enableHint") }}
-                  </p>
+              <p v-if="captchaPolicyInvalid" class="text-sm text-amber-700" role="alert">{{t('admin.settings.captcha.invalidPolicy')}}</p>
+              <div class="space-y-4">
+                <div v-for="scene in captchaScenes" :key="scene" class="flex items-center justify-between gap-4">
+                  <div><label class="font-medium text-gray-900 dark:text-white">{{t('admin.settings.captcha.'+scene)}}</label><p class="text-sm text-gray-500 dark:text-gray-400">{{t('admin.settings.captcha.'+scene+'Hint')}}</p></div>
+                  <Toggle :model-value="captchaPolicyDraft[scene]" :data-testid="'captcha-scene-'+scene" @update:model-value="setCaptchaScene(scene,$event)" />
                 </div>
-                <Toggle
-                  v-model="captchaMasterEnabled"
-                  data-testid="captcha-enabled-toggle"
-                />
+                <div v-if="checkinSnapshot" class="border-t border-gray-100 pt-4 dark:border-dark-700 space-y-2">
+                  <CheckinConfigToggle data-testid="settings-checkin-captcha-toggle" :model-value="checkinSnapshot.config.newcomer_captcha" :disabled="saving||checkinToggleSaving||captchaSettingsDirty||!checkinSnapshot.config_valid" :label="t('admin.checkin.fields.newcomer_captcha.label')" :help="captchaSettingsDirty?t('admin.settings.captcha.saveFirst'):t('admin.checkin.fields.newcomer_captcha.help')" @update:model-value="toggleCheckinCaptcha" />
+                  <p v-if="!checkinSnapshot.config_valid" class="text-sm text-amber-700">{{t('admin.checkin.repairConfig')}}</p>
+                  <p v-if="checkinToggleError" role="alert" class="text-sm text-red-600">{{checkinToggleError}} <button type="button" class="underline" @click="reloadCheckinConfig">{{t('admin.checkin.reloadConfig')}}</button></p>
+                  <p v-else-if="checkinToggleSaved" role="status" class="text-sm text-primary-600">{{t('admin.checkin.saved')}}</p>
+                  <router-link to="/admin/checkin?tab=settings" class="text-sm text-primary-600">{{t('admin.checkin.checkinSettingsLink')}}</router-link>
+                </div>
               </div>
-
-              <!-- Provider fields - Only show when enabled -->
-              <div
-                v-if="captchaMasterEnabled"
-                class="border-t border-gray-100 pt-4 dark:border-dark-700"
-              >
+              <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
                 <!-- Provider Selector -->
                 <div class="mb-6">
                   <label
@@ -9032,6 +9026,10 @@
 </template>
 
 <script setup lang="ts">
+import { useRoute } from 'vue-router';
+import CheckinConfigToggle from '@/components/admin/checkin/CheckinConfigToggle.vue';
+import { adminCheckinAPI, type CheckinConfigSnapshot } from '@/api/admin/checkin';
+import type { CaptchaScene, CaptchaScenePolicy } from '@/utils/captchaScenes';
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 import { normalizeCacheHitRateRange } from '@/utils/dateRange';
@@ -9168,7 +9166,8 @@ type SettingsTab =
   | "payment"
   | "email"
   | "backup";
-const activeTab = ref<SettingsTab>("general");
+const settingsRoute = useRoute();
+const activeTab = ref<SettingsTab>(settingsRoute?.query?.tab === "security" ? "security" : "general");
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
   { key: "agreement" as SettingsTab, icon: "document" as const },
@@ -10152,16 +10151,35 @@ const form = reactive<SettingsForm>({
   cache_hit_rate_default_range: "today",
 });
 
-// 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是三个独立
-// enabled 键（与上游一致），由下面的映射保证同一时间至多一家启用。
 type CaptchaProviderSelection = "turnstile" | "tencent" | "aliyun";
-
 const captchaProviderSelection = ref<CaptchaProviderSelection>("turnstile");
-
-function applyCaptchaSelection(provider: CaptchaProviderSelection | null): void {
-  form.turnstile_enabled = provider === "turnstile";
-  form.tencent_captcha_enabled = provider === "tencent";
-  form.aliyun_captcha_enabled = provider === "aliyun";
+const captchaScenes = ['register','login','forgot_password'] as const;
+const captchaPolicyDraft = reactive({register:false,login:false,forgot_password:false});
+const captchaPolicyInvalid = ref(false);
+const captchaPolicyTouched = ref(false);
+const captchaPolicyBaseline = ref('');
+const captchaPolicyPayload = computed<CaptchaScenePolicy>(()=>({provider:captchaProviderSelection.value,...captchaPolicyDraft}));
+const captchaPolicyDirty = computed(()=>captchaPolicyTouched.value && (captchaPolicyInvalid.value || JSON.stringify(captchaPolicyPayload.value)!==captchaPolicyBaseline.value));
+// Keep a saved public configuration snapshot; secret inputs are write-only drafts.
+const captchaPublicDraft = computed(() => JSON.stringify([form.turnstile_site_key, form.tencent_captcha_app_id, form.tencent_captcha_region, form.aliyun_captcha_access_key_id, form.aliyun_captcha_scene_id, form.aliyun_captcha_prefix, form.aliyun_captcha_region]));
+const captchaPublicBaseline = ref('');
+const captchaSettingsDirty = computed(() => captchaPolicyDirty.value || captchaPublicDraft.value !== captchaPublicBaseline.value || Boolean(form.turnstile_secret_key || form.tencent_captcha_app_secret_key || form.tencent_captcha_cloud_secret_id || form.tencent_captcha_cloud_secret_key || form.aliyun_captcha_access_key_secret));
+const checkinSnapshot = ref<CheckinConfigSnapshot|null>(null);
+const checkinToggleSaving = ref(false), checkinToggleSaved = ref(false), checkinToggleError = ref('');
+function setCaptchaScene(scene:CaptchaScene,value:boolean){captchaPolicyDraft[scene]=value;captchaPolicyTouched.value=true;}
+async function toggleCheckinCaptcha(value:boolean){
+  if(!checkinSnapshot.value?.config_valid||saving.value||checkinToggleSaving.value||captchaSettingsDirty.value)return;
+  checkinToggleSaving.value=true;checkinToggleError.value='';checkinToggleSaved.value=false;
+  try{const result=await adminCheckinAPI.saveWithRevision({...checkinSnapshot.value.config,newcomer_captcha:value},checkinSnapshot.value.config_revision);checkinSnapshot.value={...result,config_valid:true};checkinToggleSaved.value=true;}
+  catch(error){checkinToggleError.value=(error as {message?:string}).message||t('admin.checkin.saveFailed');}
+  finally{checkinToggleSaving.value=false;}
+}
+async function reloadCheckinConfig(){
+  if(checkinToggleSaving.value||saving.value)return;
+  checkinToggleSaving.value=true;
+  try{checkinSnapshot.value=await adminCheckinAPI.config();checkinToggleError.value='';checkinToggleSaved.value=false;}
+  catch(error){checkinToggleError.value=(error as {message?:string}).message||t('admin.checkin.loadFailed');}
+  finally{checkinToggleSaving.value=false;}
 }
 
 // Keep the settings API representation as user IDs; the selector displays emails.
@@ -10177,18 +10195,9 @@ const riskControlAllowlistedUserIds = computed<number[]>({
   },
 });
 
-const captchaMasterEnabled = computed({
-  get: () =>
-    form.turnstile_enabled ||
-    form.tencent_captcha_enabled ||
-    form.aliyun_captcha_enabled,
-  set: (enabled: boolean) =>
-    applyCaptchaSelection(enabled ? captchaProviderSelection.value : null),
-});
-
 function selectCaptchaProvider(provider: CaptchaProviderSelection): void {
   captchaProviderSelection.value = provider;
-  applyCaptchaSelection(provider);
+  captchaPolicyTouched.value = true;
 }
 
 // 天御中国站与国际站是两套独立账号体系，控制台与文档入口不通用，
@@ -10207,14 +10216,15 @@ const tencentCaptchaLinks = computed(() =>
       },
 );
 
-function syncCaptchaProviderSelection(): void {
-  if (form.tencent_captcha_enabled) {
-    captchaProviderSelection.value = "tencent";
-  } else if (form.aliyun_captcha_enabled) {
-    captchaProviderSelection.value = "aliyun";
-  } else if (form.turnstile_enabled) {
-    captchaProviderSelection.value = "turnstile";
-  }
+function syncCaptchaProviderSelection(settings: {captcha_scene_policy?:CaptchaScenePolicy;captcha_scene_policy_invalid?:boolean;checkin?:CheckinConfigSnapshot}): void {
+  const legacy = form.tencent_captcha_enabled || form.aliyun_captcha_enabled || form.turnstile_enabled;
+  const policy = settings.captcha_scene_policy;
+  captchaProviderSelection.value = policy?.provider || (form.tencent_captcha_enabled ? 'tencent' : form.aliyun_captcha_enabled ? 'aliyun' : 'turnstile');
+  Object.assign(captchaPolicyDraft,{register:policy?.register ?? legacy,login:policy?.login ?? legacy,forgot_password:policy?.forgot_password ?? legacy});
+  captchaPolicyInvalid.value=!!settings.captcha_scene_policy_invalid || (!policy && [form.turnstile_enabled,form.tencent_captcha_enabled,form.aliyun_captcha_enabled].filter(Boolean).length>1);
+  captchaPublicBaseline.value=captchaPublicDraft.value;
+  captchaPolicyBaseline.value=JSON.stringify(captchaPolicyPayload.value);captchaPolicyTouched.value=false;
+  if(settings.checkin)checkinSnapshot.value=settings.checkin;
 }
 
 type OpenAIAdvancedSchedulerOverrideKey =
@@ -11160,6 +11170,7 @@ async function loadSettings() {
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
     for (const [key, value] of Object.entries(settings)) {
+      if (key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -11169,7 +11180,7 @@ async function loadSettings() {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }
     form.cache_hit_rate_default_range = normalizeCacheHitRateRange(form.cache_hit_rate_default_range);
-    syncCaptchaProviderSelection();
+    syncCaptchaProviderSelection(settings);
     if (!form.claude_oauth_system_prompt_blocks?.trim()) {
       form.claude_oauth_system_prompt_blocks =
         defaultClaudeOAuthSystemPromptBlocks;
@@ -11428,6 +11439,7 @@ const siteBillingModeHint = computed(() =>
 );
 
 async function saveSettings() {
+  if(checkinToggleSaving.value)return;
   saving.value = true;
   try {
     const normalizedTableDefaultPageSize = Math.floor(
@@ -11652,6 +11664,7 @@ async function saveSettings() {
       smtp_from_email: form.smtp_from_email,
       smtp_from_name: form.smtp_from_name,
       smtp_use_tls: form.smtp_use_tls,
+      ...(captchaPolicyDirty.value ? {captcha_scene_policy:captchaPolicyPayload.value} : {}),
       turnstile_enabled: form.turnstile_enabled,
       turnstile_site_key: form.turnstile_site_key,
       turnstile_secret_key: form.turnstile_secret_key || undefined,
@@ -11975,11 +11988,12 @@ async function saveSettings() {
     adminSettingsStore.setCacheHitRateDefaultRangeLocal(normalizeCacheHitRateRange(updated.cache_hit_rate_default_range ?? payload.cache_hit_rate_default_range));
 
     for (const [key, value] of Object.entries(updated)) {
-      if (key === "openai_fast_policy_settings") continue;
+      if (key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    syncCaptchaProviderSelection(updated);
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }
@@ -12005,6 +12019,9 @@ async function saveSettings() {
     form.smtp_password = "";
     smtpPasswordManuallyEdited.value = false;
     form.turnstile_secret_key = "";
+    form.tencent_captcha_app_secret_key = "";
+    form.tencent_captcha_cloud_secret_id = "";
+    form.tencent_captcha_cloud_secret_key = "";
     form.aliyun_captcha_access_key_secret = "";
     form.linuxdo_connect_client_secret = "";
     form.dingtalk_connect_client_secret = "";

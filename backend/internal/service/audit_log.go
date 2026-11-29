@@ -154,7 +154,7 @@ func auditNormalizeBodyKey(key string) string {
 //   - providerSensitiveConfigFields：支付渠道密钥字段（pkey / privatekey / apiv3key 等）
 var auditBodySensitiveExactKeys = func() map[string]struct{} {
 	builtin := []string{
-		"code", "codes", "pin", "cvv", "email_code", "captcha_randstr",
+		"code", "codes", "pin", "cvv", "email_code", "captcha_randstr", "tencent_captcha_ticket", "tencent_captcha_randstr",
 		"authorization", "cookie", "x-api-key",
 		"key",
 		// 字符串值内嵌完整凭证的字段：

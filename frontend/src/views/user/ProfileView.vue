@@ -1,13 +1,13 @@
 <template>
   <AppLayout>
     <template #header-actions>
-      <button v-if="checkin.enabled" type="button" class="daily-top-sign" data-testid="profile-checkin-header" :class="{ 'is-done': checkin.details?.status === 'done' }" :disabled="checkinDisabled" @click="activateCheckin"><Icon name="calendar" size="sm" /><span>{{ checkin.details?.status === 'done' ? t('checkin.signed') : t('checkin.headerSign') }}</span></button>
+      <button v-if="checkin.enabled" type="button" class="daily-top-sign" data-testid="profile-checkin-header" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon name="calendar" size="sm" /><span>{{ checkin.details?.status === 'done' ? t('checkin.signed') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</span></button>
     </template>
     <div class="redesign" data-testid="profile-shell">
       <div class="page narrow">
         <ProfileInfoCard :user="user" :contact-info="contactInfo" :account-visible="activeTab === 'account'" :linuxdo-enabled="linuxdoOAuthEnabled" :dingtalk-enabled="dingtalkOAuthEnabled" :oidc-enabled="oidcOAuthEnabled" :oidc-provider-name="oidcOAuthProviderName" :wechat-enabled="wechatOAuthEnabled" :wechat-open-enabled="wechatOAuthOpenEnabled" :wechat-mp-enabled="wechatOAuthMPEnabled">
           <template #balance-actions>
-            <button v-if="checkin.enabled" type="button" class="btn btn-sec btn-sm bal-ci" :class="{ 'is-done': checkin.details?.status === 'done' }" :disabled="checkinDisabled" @click="activateCheckin"><Icon :name="checkin.details?.status === 'done' ? 'check' : 'calendar'" size="sm" />{{ checkin.details?.status === 'done' ? t('profile.redesign.todaySigned') : t('checkin.headerSign') }}</button>
+            <button v-if="checkin.enabled" type="button" class="btn btn-sec btn-sm bal-ci" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon :name="checkin.details?.status === 'done' ? 'check' : 'calendar'" size="sm" />{{ checkin.details?.status === 'done' ? t('profile.redesign.todaySigned') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</button>
           </template>
           <div class="tabs" role="tablist">
             <button v-for="tab in tabList" :key="tab" type="button" role="tab" :class="{ on: activeTab === tab }" :aria-selected="activeTab === tab" @click="selectTab(tab)">{{ t('profile.redesign.'+tab) }}<span v-if="tab === 'recharge' && rechargeCount !== null" class="cnt">{{ rechargeCount }}</span></button>
@@ -60,7 +60,7 @@ const activeTab = ref<ProfileTab | null>(null)
 const settingsReady = ref(false)
 const checkin = reactive(useDashboardCheckin())
 const checkinCard = ref<InstanceType<typeof UserDashboardCheckin> | null>(null)
-const checkinDisabled = computed(() => checkin.loading || checkin.submitting || !!checkinCard.value?.actionBusy)
+const checkinDisabled = computed(() => checkin.loading || checkin.submitting || !!checkinCard.value?.actionBusy || checkin.details?.status === 'too_new')
 async function activateCheckin() {
   if (checkinDisabled.value) return
   await selectTab('checkin')

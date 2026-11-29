@@ -12,6 +12,9 @@ func firstNonEmpty(values ...string) string {
 }
 
 type SystemSettings struct {
+	CaptchaScenePolicy                  *CaptchaScenePolicy
+	CaptchaScenePolicyInvalid           bool
+	Checkin                             *CheckinConfigResult
 	UserAccountBlockDurationHours       *int
 	RegistrationEnabled                 bool
 	EmailVerifyEnabled                  bool
@@ -335,6 +338,8 @@ type DefaultSubscriptionSetting struct {
 }
 
 type PublicSettings struct {
+	CaptchaScenePolicy                  *CaptchaScenePolicy
+	CaptchaScenePolicyInvalid           bool
 	RegistrationEnabled                 bool
 	EmailVerifyEnabled                  bool
 	ForceEmailOnThirdPartySignup        bool

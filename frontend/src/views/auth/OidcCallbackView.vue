@@ -17,6 +17,7 @@
       <transition name="fade">
         <div
           v-if="
+            registrationCaptchaPending ||
             needsInvitation ||
             needsAdoptionConfirmation ||
             needsChooser ||
@@ -77,7 +78,13 @@
             </div>
           </div>
 
-          <template v-if="needsInvitation">
+          <template v-if="registrationCaptchaPending">
+            <input v-if="needsInvitation" v-model="invitationCode" type="text" class="input w-full" :placeholder="t('auth.invitationCodePlaceholder')" :disabled="isSubmitting" />
+            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" force />
+            <button type="button" class="btn btn-primary w-full" :disabled="isSubmitting || (needsInvitation && !invitationCode.trim())" @click="handleSubmitInvitation">{{ t('auth.continue') }}</button>
+            <p v-if="invitationError" class="text-sm text-red-600">{{invitationError}}</p>
+          </template>
+          <template v-else-if="needsInvitation">
             <p class="text-sm text-gray-700 dark:text-gray-300">
               {{ t('auth.oidc.invitationRequired', { providerName }) }}
             </p>
@@ -91,6 +98,7 @@
                 @keyup.enter="handleSubmitInvitation"
               />
             </div>
+            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" />
             <button
               class="btn btn-primary w-full"
               :disabled="isSubmitting || !invitationCode.trim()"
@@ -243,6 +251,7 @@
 </template>
 
 <script setup lang="ts">
+import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -281,6 +290,8 @@ const appStore = useAppStore()
 const isProcessing = ref(true)
 const errorMessage = ref('')
 const needsInvitation = ref(false)
+const registrationCaptchaPending = ref(false)
+const registrationCaptchaRef = ref<InstanceType<typeof OAuthRegistrationCaptcha>|null>(null)
 const invitationCode = ref('')
 const isSubmitting = ref(false)
 const invitationError = ref('')
@@ -656,16 +667,19 @@ async function finalizePendingAccountResponse(completion: PendingOidcCompletion)
 
 async function handleSubmitInvitation() {
   invitationError.value = ''
-  if (!invitationCode.value.trim()) return
+  if (needsInvitation.value && !invitationCode.value.trim()) return
 
   isSubmitting.value = true
   try {
+    const proof = registrationCaptchaRef.value?.acquireProof ? await registrationCaptchaRef.value.acquireProof() : {}
+    if (!proof) return
     const affCode = loadOAuthAffiliateCode()
     const decision = currentAdoptionDecision()
-    const completion: PendingOidcCompletion = legacyPendingOAuthToken.value
+    const completion: PendingOidcCompletion = (legacyPendingOAuthToken.value || Object.keys(proof).length || registrationCaptchaPending.value)
       ? (
           await apiClient.post<PendingOidcCompletion>('/auth/oauth/oidc/complete-registration', {
-            pending_oauth_token: legacyPendingOAuthToken.value,
+            pending_oauth_token: legacyPendingOAuthToken.value || undefined,
+            ...proof,
             invitation_code: invitationCode.value.trim(),
             ...oauthAffiliatePayload(affCode),
             ...serializeAdoptionDecision(decision)
@@ -676,10 +690,12 @@ async function handleSubmitInvitation() {
         : await completeOIDCOAuthRegistration(invitationCode.value.trim(), decision)
     await finalizePendingAccountResponse(completion)
   } catch (e: unknown) {
+    if (registrationCaptchaPending.value && (e as {reason?:string})?.reason === "OAUTH_INVITATION_REQUIRED") needsInvitation.value = true
     const err = e as { message?: string; response?: { data?: { message?: string } } }
     invitationError.value =
       err.response?.data?.message || err.message || t('auth.oidc.completeRegistrationFailed')
   } finally {
+    registrationCaptchaRef.value?.reset?.()
     isSubmitting.value = false
   }
 }
@@ -815,6 +831,14 @@ onMounted(async () => {
     )
     applyAdoptionSuggestionState(completion)
     redirectTo.value = completionRedirect
+
+    if (completion.step === 'registration_captcha_required') {
+      registrationCaptchaPending.value = true
+      needsInvitation.value = appStore.cachedPublicSettings?.invitation_code_enabled === true
+      isProcessing.value = false
+      persistPendingAuthSession(completionRedirect)
+      return
+    }
 
     if (completion.error === 'invitation_required') {
       needsInvitation.value = true

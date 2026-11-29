@@ -213,6 +213,8 @@ export interface LoginAgreementDocument {
 }
 
 export interface PublicSettings {
+  captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy
+  captcha_scene_policy_invalid?: boolean
   registration_enabled: boolean
   email_verify_enabled: boolean
   force_email_on_third_party_signup: boolean

@@ -227,6 +227,8 @@ export interface OAuthTokenResponse {
 }
 
 export interface PendingOAuthBindLoginResponse extends Partial<OAuthTokenResponse> {
+  step?: string
+  registration_captcha_kind?: string
   auth_result?: string
   redirect?: string
   error?: string

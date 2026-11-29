@@ -367,6 +367,9 @@ func pendingOAuthCompletionCanIssueTokenPair(session *dbent.PendingAuthSession, 
 }
 
 func ensurePendingOAuthCompleteRegistrationSession(session *dbent.PendingAuthSession) error {
+	if isOAuthRegistrationCaptchaSession(session) {
+		return invalidOAuthRegistrationCaptchaSession()
+	}
 	if session == nil {
 		return infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "pending auth registration context is invalid")
 	}
@@ -570,9 +573,16 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
+	captcha, err := h.authService.LoadOAuthRegistrationCaptcha(c.Request.Context(), proof, ip.GetClientIP(c))
+	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if !captcha.ExplicitPolicy() {
+		if _, err = h.authService.VerifyLoadedOAuthRegistrationCaptcha(c.Request.Context(), captcha); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 	}
 
 	_, session, _, err := readPendingOAuthBrowserSession(c, h)
@@ -605,6 +615,12 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 		return
 	}
 
+	if captcha.ExplicitPolicy() {
+		if _, err = h.authService.VerifyLoadedOAuthRegistrationCaptcha(c.Request.Context(), captcha); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
 	result, err := h.authService.SendPendingOAuthVerifyCode(c.Request.Context(), req.Email, c.GetHeader("Accept-Language"))
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1474,6 +1490,9 @@ func readPendingOAuthBrowserSession(c *gin.Context, h *AuthHandler) (*service.Au
 		return nil, nil, clearCookies, err
 	}
 
+	if isOAuthRegistrationCaptchaSession(session) {
+		return nil, nil, clearCookies, invalidOAuthRegistrationCaptchaSession()
+	}
 	return svc, session, clearCookies, nil
 }
 
@@ -1766,7 +1785,8 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
+	verifiedCaptcha, err := h.authService.VerifyOAuthRegistrationCaptcha(c.Request.Context(), proof, ip.GetClientIP(c))
+	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -1778,6 +1798,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		strings.TrimSpace(req.VerifyCode),
 		strings.TrimSpace(req.InvitationCode),
 		strings.TrimSpace(session.ProviderType),
+		verifiedCaptcha,
 	)
 	if err != nil {
 		if errors.Is(err, service.ErrEmailExists) {
@@ -1950,6 +1971,10 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 		if _, exists := payload["redirect"]; !exists {
 			payload["redirect"] = session.RedirectTo
 		}
+	}
+	if isOAuthRegistrationCaptchaSession(session) {
+		response.Success(c, payload)
+		return
 	}
 	applySuggestedProfileToCompletionResponse(payload, session.UpstreamIdentityClaims)
 

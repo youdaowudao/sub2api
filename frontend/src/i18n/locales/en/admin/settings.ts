@@ -346,6 +346,15 @@ export default {
         secretKeyConfiguredHint: 'Secret key configured. Leave empty to keep the current value.'
       },
       captcha: {
+        register: 'Registration verification',
+        registerHint: 'Verify new registrations without affecting existing account sign-in.',
+        login: 'Sign-in verification',
+        loginHint: 'Verify supported sign-in methods.',
+        forgot_password: 'Password recovery verification',
+        forgot_passwordHint: 'Verify password reset requests.',
+        invalidPolicy: 'Invalid scene policy. Select the provider and switches, then save.',
+        saveFirst: 'Save the verification configuration first.',
+
         title: 'CAPTCHA',
         description: 'Bot protection for login and registration',
         enable: 'Enable CAPTCHA',

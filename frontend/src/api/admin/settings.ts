@@ -403,6 +403,9 @@ export function deriveWeChatConnectStoredMode(
  * System settings interface
  */
 export interface SystemSettings {
+  captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy;
+  captcha_scene_policy_invalid?: boolean;
+  checkin?: import('./checkin').CheckinConfigResponse;
   user_account_block_duration_hours?: number;
   // Registration settings
   registration_enabled: boolean;
@@ -768,6 +771,7 @@ export interface SystemSettings {
 }
 
 export interface UpdateSettingsRequest {
+  captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy;
   user_account_block_duration_hours?: number;
   registration_enabled?: boolean;
   email_verify_enabled?: boolean;

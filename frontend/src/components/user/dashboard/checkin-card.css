@@ -74,7 +74,7 @@ html:not(.dark) .daily-sign-card.ci-card .daily-cell.is-signed-today .daily-cell
 .daily-top-sign { height: 34px; min-height: 34px; border-radius: 12px; font-weight: 600; }
 html:not(.dark) .daily-top-sign { background: linear-gradient(180deg,#9489cf,#8074c7); box-shadow: 0 4px 12px -6px #8074c7; }
 html:not(.dark) .daily-top-sign.is-done { background: rgba(128,116,199,.12); color: #8074c7; box-shadow: none; }
-@media (max-width: 1279px) { .daily-top-sign { width: 36px; padding: 0; justify-content: center; } .daily-top-sign span { display:none; } }
+@media (max-width: 1279px) { .daily-top-sign { width: 36px; padding: 0; justify-content: center; } .daily-top-sign span { display:none; } .daily-top-sign.is-waiting { width:auto; padding:0 8px; } .daily-top-sign.is-waiting span { display:inline; font-size:12px; } }
 
 .daily-sign-card.ci-card .daily-month { margin-bottom: 8px; }
 .daily-sign-card.ci-card .daily-week { margin-bottom: 0; }
@@ -88,3 +88,5 @@ html:not(.dark) .daily-sign-card.ci-card .daily-metrics > div+div { border-color
 html:not(.dark) .daily-sign-card.ci-card .daily-hero-kicker { color:var(--aux1); }
 html:not(.dark) .daily-sign-card.ci-card .daily-cell.is-today:not(.is-signed-today) { box-shadow: inset 0 0 0 1.5px var(--aux1); border:0; color:var(--tx); }
 html:not(.dark) .daily-top-sign:not(.is-done) { color: white; }
+
+.daily-sign-button.is-waiting:disabled,.daily-top-sign.is-waiting:disabled,.bal-ci.is-waiting:disabled,html:not(.dark) .daily-top-sign.is-waiting:disabled{background:#e5e7eb;color:#6b7280;border-color:#d1d5db;opacity:1;cursor:not-allowed;transform:none;box-shadow:none}.dark .daily-sign-button.is-waiting:disabled,.dark .daily-top-sign.is-waiting:disabled,.dark .bal-ci.is-waiting:disabled{background:#374151;color:#9ca3af;border-color:#4b5563}

@@ -56,6 +56,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/UserOrdersView.guide.spec.ts \
 	src/components/common/__tests__/DataTable.spec.ts \
 	src/components/layout/__tests__/AppSidebar.spec.ts \
+	src/components/layout/__tests__/AppSidebar.interaction.spec.ts \
 	src/i18n/__tests__/localeKeyCompleteness.spec.ts \
 	src/api/__tests__/client.spec.ts \
 	src/api/__tests__/tokenRefresh.spec.ts \
@@ -129,6 +130,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/__tests__/ChannelsView.mappingOrder.spec.ts \
 	src/views/admin/__tests__/GroupsView.routingOrder.spec.ts \
 	src/utils/__tests__/checkinCalendar.spec.ts \
+	src/utils/__tests__/captchaScenes.spec.ts \
 	src/utils/__tests__/dashboardMetrics.spec.ts \
 	src/utils/__tests__/profileRedesign.spec.ts \
 	src/composables/__tests__/useDashboardCheckin.redesign.spec.ts \

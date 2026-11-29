@@ -418,10 +418,14 @@ func (s *AuthService) VerifyCaptchaForRegister(ctx context.Context, proof Captch
 		logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verify flow detected, skip duplicate captcha check on register")
 		return nil
 	}
-	return s.VerifyCaptcha(ctx, proof, remoteIP)
+	return s.VerifyCaptchaForScene(ctx, CaptchaRegister, proof, remoteIP)
 }
 
 func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, remoteIP string) error {
+	return s.VerifyCaptchaForScene(ctx, CaptchaLogin, proof, remoteIP)
+}
+
+func (s *AuthService) VerifyCaptchaForScene(ctx context.Context, scene CaptchaScene, proof CaptchaProof, remoteIP string) error {
 	required := s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
 	if s.settingService == nil {
 		if required {
@@ -434,6 +438,23 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 	if err != nil {
 		logger.LegacyPrintf("service.auth", "%s", "[Auth] Failed to read captcha provider settings")
 		return ErrServiceUnavailable
+	}
+	return s.verifyCaptchaConfig(ctx, providerConfig, scene, proof, remoteIP)
+}
+
+func (s *AuthService) verifyCaptchaConfig(ctx context.Context, providerConfig CaptchaProviderConfig, scene CaptchaScene, proof CaptchaProof, remoteIP string) error {
+	required := s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
+	if providerConfig.PolicyInvalid {
+		return ErrServiceUnavailable
+	}
+	if providerConfig.Policy != nil {
+		if !providerConfig.Policy.Requires(scene) {
+			if required {
+				return ErrTurnstileNotConfigured
+			}
+			return nil
+		}
+		providerConfig = providerConfig.selectConfiguredProvider()
 	}
 	turnstileEnabled := providerConfig.TurnstileEnabled
 	tencentEnabled := providerConfig.Tencent.Enabled
@@ -487,6 +508,15 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 	if err != nil {
 		logger.LegacyPrintf("service.auth", "%s", "[Auth] Failed to read captcha provider settings")
 		return ErrServiceUnavailable
+	}
+	if providerConfig.PolicyInvalid {
+		return ErrServiceUnavailable
+	}
+	if providerConfig.Policy != nil {
+		if !providerConfig.Policy.Login {
+			return nil
+		}
+		providerConfig = providerConfig.selectConfiguredProvider()
 	}
 	tencentEnabled := providerConfig.Tencent.Enabled
 	aliyunEnabled := providerConfig.Aliyun.Enabled
@@ -705,11 +735,11 @@ func (s *AuthService) LoginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 // LoginOrRegisterOAuthWithTokenPairAndPromoCode behaves like
 // LoginOrRegisterOAuthWithTokenPair and applies promoCode only when a new user
 // is created.
-func (s *AuthService) LoginOrRegisterOAuthWithTokenPairAndPromoCode(ctx context.Context, email, username, invitationCode, affiliateCode, promoCode, signupSource string) (*TokenPair, *User, error) {
-	return s.loginOrRegisterOAuthWithTokenPair(ctx, email, username, invitationCode, affiliateCode, promoCode, signupSource)
+func (s *AuthService) LoginOrRegisterOAuthWithTokenPairAndPromoCode(ctx context.Context, email, username, invitationCode, affiliateCode, promoCode, signupSource string, captcha ...OAuthRegistrationCaptcha) (*TokenPair, *User, error) {
+	return s.loginOrRegisterOAuthWithTokenPair(ctx, email, username, invitationCode, affiliateCode, promoCode, signupSource, captcha...)
 }
 
-func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, email, username, invitationCode, affiliateCode, promoCode, signupSource string) (*TokenPair, *User, error) {
+func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, email, username, invitationCode, affiliateCode, promoCode, signupSource string, captcha ...OAuthRegistrationCaptcha) (*TokenPair, *User, error) {
 	// 检查 refreshTokenCache 是否可用
 	if s.refreshTokenCache == nil {
 		return nil, nil, errors.New("refresh token cache not configured")
@@ -728,12 +758,16 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 		username = string([]rune(username)[:100])
 	}
 
+	captchaInput := oauthCaptchaInput(captcha)
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	created := false
+	if err == nil && captchaInput.Continuation {
+		return nil, nil, ErrOAuthRegistrationChanged
+	}
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			// OAuth 首次登录视为注册
-			if err := s.checkRegistrationAllowed(ctx, signupSource, true); err != nil {
+			if err := s.checkOAuthRegistrationAllowed(ctx, signupSource, true, captchaInput); err != nil {
 				return nil, nil, err
 			}
 
@@ -797,6 +831,9 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 
 				if err := s.userRepo.Create(txCtx, newUser); err != nil {
 					if errors.Is(err, ErrEmailExists) {
+						if captchaInput.Continuation {
+							return nil, nil, ErrOAuthRegistrationChanged
+						}
 						user, err = s.userRepo.GetByEmail(ctx, email)
 						if err != nil {
 							logger.LegacyPrintf("service.auth", "[Auth] Database error getting user after conflict: %v", err)
@@ -825,6 +862,9 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 			} else {
 				if err := s.userRepo.Create(ctx, newUser); err != nil {
 					if errors.Is(err, ErrEmailExists) {
+						if captchaInput.Continuation {
+							return nil, nil, ErrOAuthRegistrationChanged
+						}
 						user, err = s.userRepo.GetByEmail(ctx, email)
 						if err != nil {
 							logger.LegacyPrintf("service.auth", "[Auth] Database error getting user after conflict: %v", err)
@@ -870,6 +910,9 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 	}
 	tokenPair, err := s.GenerateTokenPair(ctx, user, "")
 	if err != nil {
+		if captchaInput.Continuation && created {
+			return nil, user, fmt.Errorf("generate token pair: %w", err)
+		}
 		return nil, nil, fmt.Errorf("generate token pair: %w", err)
 	}
 	return tokenPair, user, nil

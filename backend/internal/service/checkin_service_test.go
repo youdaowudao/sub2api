@@ -657,7 +657,7 @@ func TestCheckinEmailSender(t *testing.T) {
 				require.Equal(t, f.user.Email, f.email.sendEmail)
 				require.Equal(t, "Sub2API", f.email.sendSite)
 				require.Equal(t, "zh-CN", f.email.sendLocale)
-				require.Equal(t, 1, f.setting.valueReads)
+				require.Zero(t, f.setting.valueReads)
 			} else {
 				require.Equal(t, "CHECKIN_EMAIL_NOT_REQUIRED", infraerrors.Reason(e))
 				require.Zero(t, f.email.sent)
@@ -784,4 +784,66 @@ func TestCheckinAmbiguousTransactionCommit(t *testing.T) {
 		require.Contains(t, appErr.Message, "余额未变动")
 		require.Zero(t, f.commits)
 	})
+}
+
+func TestCheckinDisplayThresholdAndAccountAge(t *testing.T) {
+	s, f := newCheckinTestFixture(t)
+	c := checkinConfigForTest()
+	c.VeteranThreshold = decimal.RequireFromString("5.25")
+	f.setConfig(t, c)
+	f.user.TotalRecharged = decimal.RequireFromString("5.24")
+	got, err := s.GetState(f.ctx, 1, "")
+	require.NoError(t, err)
+	require.True(t, got.NeedsCaptcha)
+	require.Equal(t, "5.25", got.CaptchaExemptThreshold)
+	f.user.TotalRecharged = c.VeteranThreshold
+	got, err = s.GetState(f.ctx, 1, "")
+	require.NoError(t, err)
+	require.False(t, got.NeedsCaptcha)
+	require.Empty(t, got.CaptchaExemptThreshold)
+	f.user.TotalRecharged = decimal.Zero
+	f.user.CreatedAt = checkinTestNow.Add(-time.Hour)
+	got, err = s.GetState(f.ctx, 1, "")
+	require.NoError(t, err)
+	require.Equal(t, "too_new", got.Status)
+	require.Equal(t, 1, got.MinAccountAgeDays)
+	require.NotNil(t, got.SecondsUntilAvailable)
+	require.EqualValues(t, 23*3600, *got.SecondsUntilAvailable)
+	require.Empty(t, got.CaptchaExemptThreshold)
+	require.Equal(t, 3, f.stateLoads)
+	require.Zero(t, f.setting.reads)
+}
+
+func (f *checkinSettingFake) CompareAndSetCheckinConfig(_ context.Context, previous *string, value string) (bool, error) {
+	current, exists := f.values[SettingKeyCheckinConfig]
+	if (previous == nil && exists) || (previous != nil && (!exists || current != *previous)) {
+		return false, nil
+	}
+	f.writes++
+	f.values[SettingKeyCheckinConfig] = value
+	return true, nil
+}
+
+func TestCheckinConditionalConfigSave(t *testing.T) {
+	s, f := newCheckinTestFixture(t)
+	before, err := s.GetConfig(f.ctx)
+	require.NoError(t, err)
+	c := before.Config
+	c.VeteranThreshold = decimal.NewFromInt(5)
+	raw, err := json.Marshal(c)
+	require.NoError(t, err)
+	saved, err := s.SaveConfigWithRevision(f.ctx, raw, before.ConfigRevision)
+	require.NoError(t, err)
+	require.Equal(t, "5", saved.Config.VeteranThreshold.String())
+	other := before.Config
+	other.NewcomerCaptcha = false
+	raw, err = json.Marshal(other)
+	require.NoError(t, err)
+	_, err = s.SaveConfigWithRevision(f.ctx, raw, before.ConfigRevision)
+	require.Equal(t, "CHECKIN_CONFIG_CHANGED", infraerrors.Reason(err))
+	got, err := s.GetConfig(f.ctx)
+	require.NoError(t, err)
+	require.Equal(t, saved.Config, got.Config)
+	require.Equal(t, 1, f.setting.writes)
+	require.Equal(t, 2, f.setting.reads)
 }

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 type checkinAdminService interface {
 	GetConfig(context.Context) (service.CheckinConfigResult, error)
 	SaveConfig(context.Context, []byte) (service.CheckinConfig, error)
+	SaveConfigWithRevision(context.Context, []byte, string) (service.CheckinConfigSaveResult, error)
 	Overview(context.Context, int) (service.CheckinOverview, error)
 	ListAdminUsers(context.Context, service.CheckinUserFilter, pagination.PaginationParams) ([]service.CheckinAdminUser, int64, error)
 	ListAdminRecords(context.Context, service.CheckinRecordFilter, pagination.PaginationParams) ([]service.CheckinAdminRecord, int64, error)
@@ -35,6 +37,24 @@ func (h *CheckinHandler) SaveConfig(c *gin.Context) {
 	if e != nil {
 		response.BadRequest(c, "签到配置读取失败")
 		return
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil {
+		_, hasConfig := fields["config"]
+		_, hasRevision := fields["config_revision"]
+		if hasConfig || hasRevision {
+			var revision string
+			if len(fields) != 2 || !hasConfig || !hasRevision || json.Unmarshal(fields["config_revision"], &revision) != nil || revision == "" {
+				response.BadRequest(c, "签到配置版本无效")
+				return
+			}
+			result, err := h.service.SaveConfigWithRevision(c.Request.Context(), fields["config"], revision)
+			if response.ErrorFrom(c, err) {
+				return
+			}
+			response.Success(c, result)
+			return
+		}
 	}
 	result, e := h.service.SaveConfig(c.Request.Context(), raw)
 	if response.ErrorFrom(c, e) {
