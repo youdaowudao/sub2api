@@ -641,6 +641,16 @@
                 <span class="text-xs">{{ row.status === 'active' ? t('admin.users.disable') : t('admin.users.enable') }}</span>
               </button>
 
+              <button
+                type="button"
+                data-test="investigate-registration-ip"
+                @click="registrationIPUser = row; closeActionMenu()"
+                class="flex flex-col items-center gap-0.5 whitespace-nowrap rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+              >
+                <Icon name="globe" size="sm" />
+                <span class="text-xs">{{ t('admin.settings.registration.ipBlacklist.investigate') }}</span>
+              </button>
+
               <!-- More Actions Menu Trigger -->
               <button
                 @click="openActionMenu(row, $event)"
@@ -746,17 +756,7 @@
                 {{ t('admin.users.balanceHistory') }}
               </button>
 
-              <div class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
-
-              <button
-                type="button"
-                data-test="add-registration-ip"
-                @click="registrationIPUser = user; closeActionMenu()"
-                class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-              >
-                <Icon name="ban" size="sm" class="shrink-0 text-amber-500" :stroke-width="2" />
-                {{ t('admin.settings.registration.ipBlacklist.addFromUser') }}
-              </button>
+              <div v-if="user.role !== 'admin'" class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
 
               <!-- Delete (not for admin) -->
               <button

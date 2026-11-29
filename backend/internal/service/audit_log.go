@@ -92,6 +92,29 @@ type AuditLogList struct {
 	PageSize int
 }
 
+// IPRelatedUsersFilter is the read-only registration investigation query.
+// UsageStart/End are computed by the service for the selected window.
+type IPRelatedUsersFilter struct {
+	IP, CanonicalIP      string
+	Kind, Window         string
+	Page, PageSize       int
+	UsageStart, UsageEnd time.Time
+}
+
+type IPRelatedUser struct {
+	UserID     int64      `json:"user_id"`
+	Email      string     `json:"email"`
+	CreatedAt  *time.Time `json:"created_at,omitempty"`
+	Status     string     `json:"status,omitempty"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	UsageCount *int64     `json:"usage_count,omitempty"`
+}
+
+type IPRelatedUsersPage struct {
+	Items []IPRelatedUser
+	Total int64
+}
+
 // AuditLogRepository 审计日志持久化端口。
 // 注意：接口刻意不提供单条删除能力——审计日志只允许追加与全量清空。
 type AuditLogRepository interface {
@@ -99,6 +122,7 @@ type AuditLogRepository interface {
 	// Insert 同步写入单条（用于清空留痕等必须落库的记录）。
 	Insert(ctx context.Context, log *AuditLog) error
 	List(ctx context.Context, filter *AuditLogFilter) (*AuditLogList, error)
+	ListIPRelatedUsers(ctx context.Context, filter IPRelatedUsersFilter) (*IPRelatedUsersPage, error)
 	GetByID(ctx context.Context, id int64) (*AuditLog, error)
 	Count(ctx context.Context) (int64, error)
 	// TruncateAll 全量清空（TRUNCATE），返回前需调用方自行 Count 记录行数。
