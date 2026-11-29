@@ -4,6 +4,7 @@ export const OPENAI_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'] as const
 export const OPENAI_VIDEO_MAX_SECONDS = 2_147_483_647
 
 export type VideoRelayReferenceFormat = 'arrays' | 'frame_and_references'
+export type VideoRelayStatusIdentity = 'strict' | 'path_bound'
 
 export interface VideoRelayReferenceLimits {
   max_images: number
@@ -47,6 +48,7 @@ export type VideoRelayModelOverride = Partial<VideoRelaySpecFields>
 
 export interface OpenAIVideoSettings extends VideoRelaySpecFields {
   reference_format?: VideoRelayReferenceFormat
+  status_identity?: VideoRelayStatusIdentity
   model_overrides?: Record<string, VideoRelayModelOverride>
 }
 
@@ -83,7 +85,22 @@ export function readOpenAIVideoSettings(raw: unknown): OpenAIVideoSettings {
   }
   // A detached draft keeps inherited fields absent and preserves [] / {} /
   // null / zero rather than rebuilding only the old four fields.
-  return { ...JSON.parse(JSON.stringify(value)) as OpenAIVideoSettings, resolutions, min_seconds: min, max_seconds: max, default_seconds: initial }
+  const draft = { ...JSON.parse(JSON.stringify(value)) as OpenAIVideoSettings, resolutions, min_seconds: min, max_seconds: max, default_seconds: initial }
+  // Only an explicitly selected, recognized matching protocol opts in.
+  if (draft.status_identity !== 'path_bound') delete draft.status_identity
+  return draft
+}
+
+// The simple form sends only the original four fields; the server preserves
+// its stored advanced values. Standard forms omit the default protocol.
+export function videoRelaySettingsPayload(settings: OpenAIVideoSettings, advanced: boolean): OpenAIVideoSettings {
+  if (!advanced) {
+    const { resolutions, min_seconds, max_seconds, default_seconds } = settings
+    return { resolutions, min_seconds, max_seconds, default_seconds }
+  }
+  const payload = { ...settings }
+  if (payload.status_identity === 'strict') delete payload.status_identity
+  return payload
 }
 
 

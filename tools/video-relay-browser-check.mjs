@@ -27,8 +27,9 @@ const task = {task_id:'video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',user_id:2,user_em
 const retentionEnd=Date.parse(time)/1000+168*3600
 const storageLegacy={storage_state:null,storage_due_at:null,storage_size:null,storage_attempts:0,storage_error:null,storage_versioned:false,storage_expired:false,retention_expires_at:null}
 Object.assign(task,storageLegacy)
+const statusRecordFirst='record-first-'.padEnd(128,'a'),statusRecordLatest='record-latest-'.padEnd(128,'b'),statusTaskRecord='task-record-'.padEnd(128,'c')
 const tasks = [
-  {...task,upstream_cost:0.8,profit:-0.1,storage_state:'stored',storage_due_at:time,storage_size:1048576,storage_attempts:1,retention_expires_at:retentionEnd},
+  {...task,upstream_status_ids:{id:{first:statusRecordFirst,latest:statusRecordLatest},task_id:{first:statusTaskRecord,latest:statusTaskRecord}},upstream_cost:0.8,profit:-0.1,storage_state:'stored',storage_due_at:time,storage_size:1048576,storage_attempts:1,retention_expires_at:retentionEnd},
   {...task,task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',upstream_cost:0,profit:0.7,storage_state:'failed',storage_due_at:time,storage_error:'cleanup_failed',storage_size:1048576,storage_attempts:5,retention_expires_at:retentionEnd},
   {...task,task_id:'video_cccccccccccccccccccccccccccccccc',status:'failed',billing_state:'refunded',upstream_cost:0.6,failure_reason:'upstream_failed'},
 ]
@@ -294,6 +295,14 @@ try {
             const charge=row?.querySelector('[data-testid="upstream-charge-quota"]')
             const amount=row?.querySelector('[data-testid="upstream-charge-amount"]')
             const checkButton=row?.querySelector('[data-testid="check-upstream-charge"]')
+            const original=row?.querySelector('[data-testid="video-original-query-id"]')
+            const records=row?.querySelector('[data-testid="video-status-ids"]')
+            if(original?.textContent.trim()!=="fixture-task")amounts.push(expected.id+": original query ID")
+            if(expected.id===${JSON.stringify(task.task_id)}){
+              const idRecord=records?.querySelector('[data-testid="video-status-id-id"]')
+              const taskRecord=records?.querySelector('[data-testid="video-status-id-task_id"]')
+              if(!idRecord?.textContent.includes(${JSON.stringify(statusRecordFirst)})||!idRecord.textContent.includes(${JSON.stringify(statusRecordLatest)})||!taskRecord?.textContent.includes(${JSON.stringify(statusTaskRecord)})||taskRecord.querySelector('[data-testid="video-status-id-latest"]')||records?.querySelectorAll('[data-testid="video-status-id-first"]').length!==2)amounts.push(expected.id+": status record history")
+            }else if(records)amounts.push(expected.id+": unexpected status record")
             const storage=row?.querySelector('[data-testid="video-task-storage"]')
             if(!storage||storage.querySelector('[data-testid="video-storage-state"]')?.textContent.trim()!==expected.storage||expected.reason&&storage.querySelector('[data-testid="video-storage-reason"]')?.textContent.trim()!==expected.reason||!!storage.querySelector('[data-testid="video-storage-versioned"]')!==expected.versioned)amounts.push(expected.id+": storage")
             if(expected.id===${JSON.stringify(chargePositiveID)}&&(!charge?.textContent.includes(${JSON.stringify(maximumQuota)})||!amount?.textContent.includes(${JSON.stringify(maximumQuota)})||!checkButton))amounts.push(expected.id+": exact verified consumption")
@@ -301,7 +310,7 @@ try {
             if(row&&!${expectedDesktop}){
               const card=row.getBoundingClientRect()
               if(card.left<r.left-2||card.right>r.right+2||row.scrollWidth>row.clientWidth+2)outside.push(expected.id+": card")
-              for(const cell of [cost,profit,charge,amount,checkButton,storage]){
+              for(const cell of [cost,profit,charge,amount,checkButton,storage,original,records]){
                 if(!cell)continue
                 const rect=cell.getBoundingClientRect()
                 if(rect.left<card.left-2||rect.right>card.right+2)outside.push(expected.id+": amount")
@@ -429,6 +438,9 @@ try {
   // blocks. No new HTTP route; submit via the original account form.
   const refSelector='[data-testid="video-reference-limits"]'
   await until(()=>evaluate('document.querySelectorAll('+JSON.stringify(refSelector)+').length>=2'),'reference settings missing')
+  const protocolSelector='[data-testid="video-status-identity"]'
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(protocolSelector)})?.value==="strict"`),'default strict status protocol missing')
+  await setInput(protocolSelector,'path_bound')
   await setInput('[data-testid="video-reference-format"]','frame_and_references')
   const defaultRef=refSelector
   await click(defaultRef+' [data-testid="video-reference-custom"]')
@@ -439,14 +451,17 @@ try {
   await pointerClick('button[form="edit-account-form"][type="submit"]')
   await until(()=>changes.filter(x=>x.kind==='account').length===3,'reference settings save missing')
   const refSaved=changes.filter(x=>x.kind==='account').at(-1).input.credentials.openai_videos
+  assert(refSaved.status_identity==='path_bound'&&!Object.values(refSaved.model_overrides).some(row=>Object.hasOwn(row,'status_identity')),'account root query identifier protocol saved')
   assert(refSaved.reference_format==='frame_and_references'&&refSaved.reference_limits.max_images===1,'default format and limits saved')
   assert(Object.values(refSaved.model_overrides).some(row=>row.reference_limits?.max_images===0&&row.reference_limits?.allow_first_frame),'independent first-frame override saved')
   await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'reference settings editor did not close')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>evaluate('document.querySelector("[data-testid=video-reference-format]")?.value==="frame_and_references"'),'reference format not read back')
+  assert(await evaluate(`document.querySelector(${JSON.stringify(protocolSelector)})?.value==="path_bound"`),'query identifier protocol not read back')
   assert(await evaluate('!![...document.querySelectorAll("[data-testid=video-reference-allow_first_frame]")].find(x=>x.checked)'),'frame override not read back')
   await checkBulkLayout(defaultRef)
   console.log('PASS video references: account format, inherited and explicit frame-only material block, original save/readback, 1440/320/256 layouts')
+  console.log('PASS B10 account query identifier protocol: default strict, root selection, original form save and readback')
   await navigate('/admin/groups','[data-testid="group-edit"]')
   await click('[data-testid="group-edit"]')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="pricing-entry-toggle"]\')'),'group pricing editor missing')
@@ -509,6 +524,7 @@ try {
   console.log('PASS upstream charge check: explicit action, per-row progress, exact maximum quota and amount, unconfirmed preservation, conflict invalidation, recheck, zero/risk refresh')
   await matrix('video tasks','[data-testid="video-task-data"]',true)
   assert(matrices===114&&layoutFailures.length===0,'layout matrix '+matrices+'/114, failures '+layoutFailures.length+' (see FAIL layout results above)')
+  console.log('PASS B10 admin original query ID and two-source bounded history: exact 128-character values, duplicate suppression, old records, desktop/mobile matrix')
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')
   // Keep the original English matrix unchanged; additionally verify the
   // real Chinese locale and exact strings on the actual task page.
@@ -519,6 +535,8 @@ try {
   assert(await rowText(positiveRow+amountSelector,'上游计价单位（按核查时比例折算）：'+maximumQuota),'Chinese exact amount missing')
   assert(await rowText(positiveRow,'核查时未见同号退还记录；上游退还记录能否经此接口看到尚未核实'),'Chinese gross consumption note missing')
   assert(await rowText(positiveRow+checkButton,'核查上游扣费'),'Chinese button missing')
+  assert(await rowText('[data-testid="video-task-data"]','原查询号'),'Chinese original query ID label missing')
+  assert(await rowText('[data-testid="video-status-ids"]','其他编号仅供排查，查询仍使用原号'),'Chinese diagnosis boundary missing')
   assert(await rowText(zeroRow+quotaSelector,'上游未扣费（核查记录为 0）'),'Chinese zero confirmation missing')
   await sleep(350)
   assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),'Chinese task page overflow')
@@ -537,6 +555,7 @@ try {
   await pointerClick(bulkTest('video-relay-cost-cancel'))
   assert(pricingPreviews.length===1,'locale or panel opening must not fetch costs')
   await until(()=>rowText(refSelector,'参考素材限制'),'Chinese reference limits missing')
+  assert(await evaluate(`document.querySelector(${JSON.stringify(protocolSelector)})?.value==="path_bound"`),'Chinese protocol readback missing')
   assert(await rowText(refSelector,'参考图最多张数'),'Chinese reference controls missing')
   await checkBulkLayout(refSelector)
   console.log('PASS video bulk and cost Chinese controls and 1440/320/256 layouts')

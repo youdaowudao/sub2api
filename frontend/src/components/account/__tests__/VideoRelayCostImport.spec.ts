@@ -137,6 +137,7 @@ describe('video cost import in the original account settings', () => {
   it('keeps the reference format, limits and actual true cost rules out of public capability guessing', async () => {
     const { wrapper, settings } = setup()
     settings.value.reference_format = 'arrays'
+    settings.value.status_identity = 'path_bound'
     settings.value.reference_upstream_limits = { video_total_le_output: true }
     settings.value.reference_limits = { max_images:1,max_videos:1,max_audios:0,max_total:2,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:false,reference_resolutions:['480p'] }
     const row = settings.value.model_overrides!['base-b']
@@ -153,6 +154,8 @@ describe('video cost import in the original account settings', () => {
     await flushPromises()
     const payload = preview.mock.calls[0][0].openai_videos
     expect(payload.reference_format).toBeUndefined()
+    expect(payload.status_identity).toBeUndefined()
+    expect(payload.model_overrides['base-b'].status_identity).toBeUndefined()
     expect(payload.reference_upstream_limits).toBeUndefined()
     expect(payload.reference_limits).toBeUndefined()
     expect(payload.model_overrides['base-b'].reference_upstream_limits).toBeUndefined()
@@ -160,6 +163,7 @@ describe('video cost import in the original account settings', () => {
     expect(payload.model_overrides['base-b'].cost_rules[0].has_reference_video).toBe(true)
     await wrapper.findAll('[data-testid="video-relay-cost-candidate"]')[1].setValue(true)
     await wrapper.get('[data-testid="video-relay-cost-apply"]').trigger('click')
+    expect(settings.value.status_identity).toBe('path_bound')
     expect(settings.value.reference_upstream_limits).toEqual({ video_total_le_output: true })
     expect(settings.value.reference_limits?.max_videos).toBe(1)
     expect(settings.value.model_overrides!['base-b'].reference_limits?.max_images).toBe(0)

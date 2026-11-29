@@ -12,6 +12,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -60,8 +61,9 @@ func TestVideoRelayRepoAdminEndpointIsReadOnly(t *testing.T) {
 	users := service.NewUserService(NewUserRepository(client, integrationDB), nil, nil, nil)
 	auth := middleware.NewAdminAuthMiddleware(nil, users, settings, nil)
 	router := gin.New()
+	adminConfig := &config.Config{RunMode: config.RunModeStandard}
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{
-		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(repo, nil, nil)},
+		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(repo, nil, adminConfig)},
 	}, auth, middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
 		middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), nil, nil)
 	path := "/api/v1/admin/video-tasks"
@@ -112,4 +114,33 @@ func TestVideoRelayRepoAdminEndpointIsReadOnly(t *testing.T) {
 	require.JSONEq(t, `""`, string(item["upstream_task_id"]))
 	require.NotContains(t, response.Body.String(), "test-private")
 	assertVideoRelayFunds(t, integrationDB, task, 5, 5, 0)
+
+	// Actual authorized GET returns the non-authoritative diagnostic object in
+	// the original list item; the original ID, permissions and projection remain.
+	withHistory, original := newStatusIDAcceptedTask(t, repo)
+	original.StatusIDObservation = &service.VideoRelayStatusIDObservation{ID: "first-record-id", TaskID: "unchanged-record-task"}
+	updated, err := repo.UpdateProgress(ctx, original, service.VideoRelayStatusInProgress, 15)
+	require.NoError(t, err)
+	updated.StatusIDObservation = &service.VideoRelayStatusIDObservation{ID: "recent-record-id"}
+	_, err = repo.UpdateProgress(ctx, updated, service.VideoRelayStatusInProgress, 25)
+	require.NoError(t, err)
+	suffix := "?task_id=" + withHistory.TaskID
+	for _, mode := range []string{config.RunModeStandard, config.RunModeSimple} {
+		adminConfig.RunMode = mode
+		rec := do(http.MethodGet, suffix, full)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var result struct {
+			Data struct {
+				Items []map[string]json.RawMessage `json:"items"`
+				Total int                          `json:"total"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		require.Equal(t, 1, result.Data.Total)
+		require.Len(t, result.Data.Items, 1)
+		require.JSONEq(t, `"original-query-id"`, string(result.Data.Items[0]["upstream_task_id"]))
+		require.JSONEq(t, `{"id":{"first":"first-record-id","latest":"recent-record-id"},"task_id":{"first":"unchanged-record-task","latest":"unchanged-record-task"}}`, string(result.Data.Items[0]["upstream_status_ids"]))
+		require.Equal(t, http.StatusForbidden, do(http.MethodGet, suffix, limited).Code)
+	}
+	assertVideoRelayFunds(t, integrationDB, withHistory, 5, 5, 0)
 }

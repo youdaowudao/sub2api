@@ -92,11 +92,11 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 			var scheduled bool
 			var hold float64
 			var upstreamCost *float64
-			var chargeCheck []byte
+			var chargeCheck, statusIDs []byte
 			require.NoError(t, db.QueryRowContext(ctx, `
-				SELECT billing_state,status,failure_reason,upstream_task_id,hold_amount,next_check_at IS NOT NULL,upstream_cost,upstream_charge_check
+				SELECT billing_state,status,failure_reason,upstream_task_id,hold_amount,next_check_at IS NOT NULL,upstream_cost,upstream_charge_check,upstream_status_ids
 				FROM video_relay_tasks WHERE task_id=$1`, row.id).
-				Scan(&state, &status, &reason, &upstreamID, &hold, &scheduled, &upstreamCost, &chargeCheck),
+				Scan(&state, &status, &reason, &upstreamID, &hold, &scheduled, &upstreamCost, &chargeCheck, &statusIDs),
 				"upgraded orders must expose the scheduler column without dropping old billing data")
 			require.Equal(t, row.eligible, scheduled, "unexpected scheduling for %q / %q", row.state, row.reason)
 			require.Equal(t, row.state, state)
@@ -106,6 +106,7 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 			require.Equal(t, 5.0, hold)
 			require.Nil(t, upstreamCost, "old tasks must remain unknown, not zero")
 			require.Nil(t, chargeCheck, "old tasks must not acquire verification evidence on migration")
+			require.Nil(t, statusIDs, "migration must not infer new status identifiers for historical orders")
 		}
 		var balance, frozen float64
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT balance,frozen_balance FROM users WHERE id=$1", userID).Scan(&balance, &frozen))
@@ -123,6 +124,12 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 	require.Equal(t, "YES", nullable)
 	require.Equal(t, 20, precision)
 	require.Equal(t, 8, scale)
+	require.Nil(t, defaultValue)
+	var statusIDsType string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT is_nullable,data_type,column_default FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='video_relay_tasks' AND column_name='upstream_status_ids'`).Scan(&nullable, &statusIDsType, &defaultValue))
+	require.Equal(t, "YES", nullable)
+	require.Equal(t, "jsonb", statusIDsType)
 	require.Nil(t, defaultValue)
 	var chargeDataType string
 	require.NoError(t, db.QueryRowContext(ctx, `

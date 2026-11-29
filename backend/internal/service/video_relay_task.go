@@ -97,6 +97,9 @@ type VideoRelayTask struct {
 	TrackingStartedAt     time.Time
 	TrackingSourceRemoval string
 
+	// A transient observation is used only on a local copy for foreground progress.
+	StatusIDObservation *VideoRelayStatusIDObservation `json:"-"`
+
 	// Transient admission/claim data; never part of a regular task projection.
 	QueuedPayload       []byte `json:"-"`
 	QueuedInlinePayload string `json:"-"` // Only present at admission, never returned from a queue claim.
@@ -182,14 +185,32 @@ type VideoRelayChargeRecord struct {
 	Path      string
 }
 
+// VideoRelayStatusIDObservation holds non-authoritative identifiers returned by
+// an already bound status request. It is never used to address a task.
+type VideoRelayStatusIDObservation struct {
+	ID     string
+	TaskID string
+}
+
+type VideoRelayStatusIDHistory struct {
+	First  string `json:"first"`
+	Latest string `json:"latest"`
+}
+
+type VideoRelayStatusIDs struct {
+	ID     *VideoRelayStatusIDHistory `json:"id,omitempty"`
+	TaskID *VideoRelayStatusIDHistory `json:"task_id,omitempty"`
+}
+
 type VideoRelaySettlement struct {
-	Completed      bool
-	FailureReason  string
-	ErrorMessage   string
-	AccountType    string
-	Billing        UsageBillingCommand
-	BuildBilling   func(*VideoRelayBillingSources) UsageBillingCommand
-	StorageBinding *VideoRelayStorageBinding
+	StatusIDObservation *VideoRelayStatusIDObservation
+	Completed           bool
+	FailureReason       string
+	ErrorMessage        string
+	AccountType         string
+	Billing             UsageBillingCommand
+	BuildBilling        func(*VideoRelayBillingSources) UsageBillingCommand
+	StorageBinding      *VideoRelayStorageBinding
 }
 
 type VideoRelayBillingSources struct {
@@ -227,6 +248,7 @@ type VideoRelayAdminRow struct {
 	BillingState        string                   `json:"billing_state"`
 	FailureReason       string                   `json:"failure_reason"`
 	UpstreamTaskID      string                   `json:"upstream_task_id"`
+	UpstreamStatusIDs   *VideoRelayStatusIDs     `json:"upstream_status_ids,omitempty"`
 	CreatedAt           time.Time                `json:"created_at"`
 	SettledAt           *time.Time               `json:"settled_at"`
 	Risk                bool                     `json:"risk"`
@@ -242,10 +264,11 @@ type VideoRelayAdminRow struct {
 }
 
 type VideoRelayTrackingFinish struct {
-	Status         string
-	Progress       int
-	Retry          bool
-	AccountRemoved bool
+	StatusIDObservation *VideoRelayStatusIDObservation
+	Status              string
+	Progress            int
+	Retry               bool
+	AccountRemoved      bool
 }
 
 type VideoRelayRepository interface {

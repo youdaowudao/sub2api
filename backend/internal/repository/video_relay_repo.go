@@ -20,6 +20,34 @@ const videoRelayColumns = `task_id, user_id, api_key_id, group_id, account_id,
 
 const videoRelayTrustedTaskIDSQL = `(upstream_task_id COLLATE "C" ~ '^[A-Za-z0-9_.-]{1,128}$' AND upstream_task_id ~ '[^.]')`
 
+// Merge each independent response field into its own bounded history, using
+// the row's current value in the original UPDATE, never a stale task snapshot.
+// The arguments are internal SQL placeholders, not user input.
+func videoRelayMergeStatusIDsSQL(id, taskID string) string {
+	return fmt.Sprintf(`CASE WHEN %[1]s::text IS NULL AND %[2]s::text IS NULL THEN upstream_status_ids
+		ELSE COALESCE(upstream_status_ids,'{}'::jsonb)
+			|| CASE WHEN %[1]s::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('id',jsonb_build_object(
+				'first',COALESCE(upstream_status_ids->'id'->>'first',%[1]s::text),'latest',%[1]s::text)) END
+			|| CASE WHEN %[2]s::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('task_id',jsonb_build_object(
+				'first',COALESCE(upstream_status_ids->'task_id'->>'first',%[2]s::text),'latest',%[2]s::text)) END
+		END`, id, taskID)
+}
+
+// Only valid, non-authoritative identifiers can occupy these four slots.
+// The authoritative ID and the observation's eligibility are checked by the
+// caller's existing status/settlement predicates.
+func videoRelayStatusIDArgs(original string, observation *service.VideoRelayStatusIDObservation) (id, taskID any) {
+	if observation != nil && service.ValidVideoRelayUpstreamTaskID(original) {
+		if observation.ID != original && service.ValidVideoRelayUpstreamTaskID(observation.ID) {
+			id = observation.ID
+		}
+		if observation.TaskID != original && service.ValidVideoRelayUpstreamTaskID(observation.TaskID) {
+			taskID = observation.TaskID
+		}
+	}
+	return id, taskID
+}
+
 const videoRelayUnresolvedSendSQL = `sent_at IS NOT NULL AND NOT ` + videoRelayTrustedTaskIDSQL + `
 	AND failure_reason <> 'not_sent'`
 const videoRelayActualGateSQL = videoRelayUnresolvedSendSQL + `
@@ -577,10 +605,12 @@ func (r *videoRelayRepository) UpdateProgress(ctx context.Context, task *service
 	if status != service.VideoRelayStatusQueued && status != service.VideoRelayStatusInProgress {
 		return nil, errors.New("invalid nonterminal video state")
 	}
+	id, taskID := videoRelayStatusIDArgs(task.UpstreamTaskID, task.StatusIDObservation)
 	updated, err := scanVideoRelayTask(r.db.QueryRowContext(ctx, `
-		UPDATE video_relay_tasks SET status=$2, progress=$3, updated_at=clock_timestamp()
+		UPDATE video_relay_tasks SET status=$2, progress=$3, updated_at=clock_timestamp(),
+			upstream_status_ids=`+videoRelayMergeStatusIDsSQL("$5", "$6")+`
 		WHERE task_id=$1 AND billing_state='held' AND upstream_task_id=$4 AND `+videoRelayTrustedTaskIDSQL+
-		` RETURNING `+videoRelayColumns, task.TaskID, status, progress, task.UpstreamTaskID))
+		` RETURNING `+videoRelayColumns, task.TaskID, status, progress, task.UpstreamTaskID, id, taskID))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return r.Get(ctx, task.TaskID, task.UserID, task.APIKeyID)
 	}
@@ -660,6 +690,11 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 	if billingState == service.VideoRelayCharged && change.StorageBinding != nil {
 		storageKey, storageTarget = change.StorageBinding.Key, change.StorageBinding.Target
 	}
+	var id, taskID any
+	if deleted == "" && current.UpstreamTaskID == task.UpstreamTaskID &&
+		(change.Completed || reason == service.VideoRelayUpstreamFailed || reason == service.VideoRelayTrackingExpired) {
+		id, taskID = videoRelayStatusIDArgs(current.UpstreamTaskID, change.StatusIDObservation)
+	}
 	finished, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		WITH settled AS MATERIALIZED (SELECT clock_timestamp() AS at)
 		UPDATE video_relay_tasks
@@ -669,6 +704,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 			storage_key=$8, storage_target=$9,
 			storage_due_at=CASE WHEN $8::text IS NOT NULL THEN (SELECT at FROM settled) END,
 			storage_attempts=0,
+			upstream_status_ids=`+videoRelayMergeStatusIDsSQL("$10", "$11")+`,
 			next_check_at=CASE
 				WHEN $7::timestamptz IS NULL THEN next_check_at
 				WHEN $3='refunded' AND sent_at IS NOT NULL AND NOT `+videoRelayTrustedTaskIDSQL+`
@@ -677,7 +713,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 				ELSE NULL
 			END
 		WHERE task_id=$1 AND ($7::timestamptz IS NULL OR (next_check_at=$7 AND next_check_at>clock_timestamp()))
-		RETURNING `+videoRelayColumns, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease, storageKey, storageTarget))
+		RETURNING `+videoRelayColumns, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease, storageKey, storageTarget, id, taskID))
 	if errors.Is(err, service.ErrVideoRelayNotFound) && task.TrackingLease != nil {
 		return current, nil, service.ErrVideoRelayLeaseLost
 	}

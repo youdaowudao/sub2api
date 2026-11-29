@@ -3440,7 +3440,7 @@ import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIVideoSettingsField from '@/components/account/OpenAIVideoSettingsField.vue'
-import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, videoRelayMappingRows } from '@/components/account/openAIVideoSettings'
+import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, videoRelayMappingRows, videoRelaySettingsPayload, type OpenAIVideoSettings } from '@/components/account/openAIVideoSettings'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -4446,10 +4446,15 @@ const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, ev
 const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
   if (openAIVideoEnabled.value) {
     credentials.openai_capabilities = ['videos']
-    credentials.openai_videos = { ...openAIVideoSettings.value }
+    credentials.openai_videos = videoRelaySettingsPayload(openAIVideoSettings.value, !authStore.isSimpleMode)
     return
   }
   if (openAIVideoDedicated.value) {
+    const saved = credentials.openai_videos
+    if (authStore.isSimpleMode && saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      // Disabling submissions preserves the saved settings, not the draft.
+      credentials.openai_videos = videoRelaySettingsPayload(saved as OpenAIVideoSettings, false)
+    }
     delete credentials.openai_capabilities
     return
   }

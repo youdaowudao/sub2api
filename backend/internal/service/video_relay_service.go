@@ -882,7 +882,7 @@ func (s *VideoRelayService) lookupStatusOnRoute(ctx context.Context, c *gin.Cont
 		s.recordUpstreamError(ctx, c, route, resp, nil, task.UpstreamModel, "invalid_response")
 		return task
 	}
-	reply, err := parseVideoRelayReply(body, task.UpstreamTaskID)
+	reply, err := parseVideoRelayStatusReply(body, task.UpstreamTaskID, route.account.VideoRelayStatusIdentity())
 	if err != nil {
 		s.recordUpstreamError(ctx, c, route, resp, body, task.UpstreamModel, "invalid_response")
 		return task
@@ -893,11 +893,13 @@ func (s *VideoRelayService) lookupStatusOnRoute(ctx context.Context, c *gin.Cont
 func (s *VideoRelayService) applyReply(ctx context.Context, task *VideoRelayTask, reply videoRelayReply) *VideoRelayTask {
 	switch reply.Status {
 	case VideoRelayStatusCompleted:
-		return s.charge(ctx, task)
+		return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{Completed: true, StatusIDObservation: reply.StatusIDObservation})
 	case VideoRelayStatusFailed:
-		return s.refund(ctx, task, VideoRelayUpstreamFailed, videoRelayConfirmedFailure(reply.FailureDetail, VideoRelayUpstreamFailed))
+		return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{FailureReason: VideoRelayUpstreamFailed, ErrorMessage: videoRelayConfirmedFailure(reply.FailureDetail, VideoRelayUpstreamFailed), StatusIDObservation: reply.StatusIDObservation})
 	case VideoRelayStatusQueued, VideoRelayStatusInProgress:
-		updated, err := s.repo.UpdateProgress(ctx, task, reply.Status, reply.Progress)
+		observedTask := *task
+		observedTask.StatusIDObservation = reply.StatusIDObservation
+		updated, err := s.repo.UpdateProgress(ctx, &observedTask, reply.Status, reply.Progress)
 		if err == nil && updated != nil {
 			return updated
 		}
@@ -908,10 +910,6 @@ func (s *VideoRelayService) applyReply(ctx context.Context, task *VideoRelayTask
 
 func (s *VideoRelayService) refund(ctx context.Context, task *VideoRelayTask, reason, message string) *VideoRelayTask {
 	return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{FailureReason: reason, ErrorMessage: message})
-}
-
-func (s *VideoRelayService) charge(ctx context.Context, task *VideoRelayTask) *VideoRelayTask {
-	return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{Completed: true})
 }
 
 func (s *VideoRelayService) settleVideoRelayForCustomer(ctx context.Context, task *VideoRelayTask, change VideoRelaySettlement) *VideoRelayTask {

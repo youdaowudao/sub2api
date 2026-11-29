@@ -128,8 +128,20 @@
               </template>
             </div>
           </template>
-          <template #cell-upstream_task_id="{ value }">
-            <span class="font-mono text-xs break-all md:break-normal">{{ value || '—' }}</span>
+          <template #cell-upstream_task_id="{ row, value }">
+            <div class="max-w-[15rem] min-w-0 whitespace-normal text-xs">
+              <span class="font-mono break-all" data-testid="video-original-query-id">{{ value || '—' }}</span>
+              <div v-if="row.upstream_status_ids?.id || row.upstream_status_ids?.task_id" class="mt-1 space-y-2" data-testid="video-status-ids">
+                <template v-for="source in statusIDSources" :key="source">
+                  <div v-if="row.upstream_status_ids?.[source]" :data-testid="`video-status-id-${source}`" class="space-y-1">
+                    <p class="font-medium">{{ t('admin.videoTasks.statusIDs.' + source) }}</p>
+                    <p class="break-all">{{ t('admin.videoTasks.statusIDs.first') }}: <span class="font-mono" data-testid="video-status-id-first">{{ row.upstream_status_ids[source].first }}</span></p>
+                    <p v-if="row.upstream_status_ids[source].latest !== row.upstream_status_ids[source].first" class="break-all">{{ t('admin.videoTasks.statusIDs.latest') }}: <span class="font-mono" data-testid="video-status-id-latest">{{ row.upstream_status_ids[source].latest }}</span></p>
+                  </div>
+                </template>
+                <p class="break-words text-gray-500 dark:text-gray-400">{{ t('admin.videoTasks.statusIDs.help') }}</p>
+              </div>
+            </div>
           </template>
           <template #cell-created_at="{ value }">{{ formatDateTime(value) }}</template>
           <template #cell-settled_at="{ value }">{{ value ? formatDateTime(value) : '—' }}</template>
@@ -169,6 +181,7 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import { formatBytes, formatCostFixed, formatDateTime } from '@/utils/format'
 
 const { t } = useI18n()
+const statusIDSources = ['id', 'task_id'] as const
 const authStore=useAuthStore()
 const tasks = ref<VideoTask[]>([])
 const loading = ref(false)

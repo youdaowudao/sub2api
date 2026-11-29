@@ -34,6 +34,16 @@ export const videoStorageErrors = [
 ] as const
 export type VideoStorageError = typeof videoStorageErrors[number]
 
+export interface VideoTaskStatusIDHistory {
+  first: string
+  latest: string
+}
+
+export interface VideoTaskStatusIDs {
+  id?: VideoTaskStatusIDHistory
+  task_id?: VideoTaskStatusIDHistory
+}
+
 export interface VideoTask {
   task_id: string
   user_id: number
@@ -55,6 +65,7 @@ export interface VideoTask {
   billing_state: VideoTaskBillingState
   failure_reason: VideoTaskFailureReason
   upstream_task_id: string
+  upstream_status_ids?: VideoTaskStatusIDs | null
   created_at: string
   settled_at: string | null
   risk: boolean

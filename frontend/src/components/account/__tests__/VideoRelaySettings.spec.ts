@@ -6,7 +6,7 @@ import OpenAIVideoSettingsField from '../OpenAIVideoSettingsField.vue'
 import VideoRelayQuoteRows from '../VideoRelayQuoteRows.vue'
 import VideoRelayAdvancedSettings from '../VideoRelayAdvancedSettings.vue'
 import type { VideoRelayQuoteGroup } from '@/types/videoRelay'
-import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, type OpenAIVideoSettings, type VideoRelayModelOverride } from '../openAIVideoSettings'
+import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, videoRelaySettingsPayload, type OpenAIVideoSettings, type VideoRelayModelOverride } from '../openAIVideoSettings'
 import en from '@/i18n/locales/en/admin/videoRelay'
 
 enableAutoUnmount(afterEach)
@@ -35,12 +35,52 @@ describe('video relay account settings',()=>{
     await wrapper.findAll('button').find(b=>b.text()==='Remove override')!.trigger('click')
     expect(settings.value.model_overrides?.['provider-video']).toBeUndefined()
   })
+  it('selects and clears the account root query protocol without creating a model override', async()=>{
+    const settings = ref(defaultOpenAIVideoSettings())
+    const wrapper=mount(defineComponent({
+      components:{OpenAIVideoSettingsField},
+      setup:()=>({settings}),
+      template:`<OpenAIVideoSettingsField v-model="settings" :mappings="[{from:'public-video',to:'provider-video'}]" />`
+    }),{global:{plugins:[i18n()]}})
+    const select=wrapper.get<HTMLSelectElement>('[data-testid="video-status-identity"]')
+    expect(select.element.value).toBe('strict')
+    expect(wrapper.text()).toContain('Query identifier protocol')
+    expect(wrapper.text()).toContain('Match returned task ID (default)')
+    expect(wrapper.text()).toContain('Query by original submission ID; record other IDs only')
+    expect(wrapper.text()).toContain('unfinished tasks on this account')
+    expect(settings.value).not.toHaveProperty('status_identity')
+    await select.setValue('path_bound')
+    expect(settings.value.status_identity).toBe('path_bound')
+    expect(videoRelaySettingsPayload(settings.value, true).status_identity).toBe('path_bound')
+    await wrapper.findAll('button').find(b=>b.text()==='Edit model settings')!.trigger('click')
+    expect(settings.value.model_overrides?.['provider-video']).toEqual({})
+    expect(wrapper.findAll('[data-testid="video-status-identity"]')).toHaveLength(1)
+    await select.setValue('strict')
+    expect(settings.value).not.toHaveProperty('status_identity')
+    expect(videoRelaySettingsPayload(settings.value, true)).not.toHaveProperty('status_identity')
+  })
+  it('reads only the recognized opt-in and leaves previous advanced values intact',()=>{
+    const existing = {...defaultOpenAIVideoSettings(), status_identity: 'path_bound', allowed_seconds: [5, 10]}
+    expect(readOpenAIVideoSettings(existing)).toEqual(existing)
+    expect(videoRelaySettingsPayload(readOpenAIVideoSettings(existing), true)).toEqual(existing)
+    for (const status_identity of [undefined, 'strict', null, 'unknown', 1]) {
+      const draft = readOpenAIVideoSettings({...existing, status_identity})
+      expect(draft).not.toHaveProperty('status_identity')
+      expect(draft.allowed_seconds).toEqual([5, 10])
+    }
+    expect(videoRelaySettingsPayload({...defaultOpenAIVideoSettings(), status_identity: 'strict'}, true)).not.toHaveProperty('status_identity')
+  })
   it('hides advanced input in simple mode without changing visible existing fields',()=>{
-    const settings=readOpenAIVideoSettings({...defaultOpenAIVideoSettings(),resolutions:['1440p']})
+    const settings=readOpenAIVideoSettings({...defaultOpenAIVideoSettings(),resolutions:['1440p'],status_identity:'path_bound'})
     const wrapper=mount(OpenAIVideoSettingsField,{props:{modelValue:settings,advanced:false},global:{plugins:[i18n()]}})
     expect(wrapper.find('[data-testid="video-price-rules"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="video-reference-limits"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="video-reference-format"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
+    expect(settings.status_identity).toBe('path_bound')
+    expect(videoRelaySettingsPayload(settings, false)).toEqual({
+      resolutions: ['1440p'], min_seconds: 5, max_seconds: 30, default_seconds: 5
+    })
     expect(wrapper.find('[data-testid="openai-video-resolution-1440p"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('Model-specific video settings')
   })

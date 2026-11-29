@@ -18,6 +18,7 @@ const selected = ['new', 'existing']
 function fixture(): OpenAIVideoSettings {
   return {
     resolutions: ['480p'], min_seconds: 5, default_seconds: 5, max_seconds: 10, allowed_seconds: [5, 10],
+    status_identity: 'path_bound',
     cost_rules: [{ resolution: '', min_seconds: 5, max_seconds: 10, unit: 'per_item', price: 0, has_reference_video: false }],
     model_overrides: {
       existing: {
@@ -82,6 +83,7 @@ describe('video relay bulk specification parsing and preview', () => {
     })
     expect(result.next?.model_overrides?.untouched).toEqual(initial.model_overrides?.untouched)
     expect(result.next?.cost_rules).toEqual(initial.cost_rules)
+    expect(result.next?.status_identity).toBe('path_bound')
     expect(result.next?.allowed_seconds).toEqual(initial.allowed_seconds)
     // Each array/map is detached, including defaults, old cost and switch data.
     expect(nextRow.cost_rules).not.toBe(oldRow.cost_rules)
@@ -128,6 +130,7 @@ describe('video relay bulk specification parsing and preview', () => {
     ['{"model":"new"}', 'badJson'],
     ['[null]', 'badRow'],
     ['[{"model":"new","cost_rules":[]}]', 'unknownField'],
+    ['[{"model":"new","status_identity":"path_bound"}]', 'unknownField'],
     ['[{"model":"new","resolutions":[]}]', 'badResolution'],
     ['[{"model":"new","resolutions":["bad resolution"]}]', 'badResolution'],
     ['[{"model":"new","default_seconds":"5"}]', 'badSeconds'],

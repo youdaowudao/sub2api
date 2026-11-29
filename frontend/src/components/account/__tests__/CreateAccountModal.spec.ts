@@ -262,6 +262,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     const video = wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-videos"]')
     expect(wrapper.find('[data-testid="openai-video-requirements"]').exists()).toBe(false)
     await video.setValue(true)
+    expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.disabled).toBe(true)
     expect(wrapper.get('[data-testid="openai-video-requirements"] li:nth-child(4)').exists()).toBe(true)
     await wrapper.get('[data-testid="openai-video-max-seconds"]').setValue(45)
@@ -276,6 +277,29 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(credentials?.openai_capabilities).toEqual(['videos'])
     expect(credentials?.openai_videos).toEqual({
       resolutions: ['480p', '720p'], min_seconds: 5, max_seconds: 45, default_seconds: 5,
+    })
+    wrapper.unmount()
+  })
+
+  it.each(['path_bound', 'strict'] as const)('saves the selected %s query protocol only in the standard account root', async (protocol) => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('video protocol fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('video-fixture-key')
+    await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="video-status-identity"]')
+    expect(select.element.value).toBe('strict')
+    await select.setValue('path_bound')
+    if (protocol === 'strict') await select.setValue('strict')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    const settings = createAccountMock.mock.calls[0][0].credentials.openai_videos
+    expect(settings).toEqual({
+      resolutions: ['480p'], min_seconds: 5, max_seconds: 30, default_seconds: 5,
+      ...(protocol === 'path_bound' ? { status_identity: 'path_bound' } : {})
     })
     wrapper.unmount()
   })

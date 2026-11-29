@@ -633,13 +633,27 @@ func readVideoRelayBody(body io.Reader, maxBytes int64) ([]byte, error) {
 }
 
 type videoRelayReply struct {
-	FailureDetail string
-	TaskID        string
-	Status        string
-	Progress      int
+	FailureDetail       string
+	TaskID              string
+	Status              string
+	Progress            int
+	StatusIDObservation *VideoRelayStatusIDObservation
 }
 
 func parseVideoRelayReply(body []byte, expectedID string) (videoRelayReply, error) {
+	return parseVideoRelayReplyWithIdentity(body, expectedID, false)
+}
+
+// Only used after a successful status GET on the original task's matched
+// account and route. A response can never establish the original identifier.
+func parseVideoRelayStatusReply(body []byte, expectedID, mode string) (videoRelayReply, error) {
+	if !ValidVideoRelayUpstreamTaskID(expectedID) {
+		return videoRelayReply{}, errors.New("invalid original video task identity")
+	}
+	return parseVideoRelayReplyWithIdentity(body, expectedID, mode == VideoRelayStatusIdentityPathBound)
+}
+
+func parseVideoRelayReplyWithIdentity(body []byte, expectedID string, pathBound bool) (videoRelayReply, error) {
 	var result videoRelayReply
 	object, err := decodeVideoRelayObject(body)
 	if err != nil {
@@ -667,14 +681,25 @@ func parseVideoRelayReply(body []byte, expectedID string) (videoRelayReply, erro
 		return result, errors.New("provider returned a video error object")
 	}
 	result.TaskID = expectedID
+	var observation VideoRelayStatusIDObservation
 	for _, name := range []string{"id", "task_id"} {
 		if value, exists := object[name]; exists {
 			var id string
 			if json.Unmarshal(value, &id) != nil || !ValidVideoRelayUpstreamTaskID(id) ||
-				result.TaskID != "" && result.TaskID != id {
+				!pathBound && result.TaskID != "" && result.TaskID != id {
 				return videoRelayReply{}, errors.New("upstream task identity does not match")
 			}
-			result.TaskID = id
+			if pathBound {
+				if id != expectedID {
+					if name == "id" {
+						observation.ID = id
+					} else {
+						observation.TaskID = id
+					}
+				}
+			} else {
+				result.TaskID = id
+			}
 		}
 	}
 	var progress int
@@ -702,6 +727,9 @@ func parseVideoRelayReply(body []byte, expectedID string) (videoRelayReply, erro
 		result.Status = VideoRelayStatusQueued
 	case "in_progress", "processing", "running":
 		result.Status = VideoRelayStatusInProgress
+	}
+	if result.Status != "" && (observation.ID != "" || observation.TaskID != "") {
+		result.StatusIDObservation = &observation
 	}
 	return result, nil
 }

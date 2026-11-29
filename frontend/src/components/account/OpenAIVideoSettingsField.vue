@@ -68,6 +68,11 @@ function addModel(){
   const value=customModel.value.trim()
   if(value && [...value].length<=100){enableOverride(value);customModel.value=''}
 }
+function changeStatusIdentity(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (value === 'path_bound') settings.value.status_identity = 'path_bound'
+  else if (value === 'strict') delete settings.value.status_identity
+}
 const secondsFields = [
   { field: 'min_seconds', name: 'min', label: 'admin.accounts.openai.videoMinSeconds' },
   { field: 'default_seconds', name: 'default', label: 'admin.accounts.openai.videoDefaultSeconds' },
@@ -116,6 +121,13 @@ const secondsFields = [
       </label>
     </div>
     <template v-if="advanced">
+      <label class="block min-w-0 text-sm">{{ t('admin.videoRelay.statusIdentity') }}
+        <select :value="settings.status_identity === 'path_bound' ? 'path_bound' : 'strict'" class="input mt-1 min-w-0 max-w-full" data-testid="video-status-identity" @change="changeStatusIdentity">
+          <option value="strict">{{ t('admin.videoRelay.statusIdentityStrict') }}</option>
+          <option value="path_bound">{{ t('admin.videoRelay.statusIdentityPathBound') }}</option>
+        </select>
+        <span class="mt-1 block break-words text-xs text-gray-500 dark:text-gray-400">{{ t('admin.videoRelay.statusIdentityHelp') }}</span>
+      </label>
       <label class="block text-sm">{{ t('admin.videoRelay.referenceFormat') }}
         <select :value="settings.reference_format ?? 'arrays'" class="input mt-1" data-testid="video-reference-format" @change="settings.reference_format = ($event.target as HTMLSelectElement).value as 'arrays' | 'frame_and_references'">
           <option value="arrays">{{ t('admin.videoRelay.referenceArrays') }}</option>

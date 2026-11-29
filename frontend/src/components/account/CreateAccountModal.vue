@@ -4189,7 +4189,7 @@ import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIVideoSettingsField from '@/components/account/OpenAIVideoSettingsField.vue'
-import { defaultOpenAIVideoSettings, videoRelayMappingRows } from '@/components/account/openAIVideoSettings'
+import { defaultOpenAIVideoSettings, videoRelayMappingRows, videoRelaySettingsPayload } from '@/components/account/openAIVideoSettings'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -4932,7 +4932,7 @@ const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, ev
 const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
   if (openAIVideoEnabled.value) {
     credentials.openai_capabilities = ['videos']
-    credentials.openai_videos = { ...openAIVideoSettings.value }
+    credentials.openai_videos = videoRelaySettingsPayload(openAIVideoSettings.value, !authStore.isSimpleMode)
     return
   }
   const capabilities = normalizeOpenAIEndpointCapabilities(openAIEndpointCapabilities.value)

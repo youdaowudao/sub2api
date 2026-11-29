@@ -78,6 +78,13 @@ export default {
         version_unknown: '未知版本待处理'
       }
     },
+    statusIDs: {
+      id: '上游返回 id',
+      task_id: '上游返回 task_id',
+      first: '首次',
+      latest: '最近',
+      help: '其他编号仅供排查，查询仍使用原号'
+    },
     columns: {
       task_id: '任务号',
       user_id: '用户',
@@ -93,7 +100,7 @@ export default {
       status: '状态',
       billing_state: '结算',
       failure_reason: '原因',
-      upstream_task_id: '上游任务号',
+      upstream_task_id: '原查询号',
       created_at: '创建时间',
       settled_at: '结算时间',
       storage_state: '转存与期限'

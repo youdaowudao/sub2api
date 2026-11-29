@@ -90,19 +90,22 @@ func (r *videoRelayRepository) FinishClaim(ctx context.Context, claim *service.V
 	if current.CanTrackRefund() && finish.AccountRemoved {
 		next = nil
 	}
+	var id, taskID any
 	if current.BillingState == service.VideoRelayHeld &&
 		current.UpstreamTaskID == claim.UpstreamTaskID && service.ValidVideoRelayUpstreamTaskID(current.UpstreamTaskID) &&
 		(finish.Status == service.VideoRelayStatusQueued || finish.Status == service.VideoRelayStatusInProgress) {
 		current.Status, current.Progress = finish.Status, finish.Progress
+		id, taskID = videoRelayStatusIDArgs(current.UpstreamTaskID, finish.StatusIDObservation)
 	}
 	// Keep the original lease in the UPDATE predicate as well. A delayed
 	// statement can't commit progress after its lease expires.
 	updated, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		UPDATE video_relay_tasks
 		SET next_check_at=$2,status=$3,progress=$4,
+			upstream_status_ids=`+videoRelayMergeStatusIDsSQL("$6", "$7")+`,
 			updated_at=CASE WHEN status<>$3 OR progress<>$4 THEN clock_timestamp() ELSE updated_at END
 		WHERE task_id=$1 AND next_check_at=$5 AND next_check_at>clock_timestamp()
-		RETURNING `+videoRelayColumns, current.TaskID, next, current.Status, current.Progress, claim.TrackingLease))
+		RETURNING `+videoRelayColumns, current.TaskID, next, current.Status, current.Progress, claim.TrackingLease, id, taskID))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return current, service.ErrVideoRelayLeaseLost
 	}
@@ -233,7 +236,7 @@ const videoRelayAdminProjectionSQL = `
 			CASE WHEN failure_reason IN ('not_sent','upstream_rejected','upstream_failed','unconfirmed_unresolvable',
 				'tracking_expired','account_deleted','api_key_deleted','user_deleted') THEN failure_reason ELSE '' END AS failure_reason,
 			CASE WHEN ` + videoRelayTrustedTaskIDSQL + ` THEN upstream_task_id ELSE '' END AS upstream_task_id,
-			created_at,settled_at,storage_state,storage_due_at,storage_size,storage_attempts,storage_error,
+			upstream_status_ids,created_at,settled_at,storage_state,storage_due_at,storage_size,storage_attempts,storage_error,
 			COALESCE(storage_version<>'',false) AS storage_versioned,
 			CASE WHEN storage_state IS NOT NULL AND settled_at IS NOT NULL THEN floor(EXTRACT(EPOCH FROM settled_at+interval '168 hours'))::bigint END AS retention_expires_at,
 			COALESCE(storage_state IS NOT NULL AND settled_at+interval '168 hours'<=now(),false) AS storage_expired,
@@ -257,7 +260,7 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 			THEN p.hold_amount-p.upstream_cost ELSE NULL END,
 			COALESCE(u.email,''),COALESCE(u.username,''),COALESCE(a.name,''),
 			COALESCE(a.deleted_at IS NOT NULL,false),COALESCE(g.name,''),
-			p.storage_state,p.storage_due_at,p.storage_size,p.storage_attempts,p.storage_error,p.storage_versioned,p.retention_expires_at,p.storage_expired
+			p.storage_state,p.storage_due_at,p.storage_size,p.storage_attempts,p.storage_error,p.storage_versioned,p.retention_expires_at,p.storage_expired,p.upstream_status_ids
 		FROM (SELECT p.* FROM projected p`+videoRelayAdminFilterSQL+`
 			ORDER BY p.created_at DESC,p.task_id DESC LIMIT $6 OFFSET $7) p
 		LEFT JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
@@ -271,11 +274,11 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 	result := make([]service.VideoRelayAdminRow, 0, limit)
 	for rows.Next() {
 		var item service.VideoRelayAdminRow
-		var chargeCheck []byte
+		var chargeCheck, statusIDs []byte
 		err := rows.Scan(&item.TaskID, &item.UserID, &item.GroupID, &item.AccountID, &item.Model, &item.UpstreamModel,
 			&item.Seconds, &item.Resolution, &item.HoldAmount, &item.UpstreamCost, &item.Status, &item.BillingState, &item.FailureReason,
 			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &chargeCheck, &item.Profit, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName,
-			&item.StorageState, &item.StorageDueAt, &item.StorageSize, &item.StorageAttempts, &item.StorageError, &item.StorageVersioned, &item.RetentionExpiresAt, &item.StorageExpired)
+			&item.StorageState, &item.StorageDueAt, &item.StorageSize, &item.StorageAttempts, &item.StorageError, &item.StorageVersioned, &item.RetentionExpiresAt, &item.StorageExpired, &statusIDs)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -284,6 +287,11 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 			return nil, 0, err
 		}
 		item.UpstreamChargeCheck = evidence.Summary()
+		if len(statusIDs) != 0 {
+			if err := json.Unmarshal(statusIDs, &item.UpstreamStatusIDs); err != nil {
+				return nil, 0, err
+			}
+		}
 		result = append(result, item)
 	}
 	if err := rows.Err(); err != nil {

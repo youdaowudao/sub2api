@@ -64,6 +64,58 @@ describe('VideoTasksView', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it.each([
+    { desktop: true, simple: false }, { desktop: false, simple: false },
+    { desktop: true, simple: true }, { desktop: false, simple: true }
+  ])('renders original and diagnostic ID histories in desktop=$desktop simple=$simple without changing GET or checks', async ({ desktop, simple }) => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: desktop,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }))
+    mode.simple = simple
+    const first = 'record-' + 'a'.repeat(121)
+    const latest = 'record-' + 'b'.repeat(121)
+    const taskID = 'returned-task-only'
+    const records: VideoTask[] = [
+      {...refund, upstream_task_id: 'original-query', upstream_status_ids: {
+        id: { first, latest }, task_id: { first: taskID, latest: taskID }
+      }},
+      {...refund, task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', upstream_task_id:'another-original'},
+      {...refund, task_id:'video_cccccccccccccccccccccccccccccccc', upstream_status_ids: null},
+    ]
+    list.mockResolvedValue(page(records))
+    const view = render()
+    await flushPromises()
+    expect(view.text()).toContain('admin.videoTasks.columns.upstream_task_id')
+    expect(view.findAll('[data-testid="video-original-query-id"]').map(node => node.text())).toEqual(['original-query', 'another-original', '—'])
+    const diagnostic = view.get('[data-testid="video-status-ids"]')
+    expect(view.findAll('[data-testid="video-status-ids"]')).toHaveLength(1)
+    const id = diagnostic.get('[data-testid="video-status-id-id"]')
+    expect(id.text()).toContain('admin.videoTasks.statusIDs.id')
+    expect(id.get('[data-testid="video-status-id-first"]').text()).toBe(first)
+    expect(id.get('[data-testid="video-status-id-latest"]').text()).toBe(latest)
+    const returnedTaskID = diagnostic.get('[data-testid="video-status-id-task_id"]')
+    expect(returnedTaskID.text()).toContain('admin.videoTasks.statusIDs.task_id')
+    expect(returnedTaskID.get('[data-testid="video-status-id-first"]').text()).toBe(taskID)
+    expect(returnedTaskID.find('[data-testid="video-status-id-latest"]').exists()).toBe(false)
+    expect(diagnostic.text()).toContain('admin.videoTasks.statusIDs.help')
+    expect(diagnostic.find('a').exists()).toBe(false)
+    expect(diagnostic.find('button').exists()).toBe(false)
+    expect(diagnostic.text()).not.toContain('original-query')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+    if (!simple) {
+      checkUpstreamCharge.mockResolvedValueOnce({ outcome: 'no_record', reason: 'no_record', risk: true })
+      await view.findAll('[data-testid="check-upstream-charge"]')[0].trigger('click')
+      await flushPromises()
+      expect(checkUpstreamCharge).toHaveBeenCalledWith(refund.task_id)
+      expect(list).toHaveBeenCalledTimes(1)
+    } else {
+      expect(view.find('[data-testid="check-upstream-charge"]').exists()).toBe(false)
+    }
+  })
+
   it('displays safe managed storage states and reasons in the original list, without new requests', async () => {
     const managed: VideoTask = {
       ...refund, status: 'completed', billing_state: 'charged', risk: false, failure_reason: '',

@@ -1680,7 +1680,7 @@ describe('EditAccountModal', () => {
     account.credentials.model_mapping = { 'public-a': 'base-a', 'public-b': 'base-b' }
     account.credentials.openai_capabilities = ['videos']
     account.credentials.openai_videos = {
-      resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10],
+      resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10], status_identity: 'path_bound',
       model_overrides: { 'base-a': { cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' } }
     }
     const candidate = { ...old, price: 1.6 }
@@ -1714,12 +1714,60 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     const credentials = updateAccountMock.mock.calls[0][1].credentials
     expect(credentials.model_mapping).toEqual(account.credentials.model_mapping)
+    expect(credentials.openai_videos.status_identity).toBe('path_bound')
     expect(credentials.openai_videos.model_overrides).toEqual({
       'base-a': { min_seconds: 4, cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' },
       'base-b': { min_seconds: 4, cost_rules: [candidate] }
     })
     expect(previewVideoPricing).toHaveBeenCalledTimes(1)
     vi.mocked(previewVideoPricing).mockReset()
+    wrapper.unmount()
+  })
+
+  it('loads, saves and reopens the account query protocol, returning to the default without discarding other settings', async () => {
+    authIsSimpleMode.value = false
+    const account = buildAccount()
+    const spec = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10, timing_note: 'sample' }
+    account.credentials.openai_capabilities = ['videos']
+    account.credentials.openai_videos = { ...spec, status_identity: 'path_bound' }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="video-status-identity"]').element.value).toBe('path_bound')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const saved = updateAccountMock.mock.calls[0][1].credentials.openai_videos
+    expect(saved).toEqual(account.credentials.openai_videos)
+    wrapper.unmount()
+    const reopened = mountModal({ ...account, credentials: { ...account.credentials, openai_videos: saved } })
+    const select = reopened.get<HTMLSelectElement>('[data-testid="video-status-identity"]')
+    expect(select.element.value).toBe('path_bound')
+    await select.setValue('strict')
+    await reopened.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(2)
+    expect(updateAccountMock.mock.calls[1][1].credentials.openai_videos).toEqual(spec)
+    expect(account.credentials.openai_videos.status_identity).toBe('path_bound')
+    reopened.unmount()
+  })
+
+  it.each([true, false])('does not expose or send advanced settings in simple mode with video enabled=%s', async enabled => {
+    const account = buildAccount()
+    const legacy = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10 }
+    account.credentials.openai_capabilities = ['videos']
+    account.credentials.openai_videos = { ...legacy, status_identity: 'path_bound', allowed_seconds: [5, 10] }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
+    if (!enabled) await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0][1].credentials.openai_videos).toEqual(legacy)
+    // The detached simple-mode form does not erase existing account data.
+    expect(account.credentials.openai_videos).toEqual({ ...legacy, status_identity: 'path_bound', allowed_seconds: [5, 10] })
     wrapper.unmount()
   })
 

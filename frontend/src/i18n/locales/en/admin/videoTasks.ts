@@ -78,6 +78,13 @@ export default {
         version_unknown: 'Unresolved object version'
       }
     },
+    statusIDs: {
+      id: 'Returned id',
+      task_id: 'Returned task_id',
+      first: 'First',
+      latest: 'Latest',
+      help: 'Other IDs are for diagnosis only; queries still use the original ID'
+    },
     columns: {
       task_id: 'Task ID',
       user_id: 'User',
@@ -93,7 +100,7 @@ export default {
       status: 'Status',
       billing_state: 'Billing',
       failure_reason: 'Reason',
-      upstream_task_id: 'Provider task ID',
+      upstream_task_id: 'Original query ID',
       created_at: 'Created',
       settled_at: 'Settled',
       storage_state: 'Storage and retention'

@@ -14,6 +14,24 @@ import (
 
 const OpenAIVideoRelayCredentialsKey = "openai_videos"
 
+const (
+	VideoRelayStatusIdentityStrict    = "strict"
+	VideoRelayStatusIdentityPathBound = "path_bound"
+)
+
+// VideoRelayStatusIdentity reads only the root setting of the already loaded
+// original account. Missing or invalid stored values retain strict behavior.
+func (a *Account) VideoRelayStatusIdentity() string {
+	if a != nil {
+		if row, ok := videoRelayObject(a.Credentials[OpenAIVideoRelayCredentialsKey]); ok {
+			if mode, ok := row["status_identity"].(string); ok && mode == VideoRelayStatusIdentityPathBound {
+				return mode
+			}
+		}
+	}
+	return VideoRelayStatusIdentityStrict
+}
+
 type OpenAIVideoRelaySettings struct {
 	Resolutions     []string                   `json:"resolutions"`
 	MinSeconds      int                        `json:"min_seconds"`
@@ -269,11 +287,11 @@ func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error
 		return nil, err
 	}
 	for key := range row {
-		if key == "reference_format" && defaults != nil {
-			return nil, fmt.Errorf("reference_format is an account-level setting, not a model override")
+		if (key == "reference_format" || key == "status_identity") && defaults != nil {
+			return nil, fmt.Errorf("%s is an account-level setting, not a model override", key)
 		}
 		if slices.Contains(videoRelayLocalSpecKeys, key) || slices.Contains(videoRelayMetadataKeys, key) ||
-			key == "reference_upstream_limits" || defaults == nil && (key == "reference_format" || key == "model_overrides") {
+			key == "reference_upstream_limits" || defaults == nil && (key == "reference_format" || key == "status_identity" || key == "model_overrides") {
 			continue
 		}
 		return nil, fmt.Errorf("unsupported video setting %q", key)
@@ -306,6 +324,15 @@ func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error
 			out[key] = value
 		} else if _, ok := row[key]; ok {
 			out[key] = value
+		}
+	}
+	if value, exists := row["status_identity"]; exists {
+		mode, ok := value.(string)
+		if !ok || (mode != VideoRelayStatusIdentityStrict && mode != VideoRelayStatusIdentityPathBound) {
+			return nil, fmt.Errorf("status_identity must be strict or path_bound")
+		}
+		if mode == VideoRelayStatusIdentityPathBound {
+			out["status_identity"] = mode
 		}
 	}
 	if value, exists := row["reference_format"]; exists {
@@ -440,7 +467,7 @@ func HasVideoRelayAdminExtensions(credentials map[string]any) bool {
 	if !ok {
 		return false
 	}
-	for _, key := range []string{"allowed_seconds", "models_by_seconds", "model_overrides", "cost_rules", "expected_minutes", "longest_observed_minutes", "timing_note", "reference_format", "reference_limits", "reference_upstream_limits"} {
+	for _, key := range []string{"allowed_seconds", "models_by_seconds", "model_overrides", "cost_rules", "expected_minutes", "longest_observed_minutes", "timing_note", "reference_format", "reference_limits", "reference_upstream_limits", "status_identity"} {
 		if _, exists := raw[key]; exists {
 			return true
 		}
