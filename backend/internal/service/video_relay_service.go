@@ -183,8 +183,8 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		if err != nil || selection == nil || selection.Account == nil {
 			priced, unpriced := specs.priceAvailability()
 			referenceFailure := specs.referenceFailure()
-			uncertainMaterialRoute := (summary.HasMaterials() || referenceFailure != nil) && specs.availabilityUncertain.Load()
-			if (err == nil || errors.Is(err, ErrNoAvailableAccounts)) && len(rejectedQueues) == 0 && !priced && !specs.dependencyError.Load() && !uncertainMaterialRoute {
+			availabilityUncertain := specs.availabilityUncertain.Load()
+			if (err == nil || errors.Is(err, ErrNoAvailableAccounts)) && len(rejectedQueues) == 0 && !priced && !specs.dependencyError.Load() && !availabilityUncertain {
 				if unpriced {
 					message := VideoResolutionPriceMissingMessage
 					if specs.pricing != nil && specs.pricing.VideoRules != nil {
