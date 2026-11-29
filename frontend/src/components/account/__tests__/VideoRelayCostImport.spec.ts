@@ -121,6 +121,19 @@ describe('video cost import in the original account settings', () => {
     expect(settings.value).toEqual(original)
   })
 
+  it('selects every existing exact row and opens the specification panel', async () => {
+    const { wrapper, settings, original } = setup()
+    const boxes = () => wrapper.findAll<HTMLInputElement>('[data-testid="video-relay-select-model"]')
+    expect(boxes().map(box => box.element.value)).toEqual(['base-a', 'base-b', 'other'])
+    await wrapper.get('[data-testid="video-relay-select-all"]').trigger('click')
+    expect(boxes().every(box => box.element.checked)).toBe(true)
+    expect(wrapper.get('[data-testid="video-relay-open-bulk"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-testid="video-relay-open-bulk"]').trigger('click')
+    expect(wrapper.find('[data-testid="video-relay-bulk-editor"]').exists()).toBe(true)
+    expect(settings.value).toEqual(original)
+    expect(preview).not.toHaveBeenCalled()
+  })
+
   it('does not offer the new actions for simple mode or when the form is not eligible', () => {
     expect(setup(false).wrapper.find('[data-testid="video-relay-bulk-tools"]').exists()).toBe(false)
     expect(setup(true, false).wrapper.find('[data-testid="video-relay-bulk-tools"]').exists()).toBe(false)
