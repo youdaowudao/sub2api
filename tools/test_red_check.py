@@ -336,9 +336,10 @@ class RedTestSourceTests(unittest.TestCase):
         targets = {"TestRegression", "TestLater", "TestUsage", "TestMetric", "TestVideoH", "TestVideoS"}
         seen = set()
         def actual_check(module, pkg, name, tag):
-            self.assertEqual("unit", tag)
             if module == self.repo / "backend":
+                self.assertEqual("unit", tag)
                 return "pass", 0, "", {}
+            self.assertEqual("unit,red_old", tag)
             for path in restored:
                 self.assertEqual((self.repo / path).read_bytes(), (module.parent / path).read_bytes(), path)
             self.assertEqual(0o755, (module.parent / video_fixture).stat().st_mode & 0o777)
