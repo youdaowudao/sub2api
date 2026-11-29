@@ -386,8 +386,10 @@ func (s *OpenAIGatewayService) SelectMediaVideoRequestAccount(
 // first observes a completed video URL. Status may omit model/duration; we fall
 // back to this snapshot, then defaults.
 type GrokVideoPendingBilling struct {
-	Model                string `json:"model"`
-	BillingModel         string `json:"billing_model,omitempty"`
+	Model        string `json:"model"`
+	BillingModel string `json:"billing_model,omitempty"`
+	// ValidatedPriceModel is set only when a Grok submit passed a matching group video card.
+	ValidatedPriceModel  string `json:"validated_price_model,omitempty"`
 	UpstreamModel        string `json:"upstream_model,omitempty"`
 	VideoResolution      string `json:"video_resolution,omitempty"`
 	VideoDurationSeconds int    `json:"video_duration_seconds,omitempty"`
@@ -466,6 +468,7 @@ func (s *OpenAIGatewayService) StoreGrokVideoPendingBilling(
 	}
 	pending.Model = strings.TrimSpace(pending.Model)
 	pending.BillingModel = strings.TrimSpace(pending.BillingModel)
+	pending.ValidatedPriceModel = strings.TrimSpace(pending.ValidatedPriceModel)
 	pending.UpstreamModel = strings.TrimSpace(pending.UpstreamModel)
 	pending.OriginalModel = strings.TrimSpace(pending.OriginalModel)
 	if pending.VideoResolution != "" {
@@ -654,25 +657,32 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 	}
 }
 
-// CheckGrokVideoSubmitPrice checks only a matching group video card, using the
-// request's normalized resolution and a single unit at rate 1. Old price
-// sources and completion-time billing keep their existing paths.
-func (s *OpenAIGatewayService) CheckGrokVideoSubmitPrice(ctx context.Context, group *Group, model, resolution string) (bool, error) {
+// CheckGrokVideoSubmitPrice distinguishes a valid matching group video card from
+// an unconfigured model that may continue through legacy pricing.
+func (s *OpenAIGatewayService) CheckGrokVideoSubmitPrice(ctx context.Context, group *Group, model, resolution string) (priced, matched bool, err error) {
+	resolved, priced, err := s.resolveCheckedGrokGroupVideoPricing(ctx, group, model, resolution)
+	return priced, resolved != nil, err
+}
+
+// resolveCheckedGrokGroupVideoPricing checks the same group-only, non-relay
+// pricing scope on submission and completion, at one unit and multiplier 1.
+// A nil resolved card with no error means the legacy pricing path is applicable.
+func (s *OpenAIGatewayService) resolveCheckedGrokGroupVideoPricing(ctx context.Context, group *Group, model, resolution string) (*ResolvedPricing, bool, error) {
 	resolved, err := s.resolveGroupVideoPricing(group, model)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if resolved == nil {
-		return true, nil
+		return nil, true, nil
 	}
 	cost, err := s.billingService.CalculateCostUnified(CostInput{
 		Ctx: ctx, Model: model, GroupID: &group.ID, Group: group, UsageUnits: 1, SizeTier: resolution,
 		RateMultiplier: 1, Resolver: s.resolver, Resolved: resolved,
 	})
 	if err != nil || cost == nil {
-		return false, ErrBillingServiceUnavailable
+		return resolved, false, ErrBillingServiceUnavailable
 	}
-	return cost.TotalCost > 0 && !math.IsNaN(cost.TotalCost) && !math.IsInf(cost.TotalCost, 0), nil
+	return resolved, cost.TotalCost > 0 && !math.IsNaN(cost.TotalCost) && !math.IsInf(cost.TotalCost, 0), nil
 }
 
 func (s *OpenAIGatewayService) ForwardGrokMedia(

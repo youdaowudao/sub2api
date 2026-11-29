@@ -618,6 +618,11 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		return s.billingService.CalculateWebSearchCost(result.WebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), webSearchMultiplier), nil
 	}
 	if isGrokVideoUsageResult(result, billingModels) {
+		if result.ValidatedGrokVideoPriceModel != "" {
+			if cost := s.calculateValidatedGrokVideoCost(ctx, apiKey, result, videoMultiplier); cost != nil {
+				return cost, nil
+			}
+		}
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved == nil || resolved.Mode != BillingModeToken {
 			return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), nil
 		}
@@ -833,6 +838,41 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 	}
 
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
+}
+
+// calculateValidatedGrokVideoCost uses the current authenticated group's price
+// for the submitted model. Invalidated cards intentionally fall back to the
+// previous completion pricing path, with model attribution left untouched.
+func (s *OpenAIGatewayService) calculateValidatedGrokVideoCost(ctx context.Context, apiKey *APIKey, result *OpenAIForwardResult, multiplier float64) *CostBreakdown {
+	model := result.ValidatedGrokVideoPriceModel
+	resolution := NormalizeVideoBillingResolutionOrDefault(result.VideoResolution)
+	resolved, priced, err := s.resolveCheckedGrokGroupVideoPricing(ctx, apiKey.Group, model, resolution)
+	reason := ""
+	switch {
+	case err != nil:
+		reason = "group_video_price_unavailable"
+	case resolved == nil:
+		reason = "group_video_card_missing_or_changed_mode"
+	case !priced:
+		reason = "group_video_unit_price_invalid"
+	default:
+		cost, err := s.billingService.CalculateCostUnified(CostInput{
+			Ctx: ctx, Model: model, GroupID: &apiKey.Group.ID, Group: apiKey.Group,
+			UsageUnits: float64(result.VideoCount * NormalizeVideoBillingDurationSecondsOrDefault(result.VideoDurationSeconds)),
+			SizeTier:   resolution, RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
+			ReasoningEffort: optionalStringValue(result.ReasoningEffort),
+		})
+		if err == nil && cost != nil {
+			return cost
+		}
+		reason = "group_video_cost_calculation_failed"
+	}
+	// Keep the reason in ordinary logs without adding an Ops database log write.
+	logger.L().Warn("grok_media.validated_video_price_fallback",
+		zap.Bool(logger.OpsSystemLogSkipField, true),
+		zap.String("request_id", result.RequestID), zap.Int64("api_key_id", apiKey.ID),
+		zap.String("price_model", model), zap.String("resolution", resolution), zap.String("reason", reason))
+	return nil
 }
 
 func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
