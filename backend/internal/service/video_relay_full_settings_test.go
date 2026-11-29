@@ -532,15 +532,17 @@ func TestVideoRelayRulesRemainOutOfOrdinaryAndSeedanceUsageAmounts(t *testing.T)
 			group := &Group{ID: id, Platform: PlatformOpenAI, RateMultiplier: 1, ModelPricing: cards}
 			usage := &openAIRecordUsageLogRepoStub{inserted: true}
 			svc := newOpenAIRecordUsageServiceForTest(usage, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
-			svc.billingService.fallbackPrices[model] = &ModelPricing{InputPricePerToken: 0.01, OutputPricePerToken: 0.02}
-			svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+			// Use the existing configured channel token price fixture. Merely
+			// inserting arbitrary names into fallbackPrices does not identify
+			// either model in the ordinary price resolver.
+			svc.resolver = newOpenAITokenImageChannelPricingResolverForTest(t, id, model)
 			err = svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
 				Result: &OpenAIForwardResult{RequestID: "fixture-" + model, Model: model, BillingModel: model, Usage: OpenAIUsage{InputTokens: 10, OutputTokens: 5}},
 				APIKey: &APIKey{ID: 1, GroupID: &id, Group: group}, User: &User{ID: 2}, Account: &Account{ID: 3, Platform: PlatformOpenAI},
 			})
 			require.NoError(t, err)
 			require.NotNil(t, usage.lastLog)
-			require.InDelta(t, 0.2, usage.lastLog.ActualCost, 1e-9)
+			require.InDelta(t, 10*3e-6+5*15e-6, usage.lastLog.ActualCost, 1e-9)
 		})
 	}
 }

@@ -4,10 +4,10 @@
       <template #filters>
         <VideoPriceWarnings :warnings="videoPriceWarnings" :replayed="videoPriceReplayed" :total="videoPriceWarningTotal" :truncated="videoPriceTruncated" @close="clearVideoPriceWarnings" />
         <div
-          class="flex flex-col justify-between gap-4 lg:flex-row lg:items-start"
+          class="flex min-w-0 flex-col justify-between gap-4 xl:flex-row xl:items-start"
         >
           <!-- Left: fuzzy search + filters (can wrap to multiple lines) -->
-          <div class="flex flex-1 flex-wrap items-center gap-3">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
             <div class="relative w-full sm:w-64">
               <Icon
                 name="search"
@@ -26,14 +26,14 @@
               v-model="filters.platform"
               :options="platformFilterOptions"
               :placeholder="t('admin.groups.allPlatforms')"
-              class="w-44"
+              class="w-44 max-w-full"
               @change="handleGroupFilterChange"
             />
             <Select
               v-model="filters.status"
               :options="statusOptions"
               :placeholder="t('admin.groups.allStatus')"
-              class="w-40"
+              class="w-40 max-w-full"
               @change="handleGroupFilterChange"
             />
             <Select
@@ -41,14 +41,14 @@
               v-model="filters.is_exclusive"
               :options="exclusiveOptions"
               :placeholder="t('admin.groups.allGroups')"
-              class="w-44"
+              class="w-44 max-w-full"
               @change="handleGroupFilterChange"
             />
           </div>
 
           <!-- Right: actions -->
           <div
-            class="flex w-full flex-shrink-0 flex-wrap items-center justify-end gap-3 lg:w-auto"
+            class="flex w-full max-w-full flex-wrap items-center justify-end gap-3 xl:w-auto xl:flex-shrink-0"
           >
             <button
               @click="refreshGroups"

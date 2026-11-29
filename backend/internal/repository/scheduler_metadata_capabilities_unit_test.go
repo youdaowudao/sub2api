@@ -79,7 +79,7 @@ func TestSchedulerMetadataOmitsVideoCostAndTimingButFullKeepsThem(t *testing.T) 
 			"cost_rules":       []map[string]any{{"resolution": "", "min_seconds": 5, "max_seconds": 15, "unit": "per_item", "price": 0}},
 			"expected_minutes": 2, "timing_note": "fixture",
 			"model_overrides": map[string]any{"base": map[string]any{"allowed_seconds": []int{5, 10}, "default_seconds": 5,
-				"models_by_seconds": map[string]string{"10": "base-10s"}, "cost_rules": []map[string]any{}, "timing_note": ""}},
+				"models_by_seconds": map[string]string{"10": "base-10s"}, "cost_rules": []map[string]any{}, "expected_minutes": nil, "longest_observed_minutes": nil, "timing_note": ""}},
 		},
 	}}
 	require.NoError(t, service.NormalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials))

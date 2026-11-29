@@ -117,9 +117,10 @@ try {
       const expectedDesktop=width>=768
       if(taskLayout){
         await until(()=>evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(selector)});if(!root)return false;const desktop=!!root.querySelector('table');const mobile=!!root.querySelector('[data-row-id] [data-field="profit"]');return innerWidth===${width}&&desktop===${expectedDesktop}&&mobile!==${expectedDesktop}&&root.querySelectorAll('[data-testid="video-task-profit"]').length===${tasks.length}})()`),'video tasks did not switch to '+(expectedDesktop?'desktop':'mobile')+' at '+physical+'/'+zoom)
-      }else{
-        await sleep(80)
       }
+      // AppLayout has a 300ms responsive transition. Measure the settled
+      // page, not a transient width during the resize animation.
+      await sleep(350)
       const result=await evaluate(`(()=>{
         const root=document.querySelector(${JSON.stringify(selector)})
         if(!root)return {missing:true}
@@ -150,7 +151,22 @@ try {
             }
           }
         }
-        return {width:innerWidth,rootWidth:r.width,outside,amounts,docOverflow:document.documentElement.scrollWidth>innerWidth+2}
+        const docOverflow=document.documentElement.scrollWidth>innerWidth+2
+        const overflowCandidates=docOverflow?[...document.querySelectorAll("body *")].filter(visible).flatMap(e=>{
+          const v=e.getBoundingClientRect()
+          if(v.right<=innerWidth+2&&v.left>=-2)return []
+          // A wide table inside a scrolling container is intentional;
+          // identify only elements extending beyond the page without clipping.
+          for(let a=e.parentElement;a&&a!==document.body;a=a.parentElement){
+            const x=getComputedStyle(a).overflowX
+            if(["auto","scroll","hidden","clip"].includes(x)){
+              const rect=a.getBoundingClientRect()
+              if(rect.left>=-2&&rect.right<=innerWidth+2)return []
+            }
+          }
+          return [{tag:e.tagName,id:e.id||undefined,classes:typeof e.className==="string"?e.className.slice(0,100):undefined,left:Math.round(v.left),right:Math.round(v.right)}]
+        }).slice(0,12):[]
+        return {width:innerWidth,rootWidth:r.width,outside,amounts,docOverflow,overflowCandidates}
       })()`)
       assert(!result.missing&&result.rootWidth>0,label+' missing at '+physical+'/'+zoom)
       assert(!result.docOverflow&&!result.outside.length&&!result.amounts.length,label+' layout '+physical+'/'+zoom+' '+JSON.stringify(result))
