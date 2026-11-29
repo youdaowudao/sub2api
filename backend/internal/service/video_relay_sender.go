@@ -269,7 +269,8 @@ func (t *VideoRelayTracker) processQueueClaim(parent context.Context, repo Video
 				defer releaseOnce()
 				defer stopRelease()
 				defer cancelSend()
-				s.sendGranted(finalCtx, sendCtx, nil, VideoRelayRequest{Prompt: payload.Prompt, AspectRatio: payload.AspectRatio, Images: payload.Images}, route, sent, releaseOnce)
+				// The background sender reports the result through durable task evidence, not an HTTP response.
+				_, _ = s.sendGranted(finalCtx, sendCtx, nil, VideoRelayRequest{Prompt: payload.Prompt, AspectRatio: payload.AspectRatio, Images: payload.Images}, route, sent, releaseOnce)
 			}()
 			s.wakeQueue()
 			return

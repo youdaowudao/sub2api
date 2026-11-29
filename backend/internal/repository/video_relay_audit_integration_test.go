@@ -146,7 +146,7 @@ func newVideoRelayAuditRouterWithRedis(t *testing.T, db *sql.DB, repo service.Vi
 		senderRepo = NewVideoRelayRepository(db)
 		queue = senderRepo.(service.VideoRelayQueueRepository)
 	}
-	return &videoRelayAuditHarness{Engine: router, tracker: service.NewVideoRelayTracker(service.NewVideoRelayService(senderRepo, openAI, keys)), queue: queue, cfg: cfg, redis: rdb, gateway: openAI, auth: auth, submit: videoHandler.Submit, authLists: authLists}
+	return &videoRelayAuditHarness{Engine: router, tracker: service.NewVideoRelayTracker(service.NewVideoRelayService(senderRepo, openAI, keys)), queue: queue, cfg: cfg, redis: rdb, gateway: openAI, auth: gin.HandlerFunc(auth), submit: videoHandler.Submit, authLists: authLists}
 }
 
 func videoRelayAuditRequest(router http.Handler, key, method, path, body string) *httptest.ResponseRecorder {
