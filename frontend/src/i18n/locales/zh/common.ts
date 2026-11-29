@@ -166,7 +166,7 @@ export default {
 
   myVideos: {
     "title": "我的视频",
-    "description": "查看本人视频历史、任务状态及已完成成片。",
+    "description": "查看视频历史、状态及下载。",
     "active": "进行中",
     "all": "全部历史",
     "chooseKey": "选择 Key",

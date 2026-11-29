@@ -434,7 +434,21 @@ try {
         }
       }
       for(const forbidden of ['provider.example.invalid','fixture-task','fixture-only-placeholder','upstream_cost','upstream_task_id'])if(root.textContent.includes(forbidden))failures.push('unrelated private fixture field rendered')
-      return {width:innerWidth,docWidth:document.documentElement.scrollWidth,rootWidth:bounds.width,failures}
+      const docWidth=document.documentElement.scrollWidth
+      // Keep the existing page-overflow assertion; on failure report only
+      // unclipped elements, not the intended horizontally scrolling table.
+      const overflowCandidates=docWidth>innerWidth+2?[...document.querySelectorAll('body *')].filter(visible).flatMap(e=>{
+        const v=e.getBoundingClientRect()
+        if(v.right<=innerWidth+2)return []
+        for(let a=e.parentElement;a&&a!==document.body;a=a.parentElement){
+          if(['auto','scroll','hidden','clip'].includes(getComputedStyle(a).overflowX)){
+            const r=a.getBoundingClientRect()
+            if(r.left>=-2&&r.right<=innerWidth+2)return []
+          }
+        }
+        return [{tag:e.tagName,classes:typeof e.className==='string'?e.className.slice(0,100):undefined,left:Math.round(v.left),right:Math.round(v.right)}]
+      }).slice(0,12):[]
+      return {width:innerWidth,docWidth,rootWidth:bounds.width,failures,overflowCandidates}
     })()`)
   }
   async function requireVideoLayout(rows,locale,width,label){

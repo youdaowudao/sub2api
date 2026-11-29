@@ -166,7 +166,7 @@ export default {
 
   myVideos: {
     "title": "My Videos",
-    "description": "View your own video history, task status and completed files.",
+    "description": "Video history, status and downloads.",
     "active": "In progress",
     "all": "All history",
     "chooseKey": "Choose Key",

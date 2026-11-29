@@ -21,7 +21,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
-	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -331,7 +330,8 @@ func TestVideoRelayUserListSnapshotQueuePrecisionAndPlans(t *testing.T) {
 	require.EqualValues(t, 3, *rows[queued.TaskID].QueuePosition)
 	require.Equal(t, "999999999999.12345678", rows[finished.TaskID].Amount)
 	require.Equal(t, "0.00000000", rows[refund.TaskID].Amount)
-	require.True(t, rows[finished.TaskID].Task.CanDownload())
+	completed := rows[finished.TaskID].Task
+	require.True(t, completed.CanDownload())
 	require.Equal(t, now.Unix(), rows[finished.TaskID].Task.SettledAt.Unix())
 	for _, id := range []string{missing.TaskID, inconsistent.TaskID} {
 		require.Empty(t, rows[id].KeyName)
