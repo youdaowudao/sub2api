@@ -1,7 +1,7 @@
 export default {
   dashboard: {
     redesign: {
-      keyUnit: '',
+      keyUnit: 'total',
       cumulative: 'Total',
     "details": "Details",
     "avgPerRequest": "Average per request",
