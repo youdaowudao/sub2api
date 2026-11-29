@@ -24,16 +24,16 @@ enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   setActivePinia(createPinia()); localStorage.clear(); vi.clearAllMocks()
-  auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1
+  auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1; auth.user.role = 'user'
   app.sidebarCollapsed = false; app.mobileOpen = false; app.backendModeEnabled = false
   app.cachedPublicSettings.affiliate_enabled = true
   mocks.rate.mockResolvedValue({ effective_rebate_rate_percent: 10 })
 })
 afterEach(() => { vi.restoreAllMocks() })
 
-async function create() {
-  const router = createRouter({ history: createMemoryHistory(), routes: ['/dashboard', '/affiliate'].map(path => ({ path, component: { template: '<div />' } })) })
-  await router.push('/dashboard'); await router.isReady()
+async function create(initialPath = '/dashboard') {
+  const router = createRouter({ history: createMemoryHistory(), routes: ['/dashboard', '/admin/dashboard', '/affiliate', '/:pathMatch(.*)*'].map(path => ({ path, component: { template: '<div />' } })) })
+  await router.push(initialPath); await router.isReady()
   const wrapper = mount(AppSidebar, { global: { plugins: [createPinia(), router, createI18n({ legacy: false, locale: 'zh', messages: { zh } })], stubs: { VersionBadge: true, BrandName: true } } })
   await flushPromises()
   return { wrapper, router }
@@ -98,5 +98,53 @@ describe('sidebar referral promotion integration', () => {
     await wrapper.get('[aria-label="收起推广卡片"]').trigger('click'); await flushPromises()
     expect(mocks.warning).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[aria-label="展开推广卡片"]').exists()).toBe(true)
+  })
+})
+
+
+describe('personal home navigation', () => {
+  it('shows 首页 first for regular users, with the existing personal dashboard destination', async () => {
+    const { wrapper } = await create()
+    const links = wrapper.findAll('nav .sidebar-section a')
+    expect(links[0].text()).toBe('首页')
+    expect(links[0].attributes('href')).toBe('/dashboard')
+    expect(links[0].classes()).toContain('sidebar-link-active')
+    expect(wrapper.find('nav a[href="/admin/dashboard"]').exists()).toBe(false)
+    expect(zh.dashboard.title).toBe('首页')
+  })
+
+  it('keeps the management console separate and opens the same personal home for administrators', async () => {
+    auth.isAdmin = true; auth.user.role = 'admin'
+    const { wrapper, router } = await create('/admin/dashboard')
+    const sections = wrapper.findAll('nav .sidebar-section')
+    expect(sections).toHaveLength(2)
+    const management = sections[0].get('a[href="/admin/dashboard"]')
+    expect(management.text()).toBe('管理控制台')
+    expect(management.text()).toBe(zh.admin.dashboard.title)
+    expect(management.classes()).toContain('sidebar-link-active')
+    expect(sections[0].find('a[href="/dashboard"]').exists()).toBe(false)
+    expect(sections[1].get('.sidebar-section-title').text()).toBe('我的账户')
+    const links = sections[1].findAll('a')
+    const home = links[0]
+    expect(home.attributes('href')).toBe('/dashboard')
+    expect(home.text()).toBe('首页')
+    expect(links[1].attributes('href')).toBe('/keys')
+    expect(home.classes()).not.toContain('sidebar-link-active')
+    await home.trigger('click'); await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/dashboard')
+    expect(home.classes()).toContain('sidebar-link-active')
+    expect(management.classes()).not.toContain('sidebar-link-active')
+    await management.trigger('click'); await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/admin/dashboard')
+    expect(management.classes()).toContain('sidebar-link-active')
+    expect(home.classes()).not.toContain('sidebar-link-active')
+  })
+
+  it('retains the hidden administrator personal section in simple mode', async () => {
+    auth.isAdmin = true; auth.user.role = 'admin'; auth.isSimpleMode = true
+    const { wrapper } = await create('/admin/dashboard')
+    expect(wrapper.findAll('nav .sidebar-section')).toHaveLength(1)
+    expect(wrapper.find('nav a[href="/dashboard"]').exists()).toBe(false)
+    expect(wrapper.get('nav a[href="/admin/dashboard"]').text()).toBe('管理控制台')
   })
 })
