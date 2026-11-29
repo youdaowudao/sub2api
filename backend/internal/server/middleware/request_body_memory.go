@@ -32,7 +32,11 @@ func RejectRequestBodyMemoryOverload(c *gin.Context, err error) bool {
 		return false
 	}
 	c.Header("Retry-After", "1")
-	groupModelAllowlistErrorWriter(c)(c, http.StatusServiceUnavailable, "Request body buffering capacity is exhausted; retry later")
+	message := "Request body buffering capacity is exhausted; retry later"
+	if pkghttputil.VideoRelayBodyLimit(c.Request.Context()) > 0 {
+		message = pkghttputil.VideoRelayBodyBusyMessage
+	}
+	groupModelAllowlistErrorWriter(c)(c, http.StatusServiceUnavailable, message)
 	c.Abort()
 	return true
 }

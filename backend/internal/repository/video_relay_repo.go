@@ -27,6 +27,12 @@ const videoRelayActualGateSQL = videoRelayUnresolvedSendSQL + `
 
 const videoRelayLookupInterval = 15 * time.Second
 
+const (
+	videoRelayInlineRowLimit    = 64 * 1024 * 1024
+	videoRelayInlineQueueLimit  = 128 * 1024 * 1024
+	videoRelayInlineGlobalLimit = 256 * 1024 * 1024
+)
+
 type videoRelayRepository struct {
 	db      *sql.DB
 	billing usageBillingRepository
@@ -56,7 +62,17 @@ func scanVideoRelayTask(row interface{ Scan(...any) error }, additional ...any) 
 }
 
 func (r *videoRelayRepository) Reserve(ctx context.Context, task *service.VideoRelayTask) error {
-	tx, err := r.db.BeginTx(ctx, nil)
+	inlineSize := int64(len(task.QueuedInlinePayload))
+	if inlineSize > videoRelayInlineRowLimit || inlineSize > 0 && len(task.QueuedPayload) == 0 {
+		return errors.New("invalid queued video inline payload size")
+	}
+	var txOptions *sql.TxOptions
+	if inlineSize > 0 {
+		// Count after acquiring the non-blocking global lock must observe the
+		// latest committed admission, even when the DB default isolation differs.
+		txOptions = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, err := r.db.BeginTx(ctx, txOptions)
 	if err != nil {
 		return err
 	}
@@ -70,45 +86,70 @@ func (r *videoRelayRepository) Reserve(ctx context.Context, task *service.VideoR
 		}
 		var total, personal int
 		var blocked bool
-		err := tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE user_id=$3),
+		countSQL := `SELECT count(*), count(*) FILTER (WHERE user_id=$3),
 			EXISTS (SELECT 1 FROM video_relay_tasks WHERE upstream_site_fingerprint=$1
-			AND upstream_credential_fingerprint=$2 AND billing_state<>'held' AND `+videoRelayActualGateSQL+`)
-			FROM video_relay_tasks WHERE upstream_site_fingerprint=$1 AND upstream_credential_fingerprint=$2 AND queued_payload IS NOT NULL`,
-			task.SiteFingerprint, task.CredentialFingerprint, task.UserID).Scan(&total, &personal, &blocked)
+			AND upstream_credential_fingerprint=$2 AND billing_state<>'held' AND ` + videoRelayActualGateSQL + `)`
+		var queueBytes, globalBytes int64
+		fields := []any{&total, &personal, &blocked}
+		if inlineSize > 0 {
+			var acquired bool
+			err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('video-relay-inline-global-v1',0))`).Scan(&acquired)
+			if err != nil {
+				return err
+			}
+			if !acquired {
+				return service.ErrVideoRelayInlineCapacity
+			}
+			countSQL += `,COALESCE(sum(octet_length(queued_inline_payload)),0),
+				(SELECT COALESCE(sum(octet_length(queued_inline_payload)),0) FROM video_relay_tasks
+				WHERE queued_inline_payload IS NOT NULL AND queued_payload IS NOT NULL)`
+			fields = append(fields, &queueBytes, &globalBytes)
+		}
+		countSQL += ` FROM video_relay_tasks WHERE upstream_site_fingerprint=$1 AND upstream_credential_fingerprint=$2 AND queued_payload IS NOT NULL`
+		err := tx.QueryRowContext(ctx, countSQL, task.SiteFingerprint, task.CredentialFingerprint, task.UserID).Scan(fields...)
 		if err != nil {
 			return err
 		}
-		if total >= 100 || task.QueueUserLimit > 0 && personal >= task.QueueUserLimit || blocked {
+		if inlineSize > 0 && globalBytes > videoRelayInlineGlobalLimit-inlineSize {
+			return service.ErrVideoRelayInlineCapacity
+		}
+		if total >= 100 || task.QueueUserLimit > 0 && personal >= task.QueueUserLimit || blocked ||
+			inlineSize > 0 && queueBytes > videoRelayInlineQueueLimit-inlineSize {
 			return service.ErrVideoRelayQueueUnavailable
 		}
 	}
-	if _, err := reserveUsageBillingBatchImageBalance(ctx, tx, videoRelayAmount(task)); err != nil {
-		return err
-	}
-	// The existing reserve helper returns immediately for a zero amount. Still
-	// require the authenticated user to be active before storing a free order.
-	if task.HoldAmount == 0 {
-		if err := lockActiveVideoRelayUser(ctx, tx, task.UserID); err != nil {
+	// Keep the small/legacy transaction order. For inline orders, write the
+	// large value first to avoid holding the balance lock during its transfer.
+	if inlineSize == 0 {
+		if err := reserveVideoRelayFunds(ctx, tx, task); err != nil {
 			return err
 		}
 	}
-	var payload any
+	var payload, inline any
 	if task.QueuedPayload != nil {
 		payload = task.QueuedPayload
+	}
+	if inlineSize > 0 {
+		inline = task.QueuedInlinePayload
 	}
 	created, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		INSERT INTO video_relay_tasks (
 			task_id, user_id, api_key_id, group_id, account_id, model, upstream_model, seconds, resolution,
 			total_cost, hold_amount, rate_multiplier, upstream_site_fingerprint,
-			upstream_credential_fingerprint, upstream_route_fingerprint, upstream_cost, queued_payload, created_at, next_check_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
+			upstream_credential_fingerprint, upstream_route_fingerprint, upstream_cost, queued_payload, queued_inline_payload, created_at, next_check_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
 			CASE WHEN $17::bytea IS NULL THEN now() ELSE clock_timestamp() END,
 			CASE WHEN $17::bytea IS NULL THEN now() ELSE NULL END)
 		RETURNING `+videoRelayColumns, task.TaskID, task.UserID, task.APIKeyID, task.GroupID, task.AccountID,
 		task.Model, task.UpstreamModel, task.Seconds, task.Resolution, task.TotalCost,
-		task.HoldAmount, task.RateMultiplier, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, task.UpstreamCost, payload))
+		task.HoldAmount, task.RateMultiplier, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, task.UpstreamCost, payload, inline))
 	if err != nil {
 		return err
+	}
+	if inlineSize > 0 {
+		if err := reserveVideoRelayFunds(ctx, tx, task); err != nil {
+			return err // The new row and the original balance reservation roll back together.
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		if task.QueuedPayload != nil && !videoRelayCommitRolledBack(err) {
@@ -117,6 +158,18 @@ func (r *videoRelayRepository) Reserve(ctx context.Context, task *service.VideoR
 		return err
 	}
 	*task = *created
+	return nil
+}
+
+func reserveVideoRelayFunds(ctx context.Context, tx *sql.Tx, task *service.VideoRelayTask) error {
+	if _, err := reserveUsageBillingBatchImageBalance(ctx, tx, videoRelayAmount(task)); err != nil {
+		return err
+	}
+	// The reserve helper returns immediately for a zero amount. Preserve the
+	// original free-order check and lock on the existing, non-deleted user.
+	if task.HoldAmount == 0 {
+		return lockActiveVideoRelayUser(ctx, tx, task.UserID)
+	}
 	return nil
 }
 
@@ -610,7 +663,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 	finished, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		WITH settled AS MATERIALIZED (SELECT clock_timestamp() AS at)
 		UPDATE video_relay_tasks
-		SET status=$2, billing_state=$3, progress=$4, failure_reason=$5, error_message=$6, queued_payload=NULL,
+		SET status=$2, billing_state=$3, progress=$4, failure_reason=$5, error_message=$6, queued_payload=NULL,queued_inline_payload=NULL,
 			settled_at=(SELECT at FROM settled), updated_at=(SELECT at FROM settled),
 			storage_state=CASE WHEN $8::text IS NOT NULL THEN 'pending' END,
 			storage_key=$8, storage_target=$9,

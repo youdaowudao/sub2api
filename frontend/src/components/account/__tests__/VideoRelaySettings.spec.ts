@@ -39,13 +39,15 @@ describe('video relay account settings',()=>{
     const settings=readOpenAIVideoSettings({...defaultOpenAIVideoSettings(),resolutions:['1440p']})
     const wrapper=mount(OpenAIVideoSettingsField,{props:{modelValue:settings,advanced:false},global:{plugins:[i18n()]}})
     expect(wrapper.find('[data-testid="video-price-rules"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="video-reference-limits"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="video-reference-format"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="openai-video-resolution-1440p"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('Model-specific video settings')
   })
 })
 
 describe('video relay mapping price display',()=>{
-  it('assigns prices to the mapped base row and does not present reference tiers as available',()=>{
+  it('assigns prices to the mapped base row and labels both reference conditions',()=>{
     const group={
       id:1,name:'Group A',platform:'openai',rate_multiplier:1,video_rate_independent:false,video_rate_multiplier:1,
       model_pricing:[
@@ -58,9 +60,10 @@ describe('video relay mapping price display',()=>{
     const override=mount(VideoRelayQuoteRows,{props:{groups:[group],mappings,allowedModels:[],base:'base-a'},global:{plugins:[i18n()]}})
     expect(override.text()).toContain('public-a')
     expect(override.text()).not.toContain('public-b')
-    expect(override.text()).toContain('not enabled yet')
+    expect(override.text()).toContain('With reference video')
     const defaults=mount(VideoRelayQuoteRows,{props:{groups:[group],mappings,allowedModels:[],excludedBases:['base-a']},global:{plugins:[i18n()]}})
     expect(defaults.text()).toContain('public-b')
+    expect(defaults.text()).toContain('Without reference video')
     expect(defaults.text()).not.toContain('public-a')
   })
 })
@@ -101,5 +104,32 @@ describe('video relay channel restriction sources and timing readback',()=>{
     expect(reopened.text()).toContain('Not filled')
     expect(reopened.text()).not.toContain('Inherited: 2')
     expect(reopened.text()).not.toContain('Inherited: fixture samples')
+  })
+})
+
+describe('reference material settings',()=>{
+  it('saves a complete inherited block, explicit frame-only override and format, then reopens without dropping metadata',async()=>{
+    const settings=ref<OpenAIVideoSettings>({...defaultOpenAIVideoSettings(),model_overrides:{base:{}}})
+    const wrapper=mount(defineComponent({components:{OpenAIVideoSettingsField},setup:()=>({settings}),template:'<OpenAIVideoSettingsField v-model="settings" />'}),{global:{plugins:[i18n()]}})
+    await wrapper.get('[data-testid="video-reference-format"]').setValue('frame_and_references')
+    const entries=wrapper.findAll('[data-testid="video-reference-limits"]')
+    await entries[0].get('[data-testid="video-reference-custom"]').setValue(true)
+    expect(settings.value.reference_limits?.max_images).toBe(1)
+    await entries[1].get('[data-testid="video-reference-custom"]').setValue(true)
+    await entries[1].get('[data-testid="video-reference-max_images"]').setValue(0)
+    await entries[1].get('[data-testid="video-reference-allow_first_frame"]').setValue(true)
+    expect(settings.value.model_overrides?.base.reference_limits).toMatchObject({max_images:0,allow_first_frame:true,max_total:1,reference_resolutions:['480p']})
+    expect(settings.value.reference_limits?.max_images).toBe(1)
+    const metadata=entries[1].get('[data-testid="video-reference-upstream"]')
+    await metadata.get('input[type="checkbox"]').setValue(true)
+    await metadata.get('input[type="number"]').setValue(3)
+    await metadata.get('select').setValue('true')
+    expect(settings.value.model_overrides?.base.reference_upstream_limits).toMatchObject({video_min_seconds:3,video_total_le_output:true})
+    const reopened=readOpenAIVideoSettings(JSON.parse(JSON.stringify(settings.value)))
+    expect(reopened.reference_format).toBe('frame_and_references')
+    expect(reopened.model_overrides?.base.reference_limits).toEqual(settings.value.model_overrides?.base.reference_limits)
+    expect(reopened.model_overrides?.base.reference_upstream_limits).toEqual(settings.value.model_overrides?.base.reference_upstream_limits)
+    await entries[1].get('[data-testid="video-reference-custom"]').setValue(false)
+    expect(settings.value.model_overrides?.base.reference_limits).toBeUndefined()
   })
 })

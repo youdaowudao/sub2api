@@ -74,7 +74,11 @@ func TestScopedVideoContractIntegrationPreservesStoredExtensions(t *testing.T) {
 	require.Equal(t, 400, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "视频规格无效")
 	require.Equal(t, before, readRaw())
-	for _, extra := range []string{`"allowed_seconds":[]`, `"models_by_seconds":null`} {
+	for _, extra := range []string{`"allowed_seconds":[]`, `"models_by_seconds":null`,
+		`"reference_format":"arrays"`,
+		`"reference_limits":{"max_images":1,"max_total":1,"reference_resolutions":["720p"]}`,
+		`"reference_upstream_limits":{"video_min_seconds":1}`,
+	} {
 		w := scopedConfigHTTPRequest(r, "PUT", path, `{"video_settings_patch":{"defaults":{"resolutions":["720p"],"min_seconds":2,"max_seconds":8,"default_seconds":5,`+extra+`}}}`)
 		require.Equal(t, 400, w.Code, w.Body.String())
 		require.Equal(t, before, readRaw())
@@ -99,4 +103,35 @@ func TestScopedVideoContractIntegrationPreservesStoredExtensions(t *testing.T) {
 			require.Equal(t, before, readRaw())
 		}
 	}
+	// Check each new extension independently, using a complete valid old row
+	// as its base. Do not let an earlier unsupported extension prove a later
+	// refusal. All ordinary restricted reads/edits remain unable to rewrite it.
+	for _, extension := range []struct{ key, value string }{
+		{"reference_format", `"arrays"`},
+		{"reference_limits", `{"max_images":1,"max_total":1,"reference_resolutions":["720p"]}`},
+		{"reference_upstream_limits", `{"video_min_seconds":1}`},
+	} {
+		row := map[string]json.RawMessage{}
+		require.NoError(t, json.Unmarshal([]byte(expected), &row))
+		row[extension.key] = json.RawMessage(extension.value)
+		raw, err := json.Marshal(row)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(ctx, "UPDATE accounts SET credentials=jsonb_set(credentials,'{openai_videos}',$2::jsonb) WHERE id=$1", a.ID, string(raw))
+		require.NoError(t, err)
+		before := readRaw()
+		w := scopedConfigHTTPRequest(r, "GET", path, "")
+		require.Equal(t, 409, w.Code, w.Body.String())
+		require.Equal(t, before, readRaw())
+		for _, body := range []string{
+			`{"model_mapping_patch":{"upsert":{"fixture":"updated"}}}`,
+			`{"compact_model_mapping_patch":{"upsert":{"compact":"updated"}}}`,
+			`{"video_settings_patch":{"enabled":false}}`,
+			`{"video_settings_patch":{"defaults":{"resolutions":["720p"],"min_seconds":2,"max_seconds":8,"default_seconds":3}}}`,
+		} {
+			w := scopedConfigHTTPRequest(r, "PUT", path, body)
+			require.Equal(t, 409, w.Code, w.Body.String())
+			require.Equal(t, before, readRaw(), extension.key)
+		}
+	}
+
 }

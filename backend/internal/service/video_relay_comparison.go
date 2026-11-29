@@ -45,21 +45,22 @@ type VideoRelayQuoteAccount struct {
 }
 
 type VideoRelayPriceWarning struct {
-	AccountID      int64            `json:"account_id,omitempty"`
-	AccountName    string           `json:"account_name,omitempty"`
-	GroupID        int64            `json:"group_id,omitempty"`
-	GroupName      string           `json:"group_name,omitempty"`
-	Model          string           `json:"model,omitempty"`
-	Resolution     string           `json:"resolution,omitempty"`
-	MinSeconds     int              `json:"min_seconds,omitempty"`
-	MaxSeconds     int              `json:"max_seconds,omitempty"`
-	SellingUnit    string           `json:"selling_unit,omitempty"`
-	CostUnit       string           `json:"cost_unit,omitempty"`
-	SellingAmount  *float64         `json:"selling_amount,omitempty"`
-	CostAmount     *float64         `json:"cost_amount,omitempty"`
-	Reason         string           `json:"reason"`
-	Count          int64            `json:"count,omitempty"`
-	MissingReasons map[string]int64 `json:"missing_reasons,omitempty"`
+	AccountID         int64            `json:"account_id,omitempty"`
+	AccountName       string           `json:"account_name,omitempty"`
+	GroupID           int64            `json:"group_id,omitempty"`
+	GroupName         string           `json:"group_name,omitempty"`
+	Model             string           `json:"model,omitempty"`
+	Resolution        string           `json:"resolution,omitempty"`
+	HasReferenceVideo *bool            `json:"has_reference_video,omitempty"`
+	MinSeconds        int              `json:"min_seconds,omitempty"`
+	MaxSeconds        int              `json:"max_seconds,omitempty"`
+	SellingUnit       string           `json:"selling_unit,omitempty"`
+	CostUnit          string           `json:"cost_unit,omitempty"`
+	SellingAmount     *float64         `json:"selling_amount,omitempty"`
+	CostAmount        *float64         `json:"cost_amount,omitempty"`
+	Reason            string           `json:"reason"`
+	Count             int64            `json:"count,omitempty"`
+	MissingReasons    map[string]int64 `json:"missing_reasons,omitempty"`
 }
 
 func VideoRelayQuoteFromGroup(group *Group, channel *VideoRelayQuoteChannel) VideoRelayQuoteGroup {
@@ -157,17 +158,33 @@ func videoRelaySegments(settings OpenAIVideoRelaySettings, selling, costs []Vide
 	return out
 }
 
-func videoRelaySellingRule(card *ChannelModelPricing, resolution string, sec int) *VideoRelayPriceRule {
+func videoRelaySegmentsForReference(settings OpenAIVideoRelaySettings, selling, costs []VideoRelayPriceRule, withVideo bool) []videoRelaySecondsRange {
+	filter := func(rules []VideoRelayPriceRule) []VideoRelayPriceRule {
+		var result []VideoRelayPriceRule
+		for _, r := range rules {
+			if r.HasReferenceVideo == withVideo {
+				result = append(result, r)
+			}
+		}
+		return result
+	}
+	return videoRelaySegments(settings, filter(selling), filter(costs))
+}
+
+func videoRelaySellingRule(card *ChannelModelPricing, resolution string, sec int, withVideo bool) *VideoRelayPriceRule {
 	if card == nil || card.BillingMode != BillingModeVideo {
 		return nil
 	}
 	if card.VideoRules != nil {
-		rule := MatchVideoRelayPriceRule(card.VideoRules, resolution, sec, false)
+		rule := MatchVideoRelayPriceRule(card.VideoRules, resolution, sec, withVideo)
 		if rule == nil || rule.Price == nil || !videoRelayFiniteNonnegative(*rule.Price) || *rule.Price <= 0 {
 			return nil
 		}
 		return rule
 	}
+	if withVideo {
+		return nil
+	} // no legacy unconditional fallback for reference videos
 	resolver := &ModelPricingResolver{}
 	resolved := resolver.resolveConfiguredPricing(card, "", PricingSourceGroup)
 	unit := videoRelayLegacyUnitPrice(resolved, resolution)
@@ -428,56 +445,65 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 		if err != nil {
 			costs = nil
 		}
-		// Bounded per-model aggregation: only reason types, never a global
-		// table of warnings or all duration combinations.
-		missing := map[string]int64{}
-		var missingSegments int64
-		segments := videoRelaySegments(settings, sellingRules, costs)
-		for _, resolution := range settings.Resolutions {
-			for _, segment := range segments {
-				final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, segment.min)
-				if !videoRelayPermitted(lookup, group.ID, requested, mapped, base, final) {
-					missing["restricted"]++
-					missingSegments++
+
+		// Aggregate each real material-price condition separately. Do not
+		// report a missing or below-cost bucket for a combination that the
+		// model cannot accept. Bound response details with the existing collector.
+		for _, withVideo := range []bool{false, true} {
+			w.HasReferenceVideo = &withVideo
+			missing := map[string]int64{}
+			var missingSegments int64
+			segments := videoRelaySegmentsForReference(settings, sellingRules, costs, withVideo)
+			for _, resolution := range settings.Resolutions {
+				if !videoRelayReferenceConditionPossible(settings, resolution, withVideo) {
 					continue
 				}
-				selling := videoRelaySellingRule(card, resolution, segment.min)
-				cost := MatchVideoRelayPriceRule(costs, resolution, segment.min, false)
-				if cost != nil && (cost.Price == nil || !videoRelayFiniteNonnegative(*cost.Price)) {
-					cost = nil
+				for _, segment := range segments {
+					final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, segment.min)
+					if !videoRelayPermitted(lookup, group.ID, requested, mapped, base, final) {
+						missing["restricted"]++
+						missingSegments++
+						continue
+					}
+					selling := videoRelaySellingRule(card, resolution, segment.min, withVideo)
+					cost := MatchVideoRelayPriceRule(costs, resolution, segment.min, withVideo)
+					if cost != nil && (cost.Price == nil || !videoRelayFiniteNonnegative(*cost.Price)) {
+						cost = nil
+					}
+					if selling == nil {
+						missing["missing_price"]++
+					}
+					if cost == nil {
+						missing["missing_cost"]++
+					}
+					if selling == nil || cost == nil {
+						missingSegments++
+						continue
+					}
+					rangeLow, low := videoRelayLowPriceRange(selling, cost, multiplier, segment)
+					if !low {
+						continue
+					}
+					item := w
+					item.Resolution = resolution
+					item.MinSeconds, item.MaxSeconds = rangeLow.min, rangeLow.max
+					item.SellingUnit, item.CostUnit = selling.Unit, cost.Unit
+					sale, _ := relayRuleDecimalAmount(selling, rangeLow.min).Mul(multiplier).Float64()
+					c, _ := relayRuleDecimalAmount(cost, rangeLow.min).Float64()
+					item.SellingAmount, item.CostAmount = &sale, &c
+					item.Reason = "below_threshold"
+					emit(item)
 				}
-				if selling == nil {
-					missing["missing_price"]++
-				}
-				if cost == nil {
-					missing["missing_cost"]++
-				}
-				if selling == nil || cost == nil {
-					missingSegments++
-					continue
-				}
-				rangeLow, low := videoRelayLowPriceRange(selling, cost, multiplier, segment)
-				if !low {
-					continue
-				}
+			}
+			if len(missing) > 0 {
 				item := w
-				item.Resolution = resolution
-				item.MinSeconds, item.MaxSeconds = rangeLow.min, rangeLow.max
-				item.SellingUnit, item.CostUnit = selling.Unit, cost.Unit
-				sale, _ := relayRuleDecimalAmount(selling, rangeLow.min).Mul(multiplier).Float64()
-				c, _ := relayRuleDecimalAmount(cost, rangeLow.min).Float64()
-				item.SellingAmount, item.CostAmount = &sale, &c
-				item.Reason = "below_threshold"
+				item.Reason = "missing_information"
+				item.MissingReasons = missing
+				item.Count = missingSegments
 				emit(item)
 			}
 		}
-		if len(missing) > 0 {
-			item := w
-			item.Reason = "missing_information"
-			item.MissingReasons = missing
-			item.Count = missingSegments
-			emit(item)
-		}
+
 	}
 	if !considered {
 		w := baseWarning
@@ -704,10 +730,14 @@ func (specs *videoRelaySelectionSpecs) collectOptions(settings OpenAIVideoRelayS
 	if specs.options == nil {
 		specs.options = make(map[string][]videoRelaySecondsRange)
 	}
+	withVideo := specs.references.HasReferenceVideo()
 	for _, resolution := range settings.Resolutions {
-		for _, segment := range videoRelaySegments(settings, specs.pricing.VideoRules, nil) {
+		if ValidateVideoRelayReferences(specs.references, settings, resolution) != nil {
+			continue
+		}
+		for _, segment := range videoRelaySegmentsForReference(settings, specs.pricing.VideoRules, nil, withVideo) {
 			final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, segment.min)
-			if videoRelaySellingRule(specs.pricing, resolution, segment.min) == nil ||
+			if videoRelaySellingRule(specs.pricing, resolution, segment.min, withVideo) == nil ||
 				!videoRelayPermitted(lookup, specs.groupID, requested, mapped, base, final) {
 				continue
 			}

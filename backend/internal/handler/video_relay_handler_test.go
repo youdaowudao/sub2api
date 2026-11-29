@@ -191,7 +191,7 @@ func (audit *videoRelayHandlerAudit) Check(_ context.Context, request securityau
 	return &securityaudit.LegacyDecision{Allowed: !audit.blocked, Blocked: audit.blocked, Message: "fixture moderation blocked"}, nil
 }
 
-func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAudit(t *testing.T) {
+func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndAuditsPromptOnly(t *testing.T) {
 	const reference = "https://fixture.test/reference.png"
 	upstreamRequests := make(chan []byte, 16)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -209,18 +209,18 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 	for _, tc := range []struct {
 		name, fields, mediaType string
 		status, wantAudit       int
-		wantImage, noPrice      bool
+		noPrice                 bool
 		blocked, subscription   bool
 		simple                  bool
 	}{
-		{name: "image array", fields: `,"seconds":"30","images":["` + reference + `"]`, status: 200, wantAudit: 1, wantImage: true},
-		{name: "normalized image alias", fields: `,"seconds":30,"input_reference":"HTTPS://fixture.test/reference.png"`, status: 200, wantAudit: 1, wantImage: true},
+		{name: "image array", fields: `,"seconds":"30","images":["` + reference + `"]`, status: 200, wantAudit: 1},
+		{name: "normalized image alias", fields: `,"seconds":30,"input_reference":"HTTPS://fixture.test/reference.png"`, status: 200, wantAudit: 1},
 		{name: "only configured route has shorter limit", fields: `,"seconds":31`, status: 400, wantAudit: 1},
 		{name: "outside database integer", fields: `,"seconds":2147483648`, status: 400},
 		{name: "unpriced", status: 400, wantAudit: 1, noPrice: true},
 		{name: "subscription", status: 403, subscription: true},
 		{name: "simple mode", status: 403, simple: true},
-		{name: "moderation blocked", fields: `,"input_reference":"` + reference + `"`, status: 403, wantAudit: 1, wantImage: true, blocked: true},
+		{name: "moderation blocked", fields: `,"input_reference":"` + reference + `"`, status: 403, wantAudit: 1, blocked: true},
 		{name: "unrecognized resolution", fields: `,"resolution":"1440i"`, status: 400},
 		{name: "size field", fields: `,"size":"480p"`, status: 400},
 		{name: "duration field", fields: `,"duration":5`, status: 400},
@@ -229,7 +229,7 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 		{name: "unsupported format", mediaType: "text/plain", status: 415},
 		{name: "empty image", fields: `,"input_reference":""`, status: 400},
 		{name: "bad image URL", fields: `,"input_reference":"https:///reference.png"`, status: 400},
-		{name: "two images", fields: `,"images":["` + reference + `","` + reference + `"]`, status: 400},
+		{name: "two images exceed legacy route", fields: `,"images":["` + reference + `","` + reference + `"]`, status: 400, wantAudit: 1},
 		{name: "two image forms", fields: `,"input_reference":"` + reference + `","images":["` + reference + `"]`, status: 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,18 +286,11 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 			h.Submit(c)
 			require.Equal(t, tc.status, w.Code, w.Body.String())
 			require.Len(t, audit.requests, tc.wantAudit)
-			var auditedImage string
-			if tc.wantImage {
+			if tc.wantAudit > 0 {
 				require.Equal(t, service.ContentModerationProtocolOpenAIImages, audit.requests[0].Protocol)
-				var auditBody struct {
-					Images []struct {
-						URL string `json:"image_url"`
-					} `json:"images"`
-				}
+				var auditBody map[string]any
 				require.NoError(t, json.Unmarshal(audit.requests[0].Body, &auditBody))
-				require.Len(t, auditBody.Images, 1)
-				auditedImage = auditBody.Images[0].URL
-				require.Equal(t, reference, auditedImage)
+				require.Equal(t, map[string]any{"prompt": "Waves"}, auditBody)
 			}
 			if tc.status != http.StatusOK {
 				require.Empty(t, store.task.TaskID, "rejected requests must not freeze funds")
@@ -311,6 +304,7 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 			require.Equal(t, "mapped-video", store.task.UpstreamModel)
 			require.Equal(t, 30, store.task.Seconds)
 			require.Contains(t, w.Body.String(), `"status":"queued"`)
+			require.Contains(t, w.Body.String(), `"generation_may_take_time"`)
 		})
 	}
 }
@@ -731,4 +725,15 @@ func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// This target uses only the original baseline API. It proves the newly
+// confirmed product contract without changing any historical RED assertion.
+func TestVideoRelayReferenceMaterialsExcludedFromLocalTextAudit(t *testing.T) {
+	input, failure := service.ParseVideoRelayRequest("application/json", []byte(`{"model":"fixture","prompt":"Waves","images":["https://fixture.test/reference.png"]}`))
+	require.Nil(t, failure)
+	var audit map[string]any
+	require.NoError(t, json.Unmarshal(input.ModerationBody(), &audit))
+	require.Equal(t, map[string]any{"prompt": "Waves"}, audit)
+	require.Equal(t, []string{"https://fixture.test/reference.png"}, input.Images)
 }

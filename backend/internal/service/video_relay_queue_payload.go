@@ -1,22 +1,31 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 )
 
 const videoRelayPayloadLimit = 64 * 1024
 const videoRelayNoIPRules = "no-ip-rules-v1"
 
 type videoRelayQueuePayload struct {
-	Prompt      string   `json:"prompt"`
-	AspectRatio string   `json:"aspect_ratio,omitempty"`
-	Images      []string `json:"images,omitempty"`
-	IPPolicy    string   `json:"ip_policy"`
+	Prompt      string                     `json:"prompt"`
+	AspectRatio string                     `json:"aspect_ratio,omitempty"`
+	Images      []string                   `json:"images,omitempty"`
+	IPPolicy    string                     `json:"ip_policy"`
+	Format      string                     `json:"-"`
+	Summary     VideoRelayReferenceSummary `json:"-"`
+	manifest    *videoRelayManifestRequest `json:"-"`
 }
 
 type videoRelayIPPolicyKey struct{}
@@ -79,17 +88,65 @@ func WithVideoRelayIPPolicy(ctx context.Context, policy string) context.Context 
 type videoRelayAdmissionKey struct{}
 type videoRelayAdmission struct {
 	payload     []byte
+	manifest    videoRelayQueuePayload
+	inline      string
 	concurrency int
 	release     func()
 }
 
-// PrepareVideoRelayAdmission encodes the very same normalized request that is
-// passed to the existing content audit. The body is never re-encoded on intake.
+type videoRelayManifestMaterial struct {
+	URL      string `json:"url,omitempty"`
+	Position int    `json:"inline_position,omitempty"`
+	Bytes    int    `json:"bytes,omitempty"`
+}
+type videoRelayManifestRequest struct {
+	Prompt      string                       `json:"prompt"`
+	AspectRatio string                       `json:"aspect_ratio,omitempty"`
+	Images      []videoRelayManifestMaterial `json:"images,omitempty"`
+	Videos      []string                     `json:"videos,omitempty"`
+	Audios      []string                     `json:"audios,omitempty"`
+	FirstFrame  *videoRelayManifestMaterial  `json:"first_frame,omitempty"`
+	LastFrame   *videoRelayManifestMaterial  `json:"last_frame,omitempty"`
+	Summary     VideoRelayReferenceSummary   `json:"summary"`
+}
+type videoRelayManifestV2 struct {
+	Version         int                       `json:"format"`
+	ReferenceFormat string                    `json:"reference_format"`
+	Request         videoRelayManifestRequest `json:"request"`
+	Policy          string                    `json:"policy"`
+}
+
+var errInvalidVideoRelayManifest = errors.New("invalid queued video manifest")
+
+func (p videoRelayQueuePayload) encode(format string) ([]byte, *VideoRelayError) {
+	var raw []byte
+	var err error
+	if format == VideoRelayReferenceArrays && p.Summary.Images <= 1 && p.Summary.InlineCount == 0 &&
+		p.Summary.Videos == 0 && p.Summary.Audios == 0 && !p.Summary.FirstFrame && !p.Summary.LastFrame {
+		raw, err = json.Marshal(p)
+	} else {
+		raw, err = json.Marshal(videoRelayManifestV2{Version: 2, ReferenceFormat: format, Request: *p.manifest, Policy: p.IPPolicy})
+	}
+	if err != nil || len(raw) > videoRelayPayloadLimit {
+		return nil, videoRelayManifestSizeError()
+	}
+	return raw, nil
+}
+
+func videoRelayManifestSizeError() *VideoRelayError {
+	return &VideoRelayError{Status: http.StatusRequestEntityTooLarge, Code: "invalid_request_error", Message: "Video submission text and links exceed 64 KiB. 视频提交的文本和链接超过64KiB，请缩短后重试。本次未提交、未扣费。"}
+}
+func VideoRelayBufferBusyError() *VideoRelayError {
+	return &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "upstream_error", Message: httputil.VideoRelayBodyBusyMessage}
+}
+
+// Build a small, format-independent manifest and one contiguous encoded inline
+// representation. Only the selected candidate decides the accepted wire format.
 func PrepareVideoRelayAdmission(ctx context.Context, key *APIKey, input VideoRelayRequest, limit int, release func()) (context.Context, *VideoRelayError) {
 	if key == nil {
 		return ctx, videoRelayBillingUnavailable()
 	}
-	if input.Prompt == "" {
+	if strings.TrimSpace(input.Prompt) == "" {
 		return ctx, invalidVideoRelayRequest("Provide a prompt. 请填写提示词。")
 	}
 	policy := videoRelayNoIPRules
@@ -99,28 +156,240 @@ func PrepareVideoRelayAdmission(ctx context.Context, key *APIKey, input VideoRel
 			return ctx, videoRelayBillingUnavailable()
 		}
 	}
-	tooLarge := &VideoRelayError{Status: http.StatusRequestEntityTooLarge, Code: "invalid_request_error", Message: "Video submission data exceeds the 64 KiB limit. Shorten the text or reference link and try again. 视频提交数据超过 64 KiB，请缩短提示词或参考链接后重试。本次未提交、未扣费。"}
-	if len(input.Images) > 1 {
-		return ctx, invalidVideoRelayRequest("Provide at most one reference image. 最多提供一张参考图。")
+	summary, referenceError := input.referencesSummary()
+	if referenceError != nil {
+		return ctx, referenceError
 	}
-	if len(input.Prompt) > videoRelayPayloadLimit || len(input.AspectRatio) > videoRelayPayloadLimit {
-		return ctx, tooLarge
+	if summary.InlineBytes < 0 || summary.InlineBytes > 64<<20 {
+		return ctx, videoRelayManifestSizeError()
 	}
+	// Limit unencoded small data before constructing any manifest. The retained
+	// template text and the serialized manifest are distinct representations.
 	size := len(input.Prompt) + len(input.AspectRatio)
-	for _, img := range input.Images {
-		if len(img) > videoRelayPayloadLimit {
-			return ctx, tooLarge
+	for _, values := range [][]string{input.Images, input.Videos, input.Audios, {input.FirstFrame, input.LastFrame}} {
+		for _, value := range values {
+			if _, ok := normalizeVideoRelayReferenceURL(value); ok {
+				size += len(value)
+			}
 		}
-		size += len(img)
 	}
 	if size > videoRelayPayloadLimit {
-		return ctx, tooLarge
+		return ctx, videoRelayManifestSizeError()
 	}
-	raw, err := json.Marshal(videoRelayQueuePayload{Prompt: input.Prompt, AspectRatio: input.AspectRatio, Images: input.Images, IPPolicy: policy})
-	if err != nil || len(raw) > videoRelayPayloadLimit {
-		return ctx, tooLarge
+	if err := httputil.ReserveRequestBodyMemory(ctx, int64(summary.InlineBytes)+int64(size)+videoRelayPayloadLimit); err != nil {
+		return ctx, VideoRelayBufferBusyError()
 	}
-	return context.WithValue(ctx, videoRelayAdmissionKey{}, videoRelayAdmission{payload: raw, concurrency: limit, release: release}), nil
+	var inline strings.Builder
+	inline.Grow(summary.InlineBytes)
+	position := 0
+	material := func(value string) videoRelayManifestMaterial {
+		if normalized, ok := normalizeVideoRelayReferenceURL(value); ok {
+			return videoRelayManifestMaterial{URL: normalized}
+		}
+		position++
+		if position > 1 {
+			inline.WriteByte('\n')
+		}
+		inline.WriteString(value)
+		return videoRelayManifestMaterial{Position: position, Bytes: len(value)}
+	}
+	m := videoRelayManifestRequest{Prompt: input.Prompt, AspectRatio: input.AspectRatio, Videos: input.Videos, Audios: input.Audios, Summary: summary}
+	p := videoRelayQueuePayload{Prompt: input.Prompt, AspectRatio: input.AspectRatio, IPPolicy: policy, Summary: summary, manifest: &m}
+	for _, image := range input.Images {
+		item := material(image)
+		m.Images = append(m.Images, item)
+		if item.URL != "" {
+			p.Images = append(p.Images, item.URL)
+		}
+	}
+	if input.FirstFrame != "" {
+		item := material(input.FirstFrame)
+		m.FirstFrame = &item
+	}
+	if input.LastFrame != "" {
+		item := material(input.LastFrame)
+		m.LastFrame = &item
+	}
+	if inline.Len() != summary.InlineBytes || position != summary.InlineCount {
+		return ctx, invalidVideoRelayRequest("Invalid reference image. 参考图格式有误。本次未提交、未扣费。")
+	}
+	raw, failure := p.encode(VideoRelayReferenceArrays)
+	if failure != nil {
+		return ctx, failure
+	}
+	return context.WithValue(ctx, videoRelayAdmissionKey{}, videoRelayAdmission{payload: raw, manifest: p, inline: inline.String(), concurrency: limit, release: release}), nil
+}
+
+func decodeVideoRelayQueuePayload(raw []byte, inlineLength int64) (videoRelayQueuePayload, error) {
+	var p videoRelayQueuePayload
+	if len(raw) == 0 || len(raw) > videoRelayPayloadLimit || inlineLength < 0 || inlineLength > 64<<20 {
+		return p, errInvalidVideoRelayManifest
+	}
+	object, err := decodeVideoRelayObject(raw)
+	if err != nil {
+		return p, errInvalidVideoRelayManifest
+	}
+	if _, conflict := requestmodel.ConflictingField("application/json", raw); conflict {
+		return p, errInvalidVideoRelayManifest
+	}
+	if object["format"] == nil {
+		for field := range object {
+			switch field {
+			case "prompt", "aspect_ratio", "images", "ip_policy":
+			default:
+				return p, errInvalidVideoRelayManifest
+			}
+		}
+		if inlineLength != 0 || strictVideoRelayManifestDecode(raw, &p) != nil || p.Prompt == "" || p.IPPolicy == "" || len(p.Images) > 1 {
+			return p, errInvalidVideoRelayManifest
+		}
+		p.Format = VideoRelayReferenceArrays
+		input := VideoRelayRequest{AspectRatio: p.AspectRatio, Images: p.Images}
+		summary, failure := SummarizeVideoRelayReferences(input)
+		if failure != nil || summary.InlineCount != 0 {
+			return p, errInvalidVideoRelayManifest
+		}
+		p.Summary = summary
+		return p, nil
+	}
+	var v videoRelayManifestV2
+	if strictVideoRelayManifestDecode(raw, &v) != nil || v.Version != 2 || v.Request.Prompt == "" || v.Policy == "" ||
+		(v.ReferenceFormat != VideoRelayReferenceArrays && v.ReferenceFormat != VideoRelayReferenceFrames) ||
+		int64(v.Request.Summary.InlineBytes) != inlineLength {
+		return p, errInvalidVideoRelayManifest
+	}
+	if !validVideoRelayManifestSummary(v.Request, inlineLength) {
+		return p, errInvalidVideoRelayManifest
+	}
+	p = videoRelayQueuePayload{Prompt: v.Request.Prompt, AspectRatio: v.Request.AspectRatio, IPPolicy: v.Policy, Format: v.ReferenceFormat, Summary: v.Request.Summary, manifest: &v.Request}
+	return p, nil
+}
+func strictVideoRelayManifestDecode(raw []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return errInvalidVideoRelayManifest
+	}
+	return nil
+}
+func validVideoRelayManifestSummary(m videoRelayManifestRequest, inlineLength int64) bool {
+	s := m.Summary
+	if s.Images != len(m.Images) || s.Videos != len(m.Videos) || s.Audios != len(m.Audios) || s.FirstFrame != (m.FirstFrame != nil) || s.LastFrame != (m.LastFrame != nil) ||
+		s.ImageCount() > 30 || s.Videos > 10 || s.Audios > 10 || s.ImageCount()+s.Videos+s.Audios > 50 || s.LastFrame && !s.FirstFrame || s.FirstFrame && (s.Images+s.Videos+s.Audios > 0) ||
+		s.InlineCount < 0 || s.InlineCount > s.ImageCount() || s.InlineBytes < 0 || s.MaxImageBytes < 0 || s.MaxImageBytes > 29999999 || s.TotalImageBytes < s.MaxImageBytes || s.TotalImageBytes > 48<<20 {
+		return false
+	}
+	count, total := 0, 0
+	check := func(item videoRelayManifestMaterial) bool {
+		if item.URL != "" {
+			_, ok := normalizeVideoRelayReferenceURL(item.URL)
+			return ok && item.Bytes == 0 && item.Position == 0
+		}
+		count++
+		if item.Position != count || item.Bytes <= 0 || item.Bytes > 64<<20-total {
+			return false
+		}
+		total += item.Bytes
+		return true
+	}
+	for _, item := range m.Images {
+		if !check(item) {
+			return false
+		}
+	}
+	for _, item := range []*videoRelayManifestMaterial{m.FirstFrame, m.LastFrame} {
+		if item != nil && !check(*item) {
+			return false
+		}
+	}
+	for _, list := range [][]string{m.Videos, m.Audios} {
+		for _, url := range list {
+			if _, ok := normalizeVideoRelayReferenceURL(url); !ok {
+				return false
+			}
+		}
+	}
+	if count > 0 {
+		total += count - 1
+	}
+	return count == s.InlineCount && total == s.InlineBytes && int64(total) == inlineLength
+}
+
+func (p videoRelayQueuePayload) request(inline string) (VideoRelayRequest, error) {
+	input := VideoRelayRequest{Prompt: p.Prompt, AspectRatio: p.AspectRatio, Images: p.Images}
+	if p.manifest != nil {
+		if len(inline) != p.Summary.InlineBytes {
+			return VideoRelayRequest{}, errInvalidVideoRelayManifest
+		}
+		var values []string
+		if inline != "" {
+			if p.Summary.InlineCount < 1 || p.Summary.InlineCount > 30 {
+				return VideoRelayRequest{}, errInvalidVideoRelayManifest
+			}
+			values = strings.SplitN(inline, "\n", p.Summary.InlineCount+1)
+		}
+		if len(values) != p.Summary.InlineCount {
+			return VideoRelayRequest{}, errInvalidVideoRelayManifest
+		}
+		next := 0
+		item := func(m videoRelayManifestMaterial) (string, error) {
+			if m.URL != "" && m.Position == 0 && m.Bytes == 0 {
+				return m.URL, nil
+			}
+			if m.URL != "" || m.Position != next+1 || next >= len(values) || len(values[next]) != m.Bytes {
+				return "", errInvalidVideoRelayManifest
+			}
+			value := values[next]
+			next++
+			// Inline positions must not masquerade as URL entries; the full
+			// summary scan below revalidates encoding and decoded byte counts.
+			if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
+				return "", errInvalidVideoRelayManifest
+			}
+			return value, nil
+		}
+		var err error
+		input.Images = nil
+		for _, m := range p.manifest.Images {
+			value, e := item(m)
+			if e != nil {
+				return VideoRelayRequest{}, e
+			}
+			input.Images = append(input.Images, value)
+		}
+		input.Videos = p.manifest.Videos
+		input.Audios = p.manifest.Audios
+		if p.manifest.FirstFrame != nil {
+			input.FirstFrame, err = item(*p.manifest.FirstFrame)
+			if err != nil {
+				return VideoRelayRequest{}, err
+			}
+		}
+		if p.manifest.LastFrame != nil {
+			input.LastFrame, err = item(*p.manifest.LastFrame)
+			if err != nil {
+				return VideoRelayRequest{}, err
+			}
+		}
+		if next != len(values) {
+			return VideoRelayRequest{}, errInvalidVideoRelayManifest
+		}
+	}
+	verification := input
+	// Historical v1 admitted before image-index validation; do not apply the
+	// newly introduced prompt rule retroactively to already accepted orders.
+	if p.manifest == nil {
+		verification.Prompt = ""
+	}
+	summary, failure := SummarizeVideoRelayReferences(verification)
+	if failure != nil || summary != p.Summary {
+		return VideoRelayRequest{}, errInvalidVideoRelayManifest
+	}
+	input.References = summary
+	return input, nil
 }
 
 func videoRelayBindOnly(ctx context.Context, capability OpenAIEndpointCapability) bool {

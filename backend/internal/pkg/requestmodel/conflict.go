@@ -65,29 +65,42 @@ func LooksLikeJSON(body []byte) bool {
 // 本身拒绝这种深度），其后的同层成员仍继续检查。扫描在首个顶层值结束时停止，
 // 与 gjson 读取的范围一致（其后的内容 encoding/json 会拒绝）。
 func ConflictingField(contentType string, body []byte) (string, bool) {
+	field, conflict, _ := ConflictingFieldWithMemory(contentType, body, nil)
+	return field, conflict
+}
+
+// ConflictingFieldWithMemory uses the same scanner with optional allocation
+// accounting for large video input; exhausted quota terminates the scan.
+func ConflictingFieldWithMemory(contentType string, body []byte, reserve func(int64) error) (string, bool, error) {
 	// 两种解读都要检查：JSON handler 不看请求头，按 JSON 读首个值；multipart
 	// handler 按 boundary 解析，并跳过首个 boundary 之前的前导内容（RFC 2046
 	// preamble），前导内容可以是任意 JSON。
 	looksJSON := LooksLikeJSON(TrimUTF8BOM(body))
 	if looksJSON {
-		if field, conflict := scanDuplicateMember(TrimUTF8BOM(body)); conflict {
-			return field, true
+		field, conflict, err := scanDuplicateMemberWithMemory(TrimUTF8BOM(body), reserve)
+		if err != nil || conflict {
+			return field, conflict, err
 		}
 	}
 	if !isMultipartContentType(contentType) {
-		return "", false
+		return "", false, nil
+	}
+	if reserve != nil {
+		if err := reserve(4*int64(len(body)) + 64*1024); err != nil {
+			return "", false, err
+		}
 	}
 	field, conflict, parts := multipartConflictingField(contentType, body)
 	if conflict {
-		return field, true
+		return field, true, nil
 	}
 	if looksJSON && parts > 0 {
 		// 同一请求体既是 JSON 又含 multipart 字段：合成路由、白名单、JSON 与
 		// multipart handler 会各取一种解读（例如前导 JSON 的 model 与表单的
 		// model），整体视为歧义。
-		return "Content-Type", true
+		return "Content-Type", true, nil
 	}
-	return "", false
+	return "", false, nil
 }
 
 // maxConflictDepth 与 encoding/json 的嵌套上限一致。
@@ -113,16 +126,41 @@ type scanFrame struct {
 }
 
 type duplicateScanner struct {
-	body   []byte
-	stack  []scanFrame
-	hashes []uint64
-	hash   maphash.Hash
-	runes  []byte
-	names  []byte
+	body    []byte
+	stack   []scanFrame
+	hashes  []uint64
+	hash    maphash.Hash
+	runes   []byte
+	names   []byte
+	reserve func(int64) error
+	err     error
+}
+
+func (s *duplicateScanner) charge(n int64) bool {
+	if s.err != nil {
+		return false
+	}
+	if s.reserve != nil {
+		s.err = s.reserve(n)
+	}
+	return s.err == nil
+}
+func (s *duplicateScanner) ensureName(buf []byte, n int) []byte {
+	if s.reserve == nil || n <= cap(buf) {
+		return buf
+	}
+	if !s.charge(int64(n)) {
+		return nil
+	}
+	return make([]byte, 0, n)
 }
 
 func scanDuplicateMember(body []byte) (string, bool) {
-	s := duplicateScanner{body: body}
+	field, conflict, _ := scanDuplicateMemberWithMemory(body, nil)
+	return field, conflict
+}
+func scanDuplicateMemberWithMemory(body []byte, reserve func(int64) error) (string, bool, error) {
+	s := duplicateScanner{body: body, reserve: reserve}
 	s.hash.SetSeed(conflictHashSeed)
 	overflow := 0 // 超过 maxConflictDepth 后未闭合的括号数
 	for i := 0; i < len(body); {
@@ -143,7 +181,7 @@ func scanDuplicateMember(body []byte) (string, bool) {
 				}
 				s.stack = s.stack[:n-1]
 				if n == 1 {
-					return "", false
+					return "", false, nil
 				}
 			}
 			i++
@@ -163,15 +201,22 @@ func scanDuplicateMember(body []byte) (string, bool) {
 				top.wantKey = false
 				top.keyStart, top.keyEnd, top.keyEscaped = i+1, end, escaped
 				if s.repeated(top) {
-					return s.path(), true
+					path := s.path()
+					if s.err != nil {
+						return "", false, s.err
+					}
+					return path, true, nil
 				}
 			}
 			i = end + 1
 		default:
 			i++
 		}
+		if s.err != nil {
+			return "", false, s.err
+		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 func (s *duplicateScanner) push(object bool) {
@@ -180,9 +225,22 @@ func (s *duplicateScanner) push(object bool) {
 		parent := &s.stack[n-1]
 		fold = parent.fold
 		if fold && parent.object {
+			s.names = s.ensureName(s.names, 3*(parent.keyEnd-parent.keyStart))
+			if s.err != nil {
+				return
+			}
 			s.names = appendMemberName(s.names[:0], s.body[parent.keyStart:parent.keyEnd], parent.keyEscaped, false)
 			fold = !isFreeformMember(s.names, n > 1)
 		}
+	}
+	if s.reserve != nil && len(s.stack) == cap(s.stack) {
+		next := max(4, 2*cap(s.stack))
+		if !s.charge(int64(next) * 128) {
+			return
+		}
+		grown := make([]scanFrame, len(s.stack), next)
+		copy(grown, s.stack)
+		s.stack = grown
 	}
 	s.stack = append(s.stack, scanFrame{object: object, fold: fold, wantKey: object, hashStart: len(s.hashes)})
 }
@@ -190,6 +248,10 @@ func (s *duplicateScanner) push(object bool) {
 // repeated 登记 top 的当前成员名，返回它是否与本对象中更早的成员重名。
 func (s *duplicateScanner) repeated(top *scanFrame) bool {
 	s.hash.Reset()
+	s.runes = s.ensureName(s.runes, 3*(top.keyEnd-top.keyStart))
+	if s.err != nil {
+		return false
+	}
 	s.runes = appendMemberName(s.runes[:0], s.body[top.keyStart:top.keyEnd], top.keyEscaped, top.fold)
 	_, _ = s.hash.Write(s.runes)
 	sum := s.hash.Sum64()
@@ -197,6 +259,9 @@ func (s *duplicateScanner) repeated(top *scanFrame) bool {
 	if top.seen != nil {
 		if _, dup := top.seen[sum]; dup {
 			return true
+		}
+		if !s.charge(64) {
+			return false
 		}
 		top.seen[sum] = struct{}{}
 		return false
@@ -206,9 +271,21 @@ func (s *duplicateScanner) repeated(top *scanFrame) bool {
 			return true
 		}
 	}
+	if s.reserve != nil && len(s.hashes) == cap(s.hashes) {
+		next := max(4, 2*cap(s.hashes))
+		if !s.charge(int64(next) * 8) {
+			return false
+		}
+		grown := make([]uint64, len(s.hashes), next)
+		copy(grown, s.hashes)
+		s.hashes = grown
+	}
 	s.hashes = append(s.hashes, sum)
 	if len(s.hashes)-top.hashStart > conflictLinearScanLimit {
 		// 子对象的哈希总在其闭合时截掉，本对象的哈希在切片末尾连续。
+		if !s.charge(64 * 4 * conflictLinearScanLimit) {
+			return false
+		}
 		top.seen = make(map[uint64]struct{}, 4*conflictLinearScanLimit)
 		for _, seen := range s.hashes[top.hashStart:] {
 			top.seen[seen] = struct{}{}
@@ -221,6 +298,20 @@ func (s *duplicateScanner) repeated(top *scanFrame) bool {
 // path 把当前栈拼成 a.b[0].c；结果是新分配的字符串，不引用请求体。
 func (s *duplicateScanner) path() string {
 	var out []byte
+	if s.reserve != nil {
+		size := 0
+		for _, frame := range s.stack {
+			if frame.object {
+				size += 3*(frame.keyEnd-frame.keyStart) + 1
+			} else {
+				size += 24
+			}
+		}
+		if !s.charge(2 * int64(size)) {
+			return ""
+		}
+		out = make([]byte, 0, size)
+	}
 	for _, frame := range s.stack {
 		if !frame.object {
 			out = append(out, '[')

@@ -28,6 +28,7 @@ export interface VideoRelayQuoteGroup {
 }
 
 export interface VideoRelayPriceWarning {
+  has_reference_video?: boolean
   account_id?: number
   account_name?: string
   group_id?: number

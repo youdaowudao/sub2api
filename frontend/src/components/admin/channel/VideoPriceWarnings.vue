@@ -22,6 +22,7 @@ const {t}=useI18n()
         <span v-if="w.min_seconds">{{ w.min_seconds }}<span v-if="w.max_seconds!==w.min_seconds">–{{ w.max_seconds }}</span>s</span>
       </p>
       <p>{{ t('admin.videoRelay.'+w.reason) }} <span v-if="(w.count??1)>1">({{ w.count }})</span></p>
+      <p v-if="w.has_reference_video !== undefined" class="text-xs">{{ t(w.has_reference_video ? 'admin.videoRelay.referenceVideo' : 'admin.videoRelay.noReferenceVideo') }}</p>
       <ul v-if="w.missing_reasons" class="list-disc pl-5 text-xs">
         <li v-for="(count, reason) in w.missing_reasons" :key="reason">{{ t('admin.videoRelay.'+reason) }} ({{ count }})</li>
       </ul>

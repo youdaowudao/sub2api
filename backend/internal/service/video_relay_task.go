@@ -36,6 +36,7 @@ var (
 	ErrVideoRelayNoSend             = errors.New("task is no longer eligible to submit a video")
 	ErrVideoRelayLeaseLost          = errors.New("video tracking lease is no longer current")
 	ErrVideoRelayQueueUnavailable   = errors.New("video queue cannot accept another order")
+	ErrVideoRelayInlineCapacity     = errors.New("video inline queue capacity temporarily unavailable")
 	ErrVideoRelayReserveUncertain   = errors.New("video acceptance commit is uncertain")
 	ErrVideoRelayGrantUncertain     = errors.New("video send authorization commit is uncertain")
 	ErrVideoRelayQueueSourceChanged = errors.New("video queue source changed during authorization")
@@ -97,9 +98,11 @@ type VideoRelayTask struct {
 	TrackingSourceRemoval string
 
 	// Transient admission/claim data; never part of a regular task projection.
-	QueuedPayload  []byte `json:"-"`
-	QueueUserLimit int    `json:"-"`
-	QueuePending   bool   `json:"-"`
+	QueuedPayload       []byte `json:"-"`
+	QueuedInlinePayload string `json:"-"` // Only present at admission, never returned from a queue claim.
+	QueuedInlineLength  int64  `json:"-"` // Actual database byte length, only present on a claim.
+	QueueUserLimit      int    `json:"-"`
+	QueuePending        bool   `json:"-"`
 }
 
 const VideoRelayConfirmationWindow = 30 * time.Minute

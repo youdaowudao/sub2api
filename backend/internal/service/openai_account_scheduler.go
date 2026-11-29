@@ -1458,6 +1458,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			}
 		}
 		if !account.IsSchedulable() {
+			if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+				videoRelayRecordUnavailableCandidate(ctx, account, req.RequiredCapability, req.RequestedModel)
+			}
 			filterStats.exclude("not_schedulable")
 			continue
 		}
@@ -1466,6 +1469,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			continue
 		}
 		if s.service.isOpenAIAccountRequestRuntimeBlocked(account, req.RequestedModel) {
+			if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+				videoRelayRecordUnavailableCandidate(ctx, account, req.RequiredCapability, req.RequestedModel)
+			}
 			filterStats.exclude("runtime_blocked")
 			continue
 		}
@@ -1478,6 +1484,11 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			continue
 		}
 		if compatible, reason := s.isAccountRequestCompatibleReason(ctx, account, req); !compatible {
+			if reason != "video_price_missing" && reason != "video_specs_mismatch" && reason != "video_reference_mismatch" {
+				if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+					videoRelayRecordUnavailableCandidate(ctx, account, req.RequiredCapability, req.RequestedModel)
+				}
+			}
 			filterStats.exclude(reason)
 			continue
 		}
@@ -1790,7 +1801,7 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	}
 	if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
 		defer func() {
-			if !compatible && reason != "video_price_missing" {
+			if !compatible && reason != "video_price_missing" && reason != "video_reference_mismatch" {
 				videoRelayForgetCandidate(ctx, account.ID, false)
 			}
 		}()

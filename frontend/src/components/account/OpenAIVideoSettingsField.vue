@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import VideoRelayAdvancedSettings from './VideoRelayAdvancedSettings.vue'
+import VideoRelayReferenceSettings from './VideoRelayReferenceSettings.vue'
 import VideoRelayOverrideEditor from './VideoRelayOverrideEditor.vue'
 import VideoRelayQuoteRows from './VideoRelayQuoteRows.vue'
 import VideoRelayBulkEditor from './VideoRelayBulkEditor.vue'
@@ -115,6 +116,13 @@ const secondsFields = [
       </label>
     </div>
     <template v-if="advanced">
+      <label class="block text-sm">{{ t('admin.videoRelay.referenceFormat') }}
+        <select :value="settings.reference_format ?? 'arrays'" class="input mt-1" data-testid="video-reference-format" @change="settings.reference_format = ($event.target as HTMLSelectElement).value as 'arrays' | 'frame_and_references'">
+          <option value="arrays">{{ t('admin.videoRelay.referenceArrays') }}</option>
+          <option value="frame_and_references">{{ t('admin.videoRelay.referenceFrames') }}</option>
+        </select>
+      </label>
+      <VideoRelayReferenceSettings :model-value="settings" />
       <VideoRelayAdvancedSettings :model-value="settings" />
       <VideoRelayQuoteRows :groups="quoteGroups" :mappings="mappings"  :allowed-models="allowedModels" :unrestricted-models="unrestrictedModels" :models-by-seconds="settings.models_by_seconds" :excluded-bases="Object.keys(settings.model_overrides??{})" />
       <section class="space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600">

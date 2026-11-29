@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import VideoRelayAdvancedSettings from './VideoRelayAdvancedSettings.vue'
+import VideoRelayReferenceSettings from './VideoRelayReferenceSettings.vue'
 import { normalizeVideoResolution, OPENAI_VIDEO_MAX_SECONDS, type VideoRelayModelOverride, type VideoRelaySpecFields } from './openAIVideoSettings'
 
 const row = defineModel<VideoRelayModelOverride>({required:true})
@@ -43,6 +44,7 @@ function toggleSeconds(key: typeof seconds[number],event:Event) {
         <span v-else class="block text-gray-500">{{ t('admin.videoRelay.inherit') }}: {{ defaults[key] }}</span>
       </label>
     </div>
+    <VideoRelayReferenceSettings :model-value="row" :defaults="defaults" />
     <VideoRelayAdvancedSettings :model-value="row" :defaults="defaults" />
   </div>
 </template>

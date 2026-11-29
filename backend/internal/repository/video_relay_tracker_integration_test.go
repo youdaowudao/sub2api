@@ -140,6 +140,15 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 	var oldPayloads int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM video_relay_tasks WHERE queued_payload IS NOT NULL`).Scan(&oldPayloads))
 	require.Zero(t, oldPayloads, "migration never creates a pending send from old records")
+	var inlineDataType, inlineStorage string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT is_nullable,data_type,column_default FROM information_schema.columns WHERE table_schema='public' AND table_name='video_relay_tasks' AND column_name='queued_inline_payload'`).Scan(&nullable, &inlineDataType, &defaultValue))
+	require.Equal(t, "YES", nullable)
+	require.Equal(t, "text", inlineDataType)
+	require.Nil(t, defaultValue)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT attstorage::text FROM pg_attribute WHERE attrelid='video_relay_tasks'::regclass AND attname='queued_inline_payload'`).Scan(&inlineStorage))
+	require.Equal(t, "e", inlineStorage, "already encoded inline values use EXTERNAL storage")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM video_relay_tasks WHERE queued_inline_payload IS NOT NULL`).Scan(&oldPayloads))
+	require.Zero(t, oldPayloads, "migration leaves historical rows without inline materials")
 	require.NoError(t, ApplyMigrations(ctx, db))
 	checkHistory()
 

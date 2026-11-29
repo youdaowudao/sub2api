@@ -22,7 +22,7 @@ function quote() { return { id: group.id, name:group.name, platform:group.platfo
 let account = { id: 21, name: 'Video provider account', platform: 'openai', type: 'apikey', status: 'active', schedulable: true, priority: 1, concurrency: 1, current_concurrency: 0, rate_multiplier: 1, credentials_status: { has_api_key: true }, group_ids: [11], extra: {}, proxy_id: null, created_at: time, updated_at: time,
   credentials: { base_url:'https://provider.example.invalid', openai_capabilities:['videos'], model_mapping:{'video-public':'provider-video','video-public-alt':'provider-video-alt'}, openai_videos:{resolutions:['1440p'],min_seconds:5,max_seconds:10,default_seconds:5,allowed_seconds:[5,10],cost_rules:[rule(0.60)],model_overrides:{'provider-video':{cost_rules:[rule(0.60)],models_by_seconds:{'10':'provider-video-10'},expected_minutes:2,longest_observed_minutes:5,timing_note:'Fixture sample'}}} } }
 function accountDetail() {return {...account, groups:[group], video_pricing_comparison:[quote()]}}
-const warning = {account_id:21,account_name:account.name,group_id:11,group_name:group.name,model:'video-public',resolution:'1440p',min_seconds:5,max_seconds:5,selling_amount:0.7,cost_amount:0.6,selling_unit:'per_item',cost_unit:'per_item',reason:'below_threshold'}
+const warning = {account_id:21,account_name:account.name,group_id:11,group_name:group.name,model:'video-public',resolution:'1440p',min_seconds:5,max_seconds:5,selling_amount:0.7,cost_amount:0.6,selling_unit:'per_item',cost_unit:'per_item',has_reference_video:false,reason:'below_threshold'}
 const task = {task_id:'video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',user_id:2,user_email:'buyer@example.invalid',user_name:'Buyer',group_id:11,group_name:group.name,account_id:21,account_name:account.name,account_deleted:false,model:'video-public',upstream_model:'provider-video',seconds:5,resolution:'1440p',hold_amount:0.7,status:'completed',billing_state:'charged',upstream_task_id:'fixture-task',failure_reason:'',risk:false,created_at:time,settled_at:time}
 const retentionEnd=Date.parse(time)/1000+168*3600
 const storageLegacy={storage_state:null,storage_due_at:null,storage_size:null,storage_attempts:0,storage_error:null,storage_versioned:false,storage_expired:false,retention_expires_at:null}
@@ -424,6 +424,29 @@ try {
   await pointerClick(bulkTest('video-relay-bulk-cancel'))
   console.log('PASS video bulk and cost: original form selection, paste preview/cancel/apply, one cost request, cost-only application, original save and fixture readback; 1440/320/256 layouts')
 
+
+  // B9: actual full-account controls, saved format and independent inherited
+  // blocks. No new HTTP route; submit via the original account form.
+  const refSelector='[data-testid="video-reference-limits"]'
+  await until(()=>evaluate('document.querySelectorAll('+JSON.stringify(refSelector)+').length>=2'),'reference settings missing')
+  await setInput('[data-testid="video-reference-format"]','frame_and_references')
+  const defaultRef=refSelector
+  await click(defaultRef+' [data-testid="video-reference-custom"]')
+  await checkBulkLayout(defaultRef)
+  // The first model override follows the default block in the existing form.
+  await evaluate(`(()=>{const el=document.querySelectorAll('[data-testid="video-reference-limits"]')[1]?.querySelector('[data-testid="video-reference-custom"]');if(!el)throw new Error('missing override');el.click()})()`)
+  await evaluate(`(()=>{const root=document.querySelectorAll('[data-testid="video-reference-limits"]')[1];const count=root.querySelector('[data-testid="video-reference-max_images"]');count.value='0';count.dispatchEvent(new Event('input',{bubbles:true}));root.querySelector('[data-testid="video-reference-allow_first_frame"]').click()})()`)
+  await pointerClick('button[form="edit-account-form"][type="submit"]')
+  await until(()=>changes.filter(x=>x.kind==='account').length===3,'reference settings save missing')
+  const refSaved=changes.filter(x=>x.kind==='account').at(-1).input.credentials.openai_videos
+  assert(refSaved.reference_format==='frame_and_references'&&refSaved.reference_limits.max_images===1,'default format and limits saved')
+  assert(Object.values(refSaved.model_overrides).some(row=>row.reference_limits?.max_images===0&&row.reference_limits?.allow_first_frame),'independent first-frame override saved')
+  await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'reference settings editor did not close')
+  await pointerClick('[data-testid="account-edit"]')
+  await until(()=>evaluate('document.querySelector("[data-testid=video-reference-format]")?.value==="frame_and_references"'),'reference format not read back')
+  assert(await evaluate('!![...document.querySelectorAll("[data-testid=video-reference-allow_first_frame]")].find(x=>x.checked)'),'frame override not read back')
+  await checkBulkLayout(defaultRef)
+  console.log('PASS video references: account format, inherited and explicit frame-only material block, original save/readback, 1440/320/256 layouts')
   await navigate('/admin/groups','[data-testid="group-edit"]')
   await click('[data-testid="group-edit"]')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="pricing-entry-toggle"]\')'),'group pricing editor missing')
@@ -431,10 +454,14 @@ try {
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-rules"]\')'),'group rules missing')
   await matrix('group rules','[data-testid="video-price-rules"]')
   await setInput('[data-testid="video-price-rules"] input[step="any"]','0.9')
+  await click('[data-testid="add-video-rule"]')
+  await evaluate(`(()=>{const root=document.querySelector('[data-testid="video-price-rules"]');const prices=root.querySelectorAll('input[step="any"]');const price=prices[prices.length-1];price.value='1.2';price.dispatchEvent(new Event('input',{bubbles:true}));const conditions=root.querySelectorAll('input[type="checkbox"]');conditions[conditions.length-1].click()})()`)
+
   await click('button[form="edit-group-form"][type="submit"]')
   await until(()=>changes.some(x=>x.kind==='group'),'group save did not reach fixture')
   const savedGroup=changes.find(x=>x.kind==='group').input.model_pricing[0]
   assert(savedGroup.video_rules[0].price===0.9&&savedGroup.per_request_price===null&&savedGroup.intervals.length===0,'group rule save preserved exclusive mode')
+  assert(savedGroup.video_rules.some(r=>r.has_reference_video===true&&r.price===1.2),'independent reference-video price saved')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-warnings"]\')'),'group parent warning missing')
   await click('[data-testid="group-edit"]')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="pricing-entry-toggle"]\')'),'group reopen missing')
@@ -506,7 +533,11 @@ try {
   await checkBulkLayout(bulkTest('video-relay-cost-import'))
   await pointerClick(bulkTest('video-relay-cost-cancel'))
   assert(pricingPreviews.length===1,'locale or panel opening must not fetch costs')
+  await until(()=>rowText(refSelector,'参考素材限制'),'Chinese reference limits missing')
+  assert(await rowText(refSelector,'参考图最多张数'),'Chinese reference controls missing')
+  await checkBulkLayout(refSelector)
   console.log('PASS video bulk and cost Chinese controls and 1440/320/256 layouts')
+  console.log('PASS Chinese reference configuration and 1440/320/256 layouts')
 
 
   // The existing task table checks above also cover the managed states in

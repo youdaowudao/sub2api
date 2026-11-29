@@ -237,7 +237,7 @@ func (t *VideoRelayTracker) trackKnown(work, upstream, cleanup context.Context, 
 			return
 		case VideoRelayStatusFailed:
 			t.settle(work, cleanup, claim, claim, VideoRelaySettlement{
-				FailureReason: VideoRelayUpstreamFailed, ErrorMessage: VideoRelayFailureMessage(VideoRelayUpstreamFailed),
+				FailureReason: VideoRelayUpstreamFailed, ErrorMessage: videoRelayConfirmedFailure(reply.FailureDetail, VideoRelayUpstreamFailed),
 			})
 			return
 		}

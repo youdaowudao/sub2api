@@ -58,7 +58,7 @@ func (r *handlerQueueStore) AcquireQueueSend(_ context.Context, claim *service.V
 	return &marked, nil
 }
 
-func TestVideoRelayAcceptedBodyMatchesAuditAndRealSender(t *testing.T) {
+func TestVideoRelayAcceptedBodyPreservesReferenceAndAuditsPromptOnly(t *testing.T) {
 	for _, fields := range []string{`,"images":["https://fixture.test/reference.png"]`, `,"input_reference":"HTTPS://fixture.test/reference.png"`} {
 		t.Run(fields, func(t *testing.T) {
 			posts := make(chan map[string]any, 2)
@@ -123,13 +123,9 @@ func TestVideoRelayAcceptedBodyMatchesAuditAndRealSender(t *testing.T) {
 			require.Nil(t, repo.task.SentAt)
 			require.Equal(t, service.VideoRelayHeld, repo.task.BillingState)
 			require.Len(t, audit.requests, 1)
-			var auditBody struct {
-				Images []struct {
-					URL string `json:"image_url"`
-				} `json:"images"`
-			}
+			var auditBody map[string]any
 			require.NoError(t, json.Unmarshal(audit.requests[0].Body, &auditBody))
-			require.Len(t, auditBody.Images, 1)
+			require.Equal(t, map[string]any{"prompt": "Waves"}, auditBody)
 			claim, err := repo.ClaimQueue(context.Background())
 			require.NoError(t, err)
 			require.NotNil(t, claim)
@@ -169,7 +165,7 @@ func TestVideoRelayAcceptedBodyMatchesAuditAndRealSender(t *testing.T) {
 				t.Fatal("sender did not finish")
 			}
 			require.Empty(t, posts, "one authorization must make exactly one POST")
-			require.Equal(t, []any{auditBody.Images[0].URL}, payload["images"])
+			require.Equal(t, []any{"https://fixture.test/reference.png"}, payload["images"])
 			require.Equal(t, "mapped-video", payload["model"])
 			require.Equal(t, "30", payload["seconds"])
 			require.Equal(t, "480p", payload["resolution"])

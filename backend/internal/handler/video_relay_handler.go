@@ -57,8 +57,17 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 	if err != nil {
 		if !handleRequestBodyReadError(c, reqLog, err) {
 			status, message := requestBodyReadFailure(reqLog, c.Request, err)
+			if limit := pkghttputil.VideoRelayBodyLimit(c.Request.Context()); limit > 0 && status == http.StatusRequestEntityTooLarge {
+				message = pkghttputil.VideoRelayBodySizeMessage(limit)
+			}
 			gateway.errorResponse(c, status, "invalid_request_error", message)
 		}
+		return
+	}
+	parseScope, releaseParse := pkghttputil.WithRequestBodyMemoryScope(c.Request.Context())
+	defer releaseParse()
+	if err := pkghttputil.ReserveRequestBodyMemory(parseScope, 4*int64(len(body))+64*1024); err != nil {
+		middleware2.RejectRequestBodyMemoryOverload(c, err)
 		return
 	}
 	input, inputError := service.ParseVideoRelayRequest(c.GetHeader("Content-Type"), body)
@@ -81,6 +90,14 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 		return
 	}
 	c.Request = c.Request.WithContext(prepared)
+	// The durable manifest owns the only retained inline representation.
+	// Selection and moderation require only the small verified summary/text.
+	input.Images = nil
+	input.Videos = nil
+	input.Audios = nil
+	input.FirstFrame = ""
+	input.LastFrame = ""
+	releaseParse()
 	decision := gateway.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIImages, input.Model, input.ModerationBody())
 	if decision != nil && !decision.AllowNextStage {
 		gateway.openAISecurityAuditError(c, decision)
@@ -128,7 +145,14 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 		h.writeError(c, failure)
 		return
 	}
-	writeVideoRelayTask(c, task)
+	result := videoRelayTaskObject(task)
+	warnings := []gin.H{}
+	if input.References.InlineCount > 0 {
+		warnings = append(warnings, gin.H{"code": "prefer_image_urls", "message": "Consider image URLs for faster and more stable submissions. 建议下次改用图片链接，提交更快、更稳定。"})
+	}
+	warnings = append(warnings, gin.H{"code": "generation_may_take_time", "message": "Generation time depends on the model and upstream queue. It usually takes minutes and may sometimes take longer. 生成时间取决于模型和上游排队，通常几分钟，繁忙时可能几十分钟。"})
+	result["warnings"] = warnings
+	c.JSON(http.StatusOK, result)
 }
 
 func (h *VideoRelayHandler) Lookup(c *gin.Context) {
@@ -198,6 +222,9 @@ func writeVideoRelayDownload(c *gin.Context, download *service.VideoRelayDownloa
 
 func (h *VideoRelayHandler) writeError(c *gin.Context, failure *service.VideoRelayError) {
 	status, code := failure.Status, failure.Code
+	if failure.Message == pkghttputil.VideoRelayBodyBusyMessage {
+		c.Header("Retry-After", "1")
+	}
 	if failure.UpstreamStatus != 0 {
 		status, code, _ = h.gateway.mapUpstreamError(failure.UpstreamStatus)
 	}

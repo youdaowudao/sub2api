@@ -91,12 +91,12 @@ const rows=computed(()=>props.groups.map(g=>{
         <template v-else-if="item.card.video_rules?.length">
           <p v-for="(rule,i) in item.card.video_rules" :key="i">
             {{ rule.resolution || t('common.all') }} · {{ rule.min_seconds }}–{{ rule.max_seconds }}s · {{ rule.price ?? '—' }} / {{ t('admin.videoRelay.'+rule.unit) }}
-            <span v-if="rule.has_reference_video">· {{ t('admin.videoRelay.referenceVideo') }}</span>
+            <span>· {{ t(rule.has_reference_video ? 'admin.videoRelay.referenceVideo' : 'admin.videoRelay.noReferenceVideo') }}</span>
           </p>
         </template>
         <template v-else>
-          <p v-for="(tier,i) in item.card.intervals" :key="i">{{ tier.tier_label || t('common.all') }} · {{ tier.per_request_price ?? '—' }} / {{ t('admin.videoRelay.per_second') }}</p>
-          <p>{{ t('admin.videoRelay.defaultPrice') }}: {{ item.card.per_request_price ?? '—' }} / {{ t('admin.videoRelay.per_second') }}</p>
+          <p v-for="(tier,i) in item.card.intervals" :key="i">{{ tier.tier_label || t('common.all') }} · {{ tier.per_request_price ?? '—' }} / {{ t('admin.videoRelay.per_second') }} · {{ t('admin.videoRelay.noReferenceVideo') }}</p>
+          <p>{{ t('admin.videoRelay.defaultPrice') }}: {{ item.card.per_request_price ?? '—' }} / {{ t('admin.videoRelay.per_second') }} · {{ t('admin.videoRelay.noReferenceVideo') }}</p>
         </template>
         <p>{{ t('admin.videoRelay.multiplier') }}: {{ row.group.video_rate_independent ? row.group.video_rate_multiplier : row.group.rate_multiplier }}</p>
       </div>

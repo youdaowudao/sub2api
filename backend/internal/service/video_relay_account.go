@@ -15,16 +15,23 @@ import (
 const OpenAIVideoRelayCredentialsKey = "openai_videos"
 
 type OpenAIVideoRelaySettings struct {
-	Resolutions     []string          `json:"resolutions"`
-	MinSeconds      int               `json:"min_seconds"`
-	MaxSeconds      int               `json:"max_seconds"`
-	DefaultSeconds  int               `json:"default_seconds"`
-	AllowedSeconds  []int             `json:"allowed_seconds,omitempty"`
-	ModelsBySeconds map[string]string `json:"models_by_seconds,omitempty"`
+	Resolutions     []string                   `json:"resolutions"`
+	MinSeconds      int                        `json:"min_seconds"`
+	MaxSeconds      int                        `json:"max_seconds"`
+	DefaultSeconds  int                        `json:"default_seconds"`
+	AllowedSeconds  []int                      `json:"allowed_seconds,omitempty"`
+	ModelsBySeconds map[string]string          `json:"models_by_seconds,omitempty"`
+	ReferenceFormat string                     `json:"reference_format,omitempty"`
+	ReferenceLimits *VideoRelayReferenceLimits `json:"reference_limits,omitempty"`
 }
 
 var videoRelaySpecKeys = []string{"resolutions", "min_seconds", "max_seconds", "default_seconds", "allowed_seconds", "models_by_seconds"}
 var videoRelayMetadataKeys = []string{"cost_rules", "expected_minutes", "longest_observed_minutes", "timing_note"}
+
+// Keep both lists above unchanged: B8 public pricing preview accepts only
+// the historical output, price and observational timing draft fields.
+// Material capability is present in the account/candidate projection only.
+var videoRelayLocalSpecKeys = append(slices.Clone(videoRelaySpecKeys), "reference_limits")
 
 func (a *Account) IsOpenAIVideoRelayDedicated() bool {
 	if a == nil {
@@ -47,6 +54,12 @@ func videoRelayObject(raw any) (map[string]any, bool) {
 		}
 		if v.ModelsBySeconds != nil {
 			m["models_by_seconds"] = v.ModelsBySeconds
+		}
+		if v.ReferenceFormat != "" {
+			m["reference_format"] = v.ReferenceFormat
+		}
+		if v.ReferenceLimits != nil {
+			m["reference_limits"] = v.ReferenceLimits
 		}
 		return m, true
 	case map[string]map[string]any:
@@ -108,8 +121,16 @@ func (a *Account) VideoRelaySettingsForModel(model string) (OpenAIVideoRelaySett
 	if !ok {
 		return OpenAIVideoRelaySettings{}, false
 	}
-	settings, err := parseVideoRelaySpec(pickVideoRelaySettings(raw, override, videoRelaySpecKeys))
+	settings, err := parseVideoRelaySpec(effectiveVideoRelaySpec(raw, override))
 	return settings, err == nil
+}
+
+func effectiveVideoRelaySpec(defaults, override map[string]any) map[string]any {
+	effective := pickVideoRelaySettings(defaults, override, videoRelayLocalSpecKeys)
+	if value, exists := defaults["reference_format"]; exists {
+		effective["reference_format"] = value
+	}
+	return effective
 }
 
 func parseVideoRelaySpec(raw map[string]any) (OpenAIVideoRelaySettings, error) {
@@ -131,6 +152,19 @@ func parseVideoRelaySpec(raw map[string]any) (OpenAIVideoRelaySettings, error) {
 	}
 	result.MinSeconds, result.MaxSeconds, result.AllowedSeconds = duration.MinSeconds, duration.MaxSeconds, duration.AllowedSeconds
 	result.ModelsBySeconds, err = NormalizeVideoRelayModelsBySeconds(result.ModelsBySeconds, duration)
+	if err != nil {
+		return result, err
+	}
+	if format, present := raw["reference_format"]; present {
+		v, ok := format.(string)
+		if !ok || v != VideoRelayReferenceArrays && v != VideoRelayReferenceFrames {
+			return result, fmt.Errorf("reference_format must be arrays or frame_and_references")
+		}
+		result.ReferenceFormat = v
+	}
+	if limits, present := raw["reference_limits"]; present {
+		result.ReferenceLimits, err = normalizeVideoRelayReferenceLimits(limits, result)
+	}
 	return result, err
 }
 
@@ -153,12 +187,12 @@ func (config OpenAIVideoRelaySettings) resolve(request VideoRelayRequest) (secon
 // EstimateVideoRelayAccountCost is called only after accepting a route.
 // The scheduler's selected account is hydrated with full credentials by its
 // existing path. Never use a trimmed candidate projection to calculate a cost.
-func (a *Account) EstimateVideoRelayAccountCost(base string, resolution string, seconds int) (*float64, error) {
+func (a *Account) EstimateVideoRelayAccountCost(base string, resolution string, seconds int, reference ...bool) (*float64, error) {
 	rules, err := a.videoRelayCostRules(base)
 	if err != nil {
 		return nil, err
 	}
-	return EstimateVideoRelayCost(rules, resolution, seconds, false)
+	return EstimateVideoRelayCost(rules, resolution, seconds, len(reference) > 0 && reference[0])
 }
 
 func decodeVideoRelayCostRules(value any) ([]VideoRelayPriceRule, error) {
@@ -186,12 +220,12 @@ func VideoRelaySchedulerProjection(raw any) any {
 	if !ok {
 		return raw
 	}
-	result := pickVideoRelaySettings(defaults, nil, videoRelaySpecKeys)
+	result := effectiveVideoRelaySpec(defaults, nil)
 	if overrides, ok := videoRelayObject(defaults["model_overrides"]); ok {
 		rows := make(map[string]any)
 		for name, value := range overrides {
 			if row, ok := videoRelayObject(value); ok {
-				spec := pickVideoRelaySettings(row, nil, videoRelaySpecKeys)
+				spec := pickVideoRelaySettings(row, nil, videoRelayLocalSpecKeys)
 				if len(spec) != 0 {
 					rows[name] = spec
 				}
@@ -234,8 +268,23 @@ func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error
 	if err := validateVideoRelayRawRow(row); err != nil {
 		return nil, err
 	}
-	effective := pickVideoRelaySettings(defaults, row, videoRelaySpecKeys)
-	for _, key := range videoRelaySpecKeys {
+	for key := range row {
+		if key == "reference_format" && defaults != nil {
+			return nil, fmt.Errorf("reference_format is an account-level setting, not a model override")
+		}
+		if slices.Contains(videoRelayLocalSpecKeys, key) || slices.Contains(videoRelayMetadataKeys, key) ||
+			key == "reference_upstream_limits" || defaults == nil && (key == "reference_format" || key == "model_overrides") {
+			continue
+		}
+		return nil, fmt.Errorf("unsupported video setting %q", key)
+	}
+	var effective map[string]any
+	if defaults == nil {
+		effective = effectiveVideoRelaySpec(row, nil)
+	} else {
+		effective = effectiveVideoRelaySpec(defaults, row)
+	}
+	for _, key := range videoRelayLocalSpecKeys {
 		if value, exists := row[key]; exists && value == nil {
 			return nil, fmt.Errorf("%s cannot be null", key)
 		}
@@ -258,6 +307,19 @@ func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error
 		} else if _, ok := row[key]; ok {
 			out[key] = value
 		}
+	}
+	if value, exists := row["reference_format"]; exists {
+		out["reference_format"] = value
+	}
+	if _, exists := row["reference_limits"]; exists {
+		out["reference_limits"] = spec.ReferenceLimits
+	}
+	if value, exists := row["reference_upstream_limits"]; exists {
+		limits, err := normalizeVideoRelayReferenceUpstreamLimits(value)
+		if err != nil {
+			return nil, err
+		}
+		out["reference_upstream_limits"] = limits
 	}
 	// Default boundaries are canonical; an override stores only explicitly
 	// supplied fields, preserving inheritance and explicit empty collections.
@@ -378,7 +440,7 @@ func HasVideoRelayAdminExtensions(credentials map[string]any) bool {
 	if !ok {
 		return false
 	}
-	for _, key := range []string{"allowed_seconds", "models_by_seconds", "model_overrides", "cost_rules", "expected_minutes", "longest_observed_minutes", "timing_note"} {
+	for _, key := range []string{"allowed_seconds", "models_by_seconds", "model_overrides", "cost_rules", "expected_minutes", "longest_observed_minutes", "timing_note", "reference_format", "reference_limits", "reference_upstream_limits"} {
 		if _, exists := raw[key]; exists {
 			return true
 		}

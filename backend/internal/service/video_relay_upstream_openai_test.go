@@ -29,7 +29,6 @@ func TestVideoRelayRequestValidation(t *testing.T) {
 		"empty path":        base + `,"input_reference":"https://"`,
 		"port above range":  base + `,"input_reference":"https://fixture.test:65536/image.png"`,
 		"port zero":         base + `,"input_reference":"https://fixture.test:0/image.png"`,
-		"two images":        base + `,"images":["https://fixture.test/1.png","https://fixture.test/2.png"]`,
 		"non-web image":     base + `,"input_reference":"file:///fixture.png"`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -51,11 +50,10 @@ func TestVideoRelayRequestValidation(t *testing.T) {
 		require.Nil(t, err)
 		require.Equal(t, 30, request.Seconds)
 		require.Equal(t, []string{"https://fixture.test/image.png"}, request.Images)
-		var moderation struct {
-			Images []map[string]string `json:"images"`
-		}
+		var moderation map[string]any
 		require.NoError(t, json.Unmarshal(request.ModerationBody(), &moderation))
-		require.Equal(t, request.Images[0], moderation.Images[0]["image_url"])
+		require.Equal(t, map[string]any{"prompt": "Waves"}, moderation)
+		require.NotContains(t, moderation, "images")
 	}
 }
 
@@ -197,7 +195,7 @@ func TestVideoRelayFailureMessageRequestTranslations(t *testing.T) {
 		{"application/json", "{" + base + `,"seconds":0}`, http.StatusBadRequest, "Provide seconds as a positive whole number. 秒数必须是正整数。"},
 		{"application/json", "{" + base + `,"resolution":"1440i"}`, http.StatusBadRequest, "Use a resolution such as 720p or 1080p. 分辨率格式有误，请填写 720p、1080p 这样的档位。"},
 		{"application/json", "{" + base + `,"aspect_ratio":"0:9"}`, http.StatusBadRequest, "Provide aspect_ratio as two positive whole numbers separated by a colon. 画面比例请写成 16:9 这样的格式。"},
-		{"application/json", "{" + base + `,"images":["file:///fixture"]}`, http.StatusBadRequest, "Provide at most one reference image using a valid HTTP or HTTPS URL. 最多提供一张参考图，必须是有效的 HTTP 或 HTTPS 链接。"},
+		{"application/json", "{" + base + `,"images":["file:///fixture"]}`, http.StatusBadRequest, "Use valid HTTP or HTTPS image links, or supported Base64 images. 请提供有效图片链接，或该模型允许的Base64图片。 This request was not submitted or charged. 本次未提交、未扣费。"},
 		{"application/json", "{" + base + `,"n":2}`, http.StatusBadRequest, "Only one video can be submitted per request. 每次请求只能生成一条视频。"},
 	} {
 		_, failure := ParseVideoRelayRequest(tc.contentType, []byte(tc.body))

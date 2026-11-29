@@ -3,6 +3,31 @@ import type { VideoRelayPriceRule } from '@/types/videoRelay'
 export const OPENAI_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'] as const
 export const OPENAI_VIDEO_MAX_SECONDS = 2_147_483_647
 
+export type VideoRelayReferenceFormat = 'arrays' | 'frame_and_references'
+
+export interface VideoRelayReferenceLimits {
+  max_images: number
+  max_videos: number
+  max_audios: number
+  max_total: number
+  allow_first_frame: boolean
+  allow_last_frame: boolean
+  allow_image_base64: boolean
+  image_base64_max_bytes: number
+  base64_total_max_bytes: number
+  allow_audio_only: boolean
+  require_image_or_video: boolean
+  reference_resolutions: string[]
+}
+
+export interface VideoRelayReferenceUpstreamLimits {
+  video_min_seconds?: number | null
+  video_max_seconds?: number | null
+  video_total_max_seconds?: number | null
+  video_total_le_output?: boolean | null
+  audio_total_max_seconds?: number | null
+}
+
 export interface VideoRelaySpecFields {
   resolutions: string[]
   min_seconds: number
@@ -14,11 +39,14 @@ export interface VideoRelaySpecFields {
   expected_minutes?: number | null
   longest_observed_minutes?: number | null
   timing_note?: string
+  reference_limits?: VideoRelayReferenceLimits
+  reference_upstream_limits?: VideoRelayReferenceUpstreamLimits
 }
 
 export type VideoRelayModelOverride = Partial<VideoRelaySpecFields>
 
 export interface OpenAIVideoSettings extends VideoRelaySpecFields {
+  reference_format?: VideoRelayReferenceFormat
   model_overrides?: Record<string, VideoRelayModelOverride>
 }
 

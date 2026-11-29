@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -39,11 +40,12 @@ const videoRelayClaimQueueSQL = `
         UPDATE video_relay_tasks SET next_check_at=clock_timestamp()+interval '2 minutes'
         WHERE task_id=(SELECT task_id FROM chosen) AND queued_payload IS NOT NULL
             AND (next_check_at IS NULL OR next_check_at<=statement_timestamp())
-        RETURNING ` + videoRelayColumns + `,queued_payload`
+        RETURNING ` + videoRelayColumns + `,queued_payload,COALESCE(octet_length(queued_inline_payload),0)`
 
 func (r *videoRelayRepository) ClaimQueue(ctx context.Context) (*service.VideoRelayTask, error) {
 	var payload []byte
-	task, err := scanVideoRelayTask(r.db.QueryRowContext(ctx, videoRelayClaimQueueSQL), &payload)
+	var inlineLength int64
+	task, err := scanVideoRelayTask(r.db.QueryRowContext(ctx, videoRelayClaimQueueSQL), &payload, &inlineLength)
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return nil, nil
 	}
@@ -51,6 +53,7 @@ func (r *videoRelayRepository) ClaimQueue(ctx context.Context) (*service.VideoRe
 		return nil, err
 	}
 	task.QueuedPayload, task.QueuePending = payload, true
+	task.QueuedInlineLength = inlineLength
 	task.TrackingLease = task.NextCheckAt
 	task.TrackingStartedAt = task.NextCheckAt.Add(-service.VideoRelayTrackingLease)
 	return task, nil
@@ -107,7 +110,7 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 	if blocked {
 		return nil, service.ErrVideoRelaySendBlocked
 	}
-	sources, err := readVideoRelayQueueSources(ctx, tx, claim)
+	sources, err := readVideoRelayQueueSources(ctx, tx, claim, false)
 	if err != nil {
 		return nil, err
 	}
@@ -124,9 +127,10 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 	}
 	sent, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
         WITH stamp AS MATERIALIZED (SELECT clock_timestamp() AS at)
-        UPDATE video_relay_tasks t SET sent_at=stamp.at,queued_payload=NULL,next_check_at=stamp.at+interval '3 minutes',updated_at=stamp.at
+        UPDATE video_relay_tasks t SET sent_at=stamp.at,queued_payload=NULL,queued_inline_payload=NULL,next_check_at=stamp.at+interval '3 minutes',updated_at=stamp.at
         FROM stamp WHERE t.task_id=$1 AND t.next_check_at=$2 AND t.next_check_at>stamp.at
         AND t.created_at+interval '10 minutes'>stamp.at AND t.queued_payload IS NOT NULL
+        AND COALESCE(octet_length(t.queued_inline_payload),0)=$14 AND ($14::bigint=0 OR t.queued_payload=$15)
         AND t.billing_state='held' AND t.status='submitting' AND t.sent_at IS NULL AND t.upstream_task_id='' AND t.upstream_request_id=''
         AND t.user_id=$3 AND t.api_key_id=$4 AND t.group_id=$5 AND t.account_id=$6
         AND t.upstream_site_fingerprint=$7 AND t.upstream_credential_fingerprint=$8 AND t.upstream_route_fingerprint=$9
@@ -140,7 +144,7 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
             AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id))
             AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=t.account_id AND ag.group_id=g.id))
         RETURNING `+videoRelayColumns, claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID,
-		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black)))
+		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return nil, service.ErrVideoRelayQueueSourceChanged
 	}
@@ -156,50 +160,89 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 	return sent, nil
 }
 
-func readVideoRelayQueueSources(ctx context.Context, tx *sql.Tx, claim *service.VideoRelayTask) (*service.VideoRelayQueueSources, error) {
-	// Dependencies ensure the task and authority rows are locked in order.
-	// Do not select the customer's API key, password, balance, or the price card.
-	var ur, kr, gr, ar, pr, parent, ch, models []byte
-	var out service.VideoRelayQueueSources
-	err := tx.QueryRowContext(ctx, `
+// Dependencies ensure the task and authority rows are locked in order.
+// Do not select the customer's API key, password, balance, or the price card.
+const videoRelayQueueSourcesTemplate = `
         WITH target AS MATERIALIZED (
-            SELECT task_id FROM video_relay_tasks WHERE task_id=$1 AND next_check_at=$2 AND next_check_at>clock_timestamp() AND queued_payload IS NOT NULL
-            FOR UPDATE NOWAIT
+            SELECT t.task_id{{gate_projection}} FROM video_relay_tasks t WHERE t.task_id=$1 AND next_check_at=$2 AND next_check_at>clock_timestamp() AND queued_payload IS NOT NULL{{inline_match}}
+            {{task_lock}}
         ), u AS MATERIALIZED (
-            SELECT x.id,x.status,x.deleted_at,x.concurrency,x.restrict_public_groups FROM users x CROSS JOIN target WHERE x.id=$3 FOR KEY SHARE OF x NOWAIT
+            SELECT x.id,x.status,x.deleted_at,x.concurrency,x.restrict_public_groups FROM users x CROSS JOIN target WHERE x.id=$3 {{key_lock}}
         ), k AS MATERIALIZED (
-            SELECT x.id,x.user_id,x.group_id,x.status,x.deleted_at,x.expires_at,x.ip_whitelist,x.ip_blacklist FROM api_keys x CROSS JOIN u WHERE x.id=$4 FOR KEY SHARE OF x NOWAIT
+            SELECT x.id,x.user_id,x.group_id,x.status,x.deleted_at,x.expires_at,x.ip_whitelist,x.ip_blacklist FROM api_keys x CROSS JOIN u WHERE x.id=$4 {{key_lock}}
         ), g AS MATERIALIZED (
-            SELECT x.id,x.status,x.deleted_at,x.platform,x.subscription_type,x.is_exclusive,x.allow_image_generation,x.require_privacy_set FROM groups x CROSS JOIN k WHERE x.id=$5 FOR SHARE OF x NOWAIT
+            SELECT x.id,x.status,x.deleted_at,x.platform,x.subscription_type,x.is_exclusive,x.allow_image_generation,x.require_privacy_set FROM groups x CROSS JOIN k WHERE x.id=$5 {{source_lock}}
         ), a AS MATERIALIZED (
             SELECT x.id,x.deleted_at,x.name,x.platform,x.type,x.credentials,x.extra,x.proxy_id,x.proxy_fallback_origin_id,
                 x.concurrency,x.load_factor,x.priority,x.rate_multiplier,x.status,x.error_message,x.last_used_at,x.expires_at,
                 x.auto_pause_on_expired,x.created_at,x.updated_at,x.schedulable,x.schedule_resume_at,x.rate_limited_at,x.rate_limit_reset_at,
                 x.overload_until,x.temp_unschedulable_until,x.temp_unschedulable_reason,x.session_window_start,x.session_window_end,
                 x.session_window_status,x.parent_account_id,x.quota_dimension
-            FROM accounts x CROSS JOIN g WHERE x.id=$6 FOR SHARE OF x NOWAIT
+            FROM accounts x CROSS JOIN g WHERE x.id=$6 {{source_lock}}
         ), parent AS MATERIALIZED (
             SELECT x.id,x.platform,x.type,x.status,x.auto_pause_on_expired,x.expires_at,x.temp_unschedulable_until
-            FROM accounts x JOIN a ON x.id=a.parent_account_id WHERE x.deleted_at IS NULL FOR SHARE OF x NOWAIT
+            FROM accounts x JOIN a ON x.id=a.parent_account_id WHERE x.deleted_at IS NULL {{source_lock}}
         ), ug AS MATERIALIZED (
-            SELECT x.user_id FROM user_allowed_groups x CROSS JOIN a WHERE x.user_id=$3 AND x.group_id=$5 FOR KEY SHARE OF x NOWAIT
+            SELECT x.user_id FROM user_allowed_groups x CROSS JOIN a WHERE x.user_id=$3 AND x.group_id=$5 {{key_lock}}
         ), ag AS MATERIALIZED (
-            SELECT x.account_id FROM account_groups x CROSS JOIN a WHERE x.account_id=$6 AND x.group_id=$5 FOR KEY SHARE OF x NOWAIT
+            SELECT x.account_id FROM account_groups x CROSS JOIN a WHERE x.account_id=$6 AND x.group_id=$5 {{key_lock}}
         ), ch AS MATERIALIZED (
             SELECT c.id,c.status,c.billing_model_source,c.restrict_models,c.model_mapping
             FROM channel_groups cg JOIN channels c ON c.id=cg.channel_id WHERE cg.group_id=$5
         )
         SELECT clock_timestamp(),to_jsonb(u),to_jsonb(k),to_jsonb(g),to_jsonb(a),to_jsonb(p),to_jsonb(pa),to_jsonb(ch),
             EXISTS(SELECT 1 FROM ug),EXISTS(SELECT 1 FROM ag),
-            COALESCE((SELECT jsonb_agg(jsonb_build_object('platform',m.platform,'models',m.models) ORDER BY m.id) FROM channel_model_pricing m WHERE m.channel_id=ch.id AND ch.restrict_models),'[]'::jsonb)
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('platform',m.platform,'models',m.models) ORDER BY m.id) FROM channel_model_pricing m WHERE m.channel_id=ch.id AND ch.restrict_models),'[]'::jsonb){{gate_result}}
         FROM target LEFT JOIN u ON true LEFT JOIN k ON true LEFT JOIN g ON true LEFT JOIN a ON true
         LEFT JOIN proxies p ON p.id=a.proxy_id AND p.deleted_at IS NULL LEFT JOIN parent pa ON true
-        LEFT JOIN ch ON true`, claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID).Scan(&out.Now, &ur, &kr, &gr, &ar, &pr, &parent, &ch, &out.AllowedGroup, &out.BoundAccount, &models)
+        LEFT JOIN ch ON true`
+
+var videoRelayQueueSourcesSQL = strings.NewReplacer(
+	"{{gate_projection}}", "", "{{inline_match}}", "", "{{gate_result}}", "",
+	"{{task_lock}}", "FOR UPDATE NOWAIT", "{{key_lock}}", "FOR KEY SHARE OF x NOWAIT", "{{source_lock}}", "FOR SHARE OF x NOWAIT",
+).Replace(videoRelayQueueSourcesTemplate)
+
+// Reuse the exact authorization source projection without taking its row or
+// site locks during inline preparation. Include the same gate/head check in
+// this single read; AcquireQueueSend independently rechecks both under lock.
+
+var videoRelayPrepareInlineSourcesSQL = strings.NewReplacer(
+	"{{gate_projection}}", `,
+		EXISTS(SELECT 1 FROM video_relay_tasks b WHERE b.upstream_site_fingerprint=t.upstream_site_fingerprint
+		AND b.upstream_credential_fingerprint=t.upstream_credential_fingerprint AND b.task_id<>t.task_id AND `+videoRelayActualGateSQL+`)
+		OR EXISTS(SELECT 1 FROM video_relay_tasks q WHERE q.upstream_site_fingerprint=t.upstream_site_fingerprint
+		AND q.upstream_credential_fingerprint=t.upstream_credential_fingerprint AND q.queued_payload IS NOT NULL
+		AND (q.created_at,q.task_id)<(t.created_at,t.task_id)) AS blocked`,
+	"{{inline_match}}", " AND octet_length(t.queued_inline_payload)=$7 AND t.queued_payload=$8",
+	"{{gate_result}}", ",target.blocked",
+	"{{task_lock}}", "", "{{key_lock}}", "", "{{source_lock}}", "",
+).Replace(videoRelayQueueSourcesTemplate)
+
+type videoRelayQueueSourceQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readVideoRelayQueueSources(ctx context.Context, q videoRelayQueueSourceQuerier, claim *service.VideoRelayTask, prepare bool) (*service.VideoRelayQueueSources, error) {
+	var ur, kr, gr, ar, pr, parent, ch, models []byte
+	var out service.VideoRelayQueueSources
+	query := videoRelayQueueSourcesSQL
+	args := []any{claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID}
+	fields := []any{&out.Now, &ur, &kr, &gr, &ar, &pr, &parent, &ch, &out.AllowedGroup, &out.BoundAccount, &models}
+	var blocked bool
+	if prepare {
+		query = videoRelayPrepareInlineSourcesSQL
+		args = append(args, claim.QueuedInlineLength, claim.QueuedPayload)
+		fields = append(fields, &blocked)
+	}
+	err := q.QueryRowContext(ctx, query, args...).Scan(fields...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoRelayLeaseLost
 	}
 	if err != nil {
 		return nil, err
+	}
+	if blocked {
+		return nil, service.ErrVideoRelaySendBlocked
 	}
 	var user *dbent.User
 	var key *dbent.APIKey
@@ -249,6 +292,40 @@ func readVideoRelayQueueSources(ctx context.Context, tx *sql.Tx, claim *service.
 }
 
 var _ service.VideoRelayQueueRepository = (*videoRelayRepository)(nil)
+var _ service.VideoRelayInlineQueueRepository = (*videoRelayRepository)(nil)
+
+func (r *videoRelayRepository) PrepareQueueInline(ctx context.Context, claim *service.VideoRelayTask) (*service.VideoRelayQueueSources, error) {
+	if claim.TrackingLease == nil || claim.QueuedInlineLength <= 0 || claim.QueuedInlineLength > videoRelayInlineRowLimit || len(claim.QueuedPayload) == 0 {
+		return nil, service.ErrVideoRelayLeaseLost
+	}
+	return readVideoRelayQueueSources(ctx, r.db, claim, true)
+}
+
+func (r *videoRelayRepository) ReadQueueInline(ctx context.Context, claim *service.VideoRelayTask) (string, error) {
+	if claim.TrackingLease == nil || claim.QueuedInlineLength <= 0 || claim.QueuedInlineLength > videoRelayInlineRowLimit || len(claim.QueuedPayload) == 0 {
+		return "", service.ErrVideoRelayLeaseLost
+	}
+	var payload string
+	err := r.db.QueryRowContext(ctx, `SELECT queued_inline_payload FROM video_relay_tasks
+		WHERE task_id=$1 AND next_check_at=$2 AND next_check_at>clock_timestamp()
+		AND queued_payload=$3 AND queued_inline_payload IS NOT NULL AND octet_length(queued_inline_payload)=$4
+		AND billing_state='held' AND status='submitting' AND sent_at IS NULL AND upstream_task_id='' AND upstream_request_id=''`,
+		claim.TaskID, claim.TrackingLease, claim.QueuedPayload, claim.QueuedInlineLength).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", service.ErrVideoRelayLeaseLost
+	}
+	return payload, err
+}
+
+func (r *videoRelayRepository) ClearQueueInlineOrphans(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, `WITH chosen AS MATERIALIZED (
+		SELECT task_id FROM video_relay_tasks WHERE queued_inline_payload IS NOT NULL AND queued_payload IS NULL
+		ORDER BY task_id LIMIT 100 FOR UPDATE SKIP LOCKED
+	)
+	UPDATE video_relay_tasks t SET queued_inline_payload=NULL FROM chosen c
+	WHERE t.task_id=c.task_id AND t.queued_inline_payload IS NOT NULL AND t.queued_payload IS NULL`)
+	return err
+}
 
 // A NOWAIT conflict is retryable within the same lease, not a permission denial.
 func isVideoRelaySourceLockConflict(err error) bool {

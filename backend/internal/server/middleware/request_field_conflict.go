@@ -57,7 +57,19 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
 
-		field, conflict := requestmodel.ConflictingField(c.GetHeader("Content-Type"), body)
+		var field string
+		var conflict bool
+		if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 {
+			scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())
+			field, conflict, err = requestmodel.ConflictingFieldWithMemory(c.GetHeader("Content-Type"), body, func(n int64) error { return httputil.ReserveRequestBodyMemory(scope, n) })
+			release()
+			if err != nil {
+				RejectRequestBodyMemoryOverload(c, err)
+				return
+			}
+		} else {
+			field, conflict = requestmodel.ConflictingField(c.GetHeader("Content-Type"), body)
+		}
 		if !conflict {
 			c.Next()
 			return

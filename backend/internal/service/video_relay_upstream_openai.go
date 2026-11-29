@@ -43,10 +43,18 @@ type VideoRelayRequest struct {
 	Resolution  string
 	AspectRatio string
 	Images      []string
+	Videos      []string
+	Audios      []string
+	FirstFrame  string
+	LastFrame   string
+	References  VideoRelayReferenceSummary
 }
 
 func (r VideoRelayRequest) ModerationBody() []byte {
-	return (GrokMediaRequestInfo{Prompt: r.Prompt, InputImageURLs: r.Images}).ModerationBody()
+	body, _ := json.Marshal(struct {
+		Prompt string `json:"prompt"`
+	}{r.Prompt})
+	return body
 }
 
 func ParseVideoRelayRequest(contentType string, body []byte) (VideoRelayRequest, *VideoRelayError) {
@@ -55,17 +63,25 @@ func ParseVideoRelayRequest(contentType string, body []byte) (VideoRelayRequest,
 	if err != nil || mediaType != "application/json" {
 		return result, &VideoRelayError{Status: http.StatusUnsupportedMediaType, Code: "invalid_request_error", Message: "Send the video request as application/json. 请用 JSON 格式提交视频请求。"}
 	}
-	in, err := decodeVideoRelayObject(body)
+	if len(body) > videoRelayMaxInlineBytes {
+		return result, videoRelayReferenceSize(videoRelayMaxInlineBytes)
+	}
+	in, err := decodeVideoRelayObjectFields(body, validateVideoRelayRequestField)
 	if err != nil {
+		var failure *VideoRelayError
+		if errors.As(err, &failure) {
+			return result, failure
+		}
 		return result, invalidVideoRelayRequest("Send one JSON object containing the video settings. 请求体必须是一个 JSON 对象。")
 	}
-	result.Model, result.Prompt = videoRelayString(in["model"]), videoRelayString(in["prompt"])
-	if result.Model == "" || utf8.RuneCountInString(result.Model) > 100 || result.Prompt == "" {
+	result.Model = videoRelayString(in["model"])
+	promptErr := json.Unmarshal(in["prompt"], &result.Prompt)
+	if promptErr != nil || result.Model == "" || utf8.RuneCountInString(result.Model) > 100 || strings.TrimSpace(result.Prompt) == "" {
 		return result, invalidVideoRelayRequest("Provide a prompt and a model name of at most 100 characters. 请填写提示词和模型名，模型名最多 100 个字符。")
 	}
 	for field, value := range in {
 		switch field {
-		case "model", "prompt", "images", "input_reference":
+		case "model", "prompt", "images", "input_reference", "videos", "audios", "first_frame", "last_frame":
 		case "seconds":
 			result.Seconds = videoRelayPositiveSeconds(value)
 			if result.Seconds == 0 {
@@ -92,14 +108,28 @@ func ParseVideoRelayRequest(contentType string, body []byte) (VideoRelayRequest,
 			return result, invalidVideoRelayRequest(unsupportedVideoRelayFieldMessage(field))
 		}
 	}
-	image, ok := videoRelayReference(in)
-	if !ok {
-		return result, invalidVideoRelayRequest("Provide at most one reference image using a valid HTTP or HTTPS URL. 最多提供一张参考图，必须是有效的 HTTP 或 HTTPS 链接。")
+
+	if failure := readVideoRelayReferenceFields(in, &result); failure != nil {
+		return VideoRelayRequest{}, failure
 	}
-	if image != "" {
-		result.Images = []string{image}
+	summary, failure := summarizeVideoRelayReferences(&result, true)
+	if failure != nil {
+		return VideoRelayRequest{}, failure
 	}
+	result.References = summary
 	return result, nil
+}
+
+// The public request has a fixed field set. Reject unknown keys before
+// retaining their RawMessage or growing the object, independently of the
+// original generic decoder used for bounded upstream replies.
+func validateVideoRelayRequestField(field string) error {
+	switch field {
+	case "model", "prompt", "seconds", "resolution", "aspect_ratio", "n", "images", "input_reference", "videos", "audios", "first_frame", "last_frame":
+		return nil
+	default:
+		return invalidVideoRelayRequest(unsupportedVideoRelayFieldMessage(field))
+	}
 }
 
 func unsupportedVideoRelayFieldMessage(field string) string {
@@ -119,40 +149,89 @@ func unsupportedVideoRelayFieldMessage(field string) string {
 	return "The request contains a field that the video endpoint does not support. 请求里有视频接口不支持的字段。"
 }
 
-func videoRelayReference(in map[string]json.RawMessage) (string, bool) {
-	images, hasImages := in["images"]
+func readVideoRelayReferenceFields(in map[string]json.RawMessage, result *VideoRelayRequest) *VideoRelayError {
+	_, hasImages := in["images"]
 	reference, hasReference := in["input_reference"]
 	if hasImages && hasReference {
-		return "", false
+		return videoRelayReferenceError("Use either images or input_reference, not both. images与input_reference不能同时使用。")
 	}
-	var raw string
-	switch {
-	case hasImages:
-		var values []json.RawMessage
-		if err := json.Unmarshal(images, &values); err != nil || len(values) != 1 {
-			return "", false
+
+	for _, entry := range []struct {
+		key, kind, chinese string
+		limit              int
+		list               *[]string
+	}{
+		{"images", "images", "图片", videoRelayMaxImages, &result.Images},
+		{"videos", "videos", "视频", videoRelayMaxVideos, &result.Videos},
+		{"audios", "audio references", "音频", videoRelayMaxAudios, &result.Audios},
+	} {
+		raw, present := in[entry.key]
+		if !present {
+			continue
 		}
-		raw = videoRelayString(values[0])
-	case hasReference:
-		raw = videoRelayString(reference)
-	default:
-		return "", true
+		values, failed := readVideoRelayReferenceArray(raw, entry.kind, entry.chinese, entry.limit, entry.key == "images")
+		if failed != nil {
+			return failed
+		}
+		*entry.list = values
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil {
-		return "", false
+	if hasReference {
+		var value string
+		if json.Unmarshal(reference, &value) != nil || value == "" {
+			return videoRelayImageFormatError()
+		}
+		result.Images = []string{value}
 	}
-	u.Scheme = strings.ToLower(u.Scheme)
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", false
-	}
-	if port := u.Port(); port != "" {
-		number, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || number == 0 {
-			return "", false
+	for _, entry := range []struct {
+		key   string
+		value *string
+	}{{"first_frame", &result.FirstFrame}, {"last_frame", &result.LastFrame}} {
+		if raw, present := in[entry.key]; present {
+			if json.Unmarshal(raw, entry.value) != nil || *entry.value == "" {
+				return videoRelayImageFormatError()
+			}
 		}
 	}
-	return u.String(), true
+	return nil
+}
+
+// Decode bounded arrays incrementally instead of allowing json.Unmarshal to
+// grow a []string for every entry before the global count limit is checked.
+// A pathological array of short strings could otherwise outgrow the shared
+// parse reservation even though its source JSON fits the wire limit.
+func readVideoRelayReferenceArray(raw json.RawMessage, kind, chinese string, limit int, images bool) ([]string, *VideoRelayError) {
+	formatError := func() *VideoRelayError {
+		if images {
+			return videoRelayImageFormatError()
+		}
+		return videoRelayReferenceError("Reference videos and audio must be HTTP or HTTPS links. 参考视频和音频必须使用HTTP或HTTPS链接。")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('[') {
+		return nil, formatError()
+	}
+	result := make([]string, 0, limit)
+	for decoder.More() {
+		if len(result) == limit {
+			// We intentionally do not allocate or decode the rest. Only
+			// the lower bound is known; do not report it as an exact count.
+			return nil, videoRelayReferenceError(fmt.Sprintf("At most %d %s are supported for this configuration; received at least %d. 此配置最多允许%d份%s，本次至少提供%d份。", limit, kind, limit+1, limit, chinese, limit+1))
+		}
+		var value string
+		if decoder.Decode(&value) != nil || value == "" {
+			return nil, formatError()
+		}
+		result = append(result, value)
+	}
+	end, err := decoder.Token()
+	if err != nil || end != json.Delim(']') || images && len(result) == 0 {
+		return nil, formatError()
+	}
+	if _, err = decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, formatError()
+	}
+	return result, nil
 }
 
 func videoRelayPositiveDigits(s string) bool {
@@ -194,6 +273,9 @@ func videoRelayString(value json.RawMessage) string {
 }
 
 func decodeVideoRelayObject(body []byte) (map[string]json.RawMessage, error) {
+	return decodeVideoRelayObjectFields(body, nil)
+}
+func decodeVideoRelayObjectFields(body []byte, validate func(string) error) (map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	first, err := decoder.Token()
 	if err != nil || first != json.Delim('{') {
@@ -211,6 +293,11 @@ func decodeVideoRelayObject(body []byte) (map[string]json.RawMessage, error) {
 		}
 		if _, duplicate := object[key]; duplicate {
 			return nil, errors.New("duplicate JSON field")
+		}
+		if validate != nil {
+			if err := validate(key); err != nil {
+				return nil, err
+			}
 		}
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
@@ -396,18 +483,123 @@ func videoRelayForgetReportedHeaders(ctx context.Context, accountID int64, names
 	}
 }
 
-func (r *videoRelayRoute) submitRequest(ctx context.Context, input VideoRelayRequest, task *VideoRelayTask) (*http.Request, error) {
-	payload, err := json.Marshal(struct {
-		Model       string   `json:"model"`
-		Prompt      string   `json:"prompt"`
-		Seconds     string   `json:"seconds"`
-		Resolution  string   `json:"resolution"`
-		AspectRatio string   `json:"aspect_ratio,omitempty"`
-		Images      []string `json:"images,omitempty"`
-	}{task.UpstreamModel, input.Prompt, strconv.Itoa(task.Seconds), task.Resolution, input.AspectRatio, input.Images})
+// BuildVideoRelaySubmitBody accepts an already validated request. Inline
+// standard Base64 has no JSON escaping characters; write it directly into
+// one pre-sized buffer, leaving no large pooled JSON encoder allocation.
+func BuildVideoRelaySubmitBody(input VideoRelayRequest, task *VideoRelayTask, format string) ([]byte, error) {
+	if task == nil {
+		return nil, errors.New("missing video task")
+	}
+	head, err := json.Marshal(struct {
+		Model       string `json:"model"`
+		Prompt      string `json:"prompt"`
+		Seconds     string `json:"seconds"`
+		Resolution  string `json:"resolution"`
+		AspectRatio string `json:"aspect_ratio,omitempty"`
+	}{task.UpstreamModel, input.Prompt, strconv.Itoa(task.Seconds), task.Resolution, input.AspectRatio})
 	if err != nil {
 		return nil, err
 	}
+	type field struct {
+		name   string
+		values []string
+		array  bool
+	}
+	fields := make([]field, 0, 3)
+	switch format {
+	case VideoRelayReferenceArrays:
+		if input.FirstFrame != "" || input.LastFrame != "" {
+			return nil, errors.New("invalid video reference format")
+		}
+		fields = append(fields, field{"images", input.Images, true}, field{"videos", input.Videos, true}, field{"audios", input.Audios, true})
+	case VideoRelayReferenceFrames:
+		if len(input.Videos) > 0 || len(input.Audios) > 0 || input.LastFrame != "" && input.FirstFrame == "" || input.FirstFrame != "" && len(input.Images) > 0 {
+			return nil, errors.New("invalid video reference format")
+		}
+		fields = append(fields, field{"reference_images", input.Images, true})
+		if input.FirstFrame != "" {
+			fields = append(fields, field{"image", []string{input.FirstFrame}, false})
+		}
+		if input.LastFrame != "" {
+			fields = append(fields, field{"last_frame", []string{input.LastFrame}, false})
+		}
+	default:
+		return nil, errors.New("unknown video reference format")
+	}
+	// Encode the small URL fields normally (preserving legacy JSON escaping).
+	// For validated inline strings only the quotes are added, not a copy of
+	// the value. The worker validates the complete contents before building.
+	type encodedField struct {
+		field
+		escaped [][]byte
+	}
+	encoded := make([]encodedField, 0, len(fields))
+	size := len(head)
+	for _, f := range fields {
+		if len(f.values) == 0 {
+			continue
+		}
+		e := encodedField{field: f, escaped: make([][]byte, len(f.values))}
+		size += len(f.name) + 4 // comma, key quotes, colon
+		if f.array {
+			size += 2 + len(f.values) - 1
+		}
+		for i, v := range f.values {
+			if _, ok := normalizeVideoRelayReferenceURL(v); ok {
+				raw, err := json.Marshal(v)
+				if err != nil {
+					return nil, err
+				}
+				e.escaped[i] = raw
+				size += len(raw)
+			} else {
+				// Only images may be inline. All image callers validate
+				// values previously, but keep arbitrary text safely encoded.
+				if f.name == "videos" || f.name == "audios" {
+					return nil, errors.New("invalid media URL")
+				}
+				// Production passes the validated parser/worker summary.
+				// Only direct callers without it need an extra scan.
+				if input.References.InlineCount == 0 {
+					if _, ok := videoRelayInlineImage(v); !ok {
+						return nil, errors.New("invalid inline image")
+					}
+				}
+				size += len(v) + 2
+			}
+		}
+		encoded = append(encoded, e)
+	}
+	body := make([]byte, 0, size)
+	body = append(body, head[:len(head)-1]...)
+	for _, e := range encoded {
+		body = append(body, ',', '"')
+		body = append(body, e.name...)
+		body = append(body, '"', ':')
+		if e.array {
+			body = append(body, '[')
+		}
+		for i, v := range e.values {
+			if i > 0 {
+				body = append(body, ',')
+			}
+			if e.escaped[i] != nil {
+				body = append(body, e.escaped[i]...)
+			} else {
+				body = append(body, '"')
+				body = append(body, v...)
+				body = append(body, '"')
+			}
+		}
+		if e.array {
+			body = append(body, ']')
+		}
+	}
+	body = append(body, '}')
+	return body, nil
+}
+
+func (r *videoRelayRoute) submitPreparedRequest(ctx context.Context, payload []byte) (*http.Request, error) {
 	return r.request(ctx, http.MethodPost, r.collection.String(), bytes.NewReader(payload))
 }
 
@@ -441,9 +633,10 @@ func readVideoRelayBody(body io.Reader, maxBytes int64) ([]byte, error) {
 }
 
 type videoRelayReply struct {
-	TaskID   string
-	Status   string
-	Progress int
+	FailureDetail string
+	TaskID        string
+	Status        string
+	Progress      int
 }
 
 func parseVideoRelayReply(body []byte, expectedID string) (videoRelayReply, error) {
@@ -504,6 +697,7 @@ func parseVideoRelayReply(body []byte, expectedID string) (videoRelayReply, erro
 		}
 	case "failed", "failure", "cancelled", "canceled":
 		result.Status = VideoRelayStatusFailed
+		result.FailureDetail = classifyVideoRelayFailure(body)
 	case "queued", "pending", "submitted":
 		result.Status = VideoRelayStatusQueued
 	case "in_progress", "processing", "running":

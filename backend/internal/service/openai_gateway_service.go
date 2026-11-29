@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -482,6 +483,8 @@ var ErrNoAvailableCompactAccounts = errors.New("no available accounts support /r
 // OpenAIGatewayService handles OpenAI API gateway operations
 type OpenAIGatewayService struct {
 	imageLimiter          ImageConcurrencyLimiter
+	requestBodyBudgetOnce sync.Once
+	requestBodyBudget     *httputil.BodyMemoryBudget
 	userAccountBlocks     *UserAccountBlockService
 	accountRepo           AccountRepository
 	usageLogRepo          UsageLogRepository
@@ -1363,4 +1366,13 @@ func (s *OpenAIGatewayService) ImageGenerationLimiter() *ImageConcurrencyLimiter
 		return &ImageConcurrencyLimiter{}
 	}
 	return &s.imageLimiter
+}
+
+// RequestBodyMemoryBudget shares one process-local budget between gateway ingress and durable video send preparation.
+func (s *OpenAIGatewayService) RequestBodyMemoryBudget() *httputil.BodyMemoryBudget {
+	if s == nil || s.cfg == nil {
+		return nil
+	}
+	s.requestBodyBudgetOnce.Do(func() { s.requestBodyBudget = httputil.NewBodyMemoryBudget(s.cfg.Gateway.RequestBodyMemoryBudgetBytes) })
+	return s.requestBodyBudget
 }

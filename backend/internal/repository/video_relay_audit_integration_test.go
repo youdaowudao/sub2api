@@ -104,12 +104,18 @@ func newVideoRelayAuditRouter(t *testing.T, db *sql.DB, repo service.VideoRelayR
 	return newVideoRelayAuditRouterWithRedis(t, db, repo, testRedis(t), upstream...)
 }
 func newVideoRelayAuditRouterWithRedis(t *testing.T, db *sql.DB, repo service.VideoRelayRepository, rdb *redis.Client, upstream ...service.HTTPUpstream) *videoRelayAuditHarness {
+	return newVideoRelayAuditRouterConfigured(t, db, repo, rdb, nil, upstream...)
+}
+func newVideoRelayAuditRouterConfigured(t *testing.T, db *sql.DB, repo service.VideoRelayRepository, rdb *redis.Client, configure func(*config.Config), upstream ...service.HTTPUpstream) *videoRelayAuditHarness {
 	t.Helper()
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	cfg.Security.URLAllowlist.AllowPrivateHosts = true
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 	cfg.Gateway.MaxBodySize = 64 * 1024
 	cfg.Gateway.TextMaxBodySize = 64 * 1024
+	if configure != nil {
+		configure(cfg)
+	}
 	client := testEntClient(t)
 	accounts := NewAccountRepository(client, db, nil)
 	users := NewUserRepository(client, db)

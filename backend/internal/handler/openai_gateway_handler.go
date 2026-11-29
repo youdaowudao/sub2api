@@ -4999,3 +4999,10 @@ func summarizeWSCloseErrorForLog(err error) (string, string) {
 	}
 	return closeStatus, closeReason
 }
+
+func (h *OpenAIGatewayHandler) RequestBodyMemoryBudget() *pkghttputil.BodyMemoryBudget {
+	if h == nil {
+		return nil
+	}
+	return h.gatewayService.RequestBodyMemoryBudget()
+}

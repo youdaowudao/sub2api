@@ -20,6 +20,14 @@ type VideoRelayQueueRepository interface {
 	AcquireQueueSend(context.Context, *VideoRelayTask, func(*VideoRelayQueueSources) error) (*VideoRelayTask, error)
 }
 
+// Inline material is read only after the separate, non-authorizing preparation
+// succeeds. Neither a preparation nor a payload read grants permission to send.
+type VideoRelayInlineQueueRepository interface {
+	PrepareQueueInline(context.Context, *VideoRelayTask) (*VideoRelayQueueSources, error)
+	ReadQueueInline(context.Context, *VideoRelayTask) (string, error)
+	ClearQueueInlineOrphans(context.Context) error
+}
+
 type VideoRelayQueueSources struct {
 	Now          time.Time
 	User         *User
@@ -39,6 +47,9 @@ const (
 )
 
 func VideoRelayTaskFailureMessage(task *VideoRelayTask) string {
+	if task.BillingState == VideoRelayRefunded && (task.FailureReason == VideoRelayUpstreamRejected || task.FailureReason == VideoRelayUpstreamFailed) && isVideoRelayFixedFailure(task.ErrorMessage) {
+		return task.ErrorMessage
+	}
 	if task.BillingState == VideoRelayRefunded && task.FailureReason == VideoRelayNotSent && task.SentAt == nil && task.UpstreamTaskID == "" && task.UpstreamRequestID == "" {
 		switch task.ErrorMessage {
 		case videoRelayQueueTimeoutMessage, videoRelayQueuePermissionMessage, videoRelayQueueUserBusyMessage:
