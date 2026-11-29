@@ -1,21 +1,21 @@
 <template>
-  <div class="min-h-screen bg-gray-50 dark:bg-dark-950">
+  <div class="min-h-screen bg-[#edf2f8] dark:bg-dark-950">
     <!-- Background Decoration -->
-    <div class="pointer-events-none fixed inset-0 bg-mesh-gradient"></div>
+    <div class="pointer-events-none fixed inset-0 hidden bg-mesh-gradient dark:block"></div>
 
     <!-- Sidebar -->
     <AppSidebar ref="sidebarRef" />
 
     <!-- Main Content Area -->
     <div
-      class="relative min-h-screen transition-all duration-300"
-      :class="[sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64']"
+      class="relative min-h-screen transition-all duration-[250ms]"
+      :class="[sidebarCollapsed ? 'lg:ml-[68px]' : 'lg:ml-[232px]']"
     >
       <!-- Header -->
-      <AppHeader />
+      <AppHeader><template #actions><slot name="header-actions" /></template></AppHeader>
 
       <!-- Main Content -->
-      <main ref="contentRef" class="p-4 md:p-6 lg:p-8">
+      <main ref="contentRef" :class="redesigned ? 'px-[14px] pb-[110px] pt-4 lg:px-6 lg:pb-[120px] lg:pt-5' : 'p-4 md:p-6 lg:p-8'">
         <slot />
       </main>
     </div>
@@ -25,6 +25,7 @@
 <script setup lang="ts">
 import '@/styles/onboarding.css'
 import { computed, inject, onBeforeUnmount, onMounted, ref, type ComponentPublicInstance } from 'vue'
+import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
 import { useOnboardingTour } from '@/composables/useOnboardingTour'
@@ -33,6 +34,8 @@ import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
 import { pluginLayoutKey } from '@/components/plugins/layoutContext'
 
+const route = useRoute()
+const redesigned = computed(() => route.path === '/dashboard' || route.path === '/profile')
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)

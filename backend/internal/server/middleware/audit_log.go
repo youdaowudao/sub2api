@@ -52,7 +52,7 @@ func SkipAudit(c *gin.Context) {
 // scalar, non-secret operation summaries. Request bodies and arbitrary maps
 // are never accepted through this channel.
 var auditExtraAllowedKeys = map[string]struct{}{
-	"admin_key_id": {}, "full_access": {}, "full_access_before": {},
+	"admin_key_id": {}, "full_access": {}, "full_access_before": {}, "enabled_until": {},
 	"mcp_grant_id": {}, "mcp_tool": {},
 	"result": {}, "error_code": {}, "enabled": {}, "blocking_enabled": {},
 	"config_version": {}, "endpoint_count": {}, "scanner_count": {},
@@ -149,6 +149,7 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
+	"PATCH /api/v1/admin/groups/:id":                            {},
 	"POST /api/v1/plugins/:id/calls/:method":                    {},
 	"POST /api/v1/plugins/:id/actions/:method":                  {},
 	"PUT /api/v1/admin/plugins/:id/config":                      {},

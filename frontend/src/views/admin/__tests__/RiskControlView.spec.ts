@@ -41,7 +41,7 @@ vi.mock('@/api/admin', () => ({
       unbanUser: vi.fn(),
     },
     groups: {
-      getAll: getGroups,
+      getAllOptions: getGroups,
     },
     proxies: {
       getAll: getProxies,
@@ -218,6 +218,30 @@ describe('admin RiskControlView', () => {
       api_key_masks: [],
       api_key_statuses: [],
     }))
+  })
+
+  it('loads logs independently of failed group options and holds settings until retry succeeds', async () => {
+    let reject!: (reason:unknown)=>void
+    getGroups.mockImplementationOnce(()=>new Promise((_,fail)=>{reject=fail}))
+    const wrapper = mount(RiskControlView, { global: { stubs: { AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true, Toggle: true, Pagination: true, ModelWhitelistSelector: ModelWhitelistSelectorStub, ProxySelector: true } } })
+    try {
+      await flushPromises()
+      expect(listLogs).toHaveBeenCalledTimes(1)
+      expect(findButtonByText(wrapper,'admin.riskControl.openSettings').attributes('disabled')).toBeDefined()
+      reject(new Error('fixture group options unavailable')); await flushPromises()
+      expect(listLogs).toHaveBeenCalledTimes(1)
+      await findButtonByText(wrapper,'admin.accounts.groupOptionsRetry').trigger('click');await flushPromises()
+      expect(getGroups).toHaveBeenCalledTimes(2)
+      expect(listLogs).toHaveBeenCalledTimes(1)
+      expect(findButtonByText(wrapper,'admin.riskControl.openSettings').attributes('disabled')).toBeUndefined()
+    } finally {wrapper.unmount()}
+  })
+
+  it('does not add a log read when both config and group options fail', async () => {
+    getConfig.mockRejectedValueOnce(new Error('fixture config unavailable'))
+    getGroups.mockRejectedValueOnce(new Error('fixture options unavailable'))
+    const wrapper=mount(RiskControlView,{global:{stubs:{AppLayout:AppLayoutStub,BaseDialog:BaseDialogStub,Icon:true,Select:true,Toggle:true,Pagination:true,ModelWhitelistSelector:ModelWhitelistSelectorStub,ProxySelector:true}}})
+    try {await flushPromises();expect(listLogs).not.toHaveBeenCalled();expect(showError).toHaveBeenCalled()} finally {wrapper.unmount()}
   })
 
   it.each(['openai', 'typesafe'] as const)('shows the selected draft engine keys while %s remains active', async (activeEngine) => {

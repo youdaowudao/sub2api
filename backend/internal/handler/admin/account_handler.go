@@ -697,6 +697,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 	var total int64
 	var err error
 	var metric service.AccountMetricSortResult
+	var cacheWindow *accountCacheHitRateWindow
 	if service.IsAccountMetricSort(sortBy) {
 		reader, ok := h.adminService.(service.AccountMetricListService)
 		if !ok {
@@ -710,8 +711,18 @@ func (h *AccountHandler) List(c *gin.Context) {
 				response.BadRequest(c, err.Error())
 				return
 			}
+			cacheWindow = &accountCacheHitRateWindow{StartDate: start.Format("2006-01-02"), EndDate: end.Add(-time.Nanosecond).Format("2006-01-02"), GroupID: max(groupID, 0)}
 		}
-		metric, err = reader.ListAccountsByMetric(c.Request.Context(), pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
+		metricReader := reader.ListAccountsByMetric
+		if sortBy == service.AccountSortCacheHitRate && c.Query("nocache") == "1" {
+			fresh, ok := h.adminService.(service.AccountMetricFreshListService)
+			if !ok {
+				response.Error(c, http.StatusServiceUnavailable, "fresh account metric ordering is unavailable")
+				return
+			}
+			metricReader = fresh.ListAccountsByMetricFresh
+		}
+		metric, err = metricReader(c.Request.Context(), pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
 		accounts, total = metric.Accounts, metric.Total
 	} else {
 		accounts, total, err = h.adminService.ListAccounts(c.Request.Context(), page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder, locateID)
@@ -904,6 +915,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 			}
 		}
 		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true, locateID)
+		etag = accountListWindowETag(etag, cacheWindow)
 		if etag != "" {
 			c.Header("ETag", etag)
 			c.Header("Vary", "If-None-Match")
@@ -912,11 +924,12 @@ func (h *AccountHandler) List(c *gin.Context) {
 				return
 			}
 		}
-		response.Paginated(c, compact, total, page, pageSize)
+		respondAccountList(c, compact, total, page, pageSize, cacheWindow)
 		return
 	}
 
 	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false, locateID)
+	etag = accountListWindowETag(etag, cacheWindow)
 	if etag != "" {
 		c.Header("ETag", etag)
 		c.Header("Vary", "If-None-Match")
@@ -926,7 +939,34 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	response.Paginated(c, result, total, page, pageSize)
+	respondAccountList(c, result, total, page, pageSize, cacheWindow)
+}
+
+type accountCacheHitRateWindow struct {
+	StartDate string `json:"start_date"`
+	EndDate   string `json:"end_date"`
+	GroupID   int64  `json:"group_id"`
+}
+
+func accountListWindowETag(etag string, window *accountCacheHitRateWindow) string {
+	if window == nil || etag == "" {
+		return etag
+	}
+	return buildETagFromAny(struct {
+		ETag   string
+		Window *accountCacheHitRateWindow
+	}{etag, window})
+}
+
+func respondAccountList(c *gin.Context, items any, total int64, page, pageSize int, window *accountCacheHitRateWindow) {
+	if window == nil {
+		response.Paginated(c, items, total, page, pageSize)
+		return
+	}
+	response.Success(c, struct {
+		response.PaginatedData
+		CacheHitRateWindow *accountCacheHitRateWindow `json:"cache_hit_rate_window"`
+	}{response.NewPaginatedData(items, total, page, pageSize), window})
 }
 
 func buildAccountsListETag[T any](

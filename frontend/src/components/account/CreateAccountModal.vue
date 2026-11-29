@@ -3777,13 +3777,14 @@
         </div>
 
         <!-- Group Selection - 仅标准模式显示 -->
-        <GroupSelector
+        <GroupSelector :ready="groupsReady !== false" :inert="groupsReady === false"
           v-model="form.group_ids"
           :groups="groups"
           :platform="form.platform"
           :mixed-scheduling="mixedScheduling"
           data-tour="account-form-groups"
         />
+          <GroupOptionsStatus v-if="groupsReady === false" :loading="!!groupsLoading" :failed="!!groupsFailed" @retry="retryGroups?.()" />
       </div>
 
     </form>
@@ -3835,7 +3836,7 @@
         <button
           type="submit"
           form="create-account-form"
-          :disabled="submitting"
+          :disabled="submitting || groupsReady === false"
           class="btn btn-primary"
           data-tour="account-form-submit"
         >
@@ -4166,7 +4167,7 @@ import { useAntigravityOAuth } from '@/composables/useAntigravityOAuth'
 import { useGrokOAuth } from '@/composables/useGrokOAuth'
 import type {
   Proxy,
-  AdminGroup,
+  AdminGroupOption,
   AccountPlatform,
   AccountType,
   CheckMixedChannelResponse,
@@ -4196,6 +4197,7 @@ import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import Toggle from '@/components/common/Toggle.vue'
@@ -4352,10 +4354,14 @@ const apiKeyValuePlaceholder = computed(() => {
 interface Props {
   show: boolean
   proxies: Proxy[]
-  groups: AdminGroup[]
+  groups: AdminGroupOption[]
+  groupsReady?: boolean
+  groupsLoading?: boolean
+  groupsFailed?: boolean
+  retryGroups?: () => void
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { groupsReady: true })
 const emit = defineEmits<{
   close: []
   created: []
@@ -6028,6 +6034,7 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  if (props.groupsReady === false) return
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {

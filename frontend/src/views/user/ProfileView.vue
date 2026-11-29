@@ -1,58 +1,48 @@
 <template>
   <AppLayout>
-    <div
-      data-testid="profile-shell"
-      class="mx-auto max-w-[950px] space-y-6"
-    >
-      <ProfileInfoCard
-        :user="user"
-        :linuxdo-enabled="linuxdoOAuthEnabled"
-        :dingtalk-enabled="dingtalkOAuthEnabled"
-        :oidc-enabled="oidcOAuthEnabled"
-        :oidc-provider-name="oidcOAuthProviderName"
-        :wechat-enabled="wechatOAuthEnabled"
-        :wechat-open-enabled="wechatOAuthOpenEnabled"
-        :wechat-mp-enabled="wechatOAuthMPEnabled"
-      />
-
-      <div
-        v-if="contactInfo"
-        class="card border-primary-200 bg-primary-50 p-6 dark:bg-primary-900/20"
-      >
-        <div class="flex items-center gap-4">
-          <div class="rounded-xl bg-primary-100 p-3 text-primary-600">
-            <Icon name="chat" size="lg" />
+    <template #header-actions>
+      <button v-if="checkin.enabled" type="button" class="daily-top-sign" data-testid="profile-checkin-header" :class="{ 'is-done': checkin.details?.status === 'done' }" :disabled="checkinDisabled" @click="activateCheckin"><Icon name="calendar" size="sm" /><span>{{ checkin.details?.status === 'done' ? t('checkin.signed') : t('checkin.headerSign') }}</span></button>
+    </template>
+    <div class="redesign" data-testid="profile-shell">
+      <div class="page narrow">
+        <ProfileInfoCard :user="user" :contact-info="contactInfo" :account-visible="activeTab === 'account'" :linuxdo-enabled="linuxdoOAuthEnabled" :dingtalk-enabled="dingtalkOAuthEnabled" :oidc-enabled="oidcOAuthEnabled" :oidc-provider-name="oidcOAuthProviderName" :wechat-enabled="wechatOAuthEnabled" :wechat-open-enabled="wechatOAuthOpenEnabled" :wechat-mp-enabled="wechatOAuthMPEnabled">
+          <template #balance-actions>
+            <button v-if="checkin.enabled" type="button" class="btn btn-sec btn-sm bal-ci" :class="{ 'is-done': checkin.details?.status === 'done' }" :disabled="checkinDisabled" @click="activateCheckin"><Icon :name="checkin.details?.status === 'done' ? 'check' : 'calendar'" size="sm" />{{ checkin.details?.status === 'done' ? t('profile.redesign.todaySigned') : t('checkin.headerSign') }}</button>
+          </template>
+          <div class="tabs" role="tablist">
+            <button v-for="tab in tabList" :key="tab" type="button" role="tab" :class="{ on: activeTab === tab }" :aria-selected="activeTab === tab" @click="selectTab(tab)">{{ t('profile.redesign.'+tab) }}<span v-if="tab === 'recharge' && rechargeCount !== null" class="cnt">{{ rechargeCount }}</span></button>
           </div>
-          <div>
-            <h3 class="font-semibold text-primary-800 dark:text-primary-200">
-              {{ t('common.contactSupport') }}
-            </h3>
-            <p class="text-sm font-medium">{{ contactInfo }}</p>
+          <div v-if="!activeTab" class="flex justify-center py-12"><LoadingSpinner /></div>
+          <div v-show="activeTab === 'checkin'" class="ci-pane">
+            <UserDashboardCheckin ref="checkinCard" class="ci-card" :checkin="checkin" />
+            <ProfileCheckinRecords :checkin="checkin" :visible="activeTab === 'checkin'" />
           </div>
-        </div>
+          <ProfileRechargeRecords v-show="activeTab === 'recharge'" @count="rechargeCount = $event" />
+          <section v-show="activeTab === 'security'" class="card profile-security">
+            <ProfilePasswordForm embedded />
+            <ProfileTotpCard />
+            <ProfilePasskeyCard :enabled="passkeyEnabled" />
+          </section>
+          <ProfileBalanceNotifyCard v-if="user && balanceLowNotifyEnabled" v-show="activeTab === 'notify'" :enabled="user.balance_notify_enabled ?? false" :threshold="user.balance_notify_threshold" :extra-emails="user.balance_notify_extra_emails ?? []" :system-default-threshold="systemDefaultThreshold" :user-email="user.email" />
+        </ProfileInfoCard>
       </div>
-
-      <ProfilePasswordForm />
-
-      <ProfileBalanceNotifyCard
-        v-if="user && balanceLowNotifyEnabled"
-        :enabled="user.balance_notify_enabled ?? false"
-        :threshold="user.balance_notify_threshold"
-        :extra-emails="user.balance_notify_extra_emails ?? []"
-        :system-default-threshold="systemDefaultThreshold"
-        :user-email="user.email"
-      />
-
-      <ProfileTotpCard />
-      <ProfilePasskeyCard :enabled="passkeyEnabled" />
     </div>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Icon } from '@/components/icons'
+import Icon from '@/components/icons/Icon.vue'
+import UserDashboardCheckin from '@/components/user/dashboard/UserDashboardCheckin.vue'
+import ProfileCheckinRecords from '@/components/user/profile/ProfileCheckinRecords.vue'
+import { useDashboardCheckin } from '@/composables/useDashboardCheckin'
+import { isEmailBound } from '@/utils/profileEmailBound'
+import { useRoute, useRouter } from 'vue-router'
+import '@/styles/user-redesign.css'
+import ProfileRechargeRecords from '@/components/user/profile/ProfileRechargeRecords.vue'
+import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import { profileTabs, initialProfileTab, validProfileTab, type ProfileTab } from '@/utils/profileTabs'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ProfileBalanceNotifyCard from '@/components/user/profile/ProfileBalanceNotifyCard.vue'
 import ProfileInfoCard from '@/components/user/profile/ProfileInfoCard.vue'
@@ -64,6 +54,28 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const activeTab = ref<ProfileTab | null>(null)
+const settingsReady = ref(false)
+const checkin = reactive(useDashboardCheckin())
+const checkinCard = ref<InstanceType<typeof UserDashboardCheckin> | null>(null)
+const checkinDisabled = computed(() => checkin.loading || checkin.submitting || !!checkinCard.value?.actionBusy)
+async function activateCheckin() {
+  if (checkinDisabled.value) return
+  await selectTab('checkin')
+  await nextTick()
+  if (['available', 'bind_email'].includes(checkin.details?.status || '')) checkinCard.value?.fromHeader()
+}
+const rechargeCount = ref<number | null>(null)
+const tabList = computed(() => profileTabs.filter(tab => tab !== 'notify' || balanceLowNotifyEnabled.value))
+async function selectTab(tab: ProfileTab) {
+  activeTab.value = tab
+  if (route.query.tab !== tab) await router.replace({ query: { ...route.query, tab } })
+}
+watch(() => route.query.tab, value => {
+  if (validProfileTab(value, balanceLowNotifyEnabled.value)) activeTab.value = value
+})
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const user = computed(() => authStore.user)
@@ -79,6 +91,22 @@ const wechatOAuthMPEnabled = ref<boolean | undefined>(undefined)
 const oidcOAuthEnabled = ref(false)
 const oidcOAuthProviderName = ref('OIDC')
 const passkeyEnabled = ref(false)
+
+const statusReady = computed(() => !checkin.loading && (checkin.state !== null || checkin.loadError))
+watch([settingsReady, statusReady], ([settings, status]) => {
+  if (settings && status && !activeTab.value) activeTab.value = initialProfileTab(route.query.tab, balanceLowNotifyEnabled.value, checkin.state?.enabled)
+}, { immediate: true })
+let pendingEmailRefresh = false
+watch(() => isEmailBound(user.value), (bound, previous) => {
+  if (bound && !previous) pendingEmailRefresh = true
+  refreshAfterBinding()
+})
+watch([() => checkin.loading, () => checkin.state], refreshAfterBinding)
+function refreshAfterBinding() {
+  if (!pendingEmailRefresh || checkin.loading || !statusReady.value) return
+  pendingEmailRefresh = false
+  if (checkin.details?.status === 'bind_email') void checkin.load()
+}
 
 onMounted(async () => {
   const profileRefresh = authStore.refreshUser().catch((error) => {
@@ -110,6 +138,8 @@ onMounted(async () => {
       console.error('Failed to load settings:', error)
     })
 
-  await Promise.all([profileRefresh, settingsLoad])
+  await settingsLoad
+  settingsReady.value = true
+  await profileRefresh
 })
 </script>

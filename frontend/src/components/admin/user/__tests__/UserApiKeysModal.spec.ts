@@ -5,7 +5,7 @@ import type { AdminUser } from '@/types'
 
 const { getKeys } = vi.hoisted(() => ({ getKeys: vi.fn() }))
 vi.mock('@/api/admin', () => ({ adminAPI: {
-  users: { getUserApiKeys: getKeys }, groups: { getAll: vi.fn().mockResolvedValue([]) },
+  users: { getUserApiKeys: getKeys }, groups: { getAllOptions: vi.fn().mockResolvedValue([]) },
 } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 vi.mock('@/utils/format', () => ({ formatDateTime: (value: string) => value }))

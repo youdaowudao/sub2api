@@ -134,6 +134,9 @@ export interface GroupStatsResponse {
 }
 
 export interface DashboardSnapshotV2Params extends TrendParams {
+  match_usage_filters?: number
+  billing_mode?: string
+  nocache?: number
   include_stats?: boolean
   include_trend?: boolean
   include_model_stats?: boolean
@@ -147,6 +150,7 @@ export interface DashboardSnapshotV2Stats extends DashboardStats {
 }
 
 export interface DashboardSnapshotV2Response {
+  trend_unavailable_reason?: string
   generated_at: string
   start_date: string
   end_date: string
@@ -169,6 +173,9 @@ export async function getGroupStats(params?: GroupStatsParams): Promise<GroupSta
 }
 
 export interface UserBreakdownParams {
+  match_usage_filters?: number
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
   start_date?: string
   end_date?: string
   start_time?: string

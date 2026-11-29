@@ -5,7 +5,7 @@
   RED: <包路径> <测试名> [<测试名> ...]   例：RED: ./internal/handler TestFoo TestBar/case_a
   RED: 无 <理由>                           该修复不适合 RED 时写明理由，由代码 Review 核对
   RED: 撤回 <包路径> <测试名> [...]        撤回之前写错的 RED 目标（不能改写历史，只能追加撤回）
-  RED-TEST-SOURCE: <合并第一父提交>       经授权同步上游时限定旧侧测试集合；内容仍须与 HEAD 一致。
+  RED-TEST-SOURCE: <合并第一父提交>       经授权同步上游时限定旧侧测试集合；后续声明的目标补入合并后的测试增量，换入内容仍须与 HEAD 一致。
   - 包路径必须是单个包，如 ./internal/handler，不接受 ./... 这类多包写法。
   - 每个改动 backend Go 代码的“修复:”或“fix:”提交，本身或之后的提交里必须有仍然有效的 RED 目标或豁免。
   - 格式写错的 RED 行只警告、不计入，在新提交里写正确的行即可；撤回后可以重新声明。
@@ -13,6 +13,7 @@
 
 判定：
   - 旧代码 = 本分支与 origin/main 的分叉点，只把目标包目录下本批改动的 _test.go 和该包 testdata/ 换成新版本；
+    旧侧额外使用 red_old 构建标签，让只依赖新功能、不是 RED 回归目标的测试文件可用 !red_old 排除；普通测试与新侧仍按原标签运行。
     指定测试必须实际执行且自身报告失败。编译失败、未执行、跳过、只有包级失败都不算 RED。
   - 新代码 = 当前提交；指定测试必须实际执行并通过，且 go test 正常退出。
   - 没有 RED 行且不需要时，输出“不适用”并通过。
@@ -112,13 +113,18 @@ def resolve_test_source(base: str, head: str, commits: list[str], targets: dict,
     if not is_ancestor(base, source) or not is_ancestor(source, declaring_commit) or not is_ancestor(source, head):
         raise ValueError("RED 测试快照必须位于旧基线与当前合并历史之间")
     for index in set(targets.values()):
-        if not is_ancestor(commits[index], source):
-            raise ValueError("存在测试快照之后声明的 RED 目标，不能使用该快照遗漏新回归测试")
+        commit = commits[index]
+        if is_ancestor(commit, source):
+            continue
+        # A later commit on the integrated history may add regressions. A
+        # target on the excluded second parent (or the merge itself) may not.
+        if commit == declaring_commit or not is_ancestor(declaring_commit, commit):
+            raise ValueError("RED 目标不在选定快照或其合并后的续批历史中")
     return source
 
 
-def test_changes(base: str, head: str, source: str, packages: set[str]) -> tuple[list[str], list[str]]:
-    raw = git_z("diff", "--name-status", "--no-renames", "-z", base, source)
+def selected_test_changes(base: str, head: str, packages: set[str]) -> tuple[list[str], list[str]]:
+    raw = git_z("diff", "--name-status", "--no-renames", "-z", base, head)
     changed = [(raw[i], raw[i + 1]) for i in range(0, len(raw) - 1, 2)]
     removed, restored = [], []
     for pkg in sorted(packages):
@@ -128,11 +134,36 @@ def test_changes(base: str, head: str, source: str, packages: set[str]) -> tuple
             if rel is None or not ((rel.endswith("_test.go") and "/" not in rel) or rel == "testdata" or rel.startswith("testdata/")):
                 continue
             (removed if status == "D" else restored).append(path)
-    if source != head and (removed or restored):
-        proc = subprocess.run(["git", "--literal-pathspecs", "diff", "--quiet", source, head, "--", *removed, *restored])
+    return removed, restored
+
+
+def require_same_test_paths(source: str, head: str, paths: list[str]) -> None:
+    if source != head and paths:
+        proc = subprocess.run(["git", "--literal-pathspecs", "diff", "--quiet", source, head, "--", *paths])
         if proc.returncode != 0:
             raise ValueError("RED 快照中的选中测试/fixture 已被修改，必须与 HEAD 逐文件一致")
-    return removed, restored
+
+
+def test_changes(base: str, head: str, source: str, packages: set[str],
+                 merge: str | None = None, continuation_packages: set[str] | None = None) -> tuple[list[str], list[str]]:
+    removed, restored = selected_test_changes(base, source, packages)
+    original = removed + restored
+    if not merge or not continuation_packages:
+        require_same_test_paths(source, head, original)
+        return removed, restored
+    # Do not allow the excluded merge itself to alter any selected source
+    # regression. Only test deltas *after* that merge, in packages with a
+    # later declared RED target, may be added to the old-side overlay.
+    require_same_test_paths(source, merge, original)
+    later_removed, later_restored = selected_test_changes(merge, head, continuation_packages)
+    later = set(later_removed + later_restored)
+    require_same_test_paths(source, head, [path for path in original if path not in later])
+    chosen = set(original) | later
+    # Resolve net changes against the actual old production base. This also
+    # handles a test added then deleted after the merge without deleting a
+    # nonexistent old file. Every restored byte is loaded from HEAD below.
+    net_removed, net_restored = selected_test_changes(base, head, packages)
+    return ([p for p in net_removed if p in chosen], [p for p in net_restored if p in chosen])
 
 
 def main() -> int:
@@ -178,12 +209,15 @@ def main() -> int:
 
     try:
         test_source = resolve_test_source(base, head, commits, targets, test_sources)
-        removed, restored = test_changes(base, head, test_source, {p for p, _ in targets})
+        merge = test_sources[0][0] if test_sources else None
+        continuation = {pkg for (pkg, _), index in targets.items()
+                        if merge and commits[index] != merge and is_ancestor(merge, commits[index])}
+        removed, restored = test_changes(base, head, test_source, {p for p, _ in targets}, merge, continuation)
     except (ValueError, subprocess.CalledProcessError) as exc:
         print(f"::error::{exc}")
         return 1
     if test_source != head:
-        print(f"旧侧测试范围快照: {test_source}（选中文件已逐一核对与 HEAD 一致，旧生产基线不变）")
+        print(f"旧侧测试范围快照: {test_source}（已核对快照，续批包的合并后测试增量一并换入，旧生产基线不变）")
 
     # 每个改动 Go 代码的修复提交，本身或之后（更新）的提交里必须有仍然有效的 RED 目标或豁免。
     for i, sha in enumerate(commits):
@@ -229,7 +263,7 @@ def main() -> int:
                 new_result, new_code, new_tail = run_target(root / MODULE, pkg, name, tag)
                 if new_result != "not-run":
                     break
-            old_result, _, old_tail = run_target(old_dir / MODULE, pkg, name, tag)
+            old_result, _, old_tail = run_target(old_dir / MODULE, pkg, name, f"{tag},red_old")
             red_ok = old_result == "fail"
             green_ok = new_result == "pass" and new_code == 0
             print(f"{'通过' if red_ok and green_ok else '不通过'}  {pkg} {name}（-tags={tag}）：旧代码={old_result}，新代码={new_result}，新代码退出码={new_code}")

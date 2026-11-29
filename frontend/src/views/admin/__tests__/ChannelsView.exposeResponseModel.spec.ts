@@ -16,7 +16,7 @@ const { listChannels, createChannel, updateChannel, getGroups, showSuccess, show
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     channels: { list: listChannels, create: createChannel, update: updateChannel },
-    groups: { getAll: getGroups },
+    groups: { getAllOptions: getGroups },
     settings: { getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false }) }
   }
 }))

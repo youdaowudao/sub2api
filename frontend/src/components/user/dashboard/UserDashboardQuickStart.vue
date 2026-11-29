@@ -1,17 +1,17 @@
 <template>
   <!-- 收起：一条 QQ 群 + 文档 + 展开 -->
-  <div v-if="!expanded" class="card flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3" data-testid="quick-start-collapsed">
+  <div v-if="!expanded" class="card qs-bar" data-testid="quick-start-collapsed">
     <img :src="qqGroup.penguinImage" alt="" class="h-6 w-auto" />
     <span class="text-sm text-gray-500 dark:text-dark-400">{{ t('community.qqGroup') }}</span>
     <span class="text-base font-bold tabular-nums text-gray-900 dark:text-white">{{ qqGroup.number }}</span>
-    <button type="button" class="btn btn-secondary hidden sm:inline-flex" data-testid="quick-start-copy-qq" @click="copyQq">{{ t('community.copyNumber') }}</button>
-    <button type="button" class="btn btn-primary hidden sm:inline-flex" @click="showQr = true">{{ t('community.scanToJoin') }}</button>
-    <a :href="qqGroup.link" target="_blank" rel="noopener noreferrer" class="btn btn-primary sm:hidden">{{ t('community.joinGroup') }}</a>
+    <button type="button" class="btn btn-sec btn-sm hidden sm:inline-flex" data-testid="quick-start-copy-qq" @click="copyQq">{{ t('community.copyNumber') }}</button>
+    <button type="button" class="btn btn-primary btn-sm hidden sm:inline-flex" @click="showQr = true">{{ t('community.scanToJoin') }}</button>
+    <a :href="qqGroup.link" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm sm:hidden">{{ t('community.joinGroup') }}</a>
     <a :href="quickConnect.docsHome" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-primary-600 dark:text-dark-300">
       <Icon name="book" size="sm" />{{ t('dashboard.quickStart.tutorial') }}
     </a>
     <!-- 右侧空白放轮换小提示：大屏同一行靠右，小屏单独占最后一行 -->
-    <p class="order-last flex w-full min-w-0 items-center gap-1.5 text-sm text-gray-600 dark:text-dark-300 md:order-none md:w-auto md:flex-1 md:justify-end" :data-tip="tip.id" data-testid="quick-start-tip">
+    <p class="qs-tip" :data-tip="tip.id" data-testid="quick-start-tip">
       <Icon name="lightbulb" size="sm" class="flex-none text-amber-500" />
       <span class="flex-none font-medium text-amber-600 dark:text-amber-400">{{ t('dashboard.quickStart.tipsLabel') }}</span>
       <span class="min-w-0 md:truncate" :title="t(`dashboard.quickStart.tips.${tip.id}`)">{{ t(`dashboard.quickStart.tips.${tip.id}`) }}</span>
@@ -24,11 +24,11 @@
     <QqGroupDialog :show="showQr" @close="showQr = false" />
   </div>
 
-  <section v-else class="card overflow-hidden" data-testid="quick-start">
-    <div class="flex items-center justify-between px-5 pb-1 pt-4 sm:px-6">
+  <section v-else class="card qs-full" data-testid="quick-start">
+    <div class="qs-full-h">
       <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
         <h2 class="text-lg font-bold text-gray-900 dark:text-white">{{ t('dashboard.quickStart.title') }}</h2>
-        <span class="tagline" data-testid="quick-start-tagline">
+        <span class="tagline chip chip-p" data-testid="quick-start-tagline">
           <Icon name="bolt" size="sm" class="tagline-icon" />
           <span class="tagline-text">{{ t('dashboard.quickStart.tagline') }}</span>
         </span>
@@ -43,7 +43,7 @@
     </div>
 
     <!-- 四个步骤做成独立小卡片：已完成 / 当前 / 未开始三种状态一眼区分 -->
-    <ol class="quick-start-steps grid grid-cols-1 gap-3 p-4 sm:gap-4 sm:p-5 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1.45fr_1fr]">
+    <ol class="quick-start-steps qs-steps">
       <!-- ① 创建密钥 -->
       <li class="step" :class="stepClass(1, hasKey)" data-testid="quick-start-step-1">
         <div class="step-inner">
@@ -192,7 +192,7 @@
     </ol>
 
     <!-- 底部 QQ 群：电脑点群号复制、扫码；手机整行跳转加群 -->
-    <div class="border-t border-gray-100 bg-gray-50/70 px-5 py-4 dark:border-dark-700 dark:bg-dark-800/40">
+    <div class="quick-qq-foot border-t border-gray-100 bg-gray-50/70 px-5 py-4 dark:border-dark-700 dark:bg-dark-800/40">
       <a :href="qqGroup.link" target="_blank" rel="noopener noreferrer" class="flex items-center gap-3 sm:hidden" data-testid="quick-start-qq-mobile">
         <img :src="qqGroup.penguinImage" alt="" class="h-8 w-auto" />
         <span class="flex min-w-0 flex-col">
@@ -407,12 +407,12 @@ const StepHead = defineComponent({
   props: { index: { type: Number, required: true }, done: Boolean, active: Boolean, title: { type: String, required: true }, badge: { type: String, default: '' } },
   setup(p) {
     return () =>
-      h('div', { class: 'flex flex-wrap items-center gap-x-3 gap-y-1.5' }, [
+      h('div', { class: 'flex flex-wrap items-center gap-x-2.5 gap-y-1.5' }, [
         h(
           'span',
           {
             class: [
-              'flex h-9 w-9 flex-none items-center justify-center rounded-full text-base font-bold',
+              'flex h-[26px] w-[26px] flex-none items-center justify-center rounded-full text-[13px] font-bold',
               p.done
                 ? 'bg-emerald-500 text-white'
                 : p.active
@@ -423,7 +423,7 @@ const StepHead = defineComponent({
           },
           p.done ? '✓' : String(p.index)
         ),
-        h('h3', { class: ['text-[17px] font-semibold', p.active ? 'guide-title' : 'text-gray-900 dark:text-white'] }, p.title),
+        h('h3', { class: ['text-[15px] font-semibold', p.active ? 'guide-title' : 'text-gray-900 dark:text-white'] }, p.title),
         // 这里由子组件渲染，父组件的 scoped 样式够不到，只能用工具类；
         // 用浅橙色描边小胶囊，和青蓝渐变的“一键导入”按钮区分开
         p.badge
@@ -661,8 +661,8 @@ const StepHead = defineComponent({
 /* 新人指引：当前步骤卡片淡青底 + 缓慢呼吸的描边，序号外圈轻扩散，标题颜色缓慢明暗变化 */
 .step-guide {
   @apply border-primary-300 dark:border-primary-700;
-  background-image: linear-gradient(180deg, rgba(240, 253, 250, 1) 0%, rgba(255, 255, 255, 1) 70%);
-  box-shadow: 0 14px 34px -18px rgba(13, 148, 136, 0.55);
+  background-image: linear-gradient(180deg, rgb(var(--p50) / 1) 0%, rgba(255, 255, 255, 1) 70%);
+  box-shadow: 0 14px 34px -18px rgb(var(--p600) / 0.55);
 }
 
 .dark .step-guide {
@@ -675,7 +675,7 @@ const StepHead = defineComponent({
   inset: -1px;
   border-radius: inherit;
   pointer-events: none;
-  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.28);
+  box-shadow: 0 0 0 3px rgb(var(--p500) / 0.28);
   animation: guide-breathe 2.8s ease-in-out infinite;
 }
 
@@ -700,11 +700,11 @@ const StepHead = defineComponent({
 
 @keyframes guide-halo {
   0% {
-    box-shadow: 0 0 0 0 rgba(20, 184, 166, 0.45);
+    box-shadow: 0 0 0 0 rgb(var(--p500) / 0.45);
   }
   80%,
   100% {
-    box-shadow: 0 0 0 8px rgba(20, 184, 166, 0);
+    box-shadow: 0 0 0 8px rgb(var(--p500) / 0);
   }
 }
 
@@ -733,7 +733,7 @@ const StepHead = defineComponent({
 }
 
 .tagline-text {
-  background: linear-gradient(90deg, #0d9488 0%, #0891b2 30%, #2563eb 50%, #0891b2 70%, #0d9488 100%);
+  background: linear-gradient(90deg, rgb(var(--p600)) 0%, #0891b2 30%, #2563eb 50%, #0891b2 70%, rgb(var(--p600)) 100%);
   background-size: 200% auto;
   -webkit-background-clip: text;
   background-clip: text;
@@ -776,4 +776,24 @@ const StepHead = defineComponent({
     animation: none;
   }
 }
+
+/* Use the confirmed card geometry; keep the existing guide actions and states. */
+.qs-steps { padding: 0; margin-top: 14px; }
+.step { padding: 16px; border-color: var(--line2); background: var(--well); }
+.step-done { background: color-mix(in srgb,var(--ok) 5%,var(--card)); }
+.step-guide { border-color: rgb(var(--p500) / .45); background: rgb(var(--p500) / .05); box-shadow: 0 0 0 3px rgb(var(--p500) / .08); }
+.step:not(:last-child)::after { display: none; }
+.step-text,.step3-lead { font-size: 13px; line-height: 1.7; margin-top: 10px; }
+.chat-mock { background: var(--card); margin-top: 10px; border-radius: 10px; padding: 8px 10px; }
+.step-foot { padding-top: 10px; }
+.step-link,.step3-group-qq-link { font-size: 13px; }
+.step .step-value { font-size: 28px; font-weight: 500; }
+.step .step-value.text-emerald-600 { color: var(--ok); }
+.dark .step .step-value.text-emerald-600 { color: #34d399; }
+.header-help { color: rgb(var(--p600)); font-size: 13px; }
+.tagline { font-size: 12px; }
+html:not(.dark) .tagline-text { color: rgb(var(--p700)); background: none; animation: none; }
+html:not(.dark) .tagline-icon { color: rgb(var(--p600)); animation: none; }
+.quick-qq-foot { margin-top: 14px; padding: 10px 0 0; background: transparent; }
+
 </style>

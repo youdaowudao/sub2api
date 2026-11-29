@@ -52,9 +52,9 @@ const FilterDeleteStub = defineComponent({
   template: '<div v-if="show" data-test="filter-delete-dialog"><button data-test="dialog-preview" @click="$emit(\'preview\', { ...initialFilters, start_at: \'2026-07-15T00:00\', end_at: \'2026-07-16T00:00\' })">run</button><button data-test="dialog-confirm" @click="$emit(\'confirm\', { ...initialFilters, start_at: \'2026-07-15T00:00\', end_at: \'2026-07-16T00:00\' })">confirm</button><span data-test="dialog-preview-state">{{ preview ? preview.matched_count : \'none\' }}</span></div>',
 })
 
-function mountView() {
+function mountView(realPolicy = false) {
   return mount(PromptAuditView, {
-    global: { stubs: { AppLayout: AppLayoutStub, RuntimeOverview: RuntimeStub, EndpointPool: EndpointStub, PolicyPanel: PolicyStub, EventWorkspace: EventsStub, EventDetailDialog: DetailStub, FilterDeleteDialog: FilterDeleteStub, ConfirmDialog: ConfirmStub } },
+    global: { stubs: { AppLayout: AppLayoutStub, RuntimeOverview: RuntimeStub, EndpointPool: EndpointStub, PolicyPanel: realPolicy ? false : PolicyStub, EventWorkspace: EventsStub, EventDetailDialog: DetailStub, FilterDeleteDialog: FilterDeleteStub, ConfirmDialog: ConfirmStub } },
   })
 }
 
@@ -71,6 +71,33 @@ describe('PromptAuditView', () => {
     mocks.deleteEventsByFilter.mockResolvedValue({ deleted_events: 2, deleted_jobs: 2 })
     mocks.deleteEvent.mockResolvedValue({ deleted_events: 1, deleted_jobs: 1 })
     mocks.batchDeleteEvents.mockResolvedValue({ deleted_events: 2, deleted_jobs: 2 })
+  })
+
+  it('does not mark configured group IDs as deleted while group options are pending or failed', async () => {
+    mocks.getConfig.mockResolvedValueOnce({...baseConfig(),all_groups:false,group_ids:[7]})
+    let fail!: (reason:unknown)=>void
+    mocks.listGroups.mockImplementationOnce(()=>new Promise((_,reject)=>{fail=reject})).mockResolvedValueOnce([{id:7,name:'Confirmed group',status:'active',platform:'openai'}])
+    const wrapper=mountView(true)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-test="tab-config"]').trigger('click')
+      const policy=()=>wrapper.get('section[aria-labelledby="prompt-policy-title"]')
+      expect(policy().text()).toContain('#7')
+      expect(policy().text()).not.toContain('admin.promptAudit.policy.missingGroups')
+      expect(policy().text()).not.toContain('admin.promptAudit.policy.noGroups')
+      expect(policy().get('fieldset').attributes('disabled')).toBeDefined()
+      fail(new Error('group options unavailable'));await flushPromises()
+      expect(policy().text()).toContain('#7')
+      expect(policy().text()).not.toContain('admin.promptAudit.policy.missingGroups')
+      expect(policy().text()).not.toContain('admin.promptAudit.policy.noGroups')
+      await wrapper.findAll('button').find(b=>b.text().includes('admin.accounts.groupOptionsRetry'))!.trigger('click');await flushPromises()
+      expect(policy().text()).toContain('Confirmed group')
+      expect(policy().text()).not.toContain('admin.promptAudit.policy.missingGroups')
+      expect(policy().get('fieldset').attributes('disabled')).toBeUndefined()
+      expect(mocks.listGroups).toHaveBeenCalledTimes(2)
+      expect(mocks.getConfig).toHaveBeenCalledTimes(1)
+      expect(mocks.updateConfig).not.toHaveBeenCalled()
+    } finally {wrapper.unmount()}
   })
 
   it('starts config, runtime, groups, and events loads independently', async () => {

@@ -582,11 +582,28 @@ func parseRankingLimit(raw string) int {
 	return limit
 }
 
+// A long exact ranking is only for a local today/yesterday-to-time comparison.
+// Other precise consumers retain maxAdminRecentRange and historical date mode
+// keeps its existing cache and semantics.
+func isDashboardRankingDayWindow(c *gin.Context, start, end, now time.Time) bool {
+	if c.Request.URL.Query().Has("start_date") || c.Request.URL.Query().Has("end_date") || end.After(now) {
+		return false
+	}
+	localNow := now.In(start.Location())
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
+	date := start.Format("2006-01-02")
+	if date != today.Format("2006-01-02") && date != today.AddDate(0, 0, -1).Format("2006-01-02") {
+		return false
+	}
+	dayStart, dayEnd, err := service.ResolveCacheHitRateWindow(date, date, c.Query("timezone"), now)
+	return err == nil && start.Equal(dayStart) && !end.After(dayEnd)
+}
+
 // GetUserSpendingRanking handles getting user spending ranking data.
 // GET /api/v1/admin/dashboard/users-ranking
 func (h *DashboardHandler) GetUserSpendingRanking(c *gin.Context) {
 	startTime, endTime, precise, err := parseDashboardRange(c)
-	if err != nil || (precise && endTime.Sub(startTime) > maxAdminRecentRange) {
+	if err != nil || (precise && endTime.Sub(startTime) > maxAdminRecentRange && !isDashboardRankingDayWindow(c, startTime, endTime, time.Now())) {
 		response.BadRequest(c, "invalid start_time/end_time")
 		return
 	}
@@ -725,7 +742,11 @@ func (h *DashboardHandler) GetBatchAPIKeysUsage(c *gin.Context) {
 // GET /api/v1/admin/dashboard/user-breakdown
 // Query params: start_date, end_date, group_id, model, endpoint, endpoint_type, limit
 func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
+	matchUsage := parseBoolQueryWithDefault(c.Query("match_usage_filters"), false)
 	startTime, endTime, precise, err := parseDashboardRange(c)
+	if matchUsage {
+		startTime, endTime, precise, err = resolveAdminUsageStatsWindow(c, true)
+	}
 	if err != nil || (precise && endTime.Sub(startTime) > maxAdminRecentRange) {
 		response.BadRequest(c, "invalid start_time/end_time")
 		return
@@ -792,6 +813,17 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 		}
 	}
 
+	if matchUsage {
+		f, ok := parseAdminUsageStatsFilters(c)
+		if !ok {
+			return
+		}
+		dim.GroupID, dim.UserID, dim.APIKeyID, dim.AccountID = f.GroupID, f.UserID, f.APIKeyID, f.AccountID
+		dim.Model, dim.ModelType = f.Model, usagestats.ModelSourceRequested
+		dim.RequestType, dim.Stream, dim.NativeCompactionV2 = f.RequestType, f.Stream, f.NativeCompactionV2
+		dim.BillingType, dim.BillingMode, dim.UpstreamModelMismatch = f.BillingType, f.BillingMode, f.UpstreamModelMismatch
+	}
+
 	// sort_by 由 repo 层 allowlist 校验;非法值静默回退默认排序(actual_cost)。
 	dim.SortBy = strings.TrimSpace(c.Query("sort_by"))
 
@@ -810,9 +842,13 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 		return
 	}
 
+	endDate := dashboardRangeEndDate(endTime, precise)
+	if matchUsage {
+		endDate = endTime.Add(-time.Nanosecond).Format("2006-01-02")
+	}
 	response.Success(c, gin.H{
 		"users":      stats,
 		"start_date": startTime.Format("2006-01-02"),
-		"end_date":   dashboardRangeEndDate(endTime, precise),
+		"end_date":   endDate,
 	})
 }

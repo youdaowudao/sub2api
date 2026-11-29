@@ -18,7 +18,7 @@
             <div v-if="recentMode === null" class="ml-auto flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
               <div class="w-28">
-                <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
+                <Select v-model="granularity" :options="granularityOptions" @change="changeChartGranularity" />
               </div>
             </div>
           </div>
@@ -28,12 +28,12 @@
         <button type="button" class="btn btn-secondary" :aria-pressed="focusMode" @click="toggleFocus">{{ t(focusMode ? 'admin.usage.exitFocus' : 'admin.usage.focusMode') }}</button>
       </div>
       <div v-show="overviewVisible" class="space-y-6">
-      <UsageStatsCards :stats="usageStats" :cache-hit-rate="cacheHitRateTotal" />
-      <p v-if="cacheHitRateTotal.window" class="text-xs text-gray-500">{{ t('usage.cacheRate') }}: {{ cacheHitRateTotal.window }}</p>
+      <UsageStatsCards stable :stats="usageStats" :cache-hit-rate="cacheHitRateTotal" />
+      <p class="h-5 overflow-auto text-xs text-gray-500">{{ cacheHitRateTotal.window ? t(preciseWindow ? 'usage.cacheRateWindow' : 'usage.cacheRateDateWindow', { range: cacheHitRateTotal.window }) : '' }}</p>
       <!-- Charts Section -->
       <div class="space-y-4">
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <ModelDistributionChart
+          <ModelDistributionChart stable
             v-model:source="modelDistributionSource"
             v-model:metric="modelDistributionMetric"
             :model-stats="requestedModelStats"
@@ -46,19 +46,22 @@
             :end-date="preciseWindow ? undefined : endDate"
             :filters="breakdownFilters"
           />
-          <GroupDistributionChart
+          <GroupDistributionChart stable
             v-model:metric="groupDistributionMetric"
             :group-stats="groupStats"
-            :cache-hit-rate="cacheHitRateGroups"
+            :show-cache-hit-rate="true"
+            :cache-rate-window="groupCacheRateWindow"
+            :date-mode="!preciseWindow"
+            :cache-rate-error="chartCacheRateError"
             :loading="chartsLoading"
             :show-metric-toggle="true"
             :start-date="preciseWindow ? undefined : startDate"
             :end-date="preciseWindow ? undefined : endDate"
-            :filters="breakdownFilters"
+            :filters="groupBreakdownFilters"
           />
         </div>
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <EndpointDistributionChart
+          <EndpointDistributionChart stable
             v-model:source="endpointDistributionSource"
             v-model:metric="endpointDistributionMetric"
             :endpoint-stats="inboundEndpointStats"
@@ -72,10 +75,10 @@
             :end-date="preciseWindow ? undefined : endDate"
             :filters="breakdownFilters"
           />
-          <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
+          <TokenUsageTrend stable :trend-data="trendData" :loading="chartsLoading" :unavailable-reason="trendUnavailableReason" :date-buckets="!preciseWindow" :may-use-preaggregates="true" />
         </div>
       </div>
-      <AccountPerformanceTable :loading="cacheHitRateAccounts.loading" :error="cacheHitRateAccounts.error" :result="cacheHitRateAccounts.result" :filters="cacheHitRateAccounts.params" />
+      <AccountPerformanceTable stable :loading="cacheHitRateAccounts.loading" :error="cacheHitRateAccounts.error" :result="cacheHitRateAccounts.result" :filters="cacheHitRateAccounts.params" />
       </div>
       <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
       <div ref="detailSection" class="card scroll-mt-24">
@@ -96,7 +99,7 @@
           </button>
         </div>
 
-        <UsageFilters v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :disable-cleanup="!!preciseWindow || invalidRange" :model-options="modelNameOptions" :model-ranking-available="modelRankingAvailable" :account-candidates="accountCandidates" :candidate-window="accountCandidateWindow" :candidate-previous="!!filters.account_id" @clear-preserve-time="clearFiltersKeepTime" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
+        <UsageFilters :default-group-id="initialDefaultGroup" v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :disable-cleanup="!!preciseWindow || invalidRange" :model-options="modelNameOptions" :model-ranking-available="modelRankingAvailable" :account-candidates="accountCandidates" :candidate-window="accountCandidateWindow" :candidate-previous="!!filters.account_id" @clear-preserve-time="clearFiltersKeepTime" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
             <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
               <button
@@ -236,7 +239,7 @@ import { saveAs } from 'file-saver'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
-import { formatDateLocalInput, formatReasoningEffort } from '@/utils/format'
+import { formatDateLocalInput, formatReasoningEffort, calculateCacheHitRate } from '@/utils/format'
 import { getConfiguredTablePageSizeOptions } from '@/utils/tablePreferences'
 import { opsAPI, type OpsErrorLog, type OpsErrorRecord, type OpsErrorRecordsParams } from '@/api/admin/ops'
 import OpsErrorLogTable from './ops/components/OpsErrorLogTable.vue'
@@ -295,6 +298,18 @@ let abortController: AbortController | null = null; let exportAbortController: A
 let chartReqSeq = 0
 let statsReqSeq = 0
 let modelStatsReqSeq = 0
+type UsageContext = {
+  detailsReady: boolean
+  force: boolean
+  accountSent: boolean
+  statsSent: boolean
+  chartSent: boolean
+  chartForce: boolean
+}
+let currentUsageContext: UsageContext | undefined
+const pendingModelSources = new Set<ModelDistributionSource>()
+const attemptedModelSources = new Set<ModelDistributionSource>()
+let disposed = false
 const exportProgress = reactive({ show: false, progress: 0, current: 0, total: 0, estimatedTime: '' })
 const cleanupDialogVisible = ref(false)
 // Balance history modal state
@@ -312,6 +327,15 @@ const breakdownFilters = computed(() => {
   if (filters.value.billing_type != null) f.billing_type = filters.value.billing_type
   return f
 })
+
+const groupBreakdownFilters = computed(() => ({
+  ...breakdownFilters.value,
+  match_usage_filters: 1,
+  model: filters.value.model,
+  stream: filters.value.request_type ? undefined : filters.value.stream,
+  billing_mode: filters.value.billing_mode,
+  upstream_model_mismatch: filters.value.upstream_model_mismatch
+}))
 
 const stableCandidateKey = (params: Record<string, any>, omit: string[]) => JSON.stringify(Object.entries(params).filter(([key, value]) => !omit.includes(key) && value != null && value !== '').sort(([a], [b]) => a.localeCompare(b)))
 const modelContext = () => {
@@ -501,6 +525,8 @@ const buildUsageListParams = (
 
 const loadLogs = async () => {
   if (invalidRange.value) return
+  const context = currentUsageContext
+  if (context) context.detailsReady = false
   abortController?.abort(); const c = new AbortController(); abortController = c; loading.value = true
   try {
     const res = await adminAPI.usage.list(
@@ -508,10 +534,20 @@ const loadLogs = async () => {
       { signal: c.signal }
     )
     if(!c.signal.aborted) { usageLogs.value = res.items; pagination.total = res.total }
-  } catch (error: any) { if(error?.name !== 'AbortError') console.error('Failed to load usage logs:', error) } finally { if(abortController === c) loading.value = false }
+  } catch (error: any) { if(error?.name !== 'AbortError') console.error('Failed to load usage logs:', error) } finally {
+    if (abortController === c && !c.signal.aborted && context === currentUsageContext && !disposed) {
+      loading.value = false
+      if (context) {
+        context.detailsReady = true
+        scheduleUsageStatistics()
+      }
+    }
+  }
 }
 const cacheHitRateTotal = reactive({ loading: false, error: null as string | null, rate: null as number | null, window: '' })
-const cacheHitRateGroups = reactive({ loading: false, error: null as string | null, byId: {} as Record<number, number | null>, window: '' })
+const groupCacheRateWindow = ref('')
+const chartCacheRateError = ref<string | null>(null)
+const trendUnavailableReason = ref('')
 const cacheHitRateAccounts = reactive({ loading: false, error: null as string | null, result: null as CacheHitRateResult | null, params: {} as AdminUsageQueryParams })
 const accountRankingSnapshot = ref<{ key: string; result: CacheHitRateResult } | null>(null)
 const accountCandidateKey = (params: Record<string, any>) => stableCandidateKey(params, ['account_id','nocache'])
@@ -523,41 +559,37 @@ const accountCandidateResult = computed(() => {
 const accountCandidates = computed(() => (accountCandidateResult.value?.items ?? []).filter(row => row.requests > 0).slice().sort((a,b) => b.requests-a.requests || a.id-b.id).slice(0,20).map(row => ({ id: row.id, name: row.name || '#' + row.id, requests: row.requests, deleted: row.account_exists === false })))
 const accountCandidateWindow = computed(() => {
   const r = accountCandidateResult.value
-  return r ? displayAdminWindow(r.window_start, r.window_end) || [r.start_date, r.end_date].join(' – ') : ''
+  if (!r) return ''
+  const range = displayAdminWindow(r.window_start, r.window_end) || [r.start_date, r.end_date].join(' – ')
+  return !preciseWindow.value && (r.start_date !== startDate.value || r.end_date !== endDate.value) ? t('usage.cacheRateLimitedWindow', { range }) : range
 })
 let cacheHitRateReqSeq = 0
-const loadCacheHitRates = async (force = false) => {
+const loadAccountPerformance = async (force = false) => {
   const seq = ++cacheHitRateReqSeq
   const params = { ...readFilters(), ...(force ? { nocache: 1 } : {}) }
-  const states = { total: cacheHitRateTotal, group: cacheHitRateGroups, account: cacheHitRateAccounts }
-  await Promise.all((['total', 'group', 'account'] as const).map(async dimension => {
-    const state = states[dimension]
-    state.loading = true; state.error = null
-    if (dimension === 'account') { cacheHitRateAccounts.result = null; if (!params.account_id) accountRankingSnapshot.value = null }
-    if (dimension === 'total') cacheHitRateTotal.window = ''
-    if (dimension === 'group') cacheHitRateGroups.window = ''
-    try {
-      const result = await adminAPI.usage.getCacheHitRate({ ...params, dimension, ...(dimension === 'account' ? { include_performance: 1 } : {}) })
-      if (seq !== cacheHitRateReqSeq) return
-      if (dimension === 'total') { cacheHitRateTotal.rate = result.items[0]?.cache_hit_rate ?? null; cacheHitRateTotal.window = displayAdminWindow(result.window_start, result.window_end) || (result.start_date && result.end_date ? result.start_date + ' – ' + result.end_date : '') }
-      if (dimension === 'group') {
-        cacheHitRateGroups.byId = Object.fromEntries(result.items.map(item => [item.id, item.cache_hit_rate]))
-        cacheHitRateGroups.window = displayAdminWindow(result.window_start, result.window_end) || (result.start_date && result.end_date ? result.start_date + ' – ' + result.end_date : '')
-      }
-      if (dimension === 'account') { cacheHitRateAccounts.result = result; cacheHitRateAccounts.params = params; if (!params.account_id) accountRankingSnapshot.value = { key: accountCandidateKey(params), result } }
-    } catch (error) {
-      if (seq !== cacheHitRateReqSeq) return
-      state.error = extractApiErrorMessage(error)
-    } finally {
-      if (seq === cacheHitRateReqSeq) state.loading = false
-    }
-  }))
+  const state = cacheHitRateAccounts
+  state.loading = true; state.error = null; state.result = null
+  if (!params.account_id) accountRankingSnapshot.value = null
+  try {
+    const result = await adminAPI.usage.getCacheHitRate({ ...params, dimension: 'account', include_performance: 1 })
+    if (seq !== cacheHitRateReqSeq) return
+    state.result = result; state.params = params
+    if (!params.account_id) accountRankingSnapshot.value = { key: accountCandidateKey(params), result }
+  } catch (error) {
+    if (seq === cacheHitRateReqSeq) state.error = extractApiErrorMessage(error)
+  } finally {
+    if (seq === cacheHitRateReqSeq) state.loading = false
+  }
 }
+const selectedWindowLabel = (range: ReturnType<typeof rangeParams>) => 'start_time' in range
+  ? displayAdminWindow(range.start_time, range.end_time)
+  : [range.start_date, range.end_date].join(' – ')
 
 const loadStats = async (force = false) => {
   if (invalidRange.value) return
-  void loadCacheHitRates(force)
   const seq = ++statsReqSeq
+  const range = rangeParams()
+  Object.assign(cacheHitRateTotal, { loading: true, error: null, rate: null, window: '' })
   endpointStatsLoading.value = true
   try {
     const requestType = filters.value.request_type
@@ -569,17 +601,20 @@ const loadStats = async (force = false) => {
     })
     if (seq !== statsReqSeq) return
     usageStats.value = s
+    cacheHitRateTotal.rate = calculateCacheHitRate(s.total_input_tokens, s.total_cache_creation_tokens, s.total_cache_read_tokens)
+    cacheHitRateTotal.window = selectedWindowLabel(range)
     inboundEndpointStats.value = s.endpoints || []
     upstreamEndpointStats.value = s.upstream_endpoints || []
     endpointPathStats.value = s.endpoint_paths || []
   } catch (error) {
     if (seq !== statsReqSeq) return
     console.error('Failed to load usage stats:', error)
+    cacheHitRateTotal.error = extractApiErrorMessage(error)
     inboundEndpointStats.value = []
     upstreamEndpointStats.value = []
     endpointPathStats.value = []
   } finally {
-    if (seq === statsReqSeq) endpointStatsLoading.value = false
+    if (seq === statsReqSeq) { endpointStatsLoading.value = false; cacheHitRateTotal.loading = false }
   }
 }
 
@@ -590,13 +625,11 @@ const invalidateModelStatsCache = () => {
   loadedModelSources.mapping = false
 }
 
-const loadModelStats = async (source: ModelDistributionSource, force = false) => {
-  if (invalidRange.value) return
-  if (!force && loadedModelSources[source]) {
-    return
-  }
-
-  const seq = ++modelStatsReqSeq
+const loadModelStats = async (source: ModelDistributionSource) => {
+  if (invalidRange.value || loadedModelSources[source] || pendingModelSources.has(source)) return
+  pendingModelSources.add(source)
+  attemptedModelSources.add(source)
+  const seq = modelStatsReqSeq
   modelStatsLoading.value = true
   try {
     const requestType = filters.value.request_type
@@ -641,19 +674,27 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
     }
     loadedModelSources[source] = false
   } finally {
-    if (seq === modelStatsReqSeq) modelStatsLoading.value = false
+    if (seq === modelStatsReqSeq) {
+      pendingModelSources.delete(source)
+      modelStatsLoading.value = pendingModelSources.has(modelDistributionSource.value)
+    }
   }
 }
 
-const loadChartData = async () => {
+const loadChartData = async (force = false) => {
   if (invalidRange.value) return
   const seq = ++chartReqSeq
+  const range = rangeParams()
+  groupCacheRateWindow.value = ''; chartCacheRateError.value = null; trendUnavailableReason.value = ''
   chartsLoading.value = true
   try {
     const requestType = filters.value.request_type
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
     const snapshot = await adminAPI.dashboard.getSnapshotV2({
-      ...rangeParams(),
+      ...range,
+      match_usage_filters: 1,
+      billing_mode: filters.value.billing_mode || undefined,
+      ...(force ? { nocache: 1 } : {}),
       granularity: granularity.value,
       user_id: filters.value.user_id,
       model: filters.value.model,
@@ -674,26 +715,71 @@ const loadChartData = async () => {
     if (seq !== chartReqSeq) return
     trendData.value = preciseWindow.value ? (snapshot.trend || []).map(point => ({ ...point, date: localMinuteLabel(point.date) })) : snapshot.trend || []
     groupStats.value = snapshot.groups || []
-  } catch (error) { console.error('Failed to load chart data:', error) } finally { if (seq === chartReqSeq) chartsLoading.value = false }
+    trendUnavailableReason.value = snapshot.trend_unavailable_reason || ''
+    groupCacheRateWindow.value = selectedWindowLabel(range)
+  } catch (error) { if (seq === chartReqSeq) { trendData.value = []; groupStats.value = []; chartCacheRateError.value = extractApiErrorMessage(error); trendUnavailableReason.value = ''; console.error('Failed to load chart data:', error) } } finally { if (seq === chartReqSeq) chartsLoading.value = false }
+}
+const scheduleUsageStatistics = () => {
+  const context = currentUsageContext
+  if (disposed || invalidRange.value || !context?.detailsReady) return
+  if (!context.accountSent) {
+    context.accountSent = true
+    void loadAccountPerformance(context.force)
+  }
+  if (!attemptedModelSources.has(modelDistributionSource.value)) void loadModelStats(modelDistributionSource.value)
+  modelStatsLoading.value = pendingModelSources.has(modelDistributionSource.value)
+  if (!overviewVisible.value) return
+  if (!context.statsSent) {
+    context.statsSent = true
+    void loadStats(context.force)
+  }
+  if (!context.chartSent) {
+    context.chartSent = true
+    void loadChartData(context.chartForce)
+  }
+}
+const changeChartGranularity = () => {
+  if (!currentUsageContext || invalidRange.value) return
+  if (currentUsageContext.chartSent) currentUsageContext.chartForce = false
+  currentUsageContext.chartSent = false
+  chartReqSeq++
+  chartsLoading.value = true
+  trendData.value = []; groupStats.value = []
+  groupCacheRateWindow.value = ''; chartCacheRateError.value = null; trendUnavailableReason.value = ''
+  scheduleUsageStatistics()
+}
+const reloadUsageContext = (force = false) => {
+  abortController?.abort()
+  statsReqSeq++; chartReqSeq++; modelStatsReqSeq++; cacheHitRateReqSeq++
+  invalidateModelStatsCache()
+  pendingModelSources.clear(); attemptedModelSources.clear()
+  currentUsageContext = { detailsReady: false, force, accountSent: false, statsSent: false, chartSent: false, chartForce: force }
+  const waiting = !invalidRange.value
+  usageStats.value = null
+  Object.assign(cacheHitRateTotal, { loading: waiting, error: null, rate: null, window: '' })
+  Object.assign(cacheHitRateAccounts, { loading: waiting, error: null, result: null, params: readFilters() })
+  if (!filters.value.account_id || accountRankingSnapshot.value?.key !== accountCandidateKey(readFilters())) accountRankingSnapshot.value = null
+  if (modelRankingKey.value !== modelContext()) {
+    requestedModelStats.value = []; modelRankingKey.value = ''
+  }
+  upstreamModelStats.value = []; mappingModelStats.value = []
+  inboundEndpointStats.value = []; upstreamEndpointStats.value = []; endpointPathStats.value = []
+  trendData.value = []; groupStats.value = []
+  groupCacheRateWindow.value = ''; chartCacheRateError.value = null; trendUnavailableReason.value = ''
+  chartsLoading.value = waiting; modelStatsLoading.value = waiting; endpointStatsLoading.value = waiting
+  if (invalidRange.value) { loading.value = false; return }
+  void loadLogs()
 }
 const applyFilters = () => {
   pagination.page = 1
   errorPage.value = 1
   if (activeTab.value === 'errors') void loadErrorRequests()
-  invalidateModelStatsCache()
-  loadLogs()
-  loadStats()
-  loadModelStats(modelDistributionSource.value, true)
-  loadChartData()
+  reloadUsageContext()
 }
 const refreshData = () => {
   const old = preciseWindow.value?.end_time
   if (recentMode.value !== null) preciseWindow.value = makeRecentRange(recentMode.value)
-  invalidateModelStatsCache()
-  loadLogs()
-  loadStats(true)
-  loadModelStats(modelDistributionSource.value, true)
-  loadChartData()
+  reloadUsageContext(true)
   if (activeTab.value === 'errors') void loadErrorRequests()
   if (rankingMounted.value && old === preciseWindow.value?.end_time) rankingRef.value?.reload()
 }
@@ -1110,6 +1196,7 @@ const handleColumnClickOutside = (event: MouseEvent) => {
 
 // 从仪表盘排行、订阅等页面带筛选条件跳转进来时，不套用默认分组，避免只看到默认分组内的数据
 const routeFilterKeys = ['user_id', ...restoredStringFilters, ...restoredNumberFilters, ...restoredBooleanFilters] as const
+const initialDefaultGroup = ref<number>()
 const initializeDefaultGroup = () => {
   if (routeFilterKeys.some(key => route.query[key] !== undefined)) return
   let groupId: number
@@ -1120,14 +1207,9 @@ const initializeDefaultGroup = () => {
   } catch {
     return
   }
-  const initialFilters = filters.value
-  const initialGroup = initialFilters.group_id
-  const initialUsageFilters = usageFiltersRef.value
-  return initialUsageFilters?.waitForGroups?.().then(groups => {
-    if (usageFiltersRef.value === initialUsageFilters && filters.value === initialFilters && filters.value.group_id === initialGroup && groups.some(group => group.id === groupId)) {
-      filters.value.group_id = groupId
-    }
-  })
+  if (!Number.isSafeInteger(groupId) || groupId <= 0) return
+  initialDefaultGroup.value = groupId
+  filters.value.group_id = groupId
 }
 
 onMounted(async () => {
@@ -1136,24 +1218,17 @@ onMounted(async () => {
   loadSavedColumns()
   if (!errorVisibleColumnKeys.value.includes(errorSortBy.value === 'status_code' ? 'status' : errorSortBy.value)) { errorSortBy.value = 'created_at'; errorSortOrder.value = 'desc'; saveRecordPreference('admin-usage-', 'errors-sort', {sort_by: 'created_at',sort_order: 'desc'}) }
   if (!visibleColumns.value.some(col => col.key === sortState.sort_by)) { sortState.sort_by = 'created_at'; sortState.sort_order = 'desc'; saveRecordPreference('admin-usage-', 'usage-sort', {...sortState}) }
-  const defaultGroupInitialization = initializeDefaultGroup()
-  if (defaultGroupInitialization) {
-    await defaultGroupInitialization
-    if (!usageFiltersRef.value) return
-  }
-  loadLogs()
-  loadStats()
-  loadModelStats(modelDistributionSource.value, true)
-  window.setTimeout(() => {
-    void loadChartData()
-  }, 120)
+  initializeDefaultGroup()
+  reloadUsageContext()
   document.addEventListener('click', handleColumnClickOutside)
 })
-onUnmounted(() => { if (focusMode.value) appStore.setSidebarCollapsed(previousSidebar); cacheHitRateReqSeq++; abortController?.abort(); exportAbortController?.abort(); errorController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
+onUnmounted(() => { disposed = true; currentUsageContext = undefined; modelStatsReqSeq++; if (focusMode.value) appStore.setSidebarCollapsed(previousSidebar); cacheHitRateReqSeq++; statsReqSeq++; chartReqSeq++; abortController?.abort(); exportAbortController?.abort(); errorController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
 
 watch(modelDistributionSource, (source) => {
-  void loadModelStats(source)
+  if (!loadedModelSources[source] && !pendingModelSources.has(source)) attemptedModelSources.delete(source)
+  scheduleUsageStatistics()
 })
+watch(overviewVisible, (visible) => { if (visible) scheduleUsageStatistics() })
 
 defineExpose({ requestedModelStats, refreshData })
 </script>

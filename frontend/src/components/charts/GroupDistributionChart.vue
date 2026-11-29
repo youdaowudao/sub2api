@@ -30,21 +30,25 @@
         </button>
       </div>
     </div>
-    <p v-if="cacheHitRate?.window" class="mb-2 text-xs text-gray-500">{{ t('usage.cacheRate') }}: {{ cacheHitRate.window }}</p>
-    <div v-if="loading" class="flex h-48 items-center justify-center">
+    <div :class="stable && 'h-16 overflow-auto'">
+    <p v-if="showCacheHitRate && cacheRateWindow" class="mb-2 text-xs text-gray-500">{{ t(dateMode ? 'usage.cacheRateDateWindow' : 'usage.cacheRateWindow', { range: cacheRateWindow }) }}</p>
+    <p v-if="showCacheHitRate && dateMode && cacheRateWindow" class="mb-2 text-xs text-gray-500">{{ t('usage.cacheRateGroupDateCache') }}</p>
+    <p v-if="showCacheHitRate && cacheRateError" class="text-xs text-gray-500">{{ t('usage.cacheRateLoadFailed', { reason: cacheRateError }) }}</p>
+    </div>
+    <div v-if="loading" class="flex items-center justify-center" :class="stable ? 'h-[25rem] sm:h-48' : 'h-48'">
       <LoadingSpinner />
     </div>
-    <div v-else-if="displayGroupStats.length > 0 && chartData" class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6">
+    <div v-else-if="displayGroupStats.length > 0 && chartData" class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6" :class="stable && 'h-[25rem] sm:h-48'">
       <div class="h-48 w-48 shrink-0">
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
-      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto">
+      <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto" :class="stable && 'h-48'">
         <table class="w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
               <th class="pb-2 text-left">{{ t('admin.dashboard.group') }}</th>
               <th class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
-              <th v-if="cacheHitRate" class="pb-2 text-right" :title="cacheHitRate.error ? t('usage.cacheRateLoadFailed', { reason: cacheHitRate.error }) : t('usage.cacheRateFormula')">{{ t('usage.cacheRate') }}</th>
+              <th v-if="showCacheHitRate" class="pb-2 text-right" :title="cacheRateError ? t('usage.cacheRateLoadFailed', { reason: cacheRateError }) : t('usage.cacheRateFormula')">{{ t('usage.cacheRate') }}</th>
               <th class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
               <th class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
               <th v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
@@ -72,7 +76,7 @@
                 <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">
                   {{ formatNumber(group.requests) }}
                 </td>
-                <td v-if="cacheHitRate" data-testid="group-cache-hit-rate" class="py-1.5 text-right tabular-nums" :class="!cacheHitRate.loading && !cacheHitRate.error && cacheHitRate.byId[group.group_id] != null ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400'" :title="t('usage.cacheRateFormula')">{{ cacheHitRate.loading ? '…' : cacheHitRate.error ? '-' : formatCacheHitRate(cacheHitRate.byId[group.group_id]) }}</td>
+                <td v-if="showCacheHitRate" data-testid="group-cache-hit-rate" class="py-1.5 text-right tabular-nums" :class="group.cache_hit_rate != null ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400'" :title="t('usage.cacheRateFormula')">{{ formatCacheHitRate(group.cache_hit_rate) }}</td>
                 <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">
                   {{ formatTokens(group.total_tokens) }}
                 </td>
@@ -103,7 +107,7 @@
     </div>
     <div
       v-else
-      class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-gray-400"
+      class="flex items-center justify-center text-sm text-gray-500 dark:text-gray-400" :class="stable ? 'h-[25rem] sm:h-48' : 'h-48'"
     >
       {{ t('admin.dashboard.noDataAvailable') }}
     </div>
@@ -111,7 +115,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import { Doughnut } from 'vue-chartjs'
@@ -128,8 +132,12 @@ const { t } = useI18n()
 type DistributionMetric = 'tokens' | 'actual_cost'
 
 const props = withDefaults(defineProps<{
+  stable?: boolean
   groupStats: GroupStat[]
-  cacheHitRate?: { loading: boolean; error: string | null; byId: Record<number, number | null>; window?: string }
+  showCacheHitRate?: boolean
+  cacheRateWindow?: string
+  dateMode?: boolean
+  cacheRateError?: string | null
   loading?: boolean
   metric?: DistributionMetric
   showMetricToggle?: boolean
@@ -154,12 +162,17 @@ const expandedKey = ref<string | null>(null)
 const breakdownItems = ref<UserBreakdownItem[]>([])
 const breakdownLoading = ref(false)
 const showAccountCost = computed(() => props.showAccountCost)
-const distributionColspan = computed(() => (showAccountCost.value ? 6 : 5) + (props.cacheHitRate ? 1 : 0))
+const distributionColspan = computed(() => (showAccountCost.value ? 6 : 5) + (props.showCacheHitRate ? 1 : 0))
 
+let breakdownSeq = 0
+const clearBreakdown = () => { breakdownSeq++; expandedKey.value = null; breakdownLoading.value = false; breakdownItems.value = [] }
+watch(() => JSON.stringify([props.filters, props.startDate, props.endDate]), clearBreakdown)
+onUnmounted(clearBreakdown)
 const toggleBreakdown = async (type: string, id: number | string) => {
+  const seq = ++breakdownSeq
   const key = `${type}-${id}`
   if (expandedKey.value === key) {
-    expandedKey.value = null
+    clearBreakdown()
     return
   }
   expandedKey.value = key
@@ -172,11 +185,11 @@ const toggleBreakdown = async (type: string, id: number | string) => {
       end_date: props.endDate,
       group_id: Number(id),
     })
-    breakdownItems.value = res.users || []
+    if (seq === breakdownSeq) breakdownItems.value = res.users || []
   } catch {
-    breakdownItems.value = []
+    if (seq === breakdownSeq) breakdownItems.value = []
   } finally {
-    breakdownLoading.value = false
+    if (seq === breakdownSeq) breakdownLoading.value = false
   }
 }
 

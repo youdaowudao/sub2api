@@ -26,13 +26,14 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	readPolicy := principal.Policy
 	if groupID > 0 {
 		readPolicy.Rules = nil
-		for _, rule := range principal.Policy.RulesFor("accounts.read") {
-			if rule.AllGroups || slices.Contains(rule.GroupIDs, groupID) {
+		for _, rule := range principal.Policy.Rules {
+			if (slices.Contains(rule.Permissions, "accounts.read") || slices.Contains(rule.Permissions, "accounts.config.read")) && (rule.AllGroups || slices.Contains(rule.GroupIDs, groupID)) {
 				readPolicy.Rules = append(readPolicy.Rules, rule)
 			}
 		}
 	}
-	alternatives := scopedAdminAccountPredicates(readPolicy, "accounts.read")
+	oldScope := scopedAdminAccountPredicates(readPolicy, "accounts.read")
+	alternatives := append(scopedAdminAccountPredicates(readPolicy, "accounts.config.read"), oldScope...)
 	if len(alternatives) == 0 {
 		return []service.Account{}, 0, nil
 	}
@@ -40,14 +41,14 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	if search != "" {
 		matches := []dbpredicate.Account{dbaccount.NameContainsFold(search)}
 		identityScope := scopedAdminAccountPredicates(principal.Policy, "accounts.identity.read")
-		if len(identityScope) > 0 {
+		if len(identityScope) > 0 && len(oldScope) > 0 {
 			email := dbpredicate.Account(func(s *entsql.Selector) {
 				s.Where(entsql.P(func(b *entsql.Builder) {
 					b.WriteString("(lower(" + s.C(dbaccount.FieldCredentials) + "->>'email') = ").Arg(strings.ToLower(search))
 					b.WriteString(" OR lower(" + s.C(dbaccount.FieldExtra) + "->>'email') = ").Arg(strings.ToLower(search)).WriteString(")")
 				}))
 			})
-			matches = append(matches, dbaccount.And(dbaccount.Or(identityScope...), email))
+			matches = append(matches, dbaccount.And(dbaccount.Or(oldScope...), dbaccount.Or(identityScope...), email))
 		}
 		q.Where(dbaccount.Or(matches...))
 	}
@@ -107,7 +108,7 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	identityAccounts := make(map[int64]*service.Account)
 	for i := range accounts {
 		a := &accounts[i]
-		if principal.Policy.AllowsAccount("accounts.identity.read", adminaccess.Account{ID: a.ID, GroupIDs: a.GroupIDs, Type: a.Type, Platform: a.Platform}) {
+		if principal.Policy.AllowsAccount("accounts.read", adminaccess.Account{ID: a.ID, GroupIDs: a.GroupIDs, Type: a.Type, Platform: a.Platform}) && principal.Policy.AllowsAccount("accounts.identity.read", adminaccess.Account{ID: a.ID, GroupIDs: a.GroupIDs, Type: a.Type, Platform: a.Platform}) {
 			identityIDs = append(identityIDs, a.ID)
 			identityAccounts[a.ID] = a
 		}
@@ -144,7 +145,7 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	usageAccounts := make(map[int64]*service.Account)
 	for i := range accounts {
 		a := &accounts[i]
-		if principal.Policy.AllowsAccount("accounts.usage.read", adminaccess.Account{ID: a.ID, GroupIDs: a.GroupIDs, Type: a.Type, Platform: a.Platform}) {
+		if principal.Policy.AllowsAccount("accounts.read", adminaccess.Account{ID: a.ID, GroupIDs: a.GroupIDs, Type: a.Type, Platform: a.Platform}) && principal.Policy.AllowsAccount("accounts.usage.read", adminaccess.Account{ID: a.ID, GroupIDs: a.GroupIDs, Type: a.Type, Platform: a.Platform}) {
 			usageIDs = append(usageIDs, a.ID)
 			usageAccounts[a.ID] = a
 		}

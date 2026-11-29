@@ -25,9 +25,10 @@ type dashboardSnapshotV2Stats struct {
 type dashboardSnapshotV2Response struct {
 	GeneratedAt string `json:"generated_at"`
 
-	StartDate   string `json:"start_date"`
-	EndDate     string `json:"end_date"`
-	Granularity string `json:"granularity"`
+	StartDate              string `json:"start_date"`
+	EndDate                string `json:"end_date"`
+	Granularity            string `json:"granularity"`
+	TrendUnavailableReason string `json:"trend_unavailable_reason,omitempty"`
 
 	Stats      *dashboardSnapshotV2Stats        `json:"stats,omitempty"`
 	Trend      []usagestats.TrendDataPoint      `json:"trend,omitempty"`
@@ -58,6 +59,8 @@ type dashboardSnapshotV2CacheKey struct {
 	AccountID             int64  `json:"account_id"`
 	GroupID               int64  `json:"group_id"`
 	Model                 string `json:"model"`
+	MatchUsageFilters     bool   `json:"match_usage_filters,omitempty"`
+	BillingMode           string `json:"billing_mode,omitempty"`
 	RequestType           *int16 `json:"request_type"`
 	Stream                *bool  `json:"stream"`
 	NativeCompactionV2    *bool  `json:"native_compaction_v2"`
@@ -72,7 +75,11 @@ type dashboardSnapshotV2CacheKey struct {
 }
 
 func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
+	matchUsage := parseBoolQueryWithDefault(c.Query("match_usage_filters"), false)
 	startTime, endTime, precise, err := parseDashboardRange(c)
+	if matchUsage {
+		startTime, endTime, precise, err = resolveAdminUsageStatsWindow(c, true)
+	}
 	if err != nil || (precise && endTime.Sub(startTime) > maxAdminRecentRange) {
 		response.BadRequest(c, "invalid start_time/end_time")
 		return
@@ -100,10 +107,30 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		}
 	}
 
-	filters, err := parseDashboardSnapshotV2Filters(c)
-	if err != nil {
-		response.BadRequest(c, err.Error())
-		return
+	var scoped *usagestats.UsageLogFilters
+	var filters *dashboardSnapshotV2Filters
+	if matchUsage {
+		parsed, ok := parseAdminUsageStatsFilters(c)
+		if !ok {
+			return
+		}
+		scoped = &parsed
+		filters = &dashboardSnapshotV2Filters{UserID: parsed.UserID, APIKeyID: parsed.APIKeyID, AccountID: parsed.AccountID, GroupID: parsed.GroupID, Model: parsed.Model, RequestType: parsed.RequestType, Stream: parsed.Stream, NativeCompactionV2: parsed.NativeCompactionV2, BillingType: parsed.BillingType, UpstreamModelMismatch: parsed.UpstreamModelMismatch}
+	} else {
+		filters, err = parseDashboardSnapshotV2Filters(c)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+	}
+	billingMode := ""
+	forceGroup := false
+	if scoped != nil {
+		billingMode = scoped.BillingMode
+		if !precise && includeGroups && parseBoolQueryWithDefault(c.Query("nocache"), false) {
+			a, b, e := service.ResolveCacheHitRateWindow(c.Query("start_date"), c.Query("end_date"), c.Query("timezone"), time.Now())
+			forceGroup = e == nil && a.Equal(startTime) && b.Equal(endTime)
+		}
 	}
 
 	load := func() (any, error) {
@@ -114,6 +141,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 			granularity,
 			precise,
 			filters,
+			scoped, forceGroup,
 			includeStats,
 			includeTrend,
 			includeModels,
@@ -132,14 +160,15 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		}
 	} else {
 		keyRaw, _ := json.Marshal(dashboardSnapshotV2CacheKey{
-			StartTime:             startTime.UTC().Format(time.RFC3339),
-			EndTime:               endTime.UTC().Format(time.RFC3339),
-			Granularity:           granularity,
-			UserID:                filters.UserID,
-			APIKeyID:              filters.APIKeyID,
-			AccountID:             filters.AccountID,
-			GroupID:               filters.GroupID,
-			Model:                 filters.Model,
+			StartTime:         startTime.UTC().Format(time.RFC3339),
+			EndTime:           endTime.UTC().Format(time.RFC3339),
+			Granularity:       granularity,
+			UserID:            filters.UserID,
+			APIKeyID:          filters.APIKeyID,
+			AccountID:         filters.AccountID,
+			GroupID:           filters.GroupID,
+			Model:             filters.Model,
+			MatchUsageFilters: matchUsage, BillingMode: billingMode,
 			RequestType:           filters.RequestType,
 			Stream:                filters.Stream,
 			NativeCompactionV2:    filters.NativeCompactionV2,
@@ -152,7 +181,29 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 			IncludeUsersTrend:     includeUsersTrend,
 			UsersTrendLimit:       usersTrendLimit,
 		})
-		entry, hit, err = dashboardSnapshotV2Cache.GetOrLoad(string(keyRaw), load)
+		if forceGroup {
+			// Refresh only the selected group's aggregate; do not reload a warm trend or mutate a shared snapshot.
+			if cached, ok := dashboardSnapshotV2Cache.Get(string(keyRaw)); ok {
+				var original *dashboardSnapshotV2Response
+				original, err = snapshotPayloadAs[*dashboardSnapshotV2Response](cached.Payload)
+				if err == nil {
+					copy := *original
+					copy.Groups, err = h.dashboardService.GetGroupStatsWithUsageFilters(c.Request.Context(), startTime, endTime, *scoped)
+					if err != nil {
+						err = errors.New("failed to get group statistics")
+					}
+					copy.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
+					entry.Payload = &copy
+				}
+			} else {
+				entry.Payload, err = load()
+			}
+			if err == nil {
+				entry.ETag = buildETagFromAny(entry.Payload)
+			}
+		} else {
+			entry, hit, err = dashboardSnapshotV2Cache.GetOrLoad(string(keyRaw), load)
+		}
 	}
 	if err != nil {
 		response.Error(c, 500, err.Error())
@@ -176,6 +227,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	granularity string,
 	precise bool,
 	filters *dashboardSnapshotV2Filters,
+	scoped *usagestats.UsageLogFilters, forceGroup bool,
 	includeStats, includeTrend, includeModels, includeGroups, includeUsersTrend bool,
 	usersTrendLimit int,
 ) (*dashboardSnapshotV2Response, error) {
@@ -210,35 +262,32 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 		BillingType:           filters.BillingType,
 		UpstreamModelMismatch: filters.UpstreamModelMismatch,
 	}
+	trendFilters := usageFilters
+	trendFilters.Model = filters.Model
+	groupFilters := usageFilters
+	if scoped != nil {
+		resp.EndDate = endTime.Add(-time.Nanosecond).Format("2006-01-02")
+		trendFilters = *scoped
+		groupFilters = *scoped
+	}
 	if includeTrend {
-		var trend []usagestats.TrendDataPoint
-		var err error
-		if precise {
-			trendFilters := usageFilters
-			trendFilters.Model = filters.Model
-			trend, err = h.dashboardService.GetMinuteUsageTrendWithUsageFilters(ctx, startTime, endTime, trendFilters)
+		withoutBilling := trendFilters
+		withoutBilling.BillingMode = ""
+		if scoped != nil && !precise && trendFilters.BillingMode != "" && usagestats.CanUsePreaggregatedTrend(granularity, withoutBilling) {
+			resp.TrendUnavailableReason = "billing_mode_date_scope"
 		} else {
-			trend, _, err = h.getUsageTrendCached(
-				ctx,
-				startTime,
-				endTime,
-				granularity,
-				filters.UserID,
-				filters.APIKeyID,
-				filters.AccountID,
-				filters.GroupID,
-				filters.Model,
-				filters.RequestType,
-				filters.Stream,
-				filters.NativeCompactionV2,
-				filters.BillingType,
-				filters.UpstreamModelMismatch,
-			)
+			var trend []usagestats.TrendDataPoint
+			var err error
+			if precise {
+				trend, err = h.dashboardService.GetMinuteUsageTrendWithUsageFilters(ctx, startTime, endTime, trendFilters)
+			} else {
+				trend, _, err = h.getUsageTrendWithFiltersCached(ctx, startTime, endTime, granularity, trendFilters)
+			}
+			if err != nil {
+				return nil, errors.New("failed to get usage trend")
+			}
+			resp.Trend = trend
 		}
-		if err != nil {
-			return nil, errors.New("failed to get usage trend")
-		}
-		resp.Trend = trend
 	}
 
 	if includeModels {
@@ -272,23 +321,10 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	if includeGroups {
 		var groups []usagestats.GroupStat
 		var err error
-		if precise {
-			groups, err = h.dashboardService.GetGroupStatsWithUsageFilters(ctx, startTime, endTime, usageFilters)
+		if precise || forceGroup {
+			groups, err = h.dashboardService.GetGroupStatsWithUsageFilters(ctx, startTime, endTime, groupFilters)
 		} else {
-			groups, _, err = h.getGroupStatsCached(
-				ctx,
-				startTime,
-				endTime,
-				filters.UserID,
-				filters.APIKeyID,
-				filters.AccountID,
-				filters.GroupID,
-				filters.RequestType,
-				filters.Stream,
-				filters.NativeCompactionV2,
-				filters.BillingType,
-				filters.UpstreamModelMismatch,
-			)
+			groups, _, err = h.getGroupStatsWithFiltersCached(ctx, startTime, endTime, groupFilters)
 		}
 		if err != nil {
 			return nil, errors.New("failed to get group statistics")

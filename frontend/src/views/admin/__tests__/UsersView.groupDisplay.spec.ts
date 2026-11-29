@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import UsersView from '../UsersView.vue'
 const { getAll } = vi.hoisted(() => ({ getAll: vi.fn() }))
 vi.mock('@/api/admin', () => ({ adminAPI: {
-  groups: { getAll, getAllIncludingInactive: getAll },
+  groups: { getAllOptions: getAll },
   users: { list: vi.fn().mockResolvedValue({ items: [], total: 0, pages: 0 }) },
   userAttributes: { listEnabledDefinitions: vi.fn().mockResolvedValue([]) },
 } }))

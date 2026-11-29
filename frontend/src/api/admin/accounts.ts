@@ -35,6 +35,9 @@ import type {
   OpenCodeGoUsageState
 } from '@/types'
 
+export interface AccountCacheHitRateWindow { start_date: string; end_date: string; group_id: number }
+export type AccountListPage = PaginatedResponse<AccountListItem> & { cache_hit_rate_window?: AccountCacheHitRateWindow }
+
 /**
  * List all accounts with pagination
  * @param page - Page number (default: 1)
@@ -59,12 +62,13 @@ export async function list(
     sort_order?: 'asc' | 'desc'
     start_date?: string
     end_date?: string
+    nocache?: 1
   },
   options?: {
     signal?: AbortSignal
   }
-): Promise<PaginatedResponse<AccountListItem>> {
-  const { data } = await apiClient.get<PaginatedResponse<AccountListItem>>('/admin/accounts', {
+): Promise<AccountListPage> {
+  const { data } = await apiClient.get<AccountListPage>('/admin/accounts', {
     params: {
       page,
       page_size: pageSize,
@@ -78,7 +82,7 @@ export async function list(
 export interface AccountListWithEtagResult {
   notModified: boolean
   etag: string | null
-  data: PaginatedResponse<AccountListItem> | null
+  data: AccountListPage | null
 }
 
 export interface AccountUpstreamBillingRatesWithEtagResult {
@@ -149,7 +153,7 @@ export async function listWithEtag(
     headers['If-None-Match'] = options.etag
   }
 
-  const response = await apiClient.get<PaginatedResponse<AccountListItem>>('/admin/accounts', {
+  const response = await apiClient.get<AccountListPage>('/admin/accounts', {
     params: {
       page,
       page_size: pageSize,

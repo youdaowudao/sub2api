@@ -74,6 +74,9 @@ func RegisterAdminRoutes(
 
 		// 优惠码管理
 		registerPromoCodeRoutes(admin, h)
+		if h.Admin.Checkin != nil {
+			registerCheckinAdminRoutes(admin, h)
+		}
 
 		// 系统设置
 		registerSettingsRoutes(admin, h, stepUpAuth)
@@ -354,6 +357,7 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		groups.POST("", h.Admin.Group.Create)
 		groups.POST("/:id/duplicate", h.Admin.Group.Duplicate)
 		groups.PUT("/:id", h.Admin.Group.Update)
+		groups.PATCH("/:id", h.Admin.Group.PatchScopedGroupPricing)
 		groups.DELETE("/:id", h.Admin.Group.Delete)
 		groups.GET("/:id/stats", h.Admin.Group.GetStats)
 		groups.GET("/:id/rate-multipliers", h.Admin.Group.GetGroupRateMultipliers)
@@ -608,6 +612,7 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.PUT("/openai-images-oauth-unavailable-cooldown", h.Admin.Setting.UpdateOpenAIImagesOAuthUnavailableCooldownSettings)
 		adminSettings.GET("/registration-ip-blacklist", h.Admin.Setting.GetRegistrationIPBlacklist)
 		adminSettings.PUT("/registration-ip-blacklist", h.Admin.Setting.UpdateRegistrationIPBlacklist)
+		adminSettings.POST("/registration-ip-blacklist/append", h.Admin.Setting.AppendRegistrationIPBlacklist)
 
 		// 注册邮箱精确黑名单
 		adminSettings.GET("/registration-email-blacklist", h.Admin.Setting.GetRegistrationEmailBlacklist)
@@ -921,4 +926,14 @@ func channelMonitorModeV2Guard(settingService *service.SettingService) gin.Handl
 		}
 		c.Next()
 	}
+}
+
+func registerCheckinAdminRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	checkin := admin.Group("/checkin")
+	checkin.GET("/config", h.Admin.Checkin.GetConfig)
+	checkin.PUT("/config", h.Admin.Checkin.SaveConfig)
+	checkin.GET("/overview", h.Admin.Checkin.Overview)
+	checkin.GET("/users", h.Admin.Checkin.Users)
+	checkin.GET("/records", h.Admin.Checkin.Records)
+	checkin.GET("/ips", h.Admin.Checkin.IPs)
 }

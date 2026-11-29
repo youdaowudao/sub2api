@@ -51,7 +51,7 @@
             <!-- Group Filter (visible when enabled) -->
             <div v-if="visibleFilters.has('group')" class="w-full sm:w-44">
               <Select
-                v-model="filters.group"
+                v-model="filters.group" :disabled="!groupsReady"
                 :options="groupFilterOptions"
                 searchable
                 creatable
@@ -59,17 +59,20 @@
                 :search-placeholder="t('admin.users.searchAuthorizedGroups')"
                 @change="applyFilter"
               />
+              <GroupOptionsStatus :loading="groupsLoading" :failed="groupsFailed" @retry="loadAllGroups" />
             </div>
 
+            <GroupOptionsStatus v-if="!visibleFilters.has('group') && isColumnVisible('groups')" :loading="groupsLoading" :failed="groupsFailed" @retry="loadAllGroups" />
             <!-- API Key Group Filter (visible when enabled) -->
             <div v-if="visibleFilters.has('apiKeyGroup')" class="w-full sm:w-44">
               <Select
-                v-model="filters.apiKeyGroup"
+                v-model="filters.apiKeyGroup" :disabled="!keyGroupsReady"
                 :options="apiKeyGroupFilterOptions"
                 searchable
                 :search-placeholder="t('admin.users.searchApiKeyGroups')"
                 @change="applyFilter"
               />
+              <GroupOptionsStatus :loading="keyGroupsLoading" :failed="keyGroupsFailed" @retry="loadAllGroupsForApiKeyFilter" />
             </div>
 
             <!-- Dynamic Attribute Filters -->
@@ -343,7 +346,8 @@
           </template>
 
           <template #cell-groups="{ row }">
-            <div v-if="allGroups.length > 0" class="flex flex-col gap-1">
+            <span v-if="!groupsReady" class="text-xs text-gray-400">—</span>
+            <div v-else-if="allGroups.length > 0" class="flex flex-col gap-1">
               <!-- 专属分组行 -->
               <span
                 v-if="getUserGroups(row).exclusive.length > 0"
@@ -677,7 +681,8 @@
     <Teleport to="body">
       <div
         v-if="activeMenuId !== null && menuPosition"
-        class="action-menu-content fixed z-[9999] w-48 overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 dark:bg-dark-800 dark:ring-white/10"
+        ref="actionMenuRef"
+        class="action-menu-content fixed z-[9999] w-48 max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl bg-white shadow-lg ring-1 ring-black/5 dark:bg-dark-800 dark:ring-white/10"
         :style="{ top: menuPosition.top + 'px', left: menuPosition.left + 'px' }"
       >
         <div class="py-1">
@@ -743,6 +748,16 @@
 
               <div class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
 
+              <button
+                type="button"
+                data-test="add-registration-ip"
+                @click="registrationIPUser = user; closeActionMenu()"
+                class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
+              >
+                <Icon name="ban" size="sm" class="shrink-0 text-amber-500" :stroke-width="2" />
+                {{ t('admin.settings.registration.ipBlacklist.addFromUser') }}
+              </button>
+
               <!-- Delete (not for admin) -->
               <button
                 v-if="user.role !== 'admin'"
@@ -758,6 +773,7 @@
       </div>
     </Teleport>
 
+    <UserRegistrationIPBlacklistModal v-if="registrationIPUser" :user="registrationIPUser" @close="registrationIPUser = null" />
     <ConfirmDialog :show="showDeleteDialog" :title="t('admin.users.deleteUser')" :message="t('admin.users.deleteConfirm', { email: deletingUser?.email })" :danger="true" @confirm="confirmDelete" @cancel="showDeleteDialog = false" />
     <ConfirmDialog
       :show="bulkDeleteIds.length > 0"
@@ -792,11 +808,13 @@
 </template>
 
 <script setup lang="ts">
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -804,8 +822,9 @@ import { formatDateTime } from '@/utils/format'
 import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
+const route = useRoute()
 import { adminAPI } from '@/api/admin'
-import type { AdminUser, AdminGroup, UserAttributeDefinition } from '@/types'
+import type { AdminUser, AdminGroupOption, UserAttributeDefinition } from '@/types'
 import type { BatchUserUsageStats } from '@/api/admin/dashboard'
 import type { PlatformQuotaItem } from '@/api/admin/users'
 import type { Column } from '@/components/common/types'
@@ -832,6 +851,7 @@ import UserApiKeysModal from '@/components/admin/user/UserApiKeysModal.vue'
 import UserAllowedGroupsModal from '@/components/admin/user/UserAllowedGroupsModal.vue'
 import UserBalanceModal from '@/components/admin/user/UserBalanceModal.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
+import UserRegistrationIPBlacklistModal from '@/components/admin/user/UserRegistrationIPBlacklistModal.vue'
 import GroupReplaceModal from '@/components/admin/user/GroupReplaceModal.vue'
 
 const appStore = useAppStore()
@@ -1066,32 +1086,44 @@ const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' }
 const sortState = reactive(loadInitialSortState())
 
 // Groups data for the groups column and the existing "authorised group" filter (active only)
-const allGroups = ref<AdminGroup[]>([])
+const allGroups = ref<AdminGroupOption[]>([])
 const displayAllGroups = computed(() => sortGroupsForDisplay(allGroups.value))
-const loadAllGroups = async () => {
+const groupsReady = ref(false)
+const groupsLoading = ref(false)
+const groupsFailed = ref(false)
+let loadAllGroupsPending: Promise<void> | undefined
+const loadAllGroups = () => {
   if (allGroups.value.length > 0) return
-  try {
-    allGroups.value = await adminAPI.groups.getAll()
-  } catch (e) {
+  if (loadAllGroupsPending) return loadAllGroupsPending
+  groupsLoading.value = true; groupsFailed.value = false
+  loadAllGroupsPending = adminAPI.groups.getAllOptions().then(rows => { allGroups.value = rows; groupsReady.value = true }).catch(e => {
+    groupsFailed.value = true
     console.error('Failed to load groups:', e)
-  }
+  }).finally(() => { loadAllGroupsPending = undefined; groupsLoading.value = false })
+  return loadAllGroupsPending
 }
 
 // Groups for the API Key group filter — includes disabled groups so admins can
 // filter users whose keys are still bound to a now-disabled group.
-const allGroupsForApiKeyFilter = ref<AdminGroup[]>([])
-const loadAllGroupsForApiKeyFilter = async () => {
+const allGroupsForApiKeyFilter = ref<AdminGroupOption[]>([])
+const keyGroupsReady = ref(false)
+const keyGroupsLoading = ref(false)
+const keyGroupsFailed = ref(false)
+let loadAllGroupsForApiKeyFilterPending: Promise<void> | undefined
+const loadAllGroupsForApiKeyFilter = () => {
   if (allGroupsForApiKeyFilter.value.length > 0) return
-  try {
-    allGroupsForApiKeyFilter.value = await adminAPI.groups.getAllIncludingInactive()
-  } catch (e) {
-    console.error('Failed to load groups for API key filter:', e)
-  }
+  if (loadAllGroupsForApiKeyFilterPending) return loadAllGroupsForApiKeyFilterPending
+  keyGroupsLoading.value = true; keyGroupsFailed.value = false
+  loadAllGroupsForApiKeyFilterPending = adminAPI.groups.getAllOptions({ includeInactive: true }).then(rows => { allGroupsForApiKeyFilter.value = rows; keyGroupsReady.value = true }).catch(e => {
+    keyGroupsFailed.value = true
+    console.error('Failed to load groups:', e)
+  }).finally(() => { loadAllGroupsForApiKeyFilterPending = undefined; keyGroupsLoading.value = false })
+  return loadAllGroupsForApiKeyFilterPending
 }
 // Resolve user's accessible groups: exclusive groups first, then public groups
 const getUserGroups = (user: AdminUser) => {
-  const exclusive: AdminGroup[] = []
-  const publicGroups: AdminGroup[] = []
+  const exclusive: AdminGroupOption[] = []
+  const publicGroups: AdminGroupOption[] = []
   for (const g of displayAllGroups.value) {
     if (g.status !== 'active' || g.subscription_type !== 'standard') continue
     if (g.is_exclusive) {
@@ -1111,13 +1143,14 @@ const groupFilterOptions = computed(() => {
     { value: '', label: t('admin.users.allAuthorizedGroups') }
   ]
   options.push(...buildAdminGroupSelectOptions(displayAllGroups.value.filter(g => g.status === 'active' && g.is_exclusive && g.subscription_type === 'standard'), g => ({ value: g.name, label: g.name }), t))
+  if (filters.group && !options.some(option => option.value === filters.group)) options.push({ value: filters.group, label: filters.group })
   return options
 })
 
 // API Key group filter options: "All" + groups partitioned by type (value = group id).
 // Uses allGroupsForApiKeyFilter which includes disabled groups.
-const apiKeyGroupFilterOptions = computed(() =>
-  buildApiKeyGroupFilterOptions(allGroupsForApiKeyFilter.value, {
+const apiKeyGroupFilterOptions = computed(() => {
+  const options = buildApiKeyGroupFilterOptions(allGroupsForApiKeyFilter.value, {
     all: t('admin.users.allApiKeyGroups'),
     exclusive: t('admin.users.apiKeyGroupExclusive'),
     public: t('admin.users.apiKeyGroupPublic'),
@@ -1125,7 +1158,9 @@ const apiKeyGroupFilterOptions = computed(() =>
     disabled: t('admin.users.apiKeyGroupDisabled'),
     categoryLabel: t,
   }) as SelectOption[]
-)
+  if (filters.apiKeyGroup && !allGroupsForApiKeyFilter.value.some(group => group.id === filters.apiKeyGroup)) options.push({ value: filters.apiKeyGroup, label: t('admin.accounts.groupIdLabel', { id: filters.apiKeyGroup }) })
+  return options
+})
 
 // Filter values (role, status, and custom attributes)
 const filters = reactive({
@@ -1454,8 +1489,10 @@ const refreshCurrentPageSecondaryData = () => {
 // Action Menu State
 const activeMenuId = ref<number | null>(null)
 const menuPosition = ref<{ top: number; left: number } | null>(null)
+const actionMenuRef = ref<HTMLElement | null>(null)
+const registrationIPUser = ref<AdminUser | null>(null)
 
-const openActionMenu = (user: AdminUser, e: MouseEvent) => {
+const openActionMenu = async (user: AdminUser, e: MouseEvent) => {
   if (activeMenuId.value === user.id) {
     closeActionMenu()
   } else {
@@ -1466,9 +1503,15 @@ const openActionMenu = (user: AdminUser, e: MouseEvent) => {
     }
 
     const rect = target.getBoundingClientRect()
-    const menuWidth = 200
-    const menuHeight = 240
     const padding = 8
+    // The extra action can wrap on a narrow menu. Measure rather than guessing
+    // the menu height so its final items remain accessible at the bottom edge.
+    menuPosition.value = { top: padding, left: padding }
+    activeMenuId.value = user.id
+    await nextTick()
+    if (activeMenuId.value !== user.id) return
+    const menuWidth = actionMenuRef.value?.offsetWidth || 200
+    const menuHeight = actionMenuRef.value?.offsetHeight || 240
     const viewportWidth = window.innerWidth
     const viewportHeight = window.innerHeight
 
@@ -1504,7 +1547,6 @@ const openActionMenu = (user: AdminUser, e: MouseEvent) => {
     }
 
     menuPosition.value = { top, left }
-    activeMenuId.value = user.id
   }
 }
 
@@ -1894,6 +1936,9 @@ onMounted(async () => {
   await loadAttributeDefinitions()
   loadSavedFilters()
   loadSavedColumns()
+  if (typeof route?.query.search === 'string' && route.query.search.trim()) {
+    searchQuery.value = route.query.search.trim()
+  }
   loadUsers()
   if (hasVisibleGroupsColumn.value || visibleFilters.has('group')) {
     loadAllGroups()

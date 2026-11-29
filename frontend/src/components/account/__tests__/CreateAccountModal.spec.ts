@@ -268,6 +268,25 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     wrapper.unmount()
   })
 
+  it('blocks create while group options are unavailable and resumes after they load', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('local')
+    await wrapper.get('form input[type="password"]').setValue('synthetic-key')
+    await wrapper.setProps({ groupsReady: false, groupsFailed: true })
+    expect(wrapper.get<HTMLButtonElement>('[data-tour="account-form-submit"]').element.disabled).toBe(true)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).not.toHaveBeenCalled()
+    await wrapper.setProps({ groupsReady: true, groupsFailed: false })
+    expect(wrapper.get<HTMLButtonElement>('[data-tour="account-form-submit"]').element.disabled).toBe(false)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('creates an API key account with group sync only after opt-in', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')

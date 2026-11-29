@@ -29,6 +29,9 @@ func (h *GroupHandler) ScopedAdminKeyGroupModels(c *gin.Context) {
 	}
 	base := "/api/v1/admin/groups/:id"
 	path := c.FullPath()
+	if path == base && c.Request.Method == http.MethodPatch {
+		return
+	}
 	fullRead := slices.Contains(p.Policy.GlobalPermissions, "groups.read")
 	if c.Request.Method == http.MethodGet && (path == "/api/v1/admin/groups" || path == "/api/v1/admin/groups/all") {
 		if fullRead {
@@ -61,6 +64,10 @@ func (h *GroupHandler) ScopedAdminKeyGroupModels(c *gin.Context) {
 			return
 		}
 		h.GetGroupModelAllowlistCandidates(c)
+		return
+	}
+	if path == base && c.Request.Method == http.MethodGet && len(p.Policy.RulesFor("groups.pricing.read")) > 0 && (!fullRead || c.Query("include_channel_mapping") == "true") {
+		h.scopedReadGroupPricing(c, id, fullRead)
 		return
 	}
 	g, err := h.adminService.GetGroup(c.Request.Context(), id)

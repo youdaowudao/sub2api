@@ -77,9 +77,11 @@
               <Select
                 v-model="filters.group_id"
                 :options="groupOptions"
+                :disabled="!groupOptionsReady"
                 :placeholder="t('admin.subscriptions.allGroups')"
                 @change="applyFilters"
               />
+              <GroupOptionsStatus :loading="groupOptionsLoading" :failed="groupOptionsFailed" @retry="loadGroups" />
             </div>
             <div class="w-full sm:w-40">
               <Select
@@ -579,7 +581,7 @@
           <label class="input-label">{{ t('admin.subscriptions.form.group') }}</label>
           <Select
             v-model="assignForm.group_id"
-            :disabled="submitting"
+            :disabled="submitting || !groupOptionsReady"
             :options="subscriptionGroupOptions"
             :placeholder="t('admin.subscriptions.selectGroup')"
           >
@@ -604,6 +606,7 @@
               />
             </template>
           </Select>
+          <GroupOptionsStatus :loading="groupOptionsLoading" :failed="groupOptionsFailed" @retry="loadGroups" />
           <p class="input-hint">{{ t('admin.subscriptions.groupHint') }}</p>
         </div>
         <div>
@@ -840,13 +843,14 @@
 </template>
 
 <script setup lang="ts">
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import type { AdminUser, UserSubscription, Group, GroupPlatform, SubscriptionType } from '@/types'
+import type { AdminUser, UserSubscription, AdminGroupOption, GroupPlatform, SubscriptionType } from '@/types'
 import type { SimpleUser } from '@/api/admin/usage'
 import type { SubscriptionBulkAction, SubscriptionBulkActionResult, BulkAssignSubscriptionResult } from '@/api/admin/subscriptions'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -882,7 +886,7 @@ interface GroupOption {
   description: string | null
   platform: GroupPlatform
   subscriptionType: SubscriptionType
-  rate: number
+  rate?: number
 }
 
 // Guide modal state
@@ -1010,7 +1014,7 @@ const statusOptions = computed(() => [
 ])
 
 const subscriptions = ref<UserSubscription[]>([])
-const groups = ref<Group[]>([])
+const groups = ref<AdminGroupOption[]>([])
 const loading = ref(false)
 let abortController: AbortController | null = null
 
@@ -1108,7 +1112,8 @@ const extendForm = reactive({
 // Group options for filter (all groups)
 const groupOptions = computed(() => [
   { value: '', label: t('admin.subscriptions.allGroups') },
-  ...buildAdminGroupSelectOptions(groups.value, (g) => ({ value: g.id.toString(), label: g.name }), t)
+  ...buildAdminGroupSelectOptions(groups.value, (g) => ({ value: g.id.toString(), label: g.name }), t),
+  ...(filters.group_id && !groups.value.some(g => String(g.id) === filters.group_id) ? [{ value: filters.group_id, label: t('admin.accounts.groupIdLabel', { id: filters.group_id }) }] : [])
 ])
 
 const platformFilterOptions = computed(() => [
@@ -1180,12 +1185,20 @@ const loadSubscriptions = async () => {
   }
 }
 
+const groupOptionsLoading = ref(false)
+const groupOptionsFailed = ref(false)
+const groupOptionsReady = ref(false)
 const loadGroups = async () => {
+  if (groupOptionsLoading.value) return
+  groupOptionsLoading.value = true
+  groupOptionsFailed.value = false
   try {
-    groups.value = await adminAPI.groups.getAll()
+    groups.value = await adminAPI.groups.getAllOptions()
+    groupOptionsReady.value = true
   } catch (error) {
+    groupOptionsFailed.value = true
     console.error('Error loading groups:', error)
-  }
+  } finally { groupOptionsLoading.value = false }
 }
 
 // Toolbar user filter search with debounce
@@ -1342,6 +1355,7 @@ const closeAssignModal = () => {
 }
 
 const handleAssignSubscription = async () => {
+  if (!groupOptionsReady.value) return
   if (submitting.value) return
   if (batchAssignEnabled.value ? assignUsers.value.length === 0 : !assignForm.user_id) {
     appStore.showError(t('admin.subscriptions.pleaseSelectUser'))

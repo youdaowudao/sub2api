@@ -17,4 +17,13 @@ describe('inline monitor scroll', () => {
     expect(await behavior(ops, ops, { left: 0, top: 930 })).toEqual({ left: 0, top: 930 })
     expect(await behavior(router.resolve('/admin/usage?page=2'), router.resolve('/admin/usage'), null)).toEqual({ top: 0 })
   })
+  it('keeps the scroll position for profile tabs and preserves cross-page scrolling', async () => {
+    const { default: router } = await import('@/router')
+    const behavior = router.options.scrollBehavior!
+    const account = router.resolve('/profile?tab=account')
+    const checkin = router.resolve('/profile?tab=checkin')
+    expect(await behavior(account, checkin, null)).toBe(false)
+    expect(await behavior(checkin, router.resolve('/dashboard'), null)).toEqual({ top: 0 })
+    expect(await behavior(account, checkin, { left: 0, top: 320 })).toEqual({ left: 0, top: 320 })
+  })
 })

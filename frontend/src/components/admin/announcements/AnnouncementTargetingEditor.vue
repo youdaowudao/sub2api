@@ -103,7 +103,7 @@
 
               <div v-if="cond.type === 'subscription'" class="flex-1">
                 <label class="input-label">{{ t('admin.announcements.form.selectPackages') }}</label>
-                <GroupSelector
+                <GroupSelector :ready="groupsReady !== false"
                   v-model="subscriptionSelections[groupIndex][condIndex]"
                   :groups="groups"
                 />
@@ -168,7 +168,7 @@
 import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
-  AdminGroup,
+  AdminGroupOption,
   AnnouncementTargeting,
   AnnouncementCondition,
   AnnouncementConditionGroup,
@@ -182,10 +182,11 @@ import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   modelValue: AnnouncementTargeting
-  groups: AdminGroup[]
-}>()
+  groups: AdminGroupOption[]
+  groupsReady?: boolean
+}>(), { groupsReady: true })
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: AnnouncementTargeting): void

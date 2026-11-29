@@ -15,5 +15,6 @@ func (r *accountRepository) accountTransactionScope(ctx context.Context) *accoun
 	scoped.client = tx.Client()
 	scoped.sql = tx.Client()
 	scoped.schedulerCache = nil
+	scoped.metricRate = nil
 	return &scoped
 }

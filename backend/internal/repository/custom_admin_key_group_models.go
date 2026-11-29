@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -42,6 +43,9 @@ func (r *groupRepository) ScopedAdminUpdateGroupModels(ctx context.Context, id i
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
+	before, _ := json.Marshal(row.ModelAllowlist)
+	after, _ := json.Marshal(cfg)
+	service.RecordScopedConfigAudit(ctx, service.ScopedGroupConfigChange(id, service.ScopedGroupPriceRow{"model_allowlist": before}, service.ScopedGroupPriceRow{"model_allowlist": after}))
 	return &service.Group{ID: row.ID, Name: row.Name, Platform: row.Platform, Status: row.Status, ModelAllowlist: cfg}, nil
 }
 

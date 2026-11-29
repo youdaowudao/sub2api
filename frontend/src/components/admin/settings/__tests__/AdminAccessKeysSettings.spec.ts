@@ -1,19 +1,25 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminAccessKeysSettings from '../AdminAccessKeysSettings.vue'
 import zh from '@/i18n/locales/zh/adminAccessKeys'
 import en from '@/i18n/locales/en/adminAccessKeys'
 import { createI18n } from 'vue-i18n'
-const mountSettings = () => mount(AdminAccessKeysSettings, { global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { adminAccessKeys: zh }, en: { adminAccessKeys: en } } })], stubs: { teleport: true } } })
-import { getAllIncludingInactive } from '@/api/admin/groups'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), rotate: vi.fn(), revoke: vi.fn(), deleteRecord: vi.fn(), stepUp: vi.fn((fn: () => unknown) => fn()) }))
+const wrappers: ReturnType<typeof mount>[] = []
+const mountSettings = () => {
+  const wrapper = mount(AdminAccessKeysSettings, { global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { adminAccessKeys: zh }, en: { adminAccessKeys: en } } })], stubs: { teleport: true } } })
+  wrappers.push(wrapper)
+  return wrapper
+}
+afterEach(() => wrappers.splice(0).forEach(wrapper => wrapper.unmount()))
+import { getAllOptions } from '@/api/admin/groups'
+const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), updateStatus: vi.fn(), rotate: vi.fn(), revoke: vi.fn(), deleteRecord: vi.fn(), stepUp: vi.fn((fn: () => unknown) => fn()) }))
 vi.mock('@/api/admin/adminAccessKeys', () => mocks)
-vi.mock('@/api/admin/groups', () => ({ getAllIncludingInactive: vi.fn().mockResolvedValue([{ id: 7, name: '测试分组' }]) }))
+vi.mock('@/api/admin/groups', () => ({ getAllOptions: vi.fn().mockResolvedValue([{ id: 7, name: '测试分组' }]) }))
 vi.mock('@/components/auth/TotpStepUpDialog.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/composables/useStepUp', () => ({ useStepUp: () => ({ run: mocks.stepUp }), isStepUpCancelled: () => false }))
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(getAllIncludingInactive).mockResolvedValue([{ id: 7, name: '测试分组' }] as Awaited<ReturnType<typeof getAllIncludingInactive>>)
+  vi.mocked(getAllOptions).mockResolvedValue([{ id: 7, name: '测试分组' }] as Awaited<ReturnType<typeof getAllOptions>>)
   mocks.list.mockResolvedValue({ items: [], permissions: [{ id: 'accounts.read', label: '读取账户', scope: 'account', category: '账户' }, { id: 'settings.write', label: '修改设置', scope: 'global', category: '设置' }] })
 })
 describe('管理员受限密钥配置', () => {
@@ -22,6 +28,21 @@ describe('管理员受限密钥配置', () => {
     expect(en.modelAllowlistHint).toContain('restricts')
     expect(zh.modelAllowlistHint).toContain('白名单')
   })
+  it('列表先返回时显示记录，组选项加载成功前不开放管理操作', async () => {
+    let finish!: (rows: Awaited<ReturnType<typeof getAllOptions>>) => void
+    vi.mocked(getAllOptions).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    mocks.list.mockResolvedValueOnce({items:[{id:'fixture',name:'独立列表',key_prefix:'fixture',enabled:true,policy:{rules:[],global_permissions:[]}}],permissions:[]})
+    const wrapper=mountSettings()
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('独立列表')
+      expect(wrapper.get('[data-test="create"]').attributes('disabled')).toBeDefined()
+      finish([]); await flushPromises()
+      expect(wrapper.get('[data-test="create"]').attributes('disabled')).toBeUndefined()
+      expect(mocks.list).toHaveBeenCalledTimes(1)
+    } finally {wrapper.unmount()}
+  })
+
   it('加载失败时不允许创建密钥', async () => {
     mocks.list.mockRejectedValueOnce(new Error('加载失败'))
     const wrapper = mountSettings()
@@ -89,7 +110,7 @@ describe('管理员受限密钥配置', () => {
   it('停用失败保持原状态，成功后更新状态；轮换及撤销均等待服务器确认', async () => {
     const item = { id: 'key-1', name: '自动化', description: '', enabled: true, key_prefix: 'adm_sc_1', expires_at: null, allowed_ips: [], policy: { rules: [], global_permissions: [] }, revoked_at: null }
     mocks.list.mockResolvedValueOnce({ items: [item], permissions: [] })
-    mocks.update.mockRejectedValueOnce(new Error('更新失败'))
+    mocks.updateStatus.mockRejectedValueOnce(new Error('更新失败'))
     const wrapper = mountSettings()
     await flushPromises()
     expect(wrapper.findAll('button').some(button => button.text() === '删除记录')).toBe(false)
@@ -97,12 +118,12 @@ describe('管理员受限密钥配置', () => {
       await wrapper.findAll('button').find(button => button.text() === text)!.trigger('click')
       await flushPromises()
     }
-    await click('停用')
+    await click('暂停密钥')
     expect(wrapper.text()).toContain('已启用')
     expect(wrapper.text()).toContain('更新失败')
-    mocks.update.mockResolvedValueOnce({ ...item, enabled: false })
-    await click('停用')
-    expect(wrapper.text()).toContain('已停用')
+    mocks.updateStatus.mockResolvedValueOnce({ ...item, enabled: false })
+    await click('暂停密钥')
+    expect(wrapper.text()).toContain('已暂停')
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     mocks.rotate.mockResolvedValueOnce({ item: { ...item, enabled: false }, key: 'rotated-once' })
     await click('轮换')
@@ -313,4 +334,37 @@ describe('全权确认失败与重复开启', () => {
     expect(wrapper.get<HTMLInputElement>('[data-test="full-access-phrase"]').element.value).toBe('')
     expect(wrapper.get('[data-test="full-access-confirm"]').attributes('disabled')).toBeDefined()
   })
+})
+
+
+it('使用局部状态接口启用四小时，不覆盖权限并保留服务端版本精度', async () => {
+  const item = { id: 'fake-id', name: '测试', description: '', enabled: false, updated_at: '2026-01-01T00:00:00.123456Z', key_prefix: 'example', expires_at: null, enabled_until: null, allowed_ips: [], policy: { rules: [], global_permissions: [] }, revoked_at: null }
+  mocks.list.mockResolvedValueOnce({ items: [item], permissions: [] })
+  mocks.updateStatus.mockResolvedValueOnce({ ...item, enabled: true, enabled_until: '2099-01-01T00:00:00Z' })
+  const wrapper = mountSettings()
+  await flushPromises()
+  await wrapper.findAll('button').find(button => button.text() === '启用 4 小时')!.trigger('click')
+  await flushPromises()
+  expect(mocks.updateStatus).toHaveBeenCalledWith(item.id, { enabled: true, hours: 4, expected_updated_at: item.updated_at })
+  expect(mocks.update).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('已启用')
+  expect(wrapper.text()).toContain('本次启用截止')
+})
+
+
+it('限时结束显示可重新启用；原绝对到期无恢复按钮', async () => {
+  const item = { id: 'window', name: '限时密钥', description: '', enabled: true, updated_at: '2026-01-01T00:00:00.123456Z', key_prefix: 'example', expires_at: null, enabled_until: '2025-01-01T00:00:00Z', allowed_ips: [], policy: { rules: [], global_permissions: [] }, revoked_at: null }
+  const expired = { ...item, id: 'expired', name: '过期密钥', expires_at: '2025-01-01T00:00:00Z' }
+  mocks.list.mockResolvedValueOnce({ items: [item, expired], permissions: [] })
+  mocks.updateStatus.mockResolvedValueOnce({ ...item, enabled_until: '2099-01-01T00:00:00Z' })
+  const wrapper = mountSettings()
+  await flushPromises()
+  expect(wrapper.text()).toContain('限时已结束')
+  expect(wrapper.text()).toContain('已过期')
+  expect(wrapper.findAll('button').filter(button => button.text() === '启用 2 小时')).toHaveLength(1)
+  await wrapper.findAll('button').find(button => button.text() === '启用 2 小时')!.trigger('click')
+  await flushPromises()
+  expect(mocks.updateStatus).toHaveBeenCalledWith(item.id, { enabled: true, hours: 2, expected_updated_at: item.updated_at })
+  expect(wrapper.text()).toContain('已启用')
+  expect(wrapper.text()).not.toContain('限时已结束')
 })

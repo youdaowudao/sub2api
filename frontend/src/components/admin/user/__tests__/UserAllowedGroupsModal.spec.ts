@@ -4,7 +4,7 @@ import type { AdminUser } from '@/types'
 import UserAllowedGroupsModal from '../UserAllowedGroupsModal.vue'
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), update: vi.fn() }))
-vi.mock('@/api/admin', () => ({ adminAPI: { groups: { list: mocks.list }, users: { update: mocks.update } } }))
+vi.mock('@/api/admin', () => ({ adminAPI: { groups: { listOptions: mocks.list }, users: { update: mocks.update } } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: vi.fn(), showError: vi.fn() }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
@@ -49,15 +49,23 @@ describe('UserAllowedGroupsModal load readiness', () => {
     expect(mocks.update).not.toHaveBeenCalled()
   })
 
-  it('does not reuse a previous successful load after reopening fails', async () => {
+  it('holds the new user scope when reopening fails, then retries without showing the prior configuration', async () => {
     const wrapper = await openDialog()
     await flushPromises()
+    expect(wrapper.text()).toContain('Exclusive')
     await wrapper.setProps({ show: false })
-    mocks.list.mockRejectedValueOnce(new Error('Offline'))
+    const nextUser={id:2,email:'second@example.com',allowed_groups:[8],group_rates:{8:0.7}} as AdminUser
+    await wrapper.setProps({user:nextUser})
+    mocks.list.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({items:[{...response.items[0],id:8,name:'Next group'}]})
     await wrapper.setProps({ show: true })
     await flushPromises()
     expect(wrapper.get('button.btn-primary').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).not.toContain('Exclusive')
     expect(mocks.update).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(b=>b.text().includes('admin.accounts.groupOptionsRetry'))!.trigger('click');await flushPromises()
+    expect(wrapper.text()).toContain('Next group')
+    await wrapper.get('button.btn-primary').trigger('click');await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith(2,{allowed_groups:[8],restrict_public_groups:false,group_rates:{8:0.7}})
   })
 
   it('preserves existing grants and rates on a successful save', async () => {

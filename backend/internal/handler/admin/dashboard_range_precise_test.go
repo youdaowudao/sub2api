@@ -3,8 +3,11 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 )
 
 type dashboardPreciseRepo struct {
+	groupErr error
 	dashboardUsageRepoCapture
 	minuteCalls, oldTrendCalls, modelCalls, groupCalls, rankingCalls int
 	rankingStart, rankingEnd                                         time.Time
@@ -65,7 +69,7 @@ func (r *dashboardPreciseRepo) GetModelStatsWithUsageFiltersBySource(_ context.C
 func (r *dashboardPreciseRepo) GetGroupStatsWithUsageFilters(_ context.Context, start, end time.Time, filters usagestats.UsageLogFilters) ([]usagestats.GroupStat, error) {
 	r.groupCalls++
 	r.groupQuery = dashboardPreciseQuery{start, end, filters}
-	return []usagestats.GroupStat{}, nil
+	return []usagestats.GroupStat{}, r.groupErr
 }
 
 func (r *dashboardPreciseRepo) GetUserUsageTrend(_ context.Context, _, _ time.Time, _ string, _ int, _ string) ([]usagestats.UserUsageTrendPoint, error) {
@@ -354,7 +358,7 @@ func TestGetUserBreakdownPreciseWindow(t *testing.T) {
 func TestDashboardRangePreciseRankingAndBreakdownRejectInvalidWindow(t *testing.T) {
 	for _, path := range []string{"/ranking", "/breakdown"} {
 		for _, tc := range []struct{ name, query string }{
-			{"too long", "start_time=2026-11-27T00:00:00Z&end_time=2026-11-27T03:01:00Z"},
+			{"too long outside day start", "timezone=UTC&start_time=2026-11-27T00:01:00Z&end_time=2026-11-27T03:02:00Z"},
 			{"start only", "start_time=2026-11-27T00:00:00Z"},
 			{"end only", "end_time=2026-11-27T01:00:00Z"},
 			{"invalid minute", "start_time=2026-11-27T00:00:01Z&end_time=2026-11-27T01:00:00Z"},
@@ -369,6 +373,52 @@ func TestDashboardRangePreciseRankingAndBreakdownRejectInvalidWindow(t *testing.
 				assert.Empty(t, dashboardUsersRankingCache.items)
 			})
 		}
+	}
+}
+
+func TestDashboardRankingTodayYesterdayLongWindows(t *testing.T) {
+	for _, tz := range []string{"Asia/Tokyo", "America/New_York"} {
+		t.Run(tz, func(t *testing.T) {
+			loc, err := time.LoadLocation(tz)
+			require.NoError(t, err)
+			now := time.Now().In(loc)
+			today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+			yesterday := time.Date(now.Year(), now.Month(), now.Day()-1, 0, 0, 0, 0, loc)
+			router, repo := newPreciseDashboardRouter(t)
+			path := func(endpoint string, start, end time.Time, extra string) string {
+				q := url.Values{"timezone": {tz}, "start_time": {start.Format(time.RFC3339)}, "end_time": {end.Format(time.RFC3339)}, "limit": {"50"}}
+				return endpoint + "?" + q.Encode() + extra
+			}
+			end := yesterday.Add(5 * time.Hour)
+			payload := preciseDashboardPayload(t, preciseDashboardRequest(router, path("/ranking", yesterday, end, "")))
+			assert.Equal(t, yesterday.Format("2006-01-02"), payload["start_date"])
+			assert.Equal(t, 1, repo.rankingCalls)
+			assert.True(t, yesterday.Equal(repo.rankingStart))
+			assert.True(t, end.Equal(repo.rankingEnd))
+			assert.Equal(t, 50, repo.rankingLimit)
+			assert.Empty(t, dashboardUsersRankingCache.items)
+			if now.Sub(today) > 4*time.Hour {
+				preciseDashboardPayload(t, preciseDashboardRequest(router, path("/ranking", today, today.Add(4*time.Hour), "")))
+				assert.True(t, today.Equal(repo.rankingStart))
+			}
+			calls := repo.rankingCalls
+			prior := time.Date(now.Year(), now.Month(), now.Day()-2, 0, 0, 0, 0, loc)
+			for _, query := range []string{
+				path("/ranking", yesterday.Add(time.Minute), end, ""),
+				path("/ranking", yesterday, today.Add(time.Minute), ""),
+				path("/ranking", prior, prior.Add(5*time.Hour), ""),
+				path("/ranking", today, today.AddDate(0, 0, 1), ""),
+				path("/ranking", yesterday, end, "&start_date="+yesterday.Format("2006-01-02")),
+				path("/ranking", yesterday, end.Add(time.Second), ""),
+				path("/snapshot", yesterday, end, ""),
+				path("/breakdown", yesterday, end, ""),
+			} {
+				assert.Equal(t, http.StatusBadRequest, preciseDashboardRequest(router, query).Code, query)
+			}
+			assert.Equal(t, calls, repo.rankingCalls)
+			assert.Zero(t, repo.breakdownCalls)
+			assert.Zero(t, repo.minuteCalls)
+		})
 	}
 }
 
@@ -411,4 +461,96 @@ func TestDashboardSnapshotConnectionUsage(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestDashboardCacheScopeOptIn(t *testing.T) {
+	router, repo := newPreciseDashboardRouter(t)
+	base := "/snapshot?include_stats=false&include_model_stats=false&include_group_stats=true&match_usage_filters=1&timezone=UTC"
+	p := preciseDashboardPayload(t, preciseDashboardRequest(router, base+"&start_date=2026-11-26&end_date=2026-11-26&billing_mode=token"))
+	require.Equal(t, "billing_mode_date_scope", p["trend_unavailable_reason"])
+	require.Zero(t, repo.oldTrendCalls)
+	require.Equal(t, 1, repo.groupCalls)
+	require.Equal(t, "token", repo.groupQuery.filters.BillingMode)
+	p = preciseDashboardPayload(t, preciseDashboardRequest(router, base+"&start_time=2026-11-27T00:00:00Z&end_time=2026-11-27T00:30:00Z&group_id=4&model=requested&billing_mode=token"))
+	require.NotContains(t, p, "trend_unavailable_reason")
+	require.Equal(t, 1, repo.minuteCalls)
+	require.Equal(t, "requested", repo.groupQuery.filters.Model)
+	require.Equal(t, "token", repo.minuteQuery.filters.BillingMode)
+	require.Equal(t, usagestats.ModelSourceRequested, repo.minuteQuery.filters.ModelFilterSource)
+}
+
+func TestDashboardCacheScopeRefresh(t *testing.T) {
+	router, repo := newPreciseDashboardRouter(t)
+	base := "/snapshot?include_stats=false&include_model_stats=false&include_group_stats=true&match_usage_filters=1&timezone=UTC"
+	today := time.Now().UTC().Format("2006-01-02")
+	q := base + "&start_date=" + today + "&end_date=" + today + "&group_id=4"
+	preciseDashboardPayload(t, preciseDashboardRequest(router, q))
+	require.Equal(t, 1, repo.groupCalls)
+	require.Equal(t, 1, repo.oldTrendCalls)
+	preciseDashboardPayload(t, preciseDashboardRequest(router, q+"&nocache=1"))
+	require.Equal(t, 2, repo.groupCalls)
+	require.Equal(t, 1, repo.oldTrendCalls)
+	preciseDashboardPayload(t, preciseDashboardRequest(router, q))
+	require.Equal(t, 2, repo.groupCalls)
+	require.Equal(t, 1, repo.oldTrendCalls)
+	history := time.Now().UTC().AddDate(0, 0, -7).Format("2006-01-02")
+	q = base + "&start_date=" + history + "&end_date=" + history + "&group_id=4"
+	preciseDashboardPayload(t, preciseDashboardRequest(router, q))
+	calls := repo.groupCalls
+	preciseDashboardPayload(t, preciseDashboardRequest(router, q+"&nocache=1"))
+	require.Equal(t, calls, repo.groupCalls)
+}
+
+func TestDashboardCacheScopeDateAndBreakdown(t *testing.T) {
+	router, repo := newPreciseDashboardRouter(t)
+	const query = "match_usage_filters=1&timezone=America%2FNew_York&start_date=2026-11-01&end_date=2026-11-01&group_id=4&model=requested&billing_mode=token&upstream_model_mismatch=false&request_type=stream&stream=false"
+	p := preciseDashboardPayload(t, preciseDashboardRequest(router, "/snapshot?include_stats=false&include_model_stats=false&include_group_stats=true&"+query))
+	require.Equal(t, "2026-11-01", p["end_date"])
+	require.Equal(t, 25*time.Hour, repo.groupQuery.end.Sub(repo.groupQuery.start))
+	require.Equal(t, "requested", repo.groupQuery.filters.Model)
+	require.Equal(t, "token", repo.groupQuery.filters.BillingMode)
+	require.Nil(t, repo.groupQuery.filters.Stream)
+	require.Equal(t, 1, repo.oldTrendCalls)
+	p = preciseDashboardPayload(t, preciseDashboardRequest(router, "/breakdown?"+query))
+	require.Equal(t, "2026-11-01", p["end_date"])
+	require.True(t, repo.groupQuery.start.Equal(repo.breakdownStart))
+	require.True(t, repo.groupQuery.end.Equal(repo.breakdownEnd))
+	require.Equal(t, "requested", repo.breakdownDim.Model)
+	require.Nil(t, repo.breakdownDim.Stream)
+	// RED copies tests onto the parent; inspect the new fields dynamically so old
+	// code fails with a business assertion rather than a compile error.
+	dim := reflect.ValueOf(repo.breakdownDim)
+	mode := dim.FieldByName("BillingMode")
+	require.True(t, mode.IsValid())
+	require.Equal(t, "token", mode.String())
+	mismatch := dim.FieldByName("UpstreamModelMismatch")
+	require.True(t, mismatch.IsValid())
+	require.False(t, mismatch.IsNil())
+	require.False(t, mismatch.Elem().Bool())
+}
+
+func TestDashboardCacheScopeColdRefreshAndIsolation(t *testing.T) {
+	router, repo := newPreciseDashboardRouter(t)
+	today := time.Now().UTC().Format("2006-01-02")
+	base := "/snapshot?include_stats=false&include_model_stats=false&include_group_stats=true&match_usage_filters=1&timezone=UTC&start_date=" + today + "&end_date=" + today + "&group_id=4"
+	a := base + "&model=a&billing_mode=token"
+	preciseDashboardPayload(t, preciseDashboardRequest(router, a+"&nocache=1"))
+	require.Equal(t, 1, repo.groupCalls)
+	require.Equal(t, 1, repo.oldTrendCalls)
+	require.Empty(t, dashboardSnapshotV2Cache.items)
+	require.Empty(t, dashboardGroupStatsCache.items)
+	preciseDashboardPayload(t, preciseDashboardRequest(router, a))
+	require.Equal(t, 2, repo.groupCalls)
+	require.Equal(t, 1, repo.oldTrendCalls)
+	preciseDashboardPayload(t, preciseDashboardRequest(router, base+"&model=b&billing_mode=token"))
+	preciseDashboardPayload(t, preciseDashboardRequest(router, base+"&model=a&billing_mode=per_request"))
+	require.Equal(t, 4, repo.groupCalls)
+	require.Equal(t, 3, repo.oldTrendCalls)
+	preciseDashboardPayload(t, preciseDashboardRequest(router, a))
+	require.Equal(t, 4, repo.groupCalls)
+	repo.groupErr = errors.New("fixture private SQL failure")
+	w := preciseDashboardRequest(router, a+"&nocache=1")
+	require.Equal(t, 500, w.Code)
+	require.Contains(t, w.Body.String(), "failed to get group statistics")
+	require.NotContains(t, w.Body.String(), "fixture private SQL failure")
 }

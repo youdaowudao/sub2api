@@ -11,7 +11,7 @@
     <div :class="props.embedded ? '' : 'px-6 py-6'">
       <form @submit.prevent="handleUpdateProfile" class="space-y-4">
         <div v-if="props.embedded">
-          <p class="text-sm font-semibold text-gray-900 dark:text-white">
+          <p class="text-[15px] font-semibold text-gray-900 dark:text-white">
             {{ t('profile.editProfile') }}
           </p>
         </div>
@@ -28,8 +28,8 @@
           />
         </div>
 
-        <div class="flex justify-end pt-4">
-          <button type="submit" :disabled="loading" class="btn btn-primary">
+        <div class="flex justify-start">
+          <button type="submit" :disabled="loading" class="btn btn-primary btn-sm">
             {{ loading ? t('profile.updating') : t('profile.updateProfile') }}
           </button>
         </div>

@@ -317,6 +317,7 @@
                 <label class="input-label">{{ t('admin.redeem.selectGroup') }}</label>
                 <Select
                   v-model="generateForm.group_id"
+                  :disabled="!groupOptionsReady"
                   :options="subscriptionGroupOptions"
                   :placeholder="t('admin.redeem.selectGroupPlaceholder')"
                 >
@@ -343,6 +344,7 @@
                     />
                   </template>
                 </Select>
+                <GroupOptionsStatus :loading="groupOptionsLoading" :failed="groupOptionsFailed" @retry="loadSubscriptionGroups" />
               </div>
               <div>
                 <label class="input-label">{{ t('admin.redeem.validityDays') }}</label>
@@ -500,9 +502,11 @@
               <Select
                 v-if="batchUpdateForm.update_group_id"
                 v-model="batchUpdateForm.group_id"
-                :options="batchGroupOptions"
+                :disabled="!groupOptionsReady"
+                  :options="batchGroupOptions"
                 :placeholder="t('admin.redeem.selectGroupPlaceholder')"
               />
+                <GroupOptionsStatus :loading="groupOptionsLoading" :failed="groupOptionsFailed" @retry="loadSubscriptionGroups" />
             </div>
 
             <div class="flex justify-end gap-3 pt-2">
@@ -611,6 +615,7 @@
 </template>
 
 <script setup lang="ts">
+import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
@@ -628,7 +633,7 @@ import {
 import type {
   RedeemCode,
   RedeemCodeType,
-  Group,
+  AdminGroupOption,
   GroupPlatform,
   SubscriptionType,
   BatchUpdateRedeemCodeFields
@@ -655,13 +660,13 @@ interface GroupOption {
   description: string | null
   platform: GroupPlatform
   subscriptionType: SubscriptionType
-  rate: number
+  rate?: number
 }
 
 const showGenerateDialog = ref(false)
 const showResultDialog = ref(false)
 const generatedCodes = ref<RedeemCode[]>([])
-const subscriptionGroups = ref<Group[]>([])
+const subscriptionGroups = ref<AdminGroupOption[]>([])
 
 // 订阅类型分组选项
 const subscriptionGroupOptions = computed(() => {
@@ -1027,6 +1032,7 @@ const buildBatchUpdateFields = (): BatchUpdateRedeemCodeFields | null => {
 }
 
 const handleGenerateCodes = async () => {
+  if (generateForm.type === 'subscription' && !groupOptionsReady.value) return
   // 订阅类型必须选择分组
   if (generateForm.type === 'subscription' && !generateForm.group_id) {
     appStore.showError(t('admin.redeem.groupRequired'))
@@ -1140,6 +1146,7 @@ const confirmDeleteUnused = async () => {
 }
 
 const handleBatchUpdate = async () => {
+  if (batchUpdateForm.update_group_id && !groupOptionsReady.value) return
   const ids = Array.from(selectedCodeIds.value)
   if (ids.length === 0) {
     appStore.showInfo(t('admin.redeem.selectCodesFirst'))
@@ -1177,13 +1184,20 @@ const handleBatchUpdate = async () => {
 }
 
 // 加载订阅类型分组
+const groupOptionsLoading = ref(false)
+const groupOptionsFailed = ref(false)
+const groupOptionsReady = ref(false)
 const loadSubscriptionGroups = async () => {
+  if (groupOptionsLoading.value) return
+  groupOptionsLoading.value = true
+  groupOptionsFailed.value = false
   try {
-    const groups = await adminAPI.groups.getAll()
-    subscriptionGroups.value = groups
+    subscriptionGroups.value = await adminAPI.groups.getAllOptions()
+    groupOptionsReady.value = true
   } catch (error) {
-    console.error('Error loading subscription groups:', error)
-  }
+    groupOptionsFailed.value = true
+    console.error('Error loading groups:', error)
+  } finally { groupOptionsLoading.value = false }
 }
 
 onMounted(() => {

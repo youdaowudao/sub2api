@@ -49,8 +49,9 @@
                 @update:endpoints="updateEndpoints"
                 @probe="runProbe"
               />
-              <div v-if="loadErrors.groups" role="alert" class="mt-5 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">{{ loadErrors.groups }}</div>
-              <PolicyPanel :draft="draft" :groups="groups" @update:draft="replaceDraft" />
+              <div v-if="loadErrors.groups" role="alert" class="mt-5 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">{{ loadErrors.groups }} <button type="button" class="underline" @click="loadGroups">{{ t('admin.accounts.groupOptionsRetry') }}</button></div>
+              <p v-else-if="loading.groups" class="mt-5 text-sm text-gray-500">{{ t('common.loading') }}</p>
+              <PolicyPanel :draft="draft" :groups="groups" :groups-ready="groupsReady" @update:draft="replaceDraft" />
             </template>
           </div>
 
@@ -183,6 +184,7 @@ const serverConfig = ref<PromptAuditDraft | null>(null)
 const draft = ref<PromptAuditDraft | null>(null)
 const runtime = ref<PromptAuditRuntime | null>(null)
 const groups = ref<PromptAuditGroup[]>([])
+const groupsReady = ref(false)
 const events = reactive<PromptEventPage>({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
 const filters = ref<PromptEventFilters>(emptyEventFilters())
 const appliedFilters = ref<PromptEventFilters>(emptyEventFilters())
@@ -266,9 +268,11 @@ async function loadRuntime() {
   finally { loading.runtime = false }
 }
 async function loadGroups() {
+  if (loading.groups) return
   loading.groups = true
+  groupsReady.value = false
   loadErrors.groups = ''
-  try { groups.value = await promptAuditAPI.listGroups() }
+  try { groups.value = await promptAuditAPI.listGroups(); groupsReady.value = true }
   catch (error) { loadErrors.groups = errorMessage(error, 'admin.promptAudit.errors.loadGroups') }
   finally { loading.groups = false }
 }

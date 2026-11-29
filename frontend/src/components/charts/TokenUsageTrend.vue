@@ -3,9 +3,13 @@
     <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">
       {{ t('admin.dashboard.tokenUsageTrend') }}
     </h3>
+    <div :class="stable && 'h-10 overflow-auto'">
+    <p v-if="dateBuckets && !unavailableReason" class="mb-2 text-xs text-gray-500">{{ t(mayUsePreaggregates ? 'usage.cacheRateTrendBuckets' : 'usage.cacheRateTrendServerBuckets') }}</p>
+    </div>
     <div v-if="loading" class="flex h-48 items-center justify-center">
       <LoadingSpinner />
     </div>
+    <div v-else-if="unavailableReason" class="flex h-48 items-center justify-center text-sm text-gray-500">{{ t('usage.cacheRateTrendBillingModeUnavailable') }}</div>
     <div v-else-if="trendData.length > 0 && chartData" class="h-48">
       <Line :data="chartData" :options="lineOptions" />
     </div>
@@ -20,6 +24,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { calculateCacheHitRate } from '@/utils/format'
 import { useI18n } from 'vue-i18n'
 import {
   Chart as ChartJS,
@@ -50,9 +55,13 @@ ChartJS.register(
 const { t } = useI18n()
 
 const props = withDefaults(defineProps<{
+  stable?: boolean
   trendData: TrendDataPoint[]
   loading?: boolean
   showCacheHitRate?: boolean
+  unavailableReason?: string
+  dateBuckets?: boolean
+  mayUsePreaggregates?: boolean
 }>(), { showCacheHitRate: true })
 
 const isDarkMode = computed(() => {
@@ -109,10 +118,7 @@ const chartData = computed(() => {
       },
       ...(props.showCacheHitRate ? [{
         label: 'Cache Hit Rate',
-        data: props.trendData.map((d) => {
-          const totalPromptTokens = d.input_tokens + d.cache_read_tokens + d.cache_creation_tokens
-          return totalPromptTokens > 0 ? (d.cache_read_tokens / totalPromptTokens) * 100 : 0
-        }),
+        data: props.trendData.map(d => calculateCacheHitRate(d.input_tokens, d.cache_creation_tokens, d.cache_read_tokens)),
         borderColor: chartColors.value.cacheHitRate,
         backgroundColor: `${chartColors.value.cacheHitRate}20`,
         borderDash: [5, 5],
@@ -148,7 +154,7 @@ const lineOptions = computed(() => ({
       callbacks: {
         label: (context: any) => {
           if (context.dataset.yAxisID === 'yPercent') {
-            return `${context.dataset.label}: ${context.raw.toFixed(1)}%`
+            return `${context.dataset.label}: ${context.raw == null ? "—" : context.raw.toFixed(1) + "%"}`
           }
           return `${context.dataset.label}: ${formatTokens(context.raw)}`
         },

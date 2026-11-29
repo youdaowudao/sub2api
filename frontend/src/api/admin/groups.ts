@@ -6,6 +6,7 @@
 import { apiClient } from '../client'
 import type {
   AdminGroup,
+  AdminGroupOption,
   GroupPlatform,
   CompositeModelRoute,
   CompositeModelRouteInput,
@@ -104,6 +105,23 @@ export async function getAll(platform?: GroupPlatform): Promise<AdminGroup[]> {
 export async function getAllIncludingInactive(): Promise<AdminGroup[]> {
   const { data } = await apiClient.get<AdminGroup[]>('/admin/groups/all', {
     params: { include_inactive: true }
+  })
+  return data
+}
+
+/** The same route and eligibility as getAll; selects only display/selection fields. */
+export async function getAllOptions(options: { includeInactive?: boolean; platform?: GroupPlatform; withAccountCount?: boolean } = {}): Promise<AdminGroupOption[]> {
+  const { data } = await apiClient.get<AdminGroupOption[]>('/admin/groups/all', {
+    params: { view: 'options', ...(options.includeInactive ? { include_inactive: true } : {}),
+      ...(options.platform ? { platform: options.platform } : {}),
+      ...(options.withAccountCount ? { with_account_count: true } : {}) }
+  })
+  return data
+}
+
+export async function listOptions(page = 1, pageSize = 20): Promise<PaginatedResponse<AdminGroupOption>> {
+  const { data } = await apiClient.get<PaginatedResponse<AdminGroupOption>>('/admin/groups', {
+    params: { page, page_size: pageSize, view: 'options' }
   })
   return data
 }
@@ -506,6 +524,8 @@ export const groupsAPI = {
   getAll,
   getByPlatform,
   getAllIncludingInactive,
+  getAllOptions,
+  listOptions,
   listAllForDisplay,
   getLiveCapability,
   getById,

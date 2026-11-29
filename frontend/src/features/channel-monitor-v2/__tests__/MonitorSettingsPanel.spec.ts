@@ -17,7 +17,7 @@ vi.mock('@/api/channelMonitorV2', () => ({
   updateConfig: mocks.updateConfig,
   MONITOR_ERROR_CATEGORIES: ['authentication', 'network'],
 }))
-vi.mock('@/api/admin', () => ({ adminAPI: { groups: { getAllIncludingInactive: mocks.groups } } }))
+vi.mock('@/api/admin', () => ({ adminAPI: { groups: { getAllOptions: mocks.groups } } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({
   cachedPublicSettings: { channel_monitor_enabled: true },
   showError: mocks.showError,
@@ -75,6 +75,23 @@ beforeEach(() => {
 })
 
 describe('MonitorSettingsPanel platform configuration', () => {
+  it('holds save after missing group options and retries only the option read without dropping existing group IDs', async () => {
+    mocks.groups.mockRejectedValueOnce(new Error('fixture options unavailable')).mockResolvedValueOnce([{id:42,name:'Fixture group',platform:'openai',status:'active'}])
+    const original=config()
+    const wrapper=await panel(original)
+    try {
+      await add(wrapper,'deepseek')
+      expect(button(wrapper,'save').attributes('disabled')).toBeDefined()
+      expect(mocks.updateConfig).not.toHaveBeenCalled()
+      await wrapper.findAll('button').find(b=>b.text().includes('admin.accounts.groupOptionsRetry'))!.trigger('click');await flushPromises()
+      expect(button(wrapper,'save').attributes('disabled')).toBeUndefined()
+      await button(wrapper,'save').trigger('click');await flushPromises()
+      expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({group_ids:[42]}))
+      expect(mocks.getConfig).toHaveBeenCalledTimes(1)
+      expect(mocks.groups).toHaveBeenCalledTimes(2)
+    } finally {wrapper.unmount()}
+  })
+
   it('adds a missing provider and saves its models without changing existing settings', async () => {
     const original = config()
     const wrapper = await panel(original)

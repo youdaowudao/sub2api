@@ -38,7 +38,7 @@ vi.mock('@/api/admin', () => ({
       getAllWithCount: getAllProxies
     },
     groups: {
-      getAll: getAllGroups
+      getAllOptions: getAllGroups
     }
   }
 }))
@@ -155,7 +155,7 @@ describe('account cache rate column', () => {
     listAccounts.mockResolvedValue({ items: [{ id: 7, name: 'Fixture', platform: 'anthropic', type: 'apikey', status: 'active', credentials: {}, extra: {}, groups: [] }], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockResolvedValue({ notModified: true, etag: null, data: null })
     getBatchTodayStats.mockResolvedValue({ stats: {} }); getAllProxies.mockResolvedValue([]); getAllGroups.mockResolvedValue([])
-    getCacheHitRate.mockResolvedValue({ items: [{ id: 7, requests: 3, cache_hit_rate: 90 }] })
+    getCacheHitRate.mockResolvedValue({ start_date: "2026-10-26", end_date: "2026-10-26", items: [{ id: 7, requests: 3, cache_hit_rate: 90 }] })
   })
   it('loads visible current-page IDs and stops requests while hidden', async () => {
     const wrapper = mountView(); await flushPromises()
@@ -178,4 +178,17 @@ describe('account cache rate column', () => {
     expect(wrapper.findComponent(CacheHitRateCell).props('item').cache_hit_rate).toBe(90)
     wrapper.unmount()
   })
+  it('uses the accepted group and actual response dates in the ordinary batch', async () => {
+    const wrapper = mountView(); await flushPromises()
+    const vm = wrapper.vm as any
+    getCacheHitRate.mockClear()
+    vm.params.group = '7'
+    getCacheHitRate.mockResolvedValue({start_date:'2026-10-25',end_date:'2026-10-26',items:[{id:7,requests:3,cache_hit_rate:20}]})
+    await vm.reload(); await flushPromises()
+    expect(getCacheHitRate).toHaveBeenCalledWith(expect.objectContaining({group_id:7, account_ids:'7'}))
+    expect(vm.cacheActualRange).toBe('2026-10-25 – 2026-10-26')
+    expect(wrapper.findComponent(CacheHitRateCell).props('item').cache_hit_rate).toBe(20)
+    wrapper.unmount()
+  })
+
 })

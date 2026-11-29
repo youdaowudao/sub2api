@@ -15,12 +15,12 @@ func NewScopedAdminKeyRepository(db *sql.DB) service.ScopedAdminKeyRepository {
 	return &scopedAdminKeyRepository{db: db}
 }
 
-const scopedAdminKeyColumns = `id,name,description,key_prefix,key_hash,enabled,expires_at,allowed_ips,policy,created_by,created_at,updated_at,last_used_at,last_used_ip,revoked_at`
+const scopedAdminKeyColumns = `id,name,description,key_prefix,key_hash,enabled,expires_at,enabled_until,allowed_ips,policy,created_by,created_at,updated_at,last_used_at,last_used_ip,revoked_at`
 
 func scanScopedAdminKey(row interface{ Scan(...any) error }) (*service.ScopedAdminKey, error) {
 	k := &service.ScopedAdminKey{}
 	var ips, policy []byte
-	err := row.Scan(&k.ID, &k.Name, &k.Description, &k.KeyPrefix, &k.Hash, &k.Enabled, &k.ExpiresAt, &ips, &policy, &k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.LastUsedAt, &k.LastUsedIP, &k.RevokedAt)
+	err := row.Scan(&k.ID, &k.Name, &k.Description, &k.KeyPrefix, &k.Hash, &k.Enabled, &k.ExpiresAt, &k.EnabledUntil, &ips, &policy, &k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.LastUsedAt, &k.LastUsedIP, &k.RevokedAt)
 	if err == sql.ErrNoRows {
 		return nil, service.ErrScopedAdminKeyNotFound
 	}
@@ -63,8 +63,8 @@ func (r *scopedAdminKeyRepository) InsertScopedAdminKey(ctx context.Context, k *
 	if e != nil {
 		return e
 	}
-	_, e = r.db.ExecContext(ctx, `INSERT INTO scoped_admin_api_keys (id,name,description,key_prefix,key_hash,enabled,expires_at,allowed_ips,policy,created_by,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, k.ID, k.Name, k.Description, k.KeyPrefix, k.Hash, k.Enabled, k.ExpiresAt, string(ips), string(policy), k.CreatedBy, k.CreatedAt, k.UpdatedAt)
-	return e
+	row := r.db.QueryRowContext(ctx, `INSERT INTO scoped_admin_api_keys (id,name,description,key_prefix,key_hash,enabled,expires_at,allowed_ips,policy,created_by,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING `+scopedAdminKeyColumns, k.ID, k.Name, k.Description, k.KeyPrefix, k.Hash, k.Enabled, k.ExpiresAt, string(ips), string(policy), k.CreatedBy, k.CreatedAt, k.UpdatedAt)
+	return assignScopedAdminKey(row, k)
 }
 func scopedAdminKeyResult(result sql.Result, e error) error {
 	if e != nil {
@@ -89,21 +89,27 @@ func (r *scopedAdminKeyRepository) UpdateScopedAdminKey(ctx context.Context, k *
 		return e
 	}
 	// 只允许更新刚读取的版本，避免并发收权后旧请求恢复全权模式。
-	result, err := r.db.ExecContext(ctx, `UPDATE scoped_admin_api_keys SET name=$2,description=$3,enabled=$4,expires_at=$5,allowed_ips=$6,policy=$7,updated_at=$8 WHERE id=$1 AND revoked_at IS NULL AND updated_at=$9`, k.ID, k.Name, k.Description, k.Enabled, k.ExpiresAt, string(ips), string(policy), k.UpdatedAt, k.ExpectedUpdatedAt)
-	if err != nil {
-		return err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
+	row := r.db.QueryRowContext(ctx, `UPDATE scoped_admin_api_keys SET name=$2,description=$3,enabled=$4,expires_at=$5,allowed_ips=$6,policy=$7,updated_at=GREATEST($8,updated_at+interval '1 microsecond') WHERE id=$1 AND revoked_at IS NULL AND updated_at=$9 RETURNING `+scopedAdminKeyColumns, k.ID, k.Name, k.Description, k.Enabled, k.ExpiresAt, string(ips), string(policy), k.UpdatedAt, k.ExpectedUpdatedAt)
+	return assignScopedAdminKey(row, k)
+}
+func assignScopedAdminKey(row *sql.Row, k *service.ScopedAdminKey) error {
+	item, err := scanScopedAdminKey(row)
+	if err == service.ErrScopedAdminKeyNotFound {
 		return service.ErrScopedAdminKeyConflict
 	}
+	if err != nil {
+		return err
+	}
+	item.PreviousFullAccess = k.PreviousFullAccess
+	*k = *item
 	return nil
 }
+func (r *scopedAdminKeyRepository) UpdateScopedAdminKeyStatus(ctx context.Context, k *service.ScopedAdminKey) error {
+	return assignScopedAdminKey(r.db.QueryRowContext(ctx, `UPDATE scoped_admin_api_keys SET enabled=$2,enabled_until=$3,updated_at=GREATEST($4,updated_at+interval '1 microsecond') WHERE id=$1 AND revoked_at IS NULL AND updated_at=$5 RETURNING `+scopedAdminKeyColumns, k.ID, k.Enabled, k.EnabledUntil, k.UpdatedAt, k.ExpectedUpdatedAt), k)
+}
+
 func (r *scopedAdminKeyRepository) TouchScopedAdminKey(ctx context.Context, id, expectedHash string, expectedUpdatedAt time.Time, ip string, now time.Time) error {
-	return scopedAdminKeyResult(r.db.ExecContext(ctx, `UPDATE scoped_admin_api_keys SET last_used_at=$5,last_used_ip=$4 WHERE id=$1 AND key_hash=$2 AND updated_at=$3 AND revoked_at IS NULL AND enabled=true AND (expires_at IS NULL OR expires_at>$5)`, id, expectedHash, expectedUpdatedAt, ip, now))
+	return scopedAdminKeyResult(r.db.ExecContext(ctx, `UPDATE scoped_admin_api_keys SET last_used_at=$5,last_used_ip=$4 WHERE id=$1 AND key_hash=$2 AND updated_at=$3 AND revoked_at IS NULL AND enabled=true AND (expires_at IS NULL OR expires_at>$5) AND (enabled_until IS NULL OR enabled_until>$5)`, id, expectedHash, expectedUpdatedAt, ip, now))
 }
 func (r *scopedAdminKeyRepository) RevokeScopedAdminKey(ctx context.Context, id string, now time.Time) error {
 	return scopedAdminKeyResult(r.db.ExecContext(ctx, `UPDATE scoped_admin_api_keys SET revoked_at=$2,enabled=false,updated_at=$2 WHERE id=$1 AND revoked_at IS NULL`, id, now))
@@ -115,10 +121,6 @@ func (r *scopedAdminKeyRepository) DeleteScopedAdminKeyRecord(ctx context.Contex
 }
 
 // 轮换按读取时的摘要进行 CAS，同一旧版本只能成功轮换一次。
-func (r *scopedAdminKeyRepository) RotateScopedAdminKeyHash(ctx context.Context, id, expectedHash, hash string, at time.Time) error {
-	err := scopedAdminKeyResult(r.db.ExecContext(ctx, `UPDATE scoped_admin_api_keys SET key_hash=$2,updated_at=$3 WHERE id=$1 AND key_hash=$4 AND revoked_at IS NULL`, id, hash, at, expectedHash))
-	if err == service.ErrScopedAdminKeyNotFound {
-		return service.ErrScopedAdminKeyConflict
-	}
-	return err
+func (r *scopedAdminKeyRepository) RotateScopedAdminKeyHash(ctx context.Context, k *service.ScopedAdminKey, expectedHash string) error {
+	return assignScopedAdminKey(r.db.QueryRowContext(ctx, `UPDATE scoped_admin_api_keys SET key_hash=$2,updated_at=GREATEST($3,updated_at+interval '1 microsecond') WHERE id=$1 AND key_hash=$4 AND revoked_at IS NULL RETURNING `+scopedAdminKeyColumns, k.ID, k.Hash, k.UpdatedAt, expectedHash), k)
 }

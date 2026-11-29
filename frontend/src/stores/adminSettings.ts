@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import { adminAPI } from '@/api'
-import { normalizeCacheHitRateRange } from '@/utils/dateRange'
+import { normalizeCacheHitRateRange, type CacheHitRateRange } from '@/utils/dateRange'
 import type { CustomMenuItem } from '@/types'
 
 export const useAdminSettingsStore = defineStore('adminSettings', () => {
@@ -51,6 +51,30 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
   const opsQueryModeDefault = ref(readCachedString('ops_query_mode_default_cached', 'auto'))
   const cacheHitRateDefaultRange = ref(normalizeCacheHitRateRange(readCachedString('cache_hit_rate_default_range_cached', 'today')))
   let cacheHitRateDefaultRangeLocalVersion = 0
+  const cacheRangePublication = ref(0)
+  const cachedRange = readCachedString('cache_hit_rate_default_range_cached', '')
+  let hasConfirmedCacheRange = ['today', 'yesterday', 'yesterdayAndToday'].includes(cachedRange)
+  const settingsRangeRead = shallowRef<Promise<CacheHitRateRange | undefined>>()
+
+  // Only the account list consumes the settings result before payment completes.
+  async function resolveInitialAccountCacheRange(): Promise<CacheHitRateRange> {
+    while (!hasConfirmedCacheRange && settingsRangeRead.value) {
+      const read = settingsRangeRead.value
+      const version = cacheHitRateDefaultRangeLocalVersion
+      // A newer fetch or local publication must wake a waiter even when the
+      // earlier settings request has not completed.
+      let stop: (() => void) | undefined
+      const invalidated = new Promise<undefined>(resolve => {
+        stop = watch([settingsRangeRead, cacheRangePublication], () => resolve(undefined), { flush: 'sync' })
+      })
+      const range = await Promise.race([read, invalidated])
+      stop?.()
+      if (hasConfirmedCacheRange || version !== cacheHitRateDefaultRangeLocalVersion) break
+      if (read !== settingsRangeRead.value) continue
+      return range ?? cacheHitRateDefaultRange.value
+    }
+    return cacheHitRateDefaultRange.value
+  }
   const paymentEnabled = ref(readCachedBool('payment_enabled_cached', false))
   const customMenuItems = ref<CustomMenuItem[]>([])
 
@@ -60,9 +84,15 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
     const rangeVersion = cacheHitRateDefaultRangeLocalVersion
     loading.value = true
+    settingsRangeRead.value = undefined
     try {
+      const settingsRead = adminAPI.settings.getSettings()
+      settingsRangeRead.value = settingsRead.then(
+        settings => normalizeCacheHitRateRange(settings.cache_hit_rate_default_range),
+        () => undefined
+      )
       const [settings, paymentConfigResp] = await Promise.all([
-        adminAPI.settings.getSettings(),
+        settingsRead,
         adminAPI.payment.getConfig()
       ])
       opsMonitoringEnabled.value = settings.ops_monitoring_enabled ?? true
@@ -76,6 +106,8 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
       if (rangeVersion === cacheHitRateDefaultRangeLocalVersion) {
         cacheHitRateDefaultRange.value = normalizeCacheHitRateRange(settings.cache_hit_rate_default_range)
+        hasConfirmedCacheRange = true
+        cacheRangePublication.value++
         writeCachedString('cache_hit_rate_default_range_cached', cacheHitRateDefaultRange.value)
       }
 
@@ -119,7 +151,9 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
   function setCacheHitRateDefaultRangeLocal(value: string) {
     cacheHitRateDefaultRangeLocalVersion++
+    hasConfirmedCacheRange = true
     cacheHitRateDefaultRange.value = normalizeCacheHitRateRange(value)
+    cacheRangePublication.value++
     writeCachedString('cache_hit_rate_default_range_cached', cacheHitRateDefaultRange.value)
     loaded.value = true
   }
@@ -156,6 +190,8 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
     opsQueryModeDefault,
     cacheHitRateDefaultRange,
     setCacheHitRateDefaultRangeLocal,
+    cacheRangePublication,
+    resolveInitialAccountCacheRange,
     paymentEnabled,
     customMenuItems,
     fetch,

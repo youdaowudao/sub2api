@@ -6,9 +6,13 @@
         <button @click="loadPlans" :disabled="plansLoading" class="btn btn-secondary" :title="t('common.refresh')">
           <Icon name="refresh" size="md" :class="plansLoading ? 'animate-spin' : ''" />
         </button>
-        <button @click="openPlanEdit(null)" class="btn btn-primary">{{ t('payment.admin.createPlan') }}</button>
+        <button :disabled="!groupsReady" @click="openPlanEdit(null)" class="btn btn-primary">{{ t('payment.admin.createPlan') }}</button>
       </div>
 
+      <div class="h-5 text-xs text-gray-500">
+        <span v-if="groupsLoading">{{ t('common.loading') }}</span>
+        <button v-else-if="groupsFailed" type="button" class="text-amber-600" @click="loadGroups">{{ t('admin.accounts.groupOptionsUnavailable') }} {{ t('admin.accounts.groupOptionsRetry') }}</button>
+      </div>
       <!-- Plans Table -->
       <DataTable :columns="planColumns" :data="plans" :loading="plansLoading">
         <template #cell-name="{ value, row }">
@@ -25,7 +29,7 @@
             :platform="getGroup(value)!.platform"
             :rate-multiplier="getGroup(value)!.rate_multiplier"
           />
-          <span v-else class="text-sm text-gray-400">-</span>
+          <span v-else class="text-sm text-gray-400">{{ value ? "#" + value : "-" }}</span>
         </template>
         <template #cell-price="{ value, row }">
           <div class="text-sm">
@@ -54,7 +58,7 @@
         </template>
         <template #cell-actions="{ row }">
           <div class="flex items-center gap-2">
-            <button @click="openPlanEdit(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-900/20 dark:hover:text-blue-400">
+            <button :disabled="!groupsReady" @click="openPlanEdit(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-900/20 dark:hover:text-blue-400">
               <Icon name="edit" size="sm" />
               <span class="text-xs">{{ t('common.edit') }}</span>
             </button>
@@ -83,7 +87,7 @@ import type { AdminPaymentConfig } from '@/api/admin/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import adminAPI from '@/api/admin'
 import type { SubscriptionPlan } from '@/types/payment'
-import type { AdminGroup } from '@/types'
+import type { AdminGroupOption } from '@/types'
 import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -103,13 +107,20 @@ function planCurrencySymbol(currency?: string): string {
 
 // ==================== Groups ====================
 
-const groups = ref<AdminGroup[]>([])
+const groups = ref<AdminGroupOption[]>([])
+const groupsReady = ref(false)
+const groupsFailed = ref(false)
+const groupsLoading = ref(false)
 const paymentConfig = ref<AdminPaymentConfig | null>(null)
 
 async function loadGroups() {
+  if (groupsLoading.value) return
+  groupsLoading.value = true
+  groupsFailed.value = false
   try {
-    groups.value = await adminAPI.groups.getAll()
-  } catch { /* ignore */ }
+    groups.value = await adminAPI.groups.getAllOptions()
+    groupsReady.value = true
+  } catch { groupsFailed.value = true } finally { groupsLoading.value = false }
 }
 
 async function loadPaymentConfig() {
@@ -119,12 +130,12 @@ async function loadPaymentConfig() {
   } catch { /* preview only */ }
 }
 
-function getGroup(id: number): AdminGroup | undefined {
+function getGroup(id: number): AdminGroupOption | undefined {
   return groups.value.find(g => g.id === id)
 }
 
 function isGroupMissing(id: number): boolean {
-  return id > 0 && !groups.value.find(g => g.id === id)
+  return groupsReady.value && id > 0 && !groups.value.find(g => g.id === id)
 }
 
 function getPlanNameClass(groupId: number): string {

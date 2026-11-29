@@ -8,13 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
@@ -1304,4 +1309,176 @@ func (s *GroupRepoSuite) TestDelete_SoftDeletedGroup_lockForUpdate() {
 	_, err = s.repo.GetByID(s.ctx, group.ID)
 	s.Require().Error(err, "should fail to get soft-deleted group")
 	s.Require().ErrorIs(err, service.ErrGroupNotFound)
+}
+
+// Exercise the public read routes with the real service and PostgreSQL
+// repository; the old route ignores view=options and reads account counts.
+func (s *GroupRepoSuite) TestGroupOptionsProjection() {
+	daily := 12.5
+	g := &service.Group{Name: "options-fixture", Platform: service.PlatformAnthropic, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, RateMultiplier: 2, IsExclusive: true, DailyLimitUSD: &daily, LongContextPricingEnabled: true}
+	s.Require().NoError(s.repo.Create(s.ctx, g))
+	account := mustCreateAccount(s.T(), s.tx.Client(), &service.Account{Name: "options-bound-account"})
+	_, err := s.tx.ExecContext(s.ctx, "INSERT INTO account_groups (account_id, group_id, priority, created_at) VALUES ($1,$2,1,NOW())", account.ID, g.ID)
+	s.Require().NoError(err)
+	capture := &accountPerformanceSQLCapture{sqlExecutor: s.tx}
+	reader := newGroupRepositoryWithSQL(s.tx.Client().Debug(), capture)
+	gin.SetMode(gin.TestMode)
+	call := func(mode string, all, withCount, options bool) map[string]any {
+		cfg := &config.Config{RunMode: mode}
+		svc := service.NewAdminService(cfg, nil, reader, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, s.tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		h := adminhandler.NewGroupHandlerWithConfig(svc, nil, nil, cfg)
+		router := gin.New()
+		router.GET("/groups", h.List)
+		router.GET("/groups/all", h.GetAll)
+		query := "/groups?search=options-fixture&page_size=1000"
+		if all {
+			query = "/groups/all?include_inactive=true"
+		}
+		if options {
+			query += "&view=options"
+		}
+		if withCount {
+			query += "&with_account_count=true"
+		}
+		before := capture.queries
+		tick := time.Now()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, query, nil))
+		s.Require().Equal(http.StatusOK, rec.Code, rec.Body.String())
+		var response struct {
+			Data json.RawMessage `json:"data"`
+		}
+		s.Require().NoError(json.Unmarshal(rec.Body.Bytes(), &response))
+		var items []map[string]any
+		if all {
+			s.Require().NoError(json.Unmarshal(response.Data, &items))
+		} else {
+			var page struct {
+				Items []map[string]any `json:"items"`
+				Total int64            `json:"total"`
+			}
+			s.Require().NoError(json.Unmarshal(response.Data, &page))
+			s.Require().Equal(int64(1), page.Total)
+			items = page.Items
+		}
+		expected := 0
+		if withCount || !options {
+			expected = 1
+		}
+		s.Require().Equal(expected, capture.queries-before, "option reads must not query account counts when not requested")
+		s.T().Logf("group read mode=%s all=%t options=%t count=%t aggregate_sql=%d response_bytes=%d elapsed=%s", mode, all, options, withCount, capture.queries-before, len(rec.Body.Bytes()), time.Since(tick))
+		for _, fields := range items {
+			if fields["id"] == float64(g.ID) {
+				return fields
+			}
+		}
+		s.T().Fatal("fixture group missing")
+		return nil
+	}
+	legacy := call("", false, false, false)
+	fields := call("", false, false, true)
+	s.Require().NotContains(fields, "account_count")
+	s.Require().NotContains(fields, "model_routing")
+	s.Require().NotContains(fields, "model_pricing")
+	for _, key := range []string{"id", "name", "description", "platform", "status", "sort_order", "display_icon", "display_category", "subscription_type", "is_exclusive", "rate_multiplier", "peak_rate_enabled", "peak_start", "peak_end", "peak_rate_multiplier", "long_context_pricing_enabled", "daily_limit_usd", "weekly_limit_usd", "monthly_limit_usd"} {
+		s.Require().Equal(legacy[key], fields[key], key)
+		s.Require().Contains(fields, key)
+	}
+	s.Require().EqualValues(1, call("", false, true, true)["account_count"])
+	fields = call(config.RunModeSimple, false, false, true)
+	s.Require().NotContains(fields, "rate_multiplier")
+	s.Require().NotContains(fields, "subscription_type")
+	s.Require().NotContains(fields, "daily_limit_usd")
+	fields = call("", true, false, true)
+	s.Require().NotContains(fields, "account_count")
+
+	// Include inactive, composite and soft-deleted groups, and enough active
+	// groups to prove the original limit-before-simple-filter contract.
+	inactive := mustCreateGroup(s.T(), s.tx.Client(), &service.Group{Name: "option-boundary-inactive", Platform: service.PlatformOpenAI, Status: service.StatusDisabled, IsExclusive: true, RateMultiplier: 1})
+	active := mustCreateGroup(s.T(), s.tx.Client(), &service.Group{Name: "option-boundary-active-openai", Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: 1})
+	composite := mustCreateGroup(s.T(), s.tx.Client(), &service.Group{Name: "option-boundary-composite", Platform: service.PlatformComposite, RateMultiplier: 1})
+	deleted := mustCreateGroup(s.T(), s.tx.Client(), &service.Group{Name: "option-boundary-deleted", RateMultiplier: 1})
+	s.Require().NoError(s.tx.Client().Group.UpdateOneID(deleted.ID).SetDeletedAt(time.Now()).Exec(s.ctx))
+	for offset := 0; offset < 1010; offset += 100 {
+		end := min(offset+100, 1010)
+		builders := make([]*dbent.GroupCreate, 0, end-offset)
+		for i := offset; i < end; i++ {
+			builders = append(builders, s.tx.Client().Group.Create().SetName(fmt.Sprintf("option-boundary-%04d", i)).SetPlatform(service.PlatformAnthropic).SetStatus(service.StatusActive).SetSubscriptionType(service.SubscriptionTypeStandard).SetRateMultiplier(1).SetSortOrder(100+i))
+		}
+		s.Require().NoError(s.tx.Client().Group.CreateBulk(builders...).Exec(s.ctx))
+	}
+	readIDs := func(mode, query string, options bool) ([]int64, int64) {
+		cfg := &config.Config{RunMode: mode}
+		svc := service.NewAdminService(cfg, nil, reader, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, s.tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		h := adminhandler.NewGroupHandlerWithConfig(svc, nil, nil, cfg)
+		router := gin.New()
+		router.GET("/groups", h.List)
+		router.GET("/groups/all", h.GetAll)
+		if options {
+			query += "&view=options"
+		}
+		before := capture.queries
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, query, nil))
+		s.Require().Equal(http.StatusOK, rec.Code, rec.Body.String())
+		var envelope struct {
+			Data json.RawMessage `json:"data"`
+		}
+		s.Require().NoError(json.Unmarshal(rec.Body.Bytes(), &envelope))
+		var items []struct {
+			ID int64 `json:"id"`
+		}
+		var total int64
+		if strings.HasPrefix(query, "/groups/all") {
+			s.Require().NoError(json.Unmarshal(envelope.Data, &items))
+		} else {
+			var page struct {
+				Items []struct {
+					ID int64 `json:"id"`
+				} `json:"items"`
+				Total int64 `json:"total"`
+			}
+			s.Require().NoError(json.Unmarshal(envelope.Data, &page))
+			items = page.Items
+			total = page.Total
+		}
+		if options {
+			s.Require().Equal(before, capture.queries, "selector request must not aggregate account counts")
+		}
+		ids := make([]int64, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, item.ID)
+		}
+		return ids, total
+	}
+	for _, mode := range []string{config.RunModeStandard, config.RunModeSimple} {
+		for _, query := range []string{"/groups/all?include_inactive=true&platform=openai", "/groups/all?platform=openai", "/groups?search=option-boundary&page_size=20&sort_by=created_at&sort_order=desc", "/groups?status=disabled&search=option-boundary&page_size=20&sort_by=id&sort_order=asc"} {
+			oldIDs, oldTotal := readIDs(mode, query, false)
+			ids, total := readIDs(mode, query, true)
+			s.Require().Equal(oldIDs, ids, query)
+			s.Require().Equal(oldTotal, total, query)
+			s.Require().NotContains(ids, deleted.ID)
+			if mode == config.RunModeSimple {
+				s.Require().NotContains(ids, composite.ID)
+			}
+			if strings.Contains(query, "status=disabled") {
+				s.Require().Contains(ids, inactive.ID)
+			}
+			if query == "/groups/all?platform=openai" {
+				s.Require().Contains(ids, active.ID)
+				s.Require().NotContains(ids, inactive.ID)
+				s.Require().NotContains(ids, g.ID)
+			}
+			if strings.Contains(query, "include_inactive=true") {
+				s.Require().Contains(ids, inactive.ID)
+				s.Require().Contains(ids, active.ID)
+				if mode == config.RunModeStandard {
+					s.Require().Len(ids, 1000)
+				} else {
+					s.Require().Less(len(ids), 1000)
+				}
+			}
+		}
+	}
+
 }

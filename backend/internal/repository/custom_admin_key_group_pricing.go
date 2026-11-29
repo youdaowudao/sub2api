@@ -1,0 +1,245 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+)
+
+func scopedPriceSelectColumns() string {
+	columns := []string{"id", "name", "platform", "status", "updated_at", "model_allowlist"}
+	columns = append(columns, service.ScopedGroupPriceColumns...)
+	columns = append(columns, service.ScopedGroupPriceContextColumns...)
+	return strings.Join(columns, ",")
+}
+
+func scopedPriceScan(ctx context.Context, exec sqlExecutor, query string, args ...any) (service.ScopedGroupPriceRow, error) {
+	rows, err := exec.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, service.ErrGroupNotFound
+	}
+	var raw []byte
+	if err = rows.Scan(&raw); err != nil {
+		return nil, err
+	}
+	var result service.ScopedGroupPriceRow
+	if err = json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func scopedGroupChannelSQL(policy adminaccess.Policy, id int64, args *[]any) string {
+	terms := []string{}
+	rules := policy.RulesFor("groups.pricing.read")
+	for _, rule := range rules {
+		if (rule.AllGroups || slices.Contains(rule.GroupIDs, id)) && len(rule.Platforms) == 0 {
+			terms = []string{"TRUE"}
+			break
+		}
+	}
+	for _, rule := range rules {
+		if len(terms) == 1 && terms[0] == "TRUE" {
+			break
+		}
+		if !rule.AllGroups && !slices.Contains(rule.GroupIDs, id) {
+			continue
+		}
+		if len(rule.Platforms) == 0 {
+			terms = []string{"TRUE"}
+			break
+		}
+		*args = append(*args, pq.Array(rule.Platforms))
+		terms = append(terms, fmt.Sprintf("g.platform = ANY($%d)", len(*args)))
+	}
+	if len(terms) == 0 {
+		return "NULL::jsonb"
+	}
+	*args = append(*args, pq.Array(domain.CompositePrecedencePlatformIDs()))
+	// Only this group's effective platform mapping is selected; the composite
+	// platform can use the existing concrete platforms.
+	return fmt.Sprintf(`CASE WHEN (%s) THEN (
+		SELECT jsonb_build_object('mapping', COALESCE(
+			(SELECT jsonb_object_agg(m.key,m.value) FROM jsonb_each(COALESCE(NULLIF(c.model_mapping,'null'::jsonb),'{}'::jsonb)) m
+			 WHERE (g.platform<>'composite' AND m.key=g.platform) OR (g.platform='composite' AND m.key=ANY($%d))), '{}'::jsonb),
+			'restrict_models',c.restrict_models)
+		FROM channel_groups cg JOIN channels c ON c.id=cg.channel_id AND c.status='active'
+		WHERE cg.group_id=g.id
+	) END`, strings.Join(terms, " OR "), len(*args))
+}
+
+func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id int64, full, channel bool) (service.ScopedGroupPriceRow, *service.Group, error) {
+	p := adminaccess.RestrictedFromContext(ctx)
+	if p == nil || (full && !slices.Contains(p.Policy.GlobalPermissions, "groups.read")) {
+		return nil, nil, infraerrors.Forbidden("SCOPED_GROUP_FORBIDDEN", "分组读取未授权")
+	}
+	columns := scopedPriceSelectColumns()
+	if full {
+		columns = "g.*"
+	}
+	args := []any{id}
+	projection := ""
+	if channel {
+		projection = ", " + scopedGroupChannelSQL(p.Policy, id, &args) + " AS channel_mapping"
+	}
+	row, err := scopedPriceScan(ctx, r.sql, "SELECT row_to_json(g) FROM (SELECT "+columns+projection+" FROM groups g WHERE id=$1 AND deleted_at IS NULL) g", args...)
+	// The channel expression uses the groups alias, defined by the subquery.
+	if err != nil {
+		return nil, nil, err
+	}
+	platform := row.Text("platform")
+	priceRead := p.Policy.AllowsGroupConfig("groups.pricing.read", id, platform)
+	if channel && priceRead {
+		var mapping *struct {
+			Mapping        map[string]map[string]string `json:"mapping"`
+			RestrictModels bool                         `json:"restrict_models"`
+		}
+		if adminaccess.DecodeStrictJSON(row["channel_mapping"], &mapping) != nil {
+			return nil, nil, service.ErrScopedGroupPricingStored
+		}
+	}
+	if full {
+		if channel && priceRead {
+			if err = service.ValidateScopedGroupPriceRead(row); err != nil {
+				return nil, nil, err
+			}
+		}
+		raw, _ := json.Marshal(row)
+		var entity dbent.Group
+		if err = json.Unmarshal(raw, &entity); err != nil {
+			return nil, nil, service.ErrScopedGroupPricingStored
+		}
+		group := groupEntityToService(&entity)
+		if counts, e := r.loadAccountCounts(ctx, []int64{id}); e == nil {
+			c := counts[id]
+			group.AccountCount = c.Total
+			group.ActiveAccountCount = c.Active
+			group.RateLimitedAccountCount = c.RateLimited
+		}
+		if channel && priceRead {
+			return service.ScopedGroupPriceRow{"channel_mapping": row["channel_mapping"], "model_pricing": row["model_pricing"], "video_model_prices": row["video_model_prices"]}, group, nil
+		}
+		return nil, group, nil
+	}
+	modelRead := p.Policy.AllowsGroupConfig("groups.models.read", id, platform)
+	basic := p.Policy.AllowsGroupConfig("groups.list.read", id, platform)
+	if !priceRead && !modelRead && !basic {
+		return nil, nil, service.ErrGroupNotFound
+	}
+	out := service.ScopedGroupPriceRow{}
+	for _, key := range []string{"id", "name", "platform", "status"} {
+		out[key] = row[key]
+	}
+	if modelRead {
+		var cfg domain.GroupModelAllowlist
+		if err = json.Unmarshal(row["model_allowlist"], &cfg); err != nil {
+			return nil, nil, service.ErrScopedGroupPricingStored
+		}
+		out.Set("model_allowlist", service.GroupModelAllowlistFromDomain(cfg))
+	}
+	if priceRead {
+		if err = service.ValidateScopedGroupPriceRead(row); err != nil {
+			return nil, nil, err
+		}
+		for _, key := range append(append([]string{"updated_at"}, service.ScopedGroupPriceColumns...), service.ScopedGroupPriceContextColumns...) {
+			out[key] = row[key]
+		}
+		if channel {
+			out["channel_mapping"] = row["channel_mapping"]
+		}
+	}
+	return out, nil, nil
+}
+
+// All columns come from fixed server-side allowlists. No user-provided SQL.
+func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id int64, fields service.ScopedGroupPriceRow) (service.ScopedGroupPricingResult, bool, error) {
+	result := service.ScopedGroupPricingResult{ID: id}
+	var policy *adminaccess.Policy
+	if p := adminaccess.RestrictedFromContext(ctx); p != nil {
+		policy = &p.Policy
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return result, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txctx := dbent.NewTxContext(ctx, tx)
+	col := scopedPriceSelectColumns()
+	row, err := scopedPriceScan(txctx, tx.Client(), "SELECT row_to_json(g) FROM (SELECT "+col+" FROM groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE) g", id)
+	if err != nil {
+		return result, false, err
+	}
+	if policy != nil && !policy.AllowsGroupConfig("groups.pricing.write", id, row.Text("platform")) && !policy.AllowsGroupConfig("groups.status.write", id, row.Text("platform")) {
+		return result, false, service.ErrGroupNotFound
+	}
+	changes, err := service.ApplyScopedGroupPricePatch(row, fields, policy, id)
+	if err != nil {
+		return result, false, err
+	}
+	_ = json.Unmarshal(row["updated_at"], &result.UpdatedAt)
+	if len(changes) == 0 {
+		if err = tx.Commit(); err != nil {
+			return result, false, err
+		}
+		service.RecordScopedConfigAudit(ctx, service.ScopedGroupConfigChange(id, row, row))
+		return result, false, nil
+	}
+	keys := []string{}
+	args := []any{id}
+	sets := []string{}
+	for _, key := range append([]string{"status"}, service.ScopedGroupPriceColumns...) {
+		raw, ok := changes[key]
+		if !ok {
+			continue
+		}
+		keys = append(keys, key)
+		var v any
+		if key == "model_pricing" || key == "video_model_prices" {
+			v = string(raw)
+		} else if string(raw) != "null" {
+			if err = json.Unmarshal(raw, &v); err != nil {
+				return result, false, err
+			}
+		}
+		args = append(args, v)
+		sets = append(sets, fmt.Sprintf("%s=$%d", key, len(args)))
+	}
+	sets = append(sets, "updated_at=NOW()")
+	after, err := scopedPriceScan(txctx, tx.Client(), "WITH changed AS (UPDATE groups SET "+strings.Join(sets, ",")+" WHERE id=$1 RETURNING "+col+") SELECT row_to_json(changed) FROM changed", args...)
+	if err != nil {
+		return result, false, err
+	}
+	_ = json.Unmarshal(after["updated_at"], &result.UpdatedAt)
+	changed := false
+	for _, key := range keys {
+		if !service.ScopedGroupJSONEqual(row[key], after[key]) {
+			changed = true
+		}
+	}
+	if !service.ScopedGroupJSONEqual(row["status"], after["status"]) {
+		if err = enqueueSchedulerOutbox(txctx, tx.Client(), service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+			return result, false, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return result, false, err
+	}
+	service.RecordScopedConfigAudit(ctx, service.ScopedGroupConfigChange(id, row, after))
+	return result, changed, nil
+}

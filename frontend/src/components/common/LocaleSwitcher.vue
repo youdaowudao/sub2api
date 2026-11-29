@@ -6,12 +6,12 @@
       class="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
       :title="currentLocale?.name"
     >
-      <span class="text-base">{{ currentLocale?.flag }}</span>
-      <span class="hidden sm:inline">{{ currentLocale?.code.toUpperCase() }}</span>
+      <Icon v-if="headerStyle" name="globe" size="sm" /><span v-else class="text-base">{{ currentLocale?.flag }}</span>
+      <span class="locale-trigger-label hidden sm:inline">{{ headerStyle ? currentLocale?.name : currentLocale?.code.toUpperCase() }}</span>
       <Icon
         name="chevronDown"
         size="xs"
-        class="text-gray-400 transition-transform duration-200"
+        class="locale-trigger-chevron text-gray-400 transition-transform duration-200"
         :class="{ 'rotate-180': isOpen }"
       />
     </button>
@@ -47,6 +47,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { setLocale, availableLocales } from '@/i18n'
 
+defineProps<{ headerStyle?: boolean }>()
 const { locale } = useI18n()
 
 const isOpen = ref(false)

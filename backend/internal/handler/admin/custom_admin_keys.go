@@ -1,11 +1,13 @@
 package admin
 
 import (
+	"encoding/json"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"time"
 )
 
 func requireAdminKeyJWT(c *gin.Context) bool {
@@ -102,4 +104,34 @@ func (h *SettingHandler) DeleteScopedAdminKeyRecord(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"message": "密钥已从列表移除，历史操作记录仍会继续保留"})
+}
+
+func (h *SettingHandler) UpdateScopedAdminKeyStatus(c *gin.Context) {
+	if !requireAdminKeyJWT(c) {
+		return
+	}
+	raw, err := c.GetRawData()
+	var in service.ScopedAdminKeyStatusInput
+	var fields map[string]json.RawMessage
+	if err != nil || adminaccess.DecodeStrictJSON(raw, &in) != nil || json.Unmarshal(raw, &fields) != nil || in.Enabled == nil {
+		response.BadRequest(c, "密钥状态格式无效")
+		return
+	}
+	for key, value := range fields {
+		if (key != "enabled" && key != "hours" && key != "expected_updated_at") || string(value) == "null" {
+			response.BadRequest(c, "密钥状态格式无效")
+			return
+		}
+	}
+	item, err := h.settingService.UpdateScopedAdminKeyStatus(c.Request.Context(), c.Param("id"), in)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	extra := map[string]any{"admin_key_id": item.ID, "enabled": item.Enabled, "enabled_until": ""}
+	if item.EnabledUntil != nil {
+		extra["enabled_until"] = item.EnabledUntil.Format(time.RFC3339Nano)
+	}
+	middleware.SetAuditExtra(c, extra)
+	response.Success(c, item)
 }

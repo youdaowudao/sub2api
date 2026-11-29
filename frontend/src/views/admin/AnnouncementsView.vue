@@ -211,10 +211,16 @@
           </div>
         </div>
 
+        <div v-if="!groupsReady" class="text-xs text-gray-500">
+          <button v-if="groupsFailed" type="button" class="text-amber-600" @click="loadSubscriptionGroups">{{ t('admin.accounts.groupOptionsUnavailable') }} {{ t('admin.accounts.groupOptionsRetry') }}</button>
+          <span v-else>{{ t('common.loading') }}</span>
+        </div>
+        <div :inert="!groupsReady">
         <AnnouncementTargetingEditor
           v-model="form.targeting"
-          :groups="subscriptionGroups"
+          :groups="subscriptionGroups" :groups-ready="groupsReady"
         />
+        </div>
       </form>
 
       <template #footer>
@@ -263,7 +269,7 @@ import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime, formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
-import type { AdminGroup, Announcement, AnnouncementTargeting } from '@/types'
+import type { AdminGroupOption, Announcement, AnnouncementTargeting } from '@/types'
 import type { Column } from '@/components/common/types'
 
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -437,16 +443,23 @@ const form = reactive({
   targeting: { any_of: [] } as AnnouncementTargeting
 })
 
-const subscriptionGroups = ref<AdminGroup[]>([])
+const subscriptionGroups = ref<AdminGroupOption[]>([])
+const groupsReady = ref(false)
+const groupsFailed = ref(false)
+const groupsLoading = ref(false)
 
 async function loadSubscriptionGroups() {
+  if (groupsLoading.value) return
+  groupsLoading.value = true
+  groupsFailed.value = false
   try {
-    const all = await adminAPI.groups.getAll()
+    const all = await adminAPI.groups.getAllOptions({ withAccountCount: true })
     subscriptionGroups.value = (all || []).filter((g) => g.subscription_type === 'subscription')
+    groupsReady.value = true
   } catch (error: any) {
     console.error('Error loading groups:', error)
-    // not fatal
-  }
+    groupsFailed.value = true
+  } finally { groupsLoading.value = false }
 }
 
 function resetForm() {
@@ -613,9 +626,9 @@ function openReadStatus(row: Announcement) {
   showReadStatusDialog.value = true
 }
 
-onMounted(async () => {
-  await loadSubscriptionGroups()
-  await loadAnnouncements()
+onMounted(() => {
+  void loadSubscriptionGroups()
+  void loadAnnouncements()
 })
 
 onUnmounted(() => {

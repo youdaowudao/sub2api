@@ -621,6 +621,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/checkin',
+    name: 'AdminCheckin',
+    component: () => import('@/views/admin/CheckinView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Check-in Management',
+      titleKey: 'admin.checkin.title',
+      descriptionKey: 'admin.checkin.description'
+    }
+  },
+  {
     path: '/admin/settings',
     name: 'AdminSettings',
     component: () => import('@/views/admin/SettingsView.vue'),
@@ -787,6 +799,7 @@ const router = createRouter({
     // The inline monitor list persists filters in the query string. Keep its
     // current scroll position when those controls update the same page.
     if (to.path === '/admin/ops' && from.path === to.path) return false
+    if (to.path === '/profile' && from.path === '/profile') return false
     // Scroll to top for new routes
     return { top: 0 }
   }

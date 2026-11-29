@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,7 +18,8 @@ import (
 
 type metricListStub struct {
 	*stubAdminService
-	calls int
+	calls      int
+	freshCalls int
 }
 
 func (s *metricListStub) ListAccountsByMetric(_ context.Context, params pagination.PaginationParams, _, _, _, _ string, _ int64, _ string, _ int64, _, _ time.Time) (service.AccountMetricSortResult, error) {
@@ -30,6 +32,28 @@ func (s *metricListStub) ListAccountsByMetric(_ context.Context, params paginati
 		out.TodayStats = map[int64]*usagestats.AccountStats{5: {Requests: 9, Tokens: 11, Cost: 2, UserCost: 3}}
 	}
 	return out, nil
+}
+
+func (s *metricListStub) ListAccountsByMetricFresh(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (service.AccountMetricSortResult, error) {
+	s.freshCalls++
+	return s.ListAccountsByMetric(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
+}
+
+func TestAccountMetricExplicitRefresh(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &metricListStub{stubAdminService: newStubAdminService()}
+	h := &AccountHandler{adminService: svc}
+	r := gin.New()
+	r.GET("/accounts", h.List)
+	today := time.Now().UTC().Format("2006-01-02")
+	rateQuery := "sort_by=cache_hit_rate&start_date=" + today + "&end_date=" + today + "&timezone=UTC"
+	for _, query := range []string{rateQuery, rateQuery + "&nocache=1", "sort_by=today_requests&nocache=1"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/accounts?"+query, nil))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	require.Equal(t, 3, svc.calls)
+	require.Equal(t, 1, svc.freshCalls)
 }
 
 func TestAccountMetricListResponse(t *testing.T) {
@@ -80,4 +104,37 @@ func TestAccountMetricListResponse(t *testing.T) {
 			require.Equal(t, 400, rec.Code)
 		}
 	}
+}
+
+func TestAccountMetricCacheWindowMetadata(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &AccountHandler{adminService: &metricListStub{stubAdminService: newStubAdminService()}}
+	r := gin.New()
+	r.GET("/accounts", h.List)
+	today := time.Now().UTC().Format("2006-01-02")
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02")
+	load := func(date, group, etag string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/accounts?sort_by=cache_hit_rate&lite=1&timezone=UTC&start_date="+date+"&end_date="+date+"&group="+group, nil)
+		req.Header.Set("If-None-Match", etag)
+		r.ServeHTTP(w, req)
+		return w
+	}
+	for _, group := range []string{"7", "8"} {
+		w := load(today, group, "")
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var payload struct {
+			Data struct {
+				Window map[string]any `json:"cache_hit_rate_window"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+		require.Equal(t, today, payload.Data.Window["start_date"])
+		require.Equal(t, today, payload.Data.Window["end_date"])
+		require.Equal(t, group, fmt.Sprint(payload.Data.Window["group_id"]))
+		require.Equal(t, 304, load(today, group, w.Header().Get("ETag")).Code)
+		require.Equal(t, 200, load(yesterday, group, w.Header().Get("ETag")).Code)
+	}
+	a := load(today, "7", "")
+	require.Equal(t, 200, load(today, "8", a.Header().Get("ETag")).Code)
 }

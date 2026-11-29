@@ -12,7 +12,7 @@ import OpsAlertRulesCard from '../OpsAlertRulesCard.vue'
 import { ref } from 'vue'
 const { createAlertRule } = vi.hoisted(() => ({ createAlertRule: vi.fn() }))
 vi.mock('@vueuse/core', () => ({ useMediaQuery: () => ref(true) }))
-vi.mock('@/api', () => ({ adminAPI: { groups: { getAll: vi.fn().mockResolvedValue([]) } } }))
+vi.mock('@/api', () => ({ adminAPI: { groups: { getAllOptions: vi.fn().mockResolvedValue([]) } } }))
 vi.mock('@/api/admin/ops', () => ({ opsAPI: { listAlertRules: vi.fn().mockResolvedValue([]), createAlertRule } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 

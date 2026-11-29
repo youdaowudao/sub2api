@@ -1,26 +1,27 @@
 <template>
-  <div class="card">
-    <div class="flex items-start justify-between border-b border-gray-100 px-6 py-4 dark:border-dark-700">
-      <div>
-        <h2 class="text-lg font-medium text-gray-900 dark:text-white">
-          {{ t('profile.passkey.title') }}
+  <div class="profile-passkey">
+    <div class="set-row">
+      <span class="set-ic"><Icon name="key" size="md" /></span>
+      <div class="set-main">
+        <h2 class="font-semibold">
+          {{ t('profile.passkey.title') }} <span v-if="!loading && credentials.length" class="chip chip-ok">{{ t('profile.redesign.passkeyCount', {count: credentials.length}) }}</span>
         </h2>
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+        <small>
           {{ t('profile.passkey.description') }}
-        </p>
+        </small>
       </div>
       <button
         v-if="enabled && supported && !showAddForm"
         type="button"
-        class="btn btn-primary"
+        class="btn btn-sec btn-sm"
         :disabled="busy"
         @click="showAddForm = true"
       >
-        {{ t('profile.passkey.add') }}
+        <Icon name="plus" size="sm" />{{ t('profile.passkey.add') }}
       </button>
     </div>
 
-    <div class="px-6 py-6">
+    <div class="profile-passkey-list">
       <div v-if="!enabled" class="mb-5 text-sm text-gray-500 dark:text-gray-400">
         {{ t('profile.passkey.featureDisabled') }}
       </div>
@@ -80,11 +81,11 @@
           {{ t('profile.passkey.empty') }}
         </div>
 
-        <div v-else class="divide-y divide-gray-100 dark:divide-dark-700">
+        <div v-else class="">
           <div
             v-for="credential in credentials"
             :key="credential.id"
-            class="flex items-center justify-between gap-4 py-4 first:pt-0 last:pb-0"
+            class="pk justify-between"
           >
             <div class="min-w-0">
               <div class="flex items-center gap-2">
@@ -113,7 +114,7 @@
                 :disabled="busy"
                 @click="renamePasskey(credential)"
               >
-                {{ t('common.edit') }}
+                {{ t('profile.redesign.rename') }}
               </button>
               <button
                 type="button"

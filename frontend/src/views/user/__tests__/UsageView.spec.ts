@@ -10,6 +10,7 @@ import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 const {
   query,
   getCacheHitRate,
+  checkCacheHitRateAccess,
   getStats,
   getDashboardModels,
   getDashboardSnapshotV2,
@@ -23,6 +24,7 @@ const {
 } = vi.hoisted(() => ({
   query: vi.fn(),
   getCacheHitRate: vi.fn(),
+  checkCacheHitRateAccess: vi.fn(),
   getStats: vi.fn(),
   getDashboardModels: vi.fn(),
   getDashboardSnapshotV2: vi.fn(),
@@ -83,6 +85,7 @@ vi.mock('@/api', () => ({
   usageAPI: {
     query,
     getCacheHitRate,
+  checkCacheHitRateAccess,
     getStats,
     getDashboardModels,
     getDashboardSnapshotV2,
@@ -181,6 +184,7 @@ function mountUsageView() {
 describe('user UsageView', () => {
   beforeEach(() => {
     getCacheHitRate.mockReset()
+    checkCacheHitRateAccess.mockReset().mockResolvedValue({ allowed: true })
     appStoreState.cachedPublicSettings.allow_user_view_cache_hit_rate = false
     getCacheHitRate.mockResolvedValue({ items: [{ cache_hit_rate: 90 }] })
     query.mockReset()
@@ -200,8 +204,10 @@ describe('user UsageView', () => {
       total_requests: 1,
       total_input_tokens: 10,
       total_output_tokens: 20,
-      total_cache_tokens: 0,
-      total_tokens: 30,
+      total_cache_tokens: 90,
+      total_cache_read_tokens: 90,
+      total_cache_creation_tokens: 0,
+      total_tokens: 120,
       total_cost: 0.1,
       total_actual_cost: 0.08,
       average_duration_ms: 12,
@@ -241,28 +247,39 @@ describe('user UsageView', () => {
     wrapper.unmount(); vi.useRealTimers()
   })
 
-  it('supplements a late enabled cache-rate setting and clears late replies after disabling', async () => {
+  it('supplements a late enabled setting with permission-only and ignores replies after disabling', async () => {
     const wrapper = mountUsageView(); await flushPromises()
     expect(getCacheHitRate).not.toHaveBeenCalled()
+    expect(checkCacheHitRateAccess).not.toHaveBeenCalled()
     expect(wrapper.findComponent(UsageStatsCards).props('cacheHitRate')).toBeUndefined()
     appStoreState.cachedPublicSettings.allow_user_view_cache_hit_rate = true
     await flushPromises()
-    expect(getCacheHitRate).toHaveBeenCalledTimes(1)
+    expect(checkCacheHitRateAccess).toHaveBeenCalledTimes(1)
+    expect(getStats).toHaveBeenCalledTimes(1)
     expect(wrapper.findComponent(UsageStatsCards).props('cacheHitRate').rate).toBe(90)
     let resolve!: (v: unknown) => void
-    getCacheHitRate.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    getStats.mockImplementationOnce(() => new Promise(r => { resolve = r }))
     ;(wrapper.vm as any).refreshData(); await flushPromises()
+    expect(getStats).toHaveBeenLastCalledWith(expect.objectContaining({ include_cache_hit_rate: 1 }))
     appStoreState.cachedPublicSettings.allow_user_view_cache_hit_rate = false
-    await flushPromises(); resolve({ items: [{ cache_hit_rate: 55 }] }); await flushPromises()
+    await flushPromises(); resolve({cache_hit_rate_allowed: true, total_input_tokens: 45, total_cache_creation_tokens: 0, total_cache_read_tokens: 55}); await flushPromises()
     expect(wrapper.findComponent(UsageStatsCards).props('cacheHitRate')).toBeUndefined()
+    expect(getCacheHitRate).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('silently hides the optional rate after a forbidden response', async () => {
+  it('uses the same stats response when enabled and latches a server refusal until settings change', async () => {
     appStoreState.cachedPublicSettings.allow_user_view_cache_hit_rate = true
-    getCacheHitRate.mockRejectedValueOnce({ status: 403, message: 'disabled' })
+    getStats.mockResolvedValueOnce({cache_hit_rate_allowed: true,total_input_tokens:20,total_cache_creation_tokens:0,total_cache_read_tokens:80})
     const wrapper = mountUsageView(); await flushPromises()
+    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ include_cache_hit_rate: 1 }))
+    expect(wrapper.findComponent(UsageStatsCards).props('cacheHitRate').rate).toBe(80)
+    expect(checkCacheHitRateAccess).not.toHaveBeenCalled()
+    ;(wrapper.vm as any).refreshData(); await flushPromises()
     expect(wrapper.findComponent(UsageStatsCards).props('cacheHitRate')).toBeUndefined()
+    ;(wrapper.vm as any).refreshData(); await flushPromises()
+    expect(getStats.mock.lastCall?.[0]).not.toHaveProperty('include_cache_hit_rate')
+    expect(getCacheHitRate).not.toHaveBeenCalled()
     expect(showError).not.toHaveBeenCalled()
     wrapper.unmount()
   })

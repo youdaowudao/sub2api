@@ -128,12 +128,13 @@ func TestScopedAdminKeyLifecycle(t *testing.T) {
 	}
 }
 
-func (r *scopedKeyMemoryRepo) RotateScopedAdminKeyHash(_ context.Context, _ string, expectedHash, hash string, at time.Time) error {
+func (r *scopedKeyMemoryRepo) RotateScopedAdminKeyHash(_ context.Context, k *ScopedAdminKey, expectedHash string) error {
 	if r.item.Hash != expectedHash || r.item.RevokedAt != nil {
 		return ErrScopedAdminKeyConflict
 	}
-	r.item.Hash = hash
-	r.item.UpdatedAt = at
+	r.item.Hash = k.Hash
+	r.item.UpdatedAt = k.UpdatedAt
+	*k = *r.item
 	return nil
 }
 
@@ -226,4 +227,11 @@ func TestScopedAdminKeyMappedCIDRAuthentication(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (r *scopedKeyMemoryRepo) UpdateScopedAdminKeyStatus(ctx context.Context, k *ScopedAdminKey) error {
+	if !r.item.UpdatedAt.Equal(k.ExpectedUpdatedAt) {
+		return ErrScopedAdminKeyConflict
+	}
+	return r.UpdateScopedAdminKey(ctx, k)
 }
