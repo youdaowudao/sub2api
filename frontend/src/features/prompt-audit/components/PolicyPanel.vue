@@ -87,7 +87,7 @@ import { useI18n } from 'vue-i18n'
 import type { PromptAuditDraft, PromptAuditGroup } from '../types'
 import { cloneData, SCANNER_CATALOG } from '../viewModel'
 
-const props = defineProps<{ draft: PromptAuditDraft; groups: PromptAuditGroup[]; groupsReady?: boolean }>()
+const props = withDefaults(defineProps<{ draft: PromptAuditDraft; groups: PromptAuditGroup[]; groupsReady?: boolean }>(), { groupsReady: true })
 const emit = defineEmits<{ (event: 'update:draft', value: PromptAuditDraft): void }>()
 const { t } = useI18n()
 const groupSearch = ref('')

@@ -4361,7 +4361,7 @@ interface Props {
   retryGroups?: () => void
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { groupsReady: true })
 const emit = defineEmits<{
   close: []
   created: []

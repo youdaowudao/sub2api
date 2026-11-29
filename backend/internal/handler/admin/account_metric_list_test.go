@@ -45,10 +45,12 @@ func TestAccountMetricExplicitRefresh(t *testing.T) {
 	h := &AccountHandler{adminService: svc}
 	r := gin.New()
 	r.GET("/accounts", h.List)
-	for _, query := range []string{"sort_by=cache_hit_rate", "sort_by=cache_hit_rate&nocache=1", "sort_by=today_requests&nocache=1"} {
+	today := time.Now().UTC().Format("2006-01-02")
+	rateQuery := "sort_by=cache_hit_rate&start_date=" + today + "&end_date=" + today + "&timezone=UTC"
+	for _, query := range []string{rateQuery, rateQuery + "&nocache=1", "sort_by=today_requests&nocache=1"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest("GET", "/accounts?"+query, nil))
-		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	}
 	require.Equal(t, 3, svc.calls)
 	require.Equal(t, 1, svc.freshCalls)

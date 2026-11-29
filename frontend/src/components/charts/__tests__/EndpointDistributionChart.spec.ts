@@ -21,7 +21,7 @@ describe('endpoint currencies', () => {
 
   it('preserves standard dollars and token tooltips without currency', () => {
     const wrapper = mount(EndpointDistributionChart, { props: { endpointStats } })
-    const standard = wrapper.get('tbody tr').findAll('td')[4].text()
+    const standard = wrapper.get('tbody tr').findAll('td')[5].text()
     expect(standard).toBe('$4.56')
     expect.soft(standard).not.toContain('¥')
     const options = wrapper.getComponent({ name: 'Doughnut' }).props('options')

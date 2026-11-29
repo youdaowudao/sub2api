@@ -32,7 +32,7 @@ type accountMetricRateCache struct {
 
 func (r *accountRepository) CloseMetricRateCache() {
 	// Only used for an idle short-lived repository.
-	if r.metricRate.cache != nil {
+	if r.metricRate != nil && r.metricRate.cache != nil {
 		r.metricRate.cache.Close()
 	}
 }
@@ -67,7 +67,10 @@ func (r *accountRepository) cacheRateForMetricSort(ctx context.Context, start, e
 		}
 		return result, nil
 	}
-	state := &r.metricRate
+	state := r.metricRate
+	if state == nil {
+		return read()
+	}
 	state.once.Do(func() {
 		state.cache, _ = ristretto.NewCache(&ristretto.Config{NumCounters: 10000, MaxCost: accountMetricRateBudget, BufferItems: 64})
 	})

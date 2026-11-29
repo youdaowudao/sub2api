@@ -182,11 +182,11 @@ import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   modelValue: AnnouncementTargeting
   groups: AdminGroupOption[]
   groupsReady?: boolean
-}>()
+}>(), { groupsReady: true })
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: AnnouncementTargeting): void
