@@ -8,20 +8,32 @@
         <span>{{ checkin.details?.status === 'done' ? t('checkin.signed') : t('checkin.headerSign') }}</span>
       </button>
     </template>
-    <div class="space-y-6">
-      <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
-      <template v-else-if="stats">
-        <UserDashboardQuickStart :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />
-        <UserDashboardStats :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :platform-quotas="platformQuotas" :move-platform="checkin.showLayout" />
-        <UserDashboardCharts v-model:startDate="startDate" v-model:endDate="endDate" v-model:granularity="granularity" :loading="loadingCharts" :error="chartsError" :trend="trendData" :models="modelStats" @dateRangeChange="applyDateRange" @granularityChange="loadCharts" @refresh="refreshAll" :checkin-enabled="checkin.showLayout">
-          <template #checkin><UserDashboardCheckin ref="checkinCard" :checkin="checkin" /></template>
-        </UserDashboardCharts>
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <div class="lg:col-span-2"><UserDashboardRecentUsage :data="recentUsage" :loading="loadingUsage" :error="recentError" :start-date="startDate" :end-date="endDate" /></div>
-          <div class="lg:col-span-1"><UserDashboardQuickActions /></div>
-        </div>
-        <div id="dashboard-checkin-platform" :hidden="!checkin.showLayout" />
-      </template>
+    <div class="redesign">
+      <div class="page">
+        <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
+        <template v-else-if="stats">
+          <UserDashboardQuickStart :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />
+          <DashboardOverview :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" />
+          <div class="ana ci" :class="{ 'no-platform': !showPlatforms }">
+            <div class="sec-h">
+              <h2>{{ t('dashboard.redesign.analysis') }}</h2>
+              <button v-if="insight" type="button" class="ins" :title="t('dashboard.redesign.viewInsight')" @click="showPeak"><span class="ins-ic"><Icon name="sparkles" size="sm" /></span><i18n-t :keypath="'dashboard.redesign.' + insight.key + 'Insight'" tag="span" scope="global"><template #time><em>{{ insight.time }}</em></template><template #requests><em>{{ insight.requests }}</em></template><template #percent><em>{{ insight.percent }}</em></template></i18n-t></button>
+              <div class="filters">
+                <DateRangePicker :style="{ '--rd-date-suffix': startDate === endDate && startDate === today.start ? `' · ${startDate}'` : 'none' }" :start-date="startDate" :end-date="endDate" @update:startDate="startDate = $event" @update:endDate="endDate = $event" @change="applyDateRange" />
+                <button type="button" class="ic-btn" data-testid="dashboard-refresh" :title="t('common.refresh')" :disabled="loadingCharts" @click="refreshAll"><Icon name="refresh" size="sm" /></button>
+                <div class="seg"><button v-for="g in (['hour','day'] as const)" :key="g" type="button" :data-testid="'dashboard-grain-'+g" :class="{ on: granularity === g }" @click="setGranularity(g)">{{ t('dashboard.redesign.' + g) }}</button></div>
+              </div>
+            </div>
+            <div class="ana-g">
+              <DashboardTrendCard ref="chartRef" :trend="trendData" :start-date="startDate" :end-date="endDate" :granularity="granularity" :loading="loadingCharts" :error="chartsError" />
+              <UserDashboardCheckin ref="checkinCard" class="ci-card" :checkin="checkin" />
+              <DashboardModelCard :models="modelStats" :loading="loadingCharts" :error="chartsError" />
+              <UserDashboardRecentUsage :data="recentUsage" :loading="loadingUsage" :error="recentError" :start-date="startDate" :end-date="endDate" />
+              <DashboardPlatformCard v-if="showPlatforms" :cards="platformCards" />
+            </div>
+          </div>
+        </template>
+      </div>
     </div>
   </AppLayout>
 </template>
@@ -32,8 +44,16 @@ import { useI18n } from 'vue-i18n'
 import { useDashboardCheckin } from '@/composables/useDashboardCheckin'
 import UserDashboardCheckin from '@/components/user/dashboard/UserDashboardCheckin.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'; import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
-import UserDashboardStats from '@/components/user/dashboard/UserDashboardStats.vue'; import UserDashboardCharts from '@/components/user/dashboard/UserDashboardCharts.vue'
-import UserDashboardRecentUsage from '@/components/user/dashboard/UserDashboardRecentUsage.vue'; import UserDashboardQuickActions from '@/components/user/dashboard/UserDashboardQuickActions.vue'; import UserDashboardQuickStart from '@/components/user/dashboard/UserDashboardQuickStart.vue'
+import UserDashboardRecentUsage from '@/components/user/dashboard/UserDashboardRecentUsage.vue'; import UserDashboardQuickStart from '@/components/user/dashboard/UserDashboardQuickStart.vue'
+import '@/styles/user-redesign.css'
+import DashboardOverview from '@/components/user/dashboard/DashboardOverview.vue'
+import DashboardTrendCard from '@/components/user/dashboard/DashboardTrendCard.vue'
+import DashboardModelCard from '@/components/user/dashboard/DashboardModelCard.vue'
+import DashboardPlatformCard from '@/components/user/dashboard/DashboardPlatformCard.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import Icon from '@/components/icons/Icon.vue'
+import { insightMessage } from '@/utils/dashboardMetrics'
+import { fusePlatformCards } from '@/utils/dashboardPlatforms'
 import type { UsageLog, TrendDataPoint, ModelStat, PlatformQuotaItem } from '@/types'
 import { getMyPlatformQuotas } from '@/api/user'
 import { getTodayRangeDates, getGranularityForDateRange } from '@/utils/dateRange'
@@ -42,6 +62,7 @@ const { t } = useI18n()
 const checkin = reactive(useDashboardCheckin())
 const checkinCard = ref<InstanceType<typeof UserDashboardCheckin> | null>(null)
 const headerDisabled = computed(() => !checkinCard.value || checkin.loading || checkin.submitting || checkinCard.value.actionBusy || !['available','bind_email'].includes(checkin.details?.status || ''))
+const chartRef = ref<InstanceType<typeof DashboardTrendCard> | null>(null)
 const authStore = useAuthStore(); const user = computed(() => authStore.user)
 const stats = ref<UserStatsType | null>(null); const loading = ref(false); const loadingUsage = ref(false); const loadingCharts = ref(false)
 const trendData = ref<TrendDataPoint[]>([]); const modelStats = ref<ModelStat[]>([]); const recentUsage = ref<UsageLog[]>([])
@@ -53,6 +74,11 @@ const endDate = ref(today.end)
 const granularity = ref<'hour' | 'day'>('hour')
 const chartsError = ref(false)
 const recentError = ref(false)
+const platformCards = computed(() => stats.value ? fusePlatformCards(stats.value, platformQuotas.value) : [])
+const showPlatforms = computed(() => !authStore.isSimpleMode && platformCards.value.length > 0)
+const insight = computed(() => insightMessage(trendData.value, granularity.value, startDate.value, endDate.value))
+function showPeak() { if (insight.value) chartRef.value?.highlightPeak(insight.value.date) }
+function setGranularity(value: 'day' | 'hour') { if (granularity.value !== value) { granularity.value = value; void loadCharts() } }
 let chartsSeq = 0
 let recentSeq = 0
 
@@ -88,7 +114,7 @@ const loadRecent = async () => {
   recentUsage.value = []
   try {
     const res = await usageAPI.getByDateRange(start, end)
-    if (current()) recentUsage.value = res.items.slice(0, 5)
+    if (current()) recentUsage.value = res.items.slice(0, 15)
   } catch {
     if (current()) recentError.value = true
   } finally {
@@ -106,3 +132,8 @@ const refreshAll = () => { loadStats(); loadRangeData(); loadPlatformQuotas() }
 onMounted(() => { refreshAll() })
 onUnmounted(() => { ++chartsSeq; ++recentSeq })
 </script>
+
+<style scoped>
+.redesign :deep(.date-picker-trigger) { height: 34px; border-radius: 11px; padding: 0 12px; background: var(--card); border: 1px solid var(--line); color: var(--tx); }
+.redesign :deep(.date-picker-value::after) { content: var(--rd-date-suffix, none); }
+</style>

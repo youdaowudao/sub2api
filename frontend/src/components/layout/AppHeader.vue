@@ -1,8 +1,8 @@
 <template>
-  <header class="glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50">
-    <div class="flex h-16 items-center justify-between gap-2 px-2 sm:px-4 md:px-6">
+  <header class="redesign-header glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50">
+    <div class="flex h-14 items-center justify-between gap-3 px-3 lg:px-5">
       <!-- Left: Mobile Menu Toggle + Page Title -->
-      <div class="flex shrink-0 items-center gap-2 sm:gap-4">
+      <div class="flex min-w-0 items-center gap-2 sm:gap-4">
         <button
           data-tour="header-menu"
           @click="toggleMobileSidebar"
@@ -12,18 +12,18 @@
           <Icon name="menu" size="md" />
         </button>
 
-        <div class="hidden lg:block">
-          <h1 class="text-lg font-semibold text-gray-900 dark:text-white">
+        <div class="hidden min-w-0 lg:block">
+          <h1 class="truncate text-base font-semibold text-gray-900 dark:text-white">
             {{ pageTitle }}
           </h1>
-          <p v-if="pageDescription" class="text-xs text-gray-500 dark:text-dark-400">
+          <p v-if="pageDescription" class="truncate text-xs text-gray-500 dark:text-dark-400">
             {{ pageDescription }}
           </p>
         </div>
       </div>
 
       <!-- Right: Announcements + Docs + Language + Subscriptions + Balance + User Dropdown -->
-      <div class="flex min-w-0 items-center gap-1 sm:gap-3">
+      <div class="header-actions ml-auto flex min-w-0 items-center gap-1.5">
         <!-- Announcement Bell -->
         <AnnouncementBell v-if="user" />
 
@@ -52,10 +52,10 @@
         </router-link>
 
         <!-- Language Switcher -->
-        <LocaleSwitcher />
+        <LocaleSwitcher class="header-locale" header-style />
 
         <!-- Subscription Progress (for users with active subscriptions; not mounted at all when the feature is off) -->
-        <SubscriptionProgressMini v-if="user && subscriptionFeatureEnabled" />
+        <SubscriptionProgressMini v-if="user && subscriptionFeatureEnabled" class="header-subscription" />
 
         <slot name="actions" />
 
@@ -124,7 +124,7 @@
               >
               <span v-else>{{ userInitials }}</span>
             </div>
-            <div class="hidden text-left md:block">
+            <div class="hidden text-left lg:block">
               <div class="text-sm font-medium text-gray-900 dark:text-white">
                 {{ displayName }}
               </div>
@@ -132,12 +132,12 @@
                 {{ t('admin.users.roles.' + user.role) }}
               </div>
             </div>
-            <Icon name="chevronDown" size="sm" class="hidden text-gray-400 md:block" />
+            <Icon name="chevronDown" size="sm" class="hidden text-gray-400 lg:block" />
           </button>
 
           <!-- Dropdown Menu -->
           <transition name="dropdown">
-            <div v-if="dropdownOpen" class="dropdown right-0 mt-2 w-56">
+            <div v-if="dropdownOpen" class="dropdown right-0 mt-2 w-[232px]">
               <!-- User Info -->
               <div class="border-b border-gray-100 px-4 py-3 dark:border-dark-700">
                 <div class="text-sm font-medium text-gray-900 dark:text-white">
@@ -266,6 +266,7 @@ import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { resolveAvatar } from '@/utils/defaultAvatar'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
@@ -285,7 +286,7 @@ const dropdownRef = ref<HTMLElement | null>(null)
 const contactInfo = computed(() => appStore.contactInfo)
 const docUrl = computed(() => sanitizeUrl(appStore.docUrl))
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
-const avatarUrl = computed(() => user.value?.avatar_url?.trim() || '')
+const avatarUrl = computed(() => resolveAvatar(user.value))
 const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
 const totalBalance = computed(() => availableBalance.value + frozenBalance.value)
@@ -409,4 +410,23 @@ onBeforeUnmount(() => {
   opacity: 0;
   transform: scale(0.95) translateY(-4px);
 }
+
+html:not(.dark) .redesign-header { background: rgb(237 242 248 / .78); border-color: #e6ecf4; backdrop-filter: blur(14px); }
+html:not(.dark) .redesign-header h1 { color: #17263e; }
+html:not(.dark) .redesign-header h1 + p { color: #53647b; }
+html:not(.dark) .header-actions > a { color: #53647b; }
+html:not(.dark) .header-actions > a:hover { background: rgb(var(--p500) / .08); color: #17263e; }
+.header-actions > a { height: 36px; border-radius: 10px; }
+.header-actions :deep([data-tour="header-balance"]) { height: 34px; }
+@media (max-width: 1279px) {
+  .header-actions { gap: 2px; }
+  .header-locale :deep(.locale-trigger-label), .header-locale :deep(.locale-trigger-chevron) { display: none; }
+  .header-actions > a { padding-inline: 8px; }
+}
+@media (max-width: 640px) { .header-actions > a { padding-inline: 7px; } }
+
+html:not(.dark) .header-subscription :deep(> button) { background: rgba(128,116,199,.12); color:#8074c7; }
+html:not(.dark) .header-subscription :deep(> button svg), html:not(.dark) .header-subscription :deep(> button span) { color:#8074c7; }
+.header-subscription :deep(> button) { height:34px; padding-inline:11px; }
+html:not(.dark) [data-tour="header-balance"] { background: rgb(var(--p500) / .1); }
 </style>

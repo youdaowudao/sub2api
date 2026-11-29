@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import ProfileInfoCard from '@/components/user/profile/ProfileInfoCard.vue'
 import type { User } from '@/types'
+const { paymentSettings } = vi.hoisted(()=>({paymentSettings:{payment_enabled:true,payment_balance_disabled:false,subscription_enabled:true}}))
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({
@@ -17,6 +18,7 @@ vi.mock('@/stores/auth', () => ({
 
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
+    cachedPublicSettings: paymentSettings,
     showError: vi.fn(),
     showSuccess: vi.fn()
   })
@@ -71,6 +73,16 @@ function createUser(overrides: Partial<User> = {}): User {
 }
 
 describe('ProfileInfoCard', () => {
+  it.each([true,false])('hides balance recharge when top-up is disabled (subscription=%s)', subscription => {
+    paymentSettings.subscription_enabled=subscription;paymentSettings.payment_balance_disabled=true
+    const stubs={Icon:true,RouterLink:{props:['to'],template:'<a :href="to"><slot/></a>'}}
+    const w=mount(ProfileInfoCard,{props:{user:createUser()},global:{stubs}})
+    expect(w.find('a[href="/purchase"]').exists()).toBe(false)
+    w.unmount();paymentSettings.payment_balance_disabled=false
+    const enabled=mount(ProfileInfoCard,{props:{user:createUser()},global:{stubs}})
+    expect(enabled.find('a[href="/purchase"]').exists()).toBe(true)
+    enabled.unmount()
+  })
   it.each([
     { avatar_source: 'dingtalk', username_source: 'dingtalk' },
     { profile_sources: { avatar: { provider: 'dingtalk' }, username: { provider: 'dingtalk' } } },
@@ -204,7 +216,7 @@ describe('ProfileInfoCard', () => {
     expect(wrapper.get('[data-testid="profile-overview-metric-member-since"]').text()).toContain('Member Since')
     expect(wrapper.find('[data-testid="profile-info-summary-grid"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="profile-main-column"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="profile-side-column"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="profile-side-column"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="profile-basics-panel"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="profile-auth-bindings-panel"]').exists()).toBe(true)
   })

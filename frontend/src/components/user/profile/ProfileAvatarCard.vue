@@ -1,80 +1,13 @@
 <template>
-  <div :class="props.embedded ? 'space-y-4' : 'card'">
-    <div
-      v-if="!props.embedded"
-      class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
-    >
-      <h2 class="text-lg font-medium text-gray-900 dark:text-white">
-        {{ t('profile.avatar.title') }}
-      </h2>
-      <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-        {{ t('profile.avatar.description') }}
-      </p>
+  <div :class="props.embedded ? '' : 'card p-5'">
+    <h4>{{ t('profile.avatar.title') }}</h4>
+    <p class="hint mb-3.5">{{ t('profile.avatar.uploadHint') }}</p>
+    <div class="flex flex-wrap items-center gap-4">
+      <div class="av-lg !h-16 !w-16 !rounded-[22px]"><img data-testid="profile-avatar-preview" :src="savedAvatarUrl" :alt="displayName" /></div>
+      <button type="button" class="btn btn-primary btn-sm" data-testid="profile-avatar-open" @click="pickerOpen = true">{{ t('profile.redesign.changeAvatar') }}</button>
+      <button type="button" class="btn btn-danger btn-sm" data-testid="profile-avatar-delete" :disabled="avatarSaving" @click="handleAvatarDelete">{{ t('common.delete') }}</button>
     </div>
-
-    <div :class="props.embedded ? 'space-y-3' : 'flex flex-col gap-5 px-6 py-6 sm:flex-row sm:items-start'">
-      <div
-        :class="props.embedded
-          ? 'flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br from-primary-500 to-primary-600 text-xl font-bold text-white shadow-lg shadow-primary-500/20'
-          : 'flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br from-primary-500 to-primary-600 text-3xl font-bold text-white shadow-lg shadow-primary-500/20'"
-      >
-        <img
-          v-if="avatarPreviewUrl"
-          data-testid="profile-avatar-preview"
-          :src="avatarPreviewUrl"
-          :alt="displayName"
-          class="h-full w-full object-cover"
-        >
-        <span v-else>{{ avatarInitial }}</span>
-      </div>
-
-      <div :class="props.embedded ? 'space-y-3' : 'min-w-0 flex-1 space-y-4'">
-        <div class="space-y-1">
-          <p v-if="props.embedded" class="text-sm font-semibold text-gray-900 dark:text-white">
-            {{ t('profile.avatar.title') }}
-          </p>
-          <p v-else class="text-sm font-medium text-gray-900 dark:text-white">
-            {{ displayName }}
-          </p>
-          <p class="text-sm text-gray-500 dark:text-gray-400">
-            {{ t('profile.avatar.uploadHint') }}
-          </p>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-3">
-          <label class="btn btn-secondary btn-sm cursor-pointer">
-            <input
-              data-testid="profile-avatar-file-input"
-              type="file"
-              accept="image/*"
-              class="hidden"
-              @change="handleAvatarFileChange"
-            >
-            {{ t('profile.avatar.uploadAction') }}
-          </label>
-
-          <button
-            data-testid="profile-avatar-save"
-            type="button"
-            class="btn btn-primary btn-sm"
-            :disabled="avatarSaving || !avatarDraft"
-            @click="handleAvatarSave"
-          >
-            {{ t('common.save') }}
-          </button>
-
-          <button
-            data-testid="profile-avatar-delete"
-            type="button"
-            class="btn btn-secondary btn-sm"
-            :disabled="avatarSaving"
-            @click="handleAvatarDelete"
-          >
-            {{ t('common.delete') }}
-          </button>
-        </div>
-      </div>
-    </div>
+    <AvatarPickerModal :open="pickerOpen" :preview="avatarPreviewUrl" :selected="avatarDraft" :name="displayName" :email="emailDisplay" :saving="avatarSaving" @select="selectPreset" @upload="handleAvatarFileChange" @close="closePicker" @save="handleAvatarSave" />
   </div>
 </template>
 
@@ -85,6 +18,9 @@ import { userAPI } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type { User } from '@/types'
+import AvatarPickerModal from './AvatarPickerModal.vue'
+import { isEmailBound } from '@/utils/profileEmailBound'
+import { resolveAvatar } from '@/utils/defaultAvatar'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const props = withDefaults(defineProps<{
@@ -105,8 +41,23 @@ const avatarDraft = ref('')
 const avatarSaving = ref(false)
 
 const displayName = computed(() => props.user?.username?.trim() || props.user?.email?.trim() || t('profile.user'))
-const avatarInitial = computed(() => displayName.value.charAt(0).toUpperCase() || 'U')
-const avatarPreviewUrl = computed(() => avatarDraft.value.trim() || props.user?.avatar_url?.trim() || '')
+const emailDisplay = computed(() => {
+  const email = props.user?.email || ''
+  return email.endsWith('.invalid') && !isEmailBound(props.user) ? '' : email
+})
+const pickerOpen = defineModel<boolean>('open', { default: false })
+const savedAvatarUrl = computed(() => resolveAvatar(props.user))
+const avatarPreviewUrl = computed(() => avatarDraft.value.trim() || savedAvatarUrl.value)
+let uploadAttempt = 0
+function selectPreset(url: string) { ++uploadAttempt; avatarDraft.value = url }
+function closePicker() {
+  if (avatarSaving.value) return
+  pickerOpen.value = false
+  avatarDraft.value = ''
+}
+watch(pickerOpen, (open) => {
+  if (!open) { ++uploadAttempt; avatarDraft.value = '' }
+})
 
 watch(
   () => props.user?.avatar_url,
@@ -129,7 +80,7 @@ function normalizeUploadedAvatar(value: string): string | null {
   return normalized
 }
 
-function readFileAsDataURL(file: File): Promise<string> {
+function readFileAsDataURL(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
@@ -214,9 +165,11 @@ async function handleAvatarFileChange(event: Event) {
     return
   }
 
+  const attempt = ++uploadAttempt
   try {
     const preparedFile = await prepareAvatarUpload(file)
     const dataURL = await readFileAsDataURL(preparedFile)
+    if (attempt !== uploadAttempt || !pickerOpen.value) return
     const normalized = normalizeUploadedAvatar(dataURL)
     if (!normalized) {
       return
@@ -228,16 +181,22 @@ async function handleAvatarFileChange(event: Event) {
 }
 
 async function handleAvatarSave() {
-  const normalized = normalizeUploadedAvatar(avatarDraft.value)
-  if (!normalized) {
-    return
-  }
-
+  if (avatarSaving.value || !avatarDraft.value) return
   avatarSaving.value = true
   try {
+    const draft = avatarDraft.value
+    let dataUrl = draft
+    if (!draft.startsWith('data:')) {
+      const response = await fetch(draft)
+      if (!response.ok) throw new Error(t('profile.avatar.readFailed'))
+      dataUrl = await readFileAsDataURL(await response.blob())
+    }
+    const normalized = normalizeUploadedAvatar(dataUrl)
+    if (!normalized) return
     const updated = await userAPI.updateProfile({ avatar_url: normalized })
     authStore.user = updated
-    avatarDraft.value = updated.avatar_url?.trim() || ''
+    avatarDraft.value = ''
+    pickerOpen.value = false
     appStore.showSuccess(t('profile.avatar.saveSuccess'))
   } catch (error: unknown) {
     appStore.showError(extractApiErrorMessage(error, t('common.error')))

@@ -1167,7 +1167,7 @@ defineExpose({
 .col-resizer.is-resizing::after {
   top: 0;
   bottom: 0;
-  background-color: rgb(20 184 166);
+  background-color: rgb(var(--p500));
 }
 
 .dark .col-resizer::after {

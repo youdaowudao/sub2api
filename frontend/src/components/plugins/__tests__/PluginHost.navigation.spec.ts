@@ -11,7 +11,7 @@ import { createBridgeDriver } from './bridgeDriver'
 
 enableAutoUnmount(afterEach)
 const mocks = vi.hoisted(() => ({
-  list: vi.fn(), session: vi.fn(), call: vi.fn(), action: vi.fn(),
+  announcements: vi.fn(), list: vi.fn(), session: vi.fn(), call: vi.fn(), action: vi.fn(),
   run: vi.fn((action: () => Promise<unknown>) => action()), cancel: vi.fn(), replay: vi.fn(),
   error: vi.fn(), info: vi.fn(), success: vi.fn(),
 }))
@@ -22,7 +22,7 @@ vi.mock('@/stores/app', () => ({ useAppStore: () => appStore }))
 vi.mock('@/stores', () => ({
   useAppStore: () => appStore, useAuthStore: () => auth,
   useSubscriptionStore: () => ({ clear() {} }),
-  useAnnouncementStore: () => ({ fetchAnnouncements() {}, reset() {} }),
+  useAnnouncementStore: () => ({ fetchAnnouncements: mocks.announcements, reset() {} }),
   useAdminComplianceStore: () => ({ reset() {} }),
   useAdminSettingsStore: () => ({ customMenuItems: [] }),
 }))
@@ -49,6 +49,7 @@ async function mountApp(path = '/dashboard') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/dashboard', name: 'Dashboard', component: Dashboard, meta: { requiresAuth: true } },
     { path: '/keys', name: 'Keys', component: Keys, meta: { requiresAuth: true } },
+    { path: '/profile', name: 'Profile', component: Keys, meta: { requiresAuth: true } },
     { path: '/login', component: { template: '<p>Login</p>' }, meta: { requiresAuth: false } },
     { path: '/without-layout', component: { template: '<p>Standalone</p>' }, meta: { requiresAuth: true } },
   ] })
@@ -72,6 +73,19 @@ describe('the actual App router owns one continuous plugin shell', () => {
     mocks.run.mockImplementation(action => action())
   })
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+  it('skips announcement refresh when changing profile tabs but preserves it on entry and exit', async () => {
+    const { router } = await mountApp('/keys')
+    mocks.announcements.mockClear()
+    await router.push('/profile?tab=account'); await flushPromises()
+    expect(mocks.announcements).toHaveBeenCalledTimes(1)
+    mocks.announcements.mockClear()
+    await router.replace('/profile?tab=recharge'); await flushPromises()
+    await router.replace('/profile?tab=checkin'); await flushPromises()
+    expect(mocks.announcements).not.toHaveBeenCalled()
+    await router.push('/keys'); await flushPromises()
+    expect(mocks.announcements).toHaveBeenCalledTimes(1)
+  })
 
   it('does not report disabled on logout, but keeps entry-read failure feedback', async () => {
     const { wrapper } = await mountApp()

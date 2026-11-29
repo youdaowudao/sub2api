@@ -118,6 +118,17 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.modelDefaultPrice.spec.ts \
 	src/utils/__tests__/checkinCalendar.spec.ts \
+	src/utils/__tests__/dashboardMetrics.spec.ts \
+	src/utils/__tests__/profileRedesign.spec.ts \
+	src/composables/__tests__/useDashboardCheckin.redesign.spec.ts \
+	src/components/user/profile/__tests__/ProfileAvatarCard.spec.ts \
+	src/components/user/profile/__tests__/ProfileRechargeRecords.spec.ts \
+	src/components/user/profile/__tests__/ProfileCheckinRecords.spec.ts \
+	src/components/plugins/__tests__/PluginHost.navigation.spec.ts \
+	src/router/__tests__/ops-scroll.spec.ts \
+	src/components/user/dashboard/__tests__/DashboardModelCard.spec.ts \
+	src/components/user/dashboard/__tests__/DashboardTrendCard.spec.ts \
+	src/components/user/dashboard/__tests__/UserDashboardQuickStart.spec.ts \
 	src/components/user/dashboard/__tests__/UserDashboardCheckin.spec.ts \
 	src/views/admin/__tests__/CheckinView.spec.ts \
 	src/views/admin/__tests__/UsersView.routeSearch.spec.ts \

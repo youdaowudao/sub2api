@@ -45,7 +45,7 @@ withDefaults(
   font-weight: 600;
   line-height: 18px;
   color: #fff;
-  background: linear-gradient(135deg, #0d9488 0%, #0891b2 100%);
+  background: linear-gradient(135deg, rgb(var(--p600)) 0%, #0891b2 100%);
   box-shadow: 0 8px 20px -8px rgba(8, 145, 178, 0.75);
   animation:
     gb-in 0.35s ease-out both,
@@ -125,7 +125,7 @@ withDefaults(
   top: calc(50% - 4px);
   margin-right: -4px;
   transform: rotate(45deg);
-  background: #0d9488;
+  background: rgb(var(--p600));
 }
 
 /* 两个类名提高优先级，盖过上面「上/下方 + 对齐」的定位 */
@@ -143,7 +143,7 @@ withDefaults(
     top: calc(50% - 4px);
     bottom: auto;
     margin: 0 -4px 0 0;
-    background: #0d9488;
+    background: rgb(var(--p600));
   }
 }
 

@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import DashboardView from '../DashboardView.vue'
-import Charts from '@/components/user/dashboard/UserDashboardCharts.vue'
+import Charts from '@/components/user/dashboard/DashboardTrendCard.vue'
 import Recent from '@/components/user/dashboard/UserDashboardRecentUsage.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 const { trend, models, recent, stats } = vi.hoisted(() => ({ trend: vi.fn(), models: vi.fn(), recent: vi.fn(), stats: vi.fn() }))
 vi.mock('@/api/usage', () => ({ usageAPI: { getDashboardStats: stats, getDashboardTrend: trend, getDashboardModels: models, getByDateRange: recent } }))
 vi.mock('@/api/checkin', () => ({ checkinAPI: { get: vi.fn().mockResolvedValue({enabled:false}) } }))
 vi.mock('@/api/user', () => ({ getMyPlatformQuotas: vi.fn().mockResolvedValue({ platform_quotas: [] }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: null, contactInfo: '' }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: {}, isSimpleMode: false, refreshUser: vi.fn() }) }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (k: string) => k, locale: ref('en') }) }))
 enableAutoUnmount(afterEach)
@@ -42,8 +43,7 @@ describe('user dashboard applied range', () => {
     expect(recent).toHaveBeenLastCalledWith('2026-10-01', '2026-10-25')
     expect(w.getComponent(Recent).text()).toContain('2026-10-01 — 2026-10-25')
     const count = recent.mock.calls.length
-    w.getComponent(Charts).vm.$emit('update:granularity', 'hour')
-    w.getComponent(Charts).vm.$emit('granularityChange'); await flushPromises()
+    await w.get('[data-testid=dashboard-grain-hour]').trigger('click'); await flushPromises()
     expect(trend).toHaveBeenLastCalledWith(expect.objectContaining({ granularity: 'hour' }))
     expect(recent).toHaveBeenCalledTimes(count)
     await range(w, '2026-10-24', '2026-10-25'); await flushPromises()
@@ -86,7 +86,7 @@ describe('user dashboard applied range', () => {
     await range(w, '2026-10-03', '2026-10-03'); await flushPromises()
     expect(w.text()).toContain('dashboard.recentLoadFailed'); expect(w.text()).toContain('dashboard.chartsLoadFailed')
     expect(w.text()).not.toContain('model-1'); expect(w.text()).not.toContain('dashboard.noUsageRecords')
-    await w.getComponent(Charts).get('button.btn-secondary').trigger('click'); await flushPromises()
+    await w.get('[data-testid=dashboard-refresh]').trigger('click'); await flushPromises()
     expect(recent).toHaveBeenLastCalledWith('2026-10-03', '2026-10-03')
     expect(w.text()).not.toContain('dashboard.recentLoadFailed')
     expect(w.text()).toContain('dashboard.noUsageRecords')

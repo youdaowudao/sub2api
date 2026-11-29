@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 import DashboardView from '@/views/user/DashboardView.vue'
-import type { CheckinDetails } from '@/api/checkin'
+import type { CheckinDetails, CheckinState } from '@/api/checkin'
 import zh from '@/i18n/locales/zh/checkin'
 
 const { get, records, submit, sendCode, refreshUser, applyBalance, action, reset, stats } = vi.hoisted(()=>({
@@ -60,24 +60,26 @@ describe('daily check-in dashboard',()=>{
     expect(w.get('[data-date="2026-11-26"]').attributes('data-signed')).toBe('true')
     expect(get).toHaveBeenCalledTimes(1)
   })
-  it('restores exact original layout after disabled response and never changes it on initial disabled GET',async()=>{
-    get.mockResolvedValueOnce({enabled:false})
+  it('keeps the disabled placeholder at initial load and after a disabled response',async()=>{
+    let resolve!: (state:CheckinState)=>void
+    get.mockReturnValueOnce(new Promise<CheckinState>(r=>{resolve=r}))
     const w=await view()
-    expect(w.find('[data-testid=checkin-card]').exists()).toBe(false)
+    expect(w.get('[data-testid=checkin-skeleton]').findAll('.daily-skeleton-cell')).toHaveLength(42)
     expect(w.find('[data-testid=checkin-header]').exists()).toBe(false)
-    expect(w.get('[data-testid=dashboard-chart-pair]').classes()).toContain('lg:grid-cols-2')
-    expect(w.get('#dashboard-checkin-platform').attributes('hidden')).toBeDefined()
-    expect(w.get('#dashboard-checkin-platform').text()).toBe('')
+    resolve({enabled:false});await flushPromises()
+    expect(w.find('[data-testid=checkin-skeleton]').exists()).toBe(false)
+    expect(w.get('[data-testid=checkin-card]').classes()).toContain('off')
+    expect(w.get('[data-testid=checkin-card]').findAll('.ci-grid .cd')).toHaveLength(42)
+    expect(w.find('[data-testid=checkin-header]').exists()).toBe(false)
+    expect(w.find('[data-testid=checkin-submit]').exists()).toBe(false)
     w.unmount()
     const on=await view()
-    expect(on.get('#dashboard-checkin-platform').text()).toContain('dashboard.platformBreakdown')
-    expect(on.get('[data-testid=dashboard-chart-pair]').classes()).not.toContain('lg:grid-cols-2')
+    expect(on.text()).toContain('dashboard.platformBreakdown')
     submit.mockRejectedValueOnce({reason:'CHECKIN_DISABLED'});get.mockResolvedValueOnce({enabled:false})
     await on.get('[data-testid=checkin-submit]').trigger('click');await flushPromises()
-    expect(on.find('[data-testid=checkin-card]').exists()).toBe(false)
+    expect(on.get('[data-testid=checkin-card]').classes()).toContain('off')
     expect(on.find('[data-testid=checkin-header]').exists()).toBe(false)
-    expect(on.get('[data-testid=dashboard-chart-pair]').classes()).toContain('lg:grid-cols-2')
-    expect(on.get('#dashboard-checkin-platform').text()).toBe('')
+    expect(on.find('[data-testid=checkin-submit]').exists()).toBe(false)
     expect(on.text()).toContain('dashboard.platformBreakdown')
   })
   it('keeps configuration error card without calendar or timers',async()=>{

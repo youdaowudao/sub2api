@@ -50,7 +50,7 @@ function copyNumber() {
   padding: 10px 10px 10px 12px;
   border-radius: 14px;
   text-align: left;
-  background: rgba(13, 148, 136, 0.09);
+  background: rgb(var(--p600) / 0.09);
 }
 
 .qq-tile {
@@ -98,7 +98,7 @@ function copyNumber() {
 }
 
 .qq-num:hover {
-  color: #0f766e;
+  color: rgb(var(--p700));
   border-bottom-color: currentColor;
 }
 
@@ -106,7 +106,7 @@ function copyNumber() {
   margin-top: 2px;
   font-size: 13px;
   font-weight: 650;
-  color: #0f766e;
+  color: rgb(var(--p700));
 }
 
 .qq-scan {

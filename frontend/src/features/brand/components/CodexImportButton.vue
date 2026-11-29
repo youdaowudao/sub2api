@@ -74,7 +74,7 @@ async function launch() {
   font-weight: 600;
   white-space: nowrap;
   color: #fff;
-  background: linear-gradient(135deg, #0d9488 0%, #0891b2 55%, #2563eb 100%);
+  background: linear-gradient(135deg, rgb(var(--p600)) 0%, #0891b2 55%, #2563eb 100%);
   box-shadow: 0 8px 18px -10px rgba(8, 145, 178, 0.9);
   transition: filter 0.2s, transform 0.2s;
 }

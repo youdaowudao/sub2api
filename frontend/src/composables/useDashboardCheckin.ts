@@ -14,7 +14,6 @@ export function useDashboardCheckin() {
   const enabled = computed(() => state.value?.enabled === true)
   const loading = ref(false)
   const loadError = ref(false)
-  const showLayout = computed(() => enabled.value || loadError.value)
   const submitting = ref(false)
   const viewingMonth = ref('')
   const months = shallowRef<Record<string, CheckinMonth>>({})
@@ -27,6 +26,8 @@ export function useDashboardCheckin() {
   let resetTimer: ReturnType<typeof setTimeout> | undefined
   let cooldownTimer: ReturnType<typeof setInterval> | undefined
   let monthSeq = 0
+  let monthBatch = 0
+  let inFlight = new Map<string, Promise<CheckinMonth | null>>()
   let active = true
   let resetDue = false
 
@@ -45,6 +46,8 @@ export function useDashboardCheckin() {
     clearReset()
     loading.value = true
     ++monthSeq
+    ++monthBatch
+    inFlight = new Map()
     monthLoading.value = false
     monthError.value = false
     try {
@@ -67,9 +70,31 @@ export function useDashboardCheckin() {
     }
   }
 
+  function ensureMonth(month: string): Promise<CheckinMonth | null> {
+    const d = details.value
+    if (!active || loading.value || !d || month < d.registered_month || month > d.today.slice(0, 7)) return Promise.resolve(null)
+    if (months.value[month]) return Promise.resolve(months.value[month])
+    const pending = inFlight.get(month)
+    if (pending) return pending
+    const batch = monthBatch
+    const requests = inFlight
+    const request = checkinAPI.records(month).then(result => {
+      if (!active || batch !== monthBatch) return null
+      months.value = { ...months.value, [month]: result }
+      return result
+    }).catch(error => {
+      if (!active || batch !== monthBatch) return null
+      throw error
+    }).finally(() => {
+      requests.delete(month)
+    })
+    requests.set(month, request)
+    return request
+  }
+
   async function showMonth(month: string) {
     const d = details.value
-    if (!active || !d || month < d.registered_month || month > d.today.slice(0, 7)) return
+    if (!active || loading.value || !d || month < d.registered_month || month > d.today.slice(0, 7)) return
     const seq = ++monthSeq
     viewingMonth.value = month
     monthLoading.value = false
@@ -77,8 +102,7 @@ export function useDashboardCheckin() {
     if (months.value[month]) return
     monthLoading.value = true
     try {
-      const result = await checkinAPI.records(month)
-      if (active && seq === monthSeq) months.value = { ...months.value, [month]: result }
+      await ensureMonth(month)
     } catch {
       if (active && seq === monthSeq) monthError.value = true
     } finally {
@@ -151,8 +175,8 @@ export function useDashboardCheckin() {
   }
 
   onMounted(() => { void load() })
-  onBeforeUnmount(() => { active = false; ++monthSeq; clearReset(); stopCooldown() })
-  return { state, details, enabled, showLayout, loading, loadError, submitting, viewingMonth, currentMonth,
-    monthLoading, monthError, cooldown, sending, maskedEmail, load, showMonth, changeMonth, submit, sendCode }
+  onBeforeUnmount(() => { active = false; ++monthSeq; ++monthBatch; clearReset(); stopCooldown() })
+  return { state, details, enabled, loading, loadError, submitting, viewingMonth, currentMonth,
+    monthLoading, monthError, cooldown, sending, maskedEmail, months: computed<Readonly<Record<string, CheckinMonth>>>(() => months.value), load, ensureMonth, showMonth, changeMonth, submit, sendCode }
 }
 export type DashboardCheckin = UnwrapNestedRefs<ReturnType<typeof useDashboardCheckin>>

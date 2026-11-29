@@ -2,7 +2,7 @@
   <aside
     class="sidebar"
     :class="[
-      sidebarCollapsed ? 'w-[72px]' : 'w-64',
+      sidebarCollapsed ? 'w-64 lg:w-[68px]' : 'w-64 lg:w-[232px]',
       { '-translate-x-full lg:translate-x-0': !mobileOpen }
     ]"
   >
@@ -11,7 +11,7 @@
       <!-- Custom Logo or Default Logo -->
       <router-link
         :to="homePath"
-        class="sidebar-logo flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl shadow-glow transition-opacity hover:opacity-80"
+        class="sidebar-logo flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl shadow-glow transition-opacity hover:opacity-80"
         @click="handleMenuItemClick(homePath)"
       >
         <img v-if="settingsLoaded" :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
@@ -148,7 +148,7 @@
     </nav>
 
     <!-- Bottom Section -->
-    <div class="mt-auto shrink-0 border-t border-gray-100 p-3 dark:border-dark-800">
+    <div class="sidebar-foot mt-auto shrink-0 border-t border-gray-100 p-3 dark:border-dark-800">
       <AffiliatePromoCard
         v-if="canShowAffiliatePromo"
         class="mb-3"
@@ -175,7 +175,7 @@
       <!-- Collapse Button -->
       <button
         @click="toggleSidebar"
-        class="sidebar-link w-full"
+        class="sidebar-link sidebar-collapse w-full"
         :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
         :title="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
       >
@@ -1050,8 +1050,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .sidebar-logo {
-  flex: 0 0 2.25rem;
-  min-width: 2.25rem;
+  flex: 0 0 2rem;
+  min-width: 2rem;
 }
 
 .sidebar-header-collapsed {
@@ -1174,5 +1174,47 @@ onBeforeUnmount(() => {
   display: block;
   width: 1.25rem;
   height: 1.25rem;
+}
+
+.sidebar { transition-duration: 250ms; }
+.sidebar-header { height: 56px; padding: 0 14px; gap: 10px; flex: none; }
+.sidebar-header-collapsed { justify-content: center; }
+.sidebar-brand { display: flex; align-items: baseline; gap: 8px; }
+.sidebar-brand-title { font-size: 17px; flex-shrink: 0; }
+.sidebar-nav { padding: 6px 10px; }
+.sidebar-link { height: 38px; margin-bottom: 2px; border: 1px solid transparent; border-radius: 10px; padding: 0 12px; }
+.dark .sidebar-link { border-width: 0; border-color: #334155; }
+.sidebar-link-collapsed { justify-content: center; padding: 0; }
+.sidebar-section { margin-bottom: 12px; }
+.sidebar-foot { padding: 10px; }
+.sidebar-collapse.sidebar-link-collapsed { width: 42px; height: 42px; margin: 0 auto; background: rgb(var(--p600)); color: white; border-radius: 12px; }
+html:not(.dark) .sidebar { background: #f7f9fc; border-color: #e6ecf4; }
+html:not(.dark) .sidebar-header { border-color: transparent; }
+html:not(.dark) .sidebar-brand-title { color: #17263e; }
+html:not(.dark) .sidebar-link { color: #53647b; }
+html:not(.dark) .sidebar-link:hover { background: rgb(var(--p500) / .07); color: #17263e; }
+html:not(.dark) .sidebar-link-active { color: rgb(var(--p700)); background: white; border-color: #e6ecf4; box-shadow: 0 1px 2px rgba(23,38,62,.05), 0 4px 12px -6px rgb(var(--p600) / .25); }
+html:not(.dark) .sidebar-collapse.sidebar-link-collapsed { color: white; }
+@media (max-height: 860px) {
+  .sidebar { overflow-y: auto; scrollbar-width: none; }
+  .sidebar-header { position: sticky; top: 0; z-index: 2; background: inherit; }
+  .sidebar-nav { flex: none; overflow: visible; }
+}
+
+.sidebar-foot :deep(.affiliate-promo) { gap: 9px; padding: 14px; border-radius: 24px; }
+.sidebar-foot :deep(.promo-heading-link) { font-size: 14px; }
+.sidebar-foot :deep(.promo-icon) { width: 32px; height: 32px; }
+.sidebar-foot :deep(.promo-toggle) { width: 28px; height: 28px; }
+.sidebar-foot :deep(.promo-body) { font-size: 12.5px; line-height: 1.9; }
+.sidebar-foot :deep(.promo-rate) { font-size: 24px; margin: 0; }
+.sidebar-foot :deep(.promo-lasting) { font-size: 15px; margin-top: 3px; }
+.sidebar-foot :deep(.promo-lasting > span) { padding: 0; }
+.sidebar-foot :deep(.promo-lasting svg) { display: none; }
+.sidebar-foot :deep(.promo-action) { font-size: 14px; margin-top: 2px; }
+.sidebar-foot :deep(.promo-arrow) { width: 32px; height: 32px; font-size: 18px; }
+.sidebar-nav { scrollbar-width: none; }
+.sidebar-nav::-webkit-scrollbar { display:none; }
+@media (max-width: 1023px) {
+  .sidebar { width: 256px; }
 }
 </style>

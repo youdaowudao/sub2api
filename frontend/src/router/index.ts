@@ -799,6 +799,7 @@ const router = createRouter({
     // The inline monitor list persists filters in the query string. Keep its
     // current scroll position when those controls update the same page.
     if (to.path === '/admin/ops' && from.path === to.path) return false
+    if (to.path === '/profile' && from.path === '/profile') return false
     // Scroll to top for new routes
     return { top: 0 }
   }

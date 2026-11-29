@@ -124,7 +124,7 @@ function copyNumber() {
 }
 
 .qq-pill:hover {
-  border-color: #0d9488;
+  border-color: rgb(var(--p600));
 }
 
 .qq-pill-solid {

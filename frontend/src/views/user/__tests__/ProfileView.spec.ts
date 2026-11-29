@@ -1,6 +1,8 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, reactive } from 'vue'
 import ProfileView from '@/views/user/ProfileView.vue'
+import type { CheckinDetails } from '@/api/checkin'
 
 const {
   fetchPublicSettingsMock,
@@ -15,8 +17,14 @@ const {
   }
 }))
 
+const { getCheckin, getHistory, replace } = vi.hoisted(() => ({ getCheckin: vi.fn(), getHistory: vi.fn(), replace: vi.fn() }))
+const reactiveAuth = reactive(authState)
+const route = reactive({ query: {} as Record<string,string> })
+vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ replace }) }))
+vi.mock('@/api/checkin', () => ({ checkinAPI: { get: getCheckin, records: vi.fn() } }))
+vi.mock('@/api/redeem', () => ({ redeemAPI: { getHistory } }))
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => authState
+  useAuthStore: () => reactiveAuth
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -34,13 +42,25 @@ vi.mock('vue-i18n', async (importOriginal) => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string) => key, locale: { value: 'en' }
     })
   }
 })
 
+
+function checkinDetail(status: CheckinDetails['status']): CheckinDetails {
+  return {enabled:true,status,today:'2026-11-28',seconds_until_reset:3600,registered_month:'2026-11',needs_captcha:false,needs_email:false,today_amount:status==='done'?.2:null,stats:{total_days:0,total_amount:0,streak:0},month:'2026-11',month_amount:0,records:[]}
+}
+const shellStubs = { AppLayout:{template:'<div><slot name="header-actions"/><slot/></div>'},ProfileInfoCard:{template:'<div><slot/><slot name="balance-actions"/></div>'},ProfilePasswordForm:true,ProfileTotpCard:true,ProfilePasskeyCard:true,ProfileBalanceNotifyCard:true,UserDashboardCheckin:true,Icon:true }
+
+enableAutoUnmount(afterEach)
+
 describe('ProfileView', () => {
   beforeEach(() => {
+    route.query = {}
+    replace.mockReset().mockImplementation(({query}) => { route.query = query; return Promise.resolve() })
+    getCheckin.mockReset().mockResolvedValue({enabled:false})
+    getHistory.mockReset().mockResolvedValue({items:[]})
     refreshUserMock.mockReset()
     fetchPublicSettingsMock.mockReset()
     refreshUserMock.mockResolvedValue(undefined)
@@ -79,10 +99,11 @@ describe('ProfileView', () => {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
           StatCard: { template: '<div class="stat-card" />' },
-          ProfileInfoCard: { template: '<div data-testid="profile-info-card" />' },
+          ProfileInfoCard: { template: '<div data-testid="profile-info-card"><slot /><slot name="balance-actions" /></div>' },
           ProfileBalanceNotifyCard: { template: '<div data-testid="profile-balance-notify-card" />' },
           ProfilePasswordForm: { template: '<div data-testid="profile-password-form" />' },
           ProfileTotpCard: { template: '<div data-testid="profile-totp-card" />' },
+          ProfilePasskeyCard: true, UserDashboardCheckin: true,
           Icon: true
         }
       }
@@ -105,10 +126,10 @@ describe('ProfileView', () => {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
-          ProfileInfoCard: true,
+          ProfileInfoCard: { template: '<div><slot /><slot name="balance-actions" /></div>' },
           ProfilePasswordForm: true,
           ProfileTotpCard: true,
-          ProfilePasskeyCard: true,
+          ProfilePasskeyCard: true, UserDashboardCheckin: true,
           ProfileBalanceNotifyCard: { props: ['enabled'], template: '<div data-testid="profile-balance-notify-card" :data-enabled="enabled" />' },
           Icon: true
         }
@@ -116,6 +137,93 @@ describe('ProfileView', () => {
     })
     await flushPromises()
     expect(wrapper.get('[data-testid="profile-balance-notify-card"]').attributes('data-enabled')).toBe('false')
+  })
+
+  it('waits for settings before resolving notify and preserves a click made before status loads', async () => {
+    let resolveSettings!: (value: unknown) => void
+    fetchPublicSettingsMock.mockReturnValue(new Promise(resolve => { resolveSettings = resolve }))
+    route.query = {tab:'notify'}
+    const wrapper = mount(ProfileView, {global:{stubs:{AppLayout:{template:'<div><slot name="header-actions"/><slot/></div>'},ProfileInfoCard:{template:'<div><slot/><slot name="balance-actions"/></div>'},ProfilePasswordForm:true,ProfileTotpCard:true,ProfilePasskeyCard:true,ProfileBalanceNotifyCard:true,UserDashboardCheckin:true,Icon:true}}})
+    await flushPromises()
+    expect(getHistory).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[role=tab][aria-selected=true]').exists()).toBe(false)
+    resolveSettings({balance_low_notify_enabled:true})
+    await flushPromises()
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toContain('profile.redesign.notify')
+    expect(replace).not.toHaveBeenCalled()
+    await wrapper.findAll('[role=tab]')[2].trigger('click')
+    expect(replace).toHaveBeenLastCalledWith({query:{tab:'account'}})
+    expect(getCheckin).toHaveBeenCalledTimes(1)
+    expect(getHistory).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('selects a clicked tab while the initial status is still loading', async () => {
+    let resolve!: (value: CheckinDetails) => void
+    getCheckin.mockReturnValueOnce(new Promise(r => { resolve=r }))
+    const w=mount(ProfileView,{global:{stubs:shellStubs}})
+    await flushPromises()
+    await w.findAll('[role=tab]')[3].trigger('click')
+    resolve(checkinDetail('available'));await flushPromises()
+    expect(w.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.security')
+    expect(getCheckin).toHaveBeenCalledTimes(1)
+  })
+  it('defaults to recharge only when disabled, and retains mounted security components', async () => {
+    const securityMount = vi.fn()
+    const w = mount(ProfileView, { global: { stubs: { ...shellStubs, ProfileTotpCard: { mounted: securityMount, template: '<div />' } } } })
+    await flushPromises()
+    expect(w.get('[role=tab][aria-selected=true]').text()).toContain('profile.redesign.recharge')
+    expect(w.find('[data-testid=profile-checkin-header]').exists()).toBe(false)
+    await w.findAll('[role=tab]')[3].trigger('click')
+    await w.findAll('[role=tab]')[0].trigger('click')
+    await w.findAll('[role=tab]')[3].trigger('click')
+    await flushPromises()
+    expect(securityMount).toHaveBeenCalledTimes(1)
+    expect(getCheckin).toHaveBeenCalledTimes(1)
+    expect(getHistory).toHaveBeenCalledTimes(1)
+  })
+  it('selects check-in on initial failure and responds to the binding link route', async () => {
+    getCheckin.mockRejectedValueOnce(new Error('offline'))
+    const w = mount(ProfileView, { global: { stubs: shellStubs } })
+    await flushPromises()
+    expect(w.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.checkin')
+    route.query = { tab: 'account' }
+    await flushPromises()
+    expect(w.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
+    expect(getCheckin).toHaveBeenCalledTimes(1)
+  })
+  it('opens a completed check-in tab without requesting status again', async () => {
+    getCheckin.mockResolvedValue(checkinDetail('done'))
+    route.query={tab:'account'}
+    const fromHeader = vi.fn()
+    const card = defineComponent({setup(_, {expose}) { expose({fromHeader,actionBusy:false});return ()=>null }})
+    const w=mount(ProfileView,{global:{stubs:{...shellStubs,UserDashboardCheckin:card}}})
+    await flushPromises()
+    await w.get('[data-testid=profile-checkin-header]').trigger('click');await flushPromises()
+    expect(w.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.checkin')
+    expect(getCheckin).toHaveBeenCalledTimes(1)
+    expect(fromHeader).not.toHaveBeenCalled()
+  })
+  it('waits for an in-flight status then refreshes only a bind_email result after binding', async () => {
+    let resolve!: (value: CheckinDetails) => void
+    getCheckin.mockReturnValueOnce(new Promise(r => { resolve=r })).mockResolvedValueOnce(checkinDetail('available'))
+    reactiveAuth.user = { ...reactiveAuth.user, email_bound:false }
+    mount(ProfileView,{global:{stubs:shellStubs}})
+    await flushPromises()
+    reactiveAuth.user = { ...reactiveAuth.user, email_bound:true }
+    await flushPromises()
+    expect(getCheckin).toHaveBeenCalledTimes(1)
+    resolve(checkinDetail('bind_email'));await flushPromises()
+    expect(getCheckin).toHaveBeenCalledTimes(2)
+  })
+  it.each(['available','done','too_new','unavailable'] as const)('does not reload %s when email becomes bound', async status => {
+    getCheckin.mockResolvedValue(checkinDetail(status))
+    reactiveAuth.user = { ...reactiveAuth.user, email_bound:false }
+    mount(ProfileView,{global:{stubs:shellStubs}})
+    await flushPromises()
+    reactiveAuth.user = { ...reactiveAuth.user, email_bound:true }
+    await flushPromises()
+    expect(getCheckin).toHaveBeenCalledTimes(1)
   })
 
 })
