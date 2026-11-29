@@ -383,16 +383,21 @@ try {
   // into view and require Chrome's hit test to resolve to the intended link
   // or control. Used for paging, mobile download and ordinary user navigation.
   async function pointerClick(selector){
-    const target=await until(()=>evaluate(`(()=>{
-      const e=document.querySelector(${JSON.stringify(selector)})
-      if(!e||e.disabled)return null
-      e.scrollIntoView({block:'center',inline:'center',behavior:'instant'})
-      const r=e.getBoundingClientRect()
-      const left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom)
-      if(right<=left||bottom<=top)return null
-      const x=(left+right)/2,y=(top+bottom)/2,hit=document.elementFromPoint(x,y)
-      return hit&&(hit===e||e.contains(hit))?{x,y}:null
-    })()`),'control not pointer-accessible: '+selector)
+    let diagnostic
+    const target=await until(async()=>{
+      diagnostic=await evaluate(`(()=>{
+        const e=document.querySelector(${JSON.stringify(selector)})
+        const context={bodyClass:document.body.className,scrollY,docHeight:document.scrollingElement.scrollHeight,windowHeight:innerHeight}
+        if(!e||e.disabled)return {...context,missing:!e,disabled:!!e?.disabled}
+        e.scrollIntoView({block:'center',inline:'center',behavior:'instant'})
+        const r=e.getBoundingClientRect(),rect={left:r.left,top:r.top,right:r.right,bottom:r.bottom}
+        const left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom)
+        if(right<=left||bottom<=top)return {...context,rect,offscreen:true}
+        const x=(left+right)/2,y=(top+bottom)/2,hit=document.elementFromPoint(x,y)
+        return {...context,rect,pointerEvents:getComputedStyle(e).pointerEvents,hit:hit?.tagName,hitClass:typeof hit?.className==='string'?hit.className.slice(0,120):undefined,target:hit&&(hit===e||e.contains(hit))?{x,y}:null}
+      })()`)
+      return diagnostic?.target
+    },'control not pointer-accessible: '+selector).catch(error=>{throw new Error(error.message+' '+JSON.stringify(diagnostic))})
     await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...target})
     await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...target})
   }
@@ -459,7 +464,10 @@ try {
   const activeVideos=videoRows.filter(row=>row.billing_state==='held')
   const firstVideoPage=videoRows.slice(0,20)
   const secondVideoPage=videoRows.slice(20)
-  await evaluate('localStorage.setItem("sub2api_locale","en")')
+  // A returning administrator has already completed the existing onboarding
+  // tour. Its delayed pointer-blocking overlay is unrelated to video history;
+  // use the real persisted completion state for this isolated route fixture.
+  await evaluate('localStorage.setItem("sub2api_locale","en");localStorage.setItem("admin_guide_1_admin_v4_interactive","true")')
   await navigate('/my-videos',videoPage)
   await waitVideoRows(activeVideos)
   assert(videoListCalls.at(-1).view==='active'&&!videoListCalls.at(-1).after,'initial video view must query current held tasks')
