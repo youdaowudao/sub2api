@@ -110,6 +110,7 @@ try {
   }
   const widths=[1920,1680,1600,1536,1440,1366,1280,1180,1024,900,820,768,600,430,414,390,375,360,320]
   let matrices=0
+  const layoutFailures=[]
   async function matrix(label,selector,taskLayout=false){
     for(const zoom of [1,1.25])for(const physical of widths){
       const width=Math.floor(physical/zoom)
@@ -151,10 +152,13 @@ try {
             }
           }
         }
-        const docOverflow=document.documentElement.scrollWidth>innerWidth+2
+        const docWidth=document.documentElement.scrollWidth
+        const docOverflow=docWidth>innerWidth+2
         const overflowCandidates=docOverflow?[...document.querySelectorAll("body *")].filter(visible).flatMap(e=>{
           const v=e.getBoundingClientRect()
-          if(v.right<=innerWidth+2&&v.left>=-2)return []
+          // A closed mobile sidebar is translated to the left; it cannot
+          // account for excess document width on the right.
+          if(v.right<=innerWidth+2)return []
           // A wide table inside a scrolling container is intentional;
           // identify only elements extending beyond the page without clipping.
           for(let a=e.parentElement;a&&a!==document.body;a=a.parentElement){
@@ -166,10 +170,15 @@ try {
           }
           return [{tag:e.tagName,id:e.id||undefined,classes:typeof e.className==="string"?e.className.slice(0,100):undefined,left:Math.round(v.left),right:Math.round(v.right)}]
         }).slice(0,12):[]
-        return {width:innerWidth,rootWidth:r.width,outside,amounts,docOverflow,overflowCandidates}
+        return {width:innerWidth,docWidth,rootWidth:r.width,outside,amounts,docOverflow,overflowCandidates}
       })()`)
       assert(!result.missing&&result.rootWidth>0,label+' missing at '+physical+'/'+zoom)
-      assert(!result.docOverflow&&!result.outside.length&&!result.amounts.length,label+' layout '+physical+'/'+zoom+' '+JSON.stringify(result))
+      if(result.docOverflow||result.outside.length||result.amounts.length){
+        const failure=label+' layout '+physical+'/'+zoom+' '+JSON.stringify(result)
+        layoutFailures.push(failure)
+        console.error('FAIL '+failure)
+        continue
+      }
       console.log('PASS layout',label,physical,zoom===1?'100%':'125%',result.width,taskLayout?(expectedDesktop?'desktop table':'mobile cards'):'')
       matrices++
     }
@@ -208,7 +217,7 @@ try {
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
   await until(()=>evaluate('document.body.textContent.includes("$-0.10000000")&&document.body.textContent.includes("$0.00000000")'),'task cost / profit missing')
   await matrix('video tasks','[data-testid="video-task-data"]',true)
-  assert(matrices===114,'incomplete layout matrix '+matrices)
+  assert(matrices===114&&layoutFailures.length===0,'layout matrix '+matrices+'/114, failures '+layoutFailures.length+' (see FAIL layout results above)')
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')
 } finally {
   ws?.close()
