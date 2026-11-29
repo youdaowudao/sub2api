@@ -34,7 +34,7 @@ func (r *videoRelayRepository) ClaimDue(ctx context.Context) (*service.VideoRela
 		WHERE task_id=(
 			SELECT task_id FROM video_relay_tasks
 			WHERE next_check_at IS NOT NULL AND next_check_at <= statement_timestamp()
-				AND `+videoRelayTrackingEligibleSQL+`
+				AND queued_payload IS NULL AND `+videoRelayTrackingEligibleSQL+`
 			ORDER BY next_check_at,task_id
 			LIMIT 1 FOR UPDATE SKIP LOCKED
 		) RETURNING `+videoRelayColumns+`,`+videoRelayTrackingRemovalSQL), &sourceRemoval)
@@ -52,14 +52,16 @@ func (r *videoRelayRepository) ClaimDue(ctx context.Context) (*service.VideoRela
 
 func lockObservedVideoRelayTask(ctx context.Context, tx *sql.Tx, expected *service.VideoRelayTask) (*service.VideoRelayTask, time.Time, error) {
 	var now time.Time
+	var pending bool
 	current, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		WITH locked AS MATERIALIZED (
-			SELECT `+videoRelayColumns+` FROM video_relay_tasks WHERE task_id=$1 FOR UPDATE
+			SELECT `+videoRelayColumns+`, queued_payload IS NOT NULL FROM video_relay_tasks WHERE task_id=$1 FOR UPDATE
 		)
-		SELECT locked.*,clock_timestamp() FROM locked`, expected.TaskID), &now)
+		SELECT locked.*,clock_timestamp() FROM locked`, expected.TaskID), &pending, &now)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	current.QueuePending = pending
 	if expected.TrackingLease != nil {
 		if current.NextCheckAt == nil || !current.NextCheckAt.Equal(*expected.TrackingLease) ||
 			!now.Before(*expected.TrackingLease) {

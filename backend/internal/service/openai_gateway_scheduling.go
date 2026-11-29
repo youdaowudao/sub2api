@@ -1172,6 +1172,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	}
 
 	cfg := s.schedulingConfig()
+	bindOnly := videoRelayBindOnly(ctx, requiredCapability) && sessionHash == ""
 	preferLowUpstreamRate := useUpstreamTokenCost && s.isOpenAILowUpstreamRatePriorityEnabled(ctx)
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
 	var stickyAccountID int64
@@ -1185,6 +1186,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate)
 		if err != nil {
 			return nil, err
+		}
+		if bindOnly {
+			return s.newVideoRelayBinding(ctx, account)
 		}
 		result, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 		if err == nil && result != nil && result.Acquired {
@@ -1431,6 +1435,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if requiredCapability == OpenAIEndpointCapabilityVideos && videoRelayCandidateRejection(ctx, fresh) != "" {
 				continue
 			}
+			if bindOnly {
+				selection, err := s.newVideoRelayBinding(ctx, fresh)
+				return selection, true, err
+			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 			if err == nil && result != nil && result.Acquired {
 				selection, selectErr := s.newAcquiredSelectionResult(ctx, fresh, result.ReleaseFunc)
@@ -1472,6 +1480,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			}
 			if requiredCapability == OpenAIEndpointCapabilityVideos && videoRelayCandidateRejection(ctx, fresh) != "" {
 				continue
+			}
+			if bindOnly {
+				return s.newVideoRelayBinding(ctx, fresh)
 			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 			if err == nil && result != nil && result.Acquired {
@@ -1525,6 +1536,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		}
 		if requiredCapability == OpenAIEndpointCapabilityVideos && videoRelayCandidateRejection(ctx, fresh) != "" {
 			continue
+		}
+		if bindOnly {
+			return s.newVideoRelayBinding(ctx, fresh)
 		}
 		return s.newSelectionResult(ctx, fresh, false, nil, &AccountWaitPlan{
 			AccountID:      fresh.ID,

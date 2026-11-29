@@ -1193,14 +1193,22 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			continue
 		}
 
-		result, attempted, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, candidate.account.Concurrency, budget)
+		bindOnly := videoRelayBindOnly(ctx, req.RequiredCapability) && req.SessionHash == "" && req.PreviousResponseID == ""
+		var result *AcquireResult
+		var attempted bool
+		var acquireErr error
+		if bindOnly {
+			attempted = s.service.concurrencyService == nil || candidate.account.Concurrency <= 0 || budget.recordAcquire(candidate.account.ID)
+		} else {
+			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, candidate.account.Concurrency, budget)
+		}
 		if !attempted {
 			break
 		}
 		if acquireErr != nil {
 			return nil, compactBlocked, acquireErr
 		}
-		if result == nil || !result.Acquired {
+		if !bindOnly && (result == nil || !result.Acquired) {
 			continue
 		}
 
@@ -1224,6 +1232,9 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			continue
 		}
 
+		if bindOnly {
+			return &AccountSelectionResult{Account: fresh, videoRelayBound: true}, compactBlocked, nil
+		}
 		if fresh.Concurrency != candidate.account.Concurrency {
 			release(result)
 			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, fresh.Concurrency, budget)
@@ -1719,6 +1730,9 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 			if req.RequireCompact && openAICompactSupportTier(fresh) == 0 {
 				compactBlocked = true
 				continue
+			}
+			if videoRelayBindOnly(ctx, req.RequiredCapability) && req.SessionHash == "" && req.PreviousResponseID == "" {
+				return &AccountSelectionResult{Account: fresh, videoRelayBound: true}, candidateCount, topK, loadSkew, nil
 			}
 			return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 				Account: fresh,
@@ -2381,7 +2395,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	decision := OpenAIAccountScheduleDecision{}
 	preserveStickyBinding := preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
 	guardianParentAccountID := int64(0)
-	if strings.TrimSpace(previousResponseID) == "" {
+	if strings.TrimSpace(previousResponseID) == "" && !videoRelayBindOnly(ctx, requiredCapability) {
 		guardianParentAccountID = s.resolveOpenAIGuardianParentAccountID(ctx, groupID)
 	}
 	scheduler := s.getOpenAIAccountScheduler(ctx)

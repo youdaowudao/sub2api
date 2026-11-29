@@ -305,13 +305,12 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 				return
 			}
 			require.Equal(t, service.VideoRelayHeld, store.task.BillingState)
-			require.Equal(t, "fixture-task", store.task.UpstreamTaskID)
-			require.Len(t, upstreamRequests, 1)
-			var payload map[string]any
-			require.NoError(t, json.Unmarshal(<-upstreamRequests, &payload))
-			require.Equal(t, []any{auditedImage}, payload["images"])
-			require.Equal(t, "mapped-video", payload["model"])
-			require.Equal(t, "30", payload["seconds"])
+			require.Empty(t, store.task.UpstreamTaskID)
+			require.Nil(t, store.task.SentAt)
+			require.Empty(t, upstreamRequests)
+			require.Equal(t, "mapped-video", store.task.UpstreamModel)
+			require.Equal(t, 30, store.task.Seconds)
+			require.Contains(t, w.Body.String(), `"status":"queued"`)
 		})
 	}
 }
@@ -629,7 +628,7 @@ func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
 		{name: "full width slash", model: "public／video", pattern: "public/video", status: 400, message: unavailable + fullWidth},
 		{name: "ordinary Chinese", model: "未知模型", pattern: "public-video", status: 400, message: unavailable},
 		{name: "priced no account", model: "public-video", pattern: "public-video", noAccount: true, status: 503, message: noRoute},
-		{name: "priced no capacity", model: "public-video", pattern: "public-video", mapped: true, busy: true, status: 503, message: noRoute},
+		{name: "priced no capacity", model: "public-video", pattern: "public-video", mapped: true, busy: true, status: 200},
 		{name: "incompatible specs", model: "public-video", pattern: "public-video", mapped: true, fields: `,"seconds":31`, status: 400, message: noSpecs},
 		{name: "missing requested tier", model: "public-video", pattern: "public-video", mapped: true, missingTier: true, status: 400, message: noPrice},
 		{name: "configured full width", model: "public-video（HD）", pattern: "public-video（HD）", mapped: true, status: 200},
@@ -717,9 +716,11 @@ func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
 				require.Zero(t, upstream.calls)
 				return
 			}
-			require.Equal(t, 1, upstream.calls)
+			require.Zero(t, upstream.calls)
 			require.Equal(t, service.VideoRelayHeld, store.task.BillingState)
-			require.Equal(t, "fixture-task", store.task.UpstreamTaskID)
+			require.Empty(t, store.task.UpstreamTaskID)
+			require.Nil(t, store.task.SentAt)
+			require.Contains(t, w.Body.String(), `"status":"queued"`)
 			require.Equal(t, tc.model, store.task.Model)
 			require.Equal(t, "mapped-video", store.task.UpstreamModel)
 			require.InDelta(t, 0.5, store.task.TotalCost, 1e-8)

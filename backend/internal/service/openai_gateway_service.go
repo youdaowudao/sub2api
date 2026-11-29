@@ -481,6 +481,7 @@ var ErrNoAvailableCompactAccounts = errors.New("no available accounts support /r
 
 // OpenAIGatewayService handles OpenAI API gateway operations
 type OpenAIGatewayService struct {
+	imageLimiter          ImageConcurrencyLimiter
 	userAccountBlocks     *UserAccountBlockService
 	accountRepo           AccountRepository
 	usageLogRepo          UsageLogRepository
@@ -678,6 +679,7 @@ func (s *OpenAIGatewayService) isCodexImageGenerationBridgeEnabled(ctx context.C
 type videoRelayChannelModelKey struct{}
 
 type videoRelayChannelModel struct {
+	bindOnly  bool
 	requested string
 	mapping   ChannelMappingResult
 	lookup    *channelLookup
@@ -1352,4 +1354,13 @@ func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Acco
 	default:
 		return "", "", fmt.Errorf("unsupported account type: %s", account.Type)
 	}
+}
+
+// ImageGenerationLimiter is the process-local limiter shared by all OpenAI
+// image and video requests, including accepted video submissions.
+func (s *OpenAIGatewayService) ImageGenerationLimiter() *ImageConcurrencyLimiter {
+	if s == nil {
+		return &ImageConcurrencyLimiter{}
+	}
+	return &s.imageLimiter
 }

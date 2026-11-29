@@ -132,6 +132,14 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 	require.Equal(t, "YES", nullable)
 	require.Equal(t, "jsonb", chargeDataType)
 	require.Nil(t, defaultValue)
+	var queueDataType string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT is_nullable,data_type,column_default FROM information_schema.columns WHERE table_schema='public' AND table_name='video_relay_tasks' AND column_name='queued_payload'`).Scan(&nullable, &queueDataType, &defaultValue))
+	require.Equal(t, "YES", nullable)
+	require.Equal(t, "bytea", queueDataType)
+	require.Nil(t, defaultValue)
+	var oldPayloads int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM video_relay_tasks WHERE queued_payload IS NOT NULL`).Scan(&oldPayloads))
+	require.Zero(t, oldPayloads, "migration never creates a pending send from old records")
 	require.NoError(t, ApplyMigrations(ctx, db))
 	checkHistory()
 

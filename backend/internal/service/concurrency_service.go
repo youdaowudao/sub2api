@@ -344,6 +344,12 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 }
 
 func (s *ConcurrencyService) acquireAccountSlot(ctx, release context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {
+	return s.acquireAccountSlotWithRelease(ctx, func() context.Context { return release }, accountID, maxConcurrency)
+}
+
+// The sender takes real slots before it knows its committed send timestamp.
+// Resolve the cleanup context at release time, without changing normal callers.
+func (s *ConcurrencyService) acquireAccountSlotWithRelease(ctx context.Context, releaseContext func() context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {
 	// If maxConcurrency is 0 or negative, no limit
 	if maxConcurrency <= 0 {
 		return &AcquireResult{
@@ -364,7 +370,7 @@ func (s *ConcurrencyService) acquireAccountSlot(ctx, release context.Context, ac
 		return &AcquireResult{
 			Acquired: true,
 			ReleaseFunc: func() {
-				bgCtx, cancel := context.WithTimeout(release, 5*time.Second)
+				bgCtx, cancel := context.WithTimeout(releaseContext(), 5*time.Second)
 				defer cancel()
 				if VideoRelayTrackingCanceled(bgCtx) != nil {
 					logger.LegacyPrintf("service.concurrency", "video tracking slot release deadline reached for account %d", accountID)
@@ -387,6 +393,10 @@ func (s *ConcurrencyService) acquireAccountSlot(ctx, release context.Context, ac
 // If the user is at max concurrency, it waits until a slot is available or timeout.
 // Returns a release function that MUST be called when the request completes.
 func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, maxConcurrency int) (*AcquireResult, error) {
+	return s.acquireUserSlot(ctx, context.Background, userID, maxConcurrency)
+}
+
+func (s *ConcurrencyService) acquireUserSlot(ctx context.Context, releaseContext func() context.Context, userID int64, maxConcurrency int) (*AcquireResult, error) {
 	// If maxConcurrency is 0 or negative, no limit
 	if maxConcurrency <= 0 {
 		return &AcquireResult{
@@ -407,8 +417,12 @@ func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, 
 		return &AcquireResult{
 			Acquired: true,
 			ReleaseFunc: func() {
-				bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				bgCtx, cancel := context.WithTimeout(releaseContext(), 5*time.Second)
 				defer cancel()
+				if VideoRelayTrackingCanceled(bgCtx) != nil {
+					logger.LegacyPrintf("service.concurrency", "video tracking slot release deadline reached for user %d", userID)
+					return
+				}
 				if err := s.cache.ReleaseUserSlot(bgCtx, userID, requestID); err != nil {
 					logger.LegacyPrintf("service.concurrency", "Warning: failed to release user slot for %d (req=%s): %v", userID, requestID, err)
 				}

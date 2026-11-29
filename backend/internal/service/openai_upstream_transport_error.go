@@ -97,7 +97,7 @@ func isClientCanceledTransportError(ctx context.Context, err error) bool {
 // (failover, or a protocol-correct error once failover is exhausted).
 //
 // passthrough tags the Ops error event for the OpenAI passthrough forward path.
-func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Context, c *gin.Context, account *Account, err error, passthrough bool) error {
+func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Context, c *gin.Context, account *Account, err error, passthrough bool, stateCleanup ...context.Context) error {
 	if isClientCanceledTransportError(ctx, err) {
 		return err
 	}
@@ -133,11 +133,15 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 		return err
 	}
 
+	stateParent := ctx
+	if len(stateCleanup) > 0 && stateCleanup[0] != nil {
+		stateParent = stateCleanup[0]
+	}
 	switch classifyUpstreamTransportError(err) {
 	case upstreamTransportReachability:
-		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, openAITransportReachabilityCooldown)
+		s.tempUnscheduleOpenAITransportError(stateParent, account, safeErr, openAITransportReachabilityCooldown)
 	case upstreamTransportProxyAuth:
-		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, openAITransportProxyAuthCooldown)
+		s.tempUnscheduleOpenAITransportError(stateParent, account, safeErr, openAITransportProxyAuthCooldown)
 	}
 
 	return &UpstreamFailoverError{
@@ -186,7 +190,7 @@ func (s *OpenAIGatewayService) tempUnscheduleOpenAITransportError(ctx context.Co
 		return
 	}
 
-	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAIAccountStateUpdateTimeout)
+	bgCtx, cancel := openAIAccountStateContext(ctx)
 	defer cancel()
 	if err := s.accountRepo.SetTempUnschedulable(bgCtx, account.ID, until, reason); err != nil {
 		logger.L().With(zap.String("component", "service.openai_gateway")).Warn(

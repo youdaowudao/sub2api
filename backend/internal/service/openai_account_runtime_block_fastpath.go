@@ -73,7 +73,13 @@ func classifyOpenAIOAuth429(headers http.Header, responseBody []byte) (openAIOAu
 func openAIAccountStateContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	base := context.Background()
 	if ctx != nil {
-		base = context.WithoutCancel(ctx)
+		if ctx.Value(videoRelaySenderCleanupKey{}) != nil {
+			// The video sender already detached network cancellation and
+			// fixed the overall deadline. Never extend that deadline.
+			base = ctx
+		} else {
+			base = context.WithoutCancel(ctx)
+		}
 	}
 	return context.WithTimeout(base, openAIAccountStateUpdateTimeout)
 }

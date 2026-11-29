@@ -382,7 +382,7 @@ func NewOpenAIGatewayHandler(
 		contentModerationService: contentModerationService,
 		opsService:               opsService,
 		concurrencyHelper:        NewConcurrencyHelper(concurrencyService, SSEPingFormatComment, pingInterval),
-		imageLimiter:             &imageConcurrencyLimiter{},
+		imageLimiter:             gatewayService.ImageGenerationLimiter(),
 		maxAccountSwitches:       maxAccountSwitches,
 		cfg:                      cfg,
 	}

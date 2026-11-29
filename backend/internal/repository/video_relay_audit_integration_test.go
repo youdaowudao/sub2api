@@ -61,7 +61,49 @@ func setupVideoRelayAuditRoute(t *testing.T, task service.VideoRelayTask, upstre
 	require.NoError(t, groups.Update(ctx, group))
 }
 
-func newVideoRelayAuditRouter(t *testing.T, db *sql.DB, repo service.VideoRelayRepository, upstream ...service.HTTPUpstream) *gin.Engine {
+type videoRelayAuditHarness struct {
+	*gin.Engine
+	tracker   *service.VideoRelayTracker
+	queue     service.VideoRelayQueueRepository
+	cfg       *config.Config
+	redis     *redis.Client
+	gateway   *service.OpenAIGatewayService
+	auth      gin.HandlerFunc
+	submit    gin.HandlerFunc
+	authLists *atomic.Int32
+}
+
+func (h *videoRelayAuditHarness) sendAccepted(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var accepted struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &accepted))
+	require.Equal(t, service.VideoRelayStatusQueued, accepted.Status)
+	claim, err := h.queue.ClaimQueue(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	require.Equal(t, accepted.ID, claim.TaskID)
+	h.tracker.ProcessQueueClaim(context.Background(), claim)
+}
+
+type videoRelayAuthKeyListCounter struct {
+	service.APIKeyRepository
+	calls *atomic.Int32
+}
+
+func (r videoRelayAuthKeyListCounter) ListKeysByUserID(ctx context.Context, id int64) ([]string, error) {
+	r.calls.Add(1)
+	return r.APIKeyRepository.ListKeysByUserID(ctx, id)
+}
+
+func newVideoRelayAuditRouter(t *testing.T, db *sql.DB, repo service.VideoRelayRepository, upstream ...service.HTTPUpstream) *videoRelayAuditHarness {
+	t.Helper()
+	return newVideoRelayAuditRouterWithRedis(t, db, repo, testRedis(t), upstream...)
+}
+func newVideoRelayAuditRouterWithRedis(t *testing.T, db *sql.DB, repo service.VideoRelayRepository, rdb *redis.Client, upstream ...service.HTTPUpstream) *videoRelayAuditHarness {
 	t.Helper()
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	cfg.Security.URLAllowlist.AllowPrivateHosts = true
@@ -73,9 +115,10 @@ func newVideoRelayAuditRouter(t *testing.T, db *sql.DB, repo service.VideoRelayR
 	users := NewUserRepository(client, db)
 	groups := NewGroupRepository(client, db)
 	keyRepo := NewAPIKeyRepository(client, db)
-	keys := service.NewAPIKeyService(keyRepo, users, groups, nil, nil, nil, cfg)
-	concurrency := service.NewConcurrencyService(NewConcurrencyCache(testRedis(t), 1, 10))
-	cache := service.NewBillingCacheService(NewBillingCache(testRedis(t)), users, nil, keyRepo, nil, nil, cfg, nil)
+	authLists := &atomic.Int32{}
+	keys := service.NewAPIKeyService(videoRelayAuthKeyListCounter{APIKeyRepository: keyRepo, calls: authLists}, users, groups, nil, nil, NewAPIKeyCache(rdb), cfg)
+	concurrency := service.NewConcurrencyService(NewConcurrencyCache(rdb, 1, 10))
+	cache := service.NewBillingCacheService(NewBillingCache(rdb), users, nil, keyRepo, nil, nil, cfg, nil)
 	t.Cleanup(cache.Stop)
 	billing := service.NewBillingService(cfg, nil)
 	transport := NewHTTPUpstream(cfg)
@@ -90,10 +133,20 @@ func newVideoRelayAuditRouter(t *testing.T, db *sql.DB, repo service.VideoRelayR
 	models := handler.NewGatewayHandler(catalog, openAI, nil, nil, nil, concurrency, cache, nil, keys, nil, nil, nil, nil, cfg, nil)
 	relay := service.NewVideoRelayService(repo, openAI, keys)
 	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies(nil))
+	router.Use(middleware.SessionBindingContext(cfg))
+	videoHandler := handler.NewVideoRelayHandler(relay, gateway)
+	auth := middleware.NewAPIKeyAuthMiddleware(keys, nil, cfg)
 	routes.RegisterGatewayRoutes(router,
-		&handler.Handlers{Gateway: models, OpenAIGateway: gateway, VideoRelay: handler.NewVideoRelayHandler(relay, gateway)},
-		middleware.NewAPIKeyAuthMiddleware(keys, nil, cfg), keys, nil, nil, nil, nil, cfg)
-	return router
+		&handler.Handlers{Gateway: models, OpenAIGateway: gateway, VideoRelay: videoHandler},
+		auth, keys, nil, nil, nil, nil, cfg)
+	senderRepo := repo
+	queue, ok := repo.(service.VideoRelayQueueRepository)
+	if !ok {
+		senderRepo = NewVideoRelayRepository(db)
+		queue = senderRepo.(service.VideoRelayQueueRepository)
+	}
+	return &videoRelayAuditHarness{Engine: router, tracker: service.NewVideoRelayTracker(service.NewVideoRelayService(senderRepo, openAI, keys)), queue: queue, cfg: cfg, redis: rdb, gateway: openAI, auth: auth, submit: videoHandler.Submit, authLists: authLists}
 }
 
 func videoRelayAuditRequest(router http.Handler, key, method, path, body string) *httptest.ResponseRecorder {
@@ -151,22 +204,33 @@ func TestVideoRelayRepoConcurrentGatewayBalanceAllowsOnePost(t *testing.T) {
 	secondDB := videoRelayIndependentDB(t)
 	databases := []*sql.DB{integrationDB, secondDB}
 	tokens := []string{firstKey.Key, secondKey.Key}
-	wallet := NewBillingCache(testRedis(t))
+	shared := testRedis(t)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE users SET concurrency=2 WHERE id=$1", first.UserID)
+	require.NoError(t, err)
+	wallet := NewBillingCache(shared)
 	require.NoError(t, wallet.SetUserBalance(ctx, first.UserID, 0.5))
 	both := make(chan struct{})
 	var arrivals atomic.Int32
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	const body = `{"model":"video-public","prompt":"workbench","seconds":5,"resolution":"480p"}`
+	var last *videoRelayAuditHarness
 	for i, database := range databases {
-		router := newVideoRelayAuditRouter(t, database, videoRelayConcurrentAuditReserves{
+		router := newVideoRelayAuditRouterWithRedis(t, database, videoRelayConcurrentAuditReserves{
 			VideoRelayRepository: NewVideoRelayRepository(database), arrivals: &arrivals, both: both,
-		})
+		}, shared)
+		last = router
 		go func() {
 			responses <- videoRelayAuditRequest(router, tokens[i], http.MethodPost, "/v1/videos", body)
 		}()
 	}
 	a, b := <-responses, <-responses
 	require.EqualValues(t, 2, arrivals.Load(), "two individually eligible lines must enter the balance transactions")
+	require.Zero(t, posts.Load(), "acceptance does not POST")
+	if a.Code == http.StatusOK {
+		last.sendAccepted(t, a)
+	} else {
+		last.sendAccepted(t, b)
+	}
 	require.EqualValues(t, 1, posts.Load(), "one available balance may fund just one real upstream POST")
 	require.ElementsMatch(t, []int{http.StatusOK, http.StatusPaymentRequired}, []int{a.Code, b.Code})
 	var count int
@@ -328,6 +392,8 @@ func TestVideoRelayRepoReopenedGatewayKeepsDownloadAndOwnership(t *testing.T) {
 		return id
 	}
 	task.TaskID = assertPublicStatus(accepted, service.VideoRelayStatusQueued)
+	require.Zero(t, posts.Load())
+	old.sendAccepted(t, accepted)
 	assertVideoRelayFunds(t, integrationDB, task, 9.5, 0.5, 0)
 	taskPath := "/v1/videos/" + task.TaskID
 	for _, foreignKey := range []string{sameUser.Key, otherKey.Key} {
@@ -443,6 +509,7 @@ func TestVideoRelayRepoPriceSnapshotAndSubscriptionGuard(t *testing.T) {
 	require.NoError(t, groups.Update(ctx, group))
 	freshDB := videoRelayIndependentDB(t)
 	router = newVideoRelayAuditRouter(t, freshDB, NewVideoRelayRepository(freshDB))
+	router.sendAccepted(t, accepted)
 	status := videoRelayAuditRequest(router, key.Key, http.MethodGet, "/v1/videos/"+task.TaskID, "")
 	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
 	require.Contains(t, status.Body.String(), service.VideoRelayStatusCompleted)
@@ -509,6 +576,7 @@ func TestVideoRelayRepoCustomerAndTrackerCanFinishTogether(t *testing.T) {
 	require.NoError(t, json.Unmarshal(submit.Body.Bytes(), &body))
 	require.True(t, service.ValidVideoRelayTaskID(body.ID))
 	task.TaskID = body.ID
+	router.sendAccepted(t, submit)
 
 	backgroundDB := videoRelayIndependentDB(t)
 	repo := NewVideoRelayRepository(backgroundDB)
@@ -570,6 +638,7 @@ func TestVideoRelayRepoGatewayHTTP2SubmitBodyCannotReplay(t *testing.T) {
 	router := newVideoRelayAuditRouter(t, integrationDB, NewVideoRelayRepository(integrationDB), upstream)
 	submit := videoRelayAuditRequest(router, key.Key, http.MethodPost, "/v1/videos",
 		`{"model":"video-public","prompt":"transport refusal","seconds":5,"resolution":"480p"}`)
+	router.sendAccepted(t, submit)
 	require.EqualValues(t, 1, posts.Load(), "the actual gateway request must make one HTTP/2 POST after a refused stream")
 	require.Equal(t, http.StatusOK, submit.Code, submit.Body.String())
 	var response struct {
@@ -624,6 +693,7 @@ func TestVideoRelayRepoOriginalConfigurationControlsProviderRequests(t *testing.
 	require.NoError(t, json.Unmarshal(submit.Body.Bytes(), &body))
 	require.True(t, service.ValidVideoRelayTaskID(body.ID))
 	task.TaskID = body.ID
+	router.sendAccepted(t, submit)
 	lookup := "/v1/videos/" + task.TaskID
 	content := lookup + "/content"
 
@@ -647,7 +717,7 @@ func TestVideoRelayRepoOriginalConfigurationControlsProviderRequests(t *testing.
 		require.Equal(t, http.StatusOK, status.Code, status.Body.String())
 		require.Contains(t, status.Body.String(), service.VideoRelayStatusQueued)
 		require.Zero(t, gets.Load(), "changed original route configuration must make zero status or log GETs")
-		_, err = integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET upstream_task_id='',last_lookup_at=NULL WHERE task_id=$1", task.TaskID)
+		_, err = integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET upstream_task_id='',last_lookup_at=NULL,sent_at=clock_timestamp()-interval '4 minutes' WHERE task_id=$1", task.TaskID)
 		require.NoError(t, err)
 		status = videoRelayAuditRequest(router, key.Key, http.MethodGet, lookup, "")
 		require.Equal(t, http.StatusOK, status.Code, status.Body.String())

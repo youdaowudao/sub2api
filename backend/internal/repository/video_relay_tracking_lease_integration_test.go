@@ -154,22 +154,6 @@ func TestVideoRelayRepoNoSendRefundRacesPermissionToSubmit(t *testing.T) {
 	t.Run("restarted worker refunds before the original gateway can send", testVideoRelayRefundBeforeGatewaySend)
 }
 
-type videoRelayPauseBeforeSend struct {
-	service.VideoRelayRepository
-	reserved chan<- service.VideoRelayTask
-	resume   <-chan struct{}
-}
-
-func (r videoRelayPauseBeforeSend) AcquireSend(ctx context.Context, task *service.VideoRelayTask) (*service.VideoRelayTask, error) {
-	r.reserved <- *task
-	select {
-	case <-r.resume:
-		return r.VideoRelayRepository.AcquireSend(ctx, task)
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
 func testVideoRelayRefundBeforeGatewaySend(t *testing.T) {
 	ctx := context.Background()
 	fixture := newVideoRelayTask(t, 10, 0.5)
@@ -186,26 +170,16 @@ func testVideoRelayRefundBeforeGatewaySend(t *testing.T) {
 	setupVideoRelayAuditRoute(t, fixture, provider.URL, "audit-p1-provider")
 	key, err := NewAPIKeyRepository(testEntClient(t), integrationDB).GetByID(ctx, fixture.APIKeyID)
 	require.NoError(t, err)
-	reserved := make(chan service.VideoRelayTask, 1)
-	resume := make(chan struct{})
-	release := sync.OnceFunc(func() { close(resume) })
-	defer release()
-	old := newVideoRelayAuditRouter(t, integrationDB, videoRelayPauseBeforeSend{
-		VideoRelayRepository: NewVideoRelayRepository(integrationDB), reserved: reserved, resume: resume,
-	})
-	result := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		result <- videoRelayAuditRequest(old, key.Key, http.MethodPost, "/v1/videos",
-			`{"model":"video-public","prompt":"pending before send","seconds":5,"resolution":"480p"}`)
-	}()
-	var task service.VideoRelayTask
-	select {
-	case task = <-reserved:
-	case response := <-result:
-		t.Fatalf("the original request did not reach the send decision: %s", response.Body.String())
-	case <-time.After(5 * time.Second):
-		t.Fatal("the original request did not reserve before the send decision")
-	}
+	oldRepo := NewVideoRelayRepository(integrationDB)
+	old := newVideoRelayAuditRouter(t, integrationDB, oldRepo)
+	accepted := videoRelayAuditRequest(old, key.Key, http.MethodPost, "/v1/videos", `{"model":"video-public","prompt":"pending before send","seconds":5,"resolution":"480p"}`)
+	require.Equal(t, http.StatusOK, accepted.Code, accepted.Body.String())
+	require.Contains(t, accepted.Body.String(), service.VideoRelayStatusQueued)
+	original, err := old.queue.ClaimQueue(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, original)
+	task := *original
+	require.Zero(t, posts.Load())
 	restartedDB := videoRelayIndependentDB(t)
 	repo := NewVideoRelayRepository(restartedDB)
 	assertVideoRelayFunds(t, restartedDB, task, 9.5, 0.5, 0)
@@ -216,21 +190,17 @@ func testVideoRelayRefundBeforeGatewaySend(t *testing.T) {
 	accounts := NewAccountRepository(testEntClient(t), restartedDB, nil)
 	gateway := newTrackingVideoRelayFixtureGateway(t, accounts, trackingVideoRelayFixtureOptions{})
 	tracker := service.NewVideoRelayTracker(service.NewVideoRelayService(repo, gateway, nil))
-	claim, err := repo.ClaimDue(ctx)
+	claim, err := repo.(service.VideoRelayQueueRepository).ClaimQueue(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	require.Equal(t, task.TaskID, claim.TaskID)
 	require.Nil(t, claim.SentAt)
-	tracker.ProcessClaim(ctx, claim)
+	tracker.ProcessQueueClaim(ctx, claim)
 	assertVideoRelayFunds(t, restartedDB, task, 10, 0, 0)
-	release()
-	select {
-	case response := <-result:
-		require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
-		require.Contains(t, response.Body.String(), "The video request was not sent. The frozen amount was returned. 本次视频请求未发出，冻结金额已退回。")
-	case <-time.After(5 * time.Second):
-		t.Fatal("the original request did not finish after the restart settled its order")
-	}
+	old.tracker.ProcessQueueClaim(ctx, original)
+	status := videoRelayAuditRequest(old, key.Key, http.MethodGet, "/v1/videos/"+task.TaskID, "")
+	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
+	require.Contains(t, status.Body.String(), "视频排队超时")
 	fresh, err := repo.Get(ctx, task.TaskID, task.UserID, task.APIKeyID)
 	require.NoError(t, err)
 	require.Equal(t, service.VideoRelayRefunded, fresh.BillingState)

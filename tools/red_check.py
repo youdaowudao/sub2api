@@ -251,12 +251,21 @@ Q6_FROZEN = "52fdb60c5130ae33ad115aba70c7493945957ad6"
 Q6_PATH = "backend/internal/handler/video_relay_handler_test.go"
 Q6_OLD = "100644 blob 6eb728dc2d2744a8f3054b4827081934fd73b57a"
 Q6_NEW = "100644 blob b9011bcf07da909081f5825328265cdf0de3bcd2"
+# T changes only the approved success cases in that same selected file. Keep
+# the inner Q6 join's exact endpoint; the outer real join has its own endpoint.
+T_JOIN = "737d8ac407250b7f11f1e8cdf8fcc08e85650fb9"
+T_FROZEN = "5e1204e1553902460b4e52e8d377384f42417db9"
+T_NEW = "100644 blob 86716ff27de270434fd212d61b62d8cc2ed53556"
 
 
 def require_same_joined_test_paths(merge: str, head: str, paths: set[str]) -> None:
     remaining = paths
     if (Q6_PATH in paths and merge == Q6_JOIN and is_ancestor(Q6_FROZEN, head)
             and file_state(merge, Q6_PATH) == Q6_OLD and file_state(head, Q6_PATH) == Q6_NEW):
+        remaining = paths - {Q6_PATH}
+    elif (Q6_PATH in paths and merge == T_JOIN and is_ancestor(T_JOIN, T_FROZEN)
+            and is_ancestor(T_FROZEN, head) and file_state(merge, Q6_PATH) == Q6_NEW
+            and file_state(T_FROZEN, Q6_PATH) == Q6_NEW and file_state(head, Q6_PATH) == T_NEW):
         remaining = paths - {Q6_PATH}
     require_same_test_paths(merge, head, remaining)
 

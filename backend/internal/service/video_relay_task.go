@@ -31,10 +31,14 @@ const (
 )
 
 var (
-	ErrVideoRelayNotFound    = errors.New("video task not found")
-	ErrVideoRelaySendBlocked = errors.New("video route is confirming an earlier submission")
-	ErrVideoRelayNoSend      = errors.New("task is no longer eligible to submit a video")
-	ErrVideoRelayLeaseLost   = errors.New("video tracking lease is no longer current")
+	ErrVideoRelayNotFound           = errors.New("video task not found")
+	ErrVideoRelaySendBlocked        = errors.New("video route is confirming an earlier submission")
+	ErrVideoRelayNoSend             = errors.New("task is no longer eligible to submit a video")
+	ErrVideoRelayLeaseLost          = errors.New("video tracking lease is no longer current")
+	ErrVideoRelayQueueUnavailable   = errors.New("video queue cannot accept another order")
+	ErrVideoRelayReserveUncertain   = errors.New("video acceptance commit is uncertain")
+	ErrVideoRelayGrantUncertain     = errors.New("video send authorization commit is uncertain")
+	ErrVideoRelayQueueSourceChanged = errors.New("video queue source changed during authorization")
 )
 
 type VideoRelayTask struct {
@@ -79,6 +83,11 @@ type VideoRelayTask struct {
 	TrackingLease         *time.Time
 	TrackingStartedAt     time.Time
 	TrackingSourceRemoval string
+
+	// Transient admission/claim data; never part of a regular task projection.
+	QueuedPayload  []byte `json:"-"`
+	QueueUserLimit int    `json:"-"`
+	QueuePending   bool   `json:"-"`
 }
 
 const VideoRelayConfirmationWindow = 30 * time.Minute

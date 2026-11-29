@@ -375,7 +375,8 @@ class RedTestSourceTests(unittest.TestCase):
 
     def test_q6_exact_direction_mode_and_history_only(self):
         path = red_check.Q6_PATH
-        new = (self.project_root / path).read_text()
+        new = subprocess.run(["git", "-C", str(self.project_root), "show", red_check.T_FROZEN + ":" + path],
+                             check=True, capture_output=True, text=True).stdout
         intermediate = new.replace(
             "Available options include 480p at 5–30 seconds. 可尝试 480p 的 5–30 秒。本次未提交、未扣费。",
             "No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。")
@@ -420,7 +421,8 @@ class RedTestSourceTests(unittest.TestCase):
     def test_q6_parallel_join_keeps_selected_path_and_excludes_new_api(self):
         _, dev, removed, restored, excluded, _ = self.parallel_parents()
         path = red_check.Q6_PATH
-        new = (self.project_root / path).read_text()
+        new = subprocess.run(["git", "-C", str(self.project_root), "show", red_check.T_FROZEN + ":" + path],
+                             check=True, capture_output=True, text=True).stdout
         intermediate = new.replace(
             "Available options include 480p at 5–30 seconds. 可尝试 480p 的 5–30 秒。本次未提交、未扣费。",
             "No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。")
@@ -447,6 +449,60 @@ class RedTestSourceTests(unittest.TestCase):
                 unrelated = self.commit("different history")
                 with mock.patch.object(red_check, "Q6_FROZEN", unrelated), self.assertRaises(ValueError):
                     self.actual_changes(head)
+
+    def test_t_outer_join_preserves_inner_q6_guard_and_exact_head(self):
+        _, dev, removed, restored, excluded, _ = self.parallel_parents()
+        path = red_check.Q6_PATH
+        q6 = subprocess.run(["git", "-C", str(self.project_root), "show", red_check.T_FROZEN + ":" + path],
+                            check=True, capture_output=True, text=True).stdout
+        final = (self.project_root / path).read_text()
+        intermediate = q6.replace(
+            "Available options include 480p at 5–30 seconds. 可尝试 480p 的 5–30 秒。本次未提交、未扣费。",
+            "No available video route supports these seconds and resolution. 没有可用的视频线路支持这个秒数和分辨率，本次未扣费。")
+        old = intermediate.replace('"1440i"', '"1440p"')
+        self.write(path, old)
+        self.commit("original selected handler\n\nRED: ./internal/handler TestVideoQ6")
+        self.git("merge", "--no-ff", "-m", "inner join", dev)
+        inner = self.git("rev-parse", "HEAD")
+        self.write("phase.txt", "q6 frozen")
+        q6_frozen = self.commit("q6 frozen")
+        self.write(path, q6)
+        left = self.commit("approved Q6 and P")
+        self.git("checkout", "--detach", dev)
+        self.write("dev-phase.txt", "dev advance")
+        right = self.commit("dev advance")
+        self.git("checkout", "--detach", left)
+        self.git("merge", "--no-ff", "-m", "outer join", right)
+        outer = self.git("rev-parse", "HEAD")
+        self.write("phase.txt", "T frozen")
+        frozen = self.commit("T frozen")
+        self.write(path, final)
+        extra_test = "backend/internal/handler/new_t_test.go"
+        self.write(extra_test, "new API fixture must stay out of old code")
+        head = self.commit("T success-case changes")
+        self.assertEqual(red_check.T_NEW, red_check.file_state(head, path))
+        with mock.patch.object(red_check, "Q6_JOIN", inner), mock.patch.object(red_check, "Q6_FROZEN", q6_frozen), \
+                mock.patch.object(red_check, "T_JOIN", outer), mock.patch.object(red_check, "T_FROZEN", frozen):
+            delete_paths, restore_paths = self.actual_changes(head)
+            self.assertEqual(removed, set(delete_paths))
+            self.assertEqual(restored | {path}, set(restore_paths))
+            self.assertTrue((excluded | {extra_test}).isdisjoint(restore_paths))
+            with self.assertRaises(ValueError):
+                red_check.require_same_joined_test_paths(inner, head, {path})
+            with self.assertRaises(ValueError):
+                red_check.require_same_joined_test_paths(outer, head, {path, extra_test})
+            with mock.patch.object(red_check, "T_FROZEN", left), self.assertRaises(ValueError):
+                self.actual_changes(head)
+            self.write(path, final + "\n")
+            with self.assertRaises(ValueError):
+                self.actual_changes(self.commit("wrong blob"))
+            self.write(path, final)
+            (self.repo / path).chmod(0o755)
+            with self.assertRaises(ValueError):
+                self.actual_changes(self.commit("wrong mode"))
+            (self.repo / path).unlink()
+            with self.assertRaises(ValueError):
+                self.actual_changes(self.commit("deleted path"))
 
     def test_parallel_join_cannot_modify_selected_path_in_merge_itself(self):
         _, dev, _, _, _, _ = self.parallel_parents()

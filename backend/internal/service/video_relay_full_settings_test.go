@@ -367,15 +367,12 @@ func TestVideoRelayPricePrescreenTriesPricedDefaultBeforeSlot(t *testing.T) {
 					key := &APIKey{ID: 1, UserID: 1, Group: group, GroupID: &group.ID}
 					_, task, release, failure := svc.selectRoute(context.Background(), key, VideoRelayRequest{Model: "public"})
 					defer releaseVideoRelaySlot(release)
-					require.NotContains(t, acquired, int64(1), "known missing price must never take a slot")
+					require.Empty(t, acquired, "intake binding never consumes an account slot")
 					switch scenario {
 					case "all_missing":
 						require.NotNil(t, failure)
 						require.Equal(t, http.StatusBadRequest, failure.Status)
 						require.Empty(t, acquired)
-					case "busy":
-						require.NotNil(t, failure)
-						require.Equal(t, http.StatusServiceUnavailable, failure.Status)
 					default:
 						require.Nil(t, failure)
 						require.Equal(t, int64(2), task.AccountID)
@@ -446,17 +443,17 @@ func TestVideoRelayFreshSelectedAccountUsesFullCostNotCandidateProjection(t *tes
 			require.Equal(t, 2.5, task.HoldAmount)
 			require.NotNil(t, task.UpstreamCost)
 			require.Equal(t, 0.8, *task.UpstreamCost)
+			require.Empty(t, submitted, "admission does not send any upstream body")
+			require.Nil(t, task.SentAt)
+			require.Equal(t, 0.8, *store.task.UpstreamCost)
+			require.Equal(t, 2.5, store.task.HoldAmount)
+			require.Empty(t, acquired)
+			require.Empty(t, released)
+			// Confirm the actual sender uses the very same frozen mapping.
+			runVideoRelayUnitSender(t, svc, store, &second, group, key, task, nil)
 			require.Equal(t, "actual-15", submitted["model"])
 			require.Equal(t, "15", submitted["seconds"])
 			require.Equal(t, "1440p", submitted["resolution"])
-			require.Equal(t, 0.8, *store.task.UpstreamCost)
-			require.Equal(t, 2.5, store.task.HoldAmount)
-			if advanced == "true" {
-				require.Contains(t, acquired, int64(1), "stale priced candidate may acquire before true fresh SQL check")
-				require.Contains(t, released, int64(1), "changed price must release acquired slot")
-			} else {
-				require.NotContains(t, acquired, int64(1), "legacy rechecks before slot")
-			}
 		})
 	}
 }

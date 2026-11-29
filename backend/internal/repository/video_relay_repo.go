@@ -20,6 +20,11 @@ const videoRelayColumns = `task_id, user_id, api_key_id, group_id, account_id,
 
 const videoRelayTrustedTaskIDSQL = `(upstream_task_id COLLATE "C" ~ '^[A-Za-z0-9_.-]{1,128}$' AND upstream_task_id ~ '[^.]')`
 
+const videoRelayUnresolvedSendSQL = `sent_at IS NOT NULL AND NOT ` + videoRelayTrustedTaskIDSQL + `
+	AND failure_reason <> 'not_sent'`
+const videoRelayActualGateSQL = videoRelayUnresolvedSendSQL + `
+	AND NOT (status='failed' AND billing_state='refunded' AND failure_reason='upstream_rejected')`
+
 const videoRelayLookupInterval = 15 * time.Second
 
 type videoRelayRepository struct {
@@ -56,6 +61,27 @@ func (r *videoRelayRepository) Reserve(ctx context.Context, task *service.VideoR
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if task.QueuedPayload != nil {
+		if len(task.QueuedPayload) == 0 || len(task.QueuedPayload) > 65536 {
+			return errors.New("invalid queued video payload size")
+		}
+		if err := lockVideoRelaySiteCredential(ctx, tx, task); err != nil {
+			return err
+		}
+		var total, personal int
+		var blocked bool
+		err := tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE user_id=$3),
+			EXISTS (SELECT 1 FROM video_relay_tasks WHERE upstream_site_fingerprint=$1
+			AND upstream_credential_fingerprint=$2 AND billing_state<>'held' AND `+videoRelayActualGateSQL+`)
+			FROM video_relay_tasks WHERE upstream_site_fingerprint=$1 AND upstream_credential_fingerprint=$2 AND queued_payload IS NOT NULL`,
+			task.SiteFingerprint, task.CredentialFingerprint, task.UserID).Scan(&total, &personal, &blocked)
+		if err != nil {
+			return err
+		}
+		if total >= 100 || task.QueueUserLimit > 0 && personal >= task.QueueUserLimit || blocked {
+			return service.ErrVideoRelayQueueUnavailable
+		}
+	}
 	if _, err := reserveUsageBillingBatchImageBalance(ctx, tx, videoRelayAmount(task)); err != nil {
 		return err
 	}
@@ -66,23 +92,42 @@ func (r *videoRelayRepository) Reserve(ctx context.Context, task *service.VideoR
 			return err
 		}
 	}
+	var payload any
+	if task.QueuedPayload != nil {
+		payload = task.QueuedPayload
+	}
 	created, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		INSERT INTO video_relay_tasks (
 			task_id, user_id, api_key_id, group_id, account_id, model, upstream_model, seconds, resolution,
 			total_cost, hold_amount, rate_multiplier, upstream_site_fingerprint,
-			upstream_credential_fingerprint, upstream_route_fingerprint, upstream_cost
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+			upstream_credential_fingerprint, upstream_route_fingerprint, upstream_cost, queued_payload, created_at, next_check_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
+			CASE WHEN $17::bytea IS NULL THEN now() ELSE clock_timestamp() END,
+			CASE WHEN $17::bytea IS NULL THEN now() ELSE NULL END)
 		RETURNING `+videoRelayColumns, task.TaskID, task.UserID, task.APIKeyID, task.GroupID, task.AccountID,
 		task.Model, task.UpstreamModel, task.Seconds, task.Resolution, task.TotalCost,
-		task.HoldAmount, task.RateMultiplier, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, task.UpstreamCost))
+		task.HoldAmount, task.RateMultiplier, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, task.UpstreamCost, payload))
 	if err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
+		if task.QueuedPayload != nil && !videoRelayCommitRolledBack(err) {
+			return fmt.Errorf("%w: %v", service.ErrVideoRelayReserveUncertain, err)
+		}
 		return err
 	}
 	*task = *created
 	return nil
+}
+
+// A server-reported integrity/transaction rollback error proves that COMMIT
+// did not succeed. Transport errors and generic cancellation do not.
+func videoRelayCommitRolledBack(err error) bool {
+	if errors.Is(err, sql.ErrTxDone) {
+		return true
+	}
+	var pgErr *pq.Error
+	return errors.As(err, &pgErr) && (pgErr.Code.Class() == "23" || pgErr.Code.Class() == "40" && pgErr.Code != "40003")
 }
 
 func videoRelayAmount(task *service.VideoRelayTask) *service.BatchImageBalanceHoldCommand {
@@ -223,7 +268,7 @@ func (r *videoRelayRepository) AcquireSend(ctx context.Context, task *service.Vi
 	}
 	sent, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		UPDATE video_relay_tasks SET sent_at=clock_timestamp(), updated_at=clock_timestamp()
-		WHERE task_id=$1 AND status='submitting' AND billing_state='held' AND sent_at IS NULL
+		WHERE task_id=$1 AND status='submitting' AND billing_state='held' AND sent_at IS NULL AND queued_payload IS NULL
 		  AND upstream_site_fingerprint=$2 AND upstream_credential_fingerprint=$3 AND upstream_route_fingerprint=$4
 		RETURNING `+videoRelayColumns, task.TaskID, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
@@ -239,15 +284,14 @@ func (r *videoRelayRepository) AcquireSend(ctx context.Context, task *service.Vi
 }
 
 func hasOtherVideoRelayUnresolvedSend(ctx context.Context, tx *sql.Tx, task *service.VideoRelayTask, includeRejections bool) (bool, error) {
+	predicate := videoRelayActualGateSQL
+	if includeRejections {
+		predicate = videoRelayUnresolvedSendSQL
+	}
 	var blocked bool
-	err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM video_relay_tasks
-			WHERE upstream_site_fingerprint=$1 AND upstream_credential_fingerprint=$2 AND task_id<>$3
-			  AND sent_at IS NOT NULL AND NOT `+videoRelayTrustedTaskIDSQL+`
-			  AND failure_reason <> 'not_sent'
-			  AND ($4 OR NOT (status='failed' AND billing_state='refunded' AND failure_reason='upstream_rejected'))
-		)`, task.SiteFingerprint, task.CredentialFingerprint, task.TaskID, includeRejections).Scan(&blocked)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM video_relay_tasks
+		WHERE upstream_site_fingerprint=$1 AND upstream_credential_fingerprint=$2 AND task_id<>$3
+		AND `+predicate+`)`, task.SiteFingerprint, task.CredentialFingerprint, task.TaskID).Scan(&blocked)
 	return blocked, err
 }
 
@@ -282,6 +326,10 @@ func (r *videoRelayRepository) RecordSubmission(ctx context.Context, sent *servi
 		(upstreamTaskID == "" || upstreamTaskID == current.UpstreamTaskID) {
 		return current, nil
 	}
+	var initialSchedule *time.Time
+	if sent.SentAt != nil && sent.NextCheckAt != nil && sent.NextCheckAt.Equal(sent.SentAt.Add(service.VideoRelaySendGrace)) {
+		initialSchedule = sent.NextCheckAt
+	}
 	updated, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		UPDATE video_relay_tasks
 		SET upstream_request_id=COALESCE(NULLIF($2, ''), upstream_request_id),
@@ -292,8 +340,9 @@ func (r *videoRelayRepository) RecordSubmission(ctx context.Context, sent *servi
 		        WHEN status IN ('submitting','unconfirmed') AND $3<>'' THEN 'queued'
 		        ELSE status
 		    END,
+		    next_check_at=CASE WHEN $3<>'' AND $4::timestamptz IS NOT NULL AND next_check_at=$4 THEN clock_timestamp() ELSE next_check_at END,
 		    updated_at=clock_timestamp()
-		WHERE task_id=$1 RETURNING `+videoRelayColumns, current.TaskID, requestID, upstreamTaskID))
+		WHERE task_id=$1 RETURNING `+videoRelayColumns, current.TaskID, requestID, upstreamTaskID, initialSchedule))
 	if err != nil {
 		return current, err
 	}
@@ -338,7 +387,7 @@ func (r *videoRelayRepository) claimVideoRelayLookup(ctx context.Context, expect
 			}
 		}
 	} else {
-		if !task.CanLookupSubmission() {
+		if !task.CanLookupSubmission() || now.Before(task.SentAt.Add(service.VideoRelaySendGrace)) {
 			return task, false, nil
 		}
 		cutoff := task.SentAt.Add(service.VideoRelayConfirmationWindow)
@@ -499,7 +548,10 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 		updated, err := recordVideoRelayLateRefundEvidence(ctx, tx, current, task, change)
 		return updated, nil, err
 	}
-	if !canSettleVideoRelay(current, task, change, now) {
+	queueSettlement := current.QueuePending && task.TrackingLease != nil && len(task.QueuedPayload) != 0 &&
+		current.SentAt == nil && current.UpstreamTaskID == "" && current.UpstreamRequestID == "" &&
+		!change.Completed && change.FailureReason == service.VideoRelayNotSent
+	if current.QueuePending && !queueSettlement || !queueSettlement && !canSettleVideoRelay(current, task, change, now) {
 		return current, nil, nil
 	}
 	sources, deleted, err := lockVideoRelayBillingSources(ctx, tx, current, change.Completed && change.BuildBilling != nil)
@@ -512,7 +564,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 		return current, nil, nil
 	}
 	if deleted != "" {
-		explicit := change.FailureReason == service.VideoRelayNotSent || change.FailureReason == service.VideoRelayUpstreamRejected
+		explicit := !queueSettlement && (change.FailureReason == service.VideoRelayNotSent || change.FailureReason == service.VideoRelayUpstreamRejected)
 		if !explicit && current.SentAt != nil && !service.ValidVideoRelayUpstreamTaskID(current.UpstreamTaskID) &&
 			now.Before(current.SentAt.Add(service.VideoRelaySendGrace)) {
 			return current, nil, nil
@@ -553,7 +605,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 	finished, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		WITH settled AS MATERIALIZED (SELECT clock_timestamp() AS at)
 		UPDATE video_relay_tasks
-		SET status=$2, billing_state=$3, progress=$4, failure_reason=$5, error_message=$6,
+		SET status=$2, billing_state=$3, progress=$4, failure_reason=$5, error_message=$6, queued_payload=NULL,
 			settled_at=(SELECT at FROM settled), updated_at=(SELECT at FROM settled),
 			next_check_at=CASE
 				WHEN $7::timestamptz IS NULL THEN next_check_at

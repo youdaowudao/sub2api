@@ -1,0 +1,49 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+var (
+	ErrVideoRelayQueuePermission = errors.New("video queue permission or route changed")
+	ErrVideoRelayQueueBusy       = errors.New("video queue source temporarily unavailable")
+	ErrVideoRelayQueueUserBusy   = errors.New("video queue user concurrency busy")
+)
+
+// Queue operations are separate from the original tracking repository. A claim
+// owns a bounded lease, not authority to send or settle a different order.
+type VideoRelayQueueRepository interface {
+	ClaimQueue(context.Context) (*VideoRelayTask, error)
+	FinishQueue(context.Context, *VideoRelayTask, time.Duration, bool) error
+	AcquireQueueSend(context.Context, *VideoRelayTask, func(*VideoRelayQueueSources) error) (*VideoRelayTask, error)
+}
+
+type VideoRelayQueueSources struct {
+	Now          time.Time
+	User         *User
+	Key          *APIKey
+	Group        *Group
+	Account      *Account
+	Parent       *Account
+	Channel      *Channel
+	AllowedGroup bool
+	BoundAccount bool
+}
+
+const (
+	videoRelayQueueTimeoutMessage    = "The video was not sent before the queue timeout. The frozen amount was returned. 视频排队超时，未发出，冻结金额已退回。"
+	videoRelayQueuePermissionMessage = "Video submission permission or route configuration changed before sending. The frozen amount was returned. 发送前权限或线路配置已变化，视频未发出，冻结金额已退回。"
+	videoRelayQueueUserBusyMessage   = "Your concurrency limit was busy when the video was ready to send. The video was not sent and the frozen amount was returned. 轮到发送时您的并发额度已满，视频未发出，冻结金额已退回，请稍后重试。"
+)
+
+func VideoRelayTaskFailureMessage(task *VideoRelayTask) string {
+	if task.BillingState == VideoRelayRefunded && task.FailureReason == VideoRelayNotSent && task.SentAt == nil && task.UpstreamTaskID == "" && task.UpstreamRequestID == "" {
+		switch task.ErrorMessage {
+		case videoRelayQueueTimeoutMessage, videoRelayQueuePermissionMessage, videoRelayQueueUserBusyMessage:
+			return task.ErrorMessage
+		}
+	}
+	return VideoRelayFailureMessage(task.FailureReason)
+}

@@ -45,6 +45,12 @@ func requestForwardedIPSettings(c *gin.Context) (forwardedIPSettings, bool) {
 	return settings, ok
 }
 
+// ForwardedIPRequestSnapshot is the policy already used by security IP resolution.
+func ForwardedIPRequestSnapshot(c *gin.Context) (bool, []string, bool) {
+	settings, ok := requestForwardedIPSettings(c)
+	return settings.trustForwarded, settings.headers, ok
+}
+
 func requestUsesLegacyForwardedIPTrust(c *gin.Context) bool {
 	settings, ok := requestForwardedIPSettings(c)
 	return !ok || settings.trustForwarded

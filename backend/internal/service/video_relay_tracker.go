@@ -67,6 +67,14 @@ func (t *VideoRelayTracker) Start() {
 	t.done = make(chan struct{})
 	go func() {
 		defer close(t.done)
+		var senders sync.WaitGroup
+		if queue, ok := t.relay.repo.(VideoRelayQueueRepository); ok {
+			for range 2 {
+				senders.Add(1)
+				go func() { defer senders.Done(); t.runQueueWorker(ctx, queue) }()
+			}
+		}
+		defer senders.Wait()
 		for ctx.Err() == nil {
 			timer := time.NewTimer(t.runRound(ctx))
 			select {
@@ -311,6 +319,9 @@ func (t *VideoRelayTracker) trackUnknown(work, upstream, cleanup context.Context
 				return
 			}
 			if ValidVideoRelayUpstreamTaskID(updated.UpstreamTaskID) || updated.BillingState != ticket.BillingState {
+				if ValidVideoRelayUpstreamTaskID(updated.UpstreamTaskID) {
+					t.relay.wakeQueue()
+				}
 				t.finish(work, claim, VideoRelayTrackingFinish{})
 				return
 			}

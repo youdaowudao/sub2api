@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -74,6 +75,12 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 		gateway.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	prepared, failure := service.PrepareVideoRelayAdmission(c.Request.Context(), key, input, subject.Concurrency, nil)
+	if failure != nil {
+		h.writeError(c, failure)
+		return
+	}
+	c.Request = c.Request.WithContext(prepared)
 	decision := gateway.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIImages, input.Model, input.ModerationBody())
 	if decision != nil && !decision.AllowNextStage {
 		gateway.openAISecurityAuditError(c, decision)
@@ -84,16 +91,28 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if imageRelease != nil {
-		defer imageRelease()
+	var imageOnce sync.Once
+	releaseImage := func() {
+		imageOnce.Do(func() {
+			if imageRelease != nil {
+				imageRelease()
+			}
+		})
 	}
+	defer releaseImage()
 	userRelease, ok := gateway.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, false, &streamStarted, reqLog)
 	if !ok {
 		return
 	}
-	if userRelease != nil {
-		defer userRelease()
+	var userOnce sync.Once
+	releaseUser := func() {
+		userOnce.Do(func() {
+			if userRelease != nil {
+				userRelease()
+			}
+		})
 	}
+	defer releaseUser()
 	ctx := c.Request.Context()
 	if err := gateway.billingCacheService.CheckBillingEligibility(ctx, key.User, key, key.Group, nil, service.QuotaPlatform(ctx, key)); err != nil {
 		status, code, message, retryAfter := billingErrorDetails(err)
@@ -103,6 +122,7 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 		gateway.errorResponse(c, status, code, message)
 		return
 	}
+	c.Request = c.Request.WithContext(service.WithVideoRelayAdmissionRelease(ctx, func() { releaseImage(); releaseUser() }))
 	task, failure := h.relay.Submit(c, key, input)
 	if failure != nil {
 		h.writeError(c, failure)
@@ -183,7 +203,7 @@ func writeVideoRelayTask(c *gin.Context, task *service.VideoRelayTask) {
 		status = service.VideoRelayStatusCompleted
 	case service.VideoRelayRefunded:
 		status = service.VideoRelayStatusFailed
-		message = &failure{Code: "video_generation_failed", Message: service.VideoRelayFailureMessage(task.FailureReason)}
+		message = &failure{Code: "video_generation_failed", Message: service.VideoRelayTaskFailureMessage(task)}
 	default:
 		if status != service.VideoRelayStatusInProgress {
 			status = service.VideoRelayStatusQueued

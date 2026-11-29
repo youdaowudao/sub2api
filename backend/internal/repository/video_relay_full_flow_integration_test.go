@@ -82,6 +82,13 @@ func TestVideoRelayRulesFullSubmitAndCostSnapshot(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &output))
 	task.TaskID = output.ID
+	require.Zero(t, posts.Load())
+	// A pure price-card removal while waiting must not revoke the fixed
+	// accepted model/seconds or recalculate its already frozen amount.
+	originalPricing := group.ModelPricing
+	group.ModelPricing = nil
+	require.NoError(t, groups.Update(ctx, group))
+	router.sendAccepted(t, response)
 	require.Equal(t, "fixture-10s", submitted["model"])
 	require.Equal(t, "1440p", submitted["resolution"])
 	require.Equal(t, "10", submitted["seconds"])
@@ -93,6 +100,7 @@ func TestVideoRelayRulesFullSubmitAndCostSnapshot(t *testing.T) {
 	assertVideoRelayFunds(t, integrationDB, task, 12.8, 7.2, 0)
 	// Both sides of the configuration change before completion. The accepted
 	// task still carries the original frozen sale and estimated cost.
+	group.ModelPricing = originalPricing
 	group.ModelPricing[0].VideoRules = nil
 	newPrice := 0.1
 	group.ModelPricing[0].PerRequestPrice = &newPrice
