@@ -76,6 +76,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/dashboard/__tests__/AdminDashboardGroupCacheRate.spec.ts \
 	src/components/charts/__tests__/TokenUsageTrend.spec.ts \
 	src/views/user/__tests__/UsageView.spec.ts \
+	src/views/user/__tests__/MyVideosView.spec.ts \
 	src/components/charts/__tests__/GroupDistributionChart.spec.ts \
 	src/views/admin/__tests__/GroupsView.columnSettings.spec.ts \
 	src/features/channel-monitor-v2/__tests__/RelayPulseMatrix.spec.ts \

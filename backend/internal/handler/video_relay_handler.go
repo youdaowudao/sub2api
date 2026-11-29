@@ -155,6 +155,10 @@ func (h *VideoRelayHandler) Download(c *gin.Context) {
 		h.writeError(c, failure)
 		return
 	}
+	writeVideoRelayDownload(c, download)
+}
+
+func writeVideoRelayDownload(c *gin.Context, download *service.VideoRelayDownload) {
 	defer download.Close()
 	c.Header("Content-Type", "video/mp4")
 	c.Header("Accept-Ranges", "bytes")
@@ -190,7 +194,7 @@ func (h *VideoRelayHandler) writeError(c *gin.Context, failure *service.VideoRel
 	h.gateway.errorResponse(c, status, code, failure.Message)
 }
 
-func writeVideoRelayTask(c *gin.Context, task *service.VideoRelayTask) {
+func videoRelayTaskObject(task *service.VideoRelayTask) gin.H {
 	type failure struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -213,9 +217,13 @@ func writeVideoRelayTask(c *gin.Context, task *service.VideoRelayTask) {
 		at := task.SettledAt.Unix()
 		completedAt = &at
 	}
-	c.JSON(http.StatusOK, gin.H{
+	return gin.H{
 		"id": task.TaskID, "object": "video", "model": task.Model, "status": status,
 		"progress": task.Progress, "created_at": task.CreatedAt.Unix(), "completed_at": completedAt,
 		"seconds": strconv.Itoa(task.Seconds), "resolution": task.Resolution, "error": message,
-	})
+	}
+}
+
+func writeVideoRelayTask(c *gin.Context, task *service.VideoRelayTask) {
+	c.JSON(http.StatusOK, videoRelayTaskObject(task))
 }

@@ -154,6 +154,27 @@ func (s *VideoRelayService) Download(c *gin.Context, key *APIKey, id string, ran
 	if err != nil {
 		return nil, err
 	}
+	return s.downloadOwned(ctx, c, task, ranges, false)
+}
+
+// DownloadByUser is the logged-in owner's download, independent of whether
+// their original customer key still exists. Only the verified task supplies
+// the original request scope for the existing upstream header variables.
+func (s *VideoRelayService) DownloadByUser(c *gin.Context, userID int64, id string, ranges []string) (*VideoRelayDownload, *VideoRelayError) {
+	ctx := c.Request.Context()
+	task, err := s.GetOwnedByUser(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	ctx = WithHeaderOverrideRequestScope(ctx, task.UserID, task.APIKeyID, &task.GroupID)
+	// Keep the actual request context (including JWT/session identity) and
+	// attach only the original task's header-variable scope. Ops reporting
+	// reads the same scope from c.Request.Context().
+	c.Request = c.Request.WithContext(ctx)
+	return s.downloadOwned(ctx, c, task, ranges, true)
+}
+
+func (s *VideoRelayService) downloadOwned(ctx context.Context, c *gin.Context, task *VideoRelayTask, ranges []string, web bool) (*VideoRelayDownload, *VideoRelayError) {
 	if !task.CanDownload() {
 		return nil, &VideoRelayError{Status: http.StatusConflict, Code: "invalid_request_error", Message: "The video is not available for download. Check the task status first. 视频还不能下载，请先查询任务状态。"}
 	}
@@ -188,7 +209,9 @@ func (s *VideoRelayService) Download(c *gin.Context, key *APIKey, id string, ran
 	if roundTripErr != nil {
 		releaseVideoRelaySlot(release)
 		_ = s.gateway.handleOpenAIUpstreamTransportError(ctx, c, route.account, roundTripErr, false)
-		unavailable.UpstreamStatus = http.StatusBadGateway
+		if !web {
+			unavailable.UpstreamStatus = http.StatusBadGateway
+		}
 		return nil, unavailable
 	}
 	var once sync.Once
@@ -248,6 +271,9 @@ func (s *VideoRelayService) Download(c *gin.Context, key *APIKey, id string, ran
 	}
 	// Rules can use the prefix from this same read, even if the body was
 	// truncated or larger than the limit for account-state handling.
+	if web {
+		return nil, unavailable
+	}
 	ruleBody := body[:min(len(body), maxBodyMatchLen)]
 	return nil, videoRelayUpstreamError(c, route.account, resp.StatusCode, ruleBody, videoRelayDownloadMessage)
 }

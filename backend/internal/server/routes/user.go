@@ -29,6 +29,8 @@ func RegisterUserRoutes(
 		user := authenticated.Group("/user")
 		{
 			user.GET("/profile", h.User.GetProfile)
+			user.GET("/video-tasks", h.VideoRelay.ListForUser)
+			user.GET("/video-tasks/:request_id/content", h.VideoRelay.DownloadForUser)
 			if h.MCPOAuth != nil {
 				user.GET("/mcp/config", h.MCPOAuth.ConnectionConfig)
 				user.GET("/mcp/grants", h.MCPOAuth.ListGrants)

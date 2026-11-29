@@ -128,6 +128,14 @@ func RegisterGatewayRoutes(
 			},
 		})
 	}
+	videoListHandler := func(c *gin.Context) {
+		if key, _ := middleware.GetAPIKeyFromContext(c); service.IsOpenAIVideoRelayRoute(key, c.Request.Method, c.FullPath()) {
+			h.VideoRelay.List(c)
+			return
+		}
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Videos API is not supported for this platform"}})
+	}
 	videoStatusHandler := func(c *gin.Context) {
 		if key, _ := middleware.GetAPIKeyFromContext(c); service.IsOpenAIVideoRelayRoute(key, c.Request.Method, c.FullPath()) {
 			h.VideoRelay.Lookup(c)
@@ -300,6 +308,7 @@ func RegisterGatewayRoutes(
 		// OpenAI-compatible clients may create through /videos; xAI receives the
 		// canonical /videos/generations route inside the Grok media forwarder.
 		gateway.POST("/videos", videoGenerationHandler)
+		gateway.GET("/videos", videoListHandler)
 		gateway.POST("/videos/generations", videoGenerationHandler)
 		gateway.POST("/videos/edits", videoEditHandler)
 		gateway.POST("/videos/extensions", videoExtensionHandler)
@@ -457,6 +466,7 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/images/edits/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodGet, "/images/tasks/:task_id", bodyLimit, h.AsyncImage.Get)
 	rootRoute(http.MethodPost, "/videos", bodyLimit, videoGenerationHandler)
+	rootRoute(http.MethodGet, "/videos", bodyLimit, videoListHandler)
 	rootRoute(http.MethodPost, "/videos/generations", bodyLimit, videoGenerationHandler)
 	rootRoute(http.MethodPost, "/videos/edits", bodyLimit, videoEditHandler)
 	rootRoute(http.MethodPost, "/videos/extensions", bodyLimit, videoExtensionHandler)

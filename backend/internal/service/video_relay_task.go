@@ -127,7 +127,7 @@ func IsOpenAIVideoRelayRoute(key *APIKey, method, template string) bool {
 	}
 	switch template {
 	case "/v1/videos", "/videos":
-		return method == http.MethodPost
+		return method == http.MethodPost || method == http.MethodGet
 	case "/v1/videos/:request_id", "/videos/:request_id", "/v1/videos/:request_id/content", "/videos/:request_id/content":
 		return method == http.MethodGet
 	default:

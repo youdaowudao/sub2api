@@ -1,4 +1,4 @@
-// Remote CI only. Exercise the actual built admin routes against an isolated
+// Remote CI only. Exercise the actual built admin and user routes against an isolated
 // fixture API, never a deployed service. The CSS viewport is adjusted at
 // both 100% and 125% desktop zoom (CSS width = physical width / zoom).
 import { spawn } from 'node:child_process'
@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'backend/internal/web/dist')
 const user = { id: 1, email: 'admin@example.invalid', username: 'Fixture administrator', role: 'admin', balance: 100, concurrency: 2, status: 'active', run_mode: 'standard' }
+let fixtureUser = user
+let fixtureSession = 'fixture-session'
 const settings = { site_name: 'Video validation', registration_enabled: false, backend_mode_enabled: false, custom_menu_items: [], guide_enabled: false }
 const time = '2026-11-29T00:00:00Z'
 const rule = (price, unit = 'per_item') => ({ resolution: '1440p', min_seconds: 5, max_seconds: 15, unit, price, has_reference_video: false })
@@ -33,6 +35,38 @@ const positiveEvidence={checked_at:time,quota:maximumQuota,quota_per_unit:'1',am
 const zeroEvidence={checked_at:time,quota:'0'}
 let taskListCalls=0,positiveChecks=0,zeroChecks=0
 
+// Actual web-list contract, with maximum-length valid task IDs and Key names
+// and NUMERIC(20,8) amounts. Twenty rows fill the first page; the extra row
+// exercises a real cursor round trip rather than a client-only page swap.
+const snapshotTime = Date.parse(time)/1000
+const longKeyName = 'LongHistoricalKey'.padEnd(100,'K')
+const historicKeyID = '9223372036854775807'
+const stages = ['local_queued','local_timeout','not_sent_processing','confirming','accepted','generating','completed','refunded']
+const videoRows = Array.from({length:21},(_,index)=>{
+  const stage = stages[index] ?? 'completed'
+  const billing = stage==='completed'?'charged':stage==='refunded'?'refunded':'held'
+  const created = snapshotTime-(index===0?60:600+index*60)
+  return {
+    id:'video_'+(999-index).toString(16).padStart(32,'a'),object:'video',model:'video-public',
+    status:billing==='charged'?'completed':billing==='refunded'?'failed':stage==='generating'?'in_progress':'queued',
+    progress:billing==='charged'?100:stage==='generating'?42:0,created_at:created,
+    completed_at:billing==='held'?null:created+37,seconds:'5',resolution:'1440p',
+    error:billing==='refunded'?{code:'video_generation_failed',message:'The video was not sent before the queue timeout. The frozen amount was returned. 视频排队超时，未发出，冻结金额已退回。'}:null,
+    api_key_id:index===0?historicKeyID:index===2?'9007199254740997':'71',
+    api_key_name:index===0?longKeyName:index===2?'':'Fixture video Key',
+    api_key_deleted:index===0||index===2,billing_state:billing,
+    amount:index===0?'999999999999.99999999':[3,7,8].includes(index)?'0.00000000':'0.70000000',
+    display_stage:stage,queue_position:stage==='local_queued'?7:null,can_download:billing==='charged'
+  }
+})
+const videoListCalls=[],videoDownloadCalls=[],fixtureKeyCalls=[],fixtureMeCalls=[]
+let fixtureMeGate
+// Synthetic binary response only; playable media validation belongs to the
+// backend's isolated integration fixture. Chrome must save these exact bytes.
+const videoBytes=Buffer.from('00000018667479706d703432000000006d70343269736f6d','hex')
+const geminiGroup={...group,id:31,name:'Fixture Gemini group',platform:'gemini',allow_batch_image_generation:true}
+const geminiKey={id:81,key:'fixture-only-placeholder',name:'Fixture Gemini Key',group_id:geminiGroup.id,group:geminiGroup,status:'active',ip_whitelist:[],ip_blacklist:[],last_used_at:null,last_used_ip:null,quota:0,quota_used:0,expires_at:null,created_at:time,updated_at:time,current_concurrency:0,rate_limit_5h:0,rate_limit_1d:0,rate_limit_7d:0,usage_5h:0,usage_1d:0,usage_7d:0}
+
 const taskExpected=tasks.map(row=>({id:row.task_id,cost:row.upstream_cost==null?'—':'$'+row.upstream_cost.toFixed(8),profit:row.profit==null?'—':'$'+row.profit.toFixed(8)}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
 const changes = []
@@ -53,7 +87,37 @@ const server = createServer(async(req,res)=>{
         const input=JSON.parse(raw);changes.push({kind:'group',input})
         group={...group,...input};data={...group,video_price_warnings:[warning]}
       }else if(path==='/api/v1/settings/public')data=settings
-      else if(path==='/api/v1/auth/me')data=user
+      else if(path==='/api/v1/auth/me'){
+        if(fixtureUser.role==='user')assert(req.headers.authorization==='Bearer '+fixtureSession,'unexpected ordinary fixture auth/me request')
+        fixtureMeCalls.push(fixtureUser.id)
+        if(fixtureMeGate)await fixtureMeGate
+        data=fixtureUser
+      }
+      else if(path==='/api/v1/user/video-tasks'&&req.method==='GET'){
+        assert(req.headers.authorization==='Bearer '+fixtureSession&&req.headers['x-user-ui-request']==='1','unexpected web video list headers')
+        const filters=Object.fromEntries(requestURL.searchParams)
+        videoListCalls.push(filters)
+        assert(filters.limit==='20'&&['active','all'].includes(filters.view),'unexpected video list filters')
+        const scoped=videoRows.filter(row=>!filters.api_key_id||row.api_key_id===filters.api_key_id)
+        const anchor=filters.after?scoped.find(row=>row.id===filters.after):null
+        assert(!filters.after||anchor,'unexpected cursor')
+        const candidates=scoped.filter(row=>(filters.view==='all'||row.billing_state==='held')&&(!filters.task_id||row.id===filters.task_id)&&(!anchor||row.created_at<anchor.created_at))
+        const items=candidates.slice(0,20)
+        data={items,has_more:candidates.length>20,next_after:candidates.length>20?items.at(-1).id:null,server_time:snapshotTime}
+      }else if(path.startsWith('/api/v1/user/video-tasks/')&&path.endsWith('/content')&&req.method==='GET'){
+        const id=path.split('/')[5]
+        assert(req.headers.authorization==='Bearer '+fixtureSession&&req.headers['x-user-ui-request']==='1'&&!req.headers.range,'unexpected web download headers')
+        assert(videoRows.some(row=>row.id===id&&row.can_download),'unexpected download request')
+        videoDownloadCalls.push(id)
+        res.setHeader('content-type','video/mp4')
+        res.setHeader('content-disposition',`attachment; filename="${id}.mp4"`)
+        res.setHeader('cache-control','private,no-store')
+        res.end(videoBytes);return
+      }else if(fixtureUser.role==='user'&&path==='/api/v1/keys'){
+        fixtureKeyCalls.push({userID:fixtureUser.id,...Object.fromEntries(requestURL.searchParams)})
+        data={...page([{...geminiKey,user_id:fixtureUser.id}]),page_size:Number(requestURL.searchParams.get('page_size')||20)}
+      }else if(fixtureUser.role==='user'&&path==='/api/v1/groups/available')data=[geminiGroup]
+      else if(fixtureUser.role==='user'&&path==='/api/v1/usage/dashboard/api-keys-usage')data={stats:{}}
       else if(path==='/api/v1/admin/accounts')data=page([accountDetail()])
       else if(path==='/api/v1/admin/accounts/21')data=accountDetail()
       else if(path==='/api/v1/admin/groups/all')data=[{...group,video_pricing_comparison:quote()}]
@@ -302,6 +366,215 @@ try {
   assert(positiveChecks===4&&zeroChecks===1,'language reload must not trigger checks')
   console.log('PASS upstream charge check Chinese locale: exact quota, amount, zero, button, gross note and page overflow check')
 
+  // The old admin matrix and its Chinese checks above remain independent.
+  const videoPage='[data-testid="my-videos-page"]'
+  const videoData='[data-testid="my-videos-data"]'
+  const videoTest=name=>`${videoPage} [data-testid="${name}"]`
+  const videoRow=row=>`${videoData} [data-row-id="${row.id}"]`
+  const videoRowTest=(row,name)=>`${videoRow(row)} [data-testid="${name}"]`
+  const words={
+    en:{stage:['Queued locally','Queue timed out, refund pending','Not sent, processing','Confirming submission','Accepted, waiting to generate','Generating','Completed','Failed, refunded'],billing:{held:'Frozen',charged:'Charged',refunded:'Refunded'},deleted:' (Deleted)',missing:id=>`Original Key #${id} (deleted or unavailable)`,queue:'Local queue position: 7',elapsed:'Elapsed: ',duration:'Total elapsed: 0:00:37',progress:p=>`Progress: ${p}%`,download:'Download',retention:'Download promptly; the video may become unavailable after the provider’s retention period.'},
+    zh:{stage:['本站排队中','排队已超时，等待退款确认','未发出，正在处理','提交待确认','已受理，等待生成','生成中','已完成','已失败，已退回'],billing:{held:'冻结',charged:'实扣',refunded:'已退回'},deleted:' (已删除)',missing:id=>`原 Key #${id}（已删除或不可用）`,queue:'本站等待第 7 位',elapsed:'已用时间：',duration:'总耗时：0:00:37',progress:p=>`进度：${p}%`,download:'下载',retention:'成片暂由原线路保存，请尽快下载；过期可能无法取回。'}
+  }
+  async function waitVideoRows(rows){
+    await until(()=>evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(videoData)});return !!root&&JSON.stringify([...root.querySelectorAll('[data-row-id]')].map(row=>row.getAttribute('data-row-id')))===${JSON.stringify(JSON.stringify(rows.map(row=>row.id)))}&&!document.querySelector(${JSON.stringify(videoTest('videos-refresh'))})?.disabled})()`),'unexpected video page rows or loading state')
+  }
+  // Actual pointer events, not hidden-element .click(): scroll the target
+  // into view and require Chrome's hit test to resolve to the intended link
+  // or control. Used for paging, mobile download and ordinary user navigation.
+  async function pointerClick(selector){
+    const target=await until(()=>evaluate(`(()=>{
+      const e=document.querySelector(${JSON.stringify(selector)})
+      if(!e||e.disabled)return null
+      e.scrollIntoView({block:'center',inline:'center',behavior:'instant'})
+      const r=e.getBoundingClientRect()
+      const left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom)
+      if(right<=left||bottom<=top)return null
+      const x=(left+right)/2,y=(top+bottom)/2,hit=document.elementFromPoint(x,y)
+      return hit&&(hit===e||e.contains(hit))?{x,y}:null
+    })()`),'control not pointer-accessible: '+selector)
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...target})
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...target})
+  }
+  async function videoLayout(rows,locale,width){
+    const lang=words[locale],desktop=width>=768
+    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:lang.billing[row.billing_state]+' $'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null}))
+    return evaluate(`(()=>{
+      const root=document.querySelector(${JSON.stringify(videoPage)})
+      const data=document.querySelector(${JSON.stringify(videoData)})
+      if(!root||!data)return {missing:true}
+      const desktop=${desktop},bounds=root.getBoundingClientRect(),failures=[]
+      const visible=e=>{if(!e)return false;const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0}
+      const outside=(e,r)=>{const b=e.getBoundingClientRect();return b.left<r.left-2||b.right>r.right+2}
+      const text=(e)=>e?.textContent.trim()??null
+      if(innerWidth!==${width}||!!data.querySelector('table')!==desktop||!!data.querySelector('[data-row-id] [data-field="amount"]')===desktop)failures.push('desktop/mobile switch')
+      if(!visible(root)||bounds.width<1||bounds.left<0||bounds.right>innerWidth+2||document.documentElement.scrollWidth>innerWidth+2)failures.push('page overflow')
+      for(const e of root.querySelectorAll('input,button,label')){
+        if(visible(e)&&(!desktop||!data.contains(e))&&outside(e,bounds))failures.push('control outside page: '+text(e))
+      }
+      for(const row of ${JSON.stringify(expected)}){
+        const card=data.querySelector('[data-row-id="'+row.id+'"]')
+        if(!card){failures.push(row.id+': missing');continue}
+        const cell=name=>card.querySelector('[data-testid="'+name+'"]')
+        for(const [name,value] of [['video-request-id',row.id],['video-stage',row.stage],['video-row-key',row.key],['video-amount',row.amount],['video-queue',row.queue],['video-failure',row.failure],['video-download',row.download]]){
+          const e=cell(name)
+          if(text(e)!==value||(value!==null&&!visible(e)))failures.push(row.id+': '+name)
+        }
+        const elapsed=text(cell('video-elapsed'))
+        if(!elapsed||(row.held?!elapsed.startsWith(row.elapsed):elapsed!==row.elapsed)||!card.textContent.includes(row.progress)||!card.textContent.includes('5s · 1440p')||!card.textContent.includes('video-public'))failures.push(row.id+': timing / progress / model')
+        if(card.textContent.includes(${JSON.stringify(lang.retention)})!==!!row.download)failures.push(row.id+': retention notice')
+        if(desktop){
+          // A desktop table may scroll inside its own wrapper, but its text
+          // and controls must not spill into adjacent table cells.
+          for(const td of card.querySelectorAll('td'))if(td.scrollWidth>td.clientWidth+2)failures.push(row.id+': desktop cell overflow')
+        }else{
+          const r=card.getBoundingClientRect()
+          if(outside(card,bounds)||card.scrollWidth>card.clientWidth+2)failures.push(row.id+': mobile card overflow')
+          for(const e of card.querySelectorAll('[data-testid],button,[data-field]'))if(visible(e)&&outside(e,r))failures.push(row.id+': mobile field overflow '+e.getAttribute('data-testid'))
+        }
+      }
+      for(const forbidden of ['provider.example.invalid','fixture-task','fixture-only-placeholder','upstream_cost','upstream_task_id'])if(root.textContent.includes(forbidden))failures.push('unrelated private fixture field rendered')
+      return {width:innerWidth,docWidth:document.documentElement.scrollWidth,rootWidth:bounds.width,failures}
+    })()`)
+  }
+  async function requireVideoLayout(rows,locale,width,label){
+    await waitVideoRows(rows)
+    const result=await videoLayout(rows,locale,width)
+    assert(!result.missing&&!result.failures.length,label+' '+JSON.stringify(result))
+  }
+  const activeVideos=videoRows.filter(row=>row.billing_state==='held')
+  const firstVideoPage=videoRows.slice(0,20)
+  const secondVideoPage=videoRows.slice(20)
+  await evaluate('localStorage.setItem("sub2api_locale","en")')
+  await navigate('/my-videos',videoPage)
+  await waitVideoRows(activeVideos)
+  assert(videoListCalls.at(-1).view==='active'&&!videoListCalls.at(-1).after,'initial video view must query current held tasks')
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(videoTest('video-download'))})&&!!document.querySelector(${JSON.stringify(videoTest('videos-updated'))})`),'active view must show snapshot time and no download')
+  await pointerClick(videoTest('videos-all'))
+  await waitVideoRows(firstVideoPage)
+  assert(videoListCalls.at(-1).view==='all'&&!videoListCalls.at(-1).after,'all-history request must start at first page')
+  let userMatrices=0
+  for(const zoom of [1,1.25])for(const physical of widths){
+    const width=Math.floor(physical/zoom)
+    await send('Emulation.setDeviceMetricsOverride',{width,height:Math.floor(1100/zoom),deviceScaleFactor:zoom,mobile:false})
+    await until(()=>evaluate(`innerWidth===${width}&&!!document.querySelector(${JSON.stringify(videoData+' table')})===${width>=768}`),'my videos responsive switch '+physical+'/'+zoom)
+    await sleep(350)
+    await requireVideoLayout(firstVideoPage,'en',width,'my videos layout '+physical+'/'+zoom)
+    console.log('PASS layout my videos',physical,zoom===1?'100%':'125%',width,width>=768?'desktop table':'mobile cards')
+    userMatrices++
+  }
+  assert(userMatrices===38,'my videos matrix '+userMatrices+'/38')
+  // Last matrix entry is 320/125%, i.e. only 256 CSS pixels. Actually
+  // operate the visible mobile controls, verify the network cursor, and
+  // download the second page's video to the isolated Chrome profile.
+  assert(await evaluate('innerWidth')===256,'smallest mobile width not reached')
+  await send('Page.setDownloadBehavior',{behavior:'allow',downloadPath:profile})
+  async function downloadVideoFile(row){
+    const before=videoDownloadCalls.length
+    await pointerClick(videoRowTest(row,'video-download'))
+    await until(()=>videoDownloadCalls.length===before+1,'download request did not reach fixture')
+    assert(videoDownloadCalls.at(-1)===row.id,'wrong video downloaded')
+    const filename=join(profile,row.id+'.mp4')
+    await until(async()=>{try{return (await readFile(filename)).equals(videoBytes)}catch{return false}},'Chrome did not save expected MP4 '+row.id)
+  }
+  async function forwardVideoPage(){
+    await pointerClick(videoTest('videos-next'))
+    await waitVideoRows(secondVideoPage)
+    assert(videoListCalls.at(-1).after===firstVideoPage.at(-1).id&&videoListCalls.at(-1).view==='all','next page did not request returned cursor')
+    assert(await evaluate(`document.querySelector(${JSON.stringify(videoTest('videos-next'))}).disabled`),'last page must not advertise a further page')
+  }
+  async function backVideoPage(){
+    await pointerClick(videoTest('videos-prev'))
+    await waitVideoRows(firstVideoPage)
+    assert(!videoListCalls.at(-1).after&&videoListCalls.at(-1).view==='all','previous page did not restore first page')
+    assert(await evaluate(`document.querySelector(${JSON.stringify(videoTest('videos-prev'))}).disabled`),'first page must not have previous page')
+  }
+  await forwardVideoPage()
+  await requireVideoLayout(secondVideoPage,'en',256,'mobile second page')
+  await downloadVideoFile(secondVideoPage[0])
+  await backVideoPage()
+  await pointerClick(videoRowTest(firstVideoPage[0],'video-row-key'))
+  await waitVideoRows([firstVideoPage[0]])
+  assert(videoListCalls.at(-1).api_key_id===historicKeyID&&!videoListCalls.at(-1).after,'historical Key click must preserve exact decimal ID and reset cursor')
+  await requireVideoLayout([firstVideoPage[0]],'en',256,'mobile historical Key filtering')
+  console.log('PASS my videos 256 CSS px: pointer-accessible history pagination, exact deleted Key filter and saved MP4 bytes')
+
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  await evaluate('localStorage.setItem("sub2api_locale","zh")')
+  await send('Page.reload')
+  await waitVideoRows(activeVideos)
+  await pointerClick(videoTest('videos-all'))
+  await requireVideoLayout(firstVideoPage,'zh',1440,'Chinese desktop video history')
+  await forwardVideoPage()
+  await requireVideoLayout(secondVideoPage,'zh',1440,'Chinese desktop second video page')
+  await backVideoPage()
+  await downloadVideoFile(firstVideoPage[6])
+  await send('Emulation.setDeviceMetricsOverride',{width:256,height:880,deviceScaleFactor:1.25,mobile:false})
+  await sleep(350)
+  await requireVideoLayout(firstVideoPage,'zh',256,'Chinese minimum-width video history')
+  assert(videoDownloadCalls.length===2,'video history must not download automatically')
+  console.log('PASS real My Videos route: all stages and exact billing in English / Chinese, valid long IDs and Key names, real cursor paging, desktop and mobile Blob downloads; matrix '+userMatrices+'/38')
+
+  // Representatives only, not a second viewport matrix. These are real
+  // SPA navigation checks in the isolated fixture, NOT server-side JWT or
+  // ownership evidence (those belong to the PostgreSQL integration tests).
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  Object.assign(settings,{backend_mode_enabled:false,payment_enabled:true,subscription_enabled:true,available_channels_enabled:true,affiliate_enabled:true})
+  const oldSimpleHidden=['/batch-image','/usage','/available-channels','/subscriptions','/purchase','/orders','/redeem','/affiliate']
+  const navLink=path=>`aside nav > .sidebar-section > a[href="${path}"]`
+  async function ordinaryNavPaths(){
+    return evaluate(`(()=>[...document.querySelectorAll('aside nav > .sidebar-section > a')].filter(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'}).map(e=>e.getAttribute('href')))()`)
+  }
+  for(const mode of ['standard','simple']){
+    await send('Page.navigate',{url:'about:blank'})
+    await until(()=>evaluate('location.href==="about:blank"'),'previous fixture document not unloaded')
+    await send('Storage.clearDataForOrigin',{origin:base,storageTypes:'all'})
+    fixtureUser={...user,id:mode==='standard'?2:3,email:`${mode}@example.invalid`,username:`Fixture ${mode} refreshed`,role:'user',run_mode:mode}
+    fixtureSession=`fixture-${mode}-session`
+    const cachedUser={...fixtureUser,username:`Fixture ${mode} bootstrap`}
+    let releaseMe
+    // Before delivering the simple-mode response, prove the identical
+    // Gemini eligibility actually makes Batch Images visible in standard
+    // mode. Then let the real auth/me refresh apply simple mode.
+    if(mode==='simple')fixtureMeGate=new Promise(resolve=>{releaseMe=resolve})
+    const script=await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token",'+JSON.stringify(fixtureSession)+');localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(cachedUser))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");}'})
+    try{
+      await navigate('/keys','[data-tour="key-name"]')
+      assert(await evaluate('location.pathname==="/keys"&&document.querySelector(\'[data-tour="key-name"]\')?.textContent.includes("Fixture Gemini Key")'),'ordinary user did not actually open Keys')
+      await until(()=>fixtureMeCalls.includes(fixtureUser.id)&&fixtureKeyCalls.some(call=>call.userID===fixtureUser.id&&call.page_size==='100'&&call.status==='active'),'ordinary user auth/me and batch-image access did not execute')
+      await until(async()=>{
+        const paths=await ordinaryNavPaths()
+        return oldSimpleHidden.every(path=>paths.includes(path))
+      },'fixture did not expose the original standard-mode entries, including eligible Batch Images')
+      releaseMe?.()
+      fixtureMeGate=undefined
+      // refreshUser applies the mode before persisting the response (without
+      // run_mode); the changed username cannot come from the bootstrap cache.
+      await until(()=>evaluate(`(()=>{const current=JSON.parse(localStorage.getItem('auth_user')||'null');return current?.id===${fixtureUser.id}&&current?.username===${JSON.stringify(fixtureUser.username)}&&current?.role==='user'&&!Object.hasOwn(current,'run_mode')})()`),'ordinary user auth/me was not applied')
+      if(mode==='simple')await until(async()=>{
+        const paths=await ordinaryNavPaths()
+        return oldSimpleHidden.every(path=>!paths.includes(path))
+      },'simple mode did not hide old standard-only links after auth/me')
+      const paths=await ordinaryNavPaths()
+      assert(paths.includes('/keys')&&paths.includes('/my-videos')&&!paths.some(path=>path.startsWith('/admin/')),'ordinary user needs a top-level My Videos link, not an admin menu')
+      assert(await rowText(navLink('/my-videos'),'My Videos'),'ordinary user navigation label is missing')
+      if(mode==='standard')assert(paths.indexOf('/batch-image')<paths.indexOf('/my-videos')&&paths.indexOf('/my-videos')<paths.indexOf('/usage')&&oldSimpleHidden.every(path=>paths.includes(path)),'standard sidebar My Videos order')
+      else assert(oldSimpleHidden.every(path=>!paths.includes(path)),'simple sidebar restored previously hidden entries')
+      await pointerClick(navLink('/my-videos'))
+      await until(()=>evaluate('location.pathname==="/my-videos"'),'ordinary user sidebar click did not navigate to My Videos')
+      await requireVideoLayout(activeVideos,'en',1440,'ordinary '+mode+' My Videos destination')
+      assert(await evaluate(`document.querySelector(${JSON.stringify(navLink('/my-videos'))})?.classList.contains('sidebar-link-active')`),'ordinary user destination link is not active')
+      if(mode==='simple'){
+        const destinationPaths=await ordinaryNavPaths()
+        assert(oldSimpleHidden.every(path=>!destinationPaths.includes(path)),'simple-mode navigation restored old hidden links')
+      }
+      console.log('PASS isolated ordinary user sidebar',mode,'actual top-level Keys -> My Videos navigation; auth/me applied; old visibility and order preserved')
+    }finally{
+      releaseMe?.()
+      fixtureMeGate=undefined
+      await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:script.identifier})
+    }
+  }
 } finally {
   ws?.close()
   chrome.kill('SIGTERM')

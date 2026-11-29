@@ -1,0 +1,113 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+func (r *videoRelayRepository) GetByUser(ctx context.Context, id string, userID int64) (*service.VideoRelayTask, error) {
+	return scanVideoRelayTask(r.db.QueryRowContext(ctx, "SELECT "+videoRelayColumns+
+		" FROM video_relay_tasks WHERE task_id=$1 AND user_id=$2", id, userID))
+}
+
+// videoRelayListSQL builds only fixed, parameterized predicates. The cursor
+// lookup uses the same owner and key scope, but deliberately not the held
+// predicate: a task settling between pages must not invalidate the cursor.
+func videoRelayListSQL(f service.VideoRelayListFilter) (string, []any) {
+	args := []any{f.UserID}
+	bind := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	scope := "t.user_id=$1"
+	if f.APIKeyID > 0 {
+		scope += " AND t.api_key_id=" + bind(f.APIKeyID)
+	}
+	where := scope
+	if f.Active {
+		where += " AND t.billing_state='held'"
+	}
+	if f.TaskID != "" {
+		where += " AND t.task_id=" + bind(f.TaskID)
+	}
+	anchor, cursorValid := "", "TRUE"
+	if f.After != "" {
+		anchor = "anchor AS MATERIALIZED (SELECT t.created_at,t.task_id FROM video_relay_tasks t WHERE " + scope + " AND t.task_id=" + bind(f.After) + "),"
+		where += " AND (t.created_at,t.task_id)<(SELECT created_at,task_id FROM anchor)"
+		cursorValid = "EXISTS (SELECT 1 FROM anchor)"
+	}
+	extra := ""
+	extraSelect := ""
+	extraJoin := ""
+	if f.Web {
+		extra = ", t.user_id,t.api_key_id,t.hold_amount,t.upstream_site_fingerprint,t.upstream_credential_fingerprint,(t.queued_payload IS NOT NULL) AS pending"
+		extraSelect = `, COALESCE(p.api_key_id,0),COALESCE(k.name,''),(k.id IS NULL OR k.deleted_at IS NOT NULL),
+			COALESCE(p.hold_amount::text,''),COALESCE(p.pending,false),
+			CASE WHEN p.pending AND p.billing_state='held' AND p.sent_at IS NULL AND p.created_at>now()-interval '10 minutes' THEN
+				(SELECT 1+count(*) FROM video_relay_tasks q WHERE q.upstream_site_fingerprint=p.upstream_site_fingerprint
+				 AND q.upstream_credential_fingerprint=p.upstream_credential_fingerprint
+				 AND q.queued_payload IS NOT NULL AND q.billing_state='held' AND q.sent_at IS NULL
+				 AND q.created_at>now()-interval '10 minutes' AND (q.created_at,q.task_id)<(p.created_at,p.task_id))
+			END`
+		extraJoin = " LEFT JOIN api_keys k ON k.id=p.api_key_id AND k.user_id=p.user_id"
+	}
+	limit := bind(f.Limit)
+	query := `WITH ` + anchor + `page AS MATERIALIZED (
+		SELECT t.task_id,t.model,t.status,t.billing_state,t.progress,t.created_at,t.settled_at,t.seconds,t.resolution,
+		t.failure_reason,t.error_message,t.sent_at,t.upstream_task_id,t.upstream_request_id` + extra + `
+		FROM video_relay_tasks t WHERE ` + where + `
+		ORDER BY t.created_at DESC,t.task_id DESC LIMIT (` + limit + `::integer+1)
+	), shown AS MATERIALIZED (
+		SELECT * FROM page ORDER BY created_at DESC,task_id DESC LIMIT ` + limit + `::integer
+	), meta AS (
+		SELECT ` + cursorValid + ` AS valid,floor(EXTRACT(EPOCH FROM now()))::bigint AS server_time,
+			EXISTS(SELECT 1 FROM page OFFSET ` + limit + `::integer) AS has_more
+	)
+	SELECT meta.valid,meta.server_time,meta.has_more,COALESCE(p.task_id,''),COALESCE(p.model,''),COALESCE(p.status,''),
+		COALESCE(p.billing_state,''),COALESCE(p.progress,0),p.created_at,p.settled_at,COALESCE(p.seconds,0),
+		COALESCE(p.resolution,''),COALESCE(p.failure_reason,''),COALESCE(p.error_message,''),p.sent_at,
+		COALESCE(p.upstream_task_id,''),COALESCE(p.upstream_request_id,'')` + extraSelect + `
+	FROM meta LEFT JOIN shown p ON TRUE` + extraJoin + ` ORDER BY p.created_at DESC,p.task_id DESC`
+	return query, args
+}
+
+func (r *videoRelayRepository) ListVideoRelay(ctx context.Context, f service.VideoRelayListFilter) (service.VideoRelayListPage, error) {
+	if f.UserID <= 0 || (!f.Web && f.APIKeyID <= 0) || f.APIKeyID < 0 || f.Limit < 1 || f.Limit > 100 {
+		return service.VideoRelayListPage{}, errors.New("invalid video list scope")
+	}
+	query, args := videoRelayListSQL(f)
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return service.VideoRelayListPage{}, err
+	}
+	defer func() { _ = rows.Close() }()
+	page := service.VideoRelayListPage{Rows: make([]service.VideoRelayListRow, 0)}
+	for rows.Next() {
+		var row service.VideoRelayListRow
+		t := &row.Task
+		var valid bool
+		var created sql.NullTime
+		fields := []any{
+			&valid, &page.ServerTime, &page.HasMore, &t.TaskID, &t.Model, &t.Status, &t.BillingState, &t.Progress, &created, &t.SettledAt,
+			&t.Seconds, &t.Resolution, &t.FailureReason, &t.ErrorMessage, &t.SentAt, &t.UpstreamTaskID, &t.UpstreamRequestID,
+		}
+		if f.Web {
+			fields = append(fields, &t.APIKeyID, &row.KeyName, &row.KeyDeleted, &row.Amount, &t.QueuePending, &row.QueuePosition)
+		}
+		if err := rows.Scan(fields...); err != nil {
+			return service.VideoRelayListPage{}, err
+		}
+		if !valid {
+			return service.VideoRelayListPage{}, service.ErrVideoRelayListCursor
+		}
+		if t.TaskID != "" {
+			t.CreatedAt = created.Time
+			page.Rows = append(page.Rows, row)
+		}
+	}
+	return page, rows.Err()
+}
