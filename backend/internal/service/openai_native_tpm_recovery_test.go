@@ -27,7 +27,7 @@ func recoveryFrame(data string) string {
 	return "data: " + data + "\n\n"
 }
 
-func nativeTPMTestContext(t *testing.T, enabled bool, interval bool, body io.ReadCloser) (*openaiStreamingResult, error, string, []*OpsUpstreamErrorEvent) {
+func nativeTPMTestContext(t *testing.T, enabled bool, interval bool, body io.ReadCloser) (*openaiStreamingResult, string, []*OpsUpstreamErrorEvent, error) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
@@ -47,7 +47,7 @@ func nativeTPMTestContext(t *testing.T, enabled bool, interval bool, body io.Rea
 	result, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-5", "gpt-5")
 	raw, _ := c.Get(OpsUpstreamErrorsKey)
 	events, _ := raw.([]*OpsUpstreamErrorEvent)
-	return result, err, rec.Body.String(), events
+	return result, rec.Body.String(), events, err
 }
 
 func TestNativeTPMRecoveryFrames(t *testing.T) {
@@ -88,7 +88,7 @@ func TestNativeTPMRecoveryFrames(t *testing.T) {
 			}
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
 				resetGatewayForwardingSettingsCacheForTest(t)
-				result, err, wire, events := nativeTPMTestContext(t, tc.enabled, async, io.NopCloser(strings.NewReader(recoveryFrame(recoveryCreated)+recoveryFrame(recoveryOutput)+tc.errorFrame+tc.after)))
+				result, wire, events, err := nativeTPMTestContext(t, tc.enabled, async, io.NopCloser(strings.NewReader(recoveryFrame(recoveryCreated)+recoveryFrame(recoveryOutput)+tc.errorFrame+tc.after)))
 				require.Contains(t, wire, `"delta":"first"`)
 				require.Equal(t, tc.wantError, strings.Contains(wire, "rate_limit_exceeded"))
 				require.Equal(t, tc.wantNext, strings.Contains(wire, `"delta":"next"`))
@@ -122,14 +122,14 @@ func TestNativeTPMRecoveryDeadlineAndProgress(t *testing.T) {
 			t.Run(mode+"/"+name, func(t *testing.T) {
 				resetGatewayForwardingSettingsCacheForTest(t)
 				reader, writer := io.Pipe()
-				defer reader.Close()
-				defer writer.Close()
+				defer func() { _ = reader.Close() }()
+				defer func() { _ = writer.Close() }()
 				guard := time.AfterFunc(3*time.Second, func() { _ = writer.Close() })
 				defer guard.Stop()
 				finish := make(chan struct{})
 				defer close(finish)
 				go func() {
-					defer writer.Close()
+					defer func() { _ = writer.Close() }()
 					_, _ = io.WriteString(writer, recoveryFrame(recoveryCreated)+recoveryFrame(recoveryOutput)+recoveryFrame(recoveryError))
 					if continueStream {
 						_, _ = io.WriteString(writer, recoveryFrame(recoveryNext))
@@ -142,7 +142,7 @@ func TestNativeTPMRecoveryDeadlineAndProgress(t *testing.T) {
 					}
 				}()
 				start := time.Now()
-				_, err, wire, events := nativeTPMTestContext(t, true, async, reader)
+				_, wire, events, err := nativeTPMTestContext(t, true, async, reader)
 				if continueStream {
 					require.NoError(t, err)
 					require.Contains(t, wire, "response.completed")
@@ -181,7 +181,7 @@ func TestNativeTPMRecoveryPreservesActualTerminal(t *testing.T) {
 				if progress {
 					wire += recoveryFrame(recoveryNext)
 				}
-				_, err, got, events := nativeTPMTestContext(t, true, false, io.NopCloser(strings.NewReader(wire+recoveryFrame(tc.terminal))))
+				_, got, events, err := nativeTPMTestContext(t, true, false, io.NopCloser(strings.NewReader(wire+recoveryFrame(tc.terminal))))
 				require.Contains(t, got, tc.expected)
 				require.NotContains(t, got, "rate_limit_exceeded")
 				if tc.failed {
@@ -245,8 +245,8 @@ func TestNativeTPMRecoveryCancelledClientDoesNotGetHeldError(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				reader, writer := io.Pipe()
-				defer reader.Close()
-				defer writer.Close()
+				defer func() { _ = reader.Close() }()
+				defer func() { _ = writer.Close() }()
 				guard := time.AfterFunc(3*time.Second, func() { _ = writer.Close() })
 				defer guard.Stop()
 				rec := newOpenAIResponseFlushRecorder()
@@ -297,7 +297,8 @@ func TestNativeTPMRecoveryCancelledClientDoesNotGetHeldError(t *testing.T) {
 				require.NotContains(t, wire, `"delta":"next"`)
 				raw, ok := c.Get(OpsUpstreamErrorsKey)
 				require.True(t, ok)
-				events := raw.([]*OpsUpstreamErrorEvent)
+				events, ok := raw.([]*OpsUpstreamErrorEvent)
+				require.True(t, ok)
 				require.Len(t, events, 1)
 				require.Equal(t, 429, events[0].UpstreamStatusCode)
 				require.Equal(t, "native_tpm_recovery_client_cancelled", events[0].Reason)

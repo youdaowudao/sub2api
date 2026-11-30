@@ -58,7 +58,10 @@ func TestNativeTPMRecoverySettingReadFailure(t *testing.T) {
 	require.Equal(t, OpenAITTFTModeSemantic, mode)
 	require.False(t, enabled)
 	require.Equal(t, 1, repo.getMultipleCalls)
-	expired := *gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
+	cached, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
+	require.True(t, ok)
+	require.NotNil(t, cached)
+	expired := *cached
 	expired.expiresAt = time.Now().Add(-time.Second).UnixNano()
 	gatewayForwardingCache.Store(&expired)
 	repo.readErr = nil

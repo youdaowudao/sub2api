@@ -97,7 +97,7 @@ func (s *SettingService) refreshCachedSettingsAfterWrite(ctx context.Context, se
 		epoch = publishNativeTPMRecoveryToggle(settings.OpenAINativeTPMStreamRecoveryEnabled)
 	}
 	if len(omitted) == 0 {
-		s.refreshCachedSettingsAtEpoch(settings, epoch)
+		s.refreshCachedSettings(settings, epoch)
 		return
 	}
 	stored, err := s.GetAllSettings(ctx)
@@ -105,7 +105,7 @@ func (s *SettingService) refreshCachedSettingsAfterWrite(ctx context.Context, se
 		slog.Warn("refresh cached settings after partial update failed", "error", err)
 		return
 	}
-	s.refreshCachedSettingsAtEpoch(stored, epoch)
+	s.refreshCachedSettings(stored, epoch)
 }
 
 func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, settings *SystemSettings) (map[string]string, error) {
@@ -741,11 +741,14 @@ func (s *SettingService) buildAuthSourceDefaultUpdates(ctx context.Context, sett
 	return updates, nil
 }
 
-func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
-	s.refreshCachedSettingsAtEpoch(settings, gatewayForwardingRecoveryEpoch.Load())
-}
-
-func (s *SettingService) refreshCachedSettingsAtEpoch(settings *SystemSettings, epoch uint64) {
+// The write path supplies the epoch captured before reading the candidate.
+// Direct refreshes of known settings (e.g. existing test fixtures) use the
+// current epoch without creating a separate publishing path.
+func (s *SettingService) refreshCachedSettings(settings *SystemSettings, capturedEpoch ...uint64) {
+	epoch := gatewayForwardingRecoveryEpoch.Load()
+	if len(capturedEpoch) != 0 {
+		epoch = capturedEpoch[0]
+	}
 	if settings == nil {
 		return
 	}
