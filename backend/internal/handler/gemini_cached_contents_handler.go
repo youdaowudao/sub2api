@@ -208,7 +208,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 		}
 		account = latest
 		attempts++
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		observeOpsSelectedAccount(c, account)
 
 		mappedModel := account.GetMappedModel(modelName)
 		usageFields := clientRequestedUsageFields(c, channelMapping, reqModel, mappedModel)
@@ -458,7 +458,7 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 		defer chargeDone()
 	}
 
-	setOpsSelectedAccount(c, account.ID, account.Platform)
+	observeOpsSelectedAccount(c, account)
 	mutation, err := svc.BeginMutation(c.Request.Context(), record)
 	if err != nil {
 		switch {
@@ -473,6 +473,7 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 		}
 		return
 	}
+	bindOpsRunningRequest(c, apiKey, record.Model, service.RunningCacheOperation)
 	upstream, err := svc.PatchUpstream(c.Request.Context(), account, record, ttl)
 	if err != nil {
 		var upErr *service.GeminiCachedContentUpstreamError
@@ -539,7 +540,8 @@ func (h *GatewayHandler) GeminiCachedContentsDelete(c *gin.Context) {
 		return
 	}
 	if account != nil {
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		observeOpsSelectedAccount(c, account)
+		bindOpsRunningRequest(c, apiKey, record.Model, service.RunningCacheOperation)
 		if err := svc.DeleteUpstream(c.Request.Context(), account, record); err != nil {
 			var upErr *service.GeminiCachedContentUpstreamError
 			if !errors.As(err, &upErr) {

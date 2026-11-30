@@ -278,14 +278,15 @@ func (s *VideoRelayService) CheckUpstreamCharge(ctx context.Context, taskID stri
 	if err != nil || !route.matches(task) {
 		return unverified("route_changed")
 	}
-	slot, err := s.gateway.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+	observed := s.gateway.concurrencyService.RunningTracker().BindVideoOperation(ctx, task, account)
+	slot, err := s.gateway.tryAcquireAccountSlot(observed, account.ID, account.Concurrency)
 	if err != nil {
 		return unverified("slot_unavailable")
 	}
 	if !slot.Acquired {
 		return unverified("slot_busy")
 	}
-	defer releaseVideoRelaySlot(slot.ReleaseFunc)
+	defer releaseVideoRelaySlot(endObservedOperation(observed, slot.ReleaseFunc))
 	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if readCtx.Err() != nil {

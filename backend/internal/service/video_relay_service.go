@@ -178,7 +178,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 	excluded := make(map[int64]struct{})
 	rejectedQueues := make(map[string]struct{})
 	for {
-		selection, _, err := s.gateway.SelectAccountWithSchedulerForCapability(ctx, key.GroupID, "", "", mapping.MappedModel,
+		selection, _, err := s.gateway.SelectAccountWithSchedulerForCapability(WithoutRunningScope(ctx), key.GroupID, "", "", mapping.MappedModel,
 			excluded, OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityVideos, false, false, false)
 		if err != nil || selection == nil || selection.Account == nil {
 			priced, unpriced := specs.priceAvailability()
@@ -846,11 +846,12 @@ func (s *VideoRelayService) originalRoute(ctx context.Context, task *VideoRelayT
 	if err != nil || !route.matches(task) {
 		return nil, nil
 	}
-	slot, err := s.gateway.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+	observed := s.gateway.concurrencyService.RunningTracker().BindVideoOperation(ctx, task, account)
+	slot, err := s.gateway.tryAcquireAccountSlot(observed, account.ID, account.Concurrency)
 	if err != nil || !slot.Acquired {
 		return nil, nil
 	}
-	return route, slot.ReleaseFunc
+	return route, endObservedOperation(observed, slot.ReleaseFunc)
 }
 
 func (s *VideoRelayService) lookupStatus(ctx context.Context, c *gin.Context, task *VideoRelayTask) *VideoRelayTask {

@@ -301,16 +301,18 @@ export interface PlatformConcurrencyInfo {
   max_capacity: number
   load_percentage: number
   waiting_in_queue: number
+  running_count?: number | null
+  observation_only?: boolean
 }
 
 export interface GroupConcurrencyInfo {
   group_id: number
   group_name: string
   platform: string
-  current_in_use: number
+  current_in_use: number | null
   max_capacity: number
-  load_percentage: number
-  waiting_in_queue: number
+  load_percentage: number | null
+  waiting_in_queue: number | null
 }
 
 export interface AccountConcurrencyInfo {
@@ -323,10 +325,13 @@ export interface AccountConcurrencyInfo {
   max_capacity: number
   load_percentage: number
   waiting_in_queue: number
+  running_count?: number | null
+  observation_only?: boolean
 }
 
 export interface OpsConcurrencyStatsResponse {
   enabled: boolean
+  running_available?: boolean
   platform: Record<string, PlatformConcurrencyInfo>
   group: Record<string, GroupConcurrencyInfo>
   account: Record<string, AccountConcurrencyInfo>
@@ -341,10 +346,13 @@ export interface UserConcurrencyInfo {
   max_capacity: number
   load_percentage: number
   waiting_in_queue: number
+  running_count?: number | null
+  observation_only?: boolean
 }
 
 export interface OpsUserConcurrencyStatsResponse {
   enabled: boolean
+  running_available?: boolean
   user: Record<string, UserConcurrencyInfo>
   timestamp?: string
 }
@@ -362,8 +370,8 @@ export async function getConcurrencyStats(platform?: string, groupId?: number | 
   return data
 }
 
-export async function getUserConcurrencyStats(): Promise<OpsUserConcurrencyStatsResponse> {
-  const { data } = await apiClient.get<OpsUserConcurrencyStatsResponse>('/admin/ops/user-concurrency')
+export async function getUserConcurrencyStats(platform?: string, groupId?: number | null): Promise<OpsUserConcurrencyStatsResponse> {
+  const { data } = await apiClient.get<OpsUserConcurrencyStatsResponse>('/admin/ops/user-concurrency', { params: { platform: platform || undefined, group_id: groupId || undefined } })
   return data
 }
 

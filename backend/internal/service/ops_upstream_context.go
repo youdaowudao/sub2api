@@ -96,6 +96,9 @@ func SetOpsUpstreamModel(c *gin.Context, model string) {
 	}
 	if model = strings.TrimSpace(model); model != "" {
 		c.Set(OpsUpstreamModelKey, model)
+		if c.Request != nil {
+			ObserveRunningUpstreamModel(c.Request.Context(), model)
+		}
 	}
 }
 
@@ -106,6 +109,9 @@ func ClearOpsUpstreamModel(c *gin.Context) {
 		return
 	}
 	c.Set(OpsUpstreamModelKey, "")
+	if c.Request != nil {
+		ObserveRunningUpstreamModel(c.Request.Context(), "")
+	}
 }
 
 func MarkOpsClientBusinessLimited(c *gin.Context, reason string) {

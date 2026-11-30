@@ -1,6 +1,7 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
+      <template v-if="activeTab !== 'running'">
         <div class="card p-4">
           <div class="flex flex-wrap items-center gap-4">
             <button v-for="minutes in recentMinutes" :key="minutes" type="button" :class="['btn', recentMode === minutes ? 'btn-primary' : 'btn-secondary']" :aria-pressed="recentMode === minutes" @click="selectRecent(minutes)">{{ minutes === 60 ? t('admin.dashboard.lastHour') : t('admin.usage.recentRange.' + minutes) }}</button>
@@ -80,6 +81,7 @@
       </div>
       <AccountPerformanceTable admin-layout-key="usage-account-performance" stable :loading="cacheHitRateAccounts.loading" :error="cacheHitRateAccounts.error" :result="cacheHitRateAccounts.result" :filters="cacheHitRateAccounts.params" />
       </div>
+      </template>
       <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
       <div ref="detailSection" class="card scroll-mt-24">
         <div class="flex flex-wrap items-center border-b border-gray-200 px-2 dark:border-dark-700 sm:px-4">
@@ -99,6 +101,8 @@
           </button>
         </div>
 
+        <RunningRequestsPanel v-if="activeTab === 'running'" :filters="runningFilters" @update:filters="updateRunningFilters" />
+        <template v-else>
         <UsageFilters :default-group-id="initialDefaultGroup" v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :disable-cleanup="!!preciseWindow || invalidRange" :model-options="modelNameOptions" :model-ranking-available="modelRankingAvailable" :account-candidates="accountCandidates" :candidate-window="accountCandidateWindow" :candidate-previous="!!filters.account_id" @clear-preserve-time="clearFiltersKeepTime" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
             <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
@@ -205,6 +209,7 @@
             @select-user="handleRankingSelectUser"
           />
         </div>
+        </template>
       </div>
     </div>
   </AppLayout>
@@ -237,6 +242,8 @@ import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
 import { useRoute, useRouter } from 'vue-router'
+import RunningRequestsPanel from '@/components/admin/usage/RunningRequestsPanel.vue'
+import { readRunningFilter, runningFilterQuery, type RunningFilter } from '@/api/admin/runningRequests'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatDateLocalInput, formatReasoningEffort, calculateCacheHitRate } from '@/utils/format'
@@ -721,7 +728,7 @@ const loadChartData = async (force = false) => {
 }
 const scheduleUsageStatistics = () => {
   const context = currentUsageContext
-  if (disposed || invalidRange.value || !context?.detailsReady) return
+  if (disposed || activeTab.value === 'running' || invalidRange.value || !context?.detailsReady) return
   if (!context.accountSent) {
     context.accountSent = true
     void loadAccountPerformance(context.force)
@@ -749,6 +756,7 @@ const changeChartGranularity = () => {
   scheduleUsageStatistics()
 }
 const reloadUsageContext = (force = false) => {
+  if (activeTab.value === 'running') return
   abortController?.abort()
   statsReqSeq++; chartReqSeq++; modelStatsReqSeq++; cacheHitRateReqSeq++
   invalidateModelStatsCache()
@@ -1041,12 +1049,28 @@ const loadSavedColumns = () => {
 }
 
 // Detail tabs
-type DetailTab = 'usage' | 'errors' | 'ranking'
-const activeTab = ref<DetailTab>('usage')
+type DetailTab = 'usage' | 'errors' | 'ranking' | 'running'
+const routeTab = (value: unknown): DetailTab => value === 'running' || value === 'errors' || value === 'ranking' ? value : 'usage'
+const activeTab = ref<DetailTab>(routeTab(route.query.tab))
+const runningFilters = ref<RunningFilter>(readRunningFilter(route.query))
+let historyInitialized = activeTab.value !== 'running'
+let historyQuery = { ...route.query }
+function updateRunningFilters(value: RunningFilter) {
+  runningFilters.value = value
+  void router.replace({ query: { tab: 'running', ...runningFilterQuery(value) } })
+}
+function cancelHistoryLoads() {
+  abortController?.abort(); errorController?.abort()
+  currentUsageContext = undefined
+  statsReqSeq++; chartReqSeq++; modelStatsReqSeq++; cacheHitRateReqSeq++
+  errorMembers.closeGroup(); showErrorDetail.value = false
+}
+
 const detailTabs = computed(() => [
   { key: 'usage' as const, label: t('usage.tabs.usage'), icon: 'document' as const },
   { key: 'errors' as const, label: t('usage.tabs.errors'), icon: 'exclamationTriangle' as const },
   { key: 'ranking' as const, label: t('usage.tabs.ranking'), icon: 'chart' as const },
+  { key: 'running' as const, label: t('admin.running.title'), icon: 'clock' as const },
 ])
 const usageFiltersRef = ref<InstanceType<typeof UsageFilters> | null>(null)
 const rankingMounted = ref(false)
@@ -1083,14 +1107,61 @@ let errorController: AbortController | undefined
 
 const switchTab = (tab: DetailTab) => {
   if (tab === activeTab.value) return
+  const wasRunning = activeTab.value === 'running'
   if (activeTab.value === 'errors') {
     errorController?.abort()
     errorMembers.closeGroup(); showErrorDetail.value = false
   }
+  if (tab === 'running') {
+    cancelHistoryLoads()
+    historyQuery = { ...route.query }
+    runningFilters.value = readRunningFilter(filters.value as Record<string, unknown>)
+    activeTab.value = tab
+    void router.replace({ query: { tab: 'running', ...runningFilterQuery(runningFilters.value) } })
+    return
+  }
   activeTab.value = tab
+  if (wasRunning) {
+    if (!historyInitialized) {
+      const { user_id, api_key_id, group_id, account_id, model } = runningFilters.value
+      Object.assign(filters.value, { user_id, api_key_id, group_id, account_id, model })
+      initialDefaultGroup.value = undefined
+      historyQuery = runningFilterQuery({ user_id, api_key_id, group_id, account_id, model })
+      historyInitialized = true
+    }
+    reloadUsageContext()
+    void router.replace({ query: { ...historyQuery, tab } })
+  }
   if (tab === 'errors') { errorsMounted.value = true; void loadErrorRequests() }
   if (tab === 'ranking') rankingMounted.value = true
 }
+
+watch(() => route.query, (query) => {
+  const tab = routeTab(query.tab)
+  if (tab === 'running') {
+    if (activeTab.value !== 'running') {
+      historyQuery = {}
+      historyInitialized = false
+      cancelHistoryLoads()
+    }
+    runningFilters.value = readRunningFilter(query)
+    activeTab.value = 'running'
+    return
+  }
+  if (activeTab.value === 'running') {
+    activeTab.value = tab
+    initialDefaultGroup.value = undefined
+    filters.value = { start_date: startDate.value, end_date: endDate.value }
+    preciseWindow.value = null; recentMode.value = null; invalidRange.value = false
+    historyInitialized = true
+    historyQuery = { ...query }
+    applyRouteQueryFilters()
+    void loadRouteUserFilterLabel()
+    reloadUsageContext()
+    if (tab === 'errors') { errorsMounted.value = true; void loadErrorRequests() }
+    if (tab === 'ranking') rankingMounted.value = true
+  }
+})
 
 async function loadErrorRequests() {
   errorController?.abort()
@@ -1213,13 +1284,17 @@ const initializeDefaultGroup = () => {
 }
 
 onMounted(async () => {
-  applyRouteQueryFilters()
-  void loadRouteUserFilterLabel()
   loadSavedColumns()
   if (!errorVisibleColumnKeys.value.includes(errorSortBy.value === 'status_code' ? 'status' : errorSortBy.value)) { errorSortBy.value = 'created_at'; errorSortOrder.value = 'desc'; saveRecordPreference('admin-usage-', 'errors-sort', {sort_by: 'created_at',sort_order: 'desc'}) }
   if (!visibleColumns.value.some(col => col.key === sortState.sort_by)) { sortState.sort_by = 'created_at'; sortState.sort_order = 'desc'; saveRecordPreference('admin-usage-', 'usage-sort', {...sortState}) }
-  initializeDefaultGroup()
-  reloadUsageContext()
+  if (activeTab.value !== 'running') {
+    applyRouteQueryFilters()
+    void loadRouteUserFilterLabel()
+    initializeDefaultGroup()
+    reloadUsageContext()
+    if (activeTab.value === 'errors') { errorsMounted.value = true; void loadErrorRequests() }
+    if (activeTab.value === 'ranking') rankingMounted.value = true
+  }
   document.addEventListener('click', handleColumnClickOutside)
 })
 onUnmounted(() => { disposed = true; currentUsageContext = undefined; modelStatsReqSeq++; if (focusMode.value) appStore.setSidebarCollapsed(previousSidebar); cacheHitRateReqSeq++; statsReqSeq++; chartReqSeq++; abortController?.abort(); exportAbortController?.abort(); errorController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })

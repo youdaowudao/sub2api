@@ -1458,11 +1458,14 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 		return nil, err
 	}
 	if json.Valid(body) {
-		if model := strings.TrimSpace(gjson.GetBytes(body, "model").String()); model == "" {
+		model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+		if model == "" {
 			if patched, patchErr := sjson.SetBytes(body, "model", xai.DefaultTextModel); patchErr == nil {
 				body = patched
+				model = xai.DefaultTextModel
 			}
 		}
+		ObserveRunningUpstreamModel(ctx, model)
 	}
 	upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {

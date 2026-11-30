@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import RunningRequestsDialog from '@/components/admin/usage/RunningRequestsDialog.vue'
+import type { RunningFilter } from '@/api/admin/runningRequests'
 import { useI18n } from 'vue-i18n'
 import { opsAPI, type OpsAccountAvailabilityStatsResponse, type OpsConcurrencyStatsResponse, type OpsUserConcurrencyStatsResponse } from '@/api/admin/ops'
 
@@ -26,6 +28,7 @@ const userConcurrency = ref<OpsUserConcurrencyStatsResponse | null>(null)
 const showByUser = ref(false)
 
 const realtimeEnabled = computed(() => {
+  if (showByUser.value) return userConcurrency.value?.enabled ?? true
   return (concurrency.value?.enabled ?? true) && (availability.value?.enabled ?? true)
 })
 
@@ -49,6 +52,8 @@ const displayDimension = computed<'platform' | 'group' | 'account' | 'user'>(() 
 
 // 平台/分组汇总行数据
 interface SummaryRow {
+  runningCount: number | null
+  observationOnly: boolean
   key: string
   name: string
   platform?: string
@@ -68,6 +73,8 @@ interface SummaryRow {
 
 // 账号详细行数据
 interface AccountRow {
+  runningCount: number | null
+  observationOnly: boolean
   key: string
   name: string
   platform: string
@@ -89,6 +96,8 @@ interface AccountRow {
 
 // 用户行数据
 interface UserRow {
+  runningCount: number | null
+  observationOnly: boolean
   key: string
   user_id: number
   user_email: string
@@ -117,6 +126,8 @@ const platformRows = computed((): SummaryRow[] => {
 
     return {
       key: platform,
+      runningCount: conc.running_count ?? null,
+      observationOnly: !!conc.observation_only,
       name: platform.toUpperCase(),
       total_accounts: totalAccounts,
       available_accounts: availableAccounts,
@@ -144,11 +155,6 @@ const groupRows = computed((): SummaryRow[] => {
       const conc = concStats[gid] || {}
       const avail = availStats[gid] || {}
 
-      // 只显示匹配的平台
-      if (props.platformFilter && conc.platform !== props.platformFilter && avail.platform !== props.platformFilter) {
-        return null
-      }
-
       const totalAccounts = safeNumber(avail.total_accounts)
       const availableAccounts = safeNumber(avail.available_count)
       const totalConcurrency = safeNumber(conc.max_capacity)
@@ -156,6 +162,8 @@ const groupRows = computed((): SummaryRow[] => {
 
       return {
         key: gid,
+        runningCount: conc.current_in_use ?? null,
+        observationOnly: !availStats[gid],
         name: String(conc.group_name || avail.group_name || `Group ${gid}`),
         platform: String(conc.platform || avail.platform || ''),
         total_accounts: totalAccounts,
@@ -187,15 +195,10 @@ const accountRows = computed((): AccountRow[] => {
       const conc = concStats[aid] || {}
       const avail = availStats[aid] || {}
 
-      // 只显示匹配的分组
-      if (typeof props.groupIdFilter === 'number' && props.groupIdFilter > 0) {
-        if (conc.group_id !== props.groupIdFilter && avail.group_id !== props.groupIdFilter) {
-          return null
-        }
-      }
-
       return {
         key: aid,
+        runningCount: conc.running_count ?? null,
+        observationOnly: !!conc.observation_only,
         name: String(conc.account_name || avail.account_name || `Account ${aid}`),
         platform: String(conc.platform || avail.platform || ''),
         group_name: String(conc.group_name || avail.group_name || ''),
@@ -232,6 +235,8 @@ const userRows = computed((): UserRow[] => {
       const u = userStats[uid] || {}
       return {
         key: uid,
+        runningCount: u.running_count ?? null,
+        observationOnly: !!u.observation_only,
         user_id: safeNumber(u.user_id),
         user_email: u.user_email || `User ${uid}`,
         username: u.username || '',
@@ -241,7 +246,7 @@ const userRows = computed((): UserRow[] => {
         load_percentage: safeNumber(u.load_percentage)
       }
     })
-    .sort((a, b) => b.current_in_use - a.current_in_use || b.load_percentage - a.load_percentage)
+    .sort((a, b) => (b.runningCount ?? 0) - (a.runningCount ?? 0) || b.load_percentage - a.load_percentage)
 })
 
 // 根据维度选择数据
@@ -259,47 +264,62 @@ const displayTitle = computed(() => {
   return t('admin.ops.concurrency.byPlatform')
 })
 
+const runningDialog = ref(false)
+const runningFilter = ref<RunningFilter>({})
+const scoped = computed(() => !!props.groupIdFilter || !!props.platformFilter)
+const sampledAt = ref('')
+const runningAvailable = computed(() => (showByUser.value ? userConcurrency.value?.running_available : concurrency.value?.running_available) === true)
+let sequence = 0
+function openRunning(key: string) {
+  const filter: RunningFilter = { platform: props.platformFilter || undefined, group_id: props.groupIdFilter || undefined }
+  switch (displayDimension.value) {
+    case 'platform': filter.platform = key; break
+    case 'group': filter.group_id = Number(key); break
+    case 'account': filter.account_id = Number(key); break
+    case 'user': filter.user_id = Number(key); break
+  }
+  runningFilter.value = filter
+  runningDialog.value = true
+}
 async function loadData() {
+  const seq = ++sequence
   loading.value = true
   errorMessage.value = ''
   try {
     if (showByUser.value) {
-      // 用户视图模式只加载用户并发数据
-      const userData = await opsAPI.getUserConcurrencyStats()
+      const userData = await opsAPI.getUserConcurrencyStats(props.platformFilter, props.groupIdFilter)
+      if (seq !== sequence) return
       userConcurrency.value = userData
     } else {
-      // 常规模式加载账号/平台/分组数据
       const [concData, availData] = await Promise.all([
         opsAPI.getConcurrencyStats(props.platformFilter, props.groupIdFilter),
         opsAPI.getAccountAvailabilityStats(props.platformFilter, props.groupIdFilter)
       ])
+      if (seq !== sequence) return
       concurrency.value = concData
       availability.value = availData
     }
+    sampledAt.value = new Date().toLocaleTimeString()
+    if (!realtimeEnabled.value) runningDialog.value = false
   } catch (err: any) {
-    console.error('[OpsConcurrencyCard] Failed to load data', err)
+    if (seq !== sequence) return
     errorMessage.value = err?.response?.data?.detail || t('admin.ops.concurrency.loadFailed')
   } finally {
-    loading.value = false
+    if (seq === sequence) loading.value = false
   }
 }
-
-// 刷新节奏由父组件统一控制（OpsDashboard Header 的刷新状态/倒计时）
-watch(
-  () => props.refreshToken,
-  () => {
-    if (!realtimeEnabled.value) return
-    loadData()
+watch(() => [props.platformFilter, props.groupIdFilter, showByUser.value, props.refreshToken] as const, (next, previous) => {
+  const changedScope = !previous || next[0] !== previous[0] || next[1] !== previous[1] || next[2] !== previous[2]
+  if (changedScope) {
+    ++sequence
+    concurrency.value = null; availability.value = null; userConcurrency.value = null
+    sampledAt.value = ''; runningDialog.value = false
   }
-)
-
-// 切换用户视图时重新加载数据
-watch(
-  () => showByUser.value,
-  () => {
-    loadData()
-  }
-)
+  // The parent refresh token follows its existing fetch on a filter change.
+  // Loading on both the filter and token would duplicate the original requests.
+  if (!previous || next[2] !== previous[2] || next[3] !== previous[3] && realtimeEnabled.value) void loadData()
+}, { immediate: true })
+onUnmounted(() => { ++sequence })
 
 function getLoadBarClass(loadPct: number): string {
   if (loadPct >= 90) return 'bg-red-500 dark:bg-red-600'
@@ -328,16 +348,6 @@ function formatDuration(seconds: number): string {
   return `${hours}h`
 }
 
-
-watch(
-  () => realtimeEnabled.value,
-  async (enabled) => {
-    if (enabled) {
-      await loadData()
-    }
-  },
-  { immediate: true }
-)
 </script>
 
 <template>
@@ -380,7 +390,7 @@ watch(
 
     <!-- 错误提示 -->
     <div v-if="errorMessage" class="mb-3 shrink-0 rounded-xl bg-red-50 p-2.5 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
-      {{ errorMessage }}
+      {{ sampledAt ? t('admin.running.refreshFailed') : '' }} {{ errorMessage }}
     </div>
 
     <!-- 禁用状态 -->
@@ -399,13 +409,13 @@ watch(
           {{ displayTitle }}
         </span>
         <span class="text-[10px] text-gray-500 dark:text-gray-400">
-          {{ t('admin.ops.concurrency.totalRows', { count: displayRows.length }) }}
+          {{ t('admin.ops.concurrency.totalRows', { count: displayRows.length }) }} · {{ sampledAt }}
         </span>
       </div>
 
       <!-- 空状态 -->
       <div v-if="displayRows.length === 0" class="flex flex-1 items-center justify-center text-sm text-gray-500 dark:text-gray-400">
-        {{ t('admin.ops.concurrency.empty') }}
+        {{ t(runningAvailable ? 'admin.ops.concurrency.empty' : 'admin.running.unavailable') }}
       </div>
 
       <!-- 用户视图 -->
@@ -422,18 +432,19 @@ watch(
               </span>
             </div>
             <div class="flex shrink-0 items-center gap-2 text-[10px]">
-              <span class="font-mono font-bold text-gray-900 dark:text-white"> {{ row.current_in_use }}/{{ row.max_capacity }} </span>
-              <span :class="['font-bold', getLoadTextClass(row.load_percentage)]"> {{ Math.round(row.load_percentage) }}% </span>
+              <button type="button" class="font-medium text-primary-600 hover:underline" :disabled="row.runningCount == null" @click="openRunning(row.key)">{{ t('admin.running.current') }} {{ row.runningCount ?? '—' }}</button>
+              <span v-if="!scoped && !row.observationOnly" class="font-mono font-bold text-gray-900 dark:text-white"> {{ row.current_in_use }}/{{ row.max_capacity }} </span>
+              <span v-if="!scoped && !row.observationOnly" :class="['font-bold', getLoadTextClass(row.load_percentage)]"> {{ Math.round(row.load_percentage) }}% </span>
             </div>
           </div>
 
           <!-- 进度条 -->
-          <div class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
+          <div v-if="!scoped && !row.observationOnly" class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
             <div class="h-full rounded-full transition-all duration-300" :class="getLoadBarClass(row.load_percentage)" :style="getLoadBarStyle(row.load_percentage)"></div>
           </div>
 
           <!-- 等待队列 -->
-          <div v-if="row.waiting_in_queue > 0" class="mt-1.5 flex justify-end">
+          <div v-if="!scoped && !row.observationOnly && row.waiting_in_queue > 0" class="mt-1.5 flex justify-end">
             <span class="rounded-full bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">
               {{ t('admin.ops.concurrency.queued', { count: row.waiting_in_queue }) }}
             </span>
@@ -455,13 +466,14 @@ watch(
               </span>
             </div>
             <div class="flex shrink-0 items-center gap-2 text-[10px]">
-              <span class="font-mono font-bold text-gray-900 dark:text-white"> {{ row.used_concurrency }}/{{ row.total_concurrency }} </span>
-              <span :class="['font-bold', getLoadTextClass(row.concurrency_percentage)]"> {{ row.concurrency_percentage }}% </span>
+              <button type="button" class="font-medium text-primary-600 hover:underline" :disabled="row.runningCount == null" @click="openRunning(row.key)">{{ t('admin.running.current') }} {{ row.runningCount ?? '—' }}</button>
+              <span v-if="displayDimension === 'platform' && !row.observationOnly" class="font-mono font-bold text-gray-900 dark:text-white"> {{ row.used_concurrency }}/{{ row.total_concurrency }} </span>
+              <span v-if="displayDimension === 'platform' && !row.observationOnly" :class="['font-bold', getLoadTextClass(row.concurrency_percentage)]"> {{ row.concurrency_percentage }}% </span>
             </div>
           </div>
 
           <!-- 进度条 -->
-          <div class="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
+          <div v-if="displayDimension === 'platform' && !row.observationOnly" class="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
             <div
               class="h-full rounded-full transition-all duration-300"
               :class="getLoadBarClass(row.concurrency_percentage)"
@@ -472,7 +484,7 @@ watch(
           <!-- 统计信息 -->
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]">
             <!-- 账号统计 -->
-            <div class="flex items-center gap-1">
+            <div v-if="!row.observationOnly" class="flex items-center gap-1">
               <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path
                   stroke-linecap="round"
@@ -506,7 +518,7 @@ watch(
 
             <!-- 等待队列 -->
             <span
-              v-if="row.waiting_in_queue > 0"
+              v-if="!scoped && !row.observationOnly && row.waiting_in_queue > 0"
               class="rounded-full bg-purple-100 px-1.5 py-0.5 font-semibold text-purple-700 dark:bg-purple-900/30 dark:text-purple-400"
             >
               {{ t('admin.ops.concurrency.queued', { count: row.waiting_in_queue }) }}
@@ -530,10 +542,10 @@ watch(
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <!-- 并发使用 -->
-              <span class="font-mono text-[11px] font-bold text-gray-900 dark:text-white"> {{ row.current_in_use }}/{{ row.max_capacity }} </span>
+              <button type="button" class="font-medium text-primary-600 hover:underline" :disabled="row.runningCount == null" @click="openRunning(row.key)">{{ t('admin.running.current') }} {{ row.runningCount ?? '—' }}</button>
               <!-- 状态徽章 -->
               <span
-                v-if="row.is_available"
+                v-if="!row.observationOnly && row.is_available"
                 class="inline-flex items-center gap-1 rounded bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700 dark:bg-green-900/30 dark:text-green-400"
               >
                 <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -542,7 +554,7 @@ watch(
                 {{ t('admin.ops.accountAvailability.available') }}
               </span>
               <span
-                v-else-if="row.is_rate_limited"
+                v-else-if="!row.observationOnly && row.is_rate_limited"
                 class="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
               >
                 <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -551,7 +563,7 @@ watch(
                 {{ formatDuration(row.rate_limit_remaining_sec || 0) }}
               </span>
               <span
-                v-else-if="row.is_overloaded"
+                v-else-if="!row.observationOnly && row.is_overloaded"
                 class="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-700 dark:bg-red-900/30 dark:text-red-400"
               >
                 <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -565,7 +577,7 @@ watch(
                 {{ formatDuration(row.overload_remaining_sec || 0) }}
               </span>
               <span
-                v-else-if="row.has_error"
+                v-else-if="!row.observationOnly && row.has_error"
                 class="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-700 dark:bg-red-900/30 dark:text-red-400"
               >
                 <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -574,7 +586,7 @@ watch(
                 {{ t('admin.ops.accountAvailability.accountError') }}
               </span>
               <span
-                v-else
+                v-else-if="!row.observationOnly"
                 class="inline-flex items-center gap-1 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-400"
               >
                 {{ t('admin.ops.accountAvailability.unavailable') }}
@@ -583,12 +595,12 @@ watch(
           </div>
 
           <!-- 进度条 -->
-          <div class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
+          <div v-if="!scoped && !row.observationOnly" class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
             <div class="h-full rounded-full transition-all duration-300" :class="getLoadBarClass(row.load_percentage)" :style="getLoadBarStyle(row.load_percentage)"></div>
           </div>
 
           <!-- 等待队列 -->
-          <div v-if="row.waiting_in_queue > 0" class="mt-1.5 flex justify-end">
+          <div v-if="!scoped && !row.observationOnly && row.waiting_in_queue > 0" class="mt-1.5 flex justify-end">
             <span class="rounded-full bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">
               {{ t('admin.ops.concurrency.queued', { count: row.waiting_in_queue }) }}
             </span>
@@ -596,6 +608,7 @@ watch(
         </div>
       </div>
     </div>
+    <RunningRequestsDialog :show="runningDialog && realtimeEnabled" :filters="runningFilter" @close="runningDialog = false" />
   </div>
 </template>
 

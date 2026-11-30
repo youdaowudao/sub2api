@@ -793,7 +793,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		observeOpsSelectedAccount(c, account)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
@@ -1404,7 +1404,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai_messages.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		_ = scheduleDecision
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		observeOpsSelectedAccount(c, account)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
@@ -2714,6 +2714,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	)
 	setOpsRequestContext(c, reqModel, true)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeWSV2))
+	// Keep the existing WS control context; only carry the observation tracker.
+	ctx = service.WithRunningTracker(ctx, h.gatewayService.RunningTracker())
+	var runningWS runningWSObserver
+	defer runningWS.end()
 
 	if decision := h.checkSecurityAuditStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, firstMessage, "first_turn"); decision != nil && !decision.AllowNextStage {
 		writeSecurityAuditWSError(ctx, wsConn, decision)
@@ -2807,6 +2811,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	releaseTurnSlots := func() {
 		releaseAccountSlot()
+		runningWS.end()
 		if currentUserRelease != nil {
 			currentUserRelease()
 			currentUserRelease = nil
@@ -2995,8 +3000,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		reqLog.Debug("openai.websocket_account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
+		runningKey, runningModel := apiKey, runningWS.retryModel(reqModel)
+		if standardMode {
+			if rec := logicalAdmission.snapshot(); rec.key != nil {
+				runningKey, runningModel = rec.key, service.RunningModelMetadataFromString(rec.model)
+			}
+		}
+		selectionCtx := runningWS.begin(ctx, attemptBase+1, runningKey, runningModel, false)
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			ctx,
+			selectionCtx,
 			apiKey.GroupID,
 			previousResponseID,
 			sessionHash,
@@ -3063,7 +3075,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return
 			}
 			fastReleaseFunc, fastAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(
-				ctx,
+				service.WithRunningAccount(runningWS.context(ctx), account),
 				account.ID,
 				selection.WaitPlan.MaxConcurrency,
 			)
@@ -3099,7 +3111,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		ctx = admissionCtx
 		// Account selection starts a fresh upstream attempt. Clear any model
 		// captured by the previous failover account before credential lookup.
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		observeOpsSelectedAccount(c, account)
+		service.ObserveRunningAccount(runningWS.context(ctx), account)
 		currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
 		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
 			reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
@@ -3170,6 +3183,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		hooks := &service.OpenAIWSIngressHooks{
+			ObserveRunningModel: func(turn int, requested, upstream string) {
+				runningWS.observe(attemptBase+turn, requested, upstream)
+			},
+			RunningContext:              func(parent context.Context) context.Context { return runningWS.context(parent) },
 			ClientLifecycleContext:      clientLifecycleCtx,
 			InitialRequestModel:         initialTurnModel,
 			InitialTurnStartedAt:        firstTurnStartedAt,
@@ -3202,6 +3219,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if model == "" {
 					model = reqModel
 				}
+				runningWS.observe(attemptBase+turn, model, "")
 				turnKey := apiKey
 				turnSubject := subject
 				if standardMode {
@@ -3271,6 +3289,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					model = initialTurnModel
 				}
 				setOpsRequestContext(c, model, true)
+				runningWS.observe(attemptBase+turn, model, "")
 				routeModel := model
 				if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
 					// The account, target platform and route context are connection-scoped.
@@ -3336,6 +3355,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
 				releaseTurnSlots()
+				obsKey, obsModel := turnKey, service.RunningModelMetadataFromString(initialTurnModel)
+				if standardMode {
+					obsModel = service.RunningModelMetadataFromString(rec.model)
+				} else {
+					obsKey = turnBillingAPIKeys.forTurn(turn, apiKey)
+				}
+				runningWS.begin(ctx, attemptBase+turn, obsKey, obsModel, true)
 				// 非首轮 turn 需要重新抢占并发槽位，避免长连接空闲占槽。
 				userConcurrency := subject.Concurrency
 				if standardMode {
@@ -3348,7 +3374,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if !userAcquired {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "too many concurrent requests, please retry later", nil)
 				}
-				accountReleaseFunc, accountAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(ctx, account.ID, accountMaxConcurrency)
+				accountReleaseFunc, accountAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(service.WithRunningAccount(runningWS.context(ctx), account), account.ID, accountMaxConcurrency)
 				if err != nil {
 					if userReleaseFunc != nil {
 						userReleaseFunc()
@@ -3669,7 +3695,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						return
 					}
 					if currentAccountRelease == nil {
-						accountRelease, acquired, acquireErr := h.concurrencyHelper.TryAcquireAccountSlot(ctx, account.ID, accountMaxConcurrency)
+						obsKey, obsModel := apiKey, runningWS.retryModel(reqModel)
+						if standardMode {
+							if rec := logicalAdmission.snapshot(); rec.key != nil {
+								obsKey, obsModel = rec.key, service.RunningModelMetadataFromString(rec.model)
+							}
+						}
+						runningWS.begin(ctx, attemptBase+1, obsKey, obsModel, false)
+						accountRelease, acquired, acquireErr := h.concurrencyHelper.TryAcquireAccountSlot(service.WithRunningAccount(runningWS.context(ctx), account), account.ID, accountMaxConcurrency)
 						if acquireErr != nil || !acquired {
 							reqLog.Warn("openai.websocket_same_account_retry_slot_unavailable",
 								zap.Int64("account_id", account.ID),

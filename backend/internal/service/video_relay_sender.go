@@ -98,14 +98,15 @@ func (s *VideoRelayService) acquireQueueSlots(ctx context.Context, releaseContex
 	if !user.Acquired {
 		return nil, nil, ErrVideoRelayQueueUserBusy
 	}
-	account, err := concurrency.acquireAccountSlotWithRelease(ctx, releaseContext, route.account.ID, route.account.Concurrency)
+	observed := concurrency.RunningTracker().BindVideoOperation(ctx, claim, route.account, sources)
+	account, err := concurrency.acquireAccountSlotWithRelease(observed, releaseContext, route.account.ID, route.account.Concurrency)
 	if err != nil {
 		return user.ReleaseFunc, nil, err
 	}
 	if !account.Acquired {
 		return user.ReleaseFunc, nil, ErrVideoRelayQueueBusy
 	}
-	return user.ReleaseFunc, account.ReleaseFunc, nil
+	return user.ReleaseFunc, endObservedOperation(observed, account.ReleaseFunc), nil
 }
 
 func (t *VideoRelayTracker) runQueueWorker(ctx context.Context, repo VideoRelayQueueRepository) {

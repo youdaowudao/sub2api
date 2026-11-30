@@ -171,7 +171,9 @@ func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Ac
 	}
 	u.Scheme = "wss"
 	q := u.Query()
-	q.Set("model", firstNonEmpty(model, "grok-voice-latest"))
+	actualModel := firstNonEmpty(model, "grok-voice-latest")
+	q.Set("model", actualModel)
+	ObserveRunningUpstreamModel(ctx, actualModel)
 	u.RawQuery = q.Encode()
 	headers := http.Header{"Authorization": []string{"Bearer " + token}}
 	if account.IsGrokOAuth() && isGrokCLIProxyTarget(u.String()) {

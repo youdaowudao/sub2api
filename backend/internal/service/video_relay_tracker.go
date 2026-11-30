@@ -197,14 +197,15 @@ func (t *VideoRelayTracker) originalTrackingRoute(ctx, cleanup context.Context, 
 	if gateway.concurrencyService == nil {
 		return route, nil, nil
 	}
-	slot, err := gateway.concurrencyService.acquireAccountSlot(ctx, cleanup, account.ID, account.Concurrency)
+	observed := gateway.concurrencyService.RunningTracker().BindVideoOperation(ctx, task, account)
+	slot, err := gateway.concurrencyService.acquireAccountSlot(observed, cleanup, account.ID, account.Concurrency)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !slot.Acquired {
 		return nil, nil, nil
 	}
-	return route, slot.ReleaseFunc, nil
+	return route, endObservedOperation(observed, slot.ReleaseFunc), nil
 }
 
 func videoRelayTrackingRequestContext(ctx context.Context, task *VideoRelayTask) context.Context {

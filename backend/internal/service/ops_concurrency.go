@@ -118,6 +118,7 @@ func (s *OpsService) GetConcurrencyStats(
 	ctx context.Context,
 	platformFilter string,
 	groupIDFilter *int64,
+	runningAvailable ...*bool,
 ) (map[string]*PlatformConcurrencyInfo, map[int64]*GroupConcurrencyInfo, map[int64]*AccountConcurrencyInfo, *time.Time, error) {
 	if err := s.RequireMonitoringEnabled(ctx); err != nil {
 		return nil, nil, nil, nil, err
@@ -225,8 +226,6 @@ func (s *OpsService) GetConcurrencyStats(
 				g.Platform = ""
 			}
 			g.MaxCapacity += int64(acc.Concurrency)
-			g.CurrentInUse += currentInUse
-			g.WaitingInQueue += waiting
 		} else {
 			for _, grp := range acc.Groups {
 				if grp == nil || grp.ID <= 0 {
@@ -248,8 +247,6 @@ func (s *OpsService) GetConcurrencyStats(
 					g.Platform = ""
 				}
 				g.MaxCapacity += int64(acc.Concurrency)
-				g.CurrentInUse += currentInUse
-				g.WaitingInQueue += waiting
 			}
 		}
 	}
@@ -259,12 +256,55 @@ func (s *OpsService) GetConcurrencyStats(
 			info.LoadPercentage = float64(info.CurrentInUse) / float64(info.MaxCapacity) * 100
 		}
 	}
-	for _, info := range group {
-		if info.MaxCapacity > 0 {
-			info.LoadPercentage = float64(info.CurrentInUse) / float64(info.MaxCapacity) * 100
+	snapshot := s.RunningTracker().Snapshot()
+	if len(runningAvailable) > 0 && runningAvailable[0] != nil {
+		*runningAvailable[0] = snapshot.Available
+	}
+	if snapshot.Available {
+		filter := RunningFilter{Platform: platformFilter}
+		if groupIDFilter != nil {
+			filter.GroupID = *groupIDFilter
+		}
+		for _, p := range platform {
+			p.RunningCount = runningCountPointer(0)
+		}
+		for _, a := range account {
+			a.RunningCount = runningCountPointer(0)
+		}
+		for _, g := range group {
+			g.CurrentInUse = runningCountPointer(0)
+		}
+		for _, r := range snapshot.Rows {
+			if !filter.Matches(r) {
+				continue
+			}
+			if r.Platform != "" {
+				p := platform[r.Platform]
+				if p == nil {
+					p = &PlatformConcurrencyInfo{Platform: r.Platform, RunningCount: runningCountPointer(0), ObservationOnly: true}
+					platform[r.Platform] = p
+				}
+				*p.RunningCount += 1
+			}
+			a := account[r.AccountID]
+			if a == nil {
+				a = &AccountConcurrencyInfo{AccountID: r.AccountID, AccountName: r.AccountName, Platform: r.Platform, GroupName: r.GroupName, RunningCount: runningCountPointer(0), ObservationOnly: true}
+				if r.GroupID != nil {
+					a.GroupID = *r.GroupID
+				}
+				account[r.AccountID] = a
+			}
+			*a.RunningCount += 1
+			if r.GroupID != nil {
+				g := group[*r.GroupID]
+				if g == nil {
+					g = &GroupConcurrencyInfo{GroupID: *r.GroupID, GroupName: r.GroupName, Platform: r.Platform, CurrentInUse: runningCountPointer(0)}
+					group[*r.GroupID] = g
+				}
+				*g.CurrentInUse += 1
+			}
 		}
 	}
-
 	return platform, group, account, &collectedAt, nil
 }
 
@@ -357,20 +397,35 @@ func (s *OpsService) getUsersLoadMapBestEffort(ctx context.Context, users []User
 }
 
 // GetUserConcurrencyStats returns real-time concurrency usage for all active users.
-func (s *OpsService) GetUserConcurrencyStats(ctx context.Context) (map[int64]*UserConcurrencyInfo, *time.Time, error) {
+func (s *OpsService) GetUserConcurrencyStats(ctx context.Context, filters ...RunningFilter) (map[int64]*UserConcurrencyInfo, *time.Time, bool, error) {
 	if err := s.RequireMonitoringEnabled(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 
 	users, err := s.listAllActiveUsersForOps(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 
 	collectedAt := time.Now()
 	loadMap := s.getUsersLoadMapBestEffort(ctx, users)
 
 	result := make(map[int64]*UserConcurrencyInfo)
+	snapshot := s.RunningTracker().Snapshot()
+	filter := RunningFilter{}
+	if len(filters) > 0 {
+		filter = filters[0]
+	}
+	running := make(map[int64]int64)
+	labels := make(map[int64]string)
+	if snapshot.Available {
+		for _, r := range snapshot.Rows {
+			if r.UserID > 0 && filter.Matches(r) {
+				running[r.UserID]++
+				labels[r.UserID] = r.UserName
+			}
+		}
+	}
 
 	for _, u := range users {
 		if u.ID <= 0 {
@@ -385,8 +440,12 @@ func (s *OpsService) GetUserConcurrencyStats(ctx context.Context) (map[int64]*Us
 			waiting = int64(load.WaitingCount)
 		}
 
-		// Skip users with no concurrency activity
-		if currentInUse == 0 && waiting == 0 {
+		// Scoped rows must come from observed execution, not unrelated
+		// global user slots or queues.
+		if (filter.GroupID > 0 || filter.Platform != "") && running[u.ID] == 0 {
+			continue
+		}
+		if currentInUse == 0 && waiting == 0 && running[u.ID] == 0 {
 			continue
 		}
 
@@ -401,8 +460,18 @@ func (s *OpsService) GetUserConcurrencyStats(ctx context.Context) (map[int64]*Us
 		if info.MaxCapacity > 0 {
 			info.LoadPercentage = float64(info.CurrentInUse) / float64(info.MaxCapacity) * 100
 		}
+		if snapshot.Available {
+			info.RunningCount = runningCountPointer(running[u.ID])
+		}
 		result[u.ID] = info
 	}
 
-	return result, &collectedAt, nil
+	for id, count := range running {
+		if result[id] == nil {
+			result[id] = &UserConcurrencyInfo{UserID: id, Username: labels[id], RunningCount: runningCountPointer(count), ObservationOnly: true}
+		}
+	}
+	return result, &collectedAt, snapshot.Available, nil
 }
+
+func runningCountPointer(n int64) *int64 { return &n }

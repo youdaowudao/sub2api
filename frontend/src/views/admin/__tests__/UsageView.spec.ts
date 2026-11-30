@@ -176,7 +176,7 @@ const GroupDistributionChartStub = {
 
 const mountRouteFilteredUsageView = () => mount(UsageView, {
   global: { stubs: {
-    AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+    AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub, RunningRequestsPanel: { props: ['filters'], template: '<div data-test="running-panel">{{ filters }}</div>' },
     UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
     UserBalanceHistoryModal: true, Pagination: true, Select: true,
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
@@ -210,6 +210,27 @@ describe('admin UsageView route filters', () => {
   afterEach(() => {
     Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
     vi.useRealTimers()
+  })
+
+  it('opens direct running links without the historical queries or saved default group', async () => {
+    routeQuery.tab = 'running'
+    routeQuery.platform = 'openai'
+    routeQuery.api_key_id = '42'
+    routeQuery.q = 'fixture'
+    vi.mocked(localStorage.getItem).mockImplementation(key => key === 'account-filter-values' ? '{"default_group":"99"}' : null)
+    const wrapper = mountRouteFilteredUsageView()
+    try {
+      await flushPromises()
+      expect(wrapper.find('[data-test="running-panel"]').exists()).toBe(true)
+      expect(wrapper.findComponent({ name: 'RunningRequestsPanel' }).props('filters')).toEqual({ platform: 'openai', api_key_id: 42, q: 'fixture' })
+      expect(list).not.toHaveBeenCalled()
+      expect(getStats).not.toHaveBeenCalled()
+      expect(getModelStats).not.toHaveBeenCalled()
+      expect(getSnapshotV2).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.mocked(localStorage.getItem).mockImplementation(() => null)
+    }
   })
 
   it('waits for the latest details before statistics and defers hidden overview queries', async () => {

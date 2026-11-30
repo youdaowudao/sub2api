@@ -990,6 +990,7 @@ func (s *GeminiCachedContentService) CreateUpstream(ctx context.Context, account
 	if err != nil {
 		return nil, err
 	}
+	ObserveRunningUpstreamModel(ctx, mappedModel)
 	respBody, err := s.doUpstream(ctx, account, http.MethodPost, collectionURL, body, geminiCachedContentUpstreamTimeout)
 	if err != nil {
 		return nil, err
@@ -1093,6 +1094,9 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
+	}
+	if IsRunningOperation(ctx, RunningCacheOperation) {
+		defer BeginRunningRemoteOperation(ctx, account, "", RunningCacheOperation)()
 	}
 	resp, err := s.compat.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	if err != nil {

@@ -47,7 +47,8 @@ func (h *OpsHandler) GetConcurrencyStats(c *gin.Context) {
 		groupID = &id
 	}
 
-	platform, group, account, collectedAt, err := h.opsService.GetConcurrencyStats(c.Request.Context(), platformFilter, groupID)
+	var runningAvailable bool
+	platform, group, account, collectedAt, err := h.opsService.GetConcurrencyStats(c.Request.Context(), platformFilter, groupID, &runningAvailable)
 	if err != nil {
 		if isOpsRealtimeRequestCanceled(c, err) {
 			return
@@ -57,10 +58,11 @@ func (h *OpsHandler) GetConcurrencyStats(c *gin.Context) {
 	}
 
 	payload := gin.H{
-		"enabled":  true,
-		"platform": platform,
-		"group":    group,
-		"account":  account,
+		"enabled":           true,
+		"platform":          platform,
+		"group":             group,
+		"account":           account,
+		"running_available": runningAvailable,
 	}
 	if collectedAt != nil {
 		payload["timestamp"] = collectedAt.UTC()
@@ -89,7 +91,11 @@ func (h *OpsHandler) GetUserConcurrencyStats(c *gin.Context) {
 		return
 	}
 
-	users, collectedAt, err := h.opsService.GetUserConcurrencyStats(c.Request.Context())
+	filter, ok := runningRequestFilter(c)
+	if !ok {
+		return
+	}
+	users, collectedAt, runningAvailable, err := h.opsService.GetUserConcurrencyStats(c.Request.Context(), service.RunningFilter{Platform: filter.Platform, GroupID: filter.GroupID})
 	if err != nil {
 		if isOpsRealtimeRequestCanceled(c, err) {
 			return
@@ -99,8 +105,9 @@ func (h *OpsHandler) GetUserConcurrencyStats(c *gin.Context) {
 	}
 
 	payload := gin.H{
-		"enabled": true,
-		"user":    users,
+		"enabled":           true,
+		"user":              users,
+		"running_available": runningAvailable,
 	}
 	if collectedAt != nil {
 		payload["timestamp"] = collectedAt.UTC()
