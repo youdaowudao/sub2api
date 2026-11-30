@@ -41,6 +41,8 @@ export default {
     none: 'None',
     selectAll: 'Select all',
     resizeColumnHint: 'Drag to resize, double-click to reset',
+    resizeAdminColumnHint: 'Drag to resize, double-click to reset this column, Shift+double-click to reset all',
+    reorderColumnHint: 'Drag to reorder the column, or use the left and right arrow keys',
     noData: 'No data',
     expand: 'Expand',
     collapse: 'Collapse',

@@ -15,7 +15,7 @@ import (
 )
 
 var ErrScopedGroupPricingInvalid = infraerrors.BadRequest("SCOPED_GROUP_PRICING_INVALID", "定价参数无效")
-var errScopedGroupPricingStructure = infraerrors.BadRequest("SCOPED_GROUP_PRICING_STRUCTURE", "定价补丁格式或字段无效；当前版本不支持高级视频规则")
+var errScopedGroupPricingStructure = infraerrors.BadRequest("SCOPED_GROUP_PRICING_STRUCTURE", "定价补丁格式或字段无效；本次未保存")
 
 func scopedGroupPricingValidationError(err error) error {
 	if infraerrors.Reason(err) == "MODEL_PATTERN_CONFLICT" {
@@ -92,18 +92,19 @@ func scopedPriceKeys(platform string, t scopedPriceTarget) ([]scopedPriceKey, er
 	return keys, nil
 }
 
-// The restricted price contract is frozen to the 22 fields of the original
-// price card. Full-admin additions must not become writable or readable here
-// merely because ChannelModelPricing can now decode them.
+// Explicit safe price-card fields, including the existing relay video rules.
 func scopedPriceCardFieldsAllowed(obj map[string]json.RawMessage) bool {
-	for key := range obj {
+	for key, value := range obj {
+		if key == "video_rules" && string(value) == "null" {
+			return false
+		}
 		switch key {
 		case "id", "channel_id", "platform", "models", "billing_mode",
 			"input_price", "output_price", "cache_write_price", "cache_write_1h_price",
 			"cache_write_12h_price", "cache_read_price", "fast_multiplier",
 			"flex_multiplier", "ultrafast_multiplier", "reasoning_effort_multipliers",
 			"image_input_price", "image_output_price", "per_request_price",
-			"intervals", "time_pricing", "created_at", "updated_at":
+			"intervals", "time_pricing", "video_rules", "created_at", "updated_at":
 		default:
 			return false
 		}

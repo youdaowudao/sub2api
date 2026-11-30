@@ -1334,8 +1334,11 @@ func (s *adminServiceImpl) deleteGroup(ctx context.Context, id int64, requireEmp
 	if err != nil {
 		return err
 	}
-	// 注意：user_group_rate_multipliers 表通过外键 ON DELETE CASCADE 自动清理
+	s.invalidateDeletedGroupCaches(ctx, id, affectedUserIDs, groupKeys)
+	return nil
+}
 
+func (s *adminServiceImpl) invalidateDeletedGroupCaches(ctx context.Context, id int64, affectedUserIDs []int64, groupKeys []string) {
 	// 事务成功后，异步失效受影响用户的订阅缓存
 	if len(affectedUserIDs) > 0 && s.billingCacheService != nil {
 		groupID := id
@@ -1354,8 +1357,6 @@ func (s *adminServiceImpl) deleteGroup(ctx context.Context, id int64, requireEmp
 			s.authCacheInvalidator.InvalidateAuthCacheByKey(ctx, key)
 		}
 	}
-
-	return nil
 }
 
 func (s *adminServiceImpl) GetGroupAPIKeys(ctx context.Context, groupID int64, page, pageSize int) ([]APIKey, int64, error) {

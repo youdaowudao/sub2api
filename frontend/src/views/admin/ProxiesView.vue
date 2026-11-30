@@ -89,7 +89,7 @@
 
       <template #table>
         <div ref="proxyTableRef" class="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <DataTable
+        <DataTable admin-layout-key="proxies"
           :columns="columns"
           :data="proxies"
           :loading="loading"
@@ -888,14 +888,14 @@
         </div>
 
         <div class="max-h-80 overflow-auto rounded-lg border border-gray-200 dark:border-dark-600">
-          <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-700">
+          <AdminColumnTable layout-key="proxy-quality" class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-700">
             <thead class="bg-gray-50 text-xs uppercase text-gray-500 dark:bg-dark-800 dark:text-dark-400">
               <tr>
-                <th class="whitespace-nowrap px-3 py-2 text-left">{{ t('admin.proxies.qualityTableTarget') }}</th>
-                <th class="whitespace-nowrap px-3 py-2 text-left">{{ t('admin.proxies.qualityTableStatus') }}</th>
-                <th class="whitespace-nowrap px-3 py-2 text-left">HTTP</th>
-                <th class="whitespace-nowrap px-3 py-2 text-left">{{ t('admin.proxies.qualityTableLatency') }}</th>
-                <th class="px-3 py-2 text-left">{{ t('admin.proxies.qualityTableMessage') }}</th>
+                <th data-column-key="target" class="whitespace-nowrap px-3 py-2 text-left">{{ t('admin.proxies.qualityTableTarget') }}</th>
+                <th data-column-key="status" class="whitespace-nowrap px-3 py-2 text-left">{{ t('admin.proxies.qualityTableStatus') }}</th>
+                <th data-column-key="http" class="whitespace-nowrap px-3 py-2 text-left">HTTP</th>
+                <th data-column-key="latency" class="whitespace-nowrap px-3 py-2 text-left">{{ t('admin.proxies.qualityTableLatency') }}</th>
+                <th data-column-key="message" class="px-3 py-2 text-left">{{ t('admin.proxies.qualityTableMessage') }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-200 bg-white dark:divide-dark-700 dark:bg-dark-900">
@@ -914,7 +914,7 @@
                 </td>
               </tr>
             </tbody>
-          </table>
+          </AdminColumnTable>
         </div>
       </div>
       <template #footer>
@@ -941,12 +941,12 @@
         {{ t('admin.proxies.accountsEmpty') }}
       </div>
       <div v-else class="max-h-80 overflow-auto">
-        <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-700">
+        <AdminColumnTable layout-key="proxy-associated-accounts" class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-700">
           <thead class="bg-gray-50 text-xs uppercase text-gray-500 dark:bg-dark-800 dark:text-dark-400">
             <tr>
-              <th class="px-4 py-2 text-left">{{ t('admin.proxies.accountName') }}</th>
-              <th class="px-4 py-2 text-left">{{ t('admin.accounts.columns.platformType') }}</th>
-              <th class="px-4 py-2 text-left">{{ t('admin.proxies.accountNotes') }}</th>
+              <th data-column-key="name" class="px-4 py-2 text-left">{{ t('admin.proxies.accountName') }}</th>
+              <th data-column-key="platform-type" class="px-4 py-2 text-left">{{ t('admin.accounts.columns.platformType') }}</th>
+              <th data-column-key="notes" class="px-4 py-2 text-left">{{ t('admin.proxies.accountNotes') }}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-200 bg-white dark:divide-dark-700 dark:bg-dark-900">
@@ -960,7 +960,7 @@
               </td>
             </tr>
           </tbody>
-        </table>
+        </AdminColumnTable>
       </div>
       <template #footer>
         <div class="flex justify-end">
@@ -974,6 +974,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'

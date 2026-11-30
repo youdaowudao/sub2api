@@ -39,7 +39,7 @@
       </template>
 
       <template #table>
-        <DataTable
+        <DataTable admin-layout-key="announcements"
           :columns="columns"
           :data="announcements"
           :loading="loading"

@@ -208,6 +208,9 @@ type UsageTokens struct {
 
 // CostBreakdown 费用明细
 type CostBreakdown struct {
+	// PricingMissingModel records an explicit missing-price fallback, independent of the amount.
+	// Non-nil (including an empty name) means the chosen cost has unresolved pricing.
+	PricingMissingModel       *string `json:"-"`
 	InputCost                 float64 // 文本输入费用（不含图片输入，图片输入单独记入 ImageInputCost）
 	ImageInputCost            float64 // 图片输入 token 费用（如 gpt-image-2 图片编辑）
 	OutputCost                float64

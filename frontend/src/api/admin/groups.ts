@@ -275,8 +275,23 @@ export async function update(id: number, updates: UpdateGroupRequest): Promise<A
  * @param id - Group ID
  * @returns Success confirmation
  */
-export async function deleteGroup(id: number): Promise<{ message: string }> {
-  const { data } = await apiClient.delete<{ message: string }>(`/admin/groups/${id}`)
+export interface GroupDeletionPreview {
+  bound_key_count: number
+  migration_supported: boolean
+  targets: AdminGroupOption[]
+}
+
+export type GroupDeleteOptions =
+  | { mode: 'empty' | 'without_migration' }
+  | { mode: 'migrate'; target_group_id: number }
+
+export async function getDeletionPreview(id: number, signal?: AbortSignal): Promise<GroupDeletionPreview> {
+  const { data } = await apiClient.get<GroupDeletionPreview>(`/admin/groups/${id}/deletion-preview`, { signal })
+  return data
+}
+
+export async function deleteGroup(id: number, options?: GroupDeleteOptions): Promise<{ message: string; migrated_keys?: number }> {
+  const { data } = await apiClient.delete<{ message: string; migrated_keys?: number }>(`/admin/groups/${id}`, { params: options })
   return data
 }
 
@@ -535,6 +550,7 @@ export const groupsAPI = {
   duplicate,
   update,
   delete: deleteGroup,
+  getDeletionPreview,
   toggleStatus,
   getStats,
   getGroupApiKeys,

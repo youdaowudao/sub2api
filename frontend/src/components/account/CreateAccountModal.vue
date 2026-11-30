@@ -3663,7 +3663,7 @@
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
         </div>
         <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings"
-          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="apiKeyBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :quote-groups="videoQuoteGroups" />
+          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="apiKeyBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" />
       </div>
 
       <!-- OpenAI APIKey images: backfill b64_json from url -->
@@ -3993,16 +3993,16 @@
           {{ t('admin.accounts.gemini.quotaPolicy.note') }}
         </p>
         <div class="overflow-x-auto">
-          <table class="w-full text-xs">
+          <AdminColumnTable layout-key="gemini-quota-guide" class="w-full text-xs">
             <thead class="bg-gray-50 dark:bg-dark-600">
               <tr>
-                <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
+                <th data-column-key="channel" class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
                   {{ t('admin.accounts.gemini.quotaPolicy.columns.channel') }}
                 </th>
-                <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
+                <th data-column-key="account" class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
                   {{ t('admin.accounts.gemini.quotaPolicy.columns.account') }}
                 </th>
-                <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
+                <th data-column-key="limits" class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
                   {{ t('admin.accounts.gemini.quotaPolicy.columns.limits') }}
                 </th>
               </tr>
@@ -4064,7 +4064,7 @@
                 </td>
               </tr>
             </tbody>
-          </table>
+          </AdminColumnTable>
         </div>
         <div class="mt-4 flex flex-wrap gap-3">
           <a
@@ -4143,11 +4143,12 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import type { VideoPriceSaveResult, VideoRelayQuoteGroup } from '@/types/videoRelay'
+import type { VideoPriceSaveResult } from '@/types/videoRelay'
 
 import {
   claudeModels,
@@ -4785,9 +4786,6 @@ const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TI
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openAIVideoEnabled = ref(false)
 const openAIVideoSettings = ref(defaultOpenAIVideoSettings())
-const videoQuoteGroups = computed<VideoRelayQuoteGroup[]>(() => (props.groups || [])
-  .filter(group=>form.group_ids.length?form.group_ids.includes(group.id):group.name==='openai-default')
-  .flatMap(group=>group.video_pricing_comparison?[group.video_pricing_comparison]:[]))
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const codexCLIOnlyEnabled = ref(false)

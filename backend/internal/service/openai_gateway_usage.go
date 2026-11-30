@@ -282,7 +282,13 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			zap.Int64("api_key_id", apiKey.ID),
 			zap.Int64("account_id", account.ID),
 		).Warn("openai_usage.pricing_missing_record_zero_cost", zap.Error(err))
-		cost = &CostBreakdown{BillingMode: string(BillingModeToken)}
+		missingModel := firstUsageBillingModel(billingModels)
+		if missingModel == "" {
+			// All candidates may have been filtered. Preserve the original
+			// billing name and the fact of missing pricing even if it is empty.
+			missingModel = strings.TrimSpace(billingModel)
+		}
+		cost = &CostBreakdown{BillingMode: string(BillingModeToken), PricingMissingModel: &missingModel}
 	}
 	// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
 	// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedOpenAIResponsePricing
@@ -439,6 +445,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		usageLog.VideoDurationSeconds = &videoDurationSeconds
 	}
 	if cost != nil {
+		usageLog.PricingMissingModel = cost.PricingMissingModel
 		usageLog.InputCost = cost.InputCost
 		usageLog.ImageInputCost = cost.ImageInputCost
 		usageLog.OutputCost = cost.OutputCost

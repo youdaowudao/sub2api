@@ -8,6 +8,7 @@ type NavigationGuard = (
 
 const routerHarness = vi.hoisted(() => ({
   guard: null as NavigationGuard | null,
+  routes: [] as Array<{ path: string; meta?: Record<string, unknown> }>,
 }))
 
 const authStore = vi.hoisted(() => ({
@@ -26,6 +27,7 @@ const appStore = vi.hoisted(() => ({
     payment_enabled?: boolean
     risk_control_enabled?: boolean
     subscription_enabled?: boolean
+    redeem_page_enabled?: boolean
     custom_menu_items?: []
   },
   fetchPublicSettings: vi.fn(),
@@ -33,13 +35,16 @@ const appStore = vi.hoisted(() => ({
 
 vi.mock('vue-router', () => ({
   createWebHistory: vi.fn(() => ({})),
-  createRouter: vi.fn(() => ({
-    beforeEach: vi.fn((guard: NavigationGuard) => {
-      routerHarness.guard = guard
-    }),
-    afterEach: vi.fn(),
-    onError: vi.fn(),
-  })),
+  createRouter: vi.fn((options: { routes: typeof routerHarness.routes }) => {
+    routerHarness.routes = options.routes
+    return {
+      beforeEach: vi.fn((guard: NavigationGuard) => {
+        routerHarness.guard = guard
+      }),
+      afterEach: vi.fn(),
+      onError: vi.fn(),
+    }
+  }),
 }))
 
 vi.mock('@/stores/auth', () => ({
@@ -144,6 +149,7 @@ describe('feature route guard', () => {
     ['payment', { requiresPayment: true }, '/purchase'],
     ['risk control', { requiresRiskControl: true }, '/admin/risk-control'],
     ['subscription', { requiresSubscription: true }, '/subscriptions'],
+    ['redeem page', { requiresRedeemPage: true }, '/redeem'],
   ])('does not treat a failed %s settings load as explicitly disabled', async (_name, meta, path) => {
     authStore.isAdmin = meta.requiresRiskControl === true
     appStore.fetchPublicSettings.mockResolvedValue(null)
@@ -165,6 +171,7 @@ describe('feature route guard', () => {
       '/admin/settings',
     ],
     ['subscription', { requiresSubscription: true }, { subscription_enabled: false }, '/dashboard'],
+    ['redeem page', { requiresRedeemPage: true }, { redeem_page_enabled: false }, '/dashboard'],
   ])('redirects when loaded settings explicitly disable %s', async (_name, meta, settings, target) => {
     authStore.isAdmin = meta.requiresRiskControl === true
     appStore.cachedPublicSettings = settings
@@ -208,5 +215,55 @@ describe('subscription route guard (opt-out flag)', () => {
     await navigation
 
     expect(next).toHaveBeenCalledWith('/admin/dashboard')
+  })
+})
+
+describe('redeem page route guard', () => {
+  beforeEach(() => {
+    authStore.isAdmin = false
+    authStore.isSimpleMode = false
+    appStore.publicSettingsLoaded = true
+    appStore.fetchPublicSettings.mockReset()
+  })
+
+  it.each([{}, { redeem_page_enabled: true }])('allows redemption when enabled or not configured', async (settings) => {
+    appStore.cachedPublicSettings = settings
+    const { navigation, next } = runGuard({ requiresRedeemPage: true }, '/redeem')
+    await navigation
+    expect(next).toHaveBeenCalledWith()
+    expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
+  })
+
+  it('waits for initial settings on direct navigation', async () => {
+    appStore.publicSettingsLoaded = false
+    appStore.cachedPublicSettings = null
+    const deferred = createDeferred<{ redeem_page_enabled: boolean }>()
+    appStore.fetchPublicSettings.mockImplementation(async () => {
+      const settings = await deferred.promise
+      appStore.cachedPublicSettings = settings
+      appStore.publicSettingsLoaded = true
+      return settings
+    })
+    const { navigation, next } = runGuard({ requiresRedeemPage: true }, '/redeem')
+    await vi.waitFor(() => expect(appStore.fetchPublicSettings).toHaveBeenCalledOnce())
+    expect(next).not.toHaveBeenCalled()
+    deferred.resolve({ redeem_page_enabled: false })
+    await navigation
+    expect(next).toHaveBeenCalledWith('/dashboard')
+  })
+
+  it('redirects the admin personal page without blocking administrator code management', async () => {
+    authStore.isAdmin = true
+    appStore.cachedPublicSettings = { redeem_page_enabled: false }
+    const userRoute = routerHarness.routes.find(route => route.path === '/redeem')
+    expect(userRoute?.meta?.requiresRedeemPage).toBe(true)
+    const personal = runGuard(userRoute!.meta!, '/redeem')
+    await personal.navigation
+    expect(personal.next).toHaveBeenCalledWith('/admin/dashboard')
+    const adminRoute = routerHarness.routes.find(route => route.path === '/admin/redeem')
+    expect(adminRoute?.meta?.requiresRedeemPage).toBeUndefined()
+    const management = runGuard(adminRoute!.meta!, '/admin/redeem')
+    await management.navigation
+    expect(management.next).toHaveBeenCalledWith()
   })
 })

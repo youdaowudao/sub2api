@@ -1634,7 +1634,7 @@ describe('EditAccountModal', () => {
 	  expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.auto_pause_7d_disabled).toBeUndefined()
 	})
 
-  it('keeps the current bound video quote and picks up a newly selected group after quotes arrive', async () => {
+  it('keeps public cost import independent of associated selling prices and group selection', async () => {
     authIsSimpleMode.value = false
     const account = buildAccount()
     account.credentials.openai_capabilities = ['videos']
@@ -1648,7 +1648,7 @@ describe('EditAccountModal', () => {
     const options = [{ id: 7, name: 'bound', platform: 'openai' }, { id: 8, name: 'next', platform: 'openai' }]
     await wrapper.setProps({ groups: options as any })
     const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
-    expect(field().props('quoteGroups')).toEqual([quote])
+    expect(field().findComponent({ name: 'VideoRelayQuoteRows' }).exists()).toBe(false)
     expect(field().props('bulkEnabled')).toBe(true)
     expect(field().props('pricingBaseUrl')).toBe(account.credentials.base_url)
     expect(field().props('pricingProxyId')).toBe(account.proxy_id)
@@ -1666,10 +1666,11 @@ describe('EditAccountModal', () => {
       { ...options[0], video_pricing_comparison: { ...quote, rate_multiplier: 1 } },
       { ...options[1], video_pricing_comparison: nextQuote },
     ] as any })
-    expect(field().props('quoteGroups')).toEqual([quote])
+    expect(field().findComponent({ name: 'VideoRelayQuoteRows' }).exists()).toBe(false)
     wrapper.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [7, 8])
     await flushPromises()
-    expect(field().props('quoteGroups')).toEqual([quote, nextQuote])
+    expect(field().text()).not.toContain('Associated selling prices')
+    expect(field().text()).not.toContain('关联分组售价')
     wrapper.unmount()
   })
 

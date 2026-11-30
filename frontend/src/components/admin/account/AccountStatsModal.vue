@@ -439,15 +439,15 @@
         </div>
 
         <!-- Model Distribution -->
-        <ModelDistributionChart :model-stats="stats.models" :loading="false" />
+        <ModelDistributionChart admin-layout-key="account-stats-model" :model-stats="stats.models" :loading="false" />
 
-        <EndpointDistributionChart
+        <EndpointDistributionChart admin-layout-key="account-stats-inbound"
           :endpoint-stats="stats.endpoints || []"
           :loading="false"
           :title="t('usage.inboundEndpoint')"
         />
 
-        <EndpointDistributionChart
+        <EndpointDistributionChart admin-layout-key="account-stats-upstream"
           :endpoint-stats="stats.upstream_endpoints || []"
           :loading="false"
           :title="t('usage.upstreamEndpoint')"

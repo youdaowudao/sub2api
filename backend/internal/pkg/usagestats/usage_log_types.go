@@ -81,6 +81,28 @@ type DashboardStats struct {
 	ConnectionUsage *DashboardConnectionUsage `json:"connection_usage,omitempty"`
 }
 
+// PricingAnomalyDays contains only recorded missing-price usage in the two
+// server-local calendar days. It is a read-only dashboard projection.
+type PricingAnomalyDays struct {
+	AsOf      string            `json:"as_of"`
+	Timezone  string            `json:"timezone"`
+	Today     PricingAnomalyDay `json:"today"`
+	Yesterday PricingAnomalyDay `json:"yesterday"`
+}
+
+type PricingAnomalyDay struct {
+	Date  string               `json:"date"`
+	Items []PricingAnomalyItem `json:"items"`
+}
+
+type PricingAnomalyItem struct {
+	PricingModel string `json:"pricing_model"`
+	GroupID      *int64 `json:"group_id"`
+	GroupName    string `json:"group_name"`
+	Count        int64  `json:"count"`
+	LastSeen     string `json:"last_seen"`
+}
+
 // DashboardConnectionUsage counts distinct users with usage records by type
 // in the five-minute window ending at WindowEnd. The groups can overlap.
 type DashboardConnectionUsage struct {

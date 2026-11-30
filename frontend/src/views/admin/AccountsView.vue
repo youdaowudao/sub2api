@@ -207,7 +207,7 @@
           <span v-if="sortState.sort_by === 'cache_hit_rate' && cacheRangePending" class="min-w-0 truncate text-amber-600" :title="t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange })">{{ t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange }) }}</span>
         </div>
         <p v-if="metricListError" role="alert" class="px-3 py-2 text-sm text-rose-600">{{ metricListError }}</p>
-        <DataTable
+        <DataTable admin-layout-key="accounts"
           ref="dataTableRef"
           :columns="cols"
           :data="accounts"
@@ -319,11 +319,11 @@
             </div>
           </template>
           <template #cell-schedulable="{ row }">
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-col items-center gap-0.5">
+              <AccountScheduleTimer :account="row" :busy="pendingScheduleTimers.has(row.id)" :disabled="isScheduleOperationPending(row.id)" @start="handleStartScheduleTimer(row, $event)" />
               <button @click="handleToggleSchedulable(row)" :disabled="isScheduleOperationPending(row.id)" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
                 <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
               </button>
-              <AccountScheduleTimer :account="row" :busy="pendingScheduleTimers.has(row.id)" :disabled="isScheduleOperationPending(row.id)" @start="handleStartScheduleTimer(row, $event)" />
             </div>
           </template>
           <template #cell-cache_hit_rate="{ row }">
@@ -497,8 +497,8 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -557,7 +557,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import VideoPriceWarnings from '@/components/admin/channel/VideoPriceWarnings.vue'
-import type { VideoPriceSaveResult, VideoRelayPriceWarning, VideoRelayQuoteGroup } from '@/types/videoRelay'
+import type { VideoPriceSaveResult, VideoRelayPriceWarning } from '@/types/videoRelay'
 import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
@@ -633,28 +633,6 @@ const loadGroups = async () => {
     groupOptionsLoading.value = false
   }
 }
-// Keep the lightweight selector load on the first screen. The video quote
-// snapshot is needed only by the create/edit dialogs in standard mode.
-const videoQuotes = ref(new Map<number, VideoRelayQuoteGroup>())
-let videoQuotesPromise: Promise<void> | undefined
-const loadVideoQuotes = () => {
-  if (authStore.isSimpleMode || disposed || videoQuotesPromise) return
-  videoQuotesPromise = Promise.resolve()
-    .then(() => adminAPI.groups.getAll(undefined, true))
-    .then(rows => {
-      if (disposed || authStore.isSimpleMode) return
-      videoQuotes.value = new Map(rows.flatMap(group => group.video_pricing_comparison
-        ? [[group.id, group.video_pricing_comparison] as const] : []))
-    })
-    .catch(error => {
-      videoQuotesPromise = undefined
-      console.error('Failed to load video pricing comparison:', error)
-    })
-}
-const groupsForVideoModals = computed(() => authStore.isSimpleMode ? groups.value : groups.value.map(group => {
-  const quote = videoQuotes.value.get(group.id)
-  return quote ? { ...group, video_pricing_comparison: quote } : group
-}))
 const groupsByID = computed(() => new Map(groups.value.map(group => [group.id, group])))
 const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): (Pick<AdminGroupOption, 'id' | 'name'> & Partial<AdminGroupOption>)[] => {
   const groupIDs = account.group_ids ?? []
@@ -740,7 +718,6 @@ const loadProxies = async (): Promise<void> => {
 }
 watch([showCreate, showEdit, showBulkEdit], (open: boolean[], wasOpen: boolean[] | undefined) => {
   if (open.some((isOpen: boolean, i: number) => isOpen && !wasOpen?.[i])) void loadProxies()
-  if (open.slice(0, 2).some((isOpen, i) => isOpen && !wasOpen?.[i])) loadVideoQuotes()
 })
 // Batch creation can partially succeed and keep the dialog open for the
 // remaining items, so refresh counts on every successful creation too.
@@ -1366,8 +1343,6 @@ const syncAccountListDerivedParams = () => {
   // Keep every load path, including auto-refresh and sorting, aligned with the current column visibility.
   const requestParams = params as any
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
-  if(!authStore.isSimpleMode)requestParams.include_video_pricing_comparison='true'
-  else delete requestParams.include_video_pricing_comparison
   if (sortState.sort_by === 'cache_hit_rate') {
     const dates = cacheHitRateDates.value
     if (requestParams.start_date !== dates.start || requestParams.end_date !== dates.end) {
@@ -2232,7 +2207,7 @@ const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>): Promise
   if (!accountTargetAllowed(account.id) || accountDetailLoading.has(account.id)) return null
   accountDetailLoading.add(account.id)
   try {
-    const result = await adminAPI.accounts.getById(account.id,!authStore.isSimpleMode)
+    const result = await adminAPI.accounts.getById(account.id)
     return accountTargetAllowed(result.id) ? result : null
   } catch (error) {
     console.error('Failed to load account details:', error)

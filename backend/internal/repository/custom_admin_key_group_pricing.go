@@ -78,10 +78,10 @@ func scopedGroupChannelSQL(policy adminaccess.Policy, id int64, args *[]any) str
 		SELECT jsonb_build_object('mapping', COALESCE(
 			(SELECT jsonb_object_agg(m.key,m.value) FROM jsonb_each(COALESCE(NULLIF(c.model_mapping,'null'::jsonb),'{}'::jsonb)) m
 			 WHERE (g.platform<>'composite' AND m.key=g.platform) OR (g.platform='composite' AND m.key=ANY($%d))), '{}'::jsonb),
-			'restrict_models',c.restrict_models)
+			'order', COALESCE((SELECT jsonb_object_agg(o.key,o.value) FROM jsonb_each(COALESCE(NULLIF(c.model_mapping_order,'null'::jsonb),'{}'::jsonb)) o WHERE (g.platform<>'composite' AND o.key=g.platform) OR (g.platform='composite' AND o.key=ANY($%d))), '{}'::jsonb), 'restrict_models',c.restrict_models)
 		FROM channel_groups cg JOIN channels c ON c.id=cg.channel_id AND c.status='active'
 		WHERE cg.group_id=g.id
-	) END`, strings.Join(terms, " OR "), len(*args))
+	) END`, strings.Join(terms, " OR "), len(*args), len(*args))
 }
 
 func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id int64, full, channel bool) (service.ScopedGroupPriceRow, *service.Group, error) {
@@ -108,6 +108,7 @@ func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id in
 	if channel && priceRead {
 		var mapping *struct {
 			Mapping        map[string]map[string]string `json:"mapping"`
+			Order          map[string][]string          `json:"order"`
 			RestrictModels bool                         `json:"restrict_models"`
 		}
 		if adminaccess.DecodeStrictJSON(row["channel_mapping"], &mapping) != nil {

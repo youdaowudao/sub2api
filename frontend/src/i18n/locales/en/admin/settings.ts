@@ -80,6 +80,10 @@ export default {
           enabled: 'Enable Available Channels',
           enabledHint: 'When off, the sidebar entry is hidden and the endpoint returns an empty list.',
         },
+        redeemPage: {
+          enabled: 'Enable redemption page',
+          enabledHint: 'When disabled, the Redeem sidebar entry is hidden and direct visits return to the dashboard. Admin code management, redemption APIs and history are unaffected.',
+        },
         siteBillingMode: {
           title: 'Site Billing Mode',
           description: 'Controls which purchase options users see. Defaults to "Recharge & Subscription".',
@@ -672,6 +676,8 @@ export default {
         anthropicCacheTTL1hInjectionHint: 'When enabled, existing ephemeral cache_control blocks in Anthropic OAuth/Setup Token request bodies are forced to 1h, except Claude Code compaction requests, which use 5m; response usage is billed back as 5m by default, with account-level TTL billing override taking priority.',
         rewriteMessageCacheControl: 'Rewrite Message Cache Breakpoints',
         rewriteMessageCacheControlHint: 'Default off: preserve client cache_control on message content blocks. When enabled, client breakpoints are stripped and proxy breakpoints are injected for clients that do not manage caching themselves.',
+        upstreamBalanceAutoPause: 'Automatically pause scheduling when upstream balance is exhausted',
+        upstreamBalanceAutoPauseHint: 'When enabled, pool-mode API Key accounts are paused for 10 minutes only if the upstream explicitly reports an exhausted balance. They become eligible for scheduling again after the pause and are paused again if the balance is still exhausted. Ordinary 403/429 errors and insufficient funds for a single pre-charge do not trigger this. Existing custom rules take priority. Turning this off does not lift existing pauses.',
         clientDatelineNormalization: 'Client Dateline Normalization',
         clientDatelineNormalizationHint: 'Default on. Rewrites the "Today\'s date is …" sentence in Anthropic OAuth/Setup Token requests back to a canonical ASCII apostrophe and hyphen date format, erasing steganographic fingerprint bits some clients inject when they detect a non-official base URL. Applies to system prompts and <system-reminder> blocks only; API-Key accounts are unaffected.',
         antigravityUserAgentVersion: 'Antigravity UA Version',

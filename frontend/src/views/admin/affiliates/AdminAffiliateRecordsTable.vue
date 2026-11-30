@@ -25,7 +25,7 @@
       </template>
 
       <template #table>
-        <DataTable
+        <DataTable :admin-layout-key="`affiliate-${props.type}`"
           :columns="columns"
           :data="records"
           :loading="loading"

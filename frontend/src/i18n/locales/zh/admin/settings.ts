@@ -80,6 +80,10 @@ export default {
           enabled: '启用可用渠道',
           enabledHint: '关闭后用户端侧边栏入口隐藏，接口返回空数组。',
         },
+        redeemPage: {
+          enabled: '启用兑换页面',
+          enabledHint: '关闭后用户侧栏隐藏「兑换」，直接访问兑换页面会返回首页。管理员兑换码管理、兑换接口及历史记录不受影响。',
+        },
         siteBillingMode: {
           title: '站点类型',
           description: '决定用户端提供哪些购买方式。默认「充值 & 订阅」。',
@@ -665,6 +669,8 @@ export default {
         anthropicCacheTTL1hInjectionHint: '开启后，对 Anthropic OAuth/Setup Token 请求体中已有的 ephemeral 缓存块强制写入 1h，Claude Code 压缩请求除外，写入 5m；响应 usage 默认按 5m 回写计费，账号级 TTL 计费设置优先。',
         rewriteMessageCacheControl: '改写消息缓存断点',
         rewriteMessageCacheControlHint: '默认关闭，保留客户端在 messages 内容块中的 cache_control。开启后会清除客户端断点并注入代理断点，适合不自行管理缓存策略的客户端。',
+        upstreamBalanceAutoPause: '上游余额耗尽自动暂停调度',
+        upstreamBalanceAutoPauseHint: '开启后，仅当上游明确返回余额已耗尽时，池模式 API Key 账号临时暂停调度10分钟。到期重新参与调度，仍报余额耗尽则再次暂停。普通403/429和单次预扣不足不触发。已有自定义规则优先，关闭不解除已生效的暂停。',
         clientDatelineNormalization: '客户端 dateline 归一化',
         clientDatelineNormalizationHint: '默认开启。将 Anthropic OAuth/Setup Token 请求体中 "Today\'s date is …" 语句里的撇号与日期分隔符还原为 ASCII 撇号 + 短横线 (2026-07-01) 的规范形态，抹除某些客户端在检测到非官方 base URL 时注入的隐写指纹位。仅作用于 system prompt 与 <system-reminder> 块内，API Key 账号不受影响。',
         antigravityUserAgentVersion: 'Antigravity UA 版本',

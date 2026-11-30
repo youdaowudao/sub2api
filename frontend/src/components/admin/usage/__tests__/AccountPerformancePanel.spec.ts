@@ -10,6 +10,21 @@ const range = { start_time:'2026-11-27T08:00:00Z',end_time:'2026-11-27T09:00:00Z
 const row = { id:1,name:'A',platform:'openai',requests:4,input_tokens:1,cache_creation_tokens:0,cache_read_tokens:1,cache_hit_rate:50,upstream_error_count:1,rate_limit_count:0,account_exists:true,schedulable:true,average_duration_ms:100 }
 const result = { start_date:'2026-11-27',end_date:'2026-11-27',window_start:range.start_time,window_end:range.end_time,error_state:'available' as const,items:[row,{...row,id:2,name:'B',requests:0,cache_hit_rate:null,upstream_error_count:3,rate_limit_count:2,average_duration_ms:null}] }
 describe('account performance', () => {
+ it.each([false, true])('unbounds up to 20 filtered rows (stable=%s) but keeps large lists scrollable', async (stable) => {
+  const items = Array.from({length: 21}, (_, i) => ({...row,id:i+1,name:`Account ${i+1}`}))
+  const w=mount(AccountPerformanceTable,{props:{result:{...result,items:items.slice(0,20)},loading:false,error:null,stable}})
+  expect(w.findAll('tbody tr')).toHaveLength(20)
+  expect(w.find('.max-h-96').exists()).toBe(false)
+  expect(w.find('.h-96').exists()).toBe(false)
+  await w.setProps({result:{...result,items}})
+  expect(w.findAll('tbody tr')).toHaveLength(21)
+  expect(w.find('.max-h-96').exists()).toBe(true)
+  await w.get('input.input').setValue('Account 21')
+  expect(w.findAll('tbody tr')).toHaveLength(1)
+  expect(w.find('.max-h-96').exists()).toBe(false)
+  expect(w.find('.h-96').exists()).toBe(false)
+  w.unmount()
+ })
  it('loads only when expanded and refreshes the selected window once', async () => {
   getCacheHitRate.mockReset().mockResolvedValue(result)
   const w=mount(AccountPerformancePanel,{props:{range},global:{stubs:{AccountPerformanceTable:true}}})

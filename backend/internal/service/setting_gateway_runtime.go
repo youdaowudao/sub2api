@@ -63,6 +63,7 @@ type cachedGatewayForwardingSettings struct {
 	claudeOAuthSystemPromptBlocks    string
 	anthropicCacheTTL1hInjection     bool
 	rewriteMessageCacheControl       bool
+	upstreamBalanceAutoPauseEnabled  bool
 	clientDatelineNormalization      bool
 	expiresAt                        int64 // unix nano
 }
@@ -859,6 +860,7 @@ func (s *SettingService) IsBackendModeEnabled(ctx context.Context) bool {
 type gatewayForwardingSettingsResult struct {
 	openAITTFTMode                                                                        string
 	fp, mp, cch, claudeOAuthSystemPromptInjection, cacheTTL1h, rewriteMessageCacheControl bool
+	upstreamBalanceAutoPauseEnabled                                                       bool
 	clientDatelineNormalization                                                           bool
 	claudeOAuthSystemPrompt, claudeOAuthSystemPromptBlocks                                string
 }
@@ -877,6 +879,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 				cacheTTL1h:                       cached.anthropicCacheTTL1hInjection,
 				rewriteMessageCacheControl:       cached.rewriteMessageCacheControl,
 				clientDatelineNormalization:      cached.clientDatelineNormalization,
+				upstreamBalanceAutoPauseEnabled:  cached.upstreamBalanceAutoPauseEnabled,
 			}
 		}
 	}
@@ -894,6 +897,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 					cacheTTL1h:                       cached.anthropicCacheTTL1hInjection,
 					rewriteMessageCacheControl:       cached.rewriteMessageCacheControl,
 					clientDatelineNormalization:      cached.clientDatelineNormalization,
+					upstreamBalanceAutoPauseEnabled:  cached.upstreamBalanceAutoPauseEnabled,
 				}, nil
 			}
 		}
@@ -910,6 +914,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 			SettingKeyEnableAnthropicCacheTTL1hInjection,
 			SettingKeyRewriteMessageCacheControl,
 			SettingKeyEnableClientDatelineNormalization,
+			SettingKeyUpstreamBalanceAutoPauseEnabled,
 		})
 		if err != nil {
 			slog.Warn("failed to get gateway forwarding settings", "error", err)
@@ -944,6 +949,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 		if v, ok := values[SettingKeyRewriteMessageCacheControl]; ok && v != "" {
 			rewriteMessageCacheControl = v == "true"
 		}
+		upstreamBalanceAutoPauseEnabled := parseUpstreamBalanceAutoPauseEnabled(values)
 		clientDatelineNormalization := true
 		if v, ok := values[SettingKeyEnableClientDatelineNormalization]; ok && v != "" {
 			clientDatelineNormalization = v == "true"
@@ -959,6 +965,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 			anthropicCacheTTL1hInjection:     cacheTTL1h,
 			rewriteMessageCacheControl:       rewriteMessageCacheControl,
 			clientDatelineNormalization:      clientDatelineNormalization,
+			upstreamBalanceAutoPauseEnabled:  upstreamBalanceAutoPauseEnabled,
 			expiresAt:                        time.Now().Add(gatewayForwardingCacheTTL).UnixNano(),
 		})
 		return gatewayForwardingSettingsResult{
@@ -972,6 +979,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 			cacheTTL1h:                       cacheTTL1h,
 			rewriteMessageCacheControl:       rewriteMessageCacheControl,
 			clientDatelineNormalization:      clientDatelineNormalization,
+			upstreamBalanceAutoPauseEnabled:  upstreamBalanceAutoPauseEnabled,
 		}, nil
 	})
 	if r, ok := val.(gatewayForwardingSettingsResult); ok {
@@ -1007,6 +1015,23 @@ func (s *SettingService) IsRewriteMessageCacheControlEnabled(ctx context.Context
 // 的客户端 dateline 归一化。默认开启。
 func (s *SettingService) IsClientDatelineNormalizationEnabled(ctx context.Context) bool {
 	return s.getGatewayForwardingSettingsCached(ctx).clientDatelineNormalization
+}
+
+// parseUpstreamBalanceAutoPauseEnabled distinguishes a missing setting (default
+// enabled) from any present but invalid string (disabled).
+func parseUpstreamBalanceAutoPauseEnabled(values map[string]string) bool {
+	v, exists := values[SettingKeyUpstreamBalanceAutoPauseEnabled]
+	return !exists || v == "true"
+}
+
+// IsUpstreamBalanceAutoPauseEnabled uses the existing gateway forwarding cache.
+// Unlike other default-on switches in that cache, a failed read must not enable
+// new account penalties.
+func (s *SettingService) IsUpstreamBalanceAutoPauseEnabled(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return false
+	}
+	return s.getGatewayForwardingSettingsCached(ctx).upstreamBalanceAutoPauseEnabled
 }
 
 // GetClaudeOAuthSystemPromptInjectionSettings returns the Claude OAuth mimic

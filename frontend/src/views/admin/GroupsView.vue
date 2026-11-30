@@ -117,7 +117,7 @@
 
       <template #table>
         <p v-if="!hiddenColumns.has('cache_hit_rate') && cacheRateWindow" class="px-3 py-2 text-xs text-gray-500">{{ t('usage.cacheRateDateWindow', { range: cacheRateWindow }) }} · {{ t('usage.cacheRateRequestGroup') }}</p>
-        <DataTable
+        <DataTable admin-layout-key="groups"
           :columns="columns"
           :data="groups"
           :loading="loading"
@@ -3727,16 +3727,15 @@
       </template>
     </BaseDialog>
 
-    <!-- Delete Confirmation Dialog -->
-    <ConfirmDialog
-      :show="showDeleteDialog"
-      :title="t('admin.groups.deleteGroup')"
-      :message="deleteConfirmMessage"
-      :confirm-text="t('common.delete')"
-      :cancel-text="t('common.cancel')"
-      :danger="true"
-      @confirm="confirmDelete"
-      @cancel="showDeleteDialog = false"
+    <!-- Delete / migrate group -->
+    <GroupDeletionDialog
+      v-if="deletingGroup"
+      :key="deletingGroup.id"
+      :group="deletingGroup"
+      :simple-mode="authStore.isSimpleMode"
+      @close="deletingGroup = null"
+      @refresh="handleGroupDeletionFinished"
+      @deleted="handleGroupDeletionFinished"
     />
 
     <ConfirmDialog
@@ -3884,19 +3883,19 @@
               {{ t("admin.groups.compositeRoutes.empty") }}
             </div>
             <div v-else class="overflow-x-auto">
-              <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-600">
+              <AdminColumnTable layout-key="composite-routes" class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-600">
                 <thead class="bg-gray-50 text-left text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-dark-800 dark:text-gray-400">
                   <tr>
-                    <th class="px-3 py-2">
+                    <th data-column-key="public-model" class="px-3 py-2">
                       {{ t("admin.groups.compositeRoutes.publicModel") }}
                     </th>
-                    <th class="px-3 py-2">
+                    <th data-column-key="target" class="px-3 py-2">
                       {{ t("admin.groups.compositeRoutes.target") }}
                     </th>
-                    <th class="px-3 py-2">
+                    <th data-column-key="scope" class="px-3 py-2">
                       {{ t("admin.groups.compositeRoutes.scope") }}
                     </th>
-                    <th class="px-3 py-2 text-right">
+                    <th data-column-key="actions" class="px-3 py-2 text-right">
                       {{ t("admin.groups.columns.actions") }}
                     </th>
                   </tr>
@@ -3963,7 +3962,7 @@
                     </td>
                   </tr>
                 </tbody>
-              </table>
+              </AdminColumnTable>
             </div>
           </div>
         </section>
@@ -4213,6 +4212,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 import { groupByPlatformForDisplay, sortGroupsForDisplay, sortGroupIdsForDisplay } from '@/utils/groupDisplayOrder';
 import { GROUP_DISPLAY_CATEGORIES, GROUP_DISPLAY_ICON_PLATFORMS } from "@/utils/groupDisplay";
@@ -4251,6 +4251,7 @@ import Toggle from "@/components/common/Toggle.vue";
 import HelpTooltip from "@/components/common/HelpTooltip.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import GroupDeletionDialog from "@/components/admin/group/GroupDeletionDialog.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import Select from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
@@ -4841,7 +4842,6 @@ let abortController: AbortController | null = null;
 
 const showCreateModal = ref(false);
 const showEditModal = ref(false);
-const showDeleteDialog = ref(false);
 const pendingLiveForm = ref<"create" | "edit" | null>(null);
 const showUnsupportedLiveConfirm = computed(
   () => pendingLiveForm.value !== null,
@@ -5742,19 +5742,6 @@ const resetDisabledBatchImagePricing = (
     form.image_count_billing = false;
   }
 };
-
-// 根据分组类型返回不同的删除确认消息
-const deleteConfirmMessage = computed(() => {
-  if (!deletingGroup.value) {
-    return "";
-  }
-  if (deletingGroup.value.subscription_type === "subscription") {
-    return t("admin.groups.deleteConfirmSubscription", {
-      name: deletingGroup.value.name,
-    });
-  }
-  return t("admin.groups.deleteConfirm", { name: deletingGroup.value.name });
-});
 
 const loadLiveCapability = async () => {
   if (liveCapability.value) return liveCapability.value;
@@ -6882,25 +6869,12 @@ const previewCompositeRoute = async () => {
 
 const handleDelete = (group: AdminGroup) => {
   deletingGroup.value = group;
-  showDeleteDialog.value = true;
 };
 
-const confirmDelete = async () => {
-  if (!deletingGroup.value) return;
-
-  try {
-    await adminAPI.groups.delete(deletingGroup.value.id);
-    markFormCandidatesStale();
-    appStore.showSuccess(t("admin.groups.groupDeleted"));
-    showDeleteDialog.value = false;
-    deletingGroup.value = null;
-    loadGroups();
-  } catch (error: any) {
-    appStore.showError(
-      error.response?.data?.detail || t("admin.groups.failedToDelete"),
-    );
-    console.error("Error deleting group:", error);
-  }
+const handleGroupDeletionFinished = () => {
+  deletingGroup.value = null;
+  markFormCandidatesStale();
+  void loadGroups();
 };
 
 // 监听 subscription_type 变化，订阅模式时 is_exclusive 默认为 true；标准模式清空高峰配置

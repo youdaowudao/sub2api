@@ -924,6 +924,7 @@ func TestAPIContracts(t *testing.T) {
 					"enable_anthropic_cache_ttl_1h_injection": false,
 					"rewrite_message_cache_control": false,
 					"enable_client_dateline_normalization": true,
+					"upstream_balance_auto_pause_enabled": true,
 					"antigravity_user_agent_version": "",
 					"enable_fingerprint_unification": true,
 					"enable_metadata_passthrough": false,
@@ -980,7 +981,8 @@ func TestAPIContracts(t *testing.T) {
 							"email_verify_enabled": false,
 							"email_verify_first": 3,
 							"email_verify_every": 7,
-							"email_verify_skip_reserved": true
+							"email_verify_skip_reserved": true,
+							"reward_policy": {"enabled":false,"base_mean":0.13,"tiers":[{"min_recharge":100,"mean":0.16},{"min_recharge":500,"mean":0.20},{"min_recharge":2000,"mean":0.27}],"concentration":19,"lucky_enabled":true,"lucky_probability":3,"lucky_min":0.30}
 						},
 						"config_valid": true,
 						"captcha_provider": "turnstile",
@@ -1038,6 +1040,7 @@ func TestAPIContracts(t *testing.T) {
 					"channel_monitor_default_interval_seconds": 60,
 					"available_channels_enabled": false,
 					"subscription_enabled": true,
+					"redeem_page_enabled": true,
 					"model_plaza_enabled": false,
 					"model_plaza_require_auth": false,
 					"model_plaza_description": "",
@@ -1272,6 +1275,7 @@ func TestAPIContracts(t *testing.T) {
 					"enable_anthropic_cache_ttl_1h_injection": false,
 					"rewrite_message_cache_control": false,
 					"enable_client_dateline_normalization": true,
+					"upstream_balance_auto_pause_enabled": true,
 					"antigravity_user_agent_version": "",
 					"min_codex_version": "",
 					"max_codex_version": "",
@@ -1333,7 +1337,8 @@ func TestAPIContracts(t *testing.T) {
 							"email_verify_enabled": false,
 							"email_verify_first": 3,
 							"email_verify_every": 7,
-							"email_verify_skip_reserved": true
+							"email_verify_skip_reserved": true,
+							"reward_policy": {"enabled":false,"base_mean":0.13,"tiers":[{"min_recharge":100,"mean":0.16},{"min_recharge":500,"mean":0.20},{"min_recharge":2000,"mean":0.27}],"concentration":19,"lucky_enabled":true,"lucky_probability":3,"lucky_min":0.30}
 						},
 						"config_valid": true,
 						"captcha_provider": "",
@@ -1389,6 +1394,7 @@ func TestAPIContracts(t *testing.T) {
 					"channel_monitor_default_interval_seconds": 60,
 					"available_channels_enabled": false,
 					"subscription_enabled": true,
+					"redeem_page_enabled": true,
 					"model_plaza_enabled": false,
 					"model_plaza_require_auth": false,
 					"model_plaza_description": "",
@@ -1874,6 +1880,14 @@ func (stubGroupRepo) DeleteCascade(ctx context.Context, id int64) ([]int64, erro
 }
 
 func (stubGroupRepo) DeleteCascadeIfEmpty(ctx context.Context, id int64) ([]int64, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (stubGroupRepo) GetDeletionImpact(context.Context, int64) (*service.GroupDeletionImpact, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (stubGroupRepo) DeleteCascadeWithOptions(context.Context, int64, service.GroupDeleteOptions, bool) (*service.GroupDeletionResult, error) {
 	return nil, errors.New("not implemented")
 }
 

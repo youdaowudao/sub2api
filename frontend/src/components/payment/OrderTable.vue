@@ -1,5 +1,5 @@
 <template>
-  <DataTable :columns="columns" :data="orders" :loading="loading">
+  <DataTable :admin-layout-key="adminLayoutKey" :columns="columns" :data="orders" :loading="loading">
     <template #cell-id="{ value }">
       <span class="font-mono text-sm">#{{ value }}</span>
     </template>
@@ -52,7 +52,7 @@ import { currencySymbol } from '@/components/payment/currency'
 
 const { t } = useI18n()
 
-const props = defineProps<{
+const props = defineProps<{ adminLayoutKey?: string;
   orders: PaymentOrder[]
   loading: boolean
   showUser?: boolean

@@ -41,6 +41,8 @@ export default {
     none: '无',
     selectAll: '全选',
     resizeColumnHint: '拖动调整列宽，双击恢复默认',
+    resizeAdminColumnHint: '拖动调整列宽，双击恢复该列，Shift+双击恢复全部',
+    reorderColumnHint: '拖动调整列顺序，或使用左右方向键',
     noData: '暂无数据',
     expand: '展开',
     collapse: '收起',

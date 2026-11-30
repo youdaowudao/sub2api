@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -40,23 +41,21 @@ func scopedAccountFieldPermissions(fields map[string]json.RawMessage, create boo
 			}
 			permission = "accounts.status"
 		case "schedulable":
+			var value bool
+			if string(raw) == "null" || json.Unmarshal(raw, &value) != nil {
+				return nil, errScopedConfigInvalid
+			}
 			permission = "accounts.status"
 		case "concurrency", "priority", "load_factor", "expires_at", "auto_pause_on_expired":
 			permission = "accounts.schedule"
 		case "proxy_id", "proxy_mode", "random_proxy":
 			permission = "accounts.network"
 		case "model_mapping_patch", "compact_model_mapping_patch":
-			if create {
-				return nil, errScopedConfigInvalid
-			}
 			if _, err := parseScopedMappingPatch(raw); err != nil {
 				return nil, err
 			}
 			permission = "accounts.model_config.write"
 		case "video_settings_patch":
-			if create {
-				return nil, errScopedConfigInvalid
-			}
 			if _, err := parseScopedVideoPatch(raw); err != nil {
 				return nil, err
 			}
@@ -138,9 +137,9 @@ func scopedAccountFieldPermissions(fields map[string]json.RawMessage, create boo
 		default:
 			return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_FIELD", "请求包含不开放的账户字段")
 		}
-		if !create || permission == "accounts.schedule" || permission == "accounts.network" || permission == "accounts.rate.write" {
+		if !create || permission == "accounts.schedule" || permission == "accounts.network" || permission == "accounts.rate.write" || permission == "accounts.model_config.write" || permission == "accounts.videos.write" || key == "schedulable" {
 			permissions = append(permissions, permission)
-		} else if key == "status" || key == "schedulable" {
+		} else if key == "status" {
 			return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_INPUT", "创建不支持状态字段")
 		}
 	}
@@ -169,8 +168,10 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 	if id != 0 && action == "" && len(permissions) == 0 {
 		return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_INPUT", "缺少实际授权操作")
 	}
+	simple := s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
 	if id == 0 {
 		var input struct {
+			Schedulable    *bool          `json:"schedulable"`
 			ProxyID        *int64         `json:"proxy_id"`
 			ProxyMode      string         `json:"proxy_mode"`
 			RandomProxy    bool           `json:"random_proxy"`
@@ -225,7 +226,18 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		if e != nil {
 			return nil, e
 		}
-		return s.scopedAdminCreateTransaction(ctx, &CreateAccountInput{ProxyID: input.ProxyID, ProxyMode: proxyMode, Name: input.Name, Notes: input.Notes, Platform: input.Platform, Type: input.Type, Credentials: input.Credentials, Extra: input.Extra, RateMultiplier: input.RateMultiplier, GroupIDs: input.GroupIDs, Concurrency: input.Concurrency, Priority: input.Priority, LoadFactor: input.LoadFactor, ExpiresAt: input.ExpiresAt, AutoPauseOnExpired: input.AutoPause, SkipDefaultGroupBind: true})
+		if hasScopedConfigPatch(fields) {
+			account := &Account{Platform: input.Platform, Type: input.Type, Credentials: input.Credentials}
+			input.Credentials, _, e = applyScopedAccountConfigMode(account, input.Credentials, fields, simple)
+			if e != nil {
+				return nil, e
+			}
+		}
+		created, e := s.scopedAdminCreateTransaction(ctx, &CreateAccountInput{Schedulable: input.Schedulable, ProxyID: input.ProxyID, ProxyMode: proxyMode, Name: input.Name, Notes: input.Notes, Platform: input.Platform, Type: input.Type, Credentials: input.Credentials, Extra: input.Extra, RateMultiplier: input.RateMultiplier, GroupIDs: input.GroupIDs, Concurrency: input.Concurrency, Priority: input.Priority, LoadFactor: input.LoadFactor, ExpiresAt: input.ExpiresAt, AutoPauseOnExpired: input.AutoPause, SkipDefaultGroupBind: true})
+		if e == nil && created != nil && scopedAccountHasAuditFields(fields) {
+			RecordScopedConfigAudit(ctx, scopedAccountCreatedConfigChange(created, fields))
+		}
+		return created, e
 	}
 	var configBefore *Account
 	result, err := s.scopedAdminTransaction(ctx, id, action == "accounts.delete", func(txctx context.Context) (*Account, error) {
@@ -314,8 +326,9 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 			return nil, e
 		}
 		// 受限更新按已授权字段补丁合并，避免上游完整编辑语义删除未授予的连接配置。
+		var selection *scopedVideoSelection
 		if hasScopedConfigPatch(fields) {
-			input.Credentials, e = applyScopedAccountConfig(a, input.Credentials, fields)
+			input.Credentials, selection, e = applyScopedAccountConfigMode(a, input.Credentials, fields, simple)
 			if e != nil {
 				return nil, e
 			}
@@ -327,7 +340,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 			maps.Copy(merged, input.Credentials)
 			input.Credentials = merged
 		}
-		updated, e := s.UpdateAccount(txctx, id, &UpdateAccountInput{ProxyID: input.ProxyID, Name: input.Name, Notes: input.Notes, Credentials: input.Credentials, RateMultiplier: input.RateMultiplier, Concurrency: input.Concurrency, Priority: input.Priority, LoadFactor: input.LoadFactor, Status: input.Status, GroupIDs: input.GroupIDs, ExpiresAt: input.ExpiresAt, AutoPauseOnExpired: input.AutoPause})
+		updated, e := s.UpdateAccount(txctx, id, &UpdateAccountInput{scopedVideoSelection: selection, ProxyID: input.ProxyID, Name: input.Name, Notes: input.Notes, Credentials: input.Credentials, RateMultiplier: input.RateMultiplier, Concurrency: input.Concurrency, Priority: input.Priority, LoadFactor: input.LoadFactor, Status: input.Status, GroupIDs: input.GroupIDs, ExpiresAt: input.ExpiresAt, AutoPauseOnExpired: input.AutoPause})
 		if e != nil {
 			return nil, e
 		}
@@ -336,7 +349,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		}
 		return updated, nil
 	})
-	if err == nil && result != nil && configBefore != nil && (hasScopedConfigPatch(fields) || fields["status"] != nil || fields["schedulable"] != nil || fields["rate_multiplier"] != nil || scopedOldMappingSubmitted(fields)) {
+	if err == nil && result != nil && configBefore != nil && scopedAccountHasAuditFields(fields) {
 		RecordScopedConfigAudit(ctx, scopedAccountConfigChange(configBefore, result, fields))
 	}
 	return result, err

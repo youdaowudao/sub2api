@@ -361,6 +361,7 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		groups.PUT("/:id", h.Admin.Group.Update)
 		groups.PATCH("/:id", h.Admin.Group.PatchScopedGroupPricing)
 		groups.DELETE("/:id", h.Admin.Group.Delete)
+		groups.GET("/:id/deletion-preview", h.Admin.Group.GetDeletionPreview)
 		groups.GET("/:id/stats", h.Admin.Group.GetStats)
 		groups.GET("/:id/rate-multipliers", h.Admin.Group.GetGroupRateMultipliers)
 		groups.PUT("/:id/rate-multipliers", h.Admin.Group.BatchSetGroupRateMultipliers)

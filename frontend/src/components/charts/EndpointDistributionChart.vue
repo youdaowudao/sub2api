@@ -76,15 +76,15 @@
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
       <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto" :class="stable && 'h-48'">
-        <table class="w-full text-xs">
+        <AdminColumnTable :layout-key="adminLayoutKey" class="w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
-              <th class="pb-2 text-left">{{ t('usage.endpoint') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
-              <th v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
+              <th data-column-key="endpoint" class="pb-2 text-left">{{ t('usage.endpoint') }}</th>
+              <th data-column-key="requests" class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
+              <th data-column-key="tokens" class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
+              <th data-column-key="actual" class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
+              <th data-column-key="account-cost" v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
+              <th data-column-key="standard" class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -128,7 +128,7 @@
               </tr>
             </template>
           </tbody>
-        </table>
+        </AdminColumnTable>
       </div>
     </div>
     <div v-else class="flex items-center justify-center text-sm text-gray-500 dark:text-gray-400" :class="stable ? 'h-[25rem] sm:h-48' : 'h-48'">
@@ -138,6 +138,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
@@ -155,7 +156,7 @@ type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 
 const props = withDefaults(
-  defineProps<{
+  defineProps<{ adminLayoutKey?: string;
   stable?: boolean
     endpointStats: EndpointStat[]
     upstreamEndpointStats?: EndpointStat[]

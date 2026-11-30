@@ -487,6 +487,7 @@ const baseSettingsResponse = {
   claude_oauth_system_prompt_blocks: "",
   enable_anthropic_cache_ttl_1h_injection: false,
   rewrite_message_cache_control: false,
+  upstream_balance_auto_pause_enabled: true,
   enable_client_dateline_normalization: true,
   antigravity_user_agent_version: "",
   openai_codex_user_agent: "",
@@ -829,6 +830,26 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("loads, disables and re-enables the redemption page using the existing settings save", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    const featuresTab = wrapper.findAll("button").find(node => node.text().includes("admin.settings.tabs.features"));
+    expect(featuresTab).toBeDefined();
+    await featuresTab!.trigger("click");
+    const toggle = toggleByLabel(wrapper, "admin.settings.features.redeemPage.enabled");
+    expect((toggle.element as HTMLInputElement).checked).toBe(true);
+    await toggle.setValue(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: false }));
+    expect(fetchPublicSettings).toHaveBeenCalledWith(true);
+    expect((toggle.element as HTMLInputElement).checked).toBe(false);
+    await toggle.setValue(true);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: true }));
+  });
+
   it("submits the compact home page toggle", async () => {
     const wrapper = mountView();
     await flushPromises();
@@ -916,7 +937,7 @@ describe("admin SettingsView payment visible method controls", () => {
   });
 
   it("keeps the shared check-in toggle independent of unsaved captcha credentials and handles a stale revision",async()=>{
-    const checkin={config:{enabled:false,newcomer_captcha:false,veteran_threshold:5},config_valid:true,config_revision:'r1'};
+    const checkin={config:{enabled:false,newcomer_captcha:false,veteran_threshold:5,reward_policy:{enabled:true,base_mean:.13,tiers:[{min_recharge:100,mean:.16}],concentration:19,lucky_enabled:true,lucky_probability:3,lucky_min:.30}},config_valid:true,config_revision:'r1'};
     getSettings.mockResolvedValueOnce({...baseSettingsResponse,turnstile_site_key:'fixture-old',checkin});
     saveCheckinConfig.mockReset().mockRejectedValueOnce({message:'config changed'}).mockResolvedValueOnce({config:{...checkin.config,newcomer_captcha:true},config_revision:'r3'});
     reloadCheckinConfig.mockReset().mockResolvedValue({...checkin,config_revision:'r2'});
@@ -1660,6 +1681,79 @@ describe("admin SettingsView payment visible method controls", () => {
     const payload = updateSettings.mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(payload.grok_default_text_model).toBe("grok-custom-text");
     expect(payload.grok_cross_client_model_map_enabled).toBe(false);
+  });
+
+  it("loads and saves the upstream balance auto-pause switch and reloads the persisted value", async () => {
+    let enabled = false;
+    getSettings.mockImplementation(async () => ({
+      ...baseSettingsResponse,
+      upstream_balance_auto_pause_enabled: enabled,
+    }));
+    updateSettings.mockImplementation(async (payload) => {
+      enabled = payload.upstream_balance_auto_pause_enabled;
+      return { ...baseSettingsResponse, ...payload };
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+
+    expect(wrapper.text()).toContain("admin.settings.gatewayForwarding.upstreamBalanceAutoPause");
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="upstream-balance-auto-pause-toggle"]');
+    expect(toggle.isVisible()).toBe(true);
+    expect(toggle.element.checked).toBe(false);
+    await toggle.setValue(true);
+    expect(wrapper.get(".settings-save-dock button").attributes("type")).toBe("submit");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ upstream_balance_auto_pause_enabled: true }));
+
+    await toggle.setValue(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ upstream_balance_auto_pause_enabled: false }));
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+
+    wrapper.unmount();
+    const reloaded = mountView();
+    await flushPromises();
+    await openGatewayTab(reloaded);
+    expect(reloaded.get<HTMLInputElement>('[data-testid="upstream-balance-auto-pause-toggle"]').element.checked).toBe(false);
+  });
+
+  it("does not save when loading the upstream balance auto-pause setting fails", async () => {
+    getSettings.mockRejectedValueOnce(new Error("test settings unavailable"));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+
+    expect(wrapper.get(".settings-save-dock button").attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="upstream-balance-auto-pause-toggle"]').attributes("disabled")).toBeDefined();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalled();
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showSuccess).not.toHaveBeenCalled();
+  });
+
+  it("reports an upstream balance auto-pause save failure through existing feedback", async () => {
+    updateSettings.mockRejectedValueOnce(new Error("test save failed"));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    await wrapper.get('[data-testid="upstream-balance-auto-pause-toggle"]').setValue(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ upstream_balance_auto_pause_enabled: false }));
+    expect(showError).toHaveBeenCalled();
+    expect(showSuccess).not.toHaveBeenCalled();
+  });
+
+  it("has the agreed upstream balance auto-pause description in both languages", () => {
+    expect(zhSettings.settings.gatewayForwarding.upstreamBalanceAutoPause).toBe("上游余额耗尽自动暂停调度");
+    expect(zhSettings.settings.gatewayForwarding.upstreamBalanceAutoPauseHint).toBe("开启后，仅当上游明确返回余额已耗尽时，池模式 API Key 账号临时暂停调度10分钟。到期重新参与调度，仍报余额耗尽则再次暂停。普通403/429和单次预扣不足不触发。已有自定义规则优先，关闭不解除已生效的暂停。");
+    expect(enSettings.settings.gatewayForwarding.upstreamBalanceAutoPauseHint).toContain("10 minutes");
+    expect(enSettings.settings.gatewayForwarding.upstreamBalanceAutoPauseHint).toContain("single pre-charge");
+    expect(enSettings.settings.gatewayForwarding.upstreamBalanceAutoPauseHint).toContain("does not lift existing pauses");
   });
 
   it("loads and saves the OpenAI Responses first-token metric mode", async () => {

@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -313,6 +314,48 @@ func (r *accountRepository) GetVideoRelayAccount(ctx context.Context, id int64) 
 	entity, err := r.getAccountByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	account := accountEntityToService(entity)
+	if account.ProxyID != nil {
+		if err := service.VideoRelayTrackingCanceled(ctx); err != nil {
+			return nil, err
+		}
+		proxies, err := r.loadProxies(ctx, []int64{*account.ProxyID})
+		if err != nil {
+			return nil, err
+		}
+		account.Proxy = proxies[*account.ProxyID]
+	}
+	return account, nil
+}
+
+// GetScopedVideoRelayAccount rechecks the original task group and the same
+// authorization rule in the existing route account read, without another query.
+func (r *accountRepository) GetScopedVideoRelayAccount(ctx context.Context, id, groupID int64) (*service.Account, error) {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.GetScopedVideoRelayAccount(ctx, id, groupID)
+	}
+	p := adminaccess.RestrictedFromContext(ctx)
+	if p == nil || groupID <= 0 {
+		return nil, service.ErrAccountNotFound
+	}
+	var allowed []dbpredicate.Account
+	for _, rule := range p.Policy.RulesFor("video_tasks.charge_check") {
+		if len(rule.AccountTypes) == 0 || !rule.AllGroups && !slices.Contains(rule.GroupIDs, groupID) {
+			continue
+		}
+		terms := []dbpredicate.Account{dbaccount.TypeIn(rule.AccountTypes...)}
+		if len(rule.Platforms) > 0 {
+			terms = append(terms, dbaccount.PlatformIn(rule.Platforms...))
+		}
+		allowed = append(allowed, dbaccount.And(terms...))
+	}
+	if len(allowed) == 0 {
+		return nil, service.ErrAccountNotFound
+	}
+	entity, err := r.client.Account.Query().Where(dbaccount.IDEQ(id), dbaccount.Or(allowed...), dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDEQ(groupID), dbaccountgroup.HasGroupWith(dbgroup.DeletedAtIsNil()))).Only(ctx)
+	if err != nil {
+		return nil, translatePersistenceError(err, service.ErrAccountNotFound, nil)
 	}
 	account := accountEntityToService(entity)
 	if account.ProxyID != nil {
@@ -2640,6 +2683,49 @@ func (r *accountRepository) SetTempUnschedulable(ctx context.Context, id int64, 
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
 	return nil
+}
+
+// SetBalanceTempUnschedulableIfEligible starts a balance cooldown only for the
+// exact credential snapshot that received the upstream error. Unlike the
+// existing extend-only operation, an active cooldown is never replaced.
+func (r *accountRepository) SetBalanceTempUnschedulableIfEligible(ctx context.Context, account *service.Account, until time.Time, reason string) (bool, error) {
+	credentials, err := json.Marshal(account.Credentials)
+	if err != nil {
+		return false, err
+	}
+	result, err := r.sql.ExecContext(ctx, `
+		UPDATE accounts
+		SET temp_unschedulable_until = $1,
+			temp_unschedulable_reason = $2,
+			updated_at = NOW()
+		WHERE id = $3
+			AND deleted_at IS NULL
+			AND status = $4
+			AND platform = $5
+			AND type = $6
+			AND schedulable IS TRUE
+			AND parent_account_id IS NULL
+			AND credentials = $7::jsonb
+			AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until <= NOW())
+	`, until, reason, account.ID, service.StatusActive, account.Platform, account.Type, string(credentials))
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected <= 0 {
+		return false, nil
+	}
+	// As with SetTempUnschedulable, an outbox failure does not roll back
+	// the authoritative account state. Only the winning write propagates.
+	id := account.ID
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue balance pause failed: account=%d", id)
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
 }
 
 func (r *accountRepository) SetGrokCredentialTempUnschedulableIfMatch(

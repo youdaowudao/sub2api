@@ -4,6 +4,8 @@ import AdminAccessKeysSettings from '../AdminAccessKeysSettings.vue'
 import zh from '@/i18n/locales/zh/adminAccessKeys'
 import en from '@/i18n/locales/en/adminAccessKeys'
 import { createI18n } from 'vue-i18n'
+const videoOpsIds = ['accounts.config.read', 'accounts.model_config.write', 'accounts.videos.write', 'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview', 'video_tasks.read', 'video_tasks.charge_check', 'accounts.create', 'accounts.credentials', 'accounts.network', 'accounts.status', 'accounts.schedule', 'groups.list.read', 'groups.models.read', 'groups.models.write']
+const videoOpsPermissions = (ids: string[]) => ids.map(id => ({ id, scope: id.startsWith('groups.') ? 'group' : 'account', label: id, category: 'fixture' }))
 const wrappers: ReturnType<typeof mount>[] = []
 const mountSettings = () => {
   const wrapper = mount(AdminAccessKeysSettings, { global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { adminAccessKeys: zh }, en: { adminAccessKeys: en } } })], stubs: { teleport: true } } })
@@ -49,6 +51,58 @@ describe('管理员受限密钥配置', () => {
     await flushPromises()
     expect(wrapper.get('[data-test="create"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[role="alert"]').text()).toBe('加载失败')
+  })
+
+  it('applies the video operations preset to one rule and preserves manual checkbox choices', async () => {
+    const ids = videoOpsIds
+    mocks.list.mockResolvedValueOnce({ items: [], permissions: videoOpsPermissions([...ids, 'accounts.recover']) })
+    mocks.create.mockResolvedValue({ key: 'once-secret', item: { id: '1' } })
+    const wrapper = mountSettings()
+    await flushPromises()
+    await wrapper.get('[data-test="create"]').trigger('click')
+    await wrapper.get('[data-test="name"]').setValue('Video operator')
+    await wrapper.get('[data-test="groups-0"]').setValue(['7'])
+    await wrapper.get('input[value="accounts.recover"]').setValue(true)
+    await wrapper.get('[data-test="video-ops-preset-0"]').trigger('click')
+    await wrapper.get('[data-test="video-ops-preset-0"]').trigger('click')
+    expect(wrapper.get('input[value="accounts.schedule"]').element).toHaveProperty('checked', true)
+    await wrapper.get('input[value="accounts.schedule"]').setValue(false)
+    await wrapper.get('[data-test="add-rule"]').trigger('click')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    const rules = mocks.create.mock.calls[0]![0].policy.rules
+    expect(rules[0].permissions.sort()).toEqual([...ids.filter(id => id !== 'accounts.schedule'), 'accounts.recover'].sort())
+    expect(rules[0].group_ids).toEqual([7])
+    expect(rules[0].account_types).toEqual([])
+    expect(rules[0].platforms).toEqual([])
+    expect(rules[1].permissions).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('disables video preset when a required permission is absent', async () => {
+    mocks.list.mockResolvedValueOnce({ items: [], permissions: videoOpsPermissions(videoOpsIds.filter(id => id !== 'video_tasks.charge_check')) })
+    const wrapper = mountSettings()
+    await flushPromises()
+    await wrapper.get('[data-test="create"]').trigger('click')
+    expect(wrapper.get('[data-test="video-ops-preset-0"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain(zh.videoOpsPresetUnavailable)
+    expect(wrapper.get('input[value="accounts.config.read"]').element).toHaveProperty('checked', false)
+  })
+
+  it('does not persist a video preset canceled in an existing rule', async () => {
+    const item = { id: 'video-edit-fixture', name: '原权限', enabled: true, key_prefix: 'fixture', policy: { rules: [{ permissions: ['accounts.config.read'], group_ids: [7], account_types: ['apikey'], platforms: ['openai'] }], global_permissions: [] } }
+    mocks.list.mockResolvedValueOnce({ items: [item], permissions: videoOpsPermissions(videoOpsIds) })
+    const wrapper = mountSettings()
+    await flushPromises()
+    const edit = async () => wrapper.findAll('button').find(button => button.text() === '编辑权限')!.trigger('click')
+    await edit()
+    await wrapper.get('[data-test="video-ops-preset-0"]').trigger('click')
+    expect(wrapper.get('input[value="accounts.videos.write"]').element).toHaveProperty('checked', true)
+    await wrapper.findAll('button').find(button => button.text() === zh.cancel)!.trigger('click')
+    expect(mocks.update).not.toHaveBeenCalled()
+    await edit()
+    expect(wrapper.get('input[value="accounts.videos.write"]').element).toHaveProperty('checked', false)
+    expect(wrapper.get('input[value="accounts.config.read"]').element).toHaveProperty('checked', true)
   })
 
   it('分组模型权限独立勾选并保留所选分组，不隐式授予账户或全站权限', async () => {
