@@ -175,9 +175,18 @@ func TestVideoPricingPreviewOriginalAccountSave(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &scopedEnvelope))
 	require.Len(t, scopedEnvelope.Data.Rows, 1)
-	scopedRules, err := json.Marshal(scopedEnvelope.Data.Rows[0].CostRules)
+	scopedRow := scopedEnvelope.Data.Rows[0]
+	require.Equal(t, "unchanged", scopedRow.Reason, "already applied costs are not proposed a second time")
+	require.Empty(t, scopedRow.CostRules)
+	scopedRules, err := json.Marshal(scopedRow.OldCostRules)
 	require.NoError(t, err)
 	require.JSONEq(t, string(rulesExpected), string(scopedRules))
+	require.NotEmpty(t, scopedRow.Segments)
+	for _, segment := range scopedRow.Segments {
+		require.Equal(t, "unchanged", segment.Reason)
+		require.NotNil(t, segment.Price)
+		require.InDelta(t, 0.8, *segment.Price, 1e-9)
+	}
 	denied := scopedConfigHTTPRequest(scoped, "POST", "/api/v1/admin/accounts/video-pricing-preview", fmt.Sprintf(`{"account_id":%d,"models":["base"],"conversion_factor":"1","upstream_group":"default","base_url":"https://invalid.example"}`, account.ID))
 	require.Equal(t, 400, denied.Code)
 	require.Equal(t, 2, transport.calls)

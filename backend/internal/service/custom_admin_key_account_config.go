@@ -148,17 +148,21 @@ func scopedVideoRowSafe(row map[string]any, root, stored bool) bool {
 		}
 		switch k {
 		case "status_identity":
-			v := *target.(*string)
-			if v != VideoRelayStatusIdentityStrict && v != VideoRelayStatusIdentityPathBound {
+			v, ok := target.(*string)
+			if !ok || (*v != VideoRelayStatusIdentityStrict && *v != VideoRelayStatusIdentityPathBound) {
 				return false
 			}
 		case "reference_format":
-			v := *target.(*string)
-			if v != VideoRelayReferenceArrays && v != VideoRelayReferenceFrames {
+			v, ok := target.(*string)
+			if !ok || (*v != VideoRelayReferenceArrays && *v != VideoRelayReferenceFrames) {
 				return false
 			}
 		case "cost_rules":
-			for _, rule := range *target.(*[]VideoRelayPriceRule) {
+			rules, ok := target.(*[]VideoRelayPriceRule)
+			if !ok {
+				return false
+			}
+			for _, rule := range *rules {
 				if rule.Price == nil || (rule.Unit != VideoRelayPricePerItem && rule.Unit != VideoRelayPricePerSecond) {
 					return false
 				}
@@ -270,10 +274,6 @@ func scopedMappingOrder(mapping map[string]string, old any, requested *[]string)
 	}
 	sort.Slice(rest, func(i, j int) bool { return scopedMappingKeyLess(rest[i], rest[j]) })
 	return append(result, rest...), nil
-}
-func applyScopedAccountConfig(a *Account, credentials map[string]any, fields map[string]json.RawMessage) (map[string]any, error) {
-	result, _, err := applyScopedAccountConfigMode(a, credentials, fields, false)
-	return result, err
 }
 func applyScopedAccountConfigMode(a *Account, credentials map[string]any, fields map[string]json.RawMessage, simple bool) (map[string]any, *scopedVideoSelection, error) {
 	if !hasScopedConfigPatch(fields) {

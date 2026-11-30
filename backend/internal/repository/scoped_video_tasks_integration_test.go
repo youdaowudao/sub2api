@@ -29,6 +29,7 @@ func TestScopedVideoTaskReadAndChargeChecks(t *testing.T) {
 		t.Run(billing, func(t *testing.T) {
 			requestID := "private-" + uuid.NewString()
 			task := newChargeCheckRefund(t, "https://fixture.test/"+uuid.NewString(), requestID)
+			t.Cleanup(func() { cleanupScopedVideoFixture(t, *task) })
 			require.NoError(t, accounts.BindGroups(ctx, task.AccountID, []int64{task.GroupID}))
 			status, reason := service.VideoRelayStatusCompleted, ""
 			if billing == service.VideoRelayRefunded {
@@ -71,6 +72,12 @@ func TestScopedVideoTaskReadAndChargeChecks(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "2", row.UpstreamChargeCheck.Quota)
 			other := mustCreateGroup(t, client, &service.Group{Name: "scoped-other-" + uuid.NewString(), Platform: "openai"})
+			t.Cleanup(func() {
+				_, err := integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2", task.AccountID, other.ID)
+				require.NoError(t, err)
+				_, err = integrationDB.ExecContext(ctx, "DELETE FROM groups WHERE id=$1", other.ID)
+				require.NoError(t, err)
+			})
 			require.NoError(t, accounts.BindGroups(ctx, task.AccountID, []int64{task.GroupID, other.ID}))
 			originalRule := principal.Policy.Rules[0]
 			// Membership in another authorized group must not grant the task's original group.
@@ -117,9 +124,11 @@ func TestScopedVideoTaskRoutesAndAudit(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
 	task := newChargeCheckRefund(t, "https://fixture.test/"+uuid.NewString(), "fixture-private-request")
+	t.Cleanup(func() { cleanupScopedVideoFixture(t, *task) })
 	accounts := NewAccountRepository(client, integrationDB, nil)
 	require.NoError(t, accounts.BindGroups(ctx, task.AccountID, []int64{task.GroupID}))
 	operator := mustCreateUser(t, client, &service.User{Email: "video-operator-" + uuid.NewString() + "@example.invalid", Role: service.RoleAdmin})
+	t.Cleanup(func() { cleanupScopedVideoOperator(t, operator.ID) })
 	settings := service.NewSettingService(NewSettingRepository(client), nil)
 	settings.SetScopedAdminKeyRepository(NewScopedAdminKeyRepository(integrationDB))
 	_, err := settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{AdminUserID: operator.ID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})

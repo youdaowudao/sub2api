@@ -71,9 +71,52 @@ func (f *scopedOpsProvider) Do(req *http.Request, _ string, _ int64, _ int) (*ht
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload))}, nil
 }
 
+// These tests use real committed rows because the gateway and management
+// transactions read through independent connections. Remove only their own
+// fixtures so later repository suites can start with their normal empty users
+// and usage totals.
+func cleanupScopedVideoFixture(t *testing.T, task service.VideoRelayTask, extraAccountIDs ...int64) {
+	t.Helper()
+	exec := func(query string, id int64) {
+		if _, err := integrationDB.ExecContext(context.Background(), query, id); err != nil {
+			t.Errorf("scoped video fixture cleanup: %v", err)
+		}
+	}
+	exec("DELETE FROM video_relay_tasks WHERE user_id=$1", task.UserID)
+	exec("DELETE FROM usage_logs WHERE user_id=$1", task.UserID)
+	exec("DELETE FROM usage_billing_dedup WHERE api_key_id=$1", task.APIKeyID)
+	exec("DELETE FROM api_keys WHERE id=$1", task.APIKeyID)
+	exec("DELETE FROM users WHERE id=$1", task.UserID)
+	for _, id := range append([]int64{task.AccountID}, extraAccountIDs...) {
+		if id <= 0 {
+			continue
+		}
+		exec("DELETE FROM account_groups WHERE account_id=$1", id)
+		exec("DELETE FROM scheduler_outbox WHERE account_id=$1", id)
+		exec("DELETE FROM accounts WHERE id=$1", id)
+	}
+	exec("DELETE FROM groups WHERE id=$1", task.GroupID)
+}
+
+func cleanupScopedVideoOperator(t *testing.T, id int64) {
+	t.Helper()
+	for _, query := range []string{
+		"DELETE FROM scoped_admin_api_keys WHERE created_by=$1",
+		"DELETE FROM audit_logs WHERE actor_user_id=$1",
+		"DELETE FROM users WHERE id=$1",
+	} {
+		_, err := integrationDB.ExecContext(context.Background(), query, id)
+		if err != nil {
+			t.Errorf("scoped video operator cleanup: %v", err)
+		}
+	}
+}
+
 func TestScopedVideoOpsFullLifecycle(t *testing.T) {
 	ctx := context.Background()
 	fixture := newVideoRelayTask(t, 10, 0)
+	var id int64
+	t.Cleanup(func() { cleanupScopedVideoFixture(t, fixture, id) })
 	client := testEntClient(t)
 	groups := NewAdminGroupRepository(client, integrationDB)
 	accounts := NewAdminAccountRepository(client, integrationDB, nil)
@@ -93,6 +136,7 @@ func TestScopedVideoOpsFullLifecycle(t *testing.T) {
 	ah := admin.ProvideAccountHandler(cfg, adminService, nil, nil, nil, nil, nil, nil, nil, price, nil, nil, nil, nil, nil, nil)
 	gh := admin.NewGroupHandlerWithConfig(adminService, nil, nil, cfg)
 	operator := mustCreateUser(t, client, &service.User{Email: "scoped-video-ops-" + uuid.NewString() + "@example.invalid", Role: service.RoleAdmin})
+	t.Cleanup(func() { cleanupScopedVideoOperator(t, operator.ID) })
 	settings := service.NewSettingService(NewSettingRepository(client), nil)
 	settings.SetScopedAdminKeyRepository(NewScopedAdminKeyRepository(integrationDB))
 	_, err = settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{AdminUserID: operator.ID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})
@@ -120,7 +164,6 @@ func TestScopedVideoOpsFullLifecycle(t *testing.T) {
 		return scopedConfigData(t, w)
 	}
 	created := call("POST", "/accounts", fmt.Sprintf(`{"name":"scoped-video-created","platform":"openai","type":"apikey","credentials":{"api_key":"fixture-private-upstream","base_url":"https://pricing.example.com"},"group_ids":[%d],"concurrency":1,"priority":1,"schedulable":false,"model_mapping_patch":{"upsert":{"video-public":"base"},"order":["video-public"]},"video_settings_patch":{"enabled":true,"defaults":{"resolutions":["720p"],"min_seconds":5,"max_seconds":10,"default_seconds":5,"allowed_seconds":[5,10]}}}`, fixture.GroupID))
-	var id int64
 	require.NoError(t, json.Unmarshal(created["id"], &id))
 	require.Positive(t, id)
 	path := fmt.Sprintf("/accounts/%d", id)

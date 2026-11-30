@@ -177,3 +177,10 @@ func TestScopedScheduleOnlyAuditIncludesExplicitZeroCreation(t *testing.T) {
 		require.NotNil(t, field.After)
 	}
 }
+
+// The old entry point remains as a test-only compatibility helper; the RED
+// baseline already has its original production implementation.
+func applyScopedAccountConfig(a *Account, credentials map[string]any, fields map[string]json.RawMessage) (map[string]any, error) {
+	result, _, err := applyScopedAccountConfigMode(a, credentials, fields, false)
+	return result, err
+}

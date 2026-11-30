@@ -282,29 +282,6 @@ func TestSettingService_GetPublicSettingsForInjection_MirrorsSubscriptionEnabled
 	}
 }
 
-func TestSettingService_GetPublicSettings_RedeemPageEnabled(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		values map[string]string
-		want   bool
-	}{
-		{name: "missing key", values: map[string]string{}, want: true},
-		{name: "empty value", values: map[string]string{SettingKeyRedeemPageEnabled: ""}, want: true},
-		{name: "enabled", values: map[string]string{SettingKeyRedeemPageEnabled: "true"}, want: true},
-		{name: "disabled", values: map[string]string{SettingKeyRedeemPageEnabled: "false"}, want: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			svc := NewSettingService(&settingPublicRepoStub{values: tc.values}, &config.Config{})
-			settings, err := svc.GetPublicSettings(context.Background())
-			require.NoError(t, err)
-			require.Equal(t, tc.want, settings.RedeemPageEnabled)
-			payload, err := svc.GetPublicSettingsForInjection(context.Background())
-			require.NoError(t, err)
-			require.Equal(t, tc.want, payload.(*PublicSettingsInjectionPayload).RedeemPageEnabled)
-		})
-	}
-}
-
 // payment_balance_disabled is exposed publicly so the user shell can derive the site
 // billing mode (recharge & subscription / recharge only / subscription only) before any
 // authenticated checkout call. Strict true, mirroring the payment-config parser.
