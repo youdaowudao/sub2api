@@ -123,6 +123,8 @@ func TestPoolWalletBalanceHTTPEntryPoints(t *testing.T) {
 		// Public dispatch currently favors this bridge for Grok OAuth. Exercise
 		// the opted-in HTTP helper directly with an eligible pooled API key.
 		{name: "Grok Responses bridge", path: "/v1/chat/completions", request: grokCC, upstream: "/v1/responses", platform: PlatformGrok, run: func(s *OpenAIGatewayService, c *gin.Context, a *Account, b []byte) (*OpenAIForwardResult, error) {
+			// A downstream API key identity is required for the isolated cache session.
+			c.Set("api_key", &APIKey{ID: 7101})
 			return s.forwardGrokChatCompletionsViaResponses(context.Background(), c, a, b, "session-test", "")
 		}},
 	} {
@@ -163,7 +165,8 @@ func TestPoolWalletBalanceHTTPEntryPoints(t *testing.T) {
 						}
 						_, err := path.run(svc, c, account, []byte(request))
 						require.Error(t, err)
-						upstream := svc.httpUpstream.(*httpUpstreamRecorder)
+						upstream, ok := svc.httpUpstream.(*httpUpstreamRecorder)
+						require.True(t, ok)
 						require.Len(t, upstream.requests, 1)
 						require.Equal(t, path.upstream, upstream.lastReq.URL.Path)
 						var fo *UpstreamFailoverError
@@ -291,7 +294,9 @@ func TestOpenAIWalletKeepsOldHTTPErrorActivity(t *testing.T) {
 					svc.deferredService = NewDeferredService(nil, nil, time.Second)
 					_, err := svc.Forward(context.Background(), c, account, []byte(balanceHTTPRegressionRequest))
 					require.Error(t, err)
-					require.Len(t, svc.httpUpstream.(*httpUpstreamRecorder).requests, 1)
+					upstream, ok := svc.httpUpstream.(*httpUpstreamRecorder)
+					require.True(t, ok)
+					require.Len(t, upstream.requests, 1)
 					_, recorded := svc.deferredService.lastUsedUpdates.Load(account.ID)
 					require.True(t, recorded)
 					if tc.wallet {
