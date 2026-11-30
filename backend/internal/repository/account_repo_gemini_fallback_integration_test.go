@@ -56,7 +56,14 @@ func TestGeminiFallbackBulkConflictRollsBackWholeBatch(t *testing.T) {
 			a.Credentials[service.GeminiModelFallbacksKey] = map[string]any{"flash": map[string]any{"enabled": true, "targets": []any{"B"}}}
 		}
 		require.NoError(t, repo.Create(ctx, a))
-		t.Cleanup(func() { _ = client.Account.DeleteOneID(a.ID).Exec(context.Background()) })
+		t.Cleanup(func() {
+			// Create uses the committed fixture client and emits an outbox row.
+			// Clean only this fixture's account/outbox records, including a bulk event if present.
+			cleanupCtx := context.Background()
+			_, err := integrationDB.ExecContext(cleanupCtx, "DELETE FROM scheduler_outbox WHERE account_id=$1 OR payload->'account_ids' @> jsonb_build_array($1::bigint)", a.ID)
+			require.NoError(t, err)
+			require.NoError(t, client.Account.DeleteOneID(a.ID).Exec(cleanupCtx))
+		})
 		return a
 	}
 	normal := create("gemini-bulk-normal", false)
