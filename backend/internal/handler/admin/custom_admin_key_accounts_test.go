@@ -187,7 +187,7 @@ func TestScopedConfigReadDoesNotGrantLegacyIdentityOrUsage(t *testing.T) {
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("PUT", "/api/v1/admin/accounts/5", strings.NewReader(`{"video_settings_patch":{"overrides":{}}}`)))
 	require.Equal(t, 400, w.Code)
-	require.Contains(t, w.Body.String(), "当前版本不支持")
+	require.Contains(t, w.Body.String(), "配置无效")
 }
 
 type scopedConfigReadFixture struct {

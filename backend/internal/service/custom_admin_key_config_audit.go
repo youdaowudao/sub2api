@@ -13,9 +13,26 @@ import (
 
 // Dedicated audit channel for committed configuration changes. Only these
 // typed, sanitized summaries are handed to the existing asynchronous audit.
+type ScopedVideoOperationAudit struct {
+	Action     string                   `json:"action"`
+	AccountID  int64                    `json:"account_id,omitempty"`
+	TaskID     string                   `json:"task_id,omitempty"`
+	ModelCount int                      `json:"model_count,omitempty"`
+	Outcome    string                   `json:"outcome,omitempty"`
+	Reason     string                   `json:"reason,omitempty"`
+	Charge     *VideoRelayChargeSummary `json:"charge,omitempty"`
+}
+
+func RecordScopedVideoOperation(ctx context.Context, op ScopedVideoOperationAudit) {
+	if a, ok := ctx.Value(scopedConfigAuditContextKey{}).(*ScopedConfigAudit); ok && a != nil {
+		a.Operation = &op
+	}
+}
+
 type ScopedConfigAudit struct {
-	Changes   []ScopedConfigAuditChange `json:"changes,omitempty"`
-	FailedIDs []int64                   `json:"failed_ids,omitempty"`
+	Operation *ScopedVideoOperationAudit `json:"video_operation,omitempty"`
+	Changes   []ScopedConfigAuditChange  `json:"changes,omitempty"`
+	FailedIDs []int64                    `json:"failed_ids,omitempty"`
 }
 type ScopedConfigAuditChange struct {
 	ID       int64                    `json:"id"`
@@ -67,7 +84,7 @@ func scopedAuditValue(v any, field string) ScopedConfigAuditValue {
 		return ScopedConfigAuditValue{Bool: &val}
 	case string:
 		// The only plaintext values are a closed set of known enums.
-		if (field == "billing_mode" && BillingMode(val).IsValid()) || (field == "status" && slices.Contains([]string{"active", "inactive", "error"}, val)) || ((field == "resolutions" || field == "tier_label") && slices.Contains([]string{"480p", "720p", "1080p"}, val)) {
+		if (field == "unit" && (val == VideoRelayPricePerSecond || val == VideoRelayPricePerItem)) || (field == "reference_format" && (val == VideoRelayReferenceArrays || val == VideoRelayReferenceFrames)) || (field == "status_identity" && (val == VideoRelayStatusIdentityStrict || val == VideoRelayStatusIdentityPathBound)) || (field == "billing_mode" && BillingMode(val).IsValid()) || (field == "status" && slices.Contains([]string{"active", "inactive", "error"}, val)) || ((field == "resolutions" || field == "tier_label") && slices.Contains([]string{"480p", "720p", "1080p"}, val)) {
 			return ScopedConfigAuditValue{Enum: val}
 		}
 		return ScopedConfigAuditValue{Digest: scopedConfigDigest(val)}
@@ -88,11 +105,11 @@ func scopedAuditValue(v any, field string) ScopedConfigAuditValue {
 			// Only known schema names are exposed, all model identifiers and
 			// arbitrary map keys are hashed, never serialized verbatim.
 			valueField := k
-			if field == "model_mapping" || field == "compact_model_mapping" {
+			if field == "model_mapping" || field == "compact_model_mapping" || field == "model_overrides" || field == "models_by_seconds" {
 				valueField = "model_id"
 			}
 			member := ScopedConfigAuditMember{KeyDigest: scopedConfigDigest(k), Value: scopedAuditValue(val[k], valueField)}
-			if field != "model_mapping" && field != "compact_model_mapping" && field != "video_model_prices" && slices.Contains([]string{"platform", "models", "billing_mode", "input_price", "output_price", "cache_write_price", "cache_write_1h_price", "cache_write_12h_price", "cache_read_price", "fast_multiplier", "flex_multiplier", "ultrafast_multiplier", "reasoning_effort_multipliers", "image_input_price", "image_output_price", "per_request_price", "intervals", "min_tokens", "max_tokens", "tier_label", "input_multiplier", "output_multiplier", "cache_write_multiplier", "cache_read_multiplier", "sort_order", "resolutions", "min_seconds", "max_seconds", "default_seconds", "enabled", "480p", "720p", "1080p"}, k) {
+			if field != "model_mapping" && field != "compact_model_mapping" && field != "video_model_prices" && field != "model_overrides" && field != "models_by_seconds" && slices.Contains([]string{"platform", "models", "billing_mode", "input_price", "output_price", "cache_write_price", "cache_write_1h_price", "cache_write_12h_price", "cache_read_price", "fast_multiplier", "flex_multiplier", "ultrafast_multiplier", "reasoning_effort_multipliers", "image_input_price", "image_output_price", "per_request_price", "intervals", "min_tokens", "max_tokens", "tier_label", "input_multiplier", "output_multiplier", "cache_write_multiplier", "cache_read_multiplier", "sort_order", "resolutions", "min_seconds", "max_seconds", "default_seconds", "enabled", "video_rules", "cost_rules", "allowed_seconds", "models_by_seconds", "model_overrides", "resolution", "unit", "price", "has_reference_video", "reference_format", "status_identity", "reference_limits", "reference_upstream_limits", "expected_minutes", "longest_observed_minutes", "timing_note", "480p", "720p", "1080p"}, k) {
 				member.Key = k
 				member.KeyDigest = ""
 			}
@@ -150,14 +167,25 @@ func scopedAccountConfigChange(before, after *Account, fields map[string]json.Ra
 	if fields["status"] != nil || fields["schedulable"] != nil {
 		add("schedulable", before.Schedulable, after.Schedulable)
 	}
+	scheduleValues := map[string][2]any{"concurrency": {before.Concurrency, after.Concurrency}, "priority": {before.Priority, after.Priority}, "load_factor": {before.LoadFactor, after.LoadFactor}, "expires_at": {before.ExpiresAt, after.ExpiresAt}, "auto_pause_on_expired": {before.AutoPauseOnExpired, after.AutoPauseOnExpired}}
+	for _, key := range []string{"concurrency", "priority", "load_factor", "expires_at", "auto_pause_on_expired"} {
+		values := scheduleValues[key]
+		if fields[key] != nil {
+			add(key, values[0], values[1])
+		}
+	}
 	if fields["rate_multiplier"] != nil {
 		add("rate_multiplier", before.RateMultiplier, after.RateMultiplier)
 	}
 	if scopedOldMappingSubmitted(fields) || fields["model_mapping_patch"] != nil {
 		add("model_mapping", before.Credentials["model_mapping"], after.Credentials["model_mapping"])
+		if fields["model_mapping_patch"] != nil {
+			add("model_mapping_order", before.Credentials["model_mapping_order"], after.Credentials["model_mapping_order"])
+		}
 	}
 	if fields["compact_model_mapping_patch"] != nil {
 		add("compact_model_mapping", before.Credentials["compact_model_mapping"], after.Credentials["compact_model_mapping"])
+		add("compact_model_mapping_order", before.Credentials["compact_model_mapping_order"], after.Credentials["compact_model_mapping_order"])
 	}
 	if fields["video_settings_patch"] != nil {
 		b, _ := ScopedVideoConfig(before)
@@ -172,4 +200,46 @@ func scopedAccountConfigChange(before, after *Account, fields map[string]json.Ra
 func scopedOldMappingSubmitted(fields map[string]json.RawMessage) bool {
 	var credentials map[string]json.RawMessage
 	return json.Unmarshal(fields["credentials"], &credentials) == nil && credentials["model_mapping"] != nil
+}
+
+// Created rows had no prior scheduling state; explicitly requested false/zero
+// settings must be recorded as creation, rather than as an unchanged zero value.
+func scopedAccountCreatedConfigChange(after *Account, fields map[string]json.RawMessage) ScopedConfigAuditChange {
+	change := scopedAccountConfigChange(&Account{ID: after.ID}, after, fields)
+	values := map[string]any{"schedulable": after.Schedulable, "concurrency": after.Concurrency, "priority": after.Priority, "load_factor": after.LoadFactor, "expires_at": after.ExpiresAt, "auto_pause_on_expired": after.AutoPauseOnExpired}
+	for _, key := range []string{"schedulable", "concurrency", "priority", "load_factor", "expires_at", "auto_pause_on_expired"} {
+		value := values[key]
+		if fields[key] == nil {
+			continue
+		}
+		for i := range change.Fields {
+			if change.Fields[i].Field == key {
+				change.Fields[i].Before = nil
+				value = nil
+				break
+			}
+		}
+		if value != nil {
+			if field, ok := scopedAuditField(key, nil, value); ok {
+				change.Fields = append(change.Fields, field)
+			}
+		}
+	}
+	for i := range change.Fields {
+		change.Fields[i].Before = nil
+	}
+	change.NoChange = len(change.Fields) == 0
+	return change
+}
+
+func scopedAccountHasAuditFields(fields map[string]json.RawMessage) bool {
+	if hasScopedConfigPatch(fields) || scopedOldMappingSubmitted(fields) {
+		return true
+	}
+	for _, key := range []string{"status", "schedulable", "rate_multiplier", "concurrency", "priority", "load_factor", "expires_at", "auto_pause_on_expired"} {
+		if fields[key] != nil {
+			return true
+		}
+	}
+	return false
 }

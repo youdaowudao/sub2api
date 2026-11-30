@@ -55,6 +55,9 @@ func TestEachConfigPermissionDoesNotImplyOtherGrants(t *testing.T) {
 		{"accounts.model_config.write", "PUT", "/accounts/:id", false},
 		{"accounts.videos.write", "PUT", "/accounts/:id", false},
 		{"models.pricing.defaults.read", "GET", "/channels/model-pricing", true},
+		{"accounts.video_cost.preview", "POST", "/accounts/video-pricing-preview", false},
+		{"video_tasks.read", "GET", "/video-tasks", false},
+		{"video_tasks.charge_check", "POST", "/video-tasks/:task_id/check-upstream-charge", false},
 	}
 	for _, test := range tests {
 		p := Policy{}

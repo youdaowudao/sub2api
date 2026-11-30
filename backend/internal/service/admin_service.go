@@ -413,7 +413,8 @@ type UpdateGroupInput struct {
 }
 
 type CreateAccountInput struct {
-	OrdinaryVideoForm bool // Set only by the ordinary admin account form.
+	Schedulable       *bool // Optional initial scheduling state; nil retains the original default.
+	OrdinaryVideoForm bool  // Set only by the ordinary admin account form.
 
 	ProxyMode          string // 受限写入在验权后选择代理。
 	Name               string
@@ -449,7 +450,8 @@ type ShadowOptions struct {
 }
 
 type UpdateAccountInput struct {
-	OrdinaryVideoForm bool
+	scopedVideoSelection *scopedVideoSelection // Internal scoped save selection, never decoded from HTTP.
+	OrdinaryVideoForm    bool
 
 	ProxyMode             string // 受限写入在验权后选择代理。
 	Name                  string

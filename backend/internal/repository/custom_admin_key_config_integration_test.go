@@ -140,14 +140,14 @@ func TestScopedGroupPricingIntegrationConcurrentPatch(t *testing.T) {
 	require.Len(t, cards, 2)
 	require.JSONEq(t, "null", string(row["channel_mapping"]))
 	var channelID int64
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO channels(name,model_mapping,restrict_models) VALUES($1,$2,true) RETURNING id`, g.Name, `{"openai":{"example-a":"example-upstream"},"anthropic":{"hidden":"other-platform"},"composite":{"never":"not-effective"}}`).Scan(&channelID))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO channels(name,model_mapping,restrict_models,model_mapping_order) VALUES($1,$2,true,$3) RETURNING id`, g.Name, `{"openai":{"example-a":"example-upstream"},"anthropic":{"hidden":"other-platform"},"composite":{"never":"not-effective"}}`, `{"openai":["example-a"],"anthropic":["hidden"],"composite":["never"]}`).Scan(&channelID))
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM channels WHERE id=$1", channelID)
 	})
 	_, err = integrationDB.ExecContext(ctx, "INSERT INTO channel_groups(channel_id,group_id) VALUES($1,$2)", channelID, g.ID)
 	require.NoError(t, err)
 	mapping := scopedConfigData(t, scopedConfigHTTPRequest(r, "GET", path+"?include_channel_mapping=true", ""))
-	require.JSONEq(t, `{"mapping":{"openai":{"example-a":"example-upstream"}},"restrict_models":true}`, string(mapping["channel_mapping"]))
+	require.JSONEq(t, `{"mapping":{"openai":{"example-a":"example-upstream"}},"restrict_models":true,"order":{"openai":["example-a"]}}`, string(mapping["channel_mapping"]))
 	composite := &service.Group{Name: g.Name + "-composite", Platform: "composite", Status: service.StatusActive, RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard}
 	require.NoError(t, repo.Create(ctx, composite))
 	t.Cleanup(func() {
@@ -159,7 +159,7 @@ func TestScopedGroupPricingIntegrationConcurrentPatch(t *testing.T) {
 	require.NoError(t, err)
 	p.Policy.Rules = append(p.Policy.Rules, adminaccess.Rule{Permissions: []string{"groups.pricing.read"}, GroupIDs: []int64{composite.ID}, Platforms: []string{"composite"}})
 	combined := scopedConfigData(t, scopedConfigHTTPRequest(r, "GET", fmt.Sprintf("/api/v1/admin/groups/%d?include_channel_mapping=true", composite.ID), ""))
-	require.JSONEq(t, `{"mapping":{"openai":{"example-a":"example-upstream"},"anthropic":{"hidden":"other-platform"}},"restrict_models":true}`, string(combined["channel_mapping"]))
+	require.JSONEq(t, `{"mapping":{"openai":{"example-a":"example-upstream"},"anthropic":{"hidden":"other-platform"}},"restrict_models":true,"order":{"openai":["example-a"],"anthropic":["hidden"]}}`, string(combined["channel_mapping"]))
 	p.Policy.Rules = p.Policy.Rules[:1]
 	require.Equal(t, 404, scopedConfigHTTPRequest(r, "GET", fmt.Sprintf("/api/v1/admin/groups/%d?include_channel_mapping=true", composite.ID), "").Code)
 
@@ -418,7 +418,7 @@ func TestScopedConfigAccountIntegrationWriteAuditAndRollback(t *testing.T) {
 	require.Contains(t, invalid.Body.String(), "视频规格无效")
 	future := call("PUT", `{"video_settings_patch":{"overrides":{"example":{"cost_rules":[{"secret":"FAKE_NESTED_VALUE"}]}}}}`)
 	require.Equal(t, 400, future.Code)
-	require.Contains(t, future.Body.String(), "当前版本不支持")
+	require.Contains(t, future.Body.String(), "配置无效")
 	require.Equal(t, 400, call("PUT", `{"model_mapping_patch":{"upsert":{"old":{"api_key":"FAKE_NESTED_VALUE"}}}}`).Code)
 	after, _ := json.Marshal(read().Credentials)
 	require.JSONEq(t, string(before), string(after))

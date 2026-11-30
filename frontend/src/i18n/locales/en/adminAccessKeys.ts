@@ -30,6 +30,9 @@ export default {
   "includeUngrouped": "Include ungrouped accounts",
   "accountTypes": "Account types (account operations only; none means no account access)",
   "platforms": "Platforms (multiple selection; empty allows all)",
+  "videoOpsPreset": "Apply video AI onboarding permissions",
+  "videoOpsPresetHint": "Selects only video operations in this rule. You can change individual selections. Groups, account types, platforms, key status and expiry stay unchanged. Choose your authorized groups; video onboarding usually uses OpenAI / apikey.",
+  "videoOpsPresetUnavailable": "The current server does not support the complete video operations preset.",
   "accountOperations": "Allowed account operations",
   "groupOperations": "Allowed group operations (restricted by the groups and platforms above)",
   "modelAllowlistHint": "The group model allowlist restricts which models the group can use.",
@@ -86,9 +89,12 @@ export default {
     "groups_dpricing_dread": { "label": "Read selected group prices", "category": "Groups" },
     "groups_dpricing_dwrite": { "label": "Edit selected group prices by model", "category": "Groups" },
     "groups_dstatus_dwrite": { "label": "Enable or pause selected groups", "category": "Groups" },
-    "accounts_dconfig_dread": { "label": "Read local account model and video settings (no secrets)", "category": "Accounts" },
-    "accounts_dmodel_uconfig_dwrite": { "label": "Edit standard and Compact model mappings", "category": "Accounts" },
-    "accounts_dvideos_dwrite": { "label": "Edit video endpoint and settings", "category": "Accounts" },
+    "accounts_dconfig_dread": { "label": "Read local model, video specification and cost configuration (no credentials)", "category": "Accounts" },
+    "accounts_dmodel_uconfig_dwrite": { "label": "Edit normal and Compact model mappings and order", "category": "Accounts" },
+    "accounts_dvideos_dwrite": { "label": "Edit video endpoints, specifications and costs", "category": "Accounts" },
+    "accounts_dvideo_ucost_dpreview": {"label": "Preview public upstream video costs for authorized accounts", "category": "Accounts"},
+    "video_utasks_dread": {"label": "Read authorized video tasks (no user privacy data)", "category": "Accounts"},
+    "video_utasks_dcharge_ucheck": {"label": "Verify actual upstream charges for authorized video tasks", "category": "Accounts"},
     "models_dpricing_ddefaults_dread": { "label": "Read default model reference prices", "category": "Models" },
     "accounts_didentity_dread": {
       "label": "Read account email, plan, and creation time (no tokens)",
@@ -163,7 +169,7 @@ export default {
       "category": "Accounts"
     },
     "accounts_dstatus": {
-      "label": "Enable, disable, and toggle account scheduling",
+      "label": "Enable, disable and schedule accounts (including paused creation)",
       "category": "Accounts"
     },
     "accounts_dschedule": {
