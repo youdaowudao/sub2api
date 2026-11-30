@@ -740,6 +740,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			if lastFailoverErr != nil {
+				service.MarkOpenAINativeHTTP2StreamErrorRecoveryStopped(c, lastFailoverErr, "selection_failed")
 				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 			} else {
 				h.handleFailoverExhaustedSimple(c, 502, streamStarted)
@@ -977,6 +978,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
+						service.MarkOpenAINativeHTTP2StreamErrorRecoveryStopped(c, failoverErr, "limit")
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
