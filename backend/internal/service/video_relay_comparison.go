@@ -314,27 +314,90 @@ func CompareVideoRelayPrices(a VideoRelayQuoteAccount, group VideoRelayQuoteGrou
 	return c.summary().Warnings
 }
 
+// Channel wildcards use first match in a map-built cache. Overlapping
+// entries with different destinations cannot prove a stable base model; an
+// exact channel mapping still takes precedence over all wildcard matches.
+func videoRelayAmbiguousChannelMapping(mapping map[string]string, requested string) bool {
+	key := strings.ToLower(requested)
+	var exact, wildcard string
+	var seenExact, seenWildcard, ambiguousExact, ambiguousWildcard bool
+	for name, target := range mapping {
+		name = strings.ToLower(name)
+		switch {
+		case name == key:
+			ambiguousExact = ambiguousExact || seenExact && exact != target
+			exact, seenExact = target, true
+		case strings.HasSuffix(name, "*") && strings.HasPrefix(key, strings.TrimSuffix(name, "*")):
+			ambiguousWildcard = ambiguousWildcard || seenWildcard && wildcard != target
+			wildcard, seenWildcard = target, true
+		}
+	}
+	if seenExact {
+		return ambiguousExact
+	}
+	return ambiguousWildcard
+}
+
+// Choose a representative outside exact exceptions and narrower prefix
+// regions. Those regions get their own candidate (or an uncertainty warning)
+// instead of silently attributing their prices to the broader pattern.
+func videoRelayComparisonProbe(pattern string, exactKeys map[string]bool, prefixes []string) (string, bool) {
+	prefix := strings.TrimSuffix(pattern, "*")
+	keyPrefix := normalizeChannelPricingModelName(prefix)
+	for _, suffix := range "abcdefghijklmnopqrstuvwxyz0123456789-_." {
+		probe := prefix + string(suffix) + "video-relay-price-check"
+		normalized := normalizeChannelPricingModelName(probe)
+		if exactKeys[normalized] {
+			continue
+		}
+		covered := false
+		for _, otherPrefix := range prefixes {
+			if len(otherPrefix) > len(keyPrefix) && strings.HasPrefix(normalized, otherPrefix) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return probe, true
+		}
+	}
+	return "", false
+}
+
 func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGroup, emit func(VideoRelayPriceWarning)) {
 	account := a.account()
 	group := quote.group()
-	if group.Platform != PlatformOpenAI || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+	if !HasVideoRelayGroupPrice(group.Platform, group.ModelPricing) || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
 		return
 	}
 	baseWarning := VideoRelayPriceWarning{AccountID: a.ID, AccountName: a.Name, GroupID: group.ID, GroupName: group.Name}
 	lookup := quote.lookup()
 	models := make(map[string]string)
 	patterns := make(map[string]bool)
+	exactKeys := make(map[string]bool)
+	var videoPrefixes []string
 	add := func(name string) {
 		if strings.HasSuffix(name, "*") {
 			patterns[name] = true
 		} else if name != "" {
 			models[name] = name
+			exactKeys[normalizeChannelPricingModelName(name)] = true
 		}
 	}
 	for _, card := range group.ModelPricing {
-		if card.BillingMode == BillingModeVideo {
-			for _, name := range card.Models {
+		for _, name := range card.Models {
+			// Non-video rules can shadow a video wildcard. Include their
+			// boundaries but never compare their prices as video.
+			if strings.HasSuffix(strings.TrimSpace(name), "*") {
+				pattern := normalizeChannelPricingModelName(name)
+				add(pattern)
+				if card.BillingMode == BillingModeVideo {
+					videoPrefixes = append(videoPrefixes, strings.TrimSuffix(pattern, "*"))
+				}
+			} else if card.BillingMode == BillingModeVideo {
 				add(name)
+			} else {
+				exactKeys[normalizeChannelPricingModelName(name)] = true
 			}
 		}
 	}
@@ -362,46 +425,62 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 			}
 		}
 	}
-	// A wildcard with a fixed channel or account target and an applicable
-	// group wildcard can be compared as a single prefix, except for any
-	// concrete exceptions (which are also enumerated separately).
+	var channelMapping map[string]string
+	if quote.Channel != nil {
+		channelMapping = quote.Channel.Mapping[PlatformOpenAI]
+	}
+	// Check only regions whose representative actually matches a video card.
+	// A fixed mapped target is needed to compare its saved specifications;
+	// dynamic targets and ambiguous channel mappings are not missing prices.
+	prefixes := make([]string, 0, len(patterns))
+	for pattern := range patterns {
+		prefixes = append(prefixes, normalizeChannelPricingModelName(strings.TrimSuffix(pattern, "*")))
+	}
 	for _, pattern := range slices.Sorted(maps.Keys(patterns)) {
-		prefix := strings.TrimSuffix(pattern, "*")
-		probe := prefix + "video-relay-price-check"
-		for models[probe] != "" {
-			probe += "-check"
+		prefix := normalizeChannelPricingModelName(strings.TrimSuffix(pattern, "*"))
+		if !slices.ContainsFunc(videoPrefixes, func(other string) bool {
+			return strings.HasPrefix(prefix, other) || strings.HasPrefix(other, prefix)
+		}) {
+			continue
+		}
+		probe, ok := videoRelayComparisonProbe(pattern, exactKeys, prefixes)
+		if !ok {
+			// The bounded probe could not isolate a region. Report uncertainty
+			// only when a video wildcard could intersect this pattern.
+			w := baseWarning
+			w.Model, w.Reason = pattern, "unknown_pattern"
+			emit(w)
+			continue
+		}
+		card := matchGroupModelPricingForRelay(group, probe, true)
+		if card == nil || card.BillingMode != BillingModeVideo {
+			continue
+		}
+		if videoRelayAmbiguousChannelMapping(channelMapping, probe) {
+			w := baseWarning
+			w.Model, w.Reason = pattern, "unknown_pattern"
+			emit(w)
+			continue
 		}
 		mapped := probe
 		if lookup != nil {
 			mapped = resolveMapping(lookup, group.ID, probe).MappedModel
 		}
-		actual := account.GetMappedModel(mapped)
-		card := matchGroupModelPricingForRelay(group, probe, true)
-		if card != nil && (actual != probe || mapped != probe) {
-			// Exact candidates still get their own check; overlapping
-			// wildcard subranges cannot be represented by one fixed probe.
-			determinate := true
-			for other := range patterns {
-				if other != pattern && strings.HasPrefix(strings.TrimSuffix(other, "*"), prefix) {
-					determinate = false
-					break
-				}
-			}
-			if determinate && account.IsModelSupported(mapped) {
-				models[probe] = pattern
-				continue
-			}
+		if !account.IsModelSupported(mapped) {
+			// All explicitly supported exceptions are checked separately.
+			continue
 		}
+		actual := account.GetMappedModel(mapped)
+		if actual != probe || mapped != probe {
+			models[probe] = pattern
+			exactKeys[normalizeChannelPricingModelName(probe)] = true
+			continue
+		}
+		// A dynamic base may use any explicit per-model settings; do not
+		// invent a missing-cost or missing-price conclusion for this range.
 		w := baseWarning
-		w.Model = pattern
-		w.Reason = "unknown_pattern"
+		w.Model, w.Reason = pattern, "unknown_pattern"
 		emit(w)
-	}
-	if len(models) == 0 {
-		w := baseWarning
-		w.Reason = "missing_price"
-		emit(w)
-		return
 	}
 	rate := group.RateMultiplier
 	if group.VideoRateIndependent {
@@ -414,8 +493,18 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 		return
 	}
 	multiplier := decimal.NewFromFloat(rate).Round(4)
-	considered := false
 	for _, requested := range slices.Sorted(maps.Keys(models)) {
+		card := matchGroupModelPricingForRelay(group, requested, true)
+		if card == nil || card.BillingMode != BillingModeVideo {
+			continue
+		}
+		w := baseWarning
+		w.Model = models[requested]
+		if videoRelayAmbiguousChannelMapping(channelMapping, requested) {
+			w.Reason = "unknown_pattern"
+			emit(w)
+			continue
+		}
 		mapped := requested
 		if lookup != nil {
 			mapped = resolveMapping(lookup, group.ID, requested).MappedModel
@@ -427,14 +516,7 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 		if base == "" {
 			continue
 		}
-		considered = true
-		w := baseWarning
-		w.Model = models[requested]
-		card := matchGroupModelPricingForRelay(group, requested, true)
-		var sellingRules []VideoRelayPriceRule
-		if card != nil && card.BillingMode == BillingModeVideo {
-			sellingRules = card.VideoRules
-		}
+		sellingRules := card.VideoRules
 		settings, valid := account.VideoRelaySettingsForModel(base)
 		if !valid {
 			w.Reason = "invalid_specs"
@@ -504,11 +586,6 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 			}
 		}
 
-	}
-	if !considered {
-		w := baseWarning
-		w.Reason = "missing_price"
-		emit(w)
 	}
 }
 

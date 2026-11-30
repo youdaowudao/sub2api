@@ -1639,15 +1639,22 @@ describe('EditAccountModal', () => {
     const account = buildAccount()
     account.credentials.openai_capabilities = ['videos']
     account.credentials.openai_videos = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10, model_overrides: { 'fixture-base': {} } }
+    account.credentials.model_mapping = {'public-bound':'bound-base','public-next':'next-base','public-image':'ordinary-image'}
     account.group_ids = [7]
     const quote = { id: 7, name: 'bound', platform: 'openai', rate_multiplier: 2,
-      video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [], channel: null }
-    const nextQuote = { ...quote, id: 8, name: 'next', rate_multiplier: 3 }
+      video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [
+        { models: ['public-bound'], billing_mode: 'video' as const, per_request_price: 1, intervals: [] },
+        { models: ['public-image'], billing_mode: 'per_request' as const, per_request_price: 1, intervals: [] },
+      ], channel: null }
+    const nextQuote = { ...quote, id: 8, name: 'next', rate_multiplier: 3,
+      model_pricing: [{ ...quote.model_pricing[0], models: ['public-next'] }] }
     account.video_pricing_comparison = [quote]
     const wrapper = mountModal(account)
     const options = [{ id: 7, name: 'bound', platform: 'openai' }, { id: 8, name: 'next', platform: 'openai' }]
     await wrapper.setProps({ groups: options as any })
     const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
+    const names = () => field().findAll<HTMLInputElement>('[data-testid="video-relay-select-model"]').map(row => row.element.value)
+    expect(names()).toEqual(['bound-base','fixture-base'])
     expect(field().findComponent({ name: 'VideoRelayQuoteRows' }).exists()).toBe(false)
     expect(field().props('bulkEnabled')).toBe(true)
     expect(field().props('pricingBaseUrl')).toBe(account.credentials.base_url)
@@ -1663,12 +1670,14 @@ describe('EditAccountModal', () => {
     await wrapper.get('[data-testid="video-relay-cost-cancel"]').trigger('click')
     await wrapper.get('[data-testid="account-base-url"]').setValue(account.credentials.base_url)
     await wrapper.setProps({ groups: [
-      { ...options[0], video_pricing_comparison: { ...quote, rate_multiplier: 1 } },
+      { ...options[0], video_pricing_comparison: { ...quote, model_pricing: [] } },
       { ...options[1], video_pricing_comparison: nextQuote },
     ] as any })
     expect(field().findComponent({ name: 'VideoRelayQuoteRows' }).exists()).toBe(false)
     wrapper.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [7, 8])
     await flushPromises()
+    expect(names()).toEqual(['bound-base','next-base','fixture-base'])
+    expect(field().text()).not.toContain('admin.videoRelay.associatedPrices')
     expect(field().text()).not.toContain('Associated selling prices')
     expect(field().text()).not.toContain('关联分组售价')
     wrapper.unmount()
@@ -1679,6 +1688,8 @@ describe('EditAccountModal', () => {
     const account = buildAccount()
     const old = { resolution: '720p', min_seconds: 5, max_seconds: 10, unit: 'per_item', price: 0.6, has_reference_video: false }
     account.credentials.model_mapping = { 'public-a': 'base-a', 'public-b': 'base-b' }
+    account.group_ids = [7]
+    account.video_pricing_comparison = [{id:7,name:'fixture',platform:'openai',rate_multiplier:1,video_rate_independent:false,video_rate_multiplier:1,model_pricing:[{models:['public-a','public-b'],billing_mode:'video',per_request_price:1,intervals:[]}],channel:null}]
     account.credentials.openai_capabilities = ['videos']
     account.credentials.openai_videos = {
       resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10], status_identity: 'path_bound',
@@ -1769,6 +1780,108 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0][1].credentials.openai_videos).toEqual(legacy)
     // The detached simple-mode form does not erase existing account data.
     expect(account.credentials.openai_videos).toEqual({ ...legacy, status_identity: 'path_bound', allowed_seconds: [5, 10] })
+    wrapper.unmount()
+  })
+
+  it('does not activate legacy ineffective combinations; saves explicit additions and an explicit empty mixed account', async()=>{
+    authIsSimpleMode.value=false
+    const account=buildAccount()
+    const spec={resolutions:['720p'],min_seconds:5,max_seconds:45,default_seconds:10}
+    account.credentials.openai_videos=spec
+    account.credentials.openai_capabilities=['videos','chat_completions','embeddings','images']
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
+    const wrapper=mountModal(account)
+    const chat=wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]')
+    const images=wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-images"]')
+    expect(chat.element.checked).toBe(false)
+    expect(images.element.checked).toBe(false)
+    expect(chat.element.disabled).toBe(false)
+    await chat.setValue(true)
+    await images.setValue(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const saved=updateAccountMock.mock.calls[0][1].credentials
+    expect(saved.openai_capabilities).toEqual(['chat_completions','images','videos','media_multi_endpoint'])
+    wrapper.unmount()
+    const reopened=mountModal({...account,credentials:saved})
+    expect(reopened.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(true)
+    await reopened.get('[data-testid="openai-endpoint-capability-chat_completions"]').setValue(false)
+    await reopened.get('[data-testid="openai-endpoint-capability-images"]').setValue(false)
+    await reopened.get('[data-testid="openai-endpoint-capability-videos"]').setValue(false)
+    expect(reopened.find('[data-testid="video-settings-specification"]').exists()).toBe(false)
+    await reopened.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[1][1].credentials.openai_capabilities).toEqual(['media_multi_endpoint'])
+    expect(updateAccountMock.mock.calls[1][1].credentials.openai_videos).toEqual(spec)
+    reopened.unmount()
+  })
+  it('does not treat an internal marker on a null video root as an enabled interface', () => {
+    authIsSimpleMode.value=false
+    const account=buildAccount()
+    account.credentials.openai_videos=null
+    account.credentials.openai_capabilities=['chat_completions','images','media_multi_endpoint']
+    const wrapper=mountModal(account)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-images"]').element.checked).toBe(false)
+    wrapper.unmount()
+  })
+  it('opts ordinary accounts into speech without compressing a two-capability selection to defaults', async()=>{
+    authIsSimpleMode.value=false
+    const account=buildAccount()
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
+    const wrapper=mountModal(account)
+    await wrapper.get('[data-testid="openai-endpoint-capability-embeddings"]').setValue(false)
+    await wrapper.get('[data-testid="openai-endpoint-capability-audio_speech"]').setValue(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const saved=updateAccountMock.mock.calls[0][1].credentials
+    expect(saved.openai_capabilities).toEqual(['chat_completions','audio_speech'])
+    expect(saved).not.toHaveProperty('openai_videos')
+    wrapper.unmount()
+    const reopened=mountModal({...account,credentials:saved})
+    expect(reopened.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]').element.checked).toBe(true)
+    await reopened.get('[data-testid="openai-endpoint-capability-embeddings"]').setValue(true)
+    await reopened.get('[data-testid="openai-endpoint-capability-audio_speech"]').setValue(false)
+    await reopened.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    // Omitting the field preserves a previously configured capability; an
+    // explicit null is needed when intentionally restoring ordinary defaults.
+    expect(updateAccountMock.mock.calls[1][1].credentials.openai_capabilities).toBeNull()
+    reopened.unmount()
+  })
+  it('protects ordinary speech settings in simple mode without activating other audio endpoints',async()=>{
+    authIsSimpleMode.value=true
+    const account=buildAccount()
+    account.credentials.openai_capabilities=['audio_speech','embeddings']
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
+    const wrapper=mountModal(account)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]').element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]').element.disabled).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0][1].credentials).not.toHaveProperty('openai_capabilities')
+    wrapper.unmount()
+  })
+
+  it('keeps the protected mixed capabilities and specifications out of a simple-mode update', async()=>{
+    authIsSimpleMode.value=true
+    const account=buildAccount()
+    account.credentials.openai_videos={resolutions:['720p'],min_seconds:5,max_seconds:45,default_seconds:10}
+    account.credentials.openai_capabilities=['chat_completions','images','videos','media_multi_endpoint']
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
+    const wrapper=mountModal(account)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-videos"]').element.disabled).toBe(true)
+    expect(wrapper.find('[data-testid="video-settings-specification"]').exists()).toBe(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0][1].credentials).not.toHaveProperty('openai_capabilities')
+    expect(updateAccountMock.mock.calls[0][1].credentials).not.toHaveProperty('openai_videos')
     wrapper.unmount()
   })
 

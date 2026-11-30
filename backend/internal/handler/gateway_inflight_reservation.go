@@ -130,3 +130,21 @@ func grokVoiceInflightEstimate(endpoint string, body []byte) service.InflightEst
 	}
 	return req
 }
+
+// reserveSpeechInflightBalance reserves the quote's already-quantized actual
+// cost, without the generic estimator's mapped-model lookup or repricing.
+func reserveSpeechInflightBalance(c *gin.Context, billing *service.BillingCacheService, apiKey *service.APIKey, subscription *service.UserSubscription, quote *service.OpenAISpeechQuote) (func(), error) {
+	if !billing.InflightReservationEnabled() || quote.ReservationAmount() <= 0 ||
+		(apiKey.Group.IsSubscriptionType() && subscription != nil) {
+		return inflightNoop, nil
+	}
+	res, err := billing.ReserveInflight(c.Request.Context(), apiKey.User, apiKey.Group, subscription, quote.ReservationAmount())
+	if err != nil {
+		return inflightNoop, err
+	}
+	if res == nil {
+		return inflightNoop, nil
+	}
+	c.Request = c.Request.WithContext(service.WithInflightReservation(c.Request.Context(), res))
+	return res.HandlerDone, nil
+}

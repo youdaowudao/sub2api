@@ -97,3 +97,16 @@ func TestSchedulerMetadataOmitsVideoCostAndTimingButFullKeepsThem(t *testing.T) 
 	require.Equal(t, []int{5, 10}, resolved.AllowedSeconds)
 	require.Equal(t, "base-10s", service.VideoRelayModelForSeconds("base", resolved.ModelsBySeconds, 10))
 }
+
+func TestSchedulerMetadataPreservesMixedVideoEndpointCapabilities(t *testing.T) {
+	account := service.Account{ID: 5, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{
+		"base_url": "https://fixture.test", "openai_capabilities": []string{"media_multi_endpoint", "chat_completions", "videos"},
+		service.OpenAIVideoRelayCredentialsKey: map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 15, "default_seconds": 5},
+	}}
+	projected := buildSchedulerMetadataAccount(account)
+	require.Equal(t, account.Credentials["openai_capabilities"], projected.Credentials["openai_capabilities"])
+	require.True(t, projected.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityChatCompletions))
+	require.True(t, projected.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityVideos))
+	require.False(t, projected.SupportsOpenAIImageCapability(service.OpenAIImagesCapabilityBasic))
+	require.False(t, projected.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapability("responses_with_images")))
+}

@@ -271,10 +271,55 @@ def require_same_joined_test_paths(merge: str, head: str, paths: set[str]) -> No
     require_same_test_paths(merge, head, remaining)
 
 
+# The video coexistence branch and the independently reviewed scoped-operations
+# branch meet at this exact pair of parents. The former protects explicitly
+# mixed accounts; the latter replaces the old unsupported advanced video
+# contract with the approved advanced read/write contract. Their combined test
+# preserves both assertions. Both branches also moved the identical baseline
+# helpers into separate files; retain exactly one copy. As with Q6/T above,
+# this is restricted to the approved Git objects, not a relaxed join rule.
+VIDEO_SPEECH_JOIN_PARENTS = (
+    "9fb6251b68b82a5edc9bbd73d7ea3c960f3b37ab",
+    "a66ee3007629726e93b59c262f633347428c5719",
+    "2b75a3a0935526848b8f06e471b2570a8cbd995a",
+)
+VIDEO_SPEECH_SCOPED_PATH = "backend/internal/repository/custom_admin_key_video_contract_integration_test.go"
+VIDEO_SPEECH_SCOPED_STATES = (
+    "100644 blob ec7d53f18aa9f853a83b53c296804ab044c5d572",
+    "100644 blob 9006656ef49eb79e4a0dd8ea986dfee96f4fe619",
+    "100644 blob cd0b3c2f29e18be53d3bf42fd1f9ed67fc6159ba",
+    "100644 blob 752000639d75d5e6ef838214f9538b2686b1c9c6",
+)
+VIDEO_SPEECH_DUPLICATE_PATH = "backend/internal/service/video_relay_shared_fixtures_test.go"
+VIDEO_SPEECH_DUPLICATE_STATE = "100644 blob f902a9a9d31876e5c88f11fe69e1e1bcd0dcc725"
+VIDEO_SPEECH_RETAINED_PATH = "backend/internal/service/video_relay_shared_test_helpers_test.go"
+VIDEO_SPEECH_RETAINED_STATE = "100644 blob 05dabca450138b782fdb4bea6979d168bbf37e44"
+
+
+def approved_video_speech_join_path(common: str, left: str, right: str, merge: str, path: str,
+                                    states: tuple[str | None, ...], left_paths: set[str], right_paths: set[str]) -> bool:
+    if ((common, left, right) != VIDEO_SPEECH_JOIN_PARENTS or path in left_paths or path not in right_paths):
+        return False
+    if path == VIDEO_SPEECH_SCOPED_PATH:
+        return states == VIDEO_SPEECH_SCOPED_STATES
+    if path == VIDEO_SPEECH_DUPLICATE_PATH:
+        return (states == (None, None, VIDEO_SPEECH_DUPLICATE_STATE, None)
+                and VIDEO_SPEECH_RETAINED_PATH in left_paths
+                and file_state(left, VIDEO_SPEECH_RETAINED_PATH) == VIDEO_SPEECH_RETAINED_STATE
+                and file_state(merge, VIDEO_SPEECH_RETAINED_PATH) == VIDEO_SPEECH_RETAINED_STATE)
+    return False
+
+
 def verify_join_paths(common: str, left: str, right: str, merge: str,
                       left_paths: set[str], right_paths: set[str]) -> None:
     for path in sorted(left_paths | right_paths):
-        original, a, b, actual = (file_state(commit, path) for commit in (common, left, right, merge))
+        states = tuple(file_state(commit, path) for commit in (common, left, right, merge))
+        original, a, b, actual = states
+        if ((common, left, right) == VIDEO_SPEECH_JOIN_PARENTS
+                and path in (VIDEO_SPEECH_SCOPED_PATH, VIDEO_SPEECH_DUPLICATE_PATH)):
+            if not approved_video_speech_join_path(common, left, right, merge, path, states, left_paths, right_paths):
+                raise ValueError(f"RED 视频与语音汇合不符合已核对的测试来源: {path}")
+            continue
         if (a != original and path not in left_paths) or (b != original and path not in right_paths):
             raise ValueError(f"RED 汇合包含未归属的同路径变更: {path}")
         if a == b:
