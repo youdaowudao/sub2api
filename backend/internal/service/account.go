@@ -106,6 +106,10 @@ const (
 	OpenAIEndpointCapabilityAlphaSearch     OpenAIEndpointCapability = "alpha_search"
 	OpenAIEndpointCapabilityLive            OpenAIEndpointCapability = "live"
 	OpenAIEndpointCapabilityVideos          OpenAIEndpointCapability = "videos"
+	OpenAIEndpointCapabilityImages          OpenAIEndpointCapability = "images"
+	OpenAIEndpointCapabilityAudioSpeech     OpenAIEndpointCapability = "audio_speech"
+	// Scheduling-only requirement: existing Responses support plus explicit mixed-account image opt-in.
+	OpenAIEndpointCapabilityResponsesWithImages OpenAIEndpointCapability = "responses_with_images"
 	// OpenAIEndpointCapabilityGrokMediaGeneration keeps image/video generation
 	// away from Grok accounts that are explicitly disabled or whose billing
 	// entitlement probe was forbidden. Video status lookups intentionally do not
@@ -1943,7 +1947,7 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	if a == nil {
 		return false
 	}
-	if a.IsOpenAIVideoRelayDedicated() || capability == OpenAIEndpointCapabilityVideos {
+	if capability == OpenAIEndpointCapabilityVideos || a.IsOpenAIVideoRelayDedicated() {
 		if capability != OpenAIEndpointCapabilityVideos || a.Platform != PlatformOpenAI ||
 			a.Type != AccountTypeAPIKey || strings.TrimSpace(a.GetCredential("base_url")) == "" {
 			return false
@@ -1952,13 +1956,30 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		_, valid := a.OpenAIVideoRelaySettings()
 		return configured[string(OpenAIEndpointCapabilityVideos)] && valid
 	}
+	if capability == OpenAIEndpointCapabilityResponsesWithImages {
+		if a.HasOpenAIVideoRelaySettings() && !a.SupportsOpenAIImageCapability(OpenAIImagesCapabilityBasic) {
+			return false
+		}
+		capability = OpenAIEndpointCapabilityResponses
+	}
+	if capability == OpenAIEndpointCapabilityAudioSpeech {
+		// Speech is explicit opt-in, even for otherwise unrestricted ordinary
+		// API-key accounts. The old dedicated-video gate above still applies.
+		return a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey && !a.IsShadow() &&
+			strings.TrimSpace(a.GetCredential("base_url")) != "" && hasOpenAIAudioSpeechConfig(a.Credentials)
+	}
 	if capability == OpenAIEndpointCapabilitySeedance {
 		configured, _ := a.openAIEndpointCapabilitySet()
 		return configured["seedance"] && a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey &&
 			strings.TrimSpace(a.GetCredential("base_url")) != ""
 	}
+	if capability == OpenAIEndpointCapabilityImages {
+		return a.SupportsOpenAIImageCapability(OpenAIImagesCapabilityBasic)
+	}
 	if capability == "" {
-		return true
+		// Existing unclassified selection is used by OpenAI model-list probes.
+		// Do not give image-only/embedding-only mixed accounts that path.
+		return !a.HasOpenAIVideoRelaySettings() || a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions)
 	}
 	if !a.IsOpenAICompatible() {
 		return false
@@ -2142,6 +2163,12 @@ func (a *Account) SupportsOpenAIImageCapability(capability OpenAIImagesCapabilit
 	}
 	if !a.IsOpenAI() || a.IsOpenAIVideoRelayDedicated() {
 		return false
+	}
+	if a.HasOpenAIVideoRelaySettings() {
+		configured, _ := a.openAIEndpointCapabilitySet()
+		if !configured[string(OpenAIEndpointCapabilityImages)] {
+			return false
+		}
 	}
 	switch capability {
 	case OpenAIImagesCapabilityAPIKey:

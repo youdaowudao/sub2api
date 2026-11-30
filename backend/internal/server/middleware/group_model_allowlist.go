@@ -119,7 +119,7 @@ func groupModelAllowlistModelsFromBody(c *gin.Context) ([]string, bool) {
 		return nil, false
 	}
 	requestmodel.ResetRequestBody(c.Request, body)
-	if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 {
+	if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) {
 		scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())
 		defer release()
 		if err := httputil.ReserveRequestBodyMemory(scope, int64(len(body))); err != nil {

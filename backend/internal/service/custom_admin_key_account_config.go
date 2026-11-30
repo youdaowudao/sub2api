@@ -221,6 +221,9 @@ func parseScopedVideoPatch(raw json.RawMessage) (scopedVideoPatch, error) {
 // ScopedVideoConfig never returns an unknown nested credential field.
 func ScopedVideoConfig(a *Account) (map[string]any, bool) { return ScopedVideoConfigMode(a, false) }
 func ScopedVideoConfigMode(a *Account, simple bool) (map[string]any, bool) {
+	if hasMediaMultiEndpointMarker(a.Credentials) {
+		return nil, false
+	}
 	raw, present := a.Credentials[OpenAIVideoRelayCredentialsKey]
 	if !present {
 		return nil, true
@@ -279,6 +282,9 @@ func applyScopedAccountConfigMode(a *Account, credentials map[string]any, fields
 	if !hasScopedConfigPatch(fields) {
 		return credentials, nil, nil
 	}
+	if hasMediaMultiEndpointMarker(a.Credentials) {
+		return nil, nil, errScopedConfigStored
+	}
 	if _, safe := ScopedVideoConfig(a); !safe && (fields["video_settings_patch"] != nil || !HasVideoRelayAdminExtensions(a.Credentials)) {
 		return nil, nil, errScopedConfigStored
 	}
@@ -328,6 +334,12 @@ func applyScopedAccountConfigMode(a *Account, credentials map[string]any, fields
 	if e != nil {
 		return nil, nil, e
 	}
+	// Do not turn an ordinary speech-enabled account into a legacy
+	// dedicated video account. Mapping edits and no-op video disable stay valid.
+	if !a.HasOpenAIVideoRelaySettings() && hasOpenAIAudioSpeechConfig(a.Credentials) &&
+		(p.Defaults != nil || p.Overrides != nil || p.Enabled != nil && *p.Enabled) {
+		return nil, nil, errScopedConfigStored
+	}
 	if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || strings.TrimSpace((&Account{Credentials: merged}).GetCredential("base_url")) == "" {
 		return nil, nil, errScopedConfigInvalid
 	}
@@ -341,7 +353,7 @@ func applyScopedAccountConfigMode(a *Account, credentials map[string]any, fields
 			}
 		}
 	}
-	dedicated := a.IsOpenAIVideoRelayDedicated()
+	dedicated := a.HasOpenAIVideoRelaySettings()
 	capabilities, _ := a.openAIEndpointCapabilitySet()
 	if !dedicated && (p.Enabled == nil || !*p.Enabled) {
 		if p.Defaults != nil || p.Overrides != nil || p.Enabled == nil {

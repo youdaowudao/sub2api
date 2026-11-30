@@ -94,6 +94,23 @@ func VideoRelayBodyLimit(ctx context.Context) int64 {
 	limit, _ := ctx.Value(videoRelayBodyLimitKey{}).(int64)
 	return limit
 }
+
+// A route can bound both the wire and decoded request independently of the
+// video-specific messages and admission policy.
+type decodedRequestBodyLimitKey struct{}
+
+func WithDecodedRequestBodyLimit(ctx context.Context, limit int64) context.Context {
+	return context.WithValue(ctx, decodedRequestBodyLimitKey{}, limit)
+}
+
+func requestBodySizeLimit(ctx context.Context) int64 {
+	limit := VideoRelayBodyLimit(ctx)
+	if decoded, _ := ctx.Value(decodedRequestBodyLimitKey{}).(int64); decoded > 0 && (limit <= 0 || decoded < limit) {
+		limit = decoded
+	}
+	return limit
+}
+
 func VideoRelayBodySizeMessage(limit int64) string {
 	return fmt.Sprintf("The video request exceeds the size limit (%d bytes); use image links. 视频请求体超过大小限制（%d字节），请改用图片链接。本次未提交、未扣费。", limit, limit)
 }
@@ -108,7 +125,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, err
 	}
 	if preread, ok := req.Body.(*PrereadBody); ok {
-		if limit := VideoRelayBodyLimit(req.Context()); limit > 0 && int64(len(preread.Bytes())) > limit {
+		if limit := requestBodySizeLimit(req.Context()); limit > 0 && int64(len(preread.Bytes())) > limit {
 			return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
 		}
 		return requestBodyBuffer{data: preread.Bytes()}, nil
@@ -137,7 +154,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 	}
 
 	enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
-	if limit := VideoRelayBodyLimit(req.Context()); limit > 0 && int64(len(raw.data)) > limit {
+	if limit := requestBodySizeLimit(req.Context()); limit > 0 && int64(len(raw.data)) > limit {
 		raw.release(req.Context())
 		return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
 	}
@@ -287,8 +304,8 @@ func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw [
 		return requestBodyBuffer{}, errors.New("unsupported Content-Encoding")
 	}
 	limit := int64(maxDecompressedBodySize)
-	if relay := VideoRelayBodyLimit(ctx); relay > 0 && relay < limit {
-		limit = relay
+	if routeLimit := requestBodySizeLimit(ctx); routeLimit > 0 && routeLimit < limit {
+		limit = routeLimit
 	}
 	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, limit+1), requestBodyReadInitCap, -1)
 	if err != nil {
