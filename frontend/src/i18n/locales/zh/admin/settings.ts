@@ -80,6 +80,10 @@ export default {
           enabled: '启用可用渠道',
           enabledHint: '关闭后用户端侧边栏入口隐藏，接口返回空数组。',
         },
+        redeemPage: {
+          enabled: '启用兑换页面',
+          enabledHint: '关闭后用户侧栏隐藏「兑换」，直接访问兑换页面会返回首页。管理员兑换码管理、兑换接口及历史记录不受影响。',
+        },
         siteBillingMode: {
           title: '站点类型',
           description: '决定用户端提供哪些购买方式。默认「充值 & 订阅」。',

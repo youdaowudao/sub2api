@@ -829,6 +829,26 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("loads, disables and re-enables the redemption page using the existing settings save", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    const featuresTab = wrapper.findAll("button").find(node => node.text().includes("admin.settings.tabs.features"));
+    expect(featuresTab).toBeDefined();
+    await featuresTab!.trigger("click");
+    const toggle = toggleByLabel(wrapper, "admin.settings.features.redeemPage.enabled");
+    expect((toggle.element as HTMLInputElement).checked).toBe(true);
+    await toggle.setValue(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: false }));
+    expect(fetchPublicSettings).toHaveBeenCalledWith(true);
+    expect((toggle.element as HTMLInputElement).checked).toBe(false);
+    await toggle.setValue(true);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: true }));
+  });
+
   it("submits the compact home page toggle", async () => {
     const wrapper = mountView();
     await flushPromises();

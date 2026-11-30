@@ -80,6 +80,10 @@ export default {
           enabled: 'Enable Available Channels',
           enabledHint: 'When off, the sidebar entry is hidden and the endpoint returns an empty list.',
         },
+        redeemPage: {
+          enabled: 'Enable redemption page',
+          enabledHint: 'When disabled, the Redeem sidebar entry is hidden and direct visits return to the dashboard. Admin code management, redemption APIs and history are unaffected.',
+        },
         siteBillingMode: {
           title: 'Site Billing Mode',
           description: 'Controls which purchase options users see. Defaults to "Recharge & Subscription".',

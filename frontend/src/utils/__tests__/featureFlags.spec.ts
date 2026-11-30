@@ -40,6 +40,25 @@ describe('FeatureFlags.subscription', () => {
   })
 })
 
+describe('FeatureFlags.redeemPage', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    delete (window as any).__APP_CONFIG__
+  })
+
+  it('defaults to visible and hides only when explicitly disabled', () => {
+    const store = useAppStore()
+    const flag = makeSidebarFlag(FeatureFlags.redeemPage)
+    expect(flag()).toBe(true)
+    store.cachedPublicSettings = {} as PublicSettings
+    expect(flag()).toBe(true)
+    store.cachedPublicSettings = { redeem_page_enabled: false } as PublicSettings
+    expect(flag()).toBe(false)
+    store.cachedPublicSettings = { redeem_page_enabled: true } as PublicSettings
+    expect(flag()).toBe(true)
+  })
+})
+
 describe('resolveFeatureFlag', () => {
   beforeEach(() => {
     setActivePinia(createPinia())

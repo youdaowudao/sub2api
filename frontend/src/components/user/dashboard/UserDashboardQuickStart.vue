@@ -80,7 +80,7 @@
           </div>
           <!-- 指引第二步时卡片又窄、一行放不下：「进群领 2 元」排上面、「去充值」排下面，气泡在上方留出的空位里，不压住按钮 -->
           <div class="step-foot flex-wrap gap-x-3 gap-y-2" :class="{ '!pt-14 step2-foot-guided': guideStep === 2 }">
-            <router-link :to="rechargePath" class="btn" :class="guideStep === 2 ? 'btn-primary' : 'btn-secondary'" data-testid="quick-start-recharge">{{ t('dashboard.quickStart.step2Action') }}</router-link>
+            <router-link v-if="rechargePath" :to="rechargePath" class="btn" :class="guideStep === 2 ? 'btn-primary' : 'btn-secondary'" data-testid="quick-start-recharge">{{ t('dashboard.quickStart.step2Action') }}</router-link>
             <span class="relative inline-flex">
               <button type="button" class="inline-flex items-center gap-1.5 whitespace-nowrap text-[15px] font-medium text-primary-600 hover:underline dark:text-primary-400" data-testid="quick-start-reward" @click="showQr = true">
                 <img :src="qqGroup.penguinImage" alt="" class="h-4 w-auto" />{{ t('dashboard.quickStart.step2Reward') }}
@@ -245,6 +245,7 @@ import { keysAPI } from '@/api/keys'
 import { getPublicSettings } from '@/api/auth'
 import { userGroupsAPI } from '@/api/groups'
 import { useAppStore } from '@/stores/app'
+import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { useClipboard } from '@/composables/useClipboard'
 import type { ApiKey } from '@/types'
 
@@ -271,7 +272,11 @@ const hasKey = computed(() => props.totalApiKeys > 0 || keys.value.length > 0)
 const hasBalance = computed(() => props.balance > 0)
 const hasUsage = computed(() => props.totalRequests > 0)
 
-const rechargePath = computed(() => (appStore.cachedPublicSettings?.payment_enabled === false ? '/redeem' : '/purchase'))
+const rechargePath = computed(() => {
+  const settings = appStore.cachedPublicSettings
+  if (settings?.payment_enabled !== false) return '/purchase'
+  return resolveFeatureFlag(settings, FeatureFlags.redeemPage) ? '/redeem' : null
+})
 
 type Os = 'windows' | 'mac'
 const os: Os = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.userAgent) ? 'mac' : 'windows'
