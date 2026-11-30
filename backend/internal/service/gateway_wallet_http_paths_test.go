@@ -91,7 +91,7 @@ func TestWalletBalanceAnthropicGeminiHTTPPaths(t *testing.T) {
 				if tc.atLimit {
 					body += strings.Repeat(" ", int(gatewayUpstreamErrorBodyReadLimit)-len(body))
 				}
-				var reader io.ReadCloser = io.NopCloser(strings.NewReader(body))
+				reader := io.NopCloser(strings.NewReader(body))
 				if tc.readFailure {
 					reader = &streamReadCloser{payload: []byte(body), err: io.ErrUnexpectedEOF}
 				}
@@ -181,7 +181,7 @@ func TestWalletBalanceAnthropicGeminiHTTPPaths(t *testing.T) {
 					require.False(t, fo.RetryableOnSameAccount)
 				} else {
 					require.NotEqual(t, GatewayFailureReason("upstream_balance_exhausted"), fo.Reason)
-					require.Equal(t, !(tc.manual || tc.custom) || path.manualRetry, fo.RetryableOnSameAccount)
+					require.Equal(t, (!tc.manual && !tc.custom) || path.manualRetry, fo.RetryableOnSameAccount)
 				}
 			})
 		}
