@@ -17,7 +17,7 @@ export function hasVideoRelayCredentials(credentials?: Record<string, unknown>):
 
 export function hasExplicitMediaCapabilities(credentials?: Record<string, unknown>): boolean {
   const raw = credentials?.openai_capabilities
-  return hasVideoRelayCredentials(credentials) && typeof credentials?.base_url === 'string' && !!credentials.base_url.trim()
+  return hasVideoRelayCredentials(credentials) && credentials?.openai_videos != null && typeof credentials?.base_url === 'string' && !!credentials.base_url.trim()
     && Array.isArray(raw) && raw.includes(MEDIA_MULTI_ENDPOINT)
     && raw.every(value => value === MEDIA_MULTI_ENDPOINT || value === 'videos' || MEDIA_OPENAI_ENDPOINTS.includes(value))
 }

@@ -283,7 +283,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	if imageIntent && account.MixedOpenAIAccountDisallowsImages() {
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalFeatureGate)
 		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": MixedOpenAIImagePermissionMessage}})
-		return nil, errors.New(MixedOpenAIImagePermissionMessage)
+		return nil, errors.New("selected account does not have image generation enabled")
 	}
 	if imageIntent && !GroupAllowsImageGeneration(apiKeyGroup(apiKey)) {
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalFeatureGate)

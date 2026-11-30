@@ -1806,6 +1806,16 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[1][1].credentials.openai_videos).toEqual(spec)
     reopened.unmount()
   })
+  it('does not treat an internal marker on a null video root as an enabled interface', () => {
+    authIsSimpleMode.value=false
+    const account=buildAccount()
+    account.credentials.openai_videos=null
+    account.credentials.openai_capabilities=['chat_completions','images','media_multi_endpoint']
+    const wrapper=mountModal(account)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-images"]').element.checked).toBe(false)
+    wrapper.unmount()
+  })
   it('keeps the protected mixed capabilities and specifications out of a simple-mode update', async()=>{
     authIsSimpleMode.value=true
     const account=buildAccount()

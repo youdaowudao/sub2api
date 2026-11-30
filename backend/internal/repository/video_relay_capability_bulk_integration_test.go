@@ -127,7 +127,7 @@ func TestVideoRelayMixedCapabilitiesBackupRoundTripBothModes(t *testing.T) {
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	svc := service.NewAdminService(cfg, nil, NewAdminGroupRepository(client, integrationDB), repo, NewProxyRepository(client, integrationDB), nil,
 		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	h := adminhandler.ProvideAccountHandler(cfg, svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := adminhandler.ProvideAccountHandler(cfg, svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.POST("/api/v1/admin/accounts/data", h.ImportData)
 	r.GET("/api/v1/admin/accounts/data", h.ExportData)

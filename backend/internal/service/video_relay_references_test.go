@@ -306,15 +306,6 @@ func TestVideoRelayReferencePriceWarningsUsePossibleConditions(t *testing.T) {
 	}
 }
 
-// Keep the historical unit-test call shape without a production-only unused wrapper.
-func (r *videoRelayRoute) submitRequest(ctx context.Context, input VideoRelayRequest, task *VideoRelayTask) (*http.Request, error) {
-	payload, err := BuildVideoRelaySubmitBody(input, task, VideoRelayReferenceArrays)
-	if err != nil {
-		return nil, err
-	}
-	return r.submitPreparedRequest(ctx, payload)
-}
-
 func TestVideoRelayReferenceDecodedByteLimits(t *testing.T) {
 	t.Run("strict single decimal MB boundary", func(t *testing.T) {
 		encoded := strings.Repeat("A", 40_000_000)

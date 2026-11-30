@@ -693,7 +693,7 @@ func (s *OpenAIGatewayService) ForwardImages(
 	if account.HasOpenAIVideoRelaySettings() && !account.SupportsOpenAIImageCapability(OpenAIImagesCapabilityBasic) {
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalFeatureGate)
 		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": MixedOpenAIImagePermissionMessage}})
-		return nil, errors.New(MixedOpenAIImagePermissionMessage)
+		return nil, errors.New("selected account does not have image generation enabled")
 	}
 	switch account.Type {
 	case AccountTypeAPIKey:

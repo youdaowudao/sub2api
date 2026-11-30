@@ -18,7 +18,7 @@ export interface VideoRelayGroupCandidates {
 // never the model serving as the key of a provider specification override.
 function normalizePriceName(model: string): string {
   const name = model.trim().toLowerCase()
-  return name.startsWith('claude-') ? name.replaceAll('.', '-') : name
+  return name.startsWith('claude-') ? name.replace(/\./g, '-') : name
 }
 function matches(pattern: string, name: string): boolean {
   return pattern === name || (pattern.endsWith('*') && name.startsWith(pattern.slice(0, -1)))

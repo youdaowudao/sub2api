@@ -449,7 +449,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if imageIntent && mixedImagesDisabled {
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalFeatureGate)
 		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": MixedOpenAIImagePermissionMessage}})
-		return nil, errors.New(MixedOpenAIImagePermissionMessage)
+		return nil, errors.New("selected account does not have image generation enabled")
 	}
 	if imageIntent && !imageGenerationAllowed {
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalFeatureGate)
@@ -492,7 +492,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if mixedImagesDisabled {
 				MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalFeatureGate)
 				c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": MixedOpenAIImagePermissionMessage}})
-				return nil, errors.New(MixedOpenAIImagePermissionMessage)
+				return nil, errors.New("selected account does not have image generation enabled")
 			}
 			imageIntent = true
 			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] /responses image_generation request inbound_model=%s mapped_model=%s account_type=%s", requestView.Model, upstreamModel, account.Type)
