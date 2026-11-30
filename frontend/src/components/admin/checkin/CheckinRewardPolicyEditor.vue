@@ -31,13 +31,13 @@
     </div>
 
     <div class="overflow-x-auto">
-      <table class="w-full min-w-[420px] text-sm">
+      <AdminColumnTable layout-key="checkin-reward-policy" class="w-full min-w-[420px] text-sm">
         <thead>
           <tr class="text-left text-xs text-gray-500 dark:text-gray-400">
-            <th scope="col" class="p-2 font-medium">{{ text('threshold') }}</th>
-            <th scope="col" class="p-2 font-medium">{{ text('mean') }}</th>
-            <th scope="col" class="p-2 font-medium">{{ text('expected30') }}</th>
-            <th scope="col" class="p-2"><span class="sr-only">{{ text('removeTier') }}</span></th>
+            <th scope="col" data-column-key="recharge" class="p-2 font-medium">{{ text('threshold') }}</th>
+            <th scope="col" data-column-key="mean" class="p-2 font-medium">{{ text('mean') }}</th>
+            <th scope="col" data-column-key="expected30" class="p-2 font-medium">{{ text('expected30') }}</th>
+            <th scope="col" data-column-key="actions" data-column-locked class="p-2"><span class="sr-only">{{ text('removeTier') }}</span></th>
           </tr>
         </thead>
         <tbody>
@@ -72,7 +72,7 @@
             </td>
           </tr>
         </tbody>
-      </table>
+      </AdminColumnTable>
     </div>
     <button type="button" class="btn btn-secondary btn-sm" data-testid="checkin-reward-add-tier"
       :disabled="policyDisabled || !canAddTier" @click="addTier">{{ text('addTier') }}</button>
@@ -112,6 +112,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import type { CheckinConfig, CheckinRewardPolicy, CheckinRewardPreset, CheckinRewardTier } from '@/api/admin/checkin'
 import { MAX_CHECKIN_REWARD_TIERS, applyCheckinRewardPreset, checkinMoneyCents, checkinRewardPreview, formatCheckinExpected } from '@/utils/checkinRewardPolicy'
 

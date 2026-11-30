@@ -89,6 +89,7 @@ describe('check-in reward policy',()=>{
     await w.get('[data-testid=checkin-reward-preset]').trigger('click')
     expect((field(w,'veteran_threshold').element as HTMLInputElement).valueAsNumber).toBe(threshold)
     expect(row(w,0).get('[data-testid=checkin-reward-base-threshold]').text()).toBe(String(threshold))
+    expect(w.get('[data-testid=checkin-reward-policy]').findAll('th[data-column-key]').map(cell=>cell.attributes('data-column-key'))).toEqual(['recharge','mean','expected30','actions'])
     expect(row(w,0).get('[data-testid=checkin-reward-expected-30]').text()).toBe('3.90')
     const expectedTiers=recommended.reward_policy.tiers.filter(t=>t.min_recharge>threshold)
     expect(w.findAll('[data-testid^="checkin-reward-row-"]')).toHaveLength(1+expectedTiers.length)
