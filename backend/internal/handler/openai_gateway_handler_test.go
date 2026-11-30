@@ -1974,6 +1974,7 @@ type openAIResponsesWSUsageLogCase struct {
 	mixedVideoCapabilities    []string
 	secondTurnErrorMessage    string
 	afterFirstUpstreamRequest func(channelSvc *service.ChannelService) error
+	onUpstreamRequest         func(*service.ConcurrencyService, []byte)
 	// group 覆盖 apiKey.Group（分组级模型白名单测试用）；nil 保持原有无分组行为。
 	group *service.Group
 	// apiKeyService 非 nil 时模拟 API Key 认证中间件：连接认证快照经它按
@@ -3042,6 +3043,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	upstreamPayloadCh := make(chan []byte, upstreamPayloadCapacity)
 	upstreamErrCh := make(chan error, 1)
 	var channelSvc *service.ChannelService
+	var concurrencySvc *service.ConcurrencyService
 	var bridgeTurns atomic.Int32
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if tc.accountPlatform == service.PlatformGrok || tc.ingressMode == service.OpenAIWSIngressModeHTTPBridge {
@@ -3054,6 +3056,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			case upstreamPayloadCh <- payload:
 			case <-r.Context().Done():
 				return
+			}
+			if tc.onUpstreamRequest != nil {
+				tc.onUpstreamRequest(concurrencySvc, payload)
 			}
 			attempt := bridgeTurns.Add(1)
 			if tc.standardBridgeRetryAt > 0 && attempt == int32(tc.standardBridgeRetryAt) {
@@ -3114,6 +3119,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 				return
 			}
 			upstreamPayloadCh <- payload
+			if tc.onUpstreamRequest != nil {
+				tc.onUpstreamRequest(concurrencySvc, payload)
+			}
 			if turn == 1 && tc.afterFirstUpstreamRequest != nil {
 				if callbackErr := tc.afterFirstUpstreamRequest(channelSvc); callbackErr != nil {
 					upstreamErrCh <- callbackErr
@@ -3254,7 +3262,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	if tc.bridgeConcurrency != nil {
 		cache = tc.bridgeConcurrency
 	}
-	concurrencySvc := service.NewConcurrencyService(cache)
+	concurrencySvc = service.NewConcurrencyService(cache)
 	var schedulerConcurrency *service.ConcurrencyService
 	if tc.bridgeConcurrency != nil {
 		// The first account slot is acquired by the gateway scheduler, and

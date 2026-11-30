@@ -1300,6 +1300,7 @@ export interface GrokModelDiagnostics {
 
 export interface Account {
   gemini_fallback_runtime?: Record<string, string>
+  running_summary?: import("@/api/admin/runningRequests").RunningAccountSummary | null
   video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup[]
   video_price_warnings?: import("@/types/videoRelay").VideoRelayPriceWarning[]
   video_price_warning_total?: number

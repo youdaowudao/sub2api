@@ -221,7 +221,7 @@ func (h *OpenAIGatewayHandler) Speech(c *gin.Context) {
 			return
 		}
 		account := selection.Account
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		observeOpsSelectedAccount(c, account)
 		accountRelease, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", selection, false, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			if !recordOpenAIProfitVeto(excluded, account.ID, &profitVetoCount) {

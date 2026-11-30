@@ -312,9 +312,9 @@
                 <span class="text-gray-500 dark:text-gray-400">{{
                   t("admin.groups.accountsTotal")
                 }}</span>
-                <span
-                  class="ml-1 font-medium text-gray-700 dark:text-gray-300"
-                  >{{ row.account_count || 0 }}</span
+                <RouterLink data-testid="group-view-accounts" :to="{ path: '/admin/accounts', query: { group_id: row.id } }"
+                  class="ml-1 font-medium text-primary-600 hover:underline"
+                  >{{ row.account_count || 0 }}</RouterLink
                 >
                 <span
                   class="ml-1 inline-flex items-center rounded bg-gray-100 px-1.5 py-0.5 font-medium text-gray-800 dark:bg-dark-600 dark:text-gray-300"
@@ -333,8 +333,11 @@
               :sessions-max="capacityMap.get(row.id)!.sessionsMax"
               :rpm-used="capacityMap.get(row.id)!.rpmUsed"
               :rpm-max="capacityMap.get(row.id)!.rpmMax"
+              @running="openGroupRunning(row.id)"
             />
             <span v-else class="text-xs text-gray-400">—</span>
+            <p v-if="capacityUpdated" class="text-[10px] text-gray-500">{{ t('admin.running.updatedAt', { time: capacityUpdated }) }}</p>
+            <p v-if="capacityFailed" class="text-xs text-amber-600">{{ t(capacityUpdated ? 'admin.running.refreshFailed' : 'admin.running.unavailable') }}</p>
           </template>
 
           <template #cell-usage="{ row }">
@@ -4208,6 +4211,7 @@
       @close="showRPMOverridesModal = false"
       @success="loadGroups"
     />
+    <RunningRequestsDialog :show="runningDialog" :filters="runningFilter" @close="runningDialog = false" />
   </AppLayout>
 </template>
 
@@ -4260,6 +4264,8 @@ import Icon from "@/components/icons/Icon.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
+import RunningRequestsDialog from '@/components/admin/usage/RunningRequestsDialog.vue'
+import type { RunningFilter } from '@/api/admin/runningRequests'
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
@@ -4808,11 +4814,17 @@ type GroupUsageSummary = {
 
 const usageMap = ref<Map<number, GroupUsageSummary>>(new Map());
 const usageLoading = ref(false);
+const runningDialog = ref(false)
+const runningFilter = ref<RunningFilter>({})
+function openGroupRunning(id: number) { runningFilter.value = { group_id: id }; runningDialog.value = true }
+const capacityFailed = ref(false)
+const capacityUpdated = ref('')
+let capacitySequence = 0
 const capacityMap = ref<
   Map<
     number,
     {
-      concurrencyUsed: number;
+      concurrencyUsed: number | null;
       concurrencyMax: number;
       sessionsUsed: number;
       sessionsMax: number;
@@ -5896,12 +5908,14 @@ const loadCapacitySummary = async () => {
   if (!hasVisibleCapacityColumn.value) {
     return;
   }
+  const sequence = ++capacitySequence
   try {
     const data = await adminAPI.groups.getCapacitySummary();
+    if (sequence !== capacitySequence || !hasVisibleCapacityColumn.value) return
     const map = new Map<
       number,
       {
-        concurrencyUsed: number;
+        concurrencyUsed: number | null;
         concurrencyMax: number;
         sessionsUsed: number;
         sessionsMax: number;
@@ -5920,7 +5934,11 @@ const loadCapacitySummary = async () => {
       });
     }
     capacityMap.value = map;
+    capacityUpdated.value = new Date().toLocaleTimeString()
+    capacityFailed.value = false
   } catch (error) {
+    if (sequence !== capacitySequence) return
+    capacityFailed.value = true
     console.error("Error loading group capacity summary:", error);
   }
 };

@@ -366,3 +366,27 @@ func TestOpenAISpeechHandlerLocalGatesAndAudit(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAISpeechCurrentExecutionUsesActualAccountAndModel(t *testing.T) {
+	f := newSpeechHandlerFixture(t, false, 1)
+	tracker := f.h.gatewayService.RunningTracker()
+	c, rec, key := speechHandlerContext(t, "/v1/audio/speech", speechHandlerBody)
+	c.Request = c.Request.WithContext(service.WithRunningTracker(c.Request.Context(), tracker))
+	f.upstream.call = func(req *http.Request, id int64) (*http.Response, error) {
+		rows := tracker.Snapshot().Rows
+		require.Len(t, rows, 1)
+		row := rows[0]
+		require.Equal(t, id, row.AccountID)
+		require.Equal(t, key.UserID, row.UserID)
+		require.Equal(t, key.ID, row.APIKeyID)
+		require.Equal(t, *key.GroupID, *row.GroupID)
+		require.Equal(t, "public-speech", row.RequestedModel)
+		require.Equal(t, "upstream-gemini-tts", row.UpstreamModel)
+		require.Equal(t, service.PlatformOpenAI, row.Platform)
+		return speechHTTPResponse(http.StatusOK, "audio/mpeg", speechHandlerAudio), nil
+	}
+	f.h.Speech(c)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 1, f.upstream.calls)
+	require.Empty(t, tracker.Snapshot().Rows)
+}

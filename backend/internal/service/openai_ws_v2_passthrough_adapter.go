@@ -864,6 +864,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	usageMeta.captureRequestedReasoningEffortWithMemory(firstMemory, originalFirstClientMessage, capturedSessionModel)
 	_, initialUpstreamModel := usageMeta.turnModels(initialRequestModel)
 	SetOpsUpstreamModel(c, initialUpstreamModel)
+	if hooks != nil && hooks.ObserveRunningModel != nil {
+		hooks.ObserveRunningModel(1, initialRequestModel, initialUpstreamModel)
+	}
 	if firstMemory != nil && firstMemory.err != nil {
 		return NewOpenAIWSBodyMemoryCloseError(firstMemory.err)
 	}
@@ -1217,6 +1220,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
 				SetOpsUpstreamModel(c, actualModel)
+				if hooks != nil && hooks.ObserveRunningModel != nil {
+					hooks.ObserveRunningModel(turnNo, requestModelForThisFrame, actualModel)
+				}
 				responseCreateAtCopy := responseCreateAt
 				acceptedTurnStartedAt.Store(&responseCreateAtCopy)
 				acceptedTurn = true

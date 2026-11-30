@@ -525,6 +525,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			normalized = next
 		}
 		SetOpsUpstreamModel(c, upstreamModel)
+		if hooks != nil && hooks.ObserveRunningModel != nil {
+			hooks.ObserveRunningModel(turn, originalModel, upstreamModel)
+		}
 		if isCodexCLI && codexImageGenerationExplicitToolPolicy == codexImageGenerationExplicitToolPolicyStrip {
 			var changed bool
 			if stripped, stripErr := transform(normalized, func(mem *wsMaterializer) ([]byte, error) {
@@ -969,8 +972,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					return err
 				}
 			}
+			bridgeObservationCtx := ctx
+			if hooks != nil && hooks.RunningContext != nil {
+				bridgeObservationCtx = hooks.RunningContext(ctx)
+			}
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
-				ctx,
+				bridgeObservationCtx,
 				c,
 				account,
 				token,

@@ -37,7 +37,7 @@ import type {
 } from '@/types'
 
 export interface AccountCacheHitRateWindow { start_date: string; end_date: string; group_id: number }
-export type AccountListPage = PaginatedResponse<AccountListItem> & { cache_hit_rate_window?: AccountCacheHitRateWindow }
+export type AccountListPage = PaginatedResponse<AccountListItem> & { cache_hit_rate_window?: AccountCacheHitRateWindow; running_collected_at?: string; group_running_count?: number | null; running_available?: boolean }
 
 /**
  * List all accounts with pagination
@@ -58,6 +58,7 @@ export async function list(
     search?: string
     privacy_mode?: string
     lite?: string
+    include_running?: string
     include_scheduler_score?: string
     include_video_pricing_comparison?: string
     sort_by?: string
@@ -139,6 +140,7 @@ export async function listWithEtag(
     search?: string
     privacy_mode?: string
     lite?: string
+    include_running?: string
     include_scheduler_score?: string
     include_video_pricing_comparison?: string
     sort_by?: string

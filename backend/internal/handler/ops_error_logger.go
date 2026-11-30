@@ -447,8 +447,14 @@ func setOpsRequestContext(c *gin.Context, model string, stream bool) {
 	model = strings.TrimSpace(model)
 	c.Set(opsModelKey, model)
 	c.Set(opsStreamKey, stream)
-	if c.Request != nil && model != "" {
-		ctx := context.WithValue(c.Request.Context(), ctxkey.Model, model)
+	if c.Request != nil {
+		ctx := c.Request.Context()
+		if model != "" {
+			ctx = context.WithValue(ctx, ctxkey.Model, model)
+		}
+		if key, ok := middleware2.GetAPIKeyFromContext(c); ok {
+			ctx = service.EnsureRunningRequest(ctx, key, clientRequestedModel(c, model), service.RunningRequest)
+		}
 		c.Request = c.Request.WithContext(ctx)
 	}
 }
@@ -461,6 +467,9 @@ func setOpsEndpointContext(c *gin.Context, upstreamModel string, requestType int
 	}
 	if upstreamModel = strings.TrimSpace(upstreamModel); upstreamModel != "" {
 		c.Set(opsUpstreamModelKey, upstreamModel)
+		if c.Request != nil {
+			service.ObserveRunningUpstreamModel(c.Request.Context(), upstreamModel)
+		}
 	}
 	c.Set(opsRequestTypeKey, requestType)
 }
@@ -481,6 +490,23 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform ...string) 
 		}
 		c.Request = c.Request.WithContext(ctx)
 	}
+}
+
+func observeOpsSelectedAccount(c *gin.Context, account *service.Account) {
+	if account == nil {
+		return
+	}
+	setOpsSelectedAccount(c, account.ID, account.Platform)
+	if c != nil && c.Request != nil {
+		service.ObserveRunningAccount(c.Request.Context(), account)
+	}
+}
+
+func bindOpsRunningRequest(c *gin.Context, key *service.APIKey, model, kind string) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	c.Request = c.Request.WithContext(service.BindRunningRequest(c.Request.Context(), key, model, kind))
 }
 
 func markOpsRoutingCapacityLimited(c *gin.Context) {
@@ -1081,6 +1107,14 @@ func (state *opsCaptureWriterState) shouldCapture() bool {
 // - Streaming errors after the response has started (SSE) may still need explicit logging.
 func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if c.Request != nil {
+			c.Request = c.Request.WithContext(service.WithRunningTracker(c.Request.Context(), ops.RunningTracker()))
+		}
+		defer func() {
+			if c.Request != nil {
+				service.EndRunningScope(c.Request.Context())
+			}
+		}()
 		originalWriter := c.Writer
 		w := acquireOpsCaptureWriter(originalWriter)
 		w.setContext(c)

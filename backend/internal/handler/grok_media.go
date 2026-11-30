@@ -376,7 +376,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		observeOpsSelectedAccount(c, account)
 
 		admissionSessionHash := sessionHash
 		if boundLookupAccountID > 0 {

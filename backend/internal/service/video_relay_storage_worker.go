@@ -355,11 +355,12 @@ func (s *VideoRelayService) copyVideoToTemp(parent context.Context, task *VideoR
 			defer slotCancel()
 			upstream = slotCtx
 		}
-		slot, err := gateway.concurrencyService.acquireAccountSlot(upstream, context.WithoutCancel(parent), account.ID, account.Concurrency)
+		observed := gateway.concurrencyService.RunningTracker().BindVideoOperation(upstream, task, account)
+		slot, err := gateway.concurrencyService.acquireAccountSlot(observed, context.WithoutCancel(parent), account.ID, account.Concurrency)
 		if err != nil || slot == nil || !slot.Acquired {
 			return nil, 0, nil, "slot_busy"
 		}
-		release = slot.ReleaseFunc
+		release = endObservedOperation(observed, slot.ReleaseFunc)
 	}
 	defer releaseVideoRelaySlot(release)
 

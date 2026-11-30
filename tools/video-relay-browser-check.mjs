@@ -85,6 +85,12 @@ const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cos
   storage:({0:'Stored',1:'Cleanup pending',3:'Expired: cleanup failed or needs attention',6:'Storage failed'})[index]??'Not managed',
   reason:({1:'Cleanup failed',3:'Storage target changed',6:'Upload failed'})[index]??null,versioned:row.storage_versioned}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
+const runningReads=[]
+let runningFixtureEnabled=false
+const runningRows=[
+  { execution_id:'1', user_id:34, user_name:'Running fixture user', api_key_id:23, api_key_name:'Fixture Key name', group_id:11, group_name:'Video group', account_id:21, account_name:'Video provider account', platform:'openai', requested_model:'public-running-model', upstream_model:'actual-running-model', started_at:new Date(Date.now()-65000).toISOString(), kind:'request' },
+  { execution_id:'2', user_id:35, user_name:'Other fixture user', api_key_id:24, api_key_name:'Other Key name', group_id:12, group_name:'Other group', account_id:21, account_name:'Video provider account', platform:'openai', requested_model:'other-model', upstream_model:'other-model', started_at:new Date(Date.now()-30000).toISOString(), kind:'request' }
+]
 const changes = []
 let quoteReads=0
 let detailQuoteReads=0
@@ -186,9 +192,19 @@ const server = createServer(async(req,res)=>{
         data={...page([{...geminiKey,user_id:fixtureUser.id}]),page_size:Number(requestURL.searchParams.get('page_size')||20)}
       }else if(fixtureUser.role==='user'&&path==='/api/v1/groups/available')data=[geminiGroup]
       else if(fixtureUser.role==='user'&&path==='/api/v1/usage/dashboard/api-keys-usage')data={stats:{}}
+      else if(runningFixtureEnabled&&path==='/api/v1/admin/groups/capacity-summary')data=[{group_id:11,concurrency_used:1,concurrency_max:8,sessions_used:0,sessions_max:0,rpm_used:0,rpm_max:0}]
+      else if(runningFixtureEnabled&&path==='/api/v1/admin/usage/running'){
+        const params=Object.fromEntries(requestURL.searchParams);runningReads.push(params)
+        const rows=runningRows.filter(row=>['group_id','account_id','api_key_id','user_id','platform'].every(key=>!params[key]||String(row[key])===params[key]))
+        data={items:rows,total:rows.length,page:1,page_size:Number(params.page_size||50),pages:rows.length?1:0,available:true,scope:'instance',collected_at:new Date().toISOString(),summary:{running_count:rows.length,user_count:rows.length,oldest_started_at:rows[0]?.started_at??null}}
+      }else if(runningFixtureEnabled&&path==='/api/v1/admin/usage')data=page([])
       else if(path==='/api/v1/admin/accounts'){
         assert(!requestURL.searchParams.has('include_video_pricing_comparison'),'unused account list quote projection')
         data=page([accountDetail()])
+        if(runningFixtureEnabled&&requestURL.searchParams.get('include_running')==='1'){
+          const scoped=requestURL.searchParams.get('group')==='11'
+          data={...data,group_running_count:scoped?1:null,running_available:true,running_collected_at:new Date().toISOString(),items:data.items.map(a=>({...a,current_concurrency:2,concurrency:8,running_summary:{count:scoped?1:2,models:[{model:'public-running-model',count:1},...(!scoped?[{model:'other-model',count:1}]:[])],other_model_count:0,oldest_started_at:runningRows[0].started_at}}))}
+        }
       }
       else if(path==='/api/v1/admin/accounts/21'){
         const includeQuote=requestURL.searchParams.has('include_video_pricing_comparison')
@@ -386,6 +402,47 @@ try {
     }
     await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   }
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  // Reuse the same isolated real browser and fixture API. This matrix tests
+  // the new group → account → running-detail → usage path, not video behavior.
+  runningFixtureEnabled=true
+  await navigate('/admin/groups','[data-testid="group-running-count"]')
+  await until(()=>rowText('[data-testid="group-running-count"]','1'),'group must show actual scoped count')
+  assert(!(await rowText('[data-testid="group-running-count"]','/8')),'group must not show shared physical capacity')
+  await click('[data-testid="group-view-accounts"]')
+  await until(()=>evaluate('location.pathname==="/admin/accounts"&&new URLSearchParams(location.search).get("group_id")==="11"'),'group account link lost scope')
+  await until(()=>rowText('[data-testid="account-group-running-count"]','1'),'account group total missing')
+  await until(()=>rowText('[data-testid="account-running-count"]','1'),'account scoped count missing')
+  await click('[data-testid="account-running-count"]')
+  await until(()=>rowText('[data-testid="running-requests-panel"]','actual-running-model'),'actual model not rendered')
+  assert(!(await rowText('[data-testid="running-requests-panel"]','Other fixture user')),'other group leaked into account detail')
+  assert(runningReads.at(-1).group_id==='11'&&runningReads.at(-1).account_id==='21','account detail lost group/account intersection')
+  await click('[data-testid="running-open-usage"]')
+  await until(()=>evaluate('location.pathname==="/admin/usage"&&new URLSearchParams(location.search).get("tab")==="running"'),'usage running link did not open')
+  await until(()=>rowText('[data-testid="running-requests-panel"]','Running fixture user'),'running usage tab did not render')
+  assert(runningReads.at(-1).group_id==='11'&&runningReads.at(-1).account_id==='21','usage URL lost full scope')
+  for(const width of [1440,390]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false})
+    await sleep(350)
+    const layout=await evaluate(`(()=>{const root=document.querySelector('[data-testid="running-requests-panel"]');return {visible:!!root&&root.getBoundingClientRect().width>0,overflow:document.documentElement.scrollWidth>innerWidth+2,text:root?.textContent||''}})()`)
+    assert(layout.visible&&!layout.overflow&&layout.text.includes('public-running-model'),'running page not readable at '+width)
+  }
+  const beforeIntervalChange=runningReads.length
+  await setInput('[data-testid="running-refresh-interval"]','5')
+  await until(()=>runningReads.length>beforeIntervalChange,'manual refresh interval not applied')
+  await setInput('[data-testid="running-refresh-interval"]','0')
+  const pausedReads=runningReads.length
+  await sleep(5500)
+  assert(runningReads.length===pausedReads,'paused running page sent a periodic request')
+  await evaluate('localStorage.setItem("account-filter-values",JSON.stringify({default_group:"99"}))')
+  await navigate('/admin/usage?tab=running&platform=openai','[data-testid="running-requests-panel"]')
+  await until(()=>rowText('[data-testid="running-requests-panel"]','Other fixture user'),'direct platform link incorrectly applied saved default group')
+  assert(!runningReads.at(-1).group_id&&runningReads.at(-1).platform==='openai','platform link lost scope')
+  await click('[data-testid="usage-detail-tab"]')
+  await until(()=>evaluate(`!document.querySelector('[data-testid="running-requests-panel"]')`),'history tab did not unmount running panel')
+  await evaluate('localStorage.removeItem("account-filter-values")')
+  runningFixtureEnabled=false
+  console.log('PASS administrator current requests browser: group and account scope, actual model/user, running link, desktop/narrow viewport, pause, direct platform scope and historical tab')
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   const initialPageQuoteReads=quoteReads
   const initialDetailQuoteReads=detailQuoteReads

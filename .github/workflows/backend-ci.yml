@@ -75,7 +75,7 @@ jobs:
         run: make test-frontend
       - name: Build frontend for video relay browser validation
         run: pnpm --dir frontend run build
-      - name: Video relay real admin browser matrix
+      - name: Video relay and current requests real admin browser matrix
         run: node tools/video-relay-browser-check.mjs
 
   golangci-lint:

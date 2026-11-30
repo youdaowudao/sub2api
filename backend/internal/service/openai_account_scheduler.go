@@ -574,7 +574,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		)
 		return nil, true, nil
 	}
-	result, acquireErr := s.service.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
+	result, acquireErr := s.service.tryAcquireAccountSlot(WithRunningAccount(ctx, account), accountID, account.Concurrency)
 	if acquireErr != nil && req.DisableStickyEscape {
 		return nil, false, acquireErr
 	}
@@ -1200,7 +1200,7 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 		if bindOnly {
 			attempted = s.service.concurrencyService == nil || candidate.account.Concurrency <= 0 || budget.recordAcquire(candidate.account.ID)
 		} else {
-			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, candidate.account.Concurrency, budget)
+			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(WithRunningAccount(ctx, candidate.account), candidate.account.ID, candidate.account.Concurrency, budget)
 		}
 		if !attempted {
 			break
@@ -1237,7 +1237,7 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 		}
 		if fresh.Concurrency != candidate.account.Concurrency {
 			release(result)
-			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, fresh.Concurrency, budget)
+			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(WithRunningAccount(ctx, fresh), fresh.ID, fresh.Concurrency, budget)
 			if !attempted {
 				continue
 			}
@@ -1334,7 +1334,7 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 			isGrokModelQuotaBlocked(account.ID, upstreamModel, now) {
 			continue
 		}
-		result, acquireErr := s.service.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+		result, acquireErr := s.service.tryAcquireAccountSlot(WithRunningAccount(ctx, account), account.ID, account.Concurrency)
 		if acquireErr != nil {
 			return nil, acquireErr
 		}

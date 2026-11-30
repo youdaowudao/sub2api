@@ -1,6 +1,8 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/components/admin/usage/__tests__/RunningRequestsPanel.spec.ts \
+	src/views/admin/ops/components/__tests__/OpsConcurrencyCard.running.spec.ts \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.spec.ts \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.i18n.spec.ts \
 	src/api/__tests__/admin.groups.options.spec.ts \

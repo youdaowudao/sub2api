@@ -229,7 +229,8 @@ const (
 
 // ConcurrencyService 管理账号和用户的并发限制。
 type ConcurrencyService struct {
-	cache ConcurrencyCache
+	cache   ConcurrencyCache
+	running *RunningRequestTracker
 
 	accountLoadCacheTTL atomic.Int64
 	accountLoadCacheMu  sync.RWMutex
@@ -246,6 +247,7 @@ type cachedAccountLoadBatch struct {
 func NewConcurrencyService(cache ConcurrencyCache) *ConcurrencyService {
 	svc := &ConcurrencyService{
 		cache:            cache,
+		running:          newRunningRequestTracker(),
 		accountLoadCache: make(map[string]cachedAccountLoadBatch),
 	}
 	svc.SetAccountLoadBatchCacheTTL(defaultAccountLoadBatchCacheTTL)
@@ -354,7 +356,7 @@ func (s *ConcurrencyService) acquireAccountSlotWithRelease(ctx context.Context, 
 	if maxConcurrency <= 0 {
 		return &AcquireResult{
 			Acquired:    true,
-			ReleaseFunc: func() {}, // no-op
+			ReleaseFunc: s.running.begin(ctx, accountID),
 		}, nil
 	}
 
@@ -367,9 +369,11 @@ func (s *ConcurrencyService) acquireAccountSlotWithRelease(ctx context.Context, 
 	}
 
 	if acquired {
+		finishRunning := s.running.begin(ctx, accountID)
 		return &AcquireResult{
 			Acquired: true,
 			ReleaseFunc: func() {
+				finishRunning()
 				bgCtx, cancel := context.WithTimeout(releaseContext(), 5*time.Second)
 				defer cancel()
 				if VideoRelayTrackingCanceled(bgCtx) != nil {
@@ -749,6 +753,7 @@ func (s *ConcurrencyService) StartSlotCleanupWorker(_ AccountRepository, interva
 	}
 
 	runCleanup := func() {
+		s.running.pruneLive()
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err := s.cache.CleanupExpiredAccountSlotKeys(cleanupCtx)
 		cancel()

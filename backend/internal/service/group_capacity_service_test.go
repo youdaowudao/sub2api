@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -132,32 +133,19 @@ func TestGetAllGroupCapacityBatchAggregatesRuntimeAndLimits(t *testing.T) {
 
 	require.Equal(t, 1, groupRepo.listCalls)
 	require.Equal(t, []int64{10, 20}, accountRepo.requested)
-	require.Equal(t, []int64{1, 2}, concurrencyCache.requested)
+	require.Empty(t, concurrencyCache.requested)
 	require.ElementsMatch(t, []int64{1, 2}, sessionCache.requested)
 	require.ElementsMatch(t, []int64{1, 2}, rpmCache.requested)
 	require.Equal(t, 7*time.Minute, sessionCache.idleTimeouts[1])
 	require.Equal(t, 9*time.Minute, sessionCache.idleTimeouts[2])
 
-	require.Equal(t, []GroupCapacitySummary{
-		{
-			GroupID:         10,
-			ConcurrencyUsed: 1,
-			ConcurrencyMax:  2,
-			SessionsUsed:    2,
-			SessionsMax:     3,
-			RPMUsed:         5,
-			RPMMax:          11,
-		},
-		{
-			GroupID:         20,
-			ConcurrencyUsed: 3,
-			ConcurrencyMax:  6,
-			SessionsUsed:    3,
-			SessionsMax:     4,
-			RPMUsed:         12,
-			RPMMax:          24,
-		},
-	}, results)
+	raw, err := json.Marshal(results)
+	require.NoError(t, err)
+	var projection []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &projection))
+	require.Len(t, projection, 2)
+	require.Equal(t, map[string]any{"group_id": float64(10), "concurrency_used": float64(0), "concurrency_max": float64(2), "sessions_used": float64(2), "sessions_max": float64(3), "rpm_used": float64(5), "rpm_max": float64(11)}, projection[0])
+	require.Equal(t, map[string]any{"group_id": float64(20), "concurrency_used": float64(0), "concurrency_max": float64(6), "sessions_used": float64(3), "sessions_max": float64(4), "rpm_used": float64(12), "rpm_max": float64(24)}, projection[1])
 }
 
 func TestGetAllGroupCapacityBatchKeepsEmptyGroupRows(t *testing.T) {

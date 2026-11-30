@@ -177,6 +177,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 
 		account := selection.Account
 		leaseID := generateRequestID()
+		leaseBegan := time.Now()
 		acquired, acquireErr := liveCache.AcquireLiveLease(
 			ctx,
 			account.ID,
@@ -195,6 +196,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			return nil, ErrLiveConcurrencyFull
 		}
 
+		s.concurrencyService.RunningTracker().acquireLive(ctx, account, leaseID, leaseBegan)
 		created, createErr := s.createUpstreamLiveCall(ctx, account, request, attestation)
 		selection.ReleaseFunc()
 		if createErr != nil {
@@ -780,11 +782,19 @@ func (s *OpenAIGatewayService) refreshLiveLease(record *LiveCallRecord) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
 	defer cancel()
+	tracker := s.concurrencyService.RunningTracker()
+	began := time.Now()
+	handle := tracker.beginLiveRefresh(record, began)
 	refreshed, err := cache.RefreshLiveLease(ctx, record.AccountID, record.UserID, record.APIKeyID, record.LeaseID)
+	tracker.finishLiveRefresh(record, handle, began, err == nil && refreshed)
+	if err == nil && !refreshed {
+		tracker.endLive(record.LeaseID)
+	}
 	return err == nil && refreshed
 }
 
 func (s *OpenAIGatewayService) releaseLiveLease(accountID, userID, apiKeyID int64, leaseID string) {
+	s.concurrencyService.RunningTracker().endLive(leaseID)
 	cache, err := s.liveConcurrencyCache()
 	if err != nil {
 		return
@@ -798,6 +808,7 @@ func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord) {
 	if record == nil {
 		return
 	}
+	s.concurrencyService.RunningTracker().endLive(record.LeaseID)
 	store, err := s.liveStore()
 	if err != nil {
 		return
