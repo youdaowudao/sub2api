@@ -60,6 +60,46 @@ func TestUsageLog_UpstreamModelMismatchFilterAndPartialIndex(t *testing.T) {
 	require.Len(t, trend, 1)
 	require.Equal(t, int64(1), trend[0].Requests)
 
+	// Keep the real business assertions above on the migrated shared table.
+	// For planner assertions, use a transaction-local copy of that schema and
+	// every migrated index (including competing indexes), retaining the names.
+	// Shared test-table statistics otherwise make the chosen plan depend on
+	// unrelated tests that ran earlier.
+	_, err = tx.ExecContext(ctx, "CREATE TEMP TABLE usage_logs (LIKE public.usage_logs INCLUDING ALL EXCLUDING INDEXES) ON COMMIT DROP")
+	require.NoError(t, err)
+	indexRows, err := tx.QueryContext(ctx, `SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'usage_logs' ORDER BY indexname`)
+	require.NoError(t, err)
+	var indexDefs []string
+	for indexRows.Next() {
+		var def string
+		require.NoError(t, indexRows.Scan(&def))
+		require.Contains(t, def, " ON public.usage_logs ")
+		indexDefs = append(indexDefs, strings.Replace(def, " ON public.usage_logs ", " ON pg_temp.usage_logs ", 1))
+	}
+	require.NoError(t, indexRows.Err())
+	require.NoError(t, indexRows.Close())
+	require.NotEmpty(t, indexDefs)
+	for _, def := range indexDefs {
+		_, err = tx.ExecContext(ctx, def)
+		require.NoError(t, err)
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO pg_temp.usage_logs(id,user_id,api_key_id,account_id,model,request_id,created_at,requested_model,upstream_model,upstream_model_mismatch)
+SELECT id,user_id,api_key_id,account_id,model,request_id,created_at,requested_model,upstream_model,upstream_model_mismatch FROM public.usage_logs WHERE user_id=$1`, user.ID)
+	require.NoError(t, err)
+	count, err := result.RowsAffected()
+	require.NoError(t, err)
+	require.EqualValues(t, 2, count)
+	// Give both effective-model predicates and the mismatch predicate a
+	// selective workload in the very same time window.
+	result, err = tx.ExecContext(ctx, `INSERT INTO pg_temp.usage_logs(id,user_id,api_key_id,account_id,model,created_at,upstream_model_mismatch)
+SELECT (SELECT COALESCE(MAX(id),0) FROM pg_temp.usage_logs)+n,$1,$2,$3,'fixture-other',$4::timestamptz - (n % 60) * INTERVAL '1 second',FALSE
+FROM generate_series(1,2000) n`, user.ID, apiKey.ID, account.ID, now)
+	require.NoError(t, err)
+	count, err = result.RowsAffected()
+	require.NoError(t, err)
+	require.EqualValues(t, 2000, count)
+	_, err = tx.ExecContext(ctx, "ANALYZE pg_temp.usage_logs")
+	require.NoError(t, err)
 	_, err = tx.ExecContext(ctx, "SET LOCAL enable_seqscan = off")
 	require.NoError(t, err)
 	assertPlanUsesIndex := func(query, indexName string, args ...any) {

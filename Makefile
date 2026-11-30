@@ -56,6 +56,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/UserOrdersView.guide.spec.ts \
 	src/components/common/__tests__/DataTable.spec.ts \
 	src/components/layout/__tests__/AppSidebar.spec.ts \
+	src/components/layout/__tests__/AppSidebar.interaction.spec.ts \
 	src/i18n/__tests__/localeKeyCompleteness.spec.ts \
 	src/api/__tests__/client.spec.ts \
 	src/api/__tests__/tokenRefresh.spec.ts \
@@ -108,6 +109,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/dashboard/__tests__/AdminDashboardGroupCacheRate.spec.ts \
 	src/components/charts/__tests__/TokenUsageTrend.spec.ts \
 	src/views/user/__tests__/UsageView.spec.ts \
+	src/views/user/__tests__/MyVideosView.spec.ts \
+	src/views/admin/__tests__/BackupView.spec.ts \
 	src/components/charts/__tests__/GroupDistributionChart.spec.ts \
 	src/views/admin/__tests__/GroupsView.columnSettings.spec.ts \
 	src/features/channel-monitor-v2/__tests__/RelayPulseMatrix.spec.ts \
@@ -117,7 +120,17 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/channel-monitor-v2/__tests__/monitorFormat.spec.ts \
 	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.modelDefaultPrice.spec.ts \
+	src/components/admin/channel/__tests__/PricingEntryCard.videoMode.spec.ts \
+	src/components/admin/channel/__tests__/VideoRelayRules.spec.ts \
+	src/components/account/__tests__/VideoRelaySettings.spec.ts \
+	src/components/account/__tests__/VideoRelayBulk.spec.ts \
+	src/components/account/__tests__/VideoRelayCostImport.spec.ts \
+	src/components/admin/channel/__tests__/IntervalRow.spec.ts \
+	src/views/admin/__tests__/VideoTasksView.spec.ts \
+	src/views/admin/__tests__/ChannelsView.mappingOrder.spec.ts \
+	src/views/admin/__tests__/GroupsView.routingOrder.spec.ts \
 	src/utils/__tests__/checkinCalendar.spec.ts \
+	src/utils/__tests__/captchaScenes.spec.ts \
 	src/utils/__tests__/dashboardMetrics.spec.ts \
 	src/utils/__tests__/profileRedesign.spec.ts \
 	src/composables/__tests__/useDashboardCheckin.redesign.spec.ts \

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -300,6 +301,9 @@ type OpenAIForwardResult struct {
 	VideoResolution    string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
+	// ValidatedGrokVideoPriceModel comes only from a claimed Grok video's pending
+	// record. It selects customer pricing without changing model attribution.
+	ValidatedGrokVideoPriceModel string
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
 	// 上游不返回 usage 字段，>0 时走按次计费（分组单价 × 次数 × 倍率）。
 	WebSearchCalls int
@@ -478,6 +482,9 @@ var ErrNoAvailableCompactAccounts = errors.New("no available accounts support /r
 
 // OpenAIGatewayService handles OpenAI API gateway operations
 type OpenAIGatewayService struct {
+	imageLimiter          ImageConcurrencyLimiter
+	requestBodyBudgetOnce sync.Once
+	requestBodyBudget     *httputil.BodyMemoryBudget
 	userAccountBlocks     *UserAccountBlockService
 	accountRepo           AccountRepository
 	usageLogRepo          UsageLogRepository
@@ -675,8 +682,10 @@ func (s *OpenAIGatewayService) isCodexImageGenerationBridgeEnabled(ctx context.C
 type videoRelayChannelModelKey struct{}
 
 type videoRelayChannelModel struct {
+	bindOnly  bool
 	requested string
 	mapping   ChannelMappingResult
+	lookup    *channelLookup
 	specs     *videoRelaySelectionSpecs
 }
 
@@ -686,7 +695,8 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 	}
 	var mapping ChannelMappingResult
 	if video, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok {
-		requestedModel, mapping = video.requested, video.mapping
+		billingModel := billingModelForRestriction(video.mapping.BillingModelSource, video.requested, video.mapping.MappedModel)
+		return video.lookup != nil && billingModel != "" && checkRestricted(video.lookup, *groupID, billingModel)
 	} else {
 		mapping = s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
 	}
@@ -703,7 +713,17 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 	}
 	if video, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok {
 		upstreamModel := strings.TrimSpace(account.GetMappedModel(video.mapping.MappedModel))
-		return upstreamModel != "" && s.channelService.IsModelRestricted(ctx, groupID, upstreamModel)
+		if upstreamModel == "" || video.lookup == nil {
+			return false
+		}
+		// The relay candidate check already resolves the effective settings
+		// and checks the final seconds-specific model before checking price.
+
+		restricted := checkRestricted(video.lookup, groupID, upstreamModel)
+		if restricted {
+			videoRelayForgetCandidate(ctx, account.ID, false)
+		}
+		return restricted
 	}
 	if compactForwardModel, ok := openAIForwardModelFromContext(ctx); ok {
 		requestedModel = compactForwardModel.model
@@ -719,6 +739,9 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 func (s *OpenAIGatewayService) needsUpstreamChannelRestrictionCheck(ctx context.Context, groupID *int64) bool {
 	if groupID == nil || s.channelService == nil {
 		return false
+	}
+	if video, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok {
+		return video.lookup != nil && video.lookup.channel.RestrictModels && video.lookup.channel.BillingModelSource == BillingModelSourceUpstream
 	}
 	ch, err := s.channelService.GetChannelForGroup(ctx, *groupID)
 	if err != nil {
@@ -1334,4 +1357,22 @@ func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Acco
 	default:
 		return "", "", fmt.Errorf("unsupported account type: %s", account.Type)
 	}
+}
+
+// ImageGenerationLimiter is the process-local limiter shared by all OpenAI
+// image and video requests, including accepted video submissions.
+func (s *OpenAIGatewayService) ImageGenerationLimiter() *ImageConcurrencyLimiter {
+	if s == nil {
+		return &ImageConcurrencyLimiter{}
+	}
+	return &s.imageLimiter
+}
+
+// RequestBodyMemoryBudget shares one process-local budget between gateway ingress and durable video send preparation.
+func (s *OpenAIGatewayService) RequestBodyMemoryBudget() *httputil.BodyMemoryBudget {
+	if s == nil || s.cfg == nil {
+		return nil
+	}
+	s.requestBodyBudgetOnce.Do(func() { s.requestBodyBudget = httputil.NewBodyMemoryBudget(s.cfg.Gateway.RequestBodyMemoryBudgetBytes) })
+	return s.requestBodyBudget
 }

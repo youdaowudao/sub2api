@@ -532,7 +532,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			}
 			until := time.Now().Add(time.Duration(cooldownMinutes) * time.Minute)
 			s.notifyAccountSchedulingBlocked(authAccount, until, "oauth_401")
-			if err := s.accountRepo.SetTempUnschedulable(ctx, authAccount.ID, until, msg); err != nil {
+			if err := s.accountRepo.SetTempUnschedulable(ctx, authAccount.ID, until, videoRelayDiagnosticText(ctx, msg)); err != nil {
 				slog.Warn("oauth_401_set_temp_unschedulable_failed", "account_id", authAccount.ID, "error", err)
 			}
 			shouldDisable = true
@@ -577,8 +577,8 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			account.Type,
 			strings.TrimSpace(headers.Get("x-request-id")),
 			strings.TrimSpace(headers.Get("cf-ray")),
-			upstreamMsg,
-			truncateForLog(responseBody, 1024),
+			videoRelayDiagnosticText(ctx, upstreamMsg),
+			videoRelayDiagnosticText(ctx, truncateForLog(responseBody, 1024)),
 		)
 		shouldDisable = s.handle403(ctx, account, upstreamMsg, responseBody)
 	case 429:
@@ -978,6 +978,7 @@ func (s *RateLimitService) GeminiCooldown(ctx context.Context, account *Account)
 
 // handleAuthError 处理认证类错误(401/403)，停止账号调度
 func (s *RateLimitService) handleAuthError(ctx context.Context, account *Account, errorMsg string) {
+	errorMsg = videoRelayDiagnosticText(ctx, errorMsg)
 	s.notifyAccountSchedulingBlocked(account, time.Time{}, "auth_error")
 	if err := s.accountRepo.SetError(ctx, account.ID, errorMsg); err != nil {
 		slog.Warn("account_set_error_failed", "account_id", account.ID, "error", err)
@@ -1018,7 +1019,7 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 			"403_cloudflare_bot_block_skips_account_penalty",
 			"account_id", account.ID,
 			"platform", account.Platform,
-			"upstream_message", upstreamMsg,
+			"upstream_message", videoRelayDiagnosticText(ctx, upstreamMsg),
 		)
 		return false
 	}
@@ -1076,7 +1077,7 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 		slog.Warn(
 			"openai_403_html_body_skips_account_penalty",
 			"account_id", account.ID,
-			"upstream_message", upstreamMsg,
+			"upstream_message", videoRelayDiagnosticText(ctx, upstreamMsg),
 		)
 		return false
 	}
@@ -1101,12 +1102,12 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 
 	if count >= openAI403DisableThreshold {
 		msg = fmt.Sprintf("%s | consecutive_403=%d/%d", msg, count, openAI403DisableThreshold)
-		s.handleAuthError(ctx, account, msg)
+		s.handleAuthError(withVideoRelayDiagnosticSuffix(ctx, fmt.Sprintf(" | consecutive_403=%d/%d", count, openAI403DisableThreshold)), account, msg)
 		return true
 	}
 
 	until := time.Now().Add(time.Duration(openAI403CooldownMinutesDefault) * time.Minute)
-	reason := fmt.Sprintf("OpenAI 403 temporary cooldown (%d/%d): %s", count, openAI403DisableThreshold, msg)
+	reason := fmt.Sprintf("OpenAI 403 temporary cooldown (%d/%d): %s", count, openAI403DisableThreshold, videoRelayDiagnosticText(ctx, msg))
 	s.notifyAccountSchedulingBlocked(account, until, "openai_403_temp")
 	if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); err != nil {
 		slog.Warn("openai_403_set_temp_unschedulable_failed", "account_id", account.ID, "error", err)
@@ -1233,13 +1234,13 @@ func (s *RateLimitService) handleAntigravity403(ctx context.Context, account *Ac
 
 // handleCustomErrorCode 处理自定义错误码，停止账号调度
 func (s *RateLimitService) handleCustomErrorCode(ctx context.Context, account *Account, statusCode int, errorMsg string) {
-	msg := "Custom error code " + strconv.Itoa(statusCode) + ": " + errorMsg
+	msg := "Custom error code " + strconv.Itoa(statusCode) + ": " + videoRelayDiagnosticText(ctx, errorMsg)
 	s.notifyAccountSchedulingBlocked(account, time.Time{}, "custom_error_code")
 	if err := s.accountRepo.SetError(ctx, account.ID, msg); err != nil {
 		slog.Warn("account_set_error_failed", "account_id", account.ID, "status_code", statusCode, "error", err)
 		return
 	}
-	slog.Warn("account_disabled_custom_error", "account_id", account.ID, "status_code", statusCode, "error", errorMsg)
+	slog.Warn("account_disabled_custom_error", "account_id", account.ID, "status_code", statusCode, "error", videoRelayDiagnosticText(ctx, errorMsg))
 }
 
 // handle429 处理429限流错误
@@ -2924,7 +2925,7 @@ func (s *RateLimitService) triggerTempUnschedulable(ctx context.Context, account
 		StatusCode:      statusCode,
 		MatchedKeyword:  matchedKeyword,
 		RuleIndex:       ruleIndex,
-		ErrorMessage:    truncateTempUnschedMessage(responseBody, tempUnschedMessageMaxBytes),
+		ErrorMessage:    videoRelayDiagnosticText(ctx, truncateTempUnschedMessage(responseBody, tempUnschedMessageMaxBytes)),
 		Scope:           TempUnschedScopeAccount,
 	}
 	if modelScoped {

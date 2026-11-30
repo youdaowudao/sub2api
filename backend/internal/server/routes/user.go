@@ -29,6 +29,8 @@ func RegisterUserRoutes(
 		user := authenticated.Group("/user")
 		{
 			user.GET("/profile", h.User.GetProfile)
+			user.GET("/video-tasks", h.VideoRelay.ListForUser)
+			user.GET("/video-tasks/:request_id/content", h.VideoRelay.DownloadForUser)
 			if h.Checkin != nil {
 				registerCheckinUserRoutes(user, h.Checkin)
 			}

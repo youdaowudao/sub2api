@@ -15,6 +15,7 @@ const {
   showWarningMock,
   importCodexSessionMock,
   createOpenAICodexPATMock,
+  createGrokSSOMock,
   authIsSimpleMode,
 } = vi.hoisted(() => ({
   createAccountMock: vi.fn(),
@@ -24,6 +25,7 @@ const {
   showWarningMock: vi.fn(),
   importCodexSessionMock: vi.fn(),
   createOpenAICodexPATMock: vi.fn(),
+  createGrokSSOMock: vi.fn(),
   authIsSimpleMode: { value: true },
 }))
 
@@ -37,6 +39,7 @@ vi.mock('@/stores/app', () => ({
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
+    isAdmin: true,
     get isSimpleMode() {
       return authIsSimpleMode.value
     },
@@ -54,6 +57,7 @@ vi.mock('@/api/admin', () => ({
       importCodexSession: importCodexSessionMock,
       createOpenAICodexPAT: createOpenAICodexPATMock,
     },
+    grok: { createFromSSO: createGrokSSOMock },
     settings: {
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
       getSettings: vi.fn().mockResolvedValue({}),
@@ -66,6 +70,7 @@ vi.mock('@/api/admin', () => ({
 
 vi.mock('@/api/admin/accounts', () => ({
   getAntigravityDefaultModelMapping: vi.fn().mockResolvedValue([]),
+  previewVideoPricing: vi.fn(),
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -77,6 +82,8 @@ vi.mock('vue-i18n', async () => {
 })
 
 import CreateAccountModal from '../CreateAccountModal.vue'
+import OpenAIVideoSettingsField from '../OpenAIVideoSettingsField.vue'
+import { previewVideoPricing } from '@/api/admin/accounts'
 
 const BaseDialogStub = defineComponent({
   name: 'BaseDialog',
@@ -94,7 +101,7 @@ const OAuthAuthorizationFlowStub = defineComponent({
     initialInputMethod: String,
   },
   data: () => ({ inputMethod: 'manual' }),
-  emits: ['import-codex-session', 'import-codex-pat'],
+  emits: ['import-codex-session', 'import-codex-pat', 'import-sso'],
   template: `
     <div>
       <button data-testid="import-codex-session" @click="$emit('import-codex-session', 'session-json')">session</button>
@@ -218,9 +225,33 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
       warnings: [],
     })
     createOpenAICodexPATMock.mockReset().mockResolvedValue({})
+    createGrokSSOMock.mockReset().mockResolvedValue({ created: [{}], failed: [] })
   })
 
   afterEach(() => vi.useRealTimers())
+
+  it('shows newly loaded video quotes for the default and selected groups in the real create form', async () => {
+    authIsSimpleMode.value = false
+    const options = [
+      { id: 1, name: 'openai-default', platform: 'openai' },
+      { id: 2, name: 'second', platform: 'openai' },
+    ]
+    const quotes = options.map(group => ({ ...group, rate_multiplier: 1,
+      video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [], channel: null }))
+    const wrapper = mountModal(options)
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('video quote fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('video-fixture-key')
+    await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
+    const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
+    expect(field().props('quoteGroups')).toEqual([])
+    await wrapper.setProps({ groups: options.map((group, i) => ({ ...group, video_pricing_comparison: quotes[i] })) as any })
+    expect(field().props('quoteGroups')).toEqual([quotes[0]])
+    await wrapper.get('[data-testid="select-pricing-groups"]').trigger('click')
+    expect(field().props('quoteGroups')).toEqual(quotes)
+    wrapper.unmount()
+  })
 
   it('creates a dedicated video account with the chosen limits', async () => {
     const wrapper = mountModal()
@@ -231,6 +262,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     const video = wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-videos"]')
     expect(wrapper.find('[data-testid="openai-video-requirements"]').exists()).toBe(false)
     await video.setValue(true)
+    expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.disabled).toBe(true)
     expect(wrapper.get('[data-testid="openai-video-requirements"] li:nth-child(4)').exists()).toBe(true)
     await wrapper.get('[data-testid="openai-video-max-seconds"]').setValue(45)
@@ -246,6 +278,76 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(credentials?.openai_videos).toEqual({
       resolutions: ['480p', '720p'], min_seconds: 5, max_seconds: 45, default_seconds: 5,
     })
+    wrapper.unmount()
+  })
+
+  it.each(['path_bound', 'strict'] as const)('saves the selected %s query protocol only in the standard account root', async (protocol) => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('video protocol fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('video-fixture-key')
+    await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="video-status-identity"]')
+    expect(select.element.value).toBe('strict')
+    await select.setValue('path_bound')
+    if (protocol === 'strict') await select.setValue('strict')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    const settings = createAccountMock.mock.calls[0][0].credentials.openai_videos
+    expect(settings).toEqual({
+      resolutions: ['480p'], min_seconds: 5, max_seconds: 30, default_seconds: 5,
+      ...(protocol === 'path_bound' ? { status_identity: 'path_bound' } : {})
+    })
+    wrapper.unmount()
+  })
+
+  it('uses only the current saved video mapping mode in the actual creation preview and payload', async () => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('video preview fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('video-fixture-key')
+    await wrapper.get('[data-testid="model-whitelist-selector"]').trigger('click')
+    await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
+    expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([{from:'public-glm',to:'public-glm'}])
+    await selectButtonByText(wrapper, 'admin.accounts.modelMapping')
+    await selectButtonByText(wrapper, 'admin.accounts.addMapping')
+    await wrapper.get('input[placeholder="admin.accounts.requestModel"]').setValue('public-video')
+    await wrapper.get('input[placeholder="admin.accounts.actualModel"]').setValue('base-video')
+    expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([{from:'public-video',to:'base-video'}])
+    await wrapper.get('[data-testid="create-openai-passthrough-toggle"]').trigger('click')
+    expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([])
+    await wrapper.get('[data-testid="create-openai-passthrough-toggle"]').trigger('click')
+    expect(wrapper.getComponent(OpenAIVideoSettingsField).props('mappings')).toEqual([{from:'public-video',to:'base-video'}])
+    const field = wrapper.getComponent(OpenAIVideoSettingsField)
+    expect(field.props('bulkEnabled')).toBe(true)
+    expect(field.props('pricingBaseUrl')).toBe('https://api.openai.com')
+    expect(field.props('pricingProxyId')).toBeNull()
+    await wrapper.get('[data-testid="account-base-url"]').setValue('')
+    expect(field.props('pricingBaseUrl')).toBe('')
+    await wrapper.get('[data-testid="video-relay-select-model"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-open-cost"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-cost-factor"]').setValue('1')
+    expect(wrapper.get('[data-testid="video-relay-cost-preview"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
+    expect(previewVideoPricing).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="video-relay-cost-cancel"]').trigger('click')
+    await wrapper.get('[data-testid="account-base-url"]').setValue('https://fixture.example.com')
+    expect(field.props('pricingBaseUrl')).toBe('https://fixture.example.com')
+    await wrapper.get('[data-testid="video-relay-select-model"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-open-bulk"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-mode-paste"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-paste"]').setValue(JSON.stringify([{model:'base-video', max_seconds:45}]))
+    await wrapper.get('[data-testid="video-relay-bulk-preview"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-apply"]').trigger('click')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0]?.[0]?.credentials.model_mapping).toEqual({'public-video':'base-video'})
+    expect(createAccountMock.mock.calls[0]?.[0]?.credentials.openai_videos.model_overrides).toEqual({'base-video':{max_seconds:45}})
     wrapper.unmount()
   })
 
@@ -323,6 +425,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(payload.extra.openai_passthrough).toBe(true)
     expect(payload.extra.openai_passthrough_model_filter).toBe(true)
     expect(payload.credentials.model_mapping).toEqual({ 'qwen3.8-max': 'qwen3.8-max' })
+    expect(payload.credentials.model_mapping_order).toEqual(['qwen3.8-max'])
     wrapper.unmount()
   })
 
@@ -507,6 +610,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.credentials?.model_mapping).toEqual({
       'public-glm': 'glm-5.3'
     })
+    expect(createAccountMock.mock.calls[0]?.[0]?.credentials?.model_mapping_order).toEqual(['public-glm'])
     expect(syncUpstreamModelsMock).toHaveBeenCalledWith(42)
   })
 
@@ -969,6 +1073,64 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(payload?.upstream_billing_probe_enabled).toBe(true)
     // 创建成功后前端立即发起一次首探（与其他 apikey 平台一致）。
     expect(probeUpstreamBillingMock).toHaveBeenCalledWith(42)
+  })
+
+  it('sends the Grok SSO import model mapping order', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'Grok')
+    await selectButtonByText(wrapper, 'admin.accounts.modelWhitelist')
+    await wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', ['z', 'a'])
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Grok fixture')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    const flow = wrapper.getComponent(OAuthAuthorizationFlowStub)
+    flow.vm.$emit('import-sso', 'fixture-only')
+    await flushPromises()
+    expect(createGrokSSOMock).toHaveBeenCalledTimes(1)
+    expect(createGrokSSOMock.mock.lastCall![0].credentials).toMatchObject({
+      model_mapping: { z: 'z', a: 'a' },
+      model_mapping_order: ['z', 'a'],
+    })
+    wrapper.unmount()
+  })
+
+  it.each(['session', 'pat'] as const)('sends order alongside nonempty Codex %s import mappings', async method => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', ['z', 'a'])
+    const compactSection = wrapper.findAll('label').find(label => label.text() === 'admin.accounts.openai.compactModelMapping')!.element.parentElement!
+    for (const [index, from] of ['compact-z', 'compact-a'].entries()) {
+      const add = Array.from(compactSection.querySelectorAll('button')).at(-1)!
+      add.click()
+      await flushPromises()
+      await wrapper.findAll('input[placeholder="admin.accounts.fromModel"]')[index].setValue(from)
+      await wrapper.findAll('input[placeholder="admin.accounts.toModel"]')[index].setValue(from + '-target')
+    }
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex import')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await wrapper.get('[data-testid="import-codex-' + method + '"]').trigger('click')
+    await flushPromises()
+    const request = (method === 'session' ? importCodexSessionMock : createOpenAICodexPATMock).mock.lastCall![0]
+    expect(request.credential_extras).toMatchObject({
+      model_mapping: { z: 'z', a: 'a' }, model_mapping_order: ['z', 'a'],
+      compact_model_mapping: { 'compact-z': 'compact-z-target', 'compact-a': 'compact-a-target' },
+      compact_model_mapping_order: ['compact-z', 'compact-a'],
+    })
+    wrapper.unmount()
+  })
+
+  it.each(['session', 'pat'] as const)('omits empty Codex %s import mappings and orders', async method => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex import')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await wrapper.get('[data-testid="import-codex-' + method + '"]').trigger('click')
+    await flushPromises()
+    const credentials = (method === 'session' ? importCodexSessionMock : createOpenAICodexPATMock).mock.lastCall![0].credential_extras ?? {}
+    for (const key of ['model_mapping', 'model_mapping_order', 'compact_model_mapping', 'compact_model_mapping_order']) {
+      expect(credentials).not.toHaveProperty(key)
+    }
+    wrapper.unmount()
   })
 
   it('leaves Codex session import billing ownership to the backend', async () => {

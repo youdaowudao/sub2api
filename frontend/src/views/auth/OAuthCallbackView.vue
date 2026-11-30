@@ -65,6 +65,7 @@
               @keyup.enter="handleSubmitRegistration"
             />
           </div>
+          <OAuthRegistrationCaptcha ref="registrationCaptchaRef" />
           <p v-if="registrationError" class="text-sm text-red-600 dark:text-red-400">
             {{ registrationError }}
           </p>
@@ -146,6 +147,7 @@
 </template>
 
 <script setup lang="ts">
+import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect } from '@/utils/authError'
@@ -175,6 +177,7 @@ const isProcessing = ref(false)
 const isSubmitting = ref(false)
 const needsRegistrationCompletion = ref(false)
 const invitationRequired = ref(false)
+const registrationCaptchaRef = ref<InstanceType<typeof OAuthRegistrationCaptcha>|null>(null)
 const registrationEmail = ref('')
 const password = ref('')
 const confirmPassword = ref('')
@@ -346,7 +349,10 @@ async function handleSubmitRegistration() {
 
   isSubmitting.value = true
   try {
+    const proof = registrationCaptchaRef.value?.acquireProof ? await registrationCaptchaRef.value.acquireProof() : {}
+    if (!proof) return
     const payload: { password: string; invitation_code?: string; aff_code?: string } = {
+      ...proof,
       password: password.value,
       ...oauthAffiliatePayload(loadOAuthAffiliateCode())
     }
@@ -364,6 +370,7 @@ async function handleSubmitRegistration() {
       ? t('auth.errors.REGISTRATION_IP_BLOCKED')
       : (err.response?.data?.message || err.message || t('auth.oidc.completeRegistrationFailed'))
   } finally {
+    registrationCaptchaRef.value?.reset?.()
     isSubmitting.value = false
   }
 }

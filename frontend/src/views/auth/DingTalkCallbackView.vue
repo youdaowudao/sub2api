@@ -87,6 +87,7 @@
                 @keyup.enter="handleSubmitInvitation"
               />
             </div>
+            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" />
             <button
               class="btn btn-primary w-full"
               :disabled="isSubmitting || !invitationCode.trim()"
@@ -235,6 +236,7 @@
 </template>
 
 <script setup lang="ts">
+import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -273,6 +275,7 @@ const errorMessage = ref('')
 
 // Invitation code flow state
 const needsInvitation = ref(false)
+const registrationCaptchaRef = ref<InstanceType<typeof OAuthRegistrationCaptcha>|null>(null)
 const invitationCode = ref('')
 const isSubmitting = ref(false)
 const invitationError = ref('')
@@ -641,12 +644,15 @@ async function handleSubmitInvitation() {
 
   isSubmitting.value = true
   try {
+    const proof = registrationCaptchaRef.value?.acquireProof ? await registrationCaptchaRef.value.acquireProof() : {}
+    if (!proof) return
     const affCode = loadOAuthAffiliateCode()
     const decision = currentAdoptionDecision()
     const { data: completion } = await apiClient.post<DingTalkPendingActionResponse>(
       '/auth/oauth/dingtalk/complete-registration',
       {
         pending_oauth_token: legacyPendingOAuthToken.value || undefined,
+        ...proof,
         invitation_code: invitationCode.value.trim(),
         ...oauthAffiliatePayload(affCode),
         ...serializeAdoptionDecision(decision)
@@ -658,6 +664,7 @@ async function handleSubmitInvitation() {
     invitationError.value =
       err.response?.data?.message || err.message || t('auth.dingtalk.completeRegistrationFailed')
   } finally {
+    registrationCaptchaRef.value?.reset?.()
     isSubmitting.value = false
   }
 }

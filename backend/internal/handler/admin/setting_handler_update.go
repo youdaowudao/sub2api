@@ -679,6 +679,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		req.SMTPUseTLS = previousSettings.SMTPUseTLS
 	}
 
+	var scenePolicy *service.CaptchaScenePolicy
+	if raw, sent := sentFields[service.SettingKeyCaptchaScenePolicy]; sent {
+		var err error
+		scenePolicy, err = service.ParseCaptchaScenePolicy(raw)
+		if err == nil {
+			err = h.settingService.ValidateCaptchaScenePolicy(scenePolicy)
+		}
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
 	turnstileEnabled := req.TurnstileEnabled
 	if _, sent := sentFields["turnstile_enabled"]; !sent {
 		turnstileEnabled = previousSettings.TurnstileEnabled
@@ -690,6 +702,23 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	aliyunCaptchaEnabled := req.AliyunCaptchaEnabled
 	if _, sent := sentFields["aliyun_captcha_enabled"]; !sent {
 		aliyunCaptchaEnabled = previousSettings.AliyunCaptchaEnabled
+	}
+	validateTurnstile := req.TurnstileEnabled
+	effectivePolicy := scenePolicy
+	if effectivePolicy == nil {
+		effectivePolicy = previousSettings.CaptchaScenePolicy
+	}
+	if effectivePolicy != nil || previousSettings.CaptchaScenePolicyInvalid {
+		// Compatibility keys retain their stored values; the explicit policy is authoritative.
+		req.TurnstileEnabled, req.TencentCaptchaEnabled, req.AliyunCaptchaEnabled = previousSettings.TurnstileEnabled, previousSettings.TencentCaptchaEnabled, previousSettings.AliyunCaptchaEnabled
+		required := effectivePolicy != nil && (effectivePolicy.AnyEnabled() || (previousSettings.Checkin != nil && previousSettings.Checkin.ConfigValid && previousSettings.Checkin.Config.Enabled && previousSettings.Checkin.Config.NewcomerCaptcha))
+		turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled = false, false, false
+		if required {
+			turnstileEnabled = effectivePolicy.Provider == "turnstile"
+			tencentCaptchaEnabled = effectivePolicy.Provider == "tencent"
+			aliyunCaptchaEnabled = effectivePolicy.Provider == "aliyun"
+		}
+		validateTurnstile = turnstileEnabled
 	}
 	enabledCaptchaProviders := 0
 	for _, enabled := range []bool{turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled} {
@@ -717,7 +746,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// Turnstile 参数验证
-	if req.TurnstileEnabled {
+	if validateTurnstile {
+		if _, sent := sentFields["turnstile_site_key"]; !sent {
+			req.TurnstileSiteKey = previousSettings.TurnstileSiteKey
+		}
 		// 检查必填字段
 		if req.TurnstileSiteKey == "" {
 			response.BadRequest(c, "Turnstile Site Key is required when enabled")
@@ -1583,6 +1615,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SMTPFrom:                            req.SMTPFrom,
 		SMTPFromName:                        req.SMTPFromName,
 		SMTPUseTLS:                          req.SMTPUseTLS,
+		CaptchaScenePolicy:                  scenePolicy,
 		TurnstileEnabled:                    req.TurnstileEnabled,
 		TurnstileSiteKey:                    req.TurnstileSiteKey,
 		TurnstileSecretKey:                  req.TurnstileSecretKey,
@@ -2249,6 +2282,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	passkeyConfigured, passkeyRPID, passkeyRPOrigins := h.settingService.PasskeyConfiguration()
 
 	payload := dto.SystemSettings{
+		Checkin:                                                updatedSettings.Checkin,
+		CaptchaScenePolicy:                                     updatedSettings.CaptchaScenePolicy,
+		CaptchaScenePolicyInvalid:                              updatedSettings.CaptchaScenePolicyInvalid,
 		UserAccountBlockDurationHours:                          updatedSettings.UserAccountBlockDurationHours,
 		RegistrationEnabled:                                    updatedSettings.RegistrationEnabled,
 		EmailVerifyEnabled:                                     updatedSettings.EmailVerifyEnabled,

@@ -541,3 +541,28 @@ func hashPendingAuthCode(code string) string {
 	sum := sha256.Sum256([]byte(code))
 	return hex.EncodeToString(sum[:])
 }
+
+// ConsumeLoadedRegistrationSession is restricted to the captcha registration
+// continuation. It retains the existing conditional consumption predicates,
+// without retrieving a session that was already loaded for this request.
+func (s *AuthPendingIdentityService) ConsumeLoadedRegistrationSession(ctx context.Context, session *dbent.PendingAuthSession, browserSessionKey string) error {
+	if s == nil || s.entClient == nil || session == nil {
+		return ErrPendingAuthSessionNotFound
+	}
+	if err := validatePendingSessionState(session, browserSessionKey, ErrPendingAuthSessionExpired, ErrPendingAuthSessionConsumed); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	update := s.entClient.PendingAuthSession.Update().Where(pendingauthsession.IDEQ(session.ID), pendingauthsession.ConsumedAtIsNil(), pendingauthsession.ExpiresAtGTE(now), pendingauthsession.Or(pendingauthsession.CompletionCodeExpiresAtIsNil(), pendingauthsession.CompletionCodeExpiresAtGTE(now)))
+	if key := strings.TrimSpace(session.BrowserSessionKey); key != "" {
+		update = update.Where(pendingauthsession.BrowserSessionKeyEQ(key))
+	}
+	n, err := update.SetConsumedAt(now).SetLocalFlowState(sanitizePendingAuthLocalFlowState(session.LocalFlowState)).SetCompletionCodeHash("").ClearCompletionCodeExpiresAt().Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrPendingAuthSessionConsumed
+	}
+	return nil
+}

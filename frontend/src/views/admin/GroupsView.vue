@@ -2,11 +2,12 @@
   <AppLayout>
     <TablePageLayout>
       <template #filters>
+        <VideoPriceWarnings :warnings="videoPriceWarnings" :replayed="videoPriceReplayed" :total="videoPriceWarningTotal" :truncated="videoPriceTruncated" @close="clearVideoPriceWarnings" />
         <div
-          class="flex flex-col justify-between gap-4 lg:flex-row lg:items-start"
+          class="flex min-w-0 flex-col justify-between gap-4 xl:flex-row xl:items-start"
         >
           <!-- Left: fuzzy search + filters (can wrap to multiple lines) -->
-          <div class="flex flex-1 flex-wrap items-center gap-3">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
             <div class="relative w-full sm:w-64">
               <Icon
                 name="search"
@@ -25,14 +26,14 @@
               v-model="filters.platform"
               :options="platformFilterOptions"
               :placeholder="t('admin.groups.allPlatforms')"
-              class="w-44"
+              class="w-44 max-w-full"
               @change="handleGroupFilterChange"
             />
             <Select
               v-model="filters.status"
               :options="statusOptions"
               :placeholder="t('admin.groups.allStatus')"
-              class="w-40"
+              class="w-40 max-w-full"
               @change="handleGroupFilterChange"
             />
             <Select
@@ -40,14 +41,14 @@
               v-model="filters.is_exclusive"
               :options="exclusiveOptions"
               :placeholder="t('admin.groups.allGroups')"
-              class="w-44"
+              class="w-44 max-w-full"
               @change="handleGroupFilterChange"
             />
           </div>
 
           <!-- Right: actions -->
           <div
-            class="flex w-full flex-shrink-0 flex-wrap items-center justify-end gap-3 lg:w-auto"
+            class="flex w-full max-w-full flex-wrap items-center justify-end gap-3 xl:w-auto xl:flex-shrink-0"
           >
             <button
               @click="refreshGroups"
@@ -384,9 +385,9 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div class="flex flex-wrap items-center gap-1 md:flex-nowrap">
               <button
-                @click="handleEdit(row)"
+                @click="handleEdit(row)" data-testid="group-edit"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
               >
                 <Icon name="edit" size="sm" />
@@ -1467,7 +1468,7 @@
             <span><span class="block text-sm text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelPricing.longContext") }}</span><span class="block text-xs text-gray-500">{{ t("admin.groups.modelPricing.longContextHint") }}</span></span>
           </label>
           <div class="mt-3 space-y-2">
-            <PricingEntryCard v-for="(entry, index) in createForm.model_pricing" :key="index" :entry="entry" :platform="createForm.platform" hide-token-intervals @update="createForm.model_pricing[index] = $event" @remove="createForm.model_pricing.splice(index, 1)" />
+            <PricingEntryCard v-for="(entry, index) in createForm.model_pricing" :key="index" :entry="entry" :platform="createForm.platform" hide-token-intervals customer-video-pricing enable-video-rules @update="createForm.model_pricing[index] = $event" @remove="createForm.model_pricing.splice(index, 1)" />
           </div>
         </div>
 
@@ -3097,7 +3098,7 @@
             <span><span class="block text-sm text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelPricing.longContext") }}</span><span class="block text-xs text-gray-500">{{ t("admin.groups.modelPricing.longContextHint") }}</span></span>
           </label>
           <div class="mt-3 space-y-2">
-            <PricingEntryCard v-for="(entry, index) in editForm.model_pricing" :key="index" :entry="entry" :platform="editForm.platform" hide-token-intervals @update="editForm.model_pricing[index] = $event" @remove="editForm.model_pricing.splice(index, 1)" />
+            <PricingEntryCard v-for="(entry, index) in editForm.model_pricing" :key="index" :entry="entry" :platform="editForm.platform" hide-token-intervals customer-video-pricing enable-video-rules @update="editForm.model_pricing[index] = $event" @remove="editForm.model_pricing.splice(index, 1)" />
           </div>
         </div>
 
@@ -4261,6 +4262,9 @@ import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesMo
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
+import { orderedMappingKeys } from "@/composables/useModelWhitelist";
+import VideoPriceWarnings from "@/components/admin/channel/VideoPriceWarnings.vue";
+import type { VideoPriceSaveResult, VideoRelayPriceWarning } from "@/types/videoRelay";
 import PricingEntryCard from "@/components/admin/channel/PricingEntryCard.vue";
 import type { PricingFormEntry } from "@/components/admin/channel/types";
 import {
@@ -4377,6 +4381,7 @@ const groupPricingFromAPI = (
     image_input_price: perTokenToMTok(entry.image_input_price),
     image_output_price: perTokenToMTok(entry.image_output_price),
     per_request_price: entry.per_request_price,
+    ...(entry.video_rules!=null?{video_rules:entry.video_rules.map(rule=>({...rule}))}:{}),
     intervals: apiIntervalsToForm(entry.intervals || []),
     time_pricing: createDefaultTimePricingForm(),
   }));
@@ -4402,9 +4407,10 @@ const groupPricingToAPI = (
       ),
       image_input_price: mTokToPerToken(entry.image_input_price),
       image_output_price: mTokToPerToken(entry.image_output_price),
-      per_request_price: toNullableNumber(entry.per_request_price),
+      per_request_price: entry.video_rules!=null ? null : toNullableNumber(entry.per_request_price),
+      ...(entry.video_rules!=null?{video_rules:entry.video_rules.map(rule=>({...rule, price:toNullableNumber(rule.price)}))}:{}),
       intervals:
-        entry.billing_mode === "token"
+        entry.billing_mode === "token" || entry.video_rules!=null
           ? []
           : formIntervalsToAPI(entry.intervals || []),
       time_pricing: null,
@@ -4413,6 +4419,18 @@ const groupPricingToAPI = (
 const { t } = useI18n();
 const appStore = useAppStore();
 const authStore = useAuthStore();
+const videoPriceWarnings=ref<VideoRelayPriceWarning[]>([])
+const videoPriceReplayed=ref(false)
+const videoPriceWarningTotal=ref(0)
+const videoPriceTruncated=ref(false)
+function keepVideoPriceWarnings(result?:VideoPriceSaveResult){
+  if(authStore.isSimpleMode)return
+  videoPriceWarningTotal.value+=result?.video_price_warning_total??result?.video_price_warnings?.length??0
+  if(result?.video_price_warning_truncated)videoPriceTruncated.value=true
+  if(result?.video_price_warnings?.length)videoPriceWarnings.value.push(...result.video_price_warnings)
+  if(result?.video_price_replayed)videoPriceReplayed.value=true
+}
+function clearVideoPriceWarnings(){videoPriceWarnings.value=[];videoPriceReplayed.value=false;videoPriceWarningTotal.value=0;videoPriceTruncated.value=false}
 const onboardingStore = useOnboardingStore();
 
 const ALWAYS_VISIBLE_COLUMNS = new Set(["name", "actions"]);
@@ -5423,9 +5441,9 @@ const moveEditModelAllowlistItem = (fromIndex: number, toIndex: number) => {
 // 将 UI 格式的路由规则转换为 API 格式
 const convertRoutingRulesToApiFormat = (
   rules: ModelRoutingRule[],
-): Record<string, number[]> | null => {
+): { model_routing: Record<string, number[]> | null; model_routing_order: string[] } => {
   const result: Record<string, number[]> = {};
-  let hasValidRules = false;
+  const order: string[] = [];
 
   for (const rule of rules) {
     const pattern = rule.pattern.trim();
@@ -5434,22 +5452,25 @@ const convertRoutingRulesToApiFormat = (
     const accountIds = rule.accounts.map((a) => a.id).filter((id) => id > 0);
 
     if (accountIds.length > 0) {
+      const existed = Object.prototype.hasOwnProperty.call(result, pattern);
       result[pattern] = accountIds;
-      hasValidRules = true;
+      if (!existed && Object.prototype.hasOwnProperty.call(result, pattern)) order.push(pattern);
     }
   }
 
-  return hasValidRules ? result : null;
+  return { model_routing: order.length > 0 ? result : null, model_routing_order: order };
 };
 
 // 将 API 格式的路由规则转换为 UI 格式（需要加载账号名称）
 const convertApiFormatToRoutingRules = async (
   apiFormat: Record<string, number[]> | null,
+  order?: unknown,
 ): Promise<ModelRoutingRule[]> => {
   if (!apiFormat) return [];
 
   const rules: ModelRoutingRule[] = [];
-  for (const [pattern, accountIds] of Object.entries(apiFormat)) {
+  for (const pattern of orderedMappingKeys(apiFormat, order)) {
+    const accountIds = apiFormat[pattern];
     // 加载账号信息
     const accounts: SimpleAccount[] = [];
     for (const id of accountIds) {
@@ -6143,9 +6164,7 @@ const handleCreateGroup = async () => {
       ...(Object.keys(videoModelPrices).length > 0
         ? { video_model_prices: videoModelPrices }
         : {}),
-      model_routing: convertRoutingRulesToApiFormat(
-        createModelRoutingRules.value,
-      ),
+      ...convertRoutingRulesToApiFormat(createModelRoutingRules.value),
       model_allowlist: buildModelAllowlistConfig(createModelAllowlistState),
       // 创建时固定账号 manifest 固定发送关闭状态（后端创建路径禁止开启）
       codex_models_manifest_config: createCodexManifestDefaults(),
@@ -6234,7 +6253,7 @@ const handleCreateGroup = async () => {
           display_category: createForm.display_category,
         }
       : requestData;
-    await adminAPI.groups.create(payload);
+    keepVideoPriceWarnings(await adminAPI.groups.create(payload));
     markFormCandidatesStale();
     appStore.showSuccess(t("admin.groups.groupCreated"));
     closeCreateModal();
@@ -6381,6 +6400,7 @@ const handleEdit = async (group: AdminGroup) => {
   // 加载模型路由规则（异步加载账号名称）
   editModelRoutingRules.value = await convertApiFormatToRoutingRules(
     group.model_routing,
+    group.model_routing_order,
   );
   loadModelAllowlistCandidates("edit", group.id, group.platform);
   showEditModal.value = true;
@@ -6451,6 +6471,7 @@ const handleUpdateGroup = async () => {
     return;
   }
   if (!validateGroupReasoningMultipliers(editForm.model_pricing)) return;
+  const routing = convertRoutingRulesToApiFormat(editModelRoutingRules.value);
   // 模型白名单：开启且没有任何条目时阻止提交，与后端 400 对齐。
   if (
     editModelAllowlistState.enabled &&
@@ -6509,9 +6530,8 @@ const handleUpdateGroup = async () => {
         editForm.fallback_group_id_on_invalid_request === null
           ? 0
           : editForm.fallback_group_id_on_invalid_request,
-      model_routing: convertRoutingRulesToApiFormat(
-        editModelRoutingRules.value,
-      ),
+      model_routing: routing.model_routing ?? {},
+      model_routing_order: routing.model_routing_order,
       model_allowlist: buildModelAllowlistConfig(editModelAllowlistState),
       // 非 openai 平台提交关闭状态，与后端归一化一致
       codex_models_manifest_config:
@@ -6608,7 +6628,7 @@ const handleUpdateGroup = async () => {
           display_category: editForm.display_category,
         }
       : payload;
-    await adminAPI.groups.update(editingGroup.value.id, requestData);
+    keepVideoPriceWarnings(await adminAPI.groups.update(editingGroup.value.id, requestData));
     markFormCandidatesStale();
     appStore.showSuccess(t("admin.groups.groupUpdated"));
     closeEditModal();
@@ -6663,6 +6683,7 @@ const handleDuplicate = async (group: AdminGroup) => {
   duplicatingGroupIds.add(group.id);
   try {
     const duplicate = await adminAPI.groups.duplicate(group.id);
+    keepVideoPriceWarnings(duplicate);
     markFormCandidatesStale();
     appStore.showSuccess(
       t("admin.groups.duplicateSuccess", { name: duplicate.name }),

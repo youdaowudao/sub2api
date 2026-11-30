@@ -2517,6 +2517,7 @@ type oauthPendingFlowTestHandlerOptions struct {
 	emailVerifyEnabled bool
 	emailCache         service.EmailCache
 	settingValues      map[string]string
+	turnstileVerifier  service.TurnstileVerifier
 	promoRepo          service.PromoCodeRepository
 	defaultSubAssigner service.DefaultSubscriptionAssigner
 	affiliateService   *service.AffiliateService
@@ -2622,6 +2623,10 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 			},
 		}, options.emailCache)
 	}
+	var turnstileService *service.TurnstileService
+	if options.turnstileVerifier != nil {
+		turnstileService = service.NewTurnstileService(settingSvc, options.turnstileVerifier)
+	}
 	authSvc := service.NewAuthService(
 		client,
 		userRepo,
@@ -2630,7 +2635,7 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 		cfg,
 		settingSvc,
 		emailService,
-		nil,
+		turnstileService,
 		nil,
 		promoService,
 		options.defaultSubAssigner,

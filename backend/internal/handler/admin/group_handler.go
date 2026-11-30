@@ -245,6 +245,7 @@ type CreateGroupRequest struct {
 	FallbackGroupIDOnInvalidRequest *int64                        `json:"fallback_group_id_on_invalid_request"`
 	// 模型路由配置（仅 anthropic 平台使用）
 	ModelRouting        map[string][]int64 `json:"model_routing"`
+	ModelRoutingOrder   []string           `json:"model_routing_order"`
 	ModelRoutingEnabled bool               `json:"model_routing_enabled"`
 	MCPXMLInject        *bool              `json:"mcp_xml_inject"`
 	// 支持的模型系列（仅 antigravity 平台使用）
@@ -325,6 +326,7 @@ type UpdateGroupRequest struct {
 	FallbackGroupIDOnInvalidRequest *int64                        `json:"fallback_group_id_on_invalid_request"`
 	// 模型路由配置（仅 anthropic 平台使用）
 	ModelRouting        map[string][]int64 `json:"model_routing"`
+	ModelRoutingOrder   []string           `json:"model_routing_order"`
 	ModelRoutingEnabled *bool              `json:"model_routing_enabled"`
 	MCPXMLInject        *bool              `json:"mcp_xml_inject"`
 	// 支持的模型系列（仅 antigravity 平台使用）
@@ -580,6 +582,7 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 	if h.rejectUnsupportedSimpleModeOperation(c, simpleModeGroupGetAll) {
 		return
 	}
+	state := beginVideoComparison(c, h.isSimpleMode(), c.Query("include_video_pricing_comparison") == "true", true, true)
 	platform := c.Query("platform")
 	includeInactive := c.Query("include_inactive") == "true"
 
@@ -616,7 +619,13 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 	}
 	outGroups := make([]dto.AdminGroup, 0, len(groups))
 	for i := range groups {
-		outGroups = append(outGroups, *dto.GroupFromServiceAdmin(&groups[i]))
+		out := dto.GroupFromServiceAdmin(&groups[i])
+		if state != nil && groups[i].Platform == service.PlatformOpenAI {
+			if q, ok := state.Groups[groups[i].ID]; ok {
+				out.VideoPricingComparison = &q
+			}
+		}
+		outGroups = append(outGroups, *out)
 	}
 	response.Success(c, outGroups)
 }
@@ -726,6 +735,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		return
 	}
 
+	state := beginVideoComparison(c, h.isSimpleMode(), service.HasVideoRelayGroupPrice(req.Platform, req.ModelPricing) && len(req.CopyAccountsFromGroupIDs) > 0, true, false)
 	group, err := h.adminService.CreateGroup(c.Request.Context(), &service.CreateGroupInput{
 		Name:                            req.Name,
 		Description:                     req.Description,
@@ -773,6 +783,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		FallbackGroupID:                 req.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: req.FallbackGroupIDOnInvalidRequest,
 		ModelRouting:                    req.ModelRouting,
+		ModelRoutingOrder:               req.ModelRoutingOrder,
 		ModelRoutingEnabled:             req.ModelRoutingEnabled,
 		MCPXMLInject:                    req.MCPXMLInject,
 		SupportedModelScopes:            req.SupportedModelScopes,
@@ -802,11 +813,19 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		response.Success(c, groupForSimpleMode(group))
 		return
 	}
-	response.Success(c, dto.GroupFromServiceAdmin(group))
+	response.Success(c, videoWarningsResponse(c, h.adminService, state, dto.GroupFromServiceAdmin(group)))
 }
 
 // Duplicate handles creating an inactive group copy with the source account bindings.
 // POST /api/v1/admin/groups/:id/duplicate
+func videoGroupConfirmation(group *service.Group) *dto.AdminGroup {
+	out := dto.GroupFromServiceAdmin(group)
+	if out != nil {
+		out.ModelPricing = nil
+	}
+	return out
+}
+
 func (h *GroupHandler) Duplicate(c *gin.Context) {
 	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
 		return
@@ -817,6 +836,7 @@ func (h *GroupHandler) Duplicate(c *gin.Context) {
 		return
 	}
 	actorScope := adminActorScope(c)
+	state := beginVideoComparison(c, h.isSimpleMode(), true, true, false)
 
 	result, err := executeAdminIdempotent(
 		c,
@@ -830,7 +850,7 @@ func (h *GroupHandler) Duplicate(c *gin.Context) {
 			if execErr != nil {
 				return nil, execErr
 			}
-			return dto.GroupFromServiceAdmin(group), nil
+			return videoGroupConfirmation(group), nil
 		},
 	)
 	if err != nil {
@@ -841,7 +861,7 @@ func (h *GroupHandler) Duplicate(c *gin.Context) {
 				slog.Warn("group_duplicate_recovery_failed", "group_id", groupID, "actor_scope", actorScope, "reason", reason, "error", recoverErr)
 			} else if recovered != nil {
 				c.Header("X-Idempotency-Recovered", "true")
-				response.Success(c, dto.GroupFromServiceAdmin(recovered))
+				response.Success(c, videoGroupConfirmation(recovered))
 				return
 			}
 		}
@@ -849,10 +869,13 @@ func (h *GroupHandler) Duplicate(c *gin.Context) {
 		return
 	}
 
+	if state != nil && state.Recovered {
+		c.Header("X-Idempotency-Recovered", "true")
+	}
 	if result != nil && result.Replayed {
 		c.Header("X-Idempotency-Replayed", "true")
 	}
-	response.Success(c, result.Data)
+	response.Success(c, videoWarningsResponse(c, h.adminService, state, result.Data))
 }
 
 // Update handles updating a group
@@ -876,6 +899,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		sanitizeUpdateGroupRequestForSimpleMode(&req)
 	}
 
+	state := beginVideoComparison(c, h.isSimpleMode(), req.ModelPricing != nil || req.RateMultiplier != nil || req.VideoRateMultiplier != nil || req.VideoRateIndependent != nil || len(req.CopyAccountsFromGroupIDs) > 0 || req.Platform != "", true, false)
 	group, err := h.adminService.UpdateGroup(c.Request.Context(), groupID, &service.UpdateGroupInput{
 		Name:                            req.Name,
 		Description:                     req.Description,
@@ -924,6 +948,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		FallbackGroupID:                 req.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: req.FallbackGroupIDOnInvalidRequest,
 		ModelRouting:                    req.ModelRouting,
+		ModelRoutingOrder:               req.ModelRoutingOrder,
 		ModelRoutingEnabled:             req.ModelRoutingEnabled,
 		MCPXMLInject:                    req.MCPXMLInject,
 		SupportedModelScopes:            req.SupportedModelScopes,
@@ -953,7 +978,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		response.Success(c, groupForSimpleMode(group))
 		return
 	}
-	response.Success(c, dto.GroupFromServiceAdmin(group))
+	response.Success(c, videoWarningsResponse(c, h.adminService, state, dto.GroupFromServiceAdmin(group)))
 }
 
 // Delete handles deleting a group

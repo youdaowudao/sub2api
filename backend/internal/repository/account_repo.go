@@ -2065,6 +2065,11 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 	if err != nil {
 		return err
 	}
+	if state := service.VideoRelayComparisonFromContext(ctx); state != nil {
+		if _, known := state.PreviousBindings[accountID]; !known {
+			state.PreviousBindings[accountID] = existingGroupIDs
+		}
+	}
 	// 使用事务保证删除旧绑定与创建新绑定的原子性
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
@@ -3739,12 +3744,13 @@ func (r *accountRepository) loadGroups(ctx context.Context, groupIDs []int64) (m
 		if end > len(groupIDs) {
 			end = len(groupIDs)
 		}
-		groups, err := r.client.Group.Query().Where(dbgroup.IDIn(groupIDs[start:end]...)).All(ctx)
+		groups, err := withVideoQuoteGroup(ctx, r.client.Group.Query().Where(dbgroup.IDIn(groupIDs[start:end]...))).All(ctx)
 		if err != nil {
 			return nil, err
 		}
 		for _, g := range groups {
 			groupMap[g.ID] = groupEntityToService(g)
+			captureVideoQuoteGroup(ctx, g, groupMap[g.ID])
 		}
 	}
 	return groupMap, nil

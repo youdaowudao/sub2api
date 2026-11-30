@@ -6,16 +6,16 @@ import Pagination from '@/components/common/Pagination.vue'
 import type { CheckinConfig } from '@/api/admin/checkin'
 
 const { overview, config, save, users, records, ips }=vi.hoisted(()=>({overview:vi.fn(),config:vi.fn(),save:vi.fn(),users:vi.fn(),records:vi.fn(),ips:vi.fn()}))
-vi.mock('@/api/admin/checkin',()=>({adminCheckinAPI:{overview,config,save,users,records,ips}}))
+vi.mock('@/api/admin/checkin',()=>({adminCheckinAPI:{overview,config,saveWithRevision:save,users,records,ips}}))
 vi.mock('vue-i18n',async()=>({...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),useI18n:()=>({t:(k:string)=>k})}))
 const settings:CheckinConfig={enabled:false,veteran_threshold:20,veteran_min:.05,veteran_max:.30,newcomer_min:.01,newcomer_max:.05,newcomer_cap:.05,newcomer_after_cap:.01,newcomer_captcha:true,min_account_age_days:1,ip_daily_limit:3,email_verify_enabled:false,email_verify_first:3,email_verify_every:7,email_verify_skip_reserved:true}
 const period={amount:0,users:0,tiers:{}}
 const empty={items:[],total:0,page:1,page_size:20,pages:0}
 beforeEach(()=>{
   vi.clearAllMocks()
-  overview.mockResolvedValue({today:period,yesterday:period,last_7_days:period,last_30_days:period,all_time:period,email_verifications:0,trend:[]})
-  config.mockResolvedValue({config:{...settings},config_valid:true,captcha_provider:'turnstile',captcha_available:true})
-  save.mockImplementation(async(c)=>({...c}))
+  overview.mockResolvedValue({today:period,yesterday:period,last_7_days:period,last_30_days:period,all_time:period,email_verifications:0,trend:[],config_snapshot:{config:{...settings},config_valid:true,config_revision:'r1'}})
+  config.mockResolvedValue({config:{...settings},config_valid:true,config_revision:'r1',captcha_provider:'turnstile',captcha_available:true})
+  save.mockImplementation(async(c)=>({config:{...c},config_revision:'r2'}))
   users.mockResolvedValue(empty);records.mockResolvedValue(empty);ips.mockResolvedValue(empty)
 })
 enableAutoUnmount(afterEach)
@@ -32,8 +32,8 @@ describe('check-in management',()=>{
   it('greys all descendants, preserves values and toggles only appropriate descendants',async()=>{
     const w=await settingsView()
     const field=(key:string)=>w.get('[data-testid=checkin-field-'+key+']')
-    for(const key of Object.keys(settings).filter(k=>k!=='enabled'))expect(field(key).attributes('disabled')).toBeDefined()
-    await field('enabled').setValue(true)
+    for(const key of Object.keys(settings).filter(k=>k!=='enabled'&&k!=='newcomer_captcha'))expect(field(key).attributes('disabled')).toBeDefined()
+    await w.get('[data-testid=checkin-activity-toggle] button').trigger('click');await flushPromises()
     expect(field('veteran_threshold').attributes('disabled')).toBeUndefined()
     expect(field('email_verify_enabled').attributes('disabled')).toBeUndefined()
     expect(field('email_verify_first').attributes('disabled')).toBeDefined()
@@ -44,12 +44,35 @@ describe('check-in management',()=>{
     await field('email_verify_enabled').setValue(false)
     expect(field('email_verify_first').attributes('disabled')).toBeDefined()
     expect((field('email_verify_first').element as HTMLInputElement).value).toBe('11')
-    await field('enabled').setValue(false)
+    await w.get('[data-testid=checkin-activity-toggle] button').trigger('click');await flushPromises()
     await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
-    expect(save).toHaveBeenCalledWith({...settings,email_verify_first:11})
+    expect(save).toHaveBeenLastCalledWith({...settings,email_verify_first:11},'r2')
+  })
+  it('saves only the shared toggle and keeps an unsaved threshold draft',async()=>{
+    config.mockResolvedValueOnce({config:{...settings,enabled:true},config_valid:true,config_revision:'r1',captcha_provider:'turnstile',captcha_available:true})
+    const w=await settingsView()
+    await w.get('[data-testid=checkin-field-veteran_threshold]').setValue('5')
+    await w.get('[data-testid=checkin-newcomer-captcha-toggle] button').trigger('click');await flushPromises()
+    expect(save).toHaveBeenLastCalledWith({...settings,enabled:true,newcomer_captcha:false},'r1')
+    expect((w.get('[data-testid=checkin-field-veteran_threshold]').element as HTMLInputElement).value).toBe('5')
+    await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
+    expect(save).toHaveBeenLastCalledWith({...settings,enabled:true,newcomer_captcha:false,veteran_threshold:5},'r2')
+  })
+  it('prevents the first settings load from racing a saved activity toggle',async()=>{
+    const w=await view()
+    let resolve!: (v:{config:CheckinConfig,config_revision:string})=>void
+    save.mockReturnValueOnce(new Promise(r=>{resolve=r}))
+    await w.get('[data-testid=checkin-activity-toggle] button').trigger('click')
+    expect(w.get('[data-testid=checkin-tab-settings]').attributes('disabled')).toBeDefined()
+    await w.get('[data-testid=checkin-tab-settings]').trigger('click');expect(config).not.toHaveBeenCalled()
+    resolve({config:{...settings,enabled:true},config_revision:'r2'});await flushPromises()
+    config.mockResolvedValueOnce({config:{...settings,enabled:true},config_valid:true,config_revision:'r2',captcha_provider:'turnstile',captcha_available:true})
+    await w.get('[data-testid=checkin-tab-settings]').trigger('click');await flushPromises()
+    expect(w.get('[data-testid=checkin-field-veteran_threshold]').attributes('disabled')).toBeUndefined()
+    expect(config).toHaveBeenCalledTimes(1)
   })
   it('retains invalid input and displays the server field and reason; successful save clears error',async()=>{
-    config.mockResolvedValueOnce({config:{...settings,enabled:true},config_valid:false,captcha_provider:'',captcha_available:false})
+    config.mockResolvedValueOnce({config:{...settings,enabled:true},config_valid:false,config_revision:'r1',captcha_provider:'',captcha_available:false})
     const w=await settingsView()
     expect(w.get('[data-testid=checkin-config-invalid]').exists()).toBe(true)
     expect(w.text()).toContain('admin.checkin.captchaUnavailable')
@@ -113,8 +136,7 @@ describe('check-in management',()=>{
     await w.get('form input').setValue('user@example.test');await w.get('form').trigger('submit');await flushPromises()
     const before=users.mock.calls.length
     await w.get('[data-testid=checkin-tab-settings]').trigger('click');await flushPromises()
-    await w.get('[data-testid=checkin-field-enabled]').setValue(true)
-    await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
+    await w.get('[data-testid=checkin-activity-toggle] button').trigger('click');await flushPromises()
     await w.get('[data-testid=checkin-tab-users]').trigger('click');await flushPromises()
     expect(users).toHaveBeenCalledTimes(before+1)
     expect(users).toHaveBeenLastCalledWith(expect.objectContaining({search:'user@example.test'}))
@@ -125,14 +147,13 @@ describe('check-in management',()=>{
     const w=await view()
     await w.get('[data-testid=checkin-tab-users]').trigger('click');await flushPromises()
     await w.get('[data-testid=checkin-tab-settings]').trigger('click');await flushPromises()
-    let resolveSave!: (value:CheckinConfig)=>void
+    let resolveSave!: (value:{config:CheckinConfig;config_revision:string})=>void
     save.mockReturnValueOnce(new Promise(resolve=>{resolveSave=resolve}))
-    await w.get('[data-testid=checkin-field-enabled]').setValue(true)
-    await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
+    await w.get('[data-testid=checkin-activity-toggle] button').trigger('click');await flushPromises()
     await w.get('[data-testid=checkin-tab-users]').trigger('click')
     const fresh={user_id:102,email:'fresh@example.test',tier:'veteran'}
     users.mockResolvedValueOnce({...empty,items:[fresh],total:1})
-    resolveSave({...settings,enabled:true});await flushPromises()
+    resolveSave({config:{...settings,enabled:true},config_revision:'r2'});await flushPromises()
     expect(users).toHaveBeenCalledTimes(2)
     resolveOld({...empty,items:[{user_id:101,email:'old@example.test'}],total:1});await flushPromises()
     expect(w.getComponent(DataTable).props('data')).toEqual([fresh])

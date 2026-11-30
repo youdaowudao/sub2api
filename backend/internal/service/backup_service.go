@@ -170,9 +170,10 @@ type BackupService struct {
 	backingUp bool
 	restoring bool
 
-	storeMu sync.Mutex // 保护 store/s3Cfg 缓存
-	store   BackupObjectStore
-	s3Cfg   *BackupS3Config
+	storeMu                 sync.Mutex // 保护 store/s3Cfg 缓存
+	store                   BackupObjectStore
+	s3Cfg                   *BackupS3Config
+	videoStorageInvalidator func() // local video resolver only; guarded by storeMu
 
 	recordsMu sync.Mutex // 保护 records 的 load/save 操作
 
@@ -430,7 +431,11 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 	s.storeMu.Lock()
 	s.store = nil
 	s.s3Cfg = nil
+	invalidateVideo := s.videoStorageInvalidator
 	s.storeMu.Unlock()
+	if invalidateVideo != nil {
+		invalidateVideo()
+	}
 
 	cfg.SecretAccessKey = ""
 	return &cfg, nil
@@ -1337,6 +1342,41 @@ func (s *BackupService) loadS3Config(ctx context.Context) (*BackupS3Config, erro
 		}
 	}
 	return &cfg, nil
+}
+
+// setVideoStorageInvalidator binds the shared settings service to successful
+// backup configuration updates without changing the backup client contract.
+func (s *BackupService) setVideoStorageInvalidator(invalidate func()) {
+	s.storeMu.Lock()
+	defer s.storeMu.Unlock()
+	s.videoStorageInvalidator = invalidate
+}
+
+// loadS3ConfigForVideo deliberately avoids the legacy backup reader's
+// fallbacks on read/decrypt failures. Existing backup behavior is unchanged.
+func (s *BackupService) loadS3ConfigForVideo(ctx context.Context) (*BackupS3Config, error) {
+	if s.settingRepo == nil {
+		return nil, errors.New("backup storage settings are unavailable")
+	}
+	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupS3Config)
+	if errors.Is(err, ErrSettingNotFound) {
+		return nil, nil //nolint:nilnil // explicitly absent backup settings
+	}
+	if err != nil {
+		return nil, errors.New("backup storage settings could not be read")
+	}
+	var cfg *BackupS3Config
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil || cfg == nil {
+		return nil, ErrBackupS3ConfigCorrupt
+	}
+	if cfg.SecretAccessKey != "" {
+		secret, err := s.encryptor.Decrypt(cfg.SecretAccessKey)
+		if err != nil {
+			return nil, errors.New("backup storage credentials could not be decrypted")
+		}
+		cfg.SecretAccessKey = secret
+	}
+	return cfg, nil
 }
 
 func (s *BackupService) getOrCreateStore(ctx context.Context, cfg *BackupS3Config) (BackupObjectStore, error) {

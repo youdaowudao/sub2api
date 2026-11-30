@@ -33,25 +33,54 @@ func TestVideoRelayPriceUsesFullDurationAndGroupPrice(t *testing.T) {
 	billing := &BillingService{}
 	gateway := &OpenAIGatewayService{billingService: billing, resolver: NewModelPricingResolver(nil, billing)}
 	key := &APIKey{ID: 100, UserID: 1, Group: group, GroupID: &group.ID}
-	cost, multiplier, err := gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, "480p")
+	price := func(resolution string) (*CostBreakdown, float64, *VideoRelayError) {
+		resolved, err := gateway.resolveGroupVideoPricing(group, "fixture-video")
+		require.NoError(t, err)
+		require.NotNil(t, resolved)
+		return gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, resolution, resolved)
+	}
+	cost, multiplier, err := price("480p")
 	require.Nil(t, err)
 	require.InDelta(t, 6.0, cost.TotalCost, 1e-8)
 	require.InDelta(t, 12.0, cost.ActualCost, 1e-8)
 	require.Equal(t, 2.0, multiplier)
-	fallbackCost, _, err := gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, "720p")
+	fallbackCost, _, err := price("720p")
 	require.Nil(t, err)
 	require.InDelta(t, 18.0, fallbackCost.ActualCost, 1e-8)
 	group.ModelPricing[0].PerRequestPrice = nil
-	_, _, err = gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, "720p")
+	_, _, err = price("720p")
 	require.NotNil(t, err)
+	require.Equal(t, http.StatusBadRequest, err.Status)
+	require.Equal(t, "invalid_request_error", err.Code)
+	require.Equal(t, "This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。", err.Message)
 
 	group.VideoRateIndependent = true
 	group.VideoRateMultiplier = 0
-	free, multiplier, err := gateway.videoRelayPrice(context.Background(), key, "fixture-video", 30, "480p")
+	free, multiplier, err := price("480p")
 	require.Nil(t, err)
 	require.Zero(t, multiplier)
 	require.Zero(t, free.ActualCost)
 	require.InDelta(t, 6.0, free.TotalCost, 1e-8)
+}
+
+func TestVideoRelaySelectRouteRequiresBillingDependenciesForMatchedCard(t *testing.T) {
+	price := 0.1
+	group := &Group{ID: 10, ModelPricing: []ChannelModelPricing{{
+		Models: []string{"fixture-video"}, BillingMode: BillingModeVideo, PerRequestPrice: &price,
+	}}}
+	for _, gateway := range []*OpenAIGatewayService{
+		{billingService: &BillingService{}},
+		{resolver: NewModelPricingResolver(nil, nil)},
+	} {
+		svc := &VideoRelayService{gateway: gateway}
+		route, task, release, failure := svc.selectRoute(context.Background(), &APIKey{Group: group, GroupID: &group.ID}, VideoRelayRequest{Model: "fixture-video"})
+		require.Nil(t, route)
+		require.Nil(t, task)
+		require.Nil(t, release)
+		require.NotNil(t, failure)
+		require.Equal(t, http.StatusServiceUnavailable, failure.Status)
+		require.Equal(t, "billing_error", failure.Code)
+	}
 }
 
 func TestVideoRelayErrorRuleKeepsSafeMessageAndValidStatus(t *testing.T) {
@@ -500,6 +529,7 @@ func TestVideoRelaySelectRouteFiltersUnsupportedSpecsInOneSchedulingPass(t *test
 	}{
 		{"use the compatible account", []Account{unavailable, matching}, true, false},
 		{"all accounts have incompatible specs", []Account{unavailable}, false, false},
+		{"no available route", nil, false, false},
 		{"advanced scheduling uses the compatible account", []Account{unavailable, matching}, true, true},
 		{"advanced scheduling has no compatible account", []Account{unavailable}, false, true},
 	} {
@@ -522,7 +552,15 @@ func TestVideoRelaySelectRouteFiltersUnsupportedSpecsInOneSchedulingPass(t *test
 				require.Equal(t, matching.ID, task.AccountID)
 			} else {
 				require.NotNil(t, failure)
-				require.Equal(t, http.StatusBadRequest, failure.Status)
+				if len(tc.accounts) == 0 {
+					require.Equal(t, http.StatusServiceUnavailable, failure.Status)
+					require.Equal(t, "upstream_error", failure.Code)
+					require.Equal(t, "No video route is available. Try again later. 暂时没有可用的视频线路，请稍后重试。本次未扣费。", failure.Message)
+				} else {
+					require.Equal(t, http.StatusBadRequest, failure.Status)
+					require.Equal(t, "invalid_request_error", failure.Code)
+					require.Equal(t, "Available options include 720p at 5–30 seconds. 可尝试 720p 的 5–30 秒。本次未提交、未扣费。", failure.Message)
+				}
 			}
 			require.Equal(t, 1, accounts.groupReads, "video specs can be checked on the already loaded scheduling candidates")
 		})
@@ -735,7 +773,7 @@ func TestVideoRelayRefundsOnlyWhenTransportNeverGetsConnection(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
 			task := &VideoRelayTask{TaskID: "video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", UserID: 1, APIKeyID: 2,
 				Seconds: 5, Resolution: "480p", UpstreamModel: "fixture-video"}
-			result, publicErr := svc.submitSelected(c, VideoRelayRequest{Prompt: "Waves"}, route, task, nil)
+			result, publicErr := runVideoRelayUnitQueued(t, svc, c, VideoRelayRequest{Prompt: "Waves"}, route, task, nil)
 			if test.sent {
 				require.Nil(t, publicErr)
 				require.Equal(t, VideoRelayHeld, result.BillingState)
@@ -743,8 +781,8 @@ func TestVideoRelayRefundsOnlyWhenTransportNeverGetsConnection(t *testing.T) {
 				require.Equal(t, int32(1), received.Load())
 				return
 			}
-			require.Nil(t, result)
-			require.NotNil(t, publicErr)
+			require.Nil(t, publicErr)
+			require.Equal(t, VideoRelayRefunded, result.BillingState)
 			require.Equal(t, VideoRelayRefunded, store.task.BillingState)
 			require.Equal(t, VideoRelayNotSent, store.task.FailureReason)
 			require.Zero(t, received.Load())
@@ -827,7 +865,7 @@ func TestVideoRelaySubmitEvidenceAndRequestContract(t *testing.T) {
 				Seconds: 30, Resolution: "480p", UpstreamModel: "fixture-upstream-model",
 			}
 			var releases atomic.Int32
-			result, publicErr := svc.submitSelected(c, VideoRelayRequest{Prompt: "Waves", Images: []string{"https://fixture.test/ref.png"}}, route, task,
+			result, publicErr := runVideoRelayUnitQueued(t, svc, c, VideoRelayRequest{Prompt: "Waves", Images: []string{"https://fixture.test/ref.png"}}, route, task,
 				func() { releases.Add(1) })
 			require.Equal(t, int32(1), releases.Load())
 			require.Len(t, seen, 1)
@@ -844,9 +882,9 @@ func TestVideoRelaySubmitEvidenceAndRequestContract(t *testing.T) {
 			require.Equal(t, tc.wantTask, repo.task.UpstreamTaskID)
 			require.Equal(t, tc.wantReason, repo.task.FailureReason)
 			if tc.publicError {
-				require.Nil(t, result)
-				require.NotNil(t, publicErr)
-				require.Equal(t, videoRelayRejectedMessage, publicErr.Message)
+				require.Nil(t, publicErr)
+				require.Equal(t, VideoRelayRefunded, result.BillingState)
+				require.Equal(t, videoRelayRejectedMessage, result.ErrorMessage)
 				require.Equal(t, VideoRelayRefunded, repo.task.BillingState)
 			} else {
 				require.Nil(t, publicErr)
@@ -891,7 +929,7 @@ func TestVideoRelaySubmitKeepsAccountSlotAfterClientDisconnect(t *testing.T) {
 	}
 	completed, released := make(chan completion, 1), make(chan struct{}, 1)
 	go func() {
-		persisted, err := svc.submitSelected(c, VideoRelayRequest{Prompt: "Waves"}, route, task, func() { released <- struct{}{} })
+		persisted, err := runVideoRelayUnitQueued(t, svc, c, VideoRelayRequest{Prompt: "Waves"}, route, task, func() { released <- struct{}{} })
 		completed <- completion{persisted, err}
 	}()
 	select {
@@ -918,4 +956,77 @@ func TestVideoRelaySubmitKeepsAccountSlotAfterClientDisconnect(t *testing.T) {
 	}
 	require.Len(t, released, 1)
 	require.Equal(t, int32(1), posts.Load())
+}
+
+type videoRelayBlockedMessageStore struct {
+	videoRelaySubmissionStore
+	reserveErr error
+}
+
+func (r *videoRelayBlockedMessageStore) Reserve(ctx context.Context, task *VideoRelayTask) error {
+	if r.reserveErr != nil {
+		return r.reserveErr
+	}
+	return r.videoRelaySubmissionStore.Reserve(ctx, task)
+}
+
+func TestVideoRelayFailureMessageSubmissionStates(t *testing.T) {
+	price := 0.1
+	group := &Group{ID: 10, Platform: PlatformOpenAI, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{{Models: []string{"fixture"}, BillingMode: BillingModeVideo, PerRequestPrice: &price}}}
+	account := Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, GroupIDs: []int64{group.ID}, Credentials: map[string]any{
+		"base_url": "https://fixture.test", "api_key": "fixture", "openai_capabilities": []any{"videos"}, OpenAIVideoRelayCredentialsKey: OpenAIVideoRelaySettings{Resolutions: []string{"480p"}, MinSeconds: 5, MaxSeconds: 30, DefaultSeconds: 5}}}
+	billing := &BillingService{}
+	store := &videoRelayBlockedMessageStore{reserveErr: ErrBatchImageInsufficientBalance}
+	gateway := &OpenAIGatewayService{accountRepo: &videoRelaySchedulingFixture{stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: []Account{account}}}, billingService: billing, resolver: NewModelPricingResolver(nil, billing)}
+	svc := NewVideoRelayService(store, gateway, nil)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	result, failure := svc.Submit(c, &APIKey{ID: 2, UserID: 1, Group: group, GroupID: &group.ID}, VideoRelayRequest{Model: "fixture", Prompt: "fixture"})
+	require.Nil(t, result)
+	require.NotNil(t, failure)
+	require.Equal(t, http.StatusPaymentRequired, failure.Status)
+	require.Equal(t, "insufficient_balance", failure.Code)
+	require.Equal(t, "Your available balance is too low for this video. The request was not sent. 余额不足，本次未提交、未扣费。", failure.Message)
+	require.Empty(t, store.task.TaskID)
+}
+
+func TestVideoRelayFailureMessagePermissionAndLookup(t *testing.T) {
+	svc := NewVideoRelayService(nil, &OpenAIGatewayService{cfg: &config.Config{RunMode: config.RunModeSimple}}, nil)
+	failure := svc.CheckSubmitMode(nil)
+	require.Equal(t, http.StatusForbidden, failure.Status)
+	require.Equal(t, "permission_error", failure.Code)
+	require.Equal(t, "Video generation requires a balance-billed group. 视频生成只支持按余额计费的分组。", failure.Message)
+	failure = svc.CheckSubmitMode(&APIKey{Group: &Group{SubscriptionType: SubscriptionTypeStandard}})
+	require.Equal(t, http.StatusForbidden, failure.Status)
+	require.Equal(t, "permission_error", failure.Code)
+	require.Equal(t, "Video generation requires standard billing mode. 视频生成只支持标准计费模式。", failure.Message)
+	_, failure = svc.GetOwned(context.Background(), nil, "invalid")
+	require.Equal(t, http.StatusNotFound, failure.Status)
+	require.Equal(t, "not_found_error", failure.Code)
+	require.Equal(t, "Video request not found 找不到这个视频任务。", failure.Message)
+	failure = videoRelayBillingUnavailable()
+	require.Equal(t, http.StatusServiceUnavailable, failure.Status)
+	require.Equal(t, "billing_error", failure.Code)
+	require.Equal(t, "Video billing is temporarily unavailable. Check the video status if you have a task ID. 计费暂时不可用。如果已经拿到任务号，请查询任务状态，不要重复提交。", failure.Message)
+}
+
+func TestVideoRelayFailureMessageDownloadStates(t *testing.T) {
+	task := VideoRelayTask{
+		TaskID: "video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		UserID: 1, APIKeyID: 2, Status: VideoRelayStatusQueued, BillingState: VideoRelayHeld,
+	}
+	store := &videoRelaySubmissionStore{task: task}
+	svc := NewVideoRelayService(store, &OpenAIGatewayService{}, nil)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/"+task.TaskID+"/content", nil)
+	key := &APIKey{UserID: task.UserID, ID: task.APIKeyID}
+	_, failure := svc.Download(c, key, task.TaskID, nil)
+	require.Equal(t, http.StatusConflict, failure.Status)
+	require.Equal(t, "The video is not available for download. Check the task status first. 视频还不能下载，请先查询任务状态。", failure.Message)
+	store.task.Status, store.task.BillingState, store.task.UpstreamTaskID = VideoRelayStatusCompleted, VideoRelayCharged, "fixture-id"
+	_, failure = svc.Download(c, key, task.TaskID, []string{"bytes=0-1", "bytes=2-3"})
+	require.Equal(t, http.StatusRequestedRangeNotSatisfiable, failure.Status)
+	require.Equal(t, "invalid_request_error", failure.Code)
+	require.Equal(t, "Request a single valid byte range for this video. 下载范围无效，请只请求一段有效范围。", failure.Message)
+	require.Equal(t, "Video content is temporarily unavailable. Retry the download later. 视频暂时取不到，请稍后重试下载。", videoRelayDownloadMessage)
 }

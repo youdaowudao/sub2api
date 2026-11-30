@@ -19,9 +19,12 @@ export interface CheckinConfig {
   email_verify_skip_reserved: boolean
 }
 export type CheckinTier = 'veteran' | 'new_funded' | 'new_unfunded'
-export interface CheckinConfigResponse { config: CheckinConfig; config_valid: boolean; captcha_provider: string; captcha_available: boolean }
+export interface CheckinConfigSnapshot { config: CheckinConfig; config_valid: boolean; config_revision: string }
+export interface CheckinConfigResponse extends CheckinConfigSnapshot { captcha_provider: string; captcha_available: boolean }
+export interface CheckinConfigSaveResult { config: CheckinConfig; config_revision: string }
 export interface CheckinPeriod { amount: number; users: number; tiers: Partial<Record<CheckinTier, { amount: number; users: number }>> }
 export interface CheckinOverview {
+  config_snapshot?: CheckinConfigSnapshot
   today: CheckinPeriod; yesterday: CheckinPeriod; last_7_days: CheckinPeriod; last_30_days: CheckinPeriod; all_time: CheckinPeriod
   email_verifications: number; trend: Array<{ date: string; users: number; amount: number }>
 }
@@ -47,6 +50,10 @@ export const adminCheckinAPI = {
   config: () => get<CheckinConfigResponse>('/config'),
   async save(config: CheckinConfig): Promise<CheckinConfig> {
     const { data } = await apiClient.put<CheckinConfig>('/admin/checkin/config',config)
+    return data
+  },
+  async saveWithRevision(config: CheckinConfig, config_revision: string): Promise<CheckinConfigSaveResult> {
+    const { data } = await apiClient.put<CheckinConfigSaveResult>('/admin/checkin/config', {config, config_revision})
     return data
   },
   overview: (days: number) => get<CheckinOverview>('/overview',{days}),

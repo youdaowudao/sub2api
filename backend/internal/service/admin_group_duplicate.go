@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -94,7 +95,7 @@ func cloneGroupMessagesDispatchModelConfig(value OpenAIMessagesDispatchModelConf
 }
 
 func cloneGroupForDuplicate(source *Group, operationID string) *Group {
-	return &Group{
+	duplicate := &Group{
 		Name:                            duplicateGroupName(source.Name, 1),
 		Description:                     source.Description,
 		I18n:                            cloneGroupI18nForDuplicate(source.I18n),
@@ -142,6 +143,7 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		FallbackGroupID:                 cloneGroupValuePointer(source.FallbackGroupID),
 		FallbackGroupIDOnInvalidRequest: cloneGroupValuePointer(source.FallbackGroupIDOnInvalidRequest),
 		ModelRouting:                    cloneGroupModelRouting(source.ModelRouting),
+		ModelRoutingOrder:               slices.Clone(source.ModelRoutingOrder),
 		ModelRoutingEnabled:             source.ModelRoutingEnabled,
 		MCPXMLInject:                    source.MCPXMLInject,
 		SupportedModelScopes:            append([]string(nil), source.SupportedModelScopes...),
@@ -166,6 +168,45 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		MaxReasoningEffortOverLimit: source.MaxReasoningEffortOverLimit,
 		ReasoningEffortMappings:     append([]ReasoningEffortMapping(nil), source.ReasoningEffortMappings...),
 	}
+	if groupHasVideoRules(source.ModelPricing) {
+		duplicate.ModelPricing = make([]ChannelModelPricing, len(source.ModelPricing))
+		for i, pricing := range source.ModelPricing {
+			duplicate.ModelPricing[i] = cloneGroupPricingForDuplicate(pricing)
+		}
+	}
+	return duplicate
+}
+
+func cloneGroupPricingForDuplicate(pricing ChannelModelPricing) ChannelModelPricing {
+	cp := pricing.Clone()
+	cp.InputPrice = cloneGroupValuePointer(pricing.InputPrice)
+	cp.OutputPrice = cloneGroupValuePointer(pricing.OutputPrice)
+	cp.CacheWritePrice = cloneGroupValuePointer(pricing.CacheWritePrice)
+	cp.CacheWrite1hPrice = cloneGroupValuePointer(pricing.CacheWrite1hPrice)
+	cp.CacheWrite12hPrice = cloneGroupValuePointer(pricing.CacheWrite12hPrice)
+	cp.CacheReadPrice = cloneGroupValuePointer(pricing.CacheReadPrice)
+	cp.FastMultiplier = cloneGroupValuePointer(pricing.FastMultiplier)
+	cp.FlexMultiplier = cloneGroupValuePointer(pricing.FlexMultiplier)
+	cp.UltrafastMultiplier = cloneGroupValuePointer(pricing.UltrafastMultiplier)
+	cp.ImageInputPrice = cloneGroupValuePointer(pricing.ImageInputPrice)
+	cp.ImageOutputPrice = cloneGroupValuePointer(pricing.ImageOutputPrice)
+	cp.PerRequestPrice = cloneGroupValuePointer(pricing.PerRequestPrice)
+	for i := range cp.Intervals {
+		iv := &cp.Intervals[i]
+		iv.MaxTokens = cloneGroupValuePointer(iv.MaxTokens)
+		iv.InputPrice = cloneGroupValuePointer(iv.InputPrice)
+		iv.OutputPrice = cloneGroupValuePointer(iv.OutputPrice)
+		iv.CacheWritePrice = cloneGroupValuePointer(iv.CacheWritePrice)
+		iv.CacheWrite1hPrice = cloneGroupValuePointer(iv.CacheWrite1hPrice)
+		iv.CacheWrite12hPrice = cloneGroupValuePointer(iv.CacheWrite12hPrice)
+		iv.CacheReadPrice = cloneGroupValuePointer(iv.CacheReadPrice)
+		iv.InputMultiplier = cloneGroupValuePointer(iv.InputMultiplier)
+		iv.OutputMultiplier = cloneGroupValuePointer(iv.OutputMultiplier)
+		iv.CacheWriteMultiplier = cloneGroupValuePointer(iv.CacheWriteMultiplier)
+		iv.CacheReadMultiplier = cloneGroupValuePointer(iv.CacheReadMultiplier)
+		iv.PerRequestPrice = cloneGroupValuePointer(iv.PerRequestPrice)
+	}
+	return cp
 }
 
 // RecoverDuplicateGroup performs a read-only lookup for a copy that was already
@@ -188,7 +229,7 @@ func (s *adminServiceImpl) RecoverDuplicateGroup(ctx context.Context, id int64, 
 	if group == nil {
 		return nil, nil
 	}
-	hydrated, err := s.groupRepo.GetByID(ctx, group.ID)
+	hydrated, err := s.groupRepo.GetByID(WithoutVideoRelayComparison(ctx), group.ID)
 	if err != nil {
 		return nil, fmt.Errorf("load recovered duplicate group: %w", err)
 	}
@@ -207,10 +248,13 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 		return nil, err
 	}
 	if existing != nil {
+		if state := VideoRelayComparisonFromContext(ctx); state != nil {
+			state.Recovered = true
+		}
 		return existing, nil
 	}
 
-	source, err := s.groupRepo.GetByID(ctx, id)
+	source, err := s.groupRepo.GetByID(WithoutVideoRelayComparison(ctx), id)
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +274,9 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 			if loadErr != nil {
 				return nil, fmt.Errorf("load duplicate group: %w", loadErr)
 			}
+			if state := VideoRelayComparisonFromContext(ctx); state != nil {
+				state.RecordGroup(hydrated, nil, false)
+			}
 			return hydrated, nil
 		} else if !errors.Is(err, ErrGroupExists) {
 			return nil, fmt.Errorf("create duplicate group: %w", err)
@@ -242,6 +289,9 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 			return nil, recoverErr
 		}
 		if recovered != nil {
+			if state := VideoRelayComparisonFromContext(ctx); state != nil {
+				state.Recovered = true
+			}
 			return recovered, nil
 		}
 	}

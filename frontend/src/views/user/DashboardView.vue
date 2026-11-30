@@ -1,11 +1,11 @@
 <template>
   <AppLayout>
     <template #header-actions>
-      <button v-if="checkin.enabled" data-testid="checkin-header" class="daily-top-sign" :class="{ 'is-done': checkin.details?.status === 'done' }" :disabled="headerDisabled" @click="checkinCard?.fromHeader()">
+      <button v-if="checkin.enabled" data-testid="checkin-header" class="daily-top-sign" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="headerDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="checkinCard?.fromHeader()">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M7.5 3v4M16.5 3v4M3.5 10h17"/><path v-if="checkin.details?.status==='done'" d="m8 15 2.7 2.7 5.3-5.1"/><path v-else d="M12 12.8v5M9.5 15.3h5"/>
         </svg>
-        <span>{{ checkin.details?.status === 'done' ? t('checkin.signed') : t('checkin.headerSign') }}</span>
+        <span>{{ checkin.details?.status === 'done' ? t('checkin.signed') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</span>
       </button>
     </template>
     <div class="redesign">

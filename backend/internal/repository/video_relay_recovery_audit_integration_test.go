@@ -75,7 +75,15 @@ func TestVideoRelayRepoUsageRecoveryAfterLostSubmit(t *testing.T) {
 	downstreamClosed := make(chan struct{})
 	oldHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		context.AfterFunc(req.Context(), func() { close(downstreamClosed) })
-		old.ServeHTTP(w, req)
+		// Simulate a lost acceptance response after the durable admission has
+		// returned and released its foreground slots. The sender is independent.
+		accepted := httptest.NewRecorder()
+		old.ServeHTTP(accepted, req)
+		if accepted.Code != http.StatusOK {
+			w.WriteHeader(accepted.Code)
+			return
+		}
+		old.sendAccepted(t, accepted)
 		finished <- struct{}{}
 	}))
 	t.Cleanup(oldHTTP.Close)
@@ -150,7 +158,10 @@ func TestVideoRelayRepoUsageRecoveryAfterLostSubmit(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(failed.Body.Bytes(), &rejected))
 	require.True(t, service.ValidVideoRelayTaskID(rejected.ID))
-	require.Equal(t, service.VideoRelayStatusFailed, rejected.Status)
+	require.Equal(t, service.VideoRelayStatusQueued, rejected.Status)
+	router.sendAccepted(t, failed)
+	final := videoRelayAuditRequest(router, key.Key, http.MethodGet, "/v1/videos/"+rejected.ID, "")
+	require.Contains(t, final.Body.String(), service.VideoRelayStatusFailed)
 	refunded := task
 	refunded.TaskID = rejected.ID
 	assertVideoRelayFunds(t, freshDB, refunded, 9.5, 0, 0)

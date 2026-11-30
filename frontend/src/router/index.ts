@@ -241,6 +241,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/my-videos',
+    name: 'MyVideos',
+    component: () => import('@/views/user/MyVideosView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'My Videos',
+      titleKey: 'myVideos.title',
+      descriptionKey: 'myVideos.description'
+    }
+  },
+  {
     path: '/usage',
     name: 'Usage',
     component: () => import('@/views/user/UsageView.vue'),

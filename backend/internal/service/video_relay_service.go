@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,23 +16,37 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 )
 
 const (
-	videoRelayNotSentMessage     = "The video request was not sent. The frozen amount was returned."
-	videoRelayRejectedMessage    = "The video request was rejected. The frozen amount was returned."
-	videoRelayFailedMessage      = "Video generation failed. The frozen amount was returned."
-	videoRelayUnconfirmedMessage = "The video request could not be confirmed. The frozen amount was returned."
-	videoRelayDownloadMessage    = "Video content is temporarily unavailable. Retry the download later."
+	videoRelayNotSentMessage     = "The video request was not sent. The frozen amount was returned. 本次视频请求未发出，冻结金额已退回。"
+	videoRelayRejectedMessage    = "The video request was rejected. The frozen amount was returned. 视频请求被拒绝，冻结金额已退回。"
+	videoRelayFailedMessage      = "Video generation failed. The frozen amount was returned. 视频生成失败，冻结金额已退回。"
+	videoRelayUnconfirmedMessage = "The video request could not be confirmed. The frozen amount was returned. 无法确认本次提交是否成功，冻结金额已退回。"
+	videoRelayDownloadMessage    = "Video content is temporarily unavailable. Retry the download later. 视频暂时取不到，请稍后重试下载。"
 	videoRelayResponseLimit      = 1024 * 1024
 )
 
+// VideoResolutionPriceMissingMessage is shared by the two video submission paths.
+const relayReferenceVideoPriceMissingMessage = "No price is configured for this resolution and duration with a reference video. 本分组没有为带参考视频的这个分辨率和时长配置价格。本次未提交、未扣费。"
+
+const relayRulePriceMissingMessage = "No price is configured for this resolution and duration. Choose a priced combination. 本分组没有为这个分辨率和时长配置价格，请更换规格后重试。本次未提交、未扣费。"
+
+const VideoResolutionPriceMissingMessage = "This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。"
+
 type VideoRelayService struct {
-	repo    VideoRelayRepository
-	gateway *OpenAIGatewayService
-	keys    *APIKeyService
+	repo             VideoRelayRepository
+	gateway          *OpenAIGatewayService
+	keys             *APIKeyService
+	queueWake        chan struct{}
+	inlineBusy       atomic.Bool
+	inlineCleanupAt  atomic.Int64
+	storage          *ImageStorageSettingService
+	storageWake      chan struct{}
+	storageDownloads videoStorageDownloadLimiter
 }
 
 func VideoRelayFailureMessage(reason string) string {
@@ -43,38 +58,62 @@ func VideoRelayFailureMessage(reason string) string {
 	case VideoRelayUnconfirmed:
 		return videoRelayUnconfirmedMessage
 	case VideoRelayTrackingExpired:
-		return "Video tracking expired. The frozen amount was returned. Submit a new request if you still need the video."
+		return "Video tracking expired. The frozen amount was returned. Submit a new request if you still need the video. 等待超时，冻结金额已退回；如仍需要，请重新提交。"
 	case VideoRelayAccountDeleted:
-		return "The video route was removed. The frozen amount was returned. Submit a new request if you still need the video."
+		return "The video route was removed. The frozen amount was returned. Submit a new request if you still need the video. 视频线路已移除，冻结金额已退回；如仍需要，请重新提交。"
 	default:
 		return videoRelayFailedMessage
 	}
 }
 
 func NewVideoRelayService(repo VideoRelayRepository, gateway *OpenAIGatewayService, keys *APIKeyService) *VideoRelayService {
-	return &VideoRelayService{repo: repo, gateway: gateway, keys: keys}
+	return &VideoRelayService{repo: repo, gateway: gateway, keys: keys, queueWake: make(chan struct{}, 2)}
+}
+
+// ProvideVideoRelayService keeps the original constructor available to
+// fixtures and non-storage callers, and attaches storage only in production.
+func ProvideVideoRelayService(repo VideoRelayRepository, gateway *OpenAIGatewayService, keys *APIKeyService, storage *ImageStorageSettingService) *VideoRelayService {
+	s := NewVideoRelayService(repo, gateway, keys)
+	s.storage = storage
+	s.storageWake = make(chan struct{}, 1)
+	return s
 }
 
 func (s *VideoRelayService) CheckSubmitMode(key *APIKey) *VideoRelayError {
 	if key == nil || key.Group == nil || key.Group.IsSubscriptionType() {
-		return &VideoRelayError{Status: http.StatusForbidden, Code: "permission_error", Message: "Video generation requires a balance-billed group."}
+		return &VideoRelayError{Status: http.StatusForbidden, Code: "permission_error", Message: "Video generation requires a balance-billed group. 视频生成只支持按余额计费的分组。"}
 	}
 	if s.gateway.cfg != nil && s.gateway.cfg.RunMode == config.RunModeSimple {
-		return &VideoRelayError{Status: http.StatusForbidden, Code: "permission_error", Message: "Video generation requires standard billing mode."}
+		return &VideoRelayError{Status: http.StatusForbidden, Code: "permission_error", Message: "Video generation requires standard billing mode. 视频生成只支持标准计费模式。"}
 	}
 	return nil
 }
 
-func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey, model string, seconds int, resolution string) (*CostBreakdown, float64, *VideoRelayError) {
-	missing := invalidVideoRelayRequest("This model has no video price for the requested resolution.")
-	resolved := s.resolveOpenAIChannelPricing(ctx, model, key)
-	if resolved == nil || resolved.Source != PricingSourceGroup || resolved.Mode != BillingModeVideo {
-		return nil, 0, missing
+func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey, model string, seconds int, resolution string, resolved *ResolvedPricing, reference ...bool) (*CostBreakdown, float64, *VideoRelayError) {
+	missing := invalidVideoRelayRequest(VideoResolutionPriceMissingMessage)
+	hasReferenceVideo := len(reference) > 0 && reference[0]
+	if hasReferenceVideo && (resolved.channelPricing == nil || resolved.channelPricing.VideoRules == nil) {
+		return nil, 0, invalidVideoRelayRequest(relayReferenceVideoPriceMissingMessage)
 	}
 	group := key.Group
 	multiplier := resolveVideoRateMultiplier(key, group.RateMultiplier)
 	if !group.VideoRateIndependent {
 		multiplier = s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)
+	}
+	if resolved.channelPricing != nil && resolved.channelPricing.VideoRules != nil {
+		rule := MatchVideoRelayPriceRule(resolved.channelPricing.VideoRules, resolution, seconds, hasReferenceVideo)
+		if rule == nil {
+			message := relayRulePriceMissingMessage
+			if hasReferenceVideo {
+				message = relayReferenceVideoPriceMissingMessage
+			}
+			return nil, 0, invalidVideoRelayRequest(message)
+		}
+		total, actual, err := rule.Amount(seconds, multiplier)
+		if err != nil {
+			return nil, 0, &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "billing_error", Message: "The video pricing configuration is invalid. This request was not submitted or charged. 视频计费配置异常，本次未提交、未扣费。"}
+		}
+		return &CostBreakdown{TotalCost: total, ActualCost: actual}, multiplier, nil
 	}
 	cost, err := s.billingService.CalculateCostUnified(CostInput{
 		Ctx: ctx, Model: model, GroupID: &group.ID, Group: group, UsageUnits: float64(seconds), SizeTier: resolution,
@@ -88,60 +127,154 @@ func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey,
 	return cost, multiplier, nil
 }
 
-func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input VideoRelayRequest) (*videoRelayRoute, *VideoRelayTask, func(), *VideoRelayError) {
+func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input VideoRelayRequest, admissions ...func(*VideoRelayTask, string) (*VideoRelayTask, *VideoRelayError, bool)) (*videoRelayRoute, *VideoRelayTask, func(), *VideoRelayError) {
+	var admit func(*VideoRelayTask, string) (*VideoRelayTask, *VideoRelayError, bool)
+	if len(admissions) > 0 {
+		admit = admissions[0]
+	}
+	resolved, err := s.gateway.resolveRelayGroupVideoPricing(key.Group, input.Model)
+	if err != nil {
+		return nil, nil, nil, videoRelayBillingUnavailable()
+	}
+	if resolved == nil {
+		message := "The model does not exist or is not available for video in this group. Copy the model name from /v1/models. 模型不存在，或本分组没有开放这个视频模型，请从 /v1/models 复制模型名。"
+		for _, r := range input.Model {
+			if r >= '\uFF01' && r <= '\uFF5E' {
+				message += " The model name contains full-width characters. Check the parentheses and slashes. 模型名里有全角字符，请检查括号、斜杠是否为半角。"
+				break
+			}
+		}
+		return nil, nil, nil, invalidVideoRelayRequest(message)
+	}
+	summary, referenceError := input.referencesSummary()
+	if referenceError != nil {
+		return nil, nil, nil, referenceError
+	}
+	if summary.HasReferenceVideo() {
+		if resolved.channelPricing == nil || !slices.ContainsFunc(resolved.channelPricing.VideoRules, func(rule VideoRelayPriceRule) bool { return rule.HasReferenceVideo }) {
+			return nil, nil, nil, invalidVideoRelayRequest(relayReferenceVideoPriceMissingMessage)
+		}
+	}
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
-	mapping, _ := s.gateway.ResolveChannelMappingAndRestrict(ctx, key.GroupID, input.Model)
-	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution}
+	mapping := ChannelMappingResult{MappedModel: input.Model}
+	var lookup *channelLookup
+	if s.gateway.channelService != nil && key.GroupID != nil {
+		lookup, err = s.gateway.channelService.lookupGroupChannel(ctx, *key.GroupID)
+		if err != nil {
+			return nil, nil, nil, videoRelayBillingUnavailable()
+		}
+		if lookup != nil {
+			mapping = resolveMapping(lookup, *key.GroupID, input.Model)
+		}
+	}
+	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution, pricing: resolved.channelPricing, resolved: resolved, groupID: key.Group.ID, references: summary}
 	ctx = context.WithValue(ctx, videoRelayChannelModelKey{}, videoRelayChannelModel{
+		bindOnly:  true,
 		requested: input.Model,
 		mapping:   mapping,
+		lookup:    lookup,
 		specs:     specs,
 	})
 	excluded := make(map[int64]struct{})
+	rejectedQueues := make(map[string]struct{})
 	for {
 		selection, _, err := s.gateway.SelectAccountWithSchedulerForCapability(ctx, key.GroupID, "", "", mapping.MappedModel,
 			excluded, OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityVideos, false, false, false)
 		if err != nil || selection == nil || selection.Account == nil {
-			if specs.mismatch.Load() {
-				return nil, nil, nil, invalidVideoRelayRequest("No available video route supports these seconds and resolution.")
+			priced, unpriced := specs.priceAvailability()
+			referenceFailure := specs.referenceFailure()
+			availabilityUncertain := specs.availabilityUncertain.Load()
+			if (err == nil || errors.Is(err, ErrNoAvailableAccounts)) && len(rejectedQueues) == 0 && !priced && !specs.dependencyError.Load() && !availabilityUncertain {
+				if unpriced {
+					message := VideoResolutionPriceMissingMessage
+					if specs.pricing != nil && specs.pricing.VideoRules != nil {
+						message = relayRulePriceMissingMessage
+					}
+					if summary.HasReferenceVideo() {
+						message = relayReferenceVideoPriceMissingMessage
+					}
+					return nil, nil, nil, invalidVideoRelayRequest(message)
+				}
+				if referenceFailure != nil {
+					if referenceFailure.Status == http.StatusBadRequest && specs.hasOptions() {
+						// These options were checked as complete, priced
+						// combinations for the very same reference summary.
+						message := strings.TrimSuffix(referenceFailure.Message, " This request was not submitted or charged. 本次未提交、未扣费。")
+						return nil, nil, nil, invalidVideoRelayRequest(message + " " + specs.mismatchMessage())
+					}
+					return nil, nil, nil, referenceFailure
+				}
+				if specs.mismatch.Load() {
+					return nil, nil, nil, invalidVideoRelayRequest(specs.mismatchMessage())
+				}
 			}
-			return nil, nil, nil, &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "upstream_error", Message: "No video route is available. Try again later."}
+			return nil, nil, nil, &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "upstream_error", Message: "No video route is available. Try again later. 暂时没有可用的视频线路，请稍后重试。本次未扣费。"}
 		}
 		account := selection.Account
 		excluded[account.ID] = struct{}{}
 		release := selection.ReleaseFunc
-		settings, validSettings := account.OpenAIVideoRelaySettings()
+		if !selection.videoRelayBound {
+			releaseVideoRelaySlot(release)
+			return nil, nil, nil, videoRelayBillingUnavailable()
+		}
+		mapped := strings.TrimSpace(account.GetMappedModel(mapping.MappedModel))
+		settings, validSettings := account.VideoRelaySettingsForModel(mapped)
 		if !validSettings || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+			specs.forgetPrice(account.ID)
 			releaseVideoRelaySlot(release)
 			continue
 		}
 		seconds, resolution, allowed := settings.resolve(input)
 		if !allowed {
+			specs.forgetPrice(account.ID)
 			specs.mismatch.Store(true)
+			specs.collectOptions(settings, mapping.MappedModel, input.Model, mapped, lookup)
 			releaseVideoRelaySlot(release)
 			continue
 		}
-		mapped := strings.TrimSpace(account.GetMappedModel(mapping.MappedModel))
 		if mapped == "" || utf8.RuneCountInString(mapped) > 100 {
+			specs.forgetPrice(account.ID)
 			releaseVideoRelaySlot(release)
 			continue
 		}
+		finalModel := VideoRelayModelForSeconds(mapped, settings.ModelsBySeconds, seconds)
+		if lookup != nil && lookup.channel.BillingModelSource == BillingModelSourceUpstream &&
+			(checkRestricted(lookup, key.Group.ID, mapped) || finalModel != mapped && checkRestricted(lookup, key.Group.ID, finalModel)) {
+			specs.forgetPrice(account.ID)
+			releaseVideoRelaySlot(release)
+			continue
+		}
+		if failure := ValidateVideoRelayReferences(summary, settings, resolution); failure != nil {
+			specs.recordReferenceFailure(account.ID, failure)
+			specs.collectOptions(settings, mapping.MappedModel, input.Model, mapped, lookup)
+			releaseVideoRelaySlot(release)
+			continue
+		}
+		if !specs.hasPrice(seconds, resolution) {
+			specs.recordPrice(account.ID, false)
+			releaseVideoRelaySlot(release)
+			continue
+		}
+		specs.recordPrice(account.ID, true)
 		route, err := s.gateway.videoRelayRoute(account)
 		if err != nil {
 			releaseVideoRelaySlot(release)
 			continue
 		}
-		cost, multiplier, priceError := s.gateway.videoRelayPrice(ctx, key, input.Model, seconds, resolution)
+		queueID := videoRelayQueueIdentity(route)
+		if _, rejected := rejectedQueues[queueID]; rejected {
+			continue
+		}
+		cost, multiplier, priceError := s.gateway.videoRelayPrice(ctx, key, input.Model, seconds, resolution, resolved, summary.HasReferenceVideo())
 		if priceError != nil {
 			releaseVideoRelaySlot(release)
 			return nil, nil, nil, priceError
 		}
-		if !selection.Acquired {
-			slot, err := s.gateway.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
-			if err != nil || !slot.Acquired {
-				continue
-			}
-			release = slot.ReleaseFunc
+
+		upstreamCost, costErr := account.EstimateVideoRelayAccountCost(mapped, resolution, seconds, summary.HasReferenceVideo())
+		if costErr != nil {
+			releaseVideoRelaySlot(release)
+			return nil, nil, nil, videoRelayBillingUnavailable()
 		}
 		// Use 128 random bits for the ID and encode them in the public task format.
 		var randomID [16]byte
@@ -151,34 +284,251 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		}
 		task := &VideoRelayTask{
 			TaskID: "video_" + hex.EncodeToString(randomID[:]), UserID: key.UserID, APIKeyID: key.ID, GroupID: key.Group.ID, AccountID: account.ID,
-			Model: input.Model, UpstreamModel: mapped, Seconds: seconds, Resolution: resolution,
-			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier,
+			Model: input.Model, UpstreamModel: finalModel, Seconds: seconds, Resolution: resolution,
+			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier, UpstreamCost: upstreamCost,
 			SiteFingerprint: route.site, CredentialFingerprint: route.credential, RouteFingerprint: route.fingerprint,
+		}
+		if admit != nil {
+			accepted, failure, rejected := admit(task, settings.referenceFormat())
+			if rejected {
+				rejectedQueues[queueID] = struct{}{}
+				continue
+			}
+			return route, accepted, nil, failure
 		}
 		return route, task, release, nil
 	}
 }
 
 type videoRelaySelectionSpecs struct {
-	seconds    int
-	resolution string
-	mismatch   atomic.Bool
+	seconds               int
+	resolution            string
+	mismatch              atomic.Bool
+	dependencyError       atomic.Bool
+	availabilityUncertain atomic.Bool
+	pricing               *ChannelModelPricing
+	resolved              *ResolvedPricing
+	candidatePrices       map[int64]bool
+	references            VideoRelayReferenceSummary
+	referenceFailures     map[int64]*VideoRelayError
+	dbFreshAccounts       map[int64]*Account
+	prices                map[videoRelayPriceKey]bool
+	groupID               int64
+	mu                    sync.Mutex
+	options               map[string][]videoRelaySecondsRange
 }
 
-func videoRelaySpecsMismatch(ctx context.Context, account *Account) bool {
+// videoRelayCandidateRejection checks actual candidate defaults before slot
+// acquisition and again on the existing fresh-account rechecks.
+func videoRelayCandidateRejection(ctx context.Context, account *Account) string {
 	selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel)
 	if !ok || selection.specs == nil {
-		return false
+		return ""
 	}
-	settings, valid := account.OpenAIVideoRelaySettings()
-	if !valid {
-		return false
+	specs := selection.specs
+	base := strings.TrimSpace(account.GetMappedModel(selection.mapping.MappedModel))
+	settings, valid := account.VideoRelaySettingsForModel(base)
+	if !valid || base == "" || utf8.RuneCountInString(base) > 100 {
+		specs.forgetPrice(account.ID)
+		return "video_specs_mismatch"
 	}
-	_, _, allowed := settings.resolve(VideoRelayRequest{Seconds: selection.specs.seconds, Resolution: selection.specs.resolution})
+	seconds, resolution, allowed := settings.resolve(VideoRelayRequest{Seconds: specs.seconds, Resolution: specs.resolution})
 	if !allowed {
-		selection.specs.mismatch.Store(true)
+		specs.forgetPrice(account.ID)
+		specs.mismatch.Store(true)
+		specs.collectOptions(settings, selection.mapping.MappedModel, selection.requested, base, selection.lookup)
+		return "video_specs_mismatch"
 	}
-	return !allowed
+	final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, seconds)
+	if !videoRelayPermitted(selection.lookup, specs.groupID, selection.requested, selection.mapping.MappedModel, base, final) {
+		specs.forgetPrice(account.ID)
+		return "channel_upstream_restricted"
+	}
+	if failure := ValidateVideoRelayReferences(specs.references, settings, resolution); failure != nil {
+		specs.recordReferenceFailure(account.ID, failure)
+		specs.collectOptions(settings, selection.mapping.MappedModel, selection.requested, base, selection.lookup)
+		return "video_reference_mismatch"
+	}
+	if !specs.hasPrice(seconds, resolution) {
+		specs.recordPrice(account.ID, false)
+		return "video_price_missing"
+	}
+	specs.recordPrice(account.ID, true)
+	return ""
+}
+
+// A route excluded by an ordinary scheduling/health gate may still support
+// this exact material and priced output. Reuse its already available metadata;
+// do not probe or increase the scheduler budget just to distinguish 400/503.
+func videoRelayRecordUnavailableCandidate(ctx context.Context, account *Account, capability OpenAIEndpointCapability, requestedModel string) {
+	if capability != OpenAIEndpointCapabilityVideos || account == nil {
+		return
+	}
+	selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel)
+	if !ok || selection.specs == nil || !account.IsOpenAIVideoRelayDedicated() ||
+		!supportsOpenAIRequestModel(account, requestedModel, false) ||
+		!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+		return
+	}
+	specs := selection.specs
+	base := strings.TrimSpace(account.GetMappedModel(selection.mapping.MappedModel))
+	settings, valid := account.VideoRelaySettingsForModel(base)
+	if !valid || base == "" {
+		return
+	}
+	seconds, resolution, allowed := settings.resolve(VideoRelayRequest{Seconds: specs.seconds, Resolution: specs.resolution})
+	if !allowed || ValidateVideoRelayReferences(specs.references, settings, resolution) != nil {
+		return
+	}
+	final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, seconds)
+	if videoRelayPermitted(selection.lookup, specs.groupID, selection.requested, selection.mapping.MappedModel, base, final) && specs.hasPrice(seconds, resolution) {
+		specs.availabilityUncertain.Store(true)
+	}
+}
+
+// Only a successful actual repository read may establish this provenance.
+func videoRelayRecordDBFresh(ctx context.Context, account *Account) {
+	if selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok && selection.specs != nil {
+		specs := selection.specs
+		specs.mu.Lock()
+		defer specs.mu.Unlock()
+		if specs.dbFreshAccounts == nil {
+			specs.dbFreshAccounts = make(map[int64]*Account)
+		}
+		specs.dbFreshAccounts[account.ID] = account
+	}
+}
+func videoRelayIsSameDBFresh(ctx context.Context, account *Account) bool {
+	if account == nil {
+		return false
+	}
+	if selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok && selection.specs != nil {
+		specs := selection.specs
+		specs.mu.Lock()
+		defer specs.mu.Unlock()
+		return specs.dbFreshAccounts[account.ID] == account
+	}
+	return false
+}
+func videoRelayForgetCandidate(ctx context.Context, id int64, dependencyError bool) {
+	if selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok && selection.specs != nil {
+		if selection.specs.forgetPrice(id) {
+			selection.specs.availabilityUncertain.Store(true)
+		}
+		if dependencyError {
+			selection.specs.dependencyError.Store(true)
+		}
+	}
+}
+
+type videoRelayPriceKey struct {
+	seconds    int
+	resolution string
+}
+
+func (specs *videoRelaySelectionSpecs) recordPrice(id int64, priced bool) {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	if specs.candidatePrices == nil {
+		specs.candidatePrices = make(map[int64]bool)
+	}
+	specs.candidatePrices[id] = priced
+	delete(specs.referenceFailures, id)
+}
+func (specs *videoRelaySelectionSpecs) recordReferenceFailure(id int64, failure *VideoRelayError) {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	delete(specs.candidatePrices, id)
+	if specs.referenceFailures == nil {
+		specs.referenceFailures = make(map[int64]*VideoRelayError)
+	}
+	specs.referenceFailures[id] = failure
+}
+
+func (specs *videoRelaySelectionSpecs) referenceFailure() *VideoRelayError {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	var failure *VideoRelayError
+	allSize, mixed := true, false
+	for _, f := range specs.referenceFailures {
+		allSize = allSize && f.Status == http.StatusRequestEntityTooLarge
+		if failure == nil {
+			failure = f
+			continue
+		}
+		mixed = mixed || failure.Status != f.Status || failure.Message != f.Message
+	}
+	if mixed {
+		if allSize {
+			return &VideoRelayError{Status: http.StatusRequestEntityTooLarge, Code: "invalid_request_error",
+				Message: "The reference images exceed the supported size limits; use image links. 参考图超过可用规格大小限制，请改用图片链接。本次未提交、未扣费。"}
+		}
+		return videoRelayReferenceUnavailable()
+	}
+	return failure
+}
+
+func (specs *videoRelaySelectionSpecs) hasOptions() bool {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	return len(specs.options) > 0
+}
+
+func (specs *videoRelaySelectionSpecs) forgetPrice(id int64) bool {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	priced := specs.candidatePrices[id]
+	delete(specs.candidatePrices, id)
+	delete(specs.referenceFailures, id)
+	return priced
+}
+func (specs *videoRelaySelectionSpecs) priceAvailability() (priced, unpriced bool) {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	for _, available := range specs.candidatePrices {
+		if available {
+			priced = true
+		} else {
+			unpriced = true
+		}
+	}
+	return
+}
+
+func (specs *videoRelaySelectionSpecs) hasPrice(seconds int, resolution string) bool {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	key := videoRelayPriceKey{seconds, resolution}
+	if result, known := specs.prices[key]; known {
+		return result
+	}
+	result := specs.calculateBasePrice(seconds, resolution)
+	if specs.prices == nil {
+		specs.prices = make(map[videoRelayPriceKey]bool)
+	}
+	specs.prices[key] = result
+	return result
+}
+func (specs *videoRelaySelectionSpecs) calculateBasePrice(seconds int, resolution string) bool {
+	var value float64
+	if specs.pricing != nil && specs.pricing.VideoRules != nil {
+		rule := MatchVideoRelayPriceRule(specs.pricing.VideoRules, resolution, seconds, specs.references.HasReferenceVideo())
+		if rule == nil || rule.Price == nil {
+			return false
+		}
+		value = *rule.Price
+		if rule.Unit == VideoRelayPricePerSecond {
+			value *= float64(seconds)
+		} else if rule.Unit != VideoRelayPricePerItem {
+			return false
+		}
+	} else {
+		if specs.references.HasReferenceVideo() {
+			return false
+		}
+		value = videoRelayLegacyUnitPrice(specs.resolved, resolution) * float64(seconds)
+	}
+	return value > 0 && videoRelayFiniteNonnegative(value)
 }
 
 func releaseVideoRelaySlot(release func()) {
@@ -188,7 +538,7 @@ func releaseVideoRelaySlot(release func()) {
 }
 
 func videoRelayBillingUnavailable() *VideoRelayError {
-	return &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "billing_error", Message: "Video billing is temporarily unavailable. Check the video status if you have a task ID."}
+	return &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "billing_error", Message: "Video billing is temporarily unavailable. Check the video status if you have a task ID. 计费暂时不可用。如果已经拿到任务号，请查询任务状态，不要重复提交。"}
 }
 
 func (s *VideoRelayService) Submit(c *gin.Context, key *APIKey, input VideoRelayRequest) (*VideoRelayTask, *VideoRelayError) {
@@ -196,77 +546,143 @@ func (s *VideoRelayService) Submit(c *gin.Context, key *APIKey, input VideoRelay
 		return nil, modeError
 	}
 	ctx := c.Request.Context()
-	route, task, release, selectionError := s.selectRoute(ctx, key, input)
-	if selectionError != nil {
-		return nil, selectionError
-	}
-	return s.submitSelected(c, input, route, task, release)
-}
-
-func (s *VideoRelayService) submitSelected(c *gin.Context, input VideoRelayRequest, route *videoRelayRoute, task *VideoRelayTask, release func()) (*VideoRelayTask, *VideoRelayError) {
-	ctx := c.Request.Context()
-	var once sync.Once
-	releaseSlot := func() { once.Do(func() { releaseVideoRelaySlot(release) }) }
-	defer releaseSlot()
-	if err := s.repo.Reserve(ctx, task); err != nil {
-		if errors.Is(err, ErrBatchImageInsufficientBalance) {
-			return nil, &VideoRelayError{Status: http.StatusPaymentRequired, Code: "insufficient_balance", Message: "Your available balance is too low for this video. The request was not sent."}
+	admission, ok := ctx.Value(videoRelayAdmissionKey{}).(videoRelayAdmission)
+	if !ok {
+		limit := 0
+		if key.User != nil {
+			limit = key.User.Concurrency
 		}
-		return nil, videoRelayBillingUnavailable()
-	}
-	s.invalidateFunds(ctx, task, false)
-
-	submitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 120*time.Second)
-	defer cancel()
-	stopRelease := context.AfterFunc(submitCtx, releaseSlot)
-	defer stopRelease()
-	sent, err := s.repo.AcquireSend(submitCtx, task)
-	if err != nil {
-		current := task
-		if !errors.Is(err, ErrVideoRelaySendBlocked) {
-			current = s.readPersisted(ctx, task)
+		var failure *VideoRelayError
+		ctx, failure = PrepareVideoRelayAdmission(ctx, key, input, limit, nil)
+		if failure != nil {
+			return nil, failure
 		}
-		// This is the sole submission path and it hasn't entered the client.
-		refunded := s.refund(ctx, current, VideoRelayNotSent, videoRelayNotSentMessage)
-		if refunded.BillingState != VideoRelayRefunded {
+		admission, ok = ctx.Value(videoRelayAdmissionKey{}).(videoRelayAdmission)
+		if !ok {
 			return nil, videoRelayBillingUnavailable()
 		}
-		if errors.Is(err, ErrVideoRelaySendBlocked) {
-			return nil, &VideoRelayError{Status: http.StatusTooManyRequests, Code: "rate_limit_error", Message: "This video route is confirming an earlier submission. This request was not sent. Try again shortly."}
-		}
-		return nil, &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "upstream_error", Message: videoRelayNotSentMessage}
 	}
+	reserveCtx, releaseReserve := httputil.WithRequestBodyMemoryScope(ctx)
+	defer releaseReserve()
+	if err := httputil.ReserveRequestBodyMemory(reserveCtx, 2*int64(len(admission.inline))); err != nil {
+		return nil, VideoRelayBufferBusyError()
+	}
+	_, task, _, failure := s.selectRoute(ctx, key, input, func(candidate *VideoRelayTask, format string) (*VideoRelayTask, *VideoRelayError, bool) {
+		raw := admission.payload
+		if format != VideoRelayReferenceArrays {
+			// A different wire format requires one additional small encoded manifest.
+			if err := httputil.ReserveRequestBodyMemory(reserveCtx, videoRelayPayloadLimit); err != nil {
+				return nil, VideoRelayBufferBusyError(), false
+			}
+			defer httputil.ReleaseRequestBodyMemory(reserveCtx, videoRelayPayloadLimit)
+			var encodeError *VideoRelayError
+			raw, encodeError = admission.manifest.encode(format)
+			if encodeError != nil {
+				return nil, encodeError, false
+			}
+		}
+		candidate.QueuedPayload, candidate.QueueUserLimit = raw, admission.concurrency
+		candidate.QueuedInlinePayload = admission.inline
+		writeCtx, cancel := context.WithTimeout(ctx, postUsageBillingTimeout)
+		err := s.repo.Reserve(writeCtx, candidate)
+		cancel()
+		candidate.QueuedInlinePayload = ""
+		if errors.Is(err, ErrVideoRelayInlineCapacity) {
+			return nil, VideoRelayBufferBusyError(), false
+		}
+		if errors.Is(err, ErrVideoRelayQueueUnavailable) {
+			return nil, nil, true
+		}
+		if err == nil || errors.Is(err, ErrVideoRelayReserveUncertain) {
+			releaseVideoRelaySlot(admission.release)
+		}
+		if errors.Is(err, ErrVideoRelayReserveUncertain) {
+			readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
+			persisted, readErr := s.repo.Get(readCtx, candidate.TaskID, candidate.UserID, candidate.APIKeyID)
+			cancelRead()
+			s.invalidateFunds(ctx, candidate, false)
+			if readErr != nil || persisted == nil {
+				return nil, videoRelayUncertainAcceptance(candidate.TaskID), false
+			}
+			s.wakeQueue()
+			return persisted, nil, false
+		}
+		if errors.Is(err, ErrBatchImageInsufficientBalance) {
+			return nil, &VideoRelayError{Status: http.StatusPaymentRequired, Code: "insufficient_balance", Message: "Your available balance is too low for this video. The request was not sent. 余额不足，本次未提交、未扣费。"}, false
+		}
+		if err != nil {
+			return nil, videoRelayBillingUnavailable(), false
+		}
+		s.invalidateFunds(ctx, candidate, false)
+		s.wakeQueue()
+		return candidate, nil, false
+	})
+	return task, failure
+}
+
+func (s *VideoRelayService) wakeQueue() {
+	select {
+	case s.queueWake <- struct{}{}:
+	default:
+	}
+}
+
+// sendGranted must only be invoked with the result of a confirmed durable send
+// authorization. Network cancellation never creates a new authorization.
+func (s *VideoRelayService) sendGrantedPrepared(ctx, submitCtx context.Context, c *gin.Context, body []byte, route *videoRelayRoute, sent *VideoRelayTask, releaseNetwork func()) (*VideoRelayTask, *VideoRelayError) {
+	return s.sendGrantedRequest(ctx, submitCtx, c, route, sent, releaseNetwork, func(traceCtx context.Context) (*http.Request, error) {
+		return route.submitPreparedRequest(traceCtx, body)
+	})
+}
+
+func (s *VideoRelayService) sendGrantedRequest(ctx, submitCtx context.Context, c *gin.Context, route *videoRelayRoute, sent *VideoRelayTask, releaseNetwork func(), build func(context.Context) (*http.Request, error)) (*VideoRelayTask, *VideoRelayError) {
 	var gotConn atomic.Bool
 	traceCtx := httptrace.WithClientTrace(submitCtx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
 		gotConn.Store(true)
 	}})
-	req, err := route.submitRequest(traceCtx, input, sent)
+	req, err := build(traceCtx)
 	if err != nil || submitCtx.Err() != nil {
+		releaseNetwork()
+		logger.LegacyPrintf("service.video_relay", "background video %s: submission canceled or request could not be prepared before sending", sent.TaskID)
 		return s.finishUnsent(ctx, sent)
 	}
 	resp, err := s.gateway.httpUpstream.Do(req, route.proxyURL, route.account.ID, route.account.Concurrency)
 	if err != nil {
-		_ = s.gateway.handleOpenAIUpstreamTransportError(submitCtx, c, route.account, err, false)
+		releaseNetwork()
+		logger.LegacyPrintf("service.video_relay", "background video %s: upstream submission transport failed", sent.TaskID)
+		_ = s.gateway.handleOpenAIUpstreamTransportError(submitCtx, c, route.account, err, false, ctx)
 		traced, ok := s.gateway.httpUpstream.(interface{ SupportsVideoRelayConnectionTrace() bool })
 		if ok && traced.SupportsVideoRelayConnectionTrace() && !gotConn.Load() {
 			return s.finishUnsent(ctx, sent)
 		}
 		return s.recordSubmission(ctx, sent, "", ""), nil
 	}
-	defer func() { _ = resp.Body.Close() }()
+	bodyClosed := false
+	defer func() {
+		if !bodyClosed {
+			_ = resp.Body.Close()
+		}
+	}()
 	requestID := videoRelayRequestID(resp)
 	current := sent
 	if requestID != "" {
 		current = s.recordSubmission(ctx, sent, requestID, "")
 	}
 	body, bodyErr := readVideoRelayBody(resp.Body, videoRelayResponseLimit)
+	_ = resp.Body.Close()
+	bodyClosed = true
+	releaseNetwork()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		logger.LegacyPrintf("service.video_relay", "background video %s: upstream submission returned HTTP %d", sent.TaskID, resp.StatusCode)
 		s.recordUpstreamError(ctx, c, route, resp, body, current.UpstreamModel, "http_error")
 		if bodyErr == nil && requestID != "" && current.UpstreamRequestID == requestID &&
 			explicitVideoRelayRejection(resp.StatusCode, requestID, body) {
-			refunded := s.refund(ctx, current, VideoRelayUpstreamRejected, videoRelayRejectedMessage)
+			refunded := s.refund(ctx, current, VideoRelayUpstreamRejected, videoRelayConfirmedFailure(classifyVideoRelayFailure(body), VideoRelayUpstreamRejected))
 			if refunded.BillingState == VideoRelayRefunded && refunded.FailureReason == VideoRelayUpstreamRejected {
-				return nil, videoRelayUpstreamError(c, route.account, resp.StatusCode, body, videoRelayRejectedMessage)
+				if c == nil {
+					return refunded, nil
+				}
+				return nil, videoRelayUpstreamError(c, route.account, resp.StatusCode, body, VideoRelayTaskFailureMessage(refunded))
 			}
 			return refunded, nil
 		}
@@ -277,6 +693,7 @@ func (s *VideoRelayService) submitSelected(c *gin.Context, input VideoRelayReque
 	}
 	reply, parseErr := parseVideoRelayReply(body, "")
 	if bodyErr != nil || parseErr != nil || !ValidVideoRelayUpstreamTaskID(reply.TaskID) {
+		logger.LegacyPrintf("service.video_relay", "background video %s: upstream submission did not yield a trustworthy task ID", sent.TaskID)
 		if requestID == "" {
 			current = s.recordSubmission(ctx, sent, "", "")
 		}
@@ -308,8 +725,18 @@ func (s *VideoRelayService) finishUnsent(ctx context.Context, sent *VideoRelayTa
 	return task, nil
 }
 
+func videoRelayWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Value(videoRelayTrackingContextKey{}) != nil {
+		return context.WithTimeout(ctx, postUsageBillingTimeout)
+	}
+	return detachedBillingContext(ctx)
+}
+
 func (s *VideoRelayService) readPersisted(ctx context.Context, fallback *VideoRelayTask) *VideoRelayTask {
-	readCtx, cancel := detachedBillingContext(ctx)
+	if VideoRelayTrackingCanceled(ctx) != nil {
+		return fallback
+	}
+	readCtx, cancel := videoRelayWriteContext(ctx)
 	defer cancel()
 	current, err := s.repo.Get(readCtx, fallback.TaskID, fallback.UserID, fallback.APIKeyID)
 	if err == nil && current != nil {
@@ -319,19 +746,31 @@ func (s *VideoRelayService) readPersisted(ctx context.Context, fallback *VideoRe
 }
 
 func (s *VideoRelayService) recordSubmission(ctx context.Context, sent *VideoRelayTask, requestID, upstreamTaskID string) *VideoRelayTask {
-	writeCtx, cancel := detachedBillingContext(ctx)
+	if VideoRelayTrackingCanceled(ctx) != nil {
+		return sent
+	}
+	writeCtx, cancel := videoRelayWriteContext(ctx)
 	defer cancel()
 	for range 2 {
+		if VideoRelayTrackingCanceled(writeCtx) != nil {
+			break
+		}
 		task, err := s.repo.RecordSubmission(writeCtx, sent, requestID, upstreamTaskID)
 		if err == nil && task != nil {
+			if !ValidVideoRelayUpstreamTaskID(sent.UpstreamTaskID) && ValidVideoRelayUpstreamTaskID(task.UpstreamTaskID) {
+				s.wakeQueue()
+			}
 			return task
 		}
 	}
-	return s.readPersisted(writeCtx, sent)
+	if ctx.Value(videoRelayTrackingContextKey{}) != nil {
+		logger.LegacyPrintf("service.video_relay", "background video %s: submission evidence persistence failed", sent.TaskID)
+	}
+	return s.readPersisted(ctx, sent)
 }
 
 func (s *VideoRelayService) GetOwned(ctx context.Context, key *APIKey, id string) (*VideoRelayTask, *VideoRelayError) {
-	notFound := &VideoRelayError{Status: http.StatusNotFound, Code: "not_found_error", Message: "Video request not found"}
+	notFound := &VideoRelayError{Status: http.StatusNotFound, Code: "not_found_error", Message: "Video request not found 找不到这个视频任务。"}
 	if key == nil || !ValidVideoRelayTaskID(id) {
 		return nil, notFound
 	}
@@ -382,6 +821,8 @@ func (s *VideoRelayService) lookupSubmission(ctx context.Context, c *gin.Context
 			current, err = s.repo.ConfirmLookup(ctx, ticket, route.collection.EscapedPath(), logs)
 			if err != nil {
 				current = s.readPersisted(ctx, ticket)
+			} else if current != nil && ValidVideoRelayUpstreamTaskID(current.UpstreamTaskID) {
+				s.wakeQueue()
 			}
 		}
 	}
@@ -441,7 +882,7 @@ func (s *VideoRelayService) lookupStatusOnRoute(ctx context.Context, c *gin.Cont
 		s.recordUpstreamError(ctx, c, route, resp, nil, task.UpstreamModel, "invalid_response")
 		return task
 	}
-	reply, err := parseVideoRelayReply(body, task.UpstreamTaskID)
+	reply, err := parseVideoRelayStatusReply(body, task.UpstreamTaskID, route.account.VideoRelayStatusIdentity())
 	if err != nil {
 		s.recordUpstreamError(ctx, c, route, resp, body, task.UpstreamModel, "invalid_response")
 		return task
@@ -452,11 +893,13 @@ func (s *VideoRelayService) lookupStatusOnRoute(ctx context.Context, c *gin.Cont
 func (s *VideoRelayService) applyReply(ctx context.Context, task *VideoRelayTask, reply videoRelayReply) *VideoRelayTask {
 	switch reply.Status {
 	case VideoRelayStatusCompleted:
-		return s.charge(ctx, task)
+		return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{Completed: true, StatusIDObservation: reply.StatusIDObservation})
 	case VideoRelayStatusFailed:
-		return s.refund(ctx, task, VideoRelayUpstreamFailed, videoRelayFailedMessage)
+		return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{FailureReason: VideoRelayUpstreamFailed, ErrorMessage: videoRelayConfirmedFailure(reply.FailureDetail, VideoRelayUpstreamFailed), StatusIDObservation: reply.StatusIDObservation})
 	case VideoRelayStatusQueued, VideoRelayStatusInProgress:
-		updated, err := s.repo.UpdateProgress(ctx, task, reply.Status, reply.Progress)
+		observedTask := *task
+		observedTask.StatusIDObservation = reply.StatusIDObservation
+		updated, err := s.repo.UpdateProgress(ctx, &observedTask, reply.Status, reply.Progress)
 		if err == nil && updated != nil {
 			return updated
 		}
@@ -469,14 +912,14 @@ func (s *VideoRelayService) refund(ctx context.Context, task *VideoRelayTask, re
 	return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{FailureReason: reason, ErrorMessage: message})
 }
 
-func (s *VideoRelayService) charge(ctx context.Context, task *VideoRelayTask) *VideoRelayTask {
-	return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{Completed: true})
-}
-
 func (s *VideoRelayService) settleVideoRelayForCustomer(ctx context.Context, task *VideoRelayTask, change VideoRelaySettlement) *VideoRelayTask {
-	writeCtx, cancel := detachedBillingContext(ctx)
+	writeCtx, cancel := videoRelayWriteContext(ctx)
 	defer cancel()
-	updated, _, err := s.settleVideoRelay(writeCtx, writeCtx, task, change)
+	cleanup := writeCtx
+	if ctx.Value(videoRelayTrackingContextKey{}) != nil {
+		cleanup = ctx
+	}
+	updated, _, err := s.settleVideoRelay(writeCtx, cleanup, task, change)
 	if err != nil {
 		logger.LegacyPrintf("service.video_relay", "settlement pending for task %s: %v", task.TaskID, err)
 		return s.readPersisted(ctx, task)
@@ -493,8 +936,12 @@ func (s *VideoRelayService) videoRelayBillingParams(task *VideoRelayTask, source
 }
 
 func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task *VideoRelayTask, change VideoRelaySettlement) (*VideoRelayTask, *UsageBillingApplyResult, error) {
+	if err := VideoRelayTrackingCanceled(ctx); err != nil {
+		return task, nil, err
+	}
 	var params *postUsageBillingParams
 	if change.Completed {
+		change.StorageBinding = s.storageBinding()
 		change.BuildBilling = func(sources *VideoRelayBillingSources) UsageBillingCommand {
 			params = s.videoRelayBillingParams(task, sources)
 			return *buildUsageBillingCommand(task.UsageRequestID(), nil, params)
@@ -504,7 +951,17 @@ func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task 
 	if err != nil || result == nil || !result.Applied {
 		return updated, result, err
 	}
+	if task.QueuePending || task.SentAt != nil && !ValidVideoRelayUpstreamTaskID(task.UpstreamTaskID) &&
+		(updated.FailureReason == VideoRelayNotSent || updated.FailureReason == VideoRelayUpstreamRejected) {
+		s.wakeQueue()
+	}
 	charged := updated.BillingState == VideoRelayCharged
+	if charged && change.StorageBinding != nil {
+		select {
+		case s.storageWake <- struct{}{}:
+		default:
+		}
+	}
 	s.invalidateFunds(cleanup, task, charged)
 	if charged && params != nil && VideoRelayTrackingCanceled(cleanup) == nil {
 		s.finishCharge(cleanup, params, result)
@@ -558,12 +1015,13 @@ func (s *VideoRelayService) finishCharge(ctx context.Context, params *postUsageB
 }
 
 func (s *VideoRelayService) recordUpstreamError(ctx context.Context, c *gin.Context, route *videoRelayRoute, resp *http.Response, body []byte, upstreamModel, kind string) {
-	account := route.account
-	s.gateway.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, upstreamModel)
-	message := sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body))
-	if kind == "invalid_response" && message == "" {
-		message = "Invalid upstream video response"
+	if VideoRelayTrackingCanceled(ctx) != nil {
+		return
 	}
+	account := route.account
+	ctx = withVideoRelayDiagnostic(ctx, resp.StatusCode, body)
+	s.gateway.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, upstreamModel)
+	message := videoRelayDiagnosticText(ctx, "")
 	setOpsUpstreamError(c, resp.StatusCode, message, "")
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 		Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,

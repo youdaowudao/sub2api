@@ -31,10 +31,15 @@ const (
 )
 
 var (
-	ErrVideoRelayNotFound    = errors.New("video task not found")
-	ErrVideoRelaySendBlocked = errors.New("video route is confirming an earlier submission")
-	ErrVideoRelayNoSend      = errors.New("task is no longer eligible to submit a video")
-	ErrVideoRelayLeaseLost   = errors.New("video tracking lease is no longer current")
+	ErrVideoRelayNotFound           = errors.New("video task not found")
+	ErrVideoRelaySendBlocked        = errors.New("video route is confirming an earlier submission")
+	ErrVideoRelayNoSend             = errors.New("task is no longer eligible to submit a video")
+	ErrVideoRelayLeaseLost          = errors.New("video tracking lease is no longer current")
+	ErrVideoRelayQueueUnavailable   = errors.New("video queue cannot accept another order")
+	ErrVideoRelayInlineCapacity     = errors.New("video inline queue capacity temporarily unavailable")
+	ErrVideoRelayReserveUncertain   = errors.New("video acceptance commit is uncertain")
+	ErrVideoRelayGrantUncertain     = errors.New("video send authorization commit is uncertain")
+	ErrVideoRelayQueueSourceChanged = errors.New("video queue source changed during authorization")
 )
 
 type VideoRelayTask struct {
@@ -51,6 +56,9 @@ type VideoRelayTask struct {
 	TotalCost      float64
 	HoldAmount     float64
 	RateMultiplier float64
+	// UpstreamCost is the optional submission-time estimate, not a customer charge.
+	// A nil value means unknown; an explicit zero remains a known cost.
+	UpstreamCost *float64
 
 	SiteFingerprint       string
 	CredentialFingerprint string
@@ -71,11 +79,33 @@ type VideoRelayTask struct {
 	SettledAt    *time.Time
 	NextCheckAt  *time.Time
 
+	// Private storage fields. A blank state denotes a legacy/unmanaged task.
+	StorageState       string     `json:"-"`
+	StorageDueAt       *time.Time `json:"-"`
+	StorageKey         string     `json:"-"`
+	StorageTarget      string     `json:"-"`
+	StorageSize        *int64     `json:"-"`
+	StorageVersion     string     `json:"-"`
+	StorageAttempts    int        `json:"-"`
+	StorageError       string     `json:"-"`
+	StorageReadAt      time.Time  `json:"-"`
+	StorageMayTransfer bool       `json:"-"`
+
 	// TrackingLease is set only for an owned background claim. A foreground
 	// read can see NextCheckAt without acquiring the right to use this lease.
 	TrackingLease         *time.Time
 	TrackingStartedAt     time.Time
 	TrackingSourceRemoval string
+
+	// A transient observation is used only on a local copy for foreground progress.
+	StatusIDObservation *VideoRelayStatusIDObservation `json:"-"`
+
+	// Transient admission/claim data; never part of a regular task projection.
+	QueuedPayload       []byte `json:"-"`
+	QueuedInlinePayload string `json:"-"` // Only present at admission, never returned from a queue claim.
+	QueuedInlineLength  int64  `json:"-"` // Actual database byte length, only present on a claim.
+	QueueUserLimit      int    `json:"-"`
+	QueuePending        bool   `json:"-"`
 }
 
 const VideoRelayConfirmationWindow = 30 * time.Minute
@@ -115,7 +145,7 @@ func IsOpenAIVideoRelayRoute(key *APIKey, method, template string) bool {
 	}
 	switch template {
 	case "/v1/videos", "/videos":
-		return method == http.MethodPost
+		return method == http.MethodPost || method == http.MethodGet
 	case "/v1/videos/:request_id", "/videos/:request_id", "/v1/videos/:request_id/content", "/videos/:request_id/content":
 		return method == http.MethodGet
 	default:
@@ -155,13 +185,32 @@ type VideoRelayChargeRecord struct {
 	Path      string
 }
 
+// VideoRelayStatusIDObservation holds non-authoritative identifiers returned by
+// an already bound status request. It is never used to address a task.
+type VideoRelayStatusIDObservation struct {
+	ID     string
+	TaskID string
+}
+
+type VideoRelayStatusIDHistory struct {
+	First  string `json:"first"`
+	Latest string `json:"latest"`
+}
+
+type VideoRelayStatusIDs struct {
+	ID     *VideoRelayStatusIDHistory `json:"id,omitempty"`
+	TaskID *VideoRelayStatusIDHistory `json:"task_id,omitempty"`
+}
+
 type VideoRelaySettlement struct {
-	Completed     bool
-	FailureReason string
-	ErrorMessage  string
-	AccountType   string
-	Billing       UsageBillingCommand
-	BuildBilling  func(*VideoRelayBillingSources) UsageBillingCommand
+	StatusIDObservation *VideoRelayStatusIDObservation
+	Completed           bool
+	FailureReason       string
+	ErrorMessage        string
+	AccountType         string
+	Billing             UsageBillingCommand
+	BuildBilling        func(*VideoRelayBillingSources) UsageBillingCommand
+	StorageBinding      *VideoRelayStorageBinding
 }
 
 type VideoRelayBillingSources struct {
@@ -171,37 +220,55 @@ type VideoRelayBillingSources struct {
 }
 
 type VideoRelayAdminFilter struct {
-	UserID   int64
-	TaskID   string
-	Status   string
-	RiskOnly bool
+	UserID          int64
+	TaskID          string
+	Status          string
+	RiskOnly        bool
+	HideChargeCheck bool
 }
 
 type VideoRelayAdminRow struct {
-	TaskID         string     `json:"task_id"`
-	UserID         int64      `json:"user_id"`
-	UserEmail      string     `json:"user_email"`
-	GroupID        int64      `json:"group_id"`
-	AccountID      int64      `json:"account_id"`
-	Model          string     `json:"model"`
-	UpstreamModel  string     `json:"upstream_model"`
-	Seconds        int        `json:"seconds"`
-	Resolution     string     `json:"resolution"`
-	HoldAmount     float64    `json:"hold_amount"`
-	Status         string     `json:"status"`
-	BillingState   string     `json:"billing_state"`
-	FailureReason  string     `json:"failure_reason"`
-	UpstreamTaskID string     `json:"upstream_task_id"`
-	CreatedAt      time.Time  `json:"created_at"`
-	SettledAt      *time.Time `json:"settled_at"`
-	Risk           bool       `json:"risk"`
+	TaskID              string                   `json:"task_id"`
+	UserID              int64                    `json:"user_id"`
+	UserEmail           string                   `json:"user_email"`
+	UserName            string                   `json:"user_name"`
+	AccountName         string                   `json:"account_name"`
+	AccountDeleted      bool                     `json:"account_deleted"`
+	GroupName           string                   `json:"group_name"`
+	GroupID             int64                    `json:"group_id"`
+	AccountID           int64                    `json:"account_id"`
+	Model               string                   `json:"model"`
+	UpstreamModel       string                   `json:"upstream_model"`
+	Seconds             int                      `json:"seconds"`
+	Resolution          string                   `json:"resolution"`
+	HoldAmount          float64                  `json:"hold_amount"`
+	UpstreamCost        *float64                 `json:"upstream_cost,omitempty"`
+	Profit              *float64                 `json:"profit,omitempty"`
+	Status              string                   `json:"status"`
+	BillingState        string                   `json:"billing_state"`
+	FailureReason       string                   `json:"failure_reason"`
+	UpstreamTaskID      string                   `json:"upstream_task_id"`
+	UpstreamStatusIDs   *VideoRelayStatusIDs     `json:"upstream_status_ids,omitempty"`
+	CreatedAt           time.Time                `json:"created_at"`
+	SettledAt           *time.Time               `json:"settled_at"`
+	Risk                bool                     `json:"risk"`
+	UpstreamChargeCheck *VideoRelayChargeSummary `json:"upstream_charge_check,omitempty"`
+	StorageState        *string                  `json:"storage_state"`
+	StorageDueAt        *time.Time               `json:"storage_due_at"`
+	StorageSize         *int64                   `json:"storage_size"`
+	StorageAttempts     int                      `json:"storage_attempts"`
+	StorageError        *string                  `json:"storage_error"`
+	StorageVersioned    bool                     `json:"storage_versioned"`
+	RetentionExpiresAt  *int64                   `json:"retention_expires_at"`
+	StorageExpired      bool                     `json:"storage_expired"`
 }
 
 type VideoRelayTrackingFinish struct {
-	Status         string
-	Progress       int
-	Retry          bool
-	AccountRemoved bool
+	StatusIDObservation *VideoRelayStatusIDObservation
+	Status              string
+	Progress            int
+	Retry               bool
+	AccountRemoved      bool
 }
 
 type VideoRelayRepository interface {
@@ -217,4 +284,6 @@ type VideoRelayRepository interface {
 	ClaimTrackingLookup(ctx context.Context, claim *VideoRelayTask) (*VideoRelayTask, bool, error)
 	FinishClaim(ctx context.Context, claim *VideoRelayTask, finish VideoRelayTrackingFinish) (*VideoRelayTask, error)
 	ListAdmin(ctx context.Context, filter VideoRelayAdminFilter, offset, limit int) ([]VideoRelayAdminRow, int64, error)
+	GetAdminChargeCheck(ctx context.Context, taskID string) (*VideoRelayChargeSnapshot, error)
+	SaveAdminChargeCheck(ctx context.Context, snapshot *VideoRelayChargeSnapshot, evidence *VideoRelayChargeEvidence) (saved *VideoRelayChargeEvidence, conflict bool, err error)
 }

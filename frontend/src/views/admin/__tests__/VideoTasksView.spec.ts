@@ -1,23 +1,29 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PaginatedResponse } from '@/types'
-import type { VideoTask } from '@/api/admin/videoTasks'
+import type { ChargeCheckResult, VideoTask } from '@/api/admin/videoTasks'
 import VideoTasksView from '../VideoTasksView.vue'
 
-const { list } = vi.hoisted(() => ({ list: vi.fn() }))
-vi.mock('@/api/admin', () => ({ adminAPI: { videoTasks: { list } } }))
+const { list, checkUpstreamCharge } = vi.hoisted(() => ({ list: vi.fn(), checkUpstreamCharge: vi.fn() }))
+const {mode}=vi.hoisted(()=>({mode:{simple:false}}))
+vi.mock('@/stores/auth',()=>({useAuthStore:()=>({get isSimpleMode(){return mode.simple}})}))
+vi.mock('@/api/admin', () => ({ adminAPI: { videoTasks: { list, checkUpstreamCharge } } }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
-  useI18n: () => ({ t: (key: string) => key })
+  useI18n: () => ({ t: (key: string, values?: Record<string, unknown>) => values ? `${key} ${Object.values(values).join(' ')}` : key })
 }))
+
+enableAutoUnmount(afterEach)
 
 const refund: VideoTask = {
   task_id: 'video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-  user_id: 12, user_email: '', group_id: 15, account_id: 17,
+  user_id: 12, user_email: '', user_name: '', group_id: 15, group_name: '', account_id: 17, account_name: '', account_deleted: false,
   model: 'site-video', upstream_model: 'provider-video', seconds: 5, resolution: '480p',
   hold_amount: 2.5, status: 'failed', billing_state: 'refunded',
   failure_reason: 'tracking_expired', upstream_task_id: '',
-  created_at: '2026-11-24T03:00:00Z', settled_at: '2026-11-24T08:00:00Z', risk: true
+  created_at: '2026-11-24T03:00:00Z', settled_at: '2026-11-24T08:00:00Z', risk: true,
+  storage_state: null, storage_due_at: null, storage_size: null, storage_attempts: 0, storage_error: null,
+  storage_versioned: false, retention_expires_at: null, storage_expired: false
 }
 
 function page(items: VideoTask[], total = items.length): PaginatedResponse<VideoTask> {
@@ -47,6 +53,9 @@ function render() {
 describe('VideoTasksView', () => {
   beforeEach(() => {
     list.mockReset()
+    checkUpstreamCharge.mockReset()
+    mode.simple=false
+    localStorage.clear()
     vi.stubGlobal('matchMedia', () => ({
       matches: true,
       addEventListener: vi.fn(),
@@ -55,6 +64,110 @@ describe('VideoTasksView', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it.each([
+    { desktop: true, simple: false }, { desktop: false, simple: false },
+    { desktop: true, simple: true }, { desktop: false, simple: true }
+  ])('renders original and diagnostic ID histories in desktop=$desktop simple=$simple without changing GET or checks', async ({ desktop, simple }) => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: desktop,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }))
+    mode.simple = simple
+    const first = 'record-' + 'a'.repeat(121)
+    const latest = 'record-' + 'b'.repeat(121)
+    const taskID = 'returned-task-only'
+    const records: VideoTask[] = [
+      {...refund, upstream_task_id: 'original-query', upstream_status_ids: {
+        id: { first, latest }, task_id: { first: taskID, latest: taskID }
+      }},
+      {...refund, task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', upstream_task_id:'another-original'},
+      {...refund, task_id:'video_cccccccccccccccccccccccccccccccc', upstream_status_ids: null},
+    ]
+    list.mockResolvedValue(page(records))
+    const view = render()
+    await flushPromises()
+    expect(view.text()).toContain('admin.videoTasks.columns.upstream_task_id')
+    expect(view.findAll('[data-testid="video-original-query-id"]').map(node => node.text())).toEqual(['original-query', 'another-original', '—'])
+    const diagnostic = view.get('[data-testid="video-status-ids"]')
+    expect(view.findAll('[data-testid="video-status-ids"]')).toHaveLength(1)
+    const id = diagnostic.get('[data-testid="video-status-id-id"]')
+    expect(id.text()).toContain('admin.videoTasks.statusIDs.id')
+    expect(id.get('[data-testid="video-status-id-first"]').text()).toBe(first)
+    expect(id.get('[data-testid="video-status-id-latest"]').text()).toBe(latest)
+    const returnedTaskID = diagnostic.get('[data-testid="video-status-id-task_id"]')
+    expect(returnedTaskID.text()).toContain('admin.videoTasks.statusIDs.task_id')
+    expect(returnedTaskID.get('[data-testid="video-status-id-first"]').text()).toBe(taskID)
+    expect(returnedTaskID.find('[data-testid="video-status-id-latest"]').exists()).toBe(false)
+    expect(diagnostic.text()).toContain('admin.videoTasks.statusIDs.help')
+    expect(diagnostic.find('a').exists()).toBe(false)
+    expect(diagnostic.find('button').exists()).toBe(false)
+    expect(diagnostic.text()).not.toContain('original-query')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+    if (!simple) {
+      checkUpstreamCharge.mockResolvedValueOnce({ outcome: 'no_record', reason: 'no_record', risk: true })
+      await view.findAll('[data-testid="check-upstream-charge"]')[0].trigger('click')
+      await flushPromises()
+      expect(checkUpstreamCharge).toHaveBeenCalledWith(refund.task_id)
+      expect(list).toHaveBeenCalledTimes(1)
+    } else {
+      expect(view.find('[data-testid="check-upstream-charge"]').exists()).toBe(false)
+    }
+  })
+
+  it('displays safe managed storage states and reasons in the original list, without new requests', async () => {
+    const managed: VideoTask = {
+      ...refund, status: 'completed', billing_state: 'charged', risk: false, failure_reason: '',
+      storage_state: 'pending', storage_due_at: '2026-11-29T00:00:00Z', retention_expires_at: 1796000000,
+    }
+    const records: VideoTask[] = [
+      refund,
+      managed,
+      {...managed, storage_attempts: 2, storage_error: 'upload_failed'},
+      {...managed, storage_state: 'stored', storage_size: 1024, storage_attempts: 1},
+      {...managed, storage_state: 'failed', storage_due_at: null, storage_error: 'retry_exhausted'},
+      {...managed, storage_state: 'failed', storage_size: 1024, storage_error: 'cleanup_failed'},
+      {...managed, storage_state: 'stored', storage_size: 1024, storage_expired: true, storage_error: 'target_changed'},
+      {...managed, storage_state: 'stored', storage_size: 1024, storage_expired: true},
+      {...managed, storage_state: 'deleted', storage_expired: true, storage_due_at: null, storage_versioned: true}
+    ].map((row, index) => ({...row, task_id: 'video_' + index.toString(16).padStart(32, '0')})) as VideoTask[]
+    list.mockResolvedValue(page(records))
+    const view = render()
+    await flushPromises()
+    expect(view.findAll('[data-testid="video-storage-state"]').map(node => node.text())).toEqual(
+      ['legacy', 'pending', 'retry', 'stored', 'failed', 'cleanupPending', 'expiredCleanupFailed', 'expiredCleanupPending', 'deleted']
+        .map(state => 'admin.videoTasks.storage.states.' + state)
+    )
+    const rows = view.findAll('tbody tr')
+    expect(rows[3].text()).toContain('admin.videoTasks.storage.expiresAt')
+    expect(rows[3].text()).toContain('admin.videoTasks.storage.size 1 KB')
+    expect(rows[3].text()).toContain('admin.videoTasks.storage.attempts 1')
+    expect(rows[2].text()).toContain('admin.videoTasks.storage.reasons.upload_failed')
+    expect(rows[5].text()).toContain('admin.videoTasks.storage.reasons.cleanup_failed')
+    expect(rows[6].text()).toContain('admin.videoTasks.storage.reasons.target_changed')
+    expect(rows[8].text()).toContain('admin.videoTasks.storage.versioned')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes zero, negative profit and unknown; hides both columns in simple mode', async()=>{
+    list.mockResolvedValue(page([
+      {...refund, upstream_cost: 0},
+      {...refund, task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',status:'completed',billing_state:'charged',upstream_cost:3,profit:-0.5},
+      {...refund, task_id:'video_cccccccccccccccccccccccccccccccc',status:'completed',billing_state:'charged',upstream_cost:2.5,profit:0},
+    ]))
+    const view=render();await flushPromises()
+    const rows=view.findAll('tbody tr')
+    expect(rows[0].text()).toContain('$0.00000000')
+    expect(rows[0].text()).toContain('—')
+    expect(rows[1].text()).toContain('$-0.50000000')
+    expect(rows[2].text()).toContain('$0.00000000')
+    mode.simple=true;view.unmount()
+    const simple=render();await flushPromises()
+    expect(simple.text()).not.toContain('admin.videoTasks.columns.upstream_cost')
+    expect(simple.text()).not.toContain('admin.videoTasks.columns.profit')
+  })
   it('renders the original freeze and warns about provider cost only where returned by the API', async () => {
     const completed: VideoTask = {
       ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', status: 'completed',
@@ -71,6 +184,48 @@ describe('VideoTasksView', () => {
     expect(failedRow.text()).not.toContain('safe-provider-id')
     expect(completedRow.text()).toContain('safe-provider-id')
     expect(completedRow.text()).not.toContain('admin.videoTasks.providerCostBadge')
+  })
+
+  it('shows names rather than IDs and preserves column choices across remounts', async () => {
+    const normal = { ...refund, user_email: 'customer@example.com', user_name: 'Customer', group_name: 'Video group', account_name: 'Video account' }
+    const deleted = { ...normal, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', account_name: 'Old account', account_deleted: true }
+    list.mockResolvedValue(page([normal, deleted, refund]))
+    let view = render()
+    await flushPromises()
+    const rows = view.findAll('tbody tr')
+    expect(rows[0].text()).toContain('customer@example.com')
+    expect(rows[0].text()).toContain('Customer')
+    expect(rows[0].text()).toContain('Video account')
+    expect(rows[0].text()).not.toContain('Video group')
+    expect(rows[1].text()).toContain('Old account')
+    expect(rows[1].text()).toContain('admin.videoTasks.deleted')
+    expect(rows[2].text()).toContain('admin.videoTasks.deletedAccount')
+    for (const row of rows) for (const id of ['#12', '#15', '#17']) expect(row.text()).not.toContain(id)
+    async function openColumns() {
+      await view.get('button[title="admin.videoTasks.columnSettings"]').trigger('click')
+    }
+    function option(key: string) {
+      return view.findAll('button[aria-pressed]').find(button => button.text() === 'admin.videoTasks.columns.' + key)!
+    }
+    await openColumns()
+    expect(option('task_id')).toBeUndefined()
+    await option('group_id').trigger('click')
+    await option('account_id').trigger('click')
+    expect(view.text()).toContain('Video group')
+    expect(view.text()).not.toContain('Video account')
+    expect(list).toHaveBeenCalledTimes(1)
+    view.unmount()
+    view = render()
+    await flushPromises()
+    expect(view.text()).toContain('Video group')
+    expect(view.text()).not.toContain('Video account')
+    await openColumns()
+    await option('account_id').trigger('click')
+    view.unmount()
+    view = render()
+    await flushPromises()
+    expect(view.text()).toContain('Video account')
+    expect(view.text()).toContain(normal.task_id)
   })
 
   it('returns to the first page for filters and ignores an older failed response', async () => {
@@ -152,4 +307,178 @@ describe('VideoTasksView', () => {
     expect(view.text()).toContain('admin.videoTasks.empty')
     expect(view.text()).not.toContain(refund.task_id)
   })
+  const positive = {
+    checked_at: '2026-11-29T08:00:00Z', quota: '9223372036854775807',
+    quota_per_unit: '1', amount: '9223372036854775807', ratio_checked_at: '2026-11-29T08:00:00Z', display_type: 'USD'
+  }
+  const zero = { checked_at: '2026-11-29T08:00:00Z', quota: '0' }
+
+  it('only checks on click, disables only that row, and updates exact string amounts', async () => {
+    const second = { ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }
+    list.mockResolvedValue(page([{ ...refund }, second]))
+    let finish!: (value: ChargeCheckResult) => void
+    checkUpstreamCharge.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const view = render()
+    await flushPromises()
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+    const buttons = view.findAll('[data-testid="check-upstream-charge"]')
+    expect(buttons).toHaveLength(2)
+    await buttons[0].trigger('click')
+    expect(checkUpstreamCharge).toHaveBeenCalledTimes(1)
+    expect(checkUpstreamCharge).toHaveBeenCalledWith(refund.task_id)
+    expect(buttons[0].attributes('disabled')).toBeDefined()
+    expect(buttons[1].attributes('disabled')).toBeUndefined()
+    await buttons[0].trigger('click')
+    expect(checkUpstreamCharge).toHaveBeenCalledTimes(1)
+    finish({ outcome: 'confirmed', risk: true, upstream_charge_check: positive })
+    await flushPromises()
+    expect(view.get('[data-testid="upstream-charge-quota"]').text()).toContain('9223372036854775807')
+    expect(view.get('[data-testid="upstream-charge-amount"]').text()).toContain('9223372036854775807')
+    expect(view.text()).toContain('admin.videoTasks.chargeGrossNote')
+    expect(buttons[0].attributes('disabled')).toBeUndefined()
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(view.findAll('tbody tr')[0].text()).not.toContain('providerCostBadge')
+  })
+
+  it('preserves the dated evidence on unconfirmed or failed checks and clears it only when invalidated', async () => {
+    list.mockResolvedValue(page([{ ...refund, upstream_charge_check: positive }]))
+    const view = render(); await flushPromises()
+    const button = view.get('[data-testid="check-upstream-charge"]')
+    checkUpstreamCharge.mockResolvedValueOnce({ outcome: 'no_record', reason: 'no_record', risk: true })
+    await button.trigger('click'); await flushPromises()
+    expect(view.get('[data-testid="upstream-charge-quota"]').text()).toContain(positive.quota)
+    expect(view.text()).toContain('chargePreviousKept')
+    expect(view.text()).toContain('chargeReasons.no_record')
+    checkUpstreamCharge.mockRejectedValueOnce({ status: 409 })
+    await button.trigger('click'); await flushPromises()
+    expect(view.text()).toContain('chargeChanged')
+    expect(view.get('[data-testid="upstream-charge-amount"]').text()).toContain(positive.amount)
+    checkUpstreamCharge.mockResolvedValueOnce({ outcome: 'invalidated', reason: 'conflict', risk: true })
+    await button.trigger('click'); await flushPromises()
+    expect(view.find('[data-testid="upstream-charge-quota"]').exists()).toBe(false)
+    expect(view.text()).toContain('chargeInvalidated')
+    expect(view.text()).toContain('providerCostBadge')
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes risk-only once on zero confirmation and safely shrinks the page', async () => {
+    list.mockResolvedValue(page([{ ...refund }], 21))
+    const view = render(); await flushPromises()
+    await view.get('input[type="checkbox"]').setValue(true)
+    await flushPromises()
+    expect(view.text()).toContain('checkedRiskFilter')
+    await view.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({page: 2, risk_only: true}))
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+    const previousCalls = list.mock.calls.length
+    list.mockResolvedValueOnce(page([], 20))
+    checkUpstreamCharge.mockResolvedValueOnce({outcome: 'confirmed', risk: false, upstream_charge_check: zero})
+    await view.get('[data-testid="check-upstream-charge"]').trigger('click')
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(previousCalls + 1)
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({page: 1, risk_only: true}))
+    expect(view.text()).toContain('chargeZeroRemoved')
+    expect(view.text()).not.toContain('providerCostBadge')
+  })
+
+  it.each(['confirmed', 'invalidated'] as const)('keeps a concurrent %s result across the zero-triggered refresh', async (outcome) => {
+    const second = { ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      upstream_charge_check: outcome === 'invalidated' ? positive : undefined }
+    list.mockImplementation(() => Promise.resolve(page([{ ...refund }, { ...second }])))
+    const view = render(); await flushPromises()
+    await view.get('input[type="checkbox"]').setValue(true); await flushPromises()
+    let finishFirst!: (value: ChargeCheckResult) => void
+    let finishSecond!: (value: ChargeCheckResult) => void
+    checkUpstreamCharge.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
+    checkUpstreamCharge.mockImplementationOnce(() => new Promise(resolve => { finishSecond = resolve }))
+    const buttons = view.findAll('[data-testid="check-upstream-charge"]')
+    await buttons[0].trigger('click')
+    await buttons[1].trigger('click')
+    let finishList!: (value: PaginatedResponse<VideoTask>) => void
+    list.mockImplementationOnce(() => new Promise(resolve => { finishList = resolve }))
+    const lists = list.mock.calls.length
+    finishFirst({ outcome: 'confirmed', risk: false, upstream_charge_check: zero })
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(lists + 1)
+    finishSecond(outcome === 'confirmed'
+      ? { outcome: 'confirmed', risk: true, upstream_charge_check: positive }
+      : { outcome: 'invalidated', risk: true, reason: 'conflict' })
+    await flushPromises()
+    // Old snapshot from the GET initiated by A, before B completed.
+    finishList(page([{ ...second }]))
+    await flushPromises()
+    expect(view.find(`[data-row-id="${refund.task_id}"]`).exists()).toBe(false)
+    expect(view.find(`[data-row-id="${second.task_id}"]`).exists()).toBe(true)
+    if (outcome === 'confirmed') {
+      expect(view.get('[data-testid="upstream-charge-quota"]').text()).toContain(positive.quota)
+    } else {
+      expect(view.find('[data-testid="upstream-charge-quota"]').exists()).toBe(false)
+      expect(view.text()).toContain('chargeInvalidated')
+      expect(view.text()).toContain('providerCostBadge')
+    }
+    expect(list).toHaveBeenCalledTimes(lists + 1)
+    expect(checkUpstreamCharge).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes after each different concurrent zero confirmation without discarding the later result', async () => {
+    const second = { ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }
+    list.mockImplementation(() => Promise.resolve(page([{ ...refund }, { ...second }])))
+    const view = render(); await flushPromises()
+    await view.get('input[type="checkbox"]').setValue(true); await flushPromises()
+    let finishFirst!: (value: ChargeCheckResult) => void
+    let finishSecond!: (value: ChargeCheckResult) => void
+    checkUpstreamCharge.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
+    checkUpstreamCharge.mockImplementationOnce(() => new Promise(resolve => { finishSecond = resolve }))
+    const buttons = view.findAll('[data-testid="check-upstream-charge"]')
+    await buttons[0].trigger('click'); await buttons[1].trigger('click')
+    const lists = list.mock.calls.length
+    list.mockResolvedValueOnce(page([{ ...second }]))
+    finishFirst({outcome: 'confirmed', risk: false, upstream_charge_check: zero})
+    await flushPromises()
+    expect(view.find(`[data-row-id="${refund.task_id}"]`).exists()).toBe(false)
+    expect(view.find(`[data-row-id="${second.task_id}"]`).exists()).toBe(true)
+    list.mockResolvedValueOnce(page([]))
+    finishSecond({outcome: 'confirmed', risk: false, upstream_charge_check: zero})
+    await flushPromises()
+    expect(view.find(`[data-row-id="${second.task_id}"]`).exists()).toBe(false)
+    expect(view.text()).toContain('chargeZeroRemoved')
+    expect(list).toHaveBeenCalledTimes(lists + 2)
+    expect(checkUpstreamCharge).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a check result after the page or filters have changed', async () => {
+    list.mockResolvedValueOnce(page([{ ...refund }]))
+    const view = render(); await flushPromises()
+    let finish!: (value: ChargeCheckResult) => void
+    checkUpstreamCharge.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await view.get('[data-testid="check-upstream-charge"]').trigger('click')
+    list.mockResolvedValueOnce(page([{ ...refund }]))
+    await view.get('select').setValue('failed'); await flushPromises()
+    finish({outcome: 'confirmed', risk: true, upstream_charge_check: positive})
+    await flushPromises()
+    expect(view.find('[data-testid="upstream-charge-quota"]').exists()).toBe(false)
+    expect(view.text()).toContain('providerCostBadge')
+    expect(view.get('[data-testid="check-upstream-charge"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('shows zero or unknown conversion without rounding and hides checks in simple mode', async () => {
+    const rows = [{ ...refund, risk: false, upstream_charge_check: zero },
+      { ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', upstream_charge_check: {checked_at: positive.checked_at, quota: '2'} },
+      { ...refund, task_id: 'video_cccccccccccccccccccccccccccccccc', upstream_charge_check: {...positive, quota: '1', amount: '0', below_display_precision: true} },
+      { ...refund, task_id: 'video_dddddddddddddddddddddddddddddddd', risk: false }]
+    list.mockResolvedValue(page(rows))
+    const view = render(); await flushPromises()
+    expect(view.findAll('[data-testid="check-upstream-charge"]')).toHaveLength(3)
+    expect(view.text()).toContain('chargeZero')
+    expect(view.text()).toContain('chargeConversionUnknown')
+    expect(view.text()).toContain('<0.00000001')
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+    view.unmount(); mode.simple = true
+    const simple = render(); await flushPromises()
+    expect(simple.find('[data-testid="check-upstream-charge"]').exists()).toBe(false)
+    expect(simple.find('[data-testid="upstream-charge-quota"]').exists()).toBe(false)
+    expect(simple.text()).not.toContain('checkedRiskFilter')
+  })
+
 })

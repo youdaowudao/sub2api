@@ -100,6 +100,7 @@ func RegisterAdminRoutes(
 		// 使用记录管理
 		registerUsageRoutes(admin, h)
 		admin.GET("/video-tasks", h.Admin.VideoTask.List)
+		admin.POST("/video-tasks/:task_id/check-upstream-charge", h.Admin.VideoTask.CheckUpstreamCharge)
 
 		// 用户属性管理
 		registerUserAttributeRoutes(admin, h)
@@ -160,6 +161,7 @@ func registerAuditLogRoutes(admin *gin.RouterGroup, h *handler.Handlers, _ middl
 	auditLogs := admin.Group("/audit-logs")
 	{
 		auditLogs.GET("", h.Admin.AuditLog.List)
+		auditLogs.GET("/ip-related-users", h.Admin.AuditLog.ListIPRelatedUsers)
 		auditLogs.GET("/:id", h.Admin.AuditLog.Get)
 		// 清空需现场 TOTP 校验（在 handler 内强制），不复用 step-up sudo 窗口
 		auditLogs.POST("/clear", h.Admin.AuditLog.Clear)
@@ -426,6 +428,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/:id/schedulable", h.Admin.Account.SetSchedulable)
 		accounts.POST("/:id/scheduling-timer", h.Admin.Account.StartScheduleTimer)
 		accounts.POST("/models/sync-upstream-preview", h.Admin.Account.SyncUpstreamModelsPreview)
+		accounts.POST("/video-pricing-preview", h.Admin.Account.PreviewVideoPricing)
 		accounts.GET("/:id/models", h.Admin.Account.GetAvailableModels)
 		accounts.POST("/:id/models/sync-upstream", h.Admin.Account.SyncUpstreamModels)
 		accounts.POST("/batch", h.Admin.Account.BatchCreate)

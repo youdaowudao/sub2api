@@ -85,6 +85,21 @@ func (b *requestBodyBuffer) release(ctx context.Context) {
 	releaseRequestBodyMemory(ctx, charged)
 }
 
+type videoRelayBodyLimitKey struct{}
+
+func WithVideoRelayBodyLimit(ctx context.Context, limit int64) context.Context {
+	return context.WithValue(ctx, videoRelayBodyLimitKey{}, limit)
+}
+func VideoRelayBodyLimit(ctx context.Context) int64 {
+	limit, _ := ctx.Value(videoRelayBodyLimitKey{}).(int64)
+	return limit
+}
+func VideoRelayBodySizeMessage(limit int64) string {
+	return fmt.Sprintf("The video request exceeds the size limit (%d bytes); use image links. 视频请求体超过大小限制（%d字节），请改用图片链接。本次未提交、未扣费。", limit, limit)
+}
+
+const VideoRelayBodyBusyMessage = "Video buffering capacity is temporarily busy; retry or use image links. 视频缓冲容量暂时繁忙，请稍后重试或改用图片链接。本次未提交、未扣费。"
+
 func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 	if req == nil || req.Body == nil {
 		return requestBodyBuffer{}, nil
@@ -93,6 +108,9 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, err
 	}
 	if preread, ok := req.Body.(*PrereadBody); ok {
+		if limit := VideoRelayBodyLimit(req.Context()); limit > 0 && int64(len(preread.Bytes())) > limit {
+			return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
+		}
 		return requestBodyBuffer{data: preread.Bytes()}, nil
 	}
 
@@ -119,6 +137,10 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 	}
 
 	enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
+	if limit := VideoRelayBodyLimit(req.Context()); limit > 0 && int64(len(raw.data)) > limit {
+		raw.release(req.Context())
+		return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
+	}
 	if enc == "" || enc == "identity" {
 		return raw, nil
 	}
@@ -264,13 +286,17 @@ func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw [
 	default:
 		return requestBodyBuffer{}, errors.New("unsupported Content-Encoding")
 	}
-	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, maxDecompressedBodySize+1), requestBodyReadInitCap, -1)
+	limit := int64(maxDecompressedBodySize)
+	if relay := VideoRelayBodyLimit(ctx); relay > 0 && relay < limit {
+		limit = relay
+	}
+	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, limit+1), requestBodyReadInitCap, -1)
 	if err != nil {
 		return requestBodyBuffer{}, err
 	}
-	if len(decoded.data) > maxDecompressedBodySize {
+	if int64(len(decoded.data)) > limit {
 		decoded.release(ctx)
-		return requestBodyBuffer{}, &http.MaxBytesError{Limit: maxDecompressedBodySize}
+		return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
 	}
 	return decoded, nil
 }

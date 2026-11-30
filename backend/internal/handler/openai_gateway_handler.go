@@ -382,7 +382,7 @@ func NewOpenAIGatewayHandler(
 		contentModerationService: contentModerationService,
 		opsService:               opsService,
 		concurrencyHelper:        NewConcurrencyHelper(concurrencyService, SSEPingFormatComment, pingInterval),
-		imageLimiter:             &imageConcurrencyLimiter{},
+		imageLimiter:             gatewayService.ImageGenerationLimiter(),
 		maxAccountSwitches:       maxAccountSwitches,
 		cfg:                      cfg,
 	}
@@ -4998,4 +4998,11 @@ func summarizeWSCloseErrorForLog(err error) (string, string) {
 		}
 	}
 	return closeStatus, closeReason
+}
+
+func (h *OpenAIGatewayHandler) RequestBodyMemoryBudget() *pkghttputil.BodyMemoryBudget {
+	if h == nil {
+		return nil
+	}
+	return h.gatewayService.RequestBodyMemoryBudget()
 }

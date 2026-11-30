@@ -109,11 +109,12 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 	verifyCode string,
 	invitationCode string,
 	signupSource string,
+	captcha ...OAuthRegistrationCaptcha,
 ) (*TokenPair, *User, error) {
 	if s == nil {
 		return nil, nil, ErrServiceUnavailable
 	}
-	if err := s.checkRegistrationAllowed(ctx, signupSource, true); err != nil {
+	if err := s.checkOAuthRegistrationAllowed(ctx, signupSource, true, oauthCaptchaInput(captcha)); err != nil {
 		return nil, nil, err
 	}
 
@@ -191,11 +192,12 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 	password string,
 	invitationCode string,
 	signupSource string,
+	captcha ...OAuthRegistrationCaptcha,
 ) (*TokenPair, *User, error) {
 	if s == nil {
 		return nil, nil, ErrServiceUnavailable
 	}
-	if err := s.checkRegistrationAllowed(ctx, signupSource, true); err != nil {
+	if err := s.checkOAuthRegistrationAllowed(ctx, signupSource, true, oauthCaptchaInput(captcha)); err != nil {
 		return nil, nil, err
 	}
 

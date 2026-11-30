@@ -321,7 +321,11 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		}
 	}
 	blockSettings := parseUserAccountBlockSettings(settings[SettingKeyUserAccountBlockSettings])
+	checkin := checkinConfigResultFromSettings(settings)
+	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
 	result := &SystemSettings{
+		Checkin:            &checkin,
+		CaptchaScenePolicy: policy, CaptchaScenePolicyInvalid: policyInvalid,
 		UserAccountBlockDurationHours:          &blockSettings.DurationHours,
 		RegistrationEnabled:                    settings[SettingKeyRegistrationEnabled] == "true",
 		EmailVerifyEnabled:                     emailVerifyEnabled,

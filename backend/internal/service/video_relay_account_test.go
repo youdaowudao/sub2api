@@ -42,7 +42,7 @@ func TestVideoRelayAccountRejectsInvalidVideoSettings(t *testing.T) {
 	for name, settings := range map[string]any{
 		"null":                 nil,
 		"no resolutions":       map[string]any{"resolutions": []string{}, "min_seconds": 5, "default_seconds": 5, "max_seconds": 30},
-		"unknown resolution":   map[string]any{"resolutions": []string{"4k"}, "min_seconds": 5, "default_seconds": 5, "max_seconds": 30},
+		"unknown resolution":   map[string]any{"resolutions": []string{"1440i"}, "min_seconds": 5, "default_seconds": 5, "max_seconds": 30},
 		"minimum above max":    map[string]any{"resolutions": []string{"480p"}, "min_seconds": 35, "default_seconds": 20, "max_seconds": 30},
 		"default out of range": map[string]any{"resolutions": []string{"480p"}, "min_seconds": 5, "default_seconds": 45, "max_seconds": 30},
 		"fractional seconds":   map[string]any{"resolutions": []string{"480p"}, "min_seconds": 5, "default_seconds": 5.5, "max_seconds": 30},

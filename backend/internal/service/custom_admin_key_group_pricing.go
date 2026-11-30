@@ -92,6 +92,25 @@ func scopedPriceKeys(platform string, t scopedPriceTarget) ([]scopedPriceKey, er
 	return keys, nil
 }
 
+// The restricted price contract is frozen to the 22 fields of the original
+// price card. Full-admin additions must not become writable or readable here
+// merely because ChannelModelPricing can now decode them.
+func scopedPriceCardFieldsAllowed(obj map[string]json.RawMessage) bool {
+	for key := range obj {
+		switch key {
+		case "id", "channel_id", "platform", "models", "billing_mode",
+			"input_price", "output_price", "cache_write_price", "cache_write_1h_price",
+			"cache_write_12h_price", "cache_read_price", "fast_multiplier",
+			"flex_multiplier", "ultrafast_multiplier", "reasoning_effort_multipliers",
+			"image_input_price", "image_output_price", "per_request_price",
+			"intervals", "time_pricing", "created_at", "updated_at":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Decode the stored entries strictly, but retain their raw JSON when untouched.
 func decodeScopedPriceCards(raw json.RawMessage, platform string) ([]json.RawMessage, []ChannelModelPricing, error) {
 	if len(raw) == 0 || string(raw) == "null" {
@@ -104,6 +123,10 @@ func decodeScopedPriceCards(raw json.RawMessage, platform string) ([]json.RawMes
 	cards := make([]ChannelModelPricing, len(entries))
 	seen := map[scopedPriceKey]bool{}
 	for i, entry := range entries {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(entry, &obj) != nil || !scopedPriceCardFieldsAllowed(obj) {
+			return nil, nil, ErrScopedGroupPricingStored
+		}
 		if adminaccess.DecodeStrictJSON(entry, &cards[i]) != nil || !cards[i].BillingMode.IsValid() {
 			return nil, nil, ErrScopedGroupPricingStored
 		}
@@ -129,6 +152,17 @@ func scopedPriceCardPatch(raw, patch json.RawMessage, platform string) (json.Raw
 	if err != nil {
 		return nil, err
 	}
+	var original struct {
+		Upsert []map[string]json.RawMessage `json:"upsert"`
+	}
+	if json.Unmarshal(patch, &original) != nil {
+		return nil, errScopedGroupPricingStructure
+	}
+	for _, obj := range original.Upsert {
+		if !scopedPriceCardFieldsAllowed(obj) {
+			return nil, errScopedGroupPricingStructure
+		}
+	}
 	var input struct {
 		Upsert []ChannelModelPricing `json:"upsert"`
 		Remove []scopedPriceTarget   `json:"remove"`
@@ -137,12 +171,6 @@ func scopedPriceCardPatch(raw, patch json.RawMessage, platform string) (json.Raw
 		return nil, errScopedGroupPricingStructure
 	}
 	if len(input.Upsert)+len(input.Remove) == 0 {
-		return nil, ErrScopedGroupPricingInvalid
-	}
-	var original struct {
-		Upsert []map[string]json.RawMessage `json:"upsert"`
-	}
-	if json.Unmarshal(patch, &original) != nil {
 		return nil, ErrScopedGroupPricingInvalid
 	}
 	for _, obj := range original.Upsert {

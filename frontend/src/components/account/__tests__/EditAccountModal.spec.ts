@@ -24,6 +24,7 @@ vi.mock('@/stores/app', () => ({
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
+    isAdmin: true,
     get isSimpleMode() {
       return authIsSimpleMode.value
     }
@@ -48,7 +49,8 @@ vi.mock('@/api/admin', () => ({
 }))
 
 vi.mock('@/api/admin/accounts', () => ({
-  getAntigravityDefaultModelMapping: vi.fn()
+  getAntigravityDefaultModelMapping: vi.fn(),
+  previewVideoPricing: vi.fn()
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -62,6 +64,8 @@ vi.mock('vue-i18n', async () => {
 })
 
 import EditAccountModal from '../EditAccountModal.vue'
+import OpenAIVideoSettingsField from '../OpenAIVideoSettingsField.vue'
+import { previewVideoPricing } from '@/api/admin/accounts'
 
 const BaseDialogStub = defineComponent({
   name: 'BaseDialog',
@@ -951,6 +955,63 @@ describe('EditAccountModal', () => {
       'gpt-5.2-2025-12-11': 'gpt-5.2-2025-12-11',
       'gpt-latest': 'gpt-5.2'
     })
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.model_mapping_order).toEqual(['gpt-5.2-2025-12-11', 'gpt-latest'])
+  })
+
+  it('reopens and saves both model mapping sections in their own order, retaining compact mappings', async () => {
+    let account = buildAccount()
+    account.credentials = {
+      ...account.credentials,
+      model_mapping: { a: 'a', b: 'target-b', y: 'target-y', z: 'z' },
+      model_mapping_order: ['z', 'a', 'y', 'b'],
+      compact_model_mapping: { a: 'compact-a', z: 'compact-z' },
+      compact_model_mapping_order: ['z', 'a'],
+    }
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+    for (let i = 0; i < 3; i++) {
+      const wrapper = mountModal(account)
+      expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe(i === 0 ? 'z,a' : 'zz,a')
+      expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('modelMappings')).toEqual([
+        { from: 'y', to: 'target-y' }, { from: 'b', to: 'target-b' },
+      ])
+      expect(wrapper.findAll<HTMLInputElement>('input[placeholder="admin.accounts.fromModel"]').map(input => input.element.value)).toEqual(['z', 'a'])
+      if (i === 0) await wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', ['zz', 'a'])
+      if (i < 2) {
+        await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+        await flushPromises()
+        const credentials = updateAccountMock.mock.lastCall![1].credentials
+        expect(credentials.model_mapping_order).toEqual(['zz', 'a', 'y', 'b'])
+        expect(credentials.model_mapping).toEqual({ zz: 'zz', a: 'a', y: 'target-y', b: 'target-b' })
+        expect(credentials.compact_model_mapping_order).toEqual(['z', 'a'])
+        expect(credentials.compact_model_mapping).toEqual({ a: 'compact-a', z: 'compact-z' })
+        account = { ...account, credentials }
+      }
+      wrapper.unmount()
+    }
+  })
+
+  it('clears edited mapping and compact rows with explicit empty maps and orders', async () => {
+    const account = buildAccount()
+    account.credentials = {
+      ...account.credentials,
+      model_mapping: { z: 'z' }, model_mapping_order: ['z'],
+      compact_model_mapping: { a: 'compact-a' }, compact_model_mapping_order: ['a'],
+    }
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
+    const compact = wrapper.get('input[placeholder="admin.accounts.fromModel"]')
+    await compact.element.parentElement!.querySelector('button')!.click()
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const credentials = updateAccountMock.mock.lastCall![1].credentials
+    expect(credentials).toMatchObject({
+      model_mapping: {}, model_mapping_order: [],
+      compact_model_mapping: {}, compact_model_mapping_order: [],
+    })
+    wrapper.unmount()
   })
 
   it('submits OpenAI compact mode and compact-only model mapping', async () => {
@@ -978,6 +1039,7 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.compact_model_mapping).toEqual({
       'gpt-5.4': 'gpt-5.4-openai-compact'
     })
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.compact_model_mapping_order).toEqual(['gpt-5.4'])
   })
 
   it('loads and submits the per-account OpenAI long-context billing toggle', async () => {
@@ -1311,9 +1373,11 @@ describe('EditAccountModal', () => {
       model_mapping: {
         'gpt-5.3-codex-spark': 'gpt-5.3-codex-spark'
       },
+      model_mapping_order: ['gpt-5.3-codex-spark'],
       compact_model_mapping: {
         'gpt-5.3-codex-spark': 'gpt-5.3-codex-spark-compact'
-      }
+      },
+      compact_model_mapping_order: ['gpt-5.3-codex-spark']
     })
   })
 
@@ -1569,6 +1633,143 @@ describe('EditAccountModal', () => {
 	  expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.auto_pause_5h_disabled).toBe(true)
 	  expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.auto_pause_7d_disabled).toBeUndefined()
 	})
+
+  it('keeps the current bound video quote and picks up a newly selected group after quotes arrive', async () => {
+    authIsSimpleMode.value = false
+    const account = buildAccount()
+    account.credentials.openai_capabilities = ['videos']
+    account.credentials.openai_videos = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10, model_overrides: { 'fixture-base': {} } }
+    account.group_ids = [7]
+    const quote = { id: 7, name: 'bound', platform: 'openai', rate_multiplier: 2,
+      video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [], channel: null }
+    const nextQuote = { ...quote, id: 8, name: 'next', rate_multiplier: 3 }
+    account.video_pricing_comparison = [quote]
+    const wrapper = mountModal(account)
+    const options = [{ id: 7, name: 'bound', platform: 'openai' }, { id: 8, name: 'next', platform: 'openai' }]
+    await wrapper.setProps({ groups: options as any })
+    const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
+    expect(field().props('quoteGroups')).toEqual([quote])
+    expect(field().props('bulkEnabled')).toBe(true)
+    expect(field().props('pricingBaseUrl')).toBe(account.credentials.base_url)
+    expect(field().props('pricingProxyId')).toBe(account.proxy_id)
+    await wrapper.get('[data-testid="account-base-url"]').setValue('')
+    expect(field().props('pricingBaseUrl')).toBe('')
+    await wrapper.get('input[data-testid="video-relay-select-model"][value="fixture-base"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-open-cost"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-cost-factor"]').setValue('1')
+    expect(wrapper.get('[data-testid="video-relay-cost-preview"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
+    expect(previewVideoPricing).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="video-relay-cost-cancel"]').trigger('click')
+    await wrapper.get('[data-testid="account-base-url"]').setValue(account.credentials.base_url)
+    await wrapper.setProps({ groups: [
+      { ...options[0], video_pricing_comparison: { ...quote, rate_multiplier: 1 } },
+      { ...options[1], video_pricing_comparison: nextQuote },
+    ] as any })
+    expect(field().props('quoteGroups')).toEqual([quote])
+    wrapper.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [7, 8])
+    await flushPromises()
+    expect(field().props('quoteGroups')).toEqual([quote, nextQuote])
+    wrapper.unmount()
+  })
+
+  it('applies selected bulk specs and cost preview through the existing actual edit save', async () => {
+    authIsSimpleMode.value = false
+    const account = buildAccount()
+    const old = { resolution: '720p', min_seconds: 5, max_seconds: 10, unit: 'per_item', price: 0.6, has_reference_video: false }
+    account.credentials.model_mapping = { 'public-a': 'base-a', 'public-b': 'base-b' }
+    account.credentials.openai_capabilities = ['videos']
+    account.credentials.openai_videos = {
+      resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10], status_identity: 'path_bound',
+      model_overrides: { 'base-a': { cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' } }
+    }
+    const candidate = { ...old, price: 1.6 }
+    const spec = { resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10] }
+    vi.mocked(previewVideoPricing).mockReset().mockResolvedValue({
+      upstream_groups: ['default'], upstream_group: 'default', group_ratio: '1', conversion_factor: '2', fetched_at: '2026-11-29T12:00:00Z',
+      rows: [{ model: 'base-b', spec, old_cost_rules: [], cost_inherited: true, segments: [], cost_rules: [candidate] }]
+    })
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="video-relay-select-all"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-open-bulk"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-mode-paste"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-paste"]').setValue(JSON.stringify([{ model: 'base-a', min_seconds: 4 }, { model: 'base-b', min_seconds: 4 }]))
+    await wrapper.get('[data-testid="video-relay-bulk-preview"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-apply"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-open-cost"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-cost-factor"]').setValue('2')
+    await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="video-relay-cost-candidate"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-cost-apply"]').trigger('click')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="video-relay-cost-import"]').exists()).toBe(false)
+    const form = wrapper.get<HTMLFormElement>('form#edit-account-form')
+    const invalid = Array.from(form.element.elements).filter((field): field is HTMLInputElement => field instanceof HTMLInputElement && field.willValidate && !field.validity.valid).map(field => ({ type: field.type, label: field.closest('label')?.textContent?.trim(), reason: field.validationMessage }))
+    expect(form.element.checkValidity(), JSON.stringify(invalid)).toBe(true)
+    await form.trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const credentials = updateAccountMock.mock.calls[0][1].credentials
+    expect(credentials.model_mapping).toEqual(account.credentials.model_mapping)
+    expect(credentials.openai_videos.status_identity).toBe('path_bound')
+    expect(credentials.openai_videos.model_overrides).toEqual({
+      'base-a': { min_seconds: 4, cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' },
+      'base-b': { min_seconds: 4, cost_rules: [candidate] }
+    })
+    expect(previewVideoPricing).toHaveBeenCalledTimes(1)
+    vi.mocked(previewVideoPricing).mockReset()
+    wrapper.unmount()
+  })
+
+  it('loads, saves and reopens the account query protocol, returning to the default without discarding other settings', async () => {
+    authIsSimpleMode.value = false
+    const account = buildAccount()
+    const spec = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10, timing_note: 'sample' }
+    account.credentials.openai_capabilities = ['videos']
+    account.credentials.openai_videos = { ...spec, status_identity: 'path_bound' }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="video-status-identity"]').element.value).toBe('path_bound')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const saved = updateAccountMock.mock.calls[0][1].credentials.openai_videos
+    expect(saved).toEqual(account.credentials.openai_videos)
+    wrapper.unmount()
+    const reopened = mountModal({ ...account, credentials: { ...account.credentials, openai_videos: saved } })
+    const select = reopened.get<HTMLSelectElement>('[data-testid="video-status-identity"]')
+    expect(select.element.value).toBe('path_bound')
+    await select.setValue('strict')
+    await reopened.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(2)
+    expect(updateAccountMock.mock.calls[1][1].credentials.openai_videos).toEqual(spec)
+    expect(account.credentials.openai_videos.status_identity).toBe('path_bound')
+    reopened.unmount()
+  })
+
+  it.each([true, false])('does not expose or send advanced settings in simple mode with video enabled=%s', async enabled => {
+    const account = buildAccount()
+    const legacy = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10 }
+    account.credentials.openai_capabilities = ['videos']
+    account.credentials.openai_videos = { ...legacy, status_identity: 'path_bound', allowed_seconds: [5, 10] }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
+    if (!enabled) await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0][1].credentials.openai_videos).toEqual(legacy)
+    // The detached simple-mode form does not erase existing account data.
+    expect(account.credentials.openai_videos).toEqual({ ...legacy, status_identity: 'path_bound', allowed_seconds: [5, 10] })
+    wrapper.unmount()
+  })
 
   it('turns off video submissions while keeping dedicated settings for the account', async () => {
     const account = buildAccount()
@@ -1970,6 +2171,32 @@ describe('EditAccountModal', () => {
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves the single Antigravity section order including self mappings', async () => {
+    let account = buildAntigravityAccount()
+    account.credentials = {
+      ...account.credentials,
+      model_mapping: { a: 'target-a', z: 'z', m: 'target-m' },
+      model_mapping_order: ['z', 'm', 'a'],
+    }
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+    for (let i = 0; i < 3; i++) {
+      const wrapper = mountModal(account)
+      const from = wrapper.findAll<HTMLInputElement>('input[placeholder="admin.accounts.requestModel"]')
+      const to = wrapper.findAll<HTMLInputElement>('input[placeholder="admin.accounts.actualModel"]')
+      expect(from.map(input => input.element.value)).toEqual(['z', 'm', 'a'])
+      expect(to.map(input => input.element.value)).toEqual(['z', 'target-m', 'target-a'])
+      if (i < 2) {
+        await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+        await flushPromises()
+        const credentials = updateAccountMock.mock.lastCall![1].credentials
+        expect(credentials.model_mapping_order).toEqual(['z', 'm', 'a'])
+        account = { ...account, credentials }
+      }
+      wrapper.unmount()
+    }
   })
 
   it('loads and submits Antigravity configured project fallback', async () => {

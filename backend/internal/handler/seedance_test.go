@@ -32,6 +32,8 @@ func TestSeedanceHandlerLifecycleAndOwnership(t *testing.T) {
 		c, w := grokMediaSlotContext(context.Background(), method == http.MethodPost)
 		key, _ := middleware.GetAPIKeyFromContext(c)
 		key.Group.Platform = service.PlatformOpenAI
+		// Seedance has its own billing path, even when a group video card would reject this tier.
+		key.Group.ModelPricing = []service.ChannelModelPricing{{Models: []string{"doubao-seedance"}, BillingMode: service.BillingModeVideo}}
 		body := ""
 		if method == http.MethodPost {
 			body = `{"model":"doubao-seedance","content":[{"type":"text","text":"waves"}]}`

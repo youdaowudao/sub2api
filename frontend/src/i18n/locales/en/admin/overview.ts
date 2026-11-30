@@ -126,17 +126,22 @@ export default {
         saved: 'S3 configuration saved'
       },
       imageStorage: {
-        title: 'Async image object storage',
-        description: 'Enables the asynchronous image endpoints and offloads generated images to object storage, keeping only short links in Redis. Shares the S3 client with backups and takes effect on save — no restart needed.',
+        title: 'Image and video object storage',
+        description: 'Enabling images makes asynchronous image endpoints available and saves results to object storage, keeping only short links in Redis. Images and videos can be enabled independently.',
         enabled: 'Enable async image tasks',
+        videoEnabled: 'Retain completed videos for 7 days',
+        videoDescription: 'Videos are downloaded only through this site. Before enabling, ensure the video prefix is private, unversioned and has no retention lock. Disabling stops new storage uploads; existing videos will still be cleaned up at expiry.',
+        videoRequirements: 'Block public reads and listing of the video prefix, and ensure storage credentials allow uploads, reads, verification and deletion. Set an expiration lifecycle safeguard only for the video prefix (for example, 8 days after object creation), without affecting images or backups. The connection test cannot verify these conditions.',
+        videoReloadNotice: 'In a multi-instance deployment, saving takes immediate effect only on this instance. Reload all instances after changing switches, the storage target or backup credentials. Uncleaned videos still require access to the original target; do not simply change the storage account or bucket.',
+        videoPublicWarning: 'An image public URL is configured. Before enabling videos, confirm that the video prefix is not directly accessible through it or any other public address.',
         reuseBackupS3: 'Reuse the backup S3 configuration above (different bucket/prefix only)',
         bucket: 'Bucket',
         bucketInherited: 'Leave empty to use the backup bucket',
         prefix: 'Key prefix',
-        publicBaseUrl: 'Public base URL',
+        publicBaseUrl: 'Public base URL (images only)',
         publicBaseUrlPlaceholder: 'Leave empty to return presigned links',
-        presignExpiryHours: 'Presigned link TTL (hours)',
-        saved: 'Async image object storage saved'
+        presignExpiryHours: 'Presigned link TTL (hours, images only)',
+        saved: 'Image and video object storage saved'
       },
       schedule: {
         title: 'Scheduled Backup',

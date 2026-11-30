@@ -1193,14 +1193,22 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			continue
 		}
 
-		result, attempted, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, candidate.account.Concurrency, budget)
+		bindOnly := videoRelayBindOnly(ctx, req.RequiredCapability) && req.SessionHash == "" && req.PreviousResponseID == ""
+		var result *AcquireResult
+		var attempted bool
+		var acquireErr error
+		if bindOnly {
+			attempted = s.service.concurrencyService == nil || candidate.account.Concurrency <= 0 || budget.recordAcquire(candidate.account.ID)
+		} else {
+			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, candidate.account.Concurrency, budget)
+		}
 		if !attempted {
 			break
 		}
 		if acquireErr != nil {
 			return nil, compactBlocked, acquireErr
 		}
-		if result == nil || !result.Acquired {
+		if !bindOnly && (result == nil || !result.Acquired) {
 			continue
 		}
 
@@ -1224,6 +1232,9 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			continue
 		}
 
+		if bindOnly {
+			return &AccountSelectionResult{Account: fresh, videoRelayBound: true}, compactBlocked, nil
+		}
 		if fresh.Concurrency != candidate.account.Concurrency {
 			release(result)
 			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, fresh.Concurrency, budget)
@@ -1447,6 +1458,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			}
 		}
 		if !account.IsSchedulable() {
+			if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+				videoRelayRecordUnavailableCandidate(ctx, account, req.RequiredCapability, req.RequestedModel)
+			}
 			filterStats.exclude("not_schedulable")
 			continue
 		}
@@ -1455,6 +1469,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			continue
 		}
 		if s.service.isOpenAIAccountRequestRuntimeBlocked(account, req.RequestedModel) {
+			if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+				videoRelayRecordUnavailableCandidate(ctx, account, req.RequiredCapability, req.RequestedModel)
+			}
 			filterStats.exclude("runtime_blocked")
 			continue
 		}
@@ -1467,6 +1484,11 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			continue
 		}
 		if compatible, reason := s.isAccountRequestCompatibleReason(ctx, account, req); !compatible {
+			if reason != "video_price_missing" && reason != "video_specs_mismatch" && reason != "video_reference_mismatch" {
+				if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+					videoRelayRecordUnavailableCandidate(ctx, account, req.RequiredCapability, req.RequestedModel)
+				}
+			}
 			filterStats.exclude(reason)
 			continue
 		}
@@ -1720,6 +1742,9 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 				compactBlocked = true
 				continue
 			}
+			if videoRelayBindOnly(ctx, req.RequiredCapability) && req.SessionHash == "" && req.PreviousResponseID == "" {
+				return &AccountSelectionResult{Account: fresh, videoRelayBound: true}, candidateCount, topK, loadSkew, nil
+			}
 			return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 				Account: fresh,
 				WaitPlan: &AccountWaitPlan{
@@ -1770,9 +1795,16 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatible(ctx context.C
 // request, and when it cannot, names the veto point. The reason feeds
 // openAISelectionFilterStats so that "no available accounts" errors state why
 // each candidate was dropped instead of failing silently (#4599).
-func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx context.Context, account *Account, req OpenAIAccountScheduleRequest) (bool, string) {
+func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx context.Context, account *Account, req OpenAIAccountScheduleRequest) (compatible bool, reason string) {
 	if account == nil {
 		return false, "account_nil"
+	}
+	if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+		defer func() {
+			if !compatible && reason != "video_price_missing" && reason != "video_reference_mismatch" {
+				videoRelayForgetCandidate(ctx, account.ID, false)
+			}
+		}()
 	}
 	if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount {
 		if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !explicitModelMappingClaims(*account, publicModel) {
@@ -1821,8 +1853,10 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if !accountSupportsOpenAICapabilities(account, req.RequiredCapability, req.RequiredImageCapability) {
 		return false, "capability_mismatch"
 	}
-	if req.RequiredCapability == OpenAIEndpointCapabilityVideos && videoRelaySpecsMismatch(ctx, account) {
-		return false, "video_specs_mismatch"
+	if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
+		if reason := videoRelayCandidateRejection(ctx, account); reason != "" {
+			return false, reason
+		}
 	}
 	if vetoed, reason := openAIImageSizeVetoReason(ctx, account); vetoed {
 		return false, reason
@@ -2372,7 +2406,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	decision := OpenAIAccountScheduleDecision{}
 	preserveStickyBinding := preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
 	guardianParentAccountID := int64(0)
-	if strings.TrimSpace(previousResponseID) == "" {
+	if strings.TrimSpace(previousResponseID) == "" && !videoRelayBindOnly(ctx, requiredCapability) {
 		guardianParentAccountID = s.resolveOpenAIGuardianParentAccountID(ctx, groupID)
 	}
 	scheduler := s.getOpenAIAccountScheduler(ctx)

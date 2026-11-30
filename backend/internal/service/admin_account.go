@@ -228,6 +228,7 @@ func (s *adminServiceImpl) findDuplicateByOperationID(ctx context.Context, opera
 // It is used when the idempotency coordinator cannot confirm whether response persistence
 // succeeded, and deliberately never repeats the create side effect.
 func (s *adminServiceImpl) RecoverDuplicateAccount(ctx context.Context, id int64, actorScope, operationKey string) (*Account, error) {
+	ctx = WithoutVideoRelayComparison(ctx)
 	return s.findDuplicateByOperationID(ctx, duplicateAccountOperationID(id, actorScope, operationKey))
 }
 
@@ -250,6 +251,9 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		return nil, err
 	}
 	if existing != nil {
+		if state := VideoRelayComparisonFromContext(ctx); state != nil {
+			state.Recovered = true
+		}
 		return existing, nil
 	}
 
@@ -348,6 +352,9 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	}
 	duplicate.AccountGroups = groups
 	duplicate.GroupIDs = groupIDs
+	if state := VideoRelayComparisonFromContext(ctx); state != nil {
+		state.RecordAccount(duplicate)
+	}
 	return duplicate, nil
 }
 
@@ -495,6 +502,9 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 }
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
+	if input.OrdinaryVideoForm && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && HasVideoRelayAdminExtensions(input.Credentials) {
+		return nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "advanced video settings require standard mode")
+	}
 	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
 	if err != nil {
 		return nil, err
@@ -592,6 +602,11 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		}
 	})
 
+	if state := VideoRelayComparisonFromContext(ctx); state != nil {
+		copy := *account
+		copy.GroupIDs = append([]int64(nil), groupIDs...)
+		state.RecordAccount(&copy)
+	}
 	return account, nil
 }
 
@@ -599,6 +614,11 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	account, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	state := VideoRelayComparisonFromContext(ctx)
+	previousVideoQuote := ""
+	if state != nil {
+		previousVideoQuote = videoRelayAccountQuoteSignature(account)
 	}
 	if account.Platform == PlatformTypeSafe && input.Type != "" && input.Type != AccountTypeAPIKey {
 		return nil, errors.New("typesafe accounts only support apikey credentials")
@@ -656,6 +676,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	wasOveragesEnabled := account.IsOveragesEnabled()
+	previousVideoSettings := account.Credentials[OpenAIVideoRelayCredentialsKey]
+	hadVideoExtensions := HasVideoRelayAdminExtensions(account.Credentials)
+	previousVideoType := account.Type
 
 	if input.Name != "" {
 		account.Name = input.Name
@@ -672,6 +695,12 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		// 敏感子键采用"incoming 没提供就保留"的合并语义：前端响应已脱敏，
 		// 全对象 PUT 编辑时不会再带回 token，避免覆盖时清空已有凭证。
 		previous := account.Credentials
+		if input.OrdinaryVideoForm && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			if HasVideoRelayAdminExtensions(input.Credentials) {
+				return nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "advanced video settings require standard mode")
+			}
+			PreserveVideoRelayExtensions(input.Credentials, previous)
+		}
 		account.Credentials = MergePreservingSensitiveCreds(previous, input.Credentials)
 		if settings, present := previous[OpenAIVideoRelayCredentialsKey]; present {
 			if _, provided := input.Credentials[OpenAIVideoRelayCredentialsKey]; !provided {
@@ -688,7 +717,14 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		// Strip SSO/password residue that must never sit next to OAuth tokens.
 		account.Credentials = SanitizeStoredCredentials(account.Platform, account.Credentials)
 	}
-	if err := NormalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials); err != nil {
+	// Unchanged optional extensions are not a validation target of unrelated
+	// writes. Still enforce the original enabled-account identity invariant.
+	if hadVideoExtensions && previousVideoType == account.Type && reflect.DeepEqual(previousVideoSettings, account.Credentials[OpenAIVideoRelayCredentialsKey]) {
+		configured, _ := account.openAIEndpointCapabilitySet()
+		if configured[string(OpenAIEndpointCapabilityVideos)] && (account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey || strings.TrimSpace(account.GetCredential("base_url")) == "") {
+			return nil, infraerrors.BadRequest("INVALID_OPENAI_VIDEO_ACCOUNT", "Enable video only for an OpenAI API Key account with a base URL.")
+		}
+	} else if err := NormalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials); err != nil {
 		return nil, err
 	}
 	// 放在 credentials 分支之外：只改账号类型（不带 credentials）的更新同样要拦，
@@ -977,6 +1013,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err != nil {
 		return nil, err
 	}
+	if state != nil && previousVideoQuote != videoRelayAccountQuoteSignature(updated) {
+		state.RecordAccount(updated)
+	}
 	return updated, nil
 }
 
@@ -1012,6 +1051,7 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 // BulkUpdateAccounts updates multiple accounts in one request.
 // It merges credentials/extra keys instead of overwriting the whole object.
 func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUpdateAccountsInput) (*BulkUpdateAccountsResult, error) {
+	state := VideoRelayComparisonFromContext(ctx)
 	if _, provided := input.Credentials[OpenAIVideoRelayCredentialsKey]; provided {
 		return nil, infraerrors.BadRequest("BULK_OPENAI_VIDEO_SETTINGS_UNSUPPORTED", "请在单个账号的编辑页面修改视频设置")
 	}
@@ -1073,6 +1113,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	for _, account := range cachedTargets {
 		if account != nil {
 			targetsByID[account.ID] = account
+			if state != nil {
+				state.Accounts[account.ID] = VideoRelayQuoteFromAccount(account)
+			}
 		}
 	}
 	if openAISettings.any() {
@@ -1270,6 +1313,63 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			}
 		}
 
+		if state != nil {
+			before := targetsByID[accountID]
+			if before == nil {
+				if q, ok := state.Accounts[accountID]; ok {
+					before = q.account()
+					before.GroupIDs = q.GroupIDs
+				}
+			}
+			if before != nil {
+				original := *before
+				if prev, known := state.PreviousBindings[accountID]; known {
+					original.GroupIDs = prev
+				}
+				next := original
+				next.Credentials = maps.Clone(original.Credentials)
+				if next.Credentials == nil {
+					next.Credentials = map[string]any{}
+				}
+				for k, v := range input.Credentials {
+					next.Credentials[k] = v
+				}
+				if VideoRelayAdmissionExtraProvided(repoUpdates.Extra) {
+					next.Extra = maps.Clone(original.Extra)
+					if next.Extra == nil {
+						next.Extra = make(map[string]any)
+					}
+					// BulkUpdate uses the existing top-level JSONB merge.
+					for _, key := range videoRelayAdmissionExtraKeys {
+						if value, provided := repoUpdates.Extra[key]; provided {
+							next.Extra[key] = value
+						}
+					}
+				}
+				if input.GroupIDs != nil {
+					next.GroupIDs = append([]int64(nil), (*input.GroupIDs)...)
+				}
+				if input.Name != "" {
+					next.Name = input.Name
+				}
+				if videoRelayAccountQuoteSignature(&original) != videoRelayAccountQuoteSignature(&next) {
+					state.RecordAccount(&next)
+				}
+			} else {
+				// Reuse the original BindGroups membership read; an observed
+				// no-op needs no fallback. If an explicit admission switch was
+				// saved without a preloaded account, compare its final observed
+				// configuration using the same one collection fallback.
+				changed := VideoRelayAdmissionExtraProvided(repoUpdates.Extra)
+				if input.GroupIDs != nil {
+					previous, known := state.PreviousBindings[accountID]
+					changed = changed || !known || !videoRelayEqualBindings(previous, *input.GroupIDs)
+				}
+				if changed {
+					state.TargetIDs = append(state.TargetIDs, accountID)
+				}
+			}
+		}
 		entry.Success = true
 		result.Success++
 		result.SuccessIDs = append(result.SuccessIDs, accountID)
@@ -1345,6 +1445,9 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 		}
 		for _, account := range accounts {
 			accountIDs = append(accountIDs, account.ID)
+			if state := VideoRelayComparisonFromContext(ctx); state != nil {
+				state.Accounts[account.ID] = VideoRelayQuoteFromAccount(&account)
+			}
 		}
 		if int64(len(accountIDs)) >= total || len(accounts) == 0 {
 			return accountIDs, nil

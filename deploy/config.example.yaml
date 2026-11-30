@@ -1342,6 +1342,8 @@ update:
 # service.ImageStorage 接口（Save(ctx, key, contentType, data) -> url）即可。
 image_storage:
   enabled: false
+  # 视频成片独立开关。启用前确保视频前缀私有、非版本化、无保留锁，并配置仅该前缀的生命周期兜底。
+  video_storage_enabled: false
   # S3 兼容端点。AWS 官方可留空；R2 形如 https://<account_id>.r2.cloudflarestorage.com
   endpoint: ""
   # 区域。Cloudflare R2 用 "auto"

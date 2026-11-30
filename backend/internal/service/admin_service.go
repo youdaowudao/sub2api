@@ -289,6 +289,7 @@ type CreateGroupInput struct {
 	FallbackGroupIDOnInvalidRequest *int64
 	// 模型路由配置（仅 anthropic 平台使用）
 	ModelRouting        map[string][]int64
+	ModelRoutingOrder   []string
 	ModelRoutingEnabled bool // 是否启用模型路由
 	MCPXMLInject        *bool
 	// 支持的模型系列（仅 antigravity 平台使用）
@@ -375,6 +376,7 @@ type UpdateGroupInput struct {
 	FallbackGroupIDOnInvalidRequest *int64
 	// 模型路由配置（仅 anthropic 平台使用）
 	ModelRouting        map[string][]int64
+	ModelRoutingOrder   []string
 	ModelRoutingEnabled *bool // 是否启用模型路由
 	MCPXMLInject        *bool
 	// 支持的模型系列（仅 antigravity 平台使用）
@@ -409,6 +411,8 @@ type UpdateGroupInput struct {
 }
 
 type CreateAccountInput struct {
+	OrdinaryVideoForm bool // Set only by the ordinary admin account form.
+
 	ProxyMode          string // 受限写入在验权后选择代理。
 	Name               string
 	Notes              *string
@@ -443,6 +447,8 @@ type ShadowOptions struct {
 }
 
 type UpdateAccountInput struct {
+	OrdinaryVideoForm bool
+
 	ProxyMode             string // 受限写入在验权后选择代理。
 	Name                  string
 	Notes                 *string

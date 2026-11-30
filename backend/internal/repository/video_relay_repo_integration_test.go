@@ -80,6 +80,12 @@ func assertVideoRelayFunds(t *testing.T, db *sql.DB, task service.VideoRelayTask
 	}
 }
 
+func ageVideoRelaySend(t *testing.T, db *sql.DB, taskID string) {
+	t.Helper()
+	_, err := db.ExecContext(context.Background(), "UPDATE video_relay_tasks SET sent_at=clock_timestamp()-interval '4 minutes' WHERE task_id=$1", taskID)
+	require.NoError(t, err)
+}
+
 func TestVideoRelayRepoConcurrentReserveAndInsertRollback(t *testing.T) {
 	ctx := context.Background()
 	task := newVideoRelayTask(t, 5, 5)
@@ -163,6 +169,10 @@ func TestVideoRelayRepoSendAndLookupAreExclusiveAcrossConnections(t *testing.T) 
 	sent, err := repo2.RecordSubmission(ctx, success.sent, "reply-r1", "")
 	require.NoError(t, err)
 	require.Equal(t, "reply-r1", sent.UpstreamRequestID)
+	_, early, err := repo1.ClaimLookup(ctx, sent.TaskID)
+	require.NoError(t, err)
+	require.False(t, early, "the common send grace protects the in-flight POST")
+	ageVideoRelaySend(t, db2, sent.TaskID)
 	ticket, claimed, err := repo1.ClaimLookup(ctx, sent.TaskID)
 	require.NoError(t, err)
 	require.True(t, claimed)
@@ -250,6 +260,9 @@ func TestVideoRelayRepoRejectedSubmissionDoesNotClaimLateCharge(t *testing.T) {
 	require.NoError(t, repo2.Reserve(ctx, &next))
 	nextSent, err := repo2.AcquireSend(ctx, &next)
 	require.NoError(t, err)
+	ageVideoRelaySend(t, db2, next.TaskID)
+	nextSent, err = repo2.Get(ctx, next.TaskID, next.UserID, next.APIKeyID)
+	require.NoError(t, err)
 	ticket, claimed, err = repo2.ClaimLookup(ctx, next.TaskID)
 	require.NoError(t, err)
 	require.True(t, claimed)
@@ -330,6 +343,7 @@ func TestVideoRelayRepoExactLookupRefusesAnotherRequest(t *testing.T) {
 	require.NoError(t, err)
 	_, err = repo.RecordSubmission(ctx, sent, "audit-exact-request", "")
 	require.NoError(t, err)
+	ageVideoRelaySend(t, integrationDB, task.TaskID)
 	ticket, claimed, err := repo.ClaimLookup(ctx, task.TaskID)
 	require.NoError(t, err)
 	require.True(t, claimed)
@@ -359,6 +373,9 @@ func TestVideoRelayRepoRejectionAndConfirmedChargeAreExclusive(t *testing.T) {
 	sent, err := rejecting.AcquireSend(ctx, &task)
 	require.NoError(t, err)
 	sent, err = rejecting.RecordSubmission(ctx, sent, "fixture-request", "")
+	require.NoError(t, err)
+	ageVideoRelaySend(t, db, task.TaskID)
+	sent, err = rejecting.Get(ctx, task.TaskID, task.UserID, task.APIKeyID)
 	require.NoError(t, err)
 	ticket, claimed, err := confirming.ClaimLookup(ctx, sent.TaskID)
 	require.NoError(t, err)
@@ -468,6 +485,7 @@ func TestVideoRelayRepoUnnumberedLookupExcludesKnownOrdersAndRequiresUnambiguous
 			require.NoError(t, writes.Reserve(ctx, &task))
 			_, err = reads.AcquireSend(ctx, &task)
 			require.NoError(t, err)
+			ageVideoRelaySend(t, db, task.TaskID)
 			ticket, claimed, err := reads.ClaimLookup(ctx, task.TaskID)
 			require.NoError(t, err)
 			require.True(t, claimed)
@@ -704,6 +722,23 @@ func (r *videoRelayGatewayFaults) AcquireSend(ctx context.Context, task *service
 	return sent, err
 }
 
+func (r *videoRelayGatewayFaults) ClaimQueue(ctx context.Context) (*service.VideoRelayTask, error) {
+	return r.VideoRelayRepository.(service.VideoRelayQueueRepository).ClaimQueue(ctx)
+}
+func (r *videoRelayGatewayFaults) FinishQueue(ctx context.Context, claim *service.VideoRelayTask, delay time.Duration, handoff bool) error {
+	return r.VideoRelayRepository.(service.VideoRelayQueueRepository).FinishQueue(ctx, claim, delay, handoff)
+}
+func (r *videoRelayGatewayFaults) AcquireQueueSend(ctx context.Context, claim *service.VideoRelayTask, authorize func(*service.VideoRelayQueueSources) error) (*service.VideoRelayTask, error) {
+	if r.failSend {
+		return nil, errors.New("fixture could not start the send transaction")
+	}
+	sent, err := r.VideoRelayRepository.(service.VideoRelayQueueRepository).AcquireQueueSend(ctx, claim, authorize)
+	if err == nil && r.loseSendResult {
+		return sent, service.ErrVideoRelayGrantUncertain
+	}
+	return sent, err
+}
+
 func (r *videoRelayGatewayFaults) ConfirmLookup(ctx context.Context, ticket *service.VideoRelayTask, path string, logs []service.VideoRelayChargeRecord) (*service.VideoRelayTask, error) {
 	if r.failLookupConfirmation {
 		return nil, errors.New("fixture could not begin the confirmation transaction")
@@ -828,10 +863,26 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 		videoRoutes.ServeHTTP(response, request)
 		return response
 	}
+	sender := &videoRelayAuditHarness{Engine: videoRoutes, tracker: service.NewVideoRelayTracker(relay), queue: repo}
+	lookupTask := func(id string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "/v1/videos/"+id, nil)
+		request.Header.Set("Authorization", "Bearer "+key.Key)
+		response := httptest.NewRecorder()
+		videoRoutes.ServeHTTP(response, request)
+		return response
+	}
+	acceptanceID := func(response *httptest.ResponseRecorder) string {
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var parsed struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &parsed))
+		return parsed.ID
+	}
 	outside := submit("31")
 	require.Zero(t, posts.Load(), "an unsupported video duration must make zero collection POSTs")
 	require.Equal(t, http.StatusBadRequest, outside.Code, outside.Body.String())
-	require.Contains(t, outside.Body.String(), "No available video route supports these seconds and resolution")
+	require.Contains(t, outside.Body.String(), "Available options include 480p at 5–30 seconds. 可尝试 480p 的 5–30 秒。本次未提交、未扣费。")
 	var count int
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM video_relay_tasks WHERE user_id=$1`, fixture.UserID).Scan(&count))
 	require.Zero(t, count)
@@ -844,8 +895,11 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 		Status string `json:"status"`
 	}
 	require.NoError(t, json.Unmarshal(accepted.Body.Bytes(), &response))
-	require.Equal(t, service.VideoRelayStatusCompleted, response.Status)
+	require.Equal(t, service.VideoRelayStatusQueued, response.Status)
 	require.True(t, service.ValidVideoRelayTaskID(response.ID))
+	require.Zero(t, posts.Load())
+	sender.sendAccepted(t, accepted)
+	require.Contains(t, lookupTask(response.ID).Body.String(), service.VideoRelayStatusCompleted)
 	require.Equal(t, int32(1), posts.Load())
 	fixture.TaskID = response.ID
 	assertVideoRelayFunds(t, integrationDB, fixture, 5, 0, 1)
@@ -879,6 +933,9 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 			repo.loseRefundResult = false
 		})
 		rejected := submit("30")
+		rejectedID := acceptanceID(rejected)
+		sender.sendAccepted(t, rejected)
+		rejected = lookupTask(rejectedID)
 		require.Equal(t, int32(2), posts.Load())
 		secondDB := videoRelayIndependentDB(t)
 		refunded := fixture
@@ -891,8 +948,8 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 		assertVideoRelayFunds(t, secondDB, refunded, 5, 0, 0)
 		require.Equal(t, service.VideoRelayRefunded, state)
 		require.Equal(t, service.VideoRelayUpstreamRejected, reason)
-		require.Contains(t, rejected.Body.String(), "The frozen amount was returned.", "explicit rejection must report the persisted refund")
-		require.Equal(t, http.StatusBadGateway, rejected.Code, rejected.Body.String())
+		require.Contains(t, rejected.Body.String(), "The video request was rejected. The frozen amount was returned. 视频请求被拒绝，冻结金额已退回。", "explicit rejection must report the persisted refund")
+		require.Equal(t, http.StatusOK, rejected.Code, rejected.Body.String())
 		require.NotContains(t, rejected.Body.String(), "provider-only rejection")
 	})
 
@@ -908,8 +965,24 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 			t.Cleanup(func() { repo.failSend, repo.loseSendResult = false, false })
 			before := posts.Load()
 			response := submit("30")
-			require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
-			require.Contains(t, response.Body.String(), "The frozen amount was returned.")
+			idAccepted := acceptanceID(response)
+			sender.sendAccepted(t, response)
+			if !fault.committed {
+				waiting, err := repo.Get(ctx, idAccepted, fixture.UserID, fixture.APIKeyID)
+				require.NoError(t, err)
+				require.Equal(t, service.VideoRelayHeld, waiting.BillingState)
+				require.Nil(t, waiting.SentAt)
+				_, err = integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET created_at=clock_timestamp()-interval '11 minutes',next_check_at=NULL WHERE task_id=$1", idAccepted)
+				require.NoError(t, err)
+				claim, err := repo.ClaimQueue(ctx)
+				require.NoError(t, err)
+				require.NotNil(t, claim)
+				require.Equal(t, idAccepted, claim.TaskID)
+				sender.tracker.ProcessQueueClaim(ctx, claim)
+			}
+			response = lookupTask(idAccepted)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			require.Contains(t, response.Body.String(), "冻结金额已退回")
 			require.Equal(t, before, posts.Load(), "the HTTP client must never receive the POST")
 			secondDB := videoRelayIndependentDB(t)
 			var id string
@@ -917,8 +990,7 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 			var hold float64
 			require.NoError(t, secondDB.QueryRowContext(ctx, `
 				SELECT task_id, sent_at IS NOT NULL, hold_amount FROM video_relay_tasks
-				WHERE user_id=$1 AND failure_reason='not_sent' AND billing_state='refunded'
-				ORDER BY created_at DESC LIMIT 1`, fixture.UserID).Scan(&id, &sent, &hold))
+				WHERE task_id=$1 AND user_id=$2 AND failure_reason='not_sent' AND billing_state='refunded'`, idAccepted, fixture.UserID).Scan(&id, &sent, &hold))
 			require.Equal(t, fault.committed, sent)
 			require.InDelta(t, 3.0, hold, 1e-8)
 			refunded := fixture
@@ -954,7 +1026,7 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 		require.Equal(t, service.VideoRelayRefunded, reloaded.BillingState)
 		require.Equal(t, service.VideoRelayUnconfirmed, reloaded.FailureReason)
 		require.Empty(t, reloaded.UpstreamTaskID)
-		require.Contains(t, response.Body.String(), "The frozen amount was returned.")
+		require.Contains(t, response.Body.String(), "The video request could not be confirmed. The frozen amount was returned. 无法确认本次提交是否成功，冻结金额已退回。")
 		assertVideoRelayFunds(t, secondDB, task, 5, 0, 0)
 	})
 
@@ -964,12 +1036,15 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 		before := posts.Load()
 		started := submit("30")
 		require.Equal(t, http.StatusOK, started.Code, started.Body.String())
-		require.Equal(t, before+1, posts.Load())
+		require.Equal(t, before, posts.Load(), "acceptance must not send upstream")
 		var submitted struct {
 			ID string `json:"id"`
 		}
 		require.NoError(t, json.Unmarshal(started.Body.Bytes(), &submitted))
 		require.True(t, service.ValidVideoRelayTaskID(submitted.ID))
+		sender.sendAccepted(t, started)
+		require.Equal(t, before+1, posts.Load(), "the actual sender must make exactly one POST for the escaped path")
+		ageVideoRelaySend(t, integrationDB, submitted.ID)
 		secondDB := videoRelayIndependentDB(t)
 		reads := NewVideoRelayRepository(secondDB)
 		lookup := func() *httptest.ResponseRecorder {

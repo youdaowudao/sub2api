@@ -134,6 +134,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	passkeyConfigured, passkeyRPID, passkeyRPOrigins := h.settingService.PasskeyConfiguration()
 
 	payload := dto.SystemSettings{
+		Checkin:                                                settings.Checkin,
+		CaptchaScenePolicy:                                     settings.CaptchaScenePolicy,
+		CaptchaScenePolicyInvalid:                              settings.CaptchaScenePolicyInvalid,
 		UserAccountBlockDurationHours:                          settings.UserAccountBlockDurationHours,
 		RegistrationEnabled:                                    settings.RegistrationEnabled,
 		EmailVerifyEnabled:                                     settings.EmailVerifyEnabled,

@@ -56,6 +56,31 @@ export async function list(params: AuditLogQuery): Promise<AuditLogListResponse>
   return data
 }
 
+export type IPRelatedUsersKind = 'registered' | 'used'
+export type IPUsageWindow = '24h' | '7d'
+
+export interface IPRelatedUsersQuery {
+  ip: string
+  kind: IPRelatedUsersKind
+  window?: IPUsageWindow
+  page: number
+  page_size: number
+}
+
+export interface IPRelatedUser {
+  user_id: number
+  email: string
+  created_at?: string
+  status?: string
+  last_used_at?: string
+  usage_count?: number
+}
+
+export async function listIPRelatedUsers(params: IPRelatedUsersQuery, options: { signal?: AbortSignal } = {}): Promise<PaginatedResponse<IPRelatedUser>> {
+  const { data } = await apiClient.get('/admin/audit-logs/ip-related-users', { params, signal: options.signal })
+  return data
+}
+
 /**
  * Get a single audit log entry (includes the redacted request body).
  */
@@ -76,6 +101,7 @@ export async function clear(totpCode: string): Promise<{ deleted: number }> {
 
 export const auditAPI = {
   list,
+  listIPRelatedUsers,
   get,
   clear
 }

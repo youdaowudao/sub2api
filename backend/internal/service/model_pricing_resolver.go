@@ -144,7 +144,32 @@ func (r *ModelPricingResolver) resolveConfiguredPricing(config *ChannelModelPric
 	return resolved
 }
 
+// resolveGroupVideoPricing uses the authenticated group card only. In particular,
+// a missing group card must not trigger channel or base pricing lookups.
+func (s *OpenAIGatewayService) resolveGroupVideoPricing(group *Group, model string) (*ResolvedPricing, error) {
+	return s.resolveGroupVideoPricingForRelay(group, model, false)
+}
+
+func (s *OpenAIGatewayService) resolveRelayGroupVideoPricing(group *Group, model string) (*ResolvedPricing, error) {
+	return s.resolveGroupVideoPricingForRelay(group, model, true)
+}
+
+func (s *OpenAIGatewayService) resolveGroupVideoPricingForRelay(group *Group, model string, relay bool) (*ResolvedPricing, error) {
+	pricing := matchGroupModelPricingForRelay(group, model, relay)
+	if pricing == nil || pricing.BillingMode != BillingModeVideo {
+		return nil, nil
+	}
+	if s.resolver == nil || s.billingService == nil {
+		return nil, ErrBillingServiceUnavailable
+	}
+	return s.resolver.resolveConfiguredPricing(pricing, model, PricingSourceGroup), nil
+}
+
 func matchGroupModelPricing(group *Group, model string) *ChannelModelPricing {
+	return matchGroupModelPricingForRelay(group, model, false)
+}
+
+func matchGroupModelPricingForRelay(group *Group, model string, relay bool) *ChannelModelPricing {
 	if group == nil {
 		return nil
 	}
@@ -152,6 +177,9 @@ func matchGroupModelPricing(group *Group, model string) *ChannelModelPricing {
 	var wildcard *ChannelModelPricing
 	for i := range group.ModelPricing {
 		entry := &group.ModelPricing[i]
+		if !relay && entry.VideoRules != nil {
+			continue
+		}
 		for _, pattern := range entry.Models {
 			normalized := normalizeChannelPricingModelName(pattern)
 			if normalized == model {

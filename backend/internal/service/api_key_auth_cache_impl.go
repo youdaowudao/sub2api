@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 29 // v29: reset previously default-on balance alert preferences
+const apiKeyAuthSnapshotVersion = 30 // v30: relay video rules in the group snapshot
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int

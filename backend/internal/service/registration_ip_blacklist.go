@@ -156,6 +156,10 @@ func (s *AuthService) checkRegistrationAllowed(ctx context.Context, signupSource
 		return ErrRegDisabled
 	}
 	enabled, blacklist := s.settingService.GetRegistrationAccessSettings(ctx)
+	return s.checkRegistrationAccess(ctx, signupSource, allowDingTalkBypass, enabled, blacklist)
+}
+
+func (s *AuthService) checkRegistrationAccess(ctx context.Context, signupSource string, allowDingTalkBypass bool, enabled bool, blacklist []string) error {
 	if !enabled && (!allowDingTalkBypass || !s.canBypassRegistrationDisabledForOAuth(ctx, signupSource)) {
 		return ErrRegDisabled
 	}

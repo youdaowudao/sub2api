@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from '../client'
+import { withVideoPriceReplay } from '@/types/videoRelay'
 import type {
   AdminGroup,
   AdminGroupOption,
@@ -91,9 +92,9 @@ export async function listAllForDisplay(options?: { signal?: AbortSignal }): Pro
  * @param platform - Optional platform filter
  * @returns List of all active groups
  */
-export async function getAll(platform?: GroupPlatform): Promise<AdminGroup[]> {
+export async function getAll(platform?: GroupPlatform, includeVideoPricingComparison = false): Promise<AdminGroup[]> {
   const { data } = await apiClient.get<AdminGroup[]>('/admin/groups/all', {
-    params: platform ? { platform } : undefined
+    params: includeVideoPricingComparison ? {...(platform ? {platform}:{}), include_video_pricing_comparison:true} : platform ? { platform } : undefined
   })
   return data
 }
@@ -247,7 +248,7 @@ export async function duplicate(id: number): Promise<AdminGroup> {
     storeDuplicateOperationKey(scope.key, idempotencyKey)
   }
 
-  const { data } = await apiClient.post<AdminGroup>(`/admin/groups/${id}/duplicate`, undefined, {
+  const { data, headers } = await apiClient.post<AdminGroup>(`/admin/groups/${id}/duplicate`, undefined, {
     headers: { 'Idempotency-Key': idempotencyKey }
   })
 
@@ -255,7 +256,7 @@ export async function duplicate(id: number): Promise<AdminGroup> {
     duplicateOperationKeys.delete(scope.key)
     storeDuplicateOperationKey(scope.key, null)
   }
-  return data
+  return data.platform==='openai' ? withVideoPriceReplay(data,headers) : data
 }
 
 /**

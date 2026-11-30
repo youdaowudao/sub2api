@@ -203,10 +203,11 @@ type CheckMixedChannelRequest struct {
 // AccountWithConcurrency extends Account with real-time concurrency info
 type AccountWithConcurrency struct {
 	*dto.Account
-	simpleMode         bool                         `json:"-"`
-	CurrentConcurrency int                          `json:"current_concurrency"`
-	SchedulerScore     *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
-	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
+	simpleMode             bool                           `json:"-"`
+	CurrentConcurrency     int                            `json:"current_concurrency"`
+	VideoPricingComparison []service.VideoRelayQuoteGroup `json:"video_pricing_comparison,omitempty"`
+	SchedulerScore         *AccountSchedulerScore         `json:"scheduler_score,omitempty"`
+	SchedulerScores        []AccountSchedulerGroupScore   `json:"scheduler_scores,omitempty"`
 	// 以下字段仅对 Anthropic OAuth/SetupToken 账号有效，且仅在启用相应功能时返回
 	CurrentWindowCost *float64                     `json:"current_window_cost,omitempty"` // 当前窗口费用
 	ActiveSessions    *int                         `json:"active_sessions,omitempty"`     // 当前活跃会话数
@@ -220,14 +221,15 @@ type AccountWithConcurrency struct {
 // so groups/account_groups never appear in the list payload.
 type AccountListItemWithConcurrency struct {
 	*dto.AccountListItem
-	CurrentConcurrency int                          `json:"current_concurrency"`
-	SchedulerScore     *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
-	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
-	CurrentWindowCost  *float64                     `json:"current_window_cost,omitempty"`
-	ActiveSessions     *int                         `json:"active_sessions,omitempty"`
-	CurrentRPM         *int                         `json:"current_rpm,omitempty"`
-	CacheHitRateStats  *usagestats.CacheHitRateItem `json:"cache_hit_rate_stats,omitempty"`
-	TodayStats         *service.WindowStats         `json:"today_stats,omitempty"`
+	CurrentConcurrency     int                            `json:"current_concurrency"`
+	VideoPricingComparison []service.VideoRelayQuoteGroup `json:"video_pricing_comparison,omitempty"`
+	SchedulerScore         *AccountSchedulerScore         `json:"scheduler_score,omitempty"`
+	SchedulerScores        []AccountSchedulerGroupScore   `json:"scheduler_scores,omitempty"`
+	CurrentWindowCost      *float64                       `json:"current_window_cost,omitempty"`
+	ActiveSessions         *int                           `json:"active_sessions,omitempty"`
+	CurrentRPM             *int                           `json:"current_rpm,omitempty"`
+	CacheHitRateStats      *usagestats.CacheHitRateItem   `json:"cache_hit_rate_stats,omitempty"`
+	TodayStats             *service.WindowStats           `json:"today_stats,omitempty"`
 }
 
 type simpleModeGroupReference struct {
@@ -352,6 +354,9 @@ const accountListGroupUngroupedQueryValue = "ungrouped"
 
 func (h *AccountHandler) accountResponseFromService(account *service.Account) *dto.Account {
 	out := dto.AccountFromService(account)
+	if h.isSimpleMode() && out != nil {
+		out.Credentials = service.StripVideoRelayAdminSettings(out.Credentials)
+	}
 	if h != nil && h.ollamaCloudUsage != nil && out != nil {
 		h.ollamaCloudUsage.EnrichState(out.OllamaCloudUsage)
 	}
@@ -360,6 +365,9 @@ func (h *AccountHandler) accountResponseFromService(account *service.Account) *d
 
 func (h *AccountHandler) accountListResponseFromService(account *service.Account) *dto.Account {
 	out := dto.AccountFromServiceShallow(account)
+	if h.isSimpleMode() && out != nil {
+		out.Credentials = service.StripVideoRelayAdminSettings(out.Credentials)
+	}
 	if out != nil && account != nil {
 		out.Proxy = dto.ProxyFromService(account.Proxy)
 	}
@@ -371,6 +379,14 @@ func (h *AccountHandler) accountListResponseFromService(account *service.Account
 
 func (h *AccountHandler) isSimpleMode() bool {
 	return h != nil && h.cfg != nil && h.cfg.RunMode == config.RunModeSimple
+}
+
+func (h *AccountHandler) videoAccountConfirmation(ctx context.Context, account *service.Account) AccountWithConcurrency {
+	out := h.buildAccountResponseWithRuntime(ctx, account)
+	if out.Account != nil {
+		out.Credentials = service.StripVideoRelayAdminSettings(out.Credentials)
+	}
+	return out
 }
 
 func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, account *service.Account) AccountWithConcurrency {
@@ -649,6 +665,7 @@ func (h *AccountHandler) listAccountSchedulerScoreFilterPool(
 // List handles listing all accounts with pagination
 // GET /api/v1/admin/accounts
 func (h *AccountHandler) List(c *gin.Context) {
+	state := beginVideoComparison(c, h.isSimpleMode(), c.Query("include_video_pricing_comparison") == "true", false, true)
 	page, pageSize := response.ParsePagination(c)
 	platform := c.Query("platform")
 	accountType := c.Query("type")
@@ -866,6 +883,9 @@ func (h *AccountHandler) List(c *gin.Context) {
 			SchedulerScores:    schedulerGroupScores[acc.ID],
 		}
 
+		if state != nil {
+			item.VideoPricingComparison = state.ReadGroups(acc.GroupIDs)
+		}
 		// 添加窗口费用（仅当启用时）
 		if windowCosts != nil {
 			if cost, ok := windowCosts[acc.ID]; ok {
@@ -903,15 +923,16 @@ func (h *AccountHandler) List(c *gin.Context) {
 		for i := range result {
 			item := result[i]
 			compact[i] = AccountListItemWithConcurrency{
-				AccountListItem:    dto.AccountListItemFromAccount(item.Account),
-				CurrentConcurrency: item.CurrentConcurrency,
-				SchedulerScore:     item.SchedulerScore,
-				SchedulerScores:    item.SchedulerScores,
-				CurrentWindowCost:  item.CurrentWindowCost,
-				ActiveSessions:     item.ActiveSessions,
-				CurrentRPM:         item.CurrentRPM,
-				CacheHitRateStats:  item.CacheHitRateStats,
-				TodayStats:         item.TodayStats,
+				AccountListItem:        dto.AccountListItemFromAccount(item.Account),
+				VideoPricingComparison: item.VideoPricingComparison,
+				CurrentConcurrency:     item.CurrentConcurrency,
+				SchedulerScore:         item.SchedulerScore,
+				SchedulerScores:        item.SchedulerScores,
+				CurrentWindowCost:      item.CurrentWindowCost,
+				ActiveSessions:         item.ActiveSessions,
+				CurrentRPM:             item.CurrentRPM,
+				CacheHitRateStats:      item.CacheHitRateStats,
+				TodayStats:             item.TodayStats,
 			}
 		}
 		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true, locateID)
@@ -1040,6 +1061,7 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 		return
 	}
 
+	state := beginVideoComparison(c, h.isSimpleMode(), c.Query("include_video_pricing_comparison") == "true", false, true)
 	account, err := h.adminService.GetAccount(c.Request.Context(), accountID)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1059,6 +1081,9 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 	}
 
 	result := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	if state != nil {
+		result.VideoPricingComparison = state.ReadGroups(account.GroupIDs)
+	}
 	if h.accountTestService != nil && account != nil && account.IsGrok() {
 		result.GrokModelDiagnostics = h.accountTestService.GetGrokModelDiagnostics(c.Request.Context(), account)
 	}
@@ -1138,9 +1163,11 @@ func (h *AccountHandler) Create(c *gin.Context) {
 	// 捕获闭包内创建的账号引用，用于创建成功后触发异步探测。
 	// 幂等重放时闭包不会执行 → createdAccount 为 nil → 不重复调度。
 	var createdAccount *service.Account
+	state := beginVideoComparison(c, h.isSimpleMode(), req.Platform == service.PlatformOpenAI && req.Credentials[service.OpenAIVideoRelayCredentialsKey] != nil, false, false)
 
 	result, err := executeAdminIdempotent(c, "admin.accounts.create", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
 		account, execErr := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{
+			OrdinaryVideoForm:     true,
 			Name:                  req.Name,
 			Notes:                 req.Notes,
 			Platform:              req.Platform,
@@ -1167,7 +1194,7 @@ func (h *AccountHandler) Create(c *gin.Context) {
 		h.adminService.ForceAntigravityPrivacy(ctx, account)
 		// OpenAI OAuth: 新账号直接设置隐私
 		h.adminService.ForceOpenAIPrivacy(ctx, account)
-		return h.buildAccountResponseWithRuntime(ctx, account), nil
+		return h.videoAccountConfirmation(ctx, account), nil
 	})
 	if err != nil {
 		// 检查是否为混合渠道错误
@@ -1195,7 +1222,7 @@ func (h *AccountHandler) Create(c *gin.Context) {
 	// 探测失败不影响账号创建响应。
 	h.scheduleOpenAIResponsesProbe(createdAccount)
 	h.scheduleGrokImportProbe(createdAccount)
-	response.Success(c, result.Data)
+	response.Success(c, videoWarningsResponse(c, h.adminService, state, result.Data))
 }
 
 // Duplicate handles creating an independent account from an existing account's configuration.
@@ -1207,6 +1234,7 @@ func (h *AccountHandler) Duplicate(c *gin.Context) {
 		return
 	}
 	actorScope := adminActorScope(c)
+	state := beginVideoComparison(c, h.isSimpleMode(), true, false, false)
 
 	result, err := executeAdminIdempotent(
 		c,
@@ -1220,7 +1248,7 @@ func (h *AccountHandler) Duplicate(c *gin.Context) {
 			if execErr != nil {
 				return nil, execErr
 			}
-			return h.buildAccountResponseWithRuntime(ctx, account), nil
+			return h.videoAccountConfirmation(ctx, account), nil
 		},
 	)
 	if err != nil {
@@ -1231,7 +1259,7 @@ func (h *AccountHandler) Duplicate(c *gin.Context) {
 				slog.Warn("account_duplicate_recovery_failed", "account_id", accountID, "actor_scope", actorScope, "reason", reason, "error", recoverErr)
 			} else if recovered != nil {
 				c.Header("X-Idempotency-Recovered", "true")
-				response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), recovered))
+				response.Success(c, h.videoAccountConfirmation(c.Request.Context(), recovered))
 				return
 			}
 		}
@@ -1239,10 +1267,13 @@ func (h *AccountHandler) Duplicate(c *gin.Context) {
 		return
 	}
 
+	if state != nil && state.Recovered {
+		c.Header("X-Idempotency-Recovered", "true")
+	}
 	if result != nil && result.Replayed {
 		c.Header("X-Idempotency-Replayed", "true")
 	}
-	response.Success(c, result.Data)
+	response.Success(c, videoWarningsResponse(c, h.adminService, state, result.Data))
 }
 
 // Update handles updating an account
@@ -1273,7 +1304,9 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	// 确定是否跳过混合渠道检查
 	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
 
+	state := beginVideoComparison(c, h.isSimpleMode(), videoAccountChanges(req.Credentials, req.Extra, req.GroupIDs), false, false)
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
+		OrdinaryVideoForm:     true,
 		Name:                  req.Name,
 		Notes:                 req.Notes,
 		Type:                  req.Type,
@@ -1315,7 +1348,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
 
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+	response.Success(c, videoWarningsResponse(c, h.adminService, state, h.buildAccountResponseWithRuntime(c.Request.Context(), account)))
 }
 
 // scheduleOpenAIResponsesProbe 异步触发 OpenAI APIKey 账号的 Responses API 能力探测。
@@ -2200,7 +2233,15 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 		return
 	}
 
-	executeAdminIdempotentJSON(c, "admin.accounts.batch_create", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+	relevant := false
+	for _, item := range req.Accounts {
+		if item.Platform == service.PlatformOpenAI && item.Credentials[service.OpenAIVideoRelayCredentialsKey] != nil {
+			relevant = true
+			break
+		}
+	}
+	state := beginVideoComparison(c, h.isSimpleMode(), relevant, false, false)
+	executeAdminIdempotentJSONWithResponse(c, "admin.accounts.batch_create", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
 		success := 0
 		failed := 0
 		results := make([]gin.H, 0, len(req.Accounts))
@@ -2234,6 +2275,7 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 			skipCheck := item.ConfirmMixedChannelRisk != nil && *item.ConfirmMixedChannelRisk
 
 			account, err := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{
+				OrdinaryVideoForm:     true,
 				Name:                  item.Name,
 				Notes:                 item.Notes,
 				Platform:              item.Platform,
@@ -2314,7 +2356,7 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 			"failed":  failed,
 			"results": results,
 		}, nil
-	})
+	}, func(data any) any { return videoWarningsResponse(c, h.adminService, state, data) })
 }
 
 // BatchUpdateCredentialsRequest represents batch credentials update request
@@ -2450,6 +2492,7 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		return
 	}
 
+	state := beginVideoComparison(c, h.isSimpleMode(), videoAccountChanges(req.Credentials, req.Extra, req.GroupIDs), false, false)
 	result, err := h.adminService.BulkUpdateAccounts(c.Request.Context(), &service.BulkUpdateAccountsInput{
 		AccountIDs:            req.AccountIDs,
 		Filters:               toServiceBulkUpdateAccountFilters(req.Filters),
@@ -2486,7 +2529,7 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, result)
+	response.Success(c, videoWarningsResponse(c, h.adminService, state, result))
 }
 
 func toServiceBulkUpdateAccountFilters(filters *BulkUpdateAccountFilters) *service.BulkUpdateAccountFilters {

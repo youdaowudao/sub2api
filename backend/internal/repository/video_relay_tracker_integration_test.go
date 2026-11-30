@@ -91,10 +91,12 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 			var state, status, reason, upstreamID string
 			var scheduled bool
 			var hold float64
+			var upstreamCost *float64
+			var chargeCheck, statusIDs []byte
 			require.NoError(t, db.QueryRowContext(ctx, `
-				SELECT billing_state,status,failure_reason,upstream_task_id,hold_amount,next_check_at IS NOT NULL
+				SELECT billing_state,status,failure_reason,upstream_task_id,hold_amount,next_check_at IS NOT NULL,upstream_cost,upstream_charge_check,upstream_status_ids
 				FROM video_relay_tasks WHERE task_id=$1`, row.id).
-				Scan(&state, &status, &reason, &upstreamID, &hold, &scheduled),
+				Scan(&state, &status, &reason, &upstreamID, &hold, &scheduled, &upstreamCost, &chargeCheck, &statusIDs),
 				"upgraded orders must expose the scheduler column without dropping old billing data")
 			require.Equal(t, row.eligible, scheduled, "unexpected scheduling for %q / %q", row.state, row.reason)
 			require.Equal(t, row.state, state)
@@ -102,6 +104,9 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 			require.Equal(t, row.reason, reason)
 			require.Equal(t, row.upstreamID, upstreamID)
 			require.Equal(t, 5.0, hold)
+			require.Nil(t, upstreamCost, "old tasks must remain unknown, not zero")
+			require.Nil(t, chargeCheck, "old tasks must not acquire verification evidence on migration")
+			require.Nil(t, statusIDs, "migration must not infer new status identifiers for historical orders")
 		}
 		var balance, frozen float64
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT balance,frozen_balance FROM users WHERE id=$1", userID).Scan(&balance, &frozen))
@@ -109,6 +114,48 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 		require.Equal(t, 5.0, frozen)
 	}
 	checkHistory()
+	var nullable string
+	var precision, scale int
+	var defaultValue *string
+	require.NoError(t, db.QueryRowContext(ctx, `
+		SELECT is_nullable,numeric_precision,numeric_scale,column_default FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='video_relay_tasks' AND column_name='upstream_cost'`).
+		Scan(&nullable, &precision, &scale, &defaultValue))
+	require.Equal(t, "YES", nullable)
+	require.Equal(t, 20, precision)
+	require.Equal(t, 8, scale)
+	require.Nil(t, defaultValue)
+	var statusIDsType string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT is_nullable,data_type,column_default FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='video_relay_tasks' AND column_name='upstream_status_ids'`).Scan(&nullable, &statusIDsType, &defaultValue))
+	require.Equal(t, "YES", nullable)
+	require.Equal(t, "jsonb", statusIDsType)
+	require.Nil(t, defaultValue)
+	var chargeDataType string
+	require.NoError(t, db.QueryRowContext(ctx, `
+		SELECT is_nullable,data_type,column_default FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='video_relay_tasks' AND column_name='upstream_charge_check'`).
+		Scan(&nullable, &chargeDataType, &defaultValue))
+	require.Equal(t, "YES", nullable)
+	require.Equal(t, "jsonb", chargeDataType)
+	require.Nil(t, defaultValue)
+	var queueDataType string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT is_nullable,data_type,column_default FROM information_schema.columns WHERE table_schema='public' AND table_name='video_relay_tasks' AND column_name='queued_payload'`).Scan(&nullable, &queueDataType, &defaultValue))
+	require.Equal(t, "YES", nullable)
+	require.Equal(t, "bytea", queueDataType)
+	require.Nil(t, defaultValue)
+	var oldPayloads int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM video_relay_tasks WHERE queued_payload IS NOT NULL`).Scan(&oldPayloads))
+	require.Zero(t, oldPayloads, "migration never creates a pending send from old records")
+	var inlineDataType, inlineStorage string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT is_nullable,data_type,column_default FROM information_schema.columns WHERE table_schema='public' AND table_name='video_relay_tasks' AND column_name='queued_inline_payload'`).Scan(&nullable, &inlineDataType, &defaultValue))
+	require.Equal(t, "YES", nullable)
+	require.Equal(t, "text", inlineDataType)
+	require.Nil(t, defaultValue)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT attstorage::text FROM pg_attribute WHERE attrelid='video_relay_tasks'::regclass AND attname='queued_inline_payload'`).Scan(&inlineStorage))
+	require.Equal(t, "e", inlineStorage, "already encoded inline values use EXTERNAL storage")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM video_relay_tasks WHERE queued_inline_payload IS NOT NULL`).Scan(&oldPayloads))
+	require.Zero(t, oldPayloads, "migration leaves historical rows without inline materials")
 	require.NoError(t, ApplyMigrations(ctx, db))
 	checkHistory()
 
@@ -122,6 +169,7 @@ func TestVideoRelayRepoStageOneUpgrade(t *testing.T) {
 		task, err := tracker.ClaimDue(ctx)
 		require.NoError(t, err)
 		require.NotNil(t, task)
+		require.Nil(t, task.UpstreamCost)
 		claimed = append(claimed, task.TaskID)
 	}
 	require.ElementsMatch(t, []string{rows[0].id, rows[1].id, rows[2].id}, claimed)

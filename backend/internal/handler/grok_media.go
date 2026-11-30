@@ -173,6 +173,24 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		return
 	}
 
+	// Grok 异步视频只检查提交时的组内价卡；Seedance、查询和下载沿用原路径。
+	validatedPriceModel := ""
+	if isGrokVideoCreateEndpoint(endpoint) && !endpoint.IsSeedance() {
+		priced, matched, err := h.gatewayService.CheckGrokVideoSubmitPrice(c.Request.Context(), apiKey.Group, requestModel, requestInfo.Resolution)
+		if err != nil {
+			status, code, message, _ := billingErrorDetails(err)
+			h.errorResponse(c, status, code, message)
+			return
+		}
+		if !priced {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.VideoResolutionPriceMissingMessage)
+			return
+		}
+		if matched {
+			validatedPriceModel = requestModel
+		}
+	}
+
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body))
 	if inflightErr != nil {
@@ -496,6 +514,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			// Retry once: missing pending causes silent underpricing (status omits resolution).
 			pending := service.GrokVideoPendingBilling{
 				Model:                requestModel,
+				ValidatedPriceModel:  validatedPriceModel,
 				BillingModel:         firstNonEmptyString(result.BillingModel, requestModel),
 				UpstreamModel:        result.UpstreamModel,
 				VideoResolution:      result.VideoResolution,
@@ -663,6 +682,11 @@ func prepareGrokVideoCompletionBilling(
 	// Re-merge with pending: resolution is request-only; model/duration fill gaps.
 	merged := *statusResult
 	if pending != nil {
+		// A partial/corrupt pending record without a known creation tier cannot
+		// establish the validated pricing contract. Keep legacy recovery in that case.
+		if _, ok := service.LookupVideoBillingResolution(pending.VideoResolution); ok {
+			merged.ValidatedGrokVideoPriceModel = pending.ValidatedPriceModel
+		}
 		if strings.TrimSpace(merged.Model) == "" {
 			merged.Model = firstNonEmptyString(pending.BillingModel, pending.Model, pending.OriginalModel)
 		}

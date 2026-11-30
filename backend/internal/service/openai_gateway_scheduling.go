@@ -1063,11 +1063,17 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 
 		fresh := s.resolveFreshSchedulableOpenAIAccountBeforeProfit(ctx, acc, platform, requestedModel, false, requiredCapability)
 		if fresh == nil {
+			if requiredCapability == OpenAIEndpointCapabilityVideos {
+				videoRelayRecordUnavailableCandidate(ctx, acc, requiredCapability, requestedModel)
+			}
 			filterStats.exclude("ineligible")
 			continue
 		}
 		fresh = s.recheckSelectedOpenAIAccountFromDBBeforeProfit(ctx, fresh, groupID, platform, requestedModel, false, requiredCapability)
 		if fresh == nil {
+			if requiredCapability == OpenAIEndpointCapabilityVideos {
+				videoRelayRecordUnavailableCandidate(ctx, acc, requiredCapability, requestedModel)
+			}
 			filterStats.exclude("ineligible")
 			continue
 		}
@@ -1075,9 +1081,11 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 			filterStats.exclude("channel_restricted")
 			continue
 		}
-		if requiredCapability == OpenAIEndpointCapabilityVideos && videoRelaySpecsMismatch(ctx, fresh) {
-			filterStats.exclude("video_specs_mismatch")
-			continue
+		if requiredCapability == OpenAIEndpointCapabilityVideos {
+			if reason := videoRelayCandidateRejection(ctx, fresh); reason != "" {
+				filterStats.exclude(reason)
+				continue
+			}
 		}
 		if vetoed, reason := openAIProfitControlVetoReason(ctx, fresh); vetoed {
 			filterStats.exclude(reason)
@@ -1170,6 +1178,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	}
 
 	cfg := s.schedulingConfig()
+	bindOnly := videoRelayBindOnly(ctx, requiredCapability) && sessionHash == ""
 	preferLowUpstreamRate := useUpstreamTokenCost && s.isOpenAILowUpstreamRatePriorityEnabled(ctx)
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
 	var stickyAccountID int64
@@ -1183,6 +1192,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate)
 		if err != nil {
 			return nil, err
+		}
+		if bindOnly {
+			return s.newVideoRelayBinding(ctx, account)
 		}
 		result, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 		if err == nil && result != nil && result.Acquired {
@@ -1309,14 +1321,23 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		// re-check schedulability here so recently rate-limited/overloaded accounts
 		// are not selected again before the bucket is rebuilt.
 		if reason := openAICompatibleAccountEligibilityFailureReason(ctx, acc, platform, requestedModel, false, requiredCapability); reason != "" {
+			if requiredCapability == OpenAIEndpointCapabilityVideos {
+				videoRelayRecordUnavailableCandidate(ctx, acc, requiredCapability, requestedModel)
+			}
 			filterStats.exclude(reason)
 			continue
 		}
 		if !parentHealthyForShadow(acc, parentLookupL2) {
+			if requiredCapability == OpenAIEndpointCapabilityVideos {
+				videoRelayRecordUnavailableCandidate(ctx, acc, requiredCapability, requestedModel)
+			}
 			filterStats.exclude("shadow_parent_unhealthy")
 			continue
 		}
 		if s.isOpenAIAccountRequestRuntimeBlocked(acc, requestedModel) {
+			if requiredCapability == OpenAIEndpointCapabilityVideos {
+				videoRelayRecordUnavailableCandidate(ctx, acc, requiredCapability, requestedModel)
+			}
 			filterStats.exclude("runtime_blocked")
 			continue
 		}
@@ -1324,9 +1345,11 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			filterStats.exclude("channel_upstream_restricted")
 			continue
 		}
-		if requiredCapability == OpenAIEndpointCapabilityVideos && videoRelaySpecsMismatch(ctx, acc) {
-			filterStats.exclude("video_specs_mismatch")
-			continue
+		if requiredCapability == OpenAIEndpointCapabilityVideos {
+			if reason := videoRelayCandidateRejection(ctx, acc); reason != "" {
+				filterStats.exclude(reason)
+				continue
+			}
 		}
 		baseCandidateCount++
 		candidates = append(candidates, acc)
@@ -1424,6 +1447,13 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
 				continue
 			}
+			if requiredCapability == OpenAIEndpointCapabilityVideos && videoRelayCandidateRejection(ctx, fresh) != "" {
+				continue
+			}
+			if bindOnly {
+				selection, err := s.newVideoRelayBinding(ctx, fresh)
+				return selection, true, err
+			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 			if err == nil && result != nil && result.Acquired {
 				selection, selectErr := s.newAcquiredSelectionResult(ctx, fresh, result.ReleaseFunc)
@@ -1462,6 +1492,12 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			}
 			if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
 				continue
+			}
+			if requiredCapability == OpenAIEndpointCapabilityVideos && videoRelayCandidateRejection(ctx, fresh) != "" {
+				continue
+			}
+			if bindOnly {
+				return s.newVideoRelayBinding(ctx, fresh)
 			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 			if err == nil && result != nil && result.Acquired {
@@ -1512,6 +1548,12 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		}
 		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
 			continue
+		}
+		if requiredCapability == OpenAIEndpointCapabilityVideos && videoRelayCandidateRejection(ctx, fresh) != "" {
+			continue
+		}
+		if bindOnly {
+			return s.newVideoRelayBinding(ctx, fresh)
 		}
 		return s.newSelectionResult(ctx, fresh, false, nil, &AccountWaitPlan{
 			AccountID:      fresh.ID,
@@ -1577,9 +1619,17 @@ func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccount(ctx context.
 	return fresh
 }
 
-func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccountBeforeProfit(ctx context.Context, account *Account, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability) *Account {
+func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccountBeforeProfit(ctx context.Context, account *Account, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability) (selected *Account) {
 	if account == nil {
 		return nil
+	}
+	relayDependencyError := false
+	if requiredCapability == OpenAIEndpointCapabilityVideos {
+		defer func() {
+			if selected == nil {
+				videoRelayForgetCandidate(ctx, account.ID, relayDependencyError)
+			}
+		}()
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 
@@ -1587,6 +1637,7 @@ func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccountBeforeProfit(
 	if s.schedulerSnapshot != nil {
 		current, err := s.getSchedulableAccount(ctx, account.ID)
 		if err != nil || current == nil {
+			relayDependencyError = err != nil
 			return nil
 		}
 		fresh = current
@@ -1635,9 +1686,17 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDB(ctx context.Co
 	return latest
 }
 
-func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ctx context.Context, account *Account, groupID *int64, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability) *Account {
+func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ctx context.Context, account *Account, groupID *int64, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability) (selected *Account) {
 	if account == nil {
 		return nil
+	}
+	relayDependencyError := false
+	if requiredCapability == OpenAIEndpointCapabilityVideos {
+		defer func() {
+			if selected == nil {
+				videoRelayForgetCandidate(ctx, account.ID, relayDependencyError)
+			}
+		}()
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.schedulerSnapshot == nil || s.accountRepo == nil {
@@ -1661,6 +1720,7 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 
 	latest, err := s.accountRepo.GetByID(ctx, account.ID)
 	if err != nil || latest == nil {
+		relayDependencyError = err != nil
 		return nil
 	}
 	if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
@@ -1683,6 +1743,9 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	}
 	if s.isOpenAIProxyStreamQuarantined(ctx, latest) {
 		return nil
+	}
+	if requiredCapability == OpenAIEndpointCapabilityVideos {
+		videoRelayRecordDBFresh(ctx, latest)
 	}
 	return latest
 }
@@ -1751,7 +1814,10 @@ func (s *OpenAIGatewayService) isOpenAIAccountBlockedBySchedulingThreshold(ctx c
 }
 
 func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, account *Account) (*Account, error) {
-	if account == nil || s.schedulerSnapshot == nil {
+	// A relay selection backed by this request's actual successful GetByID
+	// already has a complete authoritative account. Other paths still use
+	// the original hydration, including rechecks that returned their input.
+	if account == nil || s.schedulerSnapshot == nil || videoRelayIsSameDBFresh(ctx, account) {
 		return account, nil
 	}
 	hydrated, err := s.schedulerSnapshot.GetAccount(ctx, account.ID)

@@ -119,6 +119,14 @@ func groupModelAllowlistModelsFromBody(c *gin.Context) ([]string, bool) {
 		return nil, false
 	}
 	requestmodel.ResetRequestBody(c.Request, body)
+	if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 {
+		scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())
+		defer release()
+		if err := httputil.ReserveRequestBodyMemory(scope, int64(len(body))); err != nil {
+			RejectRequestBodyMemoryOverload(c, err)
+			return nil, false
+		}
+	}
 	return requestmodel.FromBodyCandidates(c.FullPath(), c.GetHeader("Content-Type"), body), true
 }
 

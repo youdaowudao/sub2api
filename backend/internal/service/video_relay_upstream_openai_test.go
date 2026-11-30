@@ -18,7 +18,7 @@ func TestVideoRelayRequestValidation(t *testing.T) {
 		"oversized seconds": base + `,"seconds":"2147483648"`,
 		"fraction seconds":  base + `,"seconds":5.1`,
 		"null seconds":      base + `,"seconds":null`,
-		"bad resolution":    base + `,"resolution":"4k"`,
+		"bad resolution":    base + `,"resolution":"1440i"`,
 		"bad ratio":         base + `,"aspect_ratio":"0:9"`,
 		"unknown field":     base + `,"unknown":1`,
 		"size":              base + `,"size":"864x480"`,
@@ -29,7 +29,6 @@ func TestVideoRelayRequestValidation(t *testing.T) {
 		"empty path":        base + `,"input_reference":"https://"`,
 		"port above range":  base + `,"input_reference":"https://fixture.test:65536/image.png"`,
 		"port zero":         base + `,"input_reference":"https://fixture.test:0/image.png"`,
-		"two images":        base + `,"images":["https://fixture.test/1.png","https://fixture.test/2.png"]`,
 		"non-web image":     base + `,"input_reference":"file:///fixture.png"`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -51,11 +50,10 @@ func TestVideoRelayRequestValidation(t *testing.T) {
 		require.Nil(t, err)
 		require.Equal(t, 30, request.Seconds)
 		require.Equal(t, []string{"https://fixture.test/image.png"}, request.Images)
-		var moderation struct {
-			Images []map[string]string `json:"images"`
-		}
+		var moderation map[string]any
 		require.NoError(t, json.Unmarshal(request.ModerationBody(), &moderation))
-		require.Equal(t, request.Images[0], moderation.Images[0]["image_url"])
+		require.Equal(t, map[string]any{"prompt": "Waves"}, moderation)
+		require.NotContains(t, moderation, "images")
 	}
 }
 
@@ -146,4 +144,64 @@ func TestVideoRelayLogRawCoverage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, logs, 1, "keep malformed consumption as evidence against an unnumbered match")
 	require.Empty(t, logs[0].TaskID, "a conflicting record cannot supply an upstream task ID")
+}
+
+func TestVideoRelayFailureMessageRequestFields(t *testing.T) {
+	for _, field := range []string{"size", "some_field-1.2", strings.Repeat("a", 64)} {
+		data, err := json.Marshal(map[string]any{"model": "fixture", "prompt": "fixture", field: true})
+		require.NoError(t, err)
+		_, invalid := ParseVideoRelayRequest("application/json", data)
+		require.NotNil(t, invalid)
+		require.Equal(t, http.StatusBadRequest, invalid.Status)
+		require.Equal(t, "invalid_request_error", invalid.Code)
+		require.Equal(t, "The video endpoint does not support the field \""+field+"\". 视频接口不支持字段「"+field+"」。", invalid.Message)
+	}
+	for _, field := range []string{"", "http:fixture", "a/b", "a b", strings.Repeat("a", 65), "中文"} {
+		data, err := json.Marshal(map[string]any{"model": "fixture", "prompt": "fixture", field: true})
+		require.NoError(t, err)
+		_, invalid := ParseVideoRelayRequest("application/json", data)
+		require.NotNil(t, invalid)
+		require.Equal(t, http.StatusBadRequest, invalid.Status)
+		require.Equal(t, "invalid_request_error", invalid.Code)
+		require.Equal(t, "The request contains a field that the video endpoint does not support. 请求里有视频接口不支持的字段。", invalid.Message)
+	}
+}
+
+func TestVideoRelayFailureMessageBilingual(t *testing.T) {
+	for reason, want := range map[string]string{
+		VideoRelayNotSent:          "The video request was not sent. The frozen amount was returned. 本次视频请求未发出，冻结金额已退回。",
+		VideoRelayUpstreamRejected: "The video request was rejected. The frozen amount was returned. 视频请求被拒绝，冻结金额已退回。",
+		VideoRelayUpstreamFailed:   "Video generation failed. The frozen amount was returned. 视频生成失败，冻结金额已退回。",
+		VideoRelayUnconfirmed:      "The video request could not be confirmed. The frozen amount was returned. 无法确认本次提交是否成功，冻结金额已退回。",
+		VideoRelayTrackingExpired:  "Video tracking expired. The frozen amount was returned. Submit a new request if you still need the video. 等待超时，冻结金额已退回；如仍需要，请重新提交。",
+		VideoRelayAccountDeleted:   "The video route was removed. The frozen amount was returned. Submit a new request if you still need the video. 视频线路已移除，冻结金额已退回；如仍需要，请重新提交。",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			require.Equal(t, want, VideoRelayFailureMessage(reason))
+		})
+	}
+}
+
+func TestVideoRelayFailureMessageRequestTranslations(t *testing.T) {
+	const base = `"model":"demo-video","prompt":"Waves"`
+	for _, tc := range []struct {
+		contentType, body string
+		status            int
+		message           string
+	}{
+		{"text/plain", "{}", http.StatusUnsupportedMediaType, "Send the video request as application/json. 请用 JSON 格式提交视频请求。"},
+		{"application/json", "[]", http.StatusBadRequest, "Send one JSON object containing the video settings. 请求体必须是一个 JSON 对象。"},
+		{"application/json", "{}", http.StatusBadRequest, "Provide a prompt and a model name of at most 100 characters. 请填写提示词和模型名，模型名最多 100 个字符。"},
+		{"application/json", "{" + base + `,"seconds":0}`, http.StatusBadRequest, "Provide seconds as a positive whole number. 秒数必须是正整数。"},
+		{"application/json", "{" + base + `,"resolution":"1440i"}`, http.StatusBadRequest, "Use a resolution such as 720p or 1080p. 分辨率格式有误，请填写 720p、1080p 这样的档位。"},
+		{"application/json", "{" + base + `,"aspect_ratio":"0:9"}`, http.StatusBadRequest, "Provide aspect_ratio as two positive whole numbers separated by a colon. 画面比例请写成 16:9 这样的格式。"},
+		{"application/json", "{" + base + `,"images":["file:///fixture"]}`, http.StatusBadRequest, "Use valid HTTP or HTTPS image links, or supported Base64 images. 请提供有效图片链接，或该模型允许的Base64图片。 This request was not submitted or charged. 本次未提交、未扣费。"},
+		{"application/json", "{" + base + `,"n":2}`, http.StatusBadRequest, "Only one video can be submitted per request. 每次请求只能生成一条视频。"},
+	} {
+		_, failure := ParseVideoRelayRequest(tc.contentType, []byte(tc.body))
+		require.NotNil(t, failure)
+		require.Equal(t, tc.status, failure.Status)
+		require.Equal(t, "invalid_request_error", failure.Code)
+		require.Equal(t, tc.message, failure.Message)
+	}
 }

@@ -6,6 +6,7 @@ import ops from './ops'
 import settings from './settings'
 import audit from './audit'
 import videoTasks from './videoTasks'
+import videoRelay from './videoRelay'
 import promptAudit from './promptAudit'
 import plugins from './plugins'
 import forkEmailSignupFilter from './forkEmailSignupFilter'
@@ -22,6 +23,7 @@ export default {
   ...settings,
   ...audit,
   ...videoTasks,
+  ...videoRelay,
   ...promptAudit,
   ...plugins,
   ...forkEmailSignupFilter,

@@ -213,6 +213,8 @@ export interface LoginAgreementDocument {
 }
 
 export interface PublicSettings {
+  captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy
+  captcha_scene_policy_invalid?: boolean
   registration_enabled: boolean
   email_verify_enabled: boolean
   force_email_on_third_party_signup: boolean
@@ -652,9 +654,14 @@ export interface Group {
 /** Narrow management selector response; commercial fields are omitted in simple mode. */
 export type AdminGroupOption = Pick<Group, 'id' | 'name' | 'description' | 'platform' | 'status' | 'sort_order' | 'display_icon' | 'display_category'>
   & Partial<Pick<Group, 'subscription_type' | 'is_exclusive' | 'rate_multiplier' | 'peak_rate_enabled' | 'peak_start' | 'peak_end' | 'peak_rate_multiplier' | 'long_context_pricing_enabled' | 'daily_limit_usd' | 'weekly_limit_usd' | 'monthly_limit_usd'>>
-  & { account_count?: number }
+  & { account_count?: number; video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup }
 
 export interface AdminGroup extends Group {
+  video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup
+  video_price_warnings?: import("@/types/videoRelay").VideoRelayPriceWarning[]
+  video_price_warning_total?: number
+  video_price_warning_truncated?: boolean
+  video_price_replayed?: boolean
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n
   force_openai_fast: boolean
@@ -669,6 +676,7 @@ export interface AdminGroup extends Group {
 
   // 模型路由配置（仅管理员可见，内部信息）
   model_routing: Record<string, number[]> | null
+  model_routing_order?: string[] | null
   model_routing_enabled: boolean
 
   // MCP XML 协议注入（仅 antigravity 平台使用）
@@ -880,6 +888,7 @@ export interface CreateGroupRequest {
   default_mapped_model?: string
   messages_dispatch_model_config?: OpenAIMessagesDispatchModelConfig
   model_routing?: Record<string, number[]> | null
+  model_routing_order?: string[] | null
   model_routing_enabled?: boolean
   rpm_limit?: number
   max_reasoning_effort?: string
@@ -951,6 +960,7 @@ export interface UpdateGroupRequest {
   default_mapped_model?: string
   messages_dispatch_model_config?: OpenAIMessagesDispatchModelConfig
   model_routing?: Record<string, number[]> | null
+  model_routing_order?: string[] | null
   model_routing_enabled?: boolean
   rpm_limit?: number
   max_reasoning_effort?: string
@@ -1288,6 +1298,11 @@ export interface GrokModelDiagnostics {
 }
 
 export interface Account {
+  video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup[]
+  video_price_warnings?: import("@/types/videoRelay").VideoRelayPriceWarning[]
+  video_price_warning_total?: number
+  video_price_warning_truncated?: boolean
+  video_price_replayed?: boolean
   id: number
   name: string
   notes?: string | null

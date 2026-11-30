@@ -138,6 +138,13 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
+		if c.Request.Method == http.MethodPost && service.IsOpenAIVideoRelayRoute(apiKey, c.Request.Method, c.FullPath()) &&
+			(len(apiKey.IPWhitelist) != 0 || len(apiKey.IPBlacklist) != 0) {
+			trust, headers, present := ip.ForwardedIPRequestSnapshot(c)
+			if present {
+				ctx = service.WithVideoRelayIPPolicy(ctx, service.VideoRelayIPPolicy(apiKey, cfg, config.ForwardedClientIPSettings{TrustForwardedIP: trust, Headers: headers}))
+			}
+		}
 		ctx = service.WithUserAccountBlockUserID(ctx, apiKey.User.ID)
 		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
 		ctx = service.WithHeaderOverrideRequestScope(ctx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)

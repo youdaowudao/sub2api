@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -64,7 +65,8 @@ type Channel struct {
 	// 模型定价列表（每条含 Platform 字段）
 	ModelPricing []ChannelModelPricing
 	// 渠道级模型映射（按平台分组：platform → {src→dst}）
-	ModelMapping map[string]map[string]string
+	ModelMapping      map[string]map[string]string
+	ModelMappingOrder map[string][]string
 
 	// 账号统计定价
 	ApplyPricingToAccountStats bool                      // 是否应用渠道模型定价到账号统计
@@ -88,28 +90,29 @@ type AccountStatsPricingRule struct {
 
 // ChannelModelPricing 渠道模型定价条目
 type ChannelModelPricing struct {
-	ID                         int64               `json:"id,omitempty"`
-	ChannelID                  int64               `json:"channel_id,omitempty"`
-	Platform                   string              `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
-	Models                     []string            `json:"models"`
-	BillingMode                BillingMode         `json:"billing_mode"`
-	InputPrice                 *float64            `json:"input_price"`
-	OutputPrice                *float64            `json:"output_price"`
-	CacheWritePrice            *float64            `json:"cache_write_price"`
-	CacheWrite1hPrice          *float64            `json:"cache_write_1h_price"`
-	CacheWrite12hPrice         *float64            `json:"cache_write_12h_price"`
-	CacheReadPrice             *float64            `json:"cache_read_price"`
-	FastMultiplier             *float64            `json:"fast_multiplier"`
-	FlexMultiplier             *float64            `json:"flex_multiplier"`
-	UltrafastMultiplier        *float64            `json:"ultrafast_multiplier"`
-	ReasoningEffortMultipliers map[string]float64  `json:"reasoning_effort_multipliers,omitempty"`
-	ImageInputPrice            *float64            `json:"image_input_price"`
-	ImageOutputPrice           *float64            `json:"image_output_price"`
-	PerRequestPrice            *float64            `json:"per_request_price"`
-	Intervals                  []PricingInterval   `json:"intervals"`
-	TimePricing                *ChannelTimePricing `json:"time_pricing,omitempty"`
-	CreatedAt                  time.Time           `json:"created_at,omitempty"`
-	UpdatedAt                  time.Time           `json:"updated_at,omitempty"`
+	ID                         int64                 `json:"id,omitempty"`
+	ChannelID                  int64                 `json:"channel_id,omitempty"`
+	Platform                   string                `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
+	Models                     []string              `json:"models"`
+	BillingMode                BillingMode           `json:"billing_mode"`
+	InputPrice                 *float64              `json:"input_price"`
+	OutputPrice                *float64              `json:"output_price"`
+	CacheWritePrice            *float64              `json:"cache_write_price"`
+	CacheWrite1hPrice          *float64              `json:"cache_write_1h_price"`
+	CacheWrite12hPrice         *float64              `json:"cache_write_12h_price"`
+	CacheReadPrice             *float64              `json:"cache_read_price"`
+	FastMultiplier             *float64              `json:"fast_multiplier"`
+	FlexMultiplier             *float64              `json:"flex_multiplier"`
+	UltrafastMultiplier        *float64              `json:"ultrafast_multiplier"`
+	ReasoningEffortMultipliers map[string]float64    `json:"reasoning_effort_multipliers,omitempty"`
+	ImageInputPrice            *float64              `json:"image_input_price"`
+	ImageOutputPrice           *float64              `json:"image_output_price"`
+	PerRequestPrice            *float64              `json:"per_request_price"`
+	Intervals                  []PricingInterval     `json:"intervals"`
+	VideoRules                 []VideoRelayPriceRule `json:"video_rules,omitempty"`
+	TimePricing                *ChannelTimePricing   `json:"time_pricing,omitempty"`
+	CreatedAt                  time.Time             `json:"created_at,omitempty"`
+	UpdatedAt                  time.Time             `json:"updated_at,omitempty"`
 }
 
 // ChannelTimePricing 渠道模型定价的分时倍率配置。
@@ -224,6 +227,16 @@ func (p ChannelModelPricing) Clone() ChannelModelPricing {
 		cp.Intervals = make([]PricingInterval, len(p.Intervals))
 		copy(cp.Intervals, p.Intervals)
 	}
+	if p.VideoRules != nil {
+		cp.VideoRules = make([]VideoRelayPriceRule, len(p.VideoRules))
+		copy(cp.VideoRules, p.VideoRules)
+		for i := range cp.VideoRules {
+			if p.VideoRules[i].Price != nil {
+				value := *p.VideoRules[i].Price
+				cp.VideoRules[i].Price = &value
+			}
+		}
+	}
 	if p.TimePricing != nil {
 		cp.TimePricing = &ChannelTimePricing{
 			Timezone:     p.TimePricing.Timezone,
@@ -260,6 +273,12 @@ func (c *Channel) Clone() *Channel {
 				inner[k] = v
 			}
 			cp.ModelMapping[platform] = inner
+		}
+	}
+	if c.ModelMappingOrder != nil {
+		cp.ModelMappingOrder = make(map[string][]string, len(c.ModelMappingOrder))
+		for platform, order := range c.ModelMappingOrder {
+			cp.ModelMappingOrder[platform] = slices.Clone(order)
 		}
 	}
 	if c.FeaturesConfig != nil {

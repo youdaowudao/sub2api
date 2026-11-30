@@ -17,7 +17,11 @@ func AbortWithRequestBodyReadFailure(c *gin.Context, component string, err error
 	if failure.Kind != httputil.RequestBodyReadErrorMaxBytes {
 		logRequestBodyReadFailure(c, component, failure)
 	}
-	writeGatewayInvalidRequest(c, failure.Status, failure.ClientMessage())
+	message := failure.ClientMessage()
+	if limit := httputil.VideoRelayBodyLimit(c.Request.Context()); limit > 0 && failure.Kind == httputil.RequestBodyReadErrorMaxBytes {
+		message = httputil.VideoRelayBodySizeMessage(limit)
+	}
+	writeGatewayInvalidRequest(c, failure.Status, message)
 	c.Abort()
 }
 

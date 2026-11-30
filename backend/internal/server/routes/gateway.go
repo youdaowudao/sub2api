@@ -28,7 +28,26 @@ func RegisterGatewayRoutes(
 	compositeResolver *service.CompositeRouteResolver,
 	cfg *config.Config,
 ) {
-	bodyMemoryBudget := pkghttputil.NewBodyMemoryBudget(cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	bodyMemoryBudget := h.OpenAIGateway.RequestBodyMemoryBudget()
+	if bodyMemoryBudget == nil {
+		bodyMemoryBudget = pkghttputil.NewBodyMemoryBudget(cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	}
+	relayMax := int64(64 << 20)
+	for _, limit := range []int64{cfg.Gateway.MaxBodySize, cfg.Server.MaxRequestBodySize} {
+		if limit > 0 && limit < relayMax {
+			relayMax = limit
+		}
+	}
+	relayBodyLimit := middleware.RequestBodyLimit(relayMax)
+	relayBeforePreread := func(c *gin.Context) {
+		key, _ := middleware.GetAPIKeyFromContext(c)
+		if c.Request.Method == http.MethodPost && service.IsOpenAIVideoRelayRoute(key, c.Request.Method, c.FullPath()) {
+			c.Request = c.Request.WithContext(pkghttputil.WithVideoRelayBodyLimit(c.Request.Context(), relayMax))
+			relayBodyLimit(c)
+			return
+		}
+		c.Next()
+	}
 	bodyLimit := middleware.RequestBodyLimit(cfg.Gateway.MaxBodySize, bodyMemoryBudget)
 	textBodyLimit := middleware.RequestBodyLimit(cfg.Gateway.TextMaxBodySize, bodyMemoryBudget)
 	// 分组链上的中间件（白名单、字段歧义检查、合成路由）会在 handler 之前读完
@@ -128,6 +147,14 @@ func RegisterGatewayRoutes(
 			},
 		})
 	}
+	videoListHandler := func(c *gin.Context) {
+		if key, _ := middleware.GetAPIKeyFromContext(c); service.IsOpenAIVideoRelayRoute(key, c.Request.Method, c.FullPath()) {
+			h.VideoRelay.List(c)
+			return
+		}
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Videos API is not supported for this platform"}})
+	}
 	videoStatusHandler := func(c *gin.Context) {
 		if key, _ := middleware.GetAPIKeyFromContext(c); service.IsOpenAIVideoRelayRoute(key, c.Request.Method, c.FullPath()) {
 			h.VideoRelay.Lookup(c)
@@ -215,6 +242,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(endpointNorm)
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
+	gateway.Use(relayBeforePreread)
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)
@@ -300,6 +328,7 @@ func RegisterGatewayRoutes(
 		// OpenAI-compatible clients may create through /videos; xAI receives the
 		// canonical /videos/generations route inside the Grok media forwarder.
 		gateway.POST("/videos", videoGenerationHandler)
+		gateway.GET("/videos", videoListHandler)
 		gateway.POST("/videos/generations", videoGenerationHandler)
 		gateway.POST("/videos/edits", videoEditHandler)
 		gateway.POST("/videos/extensions", videoExtensionHandler)
@@ -401,7 +430,7 @@ func RegisterGatewayRoutes(
 	// 根路径别名共用中间件链：白名单准入在 apiKeyAuth 之后、compositeTarget
 	// 之前，避免逐条路由手工维护链导致漏挂。
 	rootRoute := func(method, path string, limit gin.HandlerFunc, handler gin.HandlerFunc) {
-		r.Handle(method, path, limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
+		r.Handle(method, path, limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), relayBeforePreread, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
 	}
 	for _, prefix := range []string{"/api/v3", "/v3", "/v1", ""} {
 		rootRoute(http.MethodPost, prefix+"/contents/generations/tasks", bodyLimit, h.OpenAIGateway.SeedanceTasks)
@@ -457,6 +486,7 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/images/edits/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodGet, "/images/tasks/:task_id", bodyLimit, h.AsyncImage.Get)
 	rootRoute(http.MethodPost, "/videos", bodyLimit, videoGenerationHandler)
+	rootRoute(http.MethodGet, "/videos", bodyLimit, videoListHandler)
 	rootRoute(http.MethodPost, "/videos/generations", bodyLimit, videoGenerationHandler)
 	rootRoute(http.MethodPost, "/videos/edits", bodyLimit, videoEditHandler)
 	rootRoute(http.MethodPost, "/videos/extensions", bodyLimit, videoExtensionHandler)

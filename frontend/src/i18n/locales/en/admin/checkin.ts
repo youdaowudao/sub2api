@@ -1,4 +1,11 @@
 export default {
+  "activity":"Check-in activity",
+  "activityOn":"Enabled",
+  "activityOff":"Disabled",
+  "repairConfig":"Repair the check-in configuration first. The activity remains disabled after repair.",
+  "reloadConfig":"Reload configuration",
+  "captchaSettingsLink":"Open human verification settings",
+  "checkinSettingsLink":"Open check-in management",
   "title": "Check-in management",
   "description": "Review rewards, users, records and settings",
   "overview": "Overview",
@@ -132,8 +139,8 @@ export default {
       "help": "Check-ins allowed between email verifications; 0 means verify once."
     },
     "email_verify_skip_reserved": {
-      "label": "Skip reserved email addresses",
-      "help": "If off, bind a real email address before proceeding."
+      "label": "Exempt third-party sign-in users without a real email from check-in email verification",
+      "help": "When disabled, bind a real email when email verification is required. Other check-in checks still apply."
     }
   }
 }

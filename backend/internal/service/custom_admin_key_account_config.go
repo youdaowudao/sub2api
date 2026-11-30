@@ -17,9 +17,18 @@ type scopedMappingPatch struct {
 	Remove []string          `json:"remove"`
 }
 
+// ScopedVideoDefaults is the frozen four-field restricted configuration
+// contract, independent of the full administrator's video settings.
+type ScopedVideoDefaults struct {
+	Resolutions    []string `json:"resolutions"`
+	MinSeconds     int      `json:"min_seconds"`
+	MaxSeconds     int      `json:"max_seconds"`
+	DefaultSeconds int      `json:"default_seconds"`
+}
+
 type scopedVideoPatch struct {
-	Enabled  *bool                     `json:"enabled"`
-	Defaults *OpenAIVideoRelaySettings `json:"defaults"`
+	Enabled  *bool                `json:"enabled"`
+	Defaults *ScopedVideoDefaults `json:"defaults"`
 }
 
 func hasScopedConfigPatch(fields map[string]json.RawMessage) bool {
@@ -67,7 +76,7 @@ func parseScopedVideoPatch(raw json.RawMessage) (scopedVideoPatch, error) {
 
 // ScopedVideoConfig projects the current schema only. Unknown stored fields
 // must never be silently stripped by the existing full-object normalizer.
-func ScopedVideoConfig(a *Account) (*OpenAIVideoRelaySettings, bool) {
+func ScopedVideoConfig(a *Account) (*ScopedVideoDefaults, bool) {
 	raw, present := a.Credentials[OpenAIVideoRelayCredentialsKey]
 	if !present {
 		return nil, true
@@ -76,7 +85,7 @@ func ScopedVideoConfig(a *Account) (*OpenAIVideoRelaySettings, bool) {
 	if err != nil {
 		return nil, false
 	}
-	var cfg *OpenAIVideoRelaySettings
+	var cfg *ScopedVideoDefaults
 	if adminaccess.DecodeStrictJSON(b, &cfg) != nil || cfg == nil {
 		return nil, false
 	}
@@ -148,7 +157,24 @@ func applyScopedAccountConfig(a *Account, credentials map[string]any, fields map
 			return nil, errScopedConfigInvalid
 		}
 		if p.Defaults != nil {
-			merged[OpenAIVideoRelayCredentialsKey] = p.Defaults
+			// The restricted endpoint also retains the original resolution
+			// vocabulary, even when the full relay accepts more resolutions.
+			for i, raw := range p.Defaults.Resolutions {
+				resolution, ok := LookupVideoBillingResolution(raw)
+				if !ok {
+					return nil, infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS",
+						"Choose at least one video resolution and keep the minimum, default, and maximum seconds in order.")
+				}
+				p.Defaults.Resolutions[i] = resolution
+			}
+			// Use the full normalizer's ordinary map input, without broadening
+			// the restricted endpoint to any of its additional fields.
+			merged[OpenAIVideoRelayCredentialsKey] = map[string]any{
+				"resolutions":     p.Defaults.Resolutions,
+				"min_seconds":     p.Defaults.MinSeconds,
+				"max_seconds":     p.Defaults.MaxSeconds,
+				"default_seconds": p.Defaults.DefaultSeconds,
+			}
 		}
 		if p.Enabled != nil {
 			if *p.Enabled {

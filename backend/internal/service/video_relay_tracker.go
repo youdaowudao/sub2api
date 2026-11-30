@@ -67,6 +67,18 @@ func (t *VideoRelayTracker) Start() {
 	t.done = make(chan struct{})
 	go func() {
 		defer close(t.done)
+		var senders sync.WaitGroup
+		if queue, ok := t.relay.repo.(VideoRelayQueueRepository); ok {
+			for range 2 {
+				senders.Add(1)
+				go func() { defer senders.Done(); t.runQueueWorker(ctx, queue) }()
+			}
+		}
+		if storageRepo, ok := t.relay.repo.(VideoRelayStorageRepository); ok && t.relay.storage != nil {
+			senders.Add(1)
+			go func() { defer senders.Done(); t.relay.runStorageWorker(ctx, storageRepo) }()
+		}
+		defer senders.Wait()
 		for ctx.Err() == nil {
 			timer := time.NewTimer(t.runRound(ctx))
 			select {
@@ -221,25 +233,27 @@ func (t *VideoRelayTracker) trackKnown(work, upstream, cleanup context.Context, 
 	if err == nil && VideoRelayTrackingCanceled(upstream) == nil {
 		switch reply.Status {
 		case VideoRelayStatusCompleted:
-			t.settle(work, cleanup, claim, claim, VideoRelaySettlement{Completed: true})
+			t.settle(work, cleanup, claim, claim, VideoRelaySettlement{Completed: true, StatusIDObservation: reply.StatusIDObservation})
 			return
 		case VideoRelayStatusFailed:
 			t.settle(work, cleanup, claim, claim, VideoRelaySettlement{
-				FailureReason: VideoRelayUpstreamFailed, ErrorMessage: VideoRelayFailureMessage(VideoRelayUpstreamFailed),
+				FailureReason: VideoRelayUpstreamFailed, ErrorMessage: videoRelayConfirmedFailure(reply.FailureDetail, VideoRelayUpstreamFailed), StatusIDObservation: reply.StatusIDObservation,
 			})
 			return
 		}
+	} else {
+		reply = videoRelayReply{}
 	}
 	if expired {
 		t.settle(work, cleanup, claim, claim, VideoRelaySettlement{
-			FailureReason: VideoRelayTrackingExpired, ErrorMessage: VideoRelayFailureMessage(VideoRelayTrackingExpired),
+			FailureReason: VideoRelayTrackingExpired, ErrorMessage: VideoRelayFailureMessage(VideoRelayTrackingExpired), StatusIDObservation: reply.StatusIDObservation,
 		})
 		return
 	}
 	if err != nil || VideoRelayTrackingCanceled(upstream) != nil {
 		reply = videoRelayReply{}
 	}
-	t.finish(work, claim, VideoRelayTrackingFinish{Status: reply.Status, Progress: reply.Progress})
+	t.finish(work, claim, VideoRelayTrackingFinish{Status: reply.Status, Progress: reply.Progress, StatusIDObservation: reply.StatusIDObservation})
 }
 
 func (t *VideoRelayTracker) readStatus(ctx context.Context, route *videoRelayRoute, id string) (videoRelayReply, error) {
@@ -259,7 +273,7 @@ func (t *VideoRelayTracker) readStatus(ctx context.Context, route *videoRelayRou
 	if err != nil {
 		return videoRelayReply{}, err
 	}
-	return parseVideoRelayReply(body, id)
+	return parseVideoRelayStatusReply(body, id, route.account.VideoRelayStatusIdentity())
 }
 
 func (t *VideoRelayTracker) trackUnknown(work, upstream, cleanup context.Context, claim *VideoRelayTask) {
@@ -311,6 +325,9 @@ func (t *VideoRelayTracker) trackUnknown(work, upstream, cleanup context.Context
 				return
 			}
 			if ValidVideoRelayUpstreamTaskID(updated.UpstreamTaskID) || updated.BillingState != ticket.BillingState {
+				if ValidVideoRelayUpstreamTaskID(updated.UpstreamTaskID) {
+					t.relay.wakeQueue()
+				}
 				t.finish(work, claim, VideoRelayTrackingFinish{})
 				return
 			}

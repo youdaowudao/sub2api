@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -83,6 +84,48 @@ func (h *AuditLogHandler) List(c *gin.Context) {
 		return
 	}
 	response.Paginated(c, result.Logs, int64(result.Total), result.Page, result.PageSize)
+}
+
+// ListIPRelatedUsers reads a page of existing users associated with an exact IP.
+func (h *AuditLogHandler) ListIPRelatedUsers(c *gin.Context) {
+	address := strings.TrimSpace(c.Query("ip"))
+	parsed := net.ParseIP(address)
+	if parsed == nil {
+		response.BadRequest(c, "A valid individual IPv4 or IPv6 address is required")
+		return
+	}
+	kind := c.Query("kind")
+	window, hasWindow := c.GetQuery("window")
+	switch kind {
+	case "registered":
+		if hasWindow {
+			response.BadRequest(c, "Registration queries do not accept a usage window")
+			return
+		}
+	case "used":
+		if !hasWindow {
+			window = "24h"
+		}
+		if window != "24h" && window != "7d" {
+			response.BadRequest(c, "Usage window must be 24h or 7d")
+			return
+		}
+	default:
+		response.BadRequest(c, "Query kind must be registered or used")
+		return
+	}
+	page, size := response.ParsePagination(c)
+	if size > 20 {
+		size = 20
+	}
+	result, err := h.auditService.ListIPRelatedUsers(c.Request.Context(), service.IPRelatedUsersFilter{
+		IP: address, CanonicalIP: parsed.String(), Kind: kind, Window: window, Page: page, PageSize: size,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Paginated(c, result.Items, result.Total, page, size)
 }
 
 // Get 查询单条审计日志详情（含脱敏后的请求体）。

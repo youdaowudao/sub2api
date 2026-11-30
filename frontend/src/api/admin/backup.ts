@@ -94,12 +94,13 @@ export async function testS3Connection(config: BackupS3Config): Promise<TestS3Re
   return data
 }
 
-// Async image object storage
+// Image and video object storage
 //
 // Shares the S3 client with backups, so `reuse_backup_s3` borrows the endpoint and
 // credentials configured above and only keeps its own bucket/prefix.
 export interface ImageStorageConfig {
   enabled: boolean
+  video_storage_enabled: boolean
   reuse_backup_s3: boolean
   bucket: string
   prefix: string

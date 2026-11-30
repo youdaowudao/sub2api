@@ -906,7 +906,7 @@ var ProviderSet = wire.NewSet(
 	NewGatewayService,
 	NewOpenAIGatewayService,
 	ProvideUserAccountBlockService,
-	NewVideoRelayService,
+	ProvideVideoRelayService,
 	ProvideVideoRelayTracker,
 	ProvideImageStorageSettingService,
 	ProvideImageTaskService,

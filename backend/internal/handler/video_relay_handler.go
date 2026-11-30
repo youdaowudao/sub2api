@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -22,7 +23,7 @@ func NewVideoRelayHandler(relay *service.VideoRelayService, gateway *OpenAIGatew
 
 func (h *VideoRelayHandler) requestKey(c *gin.Context) (*service.APIKey, bool) {
 	if h == nil || h.relay == nil || h.gateway == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "api_error", "message": "Video relay is temporarily unavailable."}})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "api_error", "message": "Video relay is temporarily unavailable. 视频服务暂时不可用，请稍后重试。"}})
 		return nil, false
 	}
 	key, ok := middleware2.GetAPIKeyFromContext(c)
@@ -56,8 +57,17 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 	if err != nil {
 		if !handleRequestBodyReadError(c, reqLog, err) {
 			status, message := requestBodyReadFailure(reqLog, c.Request, err)
+			if limit := pkghttputil.VideoRelayBodyLimit(c.Request.Context()); limit > 0 && status == http.StatusRequestEntityTooLarge {
+				message = pkghttputil.VideoRelayBodySizeMessage(limit)
+			}
 			gateway.errorResponse(c, status, "invalid_request_error", message)
 		}
+		return
+	}
+	parseScope, releaseParse := pkghttputil.WithRequestBodyMemoryScope(c.Request.Context())
+	defer releaseParse()
+	if err := pkghttputil.ReserveRequestBodyMemory(parseScope, 4*int64(len(body))+64*1024); err != nil {
+		middleware2.RejectRequestBodyMemoryOverload(c, err)
 		return
 	}
 	input, inputError := service.ParseVideoRelayRequest(c.GetHeader("Content-Type"), body)
@@ -74,6 +84,20 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 		gateway.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	prepared, failure := service.PrepareVideoRelayAdmission(c.Request.Context(), key, input, subject.Concurrency, nil)
+	if failure != nil {
+		h.writeError(c, failure)
+		return
+	}
+	c.Request = c.Request.WithContext(prepared)
+	// The durable manifest owns the only retained inline representation.
+	// Selection and moderation require only the small verified summary/text.
+	input.Images = nil
+	input.Videos = nil
+	input.Audios = nil
+	input.FirstFrame = ""
+	input.LastFrame = ""
+	releaseParse()
 	decision := gateway.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIImages, input.Model, input.ModerationBody())
 	if decision != nil && !decision.AllowNextStage {
 		gateway.openAISecurityAuditError(c, decision)
@@ -84,16 +108,28 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if imageRelease != nil {
-		defer imageRelease()
+	var imageOnce sync.Once
+	releaseImage := func() {
+		imageOnce.Do(func() {
+			if imageRelease != nil {
+				imageRelease()
+			}
+		})
 	}
+	defer releaseImage()
 	userRelease, ok := gateway.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, false, &streamStarted, reqLog)
 	if !ok {
 		return
 	}
-	if userRelease != nil {
-		defer userRelease()
+	var userOnce sync.Once
+	releaseUser := func() {
+		userOnce.Do(func() {
+			if userRelease != nil {
+				userRelease()
+			}
+		})
 	}
+	defer releaseUser()
 	ctx := c.Request.Context()
 	if err := gateway.billingCacheService.CheckBillingEligibility(ctx, key.User, key, key.Group, nil, service.QuotaPlatform(ctx, key)); err != nil {
 		status, code, message, retryAfter := billingErrorDetails(err)
@@ -103,12 +139,20 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 		gateway.errorResponse(c, status, code, message)
 		return
 	}
+	c.Request = c.Request.WithContext(service.WithVideoRelayAdmissionRelease(ctx, func() { releaseImage(); releaseUser() }))
 	task, failure := h.relay.Submit(c, key, input)
 	if failure != nil {
 		h.writeError(c, failure)
 		return
 	}
-	writeVideoRelayTask(c, task)
+	result := videoRelayTaskObject(task)
+	warnings := []gin.H{}
+	if input.References.InlineCount > 0 {
+		warnings = append(warnings, gin.H{"code": "prefer_image_urls", "message": "Consider image URLs for faster and more stable submissions. 建议下次改用图片链接，提交更快、更稳定。"})
+	}
+	warnings = append(warnings, gin.H{"code": "generation_may_take_time", "message": "Generation time depends on the model and upstream queue. It usually takes minutes and may sometimes take longer. 生成时间取决于模型和上游排队，通常几分钟，繁忙时可能几十分钟。"})
+	result["warnings"] = warnings
+	c.JSON(http.StatusOK, result)
 }
 
 func (h *VideoRelayHandler) Lookup(c *gin.Context) {
@@ -135,7 +179,16 @@ func (h *VideoRelayHandler) Download(c *gin.Context) {
 		h.writeError(c, failure)
 		return
 	}
+	if failure := writeVideoRelayDownload(c, download); failure != nil {
+		h.writeError(c, failure)
+	}
+}
+
+func writeVideoRelayDownload(c *gin.Context, download *service.VideoRelayDownload) *service.VideoRelayError {
 	defer download.Close()
+	if download.RetentionExpired() {
+		return service.VideoRelayRetentionError()
+	}
 	c.Header("Content-Type", "video/mp4")
 	c.Header("Accept-Ranges", "bytes")
 	c.Header("Content-Disposition", `attachment; filename="`+download.TaskID+`.mp4"`)
@@ -145,6 +198,13 @@ func (h *VideoRelayHandler) Download(c *gin.Context) {
 	}
 	if download.Length >= 0 {
 		c.Header("Content-Length", strconv.FormatInt(download.Length, 10))
+	}
+	if download.RetentionExpired() {
+		// Do not leave video response headers on the error response.
+		for _, name := range []string{"Content-Type", "Accept-Ranges", "Content-Disposition", "Cache-Control", "Content-Range", "Content-Length"} {
+			c.Writer.Header().Del(name)
+		}
+		return service.VideoRelayRetentionError()
 	}
 	c.Status(download.Status)
 	c.Writer.WriteHeaderNow()
@@ -157,10 +217,14 @@ func (h *VideoRelayHandler) Download(c *gin.Context) {
 	if err != nil && c.Request.Context().Err() == nil {
 		middleware2.AbortHTTPResponse(c)
 	}
+	return nil
 }
 
 func (h *VideoRelayHandler) writeError(c *gin.Context, failure *service.VideoRelayError) {
 	status, code := failure.Status, failure.Code
+	if failure.Message == pkghttputil.VideoRelayBodyBusyMessage {
+		c.Header("Retry-After", "1")
+	}
 	if failure.UpstreamStatus != 0 {
 		status, code, _ = h.gateway.mapUpstreamError(failure.UpstreamStatus)
 	}
@@ -170,7 +234,7 @@ func (h *VideoRelayHandler) writeError(c *gin.Context, failure *service.VideoRel
 	h.gateway.errorResponse(c, status, code, failure.Message)
 }
 
-func writeVideoRelayTask(c *gin.Context, task *service.VideoRelayTask) {
+func videoRelayTaskObject(task *service.VideoRelayTask) gin.H {
 	type failure struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -183,7 +247,7 @@ func writeVideoRelayTask(c *gin.Context, task *service.VideoRelayTask) {
 		status = service.VideoRelayStatusCompleted
 	case service.VideoRelayRefunded:
 		status = service.VideoRelayStatusFailed
-		message = &failure{Code: "video_generation_failed", Message: service.VideoRelayFailureMessage(task.FailureReason)}
+		message = &failure{Code: "video_generation_failed", Message: service.VideoRelayTaskFailureMessage(task)}
 	default:
 		if status != service.VideoRelayStatusInProgress {
 			status = service.VideoRelayStatusQueued
@@ -193,9 +257,13 @@ func writeVideoRelayTask(c *gin.Context, task *service.VideoRelayTask) {
 		at := task.SettledAt.Unix()
 		completedAt = &at
 	}
-	c.JSON(http.StatusOK, gin.H{
+	return gin.H{
 		"id": task.TaskID, "object": "video", "model": task.Model, "status": status,
 		"progress": task.Progress, "created_at": task.CreatedAt.Unix(), "completed_at": completedAt,
 		"seconds": strconv.Itoa(task.Seconds), "resolution": task.Resolution, "error": message,
-	})
+	}
+}
+
+func writeVideoRelayTask(c *gin.Context, task *service.VideoRelayTask) {
+	c.JSON(http.StatusOK, videoRelayTaskObject(task))
 }

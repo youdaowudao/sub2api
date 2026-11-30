@@ -1519,6 +1519,7 @@
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
             v-model="apiKeyBaseUrl"
+            data-testid="account-base-url"
             type="text"
             class="input"
             :required="form.platform === 'openai' && openAIVideoEnabled"
@@ -3661,7 +3662,8 @@
           </div>
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
         </div>
-        <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings" />
+        <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings"
+          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="apiKeyBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :quote-groups="videoQuoteGroups" />
       </div>
 
       <!-- OpenAI APIKey images: backfill b64_json from url -->
@@ -4144,6 +4146,8 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import type { VideoPriceSaveResult, VideoRelayQuoteGroup } from '@/types/videoRelay'
 
 import {
   claudeModels,
@@ -4151,6 +4155,7 @@ import {
   getModelsByPlatform,
   commonErrorCodes,
   buildModelMappingObject,
+  buildModelMappingWithOrder,
   fetchAntigravityDefaultMappings,
   isValidWildcardPattern
 } from '@/composables/useModelWhitelist'
@@ -4184,7 +4189,7 @@ import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIVideoSettingsField from '@/components/account/OpenAIVideoSettingsField.vue'
-import { defaultOpenAIVideoSettings } from '@/components/account/openAIVideoSettings'
+import { defaultOpenAIVideoSettings, videoRelayMappingRows, videoRelaySettingsPayload } from '@/components/account/openAIVideoSettings'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -4364,10 +4369,11 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), { groupsReady: true })
 const emit = defineEmits<{
   close: []
-  created: []
+  created: [result?: VideoPriceSaveResult]
 }>()
 
 const appStore = useAppStore()
+const authStore = useAuthStore()
 
 const hideAccountLongContextBilling = computed(() => {
   return allSelectedGroupsEnableLongContextPricing(form.group_ids, props.groups)
@@ -4779,6 +4785,9 @@ const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TI
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openAIVideoEnabled = ref(false)
 const openAIVideoSettings = ref(defaultOpenAIVideoSettings())
+const videoQuoteGroups = computed<VideoRelayQuoteGroup[]>(() => (props.groups || [])
+  .filter(group=>form.group_ids.length?form.group_ids.includes(group.id):group.name==='openai-default')
+  .flatMap(group=>group.video_pricing_comparison?[group.video_pricing_comparison]:[]))
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const codexCLIOnlyEnabled = ref(false)
@@ -4923,7 +4932,7 @@ const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, ev
 const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
   if (openAIVideoEnabled.value) {
     credentials.openai_capabilities = ['videos']
-    credentials.openai_videos = { ...openAIVideoSettings.value }
+    credentials.openai_videos = videoRelaySettingsPayload(openAIVideoSettings.value, !authStore.isSimpleMode)
     return
   }
   const capabilities = normalizeOpenAIEndpointCapabilities(openAIEndpointCapabilities.value)
@@ -4942,7 +4951,7 @@ function buildAntigravityExtra(): Record<string, unknown> | undefined {
 }
 
 const buildOpenAICompactModelMapping = () =>
-  buildModelMappingObject('mapping', [], openAICompactModelMappings.value)
+  buildModelMappingWithOrder('mapping', [], openAICompactModelMappings.value)
 
 const showMixedChannelWarning = ref(false)
 const mixedChannelWarningDetails = ref<{ groupName: string; currentPlatform: string; otherPlatform: string } | null>(
@@ -5028,6 +5037,12 @@ const openAIWSModeHintKey = computed(() =>
 const isOpenAIModelRestrictionDisabled = computed(() =>
   form.platform === 'openai' && openaiPassthroughEnabled.value && !openaiPassthroughModelFilterEnabled.value
 )
+const buildCurrentCreateModelMapping = () =>
+  buildModelMappingWithOrder(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+const videoRelaySavedMappings = computed(() => videoRelayMappingRows(
+  isOpenAIModelRestrictionDisabled.value ? null : buildCurrentCreateModelMapping().mapping
+))
+
 
 const mixedChannelWarningMessageText = computed(() => {
   if (mixedChannelWarningDetails.value) {
@@ -5672,7 +5687,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       }
     }
     appStore.showSuccess(t('admin.accounts.accountCreated'))
-    emit('created')
+    emit('created', account)
     handleClose()
   } catch (error: any) {
     if (error.response?.status === 409 && error.response?.data?.error === 'mixed_channel_warning' && needsMixedChannelCheck(form.platform)) {
@@ -6090,11 +6105,12 @@ const handleSubmit = async () => {
     }
 
     // Model mapping
-    const modelMapping = buildModelMappingObject(
+    const { mapping: modelMapping, order: modelMappingOrder } = buildModelMappingWithOrder(
       modelRestrictionMode.value, allowedModels.value, modelMappings.value
     )
     if (modelMapping) {
       credentials.model_mapping = modelMapping
+      credentials.model_mapping_order = modelMappingOrder
     }
 
     // Pool mode
@@ -6135,13 +6151,14 @@ const handleSubmit = async () => {
     }
 
     // Antigravity 只使用映射模式
-    const antigravityModelMapping = buildModelMappingObject(
+    const { mapping: antigravityModelMapping, order: antigravityModelMappingOrder } = buildModelMappingWithOrder(
       'mapping',
       [],
       antigravityModelMappings.value
     )
     if (antigravityModelMapping) {
       credentials.model_mapping = antigravityModelMapping
+      credentials.model_mapping_order = antigravityModelMappingOrder
     }
 
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
@@ -6259,16 +6276,18 @@ const handleSubmit = async () => {
 
   // Add model mapping if configured（OpenAI 开启自动透传时不应用）
   if (!isOpenAIModelRestrictionDisabled.value) {
-    const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+    const { mapping: modelMapping, order: modelMappingOrder } = buildCurrentCreateModelMapping()
     if (modelMapping) {
       credentials.model_mapping = modelMapping
+      credentials.model_mapping_order = modelMappingOrder
     }
   }
   if (form.platform === 'openai') {
     applyOpenAIEndpointCapabilities(credentials)
-    const compactModelMapping = buildOpenAICompactModelMapping()
+    const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildOpenAICompactModelMapping()
     if (compactModelMapping) {
       credentials.compact_model_mapping = compactModelMapping
+      credentials.compact_model_mapping_order = compactModelMappingOrder
     }
   }
 
@@ -6416,22 +6435,26 @@ const createAccountAndFinish = async (
     if (type === 'apikey') {
       applyOpenAIEndpointCapabilities(credentials)
     }
-    const compactModelMapping = buildOpenAICompactModelMapping()
+    const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildOpenAICompactModelMapping()
     if (compactModelMapping) {
       credentials.compact_model_mapping = compactModelMapping
+      credentials.compact_model_mapping_order = compactModelMappingOrder
     } else {
       delete credentials.compact_model_mapping
+      delete credentials.compact_model_mapping_order
     }
   }
   if (platform === 'grok') {
     if (!credentials.base_url) {
       credentials.base_url = apiKeyBaseUrl.value.trim() || 'https://api.x.ai/v1'
     }
-    const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+    const { mapping: modelMapping, order: modelMappingOrder } = buildModelMappingWithOrder(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
     if (modelMapping) {
       credentials.model_mapping = modelMapping
+      credentials.model_mapping_order = modelMappingOrder
     } else {
       delete credentials.model_mapping
+      delete credentials.model_mapping_order
     }
   }
   await doCreateAccount({
@@ -6494,9 +6517,10 @@ const handleGrokValidateRT = async (refreshTokenInput: string) => {
         const extra = grokOAuth.buildExtraInfo(tokenInfo)
         const accountName = refreshTokens.length > 1 ? `${form.name || tokenInfo.email || 'Grok OAuth Account'} #${i + 1}` : (form.name || tokenInfo.email || 'Grok OAuth Account')
 
-        const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+        const { mapping: modelMapping, order: modelMappingOrder } = buildModelMappingWithOrder(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
         if (modelMapping) {
           credentials.model_mapping = modelMapping
+          credentials.model_mapping_order = modelMappingOrder
         }
         if (!applyTempUnschedConfig(credentials)) {
           return
@@ -6561,9 +6585,10 @@ const handleGrokImportSSO = async (ssoInput: string) => {
 
   const credentials: Record<string, unknown> = {}
   applyGrokOAuthUpstreamConfig(credentials)
-  const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+  const { mapping: modelMapping, order: modelMappingOrder } = buildModelMappingWithOrder(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
   if (modelMapping) {
     credentials.model_mapping = modelMapping
+    credentials.model_mapping_order = modelMappingOrder
   }
   if (!applyTempUnschedConfig(credentials)) {
     grokOAuth.loading.value = false
@@ -6667,13 +6692,14 @@ const handleGrokAuthorizePassword = async (emailPasswordInput: string) => {
             ? `${form.name || tokenInfo.email || 'Grok OAuth Account'} #${i + 1}`
             : form.name || tokenInfo.email || 'Grok OAuth Account'
 
-        const modelMapping = buildModelMappingObject(
+        const { mapping: modelMapping, order: modelMappingOrder } = buildModelMappingWithOrder(
           modelRestrictionMode.value,
           allowedModels.value,
           modelMappings.value
         )
         if (modelMapping) {
           credentials.model_mapping = modelMapping
+          credentials.model_mapping_order = modelMappingOrder
         }
         if (!applyTempUnschedConfig(credentials)) {
           return
@@ -6760,15 +6786,17 @@ const handleOpenAIExchange = async (authCode: string) => {
 
     // Add model mapping for OpenAI OAuth accounts（透传模式下不应用）
     if (shouldCreateOpenAI && !isOpenAIModelRestrictionDisabled.value) {
-      const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+      const { mapping: modelMapping, order: modelMappingOrder } = buildModelMappingWithOrder(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
       if (modelMapping) {
         credentials.model_mapping = modelMapping
+        credentials.model_mapping_order = modelMappingOrder
       }
     }
     if (shouldCreateOpenAI) {
-      const compactModelMapping = buildOpenAICompactModelMapping()
+      const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildOpenAICompactModelMapping()
       if (compactModelMapping) {
         credentials.compact_model_mapping = compactModelMapping
+        credentials.compact_model_mapping_order = compactModelMappingOrder
       }
     }
 
@@ -6814,15 +6842,17 @@ const OPENAI_MOBILE_RT_CLIENT_ID = 'app_LlGpXReQgckcGGUo2JrYvtJK'
 const buildOpenAICodexImportCredentialExtras = (): Record<string, unknown> | null => {
   const credentials: Record<string, unknown> = {}
   if (!isOpenAIModelRestrictionDisabled.value) {
-    const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+    const { mapping: modelMapping, order: modelMappingOrder } = buildModelMappingWithOrder(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
     if (modelMapping) {
       credentials.model_mapping = modelMapping
+      credentials.model_mapping_order = modelMappingOrder
     }
   }
 
-  const compactModelMapping = buildOpenAICompactModelMapping()
+  const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildOpenAICompactModelMapping()
   if (compactModelMapping) {
     credentials.compact_model_mapping = compactModelMapping
+    credentials.compact_model_mapping_order = compactModelMappingOrder
   }
 
   if (!applyTempUnschedConfig(credentials)) {
@@ -7042,15 +7072,17 @@ const handleOpenAIBatchRT = async (refreshTokenInput: string, clientId?: string)
 
         // Add model mapping for OpenAI OAuth accounts（透传模式下不应用）
         if (shouldCreateOpenAI && !isOpenAIModelRestrictionDisabled.value) {
-          const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+          const { mapping: modelMapping, order: modelMappingOrder } = buildModelMappingWithOrder(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
           if (modelMapping) {
             credentials.model_mapping = modelMapping
+            credentials.model_mapping_order = modelMappingOrder
           }
         }
         if (shouldCreateOpenAI) {
-          const compactModelMapping = buildOpenAICompactModelMapping()
+          const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildOpenAICompactModelMapping()
           if (compactModelMapping) {
             credentials.compact_model_mapping = compactModelMapping
+            credentials.compact_model_mapping_order = compactModelMappingOrder
           }
         }
 
@@ -7272,13 +7304,14 @@ const handleAntigravityExchange = async (authCode: string) => {
 		applyAntigravityProjectID(credentials, antigravityProjectId.value, 'create')
 		applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
 		// Antigravity 只使用映射模式
-		const antigravityModelMapping = buildModelMappingObject(
+		const { mapping: antigravityModelMapping, order: antigravityModelMappingOrder } = buildModelMappingWithOrder(
 			'mapping',
 			[],
 			antigravityModelMappings.value
 		)
 		if (antigravityModelMapping) {
 			credentials.model_mapping = antigravityModelMapping
+			credentials.model_mapping_order = antigravityModelMappingOrder
 		}
 		const extra = buildAntigravityExtra()
 		await createAccountAndFinish('antigravity', 'oauth', credentials, extra)

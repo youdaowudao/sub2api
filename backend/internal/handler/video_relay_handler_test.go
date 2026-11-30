@@ -71,8 +71,8 @@ func TestVideoRelayHandlerOnlyReportsRefundAfterSettlement(t *testing.T) {
 
 func TestVideoRelayHandlerReportsTrackingAndRemovedRouteRefunds(t *testing.T) {
 	for reason, message := range map[string]string{
-		service.VideoRelayTrackingExpired: "Video tracking expired. The frozen amount was returned. Submit a new request if you still need the video.",
-		service.VideoRelayAccountDeleted:  "The video route was removed. The frozen amount was returned. Submit a new request if you still need the video.",
+		service.VideoRelayTrackingExpired: "Video tracking expired. The frozen amount was returned. Submit a new request if you still need the video. 等待超时，冻结金额已退回；如仍需要，请重新提交。",
+		service.VideoRelayAccountDeleted:  "The video route was removed. The frozen amount was returned. Submit a new request if you still need the video. 视频线路已移除，冻结金额已退回；如仍需要，请重新提交。",
 	} {
 		for _, state := range []string{service.VideoRelayRefunded, service.VideoRelayHeld} {
 			recorder := httptest.NewRecorder()
@@ -143,11 +143,13 @@ func (repo *videoRelayHandlerStore) Get(_ context.Context, id string, userID, ke
 
 type videoRelayHandlerAccounts struct {
 	service.AccountRepository
-	account *service.Account
+	account    *service.Account
+	groupReads int
 }
 
 func (repo *videoRelayHandlerAccounts) ListSchedulableByGroupIDAndPlatform(_ context.Context, _ int64, platform string) ([]service.Account, error) {
-	if repo.account.Platform != platform {
+	repo.groupReads++
+	if repo.account == nil || repo.account.Platform != platform {
 		return nil, nil
 	}
 	return []service.Account{*repo.account}, nil
@@ -189,7 +191,7 @@ func (audit *videoRelayHandlerAudit) Check(_ context.Context, request securityau
 	return &securityaudit.LegacyDecision{Allowed: !audit.blocked, Blocked: audit.blocked, Message: "fixture moderation blocked"}, nil
 }
 
-func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAudit(t *testing.T) {
+func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndAuditsPromptOnly(t *testing.T) {
 	const reference = "https://fixture.test/reference.png"
 	upstreamRequests := make(chan []byte, 16)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -207,19 +209,19 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 	for _, tc := range []struct {
 		name, fields, mediaType string
 		status, wantAudit       int
-		wantImage, noPrice      bool
+		noPrice                 bool
 		blocked, subscription   bool
 		simple                  bool
 	}{
-		{name: "image array", fields: `,"seconds":"30","images":["` + reference + `"]`, status: 200, wantAudit: 1, wantImage: true},
-		{name: "normalized image alias", fields: `,"seconds":30,"input_reference":"HTTPS://fixture.test/reference.png"`, status: 200, wantAudit: 1, wantImage: true},
+		{name: "image array", fields: `,"seconds":"30","images":["` + reference + `"]`, status: 200, wantAudit: 1},
+		{name: "normalized image alias", fields: `,"seconds":30,"input_reference":"HTTPS://fixture.test/reference.png"`, status: 200, wantAudit: 1},
 		{name: "only configured route has shorter limit", fields: `,"seconds":31`, status: 400, wantAudit: 1},
 		{name: "outside database integer", fields: `,"seconds":2147483648`, status: 400},
 		{name: "unpriced", status: 400, wantAudit: 1, noPrice: true},
 		{name: "subscription", status: 403, subscription: true},
 		{name: "simple mode", status: 403, simple: true},
-		{name: "moderation blocked", fields: `,"input_reference":"` + reference + `"`, status: 403, wantAudit: 1, wantImage: true, blocked: true},
-		{name: "unrecognized resolution", fields: `,"resolution":"1440p"`, status: 400},
+		{name: "moderation blocked", fields: `,"input_reference":"` + reference + `"`, status: 403, wantAudit: 1, blocked: true},
+		{name: "unrecognized resolution", fields: `,"resolution":"1440i"`, status: 400},
 		{name: "size field", fields: `,"size":"480p"`, status: 400},
 		{name: "duration field", fields: `,"duration":5`, status: 400},
 		{name: "unknown field", fields: `,"other":"value"`, status: 400},
@@ -227,7 +229,7 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 		{name: "unsupported format", mediaType: "text/plain", status: 415},
 		{name: "empty image", fields: `,"input_reference":""`, status: 400},
 		{name: "bad image URL", fields: `,"input_reference":"https:///reference.png"`, status: 400},
-		{name: "two images", fields: `,"images":["` + reference + `","` + reference + `"]`, status: 400},
+		{name: "two images exceed legacy route", fields: `,"images":["` + reference + `","` + reference + `"]`, status: 400, wantAudit: 1},
 		{name: "two image forms", fields: `,"input_reference":"` + reference + `","images":["` + reference + `"]`, status: 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -284,18 +286,11 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 			h.Submit(c)
 			require.Equal(t, tc.status, w.Code, w.Body.String())
 			require.Len(t, audit.requests, tc.wantAudit)
-			var auditedImage string
-			if tc.wantImage {
+			if tc.wantAudit > 0 {
 				require.Equal(t, service.ContentModerationProtocolOpenAIImages, audit.requests[0].Protocol)
-				var auditBody struct {
-					Images []struct {
-						URL string `json:"image_url"`
-					} `json:"images"`
-				}
+				var auditBody map[string]any
 				require.NoError(t, json.Unmarshal(audit.requests[0].Body, &auditBody))
-				require.Len(t, auditBody.Images, 1)
-				auditedImage = auditBody.Images[0].URL
-				require.Equal(t, reference, auditedImage)
+				require.Equal(t, map[string]any{"prompt": "Waves"}, auditBody)
 			}
 			if tc.status != http.StatusOK {
 				require.Empty(t, store.task.TaskID, "rejected requests must not freeze funds")
@@ -303,13 +298,13 @@ func TestVideoRelayHandlerSubmitValidatesBeforeFreezingAndSharesReferenceWithAud
 				return
 			}
 			require.Equal(t, service.VideoRelayHeld, store.task.BillingState)
-			require.Equal(t, "fixture-task", store.task.UpstreamTaskID)
-			require.Len(t, upstreamRequests, 1)
-			var payload map[string]any
-			require.NoError(t, json.Unmarshal(<-upstreamRequests, &payload))
-			require.Equal(t, []any{auditedImage}, payload["images"])
-			require.Equal(t, "mapped-video", payload["model"])
-			require.Equal(t, "30", payload["seconds"])
+			require.Empty(t, store.task.UpstreamTaskID)
+			require.Nil(t, store.task.SentAt)
+			require.Empty(t, upstreamRequests)
+			require.Equal(t, "mapped-video", store.task.UpstreamModel)
+			require.Equal(t, 30, store.task.Seconds)
+			require.Contains(t, w.Body.String(), `"status":"queued"`)
+			require.Contains(t, w.Body.String(), `"generation_may_take_time"`)
 		})
 	}
 }
@@ -593,4 +588,152 @@ func TestVideoRelayHandlerDownloadRejectsImplicitlyDecompressed206(t *testing.T)
 		require.Equal(t, http.StatusPartialContent, partial.Code)
 		require.Equal(t, []string{byteRange}, <-observedRanges)
 	})
+}
+
+func TestVideoRelayHandlerUnavailableMessageIsBilingual(t *testing.T) {
+	handler := NewVideoRelayHandler(nil, nil)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	handler.Submit(c)
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	require.JSONEq(t, `{"error":{"type":"api_error","message":"Video relay is temporarily unavailable. 视频服务暂时不可用，请稍后重试。"}}`, recorder.Body.String())
+}
+
+func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
+	const (
+		unavailable = "The model does not exist or is not available for video in this group. Copy the model name from /v1/models. 模型不存在，或本分组没有开放这个视频模型，请从 /v1/models 复制模型名。"
+		fullWidth   = " The model name contains full-width characters. Check the parentheses and slashes. 模型名里有全角字符，请检查括号、斜杠是否为半角。"
+		noRoute     = "No video route is available. Try again later. 暂时没有可用的视频线路，请稍后重试。本次未扣费。"
+		noSpecs     = "Available options include 480p at 5–30 seconds. 可尝试 480p 的 5–30 秒。本次未提交、未扣费。"
+		noPrice     = "This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。"
+	)
+	price := 0.1
+	for _, tc := range []struct {
+		name, model, pattern, fields               string
+		mode                                       service.BillingMode
+		mapped, noAccount, busy, missingTier, free bool
+		status                                     int
+		message                                    string
+	}{
+		{name: "unknown", model: "unlisted", pattern: "public-video", status: 400, message: unavailable},
+		{name: "non video card", model: "unlisted", pattern: "unlisted", mode: service.BillingModePerRequest, status: 400, message: unavailable},
+		{name: "full width typo", model: "public-video（HD）", pattern: "public-video(HD)", status: 400, message: unavailable + fullWidth},
+		{name: "full width slash", model: "public／video", pattern: "public/video", status: 400, message: unavailable + fullWidth},
+		{name: "ordinary Chinese", model: "未知模型", pattern: "public-video", status: 400, message: unavailable},
+		{name: "priced no account", model: "public-video", pattern: "public-video", noAccount: true, status: 503, message: noRoute},
+		{name: "priced no capacity", model: "public-video", pattern: "public-video", mapped: true, busy: true, status: 200},
+		{name: "incompatible specs", model: "public-video", pattern: "public-video", mapped: true, fields: `,"seconds":31`, status: 400, message: noSpecs},
+		{name: "missing requested tier", model: "public-video", pattern: "public-video", mapped: true, missingTier: true, status: 400, message: noPrice},
+		{name: "configured full width", model: "public-video（HD）", pattern: "public-video（HD）", mapped: true, status: 200},
+		{name: "wildcard", model: "public-video-hd", pattern: "public-video-*", mapped: true, status: 200},
+		{name: "zero rate", model: "public-video", pattern: "public-video", mapped: true, free: true, status: 200},
+		{name: "normal mapped model", model: "public-video", pattern: "public-video", mapped: true, status: 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			card := service.ChannelModelPricing{Models: []string{tc.pattern}, BillingMode: service.BillingModeVideo, PerRequestPrice: &price}
+			if tc.mode != "" {
+				card.BillingMode = tc.mode
+			}
+			if tc.missingTier {
+				card.PerRequestPrice = nil
+				card.Intervals = []service.PricingInterval{{TierLabel: "720p", PerRequestPrice: &price}}
+			}
+			group := &service.Group{ID: 21, Platform: service.PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 1, ModelPricing: []service.ChannelModelPricing{card}}
+			if tc.free {
+				group.VideoRateIndependent = true
+			}
+			user := &service.User{ID: 71, Balance: 10}
+			key := &service.APIKey{ID: 81, UserID: user.ID, User: user, GroupID: &group.ID, Group: group}
+			mapping := map[string]any{"another-video": "mapped-video"}
+			if tc.mapped {
+				mapping = map[string]any{tc.model: "mapped-video"}
+			}
+			accounts := &videoRelayHandlerAccounts{}
+			if !tc.noAccount {
+				accounts.account = &service.Account{
+					ID: 41, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1,
+					GroupIDs: []int64{group.ID},
+					Credentials: map[string]any{
+						"base_url": "https://fixture.test", "api_key": "local-simulator", "model_mapping": mapping,
+						"openai_capabilities": []any{"videos"},
+						"openai_videos":       map[string]any{"resolutions": []any{"480p"}, "min_seconds": 5, "max_seconds": 30, "default_seconds": 5},
+					},
+				}
+			}
+			upstream := &grokMediaSlotUpstream{call: func(req *http.Request, _ int64) (*http.Response, error) {
+				require.Equal(t, http.MethodPost, req.Method)
+				body, err := io.ReadAll(req.Body)
+				require.NoError(t, err)
+				var payload map[string]any
+				require.NoError(t, json.Unmarshal(body, &payload))
+				require.Equal(t, "mapped-video", payload["model"])
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"fixture-task","status":"queued"}`))}, nil
+			}}
+			billing := service.NewBillingService(cfg, nil)
+			cache := service.NewBillingCacheService(nil, &videoRelayHandlerUsers{user: user}, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(cache.Stop)
+			slots := &grokMediaSlotsCache{accounts: map[string]int64{}, users: map[string]int64{}, full: tc.busy}
+			concurrency := service.NewConcurrencyService(slots)
+			gateway := service.NewOpenAIGatewayService(accounts, nil, nil, nil, nil, nil, nil, cfg, nil, concurrency, billing, nil, cache,
+				upstream, nil, nil, nil, service.NewModelPricingResolver(nil, billing), nil, nil, nil, nil)
+			g := &OpenAIGatewayHandler{
+				gatewayService: gateway, billingCacheService: cache, apiKeyService: &service.APIKeyService{},
+				concurrencyHelper: NewConcurrencyHelper(concurrency, SSEPingFormatNone, time.Second),
+			}
+			store := &videoRelayHandlerStore{}
+			h := NewVideoRelayHandler(service.NewVideoRelayService(store, gateway, nil), g)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":`+strconv.Quote(tc.model)+`,"prompt":"waves"`+tc.fields+`}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set(string(middleware2.ContextKeyAPIKey), key)
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user.ID, Concurrency: 1})
+			h.Submit(c)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			if strings.HasPrefix(tc.message, unavailable) {
+				require.Zero(t, accounts.groupReads, "unavailable models must not enter scheduling")
+				require.Zero(t, slots.acquired)
+			} else {
+				require.Positive(t, accounts.groupReads, "priced models must still enter scheduling")
+			}
+			slots.assertReleased(t)
+			if tc.status != http.StatusOK {
+				code := "invalid_request_error"
+				if tc.status == http.StatusServiceUnavailable {
+					code = "upstream_error"
+				}
+				require.JSONEq(t, `{"error":{"type":`+strconv.Quote(code)+`,"message":`+strconv.Quote(tc.message)+`}}`, w.Body.String())
+				require.Empty(t, store.task.TaskID)
+				require.Zero(t, upstream.calls)
+				return
+			}
+			require.Zero(t, upstream.calls)
+			require.Equal(t, service.VideoRelayHeld, store.task.BillingState)
+			require.Empty(t, store.task.UpstreamTaskID)
+			require.Nil(t, store.task.SentAt)
+			require.Contains(t, w.Body.String(), `"status":"queued"`)
+			require.Equal(t, tc.model, store.task.Model)
+			require.Equal(t, "mapped-video", store.task.UpstreamModel)
+			require.InDelta(t, 0.5, store.task.TotalCost, 1e-8)
+			if tc.free {
+				require.Zero(t, store.task.HoldAmount)
+			} else {
+				require.InDelta(t, 0.5, store.task.HoldAmount, 1e-8)
+			}
+		})
+	}
+}
+
+// This target uses only the original baseline API. It proves the newly
+// confirmed product contract without changing any historical RED assertion.
+func TestVideoRelayReferenceMaterialsExcludedFromLocalTextAudit(t *testing.T) {
+	input, failure := service.ParseVideoRelayRequest("application/json", []byte(`{"model":"fixture","prompt":"Waves","images":["https://fixture.test/reference.png"]}`))
+	require.Nil(t, failure)
+	var audit map[string]any
+	require.NoError(t, json.Unmarshal(input.ModerationBody(), &audit))
+	require.Equal(t, map[string]any{"prompt": "Waves"}, audit)
+	require.Equal(t, []string{"https://fixture.test/reference.png"}, input.Images)
 }

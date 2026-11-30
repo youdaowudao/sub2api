@@ -602,6 +602,7 @@ func (s *ChannelService) ResolveChannelMapping(ctx context.Context, groupID int6
 // 返回 true 表示模型被限制（不在允许列表中）。
 // 如果渠道未启用模型限制或分组无渠道关联，返回 false。
 func (s *ChannelService) IsModelRestricted(ctx context.Context, groupID int64, model string) bool {
+
 	lk, err := s.lookupGroupChannel(ctx, groupID)
 	if err != nil {
 		slog.Warn("failed to load channel cache for model restriction check", "group_id", groupID, "error", err)
@@ -702,6 +703,15 @@ func validateChannelConfig(pricing []ChannelModelPricing, mapping map[string]map
 // validatePricingEntries 校验定价条目（冲突检测 + 区间校验 + 计费模式校验），
 // 同时用于主渠道定价和 account_stats_pricing_rules 的内部定价。
 func validatePricingEntries(pricing []ChannelModelPricing) error {
+	for _, card := range pricing {
+		if card.VideoRules != nil {
+			return infraerrors.BadRequest("VIDEO_RULES_UNSUPPORTED", "video rules are only supported in OpenAI group video pricing")
+		}
+	}
+	return validateGroupPricingEntries(pricing)
+}
+
+func validateGroupPricingEntries(pricing []ChannelModelPricing) error {
 	if err := validateNoConflictingModels(pricing); err != nil {
 		return err
 	}
@@ -789,6 +799,9 @@ func validatePricingBillingMode(pricing []ChannelModelPricing) error {
 }
 
 func checkBillingModeRequirements(p ChannelModelPricing) error {
+	if p.VideoRules != nil {
+		return nil
+	}
 	if p.BillingMode == BillingModePerRequest || p.BillingMode == BillingModeImage || p.BillingMode == BillingModeVideo {
 		if p.PerRequestPrice == nil && len(p.Intervals) == 0 {
 			return infraerrors.BadRequest(
@@ -884,6 +897,7 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 		GroupIDs:                   input.GroupIDs,
 		ModelPricing:               input.ModelPricing,
 		ModelMapping:               input.ModelMapping,
+		ModelMappingOrder:          input.ModelMappingOrder,
 		Features:                   input.Features,
 		FeaturesConfig:             input.FeaturesConfig,
 		ApplyPricingToAccountStats: input.ApplyPricingToAccountStats,
@@ -992,6 +1006,7 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 	}
 	if input.ModelMapping != nil {
 		channel.ModelMapping = input.ModelMapping
+		channel.ModelMappingOrder = input.ModelMappingOrder
 	}
 	if input.BillingModelSource != "" {
 		channel.BillingModelSource = input.BillingModelSource
@@ -1253,6 +1268,7 @@ type CreateChannelInput struct {
 	GroupIDs                   []int64
 	ModelPricing               []ChannelModelPricing
 	ModelMapping               map[string]map[string]string // platform → {src→dst}
+	ModelMappingOrder          map[string][]string
 	BillingModelSource         string
 	RestrictModels             bool
 	Features                   string
@@ -1269,6 +1285,7 @@ type UpdateChannelInput struct {
 	GroupIDs                   *[]int64
 	ModelPricing               *[]ChannelModelPricing
 	ModelMapping               map[string]map[string]string // platform → {src→dst}
+	ModelMappingOrder          map[string][]string
 	BillingModelSource         string
 	RestrictModels             *bool
 	Features                   *string
