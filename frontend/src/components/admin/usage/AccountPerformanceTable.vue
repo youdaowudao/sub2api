@@ -37,7 +37,7 @@
               <td class="px-2 text-right"><button v-if="row.upstream_error_count" class="text-rose-600 hover:underline" @click="details(row, false)">{{ row.upstream_error_count }}</button><span v-else>{{ row.upstream_error_count ?? '—' }}</span></td>
               <td class="px-2 text-right"><button v-if="row.rate_limit_count" class="text-amber-600 hover:underline" @click="details(row, true)">{{ row.rate_limit_count }}</button><span v-else>{{ row.rate_limit_count ?? '—' }}</span></td>
               <td class="px-2 text-right text-blue-600">{{ formatCacheHitRate(row.cache_hit_rate) }}</td>
-              <td class="px-2 text-right">{{ row.average_duration_ms == null ? '—' : Math.round(row.average_duration_ms).toLocaleString() + 'ms' }}</td>
+              <td class="px-2 text-right">{{ row.average_duration_ms == null ? '—' : formatDuration(row.average_duration_ms) }}</td>
               <td class="px-2">{{ row.schedulable == null ? '—' : t(row.schedulable ? 'admin.accounts.schedulableEnabled' : 'admin.accounts.schedulableDisabled') }}</td>
             </tr>
           </tbody>
@@ -57,6 +57,7 @@ import { useRouter } from 'vue-router'
 import Select from '@/components/common/Select.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { formatCacheHitRate } from '@/utils/format'
+import { formatDuration } from '@/utils/dashboardMetrics'
 import { displayAdminWindow } from '@/utils/adminRecentRange'
 import type { CacheHitRateResult, CacheHitRateItem } from '@/types'
 import type { AdminUsageQueryParams } from '@/api/admin/usage'
