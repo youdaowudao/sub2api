@@ -125,6 +125,7 @@ func newSpeechBillingFixture(t *testing.T, upstream string, balance, price, user
 			{`DELETE FROM video_relay_tasks WHERE api_key_id=$1`, key.ID},
 			{`DELETE FROM usage_billing_dedup WHERE api_key_id=$1`, key.ID},
 			{`DELETE FROM scheduler_outbox WHERE account_id=$1`, account.ID},
+			{`DELETE FROM scheduler_outbox WHERE group_id=$1`, group.ID},
 			{`DELETE FROM users WHERE id=$1`, user.ID},
 			{`DELETE FROM accounts WHERE id=$1`, account.ID},
 			{`DELETE FROM groups WHERE id=$1`, group.ID},
@@ -329,12 +330,16 @@ func TestOpenAISpeechInflightAndProfitIntegration(t *testing.T) {
 			t.Fatal("first below-estimate request didn't reach upstream")
 		}
 		_, hash := billingInflightKeys(f.user.ID)
-		vals, err := f.redis.HVals(context.Background(), hash).Result()
+		// The integration Redis hook prefixes HGETALL, but not HVALS.
+		// Inspect the same actual namespaced hash written by ReserveInflight.
+		vals, err := f.redis.HGetAll(context.Background(), hash).Result()
 		require.NoError(t, err)
 		require.Len(t, vals, 1)
-		amount, err := strconv.ParseFloat(vals[0], 64)
-		require.NoError(t, err)
-		require.InDelta(t, .6, amount, 1e-9)
+		for _, value := range vals {
+			amount, err := strconv.ParseFloat(value, 64)
+			require.NoError(t, err)
+			require.InDelta(t, .6, amount, 1e-9)
+		}
 		require.GreaterOrEqual(t, f.request("/v1/audio/speech").Code, 400)
 		require.EqualValues(t, 1, hits.Load())
 		once.Do(func() { close(release) })
