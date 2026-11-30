@@ -63,7 +63,7 @@ func TestOpenAIResponsesHTTP2StreamErrorBeforeOutputFailover(t *testing.T) {
 		&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
 	)
 	h := NewOpenAIGatewayHandler(gateway, concurrency, billingCache,
-		service.NewAPIKeyService(nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
 	c, rec := newOpenAIResponsesFailoverTestContext(t, nil)
 	c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-5.4","stream":true,"input":"hello"}`))
 	key, ok := middleware.GetAPIKeyFromContext(c)
@@ -156,7 +156,7 @@ func newNativeHTTP2RecoveryHandler(t *testing.T, repo service.AccountRepository,
 		rules = service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: []*model.ErrorPassthroughRule{rule}}, nil)
 	}
 	return NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billingCache,
-		service.NewAPIKeyService(nil, nil, nil, nil, nil, cfg), nil, rules, nil, nil, cfg), billingRepo, usageRepo
+		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, rules, nil, nil, cfg), billingRepo, usageRepo
 }
 
 func prepareNativeHTTP2RecoveryAuth(c *gin.Context) {
