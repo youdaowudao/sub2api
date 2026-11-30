@@ -62,6 +62,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/composables/__tests__/useSwipeSelect.spec.ts \
 	src/components/layout/__tests__/AppSidebar.spec.ts \
 	src/components/layout/__tests__/AppSidebar.interaction.spec.ts \
+	src/router/__tests__/feature-access.spec.ts \
+	src/utils/__tests__/featureFlags.spec.ts \
 	src/i18n/__tests__/localeKeyCompleteness.spec.ts \
 	src/api/__tests__/client.spec.ts \
 	src/api/__tests__/tokenRefresh.spec.ts \
