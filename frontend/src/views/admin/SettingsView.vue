@@ -5379,6 +5379,29 @@
                 </p>
               </div>
 
+              <!-- Native Responses TPM recovery; independent of the scheduler. -->
+              <div class="flex items-center justify-between gap-5 md:col-span-2">
+                <div>
+                  <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.gatewayForwarding.openaiNativeTPMRecovery") }}
+                  </label>
+                  <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.gatewayForwarding.openaiNativeTPMRecoveryHint") }}
+                  </p>
+                  <p v-if="!nativeTPMRecoverySupported" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.gatewayForwarding.openaiNativeTPMRecoveryUnsupported") }}
+                  </p>
+                  <p v-if="nativeTPMRecoverySaveUnconfirmed" role="status" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                    {{ t("admin.settings.gatewayForwarding.openaiNativeTPMRecoveryUnconfirmed") }}
+                  </p>
+                </div>
+                <Toggle
+                  v-model="form.openai_native_tpm_stream_recovery_enabled"
+                  :disabled="!nativeTPMRecoverySupported || loading || loadFailed || saving"
+                  data-testid="openai-native-tpm-recovery-toggle"
+                />
+              </div>
+
               <!-- Fingerprint Unification -->
               <div class="flex items-center justify-between">
                 <div>
@@ -9284,6 +9307,8 @@ const { copyToClipboard } = useClipboard();
 const loading = ref(true);
 const loadFailed = ref(false);
 const saving = ref(false);
+const nativeTPMRecoverySupported = ref(false);
+const nativeTPMRecoverySaveUnconfirmed = ref(false);
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
@@ -10145,6 +10170,7 @@ const form = reactive<SettingsForm>({
   openai_advanced_scheduler_weight_session_sticky: "",
   // Gateway forwarding behavior
   openai_ttft_mode: "semantic",
+  openai_native_tpm_stream_recovery_enabled: true,
   enable_fingerprint_unification: true,
   enable_metadata_passthrough: false,
   enable_cch_signing: false,
@@ -11218,6 +11244,13 @@ async function loadSettings() {
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
+    nativeTPMRecoverySupported.value =
+      typeof settings.openai_native_tpm_stream_recovery_enabled === "boolean";
+    nativeTPMRecoverySaveUnconfirmed.value = false;
+    if (nativeTPMRecoverySupported.value) {
+      form.openai_native_tpm_stream_recovery_enabled =
+        settings.openai_native_tpm_stream_recovery_enabled;
+    }
     form.registration_overseas_verify_enabled = settings.registration_overseas_verify_enabled ?? true;
     form.registration_repeat_ip_verify_enabled = settings.registration_repeat_ip_verify_enabled ?? true;
     form.registration_risk_settings_invalid = settings.registration_risk_settings_invalid === true;
@@ -11229,7 +11262,7 @@ async function loadSettings() {
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
     for (const [key, value] of Object.entries(settings)) {
-      if (key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid") continue;
+      if (key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -11851,6 +11884,9 @@ async function saveSettings() {
       allow_ungrouped_key_scheduling: form.allow_ungrouped_key_scheduling,
       openai_ttft_mode:
         form.openai_ttft_mode === "visible" ? "visible" : "semantic",
+      ...(nativeTPMRecoverySupported.value
+        ? { openai_native_tpm_stream_recovery_enabled: form.openai_native_tpm_stream_recovery_enabled }
+        : {}),
       enable_fingerprint_unification: form.enable_fingerprint_unification,
       enable_metadata_passthrough: form.enable_metadata_passthrough,
       enable_cch_signing: form.enable_cch_signing,
@@ -12042,6 +12078,13 @@ async function saveSettings() {
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
+    nativeTPMRecoverySupported.value =
+      typeof updated.openai_native_tpm_stream_recovery_enabled === "boolean";
+    nativeTPMRecoverySaveUnconfirmed.value = false;
+    if (nativeTPMRecoverySupported.value) {
+      form.openai_native_tpm_stream_recovery_enabled =
+        updated.openai_native_tpm_stream_recovery_enabled;
+    }
     if (updated.user_account_block_duration_hours !== undefined) {
       savedUserAccountBlockDuration.value = updated.user_account_block_duration_hours;
     }
@@ -12051,7 +12094,7 @@ async function saveSettings() {
     adminSettingsStore.setCacheHitRateDefaultRangeLocal(normalizeCacheHitRateRange(updated.cache_hit_rate_default_range ?? payload.cache_hit_rate_default_range));
 
     for (const [key, value] of Object.entries(updated)) {
-      if (key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid") continue;
+      if (key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -12157,6 +12200,9 @@ async function saveSettings() {
     ) {
       appStore.showError(t("admin.settings.security.stepUpEnableRequiresTotp"));
       return;
+    }
+    if (nativeTPMRecoverySupported.value) {
+      nativeTPMRecoverySaveUnconfirmed.value = true;
     }
     appStore.showError(
       extractApiErrorMessage(error, t("admin.settings.failedToSave")),

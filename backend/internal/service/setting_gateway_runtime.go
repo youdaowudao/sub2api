@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,22 +55,25 @@ const backendModeDBTimeout = 5 * time.Second
 
 // cachedGatewayForwardingSettings 缓存网关转发行为设置（进程内缓存，60s TTL）
 type cachedGatewayForwardingSettings struct {
-	openAITTFTMode                   string
-	fingerprintUnification           bool
-	metadataPassthrough              bool
-	cchSigning                       bool
-	claudeOAuthSystemPromptInjection bool
-	claudeOAuthSystemPrompt          string
-	claudeOAuthSystemPromptBlocks    string
-	anthropicCacheTTL1hInjection     bool
-	rewriteMessageCacheControl       bool
-	upstreamBalanceAutoPauseEnabled  bool
-	clientDatelineNormalization      bool
-	expiresAt                        int64 // unix nano
+	openAINativeTPMStreamRecoveryEnabled bool
+	openAITTFTMode                       string
+	fingerprintUnification               bool
+	metadataPassthrough                  bool
+	cchSigning                           bool
+	claudeOAuthSystemPromptInjection     bool
+	claudeOAuthSystemPrompt              string
+	claudeOAuthSystemPromptBlocks        string
+	anthropicCacheTTL1hInjection         bool
+	rewriteMessageCacheControl           bool
+	upstreamBalanceAutoPauseEnabled      bool
+	clientDatelineNormalization          bool
+	expiresAt                            int64 // unix nano
 }
 
 var gatewayForwardingCache atomic.Value // *cachedGatewayForwardingSettings
 var gatewayForwardingSF singleflight.Group
+var gatewayForwardingRecoveryEpoch atomic.Uint64
+var gatewayForwardingPublishMu sync.Mutex
 
 const gatewayForwardingCacheTTL = 60 * time.Second
 const gatewayForwardingErrorTTL = 5 * time.Second
@@ -858,6 +862,7 @@ func (s *SettingService) IsBackendModeEnabled(ctx context.Context) bool {
 }
 
 type gatewayForwardingSettingsResult struct {
+	openAINativeTPMStreamRecoveryEnabled                                                  bool
 	openAITTFTMode                                                                        string
 	fp, mp, cch, claudeOAuthSystemPromptInjection, cacheTTL1h, rewriteMessageCacheControl bool
 	upstreamBalanceAutoPauseEnabled                                                       bool
@@ -865,46 +870,88 @@ type gatewayForwardingSettingsResult struct {
 	claudeOAuthSystemPrompt, claudeOAuthSystemPromptBlocks                                string
 }
 
+func (cached *cachedGatewayForwardingSettings) forwardingResult() gatewayForwardingSettingsResult {
+	return gatewayForwardingSettingsResult{
+		openAINativeTPMStreamRecoveryEnabled: cached.openAINativeTPMStreamRecoveryEnabled,
+		openAITTFTMode:                       cached.openAITTFTMode,
+		fp:                                   cached.fingerprintUnification,
+		mp:                                   cached.metadataPassthrough,
+		cch:                                  cached.cchSigning,
+		claudeOAuthSystemPromptInjection:     cached.claudeOAuthSystemPromptInjection,
+		claudeOAuthSystemPrompt:              cached.claudeOAuthSystemPrompt,
+		claudeOAuthSystemPromptBlocks:        cached.claudeOAuthSystemPromptBlocks,
+		cacheTTL1h:                           cached.anthropicCacheTTL1hInjection,
+		rewriteMessageCacheControl:           cached.rewriteMessageCacheControl,
+		clientDatelineNormalization:          cached.clientDatelineNormalization,
+		upstreamBalanceAutoPauseEnabled:      cached.upstreamBalanceAutoPauseEnabled,
+	}
+}
+
+// Publish only under a short lock; never hold the lock during storage I/O.
+// A read started before an explicit save must not resurrect the old switch.
+func publishGatewayForwardingSettings(epoch uint64, candidate *cachedGatewayForwardingSettings) *cachedGatewayForwardingSettings {
+	gatewayForwardingPublishMu.Lock()
+	defer gatewayForwardingPublishMu.Unlock()
+	if epoch != gatewayForwardingRecoveryEpoch.Load() {
+		if current, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && current != nil {
+			candidate.openAINativeTPMStreamRecoveryEnabled = current.openAINativeTPMStreamRecoveryEnabled
+			if current.expiresAt < candidate.expiresAt {
+				candidate.expiresAt = current.expiresAt
+			}
+		}
+	}
+	gatewayForwardingCache.Store(candidate)
+	return candidate
+}
+
+// Called after the existing settings write commits, before a potentially
+// failing partial-write refresh. It does not make an expired cache fresh.
+func publishNativeTPMRecoveryToggle(enabled bool) uint64 {
+	gatewayForwardingPublishMu.Lock()
+	epoch := gatewayForwardingRecoveryEpoch.Add(1)
+	candidate := &cachedGatewayForwardingSettings{expiresAt: time.Now().UnixNano()}
+	if current, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && current != nil {
+		*candidate = *current
+	}
+	candidate.openAINativeTPMStreamRecoveryEnabled = enabled
+	gatewayForwardingCache.Store(candidate)
+	gatewayForwardingPublishMu.Unlock()
+	gatewayForwardingSF.Forget("gateway_forwarding")
+	return epoch
+}
+
+func parseOpenAINativeTPMStreamRecoveryEnabled(values map[string]string) bool {
+	v, exists := values[SettingKeyOpenAINativeTPMStreamRecoveryEnabled]
+	return !exists || v == "true"
+}
+
+// GetOpenAINativeHTTPStreamSettings shares the original TTFT cache read.
+func (s *SettingService) GetOpenAINativeHTTPStreamSettings(ctx context.Context) (string, bool) {
+	if s == nil || s.settingRepo == nil {
+		return OpenAITTFTModeSemantic, false
+	}
+	result := s.getGatewayForwardingSettingsCached(ctx)
+	return result.openAITTFTMode, result.openAINativeTPMStreamRecoveryEnabled
+}
+
 func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context) gatewayForwardingSettingsResult {
 	if cached, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && cached != nil {
 		if time.Now().UnixNano() < cached.expiresAt {
-			return gatewayForwardingSettingsResult{
-				openAITTFTMode:                   cached.openAITTFTMode,
-				fp:                               cached.fingerprintUnification,
-				mp:                               cached.metadataPassthrough,
-				cch:                              cached.cchSigning,
-				claudeOAuthSystemPromptInjection: cached.claudeOAuthSystemPromptInjection,
-				claudeOAuthSystemPrompt:          cached.claudeOAuthSystemPrompt,
-				claudeOAuthSystemPromptBlocks:    cached.claudeOAuthSystemPromptBlocks,
-				cacheTTL1h:                       cached.anthropicCacheTTL1hInjection,
-				rewriteMessageCacheControl:       cached.rewriteMessageCacheControl,
-				clientDatelineNormalization:      cached.clientDatelineNormalization,
-				upstreamBalanceAutoPauseEnabled:  cached.upstreamBalanceAutoPauseEnabled,
-			}
+			return cached.forwardingResult()
 		}
 	}
 	val, _, _ := gatewayForwardingSF.Do("gateway_forwarding", func() (any, error) {
 		if cached, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && cached != nil {
 			if time.Now().UnixNano() < cached.expiresAt {
-				return gatewayForwardingSettingsResult{
-					openAITTFTMode:                   cached.openAITTFTMode,
-					fp:                               cached.fingerprintUnification,
-					mp:                               cached.metadataPassthrough,
-					cch:                              cached.cchSigning,
-					claudeOAuthSystemPromptInjection: cached.claudeOAuthSystemPromptInjection,
-					claudeOAuthSystemPrompt:          cached.claudeOAuthSystemPrompt,
-					claudeOAuthSystemPromptBlocks:    cached.claudeOAuthSystemPromptBlocks,
-					cacheTTL1h:                       cached.anthropicCacheTTL1hInjection,
-					rewriteMessageCacheControl:       cached.rewriteMessageCacheControl,
-					clientDatelineNormalization:      cached.clientDatelineNormalization,
-					upstreamBalanceAutoPauseEnabled:  cached.upstreamBalanceAutoPauseEnabled,
-				}, nil
+				return cached.forwardingResult(), nil
 			}
 		}
+		epoch := gatewayForwardingRecoveryEpoch.Load()
 		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gatewayForwardingDBTimeout)
 		defer cancel()
 		values, err := s.settingRepo.GetMultiple(dbCtx, []string{
 			SettingKeyOpenAITTFTMode,
+			SettingKeyOpenAINativeTPMStreamRecoveryEnabled,
 			SettingKeyEnableFingerprintUnification,
 			SettingKeyEnableMetadataPassthrough,
 			SettingKeyEnableCCHSigning,
@@ -918,7 +965,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 		})
 		if err != nil {
 			slog.Warn("failed to get gateway forwarding settings", "error", err)
-			gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{
+			published := publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
 				openAITTFTMode:                   OpenAITTFTModeSemantic,
 				fingerprintUnification:           true,
 				metadataPassthrough:              false,
@@ -929,7 +976,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 				clientDatelineNormalization:      true,
 				expiresAt:                        time.Now().Add(gatewayForwardingErrorTTL).UnixNano(),
 			})
-			return gatewayForwardingSettingsResult{openAITTFTMode: OpenAITTFTModeSemantic, fp: true, claudeOAuthSystemPromptInjection: true, rewriteMessageCacheControl: s.defaultRewriteMessageCacheControl(), clientDatelineNormalization: true}, nil
+			return published.forwardingResult(), nil
 		}
 		ttftMode := normalizeOpenAITTFTMode(values[SettingKeyOpenAITTFTMode])
 		fp := true
@@ -954,33 +1001,22 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 		if v, ok := values[SettingKeyEnableClientDatelineNormalization]; ok && v != "" {
 			clientDatelineNormalization = v == "true"
 		}
-		gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{
-			openAITTFTMode:                   ttftMode,
-			fingerprintUnification:           fp,
-			metadataPassthrough:              mp,
-			cchSigning:                       cch,
-			claudeOAuthSystemPromptInjection: systemPromptInjection,
-			claudeOAuthSystemPrompt:          systemPrompt,
-			claudeOAuthSystemPromptBlocks:    systemPromptBlocks,
-			anthropicCacheTTL1hInjection:     cacheTTL1h,
-			rewriteMessageCacheControl:       rewriteMessageCacheControl,
-			clientDatelineNormalization:      clientDatelineNormalization,
-			upstreamBalanceAutoPauseEnabled:  upstreamBalanceAutoPauseEnabled,
-			expiresAt:                        time.Now().Add(gatewayForwardingCacheTTL).UnixNano(),
+		published := publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
+			openAINativeTPMStreamRecoveryEnabled: parseOpenAINativeTPMStreamRecoveryEnabled(values),
+			openAITTFTMode:                       ttftMode,
+			fingerprintUnification:               fp,
+			metadataPassthrough:                  mp,
+			cchSigning:                           cch,
+			claudeOAuthSystemPromptInjection:     systemPromptInjection,
+			claudeOAuthSystemPrompt:              systemPrompt,
+			claudeOAuthSystemPromptBlocks:        systemPromptBlocks,
+			anthropicCacheTTL1hInjection:         cacheTTL1h,
+			rewriteMessageCacheControl:           rewriteMessageCacheControl,
+			clientDatelineNormalization:          clientDatelineNormalization,
+			upstreamBalanceAutoPauseEnabled:      upstreamBalanceAutoPauseEnabled,
+			expiresAt:                            time.Now().Add(gatewayForwardingCacheTTL).UnixNano(),
 		})
-		return gatewayForwardingSettingsResult{
-			openAITTFTMode:                   ttftMode,
-			fp:                               fp,
-			mp:                               mp,
-			cch:                              cch,
-			claudeOAuthSystemPromptInjection: systemPromptInjection,
-			claudeOAuthSystemPrompt:          systemPrompt,
-			claudeOAuthSystemPromptBlocks:    systemPromptBlocks,
-			cacheTTL1h:                       cacheTTL1h,
-			rewriteMessageCacheControl:       rewriteMessageCacheControl,
-			clientDatelineNormalization:      clientDatelineNormalization,
-			upstreamBalanceAutoPauseEnabled:  upstreamBalanceAutoPauseEnabled,
-		}, nil
+		return published.forwardingResult(), nil
 	})
 	if r, ok := val.(gatewayForwardingSettingsResult); ok {
 		return r
