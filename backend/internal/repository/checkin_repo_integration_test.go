@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -15,10 +16,11 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
-const checkinTestConfigJSON = `{"enabled":true,"veteran_threshold":20,"veteran_min":0.05,"veteran_max":0.30,"newcomer_min":0.01,"newcomer_max":0.05,"newcomer_cap":0.05,"newcomer_after_cap":0.01,"newcomer_captcha":false,"min_account_age_days":1,"ip_daily_limit":3,"email_verify_enabled":false,"email_verify_first":3,"email_verify_every":7,"email_verify_skip_reserved":true}`
+const checkinTestConfigJSON = `{"enabled":true,"veteran_threshold":20,"veteran_min":0.05,"veteran_max":0.30,"newcomer_min":0.01,"newcomer_max":0.05,"newcomer_cap":0.05,"newcomer_after_cap":0.01,"newcomer_captcha":false,"min_account_age_days":1,"ip_daily_limit":3,"email_verify_enabled":false,"email_verify_first":3,"email_verify_every":7,"email_verify_skip_reserved":true,"reward_policy":{"enabled":false,"base_mean":0.13,"tiers":[{"min_recharge":100,"mean":0.16},{"min_recharge":500,"mean":0.20},{"min_recharge":2000,"mean":0.27}],"concentration":19,"lucky_enabled":true,"lucky_probability":3,"lucky_min":0.30}}`
 
 var checkinRepositoryNow = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 
@@ -433,4 +435,50 @@ func TestCheckinRepositoryExactRecordDrilldownAndUnknownIP(t *testing.T) {
 	require.Len(t, ips, 1)
 	require.Equal(t, "192.0.2.30", ips[0].IP)
 	require.Equal(t, int64(2), ips[0].Users)
+}
+
+func TestCheckinRepositoryLayeredRewardCommit(t *testing.T) {
+	_, s, _ := checkinRepoFixture(t)
+	ctx := checkinRepoContext("192.0.2.8")
+	result, err := s.GetConfig(ctx)
+	require.NoError(t, err)
+	cfg := result.Config
+	cfg.VeteranThreshold = decimal.NewFromInt(5)
+	preset := result.RecommendedReward
+	require.NotNil(t, preset)
+	cfg.VeteranMin, cfg.VeteranMax, cfg.RewardPolicy = preset.VeteranMin, preset.VeteranMax, preset.RewardPolicy
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	_, err = s.SaveConfigWithRevision(ctx, raw, result.ConfigRevision)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		recharged, wantBalance string
+		amount                 float64
+	}{
+		{"20", "0.10000000", .10},
+		{"2000", "0.29000000", .29},
+	} {
+		id := checkinRepoUser(t, "reward", "0", tc.recharged)
+		s.Random = func(n int64) int64 { return n / 2 }
+		signed, err := s.Checkin(ctx, id, "", service.CheckinProof{}, "")
+		require.NoError(t, err)
+		require.Equal(t, tc.amount, signed.Amount)
+		checkinRepoBalance(t, id, tc.wantBalance, decimal.RequireFromString(tc.recharged).StringFixed(8), 1)
+		_, err = s.Checkin(ctx, id, "", service.CheckinProof{}, "")
+		require.Equal(t, "CHECKIN_ALREADY_DONE", infraerrors.Reason(err))
+		checkinRepoBalance(t, id, tc.wantBalance, decimal.RequireFromString(tc.recharged).StringFixed(8), 1)
+	}
+	id := checkinRepoUser(t, "lucky", "0", "5")
+	draws := 0
+	s.Random = func(n int64) int64 {
+		draws++
+		if draws == 1 {
+			return 0
+		}
+		return n - 1
+	}
+	signed, err := s.Checkin(ctx, id, "", service.CheckinProof{}, "")
+	require.NoError(t, err)
+	require.Equal(t, .40, signed.Amount)
+	checkinRepoBalance(t, id, "0.40000000", "5.00000000", 1)
 }
