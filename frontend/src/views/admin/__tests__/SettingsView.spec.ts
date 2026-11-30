@@ -937,7 +937,7 @@ describe("admin SettingsView payment visible method controls", () => {
   });
 
   it("keeps the shared check-in toggle independent of unsaved captcha credentials and handles a stale revision",async()=>{
-    const checkin={config:{enabled:false,newcomer_captcha:false,veteran_threshold:5},config_valid:true,config_revision:'r1'};
+    const checkin={config:{enabled:false,newcomer_captcha:false,veteran_threshold:5,reward_policy:{enabled:true,base_mean:.13,tiers:[{min_recharge:100,mean:.16}],concentration:19,lucky_enabled:true,lucky_probability:3,lucky_min:.30}},config_valid:true,config_revision:'r1'};
     getSettings.mockResolvedValueOnce({...baseSettingsResponse,turnstile_site_key:'fixture-old',checkin});
     saveCheckinConfig.mockReset().mockRejectedValueOnce({message:'config changed'}).mockResolvedValueOnce({config:{...checkin.config,newcomer_captcha:true},config_revision:'r3'});
     reloadCheckinConfig.mockReset().mockResolvedValue({...checkin,config_revision:'r2'});
