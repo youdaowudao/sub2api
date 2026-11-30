@@ -55,6 +55,9 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/CustomPageView.spec.ts \
 	src/views/user/__tests__/UserOrdersView.guide.spec.ts \
 	src/components/common/__tests__/DataTable.spec.ts \
+	src/components/common/__tests__/AdminColumnLayout.spec.ts \
+	src/components/common/__tests__/AdminColumnLayoutCoverage.spec.ts \
+	src/views/admin/ops/components/__tests__/OpsAlertEventsCard.pagination.spec.ts \
 	src/components/layout/__tests__/TablePageLayout.spec.ts \
 	src/composables/__tests__/useSwipeSelect.spec.ts \
 	src/components/layout/__tests__/AppSidebar.spec.ts \

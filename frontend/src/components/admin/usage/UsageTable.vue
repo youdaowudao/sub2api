@@ -17,7 +17,7 @@
       </button>
     </div>
     <div class="overflow-auto">
-      <DataTable
+      <DataTable :admin-layout-key="adminLayoutKey"
         :columns="columns"
         :data="data"
         :loading="loading"
@@ -626,6 +626,7 @@ import type { AdminUsageLog } from '@/types'
 import type { Column } from '@/components/common/types'
 
 interface Props {
+  adminLayoutKey?: string
   data: AdminUsageLog[]
   loading?: boolean
   columns: Column[]

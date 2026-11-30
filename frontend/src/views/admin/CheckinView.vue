@@ -40,7 +40,7 @@
             <label class="text-sm">{{t('admin.checkin.tier')}}<select v-model="usersFilter.tier" class="input mt-1"><option value="">{{t('admin.checkin.all')}}</option><option v-for="tier in tiers" :key="tier" :value="tier">{{tierText(tier)}}</option></select></label>
             <button class="btn btn-secondary" type="submit">{{t('admin.checkin.filter')}}</button>
           </form>
-          <DataTable v-if="!errors.users" :columns="usersColumns" :data="userRows" :loading="pending.users" row-key="user_id" server-side-sort :default-sort-key="usersFilter.sort" :default-sort-order="usersFilter.order" @sort="sortUsers">
+          <DataTable admin-layout-key="checkin-users" v-if="!errors.users" :columns="usersColumns" :data="userRows" :loading="pending.users" row-key="user_id" server-side-sort :default-sort-key="usersFilter.sort" :default-sort-order="usersFilter.order" @sort="sortUsers">
             <template #cell-tier="{value}">{{tierText(value)}}</template>
             <template #cell-total_amount="{value}">{{money(value)}}</template>
             <template #cell-r="{value}">{{money(value)}}</template>
@@ -62,7 +62,7 @@
             <label class="text-sm">{{t('admin.checkin.verification')}}<select v-model="recordsFilter.verification" class="input mt-1"><option value="">{{t('admin.checkin.all')}}</option><option v-for="v in ['none','captcha','email']" :key="v" :value="v">{{t('admin.checkin.verifications.'+v)}}</option></select></label>
             <button class="btn btn-secondary" type="submit">{{t('admin.checkin.filter')}}</button>
           </form>
-          <DataTable v-if="!errors.records" :columns="recordsColumns" :data="recordRows" :loading="pending.records" row-key="id">
+          <DataTable admin-layout-key="checkin-records" v-if="!errors.records" :columns="recordsColumns" :data="recordRows" :loading="pending.records" row-key="id">
             <template #cell-tier="{value}">{{tierText(value)}}</template>
             <template #cell-amount="{value}">{{money(value)}}</template>
             <template #cell-created_at="{value}">{{formatDateTime(value)}}</template>
@@ -79,7 +79,7 @@
             <label class="text-sm">{{t('admin.checkin.min_users')}}<input v-model.number="ipsFilter.min_users" type="number" min="1" step="1" class="input mt-1"/></label>
             <button class="btn btn-secondary" type="submit">{{t('admin.checkin.filter')}}</button>
           </form>
-          <DataTable v-if="!errors.ips" :columns="ipsColumns" :data="ipRows" :loading="pending.ips" row-key="ip">
+          <DataTable admin-layout-key="checkin-ips" v-if="!errors.ips" :columns="ipsColumns" :data="ipRows" :loading="pending.ips" row-key="ip">
             <template #cell-ip="{value}"><button class="text-primary-600" @click="viewRecords('',value)">{{value}}</button></template>
             <template #cell-total_amount="{value}">{{money(value)}}</template>
             <template #cell-emails="{value}">{{(value||[]).join(', ')}}</template>

@@ -21,7 +21,7 @@
         </button>
       </div>
 
-      <DataTable
+      <DataTable admin-layout-key="announcement-read-status"
         :columns="columns"
         :data="items"
         :loading="loading"

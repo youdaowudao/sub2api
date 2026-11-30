@@ -111,6 +111,8 @@
           </div>
         </div>
 
+        <AdminDashboardPricingAnomalies :data="pricingAnomalies" />
+
         <div class="card p-4">
           <div class="flex flex-wrap items-center gap-4">
             <button v-for="minutes in recentMinutes" :key="minutes" type="button" :class="['btn', recentMode === minutes ? 'btn-primary' : 'btn-secondary']" :aria-pressed="recentMode === minutes" @click="selectRecent(minutes)">
@@ -134,7 +136,7 @@
 
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" :show-cache-hit-rate="false" />
-          <ModelDistributionChart
+          <ModelDistributionChart admin-layout-key="dashboard-model"
             :key="rangeKey"
             :model-stats="modelStats"
             :enable-ranking-view="false"
@@ -164,7 +166,7 @@
           />
           <AdminDashboardGroupCacheRate :groups="groupStats" :loading="chartsLoading" :range-label="groupCacheRateWindow" :date-mode="recentMode === null" />
         </div>
-        <AccountPerformancePanel :range="performanceRange" :refresh-token="performanceRefresh" />
+        <AccountPerformancePanel admin-layout-key="dashboard-account-performance" :range="performanceRange" :refresh-token="performanceRefresh" />
       </template>
     </div>
   </AppLayout>
@@ -176,6 +178,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
+import type { PricingAnomalyDays } from '@/api/admin/dashboard'
 import type { DashboardStats, GroupStat, ModelStat, TrendDataPoint, UserSpendingRankingItem } from '@/types'
 import { formatDateTime } from '@/utils/format'
 import { getGranularityForDateRange, getTodayRangeDates } from '@/utils/dateRange'
@@ -190,11 +193,13 @@ import AdminDashboardUserRanking from '@/components/admin/dashboard/AdminDashboa
 import AccountPerformancePanel from '@/components/admin/usage/AccountPerformancePanel.vue'
 import { recentMinutes, makeRecentRange, makeTodayRankingWindows, displayAdminWindow, type RecentMinutes } from '@/utils/adminRecentRange'
 import AdminDashboardGroupCacheRate from '@/components/admin/dashboard/AdminDashboardGroupCacheRate.vue'
+import AdminDashboardPricingAnomalies from '@/components/admin/dashboard/AdminDashboardPricingAnomalies.vue'
 
 const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
 const stats = ref<DashboardStats | null>(null)
+const pricingAnomalies = ref<PricingAnomalyDays | null>(null)
 const connectionUsage = computed(() => {
   const usage = stats.value?.connection_usage
   if (!usage || !Number.isSafeInteger(usage.ws_users) || usage.ws_users < 0 ||
@@ -221,6 +226,7 @@ const rankingWindowLabel = ref('')
 const yesterdayWindowLabel = ref('')
 const rankingDifferentDuration = ref(false)
 let chartLoadSeq = 0
+let pricingAnomalyLoadSeq = 0
 let rankingLoadSeq = 0
 let compareLoadSeq = 0
 
@@ -290,6 +296,7 @@ const localMinuteLabel = (date: string): string => {
 
 const loadDashboardSnapshot = async (range: DashboardRange, includeStats: boolean) => {
   const currentSeq = ++chartLoadSeq
+  if (includeStats) pricingAnomalyLoadSeq = currentSeq
   if (includeStats && !stats.value) loading.value = true
   chartsLoading.value = true
   groupCacheRateWindow.value = ''
@@ -300,11 +307,16 @@ const loadDashboardSnapshot = async (range: DashboardRange, includeStats: boolea
       match_usage_filters: 1,
       granularity: precise ? 'minute' : granularity.value,
       include_stats: includeStats,
+      ...(includeStats ? { include_pricing_anomalies: true } : {}),
       include_trend: true,
       include_model_stats: true,
       include_group_stats: true,
       include_users_trend: false
     })
+    // Chart-only requests supersede chart data, not the last complete anomaly refresh.
+    if (includeStats && currentSeq === pricingAnomalyLoadSeq) {
+      pricingAnomalies.value = response.pricing_anomalies ?? null
+    }
     if (currentSeq !== chartLoadSeq) return
     if (includeStats && response.stats) stats.value = response.stats
     trendData.value = precise
@@ -314,6 +326,7 @@ const loadDashboardSnapshot = async (range: DashboardRange, includeStats: boolea
     groupStats.value = response.groups || []
     groupCacheRateWindow.value = 'start_time' in range ? displayAdminWindow(range.start_time, range.end_time) : [response.start_date || range.start_date, response.end_date || range.end_date].join(' – ')
   } catch (error) {
+    if (includeStats && currentSeq === pricingAnomalyLoadSeq) pricingAnomalies.value = null
     if (currentSeq !== chartLoadSeq) return
     trendData.value = []
     modelStats.value = []

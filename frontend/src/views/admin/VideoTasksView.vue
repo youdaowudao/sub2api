@@ -61,7 +61,7 @@
             {{ t('common.tryAgain') }}
           </button>
         </div>
-        <DataTable v-else :columns="columns" :data="tasks" :loading="loading" row-key="task_id" data-testid="video-task-data">
+        <DataTable admin-layout-key="video-tasks" v-else :columns="columns" :data="tasks" :loading="loading" row-key="task_id" data-testid="video-task-data">
           <template #cell-task_id="{ value }">
             <span class="font-mono text-xs break-all md:break-normal">{{ value }}</span>
           </template>

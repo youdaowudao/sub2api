@@ -1958,6 +1958,7 @@ func TestOpenAIGatewayServiceRecordUsage_FallsBackToUpstreamModelWhenPrimaryUnpr
 
 	require.NoError(t, err)
 	require.NotNil(t, usageRepo.lastLog)
+	require.Nil(t, usageRepo.lastLog.PricingMissingModel)
 	require.InDelta(t, expectedCost.ActualCost, usageRepo.lastLog.ActualCost, 1e-12)
 	require.True(t, usageRepo.lastLog.ActualCost > 0, "cost must not be zero")
 	require.InDelta(t, expectedCost.ActualCost, userRepo.lastAmount, 1e-12)
@@ -1985,6 +1986,8 @@ func TestOpenAIGatewayServiceRecordUsage_UnpricedTokenModelFallsBackToZeroCostUs
 	require.Equal(t, 1, usageRepo.calls)
 	require.NotNil(t, usageRepo.lastLog)
 	require.Equal(t, "not-priceable-alias", usageRepo.lastLog.Model)
+	require.NotNil(t, usageRepo.lastLog.PricingMissingModel)
+	require.Equal(t, "not-priceable-alias", *usageRepo.lastLog.PricingMissingModel)
 	require.Equal(t, 20, usageRepo.lastLog.InputTokens)
 	require.Equal(t, 10, usageRepo.lastLog.OutputTokens)
 	require.Zero(t, usageRepo.lastLog.TotalCost)
@@ -2068,6 +2071,7 @@ func TestOpenAIGatewayServiceRecordUsage_ImageOnlyUsageStillPersists(t *testing.
 
 	require.NoError(t, err)
 	require.NotNil(t, usageRepo.lastLog)
+	require.Nil(t, usageRepo.lastLog.PricingMissingModel)
 	require.Equal(t, 2, usageRepo.lastLog.ImageCount)
 	require.NotNil(t, usageRepo.lastLog.ImageSize)
 	require.Equal(t, "1K", *usageRepo.lastLog.ImageSize)
@@ -2104,6 +2108,7 @@ func TestOpenAIGatewayServiceRecordUsage_EmptyImageSizeDefaultsBeforeBillingAndP
 
 	require.NoError(t, err)
 	require.NotNil(t, usageRepo.lastLog)
+	require.Nil(t, usageRepo.lastLog.PricingMissingModel)
 	require.Equal(t, 2, usageRepo.lastLog.ImageCount)
 	require.NotNil(t, usageRepo.lastLog.ImageSize)
 	require.Equal(t, ImageBillingSize2K, *usageRepo.lastLog.ImageSize)
@@ -2421,6 +2426,7 @@ func TestOpenAIGatewayServiceRecordUsage_GrokVideoUsesDefaultRateCard(t *testing
 
 	require.NoError(t, err)
 	require.NotNil(t, usageRepo.lastLog)
+	require.Nil(t, usageRepo.lastLog.PricingMissingModel)
 	require.Nil(t, usageRepo.lastLog.ImageSize)
 	// 结果未携带 duration 时按上游默认 8 秒计费：0.14 USD/s × 8s。
 	require.InDelta(t, 0.14*8, usageRepo.lastLog.TotalCost, 1e-12)
@@ -3196,6 +3202,7 @@ func TestOpenAIGatewayServiceRecordUsage_FreeOpenAIFastChargesStandard(t *testin
 
 	require.NoError(t, err)
 	require.NotNil(t, usageRepo.lastLog)
+	require.Nil(t, usageRepo.lastLog.PricingMissingModel)
 	require.NotNil(t, usageRepo.lastLog.ServiceTier)
 	require.Equal(t, "priority", *usageRepo.lastLog.ServiceTier)
 	require.InDelta(t, 0.5, usageRepo.lastLog.RateMultiplier, 1e-12)
@@ -3241,6 +3248,8 @@ func TestOpenAIGatewayServiceRecordUsage_FreeOpenAIFastMissingPricingRecordsZero
 	require.NoError(t, err)
 	require.Equal(t, 1, usageRepo.calls)
 	require.NotNil(t, usageRepo.lastLog)
+	require.NotNil(t, usageRepo.lastLog.PricingMissingModel)
+	require.Equal(t, "pricing-missing-test-model", *usageRepo.lastLog.PricingMissingModel)
 	require.Equal(t, "resp_free_fast_missing_pricing", usageRepo.lastLog.RequestID)
 	require.Equal(t, 1200, usageRepo.lastLog.InputTokens)
 	require.Equal(t, 300, usageRepo.lastLog.OutputTokens)
@@ -3304,4 +3313,42 @@ func TestOpenAIGatewayServiceRecordUsage_ServiceTierNeverRaisedByUpstreamRespons
 	baseCost, calcErr := svc.billingService.CalculateCost("gpt-5.4", UsageTokens{InputTokens: 100, OutputTokens: 50}, 1.0)
 	require.NoError(t, calcErr)
 	require.InDelta(t, baseCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
+}
+
+func TestOpenAIGatewayServiceRecordUsage_PricingMissingFinalResultAndFreePricing(t *testing.T) {
+	for _, tc := range []struct{ name, model, response, platform string }{
+		{name: "explicit_free", model: "pricing-free-fixture"},
+		{name: "adopted_free_response", model: "not-priceable-alias", response: "pricing-free-fixture"},
+		{name: "rejected_positive_response", model: "not-priceable-alias", response: "gpt-5.4"},
+		{name: "all_cn_candidates_filtered", model: "claude-sonnet-4-5", platform: PlatformKimi},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			userRepo := &openAIRecordUsageUserRepoStub{}
+			svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
+			svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+			platform := tc.platform
+			if platform == "" {
+				platform = PlatformOpenAI
+			}
+			groupID := int64(7)
+			free := 0.0
+			group := &Group{ID: groupID, Platform: platform, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{{Models: []string{"pricing-free-fixture"}, BillingMode: BillingModeToken, InputPrice: &free, OutputPrice: &free}}}
+			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{RequestID: "pricing-missing/" + tc.name, Model: tc.model, UpstreamResponseModel: tc.response, Usage: OpenAIUsage{InputTokens: 20, OutputTokens: 10}},
+				APIKey: &APIKey{ID: 1, GroupID: &groupID, Group: group}, User: &User{ID: 2}, Account: &Account{ID: 3, Platform: platform},
+				ChannelUsageFields: ChannelUsageFields{OriginalModel: tc.model, BillingModelSource: BillingModelSourceResponse},
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, usageRepo.calls)
+			require.Zero(t, usageRepo.lastLog.ActualCost)
+			require.Zero(t, userRepo.deductCalls)
+			if tc.name == "rejected_positive_response" || tc.name == "all_cn_candidates_filtered" {
+				require.NotNil(t, usageRepo.lastLog.PricingMissingModel)
+				require.Equal(t, tc.model, *usageRepo.lastLog.PricingMissingModel)
+			} else {
+				require.Nil(t, usageRepo.lastLog.PricingMissingModel)
+			}
+		})
+	}
 }

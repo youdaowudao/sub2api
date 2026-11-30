@@ -138,6 +138,7 @@ export interface DashboardSnapshotV2Params extends TrendParams {
   billing_mode?: string
   nocache?: number
   include_stats?: boolean
+  include_pricing_anomalies?: boolean
   include_trend?: boolean
   include_model_stats?: boolean
   include_group_stats?: boolean
@@ -149,6 +150,26 @@ export interface DashboardSnapshotV2Stats extends DashboardStats {
   uptime: number
 }
 
+export interface PricingAnomalyItem {
+  pricing_model: string
+  group_id: number | null
+  group_name: string
+  count: number
+  last_seen: string
+}
+
+export interface PricingAnomalyDay {
+  date: string
+  items: PricingAnomalyItem[]
+}
+
+export interface PricingAnomalyDays {
+  as_of: string
+  timezone: string
+  today: PricingAnomalyDay
+  yesterday: PricingAnomalyDay
+}
+
 export interface DashboardSnapshotV2Response {
   trend_unavailable_reason?: string
   generated_at: string
@@ -156,6 +177,7 @@ export interface DashboardSnapshotV2Response {
   end_date: string
   granularity: string
   stats?: DashboardSnapshotV2Stats
+  pricing_anomalies?: PricingAnomalyDays
   trend?: TrendDataPoint[]
   models?: ModelStat[]
   groups?: GroupStat[]

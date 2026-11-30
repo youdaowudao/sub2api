@@ -51,7 +51,7 @@
         <div v-if="groupsFailed" class="text-xs text-amber-600">
           <button type="button" @click="loadGroups">{{ t('admin.accounts.groupOptionsUnavailable') }} {{ t('admin.accounts.groupOptionsRetry') }}</button>
         </div>
-        <DataTable
+        <DataTable admin-layout-key="channels"
           :columns="columns"
           :data="channels"
           :loading="loading"

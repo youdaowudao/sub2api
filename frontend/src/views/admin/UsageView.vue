@@ -33,7 +33,7 @@
       <!-- Charts Section -->
       <div class="space-y-4">
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <ModelDistributionChart stable
+          <ModelDistributionChart admin-layout-key="usage-model" stable
             v-model:source="modelDistributionSource"
             v-model:metric="modelDistributionMetric"
             :model-stats="requestedModelStats"
@@ -46,7 +46,7 @@
             :end-date="preciseWindow ? undefined : endDate"
             :filters="breakdownFilters"
           />
-          <GroupDistributionChart stable
+          <GroupDistributionChart admin-layout-key="usage-group" stable
             v-model:metric="groupDistributionMetric"
             :group-stats="groupStats"
             :show-cache-hit-rate="true"
@@ -61,7 +61,7 @@
           />
         </div>
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <EndpointDistributionChart stable
+          <EndpointDistributionChart admin-layout-key="usage-endpoint" stable
             v-model:source="endpointDistributionSource"
             v-model:metric="endpointDistributionMetric"
             :endpoint-stats="inboundEndpointStats"
@@ -78,7 +78,7 @@
           <TokenUsageTrend stable :trend-data="trendData" :loading="chartsLoading" :unavailable-reason="trendUnavailableReason" :date-buckets="!preciseWindow" :may-use-preaggregates="true" />
         </div>
       </div>
-      <AccountPerformanceTable stable :loading="cacheHitRateAccounts.loading" :error="cacheHitRateAccounts.error" :result="cacheHitRateAccounts.result" :filters="cacheHitRateAccounts.params" />
+      <AccountPerformanceTable admin-layout-key="usage-account-performance" stable :loading="cacheHitRateAccounts.loading" :error="cacheHitRateAccounts.error" :result="cacheHitRateAccounts.result" :filters="cacheHitRateAccounts.params" />
       </div>
       <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
       <div ref="detailSection" class="card scroll-mt-24">
@@ -139,7 +139,7 @@
         </UsageFilters>
 
         <div v-show="activeTab === 'usage'" class="overflow-hidden rounded-b-2xl">
-          <UsageTable
+          <UsageTable admin-layout-key="usage-details"
             flat
             column-width-storage-key="admin-usage-column-widths"
             :data="usageLogs"
@@ -166,7 +166,7 @@
             {{ errorListError }}
             <button type="button" class="ml-2 underline" @click="loadErrorRequests">{{ t('admin.ops.records.retry') }}</button>
           </div>
-          <OpsErrorLogTable
+          <OpsErrorLogTable admin-layout-key="usage-errors"
             v-else
             flat
             user-clickable
@@ -191,7 +191,7 @@
             @openErrorDetail="openErrorDetail"
             @ipGeoBatchFailed="handleIpGeoBatchFailed"
           />
-          <OpsErrorRecordMembersDialog :members="errorMembers" column-width-storage-key="admin-usage-error-members-column-widths" quick-filters @openErrorDetail="id => openErrorDetail(id, true)" @userClick="handleUserClick" @quick-filter="applyQuickFilter" />
+          <OpsErrorRecordMembersDialog admin-layout-key="usage-error-members" :members="errorMembers" column-width-storage-key="admin-usage-error-members-column-widths" quick-filters @openErrorDetail="id => openErrorDetail(id, true)" @userClick="handleUserClick" @quick-filter="applyQuickFilter" />
           <OpsErrorDetailModal prevent-scroll-on-focus :show="showErrorDetail" @update:show="value => { if (!value) backFromErrorDetail() }" :error-id="errorDetailId" :error-type="errorDetailType" back-to-list @back="backFromErrorDetail" />
         </div>
         <!-- 懒挂载：首次切到该 tab 才请求排行数据，之后随筛选自动刷新 -->

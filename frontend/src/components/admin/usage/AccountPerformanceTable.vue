@@ -19,13 +19,13 @@
       <div v-else-if="error" class="py-6 text-center text-sm text-gray-500">{{ t('admin.usage.performance.failed') }} {{ error }}</div>
       <p v-else-if="!rows.length" class="py-6 text-center text-sm text-gray-500">{{ t('admin.usage.performance.empty') }}</p>
       <div v-else class="overflow-x-auto" :class="rows.length > 20 && 'max-h-96'">
-        <table class="w-full whitespace-nowrap text-xs">
+        <AdminColumnTable :layout-key="adminLayoutKey" class="w-full whitespace-nowrap text-xs">
           <thead class="sticky top-0 bg-white dark:bg-dark-800"><tr class="text-gray-500">
-            <th class="py-2 text-left">{{ t('admin.usage.account') }}</th>
-            <th v-for="col in columns" :key="col.key" class="px-2 py-2 text-right">
+            <th data-column-key="account" class="py-2 text-left">{{ t('admin.usage.account') }}</th>
+            <th :data-column-key="col.key" v-for="col in columns" :key="col.key" class="px-2 py-2 text-right">
               <button type="button" @click="sort(col.key)">{{ t(col.label) }} {{ sortKey === col.key ? (descending ? '↓' : '↑') : '' }}</button>
             </th>
-            <th class="px-2 py-2 text-left">{{ t('admin.accounts.schedulable') }}</th>
+            <th data-column-key="schedulable" class="px-2 py-2 text-left">{{ t('admin.accounts.schedulable') }}</th>
           </tr></thead>
           <tbody>
             <tr v-for="row in rows" :key="row.id" class="border-t border-gray-100 dark:border-dark-700">
@@ -41,7 +41,7 @@
               <td class="px-2">{{ row.schedulable == null ? '—' : t(row.schedulable ? 'admin.accounts.schedulableEnabled' : 'admin.accounts.schedulableDisabled') }}</td>
             </tr>
           </tbody>
-        </table>
+        </AdminColumnTable>
       </div>
     </div>
     <div :class="stable && 'h-8 overflow-auto'">
@@ -50,6 +50,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -59,7 +60,7 @@ import { formatCacheHitRate } from '@/utils/format'
 import { displayAdminWindow } from '@/utils/adminRecentRange'
 import type { CacheHitRateResult, CacheHitRateItem } from '@/types'
 import type { AdminUsageQueryParams } from '@/api/admin/usage'
-const props = defineProps<{ result: CacheHitRateResult | null; loading: boolean; error: string | null; filters?: AdminUsageQueryParams & { platform?: string }; stable?: boolean }>()
+const props = defineProps<{ adminLayoutKey?: string; result: CacheHitRateResult | null; loading: boolean; error: string | null; filters?: AdminUsageQueryParams & { platform?: string }; stable?: boolean }>()
 const { t } = useI18n()
 const router = useRouter()
 type SortKey = 'requests' | 'upstream_error_count' | 'rate_limit_count' | 'cache_hit_rate' | 'average_duration_ms'

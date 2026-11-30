@@ -111,6 +111,7 @@
       'is-scrollable': isScrollable,
       'is-virtualized': shouldVirtualize
     }"
+    :style="adminLayoutEnabled && hasSelectColumn ? { '--select-col-width': selectColumnOffset + 'px' } : undefined"
     v-bind="$attrs"
   >
     <table
@@ -135,7 +136,7 @@
             />
           </th>
           <th
-            v-for="(column, index) in columns"
+            v-for="(column, index) in displayColumns"
             :key="column.key"
             :ref="(el) => setHeaderCellRef(column.key, el)"
             scope="col"
@@ -146,6 +147,7 @@
               { 'cursor-pointer hover:bg-gray-100 dark:hover:bg-dark-700': column.sortable },
               { 'overflow-hidden whitespace-nowrap': isFixedLayout },
               getStickyColumnClass(column, index),
+              columnLayoutClass(column.key),
               column.class
             ]"
             :style="isFixedLayout ? { width: `${columnWidthOf(column.key)}px` } : undefined"
@@ -184,19 +186,17 @@
                 </svg>
               </span>
             </div>
-            <!-- 拖动调整列宽；双击恢复自动列宽 -->
-            <span
+            <ColumnLayoutHandles
               v-if="columnResizeEnabled"
-              class="col-resizer"
-              :class="{ 'is-resizing': resizingColumnKey === column.key }"
-              role="separator"
-              aria-orientation="vertical"
-              :title="t('common.resizeColumnHint')"
-              data-test="col-resizer"
-              @pointerdown="startColumnResize($event, column.key, () => headerCellRefs)"
-              @click.stop
-              @dblclick.stop="resetColumnWidths"
-            ></span>
+              :movable="columnOrder.isMovable(column.key)"
+              :resizable="true"
+              :resizing="resizingColumnKey === column.key"
+              :admin-mode="adminLayoutEnabled"
+              @resize="startColumnResize($event, column.key, () => headerCellRefs)"
+              @reset="resetColumn(column.key, () => headerCellRefs, $event.shiftKey)"
+              @reorder="columnOrder.start($event, column.key)"
+              @move="columnOrder.moveRelative(column.key, $event)"
+            />
           </th>
         </tr>
       </thead>
@@ -206,7 +206,7 @@
           <td v-if="selectable" class="w-11 min-w-11 px-3 py-4">
             <div class="mx-auto h-4 w-4 animate-pulse rounded bg-gray-200 dark:bg-dark-700"></div>
           </td>
-          <td v-for="column in columns" :key="column.key" :class="['whitespace-nowrap py-4', getAdaptivePaddingClass()]">
+          <td v-for="column in displayColumns" :key="column.key" :class="['whitespace-nowrap py-4', getAdaptivePaddingClass()]">
             <div class="animate-pulse">
               <div class="h-4 w-3/4 rounded bg-gray-200 dark:bg-dark-700"></div>
             </div>
@@ -266,12 +266,13 @@
               />
             </td>
             <td
-              v-for="(column, colIndex) in columns"
+              v-for="(column, colIndex) in displayColumns"
               :key="column.key"
+              :data-col-key="column.key"
               :class="[
                 'whitespace-nowrap py-4 text-sm text-gray-900 dark:text-gray-100',
                 getAdaptivePaddingClass(),
-                { 'overflow-hidden text-ellipsis': isFixedLayout },
+                { 'overflow-hidden text-ellipsis': isFixedLayout, 'admin-select-column': adminLayoutEnabled && column.key === 'select' },
                 getStickyColumnClass(column, colIndex),
                 column.class
               ]"
@@ -301,6 +302,8 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted, watch, nextTick, toRef } from 'vue'
 import { useResizableColumns } from '@/composables/useResizableColumns'
+import { useAdminColumnStorageKey, useColumnOrder } from '@/composables/useColumnLayout'
+import ColumnLayoutHandles from './ColumnLayoutHandles.vue'
 import { useVirtualizer, observeElementRect as observeElementRectDefault } from '@tanstack/vue-virtual'
 import { useI18n } from 'vue-i18n'
 import type { Column } from './types'
@@ -404,6 +407,7 @@ const checkScrollable = () => {
       return
     }
     isScrollable.value = tableWrapperRef.value.scrollWidth > tableWrapperRef.value.clientWidth
+    if (adminLayoutEnabled.value && hasSelectColumn.value) measureSelectColumn()
     if (props.topHorizontalScroll) {
       scrollContentWidth.value = tableWrapperRef.value.scrollWidth
       scrollViewportWidth.value = tableWrapperRef.value.clientWidth
@@ -433,7 +437,7 @@ const checkActionsColumnWidth = () => {
   if (!tableWrapperRef.value) return
 
   // 查找第一行的操作列单元格
-  const firstActionCell = tableWrapperRef.value.querySelector('tbody tr:first-child td:last-child')
+  const firstActionCell = tableWrapperRef.value.querySelector('tbody tr:first-child td[data-col-key="actions"]')
   if (!firstActionCell) return
 
   // 查找操作列内容的容器div
@@ -587,6 +591,8 @@ interface Props {
    * 设置后表头可以拖动调整列宽，并用这个 key 记在本浏览器（localStorage）；不设置则保持原样。
    */
   columnWidthStorageKey?: string
+  /** Stable admin table identity: widths + reorder, scoped to the signed-in admin. */
+  adminLayoutKey?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -600,11 +606,48 @@ const props = withDefaults(defineProps<Props>(), {
   selectedKeys: () => []
 })
 
-// 拖动调整列宽（仅在传入 columnWidthStorageKey 时启用）
+// Existing user-side width keys remain opt-in; admin callers explicitly enable full column layout.
 const SELECT_COLUMN_WIDTH = 44
 const headerCellRefs: Record<string, HTMLElement | undefined> = {}
+const measuredSelectWidth = ref(52)
+function measureSelectColumn() {
+  const width = headerCellRefs.select?.getBoundingClientRect().width
+  if (width && width !== measuredSelectWidth.value) measuredSelectWidth.value = width
+}
 const setHeaderCellRef = (key: string, el: unknown) => {
   headerCellRefs[key] = el instanceof HTMLElement ? el : undefined
+  if (key === 'select' && el && adminLayoutEnabled.value) void nextTick(measureSelectColumn)
+}
+const adminLayoutEnabled = computed(() => !!props.adminLayoutKey)
+const storagePrefix = useAdminColumnStorageKey(toRef(props, 'adminLayoutKey'))
+const widthsKey = computed(() => adminLayoutEnabled.value ? storagePrefix.value && storagePrefix.value + ':widths' : props.columnWidthStorageKey)
+const orderKey = computed(() => storagePrefix.value && storagePrefix.value + ':order')
+const columnKeys = computed(() => props.columns.map(column => column.key))
+const lockedColumns = computed(() => {
+  const keys = columnKeys.value
+  const locked = new Set<string>()
+  if (keys[0] === 'select') {
+    locked.add('select')
+    if (props.stickyFirstColumn && keys[1]) locked.add(keys[1])
+  } else if (props.stickyFirstColumn && keys[0]) locked.add(keys[0])
+  if (props.stickyActionsColumn && keys.includes('actions')) locked.add('actions')
+  return locked
+})
+const columnOrder = useColumnOrder(orderKey, adminLayoutEnabled, columnKeys, lockedColumns, () => headerCellRefs, () => tableWrapperRef.value, toRef(props, 'adminLayoutKey'))
+const displayColumns = computed(() => {
+  if (!adminLayoutEnabled.value) return props.columns
+  const byKey = new Map(props.columns.map(column => [column.key, column]))
+  return columnOrder.orderedKeys.value.map(key => byKey.get(key)!)
+})
+function columnLayoutClass(key: string) {
+  const target = columnOrder.dropTarget.value
+  return {
+    'admin-select-column': adminLayoutEnabled.value && key === 'select',
+    'col-layout-movable': columnOrder.isMovable(key),
+    'col-layout-dragging': columnOrder.draggingKey.value === key,
+    'col-layout-before': target?.key === key && !target.after,
+    'col-layout-after': target?.key === key && target.after,
+  }
 }
 const {
   enabled: columnResizeEnabled,
@@ -613,11 +656,15 @@ const {
   tableWidth: columnTableWidth,
   resizingKey: resizingColumnKey,
   startResize: startColumnResize,
-  resetWidths: resetColumnWidths
-} = useResizableColumns(
-  toRef(props, 'columnWidthStorageKey'),
-  computed(() => props.columns.map((column) => column.key))
-)
+  resetColumn
+} = useResizableColumns(widthsKey, columnKeys, {
+  enabled: computed(() => adminLayoutEnabled.value || !!props.columnWidthStorageKey),
+  legacyKey: computed(() => adminLayoutEnabled.value ? props.columnWidthStorageKey : undefined),
+  adminMode: adminLayoutEnabled,
+  contextKey: toRef(props, 'adminLayoutKey')
+})
+const selectColumnOffset = computed(() => isFixedLayout.value ? columnWidthOf('select') : measuredSelectWidth.value)
+
 
 const sortKey = ref<string>('')
 const sortOrder = ref<'asc' | 'desc'>('asc')
@@ -772,7 +819,7 @@ const resolveStableRowKey = (row: any): string | number | undefined => {
 
 const resolveRowKey = (row: any, index: number) => resolveStableRowKey(row) ?? index
 
-const dataColumns = computed(() => props.columns.filter((column) => column.key !== 'actions'))
+const dataColumns = computed(() => displayColumns.value.filter((column) => column.key !== 'actions'))
 const columnsSignature = computed(() =>
   props.columns.map((column) => `${column.key}:${column.sortable ? '1' : '0'}`).join('|')
 )
@@ -1139,47 +1186,9 @@ defineExpose({
   z-index: 0;
 }
 
+/* The custom selection column stays clickable even at the 48px resize minimum. */
+.admin-select-column { padding-inline: 0.5rem; min-width: 0; }
 /* 所有表头单元格固定在顶部 */
-/* 表头右边缘的拖动条：平时是一条细线，悬停或拖动时变成主题色 */
-.col-resizer {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 8px;
-  cursor: col-resize;
-  touch-action: none;
-  z-index: 1;
-}
-
-.col-resizer::after {
-  content: '';
-  position: absolute;
-  top: 25%;
-  bottom: 25%;
-  right: 3px;
-  width: 2px;
-  border-radius: 1px;
-  background-color: rgb(229 231 235);
-  transition: background-color 0.15s;
-}
-
-.col-resizer:hover::after,
-.col-resizer.is-resizing::after {
-  top: 0;
-  bottom: 0;
-  background-color: rgb(var(--p500));
-}
-
-.dark .col-resizer::after {
-  background-color: rgb(55 65 81);
-}
-
-.dark .col-resizer:hover::after,
-.dark .col-resizer.is-resizing::after {
-  background-color: rgb(45 212 191);
-}
-
 .sticky-header-cell {
   position: sticky;
   top: 0;

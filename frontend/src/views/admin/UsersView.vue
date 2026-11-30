@@ -277,7 +277,7 @@
 
       <!-- Users Table -->
       <template #table>
-        <DataTable
+        <DataTable admin-layout-key="users"
           :columns="columns"
           :data="sortedUsers"
           :loading="loading"

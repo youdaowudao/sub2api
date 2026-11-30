@@ -32,10 +32,10 @@
         <p v-else-if="busy && !loaded" class="text-sm text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
         <p v-else-if="loaded && items.length === 0" class="text-sm text-gray-500 dark:text-gray-400">{{ t(`${ns}.empty`) }}</p>
         <div v-else-if="items.length" class="overflow-x-auto">
-          <table class="min-w-full divide-y divide-gray-100 text-left text-sm dark:divide-dark-700">
+          <AdminColumnTable layout-key="user-account-blocks" class="min-w-full divide-y divide-gray-100 text-left text-sm dark:divide-dark-700">
             <thead class="text-gray-500 dark:text-gray-400">
               <tr>
-                <th v-for="column in columns" :key="column" scope="col" class="whitespace-nowrap px-2 py-2 font-medium">
+                <th :data-column-key="column" v-for="column in columns" :key="column" scope="col" class="whitespace-nowrap px-2 py-2 font-medium">
                   {{ t(`${ns}.${column}`) }}
                 </th>
               </tr>
@@ -53,7 +53,7 @@
                 </td>
               </tr>
             </tbody>
-          </table>
+          </AdminColumnTable>
         </div>
       </div>
     </div>
@@ -61,6 +61,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { deleteUserAccountBlock, listUserAccountBlocks, type UserAccountBlockItem } from '@/api/admin/settings'

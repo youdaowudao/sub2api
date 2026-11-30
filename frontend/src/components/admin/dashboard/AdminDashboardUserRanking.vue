@@ -34,16 +34,16 @@
       {{ t('admin.dashboard.failedToLoad') }}
     </div>
     <div v-else-if="displayItems.length > 0" class="overflow-x-auto">
-      <table class="w-full whitespace-nowrap text-xs">
+      <AdminColumnTable layout-key="dashboard-user-ranking" class="w-full whitespace-nowrap text-xs">
         <thead>
           <tr class="text-gray-500 dark:text-gray-400">
-            <th class="pb-2 pr-3 text-left">#</th>
-            <th class="pb-2 text-left">{{ t('admin.dashboard.spendingRankingUser') }}</th>
-            <th class="pb-2 pl-3 text-right">{{ t('admin.dashboard.spendingRankingRequests') }}</th>
-            <th class="pb-2 pl-3 text-right">{{ t('admin.dashboard.spendingRankingTokens') }}</th>
-            <th class="pb-2 pl-3 text-right">{{ t('admin.dashboard.spendingRankingSpend') }}</th>
-            <th class="pb-2 pl-3 text-right">{{ t('admin.dashboard.share') }}</th>
-            <th v-if="showCompare" class="pb-2 pl-3 text-right">{{ comparisonHeading }}<span v-if="previousWindow || compare?.window" class="block text-xs font-normal">{{ previousWindow || compare?.window }}</span></th>
+            <th data-column-key="rank" class="pb-2 pr-3 text-left">#</th>
+            <th data-column-key="user" class="pb-2 text-left">{{ t('admin.dashboard.spendingRankingUser') }}</th>
+            <th data-column-key="requests" class="pb-2 pl-3 text-right">{{ t('admin.dashboard.spendingRankingRequests') }}</th>
+            <th data-column-key="tokens" class="pb-2 pl-3 text-right">{{ t('admin.dashboard.spendingRankingTokens') }}</th>
+            <th data-column-key="spend" class="pb-2 pl-3 text-right">{{ t('admin.dashboard.spendingRankingSpend') }}</th>
+            <th data-column-key="share" class="pb-2 pl-3 text-right">{{ t('admin.dashboard.share') }}</th>
+            <th data-column-key="comparison" v-if="showCompare" class="pb-2 pl-3 text-right">{{ comparisonHeading }}<span v-if="previousWindow || compare?.window" class="block text-xs font-normal">{{ previousWindow || compare?.window }}</span></th>
           </tr>
         </thead>
         <tbody>
@@ -84,7 +84,7 @@
             </td>
           </tr>
         </tbody>
-      </table>
+      </AdminColumnTable>
     </div>
     <div
       v-else
@@ -125,6 +125,7 @@ export function getSpendingComparison(
 </script>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
