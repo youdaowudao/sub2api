@@ -481,6 +481,7 @@ export default {
         until: 'Until',
         remaining: 'Remaining',
         matchedKeyword: 'Matched Keyword',
+        globalUpstreamBalanceProtection: 'Global upstream balance protection',
         errorMessage: 'Error Details',
         reset: 'Recover State',
         resetSuccess: 'Account state recovered successfully',

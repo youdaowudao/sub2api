@@ -2642,6 +2642,49 @@ func (r *accountRepository) SetTempUnschedulable(ctx context.Context, id int64, 
 	return nil
 }
 
+// SetBalanceTempUnschedulableIfEligible starts a balance cooldown only for the
+// exact credential snapshot that received the upstream error. Unlike the
+// existing extend-only operation, an active cooldown is never replaced.
+func (r *accountRepository) SetBalanceTempUnschedulableIfEligible(ctx context.Context, account *service.Account, until time.Time, reason string) (bool, error) {
+	credentials, err := json.Marshal(account.Credentials)
+	if err != nil {
+		return false, err
+	}
+	result, err := r.sql.ExecContext(ctx, `
+		UPDATE accounts
+		SET temp_unschedulable_until = $1,
+			temp_unschedulable_reason = $2,
+			updated_at = NOW()
+		WHERE id = $3
+			AND deleted_at IS NULL
+			AND status = $4
+			AND platform = $5
+			AND type = $6
+			AND schedulable IS TRUE
+			AND parent_account_id IS NULL
+			AND credentials = $7::jsonb
+			AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until <= NOW())
+	`, until, reason, account.ID, service.StatusActive, account.Platform, account.Type, string(credentials))
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected <= 0 {
+		return false, nil
+	}
+	// As with SetTempUnschedulable, an outbox failure does not roll back
+	// the authoritative account state. Only the winning write propagates.
+	id := account.ID
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue balance pause failed: account=%d", id)
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
+}
+
 func (r *accountRepository) SetGrokCredentialTempUnschedulableIfMatch(
 	ctx context.Context,
 	id int64,

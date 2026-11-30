@@ -69,16 +69,18 @@ type GeminiMessagesCompatService struct {
 	responseHeaderFilter      *responseheaders.CompiledHeaderFilter
 }
 
-func (s *GeminiMessagesCompatService) readUpstreamErrorBody(resp *http.Response) []byte {
+// Return completeness from this original, bounded read. A reconstructed body
+// cannot repair an earlier read error or prove bytes beyond the read limit.
+func (s *GeminiMessagesCompatService) readUpstreamErrorBody(resp *http.Response) ([]byte, bool) {
 	if resp == nil || resp.Body == nil {
-		return nil
+		return nil, false
 	}
 	limit := gatewayUpstreamErrorBodyReadLimit
 	if s != nil && s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody && s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes > int(limit) {
 		limit = int64(s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes)
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
-	return body
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	return body, err == nil && int64(len(body)) < limit
 }
 
 func NewGeminiMessagesCompatService(
@@ -717,11 +719,13 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	var resp *http.Response
 	// checkedPolicy 是循环内对当前 resp 的错误策略检查结果，未检查时为 nil。
 	var checkedPolicy *ErrorPolicyResult
+	var originalBodyComplete bool
 	signatureRetryStage := 0
 	maxAttempts := s.geminiMaxAttemptsPerAccount()
 	// 签名降级重发不占用同号重试次数：每进入一个降级阶段，循环上限随之顺延一次。
 	for attempt := 1; attempt <= maxAttempts+signatureRetryStage; attempt++ {
 		checkedPolicy = nil
+		originalBodyComplete = true // Reset on each new upstream response.
 		upstreamReq, idHeader, err := buildReq(ctx)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -746,7 +750,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		// Special-case: signature/thought_signature validation errors are not transient, but may be fixed by
 		// downgrading Claude thinking/tool history to plain text (conservative two-stage retry).
 		if resp.StatusCode == http.StatusBadRequest && signatureRetryStage < 2 {
-			respBody := s.readUpstreamErrorBody(resp)
+			respBody, complete := s.readUpstreamErrorBody(resp)
+			originalBodyComplete = complete
 			_ = resp.Body.Close()
 
 			if isGeminiSignatureRelatedError(respBody) {
@@ -816,7 +821,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		}
 
 		// 错误策略优先：匹配则跳过重试直接处理。
-		checked, rebuilt := s.checkErrorPolicyInLoop(ctx, account, resp, mappedModel)
+		checked, rebuilt := s.checkErrorPolicyInLoop(ctx, account, resp, mappedModel, true, originalBodyComplete)
 		resp = rebuilt
 		checkedPolicy = checked
 		if checked != nil && *checked != ErrorPolicyNone {
@@ -824,7 +829,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		}
 
 		if resp.StatusCode >= 400 && s.shouldRetryGeminiUpstreamError(account, resp.StatusCode) {
-			respBody := s.readUpstreamErrorBody(resp)
+			respBody, complete := s.readUpstreamErrorBody(resp)
+			originalBodyComplete = originalBodyComplete && complete
 			_ = resp.Body.Close()
 			// Don't treat insufficient-scope as transient.
 			if resp.StatusCode == 403 && isGeminiInsufficientScope(resp.Header, respBody) {
@@ -886,10 +892,10 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		respBody := s.readUpstreamErrorBody(resp)
+		respBody, complete := s.readUpstreamErrorBody(resp)
 		// 统一错误策略：自定义错误码 + 临时不可调度
 		if s.rateLimitService != nil {
-			policy := s.finalErrorPolicy(ctx, account, resp.StatusCode, respBody, mappedModel, checkedPolicy)
+			policy := s.finalErrorPolicy(ctx, account, resp.StatusCode, respBody, mappedModel, checkedPolicy, true, originalBodyComplete && complete)
 			switch policy {
 			case ErrorPolicySkipped:
 				upstreamReqID := resp.Header.Get(requestIDHeader)
@@ -906,7 +912,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				}
 				// 池模式：客户端写出与 ErrorPolicyNone 相同（按上游真实状态码映射），仅跳过账号状态标记。
 				return nil, s.writeGeminiMappedError(c, account, resp.StatusCode, upstreamReqID, respBody)
-			case ErrorPolicyMatched, ErrorPolicyTempUnscheduled:
+			case ErrorPolicyMatched, ErrorPolicyTempUnscheduled, ErrorPolicyUpstreamBalancePaused:
 				if policy == ErrorPolicyMatched {
 					s.handleGeminiUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
 				}
@@ -936,7 +942,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					Message:            upstreamMsg,
 					Detail:             upstreamDetail,
 				})
-				return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}
+				return nil, markUpstreamBalanceFailover(&UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}, policy == ErrorPolicyUpstreamBalancePaused)
 			}
 		}
 
@@ -1276,9 +1282,12 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	var resp *http.Response
 	// checkedPolicy 是循环内对当前 resp 的错误策略检查结果，未检查时为 nil。
 	var checkedPolicy *ErrorPolicyResult
+	var originalBodyComplete bool
+	balanceEnabled := action == "generateContent" || action == "streamGenerateContent"
 	maxAttempts := s.geminiMaxAttemptsPerAccount()
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		checkedPolicy = nil
+		originalBodyComplete = true // Reset on each new upstream response.
 		upstreamReq, idHeader, err := buildReq(ctx)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -1318,15 +1327,15 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 		// 引用缓存不存在、上游网关持有缓存的账号不可用先于错误策略识别：错误策略会写临时不可调度，
 		// 重试与换号也无法恢复。
-		if passthrough, rebuilt := s.cachedContentPassthroughInLoop(ctx, account, resp); passthrough {
-			resp = rebuilt
+		passthrough, rebuilt, complete := s.cachedContentPassthroughInLoop(ctx, account, resp)
+		resp = rebuilt
+		originalBodyComplete = originalBodyComplete && complete
+		if passthrough {
 			break
-		} else {
-			resp = rebuilt
 		}
 
 		// 错误策略优先：匹配则跳过重试直接处理。
-		checked, rebuilt := s.checkErrorPolicyInLoop(ctx, account, resp, mappedModel)
+		checked, rebuilt := s.checkErrorPolicyInLoop(ctx, account, resp, mappedModel, balanceEnabled, originalBodyComplete)
 		resp = rebuilt
 		checkedPolicy = checked
 		if checked != nil && *checked != ErrorPolicyNone {
@@ -1334,7 +1343,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		}
 
 		if resp.StatusCode >= 400 && s.shouldRetryGeminiUpstreamError(account, resp.StatusCode) {
-			respBody := s.readUpstreamErrorBody(resp)
+			respBody, complete := s.readUpstreamErrorBody(resp)
+			originalBodyComplete = originalBodyComplete && complete
 			_ = resp.Body.Close()
 			// Don't treat insufficient-scope as transient.
 			if resp.StatusCode == 403 && isGeminiInsufficientScope(resp.Header, respBody) {
@@ -1417,7 +1427,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	isOAuth := account.Type == AccountTypeOAuth
 
 	if resp.StatusCode >= 400 {
-		respBody := s.readUpstreamErrorBody(resp)
+		respBody, complete := s.readUpstreamErrorBody(resp)
 		// 引用缓存不存在是请求问题：统一返回 403，不改账号状态、不换号。
 		if isGeminiCachedContentNotFound(resp.StatusCode, respBody) {
 			return nil, s.writeGeminiCachedContentNotFound(c, account, resp, respBody, requestID, isOAuth)
@@ -1446,7 +1456,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 		// 统一错误策略：自定义错误码 + 临时不可调度
 		if s.rateLimitService != nil {
-			policy := s.finalErrorPolicy(ctx, account, resp.StatusCode, respBody, mappedModel, checkedPolicy)
+			policy := s.finalErrorPolicy(ctx, account, resp.StatusCode, respBody, mappedModel, checkedPolicy, balanceEnabled, originalBodyComplete && complete)
 			switch policy {
 			case ErrorPolicySkipped:
 				if failoverErr := s.skippedErrorPolicyFailoverError(c, account, resp.StatusCode, respBody, requestID); failoverErr != nil {
@@ -1459,7 +1469,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				}
 				// 池模式：客户端写出与 ErrorPolicyNone 相同（状态码/响应体保真），仅跳过账号状态标记。
 				return nil, s.writeGeminiNativeUpstreamError(c, account, resp, respBody, requestID, isOAuth)
-			case ErrorPolicyMatched, ErrorPolicyTempUnscheduled:
+			case ErrorPolicyMatched, ErrorPolicyTempUnscheduled, ErrorPolicyUpstreamBalancePaused:
 				if policy == ErrorPolicyMatched {
 					s.handleGeminiUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
 				}
@@ -1486,7 +1496,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					Message:            upstreamMsg,
 					Detail:             upstreamDetail,
 				})
-				return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}
+				return nil, markUpstreamBalanceFailover(&UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}, policy == ErrorPolicyUpstreamBalancePaused)
 			}
 		}
 
@@ -1626,23 +1636,34 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	}, nil
 }
 
+// The new result is local to HTTP generation. Keep it distinct from the
+// manual-rule result, which retains its existing same-account retry semantics.
+const ErrorPolicyUpstreamBalancePaused ErrorPolicyResult = ErrorPolicyTempUnscheduled + 1
+
+func (s *GeminiMessagesCompatService) httpErrorPolicy(ctx context.Context, account *Account, statusCode int, body []byte, mappedModel string, balanceEnabled, complete bool) ErrorPolicyResult {
+	if balanceEnabled && s.rateLimitService.TryPauseUpstreamBalance(ctx, account, statusCode, body, complete) {
+		return ErrorPolicyUpstreamBalancePaused
+	}
+	return s.rateLimitService.CheckErrorPolicy(ctx, account, statusCode, body, mappedModel)
+}
+
 // checkErrorPolicyInLoop 在重试循环内对上游错误响应检查错误策略，resp 已重建可直接使用。
 // checked 为 nil 表示未检查（非错误响应或未配置限流服务）；否则指向检查结果，
 // 非 ErrorPolicyNone 时调用者应 break 并由循环外的错误处理复用该结果。
 func (s *GeminiMessagesCompatService) checkErrorPolicyInLoop(
-	ctx context.Context, account *Account, resp *http.Response, mappedModel string,
+	ctx context.Context, account *Account, resp *http.Response, mappedModel string, balanceEnabled, originalBodyComplete bool,
 ) (checked *ErrorPolicyResult, rebuilt *http.Response) {
 	if resp.StatusCode < 400 || s.rateLimitService == nil {
 		return nil, resp
 	}
-	body := s.readUpstreamErrorBody(resp)
+	body, complete := s.readUpstreamErrorBody(resp)
 	_ = resp.Body.Close()
 	rebuilt = &http.Response{
 		StatusCode: resp.StatusCode,
 		Header:     resp.Header.Clone(),
 		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
-	policy := s.rateLimitService.CheckErrorPolicy(ctx, account, resp.StatusCode, body, mappedModel)
+	policy := s.httpErrorPolicy(ctx, account, resp.StatusCode, body, mappedModel, balanceEnabled, originalBodyComplete && complete)
 	return &policy, rebuilt
 }
 
@@ -1651,33 +1672,33 @@ func (s *GeminiMessagesCompatService) checkErrorPolicyInLoop(
 // checked 非 nil 时它就是重试循环内对同一响应的检查结果，直接复用；否则在此检查。
 // 调用方保证 s.rateLimitService 非 nil。
 func (s *GeminiMessagesCompatService) finalErrorPolicy(
-	ctx context.Context, account *Account, statusCode int, body []byte, mappedModel string, checked *ErrorPolicyResult,
+	ctx context.Context, account *Account, statusCode int, body []byte, mappedModel string, checked *ErrorPolicyResult, balanceEnabled, complete bool,
 ) ErrorPolicyResult {
 	if checked != nil {
 		return *checked
 	}
-	return s.rateLimitService.CheckErrorPolicy(ctx, account, statusCode, body, mappedModel)
+	return s.httpErrorPolicy(ctx, account, statusCode, body, mappedModel, balanceEnabled, complete)
 }
 
 // cachedContentPassthroughInLoop 判断上游响应是否跳过同号重试与错误策略直接处理：引用缓存不存在，
 // 或绑定缓存的请求在上游网关账号上收到的 429 / 5xx。读取过的响应体以内存副本重建。
-func (s *GeminiMessagesCompatService) cachedContentPassthroughInLoop(ctx context.Context, account *Account, resp *http.Response) (passthrough bool, rebuilt *http.Response) {
+func (s *GeminiMessagesCompatService) cachedContentPassthroughInLoop(ctx context.Context, account *Account, resp *http.Response) (passthrough bool, rebuilt *http.Response, complete bool) {
 	if isGeminiBoundCacheUpstreamPassthrough(ctx, account, resp.StatusCode) {
-		return true, resp
+		return true, resp, true
 	}
 	switch resp.StatusCode {
 	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
 	default:
-		return false, resp
+		return false, resp, true
 	}
-	body := s.readUpstreamErrorBody(resp)
+	body, complete := s.readUpstreamErrorBody(resp)
 	_ = resp.Body.Close()
 	rebuilt = &http.Response{
 		StatusCode: resp.StatusCode,
 		Header:     resp.Header.Clone(),
 		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
-	return isGeminiCachedContentNotFound(resp.StatusCode, body), rebuilt
+	return isGeminiCachedContentNotFound(resp.StatusCode, body), rebuilt, complete
 }
 
 // geminiMaxAttemptsPerAccount 返回可重试上游错误在单个账号上的最大请求次数（首次请求 + 同账号重试）。

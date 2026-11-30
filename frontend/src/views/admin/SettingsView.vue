@@ -5251,6 +5251,22 @@
               </p>
             </div>
             <div class="space-y-5 p-6">
+              <div class="flex items-center justify-between gap-5">
+                <div>
+                  <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.gatewayForwarding.upstreamBalanceAutoPause") }}
+                  </label>
+                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.gatewayForwarding.upstreamBalanceAutoPauseHint") }}
+                  </p>
+                </div>
+                <Toggle
+                  v-model="form.upstream_balance_auto_pause_enabled"
+                  :disabled="loadFailed || saving"
+                  :aria-label="t('admin.settings.gatewayForwarding.upstreamBalanceAutoPause')"
+                  data-testid="upstream-balance-auto-pause-toggle"
+                />
+              </div>
               <div class="grid gap-5 border-b border-gray-100 pb-5 dark:border-dark-700 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
                 <div>
                   <label
@@ -10111,6 +10127,7 @@ const form = reactive<SettingsForm>({
   claude_oauth_system_prompt_blocks: defaultClaudeOAuthSystemPromptBlocks,
   enable_anthropic_cache_ttl_1h_injection: false,
   rewrite_message_cache_control: false,
+  upstream_balance_auto_pause_enabled: true,
   enable_client_dateline_normalization: true,
   antigravity_user_agent_version: "",
   openai_codex_user_agent: "",
@@ -11452,7 +11469,7 @@ const siteBillingModeHint = computed(() =>
 );
 
 async function saveSettings() {
-  if(checkinToggleSaving.value)return;
+  if (loading.value || loadFailed.value || checkinToggleSaving.value) return;
   saving.value = true;
   try {
     const normalizedTableDefaultPageSize = Math.floor(
@@ -11815,6 +11832,7 @@ async function saveSettings() {
       enable_anthropic_cache_ttl_1h_injection:
         form.enable_anthropic_cache_ttl_1h_injection,
       rewrite_message_cache_control: form.rewrite_message_cache_control,
+      upstream_balance_auto_pause_enabled: form.upstream_balance_auto_pause_enabled,
       enable_client_dateline_normalization:
         form.enable_client_dateline_normalization,
       antigravity_user_agent_version:

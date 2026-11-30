@@ -139,6 +139,11 @@ type FailoverState struct {
 	profitVetoedAccountIDs map[int64]struct{}
 	// profitVetoCount 本次请求累计的利润否决次数，用于 maxProfitVetoAttempts 上限。
 	profitVetoCount int
+
+	// A confirmed upstream wallet error remains a rejection throughout this
+	// request, even when the durable pause failed or a 503 retry resets the
+	// usual exclusions. Allocate only when the wallet policy actually matches.
+	balanceRejectedAccountIDs map[int64]struct{}
 }
 
 // NewFailoverState 创建 failover 状态
@@ -181,6 +186,30 @@ func (s *FailoverState) allExclusionsAreProfitVetoed() bool {
 		return false
 	}
 	for id := range s.FailedAccountIDs {
+		if _, ok := s.profitVetoedAccountIDs[id]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// inheritBalanceRejections carries only confirmed wallet exclusions into a
+// fallback group; other failover and profit decisions retain their old scope.
+func (s *FailoverState) inheritBalanceRejections(ids map[int64]struct{}) {
+	s.balanceRejectedAccountIDs = ids
+	for id := range ids {
+		s.FailedAccountIDs[id] = struct{}{}
+	}
+}
+
+func (s *FailoverState) allExclusionsAreWalletOrProfitVetoed() bool {
+	if len(s.balanceRejectedAccountIDs) == 0 || len(s.FailedAccountIDs) == 0 {
+		return false
+	}
+	for id := range s.FailedAccountIDs {
+		if _, ok := s.balanceRejectedAccountIDs[id]; ok {
+			continue
+		}
 		if _, ok := s.profitVetoedAccountIDs[id]; !ok {
 			return false
 		}
@@ -240,6 +269,12 @@ func (s *FailoverState) HandleFailoverError(
 
 	// 加入失败列表
 	s.FailedAccountIDs[accountID] = struct{}{}
+	if failoverErr.Reason == service.UpstreamBalanceExhaustedReason {
+		if s.balanceRejectedAccountIDs == nil {
+			s.balanceRejectedAccountIDs = make(map[int64]struct{})
+		}
+		s.balanceRejectedAccountIDs[accountID] = struct{}{}
+	}
 
 	// 检查是否耗尽
 	if s.SwitchCount >= s.MaxSwitches {
@@ -295,6 +330,13 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 			return FailoverExhausted
 		}
 
+		if s.allExclusionsAreWalletOrProfitVetoed() {
+			logger.FromContext(ctx).Warn("gateway.failover_selection_exhausted_by_wallet_or_profit_veto",
+				zap.Int("excluded_accounts", len(s.FailedAccountIDs)),
+				zap.Int("wallet_rejected_accounts", len(s.balanceRejectedAccountIDs)),
+			)
+			return FailoverExhausted
+		}
 		logger.FromContext(ctx).Warn("gateway.failover_single_account_backoff",
 			zap.Duration("backoff_delay", singleAccountBackoffDelay),
 			zap.Int("switch_count", s.SwitchCount),
@@ -311,6 +353,9 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 		// 利润门否决的账号不参与退避重试的解除：判定依据（冻结的下游倍率）在
 		// 同一请求内不变，放它们回池只会被再次否决。
 		for id := range s.profitVetoedAccountIDs {
+			s.FailedAccountIDs[id] = struct{}{}
+		}
+		for id := range s.balanceRejectedAccountIDs {
 			s.FailedAccountIDs[id] = struct{}{}
 		}
 		return FailoverContinue

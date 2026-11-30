@@ -6,6 +6,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/api/__tests__/admin.groups.options.spec.ts \
 	src/views/admin/__tests__/AnnouncementsView.spec.ts \
 	src/components/account/__tests__/BulkEditAccountModal.spec.ts \
+	src/components/account/__tests__/TempUnschedStatusModal.spec.ts \
 	src/components/account/__tests__/longContextBilling.spec.ts \
 	src/components/admin/__tests__/AdminGroupPicker.spec.ts \
 	src/components/admin/user/__tests__/UserAllowedGroupsModal.spec.ts \

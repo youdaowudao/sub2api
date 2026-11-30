@@ -96,17 +96,22 @@ func isOpenAIAccount(account *Account) bool {
 	return account != nil && (account.Platform == PlatformOpenAI || account.Platform == PlatformGrok)
 }
 
+// recordOpenAIUpstreamErrorActivity preserves the observation recorded by the
+// existing error path, independently of the account's error-state treatment.
+func (s *OpenAIGatewayService) recordOpenAIUpstreamErrorActivity(account *Account) {
+	if s != nil {
+		scheduleOllamaCloudUsageActivity(s.deferredService, account)
+		scheduleOpenCodeGoUsageActivity(s.deferredService, account)
+	}
+}
+
 // handleOpenAIAccountUpstreamError expects canonicalModel to be the model used
 // for scheduling after applying account mapping exactly once.
 func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte, canonicalModel ...string) bool {
 	if account != nil && account.Platform == PlatformGrok && isGrokContentPolicyRejection(statusCode, responseBody) {
 		return false
 	}
-	// Any non-2xx upstream HTTP response means the model request was actually sent.
-	if s != nil {
-		scheduleOllamaCloudUsageActivity(s.deferredService, account)
-		scheduleOpenCodeGoUsageActivity(s.deferredService, account)
-	}
+	s.recordOpenAIUpstreamErrorActivity(account)
 	// Capacity shedding describes this request, not account health. Keep the
 	// account schedulable while the request-local retry budget handles recovery.
 	if account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {

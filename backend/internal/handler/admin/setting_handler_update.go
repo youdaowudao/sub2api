@@ -254,6 +254,7 @@ type UpdateSettingsRequest struct {
 	ClaudeOAuthSystemPromptBlocks          *string `json:"claude_oauth_system_prompt_blocks"`
 	EnableAnthropicCacheTTL1hInjection     *bool   `json:"enable_anthropic_cache_ttl_1h_injection"`
 	RewriteMessageCacheControl             *bool   `json:"rewrite_message_cache_control"`
+	UpstreamBalanceAutoPauseEnabled        bool    `json:"upstream_balance_auto_pause_enabled"`
 	EnableClientDatelineNormalization      *bool   `json:"enable_client_dateline_normalization"`
 	AntigravityUserAgentVersion            *string `json:"antigravity_user_agent_version"`
 	OpenAICodexUserAgent                   *string `json:"openai_codex_user_agent"`
@@ -500,6 +501,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	var sentFields map[string]json.RawMessage
 	if err := c.ShouldBindBodyWith(&sentFields, binding.JSON); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if raw, sent := sentFields[service.SettingKeyUpstreamBalanceAutoPauseEnabled]; sent &&
+		string(raw) != "true" && string(raw) != "false" {
+		response.BadRequest(c, "upstream_balance_auto_pause_enabled must be true or false")
 		return
 	}
 	var durationHours *int
@@ -1839,6 +1845,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.RewriteMessageCacheControl
 		}(),
+		UpstreamBalanceAutoPauseEnabled: func() bool {
+			if raw, sent := sentFields[service.SettingKeyUpstreamBalanceAutoPauseEnabled]; sent {
+				return string(raw) == "true"
+			}
+			return previousSettings.UpstreamBalanceAutoPauseEnabled
+		}(),
 		EnableClientDatelineNormalization: func() bool {
 			if req.EnableClientDatelineNormalization != nil {
 				return *req.EnableClientDatelineNormalization
@@ -2455,6 +2467,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ClaudeOAuthSystemPromptBlocks:                          updatedSettings.ClaudeOAuthSystemPromptBlocks,
 		EnableAnthropicCacheTTL1hInjection:                     updatedSettings.EnableAnthropicCacheTTL1hInjection,
 		RewriteMessageCacheControl:                             updatedSettings.RewriteMessageCacheControl,
+		UpstreamBalanceAutoPauseEnabled:                        updatedSettings.UpstreamBalanceAutoPauseEnabled,
 		EnableClientDatelineNormalization:                      updatedSettings.EnableClientDatelineNormalization,
 		AntigravityUserAgentVersion:                            updatedSettings.AntigravityUserAgentVersion,
 		OpenAICodexUserAgent:                                   updatedSettings.OpenAICodexUserAgent,
