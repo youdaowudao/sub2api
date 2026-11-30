@@ -145,6 +145,9 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		return service.ErrAccountNilInput
 	}
 
+	if err := service.ReconcileGeminiModelFallbacks(account.Platform, account.Type, nil, account.Credentials, true, true, true); err != nil {
+		return err
+	}
 	builder := client.Account.Create().
 		SetName(account.Name).
 		SetNillableNotes(account.Notes).
@@ -674,6 +677,10 @@ func lockAndMergeAccountProbeExtra(
 	if account.ProxyID != nil {
 		proxyID = *account.ProxyID
 	}
+	geminiProjection := ""
+	if account.Platform == service.PlatformGemini {
+		geminiProjection = ", credentials -> 'model_mapping', credentials -> 'model_mapping_order', credentials -> 'gemini_model_fallbacks', extra -> 'model_rate_limits'"
+	}
 	rows, err := client.QueryContext(ctx, `
 		SELECT
 			platform = $2
@@ -721,7 +728,7 @@ func lockAndMergeAccountProbeExtra(
 			extra -> 'opencode_go_usage_snapshot',
 			extra -> 'grok_observed_models',
 			extra -> 'upstream_model_metadata',
-			extra -> 'upstream_billing_group_sync_enabled'
+			extra -> 'upstream_billing_group_sync_enabled'`+geminiProjection+`
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -754,7 +761,8 @@ func lockAndMergeAccountProbeExtra(
 		currentGrokObservedModels      []byte
 		currentUpstreamModelMetadata   []byte
 	)
-	if err := rows.Scan(
+	var currentGeminiMapping, currentGeminiOrder, currentGeminiFallbacks, currentGeminiLimits []byte
+	scanArgs := []any{
 		&identityUnchanged,
 		&ollamaGroupIdentityUnchanged,
 		&ollamaProxyIdentityUnchanged,
@@ -770,7 +778,11 @@ func lockAndMergeAccountProbeExtra(
 		&currentGrokObservedModels,
 		&currentUpstreamModelMetadata,
 		&currentGroupSyncEnabled,
-	); err != nil {
+	}
+	if geminiProjection != "" {
+		scanArgs = append(scanArgs, &currentGeminiMapping, &currentGeminiOrder, &currentGeminiFallbacks, &currentGeminiLimits)
+	}
+	if err := rows.Scan(scanArgs...); err != nil {
 		return nil, err
 	}
 	if err := rows.Err(); err != nil {
@@ -778,6 +790,61 @@ func lockAndMergeAccountProbeExtra(
 	}
 
 	extra := copyJSONMap(normalizeJSONMap(account.Extra))
+	if geminiProjection != "" {
+		current := map[string]any{}
+		for key, raw := range map[string][]byte{"model_mapping": currentGeminiMapping, "model_mapping_order": currentGeminiOrder, service.GeminiModelFallbacksKey: currentGeminiFallbacks} {
+			value, present, decodeErr := decodeAccountExtraJSON(raw)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			if present {
+				current[key] = value
+			}
+		}
+		preserveLimits := service.HasGeminiModelFallbacks(current) || service.HasGeminiModelFallbacks(account.Credentials)
+		if account.Credentials == nil {
+			account.Credentials = map[string]any{}
+		}
+		if settings.GeminiPreserveMapping {
+			for _, key := range []string{"model_mapping", "model_mapping_order"} {
+				if v, ok := current[key]; ok {
+					account.Credentials[key] = v
+				} else {
+					delete(account.Credentials, key)
+				}
+			}
+		}
+		if settings.GeminiOrderProvided && !settings.GeminiMappingProvided && service.HasGeminiModelFallbacks(current) {
+			if v, ok := current["model_mapping"]; ok {
+				account.Credentials["model_mapping"] = v
+			} else {
+				delete(account.Credentials, "model_mapping")
+			}
+		}
+		if settings.GeminiMappingFromCRS && settings.GeminiMappingProvided {
+			if err := service.ValidateCRSGeminiFallbackMapping(current, account.Credentials); err != nil {
+				return nil, err
+			}
+		}
+		if err := service.ReconcileGeminiModelFallbacks(account.Platform, account.Type, current, account.Credentials, settings.GeminiMappingProvided || settings.GeminiOrderProvided, settings.GeminiFallbacksProvided, false); err != nil {
+			return nil, err
+		}
+		if preserveLimits {
+			delete(extra, "model_rate_limits")
+			value, present, decodeErr := decodeAccountExtraJSON(currentGeminiLimits)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			if present {
+				extra["model_rate_limits"] = value
+			}
+		}
+	} else {
+		if err := service.ReconcileGeminiModelFallbacks(account.Platform, account.Type, nil, account.Credentials, false, settings.GeminiFallbacksProvided, false); err != nil {
+			return nil, err
+		}
+	}
+
 	for _, key := range []string{
 		service.UpstreamBillingProbeEnabledExtraKey,
 		service.UpstreamBillingRateSyncEnabledExtraKey,
@@ -3425,6 +3492,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		if updates.EnsureCodexFingerprintSeed {
 			extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
 		}
+		if _, provided := updates.Extra["model_rate_limits"]; provided {
+			extraExpression = "CASE WHEN platform = 'gemini' AND type = 'apikey' AND COALESCE(credentials -> 'gemini_model_fallbacks', '{}'::jsonb) <> '{}'::jsonb THEN ((" + extraExpression + ") - 'model_rate_limits') || CASE WHEN extra ? 'model_rate_limits' THEN jsonb_build_object('model_rate_limits', extra -> 'model_rate_limits') ELSE '{}'::jsonb END ELSE " + extraExpression + " END"
+		}
 		setClauses = append(setClauses, "extra = "+extraExpression)
 	}
 
@@ -3440,6 +3510,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	if updates.ProbeEnabled != nil {
 		whereClause += " AND type = $" + itoa(idx)
 		args = append(args, service.AccountTypeAPIKey)
+	}
+	if updates.ProtectGeminiFallbackMappings {
+		whereClause += " AND NOT (platform = 'gemini' AND type = 'apikey' AND COALESCE(credentials -> 'gemini_model_fallbacks', '{}'::jsonb) <> '{}'::jsonb)"
 	}
 	query := "UPDATE accounts SET " + joinClauses(setClauses, ", ") + whereClause
 
@@ -3470,7 +3543,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	if err != nil {
 		return 0, err
 	}
-	if updates.ProbeEnabled != nil {
+	if updates.ProbeEnabled != nil || updates.ProtectGeminiFallbackMappings {
 		expectedRows := int64(0)
 		seenIDs := make(map[int64]struct{}, len(ids))
 		for _, id := range ids {
@@ -3481,6 +3554,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			expectedRows++
 		}
 		if rows != expectedRows {
+			if updates.ProtectGeminiFallbackMappings {
+				return 0, service.ErrGeminiFallbackBulkConflict
+			}
 			return 0, service.ErrUpstreamBillingProbeAccountInvalid
 		}
 	}

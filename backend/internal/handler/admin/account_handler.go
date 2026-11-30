@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -149,6 +150,7 @@ type UpdateAccountRequest struct {
 	Notes                   *string        `json:"notes"`
 	Type                    string         `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock service_account"`
 	Credentials             map[string]any `json:"credentials"`
+	PreserveModelMapping    bool           `json:"preserve_model_mapping"`
 	Extra                   map[string]any `json:"extra"`
 	ProxyID                 *int64         `json:"proxy_id"`
 	Concurrency             *int           `json:"concurrency"`
@@ -202,6 +204,7 @@ type CheckMixedChannelRequest struct {
 
 // AccountWithConcurrency extends Account with real-time concurrency info
 type AccountWithConcurrency struct {
+	GeminiFallbackRuntime map[string]string `json:"gemini_fallback_runtime,omitempty"`
 	*dto.Account
 	simpleMode             bool                           `json:"-"`
 	CurrentConcurrency     int                            `json:"current_concurrency"`
@@ -1081,6 +1084,9 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 	}
 
 	result := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	if h.rateLimitService != nil {
+		result.GeminiFallbackRuntime = h.rateLimitService.GeminiFallbackRuntime(account)
+	}
 	if state != nil {
 		result.VideoPricingComparison = state.ReadGroups(account.GroupIDs)
 	}
@@ -1304,27 +1310,38 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	// 确定是否跳过混合渠道检查
 	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
 
+	_, geminiMappingProvided := req.Credentials["model_mapping"]
+	_, geminiOrderProvided := req.Credentials["model_mapping_order"]
+	_, geminiFallbacksProvided := req.Credentials[service.GeminiModelFallbacksKey]
+	if req.PreserveModelMapping && (geminiMappingProvided || geminiOrderProvided) {
+		response.BadRequest(c, "保留映射与提交映射不能同时使用")
+		return
+	}
 	state := beginVideoComparison(c, h.isSimpleMode(), videoAccountChanges(req.Credentials, req.Extra, req.GroupIDs), false, false)
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
-		OrdinaryVideoForm:     true,
-		Name:                  req.Name,
-		Notes:                 req.Notes,
-		Type:                  req.Type,
-		Credentials:           req.Credentials,
-		Extra:                 req.Extra,
-		ProxyID:               req.ProxyID,
-		Concurrency:           req.Concurrency, // 指针类型，nil 表示未提供
-		Priority:              req.Priority,    // 指针类型，nil 表示未提供
-		RateMultiplier:        req.RateMultiplier,
-		LoadFactor:            req.LoadFactor,
-		Status:                req.Status,
-		GroupIDs:              req.GroupIDs,
-		ExpiresAt:             req.ExpiresAt,
-		AutoPauseOnExpired:    req.AutoPauseOnExpired,
-		ProbeEnabled:          req.ProbeEnabled,
-		GroupSyncEnabled:      req.GroupSyncEnabled,
-		RateSyncEnabled:       req.RateSyncEnabled,
-		SkipMixedChannelCheck: skipCheck,
+		OrdinaryVideoForm:       true,
+		GeminiMappingProvided:   geminiMappingProvided,
+		GeminiPreserveMapping:   req.PreserveModelMapping,
+		GeminiOrderProvided:     geminiOrderProvided,
+		GeminiFallbacksProvided: geminiFallbacksProvided,
+		Name:                    req.Name,
+		Notes:                   req.Notes,
+		Type:                    req.Type,
+		Credentials:             req.Credentials,
+		Extra:                   req.Extra,
+		ProxyID:                 req.ProxyID,
+		Concurrency:             req.Concurrency, // 指针类型，nil 表示未提供
+		Priority:                req.Priority,    // 指针类型，nil 表示未提供
+		RateMultiplier:          req.RateMultiplier,
+		LoadFactor:              req.LoadFactor,
+		Status:                  req.Status,
+		GroupIDs:                req.GroupIDs,
+		ExpiresAt:               req.ExpiresAt,
+		AutoPauseOnExpired:      req.AutoPauseOnExpired,
+		ProbeEnabled:            req.ProbeEnabled,
+		GroupSyncEnabled:        req.GroupSyncEnabled,
+		RateSyncEnabled:         req.RateSyncEnabled,
+		SkipMixedChannelCheck:   skipCheck,
 	})
 	if err != nil {
 		// 检查是否为混合渠道错误
@@ -1348,7 +1365,11 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
 
-	response.Success(c, videoWarningsResponse(c, h.adminService, state, h.buildAccountResponseWithRuntime(c.Request.Context(), account)))
+	result := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	if h.rateLimitService != nil {
+		result.GeminiFallbackRuntime = h.rateLimitService.GeminiFallbackRuntime(account)
+	}
+	response.Success(c, videoWarningsResponse(c, h.adminService, state, result))
 }
 
 // scheduleOpenAIResponsesProbe 异步触发 OpenAI APIKey 账号的 Responses API 能力探测。
@@ -1396,9 +1417,10 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
-	ModelID string `json:"model_id"`
-	Prompt  string `json:"prompt"`
-	Mode    string `json:"mode"`
+	MappingTarget json.RawMessage `json:"mapping_target"`
+	ModelID       string          `json:"model_id"`
+	Prompt        string          `json:"prompt"`
+	Mode          string          `json:"mode"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
 	ImageDataURL string `json:"image_data_url"`
@@ -1429,12 +1451,34 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	}
 
 	var req TestAccountRequest
-	// Allow empty body, model_id is optional
-	_ = c.ShouldBindJSON(&req)
+	// Legacy empty body and empty model_id are valid. Explicit target is strict.
+	if c.Request.Body != nil {
+		decoder := json.NewDecoder(c.Request.Body)
+		if err := decoder.Decode(&req); err != nil {
+			if !errors.Is(err, io.EOF) {
+				response.BadRequest(c, "测试参数格式无效")
+				return
+			}
+		} else {
+			var trailing json.RawMessage
+			if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+				response.BadRequest(c, "测试参数格式无效")
+				return
+			}
+		}
+	}
+	var mappingTarget string
+	if req.MappingTarget != nil {
+		if json.Unmarshal(req.MappingTarget, &mappingTarget) != nil || strings.TrimSpace(mappingTarget) == "" || strings.TrimSpace(req.ModelID) == "" {
+			response.BadRequest(c, "请指定有效的已保存模型及测试目标")
+			return
+		}
+	}
 
 	opts := service.AccountTestOptions{
-		ImageDataURL: req.ImageDataURL,
-		AudioDataURL: req.AudioDataURL,
+		MappingTarget: mappingTarget,
+		ImageDataURL:  req.ImageDataURL,
+		AudioDataURL:  req.AudioDataURL,
 	}
 
 	// Use AccountTestService to test the account with SSE streaming
@@ -1443,7 +1487,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	if h.rateLimitService != nil {
+	if mappingTarget == "" && h.rateLimitService != nil {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}

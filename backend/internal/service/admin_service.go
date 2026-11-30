@@ -447,7 +447,11 @@ type ShadowOptions struct {
 }
 
 type UpdateAccountInput struct {
-	OrdinaryVideoForm bool
+	GeminiMappingProvided   bool
+	GeminiPreserveMapping   bool
+	GeminiOrderProvided     bool
+	GeminiFallbacksProvided bool
+	OrdinaryVideoForm       bool
 
 	ProxyMode             string // 受限写入在验权后选择代理。
 	Name                  string

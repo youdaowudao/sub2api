@@ -1093,7 +1093,7 @@ func isGeminiSignatureRelatedError(respBody []byte) bool {
 	return strings.Contains(msg, "thought_signature") || strings.Contains(msg, "signature")
 }
 
-func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (*ForwardResult, error) {
+func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (forwardResult *ForwardResult, retErr error) {
 	beginUpstreamResponseModelObservation(c)
 	beginGeminiImageOutputObservation(c)
 	startTime := time.Now()
@@ -1130,6 +1130,30 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	}
 	if action != "countTokens" && geminiImageGenerationDenied(c, body, originalModel, mappedModel) {
 		return nil, s.writeGoogleError(c, http.StatusBadRequest, ImageGenerationPermissionMessage())
+	}
+
+	fallbackTargets, fallbackActive := account.geminiFallbackAvailable(ctx, originalModel)
+	fallbackActive = fallbackActive && s.rateLimitService != nil && (action == "generateContent" || action == "streamGenerateContent") && !geminiCachedContentBoundFromContext(ctx) && !isGeminiImageGenerationIntent(body, originalModel, mappedModel)
+	var fallbackKey geminiFallbackPreferenceKey
+	var fallbackEpoch uint64
+	var completion *geminiFallbackCompletion
+	if fallbackActive {
+		fallbackKey = account.geminiFallbackKey(originalModel)
+		if len(fallbackTargets) == 0 {
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable, NextAccountAction: NextAccountStop}
+		}
+		mappedModel, fallbackEpoch = s.rateLimitService.geminiFallbackPreferences.choose(fallbackKey, fallbackTargets)
+		completion = &geminiFallbackCompletion{}
+		defer func() {
+			var failure *UpstreamFailoverError
+			if errors.As(retErr, &failure) {
+				failure.NextAccountAction = NextAccountStop
+			}
+			if retErr == nil && forwardResult != nil && !forwardResult.ClientDisconnect && ctx.Err() == nil && completion.healthy() && !account.isRateLimitActiveForKey(mappedModel) {
+				s.rateLimitService.geminiFallbackPreferences.success(fallbackKey, mappedModel, fallbackEpoch)
+			}
+			c.Set(geminiFallbackOpsURLKey, "")
+		}()
 	}
 
 	proxyURL := ""
@@ -1277,6 +1301,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	// checkedPolicy 是循环内对当前 resp 的错误策略检查结果，未检查时为 nil。
 	var checkedPolicy *ErrorPolicyResult
 	maxAttempts := s.geminiMaxAttemptsPerAccount()
+	if fallbackActive {
+		maxAttempts = 2
+	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		checkedPolicy = nil
 		upstreamReq, idHeader, err := buildReq(ctx)
@@ -1294,7 +1321,15 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			return nil, s.writeGoogleError(c, http.StatusBadGateway, err.Error())
 		}
 		requestIDHeader = idHeader
-
+		if fallbackActive {
+			SetOpsUpstreamModel(c, mappedModel)
+			safeURL := *upstreamReq.URL
+			safeURL.User = nil
+			safeURL.RawQuery = ""
+			safeURL.ForceQuery = false
+			safeURL.Fragment = ""
+			c.Set(geminiFallbackOpsURLKey, safeURL.String())
+		}
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		if err != nil {
 			transportErr := s.handleUpstreamTransportError(ctx, c, account, err)
@@ -1325,6 +1360,43 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			resp = rebuilt
 		}
 
+		if fallbackActive && resp.StatusCode == http.StatusServiceUnavailable && !account.IsCustomErrorCodesEnabled() {
+			errorBody := s.readUpstreamErrorBody(resp)
+			_ = resp.Body.Close()
+			resp.Body = io.NopCloser(bytes.NewReader(errorBody))
+			if geminiFallbackChannelUnavailable(resp.StatusCode, errorBody) {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				s.rateLimitService.geminiFallbackPreferences.failure(fallbackKey, mappedModel)
+				canSwitch := s.rateLimitService.geminiFallbackPause(ctx, account, mappedModel, errorBody)
+				remaining := make([]string, 0, len(fallbackTargets))
+				for _, target := range fallbackTargets {
+					if target != mappedModel {
+						remaining = append(remaining, target)
+					}
+				}
+				fallbackTargets = remaining
+				retry := canSwitch && attempt < maxAttempts && len(remaining) > 0 && ctx.Err() == nil
+				kind := "failover"
+				if retry {
+					kind = "retry"
+				}
+				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+					ProxyID: opsUpstreamProxyID(account), ProxyName: opsUpstreamProxyName(account), Platform: account.Platform, AccountID: account.ID, AccountName: account.Name, UpstreamStatusCode: resp.StatusCode, UpstreamRequestID: resp.Header.Get(requestIDHeader), Kind: kind, Message: sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(errorBody)),
+				})
+				if retry {
+					_ = resp.Body.Close()
+					mappedModel, fallbackEpoch = s.rateLimitService.geminiFallbackPreferences.choose(fallbackKey, remaining)
+					continue
+				}
+				_ = resp.Body.Close()
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: errorBody, ResponseHeaders: resp.Header.Clone(), NextAccountAction: NextAccountStop}
+			}
+		}
 		// 错误策略优先：匹配则跳过重试直接处理。
 		checked, rebuilt := s.checkErrorPolicyInLoop(ctx, account, resp, mappedModel)
 		resp = rebuilt
@@ -1333,6 +1405,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			break
 		}
 
+		if fallbackActive {
+			break
+		}
 		if resp.StatusCode >= 400 && s.shouldRetryGeminiUpstreamError(account, resp.StatusCode) {
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
@@ -1558,7 +1633,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	streamFinished := false
 
 	if stream {
-		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID)
+		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID, completion)
 		if err != nil {
 			return nil, err
 		}
@@ -1584,7 +1659,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			c.Data(http.StatusOK, "application/json", b)
 			usage = usageObj
 		} else {
-			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, account, requestID)
+			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, account, requestID, completion)
 			if err != nil {
 				return nil, err
 			}
@@ -2823,7 +2898,7 @@ type UpstreamHTTPResult struct {
 	Body       []byte
 }
 
-func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Context, resp *http.Response, isOAuth bool, account *Account, upstreamRequestID string) (*ClaudeUsage, error) {
+func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Context, resp *http.Response, isOAuth bool, account *Account, upstreamRequestID string, completion ...*geminiFallbackCompletion) (*ClaudeUsage, error) {
 	if s.cfg != nil && s.cfg.Gateway.GeminiDebugResponseHeaders {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========== Response Headers ==========")
 		for key, values := range resp.Header {
@@ -2849,6 +2924,9 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
+	if len(completion) > 0 && completion[0] != nil {
+		completion[0].observe(respBody)
+	}
 	observer.ObserveGemini(respBody)
 	observeGeminiImageOutputs(c, respBody)
 	if sig, ok := detectGeminiResponseSignalInBody(respBody); ok {
@@ -2871,7 +2949,7 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	return &ClaudeUsage{}, nil
 }
 
-func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, isOAuth bool, account *Account, upstreamRequestID string) (*geminiNativeStreamResult, error) {
+func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, isOAuth bool, account *Account, upstreamRequestID string, completion ...*geminiFallbackCompletion) (*geminiNativeStreamResult, error) {
 	if s.cfg != nil && s.cfg.Gateway.GeminiDebugResponseHeaders {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========== Streaming Response Headers ==========")
 		for key, values := range resp.Header {
@@ -2942,6 +3020,9 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					}
 
 					sawDataEvent = true
+					if len(completion) > 0 && completion[0] != nil {
+						completion[0].observe(rawBytes)
+					}
 					if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
 						best = sig
 					}

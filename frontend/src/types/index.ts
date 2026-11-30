@@ -1298,6 +1298,7 @@ export interface GrokModelDiagnostics {
 }
 
 export interface Account {
+  gemini_fallback_runtime?: Record<string, string>
   video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup[]
   video_price_warnings?: import("@/types/videoRelay").VideoRelayPriceWarning[]
   video_price_warning_total?: number
@@ -1669,6 +1670,7 @@ export interface UpdateAccountRequest {
   notes?: string | null
   type?: AccountType
   credentials?: Record<string, unknown>
+  preserve_model_mapping?: boolean
   extra?: Record<string, unknown>
   proxy_id?: number | null
   concurrency?: number

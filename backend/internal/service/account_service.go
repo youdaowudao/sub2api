@@ -143,6 +143,11 @@ type AccountDuplicateRepository interface {
 // AccountBillingSettingsUpdate carries explicit edits to fields shared with the billing probe.
 // Omitted fields retain the values in the locked row.
 type AccountBillingSettingsUpdate struct {
+	GeminiMappingProvided                           bool
+	GeminiPreserveMapping                           bool
+	GeminiOrderProvided                             bool
+	GeminiFallbacksProvided                         bool
+	GeminiMappingFromCRS                            bool
 	ProbeEnabled, RateSyncEnabled, GroupSyncEnabled *bool
 	RateMultiplier                                  *float64
 	SetName, SetNotes                               bool
@@ -163,17 +168,18 @@ type AdminAccountRepository interface {
 // AccountBulkUpdate describes the fields that can be updated in a bulk operation.
 // Nil pointers mean "do not change".
 type AccountBulkUpdate struct {
-	Name           *string
-	ProxyID        *int64
-	Concurrency    *int
-	Priority       *int
-	RateMultiplier *float64
-	LoadFactor     *int
-	Status         *string
-	Schedulable    *bool
-	Credentials    map[string]any
-	Extra          map[string]any
-	ProbeEnabled   *bool
+	ProtectGeminiFallbackMappings bool
+	Name                          *string
+	ProxyID                       *int64
+	Concurrency                   *int
+	Priority                      *int
+	RateMultiplier                *float64
+	LoadFactor                    *int
+	Status                        *string
+	Schedulable                   *bool
+	Credentials                   map[string]any
+	Extra                         map[string]any
+	ProbeEnabled                  *bool
 	// EnsureCodexFingerprintSeed asks the repository to atomically preserve an
 	// existing valid Codex fingerprint seed or create one for eligible rows.
 	EnsureCodexFingerprintSeed bool

@@ -2327,6 +2327,17 @@ describe('EditAccountModal gemini explicit cache upstream switch', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
   })
 
+  it('omits unchanged mappings with explicit preserve intent for ordinary Gemini accounts', async () => {
+    const account = buildGeminiApiKeyAccount({ model_mapping: { flash: 'channel-A' }, model_mapping_order: ['flash'] })
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload.preserve_model_mapping).toBe(true)
+    expect(payload.credentials).not.toHaveProperty('model_mapping')
+    expect(payload.credentials).not.toHaveProperty('model_mapping_order')
+  })
+
   it('hides the switch for the official AI Studio address', () => {
     const wrapper = mountModal(buildGeminiApiKeyAccount({ base_url: 'https://generativelanguage.googleapis.com' }))
     expect(wrapper.find('[data-testid="explicit-cache-upstream-section"]').exists()).toBe(false)

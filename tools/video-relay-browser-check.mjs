@@ -87,6 +87,7 @@ const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cos
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
 const changes = []
 const pricingPreviews = []
+const geminiQuickTests = []
 const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.json':'application/json'}
 const server = createServer(async(req,res)=>{
   try {
@@ -108,6 +109,16 @@ const server = createServer(async(req,res)=>{
             segments:[{resolution:'1440p',min_seconds:5,max_seconds:10,final_model:'provider-video-alt',unit:'per_item',upstream_price:'0.8',price:1.6}],
             cost_rules:[{...rule(1.6),max_seconds:10}],removed_cost_rules:[rule(0.6)]}
         ]}
+      }else if(req.method==='POST' && path==='/api/v1/admin/accounts/21/test' && account.platform==='gemini'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw)
+        geminiQuickTests.push(input)
+        assert(input.model_id==='public-flash'&&['channel-A','channel-B'].includes(input.mapping_target),'quick test must identify saved exact target')
+        res.setHeader('content-type','text/event-stream')
+        res.write('data: '+JSON.stringify({type:'test_start',model:input.mapping_target})+'\n\n')
+        await sleep(input.mapping_target==='channel-A'?120:30)
+        res.end('data: '+JSON.stringify(input.mapping_target==='channel-A'?{type:'error',error:'No available channel'}:{type:'test_complete',success:true})+'\n\n')
+        return
       }else if(req.method==='PUT' && path==='/api/v1/admin/accounts/21'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw);changes.push({kind:'account',input})
@@ -560,6 +571,42 @@ try {
   await checkBulkLayout(refSelector)
   console.log('PASS video bulk and cost Chinese controls and 1440/320/256 layouts')
   console.log('PASS Chinese reference configuration and 1440/320/256 layouts')
+  // The same actual account editor: Gemini backup/quick-test fixture only.
+  const oldAccount=account, oldGroup=group
+  try{
+    group={...group,platform:'gemini',name:'Gemini fixture',model_pricing:[]}
+    account={...account,platform:'gemini',type:'apikey',name:'Gemini fallback account',credentials_status:{has_api_key:true}, credentials:{base_url:'https://provider.example.invalid',model_mapping:{'public-flash':'channel-A','public-pro':'channel-P'},model_mapping_order:['public-flash','public-pro'],gemini_model_fallbacks:{'public-flash':{enabled:true,targets:['channel-B','channel-D'],revision:'fixture-1'}}},extra:{},gemini_fallback_runtime:{'public-flash':'channel-D'}}
+    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+    await navigate('/admin/accounts','[data-testid="account-edit"]')
+    await click('[data-testid="account-edit"]')
+    const panel='[data-testid="gemini-fallback-panel"]'
+    const main='[data-testid="quick-model-test"][data-target="channel-A"]'
+    const alternate='[data-testid="quick-model-test"][data-target="channel-B"]'
+    await until(()=>evaluate('!!document.querySelector('+JSON.stringify(main)+')'),'Gemini mapping row missing')
+    assert(await evaluate('!document.querySelector('+JSON.stringify(panel)+')'),'fallback must not expand by default')
+    assert(await evaluate('!document.querySelector('+JSON.stringify(main+' [role="status"]')+')&&!document.querySelector('+JSON.stringify(main+' details')+')'),'untested model reserved a result')
+    await click('[data-testid="gemini-fallback-toggle"][data-mapping="public-flash"]')
+    await until(()=>evaluate('!!document.querySelector('+JSON.stringify(panel)+')'),'fallback panel missing')
+    assert(await rowText(panel,'当前优先使用'),'preferred target state missing')
+    await click(main+' [data-testid="quick-model-test-button"]')
+    await click(alternate+' [data-testid="quick-model-test-button"]')
+    await until(()=>evaluate('!!document.querySelector('+JSON.stringify(main+' [data-testid="quick-model-test-error"]')+')&&!!document.querySelector('+JSON.stringify(alternate+' [data-testid="quick-model-test-success"]')+')'),'parallel test results not bound to their model rows')
+    assert(geminiQuickTests.length===2,'quick tests must send two explicitly selected targets only')
+    assert(await rowText(main,'No available channel'),'row error missing')
+    await send('Emulation.setDeviceMetricsOverride',{width:360,height:850,deviceScaleFactor:1,mobile:true})
+    await sleep(150)
+    assert(await evaluate(`(()=>{const p=document.querySelector('${panel}');return p&&p.scrollWidth<=p.clientWidth+2})()`),'Gemini fallback panel overflow on narrow viewport')
+    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+    await evaluate(`document.querySelectorAll('${panel} button[aria-label="上移目标"]')[1].click()`)
+    await click('button[form="edit-account-form"][type="submit"]')
+    await until(()=>changes.some(x=>x.kind==='account'&&x.input.credentials?.model_mapping?.['public-flash']==='channel-B'),'Gemini reordered primary not persisted')
+    const saved=changes.filter(x=>x.kind==='account').at(-1).input.credentials
+    assert(saved.model_mapping['public-flash']==='channel-B'&&saved.gemini_model_fallbacks['public-flash'].targets[0]==='channel-A','Gemini primary map must remain one string with separately ordered fallback targets')
+    console.log('PASS Gemini same-account primary/fallback editor, concurrent quick tests and narrow viewport')
+  }finally{
+    account=oldAccount;group=oldGroup
+  }
+
 
 
   // The existing task table checks above also cover the managed states in

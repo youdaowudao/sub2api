@@ -1,5 +1,13 @@
 export default {
     accounts: {
+      quickTest: {
+        test: '测试', retest: '重测', testing: '测试中 · {seconds}s', success: '成功 · {seconds}s', failure: '失败 · {seconds}s', cancelled: '已取消',
+        incomplete: '上游未返回完整测试结果', saveFirst: '请先保存账号连接和模型映射再测试', unsupported: '当前测试方式不支持指定该模型',
+        costHint: '测试会发送真实上游请求，可能产生费用。', fallback: '备用', enableFallback: '启用备用映射',
+        fallbackScope: '仅 Gemini 原生按次文本生成使用备用目标，请确认各目标能力和价格等价。',
+        addFallback: '添加备用模型', moveUp: '上移目标', moveDown: '下移目标', preferred: '当前优先使用', untested: '可选（未验证）', accountPaused: '账号不可调度', pausedUntil: '临时停调至 {time}',
+        stateSnapshot: '状态为本次打开或保存时、本服务实例的情况。', invalidFallback: '备用映射需要有效且不重复的主目标和备用目标。',
+      },
       setDefaultGroup: "设为默认分组",
       cancelDefaultGroup: "取消默认分组",
       currentDefaultGroup: "默认：{name}",

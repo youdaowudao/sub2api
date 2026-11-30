@@ -41,6 +41,8 @@
         </span>
       </div>
 
+      <p v-if="quickSelection" class="break-all text-xs text-gray-500">{{ t('admin.accounts.fromModel') }}: {{ quickSelection.mappingKey }} → {{ quickSelection.target }}</p>
+
       <!-- Grok: mode first, then optional model / mode params -->
       <div v-if="isGrokAccount" class="space-y-1.5">
         <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -49,7 +51,7 @@
         <Select
           v-model="grokTestMode"
           :options="grokTestModeOptions"
-          :disabled="status === 'connecting'"
+          :disabled="status === 'connecting' || !!quickSelection"
         />
         <p class="text-xs text-gray-500 dark:text-gray-400">
           {{ t('admin.accounts.grok.testModeHint') }}
@@ -63,7 +65,7 @@
         <Select
           v-model="selectedModelId"
           :options="modelOptionsForMode"
-          :disabled="loadingModels || status === 'connecting'"
+          :disabled="loadingModels || status === 'connecting' || !!quickSelection"
           value-key="id"
           label-key="display_name"
           :placeholder="loadingModels ? t('common.loading') + '...' : t('admin.accounts.selectTestModel')"
@@ -77,7 +79,7 @@
         <Select
           v-model="testMode"
           :options="openAITestModeOptions"
-          :disabled="status === 'connecting'"
+          :disabled="status === 'connecting' || !!quickSelection"
         />
       </div>
 
@@ -365,7 +367,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -376,6 +378,7 @@ import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
 import type { Account, ClaudeModel } from '@/types'
+import type { DetailedAccountTestMode } from '@/utils/accountQuickModelTest'
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
@@ -393,12 +396,17 @@ interface PreviewMedia {
 const props = defineProps<{
   show: boolean
   account: Account | null
+  quickSelection?: { mappingKey: string; target: string; mode: DetailedAccountTestMode; session?: number }
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'quick-result', result: { success: boolean; elapsed: number; error?: string; model?: string; session?: number }): void
 }>()
 
+let quickStarted = 0
+let testGeneration = 0
+const quickActualModel = ref('')
 const terminalRef = ref<HTMLElement | null>(null)
 const status = ref<'idle' | 'connecting' | 'success' | 'error'>('idle')
 const outputLines = ref<OutputLine[]>([])
@@ -478,12 +486,12 @@ const supportsImageTest = computed(
 
 // Model select only when the mode needs a model.
 const showModelSelect = computed(() => {
-  if (!isGrokAccount.value) return true
+  if (props.quickSelection || !isGrokAccount.value) return true
   return grokTestMode.value === 'text' || grokTestMode.value === 'image' || grokTestMode.value === 'video'
 })
 
 const modelOptionsForMode = computed(() => {
-  if (!isGrokAccount.value) return availableModels.value
+  if (props.quickSelection || !isGrokAccount.value) return availableModels.value
   if (grokTestMode.value === 'image') {
     return availableModels.value.filter((m) => isGrokImageModel(m.id))
   }
@@ -675,6 +683,7 @@ const testModeSummary = computed(() => {
 
 const canStartTest = computed(() => {
   if (status.value === 'connecting') return false
+  if (props.quickSelection?.mode === 'stt') return !!uploadAudioDataURL.value
   if (isGrokAccount.value) {
     if (
       grokTestMode.value === 'search' ||
@@ -716,6 +725,7 @@ const applyDefaultPromptForMode = () => {
 }
 
 const pickDefaultModelForMode = () => {
+  if (props.quickSelection) { selectedModelId.value = props.quickSelection.target; return }
   const opts = modelOptionsForMode.value
   if (!opts.length) {
     selectedModelId.value = ''
@@ -732,25 +742,6 @@ const pickDefaultModelForMode = () => {
   }
   selectedModelId.value = opts[0].id
 }
-
-watch(
-  () => props.show,
-  async (newVal) => {
-    if (newVal && props.account) {
-      testPrompt.value = ''
-      testMode.value = 'default'
-      grokTestMode.value = 'text'
-      resetState()
-      await loadAvailableModels()
-      if (isGrokAccount.value) {
-        pickDefaultModelForMode()
-        applyDefaultPromptForMode()
-      }
-    } else {
-      abortStream()
-    }
-  }
-)
 
 watch(grokTestMode, () => {
   if (!isGrokAccount.value) return
@@ -807,6 +798,7 @@ const handleClose = () => {
 }
 
 const abortStream = () => {
+  testGeneration++
   if (abortController) {
     abortController.abort()
     abortController = null
@@ -825,8 +817,12 @@ const scrollToBottom = async () => {
   }
 }
 
+onBeforeUnmount(() => { if (props.quickSelection) abortStream() })
+
 const startTest = async () => {
   if (!props.account || !canStartTest.value) return
+  quickStarted = performance.now()
+  quickActualModel.value = ''
 
   resetState()
   status.value = 'connecting'
@@ -842,10 +838,14 @@ const startTest = async () => {
   abortStream()
 
   abortController = new AbortController()
+  const current = testGeneration
+  const controller = abortController
+  const stale = () => !!props.quickSelection && (current !== testGeneration || controller.signal.aborted)
 
   try {
     const requestBody: {
       model_id: string
+      mapping_target?: string
       prompt: string
       mode?: string
       image_data_url?: string
@@ -877,6 +877,11 @@ const startTest = async () => {
       }
     }
 
+    if (props.quickSelection) {
+      requestBody.model_id = props.quickSelection.mappingKey
+      requestBody.mapping_target = props.quickSelection.target
+    }
+
     // Use the configured API base; EventSource does not support POST.
     const url = buildApiUrl(`/admin/accounts/${props.account.id}/test`)
 
@@ -889,9 +894,10 @@ const startTest = async () => {
         [ADMIN_UI_REQUEST_HEADER]: '1'
       },
       body: JSON.stringify(requestBody),
-      signal: abortController.signal
+      signal: controller.signal
     })
 
+    if (stale()) return
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`)
     }
@@ -906,6 +912,7 @@ const startTest = async () => {
 
     while (true) {
       const { done, value } = await reader.read()
+      if (stale()) { void reader.cancel().catch(() => undefined); return }
       if (done) break
 
       buffer += decoder.decode(value, { stream: true })
@@ -918,15 +925,23 @@ const startTest = async () => {
           if (jsonStr) {
             try {
               const event = JSON.parse(jsonStr)
-              handleEvent(event)
+              if (!props.quickSelection || status.value === 'connecting') handleEvent(event)
             } catch (e) {
               console.error('Failed to parse SSE event:', e)
             }
           }
         }
       }
+      if (props.quickSelection && status.value !== 'connecting') { void reader.cancel().catch(() => undefined); break }
+    }
+    if (stale()) return
+    if (props.quickSelection && status.value === 'connecting') {
+      status.value = 'error'
+      errorMessage.value = t('admin.accounts.quickTest.incomplete')
+      emit('quick-result', { success: false, elapsed: performance.now() - quickStarted, error: errorMessage.value, model: quickActualModel.value, session: props.quickSelection.session })
     }
   } catch (error: unknown) {
+    if (stale()) return
     if (error instanceof DOMException && error.name === 'AbortError') {
       status.value = 'idle'
       return
@@ -934,6 +949,7 @@ const startTest = async () => {
     status.value = 'error'
     const msg = error instanceof Error ? error.message : t('common.unknownError')
     errorMessage.value = msg
+    if (props.quickSelection) emit('quick-result', { success: false, elapsed: performance.now() - quickStarted, error: msg, model: quickActualModel.value, session: props.quickSelection.session })
     addLine(t('admin.accounts.errorPrefix', { message: msg }), 'text-red-400')
   }
 }
@@ -951,6 +967,7 @@ const handleEvent = (event: {
 }) => {
   switch (event.type) {
     case 'test_start':
+      if (props.quickSelection && event.model) quickActualModel.value = event.model
       addLine(t('admin.accounts.connectedToApi'), 'text-green-400')
       if (event.model) {
         addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-cyan-400')
@@ -1034,11 +1051,13 @@ const handleEvent = (event: {
         status.value = 'error'
         errorMessage.value = event.error || t('admin.accounts.testFailed')
       }
+      if (props.quickSelection) emit('quick-result', { success: !!event.success, elapsed: performance.now() - quickStarted, error: errorMessage.value, model: quickActualModel.value, session: props.quickSelection.session })
       break
 
     case 'error':
       status.value = 'error'
       errorMessage.value = event.error || t('common.unknownError')
+      if (props.quickSelection) emit('quick-result', { success: false, elapsed: performance.now() - quickStarted, error: errorMessage.value, model: quickActualModel.value, session: props.quickSelection.session })
       if (streamingContent.value) {
         addLine(streamingContent.value, 'text-green-300')
         streamingContent.value = ''
@@ -1051,6 +1070,29 @@ const copyOutput = () => {
   const text = outputLines.value.map((l) => l.text).join('\n')
   copyToClipboard(text, t('admin.accounts.outputCopied'))
 }
+
+watch(
+  () => props.show,
+  async (newVal) => {
+    if (newVal && props.account) {
+      testPrompt.value = ''
+      testMode.value = 'default'
+      grokTestMode.value = props.quickSelection?.mode || 'text'
+      resetState()
+      if (props.quickSelection) {
+        selectedModelId.value = props.quickSelection.target
+        availableModels.value = [{ id: props.quickSelection.target, display_name: props.quickSelection.target, type: 'model', created_at: '' } as ClaudeModel]
+      } else await loadAvailableModels()
+      if (isGrokAccount.value) {
+        pickDefaultModelForMode()
+        applyDefaultPromptForMode()
+      }
+    } else {
+      abortStream()
+    }
+  },
+  { immediate: !!props.quickSelection }
+)
 </script>
 
 <style>

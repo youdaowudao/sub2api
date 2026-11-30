@@ -11,6 +11,7 @@
       @submit.prevent="handleSubmit"
       class="space-y-5"
     >
+      <p v-if="modelMappings.length || allowedModels.length || antigravityModelMappings.length || antigravityWhitelistModels.length" class="text-xs text-gray-500">{{ t('admin.accounts.quickTest.costHint') }}</p>
       <div>
         <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
           <label class="input-label mb-0">{{ t('common.name') }}</label>
@@ -376,13 +377,21 @@
             <ModelWhitelistSelector
               ref="grokApiKeyWhitelistRef"
               v-show="modelRestrictionMode === 'whitelist'"
-              v-model="allowedModels"
+              :model-value="allowedModels" @update:model-value="setAllowedModels"
               :model-mappings="modelMappings"
               :platform="account?.platform || 'anthropic'"
               :account-id="account?.id"
               :show-sync-button="account.platform !== 'grok' || !account.id"
               @upstream-sync-finished="refreshGrokDiagnostics"
-            />
+            ><template #model-actions="{ model }">
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty" />
+                <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
+              </template></ModelWhitelistSelector>
+            <template v-if="modelRestrictionMode === 'whitelist'">
+              <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+              </template>
+            </template>
 
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
@@ -418,7 +427,7 @@
 
               <div
                 v-if="account.platform === 'grok'"
-                class="mb-1.5 grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1.2fr)_2rem] gap-1.5 text-xs text-gray-500 dark:text-dark-400 sm:gap-2"
+                class="mb-1.5 grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1.2fr)_auto_2rem] gap-1.5 text-xs text-gray-500 dark:text-dark-400 sm:gap-2"
               >
                 <span>{{ t('admin.accounts.grokModelDiagnostics.requestColumn') }}</span>
                 <span></span>
@@ -432,14 +441,14 @@
                 :key="getModelMappingKey(mapping)"
                 :data-testid="account.platform === 'grok' ? 'grok-model-mapping-row' : undefined"
                 :class="account.platform === 'grok'
-                  ? 'grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1.2fr)_2rem] items-center gap-1.5 sm:gap-2'
-                  : 'flex items-center gap-2'"
+                  ? 'grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1.2fr)_auto_2rem] items-center gap-1.5 sm:gap-2'
+                  : 'flex flex-wrap items-center gap-2'"
               >
                 <input
-                  v-model="mapping.from"
+                  :value="mapping.from" @input="setMappingFrom(mapping, ($event.target as HTMLInputElement).value)"
                   type="text"
                   :aria-label="account.platform === 'grok' ? t('admin.accounts.grokModelDiagnostics.mappingFromAria', { index: index + 1 }) : undefined"
-                  :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input flex-1'"
+                  :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input min-w-0 flex-1'"
                   :placeholder="t('admin.accounts.requestModel')"
                 />
                 <Icon
@@ -467,9 +476,11 @@
                   v-model="mapping.to"
                   type="text"
                   :aria-label="account.platform === 'grok' ? t('admin.accounts.grokModelDiagnostics.mappingTargetAria', { index: index + 1 }) : undefined"
-                  :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input flex-1'"
+                  :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input min-w-0 flex-1'"
                   :placeholder="t('admin.accounts.actualModel')"
                 />
+                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
+                <button v-if="supportsFallback(mapping.from, mapping.to)" type="button" class="btn btn-secondary btn-sm shrink-0 text-xs" data-testid="gemini-fallback-toggle" :data-mapping="mapping.from" @click="toggleFallback(mapping.from)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(mapping.from) ? '▾' : '▸' }}</button>
                 <button
                   type="button"
                   @click="removeModelMapping(index)"
@@ -488,6 +499,7 @@
                     />
                   </svg>
                 </button>
+                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
               </div>
             </div>
 
@@ -973,13 +985,21 @@
           <ModelWhitelistSelector
             ref="grokOAuthWhitelistRef"
             v-show="modelRestrictionMode === 'whitelist'"
-            v-model="allowedModels"
+            :model-value="allowedModels" @update:model-value="setAllowedModels"
             :model-mappings="modelMappings"
             :platform="account?.platform || 'anthropic'"
             :account-id="account?.id"
             :show-sync-button="account.platform !== 'grok' || !account.id"
             @upstream-sync-finished="refreshGrokDiagnostics"
-          />
+          ><template #model-actions="{ model }">
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty" />
+                <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
+              </template></ModelWhitelistSelector>
+            <template v-if="modelRestrictionMode === 'whitelist'">
+              <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+              </template>
+            </template>
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
@@ -1001,7 +1021,7 @@
 
             <div
               v-if="account.platform === 'grok'"
-              class="mb-1.5 grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1.2fr)_2rem] gap-1.5 text-xs text-gray-500 dark:text-dark-400 sm:gap-2"
+              class="mb-1.5 grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1.2fr)_auto_2rem] gap-1.5 text-xs text-gray-500 dark:text-dark-400 sm:gap-2"
             >
               <span>{{ t('admin.accounts.grokModelDiagnostics.requestColumn') }}</span>
               <span></span>
@@ -1014,14 +1034,14 @@
                 :key="'oauth-' + getModelMappingKey(mapping)"
                 :data-testid="account.platform === 'grok' ? 'grok-model-mapping-row' : undefined"
                 :class="account.platform === 'grok'
-                  ? 'grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1.2fr)_2rem] items-center gap-1.5 sm:gap-2'
-                  : 'flex items-center gap-2'"
+                  ? 'grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1.2fr)_auto_2rem] items-center gap-1.5 sm:gap-2'
+                  : 'flex flex-wrap items-center gap-2'"
               >
                 <input
-                  v-model="mapping.from"
+                  :value="mapping.from" @input="setMappingFrom(mapping, ($event.target as HTMLInputElement).value)"
                   type="text"
                   :aria-label="account.platform === 'grok' ? t('admin.accounts.grokModelDiagnostics.mappingFromAria', { index: index + 1 }) : undefined"
-                  :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input flex-1'"
+                  :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input min-w-0 flex-1'"
                   :placeholder="t('admin.accounts.requestModel')"
                 />
                 <Icon
@@ -1049,9 +1069,11 @@
                   v-model="mapping.to"
                   type="text"
                   :aria-label="account.platform === 'grok' ? t('admin.accounts.grokModelDiagnostics.mappingTargetAria', { index: index + 1 }) : undefined"
-                  :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input flex-1'"
+                  :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input min-w-0 flex-1'"
                   :placeholder="t('admin.accounts.actualModel')"
                 />
+                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
+                <button v-if="supportsFallback(mapping.from, mapping.to)" type="button" class="btn btn-secondary btn-sm shrink-0 text-xs" data-testid="gemini-fallback-toggle" :data-mapping="mapping.from" @click="toggleFallback(mapping.from)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(mapping.from) ? '▾' : '▸' }}</button>
                 <button
                   type="button"
                   @click="removeModelMapping(index)"
@@ -1070,6 +1092,7 @@
                     />
                   </svg>
                 </button>
+                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
               </div>
             </div>
 
@@ -1245,7 +1268,15 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" />
+            <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" ><template #model-actions="{ model }">
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty" />
+                <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
+              </template></ModelWhitelistSelector>
+            <template v-if="modelRestrictionMode === 'whitelist'">
+              <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+              </template>
+            </template>
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -1280,12 +1311,12 @@
               <div
                 v-for="(mapping, index) in modelMappings"
                 :key="getModelMappingKey(mapping)"
-                class="flex items-center gap-2"
+                class="flex flex-wrap items-center gap-2"
               >
                 <input
-                  v-model="mapping.from"
+                  :value="mapping.from" @input="setMappingFrom(mapping, ($event.target as HTMLInputElement).value)"
                   type="text"
-                  class="input flex-1"
+                  class="input min-w-0 flex-1"
                   :placeholder="t('admin.accounts.requestModel')"
                 />
                 <svg
@@ -1304,9 +1335,11 @@
                 <input
                   v-model="mapping.to"
                   type="text"
-                  class="input flex-1"
+                  class="input min-w-0 flex-1"
                   :placeholder="t('admin.accounts.actualModel')"
                 />
+                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
+                <button v-if="supportsFallback(mapping.from, mapping.to)" type="button" class="btn btn-secondary btn-sm shrink-0 text-xs" data-testid="gemini-fallback-toggle" :data-mapping="mapping.from" @click="toggleFallback(mapping.from)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(mapping.from) ? '▾' : '▸' }}</button>
                 <button
                   type="button"
                   @click="removeModelMapping(index)"
@@ -1321,6 +1354,7 @@
                     />
                   </svg>
                 </button>
+                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
               </div>
             </div>
 
@@ -1467,7 +1501,15 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" platform="anthropic" />
+            <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" platform="anthropic" ><template #model-actions="{ model }">
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty" />
+                <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
+              </template></ModelWhitelistSelector>
+            <template v-if="modelRestrictionMode === 'whitelist'">
+              <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+              </template>
+            </template>
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{ t('admin.accounts.supportsAllModels') }}</span>
@@ -1476,13 +1518,16 @@
 
           <!-- Mapping Mode -->
           <div v-else class="space-y-3">
-            <div v-for="(mapping, index) in modelMappings" :key="getModelMappingKey(mapping)" class="flex items-center gap-2">
-              <input v-model="mapping.from" type="text" class="input flex-1" :placeholder="t('admin.accounts.fromModel')" />
+            <div v-for="(mapping, index) in modelMappings" :key="getModelMappingKey(mapping)" class="flex flex-wrap items-center gap-2">
+              <input :value="mapping.from" @input="setMappingFrom(mapping, ($event.target as HTMLInputElement).value)" type="text" class="input flex-1" :placeholder="t('admin.accounts.fromModel')" />
               <span class="text-gray-400">→</span>
               <input v-model="mapping.to" type="text" class="input flex-1" :placeholder="t('admin.accounts.toModel')" />
-              <button type="button" @click="modelMappings.splice(index, 1)" class="text-red-500 hover:text-red-700">
+              <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
+                <button v-if="supportsFallback(mapping.from, mapping.to)" type="button" class="btn btn-secondary btn-sm shrink-0 text-xs" data-testid="gemini-fallback-toggle" :data-mapping="mapping.from" @click="toggleFallback(mapping.from)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(mapping.from) ? '▾' : '▸' }}</button>
+                <button type="button" @click="modelMappings.splice(index, 1)" class="text-red-500 hover:text-red-700">
                 <Icon name="trash" size="sm" />
               </button>
+                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
             </div>
             <button type="button" @click="modelMappings.push({ from: '', to: '' })" class="btn btn-secondary text-sm">
               + {{ t('admin.accounts.addMapping') }}
@@ -1633,6 +1678,7 @@
                   ]"
                   :placeholder="t('admin.accounts.actualModel')"
                 />
+                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
                 <button
                   type="button"
                   @click="removeAntigravityModelMapping(index)"
@@ -2717,7 +2763,7 @@
         </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.openai.compactModelMapping') }}</label>
-          <p class="input-hint">{{ t('admin.accounts.openai.compactModelMappingDesc') }}</p>
+          <p class="input-hint">{{ t('admin.accounts.openai.compactModelMappingDesc') }} · {{ t('admin.accounts.quickTest.unsupported') }}</p>
           <div v-if="openAICompactModelMappings.length > 0" class="mb-3 space-y-2">
             <div
               v-for="(mapping, index) in openAICompactModelMappings"
@@ -3456,6 +3502,9 @@ import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
+import AccountQuickModelTest from '@/components/account/AccountQuickModelTest.vue'
+import GeminiFallbackPanel from '@/components/account/GeminiFallbackPanel.vue'
+import { savedGeminiFallbacks, detailedAccountTestMode, type GeminiFallbackRow } from '@/utils/accountQuickModelTest'
 import GrokModelDiagnosticsPanel from '@/components/account/GrokModelDiagnosticsPanel.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
@@ -3873,6 +3922,47 @@ const isBedrockAPIKeyMode = computed(() =>
   (props.account?.credentials as Record<string, unknown>)?.auth_mode === 'apikey'
 )
 const modelMappings = ref<ModelMapping[]>([])
+const fallbackRows = ref<Record<string, GeminiFallbackRow>>({})
+const fallbackInitialMappingSignature = ref('')
+const expandedFallbackKeys = ref<string[]>([])
+const emptyFallbackRow: GeminiFallbackRow = { enabled: false, targets: [] }
+function supportsFallback(from: string, target: string) {
+  return props.account?.platform === 'gemini' && props.account.type === 'apikey' && !!from.trim() && !from.includes('*') && !!target.trim() && detailedAccountTestMode('gemini', target) === 'text'
+}
+function toggleFallback(key: string) {
+  if (expandedFallbackKeys.value.includes(key)) expandedFallbackKeys.value = expandedFallbackKeys.value.filter(v => v !== key)
+  else expandedFallbackKeys.value.push(key)
+}
+function setFallbackRow(key: string, row: GeminiFallbackRow) {
+  const wasEnabled = fallbackRows.value[key]?.enabled
+  fallbackRows.value = { ...fallbackRows.value, [key]: row }
+  if (wasEnabled && !row.enabled) expandedFallbackKeys.value = expandedFallbackKeys.value.filter(v => v !== key)
+}
+function forgetFallback(key: string) {
+  if (!key || props.account?.platform !== 'gemini' || props.account.type !== 'apikey') return
+  const next = { ...fallbackRows.value }
+  delete next[key]
+  fallbackRows.value = next
+  expandedFallbackKeys.value = expandedFallbackKeys.value.filter(v => v !== key)
+}
+function setMappingFrom(mapping: ModelMapping, value: string) {
+  if (mapping.from !== value) forgetFallback(mapping.from)
+  mapping.from = value
+}
+function setAllowedModels(models: string[]) {
+  for (const previous of allowedModels.value) if (!models.includes(previous) && !modelMappings.value.some(row => row.from === previous)) forgetFallback(previous)
+  allowedModels.value = models
+}
+function setIdentityFallbackPrimary(key: string, target: string) {
+  if (target === key) return
+  allowedModels.value = allowedModels.value.filter(v => v !== key)
+  modelMappings.value.push({ from: key, to: target })
+  modelRestrictionMode.value = 'mapping'
+}
+function normalizedFallbackRows(rows: Record<string, GeminiFallbackRow>) {
+  return Object.fromEntries(Object.entries(rows).filter(([,row]) => row.enabled || row.targets.length>0).map(([key,row]) => [key,{ enabled:row.enabled, targets:row.targets.map(v=>v.trim()) }]))
+}
+
 const openAICompactModelMappings = ref<ModelMapping[]>([])
 const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
 const allowedModels = ref<string[]>([])
@@ -4599,6 +4689,11 @@ const billingBaseUrl = computed(() => (
     : editBaseUrl.value
 ).trim())
 const savedBillingBaseUrl = ref('')
+const savedQuickTestConnection = ref('')
+function quickConnectionSignature() {
+  return JSON.stringify([form.proxy_id, editBaseUrl.value, editApiKey.value, editApiProtocol.value, editAccountMode.value, editOpenCodeAccountMode.value, openAIResponsesMode.value, editAdaptiveBaseUrls.value, editOpenCodeGoProtocolRules.value, editZhipuOrganization.value, editZhipuProject.value, editBedrockAccessKeyId.value, editBedrockSecretAccessKey.value, editBedrockSessionToken.value, editBedrockRegion.value, editBedrockForceGlobal.value, editBedrockApiKeyValue.value, editVertexProjectId.value, editVertexClientEmail.value, editVertexLocation.value, editVertexApiKey.value, antigravityProjectId.value, grokOAuthCustomBaseUrlEnabled.value, grokOAuthBaseUrl.value, customBaseUrlEnabled.value, customBaseUrl.value, headerOverrideEnabled.value, headerOverrideRows.value, tlsFingerprintEnabled.value, tlsFingerprintProfileId.value, anthropicAPIKeyAuthScheme.value])
+}
+const quickTestConnectionDirty = computed(() => !!props.account && quickConnectionSignature() !== savedQuickTestConnection.value)
 const upstreamGroupSource = computed(() => {
   const account = props.account
   if (!account) return null
@@ -4665,6 +4760,10 @@ const loadModelRestrictionFromMapping = (rawMapping?: Record<string, unknown>, o
 
 const buildModelRestrictionMapping = () =>
   buildModelMappingWithOrder('combined', allowedModels.value, modelMappings.value)
+function mappingDraftSignature() {
+  const draft=buildModelRestrictionMapping()
+  return JSON.stringify({ mapping: Object.entries(draft.mapping || {}).sort(([a],[b])=>a.localeCompare(b)), order:draft.order })
+}
 // API Key edits preserve the existing mapping when automatic passthrough
 // disables mapping edits; otherwise the original combined builder applies.
 const videoRelaySavedMappings = computed(() => videoRelayMappingRows(
@@ -4720,6 +4819,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
   // Load intercept warmup requests setting (applies to all account types)
   const credentials = newAccount.credentials as Record<string, unknown> | undefined
+  fallbackRows.value = savedGeminiFallbacks(newAccount)
+  expandedFallbackKeys.value = []
   interceptWarmupRequests.value = credentials?.intercept_warmup_requests === true
   autoPauseOnExpired.value = newAccount.auto_pause_on_expired === true
   editVertexProjectId.value = ''
@@ -5147,6 +5248,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   }
   editApiKey.value = ''
   savedBillingBaseUrl.value = billingBaseUrl.value
+  savedQuickTestConnection.value = quickConnectionSignature()
+  fallbackInitialMappingSignature.value = mappingDraftSignature()
 }
 
 async function loadTLSProfiles() {
@@ -5178,6 +5281,7 @@ const addModelMapping = () => {
 }
 
 const removeModelMapping = (index: number) => {
+  forgetFallback(modelMappings.value[index]?.from || '')
   modelMappings.value.splice(index, 1)
 }
 
@@ -5856,6 +5960,29 @@ const handleSubmit = async () => {
         const { mapping: modelMapping, order: modelMappingOrder } = buildModelRestrictionMapping()
         newCredentials.model_mapping = modelMapping ?? {}
         newCredentials.model_mapping_order = modelMappingOrder
+        if (props.account.platform === 'gemini') {
+          const originalFallback = normalizedFallbackRows(savedGeminiFallbacks(props.account))
+          const plannedFallback = normalizedFallbackRows(fallbackRows.value)
+          const newMappings = (modelMapping ?? {}) as Record<string,string>
+          for (const key of Object.keys(plannedFallback)) {
+            if (!newMappings[key]) delete plannedFallback[key]
+            else {
+              const row = plannedFallback[key]
+              const targets = [newMappings[key], ...row.targets]
+              if (key.includes('*') || (row.enabled && row.targets.length === 0) || targets.some(v => !v || v.includes('*') || detailedAccountTestMode('gemini',v) !== 'text') || new Set(targets).size !== targets.length) {
+                appStore.showError(t('admin.accounts.quickTest.invalidFallback'))
+                return
+              }
+            }
+          }
+          if (fallbackInitialMappingSignature.value === mappingDraftSignature()) {
+            updatePayload.preserve_model_mapping = true
+            delete newCredentials.model_mapping
+            delete newCredentials.model_mapping_order
+          }
+          if (JSON.stringify(originalFallback) !== JSON.stringify(plannedFallback)) newCredentials.gemini_model_fallbacks = plannedFallback
+          else delete newCredentials.gemini_model_fallbacks
+        }
       } else if (currentCredentials.model_mapping) {
         newCredentials.model_mapping = currentCredentials.model_mapping
       }

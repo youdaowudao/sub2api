@@ -68,8 +68,9 @@ type TestEvent struct {
 // AccountTestOptions carries optional media for admin connectivity tests.
 // ImageDataURL / AudioDataURL are full data URLs (data:<mime>;base64,...).
 type AccountTestOptions struct {
-	ImageDataURL string
-	AudioDataURL string
+	MappingTarget string
+	ImageDataURL  string
+	AudioDataURL  string
 }
 
 func firstAccountTestOptions(opts []AccountTestOptions) AccountTestOptions {
@@ -372,6 +373,18 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	bindAccountTestPlatform(c, account)
+	if testOpts.MappingTarget != "" {
+		if !accountTestTargetAllowed(account, modelID, testOpts.MappingTarget) {
+			return s.sendErrorAndEnd(c, "指定的测试目标不属于此账号已保存的模型映射")
+		}
+		if account.IsTypeSafe() || account.IsSyntheticUITest() || mode == AccountTestModeCompact {
+			return s.sendErrorAndEnd(c, "当前测试方式不支持指定该模型")
+		}
+		c.Set(quickAccountTestStateKey, &quickAccountTestState{target: testOpts.MappingTarget})
+		c.Request = c.Request.WithContext(context.WithValue(ctx, quickAccountTestTargetContextKey{}, testOpts.MappingTarget))
+		ctx = c.Request.Context()
+		modelID = testOpts.MappingTarget
+	}
 	if account.IsOpenAIVideoRelayDedicated() {
 		return s.sendErrorAndEnd(c, "请通过测试分组提交视频进行测试")
 	}
@@ -449,7 +462,7 @@ func (s *AccountTestService) testModelRoutedAccountConnection(c *gin.Context, ac
 	if testModelID == "" {
 		testModelID = openai.DefaultTestModel
 	}
-	testModelID = account.GetMappedModel(testModelID)
+	testModelID = accountTestMappedModel(c, account, testModelID)
 	if account.IsOpenCodeGo() && IsOpenCodeUnsupportedModel(testModelID) {
 		return fmt.Errorf("model %q is not supported on OpenCode standard gateway (gemini models require Google SDK endpoint, jev models require System One endpoint)", testModelID)
 	}
@@ -490,7 +503,7 @@ func (s *AccountTestService) testCNProviderChatCompletionsConnection(c *gin.Cont
 	if testModelID == "" {
 		testModelID = openai.DefaultTestModel
 	}
-	testModelID = account.GetMappedModel(testModelID)
+	testModelID = accountTestMappedModel(c, account, testModelID)
 
 	authToken := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 	if authToken == "" {
@@ -518,7 +531,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 
 	// API Key 账号测试连接时也需要应用通配符模型映射。
 	if account.Type == "apikey" {
-		testModelID = account.GetMappedModel(testModelID)
+		testModelID = accountTestMappedModel(c, account, testModelID)
 	}
 
 	// Bedrock accounts use a separate test path
@@ -632,7 +645,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 }
 
 func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Context, ctx context.Context, account *Account, testModelID string) error {
-	if mappedModel, matched := account.ResolveMappedModel(testModelID); matched {
+	if quickAccountTest(c) != nil {
+		testModelID = quickAccountTest(c).target
+	} else if mappedModel, matched := account.ResolveMappedModel(testModelID); matched {
 		testModelID = mappedModel
 	} else {
 		testModelID = normalizeVertexAnthropicModelID(claude.NormalizeModelID(testModelID))
@@ -725,6 +740,9 @@ func buildBedrockTestPayload(modelID string) map[string]any {
 func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx context.Context, account *Account, testModelID string) error {
 	region := bedrockRuntimeRegion(account)
 	resolvedModelID, ok := ResolveBedrockModelID(account, testModelID)
+	if quickAccountTest(c) != nil {
+		resolvedModelID, ok = resolveBedrockMappedModelID(account, quickAccountTest(c).target)
+	}
 	if !ok {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Unsupported Bedrock model: %s", testModelID))
 	}
@@ -799,6 +817,12 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 	if len(result.Content) > 0 {
 		text = result.Content[0].Text
 	}
+	if quickAccountTest(c) != nil {
+		reason := gjson.GetBytes(body, "stop_reason").String()
+		if strings.TrimSpace(text) == "" || gjson.GetBytes(body, "error").Exists() || (reason != "end_turn" && reason != "max_tokens" && reason != "stop_sequence") {
+			return s.sendErrorAndEnd(c, "上游未返回完整有效的生成结果")
+		}
+	}
 	if text == "" {
 		text = "(empty response)"
 	}
@@ -823,7 +847,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// account model mapping. Native remote compaction v2 rides the ordinary
 	// /responses wire and does NOT apply the legacy compact-only mapping
 	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
-	testModelID = account.GetMappedModel(testModelID)
+	testModelID = accountTestMappedModel(c, account, testModelID)
 	if mode == AccountTestModeCompact {
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}
@@ -908,7 +932,11 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// Send test_start event once. A task-invalid Agent Identity response may
 	// restart this probe after registering a replacement task.
 	if !agentIdentityTaskRecoveryWasTried(ctx) {
-		s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
+		eventModel := testModelID
+		if quickAccountTest(c) != nil {
+			eventModel = upstreamTestModelID
+		}
+		s.sendEvent(c, TestEvent{Type: "test_start", Model: eventModel})
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", apiURL, bytes.NewReader(payloadBytes))
@@ -1021,6 +1049,9 @@ func (s *AccountTestService) testGrokAccountConnection(c *gin.Context, account *
 
 	// Realtime is WebSocket-only and does not need HTTP upstream.
 	mode = normalizeGrokAccountTestMode(mode)
+	if quickAccountTest(c) != nil && (mode == AccountTestModeGrokSearch || mode == AccountTestModeGrokTTS || mode == AccountTestModeGrokRealtime || strings.EqualFold(modelID, "grok-web-search")) {
+		return s.sendErrorAndEnd(c, "当前测试方式不支持指定该模型")
+	}
 	if mode != AccountTestModeGrokRealtime && s.httpUpstream == nil {
 		return s.sendErrorAndEnd(c, "HTTP upstream not configured")
 	}
@@ -1041,16 +1072,16 @@ func (s *AccountTestService) testGrokAccountConnection(c *gin.Context, account *
 	case AccountTestModeGrokRealtime:
 		return s.testGrokRealtime(c, ctx, account, authToken, modelID)
 	case AccountTestModeGrokImage:
-		return s.testGrokImageGeneration(c, ctx, account, authToken, resolveGrokImageTestModel(account, modelID), resolveGrokImagePrompt(prompt), opts.ImageDataURL)
+		return s.testGrokImageGeneration(c, ctx, account, authToken, accountTestGrokMediaModel(c, account, modelID, true), resolveGrokImagePrompt(prompt), opts.ImageDataURL)
 	case AccountTestModeGrokVideo:
-		return s.testGrokVideoGeneration(c, ctx, account, authToken, resolveGrokVideoTestModel(account, modelID), resolveGrokVideoPrompt(prompt), opts)
+		return s.testGrokVideoGeneration(c, ctx, account, authToken, accountTestGrokMediaModel(c, account, modelID, false), resolveGrokVideoPrompt(prompt), opts)
 	case AccountTestModeGrokText:
 		// Force text Responses even if model_id looks like media.
 		testModelID := strings.TrimSpace(modelID)
 		if testModelID == "" {
 			testModelID = grokDefaultResponsesModel
 		}
-		if mapped := strings.TrimSpace(account.GetMappedModel(testModelID)); mapped != "" {
+		if mapped := strings.TrimSpace(accountTestMappedModel(c, account, testModelID)); mapped != "" {
 			testModelID = mapped
 		}
 		return s.testGrokResponsesConnection(c, ctx, account, authToken, testModelID)
@@ -1061,7 +1092,7 @@ func (s *AccountTestService) testGrokAccountConnection(c *gin.Context, account *
 	if testModelID == "" {
 		testModelID = grokDefaultResponsesModel
 	}
-	if mapped := strings.TrimSpace(account.GetMappedModel(testModelID)); mapped != "" {
+	if mapped := strings.TrimSpace(accountTestMappedModel(c, account, testModelID)); mapped != "" {
 		testModelID = mapped
 	}
 
@@ -1402,8 +1433,9 @@ func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context
 		return s.sendErrorAndEnd(c, "No images returned from Grok API")
 	}
 
+	resetQuickTestOutput(c)
 	for _, item := range result.Data {
-		if item.RevisedPrompt != "" {
+		if item.RevisedPrompt != "" && quickAccountTest(c) == nil {
 			s.sendEvent(c, TestEvent{Type: "content", Text: item.RevisedPrompt})
 		}
 		mimeType := strings.TrimSpace(item.MimeType)
@@ -1421,8 +1453,7 @@ func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context
 			s.sendEvent(c, TestEvent{Type: "image", ImageURL: item.URL, MimeType: mimeType})
 		}
 	}
-	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-	return nil
+	return s.completeAccountTest(c)
 }
 
 func (s *AccountTestService) testGrokVideoGeneration(c *gin.Context, ctx context.Context, account *Account, authToken, modelID, prompt string, opts AccountTestOptions) error {
@@ -1533,6 +1564,7 @@ func (s *AccountTestService) testGrokVideoGeneration(c *gin.Context, ctx context
 
 // emitGrokVideoResult surfaces a playable video URL or downloads /content as data URL.
 func (s *AccountTestService) emitGrokVideoResult(c *gin.Context, ctx context.Context, account *Account, authToken, requestID string, statusBody []byte) error {
+	resetQuickTestOutput(c)
 	videoURL := firstNonEmpty(
 		strings.TrimSpace(gjson.GetBytes(statusBody, "video.url").String()),
 		strings.TrimSpace(gjson.GetBytes(statusBody, "url").String()),
@@ -1562,7 +1594,7 @@ func (s *AccountTestService) emitGrokVideoResult(c *gin.Context, ctx context.Con
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Grok video content download failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20)) // 64 MiB cap for admin preview
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<20)) // 64 MiB cap for admin preview
 	if resp.StatusCode != http.StatusOK {
 		// Fall back to status URL when binary content is unavailable.
 		if videoURL != "" {
@@ -1573,6 +1605,9 @@ func (s *AccountTestService) emitGrokVideoResult(c *gin.Context, ctx context.Con
 		}
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Grok video content returned %d: %s", resp.StatusCode, truncateString(string(body), 300)))
 	}
+	if quickAccountTest(c) != nil && (readErr != nil || len(body) == 0 || gjson.GetBytes(body, "error").Exists()) {
+		return s.sendErrorAndEnd(c, "上游未返回有效视频内容")
+	}
 	ct := resp.Header.Get("Content-Type")
 	if ct == "" || strings.HasPrefix(ct, "application/octet-stream") {
 		ct = "video/mp4"
@@ -1580,6 +1615,9 @@ func (s *AccountTestService) emitGrokVideoResult(c *gin.Context, ctx context.Con
 	// Keep only type/subtype for data URL.
 	if i := strings.Index(ct, ";"); i >= 0 {
 		ct = strings.TrimSpace(ct[:i])
+	}
+	if quickAccountTest(c) != nil && !strings.HasPrefix(ct, "video/") {
+		return s.sendErrorAndEnd(c, "上游没有返回视频格式")
 	}
 	dataURL := "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(body)
 	s.sendEvent(c, TestEvent{Type: "content", Text: fmt.Sprintf("video content downloaded: content-type=%s bytes=%d\n", ct, len(body))})
@@ -1753,7 +1791,15 @@ func (s *AccountTestService) testGrokSTT(c *gin.Context, ctx context.Context, ac
 	}
 
 	s.prepareGrokTestSSE(c)
-	s.sendEvent(c, TestEvent{Type: "test_start", Model: "grok-voice-stt"})
+	model := "grok-stt"
+	eventModel := "grok-voice-stt"
+	if state := quickAccountTest(c); state != nil {
+		model, eventModel = state.target, state.target
+		if strings.TrimSpace(audioDataURL) == "" {
+			return s.sendErrorAndEnd(c, "请上传包含语音的音频后再测试指定模型")
+		}
+	}
+	s.sendEvent(c, TestEvent{Type: "test_start", Model: eventModel})
 
 	var audioBytes []byte
 	filename := "probe.wav"
@@ -1783,7 +1829,7 @@ func (s *AccountTestService) testGrokSTT(c *gin.Context, ctx context.Context, ac
 	if _, err := part.Write(audioBytes); err != nil {
 		return s.sendErrorAndEnd(c, "Failed to write STT audio part")
 	}
-	_ = w.WriteField("model", "grok-stt")
+	_ = w.WriteField("model", model)
 	_ = w.WriteField("language", "en")
 	if err := w.Close(); err != nil {
 		return s.sendErrorAndEnd(c, "Failed to finalize STT multipart body")
@@ -1813,6 +1859,9 @@ func (s *AccountTestService) testGrokSTT(c *gin.Context, ctx context.Context, ac
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Grok STT returned %d: %s", resp.StatusCode, string(respBody)))
 	}
 	text := strings.TrimSpace(gjson.GetBytes(respBody, "text").String())
+	if quickAccountTest(c) != nil && (text == "" || !gjson.ValidBytes(respBody) || gjson.GetBytes(respBody, "error").Exists()) {
+		return s.sendErrorAndEnd(c, "上游没有返回有效语音识别结果")
+	}
 	if text == "" {
 		text = strings.TrimSpace(string(respBody))
 		if len(text) > 200 {
@@ -1833,7 +1882,7 @@ func (s *AccountTestService) testGrokRealtime(c *gin.Context, ctx context.Contex
 	if model == "" {
 		model = defaultGrokRealtimeTestModel
 	}
-	if mapped := strings.TrimSpace(account.GetMappedModel(model)); mapped != "" {
+	if mapped := strings.TrimSpace(accountTestMappedModel(c, account, model)); mapped != "" {
 		model = mapped
 	}
 
@@ -2413,7 +2462,9 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 	}
 
 	// For static upstream credentials with model mapping, map the model
-	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
+	if quickAccountTest(c) != nil {
+		testModelID = quickAccountTest(c).target
+	} else if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mapping := account.GetModelMapping()
 		if len(mapping) > 0 {
 			if mappedModel, exists := mapping[testModelID]; exists {
@@ -2431,6 +2482,7 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 
 	// Create test payload (Gemini format)
 	payload := createGeminiTestPayload(testModelID, prompt)
+	quickNonstream := quickAccountTest(c) != nil && account.Platform == PlatformGemini && account.Type == AccountTypeAPIKey && !isGeminiImageOutputModel(testModelID)
 
 	// Build request based on account type
 	var req *http.Request
@@ -2438,7 +2490,11 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 
 	switch account.Type {
 	case AccountTypeAPIKey:
-		req, err = s.buildGeminiAPIKeyRequest(ctx, account, testModelID, payload)
+		if quickNonstream {
+			req, err = s.buildGeminiAPIKeyRequestWithStream(ctx, account, testModelID, payload, false)
+		} else {
+			req, err = s.buildGeminiAPIKeyRequest(ctx, account, testModelID, payload)
+		}
 	case AccountTypeOAuth:
 		req, err = s.buildGeminiOAuthRequest(ctx, account, testModelID, payload)
 	case AccountTypeServiceAccount:
@@ -2471,6 +2527,24 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body)))
 	}
 
+	if quickNonstream {
+		data, readErr := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
+		if readErr != nil {
+			return s.sendErrorAndEnd(c, "无法读取上游测试响应")
+		}
+		var completed geminiFallbackCompletion
+		completed.observe(data)
+		if !completed.healthy() {
+			return s.sendErrorAndEnd(c, "上游未返回完整有效的生成结果")
+		}
+		for _, part := range geminiPrimaryCandidate(data).Get("content.parts").Array() {
+			if text := part.Get("text").String(); text != "" && !part.Get("thought").Bool() {
+				s.sendEvent(c, TestEvent{Type: "content", Text: text})
+			}
+		}
+		s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+		return nil
+	}
 	// Process SSE stream
 	return s.processGeminiStream(c, resp.Body)
 }
@@ -2506,7 +2580,9 @@ func (s *AccountTestService) testAntigravityAccountConnection(c *gin.Context, ac
 	c.Writer.Flush()
 
 	// Send test_start event
-	s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
+	if quickAccountTest(c) == nil {
+		s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
+	}
 
 	// 调用 AntigravityGatewayService.TestConnectionWithPrompt（复用协议转换逻辑）
 	result, err := s.antigravityGatewayService.TestConnectionWithPrompt(ctx, account, testModelID, prompt)
@@ -2514,6 +2590,9 @@ func (s *AccountTestService) testAntigravityAccountConnection(c *gin.Context, ac
 		return s.sendErrorAndEnd(c, err.Error())
 	}
 
+	if quickAccountTest(c) != nil {
+		s.sendEvent(c, TestEvent{Type: "test_start", Model: result.MappedModel})
+	}
 	// 发送响应内容
 	if result.Text != "" {
 		s.sendEvent(c, TestEvent{Type: "content", Text: result.Text})
@@ -2539,6 +2618,10 @@ func antigravityConnectionTestModel(modelID string) string {
 
 // buildGeminiAPIKeyRequest builds request for Gemini API Key accounts
 func (s *AccountTestService) buildGeminiAPIKeyRequest(ctx context.Context, account *Account, modelID string, payload []byte) (*http.Request, error) {
+	return s.buildGeminiAPIKeyRequestWithStream(ctx, account, modelID, payload, true)
+}
+
+func (s *AccountTestService) buildGeminiAPIKeyRequestWithStream(ctx context.Context, account *Account, modelID string, payload []byte, stream bool) (*http.Request, error) {
 	apiKey := account.GetCredential("api_key")
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("no API key available")
@@ -2554,7 +2637,11 @@ func (s *AccountTestService) buildGeminiAPIKeyRequest(ctx context.Context, accou
 	}
 
 	// Use streamGenerateContent for real-time feedback
-	fullURL, err := buildGeminiAIStudioModelActionURL(normalizedBaseURL, modelID, "streamGenerateContent", true)
+	action := "generateContent"
+	if stream {
+		action = "streamGenerateContent"
+	}
+	fullURL, err := buildGeminiAIStudioModelActionURL(normalizedBaseURL, modelID, action, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -2714,14 +2801,18 @@ func createGeminiTestPayload(modelID string, prompt string) []byte {
 
 // processGeminiStream processes SSE stream from Gemini API
 func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader) error {
+	resetQuickTestOutput(c)
 	reader := bufio.NewReader(body)
 
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			if err == io.EOF {
-				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-				return nil
+				if quickAccountTest(c) != nil {
+					return s.sendErrorAndEnd(c, "上游测试流提前结束")
+				}
+
+				return s.completeAccountTest(c)
 			}
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Stream read error: %s", err.Error()))
 		}
@@ -2733,13 +2824,23 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 
 		jsonStr := strings.TrimPrefix(line, "data: ")
 		if jsonStr == "[DONE]" {
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-			return nil
+			if quickAccountTest(c) != nil {
+				return s.sendErrorAndEnd(c, "上游没有返回 Gemini 正常完成信号")
+			}
+			return s.completeAccountTest(c)
 		}
 
 		var data map[string]any
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+			if quickAccountTest(c) != nil {
+				return s.sendErrorAndEnd(c, "上游 Gemini 测试响应格式无效")
+			}
 			continue
+		}
+		if quickAccountTest(c) != nil {
+			if sig, ok := detectGeminiResponseSignal([]byte(jsonStr)); ok {
+				return s.sendErrorAndEnd(c, sig.Message)
+			}
 		}
 
 		// Support two Gemini response formats:
@@ -2776,8 +2877,10 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 
 				// Check for completion after extracting content
 				if finishReason, ok := candidate["finishReason"].(string); ok && finishReason != "" {
-					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-					return nil
+					if quickAccountTest(c) != nil && finishReason != "STOP" && finishReason != "MAX_TOKENS" {
+						return s.sendErrorAndEnd(c, "上游没有正常完成生成: "+finishReason)
+					}
+					return s.completeAccountTest(c)
 				}
 			}
 		}
@@ -2842,14 +2945,18 @@ func createOpenAIChatCompletionsTestPayload(modelID string, prompt string) map[s
 
 // processClaudeStream processes the SSE stream from Claude API
 func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader) error {
+	resetQuickTestOutput(c)
 	reader := bufio.NewReader(body)
 
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			if err == io.EOF {
-				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-				return nil
+				if quickAccountTest(c) != nil {
+					return s.sendErrorAndEnd(c, "上游测试流提前结束")
+				}
+
+				return s.completeAccountTest(c)
 			}
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Stream read error: %s", err.Error()))
 		}
@@ -2861,13 +2968,20 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-			return nil
+			return s.completeAccountTest(c)
 		}
 
 		var data map[string]any
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+			if quickAccountTest(c) != nil {
+				return s.sendErrorAndEnd(c, "上游测试响应格式无效")
+			}
 			continue
+		}
+		if quickAccountTest(c) != nil {
+			if v, ok := data["error"]; ok && v != nil {
+				return s.sendErrorAndEnd(c, "上游返回错误: "+extractUpstreamErrorMessage([]byte(jsonStr)))
+			}
 		}
 
 		eventType, _ := data["type"].(string)
@@ -2880,8 +2994,7 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 				}
 			}
 		case "message_stop":
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-			return nil
+			return s.completeAccountTest(c)
 		case "error":
 			errorMsg := "Unknown error"
 			if errData, ok := data["error"].(map[string]any); ok {
@@ -2897,6 +3010,7 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 // processOpenAIChatCompletionsStream processes SSE chunks from the
 // OpenAI-compatible Chat Completions API.
 func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, body io.Reader) error {
+	resetQuickTestOutput(c)
 	reader := bufio.NewReader(body)
 	seenJSON := false
 	seenFinish := false
@@ -2907,8 +3021,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			if err == io.EOF {
 				if seenFinish {
 					s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
-					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-					return nil
+					return s.completeAccountTest(c)
 				}
 				if seenJSON {
 					return s.sendErrorAndEnd(c, "Chat Completions stream from /v1/chat/completions ended before [DONE]")
@@ -2926,8 +3039,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
 			s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-			return nil
+			return s.completeAccountTest(c)
 		}
 
 		var data map[string]any
@@ -2964,6 +3076,9 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 				}
 			}
 			if finishReason, ok := choice["finish_reason"].(string); ok && finishReason != "" {
+				if quickAccountTest(c) != nil && finishReason != "stop" && finishReason != "length" {
+					return s.sendErrorAndEnd(c, "上游没有正常完成生成: "+finishReason)
+				}
 				seenFinish = true
 			}
 		}
@@ -2972,6 +3087,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 
 // processOpenAIStream processes the SSE stream from OpenAI Responses API
 func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader) error {
+	resetQuickTestOutput(c)
 	reader := bufio.NewReader(body)
 	seenCompleted := false
 
@@ -2980,8 +3096,7 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 		if err != nil {
 			if err == io.EOF {
 				if seenCompleted {
-					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-					return nil
+					return s.completeAccountTest(c)
 				}
 				return s.sendErrorAndEnd(c, "Stream ended before response.completed")
 			}
@@ -2996,15 +3111,22 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
 			if seenCompleted {
-				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-				return nil
+				return s.completeAccountTest(c)
 			}
 			return s.sendErrorAndEnd(c, "Stream ended before response.completed")
 		}
 
 		var data map[string]any
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+			if quickAccountTest(c) != nil {
+				return s.sendErrorAndEnd(c, "上游测试响应格式无效")
+			}
 			continue
+		}
+		if quickAccountTest(c) != nil {
+			if v, ok := data["error"]; ok && v != nil {
+				return s.sendErrorAndEnd(c, "上游返回错误: "+extractUpstreamErrorMessage([]byte(jsonStr)))
+			}
 		}
 
 		eventType, _ := data["type"].(string)
@@ -3016,9 +3138,8 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 			}
 		case "response.completed", "response.done":
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-			return nil
-		case "response.failed":
+			return s.completeAccountTest(c)
+		case "response.failed", "response.incomplete":
 			errorMsg := "OpenAI response failed"
 			if responseData, ok := data["response"].(map[string]any); ok {
 				if errData, ok := responseData["error"].(map[string]any); ok {
@@ -3123,8 +3244,9 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 		return s.sendErrorAndEnd(c, "No images returned from API")
 	}
 
+	resetQuickTestOutput(c)
 	for _, item := range result.Data {
-		if item.RevisedPrompt != "" {
+		if item.RevisedPrompt != "" && quickAccountTest(c) == nil {
 			s.sendEvent(c, TestEvent{Type: "content", Text: item.RevisedPrompt})
 		}
 		if item.B64JSON != "" {
@@ -3136,8 +3258,7 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 		}
 	}
 
-	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-	return nil
+	return s.completeAccountTest(c)
 }
 
 // OAuth 图片测试与正式转发共用 Codex Images / Responses 分流规则。
@@ -3176,7 +3297,7 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	parsed.ExplicitSize = parsed.Size != ""
 	applyOpenAIImagesDefaults(parsed)
 
-	upstreamModel := account.GetMappedModel(parsed.Model)
+	upstreamModel := accountTestMappedModel(c, account, parsed.Model)
 	responsesBody, targetURL, err := buildOpenAIImagesOAuthPayload(parsed, upstreamModel)
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to build image request: %s", err.Error()))
@@ -3277,8 +3398,9 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 		return s.sendErrorAndEnd(c, "No images returned from Codex Responses API")
 	}
 
+	resetQuickTestOutput(c)
 	for _, item := range results {
-		if item.RevisedPrompt != "" {
+		if item.RevisedPrompt != "" && quickAccountTest(c) == nil {
 			s.sendEvent(c, TestEvent{Type: "content", Text: item.RevisedPrompt})
 		}
 		mimeType := openAIImageOutputMIMEType(item.OutputFormat)
@@ -3289,11 +3411,31 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 		})
 	}
 
-	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-	return nil
+	return s.completeAccountTest(c)
 }
 
 func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
+	if state := quickAccountTest(c); state != nil {
+		switch event.Type {
+		case "content":
+			if strings.TrimSpace(event.Text) != "" {
+				state.output = true
+			}
+		case "image", "audio", "video":
+			if event.ImageURL != "" || event.AudioURL != "" || event.VideoURL != "" {
+				state.output = true
+			}
+		case "error":
+			state.failed = true
+			event.Error = truncateString(sanitizeUpstreamErrorMessage(event.Error), 2048)
+		case "test_complete":
+			if event.Success && (!state.output || state.failed) {
+				event = TestEvent{Type: "error", Error: "上游未返回有效生成结果"}
+				state.failed = true
+			}
+		}
+	}
+
 	if event.Type == "test_complete" {
 		if suppress, ok := c.Get(accountTestSuppressCompletionContextKey); ok {
 			if suppressCompletion, _ := suppress.(bool); suppressCompletion {
@@ -3311,6 +3453,9 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 
 // sendErrorAndEnd sends an error event and ends the stream
 func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) error {
+	if quickAccountTest(c) != nil {
+		errorMsg = truncateString(sanitizeUpstreamErrorMessage(errorMsg), 2048)
+	}
 	logAccountTestError(c, errorMsg)
 	s.sendEvent(c, TestEvent{Type: "error", Error: errorMsg})
 	return fmt.Errorf("%s", errorMsg)

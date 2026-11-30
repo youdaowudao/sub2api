@@ -686,6 +686,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if input.Type != "" {
 		account.Type = input.Type
 	}
+	if input.GeminiPreserveMapping && (account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey || input.GeminiMappingProvided || input.GeminiOrderProvided) {
+		return nil, infraerrors.BadRequest("GEMINI_FALLBACK_INVALID", "保留当前映射仅支持 Gemini API Key 未修改映射的编辑")
+	}
 	if input.Notes != nil {
 		account.Notes = normalizeAccountNotes(input.Notes)
 	}
@@ -965,6 +968,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 				ProbeEnabled: requestedProbeEnabledUpdate, RateSyncEnabled: requestedRateSyncEnabledUpdate,
 				GroupSyncEnabled: groupSyncUpdate, RateMultiplier: input.RateMultiplier,
 				SetName: input.Name != "", SetNotes: input.Notes != nil,
+				GeminiMappingProvided: input.GeminiMappingProvided, GeminiPreserveMapping: input.GeminiPreserveMapping, GeminiOrderProvided: input.GeminiOrderProvided, GeminiFallbacksProvided: input.GeminiFallbacksProvided,
 			},
 		); err != nil {
 			return nil, err
@@ -1051,6 +1055,10 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 // BulkUpdateAccounts updates multiple accounts in one request.
 // It merges credentials/extra keys instead of overwriting the whole object.
 func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUpdateAccountsInput) (*BulkUpdateAccountsResult, error) {
+	if _, present := input.Credentials[GeminiModelFallbacksKey]; present {
+		return nil, infraerrors.BadRequest("GEMINI_FALLBACK_BULK_UNSUPPORTED", "请在单个账号编辑页修改备用映射")
+	}
+
 	state := VideoRelayComparisonFromContext(ctx)
 	if _, provided := input.Credentials[OpenAIVideoRelayCredentialsKey]; provided {
 		return nil, infraerrors.BadRequest("BULK_OPENAI_VIDEO_SETTINGS_UNSUPPORTED", "请在单个账号的编辑页面修改视频设置")
@@ -1224,12 +1232,24 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		input.Credentials = SanitizeStoredCredentials("", input.Credentials)
 	}
 
+	protectGeminiMappings := false
+	if _, mappingProvided := input.Credentials["model_mapping"]; mappingProvided {
+		for _, account := range cachedTargets {
+			if account != nil && account.Platform == PlatformGemini && account.Type == AccountTypeAPIKey {
+				protectGeminiMappings = true
+				if HasGeminiModelFallbacks(account.Credentials) {
+					return nil, infraerrors.BadRequest("GEMINI_FALLBACK_BULK_UNSUPPORTED", "存在备用映射，请在该账号的编辑页单独调整模型映射")
+				}
+			}
+		}
+	}
 	// Prepare bulk updates for columns and JSONB fields.
 	repoUpdates := AccountBulkUpdate{
-		Credentials:                input.Credentials,
-		Extra:                      input.Extra,
-		ProbeEnabled:               input.ProbeEnabled,
-		EnsureCodexFingerprintSeed: ShouldEnsureCodexFingerprintSeedForExtraUpdates(input.Extra),
+		ProtectGeminiFallbackMappings: protectGeminiMappings,
+		Credentials:                   input.Credentials,
+		Extra:                         input.Extra,
+		ProbeEnabled:                  input.ProbeEnabled,
+		EnsureCodexFingerprintSeed:    ShouldEnsureCodexFingerprintSeedForExtraUpdates(input.Extra),
 	}
 	if input.ProbeEnabled != nil {
 		if repoUpdates.Extra == nil {

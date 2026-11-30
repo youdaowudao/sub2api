@@ -503,6 +503,12 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	ev.Scope = strings.TrimSpace(ev.Scope)
 	ev.Reason = strings.TrimSpace(ev.Reason)
 	ev.UpstreamURL = strings.TrimSpace(ev.UpstreamURL)
+	if ev.Platform == PlatformGemini && ev.UpstreamURL == "" {
+		if selected, ok := c.Get(geminiFallbackOpsURLKey); ok {
+			ev.UpstreamURL, _ = selected.(string)
+		}
+	}
+
 	ev.Message = strings.TrimSpace(ev.Message)
 	ev.Detail = strings.TrimSpace(ev.Detail)
 	if ev.Message != "" {
