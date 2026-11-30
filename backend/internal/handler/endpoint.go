@@ -19,6 +19,7 @@ const (
 	EndpointSystemOne            = "/v1/systemone"
 	EndpointChatCompletions      = "/v1/chat/completions"
 	EndpointEmbeddings           = "/v1/embeddings"
+	EndpointAudioSpeech          = "/v1/audio/speech"
 	EndpointAlphaSearch          = "/v1/alpha/search"
 	EndpointResponses            = "/v1/responses"
 	EndpointResponsesCompact     = "/v1/responses/compact"
@@ -89,6 +90,8 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointSeedanceTasks
 	case strings.Contains(path, EndpointResponsesInputTokens) || isResponsesInputTokensAliasPath(path):
 		return EndpointResponsesInputTokens
+	case IsOpenAISpeechPath(path):
+		return EndpointAudioSpeech
 	case strings.Contains(path, EndpointEmbeddings):
 		return EndpointEmbeddings
 	case strings.Contains(path, EndpointAlphaSearch) || isBareOrSubpathOf(strings.TrimRight(path, "/"), "/alpha/search") || isBareOrSubpathOf(strings.TrimRight(path, "/"), "/backend-api/codex/alpha/search"):
@@ -124,6 +127,11 @@ func NormalizeInboundEndpoint(path string) string {
 	default:
 		return path
 	}
+}
+
+// IsOpenAISpeechPath identifies only the two public speech routes, independent of group.
+func IsOpenAISpeechPath(path string) bool {
+	return path == EndpointAudioSpeech || path == "/audio/speech"
 }
 
 func isResponsesInputTokensAliasPath(path string) bool {
@@ -205,6 +213,9 @@ func isBareOrSubpathOf(path, root string) bool {
 func DeriveUpstreamEndpoint(inbound, rawRequestPath, platform string) string {
 	inbound = strings.TrimSpace(inbound)
 
+	if platform == service.PlatformOpenAI && inbound == EndpointAudioSpeech {
+		return EndpointAudioSpeech
+	}
 	switch platform {
 	case service.PlatformOpenAI, service.PlatformGrok:
 		if inbound == EndpointEmbeddings || inbound == EndpointAlphaSearch || inbound == EndpointResponsesInputTokens || inbound == EndpointImagesGenerations || inbound == EndpointImagesEdits || inbound == EndpointVideosGenerations || inbound == EndpointVideosEdits || inbound == EndpointVideosExtensions || inbound == EndpointVideos {

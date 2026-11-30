@@ -157,7 +157,7 @@ func scopedAdminAccountConfigDTO(a *service.Account, p adminaccess.Policy, detai
 				endpoints = append(endpoints, "videos")
 			}
 			credentials["openai_capabilities"] = endpoints
-			out["video_dedicated"] = a.IsOpenAIVideoRelayDedicated()
+			out["video_dedicated"] = a.HasOpenAIVideoRelaySettings()
 			_, valid := a.OpenAIVideoRelaySettings()
 			out["video_settings_valid"] = valid
 			out["video_supported"] = a.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityVideos)

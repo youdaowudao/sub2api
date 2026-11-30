@@ -212,6 +212,7 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 	if ops == nil || entry == nil {
 		return
 	}
+	redactSpeechOpsDiagnostics(entry)
 	entry.UserAgent = normalizeOpsPersistentUserAgent(entry.UserAgent)
 	if entry.ErrorBody != "" {
 		originalBody := entry.ErrorBody
@@ -568,6 +569,7 @@ type opsCaptureWriterState struct {
 	sseCapturing   bool
 	terminalError  parsedOpsError
 	terminalFound  bool
+	speechBinary   bool // successful speech is audio, never an in-band SSE error
 	ctx            *gin.Context
 }
 
@@ -616,6 +618,7 @@ func acquireOpsCaptureWriterFromPool(pool opsCaptureWriterStatePool, rw gin.Resp
 	state.sseCapturing = false
 	state.terminalError = parsedOpsError{}
 	state.terminalFound = false
+	state.speechBinary = false
 	state.ctx = nil
 	generation := state.generation
 	state.mu.Unlock()
@@ -651,6 +654,7 @@ func releaseOpsCaptureWriter(w *opsCaptureWriter) {
 	state.sseCapturing = false
 	state.terminalError = parsedOpsError{}
 	state.terminalFound = false
+	state.speechBinary = false
 	poolable := shouldPoolOpsCaptureWriterState(state)
 	state.buf.Reset()
 	state.mu.Unlock()
@@ -717,6 +721,7 @@ func (w *opsCaptureWriter) setContext(ctx *gin.Context) {
 		return
 	}
 	state.ctx = ctx
+	state.speechBinary = ctx != nil && ctx.Request != nil && ctx.Request.URL != nil && IsOpenAISpeechPath(ctx.Request.URL.Path)
 	state.mu.Unlock()
 }
 
@@ -935,7 +940,7 @@ func parseOpsSSEFrameEnvelope(frame []byte) ([]byte, []byte) {
 }
 
 func (state *opsCaptureWriterState) captureResponseChunk(chunk []byte, status int) {
-	if state == nil || state.limit <= 0 || len(chunk) == 0 {
+	if state == nil || state.limit <= 0 || len(chunk) == 0 || (state.speechBinary && status < 400) {
 		return
 	}
 	if status >= 400 {
@@ -1385,7 +1390,8 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 	}
 	apiKey := getOpsAPIKey(c)
 	videoRelay := c.Request != nil && service.IsOpenAIVideoRelayRoute(apiKey, c.Request.Method, c.FullPath())
-	if !videoRelay && entry.UpstreamErrorMessage != nil && strings.TrimSpace(*entry.UpstreamErrorMessage) != "" {
+	speech := c.Request != nil && c.Request.URL != nil && IsOpenAISpeechPath(c.Request.URL.Path)
+	if !videoRelay && !speech && entry.UpstreamErrorMessage != nil && strings.TrimSpace(*entry.UpstreamErrorMessage) != "" {
 		entry.ErrorMessage += ": " + strings.TrimSpace(*entry.UpstreamErrorMessage)
 	}
 	entry.ErrorMessage = truncateString(entry.ErrorMessage, 2048)
@@ -2560,4 +2566,34 @@ func shouldSkipOpsClientClosed(c *gin.Context, ops *service.OpsService, status i
 // 统一落一条 status=403 的错误请求，故中间件跳过自身落库，避免双写。
 func shouldSkipOpsErrorLogForCyber(c *gin.Context) bool {
 	return service.GetOpsCyberPolicy(c) != nil
+}
+
+// redactSpeechOpsDiagnostics covers local middleware rejections as well as
+// service failures and recovered attempts. Retain routing/status metadata,
+// never upstream response content or user-controlled rejection messages.
+func redactSpeechOpsDiagnostics(entry *service.OpsInsertErrorLogInput) {
+	if !IsOpenAISpeechPath(entry.RequestPath) {
+		return
+	}
+	entry.ErrorBody = ""
+	if entry.StatusCode >= 400 {
+		entry.ErrorMessage = "Speech request failed (HTTP " + strconv.Itoa(entry.StatusCode) + ")"
+	} else {
+		entry.ErrorMessage = "Speech request recovered from upstream error"
+	}
+	if entry.UpstreamErrorMessage != nil {
+		message := "Speech upstream request failed"
+		entry.UpstreamErrorMessage = &message
+	}
+	entry.UpstreamErrorDetail = nil
+	entry.UpstreamErrorsJSON = nil
+	for _, e := range entry.UpstreamErrors {
+		if e == nil {
+			continue
+		}
+		e.Message = "Speech upstream attempt failed"
+		e.Detail = ""
+		e.UpstreamResponseBody = ""
+		e.ReportedHeaders = nil
+	}
 }

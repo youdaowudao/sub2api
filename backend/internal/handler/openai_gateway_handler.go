@@ -673,6 +673,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	needsResponses := nativeV2 || legacyCompact
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
 	imageSizeRouted := imageIntent && requestPlatform == service.PlatformOpenAI
+	if imageSizeRouted {
+		requiredCapability = service.OpenAIEndpointCapabilityResponsesWithImages
+	}
 	imageSize := ""
 	if imageSizeRouted {
 		imageSize = service.OpenAIResponsesImageRequestSize(body)
@@ -2170,6 +2173,7 @@ func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
 	reqStream bool,
 	streamStarted *bool,
 	reqLog *zap.Logger,
+	releaseContext ...context.Context,
 ) (func(), bool) {
 	ctx := c.Request.Context()
 	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, userID, userConcurrency, reqStream, streamStarted)
@@ -2177,6 +2181,11 @@ func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
 		reqLog.Warn("openai.user_slot_acquire_failed", zap.Error(err))
 		h.handleConcurrencyError(c, err, "user", *streamStarted)
 		return nil, false
+	}
+	// Speech limits the upstream generation time, not delivery of the already
+	// buffered audio. Keep its user slot through delivery or client cancellation.
+	if len(releaseContext) > 0 {
+		ctx = releaseContext[0]
 	}
 	return wrapReleaseOnDone(ctx, userReleaseFunc), true
 }
@@ -2984,7 +2993,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 使用 IsExplicitImageGenerationIntent 排除被动 namespace 声明（#4476）。
 	requiredCapability := service.OpenAIEndpointCapabilityChatCompletions
 	if imageIntent && requestPlatform == service.PlatformOpenAI {
-		requiredCapability = service.OpenAIEndpointCapabilityResponses
+		requiredCapability = service.OpenAIEndpointCapabilityResponsesWithImages
 	}
 
 	// 分组利润控制：WS 桥按连接装配定价上下文并装门（选号与抢槽共用该
@@ -3218,6 +3227,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				if model == "" {
 					model = reqModel
+				}
+				// Account capabilities are fixed by the selected connection snapshot.
+				// Check the mixed-account opt-in in both standard and simple mode,
+				// before sending this turn. Ordinary accounts never add a parse.
+				if account.MixedOpenAIAccountDisallowsImages() {
+					turnImageIntent, err := service.IsWSExplicitImageGenerationIntent(clientLifecycleCtx, "/v1/responses", model, payload)
+					if err != nil {
+						return service.NewOpenAIWSBodyMemoryCloseError(err)
+					}
+					if turnImageIntent {
+						return rejectAdmission(403, "ACCESS_DENIED", service.MixedOpenAIImagePermissionMessage, 0, false)
+					}
 				}
 				runningWS.observe(attemptBase+turn, model, "")
 				turnKey := apiKey

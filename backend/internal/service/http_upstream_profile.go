@@ -15,6 +15,7 @@ const (
 
 type httpUpstreamProfileContextKey struct{}
 type httpUpstreamDisableRedirectsContextKey struct{}
+type httpUpstreamRawResponseContextKey struct{}
 type httpUpstreamPublicHostsOnlyContextKey struct{}
 
 // WithHTTPUpstreamProfile injects an upstream transport profile into ctx.
@@ -71,4 +72,18 @@ func WithHTTPUpstreamPublicHostsOnly(ctx context.Context) context.Context {
 
 func HTTPUpstreamPublicHostsOnly(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(httpUpstreamPublicHostsOnlyContextKey{}) == true
+}
+
+// WithHTTPUpstreamRawResponse disables the shared client's automatic response
+// decompression for a single request. Callers that accept only bounded raw
+// binary responses must also explicitly use Accept-Encoding: identity.
+func WithHTTPUpstreamRawResponse(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, httpUpstreamRawResponseContextKey{}, true)
+}
+
+func HTTPUpstreamRawResponse(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(httpUpstreamRawResponseContextKey{}) == true
 }

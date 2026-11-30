@@ -40,7 +40,7 @@ WHERE client_ip = $1::inet AND last_registered_at > clock_timestamp() - INTERVAL
 	if err != nil {
 		return false, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return false, err

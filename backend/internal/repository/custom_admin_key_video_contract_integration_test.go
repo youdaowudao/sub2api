@@ -78,6 +78,7 @@ func TestScopedVideoContractIntegrationPreservesStoredExtensions(t *testing.T) {
 	require.Contains(t, string(credentials["openai_videos"]), `"cost_rules"`)
 	require.JSONEq(t, `["extra","fixture"]`, string(credentials["model_mapping_order"]))
 	require.NotContains(t, string(detail["credentials"]), "fixture-only")
+	advanced := string(credentials["openai_videos"])
 	before := readRaw()
 	for _, body := range []string{`{"video_settings_patch":{"overrides":{"upsert":{"original":{"cost_rules":[{"resolution":"720p","min_seconds":5,"max_seconds":8,"unit":"per_item","price":0.3,"secret":"fixture"}]}}}}}`, `{"video_settings_patch":{"overrides":{"upsert":{"original":{"status_identity":"path_bound"}}}}}`, `{"video_settings_patch":{"defaults":{"resolutions":["720p"],"min_seconds":8,"max_seconds":2,"default_seconds":5}}}`} {
 		w := scopedConfigHTTPRequest(r, "PUT", path, body)
@@ -110,5 +111,22 @@ func TestScopedVideoContractIntegrationPreservesStoredExtensions(t *testing.T) {
 	require.Contains(t, createdDetail.Body.String(), `"schedulable":false`)
 	require.Contains(t, createdDetail.Body.String(), `"concurrency":2`)
 	require.NotContains(t, createdDetail.Body.String(), "fixture-create-secret")
+
+	// Both previously accepted video contracts (basic and advanced) must
+	// refuse mixed accounts, including the advanced mapping-only exception.
+	// Explicit coexistence does not grant the restricted key permission to
+	// project or overwrite the capability array.
+	for _, raw := range []string{expected, advanced} {
+		_, err = integrationDB.ExecContext(ctx, "UPDATE accounts SET credentials=jsonb_set(jsonb_set(credentials,'{openai_videos}',$2::jsonb),'{openai_capabilities}','[\"videos\",\"chat_completions\",\"media_multi_endpoint\"]'::jsonb) WHERE id=$1", a.ID, raw)
+		require.NoError(t, err)
+		mixedBefore := readRaw()
+		w := scopedConfigHTTPRequest(r, "GET", path, "")
+		require.Equal(t, 409, w.Code, w.Body.String())
+		w = scopedConfigHTTPRequest(r, "PUT", path, `{"video_settings_patch":{"enabled":false}}`)
+		require.Equal(t, 409, w.Code, w.Body.String())
+		w = scopedConfigHTTPRequest(r, "PUT", path, `{"model_mapping_patch":{"upsert":{"fixture":"changed"}}}`)
+		require.Equal(t, 409, w.Code, w.Body.String())
+		require.Equal(t, mixedBefore, readRaw())
+	}
 
 }

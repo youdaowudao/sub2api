@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"strings"
@@ -89,7 +90,7 @@ func (s *AuthService) registrationPolicyForAttempt(ctx context.Context, input OA
 			return nil, err
 		}
 	}
-	if err := s.checkRegistrationAccess(ctx, source, bypass, policy.registrationEnabled, policy.blacklist); err != nil {
+	if err := s.checkRegistrationAllowed(ctx, source, bypass, policy); err != nil {
 		return nil, err
 	}
 	if input.Continuation && policy.backendModeEnabled {
@@ -326,7 +327,7 @@ func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPo
 	if codeRequired && (!hasCode || mode == registrationOAuthEmail && email == "") {
 		return a, ErrEmailVerifyRequired
 	}
-	if !(codeRequired || p.riskActive()) || !hasCode || isReservedEmail(email) {
+	if (!codeRequired && !p.riskActive()) || !hasCode || isReservedEmail(email) {
 		return a, nil
 	}
 	if s.emailService == nil {
@@ -398,6 +399,10 @@ func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPo
 	if a.codeErr != nil {
 		a.dualVerified = false
 		if codeRequired || riskRequired {
+			if mode == registrationOrdinary && codeRequired && !riskRequired {
+				// Preserve the original ordinary registration error context.
+				return a, fmt.Errorf("verify code: %w", a.codeErr)
+			}
 			return a, a.codeErr
 		}
 	}

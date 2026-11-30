@@ -1971,6 +1971,8 @@ type openAIResponsesWSUsageLogCase struct {
 	channelMapping            map[string]string
 	billingModelSource        string
 	accountModelMapping       map[string]any
+	mixedVideoCapabilities    []string
+	secondTurnErrorMessage    string
 	afterFirstUpstreamRequest func(channelSvc *service.ChannelService) error
 	onUpstreamRequest         func(*service.ConcurrencyService, []byte)
 	// group 覆盖 apiKey.Group（分组级模型白名单测试用）；nil 保持原有无分组行为。
@@ -3163,6 +3165,12 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			"openai_apikey_responses_websockets_v2_mode":    service.OpenAIWSIngressModePassthrough,
 		},
 	}
+	if tc.mixedVideoCapabilities != nil {
+		account.Credentials["openai_capabilities"] = tc.mixedVideoCapabilities
+		account.Credentials["openai_videos"] = map[string]any{
+			"resolutions": []string{"480p"}, "min_seconds": 5, "max_seconds": 30, "default_seconds": 5,
+		}
+	}
 	if tc.accountPlatform != "" {
 		account.Platform = tc.accountPlatform
 	}
@@ -3545,7 +3553,12 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		require.NoError(t, err)
 		if tc.secondTurnCloseExpected {
 			readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
-			_, _, readErr := clientConn.Read(readCtx)
+			_, event, readErr := clientConn.Read(readCtx)
+			if tc.secondTurnErrorMessage != "" && readErr == nil {
+				require.Equal(t, "error", gjson.GetBytes(event, "type").String())
+				require.Contains(t, gjson.GetBytes(event, "error.message").String(), tc.secondTurnErrorMessage)
+				_, _, readErr = clientConn.Read(readCtx)
+			}
 			cancelRead()
 			require.Error(t, readErr, "second turn should have been rejected with a close")
 			var closeErr coderws.CloseError

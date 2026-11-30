@@ -785,6 +785,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 	}
 	capturedSessionModel := openAIWSPassthroughPolicyModelForFrame(account, firstClientMessage)
+	if account.MixedOpenAIAccountDisallowsImages() && isOpenAIImageGenerationModel(capturedSessionModel) {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, MixedOpenAIImagePermissionMessage, nil)
+	}
 	if capturedSessionModel != "" && capturedSessionModel != strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String()) {
 		firstClientMessage = func() []byte {
 			if firstMemory == nil {
@@ -1180,6 +1183,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			model := openAIWSPassthroughPolicyModelForFrame(account, payload)
 			if model == "" {
 				model = capturedSessionModel
+			}
+			if isResponseCreate && account.MixedOpenAIAccountDisallowsImages() && isOpenAIImageGenerationModel(model) {
+				return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, MixedOpenAIImagePermissionMessage, nil)
 			}
 			if isResponseCreate && model != "" && model != strings.TrimSpace(gjson.GetBytes(payload, "model").String()) {
 				if memory == nil {

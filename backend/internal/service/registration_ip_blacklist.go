@@ -151,7 +151,11 @@ func (s *SettingService) GetRegistrationAccessSettings(ctx context.Context) (boo
 }
 
 // checkRegistrationAllowed is called only at the existing account-creation checks.
-func (s *AuthService) checkRegistrationAllowed(ctx context.Context, signupSource string, allowDingTalkBypass bool) error {
+func (s *AuthService) checkRegistrationAllowed(ctx context.Context, signupSource string, allowDingTalkBypass bool, loaded ...*registrationPolicy) error {
+	if len(loaded) > 0 && loaded[0] != nil {
+		// Registration risk has already read the same access settings in its policy batch.
+		return s.checkRegistrationAccess(ctx, signupSource, allowDingTalkBypass, loaded[0].registrationEnabled, loaded[0].blacklist)
+	}
 	if s.settingService == nil {
 		return ErrRegDisabled
 	}

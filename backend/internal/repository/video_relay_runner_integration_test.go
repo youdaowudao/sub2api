@@ -80,6 +80,13 @@ func newTrackingVideoRelayFixture(t *testing.T, upstreamURL string, age time.Dur
 	gateway := newTrackingVideoRelayFixtureGateway(t, accounts, fixture)
 	repo := NewVideoRelayRepository(integrationDB)
 	require.NoError(t, repo.Reserve(ctx, &task))
+	// The integration harness shares its database and ephemeral HTTP ports can
+	// be reused. This fixture deliberately uses fixed upstream task/request
+	// IDs; retire its own row before another test reuses that route/identity.
+	t.Cleanup(func() {
+		_, cleanupErr := integrationDB.ExecContext(context.Background(), "DELETE FROM video_relay_tasks WHERE task_id=$1", task.TaskID)
+		require.NoError(t, cleanupErr)
+	})
 	sent, err := repo.AcquireSend(ctx, &task)
 	require.NoError(t, err)
 	_, err = repo.RecordSubmission(ctx, sent, "tracking-fixture-request", "tracking-fixture-video")
