@@ -328,7 +328,9 @@ func TestAlphaSearchWalletPreservesOriginalQuotaHeaderConditions(t *testing.T) {
 				svc.accountRepo = observation
 				svc.codexSnapshotThrottle = newAccountWriteThrottle(time.Minute)
 				if withHeaders {
-					svc.httpUpstream.(*httpUpstreamRecorder).resp.Header.Set("x-codex-primary-used-percent", "12")
+					upstream, ok := svc.httpUpstream.(*httpUpstreamRecorder)
+					require.True(t, ok)
+					upstream.resp.Header.Set("x-codex-primary-used-percent", "12")
 				}
 				req := []byte(`{"id":"search-session","model":"gpt-5.4","commands":{}}`)
 				c.Request = httptest.NewRequest(http.MethodPost, "/alpha/search", strings.NewReader(string(req)))
