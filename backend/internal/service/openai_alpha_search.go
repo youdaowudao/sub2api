@@ -39,7 +39,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		return nil, fmt.Errorf("model is required")
 	}
 
-	upstreamModel := normalizeOpenAIModelForUpstream(account, account.GetMappedModel(requestedModel))
+	upstreamModel := resolveOpenAIAlphaSearchUpstreamModel(account, requestedModel)
 	if upstreamModel != "" && upstreamModel != requestedModel {
 		body = ReplaceModelInBody(body, upstreamModel)
 	}
@@ -225,6 +225,21 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 
 func openAIAlphaSearchSchedulingModel(account *Account, requestedModel string) string {
 	return canonicalOpenAIAccountSchedulingModel(account, requestedModel)
+}
+
+type openAIAlphaSearchChannelRequestedModelKey struct{}
+
+// WithOpenAIAlphaSearchChannelMapping preserves the original model for channel
+// pricing restrictions when AlphaSearch selects using the channel-mapped model.
+// Only mapped AlphaSearch requests install this value.
+func WithOpenAIAlphaSearchChannelMapping(ctx context.Context, requestedModel string) context.Context {
+	return context.WithValue(ctx, openAIAlphaSearchChannelRequestedModelKey{}, requestedModel)
+}
+
+// Standalone search always applies the account mapping, including for accounts
+// configured for Responses passthrough. Keep channel checks and forwarding aligned.
+func resolveOpenAIAlphaSearchUpstreamModel(account *Account, forwardModel string) string {
+	return normalizeOpenAIModelForUpstream(account, account.GetMappedModel(forwardModel))
 }
 
 func (s *OpenAIGatewayService) buildOpenAIAlphaSearchResponsesWebSearchRequest(ctx context.Context, c *gin.Context, account *Account, alphaBody []byte, body []byte, token string) (*http.Request, error) {
