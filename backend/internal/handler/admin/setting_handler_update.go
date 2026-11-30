@@ -248,6 +248,7 @@ type UpdateSettingsRequest struct {
 
 	// Gateway forwarding behavior
 	OpenAITTFTMode                         *string `json:"openai_ttft_mode"`
+	OpenAINativeTPMStreamRecoveryEnabled   *bool   `json:"openai_native_tpm_stream_recovery_enabled"`
 	EnableFingerprintUnification           *bool   `json:"enable_fingerprint_unification"`
 	EnableMetadataPassthrough              *bool   `json:"enable_metadata_passthrough"`
 	EnableCCHSigning                       *bool   `json:"enable_cch_signing"`
@@ -530,6 +531,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		delete(sentFields, service.SettingKeyQuickImportImageGroupID)
 	}
 	omitted := omittedSettingKeys(sentFields)
+	if req.OpenAINativeTPMStreamRecoveryEnabled == nil {
+		omitted[service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled] = struct{}{}
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
@@ -1801,6 +1805,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.EnableFingerprintUnification
 		}(),
+		OpenAINativeTPMStreamRecoveryEnabled: func() bool {
+			if req.OpenAINativeTPMStreamRecoveryEnabled != nil {
+				return *req.OpenAINativeTPMStreamRecoveryEnabled
+			}
+			return previousSettings.OpenAINativeTPMStreamRecoveryEnabled
+		}(),
 		OpenAITTFTMode: func() string {
 			if req.OpenAITTFTMode != nil {
 				return *req.OpenAITTFTMode
@@ -2467,6 +2477,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AllowUngroupedKeyScheduling:                            updatedSettings.AllowUngroupedKeyScheduling,
 		BackendModeEnabled:                                     updatedSettings.BackendModeEnabled,
 		EnableFingerprintUnification:                           updatedSettings.EnableFingerprintUnification,
+		OpenAINativeTPMStreamRecoveryEnabled:                   updatedSettings.OpenAINativeTPMStreamRecoveryEnabled,
 		EnableMetadataPassthrough:                              updatedSettings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       updatedSettings.EnableCCHSigning,
 		EnableClaudeOAuthSystemPromptInjection:                 updatedSettings.EnableClaudeOAuthSystemPromptInjection,
