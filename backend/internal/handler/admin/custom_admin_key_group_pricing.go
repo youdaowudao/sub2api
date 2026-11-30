@@ -87,7 +87,7 @@ func scopedGroupPriceError(c *gin.Context, err error) {
 	case 400:
 		switch infraerrors.Reason(err) {
 		case "SCOPED_GROUP_PRICING_STRUCTURE":
-			response.BadRequest(c, "定价补丁字段或结构不符合现版要求；当前版本不支持高级视频规则，请按现版字段重试")
+			response.BadRequest(c, "定价补丁字段或结构无效；本次未保存，请核对规则后重试")
 		case "SCOPED_GROUP_BATCH_MULTIPLIER":
 			response.BadRequest(c, "批量图片冻结倍率不能小于折扣倍率，本次未保存")
 		case "SCOPED_GROUP_PEAK_CONFIG":

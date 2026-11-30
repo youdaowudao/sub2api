@@ -497,8 +497,8 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -557,7 +557,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import VideoPriceWarnings from '@/components/admin/channel/VideoPriceWarnings.vue'
-import type { VideoPriceSaveResult, VideoRelayPriceWarning, VideoRelayQuoteGroup } from '@/types/videoRelay'
+import type { VideoPriceSaveResult, VideoRelayPriceWarning } from '@/types/videoRelay'
 import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
@@ -633,28 +633,6 @@ const loadGroups = async () => {
     groupOptionsLoading.value = false
   }
 }
-// Keep the lightweight selector load on the first screen. The video quote
-// snapshot is needed only by the create/edit dialogs in standard mode.
-const videoQuotes = ref(new Map<number, VideoRelayQuoteGroup>())
-let videoQuotesPromise: Promise<void> | undefined
-const loadVideoQuotes = () => {
-  if (authStore.isSimpleMode || disposed || videoQuotesPromise) return
-  videoQuotesPromise = Promise.resolve()
-    .then(() => adminAPI.groups.getAll(undefined, true))
-    .then(rows => {
-      if (disposed || authStore.isSimpleMode) return
-      videoQuotes.value = new Map(rows.flatMap(group => group.video_pricing_comparison
-        ? [[group.id, group.video_pricing_comparison] as const] : []))
-    })
-    .catch(error => {
-      videoQuotesPromise = undefined
-      console.error('Failed to load video pricing comparison:', error)
-    })
-}
-const groupsForVideoModals = computed(() => authStore.isSimpleMode ? groups.value : groups.value.map(group => {
-  const quote = videoQuotes.value.get(group.id)
-  return quote ? { ...group, video_pricing_comparison: quote } : group
-}))
 const groupsByID = computed(() => new Map(groups.value.map(group => [group.id, group])))
 const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): (Pick<AdminGroupOption, 'id' | 'name'> & Partial<AdminGroupOption>)[] => {
   const groupIDs = account.group_ids ?? []
@@ -740,7 +718,6 @@ const loadProxies = async (): Promise<void> => {
 }
 watch([showCreate, showEdit, showBulkEdit], (open: boolean[], wasOpen: boolean[] | undefined) => {
   if (open.some((isOpen: boolean, i: number) => isOpen && !wasOpen?.[i])) void loadProxies()
-  if (open.slice(0, 2).some((isOpen, i) => isOpen && !wasOpen?.[i])) loadVideoQuotes()
 })
 // Batch creation can partially succeed and keep the dialog open for the
 // remaining items, so refresh counts on every successful creation too.
@@ -1366,8 +1343,6 @@ const syncAccountListDerivedParams = () => {
   // Keep every load path, including auto-refresh and sorting, aligned with the current column visibility.
   const requestParams = params as any
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
-  if(!authStore.isSimpleMode)requestParams.include_video_pricing_comparison='true'
-  else delete requestParams.include_video_pricing_comparison
   if (sortState.sort_by === 'cache_hit_rate') {
     const dates = cacheHitRateDates.value
     if (requestParams.start_date !== dates.start || requestParams.end_date !== dates.end) {
@@ -2232,7 +2207,7 @@ const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>): Promise
   if (!accountTargetAllowed(account.id) || accountDetailLoading.has(account.id)) return null
   accountDetailLoading.add(account.id)
   try {
-    const result = await adminAPI.accounts.getById(account.id,!authStore.isSimpleMode)
+    const result = await adminAPI.accounts.getById(account.id)
     return accountTargetAllowed(result.id) ? result : null
   } catch (error) {
     console.error('Failed to load account details:', error)

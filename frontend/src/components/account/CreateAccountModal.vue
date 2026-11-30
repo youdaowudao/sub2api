@@ -3663,7 +3663,7 @@
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
         </div>
         <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings"
-          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="apiKeyBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :quote-groups="videoQuoteGroups" />
+          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="apiKeyBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" />
       </div>
 
       <!-- OpenAI APIKey images: backfill b64_json from url -->
@@ -4148,7 +4148,7 @@ import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import type { VideoPriceSaveResult, VideoRelayQuoteGroup } from '@/types/videoRelay'
+import type { VideoPriceSaveResult } from '@/types/videoRelay'
 
 import {
   claudeModels,
@@ -4786,9 +4786,6 @@ const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TI
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openAIVideoEnabled = ref(false)
 const openAIVideoSettings = ref(defaultOpenAIVideoSettings())
-const videoQuoteGroups = computed<VideoRelayQuoteGroup[]>(() => (props.groups || [])
-  .filter(group=>form.group_ids.length?form.group_ids.includes(group.id):group.name==='openai-default')
-  .flatMap(group=>group.video_pricing_comparison?[group.video_pricing_comparison]:[]))
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const codexCLIOnlyEnabled = ref(false)

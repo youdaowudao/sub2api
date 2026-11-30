@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/shopspring/decimal"
@@ -699,4 +700,56 @@ func mergeVideoPricingRow(row videoPricingPreparedRow, quotes map[string]videoPr
 	}
 	result.CostRules = normalized
 	return result
+}
+
+// ScopedVideoPricingPreviewRequest contains only caller-selected account/model
+// identifiers and pricing inputs. Connection details are taken from the saved account.
+type ScopedVideoPricingPreviewRequest struct {
+	AccountID        int64    `json:"account_id"`
+	Models           []string `json:"models"`
+	ConversionFactor string   `json:"conversion_factor"`
+	UpstreamGroup    string   `json:"upstream_group"`
+}
+
+func PrepareScopedVideoPricingPreview(account *Account, req ScopedVideoPricingPreviewRequest) (*PreparedVideoPricingPreview, error) {
+	if account == nil || account.ID != req.AccountID || account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
+		return nil, videoPricingInvalidDraft("")
+	}
+	row, safe := ScopedVideoConfig(account)
+	if !safe || row == nil {
+		return nil, videoPricingInvalidDraft("")
+	}
+	selected := map[string]bool{}
+	if raw := account.Credentials["model_mapping"]; raw != nil {
+		b, e := json.Marshal(raw)
+		var mapping map[string]string
+		if e != nil || adminaccess.DecodeStrictJSON(b, &mapping) != nil {
+			return nil, videoPricingInvalidDraft("")
+		}
+		for _, v := range mapping {
+			if videoPricingExactModel(v) {
+				selected[v] = true
+			}
+		}
+	}
+	overrides, _ := videoRelayObject(row["model_overrides"])
+	draft := pickVideoRelaySettings(row, nil, append(slices.Clone(videoRelaySpecKeys), videoRelayMetadataKeys...))
+	rows := map[string]any{}
+	for _, model := range req.Models {
+		raw, exists := overrides[model]
+		if !videoPricingExactModel(model) || (!selected[model] && !exists) {
+			return nil, videoPricingInvalidDraft("")
+		}
+		if exists {
+			r, ok := videoRelayObject(raw)
+			if !ok {
+				return nil, videoPricingInvalidDraft("")
+			}
+			rows[model] = pickVideoRelaySettings(r, nil, append(slices.Clone(videoRelaySpecKeys), videoRelayMetadataKeys...))
+		}
+	}
+	if len(rows) > 0 {
+		draft["model_overrides"] = rows
+	}
+	return PrepareVideoPricingPreview(VideoPricingPreviewRequest{BaseURL: account.GetCredential("base_url"), ProxyID: account.ProxyID, OpenAIVideos: draft, Models: req.Models, ConversionFactor: req.ConversionFactor, UpstreamGroup: req.UpstreamGroup})
 }

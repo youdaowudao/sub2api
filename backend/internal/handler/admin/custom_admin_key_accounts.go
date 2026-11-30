@@ -77,7 +77,7 @@ func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy) gin.H {
 	return result
 }
 
-func scopedAdminAccountConfigDTO(a *service.Account, p adminaccess.Policy, detail bool) (gin.H, bool) {
+func scopedAdminAccountConfigDTO(a *service.Account, p adminaccess.Policy, detail bool, simpleMode ...bool) (gin.H, bool) {
 	resource := adminaccess.Account{ID: a.ID, Type: a.Type, Platform: a.Platform, GroupIDs: a.GroupIDs}
 	old := p.AllowsAccount("accounts.read", resource)
 	config := p.AllowsAccount("accounts.config.read", resource)
@@ -130,10 +130,23 @@ func scopedAdminAccountConfigDTO(a *service.Account, p adminaccess.Policy, detai
 		credentials[key] = mapping
 	}
 	if detail {
+		for key, value := range map[string]any{"concurrency": a.Concurrency, "priority": a.Priority, "load_factor": a.LoadFactor, "expires_at": a.ExpiresAt, "auto_pause_on_expired": a.AutoPauseOnExpired, "rate_limit_reset_at": a.RateLimitResetAt, "overload_until": a.OverloadUntil, "temp_unschedulable_until": a.TempUnschedulableUntil} {
+			out[key] = value
+		}
+		for _, key := range []string{"model_mapping_order", "compact_model_mapping_order"} {
+			if value, present := a.Credentials[key]; present {
+				b, e := json.Marshal(value)
+				var order []string
+				if e != nil || adminaccess.DecodeStrictJSON(b, &order) != nil {
+					return nil, false
+				}
+				credentials[key] = order
+			}
+		}
 		out["rate_multiplier"] = a.BillingRateMultiplier()
 		out["openai_passthrough_model_filter"] = a.IsOpenAIPassthroughModelFilterEnabled()
 		if a.Platform == service.PlatformOpenAI && a.Type == service.AccountTypeAPIKey {
-			cfg, safe := service.ScopedVideoConfig(a)
+			cfg, safe := service.ScopedVideoConfigMode(a, len(simpleMode) > 0 && simpleMode[0])
 			if !safe {
 				return nil, false
 			}
@@ -167,6 +180,10 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	}
 	c.Abort()
 	base := "/api/v1/admin/accounts"
+	if path == base+"/video-pricing-preview" && c.Request.Method == "POST" {
+		h.previewScopedVideoPricing(c)
+		return
+	}
 	// 静态默认映射不读取任何账户；权限独立于账户查看及凭证写入。
 	if path == base+"/antigravity/default-model-mapping" && c.Request.Method == "GET" {
 		if !adminaccess.RouteAllowed(principal.Policy, c.Request.Method, path) {
@@ -237,7 +254,7 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 			h.respondAvailableModels(c, a)
 			return
 		}
-		item, safe := scopedAdminAccountConfigDTO(a, principal.Policy, true)
+		item, safe := scopedAdminAccountConfigDTO(a, principal.Policy, true, h.isSimpleMode())
 		if !safe {
 			response.Error(c, 409, "现有视频配置无法安全读取，请由管理员修正后重试")
 			return
@@ -256,7 +273,7 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	switch {
 	case path == base && c.Request.Method == "POST":
 		id = 0
-		if c.ShouldBindJSON(&fields) != nil || fields == nil {
+		if raw, err := c.GetRawData(); err != nil || adminaccess.DecodeStrictJSON(raw, &fields) != nil || fields == nil {
 			response.Error(c, 400, "请求格式无效")
 			return
 		}
@@ -347,9 +364,9 @@ func scopedAdminAccountErrorDetails(err error) (int, string) {
 		message = "请求参数无效"
 		switch infraerrors.Reason(err) {
 		case "SCOPED_ACCOUNT_CONFIG_INVALID":
-			message = "模型或视频配置无效；当前版本不支持映射顺序、高级视频规格或成本配置"
+			message = "模型或视频配置无效；请核对提交字段，本次未保存"
 		case "INVALID_OPENAI_VIDEO_SETTINGS":
-			message = "视频规格无效，请至少选择一种分辨率，并保证最短时长、默认时长、最长时长依次有效；本次未保存"
+			message = "视频规格无效或成本规则无效，请核对规格、继承关系及价格区间；本次未保存"
 		case "INVALID_OPENAI_VIDEO_ACCOUNT":
 			message = "视频端点仅适用于已配置接入地址的 OpenAI API Key 账号；本次未保存"
 		}

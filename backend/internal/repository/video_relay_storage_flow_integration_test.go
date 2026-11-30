@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -370,6 +371,18 @@ func TestVideoRelayStorageRealMediaWorkerAndOwnerDownloads(t *testing.T) {
 	require.Equal(t, service.VideoStorageStored, *adminRows[0].StorageState)
 	require.Equal(t, int64(len(clip)), *adminRows[0].StorageSize)
 	require.False(t, adminRows[0].StorageExpired)
+	scopedCtx := adminaccess.WithPrincipal(ctx, &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{GroupIDs: []int64{task.GroupID}, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"}, Permissions: []string{"video_tasks.read"}}}}})
+	scopedRow, err := repo.(*videoRelayRepository).GetScopedVideoTask(scopedCtx, task.TaskID, false)
+	require.NoError(t, err)
+	require.Equal(t, service.VideoStorageStored, *scopedRow.StorageState)
+	require.Equal(t, int64(len(clip)), *scopedRow.StorageSize)
+	require.Equal(t, task.AccountID, scopedRow.AccountID)
+	require.Equal(t, task.GroupID, scopedRow.GroupID)
+	scopedJSON, err := json.Marshal(scopedRow)
+	require.NoError(t, err)
+	require.NotContains(t, string(scopedJSON), ready.StorageKey)
+	require.NotContains(t, string(scopedJSON), ready.StorageTarget)
+	require.NotContains(t, string(scopedJSON), `"user_id"`)
 	encodedAdmin, err := json.Marshal(adminRows)
 	require.NoError(t, err)
 	require.NotContains(t, string(encodedAdmin), ready.StorageKey)

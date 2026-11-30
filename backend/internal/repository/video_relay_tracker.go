@@ -223,23 +223,26 @@ const videoRelayChargeEvidenceCompatibleSQL = `
 	AND (NOT ` + videoRelayTrustedTaskIDSQL + ` OR COALESCE(upstream_charge_check->>'task_id','')=''
 		OR upstream_task_id=upstream_charge_check->>'task_id')`
 
+const videoRelayAdminDisplayStatusSQL = `CASE
+ WHEN billing_state='charged' THEN 'completed'
+ WHEN billing_state='refunded' THEN 'failed'
+ WHEN sent_at IS NOT NULL AND NOT ` + videoRelayTrustedTaskIDSQL + ` THEN 'confirmation'
+ ELSE 'processing' END`
+const videoRelayAdminRetentionSQL = `CASE WHEN storage_state IS NOT NULL AND settled_at IS NOT NULL THEN floor(EXTRACT(EPOCH FROM settled_at+interval '168 hours'))::bigint END`
+const videoRelayAdminExpiredSQL = `COALESCE(storage_state IS NOT NULL AND settled_at+interval '168 hours'<=now(),false)`
+
 const videoRelayAdminProjectionSQL = `
 	WITH observed AS (
 		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,upstream_cost,
-			CASE
-				WHEN billing_state='charged' THEN 'completed'
-				WHEN billing_state='refunded' THEN 'failed'
-				WHEN sent_at IS NOT NULL AND NOT ` + videoRelayTrustedTaskIDSQL + ` THEN 'confirmation'
-				ELSE 'processing'
-			END AS display_status,
+			` + videoRelayAdminDisplayStatusSQL + ` AS display_status,
 			billing_state,
 			CASE WHEN failure_reason IN ('not_sent','upstream_rejected','upstream_failed','unconfirmed_unresolvable',
 				'tracking_expired','account_deleted','api_key_deleted','user_deleted') THEN failure_reason ELSE '' END AS failure_reason,
 			CASE WHEN ` + videoRelayTrustedTaskIDSQL + ` THEN upstream_task_id ELSE '' END AS upstream_task_id,
 			upstream_status_ids,created_at,settled_at,storage_state,storage_due_at,storage_size,storage_attempts,storage_error,
 			COALESCE(storage_version<>'',false) AS storage_versioned,
-			CASE WHEN storage_state IS NOT NULL AND settled_at IS NOT NULL THEN floor(EXTRACT(EPOCH FROM settled_at+interval '168 hours'))::bigint END AS retention_expires_at,
-			COALESCE(storage_state IS NOT NULL AND settled_at+interval '168 hours'<=now(),false) AS storage_expired,
+			` + videoRelayAdminRetentionSQL + ` AS retention_expires_at,
+			` + videoRelayAdminExpiredSQL + ` AS storage_expired,
 			` + videoRelayRefundRiskSQL + ` AS original_risk,
 			CASE WHEN NOT $5 AND ` + videoRelayRefundRiskSQL + ` AND ` + videoRelayChargeEvidenceCompatibleSQL + `
 				THEN upstream_charge_check ELSE NULL END AS charge_check

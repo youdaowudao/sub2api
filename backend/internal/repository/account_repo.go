@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -313,6 +314,48 @@ func (r *accountRepository) GetVideoRelayAccount(ctx context.Context, id int64) 
 	entity, err := r.getAccountByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	account := accountEntityToService(entity)
+	if account.ProxyID != nil {
+		if err := service.VideoRelayTrackingCanceled(ctx); err != nil {
+			return nil, err
+		}
+		proxies, err := r.loadProxies(ctx, []int64{*account.ProxyID})
+		if err != nil {
+			return nil, err
+		}
+		account.Proxy = proxies[*account.ProxyID]
+	}
+	return account, nil
+}
+
+// GetScopedVideoRelayAccount rechecks the original task group and the same
+// authorization rule in the existing route account read, without another query.
+func (r *accountRepository) GetScopedVideoRelayAccount(ctx context.Context, id, groupID int64) (*service.Account, error) {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.GetScopedVideoRelayAccount(ctx, id, groupID)
+	}
+	p := adminaccess.RestrictedFromContext(ctx)
+	if p == nil || groupID <= 0 {
+		return nil, service.ErrAccountNotFound
+	}
+	var allowed []dbpredicate.Account
+	for _, rule := range p.Policy.RulesFor("video_tasks.charge_check") {
+		if len(rule.AccountTypes) == 0 || !rule.AllGroups && !slices.Contains(rule.GroupIDs, groupID) {
+			continue
+		}
+		terms := []dbpredicate.Account{dbaccount.TypeIn(rule.AccountTypes...)}
+		if len(rule.Platforms) > 0 {
+			terms = append(terms, dbaccount.PlatformIn(rule.Platforms...))
+		}
+		allowed = append(allowed, dbaccount.And(terms...))
+	}
+	if len(allowed) == 0 {
+		return nil, service.ErrAccountNotFound
+	}
+	entity, err := r.client.Account.Query().Where(dbaccount.IDEQ(id), dbaccount.Or(allowed...), dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDEQ(groupID), dbaccountgroup.HasGroupWith(dbgroup.DeletedAtIsNil()))).Only(ctx)
+	if err != nil {
+		return nil, translatePersistenceError(err, service.ErrAccountNotFound, nil)
 	}
 	account := accountEntityToService(entity)
 	if account.ProxyID != nil {

@@ -240,8 +240,9 @@ func decodeVideoRelayChargeEvidence(raw []byte) (*service.VideoRelayChargeEviden
 
 func (r *videoRelayRepository) GetAdminChargeCheck(ctx context.Context, taskID string) (*service.VideoRelayChargeSnapshot, error) {
 	var raw []byte
-	task, err := scanVideoRelayTask(r.db.QueryRowContext(ctx, `SELECT `+videoRelayColumns+`,upstream_charge_check
-		FROM video_relay_tasks WHERE task_id=$1 AND `+videoRelayRefundRiskSQL, taskID), &raw)
+	args := []any{taskID}
+	filter := scopedVideoChargeFilter(ctx, &args)
+	task, err := scanVideoRelayTask(r.db.QueryRowContext(ctx, `SELECT `+videoRelayColumns+`,upstream_charge_check FROM video_relay_tasks t WHERE task_id=$1 AND `+filter, args...), &raw)
 	if err != nil {
 		return nil, err
 	}
@@ -272,6 +273,8 @@ func (r *videoRelayRepository) SaveAdminChargeCheck(ctx context.Context, snapsho
 	}
 	var result []byte
 	var conflict bool
+	args := []any{task.TaskID, task.AccountID, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, task.SentAt, task.UpstreamRequestID, task.UpstreamTaskID, task.UpstreamModel, task.BillingState, task.FailureReason, previous, next, requestID, taskID, task.UserID, task.APIKeyID, task.GroupID}
+	filter := scopedVideoChargeFilter(ctx, &args)
 	err := r.db.QueryRowContext(ctx, `
 		WITH observed AS MATERIALIZED (
 			SELECT t.task_id,t.upstream_charge_check,
@@ -295,7 +298,7 @@ func (r *videoRelayRepository) SaveAdminChargeCheck(ctx context.Context, snapsho
 			  AND t.billing_state=$10 AND t.failure_reason=$11
 			  AND t.user_id=$16 AND t.api_key_id=$17 AND t.group_id=$18
 			  AND t.upstream_charge_check IS NOT DISTINCT FROM $12::jsonb
-			  AND `+videoRelayRefundRiskSQL+`
+			  AND `+filter+`
 			FOR UPDATE OF t
 		), saved AS (
 			UPDATE video_relay_tasks t
@@ -307,9 +310,7 @@ func (r *videoRelayRepository) SaveAdminChargeCheck(ctx context.Context, snapsho
 		SELECT upstream_charge_check,conflict FROM saved
 		UNION ALL
 		SELECT NULL::jsonb,true FROM observed WHERE conflict AND upstream_charge_check IS NULL`,
-		task.TaskID, task.AccountID, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint,
-		task.SentAt, task.UpstreamRequestID, task.UpstreamTaskID, task.UpstreamModel, task.BillingState, task.FailureReason,
-		previous, next, requestID, taskID, task.UserID, task.APIKeyID, task.GroupID).Scan(&result, &conflict)
+		args...).Scan(&result, &conflict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, service.ErrVideoRelayChargeChanged
 	}

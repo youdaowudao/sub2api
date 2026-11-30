@@ -66,6 +66,10 @@
         <label class="flex gap-2"><input v-model="rule.include_ungrouped" type="checkbox" />{{ t('adminAccessKeys.includeUngrouped') }}</label>
         <div>{{ t('adminAccessKeys.accountTypes') }}<div class="flex flex-wrap gap-4"><label v-for="type in accountTypes" :key="type" class="flex gap-2"><input v-model="rule.account_types" type="checkbox" :value="type" />{{ type }}</label></div></div>
         <label class="block">{{ t('adminAccessKeys.platforms') }}<select v-model="rule.platforms" multiple class="input mt-1"><option v-for="platform in CONCRETE_PLATFORM_OPTIONS" :key="platform.value" :value="platform.value">{{ platform.label }}</option></select></label>
+        <div class="space-y-1">
+          <button type="button" :data-test="`video-ops-preset-${index}`" class="btn btn-secondary btn-sm" :disabled="!videoPresetReady" @click="applyVideoPreset(rule)">{{ t('adminAccessKeys.videoOpsPreset') }}</button>
+          <p class="text-sm text-gray-500">{{ t(videoPresetReady ? 'adminAccessKeys.videoOpsPresetHint' : 'adminAccessKeys.videoOpsPresetUnavailable') }}</p>
+        </div>
         <div>{{ t('adminAccessKeys.accountOperations') }}<div class="grid gap-2 sm:grid-cols-2"><label v-for="permission in accountPermissions" :key="permission.id" class="flex gap-2"><input v-model="rule.permissions" type="checkbox" :value="permission.id" />{{ permissionLabel(permission) }} <span class="text-xs text-gray-500">{{ permission.id }}</span></label></div></div>
         <div v-if="groupPermissions.length" class="space-y-2 rounded border border-amber-300 p-3">
           <p>{{ t('adminAccessKeys.groupOperations') }}</p>
@@ -142,6 +146,18 @@ watch(locale, () => {
   cancelFullAccess()
 })
 const accountTypes = ['oauth', 'setup-token', 'apikey', 'upstream', 'bedrock', 'service_account']
+const videoOpsPreset = [
+  'accounts.config.read', 'accounts.model_config.write', 'accounts.videos.write',
+  'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview',
+  'video_tasks.read', 'video_tasks.charge_check', 'accounts.create', 'accounts.credentials',
+  'accounts.network', 'accounts.status', 'accounts.schedule', 'groups.list.read',
+  'groups.models.read', 'groups.models.write',
+]
+const videoPresetReady = computed(() => videoOpsPreset.every(id => permissions.value.some(p => p.id === id && (p.scope === 'account' || p.scope === 'group'))))
+function applyVideoPreset(rule: AccessRule) {
+  if (!videoPresetReady.value || busy.value || draft.value?.policy.full_access) return
+  rule.permissions = [...new Set([...rule.permissions, ...videoOpsPreset])]
+}
 const accountPermissions = computed(() => permissions.value.filter(p => p.scope === 'account'))
 const groupPermissions = computed(() => permissions.value.filter(p => p.scope === 'group'))
 const globalCategories = computed(() => {

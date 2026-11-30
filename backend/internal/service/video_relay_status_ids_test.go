@@ -99,9 +99,10 @@ func TestVideoRelayStatusIdentityAccountContract(t *testing.T) {
 	projection := VideoRelaySchedulerProjection(a.Credentials[OpenAIVideoRelayCredentialsKey])
 	require.NotContains(t, projection, "status_identity")
 	_, safe := ScopedVideoConfig(a)
-	require.False(t, safe)
-	_, err := applyScopedAccountConfig(a, nil, map[string]json.RawMessage{"video_settings_patch": json.RawMessage(`{"enabled":false}`)})
-	require.ErrorIs(t, err, errScopedConfigStored)
+	require.True(t, safe)
+	merged, err := applyScopedAccountConfig(a, nil, map[string]json.RawMessage{"video_settings_patch": json.RawMessage(`{"enabled":false}`)})
+	require.NoError(t, err)
+	require.Equal(t, VideoRelayStatusIdentityPathBound, merged[OpenAIVideoRelayCredentialsKey].(map[string]any)["status_identity"])
 	a.Credentials[OpenAIVideoRelayCredentialsKey].(map[string]any)["model_overrides"] = map[string]any{"fixture": map[string]any{"status_identity": "path_bound"}}
 	require.Error(t, NormalizeOpenAIVideoRelayCredentials(a.Platform, a.Type, a.Credentials))
 }

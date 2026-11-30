@@ -402,6 +402,9 @@ func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error
 }
 
 func NormalizeOpenAIVideoRelayCredentials(platform, accountType string, credentials map[string]any) error {
+	return normalizeOpenAIVideoRelayCredentials(platform, accountType, credentials, nil)
+}
+func normalizeOpenAIVideoRelayCredentials(platform, accountType string, credentials map[string]any, selection *scopedVideoSelection) error {
 	account := &Account{Platform: platform, Type: accountType, Credentials: credentials}
 	configured, _ := account.openAIEndpointCapabilitySet()
 	enabled := configured[string(OpenAIEndpointCapabilityVideos)]
@@ -444,6 +447,35 @@ func NormalizeOpenAIVideoRelayCredentials(platform, accountType string, credenti
 	}
 	if enabled && (platform != PlatformOpenAI || accountType != AccountTypeAPIKey || strings.TrimSpace(account.GetCredential("base_url")) == "") {
 		return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_ACCOUNT", "Enable video only for an OpenAI API Key account with a base URL.")
+	}
+	if selection != nil {
+		// Preserve the explicit values of unsubmitted rows after validation of the
+		// entire effective configuration. In particular, inherited duration bounds
+		// must not rewrite an unrelated model's stored explicit min/max.
+		out := maps.Clone(raw)
+		if selection.defaults {
+			if selection.simple {
+				for _, key := range videoRelaySpecKeys[:4] {
+					out[key] = normalized[key]
+				}
+			} else {
+				out = maps.Clone(normalized)
+				delete(out, "model_overrides")
+				if v, ok := raw["model_overrides"]; ok {
+					out["model_overrides"] = v
+				}
+			}
+		}
+		if len(selection.upsert) > 0 {
+			rows, _ := videoRelayObject(raw["model_overrides"])
+			rows = maps.Clone(rows)
+			normalizedRows, _ := videoRelayObject(normalized["model_overrides"])
+			for name := range selection.upsert {
+				rows[name] = normalizedRows[name]
+			}
+			out["model_overrides"] = rows
+		}
+		normalized = out
 	}
 	credentials[OpenAIVideoRelayCredentialsKey] = normalized
 	return nil
