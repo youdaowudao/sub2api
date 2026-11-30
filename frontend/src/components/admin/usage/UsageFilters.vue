@@ -1,9 +1,8 @@
 <template>
-  <div :class="flat ? 'p-4 sm:p-6' : 'card p-6'">
-    <!-- Toolbar: left filters (multi-line) + right actions -->
-    <div class="flex flex-wrap items-end justify-between gap-4">
-      <!-- Left: filters (allowed to wrap to multiple rows) -->
-      <div class="flex flex-1 flex-wrap items-end gap-4">
+  <div :class="flat ? 'compact-filters p-3 sm:p-4' : 'card p-6'">
+    <!-- The embedded toolbar shares its full width between filters and actions. -->
+    <div class="filter-toolbar flex flex-wrap items-end justify-between gap-4">
+      <div class="filter-fields flex flex-1 flex-wrap items-end gap-4">
         <!-- User Search -->
         <div ref="userSearchRef" @focusout="onChoiceFocusOut($event, userSearchRef, closeUserChoices)" class="usage-filter-dropdown relative w-full sm:w-auto sm:min-w-[240px]">
           <label class="input-label">{{ t('admin.usage.userFilter') }}</label>
@@ -80,7 +79,7 @@
         </div>
 
         <!-- Model Filter -->
-        <div class="w-full sm:w-auto sm:min-w-[220px]">
+        <div class="wide-filter w-full sm:w-auto sm:min-w-[220px]">
           <!-- 排序口径提示放在标签旁的提示图标里，不占高度，避免与同行/下一行字段错位 -->
           <label class="input-label flex items-center gap-1">
             {{ t('usage.model') }}
@@ -142,18 +141,18 @@
         </div>
 
         <!-- Billing Type Filter (usage only) -->
-        <div v-if="mode !== 'errors'" class="w-full sm:w-auto sm:min-w-[200px]">
+        <div v-if="mode !== 'errors'" class="medium-filter w-full sm:w-auto sm:min-w-[200px]">
           <label class="input-label">{{ t('admin.usage.billingType') }}</label>
           <Select v-model="filters.billing_type" :options="billingTypeOptions" @change="emitChange" />
         </div>
 
         <!-- Billing Mode Filter (usage only；用户排行的 user-breakdown 接口不支持该维度) -->
-        <div v-if="mode === 'usage'" class="w-full sm:w-auto sm:min-w-[200px]">
+        <div v-if="mode === 'usage'" class="medium-filter w-full sm:w-auto sm:min-w-[200px]">
           <label class="input-label">{{ t('admin.usage.billingMode') }}</label>
           <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="emitChange" />
         </div>
 
-        <div v-if="mode === 'usage'" class="w-full sm:w-auto sm:min-w-[220px]">
+        <div v-if="mode === 'usage'" class="wide-filter w-full sm:w-auto sm:min-w-[220px]">
           <label class="input-label">{{ t('admin.usage.upstreamModelAudit') }}</label>
           <Select v-model="filters.upstream_model_mismatch" :options="upstreamModelMismatchOptions" @change="emitChange" />
         </div>
@@ -177,20 +176,14 @@
         </div>
 
         <!-- Group Filter -->
-        <div class="w-full sm:w-56">
+        <div class="wide-filter w-full sm:w-56">
           <label class="input-label">{{ t('admin.usage.group') }}</label>
           <AdminGroupPicker :model-value="filters.group_id ?? null" :groups="fetchedGroups" :special-options="[{ value: null, label: t('admin.usage.allGroups') }]" :options="groupOptions" @update:model-value="filters.group_id = $event" @change="emitChange" />
-          <div class="h-5 truncate text-xs text-gray-500" role="status">
-            <span v-if="groupLoading">{{ t('common.loading') }}</span>
-            <button v-else-if="groupError" type="button" class="text-amber-600" :title="t('admin.accounts.groupOptionsFailed')" @click="loadGroups">{{ t('admin.accounts.groupOptionsFailed') }} {{ t('admin.accounts.groupOptionsRetry') }}</button>
-            <span v-else-if="defaultGroupMissing" class="text-amber-600" :title="t('admin.accounts.defaultGroupUnavailable')">{{ t('admin.accounts.defaultGroupUnavailable') }}</span>
-          </div>
         </div>
-
       </div>
 
-      <!-- Right: actions -->
-      <div v-if="showActions" class="flex w-full flex-wrap items-center justify-end gap-3 sm:w-auto">
+      <!-- Actions wrap together, without reserving a permanent right-hand column. -->
+      <div v-if="showActions" class="filter-actions flex w-full flex-wrap items-center justify-end gap-3 sm:w-auto">
         <button v-if="flat" type="button" class="btn btn-secondary" @click="$emit('clear-preserve-time')">{{ t('admin.usage.clearKeepTime') }}</button>
         <button type="button" @click="$emit('refresh')" class="btn btn-secondary">
           {{ t('common.refresh') }}
@@ -208,6 +201,11 @@
           </button>
         </template>
       </div>
+    </div>
+    <div :class="groupLoading || groupError || defaultGroupMissing ? 'mt-2 text-xs text-gray-500' : 'sr-only'" role="status">
+      <span v-if="groupLoading">{{ t('common.loading') }}</span>
+      <button v-else-if="groupError" type="button" class="text-amber-600" :title="t('admin.accounts.groupOptionsFailed')" @click="loadGroups">{{ t('admin.accounts.groupOptionsFailed') }} {{ t('admin.accounts.groupOptionsRetry') }}</button>
+      <span v-else-if="defaultGroupMissing" class="text-amber-600" :title="t('admin.accounts.defaultGroupUnavailable')">{{ t('admin.accounts.defaultGroupUnavailable') }}</span>
     </div>
     <div v-if="showActions && flat && activeChips.length" class="mt-3 flex flex-wrap gap-1.5 text-xs">
       <span class="py-1 text-gray-500">{{ t('admin.ops.records.activeFilters') }}</span>
@@ -730,5 +728,48 @@ defineExpose({ getUserSearchRevision, setUserKeyword, setAccountKeyword, setApiK
 </script>
 
 <style scoped>
+.compact-filters .filter-toolbar {
+  gap: 0.5rem;
+  justify-content: flex-start;
+}
+
+.compact-filters .filter-fields {
+  display: contents;
+}
+
+.compact-filters .filter-fields > div {
+  flex: 1 1 7rem;
+  width: auto;
+  min-width: 0;
+}
+
+.compact-filters .filter-fields > .usage-filter-dropdown,
+.compact-filters .filter-fields > .wide-filter {
+  flex-basis: 10rem;
+}
+
+.compact-filters .filter-fields > .medium-filter {
+  flex-basis: 9rem;
+}
+
+.compact-filters .filter-fields :deep(.select-trigger) {
+  padding-inline: 0.625rem;
+  gap: 0.375rem;
+}
+
+.compact-filters .filter-actions {
+  position: relative;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 0.5rem;
+}
+
+.compact-filters .filter-actions :deep(.btn) {
+  padding-inline: 0.75rem;
+  white-space: nowrap;
+}
+
 :deep([data-keyboard-active=true]) { outline: 2px solid currentColor; outline-offset: -2px; }
 </style>

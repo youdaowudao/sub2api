@@ -1,40 +1,30 @@
 <template>
   <section id="ops-error-records" ref="panel" class="card scroll-mt-24" data-testid="ops-error-records" :aria-label="t('admin.ops.records.title')">
-    <div class="space-y-3 border-b border-gray-100 p-4 dark:border-dark-700">
-      <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="space-y-2 border-b border-gray-100 p-3 dark:border-dark-700 sm:p-4">
+      <div class="flex flex-wrap items-center gap-2">
         <h2 class="font-semibold text-gray-900 dark:text-gray-100">{{ t('admin.ops.records.title') }}</h2>
         <div class="inline-flex flex-wrap gap-1 rounded-lg bg-gray-100 p-1 dark:bg-dark-800">
           <button v-for="scope in scopes" :key="scope.value" type="button" :data-testid="`error-scope-${scope.value}`" :aria-pressed="filters.scope === scope.value" class="rounded-md px-3 py-1.5 text-sm transition-colors" :class="filters.scope === scope.value ? 'bg-white font-medium text-primary-700 shadow-sm dark:bg-dark-600 dark:text-primary-300' : 'text-gray-500 dark:text-gray-400'" @click="selectScope(scope.value)">{{ scope.label }}</button>
         </div>
-      </div>
-      <div class="flex flex-wrap items-end gap-3">
-        <div class="min-w-[170px] flex-1 sm:max-w-[220px]">
-          <label class="input-label">{{ t('admin.ops.records.finance') }}</label>
-          <Select v-model="filters.finance" :options="financeOptions" @change="changeFilters" />
-        </div>
-        <div class="min-w-[200px] flex-1">
-          <label class="sr-only" for="ops-error-search">{{ t('admin.ops.records.search') }}</label>
-          <input id="ops-error-search" v-model="searchDraft" class="input" :placeholder="t('admin.ops.records.search')" maxlength="512" />
-        </div>
-        <label class="flex min-h-[40px] items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
+        <label class="flex min-h-[42px] items-center gap-2 whitespace-nowrap text-sm text-gray-600 dark:text-gray-300">
           <input type="checkbox" class="checkbox" :checked="filters.display === 'grouped'" data-testid="error-group-toggle" @change="toggleGrouping" />{{ t('admin.ops.records.merge') }}
         </label>
-        <button type="button" class="btn btn-secondary" :aria-expanded="showMore" @click="showMore = !showMore">{{ t('admin.ops.records.more') }}<span v-if="chips.length" class="ml-1 text-primary-600">{{ chips.length }}</span></button>
-        <button type="button" class="btn btn-secondary" :disabled="loading" @click="refresh">{{ t('common.refresh') }}</button>
-        <button type="button" class="btn btn-secondary" @click="resetPanel">{{ t('admin.ops.records.reset') }}</button>
-        <details class="relative">
-          <summary class="btn btn-secondary cursor-pointer">{{ t('admin.users.columnSettings') }}</summary>
-          <div class="absolute right-0 z-40 mt-1 max-h-80 w-48 overflow-auto rounded-lg border border-gray-200 bg-white p-2 shadow-lg dark:border-dark-600 dark:bg-dark-800">
+        <button type="button" class="btn btn-secondary whitespace-nowrap px-3" :aria-expanded="showMore" @click="showMore = !showMore">{{ t('admin.ops.records.more') }}<span v-if="chips.length" class="ml-1 text-primary-600">{{ chips.length }}</span></button>
+        <button type="button" class="btn btn-secondary whitespace-nowrap px-3" :disabled="loading" @click="refresh">{{ t('common.refresh') }}</button>
+        <button type="button" class="btn btn-secondary whitespace-nowrap px-3" @click="resetPanel">{{ t('admin.ops.records.reset') }}</button>
+        <details class="relative ml-auto">
+          <summary class="btn btn-secondary cursor-pointer whitespace-nowrap px-3">{{ t('admin.users.columnSettings') }}</summary>
+          <div class="absolute right-0 top-full z-40 mt-1 max-h-80 w-48 overflow-auto rounded-lg border border-gray-200 bg-white p-2 shadow-lg dark:border-dark-600 dark:bg-dark-800">
             <label v-for="column in allColumns" :key="column.key" class="flex cursor-pointer items-center gap-2 px-2 py-1.5 text-sm text-gray-700 dark:text-gray-200"><input type="checkbox" :checked="visibleColumns.includes(column.key)" :disabled="['message', 'created_at', 'actions'].includes(column.key)" @change="toggleColumn(column.key)" />{{ column.label }}</label>
             <p class="px-2 py-1.5 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.ops.records.hiddenSortReset') }}</p>
           </div>
         </details>
       </div>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <OpsErrorIdentityFilter kind="user" :id="filters.user_id" :label="t('admin.ops.errorLog.user')" @update:id="changeUser" />
-        <OpsErrorIdentityFilter kind="key" v-model:id="filters.api_key_id" :user-id="filters.user_id" :label="t('admin.ops.errorLog.apiKey')" @update:id="changeFilters" />
-        <OpsErrorIdentityFilter kind="account" v-model:id="filters.account_id" :label="t('admin.ops.errorLog.account')" @update:id="changeFilters" />
-        <div>
+      <div class="flex flex-wrap items-end gap-2">
+        <OpsErrorIdentityFilter class="min-w-0 flex-[1_1_10rem]" kind="user" :id="filters.user_id" :label="t('admin.ops.errorLog.user')" @update:id="changeUser" />
+        <OpsErrorIdentityFilter class="min-w-0 flex-[1_1_10rem]" kind="key" v-model:id="filters.api_key_id" :user-id="filters.user_id" :label="t('admin.ops.errorLog.apiKey')" @update:id="changeFilters" />
+        <OpsErrorIdentityFilter class="min-w-0 flex-[1_1_10rem]" kind="account" v-model:id="filters.account_id" :label="t('admin.ops.errorLog.account')" @update:id="changeFilters" />
+        <div class="min-w-0 flex-[1_1_10rem]">
           <label class="input-label" for="ops-error-group">{{ t('admin.usage.group') }}</label>
           <AdminGroupPicker
             id="ops-error-group"
@@ -46,28 +36,36 @@
             aria-describedby="ops-error-group-sync"
             @update:model-value="emit('update:group', $event)"
           />
-          <p id="ops-error-group-sync" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.ops.records.groupSync') }}</p>
-          <p v-if="groupOptionsFailed" role="alert" class="mt-1 text-xs text-rose-700 dark:text-rose-300">
-            {{ t('admin.ops.records.groupLoadFailed') }}
-            <button type="button" class="underline" @click="emit('retry-groups')">{{ t('admin.ops.records.retry') }}</button>
-          </p>
+        </div>
+        <div class="min-w-0 flex-[1_1_10rem]">
+          <label class="input-label">{{ t('admin.ops.records.finance') }}</label>
+          <Select v-model="filters.finance" :options="financeOptions" @change="changeFilters" />
+        </div>
+        <div class="min-w-0 flex-[1_1_13rem]">
+          <label class="sr-only" for="ops-error-search">{{ t('admin.ops.records.search') }}</label>
+          <input id="ops-error-search" v-model="searchDraft" class="input" :placeholder="t('admin.ops.records.search')" maxlength="512" />
         </div>
       </div>
-      <div v-if="showMore" class="grid grid-cols-1 gap-3 rounded-xl bg-gray-50 p-3 dark:bg-dark-900 sm:grid-cols-2 xl:grid-cols-4" data-testid="error-more-filters">
-        <div><label class="input-label" for="ops-error-model">{{ t('usage.model') }}</label><input id="ops-error-model" :value="filters.model" class="input" @change="setText('model', $event)" /></div>
-        <div><label class="input-label">{{ t('admin.ops.errorLog.type') }}</label><Select v-model="filters.phase" :options="phaseOptions" @change="changeFilters" /></div>
-        <div><label class="input-label">{{ t('usage.errors.category') }}</label><Select v-model="filters.category" :options="categoryOptions" @change="changeFilters" /></div>
-        <div><label class="input-label">{{ t('admin.ops.errorLog.status') }}</label><Select :model-value="filters.status_codes_other === 'true' ? 'other' : filters.status_codes" :options="statusOptions" @update:model-value="setStatus" /></div>
-        <div><label class="input-label">{{ t('admin.ops.records.owner') }}</label><Select v-model="filters.error_owner" :options="ownerOptions" @change="changeFilters" /></div>
-        <div><label class="input-label">{{ t('admin.ops.records.view') }}</label><Select v-model="filters.view" :options="viewOptions" @change="changeFilters" /></div>
+      <div v-if="showMore" class="flex flex-wrap items-end gap-2 rounded-xl bg-gray-50 p-2 dark:bg-dark-900" data-testid="error-more-filters">
+        <div class="min-w-0 flex-[1_1_9rem]"><label class="input-label" for="ops-error-model">{{ t('usage.model') }}</label><input id="ops-error-model" :value="filters.model" class="input" @change="setText('model', $event)" /></div>
+        <div class="min-w-0 flex-[1_1_9rem]"><label class="input-label">{{ t('admin.ops.errorLog.type') }}</label><Select v-model="filters.phase" :options="phaseOptions" @change="changeFilters" /></div>
+        <div class="min-w-0 flex-[1_1_9rem]"><label class="input-label">{{ t('usage.errors.category') }}</label><Select v-model="filters.category" :options="categoryOptions" @change="changeFilters" /></div>
+        <div class="min-w-0 flex-[1_1_9rem]"><label class="input-label">{{ t('admin.ops.errorLog.status') }}</label><Select :model-value="filters.status_codes_other === 'true' ? 'other' : filters.status_codes" :options="statusOptions" @update:model-value="setStatus" /></div>
+        <div class="min-w-0 flex-[1_1_9rem]"><label class="input-label">{{ t('admin.ops.records.owner') }}</label><Select v-model="filters.error_owner" :options="ownerOptions" @change="changeFilters" /></div>
+        <div class="min-w-0 flex-[1_1_9rem]"><label class="input-label">{{ t('admin.ops.records.view') }}</label><Select v-model="filters.view" :options="viewOptions" @change="changeFilters" /></div>
       </div>
       <div v-if="chips.length" class="flex flex-wrap gap-1.5 text-xs" data-testid="error-active-filters"><span class="py-1 text-gray-400">{{ t('admin.ops.records.activeFilters') }}</span><button v-for="chip in chips" :key="chip.key" type="button" class="rounded-full bg-primary-50 px-2 py-1 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300" :title="t('admin.ops.records.clear')" @click="clearChip(chip.key)">{{ chip.label }} ×</button></div>
-      <div class="flex flex-wrap justify-between gap-1 text-xs text-gray-500 dark:text-gray-400" aria-live="polite">
+      <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400" aria-live="polite">
         <span>{{ filters.display === 'grouped' ? t('admin.ops.records.groups', { groups: total, count: totalRecords }) : t('admin.ops.records.rawCount', { count: totalRecords }) }}</span>
         <span v-if="updatedAt">{{ t('admin.ops.records.updated') }} {{ formatDateTime(updatedAt) }}</span>
+        <span v-if="windowRange">{{ t('admin.ops.records.knownWindow', { start: formatDateTime(windowRange.start_time), end: formatDateTime(windowRange.end_time) }) }}</span>
+        <span id="ops-error-group-sync">{{ t('admin.ops.records.groupSync') }}</span>
+        <span class="min-w-0">{{ t('admin.ops.records.countHint') }}</span>
       </div>
-      <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.ops.records.countHint') }}</p>
-      <div v-if="windowRange" class="text-xs text-gray-400">{{ t('admin.ops.records.knownWindow', { start: formatDateTime(windowRange.start_time), end: formatDateTime(windowRange.end_time) }) }}</div>
+      <p v-if="groupOptionsFailed" role="alert" class="text-xs text-rose-700 dark:text-rose-300">
+        {{ t('admin.ops.records.groupLoadFailed') }}
+        <button type="button" class="underline" @click="emit('retry-groups')">{{ t('admin.ops.records.retry') }}</button>
+      </p>
     </div>
     <div v-if="error" role="alert" class="m-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-900/20 dark:text-rose-300"><div v-if="updatedAt">{{ t('admin.ops.records.refreshFailed', { time: formatDateTime(updatedAt) }) }}</div>{{ error }} <button type="button" class="ml-2 underline" @click="refresh">{{ t('admin.ops.records.retry') }}</button></div>
     <div v-if="loading" role="status" class="px-4 pt-2 text-xs text-gray-500">{{ t('admin.ops.records.loading') }}</div>

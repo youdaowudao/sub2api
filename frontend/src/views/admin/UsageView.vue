@@ -1,9 +1,9 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
+    <div class="space-y-4">
       <template v-if="activeTab !== 'running'">
-        <div class="card p-4">
-          <div class="flex flex-wrap items-center gap-4">
+        <div class="card p-3 sm:p-4">
+          <div class="flex flex-wrap items-center gap-2">
             <button v-for="minutes in recentMinutes" :key="minutes" type="button" :class="['btn', recentMode === minutes ? 'btn-primary' : 'btn-secondary']" :aria-pressed="recentMode === minutes" @click="selectRecent(minutes)">{{ minutes === 60 ? t('admin.dashboard.lastHour') : t('admin.usage.recentRange.' + minutes) }}</button>
             <button type="button" class="btn btn-secondary" @click="selectToday">{{ t('dates.today') }}</button>
             <span v-if="preciseWindow" class="text-xs text-gray-500">{{ displayAdminWindow(preciseWindow.start_time, preciseWindow.end_time) }}</span>
@@ -16,18 +16,16 @@
                 @change="onDateRangeChange"
               />
             </div>
-            <div v-if="recentMode === null" class="ml-auto flex items-center gap-2">
+            <div v-if="recentMode === null" class="flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
               <div class="w-28">
                 <Select v-model="granularity" :options="granularityOptions" @change="changeChartGranularity" />
               </div>
             </div>
+            <button type="button" class="btn btn-secondary" :aria-expanded="overviewVisible" :disabled="focusMode" @click="toggleOverview">{{ t(overviewVisible ? 'admin.usage.collapseOverview' : 'admin.usage.expandOverview') }}</button>
+            <button type="button" class="btn btn-secondary" :aria-pressed="focusMode" @click="toggleFocus">{{ t(focusMode ? 'admin.usage.exitFocus' : 'admin.usage.focusMode') }}</button>
           </div>
         </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <button type="button" class="btn btn-secondary" :aria-expanded="overviewVisible" :disabled="focusMode" @click="toggleOverview">{{ t(overviewVisible ? 'admin.usage.collapseOverview' : 'admin.usage.expandOverview') }}</button>
-        <button type="button" class="btn btn-secondary" :aria-pressed="focusMode" @click="toggleFocus">{{ t(focusMode ? 'admin.usage.exitFocus' : 'admin.usage.focusMode') }}</button>
-      </div>
       <div v-show="overviewVisible" class="space-y-6">
       <UsageStatsCards stable :stats="usageStats" :cache-hit-rate="cacheHitRateTotal" />
       <p class="h-5 overflow-auto text-xs text-gray-500">{{ cacheHitRateTotal.window ? t(preciseWindow ? 'usage.cacheRateWindow' : 'usage.cacheRateDateWindow', { range: cacheHitRateTotal.window }) : '' }}</p>
@@ -105,7 +103,8 @@
         <template v-else>
         <UsageFilters :default-group-id="initialDefaultGroup" v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :disable-cleanup="!!preciseWindow || invalidRange" :model-options="modelNameOptions" :model-ranking-available="modelRankingAvailable" :account-candidates="accountCandidates" :candidate-window="accountCandidateWindow" :candidate-previous="!!filters.account_id" @clear-preserve-time="clearFiltersKeepTime" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
-            <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
+            <label v-if="activeTab === 'errors'" class="flex min-h-[42px] items-center gap-2 whitespace-nowrap text-sm text-gray-600 dark:text-gray-300"><input type="checkbox" :checked="errorDisplay === 'grouped'" @change="toggleErrorDisplay" />{{ t('admin.ops.records.merge') }}</label>
+            <div v-if="activeTab !== 'ranking'" class="md:relative" ref="columnDropdownRef">
               <button
                 data-testid="usage-column-settings"
                 @click="showColumnDropdown = !showColumnDropdown"
@@ -139,6 +138,7 @@
                 </button>
               </div>
             </div>
+            <span v-if="activeTab === 'errors'" class="ml-auto text-xs text-gray-500 dark:text-gray-400">{{ errorDisplay === 'grouped' ? t('admin.ops.records.groups', { groups: errorTotal, count: errorTotalRecords }) : t('admin.ops.records.rawCount', { count: errorTotalRecords }) }}</span>
           </template>
         </UsageFilters>
 
@@ -162,10 +162,6 @@
           <Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" />
         </div>
         <div v-if="errorsMounted" v-show="activeTab === 'errors'" class="rounded-b-2xl">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs text-gray-500 dark:border-dark-700">
-            <label class="flex items-center gap-2"><input type="checkbox" :checked="errorDisplay === 'grouped'" @change="toggleErrorDisplay" />{{ t('admin.ops.records.merge') }}</label>
-            <span>{{ errorDisplay === 'grouped' ? t('admin.ops.records.groups', { groups: errorTotal, count: errorTotalRecords }) : t('admin.ops.records.rawCount', { count: errorTotalRecords }) }}</span>
-          </div>
           <div v-if="errorListError" role="alert" class="m-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-900/20 dark:text-rose-300">
             {{ errorListError }}
             <button type="button" class="ml-2 underline" @click="loadErrorRequests">{{ t('admin.ops.records.retry') }}</button>
