@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 )
 
@@ -100,6 +101,20 @@ func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregat
 		aggLookback:    aggLookback,
 		aggUsageDays:   aggUsageDays,
 	}
+}
+
+// GetPricingAnomalyDays reads the dashboard-only two-day missing-price projection.
+// Other usage repositories and the original statistics/cache remain unchanged.
+func (s *DashboardService) GetPricingAnomalyDays(ctx context.Context, asOf time.Time) (*usagestats.PricingAnomalyDays, error) {
+	type pricingAnomalyDaysReader interface {
+		GetPricingAnomalyDays(context.Context, time.Time, time.Time, time.Time) (*usagestats.PricingAnomalyDays, error)
+	}
+	repo, ok := s.usageRepo.(pricingAnomalyDaysReader)
+	if !ok {
+		return nil, errors.New("pricing anomaly statistics unavailable")
+	}
+	todayStart := timezone.StartOfDay(asOf)
+	return repo.GetPricingAnomalyDays(ctx, todayStart.AddDate(0, 0, -1), todayStart, asOf)
 }
 
 func (s *DashboardService) GetDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error) {

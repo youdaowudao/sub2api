@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -32,11 +33,27 @@ type dashboardPreciseRepo struct {
 	modelSource                                                      string
 	statsCalls                                                       int
 	dashboardStats                                                   *usagestats.DashboardStats
+	pricingAnomalyCalls                                              int
+	pricingAnomalyErr                                                error
+	pricingAnomalyStart, pricingAnomalyToday, pricingAnomalyEnd      time.Time
 }
 
 func (r *dashboardPreciseRepo) GetDashboardStats(_ context.Context) (*usagestats.DashboardStats, error) {
 	r.statsCalls++
 	return r.dashboardStats, nil
+}
+
+func (r *dashboardPreciseRepo) GetPricingAnomalyDays(_ context.Context, yesterday, today, asOf time.Time) (*usagestats.PricingAnomalyDays, error) {
+	r.pricingAnomalyCalls++
+	r.pricingAnomalyStart, r.pricingAnomalyToday, r.pricingAnomalyEnd = yesterday, today, asOf
+	if r.pricingAnomalyErr != nil {
+		return nil, r.pricingAnomalyErr
+	}
+	return &usagestats.PricingAnomalyDays{
+		AsOf: asOf.Format(time.RFC3339Nano), Timezone: today.Location().String(),
+		Today:     usagestats.PricingAnomalyDay{Date: today.Format("2006-01-02"), Items: []usagestats.PricingAnomalyItem{{PricingModel: "today-model", Count: 2}}},
+		Yesterday: usagestats.PricingAnomalyDay{Date: yesterday.Format("2006-01-02"), Items: []usagestats.PricingAnomalyItem{{PricingModel: "yesterday-model", Count: 5}}},
+	}, nil
 }
 
 func (r *dashboardPreciseRepo) GetDashboardStatsWithRange(ctx context.Context, _, _ time.Time) (*usagestats.DashboardStats, error) {
@@ -553,4 +570,96 @@ func TestDashboardCacheScopeColdRefreshAndIsolation(t *testing.T) {
 	require.Equal(t, 500, w.Code)
 	require.Contains(t, w.Body.String(), "failed to get group statistics")
 	require.NotContains(t, w.Body.String(), "fixture private SQL failure")
+}
+
+func TestDashboardSnapshotPricingAnomaliesOptInAndCache(t *testing.T) {
+	for _, tc := range []struct {
+		name, query string
+		wantCalls   int
+	}{
+		{"precise", "start_time=2026-11-27T00:37:00Z&end_time=2026-11-27T01:37:00Z", 2},
+		{"date", "start_date=2026-11-26&end_date=2026-11-27", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router, repo := newPreciseDashboardRouter(t)
+			repo.dashboardStats = &usagestats.DashboardStats{Rpm: 9}
+			base := "/snapshot?include_trend=false&include_model_stats=false&include_group_stats=false&include_users_trend=false&timezone=UTC&" + tc.query
+			old := preciseDashboardPayload(t, preciseDashboardRequest(router, base))
+			require.NotContains(t, old, "pricing_anomalies")
+			ignored := preciseDashboardPayload(t, preciseDashboardRequest(router, base+"&include_stats=false&include_pricing_anomalies=true"))
+			require.NotContains(t, ignored, "pricing_anomalies")
+			require.Zero(t, repo.pricingAnomalyCalls)
+			for i := 0; i < 2; i++ {
+				got := preciseDashboardPayload(t, preciseDashboardRequest(router, base+"&include_stats=true&include_pricing_anomalies=true"))
+				wireData, err := json.Marshal(got["pricing_anomalies"])
+				require.NoError(t, err)
+				var data usagestats.PricingAnomalyDays
+				require.NoError(t, json.Unmarshal(wireData, &data))
+				require.Equal(t, repo.pricingAnomalyToday.Format("2006-01-02"), data.Today.Date)
+				require.Equal(t, repo.pricingAnomalyStart.Format("2006-01-02"), data.Yesterday.Date)
+				require.Len(t, data.Today.Items, 1)
+				require.Len(t, data.Yesterday.Items, 1)
+				require.Equal(t, int64(2), data.Today.Items[0].Count)
+				require.Equal(t, int64(5), data.Yesterday.Items[0].Count)
+			}
+			require.Equal(t, tc.wantCalls, repo.pricingAnomalyCalls)
+			require.Equal(t, repo.pricingAnomalyToday.AddDate(0, 0, -1), repo.pricingAnomalyStart)
+			require.Equal(t, timezone.StartOfDay(repo.pricingAnomalyEnd), repo.pricingAnomalyToday)
+			legacy := preciseDashboardPayload(t, preciseDashboardRequest(router, "/stats"))
+			require.NotContains(t, legacy, "pricing_anomalies")
+			require.Equal(t, tc.wantCalls, repo.pricingAnomalyCalls)
+		})
+	}
+}
+
+func TestDashboardSnapshotPricingAnomalyFailureIsOptional(t *testing.T) {
+	router, repo := newPreciseDashboardRouter(t)
+	repo.dashboardStats = &usagestats.DashboardStats{Rpm: 9}
+	repo.pricingAnomalyErr = errors.New("fixture read failure")
+	got := preciseDashboardPayload(t, preciseDashboardRequest(router, "/snapshot?include_stats=true&include_pricing_anomalies=true&include_trend=false&include_model_stats=false&include_group_stats=false&start_time=2026-11-27T00:37:00Z&end_time=2026-11-27T01:37:00Z"))
+	stats, ok := got["stats"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(9), stats["rpm"])
+	require.NotContains(t, got, "pricing_anomalies")
+	require.Equal(t, 1, repo.pricingAnomalyCalls)
+}
+
+func TestDashboardSnapshotPricingAnomaliesRefreshCrossDayCopy(t *testing.T) {
+	_, repo := newPreciseDashboardRouter(t)
+	h := NewDashboardHandler(service.NewDashboardService(repo, nil, nil, nil), nil)
+	today := timezone.StartOfDay(time.Now())
+	oldDay := today.AddDate(0, 0, -1)
+	original := &dashboardSnapshotV2Response{Stats: &dashboardSnapshotV2Stats{DashboardStats: usagestats.DashboardStats{Rpm: 9}}, Groups: []usagestats.GroupStat{{GroupID: 8}}}
+	h.fillPricingAnomalies(context.Background(), original, oldDay.Add(time.Hour))
+	require.Equal(t, 1, repo.pricingAnomalyCalls)
+	entry := dashboardSnapshotV2Cache.Set("fixture-pricing", original)
+	// A cached entry can be the original cache hit, a singleflight result, or
+	// the request-local copy made by the nocache group branch.
+	for _, input := range []snapshotCacheEntry{entry, {Payload: func() *dashboardSnapshotV2Response {
+		copy := *original
+		copy.Groups = []usagestats.GroupStat{{GroupID: 99}}
+		return &copy
+	}(), ETag: "group-etag", ExpiresAt: entry.ExpiresAt}} {
+		replacement := h.refreshCrossDayPricingAnomalies(context.Background(), input, today.Add(time.Second))
+		got, ok := replacement.Payload.(*dashboardSnapshotV2Response)
+		require.True(t, ok)
+		inputResp, ok := input.Payload.(*dashboardSnapshotV2Response)
+		require.True(t, ok)
+		require.NotSame(t, inputResp, got)
+		require.Equal(t, today.Format("2006-01-02"), got.PricingAnomalies.Today.Date)
+		require.Equal(t, inputResp.Groups, got.Groups)
+		require.Same(t, original.Stats, got.Stats)
+		require.Equal(t, input.ExpiresAt, replacement.ExpiresAt)
+		require.Equal(t, buildETagFromAny(got), replacement.ETag)
+		require.NotEqual(t, input.ETag, replacement.ETag)
+	}
+	require.Equal(t, 3, repo.pricingAnomalyCalls)
+	cached, ok := dashboardSnapshotV2Cache.Get("fixture-pricing")
+	require.True(t, ok)
+	require.Same(t, original, cached.Payload)
+	require.Equal(t, entry.ExpiresAt, cached.ExpiresAt)
+	require.Equal(t, oldDay.Format("2006-01-02"), original.PricingAnomalies.Today.Date)
+	same := h.refreshCrossDayPricingAnomalies(context.Background(), cached, oldDay.Add(2*time.Hour))
+	require.Same(t, original, same.Payload)
+	require.Equal(t, 3, repo.pricingAnomalyCalls)
 }

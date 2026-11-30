@@ -105,6 +105,66 @@ func (r *usageLogRepository) GetUserStats(ctx context.Context, userID int64, sta
 	return stats, nil
 }
 
+// pricingAnomalyDaysQuery uses a partial index on the non-NULL missing-price
+// rows and returns only day/model/group aggregates, not individual usage rows.
+const pricingAnomalyDaysQuery = `
+ WITH anomalies AS (
+   SELECT CASE WHEN created_at >= $2 THEN 'today' ELSE 'yesterday' END AS day,
+          pricing_missing_model, group_id, COUNT(*) AS call_count, MAX(created_at) AS last_seen
+   FROM usage_logs
+   WHERE pricing_missing_model IS NOT NULL AND created_at >= $1 AND created_at < $3
+   GROUP BY 1, 2, 3
+ )
+ SELECT a.day, a.pricing_missing_model, a.group_id, COALESCE(g.name, ''), a.call_count, a.last_seen
+ FROM anomalies a
+ LEFT JOIN groups g ON g.id = a.group_id
+ ORDER BY a.day, a.call_count DESC, a.pricing_missing_model ASC, a.group_id ASC NULLS FIRST
+`
+
+func (r *usageLogRepository) GetPricingAnomalyDays(ctx context.Context, yesterdayStart, todayStart, asOf time.Time) (result *usagestats.PricingAnomalyDays, err error) {
+	result = &usagestats.PricingAnomalyDays{
+		AsOf:      asOf.In(todayStart.Location()).Format(time.RFC3339Nano),
+		Timezone:  todayStart.Location().String(),
+		Today:     usagestats.PricingAnomalyDay{Date: todayStart.Format("2006-01-02"), Items: make([]usagestats.PricingAnomalyItem, 0)},
+		Yesterday: usagestats.PricingAnomalyDay{Date: yesterdayStart.Format("2006-01-02"), Items: make([]usagestats.PricingAnomalyItem, 0)},
+	}
+	rows, err := r.sql.QueryContext(ctx, pricingAnomalyDaysQuery, yesterdayStart, todayStart, asOf)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+			result = nil
+		}
+	}()
+	for rows.Next() {
+		var day string
+		var groupID sql.NullInt64
+		var lastSeen time.Time
+		var item usagestats.PricingAnomalyItem
+		if err := rows.Scan(&day, &item.PricingModel, &groupID, &item.GroupName, &item.Count, &lastSeen); err != nil {
+			return nil, err
+		}
+		if groupID.Valid {
+			item.GroupID = &groupID.Int64
+		}
+		item.LastSeen = lastSeen.In(todayStart.Location()).Format(time.RFC3339Nano)
+		switch day {
+		case "today":
+			result.Today.Items = append(result.Today.Items, item)
+		case "yesterday":
+			result.Yesterday.Items = append(result.Yesterday.Items, item)
+		default:
+			return nil, errors.New("unexpected pricing anomaly day")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // DashboardStats 仪表盘统计
 type DashboardStats = usagestats.DashboardStats
 

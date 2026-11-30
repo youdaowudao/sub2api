@@ -1243,7 +1243,7 @@ func (s *GatewayService) calculateImageCost(
 			})
 			if err != nil {
 				logger.LegacyPrintf("service.gateway", "Calculate image channel cost failed: %v", err)
-				return &CostBreakdown{ActualCost: 0}
+				return &CostBreakdown{ActualCost: 0, PricingMissingModel: missingPricingModel(err, billingModel)}
 			}
 			return cost
 		case !forcePerImage:
@@ -1264,7 +1264,7 @@ func (s *GatewayService) calculateImageCost(
 			})
 			if err != nil {
 				logger.LegacyPrintf("service.gateway", "Calculate image token cost failed: %v", err)
-				return &CostBreakdown{ActualCost: 0}
+				return &CostBreakdown{ActualCost: 0, PricingMissingModel: missingPricingModel(err, billingModel)}
 			}
 			return cost
 		}
@@ -1323,9 +1323,19 @@ func (s *GatewayService) calculateTokenCost(
 	})
 	if err != nil {
 		logger.LegacyPrintf("service.gateway", "Calculate cost failed: %v", err)
-		return &CostBreakdown{ActualCost: 0}
+		return &CostBreakdown{ActualCost: 0, PricingMissingModel: missingPricingModel(err, billingModel)}
 	}
 	return cost
+}
+
+// missingPricingModel preserves only the existing missing-price error classification.
+// Do not infer missing pricing from a zero charge or a general billing error.
+func missingPricingModel(err error, model string) *string {
+	if !isUsagePricingUnavailableError(err) {
+		return nil
+	}
+	name := strings.TrimSpace(model)
+	return &name
 }
 
 // buildRecordUsageLog 构建使用日志并设置计费模式。
@@ -1407,6 +1417,7 @@ func (s *GatewayService) buildRecordUsageLog(
 		usageLog.RateMultiplier = imageMultiplier
 	}
 	if cost != nil {
+		usageLog.PricingMissingModel = cost.PricingMissingModel
 		usageLog.InputCost = cost.InputCost
 		usageLog.OutputCost = cost.OutputCost
 		usageLog.ImageOutputCost = cost.ImageOutputCost

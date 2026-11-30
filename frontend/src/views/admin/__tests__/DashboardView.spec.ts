@@ -49,7 +49,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string, params?: Record<string, string>) => key === 'admin.dashboard.connectionUsageUsers' ? params?.count : key === 'admin.dashboard.connectionUsageAsOf' ? params?.time : key
+      t: (key: string, params?: Record<string, string>) => key === 'admin.dashboard.connectionUsageUsers' ? params?.count : key === 'admin.dashboard.connectionUsageAsOf' ? params?.time : key.endsWith('pricingAnomalies.dayCount') ? `${params?.day} ${params?.count}` : key.endsWith('pricingAnomalies.dayTitle') ? `${params?.day} ${params?.date} ${params?.count}` : key
     })
   }
 })
@@ -117,6 +117,25 @@ const mountDashboard = () => mount(DashboardView, {
     TokenUsageTrend: true,
     Line: true
   } }
+})
+
+const pricingAnomalyFixture = (todayCount = 3, yesterdayCount = 9) => ({
+  as_of: '2026-11-27T10:37:25+09:00',
+  timezone: 'Asia/Tokyo',
+  today: {
+    date: '2026-11-27',
+    items: todayCount === 0 ? [] : [{
+      pricing_model: 'today-missing', group_id: 1, group_name: 'group-one',
+      count: todayCount, last_seen: '2026-11-27T10:20:00+09:00'
+    }]
+  },
+  yesterday: {
+    date: '2026-11-26',
+    items: yesterdayCount === 0 ? [] : [{
+      pricing_model: 'yesterday-missing', group_id: null, group_name: '',
+      count: yesterdayCount, last_seen: '2026-11-26T23:59:59+09:00'
+    }]
+  }
 })
 
 const rankingItem = (id: number, username: string): UserSpendingRankingItem => ({
@@ -190,6 +209,7 @@ describe('admin DashboardView', () => {
         match_usage_filters: 1,
         granularity: 'minute',
         include_stats: true,
+        include_pricing_anomalies: true,
         include_trend: true,
         include_model_stats: true,
         include_group_stats: true,
@@ -521,7 +541,7 @@ describe('admin DashboardView', () => {
       expect(getSnapshotV2).toHaveBeenCalledTimes(2)
       expect(getSnapshotV2.mock.lastCall?.[0]).toStrictEqual({
         start_time: '2026-11-27T00:39:00.000Z', end_time: '2026-11-27T01:39:00.000Z',
-        match_usage_filters: 1, granularity: 'minute', include_stats: true, include_trend: true,
+        match_usage_filters: 1, granularity: 'minute', include_stats: true, include_pricing_anomalies: true, include_trend: true,
         include_model_stats: true, include_group_stats: true, include_users_trend: false
       })
       expect(getUserSpendingRanking.mock.calls.slice(2)).toEqual([
@@ -567,6 +587,100 @@ describe('admin DashboardView', () => {
       expect(showError).toHaveBeenCalledWith('admin.dashboard.failedToLoad')
       expect(wrapper.find('[data-testid="dashboard-overview"]').exists()).toBe(false)
       expect(wrapper.findComponent({ name: 'TokenUsageTrend' }).exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('shows independent day summaries in a collapsed pricing anomaly card without extra requests', async () => {
+    getSnapshotV2.mockResolvedValue({ stats: createDashboardStats(), pricing_anomalies: pricingAnomalyFixture() })
+    const wrapper = mountDashboard()
+    try {
+      await flushPromises()
+      const card = wrapper.get('[data-testid="pricing-anomalies"]')
+      const toggle = card.get('[data-testid="pricing-anomaly-toggle"]')
+      const overview = wrapper.get('[data-testid="dashboard-overview"]')
+      expect(overview.element.nextElementSibling).toBe(card.element)
+      expect(card.element.nextElementSibling?.textContent).toContain('admin.dashboard.lastHour')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      expect(card.find('[data-testid="pricing-anomaly-details"]').exists()).toBe(false)
+      expect(card.get('[data-testid="pricing-anomaly-today-count"]').text()).toContain('3')
+      expect(card.get('[data-testid="pricing-anomaly-yesterday-count"]').text()).toContain('9')
+      expect(card.text()).toContain('admin.dashboard.pricingAnomalies.scopeShort')
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      const today = card.get('[data-testid="pricing-anomaly-today"]')
+      const yesterday = card.get('[data-testid="pricing-anomaly-yesterday"]')
+      expect(today.text()).toContain('2026-11-27')
+      expect(today.text()).toContain('today-missing')
+      expect(today.text()).toContain('10:20:00')
+      expect(today.text()).not.toContain('yesterday-missing')
+      expect(yesterday.text()).toContain('2026-11-26')
+      expect(yesterday.text()).toContain('yesterday-missing')
+      expect(yesterday.text()).toContain('23:59:59')
+      expect(yesterday.text()).not.toContain('today-missing')
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+      await toggle.trigger('click')
+      expect(card.find('[data-testid="pricing-anomaly-details"]').exists()).toBe(false)
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps zero and unavailable anomaly states distinct and preserves expansion on refresh', async () => {
+    getSnapshotV2.mockResolvedValue({ stats: createDashboardStats(), pricing_anomalies: pricingAnomalyFixture(0, 0) })
+    const wrapper = mountDashboard()
+    try {
+      await flushPromises()
+      const card = wrapper.get('[data-testid="pricing-anomalies"]')
+      const toggle = card.get('[data-testid="pricing-anomaly-toggle"]')
+      expect(card.get('[data-testid="pricing-anomaly-today-count"]').text()).toContain('0')
+      expect(card.get('[data-testid="pricing-anomaly-yesterday-count"]').text()).toContain('0')
+      await toggle.trigger('click')
+      expect(card.findAll('[data-testid="pricing-anomaly-empty"]')).toHaveLength(2)
+      getSnapshotV2.mockResolvedValue({ stats: createDashboardStats() })
+      await button(wrapper, 'common.refresh').trigger('click')
+      await flushPromises()
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      expect(card.find('[data-testid="pricing-anomaly-unavailable"]').exists()).toBe(true)
+      expect(card.find('[data-testid="pricing-anomaly-today-count"]').exists()).toBe(false)
+      expect(card.find('[data-testid="pricing-anomaly-yesterday-count"]').exists()).toBe(false)
+      getSnapshotV2.mockResolvedValue({ stats: createDashboardStats(), pricing_anomalies: pricingAnomalyFixture(5, 0) })
+      await button(wrapper, 'common.refresh').trigger('click')
+      await flushPromises()
+      expect(card.get('[data-testid="pricing-anomaly-today-count"]').text()).toContain('5')
+      expect(card.get('[data-testid="pricing-anomaly-yesterday"]').find('[data-testid="pricing-anomaly-empty"]').exists()).toBe(true)
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+    } finally { wrapper.unmount() }
+  })
+
+  it('accepts the latest complete anomaly refresh even if a chart-only request supersedes it', async () => {
+    getSnapshotV2.mockResolvedValue({ stats: createDashboardStats(), pricing_anomalies: pricingAnomalyFixture() })
+    const wrapper = mountDashboard()
+    try {
+      await flushPromises()
+      const currentCount = () => wrapper.get('[data-testid="pricing-anomaly-today-count"]').text()
+      const delayed = deferred()
+      getSnapshotV2.mockReturnValueOnce(delayed.promise)
+      await button(wrapper, 'common.refresh').trigger('click')
+      await button(wrapper, 'admin.usage.recentRange.30').trigger('click')
+      await flushPromises()
+      expect(getSnapshotV2.mock.lastCall?.[0]).not.toHaveProperty('include_pricing_anomalies')
+      expect(currentCount()).toContain('3')
+      delayed.resolve({ stats: createDashboardStats(), pricing_anomalies: pricingAnomalyFixture(7, 10) })
+      await flushPromises()
+      expect(currentCount()).toContain('7')
+
+      const obsolete = deferred()
+      getSnapshotV2.mockReturnValueOnce(obsolete.promise)
+      await button(wrapper, 'common.refresh').trigger('click')
+      // Changing the chart range enables the refresh control via the original chart sequence.
+      await button(wrapper, 'admin.usage.recentRange.180').trigger('click')
+      await flushPromises()
+      getSnapshotV2.mockResolvedValue({ stats: createDashboardStats(), pricing_anomalies: pricingAnomalyFixture(8, 11) })
+      await button(wrapper, 'common.refresh').trigger('click')
+      await flushPromises()
+      expect(currentCount()).toContain('8')
+      obsolete.resolve({ stats: createDashboardStats(), pricing_anomalies: pricingAnomalyFixture(1, 1) })
+      await flushPromises()
+      expect(currentCount()).toContain('8')
     } finally { wrapper.unmount() }
   })
 

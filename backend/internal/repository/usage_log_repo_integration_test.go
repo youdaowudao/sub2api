@@ -97,6 +97,7 @@ func TestUsageLogRepositoryCreate_BatchPathConcurrent(t *testing.T) {
 	account := mustCreateAccount(t, client, &service.Account{Name: "acc-usage-batch-" + uuid.NewString()})
 
 	const total = 16
+	missingModel, missingName := "missing-model", ""
 	results := make([]bool, total)
 	errs := make([]error, total)
 	logs := make([]*service.UsageLog, total)
@@ -117,6 +118,11 @@ func TestUsageLogRepositoryCreate_BatchPathConcurrent(t *testing.T) {
 			ActualCost:   0.5,
 			CreatedAt:    time.Now().UTC(),
 		}
+		if i%3 == 0 {
+			logs[i].PricingMissingModel = &missingModel
+		} else if i%3 == 1 {
+			logs[i].PricingMissingModel = &missingName
+		}
 		go func() {
 			defer wg.Done()
 			results[i], errs[i] = repo.Create(ctx, logs[i])
@@ -128,6 +134,9 @@ func TestUsageLogRepositoryCreate_BatchPathConcurrent(t *testing.T) {
 		require.NoError(t, errs[i])
 		require.True(t, results[i])
 		require.NotZero(t, logs[i].ID)
+		got, err := repo.GetByID(ctx, logs[i].ID)
+		require.NoError(t, err)
+		require.Equal(t, logs[i].PricingMissingModel, got.PricingMissingModel)
 	}
 
 	var count int
@@ -252,18 +261,20 @@ func TestUsageLogRepositoryCreateBestEffort_BatchPathDuplicateRequestID(t *testi
 	apiKey := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "sk-usage-best-effort-dup-" + uuid.NewString(), Name: "k"})
 	account := mustCreateAccount(t, client, &service.Account{Name: "acc-usage-best-effort-dup-" + uuid.NewString()})
 	requestID := uuid.NewString()
+	missingModel := "missing-model"
 
 	log1 := &service.UsageLog{
-		UserID:       user.ID,
-		APIKeyID:     apiKey.ID,
-		AccountID:    account.ID,
-		RequestID:    requestID,
-		Model:        "claude-3",
-		InputTokens:  10,
-		OutputTokens: 20,
-		TotalCost:    0.5,
-		ActualCost:   0.5,
-		CreatedAt:    time.Now().UTC(),
+		UserID:              user.ID,
+		APIKeyID:            apiKey.ID,
+		AccountID:           account.ID,
+		RequestID:           requestID,
+		Model:               "claude-3",
+		PricingMissingModel: &missingModel,
+		InputTokens:         10,
+		OutputTokens:        20,
+		TotalCost:           0.5,
+		ActualCost:          0.5,
+		CreatedAt:           time.Now().UTC(),
 	}
 	log2 := &service.UsageLog{
 		UserID:       user.ID,
@@ -286,6 +297,9 @@ func TestUsageLogRepositoryCreateBestEffort_BatchPathDuplicateRequestID(t *testi
 		err := integrationDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM usage_logs WHERE request_id = $1 AND api_key_id = $2", requestID, apiKey.ID).Scan(&count)
 		return err == nil && count == 1
 	}, 3*time.Second, 20*time.Millisecond)
+	var stored string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT pricing_missing_model FROM usage_logs WHERE request_id=$1 AND api_key_id=$2", requestID, apiKey.ID).Scan(&stored))
+	require.Equal(t, missingModel, stored)
 }
 
 func TestUsageLogRepositoryCreateBestEffort_QueueFullBlocksUntilCtxDeadline(t *testing.T) {
