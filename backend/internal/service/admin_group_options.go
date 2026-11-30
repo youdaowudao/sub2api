@@ -42,6 +42,7 @@ type GroupOptionsQuery struct {
 	Platform, Status, Search                           string
 	IsExclusive                                        *bool
 	All, IncludeInactive, WithAccountCount, SimpleMode bool
+	StandardOnly                                       bool // Internal deletion-preview filter; normal callers leave it false.
 }
 
 type AdminGroupOptionsService interface {

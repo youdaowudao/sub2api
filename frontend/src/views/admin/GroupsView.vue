@@ -3727,16 +3727,15 @@
       </template>
     </BaseDialog>
 
-    <!-- Delete Confirmation Dialog -->
-    <ConfirmDialog
-      :show="showDeleteDialog"
-      :title="t('admin.groups.deleteGroup')"
-      :message="deleteConfirmMessage"
-      :confirm-text="t('common.delete')"
-      :cancel-text="t('common.cancel')"
-      :danger="true"
-      @confirm="confirmDelete"
-      @cancel="showDeleteDialog = false"
+    <!-- Delete / migrate group -->
+    <GroupDeletionDialog
+      v-if="deletingGroup"
+      :key="deletingGroup.id"
+      :group="deletingGroup"
+      :simple-mode="authStore.isSimpleMode"
+      @close="deletingGroup = null"
+      @refresh="handleGroupDeletionFinished"
+      @deleted="handleGroupDeletionFinished"
     />
 
     <ConfirmDialog
@@ -4251,6 +4250,7 @@ import Toggle from "@/components/common/Toggle.vue";
 import HelpTooltip from "@/components/common/HelpTooltip.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import GroupDeletionDialog from "@/components/admin/group/GroupDeletionDialog.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import Select from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
@@ -4841,7 +4841,6 @@ let abortController: AbortController | null = null;
 
 const showCreateModal = ref(false);
 const showEditModal = ref(false);
-const showDeleteDialog = ref(false);
 const pendingLiveForm = ref<"create" | "edit" | null>(null);
 const showUnsupportedLiveConfirm = computed(
   () => pendingLiveForm.value !== null,
@@ -5742,19 +5741,6 @@ const resetDisabledBatchImagePricing = (
     form.image_count_billing = false;
   }
 };
-
-// 根据分组类型返回不同的删除确认消息
-const deleteConfirmMessage = computed(() => {
-  if (!deletingGroup.value) {
-    return "";
-  }
-  if (deletingGroup.value.subscription_type === "subscription") {
-    return t("admin.groups.deleteConfirmSubscription", {
-      name: deletingGroup.value.name,
-    });
-  }
-  return t("admin.groups.deleteConfirm", { name: deletingGroup.value.name });
-});
 
 const loadLiveCapability = async () => {
   if (liveCapability.value) return liveCapability.value;
@@ -6882,25 +6868,12 @@ const previewCompositeRoute = async () => {
 
 const handleDelete = (group: AdminGroup) => {
   deletingGroup.value = group;
-  showDeleteDialog.value = true;
 };
 
-const confirmDelete = async () => {
-  if (!deletingGroup.value) return;
-
-  try {
-    await adminAPI.groups.delete(deletingGroup.value.id);
-    markFormCandidatesStale();
-    appStore.showSuccess(t("admin.groups.groupDeleted"));
-    showDeleteDialog.value = false;
-    deletingGroup.value = null;
-    loadGroups();
-  } catch (error: any) {
-    appStore.showError(
-      error.response?.data?.detail || t("admin.groups.failedToDelete"),
-    );
-    console.error("Error deleting group:", error);
-  }
+const handleGroupDeletionFinished = () => {
+  deletingGroup.value = null;
+  markFormCandidatesStale();
+  void loadGroups();
 };
 
 // 监听 subscription_type 变化，订阅模式时 is_exclusive 默认为 true；标准模式清空高峰配置

@@ -1877,6 +1877,14 @@ func (stubGroupRepo) DeleteCascadeIfEmpty(ctx context.Context, id int64) ([]int6
 	return nil, errors.New("not implemented")
 }
 
+func (stubGroupRepo) GetDeletionImpact(context.Context, int64) (*service.GroupDeletionImpact, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (stubGroupRepo) DeleteCascadeWithOptions(context.Context, int64, service.GroupDeleteOptions, bool) (*service.GroupDeletionResult, error) {
+	return nil, errors.New("not implemented")
+}
+
 func (stubGroupRepo) List(ctx context.Context, params pagination.PaginationParams) ([]service.Group, *pagination.PaginationResult, error) {
 	return nil, nil, errors.New("not implemented")
 }
