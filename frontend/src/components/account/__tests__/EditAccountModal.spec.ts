@@ -1816,6 +1816,47 @@ describe('EditAccountModal', () => {
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-images"]').element.checked).toBe(false)
     wrapper.unmount()
   })
+  it('opts ordinary accounts into speech without compressing a two-capability selection to defaults', async()=>{
+    authIsSimpleMode.value=false
+    const account=buildAccount()
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
+    const wrapper=mountModal(account)
+    await wrapper.get('[data-testid="openai-endpoint-capability-embeddings"]').setValue(false)
+    await wrapper.get('[data-testid="openai-endpoint-capability-audio_speech"]').setValue(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const saved=updateAccountMock.mock.calls[0][1].credentials
+    expect(saved.openai_capabilities).toEqual(['chat_completions','audio_speech'])
+    expect(saved).not.toHaveProperty('openai_videos')
+    wrapper.unmount()
+    const reopened=mountModal({...account,credentials:saved})
+    expect(reopened.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]').element.checked).toBe(true)
+    await reopened.get('[data-testid="openai-endpoint-capability-embeddings"]').setValue(true)
+    await reopened.get('[data-testid="openai-endpoint-capability-audio_speech"]').setValue(false)
+    await reopened.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    // Omitting the field preserves a previously configured capability; an
+    // explicit null is needed when intentionally restoring ordinary defaults.
+    expect(updateAccountMock.mock.calls[1][1].credentials.openai_capabilities).toBeNull()
+    reopened.unmount()
+  })
+  it('protects ordinary speech settings in simple mode without activating other audio endpoints',async()=>{
+    authIsSimpleMode.value=true
+    const account=buildAccount()
+    account.credentials.openai_capabilities=['audio_speech','embeddings']
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
+    const wrapper=mountModal(account)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]').element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]').element.disabled).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0][1].credentials).not.toHaveProperty('openai_capabilities')
+    wrapper.unmount()
+  })
+
   it('keeps the protected mixed capabilities and specifications out of a simple-mode update', async()=>{
     authIsSimpleMode.value=true
     const account=buildAccount()

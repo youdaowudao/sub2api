@@ -2171,6 +2171,7 @@ func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
 	reqStream bool,
 	streamStarted *bool,
 	reqLog *zap.Logger,
+	releaseContext ...context.Context,
 ) (func(), bool) {
 	ctx := c.Request.Context()
 	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, userID, userConcurrency, reqStream, streamStarted)
@@ -2178,6 +2179,11 @@ func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
 		reqLog.Warn("openai.user_slot_acquire_failed", zap.Error(err))
 		h.handleConcurrencyError(c, err, "user", *streamStarted)
 		return nil, false
+	}
+	// Speech limits the upstream generation time, not delivery of the already
+	// buffered audio. Keep its user slot through delivery or client cancellation.
+	if len(releaseContext) > 0 {
+		ctx = releaseContext[0]
 	}
 	return wrapReleaseOnDone(ctx, userReleaseFunc), true
 }

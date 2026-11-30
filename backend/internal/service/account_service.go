@@ -181,8 +181,9 @@ type AccountBulkUpdate struct {
 }
 
 // AccountCapabilityUpdate carries the preloaded identity and raw credential
-// members for one additive capability update. A missing Expected key differs
-// from an explicitly stored JSON null.
+// members for one additive update or a legacy overwrite expectation. Next
+// is used only for additions. A missing Expected key differs from an
+// explicitly stored JSON null.
 type AccountCapabilityUpdate struct {
 	ID       int64
 	Expected map[string]any

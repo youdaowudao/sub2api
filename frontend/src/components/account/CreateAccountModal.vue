@@ -3654,13 +3654,14 @@
                 class="rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
                 :data-testid="`openai-endpoint-capability-${option.value}`"
                 :checked="option.value === 'videos' ? openAIVideoEnabled : (!authStore.isSimpleMode || !openAIVideoEnabled) && openAIEndpointCapabilities.includes(option.value)"
-                :disabled="option.value === 'videos' ? !openAIVideoEnabled && !apiKeyBaseUrl.trim() : authStore.isSimpleMode && openAIVideoEnabled"
+                :disabled="option.value === 'videos' ? !openAIVideoEnabled && !apiKeyBaseUrl.trim() : option.value === 'audio_speech' ? !openAIEndpointCapabilities.includes('audio_speech') && !apiKeyBaseUrl.trim() : authStore.isSimpleMode && openAIVideoEnabled"
                 @change="toggleOpenAIEndpointCapability(option.value, $event)"
               />
               <span class="text-gray-700 dark:text-gray-200">{{ option.label }}</span>
             </label>
           </div>
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
+          <p v-if="!authStore.isSimpleMode" class="input-hint">{{ t('admin.accounts.openai.capabilityAudioSpeechHint') }}</p>
         </div>
         <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings"
           :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="apiKeyBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :quote-groups="videoQuoteGroups" :quote-groups-complete="videoQuoteGroupsComplete" />
@@ -4897,6 +4898,7 @@ const openAIEndpointCapabilityOptions = computed<{ value: OpenAIEndpointCapabili
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
   { value: 'seedance', label: 'Seedance (Ark)' },
+  ...(!authStore.isSimpleMode ? [{ value: 'audio_speech' as const, label: t('admin.accounts.openai.capabilityAudioSpeech') }] : []),
   { value: 'videos', label: t('admin.accounts.openai.capabilityVideos') },
   ...(!authStore.isSimpleMode && openAIVideoEnabled.value ? [{ value: 'images' as const, label: t('admin.accounts.openai.capabilityImages') }] : [])
 ])

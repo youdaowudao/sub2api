@@ -97,6 +97,7 @@ func validMediaMultiEndpointValue(value string) bool {
 		string(OpenAIEndpointCapabilityChatCompletions),
 		string(OpenAIEndpointCapabilityEmbeddings),
 		string(OpenAIEndpointCapabilityImages),
+		string(OpenAIEndpointCapabilityAudioSpeech),
 		string(OpenAIEndpointCapabilitySeedance):
 		return true
 	default:
@@ -150,6 +151,40 @@ func hasMediaMultiEndpointMarker(credentials map[string]any) bool {
 	account := &Account{Credentials: credentials}
 	configured, _ := account.openAIEndpointCapabilitySet()
 	return configured[openAIMediaMultiEndpointMarker]
+}
+
+// hasOpenAIAudioSpeechConfig reads the explicitly stored capability, not the
+// legacy nil/empty default. It also guards edits that would overwrite it.
+func hasOpenAIAudioSpeechConfig(credentials map[string]any) bool {
+	account := &Account{Credentials: credentials}
+	configured, _ := account.openAIEndpointCapabilitySet()
+	return configured[string(OpenAIEndpointCapabilityAudioSpeech)]
+}
+
+func normalizeOpenAIAudioSpeechCredentials(a *Account) error {
+	if !hasOpenAIAudioSpeechConfig(a.Credentials) {
+		return nil
+	}
+	// A historical video-only object may contain ineffective old endpoint
+	// flags. No marker means no speech eligibility; do not activate or
+	// invalidate such legacy settings on an unrelated save.
+	if a.HasOpenAIVideoRelaySettings() && !hasMediaMultiEndpointMarker(a.Credentials) {
+		return nil
+	}
+	if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsShadow() {
+		return invalidMediaMultiEndpoint()
+	}
+	if a.IsOpenAIMediaMultiEndpoint() {
+		// The existing marker normalizer validates the same base URL.
+		return nil
+	}
+	if strings.TrimSpace(a.GetCredential("base_url")) == "" {
+		return invalidMediaMultiEndpoint()
+	}
+	if _, err := urlvalidator.ValidateURLFormat(a.GetCredential("base_url"), true); err != nil {
+		return invalidMediaMultiEndpoint()
+	}
+	return nil
 }
 
 func invalidMediaMultiEndpoint() error {
@@ -527,6 +562,9 @@ func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error
 func NormalizeOpenAIVideoRelayCredentials(platform, accountType string, credentials map[string]any) error {
 	account := &Account{Platform: platform, Type: accountType, Credentials: credentials}
 	if err := normalizeMediaMultiEndpointCredentials(account); err != nil {
+		return err
+	}
+	if err := normalizeOpenAIAudioSpeechCredentials(account); err != nil {
 		return err
 	}
 	configured, _ := account.openAIEndpointCapabilitySet()

@@ -17,10 +17,10 @@ const settings = { site_name: 'Video validation', registration_enabled: false, b
 const time = '2026-11-29T00:00:00Z'
 const rule = (price, unit = 'per_item') => ({ resolution: '1440p', min_seconds: 5, max_seconds: 15, unit, price, has_reference_video: false })
 const priceCard = { platform: 'openai', models: ['video-public','video-public-alt'], billing_mode: 'video', per_request_price: null, intervals: [], video_rules: [rule(0.7)], input_price: null, output_price: null, cache_read_price: null, cache_write_price: null, image_input_price: null, image_output_price: null, time_pricing: null }
-let group = { id: 11, name: 'Video group', description: 'Fixture', platform: 'openai', status: 'active', subscription_type: 'standard', rate_multiplier: 1, video_rate_independent: false, video_rate_multiplier: 1, sort_order: 1, is_exclusive: false, account_count: 1, model_pricing: [priceCard,{...priceCard,models:['public-image'],billing_mode:'per_request',video_rules:[],per_request_price:0.3}], long_context_pricing_enabled: false, supported_model_scopes: [], model_allowlist: { enabled: false, models: [] }, created_at: time, updated_at: time }
+let group = { id: 11, name: 'Video group', description: 'Fixture', platform: 'openai', status: 'active', subscription_type: 'standard', rate_multiplier: 1, video_rate_independent: false, video_rate_multiplier: 1, sort_order: 1, is_exclusive: false, account_count: 1, model_pricing: [priceCard,{...priceCard,models:['public-image','public-speech'],billing_mode:'per_request',video_rules:[],per_request_price:0.3}], long_context_pricing_enabled: false, supported_model_scopes: [], model_allowlist: { enabled: false, models: [] }, created_at: time, updated_at: time }
 function quote() { return { id: group.id, name:group.name, platform:group.platform, rate_multiplier:group.rate_multiplier, video_rate_independent:group.video_rate_independent, video_rate_multiplier:group.video_rate_multiplier, model_pricing:group.model_pricing, channel:null } }
 let account = { id: 21, name: 'Video provider account', platform: 'openai', type: 'apikey', status: 'active', schedulable: true, priority: 1, concurrency: 1, current_concurrency: 0, rate_multiplier: 1, credentials_status: { has_api_key: true }, group_ids: [11], extra: {}, proxy_id: null, created_at: time, updated_at: time,
-  credentials: { base_url:'https://provider.example.invalid', openai_capabilities:['videos','chat_completions','images'], model_mapping:{'video-public':'provider-video','video-public-alt':'provider-video-alt','public-image':'provider-image','public-chat':'provider-chat'}, openai_videos:{resolutions:['1440p'],min_seconds:5,max_seconds:10,default_seconds:5,allowed_seconds:[5,10],cost_rules:[rule(0.60)],model_overrides:{'provider-video':{cost_rules:[rule(0.60)],models_by_seconds:{'10':'provider-video-10'},expected_minutes:2,longest_observed_minutes:5,timing_note:'Fixture sample'}}} } }
+  credentials: { base_url:'https://provider.example.invalid', openai_capabilities:['videos','chat_completions','images'], model_mapping:{'video-public':'provider-video','video-public-alt':'provider-video-alt','public-image':'provider-image','public-chat':'provider-chat','public-speech':'provider-speech'}, openai_videos:{resolutions:['1440p'],min_seconds:5,max_seconds:10,default_seconds:5,allowed_seconds:[5,10],cost_rules:[rule(0.60)],model_overrides:{'provider-video':{cost_rules:[rule(0.60)],models_by_seconds:{'10':'provider-video-10'},expected_minutes:2,longest_observed_minutes:5,timing_note:'Fixture sample'}}} } }
 function accountDetail() {return {...account, groups:[group], video_pricing_comparison:[quote()]}}
 const warning = {account_id:21,account_name:account.name,group_id:11,group_name:group.name,model:'video-public',resolution:'1440p',min_seconds:5,max_seconds:5,selling_amount:0.7,cost_amount:0.6,selling_unit:'per_item',cost_unit:'per_item',has_reference_video:false,reason:'below_threshold'}
 const task = {task_id:'video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',user_id:2,user_email:'buyer@example.invalid',user_name:'Buyer',group_id:11,group_name:group.name,account_id:21,account_name:account.name,account_deleted:false,model:'video-public',upstream_model:'provider-video',seconds:5,resolution:'1440p',hold_amount:0.7,status:'completed',billing_state:'charged',upstream_task_id:'fixture-task',failure_reason:'',risk:false,created_at:time,settled_at:time}
@@ -495,36 +495,56 @@ try {
   const addEmbedding='[data-testid="bulk-edit-openai-endpoint-capability-embeddings"]'
   assert(await evaluate(`!document.querySelector(${JSON.stringify(addEmbedding)}).checked&&!document.querySelector('[data-testid="bulk-edit-openai-endpoint-capability-videos"]')`),'append starts with no requested additions and cannot toggle videos')
   await pointerClick(addEmbedding)
+  const addSpeech='[data-testid="bulk-edit-openai-endpoint-capability-audio_speech"]'
+  assert(await evaluate(`document.querySelector(${JSON.stringify(addSpeech)})?.checked===false`),'speech is never selected implicitly')
+  await pointerClick(addSpeech)
   await pointerClick('button[form="bulk-edit-account-form"][type="submit"]')
   await until(()=>changes.some(x=>x.kind==='bulkCapabilities'),'capability append did not reach original bulk endpoint')
-  assert(JSON.stringify(changes.find(x=>x.kind==='bulkCapabilities').input.add_openai_capabilities)===JSON.stringify(['embeddings']),'append selected endpoints only')
+  assert(JSON.stringify(changes.find(x=>x.kind==='bulkCapabilities').input.add_openai_capabilities)===JSON.stringify(['embeddings','audio_speech']),'append selected endpoints only')
   await until(()=>evaluate('!document.querySelector("#bulk-edit-account-form")'),'bulk edit should close on success')
   await pointerClick('[data-testid="account-edit"]')
-  await until(()=>evaluate(`document.querySelector(${JSON.stringify(endpoint('embeddings'))})?.checked`),'appended embedding capability did not reopen')
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(endpoint('embeddings'))})?.checked&&document.querySelector(${JSON.stringify(endpoint('audio_speech'))})?.checked`),'appended embeddings and speech did not reopen')
 
   // Standard creation uses the real dialog, one existing quote request and
   // the existing account create endpoint, not a second model-list control.
   await navigate('/admin/accounts','[data-testid="account-create"]')
   const initialQuoteReads=quoteReads
-  await pointerClick('[data-testid="account-create"]')
-  await until(()=>evaluate('!!document.querySelector("#create-account-form")'),'create account form unavailable')
-  await evaluate(`(()=>{const button=[...document.querySelectorAll('#create-account-form [data-tour="account-form-platform"] button')].find(b=>b.textContent.trim()==='OpenAI');if(!button)throw new Error('OpenAI platform unavailable');button.click()})()`)
-  await until(()=>evaluate(`!!document.querySelector('#create-account-form [data-tour="account-form-type"]')`),'OpenAI account type selector missing')
-  await evaluate(`(()=>{const button=[...document.querySelectorAll('#create-account-form [data-tour="account-form-type"] button')].find(b=>b.querySelector('span')?.textContent.trim()==='API Key');if(!button)throw new Error('API Key type unavailable');button.click()})()`)
-  await setInput('#create-account-form input[type="text"]','Mixed create fixture')
-  await setInput('#create-account-form input[type="password"]','fixture-mixed-key')
+  async function openCreateFixture(name, key) {
+    await pointerClick('[data-testid="account-create"]')
+    await until(()=>evaluate('!!document.querySelector("#create-account-form")'),'create account form unavailable')
+    await evaluate(`(()=>{const button=[...document.querySelectorAll('#create-account-form [data-tour="account-form-platform"] button')].find(b=>b.textContent.trim()==='OpenAI');if(!button)throw new Error('OpenAI platform unavailable');button.click()})()`)
+    await until(()=>evaluate(`!!document.querySelector('#create-account-form [data-tour="account-form-type"]')`),'OpenAI account type selector missing')
+    await evaluate(`(()=>{const button=[...document.querySelectorAll('#create-account-form [data-tour="account-form-type"] button')].find(b=>b.querySelector('span')?.textContent.trim()==='API Key');if(!button)throw new Error('API Key type unavailable');button.click()})()`)
+    await setInput('#create-account-form input[type="text"]',name)
+    await setInput('#create-account-form input[type="password"]',key)
+  }
+  await openCreateFixture('Mixed create fixture','fixture-mixed-key')
   // Clear the ordinary whitelist using its existing affordance; no new model classification is needed.
   await evaluate(`(()=>{const button=[...document.querySelectorAll('#create-account-form button')].find(b=>b.textContent.trim()==='Clear all models');if(!button)throw new Error('existing clear models action unavailable');button.click()})()`)
   await pointerClick(endpoint('videos'))
   await pointerClick(endpoint('images'))
+  await pointerClick(endpoint('audio_speech'))
   await pointerClick('[data-tour="account-form-groups"] input[type="checkbox"]')
   await until(()=>evaluate(`!!document.querySelector('[data-testid="video-relay-select-model"][value="video-public"]')`),'creation quote did not derive public video base from associated price')
-  assert(await evaluate(`!document.querySelector('[data-testid="video-relay-select-model"][value="public-image"]')`),'ordinary per-request card appeared as a video row')
+  assert(await evaluate(`!document.querySelector('[data-testid="video-relay-select-model"][value="public-image"]')&&!document.querySelector('[data-testid="video-relay-select-model"][value="public-speech"]')`),'ordinary per-request speech/image cards appeared as video rows')
   await checkBulkLayout('[data-testid="video-settings-specification"]')
   await pointerClick('button[form="create-account-form"][type="submit"]')
   await until(()=>changes.some(x=>x.kind==='createdAccount'),'create save did not reach original endpoint')
-  assert(JSON.stringify(changes.find(x=>x.kind==='createdAccount').input.credentials.openai_capabilities)===JSON.stringify(['chat_completions','embeddings','images','videos','media_multi_endpoint']),'create mixed capability payload')
+  assert(JSON.stringify(changes.find(x=>x.kind==='createdAccount').input.credentials.openai_capabilities)===JSON.stringify(['chat_completions','embeddings','audio_speech','images','videos','media_multi_endpoint']),'create mixed capability payload')
   assert(quoteReads===initialQuoteReads+1,'creation must reuse the single lazy quote request')
+  await until(()=>evaluate('!document.querySelector("#create-account-form")'),'mixed create form did not close')
+  await openCreateFixture('Ordinary speech fixture','fixture-ordinary-speech-key')
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(endpoint('audio_speech'))}).checked&&document.querySelector(${JSON.stringify(endpoint('chat_completions'))}).checked&&document.querySelector(${JSON.stringify(endpoint('embeddings'))}).checked`),'ordinary defaults changed before speech opt-in')
+  await pointerClick(endpoint('audio_speech'))
+  await evaluate(`(()=>{const button=[...document.querySelectorAll('#create-account-form button')].find(b=>b.textContent.trim()==='Clear all models');if(!button)throw new Error('existing clear models action unavailable');button.click()})()`)
+  await pointerClick('[data-tour="account-form-groups"] input[type="checkbox"]')
+  assert(await evaluate(`!document.querySelector('[data-testid="video-settings-specification"]')`),'ordinary speech must not create video settings')
+  await pointerClick('button[form="create-account-form"][type="submit"]')
+  await until(()=>changes.filter(x=>x.kind==='createdAccount').length===2,'ordinary speech save did not reach original create endpoint')
+  const ordinarySpeechCredentials=changes.filter(x=>x.kind==='createdAccount').at(-1).input.credentials
+  assert(JSON.stringify(ordinarySpeechCredentials.openai_capabilities)===JSON.stringify(['chat_completions','embeddings','audio_speech'])&&!Object.hasOwn(ordinarySpeechCredentials,'openai_videos'),'speech opt-in lost default ordinary capabilities or created a video root')
+  assert(quoteReads===initialQuoteReads+1,'ordinary speech must not fetch a second quote snapshot')
+  console.log('PASS speech administration: explicit opt-in, mixed and ordinary creation, existing bulk append/readback, shared concurrency settings and original non-video pricing rows')
   console.log('PASS mixed capabilities: old ineffective entries not activated, explicit edit/reopen, selected target append, original create, video-only quote rows and 1440/320/256 layouts')
   await navigate('/admin/groups','[data-testid="group-edit"]')
   await click('[data-testid="group-edit"]')
@@ -863,6 +883,7 @@ try {
   await until(()=>evaluate(`JSON.parse(localStorage.getItem('auth_user')||'null')?.username==='Fixture simple admin'`),'simple admin auth state did not refresh')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(endpoint('videos'))})?.disabled===true`),'simple mixed capability control must be disabled')
+  assert(await evaluate(`document.querySelector(${JSON.stringify(endpoint('audio_speech'))})?.disabled===true&&document.querySelector(${JSON.stringify(endpoint('audio_speech'))})?.checked===true`),'simple mixed speech configuration must remain protected')
   assert(await evaluate(`!document.querySelector('[data-testid="video-settings-specification"]')`),'simple mixed account must not edit projected specifications')
   const beforeSimpleSave=changes.filter(x=>x.kind==='account').length
   await pointerClick('button[form="edit-account-form"][type="submit"]')

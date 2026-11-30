@@ -56,10 +56,20 @@ func RegisterGatewayRoutes(
 		"/v1/systemone":                   true,
 		"/v1/alpha/search":                true,
 		"/v1/embeddings":                  true,
+		"/v1/audio/speech":                true,
 		"/backend-api/codex/alpha/search": true,
+	}
+	speechTextBodyLimit := func(c *gin.Context) {
+		handler.MarkOpenAISpeechStart(c)
+		c.Request = c.Request.WithContext(pkghttputil.WithDecodedRequestBodyLimit(c.Request.Context(), cfg.Gateway.TextMaxBodySize))
+		textBodyLimit(c)
 	}
 	groupBodyLimit := func(c *gin.Context) {
 		if textBodyRoutes[c.FullPath()] {
+			if c.FullPath() == handler.EndpointAudioSpeech {
+				speechTextBodyLimit(c)
+				return
+			}
 			textBodyLimit(c)
 			return
 		}
@@ -310,6 +320,7 @@ func RegisterGatewayRoutes(
 			}
 			h.OpenAIGateway.Embeddings(c)
 		})
+		gateway.POST("/audio/speech", h.OpenAIGateway.Speech)
 		gateway.POST("/images/generations", imagesHandler)
 		gateway.POST("/images/edits", imagesHandler)
 		gateway.POST("/images/generations/async", h.AsyncImage.Submit)
@@ -480,6 +491,7 @@ func RegisterGatewayRoutes(
 		}
 		h.OpenAIGateway.Embeddings(c)
 	})
+	rootRoute(http.MethodPost, "/audio/speech", speechTextBodyLimit, h.OpenAIGateway.Speech)
 	rootRoute(http.MethodPost, "/images/generations", bodyLimit, imagesHandler)
 	rootRoute(http.MethodPost, "/images/edits", bodyLimit, imagesHandler)
 	rootRoute(http.MethodPost, "/images/generations/async", bodyLimit, h.AsyncImage.Submit)
@@ -617,6 +629,15 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 	}
 	return func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
+		// Speech uses a real OpenAI group only; composite resolution must not
+		// rewrite the request or select an account on another platform.
+		if handler.IsOpenAISpeechPath(c.FullPath()) && ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform != service.PlatformOpenAI {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": gin.H{
+				"type": "not_found_error", "message": "Speech requires an OpenAI group（语音合成仅支持 OpenAI 分组）",
+			}})
+			return
+		}
 		if !ok || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
 			c.Next()
 			return

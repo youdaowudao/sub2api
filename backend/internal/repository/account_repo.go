@@ -3302,8 +3302,11 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 
 	capabilityUpdateSource := ""
 	_, overwriteCapabilities := updates.Credentials["openai_capabilities"]
+	if overwriteCapabilities && len(updates.CapabilityUpdates) == 0 {
+		return 0, service.ErrBulkOpenAICapabilitiesChanged
+	}
 	if len(updates.CapabilityUpdates) > 0 {
-		if len(updates.Credentials) > 0 {
+		if len(updates.Credentials) > 0 && !overwriteCapabilities {
 			return 0, service.ErrBulkOpenAICapabilitiesChanged
 		}
 		payload, err := json.Marshal(updates.CapabilityUpdates)
@@ -3311,7 +3314,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			return 0, err
 		}
 		capabilityUpdateSource = " FROM jsonb_array_elements($" + itoa(idx) + "::jsonb) AS cap_update(entry)"
-		setClauses = append(setClauses, "credentials = jsonb_set(COALESCE(credentials, '{}'::jsonb), '{openai_capabilities}', cap_update.entry -> 'Next')")
+		if !overwriteCapabilities {
+			setClauses = append(setClauses, "credentials = jsonb_set(COALESCE(credentials, '{}'::jsonb), '{openai_capabilities}', cap_update.entry -> 'Next')")
+		}
 		args = append(args, payload)
 		idx++
 	}
@@ -3465,9 +3470,11 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	if capabilityUpdateSource != "" {
 		whereClause += " AND id = (cap_update.entry ->> 'ID')::bigint" +
 			" AND platform = 'openai' AND type = 'apikey' AND parent_account_id IS NULL" +
-			" AND (credentials -> 'openai_capabilities') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'openai_capabilities')" +
-			" AND (credentials -> 'openai_videos') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'openai_videos')" +
-			" AND (credentials -> 'base_url') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'base_url')"
+			" AND (credentials -> 'openai_capabilities') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'openai_capabilities')"
+		if !overwriteCapabilities {
+			whereClause += " AND (credentials -> 'openai_videos') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'openai_videos')" +
+				" AND (credentials -> 'base_url') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'base_url')"
+		}
 	}
 	query := "UPDATE accounts SET " + joinClauses(setClauses, ", ") + capabilityUpdateSource + whereClause
 

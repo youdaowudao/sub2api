@@ -263,6 +263,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(wrapper.find('[data-testid="openai-video-requirements"]').exists()).toBe(false)
     await video.setValue(true)
     expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="openai-endpoint-capability-audio_speech"]').exists()).toBe(false)
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.disabled).toBe(true)
     expect(wrapper.get('[data-testid="openai-video-requirements"] li:nth-child(4)').exists()).toBe(true)
     await wrapper.get('[data-testid="openai-video-max-seconds"]').setValue(45)
@@ -278,6 +279,26 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(credentials?.openai_videos).toEqual({
       resolutions: ['480p', '720p'], min_seconds: 5, max_seconds: 45, default_seconds: 5,
     })
+    wrapper.unmount()
+  })
+
+  it('explicitly adds speech while keeping ordinary default chat and embeddings', async () => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('speech fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('speech-fixture-key')
+    const audio=wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]')
+    expect(audio.element.checked).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-embeddings"]').element.checked).toBe(true)
+    await audio.setValue(true)
+    expect(wrapper.find('[data-testid="video-settings-specification"]').exists()).toBe(false)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0][0].credentials.openai_capabilities).toEqual(['chat_completions','embeddings','audio_speech'])
+    expect(createAccountMock.mock.calls[0][0].credentials).not.toHaveProperty('openai_videos')
     wrapper.unmount()
   })
 

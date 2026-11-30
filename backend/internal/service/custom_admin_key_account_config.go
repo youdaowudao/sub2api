@@ -141,6 +141,13 @@ func applyScopedAccountConfig(a *Account, credentials map[string]any, fields map
 		if err != nil {
 			return nil, err
 		}
+		// Do not turn an ordinary speech-enabled account into a legacy
+		// dedicated video account. Other allowed mapping edits and the
+		// original no-op disable for ordinary non-video accounts stay valid.
+		if !a.HasOpenAIVideoRelaySettings() && hasOpenAIAudioSpeechConfig(a.Credentials) &&
+			(p.Defaults != nil || p.Enabled != nil && *p.Enabled) {
+			return nil, errScopedConfigStored
+		}
 		if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || strings.TrimSpace(a.GetCredential("base_url")) == "" {
 			return nil, errScopedConfigInvalid
 		}

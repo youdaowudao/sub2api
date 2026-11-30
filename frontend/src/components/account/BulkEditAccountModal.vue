@@ -1165,6 +1165,7 @@
               <span class="text-gray-700 dark:text-gray-200">{{ option.label }}</span>
             </label>
           </div>
+          <p v-if="appendCapabilitiesMode" class="input-hint">{{ t('admin.accounts.openai.capabilityAudioSpeechHint') }}</p>
         </div>
       </div>
 
@@ -1905,7 +1906,10 @@ const openAIEndpointCapabilityOptions = computed<
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
   { value: 'seedance', label: 'Seedance (Ark)' },
-  ...(appendCapabilitiesMode.value ? [{ value: 'images' as const, label: t('admin.accounts.openai.capabilityImages') }] : [])
+  ...(appendCapabilitiesMode.value ? [
+    { value: 'images' as const, label: t('admin.accounts.openai.capabilityImages') },
+    { value: 'audio_speech' as const, label: t('admin.accounts.openai.capabilityAudioSpeech') }
+  ] : [])
 ])
 watch(appendCapabilitiesMode, append => {
   openAIEndpointCapabilities.value = append ? [] : ['chat_completions', 'embeddings']
@@ -2475,6 +2479,8 @@ const submitBulkUpdate = async (baseUpdates: Record<string, unknown>) => {
       appStore.showError(t('admin.accounts.bulkEdit.rateSyncConflict', {
         count: error.metadata?.count ?? 1
       }))
+    } else if (error.reason === 'OPENAI_BULK_CAPABILITIES_CHANGED') {
+      appStore.showError(t('admin.accounts.openai.capabilitiesChanged'))
     } else if (error.reason === 'OPENAI_MEDIA_CAPABILITIES_INVALID') {
       appStore.showError(t('admin.accounts.openai.mediaCapabilitiesInvalid'))
     } else if (error.reason === 'OPENAI_LONG_CONTEXT_PARENT_REQUIRED') {

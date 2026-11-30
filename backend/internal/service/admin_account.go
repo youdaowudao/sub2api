@@ -503,8 +503,8 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
 	if input.OrdinaryVideoForm && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple &&
-		(HasVideoRelayAdminExtensions(input.Credentials) || hasMediaMultiEndpointMarker(input.Credentials)) {
-		return nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "advanced video settings require standard mode")
+		(HasVideoRelayAdminExtensions(input.Credentials) || hasMediaMultiEndpointMarker(input.Credentials) || hasOpenAIAudioSpeechConfig(input.Credentials)) {
+		return nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "Advanced video settings and speech capability require standard mode. Existing settings have not changed.")
 	}
 	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
 	if err != nil {
@@ -698,11 +698,13 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		// 全对象 PUT 编辑时不会再带回 token，避免覆盖时清空已有凭证。
 		previous := account.Credentials
 		previousMixed := hasMediaMultiEndpointMarker(previous)
+		previousSpeech := hasOpenAIAudioSpeechConfig(previous)
 		if input.OrdinaryVideoForm && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 			_, capabilitiesProvided := input.Credentials[openAIEndpointCapabilitiesCredentialKey]
 			_, videoProvided := input.Credentials[OpenAIVideoRelayCredentialsKey]
-			if hasMediaMultiEndpointMarker(input.Credentials) || (previousMixed && (capabilitiesProvided || videoProvided)) {
-				return nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "Mixed endpoint settings require standard mode. Existing settings have not changed.")
+			if hasMediaMultiEndpointMarker(input.Credentials) || (previousMixed && (capabilitiesProvided || videoProvided)) ||
+				hasOpenAIAudioSpeechConfig(input.Credentials) || (previousSpeech && (capabilitiesProvided || videoProvided)) {
+				return nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "Mixed endpoint settings and speech capability require standard mode. Existing settings have not changed.")
 			}
 			if HasVideoRelayAdminExtensions(input.Credentials) {
 				return nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "advanced video settings require standard mode")
@@ -710,7 +712,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			PreserveVideoRelayExtensions(input.Credentials, previous)
 		}
 		account.Credentials = MergePreservingSensitiveCreds(previous, input.Credentials)
-		if previousMixed {
+		if previousMixed || previousSpeech {
 			if _, provided := input.Credentials[openAIEndpointCapabilitiesCredentialKey]; !provided {
 				account.Credentials[openAIEndpointCapabilitiesCredentialKey] = previous[openAIEndpointCapabilitiesCredentialKey]
 			}
@@ -731,6 +733,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		account.Credentials = SanitizeStoredCredentials(account.Platform, account.Credentials)
 	}
 	if err := normalizeMediaMultiEndpointCredentials(account); err != nil {
+		return nil, err
+	}
+	if err := normalizeOpenAIAudioSpeechCredentials(account); err != nil {
 		return nil, err
 	}
 	// Preserve unchanged historical extensions on unrelated edits and when
@@ -1265,6 +1270,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	capabilityUpdates, err := buildAddOpenAICapabilityUpdates(input, targetsByID)
 	if err != nil {
 		return nil, err
+	}
+	if openAISettings.endpointCapabilities {
+		capabilityUpdates = buildOverwriteOpenAICapabilityExpectations(input.AccountIDs, targetsByID)
 	}
 	// Prepare bulk updates for columns and JSONB fields.
 	repoUpdates := AccountBulkUpdate{

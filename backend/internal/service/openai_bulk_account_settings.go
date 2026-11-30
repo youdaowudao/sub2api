@@ -184,6 +184,10 @@ func validateBulkOpenAISettingsTargets(
 			return 0, invalidBulkOpenAITarget(accountID, "video-configured accounts require the additive endpoint capability operation or individual editing")
 		}
 
+		if settings.endpointCapabilities && hasOpenAIAudioSpeechConfig(account.Credentials) {
+			return 0, invalidBulkOpenAITarget(accountID, "speech-enabled accounts cannot be replaced in bulk; none of the selected accounts were modified. Use the additive endpoint capability operation or individual editing")
+		}
+
 		if settings.forcedResponsesMode && !settings.capabilitiesIncludeChat &&
 			!settings.endpointCapabilities &&
 			!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions) {
@@ -248,12 +252,33 @@ func validateAddOpenAICapabilities(input *BulkUpdateAccountsInput) error {
 	}
 	for _, value := range input.AddOpenAICapabilities {
 		switch OpenAIEndpointCapability(value) {
-		case OpenAIEndpointCapabilityChatCompletions, OpenAIEndpointCapabilityEmbeddings, OpenAIEndpointCapabilityImages, OpenAIEndpointCapabilitySeedance:
+		case OpenAIEndpointCapabilityChatCompletions, OpenAIEndpointCapabilityEmbeddings, OpenAIEndpointCapabilityImages, OpenAIEndpointCapabilitySeedance, OpenAIEndpointCapabilityAudioSpeech:
 		default:
 			return invalidMediaMultiEndpoint()
 		}
 	}
 	return nil
+}
+
+// A legacy overwrite uses the same prefetched rows as the additive update.
+// Capture only the raw capability key. Missing and JSON null are distinct
+// database values; the repository checks each expectation in the UPDATE.
+func buildOverwriteOpenAICapabilityExpectations(ids []int64, accounts map[int64]*Account) []AccountCapabilityUpdate {
+	updates := make([]AccountCapabilityUpdate, 0, len(ids))
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		a := accounts[id] // validated by validateBulkOpenAISettingsTargets
+		expected := make(map[string]any, 1)
+		if value, exists := a.Credentials[openAIEndpointCapabilitiesCredentialKey]; exists {
+			expected[openAIEndpointCapabilitiesCredentialKey] = value
+		}
+		updates = append(updates, AccountCapabilityUpdate{ID: id, Expected: expected})
+	}
+	return updates
 }
 
 func buildAddOpenAICapabilityUpdates(input *BulkUpdateAccountsInput, accounts map[int64]*Account) ([]AccountCapabilityUpdate, error) {
@@ -263,31 +288,59 @@ func buildAddOpenAICapabilityUpdates(input *BulkUpdateAccountsInput, accounts ma
 	updates := make([]AccountCapabilityUpdate, 0, len(input.AccountIDs))
 	for _, id := range input.AccountIDs {
 		a := accounts[id]
-		if a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsShadow() || !a.HasOpenAIVideoRelaySettings() {
+		if a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsShadow() {
 			return nil, invalidMediaMultiEndpoint()
 		}
-		_, valid := a.OpenAIVideoRelaySettings()
-		if !valid || (hasMediaMultiEndpointMarker(a.Credentials) && !a.IsOpenAIMediaMultiEndpoint()) {
-			return nil, invalidMediaMultiEndpoint()
-		}
-		values := []string{openAIMediaMultiEndpointMarker}
-		if a.IsOpenAIMediaMultiEndpoint() {
-			current, _ := mediaMultiEndpointArray(a.Credentials[openAIEndpointCapabilitiesCredentialKey])
-			values = slices.Clone(current)
-		} else if a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
-			// Old independent endpoint flags were historically ineffective.
-			// Preserve only the old effective video switch before adding others.
-			values = append(values, string(OpenAIEndpointCapabilityVideos))
+		values := []string{}
+		if a.HasOpenAIVideoRelaySettings() {
+			_, valid := a.OpenAIVideoRelaySettings()
+			if !valid || (hasMediaMultiEndpointMarker(a.Credentials) && !a.IsOpenAIMediaMultiEndpoint()) {
+				return nil, invalidMediaMultiEndpoint()
+			}
+			values = []string{openAIMediaMultiEndpointMarker}
+			if a.IsOpenAIMediaMultiEndpoint() {
+				current, _ := mediaMultiEndpointArray(a.Credentials[openAIEndpointCapabilitiesCredentialKey])
+				values = slices.Clone(current)
+			} else if a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+				// Do not re-enable flags that were ineffective for old video-only accounts.
+				values = append(values, string(OpenAIEndpointCapabilityVideos))
+			}
+		} else {
+			// Only the new speech opt-in permits an ordinary account in this
+			// additive operation. Preserve its effective old chat/embedding
+			// defaults and independent explicitly enabled endpoints. Images
+			// stay implicit; Alpha Search is implicit when chat is present.
+			if !slices.Contains(input.AddOpenAICapabilities, string(OpenAIEndpointCapabilityAudioSpeech)) || hasMediaMultiEndpointMarker(a.Credentials) {
+				return nil, invalidMediaMultiEndpoint()
+			}
+			for _, capability := range []OpenAIEndpointCapability{OpenAIEndpointCapabilityChatCompletions, OpenAIEndpointCapabilityEmbeddings, OpenAIEndpointCapabilitySeedance, OpenAIEndpointCapabilityAudioSpeech} {
+				if a.SupportsOpenAIEndpointCapability(capability) {
+					values = append(values, string(capability))
+				}
+			}
+			configured, _ := a.openAIEndpointCapabilitySet()
+			if configured[string(OpenAIEndpointCapabilityAlphaSearch)] {
+				values = append(values, string(OpenAIEndpointCapabilityAlphaSearch))
+			}
 		}
 		for _, value := range input.AddOpenAICapabilities {
+			if value == string(OpenAIEndpointCapabilityImages) && !a.HasOpenAIVideoRelaySettings() {
+				continue // already implicitly enabled for ordinary API-key accounts
+			}
 			if !slices.Contains(values, value) {
 				values = append(values, value)
 			}
 		}
 		candidate := *a
 		candidate.Credentials = maps.Clone(a.Credentials)
+		if candidate.Credentials == nil {
+			candidate.Credentials = make(map[string]any)
+		}
 		candidate.Credentials[openAIEndpointCapabilitiesCredentialKey] = values
 		if err := normalizeMediaMultiEndpointCredentials(&candidate); err != nil {
+			return nil, err
+		}
+		if err := normalizeOpenAIAudioSpeechCredentials(&candidate); err != nil {
 			return nil, err
 		}
 		expected := make(map[string]any, 3)
@@ -296,11 +349,9 @@ func buildAddOpenAICapabilityUpdates(input *BulkUpdateAccountsInput, accounts ma
 				expected[key] = value
 			}
 		}
-		next, valid := mediaMultiEndpointArray(candidate.Credentials[openAIEndpointCapabilitiesCredentialKey])
-		if !valid {
-			return nil, invalidMediaMultiEndpoint()
-		}
-		updates = append(updates, AccountCapabilityUpdate{ID: id, Expected: expected, Next: next})
+		updates = append(updates, AccountCapabilityUpdate{
+			ID: id, Expected: expected, Next: candidate.Credentials[openAIEndpointCapabilitiesCredentialKey].([]string),
+		})
 	}
 	return updates, nil
 }

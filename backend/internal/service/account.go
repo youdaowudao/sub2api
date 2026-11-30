@@ -107,6 +107,7 @@ const (
 	OpenAIEndpointCapabilityLive            OpenAIEndpointCapability = "live"
 	OpenAIEndpointCapabilityVideos          OpenAIEndpointCapability = "videos"
 	OpenAIEndpointCapabilityImages          OpenAIEndpointCapability = "images"
+	OpenAIEndpointCapabilityAudioSpeech     OpenAIEndpointCapability = "audio_speech"
 	// Scheduling-only requirement: existing Responses support plus explicit mixed-account image opt-in.
 	OpenAIEndpointCapabilityResponsesWithImages OpenAIEndpointCapability = "responses_with_images"
 	// OpenAIEndpointCapabilityGrokMediaGeneration keeps image/video generation
@@ -1960,6 +1961,12 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 			return false
 		}
 		capability = OpenAIEndpointCapabilityResponses
+	}
+	if capability == OpenAIEndpointCapabilityAudioSpeech {
+		// Speech is explicit opt-in, even for otherwise unrestricted ordinary
+		// API-key accounts. The old dedicated-video gate above still applies.
+		return a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey && !a.IsShadow() &&
+			strings.TrimSpace(a.GetCredential("base_url")) != "" && hasOpenAIAudioSpeechConfig(a.Credentials)
 	}
 	if capability == OpenAIEndpointCapabilitySeedance {
 		configured, _ := a.openAIEndpointCapabilitySet()

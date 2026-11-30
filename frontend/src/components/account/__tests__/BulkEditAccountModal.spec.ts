@@ -572,6 +572,19 @@ describe('BulkEditAccountModal', () => {
     else expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1,2],{add_openai_capabilities:['images']})
     wrapper.unmount()
   })
+  it('exposes speech only in the additive operation and sends the ordinary account opt-in alone',async()=>{
+    const wrapper=mountModal({selectedPlatforms:['openai'],selectedTypes:['apikey'],allowMediaCapabilityAdd:true})
+    await wrapper.get('#bulk-edit-openai-endpoint-capabilities-enabled').setValue(true)
+    expect(wrapper.find('[data-testid="bulk-edit-openai-endpoint-capability-audio_speech"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="bulk-edit-openai-append-capabilities"]').setValue(true)
+    const audio=wrapper.get<HTMLInputElement>('[data-testid="bulk-edit-openai-endpoint-capability-audio_speech"]')
+    expect(audio.element.checked).toBe(false)
+    await audio.setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1,2],{add_openai_capabilities:['audio_speech']})
+    wrapper.unmount()
+  })
   it('端点能力默认值提交 null，表示恢复两个默认端点', async () => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai'],

@@ -2235,13 +2235,14 @@
                 class="rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
                 :data-testid="`openai-endpoint-capability-${option.value}`"
                 :checked="option.value === 'videos' ? openAIVideoEnabled : (!authStore.isSimpleMode || !openAIVideoOnly || protectedMediaCapabilities) && openAIEndpointCapabilities.includes(option.value)"
-                :disabled="protectedMediaCapabilities || (option.value === 'videos' ? !openAIVideoEnabled && !editBaseUrl.trim() : authStore.isSimpleMode && openAIVideoOnly)"
+                :disabled="protectedMediaCapabilities || (option.value === 'videos' ? !openAIVideoEnabled && !editBaseUrl.trim() : option.value === 'audio_speech' ? !openAIEndpointCapabilities.includes('audio_speech') && !editBaseUrl.trim() : authStore.isSimpleMode && openAIVideoOnly)"
                 @change="toggleOpenAIEndpointCapability(option.value, $event)"
               />
               <span class="text-gray-700 dark:text-gray-200">{{ option.label }}</span>
             </label>
           </div>
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
+          <p v-if="!authStore.isSimpleMode || rawSpeechCapability" class="input-hint">{{ t('admin.accounts.openai.capabilityAudioSpeechHint') }}</p>
           <p v-if="openAIVideoDedicated && !explicitMediaCapabilities && !authStore.isSimpleMode" class="input-hint">{{ t('admin.accounts.openai.legacyVideoCapabilityHint') }}</p>
           <p v-if="protectedMediaCapabilities" class="input-hint">{{ t('admin.accounts.openai.protectedMediaCapabilityHint') }}</p>
         </div>
@@ -4229,7 +4230,8 @@ const openAIVideoDedicated = computed(() => hasVideoRelayCredentials(props.accou
 const openAIVideoOnly = computed(() => openAIVideoEnabled.value || openAIVideoDedicated.value)
 const explicitMediaCapabilities = computed(() => !isSparkShadow.value && hasExplicitMediaCapabilities(props.account?.credentials))
 const rawMediaMarker = computed(() => readOpenAIEndpointCapabilitySet(props.account?.credentials?.openai_capabilities).has(MEDIA_MULTI_ENDPOINT))
-const protectedMediaCapabilities = computed(() => (authStore.isSimpleMode && rawMediaMarker.value) || isSparkShadow.value)
+const rawSpeechCapability = computed(() => readOpenAIEndpointCapabilitySet(props.account?.credentials?.openai_capabilities).has('audio_speech'))
+const protectedMediaCapabilities = computed(() => (authStore.isSimpleMode && (rawMediaMarker.value || rawSpeechCapability.value)) || isSparkShadow.value)
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const codexCLIOnlyEnabled = ref(false)
@@ -4392,6 +4394,7 @@ const openAIEndpointCapabilityOptions = computed<{ value: OpenAIEndpointCapabili
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
   { value: 'seedance', label: 'Seedance (Ark)' },
+  ...(!authStore.isSimpleMode || rawSpeechCapability.value ? [{ value: 'audio_speech' as const, label: t('admin.accounts.openai.capabilityAudioSpeech') }] : []),
   { value: 'videos', label: t('admin.accounts.openai.capabilityVideos') },
   ...((!authStore.isSimpleMode && openAIVideoOnly.value || explicitMediaCapabilities.value) ? [{ value: 'images' as const, label: t('admin.accounts.openai.capabilityImages') }] : [])
 ])
@@ -4425,9 +4428,9 @@ const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, ev
 }
 
 const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
-  if (authStore.isSimpleMode && rawMediaMarker.value) {
-    // Simple mode receives only a projection of the specifications. Omit both
-    // protected fields instead of sending this incomplete copy back.
+  if (authStore.isSimpleMode && (rawMediaMarker.value || rawSpeechCapability.value)) {
+    // Omit protected endpoint capabilities and any projected video settings
+    // instead of sending the incomplete simple-mode copy back.
     delete credentials.openai_capabilities
     delete credentials.openai_videos
     return
