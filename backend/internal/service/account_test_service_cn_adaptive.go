@@ -30,7 +30,7 @@ func (s *AccountTestService) testCNProviderAdaptiveConnection(c *gin.Context, ac
 	if requestedModelID == "" {
 		requestedModelID = openai.DefaultTestModel
 	}
-	testModelID := account.GetMappedModel(requestedModelID)
+	testModelID := accountTestMappedModel(c, account, requestedModelID)
 
 	authToken := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 	if authToken == "" {
@@ -117,6 +117,9 @@ func (s *AccountTestService) testCNProviderAdaptiveAnthropicConnection(c *gin.Co
 }
 
 func (s *AccountTestService) processCNProviderAdaptiveAnthropicStream(c *gin.Context, body io.Reader) error {
+	if quickAccountTest(c) != nil {
+		return s.processClaudeStream(c, body)
+	}
 	reader := bufio.NewReader(body)
 	for {
 		line, err := reader.ReadString('\n')
@@ -233,7 +236,7 @@ func (s *AccountTestService) testCNProviderAnthropicConnection(c *gin.Context, a
 	if testModelID == "" {
 		testModelID = claude.DefaultTestModel
 	}
-	testModelID = account.GetMappedModel(testModelID)
+	testModelID = accountTestMappedModel(c, account, testModelID)
 
 	authToken := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 	if authToken == "" {

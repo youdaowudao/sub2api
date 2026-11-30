@@ -207,6 +207,30 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 		"a payload without subscription_enabled must not flip the stored value back to true")
 }
 
+func TestUpdateSettingsRedeemPageEnabledIsWritableAndKeptWhenOmitted(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeySubscriptionEnabled: "true",
+	})
+	rec := doUpdateSettings(t, h, map[string]any{"site_name": "Example Gateway"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "true", repo.values[service.SettingKeyRedeemPageEnabled])
+
+	rec = doUpdateSettings(t, h, map[string]any{"redeem_page_enabled": false}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", repo.values[service.SettingKeyRedeemPageEnabled])
+	require.Contains(t, rec.Body.String(), `"redeem_page_enabled":false`)
+	require.Equal(t, "true", repo.values[service.SettingKeySubscriptionEnabled])
+
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Updated Gateway"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", repo.values[service.SettingKeyRedeemPageEnabled])
+
+	rec = doUpdateSettings(t, h, map[string]any{"redeem_page_enabled": true}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "true", repo.values[service.SettingKeyRedeemPageEnabled])
+	require.Contains(t, rec.Body.String(), `"redeem_page_enabled":true`)
+}
+
 func TestUpdateSettingsQuickImportImageGroupExplicitStates(t *testing.T) {
 	const setting = "quick_import_image_group_id"
 	var auditLog bytes.Buffer

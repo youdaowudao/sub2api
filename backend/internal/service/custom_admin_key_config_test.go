@@ -118,3 +118,34 @@ func TestScopedGroupConfigAuditUsesStoredNumericValuesAndHashesModels(t *testing
 	require.Contains(t, string(b), `"number":1.25`)
 	require.True(t, ScopedGroupConfigChange(7, before, before).NoChange)
 }
+
+// The old restricted schema rejected a legal video configuration even when
+// the request only changed an unrelated mapping.
+func TestScopedAdvancedVideoAllowsMappingPatch(t *testing.T) {
+	a := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{
+		"openai_videos": map[string]any{"resolutions": []string{"720p"}, "min_seconds": 2, "max_seconds": 8, "default_seconds": 5, "model_overrides": map[string]any{"video-base": map[string]any{"cost_rules": []any{map[string]any{"resolution": "720p", "min_seconds": 2, "max_seconds": 8, "unit": "per_item", "price": 0.2, "has_reference_video": false}}}}},
+	}}
+	original, err := json.Marshal(a.Credentials[OpenAIVideoRelayCredentialsKey])
+	require.NoError(t, err)
+	result, err := applyScopedAccountConfig(a, nil, map[string]json.RawMessage{"model_mapping_patch": json.RawMessage(`{"upsert":{"public":"video-base"}}`)})
+	require.NoError(t, err)
+	after, err := json.Marshal(result[OpenAIVideoRelayCredentialsKey])
+	require.NoError(t, err)
+	require.JSONEq(t, string(original), string(after))
+	_, safe := ScopedVideoConfig(a)
+	require.True(t, safe)
+}
+
+func TestScopedGroupAdvancedVideoPricePatch(t *testing.T) {
+	raw := json.RawMessage(`[{"platform":"openai","models":["a","b"],"billing_mode":"video","video_rules":[{"resolution":"720p","min_seconds":5,"max_seconds":10,"unit":"per_item","price":0.5,"has_reference_video":false}]}]`)
+	require.NoError(t, ValidateScopedGroupPriceRead(ScopedGroupPriceRow{"platform": json.RawMessage(`"openai"`), "model_pricing": raw}))
+	patched, err := scopedPriceCardPatch(raw, json.RawMessage(`{"upsert":[{"platform":"openai","models":["a"],"billing_mode":"video","video_rules":[{"resolution":"1080p","min_seconds":5,"max_seconds":10,"unit":"per_second","price":0.1,"has_reference_video":true}]}]}`), PlatformOpenAI)
+	require.NoError(t, err)
+	var cards []ChannelModelPricing
+	require.NoError(t, json.Unmarshal(patched, &cards))
+	require.Len(t, cards, 2)
+	require.Equal(t, []string{"b"}, cards[0].Models)
+	require.Equal(t, 0.5, *cards[0].VideoRules[0].Price)
+	require.Equal(t, []string{"a"}, cards[1].Models)
+	require.True(t, cards[1].VideoRules[0].HasReferenceVideo)
+}

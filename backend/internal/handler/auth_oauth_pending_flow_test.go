@@ -2593,7 +2593,10 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 		},
 	}
 	settingValues := map[string]string{
-		service.SettingKeyRegistrationEnabled:              "true",
+		service.SettingKeyRegistrationEnabled: "true",
+		// Existing workflow tests explicitly cover the old global verification mode.
+		"registration_overseas_verify_enabled":             "false",
+		"registration_repeat_ip_verify_enabled":            "false",
 		service.SettingKeyInvitationCodeEnabled:            boolSettingValue(options.invitationEnabled),
 		service.SettingKeyEmailVerifyEnabled:               boolSettingValue(options.emailVerifyEnabled),
 		service.SettingKeyRegistrationEmailSuffixWhitelist: "[]",
@@ -3120,6 +3123,7 @@ func (r *oauthPendingFlowUserRepo) Create(ctx context.Context, user *service.Use
 		SetRole(user.Role).
 		SetBalance(user.Balance).
 		SetConcurrency(user.Concurrency).
+		SetRpmLimit(user.RPMLimit).
 		SetStatus(user.Status).
 		SetNillableTotpSecretEncrypted(user.TotpSecretEncrypted).
 		SetTotpEnabled(user.TotpEnabled).

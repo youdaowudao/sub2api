@@ -230,14 +230,18 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   afterEach(() => vi.useRealTimers())
 
-  it('shows newly loaded video quotes for the default and selected groups in the real create form', async () => {
+  it('never displays associated selling prices for default or selected groups in the real create form', async () => {
     authIsSimpleMode.value = false
     const options = [
       { id: 1, name: 'openai-default', platform: 'openai' },
       { id: 2, name: 'second', platform: 'openai' },
     ]
     const quotes = options.map(group => ({ ...group, rate_multiplier: 1,
-      video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [], channel: null }))
+      video_rate_independent: false, video_rate_multiplier: 1,
+      model_pricing: [
+        { models: [group.id === 1 ? 'public-glm' : 'second-video'], billing_mode: 'video', per_request_price: 1, intervals: [] },
+        { models: ['ordinary-image'], billing_mode: 'per_request', per_request_price: 1, intervals: [] },
+      ], channel: null }))
     const wrapper = mountModal(options)
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
@@ -245,11 +249,20 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await wrapper.get('form#create-account-form input[type="password"]').setValue('video-fixture-key')
     await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
     const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
-    expect(field().props('quoteGroups')).toEqual([])
+    const names = () => field().findAll<HTMLInputElement>('[data-testid="video-relay-select-model"]').map(row => row.element.value)
+    wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', ['public-glm','second-video','ordinary-image'])
+    await flushPromises()
+    expect(field().findComponent({ name: 'VideoRelayQuoteRows' }).exists()).toBe(false)
+    expect(field().get('[data-testid="video-relay-quote-incomplete"]').exists()).toBe(true)
     await wrapper.setProps({ groups: options.map((group, i) => ({ ...group, video_pricing_comparison: quotes[i] })) as any })
-    expect(field().props('quoteGroups')).toEqual([quotes[0]])
+    expect(names()).toEqual(['public-glm'])
+    expect(field().find('[data-testid="video-relay-quote-incomplete"]').exists()).toBe(false)
+    expect(field().text()).not.toContain('Associated selling prices')
+    expect(field().text()).not.toContain('关联分组售价')
     await wrapper.get('[data-testid="select-pricing-groups"]').trigger('click')
-    expect(field().props('quoteGroups')).toEqual(quotes)
+    expect(names()).toEqual(['public-glm','second-video'])
+    expect(field().findComponent({ name: 'VideoRelayQuoteRows' }).exists()).toBe(false)
+    expect(field().text()).not.toContain('admin.videoRelay.associatedPrices')
     wrapper.unmount()
   })
 
@@ -263,6 +276,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(wrapper.find('[data-testid="openai-video-requirements"]').exists()).toBe(false)
     await video.setValue(true)
     expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="openai-endpoint-capability-audio_speech"]').exists()).toBe(false)
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.disabled).toBe(true)
     expect(wrapper.get('[data-testid="openai-video-requirements"] li:nth-child(4)').exists()).toBe(true)
     await wrapper.get('[data-testid="openai-video-max-seconds"]').setValue(45)
@@ -279,6 +293,45 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
       resolutions: ['480p', '720p'], min_seconds: 5, max_seconds: 45, default_seconds: 5,
     })
     wrapper.unmount()
+  })
+
+  it('explicitly adds speech while keeping ordinary default chat and embeddings', async () => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('speech fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('speech-fixture-key')
+    const audio=wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]')
+    expect(audio.element.checked).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-embeddings"]').element.checked).toBe(true)
+    await audio.setValue(true)
+    expect(wrapper.find('[data-testid="video-settings-specification"]').exists()).toBe(false)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0][0].credentials.openai_capabilities).toEqual(['chat_completions','embeddings','audio_speech'])
+    expect(createAccountMock.mock.calls[0][0].credentials).not.toHaveProperty('openai_videos')
+    wrapper.unmount()
+  })
+
+  it('creates a standard mixed account using the existing endpoint checkboxes and video specifications', async () => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('mixed fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('mixed-fixture-key')
+    await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
+    const chat=wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]')
+    expect(chat.element.checked).toBe(true)
+    expect(chat.element.disabled).toBe(false)
+    await wrapper.get('[data-testid="openai-endpoint-capability-embeddings"]').setValue(false)
+    await wrapper.get('[data-testid="openai-endpoint-capability-images"]').setValue(true)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0][0].credentials.openai_capabilities).toEqual(['chat_completions','images','videos','media_multi_endpoint'])
+    expect(createAccountMock.mock.calls[0][0].credentials.openai_videos).toMatchObject({resolutions:['480p'],min_seconds:5,default_seconds:5,max_seconds:30})
   })
 
   it.each(['path_bound', 'strict'] as const)('saves the selected %s query protocol only in the standard account root', async (protocol) => {
@@ -306,7 +359,8 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   it('uses only the current saved video mapping mode in the actual creation preview and payload', async () => {
     authIsSimpleMode.value = false
-    const wrapper = mountModal()
+    const group = { id: 1, name: 'openai-default', platform: 'openai', status: 'active' }
+    const wrapper = mountModal([{...group,video_pricing_comparison:{...group,rate_multiplier:1,video_rate_independent:false,video_rate_multiplier:1,model_pricing:[{models:['public-video'],billing_mode:'video',per_request_price:1,intervals:[]}],channel:null}}])
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
     await wrapper.get('form#create-account-form input[type="text"]').setValue('video preview fixture')

@@ -286,6 +286,7 @@ export interface PublicSettings {
   available_channels_enabled: boolean
   /** When false, the whole user-facing subscription surface is hidden. Default true. */
   subscription_enabled: boolean
+  redeem_page_enabled: boolean
   /** Mirrors payment config BALANCE_PAYMENT_DISABLED; true = balance top-up closed (subscription-only site). */
   payment_balance_disabled: boolean
   model_plaza_enabled: boolean
@@ -1298,6 +1299,8 @@ export interface GrokModelDiagnostics {
 }
 
 export interface Account {
+  gemini_fallback_runtime?: Record<string, string>
+  running_summary?: import("@/api/admin/runningRequests").RunningAccountSummary | null
   video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup[]
   video_price_warnings?: import("@/types/videoRelay").VideoRelayPriceWarning[]
   video_price_warning_total?: number
@@ -1629,7 +1632,7 @@ export interface CodexUsageSnapshot {
 
 export type OpenAICompactMode = 'auto' | 'force_on' | 'force_off'
 export type OpenAIResponsesMode = 'auto' | 'force_responses' | 'force_chat_completions'
-export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seedance' | 'videos'
+export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seedance' | 'videos' | 'images' | 'audio_speech'
 
 export interface OpenAICompactState {
   openai_compact_mode?: OpenAICompactMode
@@ -1669,6 +1672,7 @@ export interface UpdateAccountRequest {
   notes?: string | null
   type?: AccountType
   credentials?: Record<string, unknown>
+  preserve_model_mapping?: boolean
   extra?: Record<string, unknown>
   proxy_id?: number | null
   concurrency?: number

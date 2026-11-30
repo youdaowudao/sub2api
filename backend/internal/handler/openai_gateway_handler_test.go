@@ -1971,7 +1971,10 @@ type openAIResponsesWSUsageLogCase struct {
 	channelMapping            map[string]string
 	billingModelSource        string
 	accountModelMapping       map[string]any
+	mixedVideoCapabilities    []string
+	secondTurnErrorMessage    string
 	afterFirstUpstreamRequest func(channelSvc *service.ChannelService) error
+	onUpstreamRequest         func(*service.ConcurrencyService, []byte)
 	// group 覆盖 apiKey.Group（分组级模型白名单测试用）；nil 保持原有无分组行为。
 	group *service.Group
 	// apiKeyService 非 nil 时模拟 API Key 认证中间件：连接认证快照经它按
@@ -3040,6 +3043,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	upstreamPayloadCh := make(chan []byte, upstreamPayloadCapacity)
 	upstreamErrCh := make(chan error, 1)
 	var channelSvc *service.ChannelService
+	var concurrencySvc *service.ConcurrencyService
 	var bridgeTurns atomic.Int32
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if tc.accountPlatform == service.PlatformGrok || tc.ingressMode == service.OpenAIWSIngressModeHTTPBridge {
@@ -3052,6 +3056,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			case upstreamPayloadCh <- payload:
 			case <-r.Context().Done():
 				return
+			}
+			if tc.onUpstreamRequest != nil {
+				tc.onUpstreamRequest(concurrencySvc, payload)
 			}
 			attempt := bridgeTurns.Add(1)
 			if tc.standardBridgeRetryAt > 0 && attempt == int32(tc.standardBridgeRetryAt) {
@@ -3112,6 +3119,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 				return
 			}
 			upstreamPayloadCh <- payload
+			if tc.onUpstreamRequest != nil {
+				tc.onUpstreamRequest(concurrencySvc, payload)
+			}
 			if turn == 1 && tc.afterFirstUpstreamRequest != nil {
 				if callbackErr := tc.afterFirstUpstreamRequest(channelSvc); callbackErr != nil {
 					upstreamErrCh <- callbackErr
@@ -3154,6 +3164,12 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			"openai_apikey_responses_websockets_v2_enabled": true,
 			"openai_apikey_responses_websockets_v2_mode":    service.OpenAIWSIngressModePassthrough,
 		},
+	}
+	if tc.mixedVideoCapabilities != nil {
+		account.Credentials["openai_capabilities"] = tc.mixedVideoCapabilities
+		account.Credentials["openai_videos"] = map[string]any{
+			"resolutions": []string{"480p"}, "min_seconds": 5, "max_seconds": 30, "default_seconds": 5,
+		}
 	}
 	if tc.accountPlatform != "" {
 		account.Platform = tc.accountPlatform
@@ -3246,7 +3262,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	if tc.bridgeConcurrency != nil {
 		cache = tc.bridgeConcurrency
 	}
-	concurrencySvc := service.NewConcurrencyService(cache)
+	concurrencySvc = service.NewConcurrencyService(cache)
 	var schedulerConcurrency *service.ConcurrencyService
 	if tc.bridgeConcurrency != nil {
 		// The first account slot is acquired by the gateway scheduler, and
@@ -3537,7 +3553,12 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		require.NoError(t, err)
 		if tc.secondTurnCloseExpected {
 			readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
-			_, _, readErr := clientConn.Read(readCtx)
+			_, event, readErr := clientConn.Read(readCtx)
+			if tc.secondTurnErrorMessage != "" && readErr == nil {
+				require.Equal(t, "error", gjson.GetBytes(event, "type").String())
+				require.Contains(t, gjson.GetBytes(event, "error.message").String(), tc.secondTurnErrorMessage)
+				_, _, readErr = clientConn.Read(readCtx)
+			}
 			cancelRead()
 			require.Error(t, readErr, "second turn should have been rejected with a close")
 			var closeErr coderws.CloseError

@@ -29,6 +29,14 @@ func normalizeOAuthSignupSource(signupSource string) string {
 // SendPendingOAuthVerifyCode sends a local verification code for pending OAuth
 // account-creation flows without relying on the public registration gate.
 func (s *AuthService) SendPendingOAuthVerifyCode(ctx context.Context, email string, locale ...string) (*SendVerifyCodeResult, error) {
+	return s.sendPendingOAuthVerifyCode(ctx, email, false, locale...)
+}
+
+func (s *AuthService) SendPendingOAuthRegistrationVerifyCode(ctx context.Context, email string, input OAuthRegistrationCaptcha, locale ...string) (*SendVerifyCodeResult, error) {
+	return s.sendPendingOAuthVerifyCode(ctx, email, input.humanVerified, locale...)
+}
+
+func (s *AuthService) sendPendingOAuthVerifyCode(ctx context.Context, email string, humanVerified bool, locale ...string) (*SendVerifyCodeResult, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 	if email == "" {
 		return nil, ErrEmailVerifyRequired
@@ -50,7 +58,7 @@ func (s *AuthService) SendPendingOAuthVerifyCode(ctx context.Context, email stri
 	if s.settingService != nil {
 		siteName = s.settingService.GetSiteName(ctx)
 	}
-	if err := s.emailService.SendVerifyCode(ctx, email, siteName, firstEmailLocale(locale)); err != nil {
+	if err := s.emailService.sendRegistrationVerifyCode(ctx, email, siteName, humanVerified, firstEmailLocale(locale)); err != nil {
 		return nil, err
 	}
 	return &SendVerifyCodeResult{
@@ -114,7 +122,9 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 	if s == nil {
 		return nil, nil, ErrServiceUnavailable
 	}
-	if err := s.checkOAuthRegistrationAllowed(ctx, signupSource, true, oauthCaptchaInput(captcha)); err != nil {
+	input := oauthCaptchaInput(captcha)
+	policy, err := s.registrationPolicyForAttempt(ctx, input, signupSource, true)
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -122,8 +132,8 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 	if isReservedEmail(email) {
 		return nil, nil, ErrEmailReserved
 	}
-	if err := s.VerifyOAuthEmailCode(ctx, email, verifyCode); err != nil {
-		slog.Error("oauth email register: verify code failed", "email", email, "error", err.Error())
+	attempt, err := s.prepareRegistration(ctx, policy, email, strings.TrimSpace(verifyCode), input, registrationOAuthEmail)
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -164,7 +174,18 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 		SignupSource: signupSource,
 	}
 
-	if err := s.createUserWithRegistrationEmailGuard(ctx, user); err != nil {
+	if input.RiskEmailConversion {
+		user.Username = strings.TrimSpace(input.Username)
+		if len([]rune(user.Username)) > 100 {
+			user.Username = string([]rune(user.Username)[:100])
+		}
+		user.RPMLimit = s.settingService.GetDefaultUserRPMLimit(ctx)
+	}
+
+	if err := s.createUserWithRegistrationEmailGuard(attempt.creationContext(ctx), user); err != nil {
+		if errors.Is(err, ErrRegistrationVerificationRequired) || errors.Is(err, ErrRegistrationVerificationUnavailable) {
+			return nil, nil, s.registrationCreationError(attempt, err)
+		}
 		switch {
 		case errors.Is(err, ErrEmailExists):
 			return nil, nil, ErrEmailExists
@@ -197,7 +218,9 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 	if s == nil {
 		return nil, nil, ErrServiceUnavailable
 	}
-	if err := s.checkOAuthRegistrationAllowed(ctx, signupSource, true, oauthCaptchaInput(captcha)); err != nil {
+	input := oauthCaptchaInput(captcha)
+	policy, err := s.registrationPolicyForAttempt(ctx, input, signupSource, true)
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -214,6 +237,11 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 	if strings.TrimSpace(password) == "" {
 		return nil, nil, infraerrors.BadRequest("PASSWORD_REQUIRED", "password is required")
 	}
+	attempt, err := s.prepareRegistration(ctx, policy, email, strings.TrimSpace(input.EmailCode), input, registrationOAuthVerified)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	if _, err := s.validateOAuthRegistrationInvitation(ctx, invitationCode); err != nil {
 		return nil, nil, err
 	}
@@ -252,7 +280,10 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 		SignupSource: signupSource,
 	}
 
-	if err := s.createUserWithRegistrationEmailGuard(ctx, user); err != nil {
+	if err := s.createUserWithRegistrationEmailGuard(attempt.creationContext(ctx), user); err != nil {
+		if errors.Is(err, ErrRegistrationVerificationRequired) || errors.Is(err, ErrRegistrationVerificationUnavailable) {
+			return nil, nil, s.registrationCreationError(attempt, err)
+		}
 		switch {
 		case errors.Is(err, ErrEmailExists):
 			return nil, nil, ErrEmailExists

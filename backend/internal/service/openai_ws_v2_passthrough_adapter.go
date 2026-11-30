@@ -785,6 +785,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 	}
 	capturedSessionModel := openAIWSPassthroughPolicyModelForFrame(account, firstClientMessage)
+	if account.MixedOpenAIAccountDisallowsImages() && isOpenAIImageGenerationModel(capturedSessionModel) {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, MixedOpenAIImagePermissionMessage, nil)
+	}
 	if capturedSessionModel != "" && capturedSessionModel != strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String()) {
 		firstClientMessage = func() []byte {
 			if firstMemory == nil {
@@ -861,6 +864,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	usageMeta.captureRequestedReasoningEffortWithMemory(firstMemory, originalFirstClientMessage, capturedSessionModel)
 	_, initialUpstreamModel := usageMeta.turnModels(initialRequestModel)
 	SetOpsUpstreamModel(c, initialUpstreamModel)
+	if hooks != nil && hooks.ObserveRunningModel != nil {
+		hooks.ObserveRunningModel(1, initialRequestModel, initialUpstreamModel)
+	}
 	if firstMemory != nil && firstMemory.err != nil {
 		return NewOpenAIWSBodyMemoryCloseError(firstMemory.err)
 	}
@@ -1178,6 +1184,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if model == "" {
 				model = capturedSessionModel
 			}
+			if isResponseCreate && account.MixedOpenAIAccountDisallowsImages() && isOpenAIImageGenerationModel(model) {
+				return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, MixedOpenAIImagePermissionMessage, nil)
+			}
 			if isResponseCreate && model != "" && model != strings.TrimSpace(gjson.GetBytes(payload, "model").String()) {
 				if memory == nil {
 					payload = s.ReplaceModelInBody(payload, model)
@@ -1211,6 +1220,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
 				SetOpsUpstreamModel(c, actualModel)
+				if hooks != nil && hooks.ObserveRunningModel != nil {
+					hooks.ObserveRunningModel(turnNo, requestModelForThisFrame, actualModel)
+				}
 				responseCreateAtCopy := responseCreateAt
 				acceptedTurnStartedAt.Store(&responseCreateAtCopy)
 				acceptedTurn = true

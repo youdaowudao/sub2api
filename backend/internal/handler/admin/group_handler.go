@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -981,6 +982,55 @@ func (h *GroupHandler) Update(c *gin.Context) {
 	response.Success(c, videoWarningsResponse(c, h.adminService, state, dto.GroupFromServiceAdmin(group)))
 }
 
+// GetDeletionPreview exposes only the affected count and eligible selection options.
+func (h *GroupHandler) GetDeletionPreview(c *gin.Context) {
+	if h.rejectUnsupportedSimpleModeOperation(c, simpleModeGroupDelete) {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.ErrorFrom(c, service.ErrInvalidGroupDeleteOptions)
+		return
+	}
+	preview, err := h.adminService.GetGroupDeletionPreview(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, preview)
+}
+
+// parseGroupDeleteOptions deliberately distinguishes omitted parameters (legacy
+// deletion) from malformed or empty parameters, which must never delete a group.
+func parseGroupDeleteOptions(rawQuery string) (*service.GroupDeleteOptions, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, service.ErrInvalidGroupDeleteOptions
+	}
+	modes, hasMode := query["mode"]
+	targets, hasTarget := query["target_group_id"]
+	if !hasMode && !hasTarget {
+		return nil, nil
+	}
+	if !hasMode || len(modes) != 1 || (hasTarget && len(targets) != 1) {
+		return nil, service.ErrInvalidGroupDeleteOptions
+	}
+	opts := service.GroupDeleteOptions{Mode: modes[0]}
+	if hasTarget {
+		if opts.Mode != service.GroupDeleteMigrate {
+			return nil, service.ErrInvalidGroupDeleteOptions
+		}
+		opts.TargetGroupID, err = strconv.ParseInt(targets[0], 10, 64)
+		if err != nil {
+			return nil, service.ErrInvalidGroupDeleteOptions
+		}
+	}
+	if err := opts.Validate(); err != nil {
+		return nil, err
+	}
+	return &opts, nil
+}
+
 // Delete handles deleting a group
 // DELETE /api/v1/admin/groups/:id
 func (h *GroupHandler) Delete(c *gin.Context) {
@@ -992,7 +1042,24 @@ func (h *GroupHandler) Delete(c *gin.Context) {
 		response.BadRequest(c, "Invalid group ID")
 		return
 	}
-
+	opts, err := parseGroupDeleteOptions(c.Request.URL.RawQuery)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if opts != nil {
+		if groupID <= 0 {
+			response.ErrorFrom(c, service.ErrInvalidGroupDeleteOptions)
+			return
+		}
+		migrated, err := h.adminService.DeleteGroupWithOptions(c.Request.Context(), groupID, *opts)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, gin.H{"message": "Group deleted successfully", "migrated_keys": migrated})
+		return
+	}
 	if h.isSimpleMode() {
 		err = h.adminService.DeleteGroupIfEmpty(c.Request.Context(), groupID)
 	} else {
@@ -1002,7 +1069,6 @@ func (h *GroupHandler) Delete(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-
 	response.Success(c, gin.H{"message": "Group deleted successfully"})
 }
 

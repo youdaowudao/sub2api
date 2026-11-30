@@ -65,7 +65,13 @@
               @keyup.enter="handleSubmitRegistration"
             />
           </div>
-          <OAuthRegistrationCaptcha ref="registrationCaptchaRef" />
+          <OAuthRegistrationCaptcha
+            ref="registrationCaptchaRef"
+            v-model:verify-code="verifyCode"
+            :verified-email="registrationEmail"
+            :risk-required="registrationVerificationRequired"
+            :disabled="isSubmitting"
+          />
           <p v-if="registrationError" class="text-sm text-red-600 dark:text-red-400">
             {{ registrationError }}
           </p>
@@ -150,7 +156,7 @@
 import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect } from '@/utils/authError'
+import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError } from '@/utils/authError'
 import { useRoute, useRouter } from 'vue-router'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore, useAuthStore } from '@/stores'
@@ -179,6 +185,8 @@ const needsRegistrationCompletion = ref(false)
 const invitationRequired = ref(false)
 const registrationCaptchaRef = ref<InstanceType<typeof OAuthRegistrationCaptcha>|null>(null)
 const registrationEmail = ref('')
+const registrationVerificationRequired = ref(false)
+const verifyCode = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const invitationCode = ref('')
@@ -195,11 +203,15 @@ type EmailOAuthPendingCompletion = Partial<OAuthTokenResponse> & {
   email?: string
   resolved_email?: string
   invitation_required?: boolean
+  registration_verification_required?: boolean
 }
 
 const code = computed(() => (route.query.code as string) || '')
 const state = computed(() => (route.query.state as string) || '')
 const error = computed(() => {
+  const riskReason = registrationVerificationError({ reason: route.query.error, code: route.query.error_message })
+    || registrationVerificationError({ reason: route.query.error_description })
+  if (riskReason) return t('auth.errors.' + riskReason)
   if ([route.query.error, route.query.error_message, route.query.error_description].includes('REGISTRATION_IP_BLOCKED')) {
     return t('auth.errors.REGISTRATION_IP_BLOCKED')
   }
@@ -311,6 +323,7 @@ async function resumePendingEmailOAuth() {
 
     if (completion.error === 'invitation_required' || completion.error === 'registration_completion_required') {
       invitationRequired.value = completion.error === 'invitation_required' || completion.invitation_required === true
+      registrationVerificationRequired.value = completion.registration_verification_required === true
       registrationEmail.value = String(completion.resolved_email || completion.email || '').trim()
       needsRegistrationCompletion.value = true
       isProcessing.value = false
@@ -320,7 +333,8 @@ async function resumePendingEmailOAuth() {
     appStore.showError(completion.error || t('auth.loginFailed'))
   } catch (e: unknown) {
     const err = e as { message?: string; response?: { data?: { message?: string } } }
-    const message = isRegistrationIPBlocked(e) ? t('auth.errors.REGISTRATION_IP_BLOCKED') : (err.response?.data?.message || err.message || t('auth.loginFailed'))
+    const riskError = registrationVerificationError(e)
+    const message = riskError ? t('auth.errors.' + riskError) : isRegistrationIPBlocked(e) ? t('auth.errors.REGISTRATION_IP_BLOCKED') : (err.response?.data?.message || err.message || t('auth.loginFailed'))
     appStore.showError(message)
     invalidCallback.value = true
   } finally {
@@ -351,9 +365,10 @@ async function handleSubmitRegistration() {
   try {
     const proof = registrationCaptchaRef.value?.acquireProof ? await registrationCaptchaRef.value.acquireProof() : {}
     if (!proof) return
-    const payload: { password: string; invitation_code?: string; aff_code?: string } = {
+    const payload: { password: string; invitation_code?: string; aff_code?: string; verify_code?: string } = {
       ...proof,
       password: password.value,
+      ...(registrationVerificationRequired.value ? { verify_code: verifyCode.value.trim() } : {}),
       ...oauthAffiliatePayload(loadOAuthAffiliateCode())
     }
     if (invitationRequired.value) {
@@ -365,10 +380,15 @@ async function handleSubmitRegistration() {
     )
     await finalizeTokenResponse(data, redirectTo.value)
   } catch (e: unknown) {
+    const riskError = registrationVerificationError(e)
+    if (riskError === 'REGISTRATION_VERIFICATION_REQUIRED') {
+      registrationVerificationRequired.value = true
+      registrationCaptchaRef.value?.requireNewCode?.()
+    }
     const err = e as { message?: string; response?: { data?: { message?: string } } }
     registrationError.value = isRegistrationIPBlocked(e)
       ? t('auth.errors.REGISTRATION_IP_BLOCKED')
-      : (err.response?.data?.message || err.message || t('auth.oidc.completeRegistrationFailed'))
+      : riskError ? t('auth.errors.' + riskError) : (err.response?.data?.message || err.message || t('auth.oidc.completeRegistrationFailed'))
   } finally {
     registrationCaptchaRef.value?.reset?.()
     isSubmitting.value = false
@@ -383,7 +403,8 @@ onMounted(async () => {
     params.get('error_description') || params.get('error_message') || ''
 
   if (fragmentError) {
-    appStore.showError(isRegistrationIPBlockedRedirect(params) ? t('auth.errors.REGISTRATION_IP_BLOCKED') : (fragmentErrorDescription || fragmentError))
+    const riskError = registrationVerificationRedirectError(params)
+    appStore.showError(riskError ? t('auth.errors.' + riskError) : isRegistrationIPBlockedRedirect(params) ? t('auth.errors.REGISTRATION_IP_BLOCKED') : (fragmentErrorDescription || fragmentError))
     return
   }
   if (!tokenResponse) {

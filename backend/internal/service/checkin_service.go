@@ -104,7 +104,7 @@ type CheckinRequirement struct {
 }
 
 func checkinTier(c CheckinConfig, u CheckinUser, stats CheckinStats) string {
-	r := u.TotalRecharged.Add(stats.AdminNet)
+	r := checkinRechargeTotal(u, stats)
 	if r.GreaterThanOrEqual(c.VeteranThreshold) {
 		return checkinVeteran
 	}
@@ -302,11 +302,12 @@ type CheckinSendCodeResult struct {
 	CooldownSeconds int    `json:"cooldown_seconds"`
 }
 type CheckinConfigResult struct {
-	Config           CheckinConfig `json:"config"`
-	ConfigValid      bool          `json:"config_valid"`
-	CaptchaProvider  string        `json:"captcha_provider"`
-	CaptchaAvailable bool          `json:"captcha_available"`
-	ConfigRevision   string        `json:"config_revision"`
+	Config            CheckinConfig        `json:"config"`
+	ConfigValid       bool                 `json:"config_valid"`
+	CaptchaProvider   string               `json:"captcha_provider"`
+	CaptchaAvailable  bool                 `json:"captcha_available"`
+	ConfigRevision    string               `json:"config_revision"`
+	RecommendedReward *CheckinRewardPreset `json:"recommended_reward,omitempty"`
 }
 
 func checkinMonth(now time.Time, month string) (string, error) {
@@ -526,7 +527,13 @@ func (s *CheckinService) Checkin(ctx context.Context, id int64, _ string, proof 
 				return ErrCheckinFailed
 			}
 		}
-		cents := checkinRewardCents(c, r.Tier, stats.TotalCents, s.Random)
+		var cents int64
+		if c.RewardPolicy.Enabled && r.Tier == checkinVeteran {
+			mean := resolveCheckinRewardMean(c, checkinRechargeTotal(user, stats))
+			cents = sampleCheckinLayeredReward(c, mean, s.Random)
+		} else {
+			cents = checkinRewardCents(c, r.Tier, stats.TotalCents, s.Random)
+		}
 		committed, e := s.repo.Commit(tx, CheckinRecord{UserID: id, Date: today, AmountCents: cents, Tier: r.Tier, Verification: verification, IP: ip, CreatedAt: now}, limit)
 		if e != nil {
 			return ErrCheckinFailed
@@ -580,7 +587,10 @@ func (s *CheckinService) GetConfig(ctx context.Context) (CheckinConfigResult, er
 	if e != nil {
 		return CheckinConfigResult{}, ErrCheckinFailed
 	}
-	return checkinConfigResultFromSettings(values), nil
+	result := checkinConfigResultFromSettings(values)
+	preset := recommendedCheckinRewardPreset()
+	result.RecommendedReward = &preset
+	return result, nil
 }
 
 type CheckinConfigSnapshot struct {
@@ -616,7 +626,7 @@ func checkinConfigResultFromSettings(values map[string]string) CheckinConfigResu
 }
 
 func (s *CheckinService) SaveConfigWithRevision(ctx context.Context, raw []byte, revision string) (CheckinConfigSaveResult, error) {
-	c, err := parseCheckinConfig(raw)
+	c, err := parseCheckinConfig(raw, true)
 	if err != nil {
 		return CheckinConfigSaveResult{}, err
 	}
@@ -653,7 +663,7 @@ func (s *CheckinService) SaveConfigWithRevision(ctx context.Context, raw []byte,
 }
 
 func (s *CheckinService) SaveConfig(ctx context.Context, raw []byte) (CheckinConfig, error) {
-	c, e := parseCheckinConfig(raw)
+	c, e := parseCheckinConfig(raw, true)
 	if e != nil {
 		return CheckinConfig{}, e
 	}

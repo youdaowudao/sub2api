@@ -629,11 +629,18 @@ func prefetchedStickyAccountIDFromContext(ctx context.Context, groupID *int64) i
 // and the sticky session binding should be cleared.
 // Delegates to IsSchedulable() for account-level checks, plus model-level rate limiting.
 func shouldClearStickySession(account *Account, requestedModel string) bool {
+	return shouldClearStickySessionWithContext(context.Background(), account, requestedModel)
+}
+
+func shouldClearStickySessionWithContext(ctx context.Context, account *Account, requestedModel string) bool {
 	if account == nil {
 		return false
 	}
 	if !account.IsSchedulable() {
 		return true
+	}
+	if remaining, enabled := account.geminiFallbackRemaining(ctx, requestedModel); enabled {
+		return remaining > 0
 	}
 	if remaining := account.GetRateLimitRemainingTimeWithContext(context.Background(), requestedModel); remaining > 0 {
 		return true
@@ -1458,11 +1465,14 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 		return nil, err
 	}
 	if json.Valid(body) {
-		if model := strings.TrimSpace(gjson.GetBytes(body, "model").String()); model == "" {
+		model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+		if model == "" {
 			if patched, patchErr := sjson.SetBytes(body, "model", xai.DefaultTextModel); patchErr == nil {
 				body = patched
+				model = xai.DefaultTextModel
 			}
 		}
+		ObserveRunningUpstreamModel(ctx, model)
 	}
 	upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {

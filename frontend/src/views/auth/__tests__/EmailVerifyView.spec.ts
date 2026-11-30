@@ -135,6 +135,140 @@ describe('EmailVerifyView', () => {
     setTokenMock.mockResolvedValue({})
   })
 
+  it.each(['send', 'submit'])('continues after risk verification is required during %s without reusing a ticket', async (stage) => {
+    getPublicSettingsMock.mockResolvedValue({
+      captcha_scene_policy: { provider: 'tencent', register: false, login: true, forgot_password: false },
+      tencent_captcha_app_id: 'fixture-app',
+      registration_email_suffix_whitelist: []
+    })
+    sendVerifyCodeMock.mockResolvedValue({ countdown: 0 })
+    if (stage === 'send') {
+      sendVerifyCodeMock.mockRejectedValueOnce({ reason: 'REGISTRATION_VERIFICATION_REQUIRED' })
+    } else {
+      registerMock.mockRejectedValueOnce({ reason: 'REGISTRATION_VERIFICATION_REQUIRED' })
+    }
+    registerMock.mockResolvedValue({ id: 1 })
+    verifyActionMock.mockResolvedValue({ token: 'new-ticket', randstr: 'rand' })
+    sessionStorage.setItem('register_data', JSON.stringify({
+      email: 'fresh@example.com', password: 'secret-123',
+      invitation_code: 'invite', promo_code: 'promo', aff_code: 'aff'
+    }))
+    const CaptchaChallengeStub = defineComponent({
+      setup(_, { expose }) {
+        expose({ verifyAction: verifyActionMock, reset: createTurnstileResetMock })
+        return () => h('div')
+      }
+    })
+    const wrapper = mount(EmailVerifyView, {
+      global: { stubs: {
+        AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+        Icon: true, TurnstileWidget: CaptchaChallengeStub, transition: false
+      } }
+    })
+    await flushPromises()
+    if (stage === 'submit') {
+      await wrapper.get('#code').setValue('123456')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+    }
+    expect(showErrorMock).toHaveBeenCalledWith('auth.errors.REGISTRATION_VERIFICATION_REQUIRED')
+    expect(pushMock).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(button => button.text() === 'auth.resendCode')!.trigger('click')
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      email: 'fresh@example.com', tencent_captcha_ticket: 'new-ticket', tencent_captcha_randstr: 'rand'
+    }))
+    await wrapper.get('#code').setValue('654321')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      email: 'fresh@example.com', password: 'secret-123', verify_code: '654321',
+      invitation_code: 'invite', promo_code: 'promo', aff_code: 'aff',
+      tencent_captcha_ticket: undefined
+    }))
+    expect(verifyActionMock).toHaveBeenCalledOnce()
+    expect(pushMock).toHaveBeenCalledWith('/dashboard')
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('does not acquire a third challenge at final ordinary registration (global email=%s)', async (globalEmail) => {
+    getPublicSettingsMock.mockResolvedValue({
+      email_verify_enabled: globalEmail,
+      captcha_scene_policy: { provider: 'tencent', register: true, login: true, forgot_password: false },
+      tencent_captcha_app_id: 'fixture-app', registration_email_suffix_whitelist: []
+    })
+    sessionStorage.setItem('register_data', JSON.stringify({
+      email: 'fresh@example.com', password: 'secret-123', registration_verification_required: true,
+      tencent_captcha_ticket: 'send-ticket', tencent_captcha_randstr: 'send-rand'
+    }))
+    registerMock.mockResolvedValue({ id: 1 })
+    verifyActionMock.mockResolvedValue({ token: 'create-ticket', randstr: 'create-rand' })
+    const CaptchaChallengeStub = defineComponent({
+      setup(_, { expose }) {
+        expose({ verifyAction: verifyActionMock, reset: createTurnstileResetMock })
+        return () => h('div')
+      }
+    })
+    const wrapper = mount(EmailVerifyView, { global: { stubs: {
+      AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+      Icon: true, TurnstileWidget: CaptchaChallengeStub, transition: false
+    } } })
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenCalledWith(expect.objectContaining({
+      tencent_captcha_ticket: 'send-ticket', tencent_captcha_randstr: 'send-rand'
+    }))
+    await wrapper.get('#code').setValue('123456')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledWith(expect.objectContaining({
+      verify_code: '123456', tencent_captcha_ticket: undefined, tencent_captcha_randstr: undefined
+    }))
+    expect(verifyActionMock).not.toHaveBeenCalled()
+    expect(pushMock).toHaveBeenCalledWith('/dashboard')
+    wrapper.unmount()
+  })
+
+  it('obtains a fresh final challenge only when ordinary registration still requires it', async () => {
+    getPublicSettingsMock.mockResolvedValue({
+      email_verify_enabled: false,
+      captcha_scene_policy: { provider: 'tencent', register: true, login: true, forgot_password: false },
+      tencent_captcha_app_id: 'fixture-app', registration_email_suffix_whitelist: []
+    })
+    sessionStorage.setItem('register_data', JSON.stringify({
+      email: 'fresh@example.com', password: 'secret-123', registration_verification_required: true,
+      tencent_captcha_ticket: 'send-ticket', tencent_captcha_randstr: 'send-rand'
+    }))
+    registerMock.mockRejectedValueOnce({ reason: 'TENCENT_CAPTCHA_VERIFICATION_FAILED' }).mockResolvedValueOnce({ id: 1 })
+    verifyActionMock.mockResolvedValue({ token: 'create-ticket', randstr: 'create-rand' })
+    const CaptchaChallengeStub = defineComponent({
+      setup(_, { expose }) {
+        expose({ verifyAction: verifyActionMock, reset: createTurnstileResetMock })
+        return () => h('div')
+      }
+    })
+    const wrapper = mount(EmailVerifyView, { global: { stubs: {
+      AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+      Icon: true, TurnstileWidget: CaptchaChallengeStub, transition: false
+    } } })
+    await flushPromises()
+    await wrapper.get('#code').setValue('123456')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      verify_code: '123456', tencent_captcha_ticket: undefined
+    }))
+    expect(verifyActionMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      verify_code: '123456', tencent_captcha_ticket: 'create-ticket', tencent_captcha_randstr: 'create-rand'
+    }))
+    expect(verifyActionMock).toHaveBeenCalledOnce()
+    expect(pushMock).toHaveBeenCalledWith('/dashboard')
+    wrapper.unmount()
+  })
+
   it('acquires a fresh Tencent proof for each resend action', async () => {
     getPublicSettingsMock.mockResolvedValue({
       turnstile_enabled: false,

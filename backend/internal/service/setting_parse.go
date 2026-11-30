@@ -56,6 +56,8 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 	// 初始化默认设置
 	defaults := map[string]string{
 		SettingKeyRegistrationEnabled:                       "true",
+		SettingKeyRegistrationOverseasVerifyEnabled:         "true",
+		SettingKeyRegistrationRepeatIPVerifyEnabled:         "true",
 		SettingKeyEmailVerifyEnabled:                        "false",
 		SettingKeyRegistrationEmailSuffixWhitelist:          "[]",
 		SettingKeyRegistrationEmailDomainQuotaEnabled:       "false",
@@ -205,6 +207,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 
 		// Subscription feature (default enabled; opt-out)
 		SettingKeySubscriptionEnabled: "true",
+		SettingKeyRedeemPageEnabled:   "true",
 
 		// Model plaza feature (default disabled; opt-in, public unless require_auth)
 		SettingKeyModelPlazaEnabled:       "false",
@@ -242,6 +245,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyOpenAIOAuthSchedulingRateMultiplier:                "1",
 		SettingKeyEnableAnthropicCacheTTL1hInjection:                 "false",
 		SettingKeyRewriteMessageCacheControl:                         strconv.FormatBool(s.defaultRewriteMessageCacheControl()),
+		SettingKeyUpstreamBalanceAutoPauseEnabled:                    "true",
 		SettingKeyEnableClientDatelineNormalization:                  "true",
 		SettingKeyAntigravityUserAgentVersion:                        "",
 		SettingKeyOpenAICodexUserAgent:                               "",
@@ -328,6 +332,9 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		CaptchaScenePolicy: policy, CaptchaScenePolicyInvalid: policyInvalid,
 		UserAccountBlockDurationHours:          &blockSettings.DurationHours,
 		RegistrationEnabled:                    settings[SettingKeyRegistrationEnabled] == "true",
+		RegistrationOverseasVerifyEnabled:      settings[SettingKeyRegistrationOverseasVerifyEnabled] != "false",
+		RegistrationRepeatIPVerifyEnabled:      settings[SettingKeyRegistrationRepeatIPVerifyEnabled] != "false",
+		RegistrationRiskSettingsInvalid:        invalidRegistrationRiskSetting(settings, SettingKeyRegistrationOverseasVerifyEnabled) || invalidRegistrationRiskSetting(settings, SettingKeyRegistrationRepeatIPVerifyEnabled),
 		EmailVerifyEnabled:                     emailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:       ParseRegistrationEmailSuffixWhitelist(settings[SettingKeyRegistrationEmailSuffixWhitelist]),
 		RegistrationEmailDomainQuotaEnabled:    settings[SettingKeyRegistrationEmailDomainQuotaEnabled] == "true",
@@ -839,6 +846,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 
 	// Subscription feature (default: enabled; only an explicit false disables)
 	result.SubscriptionEnabled = !isFalseSettingValue(settings[SettingKeySubscriptionEnabled])
+	result.RedeemPageEnabled = !isFalseSettingValue(settings[SettingKeyRedeemPageEnabled])
 
 	// Model plaza feature (default: disabled; strict true)
 	result.ModelPlazaEnabled = settings[SettingKeyModelPlazaEnabled] == "true"
@@ -896,6 +904,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	} else {
 		result.EnableClientDatelineNormalization = true
 	}
+	result.UpstreamBalanceAutoPauseEnabled = parseUpstreamBalanceAutoPauseEnabled(settings)
 	result.AntigravityUserAgentVersion = antigravity.NormalizeUserAgentVersion(settings[SettingKeyAntigravityUserAgentVersion])
 	result.OpenAICodexUserAgent = strings.TrimSpace(settings[SettingKeyOpenAICodexUserAgent])
 	result.OpenAICodexClientVersion = NormalizeCodexClientVersion(settings[SettingKeyOpenAICodexClientVersion])
@@ -1372,4 +1381,10 @@ func normalizeTablePreferences(defaultPageSize int, options []int) (int, []int) 
 	}
 
 	return defaultPageSize, normalizedOptions
+}
+
+// Invalid stored values retain the secure default; absent keys are normal during upgrades.
+func invalidRegistrationRiskSetting(values map[string]string, key string) bool {
+	value, present := values[key]
+	return present && value != "true" && value != "false"
 }

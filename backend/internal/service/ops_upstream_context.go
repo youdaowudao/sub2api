@@ -96,6 +96,9 @@ func SetOpsUpstreamModel(c *gin.Context, model string) {
 	}
 	if model = strings.TrimSpace(model); model != "" {
 		c.Set(OpsUpstreamModelKey, model)
+		if c.Request != nil {
+			ObserveRunningUpstreamModel(c.Request.Context(), model)
+		}
 	}
 }
 
@@ -106,6 +109,9 @@ func ClearOpsUpstreamModel(c *gin.Context) {
 		return
 	}
 	c.Set(OpsUpstreamModelKey, "")
+	if c.Request != nil {
+		ObserveRunningUpstreamModel(c.Request.Context(), "")
+	}
 }
 
 func MarkOpsClientBusinessLimited(c *gin.Context, reason string) {
@@ -503,6 +509,12 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	ev.Scope = strings.TrimSpace(ev.Scope)
 	ev.Reason = strings.TrimSpace(ev.Reason)
 	ev.UpstreamURL = strings.TrimSpace(ev.UpstreamURL)
+	if ev.Platform == PlatformGemini && ev.UpstreamURL == "" {
+		if selected, ok := c.Get(geminiFallbackOpsURLKey); ok {
+			ev.UpstreamURL, _ = selected.(string)
+		}
+	}
+
 	ev.Message = strings.TrimSpace(ev.Message)
 	ev.Detail = strings.TrimSpace(ev.Detail)
 	if ev.Message != "" {

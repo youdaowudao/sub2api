@@ -59,7 +59,7 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 
 		var field string
 		var conflict bool
-		if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 {
+		if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) {
 			scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())
 			field, conflict, err = requestmodel.ConflictingFieldWithMemory(c.GetHeader("Content-Type"), body, func(n int64) error { return httputil.ReserveRequestBodyMemory(scope, n) })
 			release()
@@ -104,4 +104,10 @@ func writeGatewayInvalidRequest(c *gin.Context, status int, message string) {
 			"error": gin.H{"type": "invalid_request_error", "message": message},
 		})
 	}
+}
+
+// Speech shares its text ingress budget with the response. Account for the
+// existing prerequisite parser scratch without changing other text routes.
+func isOpenAISpeechRoute(path string) bool {
+	return path == "/v1/audio/speech" || path == "/audio/speech"
 }

@@ -45,6 +45,10 @@ server:
   trusted_proxies:
     - 127.0.0.1/32
     - ::1/128
+  # Registration only: header containing the country/region code, overwritten by the
+  # explicitly trusted ingress (not accepted from direct clients). Empty = unknown.
+  # 注册专用可信国家/地区码头名称；入口必须覆盖客户端同名头，且位于 trusted_proxies。
+  registration_country_header: ""
   # Global max request body size in bytes (default: 256MB)
   # 全局最大请求体大小（字节，默认 256MB）
   # Applies to all requests, especially important for h2c first request memory protection

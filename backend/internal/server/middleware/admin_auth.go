@@ -313,7 +313,7 @@ func recordAdminKeyRequest(c *gin.Context, audit *service.AuditLogService, item 
 		entry.Extra["denial_reason"] = reason
 	}
 	if value, ok := c.Get("scoped_config_audit"); ok {
-		if summary, ok := value.(*service.ScopedConfigAudit); ok && (len(summary.Changes) > 0 || len(summary.FailedIDs) > 0) {
+		if summary, ok := value.(*service.ScopedConfigAudit); ok && (len(summary.Changes) > 0 || len(summary.FailedIDs) > 0 || summary.Operation != nil) {
 			if entry.Extra == nil {
 				entry.Extra = map[string]any{}
 			}

@@ -331,7 +331,9 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 		cancel()
 		return resp, err
 	}
-	decompressResponseBody(resp)
+	if !service.HTTPUpstreamRawResponse(ctx) {
+		decompressResponseBody(resp)
+	}
 	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
 	return resp, nil
 }

@@ -41,6 +41,9 @@ func (a *Account) IsSchedulableForModelWithContext(ctx context.Context, requeste
 	if !a.IsSchedulable() {
 		return false
 	}
+	if candidates, enabled := a.geminiFallbackAvailable(ctx, requestedModel); enabled {
+		return len(candidates) > 0
+	}
 	if a.isModelRateLimitedWithContext(ctx, requestedModel) {
 		// Antigravity + overages 启用 + 积分未耗尽 → 放行（有积分可用）
 		if a.Platform == PlatformAntigravity && a.IsOveragesEnabled() && !a.isCreditsExhausted() {
@@ -62,6 +65,9 @@ func (a *Account) GetRateLimitRemainingTime(requestedModel string) time.Duration
 func (a *Account) GetRateLimitRemainingTimeWithContext(ctx context.Context, requestedModel string) time.Duration {
 	if a == nil {
 		return 0
+	}
+	if remaining, enabled := a.geminiFallbackRemaining(ctx, requestedModel); enabled {
+		return remaining
 	}
 	return a.GetModelRateLimitRemainingTimeWithContext(ctx, requestedModel)
 }

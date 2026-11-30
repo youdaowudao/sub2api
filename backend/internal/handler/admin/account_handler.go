@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -149,6 +151,7 @@ type UpdateAccountRequest struct {
 	Notes                   *string        `json:"notes"`
 	Type                    string         `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock service_account"`
 	Credentials             map[string]any `json:"credentials"`
+	PreserveModelMapping    bool           `json:"preserve_model_mapping"`
 	Extra                   map[string]any `json:"extra"`
 	ProxyID                 *int64         `json:"proxy_id"`
 	Concurrency             *int           `json:"concurrency"`
@@ -167,6 +170,7 @@ type UpdateAccountRequest struct {
 
 // BulkUpdateAccountsRequest represents the payload for bulk editing accounts
 type BulkUpdateAccountsRequest struct {
+	AddOpenAICapabilities   []string                  `json:"add_openai_capabilities"`
 	AccountIDs              []int64                   `json:"account_ids"`
 	Filters                 *BulkUpdateAccountFilters `json:"filters"`
 	Name                    string                    `json:"name"`
@@ -202,6 +206,7 @@ type CheckMixedChannelRequest struct {
 
 // AccountWithConcurrency extends Account with real-time concurrency info
 type AccountWithConcurrency struct {
+	GeminiFallbackRuntime map[string]string `json:"gemini_fallback_runtime,omitempty"`
 	*dto.Account
 	simpleMode             bool                           `json:"-"`
 	CurrentConcurrency     int                            `json:"current_concurrency"`
@@ -209,11 +214,12 @@ type AccountWithConcurrency struct {
 	SchedulerScore         *AccountSchedulerScore         `json:"scheduler_score,omitempty"`
 	SchedulerScores        []AccountSchedulerGroupScore   `json:"scheduler_scores,omitempty"`
 	// 以下字段仅对 Anthropic OAuth/SetupToken 账号有效，且仅在启用相应功能时返回
-	CurrentWindowCost *float64                     `json:"current_window_cost,omitempty"` // 当前窗口费用
-	ActiveSessions    *int                         `json:"active_sessions,omitempty"`     // 当前活跃会话数
-	CurrentRPM        *int                         `json:"current_rpm,omitempty"`         // 当前分钟 RPM 计数
-	CacheHitRateStats *usagestats.CacheHitRateItem `json:"cache_hit_rate_stats,omitempty"`
-	TodayStats        *service.WindowStats         `json:"today_stats,omitempty"`
+	CurrentWindowCost *float64                       `json:"current_window_cost,omitempty"` // 当前窗口费用
+	ActiveSessions    *int                           `json:"active_sessions,omitempty"`     // 当前活跃会话数
+	CurrentRPM        *int                           `json:"current_rpm,omitempty"`         // 当前分钟 RPM 计数
+	CacheHitRateStats *usagestats.CacheHitRateItem   `json:"cache_hit_rate_stats,omitempty"`
+	TodayStats        *service.WindowStats           `json:"today_stats,omitempty"`
+	RunningSummary    *service.RunningAccountSummary `json:"running_summary,omitempty"`
 }
 
 // AccountListItemWithConcurrency is the compact account-list envelope used
@@ -230,6 +236,7 @@ type AccountListItemWithConcurrency struct {
 	CurrentRPM             *int                           `json:"current_rpm,omitempty"`
 	CacheHitRateStats      *usagestats.CacheHitRateItem   `json:"cache_hit_rate_stats,omitempty"`
 	TodayStats             *service.WindowStats           `json:"today_stats,omitempty"`
+	RunningSummary         *service.RunningAccountSummary `json:"running_summary,omitempty"`
 }
 
 type simpleModeGroupReference struct {
@@ -773,6 +780,19 @@ func (h *AccountHandler) List(c *gin.Context) {
 		accountIDs[i] = acc.ID
 	}
 
+	var runningList *accountRunningListProjection
+	var runningSummaries map[int64]*service.RunningAccountSummary
+	if c.Query("include_running") == "1" && c.GetString("auth_method") == "jwt" && adminaccess.RestrictedFromContext(c.Request.Context()) == nil {
+		snapshot := h.concurrencyService.RunningTracker().Snapshot()
+		runningList = &accountRunningListProjection{GroupID: groupID, CollectedAt: snapshot.CollectedAt, Available: snapshot.Available}
+		if snapshot.Available {
+			runningSummaries = snapshot.AccountSummaries(accountIDs, groupID)
+			if groupID > 0 {
+				count := snapshot.GroupCounts()[groupID]
+				runningList.GroupRunningCount = &count
+			}
+		}
+	}
 	concurrencyCounts := make(map[int64]int)
 	var windowCosts map[int64]float64
 	var activeSessions map[int64]int
@@ -879,6 +899,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 			Account:            accountResponse,
 			simpleMode:         h.isSimpleMode(),
 			CurrentConcurrency: concurrencyCounts[acc.ID],
+			RunningSummary:     runningSummaries[acc.ID],
 			SchedulerScore:     schedulerScores[acc.ID],
 			SchedulerScores:    schedulerGroupScores[acc.ID],
 		}
@@ -926,6 +947,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 				AccountListItem:        dto.AccountListItemFromAccount(item.Account),
 				VideoPricingComparison: item.VideoPricingComparison,
 				CurrentConcurrency:     item.CurrentConcurrency,
+				RunningSummary:         item.RunningSummary,
 				SchedulerScore:         item.SchedulerScore,
 				SchedulerScores:        item.SchedulerScores,
 				CurrentWindowCost:      item.CurrentWindowCost,
@@ -936,7 +958,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 			}
 		}
 		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true, locateID)
-		etag = accountListWindowETag(etag, cacheWindow)
+		etag = accountRunningListETag(accountListWindowETag(etag, cacheWindow), runningList)
 		if etag != "" {
 			c.Header("ETag", etag)
 			c.Header("Vary", "If-None-Match")
@@ -945,12 +967,12 @@ func (h *AccountHandler) List(c *gin.Context) {
 				return
 			}
 		}
-		respondAccountList(c, compact, total, page, pageSize, cacheWindow)
+		respondAccountList(c, compact, total, page, pageSize, cacheWindow, runningList)
 		return
 	}
 
 	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false, locateID)
-	etag = accountListWindowETag(etag, cacheWindow)
+	etag = accountRunningListETag(accountListWindowETag(etag, cacheWindow), runningList)
 	if etag != "" {
 		c.Header("ETag", etag)
 		c.Header("Vary", "If-None-Match")
@@ -960,7 +982,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	respondAccountList(c, result, total, page, pageSize, cacheWindow)
+	respondAccountList(c, result, total, page, pageSize, cacheWindow, runningList)
 }
 
 type accountCacheHitRateWindow struct {
@@ -979,7 +1001,41 @@ func accountListWindowETag(etag string, window *accountCacheHitRateWindow) strin
 	}{etag, window})
 }
 
-func respondAccountList(c *gin.Context, items any, total int64, page, pageSize int, window *accountCacheHitRateWindow) {
+type accountRunningListProjection struct {
+	GroupID           int64
+	CollectedAt       time.Time
+	Available         bool
+	GroupRunningCount *int
+}
+
+func accountRunningListETag(etag string, running *accountRunningListProjection) string {
+	if etag == "" || running == nil {
+		return etag
+	}
+	return buildETagFromAny(struct {
+		ETag      string
+		GroupID   int64
+		Available bool
+		Count     *int
+	}{etag, running.GroupID, running.Available, running.GroupRunningCount})
+}
+
+func respondAccountList(c *gin.Context, items any, total int64, page, pageSize int, window *accountCacheHitRateWindow, running ...*accountRunningListProjection) {
+	if len(running) > 0 && running[0] != nil {
+		r := running[0]
+		var collectedAt *time.Time
+		if r.Available {
+			collectedAt = &r.CollectedAt
+		}
+		response.Success(c, struct {
+			response.PaginatedData
+			CacheHitRateWindow *accountCacheHitRateWindow `json:"cache_hit_rate_window,omitempty"`
+			RunningCollectedAt *time.Time                 `json:"running_collected_at,omitempty"`
+			GroupRunningCount  *int                       `json:"group_running_count"`
+			RunningAvailable   bool                       `json:"running_available"`
+		}{response.NewPaginatedData(items, total, page, pageSize), window, collectedAt, r.GroupRunningCount, r.Available})
+		return
+	}
 	if window == nil {
 		response.Paginated(c, items, total, page, pageSize)
 		return
@@ -1081,6 +1137,9 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 	}
 
 	result := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	if h.rateLimitService != nil {
+		result.GeminiFallbackRuntime = h.rateLimitService.GeminiFallbackRuntime(account)
+	}
 	if state != nil {
 		result.VideoPricingComparison = state.ReadGroups(account.GroupIDs)
 	}
@@ -1304,27 +1363,38 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	// 确定是否跳过混合渠道检查
 	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
 
+	_, geminiMappingProvided := req.Credentials["model_mapping"]
+	_, geminiOrderProvided := req.Credentials["model_mapping_order"]
+	_, geminiFallbacksProvided := req.Credentials[service.GeminiModelFallbacksKey]
+	if req.PreserveModelMapping && (geminiMappingProvided || geminiOrderProvided) {
+		response.BadRequest(c, "保留映射与提交映射不能同时使用")
+		return
+	}
 	state := beginVideoComparison(c, h.isSimpleMode(), videoAccountChanges(req.Credentials, req.Extra, req.GroupIDs), false, false)
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
-		OrdinaryVideoForm:     true,
-		Name:                  req.Name,
-		Notes:                 req.Notes,
-		Type:                  req.Type,
-		Credentials:           req.Credentials,
-		Extra:                 req.Extra,
-		ProxyID:               req.ProxyID,
-		Concurrency:           req.Concurrency, // 指针类型，nil 表示未提供
-		Priority:              req.Priority,    // 指针类型，nil 表示未提供
-		RateMultiplier:        req.RateMultiplier,
-		LoadFactor:            req.LoadFactor,
-		Status:                req.Status,
-		GroupIDs:              req.GroupIDs,
-		ExpiresAt:             req.ExpiresAt,
-		AutoPauseOnExpired:    req.AutoPauseOnExpired,
-		ProbeEnabled:          req.ProbeEnabled,
-		GroupSyncEnabled:      req.GroupSyncEnabled,
-		RateSyncEnabled:       req.RateSyncEnabled,
-		SkipMixedChannelCheck: skipCheck,
+		OrdinaryVideoForm:       true,
+		GeminiMappingProvided:   geminiMappingProvided,
+		GeminiPreserveMapping:   req.PreserveModelMapping,
+		GeminiOrderProvided:     geminiOrderProvided,
+		GeminiFallbacksProvided: geminiFallbacksProvided,
+		Name:                    req.Name,
+		Notes:                   req.Notes,
+		Type:                    req.Type,
+		Credentials:             req.Credentials,
+		Extra:                   req.Extra,
+		ProxyID:                 req.ProxyID,
+		Concurrency:             req.Concurrency, // 指针类型，nil 表示未提供
+		Priority:                req.Priority,    // 指针类型，nil 表示未提供
+		RateMultiplier:          req.RateMultiplier,
+		LoadFactor:              req.LoadFactor,
+		Status:                  req.Status,
+		GroupIDs:                req.GroupIDs,
+		ExpiresAt:               req.ExpiresAt,
+		AutoPauseOnExpired:      req.AutoPauseOnExpired,
+		ProbeEnabled:            req.ProbeEnabled,
+		GroupSyncEnabled:        req.GroupSyncEnabled,
+		RateSyncEnabled:         req.RateSyncEnabled,
+		SkipMixedChannelCheck:   skipCheck,
 	})
 	if err != nil {
 		// 检查是否为混合渠道错误
@@ -1348,7 +1418,11 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
 
-	response.Success(c, videoWarningsResponse(c, h.adminService, state, h.buildAccountResponseWithRuntime(c.Request.Context(), account)))
+	result := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	if h.rateLimitService != nil {
+		result.GeminiFallbackRuntime = h.rateLimitService.GeminiFallbackRuntime(account)
+	}
+	response.Success(c, videoWarningsResponse(c, h.adminService, state, result))
 }
 
 // scheduleOpenAIResponsesProbe 异步触发 OpenAI APIKey 账号的 Responses API 能力探测。
@@ -1396,9 +1470,10 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
-	ModelID string `json:"model_id"`
-	Prompt  string `json:"prompt"`
-	Mode    string `json:"mode"`
+	MappingTarget json.RawMessage `json:"mapping_target"`
+	ModelID       string          `json:"model_id"`
+	Prompt        string          `json:"prompt"`
+	Mode          string          `json:"mode"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
 	ImageDataURL string `json:"image_data_url"`
@@ -1429,12 +1504,34 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	}
 
 	var req TestAccountRequest
-	// Allow empty body, model_id is optional
-	_ = c.ShouldBindJSON(&req)
+	// Legacy empty body and empty model_id are valid. Explicit target is strict.
+	if c.Request.Body != nil {
+		decoder := json.NewDecoder(c.Request.Body)
+		if err := decoder.Decode(&req); err != nil {
+			if !errors.Is(err, io.EOF) {
+				response.BadRequest(c, "测试参数格式无效")
+				return
+			}
+		} else {
+			var trailing json.RawMessage
+			if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+				response.BadRequest(c, "测试参数格式无效")
+				return
+			}
+		}
+	}
+	var mappingTarget string
+	if req.MappingTarget != nil {
+		if json.Unmarshal(req.MappingTarget, &mappingTarget) != nil || strings.TrimSpace(mappingTarget) == "" || strings.TrimSpace(req.ModelID) == "" {
+			response.BadRequest(c, "请指定有效的已保存模型及测试目标")
+			return
+		}
+	}
 
 	opts := service.AccountTestOptions{
-		ImageDataURL: req.ImageDataURL,
-		AudioDataURL: req.AudioDataURL,
+		MappingTarget: mappingTarget,
+		ImageDataURL:  req.ImageDataURL,
+		AudioDataURL:  req.AudioDataURL,
 	}
 
 	// Use AccountTestService to test the account with SSE streaming
@@ -1443,7 +1540,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	if h.rateLimitService != nil {
+	if mappingTarget == "" && h.rateLimitService != nil {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}
@@ -2485,7 +2582,8 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		req.GroupIDs != nil ||
 		len(req.Credentials) > 0 ||
 		len(req.Extra) > 0 ||
-		req.ProbeEnabled != nil
+		req.ProbeEnabled != nil ||
+		req.AddOpenAICapabilities != nil
 
 	if !hasUpdates {
 		response.BadRequest(c, "No updates provided")
@@ -2494,6 +2592,7 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 
 	state := beginVideoComparison(c, h.isSimpleMode(), videoAccountChanges(req.Credentials, req.Extra, req.GroupIDs), false, false)
 	result, err := h.adminService.BulkUpdateAccounts(c.Request.Context(), &service.BulkUpdateAccountsInput{
+		AddOpenAICapabilities: req.AddOpenAICapabilities,
 		AccountIDs:            req.AccountIDs,
 		Filters:               toServiceBulkUpdateAccountFilters(req.Filters),
 		Name:                  req.Name,

@@ -69,7 +69,7 @@
         </div>
       </div>
 
-      <AccountPerformancePanel v-if="!isFullscreen && opsEnabled && hasLoadedOnce" :range="performanceRange" :current-range="latestPerformanceRange" :refresh-token="performanceRefreshToken" />
+      <AccountPerformancePanel admin-layout-key="ops-account-performance" v-if="!isFullscreen && opsEnabled && hasLoadedOnce" :range="performanceRange" :current-range="latestPerformanceRange" :refresh-token="performanceRefreshToken" />
 
       <OpsErrorRecordsPanel
         v-if="!isFullscreen && opsEnabled && !(loading && !hasLoadedOnce)"

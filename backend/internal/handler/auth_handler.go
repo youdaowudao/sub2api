@@ -193,21 +193,16 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
-	// 验证当前启用的验证码（邮箱验证码注册场景避免重复校验一次性票据）
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptchaForRegister(c.Request.Context(), proof, ip.GetClientIP(c), req.VerifyCode); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
 	_, user, err := h.authService.RegisterWithVerification(
-		c.Request.Context(),
+		h.registrationContext(c),
 		req.Email,
 		req.Password,
 		req.VerifyCode,
 		req.PromoCode,
 		req.InvitationCode,
 		req.AffCode,
+		service.OAuthRegistrationCaptcha{Proof: proof, RemoteIP: ip.GetClientIP(c)},
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -227,12 +222,7 @@ func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptchaForScene(c.Request.Context(), service.CaptchaRegister, proof, ip.GetClientIP(c)); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	result, err := h.authService.SendVerifyCodeAsync(c.Request.Context(), req.Email, c.GetHeader("Accept-Language"))
+	result, err := h.authService.SendRegistrationVerifyCodeAsync(h.registrationContext(c), req.Email, proof, ip.GetClientIP(c), c.GetHeader("Accept-Language"))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

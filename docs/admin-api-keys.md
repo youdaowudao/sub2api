@@ -192,7 +192,10 @@ curl 'https://example.invalid/api/v1/admin/accounts/import/codex-session' \
 | groups.status.write | PATCH /groups/:id 的 status |
 | accounts.config.read | GET /accounts、GET /accounts/:id |
 | accounts.model_config.write | PUT /accounts/:id 的两类映射补丁 |
-| accounts.videos.write | PUT /accounts/:id 的视频设置补丁 |
+| accounts.videos.write | PUT /accounts/:id 的视频设置补丁；同时拥有 accounts.create 时可初始化 |
+| accounts.video_cost.preview | POST /accounts/video-pricing-preview（指定账号、模型的公开价预览） |
+| video_tasks.read | GET /video-tasks?task_id=... |
+| video_tasks.charge_check | POST /video-tasks/:task_id/check-upstream-charge |
 | models.pricing.defaults.read | GET /channels/model-pricing?model=example |
 
 先用原分组列表权限定位分组 ID，再读取详情备份当前价卡（平台、完整模型集合、所有业务字段）。需要知道对外模型如何映射到账号时，可显式添加 `?include_channel_mapping=true`，只返回该授权组关联的有效渠道映射和模型限制开关；不主动探测上游。参考价用于人工或自动化工具对照，不会自动写入组价。
@@ -241,7 +244,27 @@ upsert 替换该模型族的完整分辨率价格字典；改一个分辨率时�
 {"video_settings_patch":{"enabled":true,"defaults":{"resolutions":["720p"],"min_seconds":2,"max_seconds":8,"default_seconds":5}}}
 ```
 
-第一次转换为视频专用账号必须明确 enabled:true 并提供合法的四项默认规格，沿原界面转换语义停止普通端点。已专用账号可仅修改默认规格，enabled:false 关闭视频但保留专用设置。当前分辨率为 480p、720p、1080p。**当前阶段尚不支持 video_rules、映射顺序 order、逐模型覆盖、离散时长、上游成本等高级字段**，须等待现有视频二期配置正常进入主线再接入，不得提交这些字段。
+第一次建立视频配置必须明确 enabled:true 和完整默认规格。标准模式支持自定义分辨率、离散时长、按秒换名、参考素材及成本；简单模式保留旧四项编辑和隐藏的高级配置。两种映射补丁均接受可选 `order`（修改后全部源键顺序，无重复），省略时保留旧有效顺序并排序追加新键。详情 GET 返回实际保存的两个映射及顺序、视频显式配置、调度参数和限制时间。`expires_at` 读取时间字符串/null，写入 Unix 秒。
+
+按模型增量写入示例（虚构价格）：
+
+```json
+{"video_settings_patch":{"overrides":{"upsert":{"base-model":{"cost_rules":[{"resolution":"720p","min_seconds":5,"max_seconds":10,"unit":"per_second","price":0.03,"has_reference_video":false}]}},"remove":["retired-base"]}}}
+```
+
+`upsert` 完整替换目标模型的显式覆盖行，先读取并保留该行其他字段；未指定模型不变。`remove` 恢复默认继承，`defaults` 完整替换默认行而保留覆盖表。默认/覆盖字段：resolutions/min_seconds/max_seconds/default_seconds、allowed_seconds、models_by_seconds、reference_limits（max_images/max_videos/max_audios/max_total、allow_first_frame/allow_last_frame/allow_image_base64、image_base64_max_bytes/base64_total_max_bytes、allow_audio_only/require_image_or_video、reference_resolutions）、reference_upstream_limits（video_min_seconds/video_max_seconds/video_total_max_seconds/video_total_le_output/audio_total_max_seconds）、cost_rules、expected_minutes、longest_observed_minutes、timing_note。根层另支持 reference_format（arrays/frame_and_references）和 status_identity（strict/path_bound）。缺省继承，cost_rules:[] 清除继承，明确 price:0 代表零成本。更新后 GET 核对。不返回真实上游密钥、接入地址、代理凭证或完整 credentials/extra。
+
+新版分组视频价格通过原 `model_pricing_patch.upsert` 提交目标价卡，如 `{"platform":"openai","models":["public-model"],"billing_mode":"video","video_rules":[{"resolution":"720p","min_seconds":5,"max_seconds":10,"unit":"per_item","price":0.2,"has_reference_video":false}]}`。按秒 per_second、按条 per_item；空分辨率为任意，秒数范围含边界，有无参考视频独立匹配，售价必须正数。原共享价卡、其他模型和旧规则保留。组详情可按原 `include_channel_mapping=true` 读 mapping/order/restrict_models。售价按对外模型，成本和规格按基础上游模型。
+
+### 视频 AI 辅助接入预设
+
+在设置页每条授权规则中点击「应用视频 AI 辅助接入权限」，补选16项：accounts.config.read、accounts.model_config.write、accounts.videos.write、groups.pricing.read、groups.pricing.write、accounts.video_cost.preview、video_tasks.read、video_tasks.charge_check、accounts.create、accounts.credentials、accounts.network、accounts.status、accounts.schedule、groups.list.read、groups.models.read、groups.models.write。仍可手动调整，不改变分组、平台、账号类型、全权、密钥启停或期限。选择明确的 OpenAI/apikey 资源范围。
+
+1. 使用既有 `POST /accounts`，按原 create/credentials/network 和补丁权限分别授权，显式 group_ids，按上游容量指定 concurrency/priority（需 schedule；省略原 API 为0，不限制并发），schedulable:false（需 status），可在同次提交模型和视频补丁。读回后按原 `/accounts/:id/schedulable` 启用。开关为真不保证实际可用，检查状态、有效期、限流时间。
+2. 受限 POST `/accounts/video-pricing-preview` 仅接受 `{"account_id":123,"models":["base-model"],"conversion_factor":"1","upstream_group":"default"}`。具体模型是账号已存在的映射目标或明确覆盖名；服务读取授权账号保存地址及代理，按原公开接口获取报价，不携带上游凭证，不保存。预览结果的有效 cost_rules 通过独立写权限提交目标覆盖行，GET 核对。未知参考价格不填零；不能确认则保留现有规则。
+3. 先选择已授权、标准模式、余额计费且允许图片生成的测试分组和已有客户测试密钥，核对白名单及现有渠道准入。不满足且无修改权限时如实报告，不自动放宽。用客户密钥原 POST `/v1/videos`；已有本站号的不确定受理先查询，不重复提交。
+4. 管理 GET `/video-tasks?task_id=video_...` 仅完整单个本站号，原任务组、当前关联账号及平台/类型同一规则授权。返回真实账号/组/模型、发送标记、生成/结算/退款、存储、安全失败说明、可信上游任务号和查账标识状态；发送标记不保证送达。只验证实际命中目标线路的成功及已发送失败退款订单，不返回用户隐私。
+5. 管理 POST `/video-tasks/:task_id/check-upstream-charge` 标准模式单笔核查授权已发送终态任务，服务器使用原线路及可靠原标识，保存核查证据，不改变资金。confirmed 为可信消费记录，明确 quota=0 才是零；ratio_unavailable 为已确认原额度但不能换算，no_record/unverified 不等于零，冲突按原证据规则处理。之后 GET 核对，GET 不主动调用上游。不返回原上游请求号、密钥、日志原文。
 
 ## 暂停及限时启用
 

@@ -88,6 +88,9 @@ type postUsageBillingParams struct {
 	// path that records only API-key 5h/1d/7d window usage. It must not trigger
 	// balance, subscription, account, platform, or lifetime-key-quota effects.
 	SimpleModeKeyRateLimitOnly bool
+	// RequireDurable is set only for the fixed speech quote, which must never
+	// fall back to non-idempotent legacy billing.
+	RequireDurable bool
 }
 
 var ErrSimpleModeKeyRateLimitBillingUnavailable = errors.New("simple mode api key rate-limit billing unavailable")
@@ -243,6 +246,7 @@ func isForcedUsageBillingRequestID(requestID string) bool {
 		strings.HasPrefix(id, "grok-video:") ||
 		strings.HasPrefix(id, "grok_audio:") ||
 		strings.HasPrefix(id, "grok_realtime:") ||
+		strings.HasPrefix(id, openAISpeechBillingRequestIDPrefix) ||
 		strings.HasPrefix(id, GeminiCachedContentUsageRequestIDPrefix)
 }
 
@@ -361,6 +365,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
+		if p.RequireDurable {
+			return false, ErrBillingServiceUnavailable
+		}
 		if p.SimpleModeKeyRateLimitOnly {
 			return false, ErrSimpleModeKeyRateLimitBillingUnavailable
 		}
@@ -1243,7 +1250,7 @@ func (s *GatewayService) calculateImageCost(
 			})
 			if err != nil {
 				logger.LegacyPrintf("service.gateway", "Calculate image channel cost failed: %v", err)
-				return &CostBreakdown{ActualCost: 0}
+				return &CostBreakdown{ActualCost: 0, PricingMissingModel: missingPricingModel(err, billingModel)}
 			}
 			return cost
 		case !forcePerImage:
@@ -1264,7 +1271,7 @@ func (s *GatewayService) calculateImageCost(
 			})
 			if err != nil {
 				logger.LegacyPrintf("service.gateway", "Calculate image token cost failed: %v", err)
-				return &CostBreakdown{ActualCost: 0}
+				return &CostBreakdown{ActualCost: 0, PricingMissingModel: missingPricingModel(err, billingModel)}
 			}
 			return cost
 		}
@@ -1323,9 +1330,19 @@ func (s *GatewayService) calculateTokenCost(
 	})
 	if err != nil {
 		logger.LegacyPrintf("service.gateway", "Calculate cost failed: %v", err)
-		return &CostBreakdown{ActualCost: 0}
+		return &CostBreakdown{ActualCost: 0, PricingMissingModel: missingPricingModel(err, billingModel)}
 	}
 	return cost
+}
+
+// missingPricingModel preserves only the existing missing-price error classification.
+// Do not infer missing pricing from a zero charge or a general billing error.
+func missingPricingModel(err error, model string) *string {
+	if !isUsagePricingUnavailableError(err) {
+		return nil
+	}
+	name := strings.TrimSpace(model)
+	return &name
 }
 
 // buildRecordUsageLog 构建使用日志并设置计费模式。
@@ -1407,6 +1424,7 @@ func (s *GatewayService) buildRecordUsageLog(
 		usageLog.RateMultiplier = imageMultiplier
 	}
 	if cost != nil {
+		usageLog.PricingMissingModel = cost.PricingMissingModel
 		usageLog.InputCost = cost.InputCost
 		usageLog.OutputCost = cost.OutputCost
 		usageLog.ImageOutputCost = cost.ImageOutputCost

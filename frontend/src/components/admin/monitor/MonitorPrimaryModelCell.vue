@@ -25,16 +25,16 @@
         <div v-if="(row.extra_models?.length ?? 0) === 0" class="text-[11px] text-gray-300">
           {{ t('monitorCommon.extraModelsEmpty') }}
         </div>
-        <div v-else class="space-y-1">
+        <div v-else class="space-y-1 overflow-x-auto">
           <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
             {{ t('monitorCommon.extraModelsHeader') }}
           </div>
-          <table class="w-full text-left text-[11px]">
+          <AdminColumnTable :layout-key="`monitor-extra-models:${row.id}`" class="w-full text-left text-[11px]">
             <thead>
               <tr class="text-gray-400">
-                <th class="py-0.5 pr-2 font-medium">{{ t('admin.channelMonitor.columns.primaryModel') }}</th>
-                <th class="py-0.5 pr-2 font-medium">{{ t('admin.channelMonitor.columns.actions') }}</th>
-                <th class="py-0.5 font-medium">{{ t('admin.channelMonitor.columns.latency') }}</th>
+                <th data-column-key="model" class="py-0.5 pr-2 font-medium">{{ t('admin.channelMonitor.columns.primaryModel') }}</th>
+                <th data-column-key="status" class="py-0.5 pr-2 font-medium">{{ t('admin.channelMonitor.columns.actions') }}</th>
+                <th data-column-key="latency" class="py-0.5 font-medium">{{ t('admin.channelMonitor.columns.latency') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -51,7 +51,7 @@
                 <td class="py-0.5 text-gray-100">{{ formatLatency(m.latency_ms) }}</td>
               </tr>
             </tbody>
-          </table>
+          </AdminColumnTable>
         </div>
       </div>
       </HelpTooltip>
@@ -62,6 +62,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { useI18n } from 'vue-i18n'
 import type { ChannelMonitor } from '@/api/admin/channelMonitor'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'

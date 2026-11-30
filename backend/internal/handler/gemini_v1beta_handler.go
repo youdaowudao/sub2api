@@ -413,6 +413,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		return
 	}
 
+	fallbackEligible := channelMapping.GeminiFallbackEligible(apiKey.Group, reqModel, action, body, cachedContentBinding != nil)
+	if fallbackEligible {
+		c.Request = c.Request.WithContext(service.WithGeminiModelFallback(c.Request.Context(), true))
+	}
+
 	// Get subscription (may be nil)
 	subscription, _ := middleware.GetSubscriptionFromContext(c)
 
@@ -637,7 +642,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		observeOpsSelectedAccount(c, account)
 
 		// 检测账号切换：如果粘性会话绑定的账号与当前选择的账号不同，清除 thoughtSignature
 		// 注意：Gemini 原生 API 的 thoughtSignature 与具体上游账号强相关；跨账号透传会导致 400。
@@ -746,6 +751,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		// 5) forward (根据平台分流)
 		var result *service.ForwardResult
 		requestCtx := c.Request.Context()
+		usedFallback := account.GeminiModelFallbackActive(requestCtx, modelName)
 		if fs.SwitchCount > 0 {
 			requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 		}
@@ -764,6 +770,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			)
 		} else {
 			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, body)
+		}
+		if fallbackEligible && !usedFallback {
+			fallbackEligible = false
+			c.Request = c.Request.WithContext(service.WithGeminiModelFallback(c.Request.Context(), false))
 		}
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()

@@ -13,6 +13,9 @@ import (
 func (r *groupRepository) ListGroupOptions(ctx context.Context, request service.GroupOptionsQuery) ([]service.GroupOption, int64, error) {
 	// No joins: projection and scalar ordering need no distinct operation.
 	q := r.client.Group.Query().Unique(false)
+	if request.StandardOnly {
+		q.Where(group.SubscriptionTypeEQ(service.SubscriptionTypeStandard))
+	}
 	params := request.Pagination
 	var total int64
 	if request.All {

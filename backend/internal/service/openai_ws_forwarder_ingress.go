@@ -461,7 +461,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if isCodexCLI {
 			codexImageGenerationExplicitToolPolicy = account.CodexImageGenerationExplicitToolPolicy()
 		}
-		codexBridgeEnabled := isCodexCLI &&
+		mixedImagesDisabled := account.MixedOpenAIAccountDisallowsImages()
+		codexBridgeEnabled := !mixedImagesDisabled && isCodexCLI &&
 			!isOpenAIResponsesLiteWebSocketPayload(normalized, liteMemory) &&
 			imageGenerationAllowed &&
 			codexImageGenerationExplicitToolPolicy != codexImageGenerationExplicitToolPolicyStrip &&
@@ -524,6 +525,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			normalized = next
 		}
 		SetOpsUpstreamModel(c, upstreamModel)
+		if hooks != nil && hooks.ObserveRunningModel != nil {
+			hooks.ObserveRunningModel(turn, originalModel, upstreamModel)
+		}
 		if isCodexCLI && codexImageGenerationExplicitToolPolicy == codexImageGenerationExplicitToolPolicyStrip {
 			var changed bool
 			if stripped, stripErr := transform(normalized, func(mem *wsMaterializer) ([]byte, error) {
@@ -557,6 +561,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return openAIWSClientPayload{}, imageMemory.err
 		}
 		defer imageMemory.close()
+		if imageIntent && mixedImagesDisabled {
+			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, MixedOpenAIImagePermissionMessage, nil)
+		}
 		if imageIntent && !imageGenerationAllowed {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, ImageGenerationPermissionMessage(), nil)
 		}
@@ -965,8 +972,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					return err
 				}
 			}
+			bridgeObservationCtx := ctx
+			if hooks != nil && hooks.RunningContext != nil {
+				bridgeObservationCtx = hooks.RunningContext(ctx)
+			}
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
-				ctx,
+				bridgeObservationCtx,
 				c,
 				account,
 				token,

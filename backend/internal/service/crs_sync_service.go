@@ -1044,6 +1044,8 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		}
 
 		credentials := sanitizeCredentialsMap(src.Credentials)
+		_, geminiMappingProvided := credentials["model_mapping"]
+		delete(credentials, GeminiModelFallbacksKey)
 		if baseURL, ok := credentials["base_url"].(string); !ok || strings.TrimSpace(baseURL) == "" {
 			credentials["base_url"] = "https://generativelanguage.googleapis.com"
 		}
@@ -1127,7 +1129,13 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		existing.Status = mapCRSStatus(src.IsActive, src.Status)
 		existing.Schedulable = src.Schedulable
 
-		if err := s.accountRepo.Update(ctx, existing); err != nil {
+		var updateErr error
+		if updater, ok := s.accountRepo.(AccountBillingSettingsRepository); ok {
+			updateErr = updater.UpdateWithAccountBillingSettings(ctx, existing, AccountBillingSettingsUpdate{RateMultiplier: existing.RateMultiplier, SetName: true, SetNotes: true, GeminiMappingProvided: geminiMappingProvided, GeminiMappingFromCRS: true})
+		} else {
+			updateErr = s.accountRepo.Update(ctx, existing)
+		}
+		if err := updateErr; err != nil {
 			item.Action = "failed"
 			item.Error = "update failed: " + err.Error()
 			result.Failed++

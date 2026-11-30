@@ -68,6 +68,27 @@ describe('AccountScheduleTimer', () => {
       .toEqual(['暂停 1 小时', '暂停 2 小时', '暂停 3 小时', '暂停 6 小时', '暂停 12 小时', '暂停 24 小时'])
   })
 
+  it('keeps the icon-only trigger named and the menu readable near the right edge', async () => {
+    const wrapper = mountTimer()
+    const button = wrapper.get('button')
+    expect(button.text()).toBe('')
+    expect(button.attributes('aria-label')).toBe('定时暂停')
+    expect(wrapper.attributes('title')).toBe('定时暂停')
+    const viewport = Object.getOwnPropertyDescriptor(window, 'innerWidth')!
+    const rect = vi.spyOn(wrapper.get('.schedule-timer-select').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(276, 20, 24, 24))
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 320 })
+      await button.trigger('click')
+      const dropdown = document.querySelector<HTMLElement>('.select-dropdown-portal')!
+      expect(dropdown.style.left).toBe('112px')
+      expect(dropdown.style.minWidth).toBe('200px')
+      expect(dropdown.style.maxWidth).toBe('200px')
+    } finally {
+      rect.mockRestore()
+      Object.defineProperty(window, 'innerWidth', viewport)
+    }
+  })
+
   it.each([{ busy: true }, { disabled: true }])('uses the page-owned pending and disabled state: %j', async state => {
     const wrapper = mountTimer()
     await wrapper.setProps(state)

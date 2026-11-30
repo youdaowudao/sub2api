@@ -4,10 +4,10 @@ import { useI18n } from 'vue-i18n'
 import VideoRelayAdvancedSettings from './VideoRelayAdvancedSettings.vue'
 import VideoRelayReferenceSettings from './VideoRelayReferenceSettings.vue'
 import VideoRelayOverrideEditor from './VideoRelayOverrideEditor.vue'
-import VideoRelayQuoteRows from './VideoRelayQuoteRows.vue'
 import VideoRelayBulkEditor from './VideoRelayBulkEditor.vue'
 import VideoRelayCostImport from './VideoRelayCostImport.vue'
 import type { VideoRelayQuoteGroup } from '@/types/videoRelay'
+import { collectVideoRelayQuoteCandidates } from './videoRelayQuoteCandidates'
 import { OPENAI_VIDEO_MAX_SECONDS, OPENAI_VIDEO_RESOLUTIONS, normalizeVideoResolution, type OpenAIVideoSettings } from './openAIVideoSettings'
 
 const settings = defineModel<OpenAIVideoSettings>({ required: true })
@@ -17,24 +17,33 @@ const props=withDefaults(defineProps<{
   mappings?:Array<{from:string;to:string}>
   allowedModels?:string[]
   quoteGroups?:VideoRelayQuoteGroup[]
+  quoteGroupsComplete?:boolean
   unrestrictedModels?:boolean
   bulkEnabled?:boolean
   pricingBaseUrl?:string
   pricingProxyId?:number|null
-}>(),{advanced:true,mappings:()=>[],allowedModels:()=>[],quoteGroups:()=>[]})
+}>(),{advanced:true,mappings:()=>[],allowedModels:()=>[],quoteGroups:()=>[],quoteGroupsComplete:true})
 const customModel=ref('')
-const names=computed(()=>[...new Set([
-  ...props.mappings.map(m=>m.to.trim()).filter(Boolean),...props.allowedModels,
-  ...Object.keys(settings.value.model_overrides??{})
-])])
-const eligibleNames = computed(() => names.value.filter(name => name.trim() === name && name.length > 0 && [...name].length <= 100 && !/[*?]|\p{Cc}/u.test(name)))
+const savedNames=computed(()=>Object.keys(settings.value.model_overrides??{}))
+const quoteCandidates=computed(()=>collectVideoRelayQuoteCandidates(props.quoteGroups, props.mappings, props.allowedModels, props.unrestrictedModels, savedNames.value))
+const confirmedNames=computed(()=>[...new Set(quoteCandidates.value.flatMap(group=>group.concrete.map(row=>row.base)))])
+const quotesUncertain=computed(()=>!props.quoteGroupsComplete || quoteCandidates.value.some(group=>group.unknown.length))
 const checkedModels = ref<string[]>([])
-const selectedModels = computed(() => eligibleNames.value.filter(name => checkedModels.value.includes(name)))
+// Losing quote evidence must not silently clear selections or saved rows.
+// Prior selected rows remain visible, but cannot participate in an unapplied
+// preview unless they are re-confirmed or explicitly configured as overrides.
+const names=computed(()=>[...new Set([...confirmedNames.value, ...savedNames.value, ...checkedModels.value])])
+const exactModel = (name:string) => name.trim() === name && name.length > 0 && [...name].length <= 100 && !/[*?]|\p{Cc}/u.test(name)
+const editableNames=computed(()=>[...new Set([...confirmedNames.value, ...savedNames.value])].filter(exactModel))
+const selectedModels = computed(() => names.value.filter(name => checkedModels.value.includes(name) && exactModel(name)))
+const bulkSelectionReady=computed(()=>selectedModels.value.length > 0 && selectedModels.value.length <= 500 && selectedModels.value.every(name=>editableNames.value.includes(name)))
 const bulkTool = ref<'spec' | 'cost' | null>(null)
 const showBulkTools = computed(() => props.advanced && props.bulkEnabled)
-watch(eligibleNames, available => {
-  checkedModels.value = checkedModels.value.filter(name => available.includes(name))
-})
+// Both existing preview editors already guard changes of settings/selection.
+// Also discard previews when their quote evidence or mapping scope changes.
+const quoteScope=computed(()=>JSON.stringify({groups:props.quoteGroups,complete:props.quoteGroupsComplete,mappings:props.mappings,allowed:props.allowedModels,unrestricted:props.unrestrictedModels}))
+watch(quoteScope,()=>{bulkTool.value=null},{flush:'sync'})
+watch(bulkSelectionReady,ready=>{if(!ready)bulkTool.value=null},{flush:'sync'})
 watch(showBulkTools, enabled => {
   if (!enabled) {
     bulkTool.value = null
@@ -42,10 +51,10 @@ watch(showBulkTools, enabled => {
   }
 }, { flush: 'sync' })
 function selectAllModels() {
-  checkedModels.value = [...eligibleNames.value]
+  checkedModels.value = [...editableNames.value]
 }
 function applyBulk(next: OpenAIVideoSettings) {
-  if (!showBulkTools.value) return
+  if (!showBulkTools.value || !bulkTool.value || !bulkSelectionReady.value) return
   settings.value = next
   bulkTool.value = null
 }
@@ -59,14 +68,16 @@ function addResolution(event: Event) {
 }
 function enableOverride(model:string){
   if(!settings.value.model_overrides)settings.value.model_overrides={}
-  if(!settings.value.model_overrides[model] && Object.keys(settings.value.model_overrides).length < 500)settings.value.model_overrides[model]={}
+  if(exactModel(model) && !Object.prototype.hasOwnProperty.call(settings.value.model_overrides,model) && Object.keys(settings.value.model_overrides).length < 500) {
+    settings.value.model_overrides={...settings.value.model_overrides,[model]:{}}
+  }
 }
 function removeOverride(model:string){
   if(settings.value.model_overrides)delete settings.value.model_overrides[model]
 }
 function addModel(){
   const value=customModel.value.trim()
-  if(value && [...value].length<=100){enableOverride(value);customModel.value=''}
+  if(exactModel(value)){enableOverride(value);customModel.value=''}
 }
 function changeStatusIdentity(event: Event) {
   const value = (event.target as HTMLSelectElement).value
@@ -136,19 +147,19 @@ const secondsFields = [
       </label>
       <VideoRelayReferenceSettings :model-value="settings" />
       <VideoRelayAdvancedSettings :model-value="settings" />
-      <VideoRelayQuoteRows :groups="quoteGroups" :mappings="mappings"  :allowed-models="allowedModels" :unrestricted-models="unrestrictedModels" :models-by-seconds="settings.models_by_seconds" :excluded-bases="Object.keys(settings.model_overrides??{})" />
       <section class="space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600">
         <h4 class="font-medium">{{ t('admin.videoRelay.overrides') }}</h4>
+        <p v-if="quotesUncertain" class="text-xs text-amber-600" data-testid="video-relay-quote-incomplete">{{ t('admin.videoRelay.incompleteQuote') }}</p>
         <p class="text-xs text-gray-500">{{ t('admin.videoRelay.overrideHelp') }} · {{ t('admin.videoRelay.limit500') }}</p>
         <div v-if="showBulkTools" class="space-y-2 rounded-lg border border-gray-200 p-2 dark:border-dark-600" data-testid="video-relay-bulk-tools">
           <div class="flex flex-wrap items-center gap-2 text-sm">
             <span>{{ t('admin.videoRelay.bulk.selectedCount', { count: selectedModels.length }) }}</span>
-            <button type="button" class="btn btn-secondary text-xs" data-testid="video-relay-select-all" :disabled="!eligibleNames.length" @click="selectAllModels">{{ t('admin.videoRelay.bulk.selectAll') }}</button>
+            <button type="button" class="btn btn-secondary text-xs" data-testid="video-relay-select-all" :disabled="!editableNames.length" @click="selectAllModels">{{ t('admin.videoRelay.bulk.selectAll') }}</button>
             <button type="button" class="btn btn-secondary text-xs" @click="checkedModels = []">{{ t('admin.videoRelay.bulk.clearSelection') }}</button>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button type="button" class="btn btn-secondary max-w-full whitespace-normal text-xs" data-testid="video-relay-open-bulk" :disabled="!selectedModels.length || selectedModels.length > 500" @click="bulkTool = 'spec'">{{ t('admin.videoRelay.bulk.title') }}</button>
-            <button type="button" class="btn btn-secondary max-w-full whitespace-normal text-xs" data-testid="video-relay-open-cost" :disabled="!selectedModels.length || selectedModels.length > 500" @click="bulkTool = 'cost'">{{ t('admin.videoRelay.costImport.title') }}</button>
+            <button type="button" class="btn btn-secondary max-w-full whitespace-normal text-xs" data-testid="video-relay-open-bulk" :disabled="!bulkSelectionReady" @click="bulkTool = 'spec'">{{ t('admin.videoRelay.bulk.title') }}</button>
+            <button type="button" class="btn btn-secondary max-w-full whitespace-normal text-xs" data-testid="video-relay-open-cost" :disabled="!bulkSelectionReady" @click="bulkTool = 'cost'">{{ t('admin.videoRelay.costImport.title') }}</button>
           </div>
           <p v-if="selectedModels.length > 500" class="text-xs text-amber-600">{{ t('admin.videoRelay.limit500') }}</p>
           <VideoRelayBulkEditor v-if="bulkTool === 'spec'" :settings="settings" :selected-models="selectedModels" @apply="applyBulk" @cancel="bulkTool = null" />
@@ -157,22 +168,24 @@ const secondsFields = [
         <div v-for="model in names" :key="model" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <label class="flex min-w-0 items-center gap-2">
-              <input v-if="showBulkTools && eligibleNames.includes(model)" v-model="checkedModels" type="checkbox" :value="model" class="shrink-0 rounded border-gray-300 text-primary-600 dark:border-dark-500" data-testid="video-relay-select-model" />
+              <input v-if="showBulkTools && (editableNames.includes(model) || checkedModels.includes(model))" v-model="checkedModels" type="checkbox" :value="model" class="shrink-0 rounded border-gray-300 text-primary-600 dark:border-dark-500" data-testid="video-relay-select-model" />
               <span class="min-w-0 break-all text-sm font-medium">{{ model }}</span>
             </label>
             <button type="button" class="btn btn-secondary text-xs" @click="settings.model_overrides?.[model] ? removeOverride(model) : enableOverride(model)">
               {{ t(settings.model_overrides?.[model]?'admin.videoRelay.removeOverride':'admin.videoRelay.addOverride') }}
             </button>
           </div>
+          <p v-if="!confirmedNames.includes(model)" class="text-xs text-amber-600" data-testid="video-relay-unmatched-model">
+            {{ t(quotesUncertain ? 'admin.videoRelay.unconfirmedModelQuote' : 'admin.videoRelay.noMatchingVideoQuote') }}
+          </p>
           <template v-if="settings.model_overrides?.[model]">
             <VideoRelayOverrideEditor :model-value="settings.model_overrides![model]!" :defaults="settings" />
-            <VideoRelayQuoteRows :groups="quoteGroups" :mappings="mappings"  :allowed-models="allowedModels" :unrestricted-models="unrestrictedModels" :models-by-seconds="settings.model_overrides?.[model]?.models_by_seconds ?? settings.models_by_seconds" :base="model" />
           </template>
           <p v-else class="text-xs text-gray-500">{{ t('admin.videoRelay.inherit') }}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <input v-model="customModel" class="input min-w-0 flex-1" maxlength="100" :placeholder="t('admin.videoRelay.modelName')" />
-          <button type="button" class="btn btn-secondary" :disabled="!customModel.trim()" @click="addModel">{{ t('admin.videoRelay.addOverride') }}</button>
+          <button type="button" class="btn btn-secondary" :disabled="!exactModel(customModel.trim())" @click="addModel">{{ t('admin.videoRelay.addOverride') }}</button>
         </div>
       </section>
     </template>

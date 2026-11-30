@@ -412,7 +412,16 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 	}
 
 	// 模型映射
-	mappedModel := s.getMappedModel(account, modelID)
+	target, quick := ctx.Value(quickAccountTestTargetContextKey{}).(string)
+	var mappedModel string
+	if quick && target != "" {
+		mappedModel = target
+		if variant, ok := resolveGeminiThinkingVariantForLevel(account, target, ""); ok {
+			mappedModel = variant
+		}
+	} else {
+		mappedModel = s.getMappedModel(account, modelID)
+	}
 	if mappedModel == "" {
 		return nil, fmt.Errorf("model %s not in whitelist", modelID)
 	}
@@ -476,7 +485,14 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 		return nil, fmt.Errorf("API 返回 %d: %s", result.resp.StatusCode, string(respBody))
 	}
 
-	text, images := extractContentFromSSEResponse(respBody)
+	var completion *geminiFallbackCompletion
+	if quick {
+		completion = &geminiFallbackCompletion{}
+	}
+	text, images := extractContentFromSSEResponse(respBody, completion)
+	if quick && (!completion.finished || completion.bad || (strings.TrimSpace(text) == "" && len(images) == 0)) {
+		return nil, errors.New("上游未返回完整有效的生成结果")
+	}
 	return &TestConnectionResult{Text: text, Images: images, MappedModel: mappedModel}, nil
 }
 
@@ -601,7 +617,11 @@ func antigravityTestPrompt(prompt string) string {
 }
 
 // extractContentFromSSEResponse 从 SSE 流式响应中提取文本和内联图片
-func extractContentFromSSEResponse(respBody []byte) (string, []TestConnectionImage) {
+func extractContentFromSSEResponse(respBody []byte, completions ...*geminiFallbackCompletion) (string, []TestConnectionImage) {
+	var completion *geminiFallbackCompletion
+	if len(completions) > 0 {
+		completion = completions[0]
+	}
 	var texts []string
 	var images []TestConnectionImage
 	lines := bytes.Split(respBody, []byte("\n"))
@@ -623,6 +643,9 @@ func extractContentFromSSEResponse(respBody []byte) (string, []TestConnectionIma
 			continue
 		}
 
+		if completion != nil {
+			completion.observe(line)
+		}
 		// 解析 JSON
 		var data map[string]any
 		if err := json.Unmarshal(line, &data); err != nil {

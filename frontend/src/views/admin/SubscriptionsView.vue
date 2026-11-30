@@ -197,7 +197,7 @@
 
       <!-- Subscriptions Table -->
       <template #table>
-        <DataTable
+        <DataTable admin-layout-key="subscriptions"
           :columns="columns"
           :data="subscriptions"
           :loading="loading"

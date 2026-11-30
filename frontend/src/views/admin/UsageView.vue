@@ -1,8 +1,9 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
-        <div class="card p-4">
-          <div class="flex flex-wrap items-center gap-4">
+    <div class="space-y-4">
+      <template v-if="activeTab !== 'running'">
+        <div class="card p-3 sm:p-4">
+          <div class="flex flex-wrap items-center gap-2">
             <button v-for="minutes in recentMinutes" :key="minutes" type="button" :class="['btn', recentMode === minutes ? 'btn-primary' : 'btn-secondary']" :aria-pressed="recentMode === minutes" @click="selectRecent(minutes)">{{ minutes === 60 ? t('admin.dashboard.lastHour') : t('admin.usage.recentRange.' + minutes) }}</button>
             <button type="button" class="btn btn-secondary" @click="selectToday">{{ t('dates.today') }}</button>
             <span v-if="preciseWindow" class="text-xs text-gray-500">{{ displayAdminWindow(preciseWindow.start_time, preciseWindow.end_time) }}</span>
@@ -15,25 +16,23 @@
                 @change="onDateRangeChange"
               />
             </div>
-            <div v-if="recentMode === null" class="ml-auto flex items-center gap-2">
+            <div v-if="recentMode === null" class="flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
               <div class="w-28">
                 <Select v-model="granularity" :options="granularityOptions" @change="changeChartGranularity" />
               </div>
             </div>
+            <button type="button" class="btn btn-secondary" :aria-expanded="overviewVisible" :disabled="focusMode" @click="toggleOverview">{{ t(overviewVisible ? 'admin.usage.collapseOverview' : 'admin.usage.expandOverview') }}</button>
+            <button type="button" class="btn btn-secondary" :aria-pressed="focusMode" @click="toggleFocus">{{ t(focusMode ? 'admin.usage.exitFocus' : 'admin.usage.focusMode') }}</button>
           </div>
         </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <button type="button" class="btn btn-secondary" :aria-expanded="overviewVisible" :disabled="focusMode" @click="toggleOverview">{{ t(overviewVisible ? 'admin.usage.collapseOverview' : 'admin.usage.expandOverview') }}</button>
-        <button type="button" class="btn btn-secondary" :aria-pressed="focusMode" @click="toggleFocus">{{ t(focusMode ? 'admin.usage.exitFocus' : 'admin.usage.focusMode') }}</button>
-      </div>
       <div v-show="overviewVisible" class="space-y-6">
       <UsageStatsCards stable :stats="usageStats" :cache-hit-rate="cacheHitRateTotal" />
       <p class="h-5 overflow-auto text-xs text-gray-500">{{ cacheHitRateTotal.window ? t(preciseWindow ? 'usage.cacheRateWindow' : 'usage.cacheRateDateWindow', { range: cacheHitRateTotal.window }) : '' }}</p>
       <!-- Charts Section -->
       <div class="space-y-4">
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <ModelDistributionChart stable
+          <ModelDistributionChart admin-layout-key="usage-model" stable
             v-model:source="modelDistributionSource"
             v-model:metric="modelDistributionMetric"
             :model-stats="requestedModelStats"
@@ -46,7 +45,7 @@
             :end-date="preciseWindow ? undefined : endDate"
             :filters="breakdownFilters"
           />
-          <GroupDistributionChart stable
+          <GroupDistributionChart admin-layout-key="usage-group" stable
             v-model:metric="groupDistributionMetric"
             :group-stats="groupStats"
             :show-cache-hit-rate="true"
@@ -61,7 +60,7 @@
           />
         </div>
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <EndpointDistributionChart stable
+          <EndpointDistributionChart admin-layout-key="usage-endpoint" stable
             v-model:source="endpointDistributionSource"
             v-model:metric="endpointDistributionMetric"
             :endpoint-stats="inboundEndpointStats"
@@ -78,8 +77,9 @@
           <TokenUsageTrend stable :trend-data="trendData" :loading="chartsLoading" :unavailable-reason="trendUnavailableReason" :date-buckets="!preciseWindow" :may-use-preaggregates="true" />
         </div>
       </div>
-      <AccountPerformanceTable stable :loading="cacheHitRateAccounts.loading" :error="cacheHitRateAccounts.error" :result="cacheHitRateAccounts.result" :filters="cacheHitRateAccounts.params" />
+      <AccountPerformanceTable admin-layout-key="usage-account-performance" stable :loading="cacheHitRateAccounts.loading" :error="cacheHitRateAccounts.error" :result="cacheHitRateAccounts.result" :filters="cacheHitRateAccounts.params" />
       </div>
+      </template>
       <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
       <div ref="detailSection" class="card scroll-mt-24">
         <div class="flex flex-wrap items-center border-b border-gray-200 px-2 dark:border-dark-700 sm:px-4">
@@ -99,9 +99,12 @@
           </button>
         </div>
 
+        <RunningRequestsPanel v-if="activeTab === 'running'" :filters="runningFilters" @update:filters="updateRunningFilters" />
+        <template v-else>
         <UsageFilters :default-group-id="initialDefaultGroup" v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :disable-cleanup="!!preciseWindow || invalidRange" :model-options="modelNameOptions" :model-ranking-available="modelRankingAvailable" :account-candidates="accountCandidates" :candidate-window="accountCandidateWindow" :candidate-previous="!!filters.account_id" @clear-preserve-time="clearFiltersKeepTime" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
-            <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
+            <label v-if="activeTab === 'errors'" class="flex min-h-[42px] items-center gap-2 whitespace-nowrap text-sm text-gray-600 dark:text-gray-300"><input type="checkbox" :checked="errorDisplay === 'grouped'" @change="toggleErrorDisplay" />{{ t('admin.ops.records.merge') }}</label>
+            <div v-if="activeTab !== 'ranking'" class="md:relative" ref="columnDropdownRef">
               <button
                 data-testid="usage-column-settings"
                 @click="showColumnDropdown = !showColumnDropdown"
@@ -135,11 +138,12 @@
                 </button>
               </div>
             </div>
+            <span v-if="activeTab === 'errors'" class="ml-auto text-xs text-gray-500 dark:text-gray-400">{{ errorDisplay === 'grouped' ? t('admin.ops.records.groups', { groups: errorTotal, count: errorTotalRecords }) : t('admin.ops.records.rawCount', { count: errorTotalRecords }) }}</span>
           </template>
         </UsageFilters>
 
         <div v-show="activeTab === 'usage'" class="overflow-hidden rounded-b-2xl">
-          <UsageTable
+          <UsageTable admin-layout-key="usage-details"
             flat
             column-width-storage-key="admin-usage-column-widths"
             :data="usageLogs"
@@ -158,15 +162,11 @@
           <Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" />
         </div>
         <div v-if="errorsMounted" v-show="activeTab === 'errors'" class="rounded-b-2xl">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs text-gray-500 dark:border-dark-700">
-            <label class="flex items-center gap-2"><input type="checkbox" :checked="errorDisplay === 'grouped'" @change="toggleErrorDisplay" />{{ t('admin.ops.records.merge') }}</label>
-            <span>{{ errorDisplay === 'grouped' ? t('admin.ops.records.groups', { groups: errorTotal, count: errorTotalRecords }) : t('admin.ops.records.rawCount', { count: errorTotalRecords }) }}</span>
-          </div>
           <div v-if="errorListError" role="alert" class="m-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-900/20 dark:text-rose-300">
             {{ errorListError }}
             <button type="button" class="ml-2 underline" @click="loadErrorRequests">{{ t('admin.ops.records.retry') }}</button>
           </div>
-          <OpsErrorLogTable
+          <OpsErrorLogTable admin-layout-key="usage-errors"
             v-else
             flat
             user-clickable
@@ -191,7 +191,7 @@
             @openErrorDetail="openErrorDetail"
             @ipGeoBatchFailed="handleIpGeoBatchFailed"
           />
-          <OpsErrorRecordMembersDialog :members="errorMembers" column-width-storage-key="admin-usage-error-members-column-widths" quick-filters @openErrorDetail="id => openErrorDetail(id, true)" @userClick="handleUserClick" @quick-filter="applyQuickFilter" />
+          <OpsErrorRecordMembersDialog admin-layout-key="usage-error-members" :members="errorMembers" column-width-storage-key="admin-usage-error-members-column-widths" quick-filters @openErrorDetail="id => openErrorDetail(id, true)" @userClick="handleUserClick" @quick-filter="applyQuickFilter" />
           <OpsErrorDetailModal prevent-scroll-on-focus :show="showErrorDetail" @update:show="value => { if (!value) backFromErrorDetail() }" :error-id="errorDetailId" :error-type="errorDetailType" back-to-list @back="backFromErrorDetail" />
         </div>
         <!-- 懒挂载：首次切到该 tab 才请求排行数据，之后随筛选自动刷新 -->
@@ -205,6 +205,7 @@
             @select-user="handleRankingSelectUser"
           />
         </div>
+        </template>
       </div>
     </div>
   </AppLayout>
@@ -237,6 +238,8 @@ import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
 import { useRoute, useRouter } from 'vue-router'
+import RunningRequestsPanel from '@/components/admin/usage/RunningRequestsPanel.vue'
+import { readRunningFilter, runningFilterQuery, type RunningFilter } from '@/api/admin/runningRequests'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatDateLocalInput, formatReasoningEffort, calculateCacheHitRate } from '@/utils/format'
@@ -721,7 +724,7 @@ const loadChartData = async (force = false) => {
 }
 const scheduleUsageStatistics = () => {
   const context = currentUsageContext
-  if (disposed || invalidRange.value || !context?.detailsReady) return
+  if (disposed || activeTab.value === 'running' || invalidRange.value || !context?.detailsReady) return
   if (!context.accountSent) {
     context.accountSent = true
     void loadAccountPerformance(context.force)
@@ -749,6 +752,7 @@ const changeChartGranularity = () => {
   scheduleUsageStatistics()
 }
 const reloadUsageContext = (force = false) => {
+  if (activeTab.value === 'running') return
   abortController?.abort()
   statsReqSeq++; chartReqSeq++; modelStatsReqSeq++; cacheHitRateReqSeq++
   invalidateModelStatsCache()
@@ -1041,12 +1045,28 @@ const loadSavedColumns = () => {
 }
 
 // Detail tabs
-type DetailTab = 'usage' | 'errors' | 'ranking'
-const activeTab = ref<DetailTab>('usage')
+type DetailTab = 'usage' | 'errors' | 'ranking' | 'running'
+const routeTab = (value: unknown): DetailTab => value === 'running' || value === 'errors' || value === 'ranking' ? value : 'usage'
+const activeTab = ref<DetailTab>(routeTab(route.query.tab))
+const runningFilters = ref<RunningFilter>(readRunningFilter(route.query))
+let historyInitialized = activeTab.value !== 'running'
+let historyQuery = { ...route.query }
+function updateRunningFilters(value: RunningFilter) {
+  runningFilters.value = value
+  void router.replace({ query: { tab: 'running', ...runningFilterQuery(value) } })
+}
+function cancelHistoryLoads() {
+  abortController?.abort(); errorController?.abort()
+  currentUsageContext = undefined
+  statsReqSeq++; chartReqSeq++; modelStatsReqSeq++; cacheHitRateReqSeq++
+  errorMembers.closeGroup(); showErrorDetail.value = false
+}
+
 const detailTabs = computed(() => [
   { key: 'usage' as const, label: t('usage.tabs.usage'), icon: 'document' as const },
   { key: 'errors' as const, label: t('usage.tabs.errors'), icon: 'exclamationTriangle' as const },
   { key: 'ranking' as const, label: t('usage.tabs.ranking'), icon: 'chart' as const },
+  { key: 'running' as const, label: t('admin.running.title'), icon: 'clock' as const },
 ])
 const usageFiltersRef = ref<InstanceType<typeof UsageFilters> | null>(null)
 const rankingMounted = ref(false)
@@ -1083,14 +1103,61 @@ let errorController: AbortController | undefined
 
 const switchTab = (tab: DetailTab) => {
   if (tab === activeTab.value) return
+  const wasRunning = activeTab.value === 'running'
   if (activeTab.value === 'errors') {
     errorController?.abort()
     errorMembers.closeGroup(); showErrorDetail.value = false
   }
+  if (tab === 'running') {
+    cancelHistoryLoads()
+    historyQuery = { ...route.query }
+    runningFilters.value = readRunningFilter(filters.value as Record<string, unknown>)
+    activeTab.value = tab
+    void router.replace({ query: { tab: 'running', ...runningFilterQuery(runningFilters.value) } })
+    return
+  }
   activeTab.value = tab
+  if (wasRunning) {
+    if (!historyInitialized) {
+      const { user_id, api_key_id, group_id, account_id, model } = runningFilters.value
+      Object.assign(filters.value, { user_id, api_key_id, group_id, account_id, model })
+      initialDefaultGroup.value = undefined
+      historyQuery = runningFilterQuery({ user_id, api_key_id, group_id, account_id, model })
+      historyInitialized = true
+    }
+    reloadUsageContext()
+    void router.replace({ query: { ...historyQuery, tab } })
+  }
   if (tab === 'errors') { errorsMounted.value = true; void loadErrorRequests() }
   if (tab === 'ranking') rankingMounted.value = true
 }
+
+watch(() => route.query, (query) => {
+  const tab = routeTab(query.tab)
+  if (tab === 'running') {
+    if (activeTab.value !== 'running') {
+      historyQuery = {}
+      historyInitialized = false
+      cancelHistoryLoads()
+    }
+    runningFilters.value = readRunningFilter(query)
+    activeTab.value = 'running'
+    return
+  }
+  if (activeTab.value === 'running') {
+    activeTab.value = tab
+    initialDefaultGroup.value = undefined
+    filters.value = { start_date: startDate.value, end_date: endDate.value }
+    preciseWindow.value = null; recentMode.value = null; invalidRange.value = false
+    historyInitialized = true
+    historyQuery = { ...query }
+    applyRouteQueryFilters()
+    void loadRouteUserFilterLabel()
+    reloadUsageContext()
+    if (tab === 'errors') { errorsMounted.value = true; void loadErrorRequests() }
+    if (tab === 'ranking') rankingMounted.value = true
+  }
+})
 
 async function loadErrorRequests() {
   errorController?.abort()
@@ -1213,13 +1280,17 @@ const initializeDefaultGroup = () => {
 }
 
 onMounted(async () => {
-  applyRouteQueryFilters()
-  void loadRouteUserFilterLabel()
   loadSavedColumns()
   if (!errorVisibleColumnKeys.value.includes(errorSortBy.value === 'status_code' ? 'status' : errorSortBy.value)) { errorSortBy.value = 'created_at'; errorSortOrder.value = 'desc'; saveRecordPreference('admin-usage-', 'errors-sort', {sort_by: 'created_at',sort_order: 'desc'}) }
   if (!visibleColumns.value.some(col => col.key === sortState.sort_by)) { sortState.sort_by = 'created_at'; sortState.sort_order = 'desc'; saveRecordPreference('admin-usage-', 'usage-sort', {...sortState}) }
-  initializeDefaultGroup()
-  reloadUsageContext()
+  if (activeTab.value !== 'running') {
+    applyRouteQueryFilters()
+    void loadRouteUserFilterLabel()
+    initializeDefaultGroup()
+    reloadUsageContext()
+    if (activeTab.value === 'errors') { errorsMounted.value = true; void loadErrorRequests() }
+    if (activeTab.value === 'ranking') rankingMounted.value = true
+  }
   document.addEventListener('click', handleColumnClickOutside)
 })
 onUnmounted(() => { disposed = true; currentUsageContext = undefined; modelStatsReqSeq++; if (focusMode.value) appStore.setSidebarCollapsed(previousSidebar); cacheHitRateReqSeq++; statsReqSeq++; chartReqSeq++; abortController?.abort(); exportAbortController?.abort(); errorController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })

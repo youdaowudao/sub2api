@@ -335,7 +335,7 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			return
 		}
 		tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-			c.Request.Context(),
+			h.registrationContext(c),
 			email,
 			username,
 			"",
@@ -369,6 +369,14 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			clearOAuthPendingSessionCookie(c, secureCookie)
 			clearOAuthPendingBrowserCookie(c, secureCookie)
 			redirectOAuthTokenPair(c, frontendCallback, tokenPair, redirectTo, user.ID)
+			return
+		}
+		if errors.Is(err, service.ErrRegistrationVerificationRequired) {
+			if e := h.createLinuxDoOAuthChoicePendingSession(c, identityKey, email, email, redirectTo, browserSessionKey, upstreamClaims, compatEmail, nil, false, true, true); e != nil {
+				redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(e), infraerrors.Message(e))
+				return
+			}
+			redirectToFrontendCallback(c, frontendCallback)
 			return
 		}
 		if errors.Is(err, service.ErrOAuthRegistrationCaptchaRequired) {
@@ -447,6 +455,7 @@ func (h *AuthHandler) createLinuxDoOAuthChoicePendingSession(
 	compatEmailUser *dbent.User,
 	emailVerificationRequired bool,
 	forceEmailOnSignup bool,
+	riskConversion ...bool,
 ) error {
 	suggestionEmail := strings.TrimSpace(suggestedEmail)
 	canonicalEmail := strings.TrimSpace(resolvedEmail)
@@ -492,6 +501,10 @@ func (h *AuthHandler) createLinuxDoOAuthChoicePendingSession(
 		resolvedChoiceEmail = ""
 	}
 
+	if len(riskConversion) != 0 && riskConversion[0] {
+		completionResponse["registration_verification_required"] = true
+		completionResponse["risk_email_conversion"] = true
+	}
 	var targetUserID *int64
 	if compatEmailUser != nil && compatEmailUser.ID > 0 {
 		targetUserID = &compatEmailUser.ID
@@ -605,7 +618,7 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		return
 	}
 	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-		c.Request.Context(),
+		h.registrationContext(c),
 		email,
 		username,
 		req.InvitationCode,
@@ -615,6 +628,10 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		req.registrationCaptcha(c),
 	)
 	if err != nil {
+		if errors.Is(err, service.ErrRegistrationVerificationRequired) && user == nil {
+			h.respondRiskEmailConversion(c, session, "linuxdo", req.InvitationCode, req.AffCode, username, decision)
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}

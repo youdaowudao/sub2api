@@ -133,6 +133,15 @@ CREATE TABLE IF NOT EXISTS user_provider_default_grants (
 			UserConcurrency: 2,
 		},
 	}
+	if settings == nil {
+		settings = make(map[string]string)
+	}
+	if _, ok := settings["registration_overseas_verify_enabled"]; !ok {
+		settings["registration_overseas_verify_enabled"] = "false"
+	}
+	if _, ok := settings["registration_repeat_ip_verify_enabled"]; !ok {
+		settings["registration_repeat_ip_verify_enabled"] = "false"
+	}
 	settingSvc := service.NewSettingService(&authIdentitySettingRepoStub{
 		values: settings,
 	}, cfg)

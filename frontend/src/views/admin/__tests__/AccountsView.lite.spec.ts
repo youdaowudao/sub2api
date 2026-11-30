@@ -99,6 +99,7 @@ const DataTableStub = defineComponent({
         <slot name="cell-name" :row="row" :value="row.name" />
         <slot name="cell-groups" :row="row" />
         <slot name="cell-usage" :row="row" />
+        <slot name="cell-capacity" :row="row" />
         <slot name="cell-priority" :row="row" />
         <slot name="cell-actions" :row="row" />
       </div></template>
@@ -224,6 +225,41 @@ describe('admin AccountsView lite account list', () => {
     vi.restoreAllMocks()
   })
 
+  it('keeps the current-group anchor through 304 and hides stale data immediately on scope change', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    vi.setSystemTime(new Date('2026-11-30T00:01:00Z'))
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/accounts', component: { template: '<div />' } }] })
+    await router.push('/admin/accounts?group_id=7')
+    listAccounts.mockResolvedValue({
+      items: [{ ...listRow, running_summary: { count: 2, models: [{ model: 'scoped-model', count: 2 }], other_model_count: 0, oldest_started_at: '2026-11-30T00:00:00Z' } }],
+      total: 1, page: 1, page_size: 20, pages: 1, group_running_count: 3,
+      running_available: true, running_collected_at: '2026-11-30T00:01:00Z',
+    })
+    const wrapper = mountView(true, false, router)
+    try {
+      await flushPromises()
+      expect(listAccounts).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ group: '7', include_running: '1' }), expect.anything())
+      expect(wrapper.get('[data-testid="account-group-running-count"]').text()).toContain('3')
+      expect(wrapper.text()).toContain('scoped-model')
+      expect(wrapper.text()).toContain('01:00')
+      vi.setSystemTime(new Date('2026-11-30T00:01:30Z'))
+      await (wrapper.vm as any).refreshAccountsIncrementally()
+      await flushPromises()
+      expect(wrapper.text()).toContain('01:30')
+      vi.setSystemTime(new Date('2026-11-30T00:02:00Z'))
+      listWithEtag.mockRejectedValueOnce(new Error('refresh failed'))
+      await (wrapper.vm as any).refreshAccountsIncrementally()
+      await flushPromises()
+      expect(wrapper.text()).toContain('01:30')
+      expect(wrapper.text()).toContain('admin.running.refreshFailed')
+      ;(wrapper.vm as any).params.group = '8'
+      await wrapper.vm.$nextTick()
+      expect(wrapper.text()).not.toContain('scoped-model')
+      expect(wrapper.get('[data-testid="account-group-running-count"]').attributes('disabled')).toBeDefined()
+    } finally { wrapper.unmount() }
+  })
+
   it('loads video quotes only on actual create/edit opening, sharing one pending or successful request', async () => {
     const option = { id: 7, name: 'codex', platform: 'openai' }
     const quote = { id: 7, name: 'codex', platform: 'openai', rate_multiplier: 2,
@@ -261,6 +297,10 @@ describe('admin AccountsView lite account list', () => {
     await wrapper.get('[data-test="open-create"]').trigger('click')
     await flushPromises()
     expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-test="manual-refresh"]').trigger('click')
+    await flushPromises()
+    expect(listAccounts).toHaveBeenCalled()
+    expect(listAccounts.mock.calls.every(([, , params]) => !params?.include_video_pricing_comparison)).toBe(true)
     wrapper.unmount()
   })
 
@@ -293,7 +333,7 @@ describe('admin AccountsView lite account list', () => {
     await wrapper.get('[data-testid="account-edit"]').trigger('click')
     await flushPromises()
     expect(getVideoQuoteGroups).not.toHaveBeenCalled()
-    expect(getById).toHaveBeenCalledWith(42, false)
+    expect(getById).toHaveBeenCalledWith(42)
     expect(wrapper.getComponent({ name: 'CreateAccountModal' }).props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
     expect(wrapper.getComponent(EditAccountModalStub).props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
     wrapper.unmount()
@@ -913,6 +953,7 @@ describe('admin AccountsView lite account list', () => {
       expect.objectContaining({ lite: '1' }),
       expect.objectContaining({ etag: null })
     )
+    expect(listWithEtag.mock.calls.every(([, , params]) => !params?.include_video_pricing_comparison)).toBe(true)
     wrapper.unmount()
   })
 
@@ -931,11 +972,13 @@ describe('admin AccountsView lite account list', () => {
     menu.vm.$emit('test', listRow)
     await flushPromises()
     expect(getById).toHaveBeenCalledTimes(2)
+    expect(getById).toHaveBeenNthCalledWith(2, 42)
     expect(wrapper.get('[data-test="test-account"]').text()).toBe('compact row')
 
     menu.vm.$emit('stats', listRow)
     await flushPromises()
     expect(getById).toHaveBeenCalledTimes(3)
+    expect(getById).toHaveBeenNthCalledWith(3, 42)
     expect(wrapper.get('[data-test="stats-account"]').text()).toBe('compact row')
     wrapper.unmount()
   })

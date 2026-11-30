@@ -127,7 +127,8 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 		logger.LegacyPrintf("service.openai_probe", "probe_load_account_failed: account_id=%d err=%v", accountID, err)
 		return
 	}
-	if account.Type != AccountTypeAPIKey || account.IsOpenAIVideoRelayDedicated() {
+	if account.Type != AccountTypeAPIKey || (account.HasOpenAIVideoRelaySettings() &&
+		!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions)) {
 		return
 	}
 	if account.RoutesProtocolByInbound() {

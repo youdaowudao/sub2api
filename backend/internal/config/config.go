@@ -757,18 +757,19 @@ type PricingConfig struct {
 }
 
 type ServerConfig struct {
-	Host                     string    `mapstructure:"host"`
-	Port                     int       `mapstructure:"port"`
-	Mode                     string    `mapstructure:"mode"`                  // debug/release
-	EnableServerTiming       bool      `mapstructure:"enable_server_timing"`  // Admin UI Server-Timing response header
-	FrontendURL              string    `mapstructure:"frontend_url"`          // 前端基础 URL，用于生成邮件中的外部链接
-	ReadHeaderTimeout        int       `mapstructure:"read_header_timeout"`   // 读取请求头超时（秒）
-	MaxHeaderBytes           int       `mapstructure:"max_header_bytes"`      // 请求头最大字节数（HTTP/2 映射为 header-list 上限）
-	IdleTimeout              int       `mapstructure:"idle_timeout"`          // 空闲连接超时（秒）
-	TrustedProxies           []string  `mapstructure:"trusted_proxies"`       // 可信代理列表（CIDR/IP）
-	TrustedProxiesConfigured bool      `mapstructure:"-" json:"-" yaml:"-"`   // 是否显式配置了可信代理列表
-	MaxRequestBodySize       int64     `mapstructure:"max_request_body_size"` // 全局最大请求体限制
-	H2C                      H2CConfig `mapstructure:"h2c"`                   // HTTP/2 Cleartext 配置
+	Host                      string    `mapstructure:"host"`
+	Port                      int       `mapstructure:"port"`
+	Mode                      string    `mapstructure:"mode"`                        // debug/release
+	EnableServerTiming        bool      `mapstructure:"enable_server_timing"`        // Admin UI Server-Timing response header
+	FrontendURL               string    `mapstructure:"frontend_url"`                // 前端基础 URL，用于生成邮件中的外部链接
+	ReadHeaderTimeout         int       `mapstructure:"read_header_timeout"`         // 读取请求头超时（秒）
+	MaxHeaderBytes            int       `mapstructure:"max_header_bytes"`            // 请求头最大字节数（HTTP/2 映射为 header-list 上限）
+	IdleTimeout               int       `mapstructure:"idle_timeout"`                // 空闲连接超时（秒）
+	TrustedProxies            []string  `mapstructure:"trusted_proxies"`             // 可信代理列表（CIDR/IP）
+	RegistrationCountryHeader string    `mapstructure:"registration_country_header"` // Country code overwritten by an explicitly trusted registration ingress.
+	TrustedProxiesConfigured  bool      `mapstructure:"-" json:"-" yaml:"-"`         // 是否显式配置了可信代理列表
+	MaxRequestBodySize        int64     `mapstructure:"max_request_body_size"`       // 全局最大请求体限制
+	H2C                       H2CConfig `mapstructure:"h2c"`                         // HTTP/2 Cleartext 配置
 }
 
 // H2CConfig HTTP/2 Cleartext 配置
@@ -2779,6 +2780,7 @@ func setEnvReachableDefaults() {
 	// affecting IsSet while the variables are absent. BindEnv only errors when
 	// called without arguments.
 	_ = viper.BindEnv("server.trusted_proxies", "SERVER_TRUSTED_PROXIES")
+	_ = viper.BindEnv("server.registration_country_header", "SERVER_REGISTRATION_COUNTRY_HEADER")
 	_ = viper.BindEnv("security.forwarded_client_ip_headers", "SECURITY_FORWARDED_CLIENT_IP_HEADERS")
 
 	// Third-party login providers. These carry client secrets and are exactly

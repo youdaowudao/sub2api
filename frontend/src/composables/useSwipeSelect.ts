@@ -73,6 +73,17 @@ export function findRowIndexByDomPosition(scrollEl: Element, clientY: number): n
   return (clientY - rHi.bottom < rLo.top - clientY) ? idxOf(domRows[hi]) : idxOf(domRows[lo])
 }
 
+/** Skip horizontal-only table wrappers; full-height tables scroll with the page. */
+export function getVerticalScrollParent(el: HTMLElement): HTMLElement {
+  let parent: HTMLElement | null = el
+  while (parent && parent !== document.documentElement) {
+    const { overflowY } = getComputedStyle(parent)
+    if (/(auto|scroll)/.test(overflowY) && parent.scrollHeight > parent.clientHeight) return parent
+    parent = parent.parentElement
+  }
+  return document.documentElement
+}
+
 export function useSwipeSelect(
   containerRef: Ref<HTMLElement | null>,
   adapter: SwipeSelectAdapter,
@@ -287,17 +298,6 @@ export function useSwipeSelect(
     lastEndIndex = endIndex
   }
 
-  // --- Scrollable parent ---
-  function getScrollParent(el: HTMLElement): HTMLElement {
-    let parent = el.parentElement
-    while (parent && parent !== document.documentElement) {
-      const { overflow, overflowY } = getComputedStyle(parent)
-      if (/(auto|scroll)/.test(overflow + overflowY)) return parent
-      parent = parent.parentElement
-    }
-    return document.documentElement
-  }
-
   // --- Scrollbar click detection ---
   /** Check if click lands on a scrollbar of the target element or any ancestor. */
   function isOnScrollbar(e: MouseEvent): boolean {
@@ -438,8 +438,8 @@ export function useSwipeSelect(
     lastMouseY = clientY
     lastEndIndex = -1
     cachedScrollParent = cachedRows.length > 0
-      ? getScrollParent(cachedRows[0])
-      : (containerRef.value ? getScrollParent(containerRef.value) : null)
+      ? getVerticalScrollParent(cachedRows[0])
+      : (containerRef.value ? getVerticalScrollParent(containerRef.value) : null)
 
     createMarquee()
     updateMarquee(clientY)
@@ -471,9 +471,11 @@ export function useSwipeSelect(
     lastMouseY = clientY
     lastEndIndex = -1
 
-    // In virtual mode, scroll parent is the virtualizer's scroll element
+    // The virtualizer also exposes a scroll element for fully rendered pages.
+    // Use it only when it actually scrolls vertically, otherwise follow the page.
     const virt = virtualContext!.getVirtualizer()
-    cachedScrollParent = virt?.scrollElement ?? (containerRef.value ? getScrollParent(containerRef.value) : null)
+    const scrollStart = virt?.scrollElement ?? containerRef.value
+    cachedScrollParent = scrollStart ? getVerticalScrollParent(scrollStart) : null
 
     createMarquee()
     updateMarquee(clientY)

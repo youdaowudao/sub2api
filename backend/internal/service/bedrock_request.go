@@ -155,7 +155,10 @@ func ResolveBedrockModelID(account *Account, requestedModel string) (string, boo
 		return "", false
 	}
 
-	mappedModel := account.GetMappedModel(requestedModel)
+	return resolveBedrockMappedModelID(account, account.GetMappedModel(requestedModel))
+}
+
+func resolveBedrockMappedModelID(account *Account, mappedModel string) (string, bool) {
 	modelID, shouldAdjustRegion, ok := normalizeBedrockModelID(mappedModel)
 	if !ok {
 		return "", false

@@ -32,6 +32,24 @@ function mountCard() {
 describe('alert events filtered pagination', () => {
   beforeEach(() => { vi.resetAllMocks() })
 
+  it('does not load another page on horizontal table scroll, but still loads near the bottom vertically', async () => {
+    listAlertEvents.mockResolvedValueOnce(rows(1)).mockResolvedValueOnce(rows(11))
+    const { wrapper } = mountCard()
+    await flushPromises()
+    const scroller = wrapper.findAll('div').find(div => div.classes('max-h-[600px]'))!
+    const el = scroller.element as HTMLElement
+    Object.defineProperties(el, { clientHeight: { value: 100 }, scrollHeight: { value: 200 } })
+    el.scrollLeft = 50
+    await scroller.trigger('scroll'); await flushPromises()
+    expect(listAlertEvents).toHaveBeenCalledTimes(1)
+    el.scrollTop = 80
+    await scroller.trigger('scroll'); await flushPromises()
+    expect(listAlertEvents).toHaveBeenCalledTimes(2)
+    el.scrollLeft = 100
+    await scroller.trigger('scroll'); await flushPromises()
+    expect(listAlertEvents).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['resolve', 'reject'] as const)('ignores a superseded first page that %ss', async outcome => {
     const old = deferred<ReturnType<typeof rows>>()
     listAlertEvents.mockReturnValueOnce(old.promise).mockResolvedValueOnce(rows(100))

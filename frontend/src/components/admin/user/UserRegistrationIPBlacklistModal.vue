@@ -60,13 +60,13 @@
             </div>
             <p v-else-if="!section.state.result.total" class="text-sm text-gray-500">{{ t(`${prefix}.${section.kind === 'registered' ? 'registeredEmpty' : 'usedEmpty'}`) }}</p>
             <div v-else class="overflow-x-auto">
-              <table class="w-full text-left text-sm text-gray-700 dark:text-gray-300">
+              <AdminColumnTable :layout-key="`registration-ip:${section.kind}`" class="w-full text-left text-sm text-gray-700 dark:text-gray-300">
                 <thead class="border-b border-gray-200 text-xs text-gray-500 dark:border-dark-600 dark:text-gray-400">
                   <tr>
-                    <th class="whitespace-nowrap px-2 py-2">{{ t('admin.users.columns.id') }}</th>
-                    <th class="px-2 py-2">{{ t('common.email') }}</th>
-                    <th class="whitespace-nowrap px-2 py-2">{{ t(section.kind === 'registered' ? `${prefix}.accountCreatedAt` : `${prefix}.lastUsed`) }}</th>
-                    <th class="whitespace-nowrap px-2 py-2">{{ t(section.kind === 'registered' ? 'common.status' : `${prefix}.usageCount`) }}</th>
+                    <th data-column-key="id" class="whitespace-nowrap px-2 py-2">{{ t('admin.users.columns.id') }}</th>
+                    <th data-column-key="email" class="px-2 py-2">{{ t('common.email') }}</th>
+                    <th data-column-key="time" class="whitespace-nowrap px-2 py-2">{{ t(section.kind === 'registered' ? `${prefix}.accountCreatedAt` : `${prefix}.lastUsed`) }}</th>
+                    <th data-column-key="status-or-count" class="whitespace-nowrap px-2 py-2">{{ t(section.kind === 'registered' ? 'common.status' : `${prefix}.usageCount`) }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -77,7 +77,7 @@
                     <td class="whitespace-nowrap px-2 py-2">{{ section.kind === 'registered' ? (row.status === 'active' ? t('common.active') : row.status === 'disabled' ? t('common.disabled') : (row.status || '-')) : row.usage_count }}</td>
                   </tr>
                 </tbody>
-              </table>
+              </AdminColumnTable>
             </div>
             <fieldset v-if="section.state.result.pages > 1 && section.state.result.items.length" :disabled="saving">
               <Pagination :total="section.state.result.total" :page="section.state.result.page" :page-size="pageSize" :persist-page-size="false" :show-page-size-selector="false" :show-jump="false" @update:page="changePage(section.kind, $event)" />
@@ -98,6 +98,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'

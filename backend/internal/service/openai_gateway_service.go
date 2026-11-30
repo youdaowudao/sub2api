@@ -694,10 +694,17 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 		return false
 	}
 	var mapping ChannelMappingResult
+	if speech, ok := ctx.Value(openAISpeechChannelMappingContextKey{}).(openAISpeechChannelRoute); ok && speech.groupID == *groupID {
+		billingModel := billingModelForRestriction(speech.mapping.BillingModelSource, speech.requested, speech.mapping.MappedModel)
+		return speech.lookup != nil && billingModel != "" && checkRestricted(speech.lookup, *groupID, billingModel)
+	}
 	if video, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok {
 		billingModel := billingModelForRestriction(video.mapping.BillingModelSource, video.requested, video.mapping.MappedModel)
 		return video.lookup != nil && billingModel != "" && checkRestricted(video.lookup, *groupID, billingModel)
 	} else {
+		if original, ok := ctx.Value(openAIAlphaSearchChannelRequestedModelKey{}).(string); ok {
+			requestedModel = original
+		}
 		mapping = s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
 	}
 	billingModel := billingModelForRestriction(mapping.BillingModelSource, requestedModel, mapping.MappedModel)
@@ -725,9 +732,22 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 		}
 		return restricted
 	}
+	if _, ok := ctx.Value(openAIAlphaSearchChannelRequestedModelKey{}).(string); ok {
+		upstreamModel := resolveOpenAIAlphaSearchUpstreamModel(account, requestedModel)
+		if upstreamModel == "" {
+			// ForwardAlphaSearch leaves the channel-mapped body unchanged when
+			// the account mapping resolves to an empty model.
+			upstreamModel = requestedModel
+		}
+		return upstreamModel != "" && s.channelService.IsModelRestricted(ctx, groupID, upstreamModel)
+	}
 	if compactForwardModel, ok := openAIForwardModelFromContext(ctx); ok {
 		requestedModel = compactForwardModel.model
 		requireCompact = compactForwardModel.useCompactModelMapping
+	}
+	if speech, ok := ctx.Value(openAISpeechChannelMappingContextKey{}).(openAISpeechChannelRoute); ok && speech.groupID == groupID {
+		upstreamModel := resolveOpenAISpeechUpstreamModel(account, requestedModel)
+		return speech.lookup != nil && upstreamModel != "" && checkRestricted(speech.lookup, groupID, upstreamModel)
 	}
 	upstreamModel := resolveOpenAIAccountUpstreamModelForRequest(account, requestedModel, requireCompact)
 	if upstreamModel == "" {
@@ -739,6 +759,9 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 func (s *OpenAIGatewayService) needsUpstreamChannelRestrictionCheck(ctx context.Context, groupID *int64) bool {
 	if groupID == nil || s.channelService == nil {
 		return false
+	}
+	if speech, ok := ctx.Value(openAISpeechChannelMappingContextKey{}).(openAISpeechChannelRoute); ok && speech.groupID == *groupID {
+		return speech.lookup != nil && speech.lookup.channel.RestrictModels && speech.mapping.BillingModelSource == BillingModelSourceUpstream
 	}
 	if video, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok {
 		return video.lookup != nil && video.lookup.channel.RestrictModels && video.lookup.channel.BillingModelSource == BillingModelSourceUpstream

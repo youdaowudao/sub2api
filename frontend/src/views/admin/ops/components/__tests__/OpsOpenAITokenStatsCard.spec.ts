@@ -75,6 +75,28 @@ describe('OpsOpenAITokenStatsCard', () => {
     vi.clearAllMocks()
   })
 
+  it('keeps the Top N panel bounded but expands every row in pagination mode', async () => {
+    const models = Array.from({ length: 20 }, (_, i) => `model-${i + 1}`)
+    mockGetOpenAITokenStats.mockResolvedValue({
+      ...sampleResponse,
+      items: models.map(model => ({ ...sampleResponse.items[0], model }))
+    })
+    const wrapper = mount(OpsOpenAITokenStatsCard, {
+      props: { refreshToken: 0 },
+      global: { stubs: { Select: SelectStub, EmptyState: EmptyStateStub } }
+    })
+    await flushPromises()
+    const hasHeightLimit = () => wrapper.findAll('div').some(div => div.classes().includes('max-h-[420px]'))
+    expect(hasHeightLimit()).toBe(true)
+    await wrapper.findAllComponents(SelectStub)[1].vm.$emit('update:modelValue', 'pagination')
+    await flushPromises()
+    expect(hasHeightLimit()).toBe(false)
+    for (const model of models) expect(wrapper.text()).toContain(model)
+    expect(mockGetOpenAITokenStats).toHaveBeenCalledTimes(2)
+    expect(mockGetOpenAITokenStats).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, page_size: 20 }))
+    wrapper.unmount()
+  })
+
   it('默认不限定平台并展示各平台模型的统计', async () => {
     const models = ['gpt-4o-mini', 'o3', 'claude-sonnet-4-5', 'gemini-2.5-pro']
     mockGetOpenAITokenStats.mockResolvedValue({

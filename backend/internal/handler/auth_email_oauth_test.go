@@ -83,7 +83,15 @@ func TestEmailOAuthCallbackRequiresPendingRegistrationWhenInvitationEnabled(t *t
 }
 
 func TestEmailOAuthCallbackExistingEmailLogsInWhenInvitationEnabled(t *testing.T) {
-	handler, client := newOAuthPendingFlowTestHandler(t, true)
+	// An existing account does not need either registration verifier even
+	// when both risk switches are on and no verifier is configured.
+	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
+		invitationEnabled: true,
+		settingValues: map[string]string{
+			"registration_overseas_verify_enabled":  "true",
+			"registration_repeat_ip_verify_enabled": "true",
+		},
+	})
 	ctx := context.Background()
 
 	user, err := client.User.Create().

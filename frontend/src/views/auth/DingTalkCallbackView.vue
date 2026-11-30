@@ -151,6 +151,8 @@
               :initial-email="pendingAccountEmail"
               :is-submitting="isSubmitting"
               :error-message="accountActionError"
+              :registration-verification-required="registrationVerificationRequired"
+              :initial-invitation-code="invitationCode"
               @submit="handleCreateAccount"
               @switch-to-bind="switchToBindLoginMode"
             />
@@ -240,7 +242,7 @@ import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect } from '@/utils/authError'
+import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError } from '@/utils/authError'
 import { AuthLayout } from '@/components/layout'
 import PendingOAuthCreateAccountForm, {
   type PendingOAuthCreateAccountPayload
@@ -272,6 +274,9 @@ const appStore = useAppStore()
 
 const isProcessing = ref(true)
 const errorMessage = ref('')
+const registrationVerificationRequired = ref(false)
+const riskConversion = ref(false)
+const previousAdoptionDecision = ref<OAuthAdoptionDecision | null>(null)
 
 // Invitation code flow state
 const needsInvitation = ref(false)
@@ -398,6 +403,16 @@ function currentAdoptionDecision(): OAuthAdoptionDecision {
   }
 }
 
+function createAccountAdoptionDecision(): OAuthAdoptionDecision {
+  const current = currentAdoptionDecision()
+  const previous = previousAdoptionDecision.value
+  if (!riskConversion.value || !previous) return current
+  return {
+    ...(current.adoptDisplayName !== previous.adoptDisplayName ? { adoptDisplayName: current.adoptDisplayName } : {}),
+    ...(current.adoptAvatar !== previous.adoptAvatar ? { adoptAvatar: current.adoptAvatar } : {})
+  }
+}
+
 function serializeAdoptionDecision(decision: OAuthAdoptionDecision): Record<string, boolean> {
   const payload: Record<string, boolean> = {}
   if (typeof decision.adoptDisplayName === 'boolean') {
@@ -478,6 +493,22 @@ function resolvePendingAccountAction(
 }
 
 function applyPendingAccountAction(completion: DingTalkPendingActionResponse) {
+  registrationVerificationRequired.value = completion.registration_verification_required === true
+  if (completion.risk_email_conversion) {
+    riskConversion.value = true
+    if (typeof completion.adopt_display_name === 'boolean' && typeof completion.adopt_avatar === 'boolean') {
+      previousAdoptionDecision.value = {
+        adoptDisplayName: completion.adopt_display_name,
+        adoptAvatar: completion.adopt_avatar
+      }
+      adoptDisplayName.value = completion.adopt_display_name
+      adoptAvatar.value = completion.adopt_avatar
+    } else {
+      previousAdoptionDecision.value = null
+    }
+    needsInvitation.value = false
+    needsAdoptionConfirmation.value = false
+  }
   const action = resolvePendingAccountAction(completion)
   pendingAccountAction.value = action
   accountActionError.value = ''
@@ -487,7 +518,7 @@ function applyPendingAccountAction(completion: DingTalkPendingActionResponse) {
   totpError.value = ''
   totpUserEmailMasked.value = ''
 
-  const email = extractPendingAccountEmail(completion)
+  const email = completion.risk_email_conversion ? (completion.email || completion.resolved_email || '').trim() : extractPendingAccountEmail(completion)
   if (action === 'choose_account_action') {
     pendingAccountEmail.value = email
     bindLoginEmail.value = email
@@ -545,6 +576,8 @@ function switchToCreateAccountMode() {
 
 function getRequestErrorMessage(error: unknown, fallback: string): string {
   if (isRegistrationIPBlocked(error)) return t('auth.errors.REGISTRATION_IP_BLOCKED')
+  const riskError = registrationVerificationError(error)
+  if (riskError) return t('auth.errors.' + riskError)
   const err = error as { message?: string; response?: { data?: { detail?: string; message?: string } } }
   return err.response?.data?.detail || err.response?.data?.message || err.message || fallback
 }
@@ -600,7 +633,7 @@ async function finalizePendingAccountResponse(completion: DingTalkPendingActionR
 
   // step=email_completion: 用户无邮箱，需要跳到补邮箱页面
   if (completion.step === 'email_completion' || (completion as Record<string, unknown>)['requires_email_completion'] === true) {
-    await router.replace('/auth/dingtalk/email-completion?redirect=' + encodeURIComponent(redirect))
+    await router.replace('/auth/dingtalk/email-completion?redirect=' + encodeURIComponent(redirect) + (completion.registration_verification_required ? '&registration_verification_required=1' : ''))
     return
   }
 
@@ -660,9 +693,7 @@ async function handleSubmitInvitation() {
     )
     await finalizePendingAccountResponse(completion)
   } catch (e: unknown) {
-    const err = e as { message?: string; response?: { data?: { message?: string } } }
-    invitationError.value =
-      err.response?.data?.message || err.message || t('auth.dingtalk.completeRegistrationFailed')
+    invitationError.value = getRequestErrorMessage(e, t('auth.dingtalk.completeRegistrationFailed'))
   } finally {
     registrationCaptchaRef.value?.reset?.()
     isSubmitting.value = false
@@ -701,7 +732,7 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
         : {}),
       invitation_code: payload.invitationCode || undefined,
       ...oauthAffiliatePayload(loadOAuthAffiliateCode()),
-      ...serializeAdoptionDecision(currentAdoptionDecision())
+      ...serializeAdoptionDecision(createAccountAdoptionDecision())
     })
     await finalizePendingAccountResponse(data)
   } catch (e: unknown) {
@@ -709,6 +740,7 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
       switchToBindLoginMode(payload.email.trim())
       return
     }
+    if (registrationVerificationError(e) === 'REGISTRATION_VERIFICATION_REQUIRED') registrationVerificationRequired.value = true
     accountActionError.value = getRequestErrorMessage(e, t('auth.loginFailed'))
   } finally {
     isSubmitting.value = false
@@ -788,7 +820,8 @@ onMounted(async () => {
 
     if (error) {
       const i18nKey = `auth.dingtalk.error.${error}`
-      errorMessage.value = isRegistrationIPBlockedRedirect(params) ? t('auth.errors.REGISTRATION_IP_BLOCKED') : (te(i18nKey) ? t(i18nKey) : (errorDesc || error))
+      const riskError = registrationVerificationRedirectError(params)
+      errorMessage.value = riskError ? t('auth.errors.' + riskError) : isRegistrationIPBlockedRedirect(params) ? t('auth.errors.REGISTRATION_IP_BLOCKED') : (te(i18nKey) ? t(i18nKey) : (errorDesc || error))
       isProcessing.value = false
       return
     }
@@ -815,7 +848,7 @@ onMounted(async () => {
         persistPendingAuthSession(completionRedirect)
         return
       }
-      await router.replace('/auth/dingtalk/email-completion?redirect=' + encodeURIComponent(completionRedirect))
+      await router.replace('/auth/dingtalk/email-completion?redirect=' + encodeURIComponent(completionRedirect) + (completion.registration_verification_required ? '&registration_verification_required=1' : ''))
       return
     }
 

@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -145,6 +146,9 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		return service.ErrAccountNilInput
 	}
 
+	if err := service.ReconcileGeminiModelFallbacks(account.Platform, account.Type, nil, account.Credentials, true, true, true); err != nil {
+		return err
+	}
 	builder := client.Account.Create().
 		SetName(account.Name).
 		SetNillableNotes(account.Notes).
@@ -313,6 +317,48 @@ func (r *accountRepository) GetVideoRelayAccount(ctx context.Context, id int64) 
 	entity, err := r.getAccountByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	account := accountEntityToService(entity)
+	if account.ProxyID != nil {
+		if err := service.VideoRelayTrackingCanceled(ctx); err != nil {
+			return nil, err
+		}
+		proxies, err := r.loadProxies(ctx, []int64{*account.ProxyID})
+		if err != nil {
+			return nil, err
+		}
+		account.Proxy = proxies[*account.ProxyID]
+	}
+	return account, nil
+}
+
+// GetScopedVideoRelayAccount rechecks the original task group and the same
+// authorization rule in the existing route account read, without another query.
+func (r *accountRepository) GetScopedVideoRelayAccount(ctx context.Context, id, groupID int64) (*service.Account, error) {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.GetScopedVideoRelayAccount(ctx, id, groupID)
+	}
+	p := adminaccess.RestrictedFromContext(ctx)
+	if p == nil || groupID <= 0 {
+		return nil, service.ErrAccountNotFound
+	}
+	var allowed []dbpredicate.Account
+	for _, rule := range p.Policy.RulesFor("video_tasks.charge_check") {
+		if len(rule.AccountTypes) == 0 || !rule.AllGroups && !slices.Contains(rule.GroupIDs, groupID) {
+			continue
+		}
+		terms := []dbpredicate.Account{dbaccount.TypeIn(rule.AccountTypes...)}
+		if len(rule.Platforms) > 0 {
+			terms = append(terms, dbaccount.PlatformIn(rule.Platforms...))
+		}
+		allowed = append(allowed, dbaccount.And(terms...))
+	}
+	if len(allowed) == 0 {
+		return nil, service.ErrAccountNotFound
+	}
+	entity, err := r.client.Account.Query().Where(dbaccount.IDEQ(id), dbaccount.Or(allowed...), dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDEQ(groupID), dbaccountgroup.HasGroupWith(dbgroup.DeletedAtIsNil()))).Only(ctx)
+	if err != nil {
+		return nil, translatePersistenceError(err, service.ErrAccountNotFound, nil)
 	}
 	account := accountEntityToService(entity)
 	if account.ProxyID != nil {
@@ -674,6 +720,10 @@ func lockAndMergeAccountProbeExtra(
 	if account.ProxyID != nil {
 		proxyID = *account.ProxyID
 	}
+	geminiProjection := ""
+	if account.Platform == service.PlatformGemini {
+		geminiProjection = ", credentials -> 'model_mapping', credentials -> 'model_mapping_order', credentials -> 'gemini_model_fallbacks', extra -> 'model_rate_limits'"
+	}
 	rows, err := client.QueryContext(ctx, `
 		SELECT
 			platform = $2
@@ -721,7 +771,7 @@ func lockAndMergeAccountProbeExtra(
 			extra -> 'opencode_go_usage_snapshot',
 			extra -> 'grok_observed_models',
 			extra -> 'upstream_model_metadata',
-			extra -> 'upstream_billing_group_sync_enabled'
+			extra -> 'upstream_billing_group_sync_enabled'`+geminiProjection+`
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -754,7 +804,8 @@ func lockAndMergeAccountProbeExtra(
 		currentGrokObservedModels      []byte
 		currentUpstreamModelMetadata   []byte
 	)
-	if err := rows.Scan(
+	var currentGeminiMapping, currentGeminiOrder, currentGeminiFallbacks, currentGeminiLimits []byte
+	scanArgs := []any{
 		&identityUnchanged,
 		&ollamaGroupIdentityUnchanged,
 		&ollamaProxyIdentityUnchanged,
@@ -770,7 +821,11 @@ func lockAndMergeAccountProbeExtra(
 		&currentGrokObservedModels,
 		&currentUpstreamModelMetadata,
 		&currentGroupSyncEnabled,
-	); err != nil {
+	}
+	if geminiProjection != "" {
+		scanArgs = append(scanArgs, &currentGeminiMapping, &currentGeminiOrder, &currentGeminiFallbacks, &currentGeminiLimits)
+	}
+	if err := rows.Scan(scanArgs...); err != nil {
 		return nil, err
 	}
 	if err := rows.Err(); err != nil {
@@ -778,6 +833,61 @@ func lockAndMergeAccountProbeExtra(
 	}
 
 	extra := copyJSONMap(normalizeJSONMap(account.Extra))
+	if geminiProjection != "" {
+		current := map[string]any{}
+		for key, raw := range map[string][]byte{"model_mapping": currentGeminiMapping, "model_mapping_order": currentGeminiOrder, service.GeminiModelFallbacksKey: currentGeminiFallbacks} {
+			value, present, decodeErr := decodeAccountExtraJSON(raw)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			if present {
+				current[key] = value
+			}
+		}
+		preserveLimits := service.HasGeminiModelFallbacks(current) || service.HasGeminiModelFallbacks(account.Credentials)
+		if account.Credentials == nil {
+			account.Credentials = map[string]any{}
+		}
+		if settings.GeminiPreserveMapping {
+			for _, key := range []string{"model_mapping", "model_mapping_order"} {
+				if v, ok := current[key]; ok {
+					account.Credentials[key] = v
+				} else {
+					delete(account.Credentials, key)
+				}
+			}
+		}
+		if settings.GeminiOrderProvided && !settings.GeminiMappingProvided && service.HasGeminiModelFallbacks(current) {
+			if v, ok := current["model_mapping"]; ok {
+				account.Credentials["model_mapping"] = v
+			} else {
+				delete(account.Credentials, "model_mapping")
+			}
+		}
+		if settings.GeminiMappingFromCRS && settings.GeminiMappingProvided {
+			if err := service.ValidateCRSGeminiFallbackMapping(current, account.Credentials); err != nil {
+				return nil, err
+			}
+		}
+		if err := service.ReconcileGeminiModelFallbacks(account.Platform, account.Type, current, account.Credentials, settings.GeminiMappingProvided || settings.GeminiOrderProvided, settings.GeminiFallbacksProvided, false); err != nil {
+			return nil, err
+		}
+		if preserveLimits {
+			delete(extra, "model_rate_limits")
+			value, present, decodeErr := decodeAccountExtraJSON(currentGeminiLimits)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			if present {
+				extra["model_rate_limits"] = value
+			}
+		}
+	} else {
+		if err := service.ReconcileGeminiModelFallbacks(account.Platform, account.Type, nil, account.Credentials, false, settings.GeminiFallbacksProvided, false); err != nil {
+			return nil, err
+		}
+	}
+
 	for _, key := range []string{
 		service.UpstreamBillingProbeEnabledExtraKey,
 		service.UpstreamBillingRateSyncEnabledExtraKey,
@@ -2642,6 +2752,49 @@ func (r *accountRepository) SetTempUnschedulable(ctx context.Context, id int64, 
 	return nil
 }
 
+// SetBalanceTempUnschedulableIfEligible starts a balance cooldown only for the
+// exact credential snapshot that received the upstream error. Unlike the
+// existing extend-only operation, an active cooldown is never replaced.
+func (r *accountRepository) SetBalanceTempUnschedulableIfEligible(ctx context.Context, account *service.Account, until time.Time, reason string) (bool, error) {
+	credentials, err := json.Marshal(account.Credentials)
+	if err != nil {
+		return false, err
+	}
+	result, err := r.sql.ExecContext(ctx, `
+		UPDATE accounts
+		SET temp_unschedulable_until = $1,
+			temp_unschedulable_reason = $2,
+			updated_at = NOW()
+		WHERE id = $3
+			AND deleted_at IS NULL
+			AND status = $4
+			AND platform = $5
+			AND type = $6
+			AND schedulable IS TRUE
+			AND parent_account_id IS NULL
+			AND credentials = $7::jsonb
+			AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until <= NOW())
+	`, until, reason, account.ID, service.StatusActive, account.Platform, account.Type, string(credentials))
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected <= 0 {
+		return false, nil
+	}
+	// As with SetTempUnschedulable, an outbox failure does not roll back
+	// the authoritative account state. Only the winning write propagates.
+	id := account.ID
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue balance pause failed: account=%d", id)
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
+}
+
 func (r *accountRepository) SetGrokCredentialTempUnschedulableIfMatch(
 	ctx context.Context,
 	id int64,
@@ -3300,6 +3453,27 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		idx++
 	}
 
+	capabilityUpdateSource := ""
+	_, overwriteCapabilities := updates.Credentials["openai_capabilities"]
+	if overwriteCapabilities && len(updates.CapabilityUpdates) == 0 {
+		return 0, service.ErrBulkOpenAICapabilitiesChanged
+	}
+	if len(updates.CapabilityUpdates) > 0 {
+		if len(updates.Credentials) > 0 && !overwriteCapabilities {
+			return 0, service.ErrBulkOpenAICapabilitiesChanged
+		}
+		payload, err := json.Marshal(updates.CapabilityUpdates)
+		if err != nil {
+			return 0, err
+		}
+		capabilityUpdateSource = " FROM jsonb_array_elements($" + itoa(idx) + "::jsonb) AS cap_update(entry)"
+		if !overwriteCapabilities {
+			setClauses = append(setClauses, "credentials = jsonb_set(COALESCE(credentials, '{}'::jsonb), '{openai_capabilities}', cap_update.entry -> 'Next')")
+		}
+		args = append(args, payload)
+		idx++
+	}
+
 	ollamaGroupIdentityChanges := make([]string, 0, 2)
 	if _, ok := updates.Credentials["api_key"]; ok {
 		ollamaGroupIdentityChanges = append(ollamaGroupIdentityChanges, "credentials -> 'api_key' IS DISTINCT FROM "+credentialPlaceholder+"::jsonb -> 'api_key'")
@@ -3425,6 +3599,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		if updates.EnsureCodexFingerprintSeed {
 			extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
 		}
+		if _, provided := updates.Extra["model_rate_limits"]; provided {
+			extraExpression = "CASE WHEN platform = 'gemini' AND type = 'apikey' AND COALESCE(credentials -> 'gemini_model_fallbacks', '{}'::jsonb) <> '{}'::jsonb THEN ((" + extraExpression + ") - 'model_rate_limits') || CASE WHEN extra ? 'model_rate_limits' THEN jsonb_build_object('model_rate_limits', extra -> 'model_rate_limits') ELSE '{}'::jsonb END ELSE " + extraExpression + " END"
+		}
 		setClauses = append(setClauses, "extra = "+extraExpression)
 	}
 
@@ -3441,7 +3618,24 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		whereClause += " AND type = $" + itoa(idx)
 		args = append(args, service.AccountTypeAPIKey)
 	}
-	query := "UPDATE accounts SET " + joinClauses(setClauses, ", ") + whereClause
+	if updates.ProtectGeminiFallbackMappings {
+		whereClause += " AND NOT (platform = 'gemini' AND type = 'apikey' AND COALESCE(credentials -> 'gemini_model_fallbacks', '{}'::jsonb) <> '{}'::jsonb)"
+	}
+	if overwriteCapabilities {
+		// The prefetch may have raced a separate editor adding a video root
+		// (even a JSON-null root is protected). Check again in the write.
+		whereClause += " AND NOT (COALESCE(credentials, '{}'::jsonb) ? 'openai_videos')"
+	}
+	if capabilityUpdateSource != "" {
+		whereClause += " AND id = (cap_update.entry ->> 'ID')::bigint" +
+			" AND platform = 'openai' AND type = 'apikey' AND parent_account_id IS NULL" +
+			" AND (credentials -> 'openai_capabilities') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'openai_capabilities')"
+		if !overwriteCapabilities {
+			whereClause += " AND (credentials -> 'openai_videos') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'openai_videos')" +
+				" AND (credentials -> 'base_url') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'base_url')"
+		}
+	}
+	query := "UPDATE accounts SET " + joinClauses(setClauses, ", ") + capabilityUpdateSource + whereClause
 
 	baseCtx := ctx
 	contextTx := dbent.TxFromContext(ctx)
@@ -3470,7 +3664,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	if err != nil {
 		return 0, err
 	}
-	if updates.ProbeEnabled != nil {
+	if updates.ProbeEnabled != nil || updates.ProtectGeminiFallbackMappings || overwriteCapabilities || capabilityUpdateSource != "" {
 		expectedRows := int64(0)
 		seenIDs := make(map[int64]struct{}, len(ids))
 		for _, id := range ids {
@@ -3481,6 +3675,12 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			expectedRows++
 		}
 		if rows != expectedRows {
+			if updates.ProtectGeminiFallbackMappings {
+				return 0, service.ErrGeminiFallbackBulkConflict
+			}
+			if overwriteCapabilities || capabilityUpdateSource != "" {
+				return 0, service.ErrBulkOpenAICapabilitiesChanged
+			}
 			return 0, service.ErrUpstreamBillingProbeAccountInvalid
 		}
 	}

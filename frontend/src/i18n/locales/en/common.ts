@@ -41,6 +41,8 @@ export default {
     none: 'None',
     selectAll: 'Select all',
     resizeColumnHint: 'Drag to resize, double-click to reset',
+    resizeAdminColumnHint: 'Drag to resize, double-click to reset this column, Shift+double-click to reset all',
+    reorderColumnHint: 'Drag to reorder the column, or use the left and right arrow keys',
     noData: 'No data',
     expand: 'Expand',
     collapse: 'Collapse',
@@ -346,6 +348,9 @@ export default {
     errors: {
       USER_NOT_ACTIVE: 'Account has been disabled.',
       REGISTRATION_IP_BLOCKED: 'Your current network cannot register new accounts. Existing accounts can still sign in. Contact the site administrator if you have questions.',
+      REGISTRATION_VERIFICATION_REQUIRED: 'To protect your account, complete human verification, then receive and enter an email verification code.',
+      REGISTRATION_VERIFICATION_UNAVAILABLE: 'Registration verification is temporarily unavailable. Please retry later or contact the administrator.',
+      OAUTH_REGISTRATION_CHANGED: 'The account state has changed. Return to the login page and start third-party sign-in again.',
       EMAIL_BLOCKED: 'This email address is not allowed. Please use a different one.',
     },
     registrationFailed: 'Registration failed. Please try again.',

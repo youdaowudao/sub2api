@@ -392,7 +392,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
-			setOpsSelectedAccount(c, account.ID, account.Platform)
+			observeOpsSelectedAccount(c, account)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
 			if account.IsInterceptWarmupEnabled() {
@@ -665,8 +665,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 	}()
 
+	var balanceRejectedAccountIDs map[int64]struct{}
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+		fs.inheritBalanceRejections(balanceRejectedAccountIDs)
 		retryWithFallback := false
 
 		for {
@@ -728,7 +730,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
-			setOpsSelectedAccount(c, account.ID, account.Platform)
+			observeOpsSelectedAccount(c, account)
 
 			// [DEBUG-STICKY] 打印账号选择结果
 			reqLog.Info("sticky.account_selected",
@@ -1054,6 +1056,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						ctx := context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, "")
 						c.Request = c.Request.WithContext(ctx)
 						currentAPIKey = fallbackAPIKey
+						service.UpdateRunningIdentity(c.Request.Context(), currentAPIKey)
 						currentSubscription = nil
 						fallbackUsed = true
 						retryWithFallback = true
@@ -1164,6 +1167,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		if !retryWithFallback {
 			return
 		}
+		balanceRejectedAccountIDs = fs.balanceRejectedAccountIDs
 	}
 }
 
@@ -2279,7 +2283,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
 		return
 	}
-	setOpsSelectedAccount(c, account.ID, account.Platform)
+	observeOpsSelectedAccount(c, account)
 
 	// 转发请求（不记录使用量）
 	if err := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq); err != nil {

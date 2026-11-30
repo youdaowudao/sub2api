@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/shopspring/decimal"
 )
 
@@ -232,11 +233,13 @@ func (s *VideoRelayService) CheckUpstreamCharge(ctx context.Context, taskID stri
 		return VideoRelayChargeCheckResult{}, err
 	}
 	task := snapshot.Task
-	risk := !snapshot.Evidence.compatible(task) || snapshot.Evidence.Quota != "0"
+	scoped := adminaccess.RestrictedFromContext(ctx) != nil
+	originalRisk := task.EligibleForChargeCheck()
+	risk := originalRisk && (!snapshot.Evidence.compatible(task) || snapshot.Evidence.Quota != "0")
 	unverified := func(reason string) (VideoRelayChargeCheckResult, error) {
 		return VideoRelayChargeCheckResult{Outcome: "unverified", Reason: reason, Risk: risk}, nil
 	}
-	if !task.EligibleForChargeCheck() {
+	if (!scoped && !originalRisk) || (scoped && !task.EligibleForScopedChargeCheck()) {
 		return VideoRelayChargeCheckResult{}, ErrVideoRelayNotFound
 	}
 	ids := videoRelayStoredChargeIDs(task)
@@ -247,7 +250,18 @@ func (s *VideoRelayService) CheckUpstreamCharge(ctx context.Context, taskID stri
 	if !ok {
 		return VideoRelayChargeCheckResult{}, errors.New("video charge account reader unavailable")
 	}
-	account, err := reader.GetVideoRelayAccount(ctx, task.AccountID)
+	var account *Account
+	if scoped {
+		scopedReader, ok := s.gateway.accountRepo.(interface {
+			GetScopedVideoRelayAccount(context.Context, int64, int64) (*Account, error)
+		})
+		if !ok {
+			return VideoRelayChargeCheckResult{}, errors.New("scoped video charge account reader unavailable")
+		}
+		account, err = scopedReader.GetScopedVideoRelayAccount(ctx, task.AccountID, task.GroupID)
+	} else {
+		account, err = reader.GetVideoRelayAccount(ctx, task.AccountID)
+	}
 	if errors.Is(err, ErrAccountNotFound) {
 		return unverified("account_unavailable")
 	}
@@ -264,14 +278,15 @@ func (s *VideoRelayService) CheckUpstreamCharge(ctx context.Context, taskID stri
 	if err != nil || !route.matches(task) {
 		return unverified("route_changed")
 	}
-	slot, err := s.gateway.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+	observed := s.gateway.concurrencyService.RunningTracker().BindVideoOperation(ctx, task, account)
+	slot, err := s.gateway.tryAcquireAccountSlot(observed, account.ID, account.Concurrency)
 	if err != nil {
 		return unverified("slot_unavailable")
 	}
 	if !slot.Acquired {
 		return unverified("slot_busy")
 	}
-	defer releaseVideoRelaySlot(slot.ReleaseFunc)
+	defer releaseVideoRelaySlot(endObservedOperation(observed, slot.ReleaseFunc))
 	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if readCtx.Err() != nil {
@@ -314,12 +329,17 @@ func (s *VideoRelayService) CheckUpstreamCharge(ctx context.Context, taskID stri
 	}
 	if saved == nil {
 		if hadEvidence {
-			return VideoRelayChargeCheckResult{Outcome: "invalidated", Reason: "conflict", Risk: true}, nil
+			return VideoRelayChargeCheckResult{Outcome: "invalidated", Reason: "conflict", Risk: originalRisk}, nil
 		}
 		if belongsElsewhere {
 			return unverified("conflict")
 		}
 		return VideoRelayChargeCheckResult{}, ErrVideoRelayChargeChanged
 	}
-	return VideoRelayChargeCheckResult{Outcome: "confirmed", UpstreamChargeCheck: saved.Summary(), Risk: saved.Quota != "0"}, nil
+	summary := saved.Summary()
+	result := VideoRelayChargeCheckResult{Outcome: "confirmed", UpstreamChargeCheck: summary, Risk: originalRisk && saved.Quota != "0"}
+	if scoped {
+		result.Reason = ScopedChargeCheckReason(summary)
+	}
+	return result, nil
 }

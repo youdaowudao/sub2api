@@ -4,7 +4,7 @@ import { createI18n } from 'vue-i18n'
 import { defineComponent, ref } from 'vue'
 import OpenAIVideoSettingsField from '../OpenAIVideoSettingsField.vue'
 import { defaultOpenAIVideoSettings, type OpenAIVideoSettings } from '../openAIVideoSettings'
-import type { VideoPricingPreviewResult, VideoRelayPriceRule } from '@/types/videoRelay'
+import type { VideoPricingPreviewResult, VideoRelayPriceRule, VideoRelayQuoteGroup } from '@/types/videoRelay'
 import en from '@/i18n/locales/en/admin/videoRelay'
 
 const { preview } = vi.hoisted(() => ({ preview: vi.fn() }))
@@ -31,10 +31,11 @@ function setup(advanced = true, bulkEnabled = true) {
   const base = ref('https://pricing.example.com/tenant/v1')
   const proxy = ref<number | null>(9)
   const enabled = ref(bulkEnabled)
+  const quotes = [{id:1,name:'Fixture group',platform:'openai',rate_multiplier:1,video_rate_independent:false,video_rate_multiplier:1,model_pricing:[{models:['public-a','public-b','other-a'],billing_mode:'video',per_request_price:1,intervals:[]}],channel:null}] as unknown as VideoRelayQuoteGroup[]
   const wrapper = mount(defineComponent({
     components: { OpenAIVideoSettingsField },
-    setup: () => ({ settings, base, proxy, enabled, advanced }),
-    template: '<OpenAIVideoSettingsField v-model="settings" :advanced="advanced" :bulk-enabled="enabled" :pricing-base-url="base" :pricing-proxy-id="proxy" :mappings="[{from:\'public-a\',to:\'base-a\'},{from:\'other-a\',to:\'base-a\'},{from:\'public-b\',to:\'base-b\'}]" />'
+    setup: () => ({ settings, base, proxy, enabled, advanced, quotes }),
+    template: '<OpenAIVideoSettingsField v-model="settings" :advanced="advanced" :quote-groups="quotes" :bulk-enabled="enabled" :pricing-base-url="base" :pricing-proxy-id="proxy" :mappings="[{from:\'public-a\',to:\'base-a\'},{from:\'other-a\',to:\'base-a\'},{from:\'public-b\',to:\'base-b\'}]" />'
   }), { global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en: { admin: en, common: { cancel: 'Cancel' } } } })] } })
   return { wrapper, settings, original, base, proxy, enabled }
 }

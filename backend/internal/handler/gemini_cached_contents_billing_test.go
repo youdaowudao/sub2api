@@ -198,6 +198,7 @@ type cachedBillingUpstream struct {
 	// patchTTLs 按顺序记录 PATCH 请求体中的 ttl。
 	patchTTLs  []string
 	beforePost func(n int)
+	onRequest  func(*http.Request)
 	// failures 按请求方法返回上游错误响应；transportErrors 按请求方法返回传输层错误（上游结果未知）。
 	failures        map[string]cachedBillingUpstreamFailure
 	transportErrors map[string]error
@@ -209,6 +210,9 @@ type cachedBillingUpstreamFailure struct {
 }
 
 func (u *cachedBillingUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	if u.onRequest != nil {
+		u.onRequest(req)
+	}
 	var patch struct {
 		TTL string `json:"ttl"`
 	}
@@ -306,10 +310,15 @@ type cachedBillingEnv struct {
 	apiKey   *service.APIKey
 	group    *service.Group
 	// accounts 是调度快照桩直接返回的账号对象，测试可改其凭据。
-	accounts map[int64]*service.Account
+	accounts       map[int64]*service.Account
+	requestContext func(context.Context) context.Context
 }
 
 func newCachedBillingEnv(t *testing.T, balance float64, accountIDs ...int64) *cachedBillingEnv {
+	t.Helper()
+	return newCachedBillingEnvWithConcurrency(t, balance, nil, accountIDs...)
+}
+func newCachedBillingEnvWithConcurrency(t *testing.T, balance float64, concurrency *service.ConcurrencyService, accountIDs ...int64) *cachedBillingEnv {
 	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "model_pricing.json"), []byte(fmt.Sprintf(`{"gemini-2.5-pro":{
@@ -342,15 +351,18 @@ func newCachedBillingEnv(t *testing.T, balance float64, accountIDs ...int64) *ca
 	bcs := service.NewBillingCacheService(nil, userRepo, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(bcs.Stop)
 	snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: scheduled}, nil, nil, nil, nil)
-	gw := service.NewGatewayService(nil, &fakeGroupRepo{group: group}, usage, nil, userRepo, nil, nil, nil, cfg, snapshot, nil,
+	gw := service.NewGatewayService(nil, &fakeGroupRepo{group: group}, usage, nil, userRepo, nil, nil, nil, cfg, snapshot, concurrency,
 		billing, nil, &service.BillingCacheService{}, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	upstream := &cachedBillingUpstream{}
 	compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: accounts}, nil, nil, nil, nil, nil, upstream, nil, cfg)
 	repo := &cachedBillingRepo{records: map[string]*service.GeminiCachedContent{}, mutations: map[int64]cachedBillingMutation{}}
+	if concurrency == nil {
+		concurrency = service.NewConcurrencyService(&fakeConcurrencyCache{})
+	}
 	h := &GatewayHandler{
 		gatewayService:             gw,
 		billingCacheService:        bcs,
-		concurrencyHelper:          NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatNone, 0),
+		concurrencyHelper:          NewConcurrencyHelper(concurrency, SSEPingFormatNone, 0),
 		geminiCachedContentService: service.NewGeminiCachedContentService(repo, compat, cfg),
 	}
 	apiKey := &service.APIKey{ID: 7, UserID: 3, GroupID: &groupID, Group: group, Status: service.StatusActive,
@@ -381,7 +393,11 @@ func (e *cachedBillingEnv) serve(method, target, body string, params gin.Params,
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
-	c.Request = req.WithContext(context.WithValue(req.Context(), ctxkey.Group, e.group))
+	ctx := context.WithValue(req.Context(), ctxkey.Group, e.group)
+	if e.requestContext != nil {
+		ctx = e.requestContext(ctx)
+	}
+	c.Request = req.WithContext(ctx)
 	c.Params = params
 	c.Set(string(middleware.ContextKeyAPIKey), e.apiKey)
 	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: e.apiKey.UserID, Concurrency: 10})

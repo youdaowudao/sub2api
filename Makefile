@@ -1,11 +1,14 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/components/admin/usage/__tests__/RunningRequestsPanel.spec.ts \
+	src/views/admin/ops/components/__tests__/OpsConcurrencyCard.running.spec.ts \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.spec.ts \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.i18n.spec.ts \
 	src/api/__tests__/admin.groups.options.spec.ts \
 	src/views/admin/__tests__/AnnouncementsView.spec.ts \
 	src/components/account/__tests__/BulkEditAccountModal.spec.ts \
+	src/components/account/__tests__/TempUnschedStatusModal.spec.ts \
 	src/components/account/__tests__/longContextBilling.spec.ts \
 	src/components/admin/__tests__/AdminGroupPicker.spec.ts \
 	src/components/admin/user/__tests__/UserAllowedGroupsModal.spec.ts \
@@ -55,8 +58,15 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/CustomPageView.spec.ts \
 	src/views/user/__tests__/UserOrdersView.guide.spec.ts \
 	src/components/common/__tests__/DataTable.spec.ts \
+	src/components/common/__tests__/AdminColumnLayout.spec.ts \
+	src/components/common/__tests__/AdminColumnLayoutCoverage.spec.ts \
+	src/views/admin/ops/components/__tests__/OpsAlertEventsCard.pagination.spec.ts \
+	src/components/layout/__tests__/TablePageLayout.spec.ts \
+	src/composables/__tests__/useSwipeSelect.spec.ts \
 	src/components/layout/__tests__/AppSidebar.spec.ts \
 	src/components/layout/__tests__/AppSidebar.interaction.spec.ts \
+	src/router/__tests__/feature-access.spec.ts \
+	src/utils/__tests__/featureFlags.spec.ts \
 	src/i18n/__tests__/localeKeyCompleteness.spec.ts \
 	src/api/__tests__/client.spec.ts \
 	src/api/__tests__/tokenRefresh.spec.ts \
@@ -70,6 +80,9 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/CNProviderQuotaCell.spec.ts \
 	src/components/account/__tests__/CreateAccountModal.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
+	src/components/account/__tests__/AccountQuickModelTest.spec.ts \
+	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \
+	src/components/admin/account/__tests__/AccountTestModal.spec.ts \
 	src/components/account/__tests__/credentialsBuilder.spec.ts \
 	src/components/account/__tests__/OpenCodeGoProtocolRulesEditor.spec.ts \
 	src/components/keys/__tests__/BulkEditKeysModal.spec.ts \
@@ -77,6 +90,9 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/KeysView.spec.ts \
 	src/api/__tests__/channelMonitorV2.spec.ts \
 	src/views/auth/__tests__/LinuxDoCallbackView.spec.ts \
+	src/views/auth/__tests__/OidcCallbackView.spec.ts \
+	src/views/auth/__tests__/OAuthCallbackView.spec.ts \
+	src/views/auth/__tests__/DingTalkRegistrationIP.spec.ts \
 	src/views/auth/__tests__/WechatCallbackView.spec.ts \
 	src/views/user/__tests__/PaymentView.spec.ts \
 	src/views/user/__tests__/PaymentResultView.spec.ts \
@@ -89,6 +105,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/__tests__/UsersView.spec.ts \
 	src/views/admin/__tests__/DashboardView.spec.ts \
 	src/views/admin/__tests__/GroupsView.displayOrder.spec.ts \
+	src/views/admin/__tests__/GroupsView.deletion.spec.ts \
 	src/api/__tests__/admin.groups.displayOrder.spec.ts \
 	src/components/common/__tests__/Select.keyboard.spec.ts \
 	src/utils/__tests__/adminRecentRange.spec.ts \
@@ -101,6 +118,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/api/__tests__/accounts.scheduleTimer.spec.ts \
 	src/components/admin/usage/__tests__/UsageFilters.spec.ts \
 	src/components/admin/usage/__tests__/AccountPerformancePanel.spec.ts \
+	src/views/admin/ops/components/__tests__/OpsOpenAITokenStatsCard.spec.ts \
 	src/composables/__tests__/useAdminUserHistory.spec.ts \
 	src/views/admin/ops/__tests__/OpsDashboard.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsErrorRecordsPanel.interactions.spec.ts \

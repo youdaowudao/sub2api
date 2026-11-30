@@ -172,7 +172,12 @@ func (s *AuthService) loginOrRegisterVerifiedEmailOAuth(
 
 func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username, providerType, invitationCode, affiliateCode string, captcha ...OAuthRegistrationCaptcha) (*User, error) {
 	captchaInput := oauthCaptchaInput(captcha)
-	if err := s.checkOAuthRegistrationAllowed(ctx, providerType, false, captchaInput); err != nil {
+	policy, err := s.registrationPolicyForAttempt(ctx, captchaInput, providerType, false)
+	if err != nil {
+		return nil, err
+	}
+	attempt, err := s.prepareRegistration(ctx, policy, email, captchaInput.EmailCode, captchaInput, registrationOAuthAuto)
+	if err != nil {
 		return nil, err
 	}
 	if s.settingService.IsRegistrationEmailBlacklisted(ctx, email) {
@@ -210,7 +215,10 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 		Status:       StatusActive,
 		SignupSource: providerType,
 	}
-	if err := s.userRepo.Create(ctx, user); err != nil {
+	if err := s.userRepo.Create(attempt.creationContext(ctx), user); err != nil {
+		if errors.Is(err, ErrRegistrationVerificationRequired) || errors.Is(err, ErrRegistrationVerificationUnavailable) {
+			return nil, s.registrationCreationError(attempt, err)
+		}
 		if errors.Is(err, ErrEmailExists) {
 			if captchaInput.Continuation {
 				return nil, ErrOAuthRegistrationChanged

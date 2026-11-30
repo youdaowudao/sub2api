@@ -139,6 +139,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		CaptchaScenePolicyInvalid:                              settings.CaptchaScenePolicyInvalid,
 		UserAccountBlockDurationHours:                          settings.UserAccountBlockDurationHours,
 		RegistrationEnabled:                                    settings.RegistrationEnabled,
+		RegistrationOverseasVerifyEnabled:                      settings.RegistrationOverseasVerifyEnabled,
+		RegistrationRepeatIPVerifyEnabled:                      settings.RegistrationRepeatIPVerifyEnabled,
+		RegistrationRiskSettingsInvalid:                        settings.RegistrationRiskSettingsInvalid,
 		EmailVerifyEnabled:                                     settings.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:                       settings.RegistrationEmailSuffixWhitelist,
 		RegistrationEmailDomainQuotaEnabled:                    settings.RegistrationEmailDomainQuotaEnabled,
@@ -305,6 +308,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ClaudeOAuthSystemPromptBlocks:                          settings.ClaudeOAuthSystemPromptBlocks,
 		EnableAnthropicCacheTTL1hInjection:                     settings.EnableAnthropicCacheTTL1hInjection,
 		RewriteMessageCacheControl:                             settings.RewriteMessageCacheControl,
+		UpstreamBalanceAutoPauseEnabled:                        settings.UpstreamBalanceAutoPauseEnabled,
 		EnableClientDatelineNormalization:                      settings.EnableClientDatelineNormalization,
 		AntigravityUserAgentVersion:                            settings.AntigravityUserAgentVersion,
 		OpenAICodexUserAgent:                                   settings.OpenAICodexUserAgent,
@@ -400,6 +404,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 
 		AvailableChannelsEnabled: settings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      settings.SubscriptionEnabled,
+		RedeemPageEnabled:        settings.RedeemPageEnabled,
 
 		ModelPlazaEnabled:       settings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   settings.ModelPlazaRequireAuth,

@@ -184,6 +184,13 @@
           <button class="btn btn-secondary btn-sm" type="button" @click="clearLocatedAccount">{{ t('common.clear') }}</button>
           <span v-if="locatedAccountMissing" class="text-gray-500">{{ t('admin.accounts.locateMissing') }}</span>
         </div>
+        <div v-if="isColumnVisible('capacity')" class="mb-2 flex flex-wrap items-center gap-2 text-xs text-gray-500">
+          <button v-if="actualGroupID(params.group)" data-testid="account-group-running-count" class="btn btn-secondary btn-sm" type="button" :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)" @click="openAccountRunning()">{{ t('admin.running.groupCurrent') }} {{ currentRunningSample?.count ?? '—' }}</button>
+          <span v-if="currentRunningSample">{{ t('admin.running.updatedAt', { time: currentRunningSample.updated }) }}</span>
+          <span v-if="currentRunningSample && !Number.isFinite(currentRunningSample.server)" class="text-gray-500">{{ t('admin.running.unavailable') }}</span>
+          <span v-if="currentRunningSample?.failed" class="text-amber-600">{{ t('admin.running.refreshFailed') }}</span>
+          <span v-if="!autoRefreshEnabled">{{ t('admin.running.paused') }}</span>
+        </div>
         <AccountBulkActionsBar v-if="!bulkActionsUnavailable"
           :selected-ids="selIds"
           :schedule-busy="selIds.some(isScheduleOperationPending)"
@@ -207,7 +214,7 @@
           <span v-if="sortState.sort_by === 'cache_hit_rate' && cacheRangePending" class="min-w-0 truncate text-amber-600" :title="t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange })">{{ t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange }) }}</span>
         </div>
         <p v-if="metricListError" role="alert" class="px-3 py-2 text-sm text-rose-600">{{ metricListError }}</p>
-        <DataTable
+        <DataTable admin-layout-key="accounts"
           ref="dataTableRef"
           :columns="cols"
           :data="accounts"
@@ -311,7 +318,15 @@
             </div>
           </template>
           <template #cell-capacity="{ row }">
-            <AccountCapacityCell :account="row" />
+            <AccountCapacityCell :account="row" :hide-concurrency="actualGroupID(params.group) > 0" />
+            <button type="button" data-testid="account-running-count" class="text-xs text-primary-600 hover:underline" :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)" @click="openAccountRunning(row.id)">
+              {{ t('admin.running.current') }} {{ currentRunningSample ? row.running_summary?.count ?? '—' : '—' }}
+            </button>
+            <div v-if="currentRunningSample && row.running_summary?.count" class="max-w-48 space-y-0.5 text-xs text-gray-500">
+              <div v-for="item in row.running_summary.models" :key="item.model" class="truncate" :title="item.model">{{ item.model || t('admin.running.unknownModel') }} × {{ item.count }}</div>
+              <div v-if="row.running_summary.other_model_count">{{ t('admin.running.otherModels', { count: row.running_summary.other_model_count }) }}</div>
+              <div>{{ t('admin.running.longest') }} {{ formatRunningElapsed(row.running_summary.oldest_started_at, runningNow, row.running_summary.oldest_started_at_approximate) }}</div>
+            </div>
           </template>
           <template #cell-status="{ row }">
             <div class="flex items-center gap-1.5">
@@ -319,11 +334,11 @@
             </div>
           </template>
           <template #cell-schedulable="{ row }">
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-col items-center gap-0.5">
+              <AccountScheduleTimer :account="row" :busy="pendingScheduleTimers.has(row.id)" :disabled="isScheduleOperationPending(row.id)" @start="handleStartScheduleTimer(row, $event)" />
               <button @click="handleToggleSchedulable(row)" :disabled="isScheduleOperationPending(row.id)" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
                 <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
               </button>
-              <AccountScheduleTimer :account="row" :busy="pendingScheduleTimers.has(row.id)" :disabled="isScheduleOperationPending(row.id)" @start="handleStartScheduleTimer(row, $event)" />
             </div>
           </template>
           <template #cell-cache_hit_rate="{ row }">
@@ -512,6 +527,7 @@
       :selected-platforms="selPlatforms"
       :selected-types="selTypes"
       :target="bulkEditTarget ?? undefined"
+      :allow-media-capability-add="authStore.isAdmin && !authStore.isSimpleMode"
       :proxies="proxies"
       :groups="groups" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups"
       @close="showBulkEdit = false"
@@ -529,6 +545,7 @@
     <ErrorPassthroughRulesModal :show="showErrorPassthrough" @close="showErrorPassthrough = false" />
     <TLSFingerprintProfilesModal :show="showTLSFingerprintProfiles" @close="showTLSFingerprintProfiles = false" />
     <TotpStepUpDialog :controller="accountExportStepUp" />
+    <RunningRequestsDialog :show="runningDialog" :filters="runningFilter" @close="runningDialog = false" />
   </AppLayout>
 </template>
 
@@ -573,6 +590,9 @@ import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
+import RunningRequestsDialog from '@/components/admin/usage/RunningRequestsDialog.vue'
+import { formatRunningElapsed, type RunningFilter } from '@/api/admin/runningRequests'
+import type { AccountListPage } from '@/api/admin/accounts'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import AccountScheduleTimer from '@/components/account/AccountScheduleTimer.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
@@ -594,6 +614,22 @@ import type { Account, AccountListItem, BasePaginationResponse, AccountPlatform,
 const accountRoute = useRoute()
 const accountRouter = useRouter()
 const parseLocatedAccount = (value: unknown) => typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined
+const routeGroup = computed(() => parseLocatedAccount(accountRoute?.query.group_id))
+const runningDialog = ref(false)
+const runningFilter = ref<RunningFilter>({})
+const runningSample = ref<{ key: string; server: number; local: number; count: number | null; failed: boolean; updated: string } | null>(null)
+const runningClock = ref(Date.now())
+function acceptRunningSample(key: string, data: AccountListPage) {
+  runningSample.value = { key, server: data.running_available && data.running_collected_at ? Date.parse(data.running_collected_at) : NaN, local: Date.now(), count: data.group_running_count ?? null, failed: false, updated: new Date().toLocaleTimeString() }
+  runningClock.value = Date.now()
+}
+function failRunningSample(key: string) {
+  if (runningSample.value?.key === key) runningSample.value = { ...runningSample.value, failed: true }
+}
+function openAccountRunning(accountID?: number) {
+  runningFilter.value = { group_id: actualGroupID(params.group) || undefined, account_id: accountID }
+  runningDialog.value = true
+}
 const locatedAccountID = ref(parseLocatedAccount(accountRoute?.query.account_id))
 const accountTargetAllowed = (id: number) => !listPreparationPending.value && (!locatedAccountID.value || locatedAccountID.value === id)
 const { t } = useI18n()
@@ -1365,9 +1401,8 @@ const shouldIncludeSchedulerScore = () => isColumnVisible('scheduler_score')
 const syncAccountListDerivedParams = () => {
   // Keep every load path, including auto-refresh and sorting, aligned with the current column visibility.
   const requestParams = params as any
+  requestParams.include_running = isColumnVisible('capacity') ? '1' : '0'
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
-  if(!authStore.isSimpleMode)requestParams.include_video_pricing_comparison='true'
-  else delete requestParams.include_video_pricing_comparison
   if (sortState.sort_by === 'cache_hit_rate') {
     const dates = cacheHitRateDates.value
     if (requestParams.start_date !== dates.start || requestParams.end_date !== dates.end) {
@@ -1403,6 +1438,7 @@ const {
       result = await adminAPI.accounts.list(page, size, force ? { ...request, nocache: 1 } : request, options)
     } catch (error) {
       if (!stillCurrent()) throw new DOMException('Aborted', 'AbortError')
+      failRunningSample(key)
       if (isMetricSort(request.sort_by)) {
         const hasPreviousResult = key === lastListKey.value
         metricListError.value = t(hasPreviousResult ? 'admin.accounts.metricSortFailedPrevious' : 'admin.accounts.metricSortFailed') + ' ' + extractApiErrorMessage(error)
@@ -1415,6 +1451,7 @@ const {
     }
     if (!stillCurrent()) throw new DOMException('Aborted', 'AbortError')
     lastListKey.value = key; metricListError.value = ''
+    acceptRunningSample(key, result)
     acceptedAccountGroup.value = actualGroupID(request.group)
     sortedMetricsFromRows(result.items, request.sort_by, result.cache_hit_rate_window)
     if (revision === scheduleRevision) return result
@@ -1427,24 +1464,32 @@ const {
     return { ...result, items: rows, total, pages: Math.ceil(total / size) }
   },
   initialParams: {
-    platform: initialFilters.platform, status: initialFilters.status,
+    platform: routeGroup.value ? '' : initialFilters.platform, status: routeGroup.value ? '' : initialFilters.status,
     ...(locatedAccountID.value ? { platform:'', status:'', account_id: locatedAccountID.value } : {}),
     type: '',
     privacy_mode: '',
-    group: locatedAccountID.value ? '' : defaultGroup.value,
+    group: routeGroup.value ? String(routeGroup.value) : locatedAccountID.value ? '' : defaultGroup.value,
     search: '',
     lite: '1',
     include_scheduler_score: shouldIncludeSchedulerScore() ? '1' : '0',
+    include_running: isColumnVisible('capacity') ? '1' : '0',
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order
   }
 })
 
-watch(() => groupOptionsReady.value && !locatedAccountID.value && defaultGroup.value !== 'ungrouped' && !!defaultGroup.value && params.group === defaultGroup.value && !groupsByID.value.has(Number(defaultGroup.value)), (missing) => {
+const currentRunningSample = computed(() => runningSample.value?.key === JSON.stringify([pagination.page, pagination.page_size, params]) ? runningSample.value : null)
+const runningNow = computed(() => {
+  const sample = currentRunningSample.value
+  if (!sample) return NaN
+  return sample.server + (sample.failed ? 0 : Math.max(0, runningClock.value - sample.local))
+})
+
+watch(() => groupOptionsReady.value && !locatedAccountID.value && !routeGroup.value && defaultGroup.value !== 'ungrouped' && !!defaultGroup.value && params.group === defaultGroup.value && !groupsByID.value.has(Number(defaultGroup.value)), (missing) => {
   if (missing && !disposed) appStore.showWarning(t('admin.accounts.defaultGroupUnavailable'))
 })
 
-watch(() => params.group, invalidateCacheRate, { flush: 'sync' })
+watch(() => params.group, () => { invalidateCacheRate(); runningDialog.value = false }, { flush: 'sync' })
 
 const locatedAccountMissing = computed(() => !!locatedAccountID.value && !listPreparationPending.value && !loading.value && accounts.value.length === 0 && !metricListError.value && lastListKey.value === JSON.stringify([pagination.page, pagination.page_size, toRaw(params)]))
 
@@ -1745,6 +1790,7 @@ watch(accounts, (rows) => {
 
 const isAnyModalOpen = computed(() => {
   return (
+    runningDialog.value ||
     showCreate.value ||
     showEdit.value ||
     showSync.value ||
@@ -1774,6 +1820,7 @@ const inAutoRefreshSilentWindow = () => {
 const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
   return (
     current.updated_at !== next.updated_at ||
+    JSON.stringify(current.running_summary) !== JSON.stringify(next.running_summary) ||
     current.current_concurrency !== next.current_concurrency ||
     current.current_window_cost !== next.current_window_cost ||
     current.active_sessions !== next.active_sessions ||
@@ -1859,6 +1906,7 @@ const refreshAccountsIncrementally = async () => {
       autoRefreshETag.value = result.etag
     }
     if (!result.notModified && result.data) {
+      acceptRunningSample(requestKey, result.data)
       pagination.total = result.data.total || 0
       pagination.pages = result.data.pages || 0
       acceptedAccountGroup.value = actualGroupID(requestFilters.group)
@@ -1867,12 +1915,19 @@ const refreshAccountsIncrementally = async () => {
       mergeAccountsIncrementally(result.data.items || [])
       hasPendingListSync.value = false
     }
+    if (result.notModified && runningSample.value?.key === requestKey) {
+      const confirmed = Date.now()
+      const previous = runningSample.value
+      runningSample.value = { ...previous, server: previous.server + Math.max(0, confirmed - previous.local), local: confirmed, failed: false, updated: new Date(confirmed).toLocaleTimeString() }
+      runningClock.value = confirmed
+    }
     metricListError.value = ''
     upstreamBillingNow.value = Date.now()
 
     await refreshTodayStatsBatch()
   } catch (error) {
     if (version === autoRefreshVersion && revision === scheduleRevision && requestKey === JSON.stringify([pagination.page,pagination.page_size,toRaw(params)])) {
+      failRunningSample(requestKey)
       if (isMetricSort(requestFilters.sort_by)) metricListError.value = t(requestKey === lastListKey.value ? 'admin.accounts.metricSortFailedPrevious' : 'admin.accounts.metricSortFailed') + ' ' + extractApiErrorMessage(error)
       else lastListKey.value = ''
     }
@@ -1954,8 +2009,9 @@ const syncPendingListChanges = async () => {
 
 const { pause: pauseAutoRefresh, resume: resumeAutoRefresh } = useIntervalFn(
   async () => {
-    if (!autoRefreshEnabled.value) return
     if (document.hidden) return
+    runningClock.value = Date.now()
+    if (!autoRefreshEnabled.value) return
     if (loading.value || autoRefreshFetching.value) return
     if (isAnyModalOpen.value) return
     if (menu.show || showAccountToolsDropdown.value || showAutoRefreshDropdown.value) return
@@ -2228,11 +2284,13 @@ const cols = computed(() =>
 )
 
 const accountDetailLoading = new Set<number>()
-const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>): Promise<Account | null> => {
+const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>, includeVideoQuote = false): Promise<Account | null> => {
   if (!accountTargetAllowed(account.id) || accountDetailLoading.has(account.id)) return null
   accountDetailLoading.add(account.id)
   try {
-    const result = await adminAPI.accounts.getById(account.id,!authStore.isSimpleMode)
+    const result = includeVideoQuote
+      ? await adminAPI.accounts.getById(account.id, true)
+      : await adminAPI.accounts.getById(account.id)
     return accountTargetAllowed(result.id) ? result : null
   } catch (error) {
     console.error('Failed to load account details:', error)
@@ -2244,7 +2302,7 @@ const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>): Promise
 }
 
 const handleEdit = async (a: AccountListItem) => {
-  const account = await loadAccountDetails(a)
+  const account = await loadAccountDetails(a, !authStore.isSimpleMode)
   if (!account) return
   edAcc.value = account
   showEdit.value = true
@@ -3034,9 +3092,10 @@ const clearLocatedAccount = () => {
   delete query.account_id
   void accountRouter.replace({ query })
 }
-watch(() => accountRoute?.query.account_id, async value => {
+watch(() => [accountRoute?.query.account_id, accountRoute?.query.group_id], async ([value, group], previous) => {
   const next = parseLocatedAccount(value)
-  if (next === locatedAccountID.value) return
+  const groupID = parseLocatedAccount(group)
+  if (next === locatedAccountID.value && group === previous?.[1]) return
   ++locationRevision
   locatedAccountID.value = next
   hasPendingListSync.value = false
@@ -3055,8 +3114,8 @@ watch(() => accountRoute?.query.account_id, async value => {
   showTempUnsched.value = false; tempUnschedAcc.value = null
   closeTestModal(); closeStatsModal(); closeSchedulePanel()
   params.account_id = next
-  if (next) Object.assign(params, { platform:'', type:'', status:'', group:'', search:'', privacy_mode:'' })
-  else Object.assign(params, { platform: initialFilters.platform, status: initialFilters.status, group: defaultGroup.value, type:'', search:'', privacy_mode:'' })
+  if (next) Object.assign(params, { platform:'', type:'', status:'', group: groupID ? String(groupID) : '', search:'', privacy_mode:'' })
+  else Object.assign(params, { platform: groupID ? '' : initialFilters.platform, status: groupID ? '' : initialFilters.status, group: groupID ? String(groupID) : defaultGroup.value, type:'', search:'', privacy_mode:'' })
   if (!initialListPending.value) void reload()
 })
 

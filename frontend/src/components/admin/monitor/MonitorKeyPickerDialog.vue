@@ -29,12 +29,12 @@
         {{ t('admin.channelMonitor.form.noActiveKey') }}
       </div>
       <div v-else class="max-h-96 overflow-auto rounded-lg border border-gray-200 dark:border-dark-600">
-        <table class="w-full text-sm">
+        <AdminColumnTable layout-key="monitor-key-picker" class="w-full text-sm">
           <thead class="bg-gray-50 dark:bg-dark-800 sticky top-0 z-10">
             <tr class="text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              <th class="px-3 py-2">{{ t('common.name') }}</th>
-              <th class="px-3 py-2">{{ t('keys.apiKey') }}</th>
-              <th class="px-3 py-2">{{ t('keys.group') }}</th>
+              <th data-column-key="name" class="px-3 py-2">{{ t('common.name') }}</th>
+              <th data-column-key="key" class="px-3 py-2">{{ t('keys.apiKey') }}</th>
+              <th data-column-key="group" class="px-3 py-2">{{ t('keys.group') }}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-200 dark:divide-dark-700">
@@ -59,7 +59,7 @@
               </td>
             </tr>
           </tbody>
-        </table>
+        </AdminColumnTable>
       </div>
     </div>
     <template #footer>
@@ -73,6 +73,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey } from '@/types'

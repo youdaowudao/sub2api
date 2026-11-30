@@ -80,7 +80,7 @@
               {{ t('admin.accounts.tempUnschedulable.matchedKeyword') }}
             </p>
             <p class="mt-1 text-sm font-medium text-gray-900 dark:text-gray-100">
-              {{ state?.matched_keyword || '-' }}
+              {{ matchedKeywordDisplay }}
             </p>
           </div>
           <div class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
@@ -182,6 +182,13 @@ const state = computed(() => status.value?.state || null)
 const isActive = computed(() => {
   if (!status.value?.active || !state.value) return false
   return state.value.until_unix * 1000 > Date.now()
+})
+
+const matchedKeywordDisplay = computed(() => {
+  if (state.value?.matched_keyword === 'upstream_balance_exhausted' && state.value.rule_index === -1) {
+    return t('admin.accounts.tempUnschedulable.globalUpstreamBalanceProtection')
+  }
+  return state.value?.matched_keyword || '-'
 })
 
 const ruleIndexDisplay = computed(() => {

@@ -51,6 +51,7 @@ function createStreamResponse(lines: string[]) {
     ok: true,
     body: {
       getReader: () => ({
+        cancel: vi.fn().mockResolvedValue(undefined),
         read: vi.fn().mockImplementation(async () => {
           if (index < chunks.length) {
             return { done: false, value: chunks[index++] }
@@ -68,11 +69,12 @@ function mountModal(account: Record<string, unknown> = {
   platform: 'gemini',
   type: 'apikey',
   status: 'active'
-}) {
+}, quickSelection?: { mappingKey: string; target: string; mode: string; session: number }) {
   return mount(AccountTestModal, {
     props: {
-      show: false,
-      account
+      show: !!quickSelection,
+      account,
+      quickSelection
     } as any,
     global: {
       stubs: {
@@ -146,6 +148,22 @@ describe('AccountTestModal', () => {
     const preview = wrapper.find('img[alt="test-image-1"]')
     expect(preview.exists()).toBe(true)
     expect(preview.attributes('src')).toBe('data:image/png;base64,QUJD')
+  })
+
+  it('mounts a detailed quick test with its saved target without listing models', async () => {
+    getAvailableModels.mockClear()
+    const wrapper = mountModal(undefined, { mappingKey: 'public-image', target: 'gemini-2.5-flash-image', mode: 'image', session: 7 })
+    await flushPromises()
+    expect(getAvailableModels).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('public-image → gemini-2.5-flash-image')
+    expect((wrapper.vm as any).selectedModelId).toBe('gemini-2.5-flash-image')
+    await (wrapper.vm as any).startTest()
+    await flushPromises()
+    const [, request] = (global.fetch as any).mock.calls[0]
+    expect(JSON.parse(request.body)).toMatchObject({ model_id: 'public-image', mapping_target: 'gemini-2.5-flash-image' })
+    expect(wrapper.emitted('quick-result')).toHaveLength(1)
+    expect(wrapper.emitted('quick-result')?.[0]?.[0]).toMatchObject({ success: true, session: 7 })
+    wrapper.unmount()
   })
 
   it('grok 账号测试默认选择 Grok 模型', async () => {

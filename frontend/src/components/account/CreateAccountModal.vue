@@ -3653,17 +3653,18 @@
                 type="checkbox"
                 class="rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
                 :data-testid="`openai-endpoint-capability-${option.value}`"
-                :checked="option.value === 'videos' ? openAIVideoEnabled : !openAIVideoEnabled && openAIEndpointCapabilities.includes(option.value)"
-                :disabled="option.value === 'videos' ? !openAIVideoEnabled && !apiKeyBaseUrl.trim() : openAIVideoEnabled"
+                :checked="option.value === 'videos' ? openAIVideoEnabled : (!authStore.isSimpleMode || !openAIVideoEnabled) && openAIEndpointCapabilities.includes(option.value)"
+                :disabled="option.value === 'videos' ? !openAIVideoEnabled && !apiKeyBaseUrl.trim() : option.value === 'audio_speech' ? !openAIEndpointCapabilities.includes('audio_speech') && !apiKeyBaseUrl.trim() : authStore.isSimpleMode && openAIVideoEnabled"
                 @change="toggleOpenAIEndpointCapability(option.value, $event)"
               />
               <span class="text-gray-700 dark:text-gray-200">{{ option.label }}</span>
             </label>
           </div>
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
+          <p v-if="!authStore.isSimpleMode" class="input-hint">{{ t('admin.accounts.openai.capabilityAudioSpeechHint') }}</p>
         </div>
         <OpenAIVideoSettingsField v-if="openAIVideoEnabled" v-model="openAIVideoSettings"
-          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="apiKeyBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :quote-groups="videoQuoteGroups" />
+          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="apiKeyBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :quote-groups="videoQuoteGroups" :quote-groups-complete="videoQuoteGroupsComplete" />
       </div>
 
       <!-- OpenAI APIKey images: backfill b64_json from url -->
@@ -3993,16 +3994,16 @@
           {{ t('admin.accounts.gemini.quotaPolicy.note') }}
         </p>
         <div class="overflow-x-auto">
-          <table class="w-full text-xs">
+          <AdminColumnTable layout-key="gemini-quota-guide" class="w-full text-xs">
             <thead class="bg-gray-50 dark:bg-dark-600">
               <tr>
-                <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
+                <th data-column-key="channel" class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
                   {{ t('admin.accounts.gemini.quotaPolicy.columns.channel') }}
                 </th>
-                <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
+                <th data-column-key="account" class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
                   {{ t('admin.accounts.gemini.quotaPolicy.columns.account') }}
                 </th>
-                <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
+                <th data-column-key="limits" class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
                   {{ t('admin.accounts.gemini.quotaPolicy.columns.limits') }}
                 </th>
               </tr>
@@ -4064,7 +4065,7 @@
                 </td>
               </tr>
             </tbody>
-          </table>
+          </AdminColumnTable>
         </div>
         <div class="mt-4 flex flex-wrap gap-3">
           <a
@@ -4143,6 +4144,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -4189,6 +4191,7 @@ import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIVideoSettingsField from '@/components/account/OpenAIVideoSettingsField.vue'
+import { MEDIA_OPENAI_ENDPOINTS, ORDINARY_OPENAI_ENDPOINTS, applyOrdinaryOpenAICapabilities, applyVideoOpenAICapabilities } from '@/components/account/openAIEndpointCapabilities'
 import { defaultOpenAIVideoSettings, videoRelayMappingRows, videoRelaySettingsPayload } from '@/components/account/openAIVideoSettings'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
@@ -4785,9 +4788,13 @@ const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TI
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openAIVideoEnabled = ref(false)
 const openAIVideoSettings = ref(defaultOpenAIVideoSettings())
-const videoQuoteGroups = computed<VideoRelayQuoteGroup[]>(() => (props.groups || [])
-  .filter(group=>form.group_ids.length?form.group_ids.includes(group.id):group.name==='openai-default')
-  .flatMap(group=>group.video_pricing_comparison?[group.video_pricing_comparison]:[]))
+const videoQuoteGroupIDs = computed(() => form.group_ids.length ? form.group_ids : (props.groups ?? [])
+  .filter(group => group.name === 'openai-default' && group.platform === 'openai' && group.status !== 'inactive')
+  .map(group => group.id))
+const videoQuoteGroups = computed<VideoRelayQuoteGroup[]>(() => (props.groups ?? [])
+  .filter(group => videoQuoteGroupIDs.value.includes(group.id))
+  .flatMap(group => group.video_pricing_comparison ? [group.video_pricing_comparison] : []))
+const videoQuoteGroupsComplete = computed(() => props.groupsReady !== false && videoQuoteGroupIDs.value.every(id => videoQuoteGroups.value.some(group => group.id === id)))
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const codexCLIOnlyEnabled = ref(false)
@@ -4891,56 +4898,48 @@ const openAIEndpointCapabilityOptions = computed<{ value: OpenAIEndpointCapabili
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
   { value: 'seedance', label: 'Seedance (Ark)' },
-  { value: 'videos', label: t('admin.accounts.openai.capabilityVideos') }
+  ...(!authStore.isSimpleMode ? [{ value: 'audio_speech' as const, label: t('admin.accounts.openai.capabilityAudioSpeech') }] : []),
+  { value: 'videos', label: t('admin.accounts.openai.capabilityVideos') },
+  ...(!authStore.isSimpleMode && openAIVideoEnabled.value ? [{ value: 'images' as const, label: t('admin.accounts.openai.capabilityImages') }] : [])
 ])
 const openAITextGenerationCapabilityEnabled = computed(() =>
-  !openAIVideoEnabled.value && openAIEndpointCapabilities.value.includes('chat_completions')
+  (!authStore.isSimpleMode || !openAIVideoEnabled.value) && openAIEndpointCapabilities.value.includes('chat_completions')
 )
 
-const normalizeOpenAIEndpointCapabilities = (values: OpenAIEndpointCapability[]) => {
-  const allowed: OpenAIEndpointCapability[] = ['chat_completions', 'embeddings', 'seedance']
-  const selected = allowed.filter((value) => values.includes(value))
-  return selected.length > 0 ? selected : ['chat_completions', 'embeddings'] as OpenAIEndpointCapability[]
-}
-
 const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, event?: Event) => {
+  const input = event?.target as HTMLInputElement | null
   if (capability === 'videos') {
-    openAIVideoEnabled.value = (event?.target as HTMLInputElement | null)?.checked ?? !openAIVideoEnabled.value
-    if (openAIVideoEnabled.value) openAIResponsesMode.value = 'auto'
-    return
-  }
-  if (openAIEndpointCapabilities.value.includes(capability)) {
-    if (openAIEndpointCapabilities.value.length <= 1) {
-      const input = event?.target as HTMLInputElement | null
+    const next = input?.checked ?? !openAIVideoEnabled.value
+    // An ordinary new account cannot represent an empty endpoint set. Keep
+    // the video enabled until another ordinary endpoint has been selected.
+    if (!next && !authStore.isSimpleMode && !openAIEndpointCapabilities.value.some(value => ORDINARY_OPENAI_ENDPOINTS.includes(value))) {
       if (input) input.checked = true
       return
     }
-    openAIEndpointCapabilities.value = openAIEndpointCapabilities.value.filter(
-      (value) => value !== capability
-    )
-    if (!openAITextGenerationCapabilityEnabled.value) {
-      openAIResponsesMode.value = 'auto'
-    }
+    openAIVideoEnabled.value = next
+    if (!openAITextGenerationCapabilityEnabled.value) openAIResponsesMode.value = 'auto'
     return
   }
-  openAIEndpointCapabilities.value = normalizeOpenAIEndpointCapabilities([
-    ...openAIEndpointCapabilities.value,
-    capability
-  ])
+  const values = openAIEndpointCapabilities.value
+  if (values.includes(capability)) {
+    if (!openAIVideoEnabled.value && values.filter(value => ORDINARY_OPENAI_ENDPOINTS.includes(value)).length <= 1) {
+      if (input) input.checked = true
+      return
+    }
+    openAIEndpointCapabilities.value = values.filter(value => value !== capability)
+  } else {
+    openAIEndpointCapabilities.value = MEDIA_OPENAI_ENDPOINTS.filter(value => values.includes(value) || value === capability)
+  }
+  if (!openAITextGenerationCapabilityEnabled.value) openAIResponsesMode.value = 'auto'
 }
 
 const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
   if (openAIVideoEnabled.value) {
-    credentials.openai_capabilities = ['videos']
+    applyVideoOpenAICapabilities(credentials, authStore.isSimpleMode ? [] : openAIEndpointCapabilities.value, true, false)
     credentials.openai_videos = videoRelaySettingsPayload(openAIVideoSettings.value, !authStore.isSimpleMode)
     return
   }
-  const capabilities = normalizeOpenAIEndpointCapabilities(openAIEndpointCapabilities.value)
-  if (capabilities.length === 2 && !capabilities.includes('seedance')) {
-    delete credentials.openai_capabilities
-    return
-  }
-  credentials.openai_capabilities = capabilities
+  applyOrdinaryOpenAICapabilities(credentials, openAIEndpointCapabilities.value)
 }
 
 function buildAntigravityExtra(): Record<string, unknown> | undefined {
@@ -5700,7 +5699,9 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       })
       return
     }
-    appStore.showError(error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
+    appStore.showError((error.reason ?? error.response?.data?.reason) === 'OPENAI_MEDIA_CAPABILITIES_INVALID'
+      ? t('admin.accounts.openai.mediaCapabilitiesInvalid')
+      : error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
   } finally {
     submitting.value = false
   }

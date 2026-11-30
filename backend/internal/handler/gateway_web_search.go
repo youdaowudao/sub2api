@@ -125,6 +125,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		return
 	}
 
+	bindOpsRunningRequest(c, apiKey, searchModel, service.RunningRequest)
 	// Use exactly the same scheduling as other requests (SelectAccountWithLoadAwareness handles load, rate limit, sticky, etc.)
 	groupID := apiKey.GroupID
 	if groupID == nil {
@@ -175,6 +176,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			break
 		}
 
+		service.ObserveRunningAccount(c.Request.Context(), selected.Account)
 		release, acquireOK, acquireErr := h.acquireWebSearchAccountSlot(c, selected)
 		if !acquireOK {
 			// First hop: surface concurrency errors; later hops try another account.

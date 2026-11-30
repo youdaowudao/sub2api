@@ -33,6 +33,18 @@ describe('DingTalk registration IP rejection', () => {
     expect(mocks.setToken).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+  it('continues the same email completion on risk rejection instead of logging in', async () => {
+    mocks.post.mockRejectedValue({ reason: 'REGISTRATION_VERIFICATION_REQUIRED' })
+    const wrapper = mount(DingTalkEmailCompletionView, { global })
+    const form = wrapper.getComponent(PendingOAuthCreateAccountForm)
+    form.vm.$emit('submit', { email: 'fixture@example.com', password: 'test-password', verifyCode: '123456' })
+    await flushPromises()
+    expect(form.props('registrationVerificationRequired')).toBe(true)
+    expect(form.props('errorMessage')).toBe('auth.errors.REGISTRATION_VERIFICATION_REQUIRED')
+    expect(mocks.replace).not.toHaveBeenCalled()
+    expect(mocks.setToken).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
   it('keeps email completion error visible without redirecting to the global-registration-disabled binding flow', async () => {
     mocks.post.mockRejectedValue({ response: { data: { reason: 'REGISTRATION_IP_BLOCKED', message: 'raw backend' } } })
     const wrapper = mount(DingTalkEmailCompletionView, { global })
