@@ -9,10 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 var dashboardSnapshotV2Cache = newSnapshotCache(30 * time.Second)
@@ -30,11 +33,13 @@ type dashboardSnapshotV2Response struct {
 	Granularity            string `json:"granularity"`
 	TrendUnavailableReason string `json:"trend_unavailable_reason,omitempty"`
 
-	Stats      *dashboardSnapshotV2Stats        `json:"stats,omitempty"`
-	Trend      []usagestats.TrendDataPoint      `json:"trend,omitempty"`
-	Models     []usagestats.ModelStat           `json:"models,omitempty"`
-	Groups     []usagestats.GroupStat           `json:"groups,omitempty"`
-	UsersTrend []usagestats.UserUsageTrendPoint `json:"users_trend,omitempty"`
+	Stats             *dashboardSnapshotV2Stats        `json:"stats,omitempty"`
+	Trend             []usagestats.TrendDataPoint      `json:"trend,omitempty"`
+	Models            []usagestats.ModelStat           `json:"models,omitempty"`
+	Groups            []usagestats.GroupStat           `json:"groups,omitempty"`
+	UsersTrend        []usagestats.UserUsageTrendPoint `json:"users_trend,omitempty"`
+	PricingAnomalies  *usagestats.PricingAnomalyDays   `json:"pricing_anomalies,omitempty"`
+	pricingAnomalyDay string
 }
 
 type dashboardSnapshotV2Filters struct {
@@ -51,27 +56,28 @@ type dashboardSnapshotV2Filters struct {
 }
 
 type dashboardSnapshotV2CacheKey struct {
-	StartTime             string `json:"start_time"`
-	EndTime               string `json:"end_time"`
-	Granularity           string `json:"granularity"`
-	UserID                int64  `json:"user_id"`
-	APIKeyID              int64  `json:"api_key_id"`
-	AccountID             int64  `json:"account_id"`
-	GroupID               int64  `json:"group_id"`
-	Model                 string `json:"model"`
-	MatchUsageFilters     bool   `json:"match_usage_filters,omitempty"`
-	BillingMode           string `json:"billing_mode,omitempty"`
-	RequestType           *int16 `json:"request_type"`
-	Stream                *bool  `json:"stream"`
-	NativeCompactionV2    *bool  `json:"native_compaction_v2"`
-	BillingType           *int8  `json:"billing_type"`
-	UpstreamModelMismatch *bool  `json:"upstream_model_mismatch"`
-	IncludeStats          bool   `json:"include_stats"`
-	IncludeTrend          bool   `json:"include_trend"`
-	IncludeModels         bool   `json:"include_models"`
-	IncludeGroups         bool   `json:"include_groups"`
-	IncludeUsersTrend     bool   `json:"include_users_trend"`
-	UsersTrendLimit       int    `json:"users_trend_limit"`
+	StartTime               string `json:"start_time"`
+	EndTime                 string `json:"end_time"`
+	Granularity             string `json:"granularity"`
+	UserID                  int64  `json:"user_id"`
+	APIKeyID                int64  `json:"api_key_id"`
+	AccountID               int64  `json:"account_id"`
+	GroupID                 int64  `json:"group_id"`
+	Model                   string `json:"model"`
+	MatchUsageFilters       bool   `json:"match_usage_filters,omitempty"`
+	BillingMode             string `json:"billing_mode,omitempty"`
+	RequestType             *int16 `json:"request_type"`
+	Stream                  *bool  `json:"stream"`
+	NativeCompactionV2      *bool  `json:"native_compaction_v2"`
+	BillingType             *int8  `json:"billing_type"`
+	UpstreamModelMismatch   *bool  `json:"upstream_model_mismatch"`
+	IncludeStats            bool   `json:"include_stats"`
+	IncludePricingAnomalies bool   `json:"include_pricing_anomalies,omitempty"`
+	IncludeTrend            bool   `json:"include_trend"`
+	IncludeModels           bool   `json:"include_models"`
+	IncludeGroups           bool   `json:"include_groups"`
+	IncludeUsersTrend       bool   `json:"include_users_trend"`
+	UsersTrendLimit         int    `json:"users_trend_limit"`
 }
 
 func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
@@ -92,6 +98,11 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 	}
 
 	includeStats := parseBoolQueryWithDefault(c.Query("include_stats"), true)
+	includePricingAnomalies := includeStats && parseBoolQueryWithDefault(c.Query("include_pricing_anomalies"), false)
+	var pricingAsOf time.Time
+	if includePricingAnomalies {
+		pricingAsOf = timezone.Now()
+	}
 	includeTrend := parseBoolQueryWithDefault(c.Query("include_trend"), true)
 	includeModels := parseBoolQueryWithDefault(c.Query("include_model_stats"), true)
 	includeGroups := parseBoolQueryWithDefault(c.Query("include_group_stats"), false)
@@ -134,7 +145,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 	}
 
 	load := func() (any, error) {
-		return h.buildSnapshotV2Response(
+		resp, err := h.buildSnapshotV2Response(
 			c.Request.Context(),
 			startTime,
 			endTime,
@@ -149,6 +160,10 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 			includeUsersTrend,
 			usersTrendLimit,
 		)
+		if err == nil && includePricingAnomalies {
+			h.fillPricingAnomalies(c.Request.Context(), resp, pricingAsOf)
+		}
+		return resp, err
 	}
 	var entry snapshotCacheEntry
 	var hit bool
@@ -169,17 +184,18 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 			GroupID:           filters.GroupID,
 			Model:             filters.Model,
 			MatchUsageFilters: matchUsage, BillingMode: billingMode,
-			RequestType:           filters.RequestType,
-			Stream:                filters.Stream,
-			NativeCompactionV2:    filters.NativeCompactionV2,
-			BillingType:           filters.BillingType,
-			UpstreamModelMismatch: filters.UpstreamModelMismatch,
-			IncludeStats:          includeStats,
-			IncludeTrend:          includeTrend,
-			IncludeModels:         includeModels,
-			IncludeGroups:         includeGroups,
-			IncludeUsersTrend:     includeUsersTrend,
-			UsersTrendLimit:       usersTrendLimit,
+			RequestType:             filters.RequestType,
+			Stream:                  filters.Stream,
+			NativeCompactionV2:      filters.NativeCompactionV2,
+			BillingType:             filters.BillingType,
+			UpstreamModelMismatch:   filters.UpstreamModelMismatch,
+			IncludeStats:            includeStats,
+			IncludePricingAnomalies: includePricingAnomalies,
+			IncludeTrend:            includeTrend,
+			IncludeModels:           includeModels,
+			IncludeGroups:           includeGroups,
+			IncludeUsersTrend:       includeUsersTrend,
+			UsersTrendLimit:         usersTrendLimit,
 		})
 		if forceGroup {
 			// Refresh only the selected group's aggregate; do not reload a warm trend or mutate a shared snapshot.
@@ -209,6 +225,9 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		response.Error(c, 500, err.Error())
 		return
 	}
+	if includePricingAnomalies {
+		entry = h.refreshCrossDayPricingAnomalies(c.Request.Context(), entry, pricingAsOf)
+	}
 	if entry.ETag != "" {
 		c.Header("ETag", entry.ETag)
 		c.Header("Vary", "If-None-Match")
@@ -219,6 +238,34 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
 	response.Success(c, entry.Payload)
+}
+
+// Treat missing-price statistics as an independent, optional projection.
+func (h *DashboardHandler) fillPricingAnomalies(ctx context.Context, resp *dashboardSnapshotV2Response, asOf time.Time) {
+	resp.pricingAnomalyDay = timezone.StartOfDay(asOf).Format("2006-01-02")
+	resp.PricingAnomalies = nil
+	data, err := h.dashboardService.GetPricingAnomalyDays(ctx, asOf)
+	if err != nil {
+		// The optional read must not fail the dashboard or add an Ops DB log write.
+		logger.L().Warn("dashboard.pricing_anomalies_unavailable",
+			zap.Bool(logger.OpsSystemLogSkipField, true), zap.Error(err))
+		return
+	}
+	resp.PricingAnomalies = data
+}
+
+// Retain the old cache key and expiry even across midnight. Refresh only the
+// anomaly projection in a request-local copy; never mutate a shared snapshot.
+func (h *DashboardHandler) refreshCrossDayPricingAnomalies(ctx context.Context, entry snapshotCacheEntry, asOf time.Time) snapshotCacheEntry {
+	original, ok := entry.Payload.(*dashboardSnapshotV2Response)
+	if !ok || original == nil || original.pricingAnomalyDay == timezone.StartOfDay(asOf).Format("2006-01-02") {
+		return entry
+	}
+	copy := *original
+	h.fillPricingAnomalies(ctx, &copy, asOf)
+	entry.Payload = &copy
+	entry.ETag = buildETagFromAny(entry.Payload)
+	return entry
 }
 
 func (h *DashboardHandler) buildSnapshotV2Response(

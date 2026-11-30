@@ -22,8 +22,10 @@ func TestGeminiFallbackModelEligibility(t *testing.T) {
 	require.False(t, account.IsSchedulableForModel("flash"))
 	require.True(t, account.IsSchedulableForModelWithContext(ctx, "flash"))
 	require.Equal(t, "A", account.GetMappedModel("flash"))
+	limits, ok := account.Extra[modelRateLimitsKey].(map[string]any)
+	require.True(t, ok)
 	for _, target := range []string{"B", "C", "D"} {
-		account.Extra[modelRateLimitsKey].(map[string]any)[target] = map[string]any{"rate_limit_reset_at": time.Now().Add(time.Hour).Format(time.RFC3339)}
+		limits[target] = map[string]any{"rate_limit_reset_at": time.Now().Add(time.Hour).Format(time.RFC3339)}
 	}
 	require.False(t, account.IsSchedulableForModelWithContext(ctx, "flash"))
 }
@@ -62,7 +64,9 @@ func TestGeminiFallbackPreferenceKeepsWorkingTarget(t *testing.T) {
 
 func TestQuickAccountTestTargetExactMapping(t *testing.T) {
 	account := geminiFallbackTestAccount()
-	account.Credentials["model_mapping"].(map[string]any)["claude-*"] = "C"
+	mapping, ok := account.Credentials["model_mapping"].(map[string]any)
+	require.True(t, ok)
+	mapping["claude-*"] = "C"
 	require.True(t, accountTestTargetAllowed(account, "claude-*", "C"))
 	require.False(t, accountTestTargetAllowed(account, "claude-3", "C"))
 	require.True(t, accountTestTargetAllowed(account, "flash", "D"))

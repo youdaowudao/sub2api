@@ -351,21 +351,35 @@ func isCountTokensUnsupported404(statusCode int, body []byte) bool {
 }
 
 func (s *GatewayService) readUpstreamErrorBody(resp *http.Response) ([]byte, error) {
+	body, _, err := s.readUpstreamErrorBodyWithCompleteness(resp)
+	return body, err
+}
+
+// Use the existing read ceiling without probing one extra byte. Hitting the
+// ceiling, or any read error, leaves the original HTTP body unverified.
+func (s *GatewayService) readUpstreamErrorBodyWithCompleteness(resp *http.Response) ([]byte, bool, error) {
 	if resp == nil || resp.Body == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	limit := gatewayUpstreamErrorBodyReadLimit
 	if s != nil && s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody && s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes > int(limit) {
 		limit = int64(s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, limit))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	return body, err == nil && int64(len(body)) < limit, err
 }
 
 func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, requestedModel ...string) (*ForwardResult, error) {
+	return s.handleHTTPErrorResponse(ctx, resp, c, account, false, requestedModel...)
+}
+
+// The balance policy is enabled only by the actual Messages HTTP forwarders.
+// Other callers (including Bedrock) keep the original error handling.
+func (s *GatewayService) handleHTTPErrorResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, balanceBodyVerified bool, requestedModel ...string) (*ForwardResult, error) {
 	// Upstream returned a non-success HTTP status; count Ollama Cloud / OpenCode Go activity.
 	scheduleOllamaCloudUsageActivity(s.deferredService, account)
 	scheduleOpenCodeGoUsageActivity(s.deferredService, account)
-	body, readErr := s.readUpstreamErrorBody(resp)
+	body, complete, readErr := s.readUpstreamErrorBodyWithCompleteness(resp)
 	if readErr != nil {
 		// 读取失败时 body 可能被截断，错误分类会基于不完整数据；记录日志以便排查，
 		// 避免静默吞掉导致误判。
@@ -415,8 +429,9 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 	})
 
 	// 处理上游错误，标记账号状态
-	shouldDisable := false
-	if s.rateLimitService != nil {
+	paused := balanceBodyVerified && s.rateLimitService.TryPauseUpstreamBalance(ctx, account, resp.StatusCode, body, complete)
+	shouldDisable := paused
+	if !paused && s.rateLimitService != nil {
 		if len(requestedModel) > 0 {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, requestedModel[0])
 		} else {
@@ -424,7 +439,7 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		}
 	}
 	if shouldDisable {
-		return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: body}
+		return nil, markUpstreamBalanceFailover(&UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: body}, paused)
 	}
 
 	MarkResponseCommitted(c)

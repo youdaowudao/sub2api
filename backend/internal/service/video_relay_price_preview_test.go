@@ -20,13 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func videoPricingFixture(models ...string) VideoPricingPreviewRequest {
-	return VideoPricingPreviewRequest{
-		BaseURL: "https://pricing.example.test/deployment/v1", ConversionFactor: "2", Models: models,
-		OpenAIVideos: map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "default_seconds": 5, "max_seconds": 10},
-	}
-}
-
 func videoPricingPreparedFixture(t *testing.T, req VideoPricingPreviewRequest) *PreparedVideoPricingPreview {
 	t.Helper()
 	p, err := PrepareVideoPricingPreview(req)

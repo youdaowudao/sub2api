@@ -453,6 +453,9 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		Status:      StatusActive,
 		Schedulable: true,
 	}
+	if input.Schedulable != nil {
+		account.Schedulable = *input.Schedulable
+	}
 	groupSync := input.GroupSyncEnabled != nil && *input.GroupSyncEnabled
 	if groupSync && input.ProbeEnabled != nil && !*input.ProbeEnabled {
 		return nil, ErrUpstreamBillingGroupSyncRequiresProbe
@@ -722,12 +725,12 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	// Unchanged optional extensions are not a validation target of unrelated
 	// writes. Still enforce the original enabled-account identity invariant.
-	if hadVideoExtensions && previousVideoType == account.Type && reflect.DeepEqual(previousVideoSettings, account.Credentials[OpenAIVideoRelayCredentialsKey]) {
+	if input.scopedVideoSelection == nil && hadVideoExtensions && previousVideoType == account.Type && reflect.DeepEqual(previousVideoSettings, account.Credentials[OpenAIVideoRelayCredentialsKey]) {
 		configured, _ := account.openAIEndpointCapabilitySet()
 		if configured[string(OpenAIEndpointCapabilityVideos)] && (account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey || strings.TrimSpace(account.GetCredential("base_url")) == "") {
 			return nil, infraerrors.BadRequest("INVALID_OPENAI_VIDEO_ACCOUNT", "Enable video only for an OpenAI API Key account with a base URL.")
 		}
-	} else if err := NormalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials); err != nil {
+	} else if err := normalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials, input.scopedVideoSelection); err != nil {
 		return nil, err
 	}
 	// 放在 credentials 分支之外：只改账号类型（不带 credentials）的更新同样要拦，

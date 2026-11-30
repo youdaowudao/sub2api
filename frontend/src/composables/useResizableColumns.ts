@@ -1,4 +1,5 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, getCurrentScope, nextTick, onScopeDispose, ref, watch, type Ref } from 'vue'
+import { bindColumnDrag } from './useColumnLayout'
 
 /** 拖动时列宽的下限，避免拖成看不见 */
 export const MIN_COLUMN_WIDTH = 48
@@ -7,102 +8,127 @@ export const DEFAULT_COLUMN_WIDTH = 140
 const MAX_COLUMN_WIDTH = 2000
 
 type Widths = Record<string, number>
+type HeaderCells = Record<string, HTMLElement | undefined>
+interface Options {
+  enabled?: Ref<boolean>
+  legacyKey?: Ref<string | undefined>
+  adminMode?: Ref<boolean>
+  contextKey?: Ref<string | undefined>
+}
 
-function readWidths(storageKey: string): Widths {
+function decodeWidths(raw: string | null): Widths {
+  if (!raw) return {}
+  const parsed: unknown = JSON.parse(raw)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+  return Object.fromEntries(Object.entries(parsed).flatMap(([key, value]) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= MIN_COLUMN_WIDTH && value <= MAX_COLUMN_WIDTH
+      ? [[key, Math.round(value)]] : []))
+}
+function readWidths(storageKey: string | undefined, legacyKey?: string): Widths {
+  if (!storageKey) return {}
   try {
     const raw = localStorage.getItem(storageKey)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const out: Widths = {}
-    for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value === 'number' && Number.isFinite(value) && value >= MIN_COLUMN_WIDTH && value <= MAX_COLUMN_WIDTH) {
-        out[key] = Math.round(value)
+    if (raw !== null) return decodeWidths(raw)
+    if (legacyKey && legacyKey !== storageKey) {
+      const legacy = localStorage.getItem(legacyKey)
+      if (legacy !== null) {
+        const widths = decodeWidths(legacy)
+        try { localStorage.setItem(storageKey, JSON.stringify(widths)) } catch { /* Page-level fallback. */ }
+        return widths
       }
     }
-    return out
-  } catch {
-    return {}
-  }
+  } catch { /* Invalid or unavailable preferences use the natural layout. */ }
+  return {}
 }
 
-function writeWidths(storageKey: string, widths: Widths) {
-  try {
-    if (Object.keys(widths).length) localStorage.setItem(storageKey, JSON.stringify(widths))
-    else localStorage.removeItem(storageKey)
-  } catch {
-    // 隐私模式等存不了时，本次页面里照样能拖，只是不记住
-  }
+function clampWidth(width: number) {
+  return Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, Math.round(width)))
 }
 
-/**
- * 表头拖动调整列宽，并记在本浏览器（localStorage）。
- * 一旦拖过，表格切到固定布局：每列按记住的宽度显示，内容超出就截断；
- * 双击拖动条恢复自动列宽。storageKey 为空时整个功能关闭。
- */
-export function useResizableColumns(storageKey: Ref<string | undefined>, columnKeys: Ref<string[]>) {
-  const widths = ref<Widths>(storageKey.value ? readWidths(storageKey.value) : {})
-  const enabled = computed(() => !!storageKey.value)
-  /** 有记住的宽度就用固定布局 */
+/** Shared width adjustment; legacy callers retain their original storage and reset contract. */
+export function useResizableColumns(storageKey: Ref<string | undefined>, columnKeys: Ref<string[]>, options: Options = {}) {
+  const widths = ref<Widths>(readWidths(storageKey.value, options.legacyKey?.value))
+  const enabled = computed(() => options.enabled?.value ?? !!storageKey.value)
   const isFixed = computed(() => enabled.value && Object.keys(widths.value).length > 0)
   const resizingKey = ref<string | null>(null)
-
   const widthOf = (key: string) => widths.value[key] ?? DEFAULT_COLUMN_WIDTH
-
-  /** 固定布局下表格总宽 = 各列宽之和（extra 是勾选列等不可拖的列） */
   const tableWidth = (extra = 0) => columnKeys.value.reduce((sum, key) => sum + widthOf(key), extra)
+  let cancelDrag: (() => void) | undefined
+  let pendingReset: Widths | null = null
+  let revision = 0
 
   function save() {
-    if (storageKey.value) writeWidths(storageKey.value, widths.value)
+    if (!storageKey.value) return
+    try {
+      if (options.adminMode?.value || Object.keys(widths.value).length) localStorage.setItem(storageKey.value, JSON.stringify(widths.value))
+      else localStorage.removeItem(storageKey.value)
+    } catch { /* Privacy mode: still editable during this page session. */ }
   }
-
-  /**
-   * 开始拖动。headerCells 用来在第一次拖动时把当前自动布局下的列宽全部量下来，
-   * 这样切到固定布局的瞬间各列宽度不跳。
-   */
-  function startResize(event: PointerEvent, key: string, headerCells: () => Record<string, HTMLElement | undefined>) {
-    if (!enabled.value || event.button !== 0) return
-    event.preventDefault()
-    event.stopPropagation()
+  function cancelReset() {
+    if (!pendingReset) return
+    widths.value = pendingReset
+    pendingReset = null
+    revision++
+  }
+  function startResize(event: PointerEvent, key: string, headerCells: () => HeaderCells) {
+    if (!enabled.value || event.button !== 0 || event.isPrimary === false) return
+    cancelDrag?.()
+    cancelReset()
+    const before = widths.value
+    const gestureKey = storageKey.value
+    const gestureContext = options.contextKey?.value
     const cells = headerCells()
     if (!isFixed.value) {
       const snapshot: Widths = {}
       for (const k of columnKeys.value) {
         const w = cells[k]?.getBoundingClientRect().width
-        if (w) snapshot[k] = Math.max(MIN_COLUMN_WIDTH, Math.ceil(w))
+        if (w) snapshot[k] = clampWidth(Math.ceil(w))
       }
       widths.value = snapshot
     }
     const startX = event.clientX
     const startWidth = widths.value[key] ?? cells[key]?.getBoundingClientRect().width ?? DEFAULT_COLUMN_WIDTH
     resizingKey.value = key
-
-    const onMove = (e: PointerEvent) => {
-      const next = Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, Math.round(startWidth + e.clientX - startX)))
-      widths.value = { ...widths.value, [key]: next }
-    }
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      document.body.style.removeProperty('cursor')
-      document.body.style.removeProperty('user-select')
-      resizingKey.value = null
-      save()
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
-    // 拖动过程中鼠标离开拖动条也保持左右箭头，并且不选中文字
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
+    function cleanup() { resizingKey.value = null; cancelDrag = undefined }
+    cancelDrag = bindColumnDrag(event, 'col-resize', {
+      move(e) { widths.value = { ...widths.value, [key]: clampWidth(startWidth + e.clientX - startX) } },
+      finish() {
+        cleanup()
+        if (storageKey.value === gestureKey && options.contextKey?.value === gestureContext) save()
+      },
+      cancel() { widths.value = before; cleanup() }
+    })
   }
-
-  /** 恢复自动列宽，并清掉本浏览器记住的宽度 */
   function resetWidths() {
+    cancelDrag?.()
+    cancelReset()
     widths.value = {}
     save()
   }
-
-  return { enabled, isFixed, widths, widthOf, tableWidth, resizingKey, startResize, resetWidths }
+  /** Re-measure only this column at its natural width; keep every other saved (even hidden) width. */
+  async function resetColumn(key: string, headerCells: () => HeaderCells, all = false) {
+    if (!options.adminMode?.value || all) { resetWidths(); return }
+    cancelDrag?.()
+    cancelReset()
+    if (!isFixed.value) return
+    const before = widths.value
+    pendingReset = before
+    const token = ++revision
+    const resetKey = storageKey.value
+    const resetContext = options.contextKey?.value
+    widths.value = {}
+    await nextTick()
+    if (token !== revision || !pendingReset || storageKey.value !== resetKey || options.contextKey?.value !== resetContext) return
+    const measured = headerCells()[key]?.getBoundingClientRect().width
+    widths.value = { ...before, [key]: clampWidth(measured || DEFAULT_COLUMN_WIDTH) }
+    pendingReset = null
+    save()
+  }
+  watch(() => [storageKey.value, options.legacyKey?.value, options.contextKey?.value], ([key, legacyKey]) => {
+    cancelDrag?.(); cancelReset()
+    widths.value = readWidths(key, legacyKey)
+  })
+  watch(() => JSON.stringify([enabled.value, columnKeys.value]), () => { cancelDrag?.(); cancelReset() }, { flush: 'sync' })
+  if (getCurrentScope()) onScopeDispose(() => { cancelDrag?.(); cancelReset() })
+  return { enabled, isFixed, widths, widthOf, tableWidth, resizingKey, startResize, resetWidths, resetColumn }
 }

@@ -109,6 +109,11 @@ export const FeatureFlags = {
     mode: 'opt-out',
     label: 'Subscription',
   }),
+  redeemPage: defineFlag({
+    key: 'redeem_page_enabled',
+    mode: 'opt-out',
+    label: 'Redeem Page',
+  }),
   modelPlaza: defineFlag({
     key: 'model_plaza_enabled',
     mode: 'opt-in',

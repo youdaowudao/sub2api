@@ -10,7 +10,7 @@ import AppSidebar from '../AppSidebar.vue'
 const mocks = vi.hoisted(() => ({ rate: vi.fn(), warning: vi.fn() }))
 const auth = reactive({ isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active' } })
 const app = reactive({ sidebarCollapsed: false, mobileOpen: false, sidebarScrollTop: 0, backendModeEnabled: false, publicSettingsLoaded: true,
-  siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, custom_menu_items: [] },
+  siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, redeem_page_enabled: true, custom_menu_items: [] },
   toggleSidebar() { app.sidebarCollapsed = !app.sidebarCollapsed }, setMobileOpen(open: boolean) { app.mobileOpen = open }, showWarning: mocks.warning,
 })
 const admin = { customMenuItems: [], fetch: vi.fn(), paymentEnabled: false }
@@ -27,6 +27,7 @@ beforeEach(() => {
   auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1; auth.user.role = 'user'
   app.sidebarCollapsed = false; app.mobileOpen = false; app.backendModeEnabled = false
   app.cachedPublicSettings.affiliate_enabled = true
+  app.cachedPublicSettings.redeem_page_enabled = true
   mocks.rate.mockResolvedValue({ effective_rebate_rate_percent: 10 })
 })
 afterEach(() => { vi.restoreAllMocks() })
@@ -146,5 +147,25 @@ describe('personal home navigation', () => {
     expect(wrapper.findAll('nav .sidebar-section')).toHaveLength(1)
     expect(wrapper.find('nav a[href="/dashboard"]').exists()).toBe(false)
     expect(wrapper.get('nav a[href="/admin/dashboard"]').text()).toBe('管理控制台')
+  })
+})
+
+
+describe('redemption page navigation', () => {
+  it.each(['user', 'admin'])('reactively hides and restores only the personal entry for %s', async role => {
+    auth.isAdmin = role === 'admin'; auth.user.role = role
+    const { wrapper } = await create(role === 'admin' ? '/admin/dashboard' : '/dashboard')
+    const personal = () => wrapper.find('nav a[href="/redeem"]').exists()
+    const management = () => wrapper.find('nav a[href="/admin/redeem"]').exists()
+    expect(personal()).toBe(true)
+    expect(management()).toBe(role === 'admin')
+    app.cachedPublicSettings.redeem_page_enabled = false
+    await flushPromises()
+    expect(personal()).toBe(false)
+    expect(management()).toBe(role === 'admin')
+    app.cachedPublicSettings.redeem_page_enabled = true
+    await flushPromises()
+    expect(personal()).toBe(true)
+    expect(management()).toBe(role === 'admin')
   })
 })

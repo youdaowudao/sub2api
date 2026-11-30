@@ -15,6 +15,7 @@
         :initial-email="initialEmail"
         :is-submitting="isSubmitting"
         :error-message="accountActionError"
+        :registration-verification-required="registrationVerificationRequired"
         @submit="handleCreateAccount"
         @switch-to-bind="handleSwitchToBind"
       />
@@ -26,7 +27,7 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { isRegistrationIPBlocked } from '@/utils/authError'
+import { isRegistrationIPBlocked, registrationVerificationError } from '@/utils/authError'
 import { AuthLayout } from '@/components/layout'
 import PendingOAuthCreateAccountForm, {
   type PendingOAuthCreateAccountPayload
@@ -48,6 +49,7 @@ const appStore = useAppStore()
 
 const isSubmitting = ref(false)
 const accountActionError = ref('')
+const registrationVerificationRequired = ref(route.query.registration_verification_required === '1')
 
 const initialEmail = (route.query.email as string | undefined) || ''
 
@@ -62,6 +64,8 @@ function sanitizeRedirectPath(path: string | null | undefined): string {
 
 function getRequestErrorMessage(error: unknown, fallback: string): string {
   if (isRegistrationIPBlocked(error)) return t('auth.errors.REGISTRATION_IP_BLOCKED')
+  const riskError = registrationVerificationError(error)
+  if (riskError) return t('auth.errors.' + riskError)
   const err = error as { message?: string; response?: { data?: { detail?: string; message?: string } } }
   return err.response?.data?.detail || err.response?.data?.message || err.message || fallback
 }
@@ -121,6 +125,7 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
       navigateToBindLogin(payload.email)
       return
     }
+    if (registrationVerificationError(e) === 'REGISTRATION_VERIFICATION_REQUIRED') registrationVerificationRequired.value = true
     accountActionError.value = getRequestErrorMessage(e, t('auth.loginFailed'))
   } finally {
     isSubmitting.value = false

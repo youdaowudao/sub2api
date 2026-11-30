@@ -665,8 +665,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 	}()
 
+	var balanceRejectedAccountIDs map[int64]struct{}
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+		fs.inheritBalanceRejections(balanceRejectedAccountIDs)
 		retryWithFallback := false
 
 		for {
@@ -1164,6 +1166,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		if !retryWithFallback {
 			return
 		}
+		balanceRejectedAccountIDs = fs.balanceRejectedAccountIDs
 	}
 }
 

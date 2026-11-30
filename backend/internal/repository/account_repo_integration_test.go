@@ -1773,7 +1773,14 @@ func (s *AccountRepoSuite) TestGeminiFallbackEditPreservesLatestCooldownAndRevis
 	s.Require().NoError(s.repo.Create(s.ctx, account))
 	stale, err := s.repo.GetByID(s.ctx, account.ID)
 	s.Require().NoError(err)
-	originalRevision := stale.Credentials[service.GeminiModelFallbacksKey].(map[string]any)["flash"].(map[string]any)["revision"]
+	getRevision := func(a *service.Account) any {
+		rows, ok := a.Credentials[service.GeminiModelFallbacksKey].(map[string]any)
+		s.Require().True(ok)
+		row, ok := rows["flash"].(map[string]any)
+		s.Require().True(ok)
+		return row["revision"]
+	}
+	originalRevision := getRevision(stale)
 	s.Require().NotEmpty(originalRevision)
 	until := time.Now().Add(time.Hour)
 	s.Require().NoError(s.repo.SetModelRateLimit(s.ctx, account.ID, "A", until, "fixture"))
@@ -1782,18 +1789,19 @@ func (s *AccountRepoSuite) TestGeminiFallbackEditPreservesLatestCooldownAndRevis
 	got, err := s.repo.GetByID(s.ctx, account.ID)
 	s.Require().NoError(err)
 	s.Require().Greater(got.GetModelRateLimitRemainingTime("flash"), time.Minute)
-	s.Require().Equal(originalRevision, got.Credentials[service.GeminiModelFallbacksKey].(map[string]any)["flash"].(map[string]any)["revision"])
+	s.Require().Equal(originalRevision, getRevision(got))
 	got.Credentials["model_mapping"] = map[string]any{"flash": "B"}
 	got.Credentials[service.GeminiModelFallbacksKey] = map[string]any{"flash": map[string]any{"enabled": true, "targets": []any{"A"}}}
 	s.Require().NoError(s.repo.UpdateWithAccountBillingSettings(s.ctx, got, service.AccountBillingSettingsUpdate{GeminiMappingProvided: true, GeminiFallbacksProvided: true}))
 	s.Require().Equal("B", got.GetMappedModel("flash"))
-	s.Require().NotEqual(originalRevision, got.Credentials[service.GeminiModelFallbacksKey].(map[string]any)["flash"].(map[string]any)["revision"])
+	s.Require().NotEqual(originalRevision, getRevision(got))
 }
 
 func TestGeminiFallbackBulkConflictRollsBackWholeBatch(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
-	repo := NewAccountRepository(client, integrationDB, nil).(*accountRepository)
+	repo, ok := NewAccountRepository(client, integrationDB, nil).(*accountRepository)
+	require.True(t, ok)
 	create := func(name string, withFallback bool) *service.Account {
 		a := &service.Account{Name: name, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: 1, Credentials: map[string]any{"model_mapping": map[string]any{"flash": "A"}}, Extra: map[string]any{}}
 		if withFallback {

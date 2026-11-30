@@ -1431,6 +1431,27 @@
                 <Toggle v-model="form.email_verify_enabled" />
               </div>
 
+              <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
+                <div>
+                  <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.registration.overseasVerify") }}</label>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.registration.overseasVerifyHint") }}</p>
+                </div>
+                <Toggle v-model="form.registration_overseas_verify_enabled" />
+              </div>
+              <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
+                <div>
+                  <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.registration.repeatIPVerify") }}</label>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.registration.repeatIPVerifyHint") }}</p>
+                </div>
+                <Toggle v-model="form.registration_repeat_ip_verify_enabled" />
+              </div>
+              <p v-if="form.registration_overseas_verify_enabled || form.registration_repeat_ip_verify_enabled" class="text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.registration.riskVerifyHint") }}
+              </p>
+              <p v-if="form.registration_risk_settings_invalid" role="alert" class="text-sm text-amber-600 dark:text-amber-400">
+                {{ t("admin.settings.registration.riskVerifyInvalid") }}
+              </p>
+
               <!-- Email Suffix Whitelist -->
               <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
                 <label class="font-medium text-gray-900 dark:text-white">{{
@@ -4008,13 +4029,13 @@
                   </p>
                 </div>
                 <div class="overflow-x-auto">
-                  <table class="min-w-full text-sm">
+                  <AdminColumnTable layout-key="default-platform-quota" class="min-w-full text-sm">
                     <thead>
                       <tr class="text-left text-xs text-gray-500 dark:text-gray-400">
-                        <th class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.platform") }}</th>
-                        <th class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.daily") }}</th>
-                        <th class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.weekly") }}</th>
-                        <th class="pb-2 font-medium">{{ t("admin.settings.platformQuota.monthly") }}</th>
+                        <th data-column-key="platform" class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.platform") }}</th>
+                        <th data-column-key="daily" class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.daily") }}</th>
+                        <th data-column-key="weekly" class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.weekly") }}</th>
+                        <th data-column-key="monthly" class="pb-2 font-medium">{{ t("admin.settings.platformQuota.monthly") }}</th>
                       </tr>
                     </thead>
                     <tbody class="space-y-2">
@@ -4054,7 +4075,7 @@
                         </td>
                       </tr>
                     </tbody>
-                  </table>
+                  </AdminColumnTable>
                 </div>
               </div>
               <!-- /全局平台限额矩阵 -->
@@ -4344,13 +4365,13 @@
                         </p>
                       </div>
                       <div class="overflow-x-auto">
-                        <table class="min-w-full text-sm">
+                        <AdminColumnTable :layout-key="`auth-source-platform-quota:${authSource.source}`" class="min-w-full text-sm">
                           <thead>
                             <tr class="text-left text-xs text-gray-500 dark:text-gray-400">
-                              <th class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.platform") }}</th>
-                              <th class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.daily") }}</th>
-                              <th class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.weekly") }}</th>
-                              <th class="pb-2 font-medium">{{ t("admin.settings.platformQuota.monthly") }}</th>
+                              <th data-column-key="platform" class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.platform") }}</th>
+                              <th data-column-key="daily" class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.daily") }}</th>
+                              <th data-column-key="weekly" class="pb-2 pr-4 font-medium">{{ t("admin.settings.platformQuota.weekly") }}</th>
+                              <th data-column-key="monthly" class="pb-2 font-medium">{{ t("admin.settings.platformQuota.monthly") }}</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -4390,7 +4411,7 @@
                               </td>
                             </tr>
                           </tbody>
-                        </table>
+                        </AdminColumnTable>
                       </div>
                     </div>
                     <!-- /auth source 平台限额覆盖区块 -->
@@ -5251,6 +5272,22 @@
               </p>
             </div>
             <div class="space-y-5 p-6">
+              <div class="flex items-center justify-between gap-5">
+                <div>
+                  <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.gatewayForwarding.upstreamBalanceAutoPause") }}
+                  </label>
+                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.gatewayForwarding.upstreamBalanceAutoPauseHint") }}
+                  </p>
+                </div>
+                <Toggle
+                  v-model="form.upstream_balance_auto_pause_enabled"
+                  :disabled="loadFailed || saving"
+                  :aria-label="t('admin.settings.gatewayForwarding.upstreamBalanceAutoPause')"
+                  data-testid="upstream-balance-auto-pause-toggle"
+                />
+              </div>
               <div class="grid gap-5 border-b border-gray-100 pb-5 dark:border-dark-700 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
                 <div>
                   <label
@@ -7392,6 +7429,17 @@
                 />
               </div>
             </div>
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.features.redeemPage.enabled') }}
+                </label>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.features.redeemPage.enabledHint') }}
+                </p>
+              </div>
+              <Toggle v-model="form.redeem_page_enabled" />
+            </div>
           </div>
         </div>
 
@@ -7635,21 +7683,21 @@
                 </div>
 
                 <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-dark-700">
-                  <table class="min-w-full divide-y divide-gray-200 dark:divide-dark-700">
+                  <AdminColumnTable layout-key="affiliate-custom-users" class="min-w-full divide-y divide-gray-200 dark:divide-dark-700">
                     <thead class="bg-gray-50 dark:bg-dark-800">
                       <tr>
-                        <th class="px-3 py-2 text-left">
+                        <th data-column-key="select" data-column-locked class="px-3 py-2 text-left">
                           <input
                             type="checkbox"
                             :checked="affiliateState.entries.length > 0 && affiliateState.selected.length === affiliateState.entries.length"
                             @change="toggleAffiliateSelectAll"
                           />
                         </th>
-                        <th class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.email') }}</th>
-                        <th class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.username') }}</th>
-                        <th class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.code') }}</th>
-                        <th class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.rate') }}</th>
-                        <th class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.actions') }}</th>
+                        <th data-column-key="email" class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.email') }}</th>
+                        <th data-column-key="username" class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.username') }}</th>
+                        <th data-column-key="code" class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.code') }}</th>
+                        <th data-column-key="rate" class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.rate') }}</th>
+                        <th data-column-key="actions" class="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">{{ t('admin.settings.features.affiliate.customUsers.col.actions') }}</th>
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-gray-200 bg-white dark:divide-dark-700 dark:bg-dark-900">
@@ -7700,7 +7748,7 @@
                         </td>
                       </tr>
                     </tbody>
-                  </table>
+                  </AdminColumnTable>
                 </div>
 
                 <div v-if="affiliateState.total > affiliateState.pageSize" class="mt-3 flex items-center justify-between text-sm">
@@ -9026,6 +9074,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { useRoute } from 'vue-router';
 import CheckinConfigToggle from '@/components/admin/checkin/CheckinConfigToggle.vue';
 import { adminCheckinAPI, type CheckinConfigSnapshot } from '@/api/admin/checkin';
@@ -9791,6 +9840,8 @@ type SettingsForm = Omit<
   | "openai_oauth_scheduling_rate_multiplier"
 > & {
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
+  registration_overseas_verify_enabled: boolean;
+  registration_repeat_ip_verify_enabled: boolean;
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
   channel_monitor_hide_user_ranking: boolean;
@@ -9849,6 +9900,9 @@ function platformQuotaRows(map: DefaultPlatformQuotasMap | undefined): string[] 
 
 const form = reactive<SettingsForm>({
   registration_enabled: true,
+  registration_overseas_verify_enabled: true,
+  registration_repeat_ip_verify_enabled: true,
+  registration_risk_settings_invalid: false,
   email_verify_enabled: false,
   registration_email_suffix_whitelist: [],
   registration_email_domain_quota_enabled: false,
@@ -10099,6 +10153,7 @@ const form = reactive<SettingsForm>({
   claude_oauth_system_prompt_blocks: defaultClaudeOAuthSystemPromptBlocks,
   enable_anthropic_cache_ttl_1h_injection: false,
   rewrite_message_cache_control: false,
+  upstream_balance_auto_pause_enabled: true,
   enable_client_dateline_normalization: true,
   antigravity_user_agent_version: "",
   openai_codex_user_agent: "",
@@ -10137,6 +10192,7 @@ const form = reactive<SettingsForm>({
   available_channels_enabled: false,
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: true,
+  redeem_page_enabled: true,
   // Model Plaza feature switches + description
   model_plaza_enabled: false,
   model_plaza_require_auth: false,
@@ -11162,6 +11218,9 @@ async function loadSettings() {
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
+    form.registration_overseas_verify_enabled = settings.registration_overseas_verify_enabled ?? true;
+    form.registration_repeat_ip_verify_enabled = settings.registration_repeat_ip_verify_enabled ?? true;
+    form.registration_risk_settings_invalid = settings.registration_risk_settings_invalid === true;
     savedQuickImportImageGroupId.value = settings.quick_import_image_group_id ?? 0;
     form.quick_import_image_group_id = savedQuickImportImageGroupId.value;
     savedUserAccountBlockDuration.value = settings.user_account_block_duration_hours ?? 12;
@@ -11439,7 +11498,7 @@ const siteBillingModeHint = computed(() =>
 );
 
 async function saveSettings() {
-  if(checkinToggleSaving.value)return;
+  if (loading.value || loadFailed.value || checkinToggleSaving.value) return;
   saving.value = true;
   try {
     const normalizedTableDefaultPageSize = Math.floor(
@@ -11600,6 +11659,8 @@ async function saveSettings() {
 
     const payload: UpdateSettingsRequest = {
       registration_enabled: form.registration_enabled,
+      registration_overseas_verify_enabled: form.registration_overseas_verify_enabled,
+      registration_repeat_ip_verify_enabled: form.registration_repeat_ip_verify_enabled,
       email_verify_enabled: form.email_verify_enabled,
       registration_email_suffix_whitelist:
         registrationEmailSuffixWhitelistTags.value.map((suffix) =>
@@ -11802,6 +11863,7 @@ async function saveSettings() {
       enable_anthropic_cache_ttl_1h_injection:
         form.enable_anthropic_cache_ttl_1h_injection,
       rewrite_message_cache_control: form.rewrite_message_cache_control,
+      upstream_balance_auto_pause_enabled: form.upstream_balance_auto_pause_enabled,
       enable_client_dateline_normalization:
         form.enable_client_dateline_normalization,
       antigravity_user_agent_version:
@@ -11926,6 +11988,7 @@ async function saveSettings() {
       available_channels_enabled: form.available_channels_enabled,
       // Subscription feature switch
       subscription_enabled: form.subscription_enabled,
+      redeem_page_enabled: form.redeem_page_enabled,
       // Model Plaza feature switches + description
       model_plaza_enabled: form.model_plaza_enabled,
       model_plaza_require_auth: form.model_plaza_require_auth,
@@ -11993,6 +12056,7 @@ async function saveSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    form.registration_risk_settings_invalid = updated.registration_risk_settings_invalid === true;
     syncCaptchaProviderSelection(updated);
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;

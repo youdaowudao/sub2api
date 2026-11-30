@@ -175,15 +175,19 @@ func (s *AuthService) Register(ctx context.Context, email, password string) (str
 }
 
 // RegisterWithVerification 用户注册（支持邮件验证、优惠码、邀请码和邀请返利码），返回token和用户。
-func (s *AuthService) RegisterWithVerification(ctx context.Context, email, password, verifyCode, promoCode, invitationCode, affiliateCode string) (string, *User, error) {
+func (s *AuthService) RegisterWithVerification(ctx context.Context, email, password, verifyCode, promoCode, invitationCode, affiliateCode string, captcha ...OAuthRegistrationCaptcha) (string, *User, error) {
 	// 检查是否开放注册（默认关闭：settingService 未配置时不允许注册）
-	if err := s.checkRegistrationAllowed(ctx, "", false); err != nil {
+	input := oauthCaptchaInput(captcha)
+	policy, err := s.registrationPolicyForAttempt(ctx, input, "", false)
+	if err != nil {
 		return "", nil, err
 	}
-
 	// 防止用户注册 LinuxDo OAuth 合成邮箱，避免第三方登录与本地账号发生碰撞。
 	if isReservedEmail(email) {
 		return "", nil, ErrEmailReserved
+	}
+	if policy.requiresDual(registrationNetworkFromContext(ctx)) && strings.TrimSpace(verifyCode) == "" {
+		return "", nil, s.missingRegistrationVerification(policy, nil)
 	}
 	// 检查是否需要邀请码
 	var invitationRedeemCode *RedeemCode
@@ -205,21 +209,9 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		invitationRedeemCode = redeemCode
 	}
 
-	// 检查是否需要邮件验证
-	if s.settingService != nil && s.settingService.IsEmailVerifyEnabled(ctx) {
-		// 如果邮件验证已开启但邮件服务未配置，拒绝注册
-		// 这是一个配置错误，不应该允许绕过验证
-		if s.emailService == nil {
-			logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verification enabled but email service not configured, rejecting registration")
-			return "", nil, ErrServiceUnavailable
-		}
-		if verifyCode == "" {
-			return "", nil, ErrEmailVerifyRequired
-		}
-		// 验证邮箱验证码
-		if err := s.emailService.VerifyCode(ctx, email, verifyCode); err != nil {
-			return "", nil, fmt.Errorf("verify code: %w", err)
-		}
+	attempt, err := s.prepareRegistration(ctx, policy, email, verifyCode, input, registrationOrdinary)
+	if err != nil {
+		return "", nil, err
 	}
 
 	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化，防止单个收件箱批量派生注册）
@@ -262,7 +254,10 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		Status:       StatusActive,
 	}
 
-	if err := s.createUserAndClaimInvitation(ctx, user, invitationRedeemCode); err != nil {
+	if err := s.createUserAndClaimInvitation(attempt.creationContext(ctx), user, invitationRedeemCode); err != nil {
+		if errors.Is(err, ErrRegistrationVerificationRequired) || errors.Is(err, ErrRegistrationVerificationUnavailable) {
+			return "", nil, s.registrationCreationError(attempt, err)
+		}
 		// 优先检查邮箱冲突错误（竞态条件下可能发生）
 		switch {
 		case errors.Is(err, ErrEmailExists):
@@ -323,9 +318,13 @@ type SendVerifyCodeResult struct {
 
 // SendVerifyCode 发送邮箱验证码（同步方式）
 func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale ...string) error {
-	// 检查是否开放注册（默认关闭）
-	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
-		return ErrRegDisabled
+	policy, err := s.registrationPolicyForAttempt(ctx, OAuthRegistrationCaptcha{}, "", false)
+	if err != nil {
+		return err
+	}
+	humanVerified, err := s.verifyRegistrationSendCaptcha(ctx, OAuthRegistrationCaptcha{}, policy)
+	if err != nil {
+		return err
 	}
 
 	if isReservedEmail(email) {
@@ -355,17 +354,23 @@ func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale .
 		siteName = s.settingService.GetSiteName(ctx)
 	}
 
-	return s.emailService.SendVerifyCode(ctx, email, siteName, firstEmailLocale(locale))
+	return s.emailService.sendRegistrationVerifyCode(ctx, email, siteName, humanVerified, firstEmailLocale(locale))
 }
 
 // SendVerifyCodeAsync 异步发送邮箱验证码并返回倒计时
 func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, locale ...string) (*SendVerifyCodeResult, error) {
-	logger.LegacyPrintf("service.auth", "[Auth] SendVerifyCodeAsync called for email: %s", email)
+	return s.SendRegistrationVerifyCodeAsync(ctx, email, CaptchaProof{}, "", locale...)
+}
 
-	// 检查是否开放注册（默认关闭）
-	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
-		logger.LegacyPrintf("service.auth", "%s", "[Auth] Registration is disabled")
-		return nil, ErrRegDisabled
+func (s *AuthService) SendRegistrationVerifyCodeAsync(ctx context.Context, email string, proof CaptchaProof, remoteIP string, locale ...string) (*SendVerifyCodeResult, error) {
+	input := OAuthRegistrationCaptcha{Proof: proof, RemoteIP: remoteIP}
+	policy, err := s.registrationPolicyForAttempt(ctx, input, "", false)
+	if err != nil {
+		return nil, err
+	}
+	humanVerified, err := s.verifyRegistrationSendCaptcha(ctx, input, policy)
+	if err != nil {
+		return nil, err
 	}
 
 	if isReservedEmail(email) {
@@ -399,7 +404,7 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 
 	// 异步发送
 	logger.LegacyPrintf("service.auth", "[Auth] Enqueueing verify code for: %s", email)
-	if err := s.emailQueueService.EnqueueVerifyCode(email, siteName, firstEmailLocale(locale)); err != nil {
+	if err := s.emailQueueService.enqueueRegistrationVerifyCode(email, siteName, humanVerified, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue: %v", err)
 		return nil, fmt.Errorf("enqueue verify code: %w", err)
 	}
@@ -443,16 +448,21 @@ func (s *AuthService) VerifyCaptchaForScene(ctx context.Context, scene CaptchaSc
 }
 
 func (s *AuthService) verifyCaptchaConfig(ctx context.Context, providerConfig CaptchaProviderConfig, scene CaptchaScene, proof CaptchaProof, remoteIP string) error {
+	_, err := s.verifyCaptchaConfigResult(ctx, providerConfig, scene, proof, remoteIP)
+	return err
+}
+
+func (s *AuthService) verifyCaptchaConfigResult(ctx context.Context, providerConfig CaptchaProviderConfig, scene CaptchaScene, proof CaptchaProof, remoteIP string) (bool, error) {
 	required := s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
 	if providerConfig.PolicyInvalid {
-		return ErrServiceUnavailable
+		return false, ErrServiceUnavailable
 	}
 	if providerConfig.Policy != nil {
 		if !providerConfig.Policy.Requires(scene) {
 			if required {
-				return ErrTurnstileNotConfigured
+				return false, ErrTurnstileNotConfigured
 			}
-			return nil
+			return false, nil
 		}
 		providerConfig = providerConfig.selectConfiguredProvider()
 	}
@@ -460,30 +470,33 @@ func (s *AuthService) verifyCaptchaConfig(ctx context.Context, providerConfig Ca
 	tencentEnabled := providerConfig.Tencent.Enabled
 	aliyunEnabled := providerConfig.Aliyun.Enabled
 	if captchaProvidersConflict(turnstileEnabled, tencentEnabled, aliyunEnabled) {
-		return ErrCaptchaProviderConflict
+		return false, ErrCaptchaProviderConflict
 	}
 	if tencentEnabled {
 		if s.tencentCaptchaService == nil {
-			return ErrTencentCaptchaNotConfigured
+			return false, ErrTencentCaptchaNotConfigured
 		}
-		return s.tencentCaptchaService.VerifyTicketWithConfig(ctx, providerConfig.Tencent, proof.TencentTicket, proof.TencentRandstr, remoteIP)
+		err := s.tencentCaptchaService.VerifyTicketWithConfig(ctx, providerConfig.Tencent, proof.TencentTicket, proof.TencentRandstr, remoteIP)
+		return err == nil, err
 	}
 	if aliyunEnabled {
 		if s.aliyunCaptchaService == nil {
-			return ErrAliyunCaptchaNotConfigured
+			return false, ErrAliyunCaptchaNotConfigured
 		}
-		return s.aliyunCaptchaService.VerifyParamWithConfig(ctx, providerConfig.Aliyun, proof.TurnstileToken)
+		err := s.aliyunCaptchaService.VerifyParamWithConfig(ctx, providerConfig.Aliyun, proof.TurnstileToken)
+		return err == nil, err
 	}
 	if turnstileEnabled {
 		if s.turnstileService == nil || strings.TrimSpace(providerConfig.TurnstileSecretKey) == "" {
-			return ErrTurnstileNotConfigured
+			return false, ErrTurnstileNotConfigured
 		}
-		return s.turnstileService.VerifyTokenWithSecret(ctx, providerConfig.TurnstileSecretKey, proof.TurnstileToken, remoteIP)
+		err := s.turnstileService.VerifyTokenWithSecret(ctx, providerConfig.TurnstileSecretKey, proof.TurnstileToken, remoteIP)
+		return err == nil, err
 	}
 	if required {
-		return ErrTurnstileNotConfigured
+		return false, ErrTurnstileNotConfigured
 	}
-	return nil
+	return false, nil
 }
 
 // captchaProvidersConflict 同一时间仅允许启用一家人机验证服务商
@@ -544,7 +557,7 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 	)
 }
 
-// VerifyTurnstileForRegister 保留旧内部接口，生产 handler 使用 VerifyCaptchaForRegister。
+// VerifyTurnstileForRegister 保留旧内部接口；公开注册入口现在在 RegisterWithVerification 内完成完整验证。
 func (s *AuthService) VerifyTurnstileForRegister(ctx context.Context, token, remoteIP, verifyCode string) error {
 	return s.VerifyCaptchaForRegister(ctx, CaptchaProof{TurnstileToken: token}, remoteIP, verifyCode)
 }
@@ -634,7 +647,12 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			// OAuth 首次登录视为注册（fail-close：settingService 未配置时不允许注册）
-			if err := s.checkRegistrationAllowed(ctx, "", false); err != nil {
+			policy, err := s.registrationPolicyForAttempt(ctx, OAuthRegistrationCaptcha{}, "", false)
+			if err != nil {
+				return "", nil, err
+			}
+			attempt, err := s.prepareRegistration(ctx, policy, email, "", OAuthRegistrationCaptcha{}, registrationOAuthLegacy)
+			if err != nil {
 				return "", nil, err
 			}
 
@@ -667,7 +685,10 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 				SignupSource: signupSource,
 			}
 
-			if err := s.userRepo.Create(ctx, newUser); err != nil {
+			if err := s.userRepo.Create(attempt.creationContext(ctx), newUser); err != nil {
+				if errors.Is(err, ErrRegistrationVerificationRequired) || errors.Is(err, ErrRegistrationVerificationUnavailable) {
+					return "", nil, s.registrationCreationError(attempt, err)
+				}
 				if errors.Is(err, ErrEmailExists) {
 					// 并发场景：GetByEmail 与 Create 之间用户被创建。
 					user, err = s.userRepo.GetByEmail(ctx, email)
@@ -767,7 +788,12 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			// OAuth 首次登录视为注册
-			if err := s.checkOAuthRegistrationAllowed(ctx, signupSource, true, captchaInput); err != nil {
+			policy, err := s.registrationPolicyForAttempt(ctx, captchaInput, signupSource, true)
+			if err != nil {
+				return nil, nil, err
+			}
+			attempt, err := s.prepareRegistration(ctx, policy, email, captchaInput.EmailCode, captchaInput, registrationOAuthAuto)
+			if err != nil {
 				return nil, nil, err
 			}
 
@@ -829,7 +855,10 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 				defer func() { _ = tx.Rollback() }()
 				txCtx := dbent.NewTxContext(ctx, tx)
 
-				if err := s.userRepo.Create(txCtx, newUser); err != nil {
+				if err := s.userRepo.Create(attempt.creationContext(txCtx), newUser); err != nil {
+					if errors.Is(err, ErrRegistrationVerificationRequired) || errors.Is(err, ErrRegistrationVerificationUnavailable) {
+						return nil, nil, s.registrationCreationError(attempt, err)
+					}
 					if errors.Is(err, ErrEmailExists) {
 						if captchaInput.Continuation {
 							return nil, nil, ErrOAuthRegistrationChanged
@@ -860,7 +889,10 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 					s.bindOAuthAffiliate(ctx, user.ID, affiliateCode)
 				}
 			} else {
-				if err := s.userRepo.Create(ctx, newUser); err != nil {
+				if err := s.userRepo.Create(attempt.creationContext(ctx), newUser); err != nil {
+					if errors.Is(err, ErrRegistrationVerificationRequired) || errors.Is(err, ErrRegistrationVerificationUnavailable) {
+						return nil, nil, s.registrationCreationError(attempt, err)
+					}
 					if errors.Is(err, ErrEmailExists) {
 						if captchaInput.Continuation {
 							return nil, nil, ErrOAuthRegistrationChanged

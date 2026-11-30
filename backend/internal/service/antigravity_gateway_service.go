@@ -489,7 +489,7 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 	if quick {
 		completion = &geminiFallbackCompletion{}
 	}
-	text, images := extractContentFromSSEResponseObserved(respBody, completion)
+	text, images := extractContentFromSSEResponse(respBody, completion)
 	if quick && (!completion.finished || completion.bad || (strings.TrimSpace(text) == "" && len(images) == 0)) {
 		return nil, errors.New("上游未返回完整有效的生成结果")
 	}
@@ -617,11 +617,11 @@ func antigravityTestPrompt(prompt string) string {
 }
 
 // extractContentFromSSEResponse 从 SSE 流式响应中提取文本和内联图片
-func extractContentFromSSEResponse(respBody []byte) (string, []TestConnectionImage) {
-	return extractContentFromSSEResponseObserved(respBody, nil)
-}
-
-func extractContentFromSSEResponseObserved(respBody []byte, completion *geminiFallbackCompletion) (string, []TestConnectionImage) {
+func extractContentFromSSEResponse(respBody []byte, completions ...*geminiFallbackCompletion) (string, []TestConnectionImage) {
+	var completion *geminiFallbackCompletion
+	if len(completions) > 0 {
+		completion = completions[0]
+	}
 	var texts []string
 	var images []TestConnectionImage
 	lines := bytes.Split(respBody, []byte("\n"))

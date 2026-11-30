@@ -382,7 +382,6 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		}
 		c.Set(quickAccountTestStateKey, &quickAccountTestState{target: testOpts.MappingTarget})
 		c.Request = c.Request.WithContext(context.WithValue(ctx, quickAccountTestTargetContextKey{}, testOpts.MappingTarget))
-		ctx = c.Request.Context()
 		modelID = testOpts.MappingTarget
 	}
 	if account.IsOpenAIVideoRelayDedicated() {

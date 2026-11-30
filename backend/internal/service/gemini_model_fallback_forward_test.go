@@ -100,11 +100,33 @@ func TestGeminiFallbackDoesNotRetryUncertainFailure(t *testing.T) {
 	}
 }
 
+func TestGeminiFallbackDoesNotRetryIncompleteRejection(t *testing.T) {
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: &streamReadCloser{payload: []byte(fallback503), err: io.ErrUnexpectedEOF}},
+		newJSONResponse(http.StatusOK, fallbackOK),
+	}}
+	repo := &errorPolicyRepoStub{}
+	cfg := &config.Config{}
+	svc := &GeminiMessagesCompatService{accountRepo: repo, rateLimitService: NewRateLimitService(repo, nil, cfg, nil, nil), httpUpstream: upstream, cfg: cfg}
+	account := geminiFallbackTestAccount()
+	account.Credentials["api_key"] = "test"
+	account.Credentials["pool_mode"] = true
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx := WithGeminiModelFallback(context.Background(), true)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/flash:generateContent", nil).WithContext(ctx)
+	_, err := svc.ForwardNative(ctx, c, account, "flash", "generateContent", false, []byte(geminiTransportTestNativeBody))
+	require.Error(t, err)
+	require.Len(t, upstream.requests, 1, "an incomplete upstream response must not trigger another generation")
+	require.Empty(t, repo.modelRateLimitCalls)
+}
+
 func TestQuickGeminiTargetSendsExactNonStreamingRequest(t *testing.T) {
 	account := geminiFallbackTestAccount()
 	account.Credentials["api_key"] = "test"
 	// B is also a public alias mapping elsewhere: targeting B must not map to C.
-	account.Credentials["model_mapping"].(map[string]any)["B"] = "C"
+	mapping, ok := account.Credentials["model_mapping"].(map[string]any)
+	require.True(t, ok)
+	mapping["B"] = "C"
 	repo := &mockAccountRepoForGemini{accountsByID: map[int64]*Account{account.ID: account}}
 	upstream := &geminiFallbackHTTPStub{geminiSequenceUpstreamStub: geminiSequenceUpstreamStub{responses: []geminiSequenceUpstreamResponse{{200, fallbackOK}}}}
 	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: &config.Config{}}
@@ -131,7 +153,8 @@ func TestGeminiFallbackStreamSwitchesOnlyBeforeOutput(t *testing.T) {
 	account := geminiFallbackTestAccount()
 	account.Credentials["api_key"] = "test"
 	account.Credentials["pool_mode"] = true
-	c, rec := gin.CreateTestContext(httptest.NewRecorder())
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
 	ctx := WithGeminiModelFallback(context.Background(), true)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/flash:streamGenerateContent", nil).WithContext(ctx)
 	result, err := svc.ForwardNative(ctx, c, account, "flash", "streamGenerateContent", true, []byte(geminiTransportTestNativeBody))
@@ -142,7 +165,8 @@ func TestGeminiFallbackStreamSwitchesOnlyBeforeOutput(t *testing.T) {
 	require.NotContains(t, rec.Body.String(), "No available channel")
 	raw, ok := c.Get(OpsUpstreamErrorsKey)
 	require.True(t, ok)
-	events := raw.([]*OpsUpstreamErrorEvent)
+	events, ok := raw.([]*OpsUpstreamErrorEvent)
+	require.True(t, ok)
 	require.Len(t, events, 1)
 	require.Contains(t, events[0].UpstreamURL, "/A:streamGenerateContent")
 }
@@ -222,7 +246,7 @@ func TestQuickStreamingRequiresValidGeneration(t *testing.T) {
 		})
 	}
 	var completed geminiFallbackCompletion
-	text, _ := extractContentFromSSEResponseObserved([]byte("data: {\"response\":"+fallbackOK+"}\n\n"), &completed)
+	text, _ := extractContentFromSSEResponse([]byte("data: {\"response\":"+fallbackOK+"}\n\n"), &completed)
 	require.Equal(t, "ok", text)
 	require.True(t, completed.healthy())
 }

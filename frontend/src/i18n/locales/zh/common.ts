@@ -41,6 +41,8 @@ export default {
     none: '无',
     selectAll: '全选',
     resizeColumnHint: '拖动调整列宽，双击恢复默认',
+    resizeAdminColumnHint: '拖动调整列宽，双击恢复该列，Shift+双击恢复全部',
+    reorderColumnHint: '拖动调整列顺序，或使用左右方向键',
     noData: '暂无数据',
     expand: '展开',
     collapse: '收起',
@@ -346,6 +348,9 @@ export default {
     errors: {
       USER_NOT_ACTIVE: '账号已被禁用',
       REGISTRATION_IP_BLOCKED: '当前网络不允许注册新账号。已有账号仍可正常登录，如有疑问请联系站点管理员。',
+      REGISTRATION_VERIFICATION_REQUIRED: '为保护账号安全，请先完成人机验证，再接收并输入邮箱验证码。',
+      REGISTRATION_VERIFICATION_UNAVAILABLE: '暂时无法完成注册验证，请稍后重试或联系管理员。',
+      OAUTH_REGISTRATION_CHANGED: '账号状态已变化，请返回登录页重新发起第三方登录。',
       EMAIL_BLOCKED: '该邮箱不允许注册，请更换其他邮箱。',
     },
     registrationFailed: '注册失败，请重试。',

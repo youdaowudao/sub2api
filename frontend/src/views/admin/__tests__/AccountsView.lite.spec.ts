@@ -224,64 +224,20 @@ describe('admin AccountsView lite account list', () => {
     vi.restoreAllMocks()
   })
 
-  it('loads video quotes only on actual create/edit opening, sharing one pending or successful request', async () => {
+  it('opens create and edit without fetching unused associated selling price quotes', async () => {
     const option = { id: 7, name: 'codex', platform: 'openai' }
-    const quote = { id: 7, name: 'codex', platform: 'openai', rate_multiplier: 2,
-      video_rate_independent: false, video_rate_multiplier: 1, model_pricing: [], channel: null }
-    let finishQuotes!: (value: unknown[]) => void
-    getVideoQuoteGroups.mockImplementationOnce(() => new Promise(resolve => { finishQuotes = resolve }))
     const wrapper = mountView()
     await flushPromises()
     expect(getAllGroups).toHaveBeenCalledWith({ withAccountCount: true })
-    expect(getVideoQuoteGroups).not.toHaveBeenCalled()
-
     await wrapper.get('[data-test="open-create"]').trigger('click')
-    const create = wrapper.getComponent({ name: 'CreateAccountModal' })
-    expect(create.props('show')).toBe(true)
-    expect(create.props('groups')).toEqual([option])
-    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
-    expect(getVideoQuoteGroups).toHaveBeenCalledWith(undefined, true)
-
     await wrapper.get('[data-testid="account-edit"]').trigger('click')
     await flushPromises()
-    const edit = wrapper.getComponent(EditAccountModalStub)
-    expect(edit.props('show')).toBe(true)
-    expect(edit.props('groups')).toEqual([option])
-    expect(getById).toHaveBeenCalledWith(42, true)
-    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
-
-    finishQuotes([{ ...option, video_pricing_comparison: quote }, { id: 99, video_pricing_comparison: { ...quote, id: 99 } }])
-    await flushPromises()
-    expect(create.props('groups')).toEqual([{ ...option, video_pricing_comparison: quote }])
-    expect(edit.props('groups')).toEqual([{ ...option, video_pricing_comparison: quote }])
-    expect(wrapper.getComponent({ name: 'BulkEditAccountModal' }).props('groups')).toEqual([option])
-    create.vm.$emit('close')
-    edit.vm.$emit('close')
-    await flushPromises()
-    await wrapper.get('[data-test="open-create"]').trigger('click')
-    await flushPromises()
-    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
-    wrapper.unmount()
-  })
-
-  it('opens edit before quotes, and retries a failed quote request only on a later dialog opening', async () => {
-    getVideoQuoteGroups.mockRejectedValueOnce(new Error('quote unavailable')).mockResolvedValueOnce([])
-    const wrapper = mountView()
-    await flushPromises()
+    expect(wrapper.getComponent({ name: 'CreateAccountModal' }).props('groups')).toEqual([option])
+    expect(wrapper.getComponent(EditAccountModalStub).props('show')).toBe(true)
+    expect(wrapper.getComponent(EditAccountModalStub).props('groups')).toEqual([option])
+    expect(getById).toHaveBeenCalledWith(42)
     expect(getVideoQuoteGroups).not.toHaveBeenCalled()
-    await wrapper.get('[data-testid="account-edit"]').trigger('click')
-    await flushPromises()
-    const edit = wrapper.getComponent(EditAccountModalStub)
-    expect(edit.props('show')).toBe(true)
-    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
-    expect(edit.props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
-    await flushPromises()
-    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
-    edit.vm.$emit('close')
-    await flushPromises()
-    await wrapper.get('[data-test="open-create"]').trigger('click')
-    await flushPromises()
-    expect(getVideoQuoteGroups).toHaveBeenCalledTimes(2)
+    expect(listAccounts.mock.calls.every(([, , params]) => !params?.include_video_pricing_comparison)).toBe(true)
     wrapper.unmount()
   })
 
@@ -293,7 +249,7 @@ describe('admin AccountsView lite account list', () => {
     await wrapper.get('[data-testid="account-edit"]').trigger('click')
     await flushPromises()
     expect(getVideoQuoteGroups).not.toHaveBeenCalled()
-    expect(getById).toHaveBeenCalledWith(42, false)
+    expect(getById).toHaveBeenCalledWith(42)
     expect(wrapper.getComponent({ name: 'CreateAccountModal' }).props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
     expect(wrapper.getComponent(EditAccountModalStub).props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
     wrapper.unmount()
@@ -924,7 +880,7 @@ describe('admin AccountsView lite account list', () => {
     expect(editButton).toBeTruthy()
     await editButton!.trigger('click')
     await flushPromises()
-    expect(getById).toHaveBeenCalledWith(42, true)
+    expect(getById).toHaveBeenCalledWith(42)
     expect(wrapper.get('[data-test="edit-account"]').text()).toBe('compact row')
 
     const menu = wrapper.findComponent(AccountActionMenu)

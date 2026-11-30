@@ -16,7 +16,7 @@ const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, 
   showSuccess: vi.fn(),
   showError: vi.fn(),
   copyToClipboard: vi.fn().mockResolvedValue(true),
-  settings: { value: { payment_enabled: true } as { payment_enabled: boolean } | null }
+  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; redeem_page_enabled?: boolean } | null }
 }))
 
 vi.mock('@/api/keys', () => ({ keysAPI: { list, create, getById: getKeyById } }))
@@ -103,6 +103,17 @@ describe('quick start panel', () => {
   it('links recharge to purchase, or redeem when payment is off', async () => {
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/purchase')
     settings.value = { payment_enabled: false }
+    expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
+  })
+
+  it('hides the recharge link only when both purchase and redemption are disabled', async () => {
+    settings.value = { payment_enabled: false, redeem_page_enabled: false }
+    const w = await panel()
+    expect(w.find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
+    expect(w.find('[data-testid="quick-start-reward"]').exists()).toBe(true)
+    settings.value = { payment_enabled: true, redeem_page_enabled: false }
+    expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/purchase')
+    settings.value = { payment_enabled: false, redeem_page_enabled: true }
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
   })
 

@@ -56,7 +56,7 @@
       </template>
 
       <template #table>
-        <DataTable
+        <DataTable admin-layout-key="redeem"
           :columns="columns"
           :data="codes"
           :loading="loading"

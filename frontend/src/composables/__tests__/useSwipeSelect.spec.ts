@@ -1,6 +1,37 @@
 import { describe, it, expect } from 'vitest'
 
-import { findRowIndexByDomPosition } from '../useSwipeSelect'
+import { findRowIndexByDomPosition, getVerticalScrollParent } from '../useSwipeSelect'
+
+describe('drag selection scroll parent', () => {
+  it('skips horizontally scrollable wrappers without vertical overflow and falls back to the page', () => {
+    const wrapper = document.createElement('div')
+    wrapper.style.overflowY = 'auto'
+    wrapper.style.overflowX = 'auto'
+    Object.defineProperties(wrapper, {
+      clientHeight: { value: 900 }, scrollHeight: { value: 900 },
+      clientWidth: { value: 500 }, scrollWidth: { value: 900 }
+    })
+    const row = wrapper.appendChild(document.createElement('div'))
+    document.body.appendChild(wrapper)
+    try {
+      expect(getVerticalScrollParent(wrapper)).toBe(document.documentElement)
+      expect(getVerticalScrollParent(row)).toBe(document.documentElement)
+    } finally {
+      wrapper.remove()
+    }
+  })
+
+  it('retains the virtual table scroll viewport when it actually overflows vertically', () => {
+    const wrapper = document.createElement('div')
+    wrapper.style.overflowY = 'auto'
+    Object.defineProperties(wrapper, {
+      clientHeight: { value: 300 }, scrollHeight: { value: 1500 }
+    })
+    const row = wrapper.appendChild(document.createElement('div'))
+    expect(getVerticalScrollParent(wrapper)).toBe(wrapper)
+    expect(getVerticalScrollParent(row)).toBe(wrapper)
+  })
+})
 
 /**
  * Build a fake scroll element whose `tbody tr[data-index]` rows expose stubbed

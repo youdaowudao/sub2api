@@ -85,7 +85,7 @@
       <!-- Table -->
       <template #table>
         <IpGeoBatchToolbar :ips="logs.map(row => row.client_ip)" @failed="appStore.showError(t('usage.ipGeo.batchFailed'))" />
-        <DataTable :columns="columns" :data="logs" :loading="loading" row-key="id">
+        <DataTable admin-layout-key="audit-logs" :columns="columns" :data="logs" :loading="loading" row-key="id">
           <template #cell-created_at="{ value }">
             <span class="whitespace-nowrap text-gray-600 dark:text-gray-300">{{ formatTime(value) }}</span>
           </template>

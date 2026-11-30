@@ -36,6 +36,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.RegistrationEnabled != after.RegistrationEnabled {
 		changed = append(changed, "registration_enabled")
 	}
+	if before.RegistrationOverseasVerifyEnabled != after.RegistrationOverseasVerifyEnabled {
+		changed = append(changed, "registration_overseas_verify_enabled")
+	}
+	if before.RegistrationRepeatIPVerifyEnabled != after.RegistrationRepeatIPVerifyEnabled {
+		changed = append(changed, "registration_repeat_ip_verify_enabled")
+	}
 	if before.EmailVerifyEnabled != after.EmailVerifyEnabled {
 		changed = append(changed, "email_verify_enabled")
 	}
@@ -489,6 +495,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.RewriteMessageCacheControl != after.RewriteMessageCacheControl {
 		changed = append(changed, "rewrite_message_cache_control")
 	}
+	if before.UpstreamBalanceAutoPauseEnabled != after.UpstreamBalanceAutoPauseEnabled {
+		changed = append(changed, service.SettingKeyUpstreamBalanceAutoPauseEnabled)
+	}
 	if before.EnableClientDatelineNormalization != after.EnableClientDatelineNormalization {
 		changed = append(changed, "enable_client_dateline_normalization")
 	}
@@ -606,6 +615,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.SubscriptionEnabled != after.SubscriptionEnabled {
 		changed = append(changed, "subscription_enabled")
+	}
+	if before.RedeemPageEnabled != after.RedeemPageEnabled {
+		changed = append(changed, "redeem_page_enabled")
 	}
 	if before.ModelPlazaEnabled != after.ModelPlazaEnabled {
 		changed = append(changed, "model_plaza_enabled")

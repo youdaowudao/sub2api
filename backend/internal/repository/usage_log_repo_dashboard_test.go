@@ -243,3 +243,31 @@ func TestFillDashboardPerformanceStatsConnectionUsage(t *testing.T) {
 		require.Equal(t, "SELECT COUNT(*) as request_count, COALESCE(SUM(input_tokens + output_tokens), 0) as token_count FROM usage_logs WHERE created_at >= $1 AND user_id = $2", (*queries)[0])
 	})
 }
+
+func TestUsageLogRepositoryPricingAnomalyDaysOneQuery(t *testing.T) {
+	repo, mock, queries := newDashboardSQLRecorder(t)
+	loc := time.FixedZone("UTC+9", 9*3600)
+	today := time.Date(2026, 11, 30, 0, 0, 0, 0, loc)
+	yesterday := today.AddDate(0, 0, -1)
+	asOf := today.Add(5 * time.Hour)
+	mock.ExpectQuery("pricing anomalies").WithArgs(yesterday, today, asOf).WillReturnRows(sqlmock.NewRows([]string{"day", "pricing_missing_model", "group_id", "name", "call_count", "last_seen"}).
+		AddRow("today", "model", int64(7), "", int64(3), today.UTC()).
+		AddRow("yesterday", "", nil, "", int64(9), today.Add(-time.Second).UTC()))
+	got, err := repo.GetPricingAnomalyDays(context.Background(), yesterday, today, asOf)
+	require.NoError(t, err)
+	require.Len(t, *queries, 1)
+	require.Contains(t, (*queries)[0], "WHERE pricing_missing_model IS NOT NULL AND created_at >= $1 AND created_at < $3")
+	require.Contains(t, (*queries)[0], "CASE WHEN created_at >= $2 THEN 'today' ELSE 'yesterday' END")
+	require.Contains(t, (*queries)[0], "LEFT JOIN groups g ON g.id = a.group_id")
+	require.Equal(t, "2026-11-30", got.Today.Date)
+	require.Equal(t, "2026-11-29", got.Yesterday.Date)
+	require.Len(t, got.Today.Items, 1)
+	require.Equal(t, int64(7), *got.Today.Items[0].GroupID)
+	require.Equal(t, "", got.Today.Items[0].GroupName)
+	require.Equal(t, int64(3), got.Today.Items[0].Count)
+	require.Equal(t, "2026-11-30T00:00:00+09:00", got.Today.Items[0].LastSeen)
+	require.Len(t, got.Yesterday.Items, 1)
+	require.Nil(t, got.Yesterday.Items[0].GroupID)
+	require.Equal(t, "", got.Yesterday.Items[0].PricingModel)
+	require.Equal(t, int64(9), got.Yesterday.Items[0].Count)
+}

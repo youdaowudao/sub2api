@@ -54,6 +54,8 @@ type AdminService interface {
 	UpdateGroup(ctx context.Context, id int64, input *UpdateGroupInput) (*Group, error)
 	DeleteGroup(ctx context.Context, id int64) error
 	DeleteGroupIfEmpty(ctx context.Context, id int64) error
+	GetGroupDeletionPreview(ctx context.Context, id int64) (*GroupDeletionPreview, error)
+	DeleteGroupWithOptions(ctx context.Context, id int64, options GroupDeleteOptions) (int64, error)
 	ListCompositeRoutes(ctx context.Context, groupID int64) ([]CompositeModelRoute, error)
 	CreateCompositeRoute(ctx context.Context, groupID int64, input CompositeRouteInput) (*CompositeModelRoute, error)
 	UpdateCompositeRoute(ctx context.Context, groupID, routeID int64, input CompositeRouteInput) (*CompositeModelRoute, error)
@@ -411,7 +413,8 @@ type UpdateGroupInput struct {
 }
 
 type CreateAccountInput struct {
-	OrdinaryVideoForm bool // Set only by the ordinary admin account form.
+	Schedulable       *bool // Optional initial scheduling state; nil retains the original default.
+	OrdinaryVideoForm bool  // Set only by the ordinary admin account form.
 
 	ProxyMode          string // 受限写入在验权后选择代理。
 	Name               string
@@ -447,6 +450,7 @@ type ShadowOptions struct {
 }
 
 type UpdateAccountInput struct {
+	scopedVideoSelection    *scopedVideoSelection // Internal scoped save selection, never decoded from HTTP.
 	GeminiMappingProvided   bool
 	GeminiPreserveMapping   bool
 	GeminiOrderProvided     bool

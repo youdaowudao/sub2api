@@ -30,6 +30,9 @@ export default {
   "includeUngrouped": "包含未分组账户",
   "accountTypes": "账户类型（仅限制账户操作，未选表示无账户权限）",
   "platforms": "平台（可多选，未选表示不限平台）",
+  "videoOpsPreset": "应用视频 AI 辅助接入权限",
+  "videoOpsPresetHint": "仅勾选本规则的视频运营权限，可以继续增减。不会改变分组、账户类型、平台、密钥状态或有效期。请选择授权分组；视频接入通常选择 OpenAI / apikey。",
+  "videoOpsPresetUnavailable": "当前服务版本尚未支持完整视频运营预设",
   "accountOperations": "允许的账户操作",
   "groupOperations": "允许的分组操作（受上方分组与平台限制）",
   "modelAllowlistHint": "分组模型白名单会限制分组可调用的模型。",
@@ -86,9 +89,12 @@ export default {
     "groups_dpricing_dread": { "label": "读取所选分组定价", "category": "分组" },
     "groups_dpricing_dwrite": { "label": "修改所选分组定价（按模型增减）", "category": "分组" },
     "groups_dstatus_dwrite": { "label": "启用或停用所选分组", "category": "分组" },
-    "accounts_dconfig_dread": { "label": "读取账户本地模型和视频配置（不含凭证）", "category": "账户" },
-    "accounts_dmodel_uconfig_dwrite": { "label": "修改普通及 Compact 模型映射", "category": "账户" },
-    "accounts_dvideos_dwrite": { "label": "修改视频端点与规格", "category": "账户" },
+    "accounts_dconfig_dread": { "label": "读取账户本地模型、视频规格与成本配置（不含凭证）", "category": "账户" },
+    "accounts_dmodel_uconfig_dwrite": { "label": "修改普通及 Compact 模型映射与顺序", "category": "账户" },
+    "accounts_dvideos_dwrite": { "label": "修改视频端点、规格与成本", "category": "账户" },
+    "accounts_dvideo_ucost_dpreview": {"label": "预览授权账号上游公开视频成本", "category": "账户"},
+    "video_utasks_dread": {"label": "读取授权视频任务（不含用户隐私）", "category": "账户"},
+    "video_utasks_dcharge_ucheck": {"label": "核查授权视频任务上游实际扣费", "category": "账户"},
     "models_dpricing_ddefaults_dread": { "label": "读取模型默认参考价", "category": "模型" },
     "accounts_didentity_dread": {
       "label": "读取账户邮箱、套餐及创建时间（不含令牌）",
@@ -163,7 +169,7 @@ export default {
       "category": "账户"
     },
     "accounts_dstatus": {
-      "label": "启用、停用与调度开关",
+      "label": "启用、停用与调度开关（含创建时暂停）",
       "category": "账户"
     },
     "accounts_dschedule": {

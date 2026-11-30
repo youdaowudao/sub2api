@@ -1,12 +1,14 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -23,6 +25,10 @@ func NewVideoTaskHandler(repo service.VideoRelayRepository, relay *service.Video
 }
 
 func (h *VideoTaskHandler) List(c *gin.Context) {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		h.listScoped(c)
+		return
+	}
 	page, pageSize := response.ParsePagination(c)
 	pageSize = min(pageSize, 200)
 	filter := service.VideoRelayAdminFilter{
@@ -78,6 +84,11 @@ func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 		response.Forbidden(c, "Upstream charge verification is only available in standard mode.")
 		return
 	}
+	principal := adminaccess.RestrictedFromContext(c.Request.Context())
+	if principal != nil && len(principal.Policy.RulesFor("video_tasks.charge_check")) == 0 {
+		response.Forbidden(c, "未授权核查视频任务")
+		return
+	}
 	taskID := c.Param("task_id")
 	if !service.ValidVideoRelayTaskID(taskID) {
 		response.BadRequest(c, "Invalid task_id")
@@ -88,9 +99,16 @@ func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 		return
 	}
 	result, err := h.relay.CheckUpstreamCharge(c.Request.Context(), taskID)
+	if principal != nil && err == nil {
+		service.RecordScopedVideoOperation(c.Request.Context(), service.ScopedVideoOperationAudit{Action: "check", TaskID: taskID, Outcome: result.Outcome, Reason: result.Reason, Charge: result.UpstreamChargeCheck})
+	}
 	switch {
 	case errors.Is(err, service.ErrVideoRelayNotFound):
-		response.NotFound(c, "No eligible refunded video task was found. Refresh the list.")
+		if principal != nil {
+			response.NotFound(c, "未找到授权范围内可核查的视频任务")
+		} else {
+			response.NotFound(c, "No eligible refunded video task was found. Refresh the list.")
+		}
 	case errors.Is(err, service.ErrVideoRelayChargeChanged):
 		response.Error(c, http.StatusConflict, "Task or verification changed while checking. Refresh before retrying.")
 	case err != nil:
@@ -98,4 +116,37 @@ func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 	default:
 		response.Success(c, result)
 	}
+}
+
+func (h *VideoTaskHandler) listScoped(c *gin.Context) {
+	ctx := c.Request.Context()
+	p := adminaccess.RestrictedFromContext(ctx)
+	if p == nil || len(p.Policy.RulesFor("video_tasks.read")) == 0 {
+		response.Forbidden(c, "未授权读取视频任务")
+		return
+	}
+	params := c.Request.URL.Query()
+	ids := params["task_id"]
+	if len(params) != 1 || len(ids) != 1 || !service.ValidVideoRelayTaskID(ids[0]) {
+		response.BadRequest(c, "必须提供单个有效的本站任务号 task_id")
+		return
+	}
+	repo, ok := h.repo.(interface {
+		GetScopedVideoTask(context.Context, string, bool) (*service.ScopedVideoTaskRow, error)
+	})
+	if !ok {
+		response.Error(c, 503, "视频任务暂不可查询")
+		return
+	}
+	row, err := repo.GetScopedVideoTask(ctx, ids[0], h.cfg != nil && h.cfg.RunMode == config.RunModeSimple)
+	if errors.Is(err, service.ErrVideoRelayNotFound) {
+		response.NotFound(c, "视频任务不存在")
+		return
+	}
+	if err != nil || row == nil {
+		response.Error(c, 503, "视频任务查询失败")
+		return
+	}
+	service.RecordScopedVideoOperation(ctx, service.ScopedVideoOperationAudit{Action: "read", TaskID: ids[0], Outcome: "read"})
+	response.Paginated(c, []service.ScopedVideoTaskRow{*row}, 1, 1, 1)
 }

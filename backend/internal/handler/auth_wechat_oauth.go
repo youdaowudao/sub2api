@@ -555,7 +555,7 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 	}
 
 	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-		c.Request.Context(),
+		h.registrationContext(c),
 		email,
 		username,
 		req.InvitationCode,
@@ -565,6 +565,10 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 		req.registrationCaptcha(c),
 	)
 	if err != nil {
+		if errors.Is(err, service.ErrRegistrationVerificationRequired) && user == nil {
+			h.respondRiskEmailConversion(c, session, "wechat", req.InvitationCode, req.AffCode, username)
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}

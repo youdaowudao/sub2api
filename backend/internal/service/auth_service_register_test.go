@@ -15,11 +15,13 @@ import (
 )
 
 type settingRepoStub struct {
-	mu               sync.Mutex
-	values           map[string]string
-	err              error
-	getValueCalls    int
-	getMultipleCalls int
+	mu                    sync.Mutex
+	values                map[string]string
+	err                   error
+	getValueCalls         int
+	getMultipleCalls      int
+	riskPolicyReads       int
+	riskPolicySingleReads int
 }
 
 func (s *settingRepoStub) Get(ctx context.Context, key string) (*Setting, error) {
@@ -30,6 +32,9 @@ func (s *settingRepoStub) GetValue(ctx context.Context, key string) (string, err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.getValueCalls++
+	if key == "registration_overseas_verify_enabled" || key == "registration_repeat_ip_verify_enabled" {
+		s.riskPolicySingleReads++
+	}
 	if s.err != nil {
 		return "", s.err
 	}
@@ -47,6 +52,12 @@ func (s *settingRepoStub) GetMultiple(ctx context.Context, keys []string) (map[s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.getMultipleCalls++
+	for _, key := range keys {
+		if key == "registration_overseas_verify_enabled" || key == "registration_repeat_ip_verify_enabled" {
+			s.riskPolicyReads++
+			break
+		}
+	}
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -228,7 +239,21 @@ func (s *emailCacheStub) IncrNotifyCodeUserRate(ctx context.Context, userID int6
 	return 0, nil
 }
 
+// Keep legacy behavior explicit in tests unrelated to registration risk.
+func disableRegistrationRiskForLegacyTests(settings map[string]string) {
+	if settings == nil {
+		return
+	}
+	if _, ok := settings["registration_overseas_verify_enabled"]; !ok {
+		settings["registration_overseas_verify_enabled"] = "false"
+	}
+	if _, ok := settings["registration_repeat_ip_verify_enabled"]; !ok {
+		settings["registration_repeat_ip_verify_enabled"] = "false"
+	}
+}
+
 func newAuthService(repo *userRepoStub, settings map[string]string, emailCache EmailCache, quotaRepo UserPlatformQuotaRepository) *AuthService {
+	disableRegistrationRiskForLegacyTests(settings)
 	cfg := &config.Config{
 		JWT: config.JWTConfig{
 			Secret:     "test-secret",

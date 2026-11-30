@@ -786,7 +786,7 @@ func (h *AuthHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
 		return
 	}
 	tokenPair, user, err := h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(
-		c.Request.Context(),
+		h.registrationContext(c),
 		email,
 		username,
 		req.InvitationCode,
@@ -796,6 +796,10 @@ func (h *AuthHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
 		req.registrationCaptcha(c),
 	)
 	if err != nil {
+		if errors.Is(err, service.ErrRegistrationVerificationRequired) && user == nil {
+			h.respondRiskEmailConversion(c, session, "dingtalk", req.InvitationCode, req.AffCode, username, decision)
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}

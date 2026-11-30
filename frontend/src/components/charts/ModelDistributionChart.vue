@@ -107,15 +107,15 @@
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
       <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto" :class="stable && 'h-48'">
-        <table class="w-full text-xs">
+        <AdminColumnTable :layout-key="adminLayoutKey ? adminLayoutKey + ':distribution' : undefined" class="w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
-              <th class="pb-2 text-left">{{ t('admin.dashboard.model') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
-              <th v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
+              <th data-column-key="model" class="pb-2 text-left">{{ t('admin.dashboard.model') }}</th>
+              <th data-column-key="requests" class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
+              <th data-column-key="tokens" class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
+              <th data-column-key="actual" class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
+              <th data-column-key="account-cost" v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
+              <th data-column-key="standard" class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -163,7 +163,7 @@
               </tr>
             </template>
           </tbody>
-        </table>
+        </AdminColumnTable>
       </div>
     </div>
     <div
@@ -187,13 +187,13 @@
         <Doughnut :data="rankingChartData" :options="rankingDoughnutOptions" />
       </div>
       <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto">
-        <table class="w-full text-xs">
+        <AdminColumnTable :layout-key="adminLayoutKey ? adminLayoutKey + ':ranking' : undefined" class="w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
-              <th class="pb-2 text-left">{{ t('admin.dashboard.spendingRankingUser') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.spendingRankingRequests') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.spendingRankingTokens') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.spendingRankingSpend') }}</th>
+              <th data-column-key="user" class="pb-2 text-left">{{ t('admin.dashboard.spendingRankingUser') }}</th>
+              <th data-column-key="requests" class="pb-2 text-right">{{ t('admin.dashboard.spendingRankingRequests') }}</th>
+              <th data-column-key="tokens" class="pb-2 text-right">{{ t('admin.dashboard.spendingRankingTokens') }}</th>
+              <th data-column-key="spend" class="pb-2 text-right">{{ t('admin.dashboard.spendingRankingSpend') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -230,7 +230,7 @@
               </td>
             </tr>
           </tbody>
-        </table>
+        </AdminColumnTable>
       </div>
     </div>
     <div
@@ -243,6 +243,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
@@ -259,7 +260,7 @@ const { t } = useI18n()
 type DistributionMetric = 'tokens' | 'actual_cost'
 type ModelSource = 'requested' | 'upstream' | 'mapping'
 type RankingDisplayItem = UserSpendingRankingItem & { isOther?: boolean }
-const props = withDefaults(defineProps<{
+const props = withDefaults(defineProps<{ adminLayoutKey?: string;
   stable?: boolean
   modelStats: ModelStat[]
   upstreamModelStats?: ModelStat[]

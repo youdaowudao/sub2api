@@ -1376,7 +1376,10 @@ func newWeChatOAuthTestHandlerWithSettings(t *testing.T, invitationEnabled bool,
 		},
 	}
 	values := map[string]string{
-		service.SettingKeyRegistrationEnabled:   "true",
+		service.SettingKeyRegistrationEnabled: "true",
+		// Existing workflow tests explicitly cover the old global verification mode.
+		"registration_overseas_verify_enabled":  "false",
+		"registration_repeat_ip_verify_enabled": "false",
 		service.SettingKeyInvitationCodeEnabled: boolSettingValue(invitationEnabled),
 	}
 	for key, value := range wechatOAuthTestSettings("open", "wx-open-app", "wx-open-secret", "/auth/wechat/callback") {

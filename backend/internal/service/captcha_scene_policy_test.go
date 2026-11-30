@@ -1,4 +1,4 @@
-//go:build unit
+//go:build unit && !red_old
 
 package service
 
@@ -30,17 +30,26 @@ func TestCaptchaSceneValidationAndOAuthRegistrationGate(t *testing.T) {
 	ctx := context.Background()
 	verifier := &turnstileVerifierSpy{}
 	values := map[string]string{SettingKeyRegistrationEnabled: "true", SettingKeyTurnstileSecretKey: "fixture", SettingKeyCaptchaScenePolicy: `{"provider":"turnstile","register":true,"login":false,"forgot_password":false}`}
+	disableRegistrationRiskForLegacyTests(values)
 	svc := newAuthServiceForCaptchaTest(values, false, verifier, nil)
 	require.NoError(t, svc.VerifyCaptchaForScene(ctx, CaptchaLogin, CaptchaProof{}, ""))
 	require.NoError(t, svc.VerifyCaptchaForScene(ctx, CaptchaForgotPassword, CaptchaProof{}, ""))
 	require.Zero(t, verifier.called)
-	err := svc.checkOAuthRegistrationAllowed(ctx, "linuxdo", true, OAuthRegistrationCaptcha{})
+	check := func(input OAuthRegistrationCaptcha) error {
+		policy, err := svc.registrationPolicyForAttempt(ctx, input, "linuxdo", true)
+		if err != nil {
+			return err
+		}
+		_, err = svc.prepareRegistration(ctx, policy, "new@example.com", "", input, registrationOAuthAuto)
+		return err
+	}
+	err := check(OAuthRegistrationCaptcha{})
 	require.Equal(t, infraerrors.Reason(ErrOAuthRegistrationCaptchaRequired), infraerrors.Reason(err))
 	require.Zero(t, verifier.called)
-	require.NoError(t, svc.checkOAuthRegistrationAllowed(ctx, "linuxdo", true, OAuthRegistrationCaptcha{Proof: CaptchaProof{TurnstileToken: "fixture"}, Continuation: true}))
+	require.NoError(t, check(OAuthRegistrationCaptcha{Proof: CaptchaProof{TurnstileToken: "fixture"}, Continuation: true}))
 	require.Equal(t, 1, verifier.called)
 	values[SettingKeyBackendModeEnabled] = "true"
-	require.Error(t, svc.checkOAuthRegistrationAllowed(ctx, "linuxdo", true, OAuthRegistrationCaptcha{Proof: CaptchaProof{TurnstileToken: "fixture"}, Continuation: true}))
+	require.Error(t, check(OAuthRegistrationCaptcha{Proof: CaptchaProof{TurnstileToken: "fixture"}, Continuation: true}))
 	require.Equal(t, 1, verifier.called)
 }
 

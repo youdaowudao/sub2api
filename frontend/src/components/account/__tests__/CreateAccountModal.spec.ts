@@ -230,7 +230,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   afterEach(() => vi.useRealTimers())
 
-  it('shows newly loaded video quotes for the default and selected groups in the real create form', async () => {
+  it('never displays associated selling prices for default or selected groups in the real create form', async () => {
     authIsSimpleMode.value = false
     const options = [
       { id: 1, name: 'openai-default', platform: 'openai' },
@@ -245,11 +245,12 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await wrapper.get('form#create-account-form input[type="password"]').setValue('video-fixture-key')
     await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
     const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
-    expect(field().props('quoteGroups')).toEqual([])
+    expect(field().findComponent({ name: 'VideoRelayQuoteRows' }).exists()).toBe(false)
     await wrapper.setProps({ groups: options.map((group, i) => ({ ...group, video_pricing_comparison: quotes[i] })) as any })
-    expect(field().props('quoteGroups')).toEqual([quotes[0]])
+    expect(field().text()).not.toContain('Associated selling prices')
+    expect(field().text()).not.toContain('关联分组售价')
     await wrapper.get('[data-testid="select-pricing-groups"]').trigger('click')
-    expect(field().props('quoteGroups')).toEqual(quotes)
+    expect(field().findComponent({ name: 'VideoRelayQuoteRows' }).exists()).toBe(false)
     wrapper.unmount()
   })
 

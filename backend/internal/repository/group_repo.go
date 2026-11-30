@@ -935,11 +935,9 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 		return nil, err
 	}
 	exec := r.client
-	txClient := r.client
 	if err == nil {
 		defer func() { _ = tx.Rollback() }()
 		exec = tx.Client()
-		txClient = exec
 	}
 	// err 为 dbent.ErrTxStarted 时，复用当前 client 参与同一事务。
 
@@ -967,19 +965,40 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 		return nil, service.ErrGroupNotFound
 	}
 	if requireEmpty {
-		var hasAccount bool
-		if err := scanSingleRow(ctx, exec, `SELECT EXISTS (
-			SELECT 1 FROM account_groups ag
-			JOIN accounts a ON a.id = ag.account_id
-			WHERE ag.group_id = $1 AND a.deleted_at IS NULL
-		)`, []any{id}, &hasAccount); err != nil {
+		if err := requireGroupWithoutAccounts(ctx, exec, id); err != nil {
 			return nil, err
 		}
-		if hasAccount {
-			return nil, service.ErrGroupNotEmpty
+	}
+	affectedUserIDs, err := deleteLockedGroup(ctx, exec, id, subscriptionType)
+	if err != nil {
+		return nil, err
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
 		}
 	}
+	r.notifyGroupDeleted(ctx, id)
+	return affectedUserIDs, nil
+}
 
+func requireGroupWithoutAccounts(ctx context.Context, exec sqlExecutor, id int64) error {
+	var hasAccount bool
+	if err := scanSingleRow(ctx, exec, `SELECT EXISTS (
+		SELECT 1 FROM account_groups ag
+		JOIN accounts a ON a.id = ag.account_id
+		WHERE ag.group_id = $1 AND a.deleted_at IS NULL
+	)`, []any{id}, &hasAccount); err != nil {
+		return err
+	}
+	if hasAccount {
+		return service.ErrGroupNotEmpty
+	}
+	return nil
+}
+
+// deleteLockedGroup is the shared original cascade; caller owns the transaction and group lock.
+func deleteLockedGroup(ctx context.Context, exec *dbent.Client, id int64, subscriptionType string) ([]int64, error) {
 	var affectedUserIDs []int64
 	if subscriptionType == service.SubscriptionTypeSubscription {
 		// 只查询未软删除的订阅，避免通知已取消订阅的用户
@@ -1025,13 +1044,13 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 	}
 
 	// 5. Soft-delete group itself.
-	if _, err := txClient.Group.Delete().Where(group.IDEQ(id)).Exec(ctx); err != nil {
+	if _, err := exec.Group.Delete().Where(group.IDEQ(id)).Exec(ctx); err != nil {
 		return nil, err
 	}
 	// Lock and validate the text value before using JSONB operators. A legacy
 	// malformed setting must not prevent deletion or be silently replaced.
 	var moderationValue string
-	err = scanSingleRow(ctx, exec, `SELECT value FROM settings WHERE key = $1 FOR UPDATE`,
+	err := scanSingleRow(ctx, exec, `SELECT value FROM settings WHERE key = $1 FOR UPDATE`,
 		[]any{service.SettingKeyContentModerationConfig}, &moderationValue)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -1052,16 +1071,13 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 		}
 	}
 
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-	}
+	return affectedUserIDs, nil
+}
+
+func (r *groupRepository) notifyGroupDeleted(ctx context.Context, id int64) {
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group cascade delete failed: group=%d err=%v", id, err)
 	}
-
-	return affectedUserIDs, nil
 }
 
 type groupAccountCounts struct {

@@ -1,6 +1,24 @@
 import { apiClient } from '../client'
 import type { BasePaginationResponse } from '@/types'
 
+export interface CheckinRewardTier {
+  min_recharge: number
+  mean: number
+}
+export interface CheckinRewardPolicy {
+  enabled: boolean
+  base_mean: number
+  tiers: CheckinRewardTier[]
+  concentration: number
+  lucky_enabled: boolean
+  lucky_probability: number
+  lucky_min: number
+}
+export interface CheckinRewardPreset {
+  veteran_min: number
+  veteran_max: number
+  reward_policy: CheckinRewardPolicy
+}
 export interface CheckinConfig {
   enabled: boolean
   veteran_threshold: number
@@ -17,10 +35,11 @@ export interface CheckinConfig {
   email_verify_first: number
   email_verify_every: number
   email_verify_skip_reserved: boolean
+  reward_policy: CheckinRewardPolicy
 }
 export type CheckinTier = 'veteran' | 'new_funded' | 'new_unfunded'
 export interface CheckinConfigSnapshot { config: CheckinConfig; config_valid: boolean; config_revision: string }
-export interface CheckinConfigResponse extends CheckinConfigSnapshot { captcha_provider: string; captcha_available: boolean }
+export interface CheckinConfigResponse extends CheckinConfigSnapshot { captcha_provider: string; captcha_available: boolean; recommended_reward?: CheckinRewardPreset }
 export interface CheckinConfigSaveResult { config: CheckinConfig; config_revision: string }
 export interface CheckinPeriod { amount: number; users: number; tiers: Partial<Record<CheckinTier, { amount: number; users: number }>> }
 export interface CheckinOverview {

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -18,10 +19,11 @@ type OAuthRegistrationCaptchaProof struct {
 	TurnstileToken        string `json:"turnstile_token"`
 	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
 	TencentCaptchaRandstr string `json:"tencent_captcha_randstr"`
+	VerifyCode            string `json:"verify_code,omitempty"`
 }
 
 func (p OAuthRegistrationCaptchaProof) registrationCaptcha(c *gin.Context) service.OAuthRegistrationCaptcha {
-	return service.OAuthRegistrationCaptcha{Proof: captchaProof(p.TurnstileToken, p.TencentCaptchaTicket, p.TencentCaptchaRandstr), RemoteIP: ip.GetClientIP(c)}
+	return service.OAuthRegistrationCaptcha{Proof: captchaProof(p.TurnstileToken, p.TencentCaptchaTicket, p.TencentCaptchaRandstr), RemoteIP: ip.GetClientIP(c), EmailCode: strings.TrimSpace(p.VerifyCode)}
 }
 func isOAuthRegistrationCaptchaSession(session *dbent.PendingAuthSession) bool {
 	if session == nil {
@@ -33,8 +35,12 @@ func isOAuthRegistrationCaptchaSession(session *dbent.PendingAuthSession) bool {
 func invalidOAuthRegistrationCaptchaSession() error {
 	return infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "请从原第三方注册验证流程继续")
 }
-func (h *AuthHandler) createOAuthRegistrationCaptchaPending(c *gin.Context, identity service.PendingAuthIdentityKey, email, redirect, browserKey, kind string, claims map[string]any) error {
-	return h.createOAuthPendingSession(c, oauthPendingSessionPayload{Intent: oauthIntentLogin, Identity: identity, ResolvedEmail: email, RedirectTo: redirect, BrowserSessionKey: browserKey, UpstreamIdentityClaims: claims, CompletionResponse: map[string]any{"step": oauthRegistrationCaptchaStep, "registration_captcha_kind": kind, "redirect": redirect}})
+func (h *AuthHandler) createOAuthRegistrationCaptchaPending(c *gin.Context, identity service.PendingAuthIdentityKey, email, redirect, browserKey, kind string, claims map[string]any, riskRequired ...bool) error {
+	payload := map[string]any{"step": oauthRegistrationCaptchaStep, "registration_captcha_kind": kind, "redirect": redirect}
+	if len(riskRequired) != 0 && riskRequired[0] {
+		payload["registration_verification_required"] = true
+	}
+	return h.createOAuthPendingSession(c, oauthPendingSessionPayload{Intent: oauthIntentLogin, Identity: identity, ResolvedEmail: email, RedirectTo: redirect, BrowserSessionKey: browserKey, UpstreamIdentityClaims: claims, CompletionResponse: payload})
 }
 func (h *AuthHandler) completeOAuthRegistrationCaptchaPending(c *gin.Context, pendingSvc *service.AuthPendingIdentityService, session *dbent.PendingAuthSession, browserKey, provider, invitation string, proof OAuthRegistrationCaptchaProof) {
 	payload, _ := readCompletionResponse(session.LocalFlowState)
@@ -43,7 +49,7 @@ func (h *AuthHandler) completeOAuthRegistrationCaptchaPending(c *gin.Context, pe
 		response.ErrorFrom(c, invalidOAuthRegistrationCaptchaSession())
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := h.registrationContext(c)
 	input := proof.registrationCaptcha(c)
 	input.Continuation = true
 	client := h.entClient()
@@ -83,6 +89,10 @@ func (h *AuthHandler) completeOAuthRegistrationCaptchaPending(c *gin.Context, pe
 		pair, user, err = h.authService.LoginOrRegisterVerifiedEmailOAuthWithSignupCodes(ctx, service.EmailOAuthIdentityInput{ProviderType: session.ProviderType, ProviderKey: session.ProviderKey, ProviderSubject: session.ProviderSubject, Email: session.ResolvedEmail, EmailVerified: true, Username: pendingSessionStringValue(session.UpstreamIdentityClaims, "username"), DisplayName: pendingSessionStringValue(session.UpstreamIdentityClaims, "suggested_display_name"), AvatarURL: pendingSessionStringValue(session.UpstreamIdentityClaims, "suggested_avatar_url"), UpstreamMetadata: session.UpstreamIdentityClaims}, invitation, "", pendingOAuthPromoCode(session), input)
 	}
 	if err != nil {
+		if kind == "linuxdo" && user == nil && errors.Is(err, service.ErrRegistrationVerificationRequired) {
+			h.respondRiskEmailConversion(c, session, provider, invitation, "", pendingSessionStringValue(session.UpstreamIdentityClaims, "username"))
+			return
+		}
 		if user != nil {
 			respondOAuthRegistrationResumeRequired(c, err, "account_completion")
 			return

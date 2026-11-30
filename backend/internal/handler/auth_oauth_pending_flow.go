@@ -572,25 +572,40 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 		return
 	}
 
+	ctx := h.registrationContext(c)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	captcha, err := h.authService.LoadOAuthRegistrationCaptcha(c.Request.Context(), proof, ip.GetClientIP(c))
+	captcha, err := h.authService.LoadOAuthRegistrationCaptcha(ctx, proof, ip.GetClientIP(c))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
+
+	// Preserve the original early global captcha rejection for legacy
+	// configurations. Only a genuine provider success is carried forward;
+	// new-account risk decisions still happen after session/email validation.
 	if !captcha.ExplicitPolicy() {
-		if _, err = h.authService.VerifyLoadedOAuthRegistrationCaptcha(c.Request.Context(), captcha); err != nil {
+		captcha, err = h.authService.VerifyLoadedOAuthRegistrationCaptcha(ctx, captcha)
+		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
 	}
 
-	_, session, _, err := readPendingOAuthBrowserSession(c, h)
+	_, session, _, err := readPendingOAuthBrowserSession(c, h, true)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
+	email := strings.TrimSpace(strings.ToLower(req.Email))
+	verifiedContinuation := isOAuthRegistrationCaptchaSession(session)
+	if verifiedContinuation {
+		// Only the verified OIDC continuation can receive a code on this
+		// endpoint. Its email must match the trusted upstream identity.
+		if !isVerifiedOIDCRegistrationContinuation(session) || !strings.EqualFold(strings.TrimSpace(session.ResolvedEmail), email) {
+			response.ErrorFrom(c, invalidOAuthRegistrationCaptchaSession())
+			return
+		}
+	} else if err := ensurePendingOAuthCompleteRegistrationSession(session); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -601,8 +616,13 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 		return
 	}
 
-	email := strings.TrimSpace(strings.ToLower(req.Email))
-	if existingUser, err := findUserByNormalizedEmail(c.Request.Context(), client, email); err == nil && existingUser != nil {
+	if existingUser, err := findUserByNormalizedEmail(ctx, client, email); err == nil && existingUser != nil {
+		if verifiedContinuation {
+			// The dedicated continuation cannot become a generic binding
+			// session. A concurrently registered address needs fresh OAuth login.
+			response.ErrorFrom(c, service.ErrOAuthRegistrationChanged)
+			return
+		}
 		session, err = h.transitionPendingOAuthAccountToChoiceState(c, client, session, existingUser, email)
 		if err != nil {
 			response.ErrorFrom(c, err)
@@ -615,13 +635,12 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 		return
 	}
 
-	if captcha.ExplicitPolicy() {
-		if _, err = h.authService.VerifyLoadedOAuthRegistrationCaptcha(c.Request.Context(), captcha); err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
+	captcha, err = h.authService.VerifyOAuthRegistrationSendCaptcha(ctx, captcha, strings.TrimSpace(session.ProviderType))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
-	result, err := h.authService.SendPendingOAuthVerifyCode(c.Request.Context(), req.Email, c.GetHeader("Accept-Language"))
+	result, err := h.authService.SendPendingOAuthRegistrationVerifyCode(ctx, req.Email, captcha, c.GetHeader("Accept-Language"))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -1460,7 +1479,7 @@ func (h *AuthHandler) shouldSkipPendingOAuthAdoptionPrompt(
 	return pendingOAuthIdentityExistsForUser(ctx, h.entClient(), session, *session.TargetUserID)
 }
 
-func readPendingOAuthBrowserSession(c *gin.Context, h *AuthHandler) (*service.AuthPendingIdentityService, *dbent.PendingAuthSession, func(), error) {
+func readPendingOAuthBrowserSession(c *gin.Context, h *AuthHandler, allowVerifiedRegistration ...bool) (*service.AuthPendingIdentityService, *dbent.PendingAuthSession, func(), error) {
 	secureCookie := isRequestHTTPS(c)
 	clearCookies := func() {
 		clearOAuthPendingSessionCookie(c, secureCookie)
@@ -1490,7 +1509,7 @@ func readPendingOAuthBrowserSession(c *gin.Context, h *AuthHandler) (*service.Au
 		return nil, nil, clearCookies, err
 	}
 
-	if isOAuthRegistrationCaptchaSession(session) {
+	if isOAuthRegistrationCaptchaSession(session) && (len(allowVerifiedRegistration) == 0 || !allowVerifiedRegistration[0] || !isVerifiedOIDCRegistrationContinuation(session)) {
 		return nil, nil, clearCookies, invalidOAuthRegistrationCaptchaSession()
 	}
 	return svc, session, clearCookies, nil
@@ -1784,21 +1803,36 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		response.ErrorFrom(c, err)
 		return
 	}
+	ctx := h.registrationContext(c)
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	verifiedCaptcha, err := h.authService.VerifyOAuthRegistrationCaptcha(c.Request.Context(), proof, ip.GetClientIP(c))
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
+	captcha := service.OAuthRegistrationCaptcha{Proof: proof, RemoteIP: ip.GetClientIP(c)}
+	payload, _ := readCompletionResponse(session.LocalFlowState)
+	captcha.RiskEmailConversion, _ = payload["risk_email_conversion"].(bool)
+	invitationCode := strings.TrimSpace(req.InvitationCode)
+	affiliateCode := strings.TrimSpace(req.AffCode)
+	if captcha.RiskEmailConversion {
+		captcha.Username = pendingSessionStringValue(session.LocalFlowState, "risk_conversion_username")
+		if captcha.Username == "" {
+			captcha.Username = pendingSessionStringValue(session.UpstreamIdentityClaims, "username")
+		}
+		if invitationCode == "" {
+			invitationCode = pendingSessionStringValue(session.LocalFlowState, "risk_conversion_invitation_code")
+		}
+		if affiliateCode == "" {
+			affiliateCode = pendingSessionStringValue(session.LocalFlowState, "risk_conversion_aff_code")
+		}
+		if affiliateCode == "" {
+			affiliateCode = pendingSessionStringValue(session.UpstreamIdentityClaims, "aff_code")
+		}
 	}
-
 	tokenPair, user, err := h.authService.RegisterOAuthEmailAccount(
-		c.Request.Context(),
+		ctx,
 		email,
 		req.Password,
 		strings.TrimSpace(req.VerifyCode),
-		strings.TrimSpace(req.InvitationCode),
+		invitationCode,
 		strings.TrimSpace(session.ProviderType),
-		verifiedCaptcha,
+		captcha,
 	)
 	if err != nil {
 		if errors.Is(err, service.ErrEmailExists) {
@@ -1826,7 +1860,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		if rollbackErr := h.authService.RollbackOAuthEmailAccountCreation(
 			c.Request.Context(),
 			user.ID,
-			strings.TrimSpace(req.InvitationCode),
+			invitationCode,
 		); rollbackErr != nil {
 			response.ErrorFrom(c, infraerrors.InternalServer(
 				"PENDING_AUTH_ACCOUNT_ROLLBACK_FAILED",
@@ -1870,9 +1904,9 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 	if err := h.authService.FinalizeOAuthEmailAccount(
 		txCtx,
 		user,
-		strings.TrimSpace(req.InvitationCode),
+		invitationCode,
 		strings.TrimSpace(session.ProviderType),
-		strings.TrimSpace(req.AffCode),
+		affiliateCode,
 	); err != nil {
 		_ = tx.Rollback()
 		if rollbackCreatedUser(err) {
@@ -1973,6 +2007,10 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 		}
 	}
 	if isOAuthRegistrationCaptchaSession(session) {
+		if isVerifiedOIDCRegistrationContinuation(session) {
+			payload["email"] = session.ResolvedEmail
+			payload["resolved_email"] = session.ResolvedEmail
+		}
 		response.Success(c, payload)
 		return
 	}

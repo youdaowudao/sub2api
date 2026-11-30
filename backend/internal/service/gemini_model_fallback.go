@@ -279,7 +279,8 @@ func (p *geminiFallbackPreferences) entryLocked(key geminiFallbackPreferenceKey)
 	}
 	if len(p.entries) >= geminiFallbackPreferenceLimit {
 		old := p.lru.Back()
-		delete(p.entries, old.Value.(geminiFallbackPreference).key)
+		value, _ := old.Value.(geminiFallbackPreference)
+		delete(p.entries, value.key)
 		p.lru.Remove(old)
 	}
 	p.sequence++
@@ -294,7 +295,7 @@ func (p *geminiFallbackPreferences) choose(key geminiFallbackPreferenceKey, avai
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e := p.entryLocked(key)
-	v := e.Value.(geminiFallbackPreference)
+	v, _ := e.Value.(geminiFallbackPreference)
 	if v.target != "" && !slices.Contains(available, v.target) {
 		p.sequence++
 		v.epoch = p.sequence
@@ -310,7 +311,7 @@ func (p *geminiFallbackPreferences) success(key geminiFallbackPreferenceKey, tar
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e := p.entries[key]; e != nil {
-		v := e.Value.(geminiFallbackPreference)
+		v, _ := e.Value.(geminiFallbackPreference)
 		// Ignore stale completions and never replace a preference found by another request.
 		if v.epoch == epoch && (v.target == "" || v.target == target) {
 			v.target = target
@@ -323,7 +324,7 @@ func (p *geminiFallbackPreferences) failure(key geminiFallbackPreferenceKey, tar
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e := p.entries[key]; e != nil {
-		v := e.Value.(geminiFallbackPreference)
+		v, _ := e.Value.(geminiFallbackPreference)
 		if v.target == "" || v.target == target {
 			p.sequence++
 			v.epoch = p.sequence
@@ -336,7 +337,8 @@ func (p *geminiFallbackPreferences) preferred(key geminiFallbackPreferenceKey) s
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e := p.entries[key]; e != nil {
-		return e.Value.(geminiFallbackPreference).target
+		v, _ := e.Value.(geminiFallbackPreference)
+		return v.target
 	}
 	return ""
 }

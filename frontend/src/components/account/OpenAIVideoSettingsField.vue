@@ -4,10 +4,8 @@ import { useI18n } from 'vue-i18n'
 import VideoRelayAdvancedSettings from './VideoRelayAdvancedSettings.vue'
 import VideoRelayReferenceSettings from './VideoRelayReferenceSettings.vue'
 import VideoRelayOverrideEditor from './VideoRelayOverrideEditor.vue'
-import VideoRelayQuoteRows from './VideoRelayQuoteRows.vue'
 import VideoRelayBulkEditor from './VideoRelayBulkEditor.vue'
 import VideoRelayCostImport from './VideoRelayCostImport.vue'
-import type { VideoRelayQuoteGroup } from '@/types/videoRelay'
 import { OPENAI_VIDEO_MAX_SECONDS, OPENAI_VIDEO_RESOLUTIONS, normalizeVideoResolution, type OpenAIVideoSettings } from './openAIVideoSettings'
 
 const settings = defineModel<OpenAIVideoSettings>({ required: true })
@@ -16,12 +14,10 @@ const props=withDefaults(defineProps<{
   advanced?:boolean
   mappings?:Array<{from:string;to:string}>
   allowedModels?:string[]
-  quoteGroups?:VideoRelayQuoteGroup[]
-  unrestrictedModels?:boolean
   bulkEnabled?:boolean
   pricingBaseUrl?:string
   pricingProxyId?:number|null
-}>(),{advanced:true,mappings:()=>[],allowedModels:()=>[],quoteGroups:()=>[]})
+}>(),{advanced:true,mappings:()=>[],allowedModels:()=>[]})
 const customModel=ref('')
 const names=computed(()=>[...new Set([
   ...props.mappings.map(m=>m.to.trim()).filter(Boolean),...props.allowedModels,
@@ -136,7 +132,6 @@ const secondsFields = [
       </label>
       <VideoRelayReferenceSettings :model-value="settings" />
       <VideoRelayAdvancedSettings :model-value="settings" />
-      <VideoRelayQuoteRows :groups="quoteGroups" :mappings="mappings"  :allowed-models="allowedModels" :unrestricted-models="unrestrictedModels" :models-by-seconds="settings.models_by_seconds" :excluded-bases="Object.keys(settings.model_overrides??{})" />
       <section class="space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600">
         <h4 class="font-medium">{{ t('admin.videoRelay.overrides') }}</h4>
         <p class="text-xs text-gray-500">{{ t('admin.videoRelay.overrideHelp') }} · {{ t('admin.videoRelay.limit500') }}</p>
@@ -166,7 +161,6 @@ const secondsFields = [
           </div>
           <template v-if="settings.model_overrides?.[model]">
             <VideoRelayOverrideEditor :model-value="settings.model_overrides![model]!" :defaults="settings" />
-            <VideoRelayQuoteRows :groups="quoteGroups" :mappings="mappings"  :allowed-models="allowedModels" :unrestricted-models="unrestrictedModels" :models-by-seconds="settings.model_overrides?.[model]?.models_by_seconds ?? settings.models_by_seconds" :base="model" />
           </template>
           <p v-else class="text-xs text-gray-500">{{ t('admin.videoRelay.inherit') }}</p>
         </div>

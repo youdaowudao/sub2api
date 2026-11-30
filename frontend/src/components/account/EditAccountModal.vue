@@ -2290,7 +2290,7 @@
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
         </div>
         <OpenAIVideoSettingsField v-if="openAIVideoEnabled" :key="account?.id" v-model="openAIVideoSettings"
-          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="editBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :unrestricted-models="isOpenAIModelRestrictionDisabled" :quote-groups="videoQuoteGroups" />
+          :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="editBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" />
       </div>
 
       <!-- OpenAI APIKey images: backfill b64_json from url -->
@@ -3460,7 +3460,6 @@ import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } 
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import type { VideoRelayQuoteGroup } from '@/types/videoRelay'
 
 import { adminAPI } from '@/api/admin'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
@@ -4305,12 +4304,6 @@ const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TI
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openAIVideoEnabled = ref(false)
 const openAIVideoSettings = ref(defaultOpenAIVideoSettings())
-const videoQuoteGroups = computed<VideoRelayQuoteGroup[]>(() => {
-  const quotes=new Map<number,VideoRelayQuoteGroup>()
-  for(const group of props.groups??[])if(group.video_pricing_comparison)quotes.set(group.id,group.video_pricing_comparison)
-  for(const group of props.account?.video_pricing_comparison??[])quotes.set(group.id,group)
-  return [...quotes.values()].filter(group=>form.group_ids.includes(group.id))
-})
 const openAIVideoDedicated = computed(() => Object.prototype.hasOwnProperty.call(props.account?.credentials ?? {}, 'openai_videos'))
 const openAIVideoOnly = computed(() => openAIVideoEnabled.value || openAIVideoDedicated.value)
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)

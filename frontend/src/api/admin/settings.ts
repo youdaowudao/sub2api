@@ -409,6 +409,9 @@ export interface SystemSettings {
   user_account_block_duration_hours?: number;
   // Registration settings
   registration_enabled: boolean;
+  registration_overseas_verify_enabled?: boolean;
+  registration_repeat_ip_verify_enabled?: boolean;
+  registration_risk_settings_invalid?: boolean;
   email_verify_enabled: boolean;
   registration_email_suffix_whitelist: string[];
   registration_email_domain_quota_enabled: boolean;
@@ -643,6 +646,7 @@ export interface SystemSettings {
   claude_oauth_system_prompt_blocks: string;
   enable_anthropic_cache_ttl_1h_injection: boolean;
   rewrite_message_cache_control: boolean;
+  upstream_balance_auto_pause_enabled: boolean;
   enable_client_dateline_normalization: boolean;
   antigravity_user_agent_version: string;
   openai_codex_user_agent: string;
@@ -751,6 +755,7 @@ export interface SystemSettings {
 
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: boolean;
+  redeem_page_enabled: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled: boolean;
@@ -774,6 +779,8 @@ export interface UpdateSettingsRequest {
   captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy;
   user_account_block_duration_hours?: number;
   registration_enabled?: boolean;
+  registration_overseas_verify_enabled?: boolean;
+  registration_repeat_ip_verify_enabled?: boolean;
   email_verify_enabled?: boolean;
   registration_email_suffix_whitelist?: string[];
   registration_email_domain_quota_enabled?: boolean;
@@ -978,6 +985,7 @@ export interface UpdateSettingsRequest {
   claude_oauth_system_prompt_blocks?: string;
   enable_anthropic_cache_ttl_1h_injection?: boolean;
   rewrite_message_cache_control?: boolean;
+  upstream_balance_auto_pause_enabled?: boolean;
   enable_client_dateline_normalization?: boolean;
   antigravity_user_agent_version?: string;
   openai_codex_user_agent?: string;
@@ -1070,6 +1078,7 @@ export interface UpdateSettingsRequest {
 
   // Subscription feature switch
   subscription_enabled?: boolean;
+  redeem_page_enabled?: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled?: boolean;

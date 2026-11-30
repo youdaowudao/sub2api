@@ -24,6 +24,8 @@ import (
 type UpdateSettingsRequest struct {
 	// 注册设置
 	RegistrationEnabled                 bool                         `json:"registration_enabled"`
+	RegistrationOverseasVerifyEnabled   *bool                        `json:"registration_overseas_verify_enabled"`
+	RegistrationRepeatIPVerifyEnabled   *bool                        `json:"registration_repeat_ip_verify_enabled"`
 	EmailVerifyEnabled                  bool                         `json:"email_verify_enabled"`
 	RegistrationEmailSuffixWhitelist    []string                     `json:"registration_email_suffix_whitelist"`
 	RegistrationEmailDomainQuotaEnabled *bool                        `json:"registration_email_domain_quota_enabled"` // 非白名单域名限量注册开关（省略=保持现值）
@@ -254,6 +256,7 @@ type UpdateSettingsRequest struct {
 	ClaudeOAuthSystemPromptBlocks          *string `json:"claude_oauth_system_prompt_blocks"`
 	EnableAnthropicCacheTTL1hInjection     *bool   `json:"enable_anthropic_cache_ttl_1h_injection"`
 	RewriteMessageCacheControl             *bool   `json:"rewrite_message_cache_control"`
+	UpstreamBalanceAutoPauseEnabled        bool    `json:"upstream_balance_auto_pause_enabled"`
 	EnableClientDatelineNormalization      *bool   `json:"enable_client_dateline_normalization"`
 	AntigravityUserAgentVersion            *string `json:"antigravity_user_agent_version"`
 	OpenAICodexUserAgent                   *string `json:"openai_codex_user_agent"`
@@ -356,6 +359,7 @@ type UpdateSettingsRequest struct {
 
 	// Subscription feature switch (user-facing subscription surface; see SettingKeySubscriptionEnabled)
 	SubscriptionEnabled *bool `json:"subscription_enabled"`
+	RedeemPageEnabled   *bool `json:"redeem_page_enabled"`
 
 	// Model Plaza feature switches + description
 	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
@@ -499,6 +503,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	var sentFields map[string]json.RawMessage
 	if err := c.ShouldBindBodyWith(&sentFields, binding.JSON); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if raw, sent := sentFields[service.SettingKeyUpstreamBalanceAutoPauseEnabled]; sent &&
+		string(raw) != "true" && string(raw) != "false" {
+		response.BadRequest(c, "upstream_balance_auto_pause_enabled must be true or false")
 		return
 	}
 	var durationHours *int
@@ -1592,6 +1601,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AccountSchedulingThresholds: req.AccountSchedulingThresholds,
 
 		RegistrationEnabled:                 req.RegistrationEnabled,
+		RegistrationOverseasVerifyEnabled:   boolValueOrDefault(req.RegistrationOverseasVerifyEnabled, previousSettings.RegistrationOverseasVerifyEnabled),
+		RegistrationRepeatIPVerifyEnabled:   boolValueOrDefault(req.RegistrationRepeatIPVerifyEnabled, previousSettings.RegistrationRepeatIPVerifyEnabled),
 		EmailVerifyEnabled:                  req.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:    req.RegistrationEmailSuffixWhitelist,
 		RegistrationEmailDomainQuotaEnabled: registrationEmailDomainQuotaEnabled,
@@ -1838,6 +1849,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.RewriteMessageCacheControl
 		}(),
+		UpstreamBalanceAutoPauseEnabled: func() bool {
+			if raw, sent := sentFields[service.SettingKeyUpstreamBalanceAutoPauseEnabled]; sent {
+				return string(raw) == "true"
+			}
+			return previousSettings.UpstreamBalanceAutoPauseEnabled
+		}(),
 		EnableClientDatelineNormalization: func() bool {
 			if req.EnableClientDatelineNormalization != nil {
 				return *req.EnableClientDatelineNormalization
@@ -2075,6 +2092,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.SubscriptionEnabled
 		}(),
+		RedeemPageEnabled: func() bool {
+			if req.RedeemPageEnabled != nil {
+				return *req.RedeemPageEnabled
+			}
+			return previousSettings.RedeemPageEnabled
+		}(),
 		ModelPlazaEnabled: func() bool {
 			if req.ModelPlazaEnabled != nil {
 				return *req.ModelPlazaEnabled
@@ -2287,6 +2310,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CaptchaScenePolicyInvalid:                              updatedSettings.CaptchaScenePolicyInvalid,
 		UserAccountBlockDurationHours:                          updatedSettings.UserAccountBlockDurationHours,
 		RegistrationEnabled:                                    updatedSettings.RegistrationEnabled,
+		RegistrationOverseasVerifyEnabled:                      updatedSettings.RegistrationOverseasVerifyEnabled,
+		RegistrationRepeatIPVerifyEnabled:                      updatedSettings.RegistrationRepeatIPVerifyEnabled,
+		RegistrationRiskSettingsInvalid:                        updatedSettings.RegistrationRiskSettingsInvalid,
 		EmailVerifyEnabled:                                     updatedSettings.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:                       updatedSettings.RegistrationEmailSuffixWhitelist,
 		RegistrationEmailDomainQuotaEnabled:                    updatedSettings.RegistrationEmailDomainQuotaEnabled,
@@ -2448,6 +2474,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ClaudeOAuthSystemPromptBlocks:                          updatedSettings.ClaudeOAuthSystemPromptBlocks,
 		EnableAnthropicCacheTTL1hInjection:                     updatedSettings.EnableAnthropicCacheTTL1hInjection,
 		RewriteMessageCacheControl:                             updatedSettings.RewriteMessageCacheControl,
+		UpstreamBalanceAutoPauseEnabled:                        updatedSettings.UpstreamBalanceAutoPauseEnabled,
 		EnableClientDatelineNormalization:                      updatedSettings.EnableClientDatelineNormalization,
 		AntigravityUserAgentVersion:                            updatedSettings.AntigravityUserAgentVersion,
 		OpenAICodexUserAgent:                                   updatedSettings.OpenAICodexUserAgent,
@@ -2542,6 +2569,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      updatedSettings.SubscriptionEnabled,
+		RedeemPageEnabled:        updatedSettings.RedeemPageEnabled,
 
 		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,

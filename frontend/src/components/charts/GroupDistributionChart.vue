@@ -43,16 +43,16 @@
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
       <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto" :class="stable && 'h-48'">
-        <table class="w-full text-xs">
+        <AdminColumnTable :layout-key="adminLayoutKey" class="w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
-              <th class="pb-2 text-left">{{ t('admin.dashboard.group') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
-              <th v-if="showCacheHitRate" class="pb-2 text-right" :title="cacheRateError ? t('usage.cacheRateLoadFailed', { reason: cacheRateError }) : t('usage.cacheRateFormula')">{{ t('usage.cacheRate') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
-              <th v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
+              <th data-column-key="group" class="pb-2 text-left">{{ t('admin.dashboard.group') }}</th>
+              <th data-column-key="requests" class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
+              <th data-column-key="cache-rate" v-if="showCacheHitRate" class="pb-2 text-right" :title="cacheRateError ? t('usage.cacheRateLoadFailed', { reason: cacheRateError }) : t('usage.cacheRateFormula')">{{ t('usage.cacheRate') }}</th>
+              <th data-column-key="tokens" class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
+              <th data-column-key="actual" class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
+              <th data-column-key="account-cost" v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
+              <th data-column-key="standard" class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -102,7 +102,7 @@
               </tr>
             </template>
           </tbody>
-        </table>
+        </AdminColumnTable>
       </div>
     </div>
     <div
@@ -115,6 +115,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, ref, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
@@ -131,7 +132,7 @@ const { t } = useI18n()
 
 type DistributionMetric = 'tokens' | 'actual_cost'
 
-const props = withDefaults(defineProps<{
+const props = withDefaults(defineProps<{ adminLayoutKey?: string;
   stable?: boolean
   groupStats: GroupStat[]
   showCacheHitRate?: boolean

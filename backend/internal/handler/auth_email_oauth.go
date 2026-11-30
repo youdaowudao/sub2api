@@ -187,15 +187,15 @@ func (h *AuthHandler) emailOAuthCallbackWithProfile(
 	}
 
 	tokenPair, user, err := h.authService.LoginOrRegisterVerifiedEmailOAuthWithSignupCodes(
-		c.Request.Context(),
+		h.registrationContext(c),
 		input,
 		"",
 		affiliateCode,
 		readOAuthPromoCode(c),
 	)
 	if err != nil {
-		if errors.Is(err, service.ErrOAuthInvitationRequired) {
-			if pendingErr := h.createEmailOAuthRegistrationPendingSession(c, provider, frontendCallback, redirectTo, profile); pendingErr != nil {
+		if errors.Is(err, service.ErrOAuthInvitationRequired) || errors.Is(err, service.ErrRegistrationVerificationRequired) {
+			if pendingErr := h.createEmailOAuthRegistrationPendingSession(c, provider, frontendCallback, redirectTo, profile, errors.Is(err, service.ErrRegistrationVerificationRequired)); pendingErr != nil {
 				redirectOAuthError(c, frontendCallback, infraerrors.Reason(pendingErr), infraerrors.Message(pendingErr), "")
 				return
 			}
@@ -264,6 +264,7 @@ func (h *AuthHandler) createEmailOAuthRegistrationPendingSession(
 	frontendCallback string,
 	redirectTo string,
 	profile *emailOAuthProfile,
+	riskRequired ...bool,
 ) error {
 	if h == nil || profile == nil {
 		return infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
@@ -321,6 +322,9 @@ func (h *AuthHandler) createEmailOAuthRegistrationPendingSession(
 		"provider":                  provider,
 		"redirect":                  redirectTo,
 	}
+	if len(riskRequired) != 0 && riskRequired[0] {
+		completionResponse["registration_verification_required"] = true
+	}
 	if strings.TrimSpace(frontendCallback) != "" {
 		completionResponse["frontend_callback"] = strings.TrimSpace(frontendCallback)
 	}
@@ -374,7 +378,7 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 	}
 
 	tokenPair, user, err := h.authService.RegisterVerifiedOAuthEmailAccount(
-		c.Request.Context(),
+		h.registrationContext(c),
 		strings.TrimSpace(session.ResolvedEmail),
 		req.Password,
 		strings.TrimSpace(req.InvitationCode),

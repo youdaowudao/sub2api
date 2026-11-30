@@ -52,7 +52,12 @@ vi.mock('@/stores', () => ({
   }),
   useAppStore: () => ({
     showSuccess,
-    showError
+    showError,
+    cachedPublicSettings: {
+      captcha_scene_policy: { provider: 'aliyun', register: false, login: true, forgot_password: false },
+      aliyun_captcha_scene_id: 'fixture-scene',
+      aliyun_captcha_prefix: 'fixture-prefix'
+    }
   })
 }))
 
@@ -396,6 +401,137 @@ describe('OidcCallbackView', () => {
       adoptDisplayName: true,
       adoptAvatar: false
     })
+  })
+
+  it('uses the verified OIDC session email and completes with the original route after risk verification', async () => {
+    exchangePendingOAuthCompletion.mockResolvedValue({
+      step: 'registration_captcha_required', registration_captcha_kind: 'oidc_verified',
+      registration_verification_required: true, email: 'verified@example.com', redirect: '/welcome'
+    })
+    sendPendingOAuthVerifyCode.mockResolvedValue({ countdown: 60 })
+    apiClientPost.mockResolvedValue({ data: { access_token: 'verified-token' } })
+    const verifyAction = vi.fn().mockResolvedValue({ token: 'proof', randstr: '' })
+    const wrapper = mount(OidcCallbackView, {
+      global: { stubs: {
+        AuthLayout: { template: '<div><slot /></div>' }, Icon: true, RouterLink: true,
+        CaptchaChallenge: { template: '<div />', methods: { verifyAction, reset: vi.fn() } }, transition: false
+      } }
+    })
+    await flushPromises()
+    expect(wrapper.get('input[type="email"]').attributes('readonly')).toBeDefined()
+    await wrapper.get('[data-testid="oauth-registration-send-code"]').trigger('click')
+    await flushPromises()
+    expect(sendPendingOAuthVerifyCode).toHaveBeenCalledWith({
+      email: 'verified@example.com', turnstile_token: 'proof'
+    })
+    await wrapper.get('[data-testid="oauth-registration-verify-code"]').setValue('123456')
+    await wrapper.findAll('button').find(button => button.text() === 'auth.continue')!.trigger('click')
+    await flushPromises()
+    expect(apiClientPost).toHaveBeenCalledWith('/auth/oauth/oidc/complete-registration', expect.objectContaining({
+      verify_code: '123456'
+    }))
+    expect(apiClientPost.mock.calls[0][1]).not.toHaveProperty('turnstile_token')
+    expect(verifyAction).toHaveBeenCalledOnce()
+    expect(exchangePendingOAuthCompletion).toHaveBeenCalledOnce()
+    expect(setToken).toHaveBeenCalledWith('verified-token')
+    wrapper.unmount()
+  })
+
+  it('continues a converted pending registration without exchanging again or losing the invitation', async () => {
+    exchangePendingOAuthCompletion.mockResolvedValue({
+      error: 'invitation_required', redirect: '/dashboard',
+      adoption_required: true, suggested_display_name: 'OIDC Nick'
+    })
+    completeOIDCOAuthRegistration.mockResolvedValue({
+      auth_result: 'pending_session', step: 'create_account_required', redirect: '/dashboard',
+      risk_email_conversion: true, registration_verification_required: true,
+      adopt_display_name: true, adopt_avatar: false,
+      adoption_required: true, suggested_display_name: 'OIDC Nick',
+      compat_email: 'synthetic@example.com'
+    })
+    getPublicSettings.mockResolvedValue({
+      invitation_code_enabled: true, oidc_oauth_provider_name: 'ExampleID',
+      captcha_scene_policy: { provider: 'tencent', register: false, login: true, forgot_password: false },
+      tencent_captcha_app_id: 'fixture-app'
+    })
+    sendPendingOAuthVerifyCode.mockResolvedValue({ countdown: 60 })
+    apiClientPost.mockResolvedValue({ data: { access_token: 'converted-token' } })
+    const verifyAction = vi.fn().mockResolvedValue({ token: 'ticket', randstr: 'rand' })
+    const wrapper = mount(OidcCallbackView, { global: { stubs: {
+      AuthLayout: { template: '<div><slot /></div>' }, Icon: true, RouterLink: true, transition: false,
+      TurnstileWidget: { template: '<div />', methods: { verifyAction, reset: vi.fn() } }
+    } } })
+    await flushPromises()
+    await wrapper.find('input[type="text"]').setValue('invite-code')
+    await wrapper.findAll('button').find(button => button.text() === 'auth.oidc.completeRegistration')!.trigger('click')
+    await flushPromises()
+    expect(setToken).not.toHaveBeenCalled()
+    expect(exchangePendingOAuthCompletion).toHaveBeenCalledOnce()
+    const email = wrapper.get('[data-testid="oidc-create-account-email"]')
+    expect((email.element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('[data-testid="oidc-create-account-invitation-code"]').element as HTMLInputElement).value).toBe('invite-code')
+    await email.setValue('real@example.com')
+    await wrapper.get('[data-testid="oidc-create-account-password"]').setValue('secret-456')
+    await wrapper.get('[data-testid="oidc-create-account-send-code"]').trigger('click')
+    await flushPromises()
+    expect(sendPendingOAuthVerifyCode).toHaveBeenCalledWith(expect.objectContaining({
+      email: 'real@example.com', tencent_captcha_ticket: 'ticket'
+    }))
+    await wrapper.get('[data-testid="oidc-create-account-verify-code"]').setValue('123456')
+    await wrapper.get('[data-testid="oidc-create-account-submit"]').trigger('click')
+    await flushPromises()
+    expect(apiClientPost).toHaveBeenLastCalledWith('/auth/oauth/pending/create-account', expect.objectContaining({
+      email: 'real@example.com', password: 'secret-456', invitation_code: 'invite-code', verify_code: '123456'
+    }))
+    expect(apiClientPost.mock.calls.at(-1)?.[1]).not.toHaveProperty('tencent_captcha_ticket')
+    expect(apiClientPost.mock.calls.at(-1)?.[1]).not.toHaveProperty('adopt_display_name')
+    expect(apiClientPost.mock.calls.at(-1)?.[1]).not.toHaveProperty('adopt_avatar')
+    expect(verifyAction).toHaveBeenCalledOnce()
+    expect(setToken).toHaveBeenCalledWith('converted-token')
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('keeps converted real-email completion working with global captcha=%s', async (globalCaptcha) => {
+    exchangePendingOAuthCompletion.mockResolvedValue({
+      step: 'create_account_required', redirect: '/dashboard',
+      risk_email_conversion: true, registration_verification_required: true
+    })
+    getPublicSettings.mockResolvedValue(globalCaptcha ? {
+      captcha_scene_policy: { provider: 'tencent', register: true, login: true, forgot_password: false },
+      tencent_captcha_app_id: 'fixture-app'
+    } : {
+      captcha_scene_policy: { provider: 'turnstile', register: false, login: true, forgot_password: false },
+      turnstile_site_key: ''
+    })
+    sendPendingOAuthVerifyCode.mockResolvedValue({ countdown: 60 })
+    apiClientPost.mockResolvedValue({ data: { access_token: 'converted-token' } })
+    const verifyAction = vi.fn()
+      .mockResolvedValueOnce({ token: 'send-ticket', randstr: 'send-rand' })
+      .mockResolvedValueOnce({ token: 'create-ticket', randstr: 'create-rand' })
+    const wrapper = mount(OidcCallbackView, { global: { stubs: {
+      AuthLayout: { template: '<div><slot /></div>' }, Icon: true, RouterLink: true, transition: false,
+      TurnstileWidget: { template: '<div />', methods: { verifyAction, reset: vi.fn() } }
+    } } })
+    await flushPromises()
+    await wrapper.get('[data-testid="oidc-create-account-email"]').setValue('real@example.com')
+    await wrapper.get('[data-testid="oidc-create-account-password"]').setValue('secret-456')
+    await wrapper.get('[data-testid="oidc-create-account-send-code"]').trigger('click')
+    await flushPromises()
+    expect(sendPendingOAuthVerifyCode).toHaveBeenCalledWith(globalCaptcha ? {
+      email: 'real@example.com', tencent_captcha_ticket: 'send-ticket', tencent_captcha_randstr: 'send-rand'
+    } : { email: 'real@example.com' })
+    await wrapper.get('[data-testid="oidc-create-account-verify-code"]').setValue('123456')
+    await wrapper.get('[data-testid="oidc-create-account-submit"]').trigger('click')
+    await flushPromises()
+    expect(apiClientPost).toHaveBeenLastCalledWith('/auth/oauth/pending/create-account', expect.objectContaining({
+      email: 'real@example.com', password: 'secret-456', verify_code: '123456',
+      ...(globalCaptcha ? { tencent_captcha_ticket: 'create-ticket', tencent_captcha_randstr: 'create-rand' } : {})
+    }))
+    if (!globalCaptcha) expect(apiClientPost.mock.lastCall?.[1]).not.toHaveProperty('tencent_captcha_ticket')
+    expect(verifyAction).toHaveBeenCalledTimes(globalCaptcha ? 2 : 0)
+    expect(exchangePendingOAuthCompletion).toHaveBeenCalledOnce()
+    expect(setToken).toHaveBeenCalledWith('converted-token')
+    wrapper.unmount()
   })
 
   it('keeps the oauth flow active when complete-registration returns another pending step', async () => {

@@ -105,6 +105,15 @@ CREATE TABLE IF NOT EXISTS user_provider_default_grants (
 		},
 	}
 
+	if settings == nil {
+		settings = make(map[string]string)
+	}
+	if _, ok := settings["registration_overseas_verify_enabled"]; !ok {
+		settings["registration_overseas_verify_enabled"] = "false"
+	}
+	if _, ok := settings["registration_repeat_ip_verify_enabled"]; !ok {
+		settings["registration_repeat_ip_verify_enabled"] = "false"
+	}
 	settingRepo := &emailBindSettingRepoStub{values: settings}
 	settingSvc := service.NewSettingService(settingRepo, cfg)
 

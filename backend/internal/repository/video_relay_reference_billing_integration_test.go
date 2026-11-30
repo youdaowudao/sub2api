@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && !red_old
 
 package repository
 
@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -149,6 +150,9 @@ func TestVideoRelayReferencePriceAndCostSnapshotRealQueueLifecycle(t *testing.T)
 	freshDB := videoRelayIndependentDB(t)
 	freshRepo := NewVideoRelayRepository(freshDB)
 	h = newVideoRelayAuditRouter(t, freshDB, freshRepo)
+	scopedCtx := adminaccess.WithPrincipal(ctx, &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{GroupIDs: []int64{task.GroupID}, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"}, Permissions: []string{"video_tasks.read", "video_tasks.charge_check"}}}}})
+	chargeTransport := &chargeCheckIntegrationHTTP{ratio: `{"success":true,"data":{"quota_per_unit":1,"quota_display_type":"USD"}}`}
+	chargeRelay := service.NewVideoRelayService(freshRepo, newTrackingVideoRelayFixtureGateway(t, accounts, trackingVideoRelayFixtureOptions{upstream: chargeTransport}), nil)
 	for i, c := range cases {
 		h.sendAccepted(t, c.response)
 		current, err := freshRepo.Get(ctx, c.accepted.TaskID, task.UserID, task.APIKeyID)
@@ -179,6 +183,32 @@ func TestVideoRelayReferencePriceAndCostSnapshotRealQueueLifecycle(t *testing.T)
 			require.Contains(t, service.VideoRelayTaskFailureMessage(current), "冻结金额已退回")
 			assertVideoRelayFunds(t, freshDB, *current, 5, 0, 0)
 		}
+		// Verify the actual sent order, not a local validation rejection or another route.
+		scopedRow, err := freshRepo.(*videoRelayRepository).GetScopedVideoTask(scopedCtx, current.TaskID, false)
+		require.NoError(t, err)
+		require.Equal(t, task.AccountID, scopedRow.AccountID)
+		require.Equal(t, task.GroupID, scopedRow.GroupID)
+		require.Equal(t, task.UpstreamModel, scopedRow.UpstreamModel)
+		require.Equal(t, c.result, scopedRow.BillingState)
+		require.NotNil(t, scopedRow.SentAt)
+		if c.result == service.VideoRelayRefunded {
+			require.Equal(t, c.actual, scopedRow.RefundedAmount)
+			require.Contains(t, scopedRow.FailureMessage, "内容审核未通过")
+		} else {
+			require.Equal(t, c.actual, scopedRow.ChargedAmount)
+		}
+		require.NotEmpty(t, current.UpstreamTaskID)
+		chargeTransport.log = fmt.Sprintf(`{"success":true,"data":[{"type":2,"quota":%d,"model_name":%q,"other":{"task_id":%q,"request_path":"/v1/videos"}}]}`, i+1, current.UpstreamModel, current.UpstreamTaskID)
+		beforeCheck := chargeCheckBusinessJSON(t, current.TaskID)
+		checked, err := chargeRelay.CheckUpstreamCharge(scopedCtx, current.TaskID)
+		require.NoError(t, err)
+		require.Equal(t, "confirmed", checked.Outcome)
+		require.False(t, checked.Risk)
+		require.Equal(t, fmt.Sprint(i+1), checked.UpstreamChargeCheck.Quota)
+		scopedRow, err = freshRepo.(*videoRelayRepository).GetScopedVideoTask(scopedCtx, current.TaskID, false)
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprint(i+1), scopedRow.UpstreamChargeCheck.Quota)
+		require.JSONEq(t, beforeCheck, chargeCheckBusinessJSON(t, current.TaskID))
 	}
 	require.EqualValues(t, 3, posts.Load())
 	denied = videoRelayAuditRequest(h, key.Key, http.MethodPost, "/v1/videos", ref)
