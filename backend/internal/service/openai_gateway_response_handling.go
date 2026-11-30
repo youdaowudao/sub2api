@@ -600,16 +600,21 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 						return
 					}
 				}
+				nativeHTTP2Error := !cyberHit && eventType == "error" && account != nil && account.IsOpenAIApiKey() &&
+					isOpenAINativeHTTP2StreamErrorFrame(dataBytes, pendingSSEEventType, failedMessage)
 				if !recoveryStarted && !cyberHit {
 					shouldFailover := false
 					if eventType == "error" {
-						shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
+						shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage) || nativeHTTP2Error
 					} else {
 						shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
 					}
 					if shouldFailover {
 						sawFailedEvent = true
 						streamEarlyErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, upstreamRequestID, dataBytes, failedMessage, mappedModel, resp.Header)
+						if nativeHTTP2Error {
+							markOpenAINativeHTTP2StreamError(c, account.ID, "failover", openAIHTTP2ErrorBeforeOutputReason)
+						}
 						return
 					}
 				}
@@ -622,11 +627,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 						s.handleOpenAIStreamTerminalAccountSideEffects(c, account, dataBytes, failedMessage, resp.Header, mappedModel)
 						bareErrorAccountSideEffectsPending = false
 					}
-					if eventType == "response.failed" {
+					if eventType == "response.failed" || (nativeHTTP2Error && recoveryStarted) {
 						// Once semantic output is committed, failover replay is unsafe. Keep
 						// the terminal event on the existing stream, but retain the upstream
 						// request ID and payload for operations diagnostics.
 						s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "stream_failed", dataBytes, failedMessage)
+						if nativeHTTP2Error {
+							markOpenAINativeHTTP2StreamError(c, account.ID, "stream_failed", openAIHTTP2ErrorAfterOutputReason)
+						}
 					}
 				}
 				if !legacyStarted {
