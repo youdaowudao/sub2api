@@ -73,7 +73,7 @@ type pluginAssetRedactingWriter struct {
 }
 
 func (w pluginAssetRedactingWriter) Write(input []byte) (int, error) {
-	redacted := []byte(logredact.RedactPluginAssetPaths(string(input)))
+	redacted := []byte(logredact.RedactLocalImageQuery(logredact.RedactPluginAssetPaths(string(input))))
 	n, err := w.writer.Write(redacted)
 	if n != len(redacted) {
 		if err == nil {

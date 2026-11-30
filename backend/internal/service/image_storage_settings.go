@@ -65,10 +65,12 @@ type ImageStorageSettingService struct {
 	// 保证升级前已用配置文件开启该功能的部署不被打断。
 	fallback config.ImageStorageConfig
 
-	mu       sync.Mutex
-	resolved bool
-	uploader *ImageResultUploader
-	enabled  bool
+	mu               sync.Mutex
+	resolved         bool
+	uploader         *ImageResultUploader
+	enabled          bool
+	localStore       *LocalImageStore
+	localUnavailable bool
 
 	// Video has an independent resolver: hot financial and download paths only
 	// read an immutable snapshot. Loading outside the publication lock must not
@@ -116,6 +118,10 @@ func (s *ImageStorageSettingService) resolve() (*ImageResultUploader, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.resolveLocked()
+}
+
+func (s *ImageStorageSettingService) resolveLocked() (*ImageResultUploader, bool) {
 	if s.resolved {
 		return s.uploader, s.enabled
 	}
@@ -123,6 +129,30 @@ func (s *ImageStorageSettingService) resolve() (*ImageResultUploader, bool) {
 	ctx := context.Background()
 	s.resolved = true
 	s.uploader, s.enabled = nil, false
+	s.localUnavailable = false
+	if s.fallback.LocalDir != "" {
+		settings, err := s.loadStrict(ctx)
+		if err != nil {
+			s.localUnavailable = true
+			logger.L().Warn("image_storage.local_settings_unavailable")
+			return nil, false
+		}
+		enabled, maxDownload := s.fallback.Enabled, s.fallback.MaxDownloadByte
+		if settings != nil {
+			enabled, maxDownload = settings.Enabled, settings.MaxDownloadBytes
+		}
+		if !enabled {
+			return nil, false
+		}
+		if s.localStore == nil {
+			s.localUnavailable = true
+			return nil, false
+		}
+		s.uploader = NewImageResultUploader(nil, "", maxDownload, nil)
+		s.uploader.localStore = s.localStore
+		s.enabled = true
+		return s.uploader, true
+	}
 
 	cfg, err := s.effectiveConfig(ctx)
 	if err != nil {
@@ -152,6 +182,31 @@ func (s *ImageStorageSettingService) resolve() (*ImageResultUploader, bool) {
 	return s.uploader, true
 }
 
+// ResolveSubmission retrieves the cached binding and local availability reason
+// under the same lock, without a second configuration read.
+func (s *ImageStorageSettingService) ResolveSubmission() (ImageTaskBinding, error) {
+	if s == nil {
+		return ImageTaskBinding{}, ErrImageTasksDisabled
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	uploader, enabled := s.resolveLocked()
+	if s.localUnavailable {
+		return ImageTaskBinding{}, ErrImageTaskUnavailable
+	}
+	if !enabled {
+		return ImageTaskBinding{}, ErrImageTasksDisabled
+	}
+	return ImageTaskBinding{uploader: uploader}, nil
+}
+
+// StopLocalStorage waits for the local cleanup loop to stop (used by tests).
+func (s *ImageStorageSettingService) StopLocalStorage() {
+	if s != nil && s.localStore != nil {
+		s.localStore.Stop()
+	}
+}
+
 // Invalidate 丢弃缓存，使下一次请求按最新设置重新解析。
 func (s *ImageStorageSettingService) Invalidate() {
 	if s == nil {
@@ -162,6 +217,7 @@ func (s *ImageStorageSettingService) Invalidate() {
 	s.resolved = false
 	s.uploader = nil
 	s.enabled = false
+	s.localUnavailable = false
 	s.mu.Unlock()
 }
 
