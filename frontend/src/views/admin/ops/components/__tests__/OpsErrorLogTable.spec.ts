@@ -78,16 +78,27 @@ describe('OpsErrorLogTable user/api-key/account columns', () => {
 })
 
 describe('OpsErrorLogTable column order', () => {
+  it('sorts account names on the loaded page without emitting a server sort', async () => {
+    const wrapper = mountTable({ account_id: 1, account_name: 'Alpha' })
+    const original = wrapper.props('rows')[0]
+    await wrapper.setProps({ rows: [original, { ...original, id: 2, account_id: 2, account_name: 'Zulu' }], total: 50 })
+    const button = wrapper.get('button[aria-label="admin.ops.errorLog.account (admin.sort.currentPage)"]')
+    await button.trigger('click')
+    expect(wrapper.findAll('tbody tr')[0].text()).toContain('Zulu')
+    await button.trigger('click')
+    expect(wrapper.findAll('tbody tr')[0].text()).toContain('Alpha')
+    expect(wrapper.emitted('sort')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('puts time and response content first for ops without changing time sorting', async () => {
     const wrapper = mountTable({})
     await wrapper.setProps({ summaryFirst: true })
 
     const headers = wrapper.findAll('thead th')
-    expect(headers.slice(0, 3).map((header) => header.text())).toEqual([
-      'admin.ops.errorLog.time',
-      'admin.ops.errorLog.message',
-      'admin.ops.errorLog.user',
-    ])
+    expect(headers.slice(0, 3).map(header => header.attributes('data-col-key'))).toEqual(['created_at', 'message', 'user'])
+    expect(headers[1].get('button').attributes('aria-label')).toBe('admin.ops.errorLog.message (admin.sort.currentPage)')
+    expect(headers[2].get('button').attributes('aria-label')).toBe('admin.ops.errorLog.user (admin.sort.currentPage)')
     expect(wrapper.findAll('tbody td')[1].text()).toBe('boom')
 
     await headers[0].trigger('click')
@@ -99,11 +110,7 @@ describe('OpsErrorLogTable column order', () => {
     const wrapper = mountTable({})
     await wrapper.setProps({ visibleColumnKeys: ['created_at', 'user', 'message'] })
 
-    expect(wrapper.findAll('thead th').map((header) => header.text())).toEqual([
-      'admin.ops.errorLog.user',
-      'admin.ops.errorLog.message',
-      'admin.ops.errorLog.time',
-    ])
+    expect(wrapper.findAll('thead th').map(header => header.attributes('data-col-key'))).toEqual(['user', 'message', 'created_at'])
     wrapper.unmount()
   })
 })

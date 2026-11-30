@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import type { AdminGroup } from '@/types'
 import GroupsView from '../GroupsView.vue'
+import GroupCapacityBadge from '@/components/common/GroupCapacityBadge.vue'
 
 const {
   getCacheHitRate,
@@ -165,6 +166,7 @@ const DataTableStub = {
     <div>
       <div data-test="columns">{{ columns.map((col) => col.key).join(',') }}</div>
       <div data-test="rows">{{ data.map((row) => row.name).join(',') }}</div>
+      <div v-for="column in columns" :key="column.key"><slot :name="'header-'+column.key" :column="column" /></div>
       <div v-if="data.length" data-test="usage-cell">
         <slot name="cell-usage" :row="data[0]" />
       </div>
@@ -269,6 +271,45 @@ describe('admin GroupsView column settings', () => {
     getLiveCapability.mockResolvedValue({ supported: false })
     listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
     isCurrentStep.mockReturnValue(false)
+  })
+
+  it('sorts current page usage and real capacity without another request', async () => {
+    listGroups.mockResolvedValue({ items: [createGroup({ id: 1, name: 'A' }), createGroup({ id: 2, name: 'B' })], total: 12, page: 1, page_size: 2, pages: 6 })
+    getUsageSummary.mockResolvedValue([{ group_id: 1, today_cost: 2, yesterday_cost: 9, total_cost: 20 }, { group_id: 2, today_cost: 10, yesterday_cost: 1, total_cost: 11 }])
+    getCapacitySummary.mockResolvedValue([{ group_id: 1, concurrency_used: 2, concurrency_max: 20 }, { group_id: 2, concurrency_used: 3, concurrency_max: 10 }])
+    getCacheHitRate.mockResolvedValueOnce({ items: [{ id: 1, cache_hit_rate: 80 }, { id: 2, cache_hit_rate: 50 }] })
+    const wrapper = await mountView()
+    try {
+      const before = [listGroups, getUsageSummary, getCapacitySummary, getCacheHitRate].map(call => call.mock.calls.length)
+      expect(wrapper.get('[data-test="rows"]').text()).toBe('A,B')
+      await wrapper.get('select[aria-label="Usage"]').setValue('today_cost')
+      expect(wrapper.get('[data-test="rows"]').text()).toBe('B,A')
+      await wrapper.get('select[aria-label="Usage"]').setValue('yesterday_cost')
+      expect(wrapper.get('[data-test="rows"]').text()).toBe('A,B')
+      await wrapper.get('select[aria-label="Capacity"]').setValue('concurrencyUsed')
+      expect(wrapper.get('[data-test="rows"]').text()).toBe('B,A')
+      await wrapper.get('button[aria-label="admin.groups.columns.cacheHitRate (admin.sort.currentPage)"]').trigger('click')
+      expect(wrapper.get('[data-test="rows"]').text()).toBe('A,B')
+      expect(wrapper.text()).toContain('admin.sort.currentPage')
+      expect([listGroups, getUsageSummary, getCapacitySummary, getCacheHitRate].map(call => call.mock.calls.length)).toEqual(before)
+    } finally { wrapper.unmount() }
+  })
+
+  it('restores scoped numerator / existing capacity with yellow, zero and unavailable states', async () => {
+    const wrapper = mount(GroupCapacityBadge, { props: { concurrencyUsed: 3, concurrencyMax: 20, sessionsUsed: 0, sessionsMax: 0, rpmUsed: 0, rpmMax: 0 } })
+    try {
+      const badge = () => wrapper.get('[data-testid="group-running-count"]')
+      expect(badge().text().replace(/\s/g, '')).toBe('3/20')
+      expect(badge().find('.bg-yellow-100').exists()).toBe(true)
+      await badge().trigger('click')
+      expect(wrapper.emitted('running')).toHaveLength(1)
+      await wrapper.setProps({ concurrencyUsed: 0 })
+      expect(badge().text().replace(/\s/g, '')).toBe('0/20')
+      expect(badge().find('.bg-yellow-100').exists()).toBe(false)
+      await wrapper.setProps({ concurrencyUsed: null })
+      expect(badge().text().replace(/\s/g, '')).toBe('—/20')
+      expect(badge().attributes('disabled')).toBeDefined()
+    } finally { wrapper.unmount() }
   })
 
   it('initially requests public groups with display order before pagination', async () => {

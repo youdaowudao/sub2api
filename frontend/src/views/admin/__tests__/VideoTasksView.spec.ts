@@ -64,6 +64,21 @@ describe('VideoTasksView', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it('sorts existing video costs in each direction without changing the page request', async () => {
+    const second = { ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', hold_amount: 8 }
+    list.mockResolvedValue(page([refund, second], 100))
+    const view = render()
+    await flushPromises()
+    const header = view.get('th[data-col-key="hold_amount"] button')
+    await header.trigger('click')
+    expect(view.findAll('tbody tr').map(row => row.attributes('data-row-id'))).toEqual([second.task_id, refund.task_id])
+    await header.trigger('click')
+    expect(view.findAll('tbody tr').map(row => row.attributes('data-row-id'))).toEqual([refund.task_id, second.task_id])
+    expect(view.text()).toContain('admin.sort.currentPage')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+  })
+
   it.each([
     { desktop: true, simple: false }, { desktop: false, simple: false },
     { desktop: true, simple: true }, { desktop: false, simple: true }
@@ -147,6 +162,11 @@ describe('VideoTasksView', () => {
     expect(rows[5].text()).toContain('admin.videoTasks.storage.reasons.cleanup_failed')
     expect(rows[6].text()).toContain('admin.videoTasks.storage.reasons.target_changed')
     expect(rows[8].text()).toContain('admin.videoTasks.storage.versioned')
+    const storageHeader = view.get('th[data-col-key="storage_state"] button')
+    await storageHeader.trigger('click')
+    expect(view.findAll('[data-testid="video-storage-state"]').map(node => node.text())).toEqual(
+      ['stored', 'retry', 'pending', 'legacy', 'failed', 'expiredCleanupPending', 'expiredCleanupFailed', 'deleted', 'cleanupPending'].map(state => 'admin.videoTasks.storage.states.' + state)
+    )
     expect(list).toHaveBeenCalledTimes(1)
     expect(checkUpstreamCharge).not.toHaveBeenCalled()
   })

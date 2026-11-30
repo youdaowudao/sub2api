@@ -1,8 +1,6 @@
 <template>
   <div class="flex flex-col gap-1">
-    <button type="button" data-testid="group-running-count" class="self-start rounded-md bg-primary-50 px-1.5 py-0.5 text-xs font-medium text-primary-700 hover:underline dark:bg-primary-900/30 dark:text-primary-300"  :disabled="concurrencyUsed == null" @click="emit('running')">
-      {{ t('admin.running.current') }} {{ concurrencyUsed ?? '—' }}
-    </button>
+    <RunningCapacityBadge data-testid="group-running-count" :count="concurrencyUsed" :max="concurrencyMax" @open="emit('running')" />
 
     <!-- 会话数 -->
     <div v-if="sessionsMax > 0" class="flex items-center gap-1">
@@ -41,8 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n'
-const { t } = useI18n()
+import RunningCapacityBadge from '@/components/admin/RunningCapacityBadge.vue'
 const emit = defineEmits<{ running: [] }>()
 interface Props {
   concurrencyUsed: number | null

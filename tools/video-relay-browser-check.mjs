@@ -407,12 +407,12 @@ try {
   // the new group → account → running-detail → usage path, not video behavior.
   runningFixtureEnabled=true
   await navigate('/admin/groups','[data-testid="group-running-count"]')
-  await until(()=>rowText('[data-testid="group-running-count"]','1'),'group must show actual scoped count')
-  assert(!(await rowText('[data-testid="group-running-count"]','/8')),'group must not show shared physical capacity')
+  await until(()=>evaluate(`document.querySelector('[data-testid="group-running-count"]')?.textContent.replace(/\\s/g,'') === '1/8'`),'group must show actual scoped count / existing shared capacity')
+  assert(await evaluate(`document.querySelector('[data-testid="group-running-count"] .bg-yellow-100') !== null`),'active group capacity must be yellow')
   await click('[data-testid="group-view-accounts"]')
   await until(()=>evaluate('location.pathname==="/admin/accounts"&&new URLSearchParams(location.search).get("group_id")==="11"'),'group account link lost scope')
   await until(()=>rowText('[data-testid="account-group-running-count"]','1'),'account group total missing')
-  await until(()=>rowText('[data-testid="account-running-count"]','1'),'account scoped count missing')
+  await until(()=>evaluate(`document.querySelector('[data-testid="account-running-count"]')?.textContent.replace(/\\s/g,'') === '1/8'`),'account scoped count / capacity missing')
   await click('[data-testid="account-running-count"]')
   await until(()=>rowText('[data-testid="running-requests-panel"]','actual-running-model'),'actual model not rendered')
   assert(!(await rowText('[data-testid="running-requests-panel"]','Other fixture user')),'other group leaked into account detail')

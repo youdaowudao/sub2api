@@ -27,7 +27,7 @@ beforeEach(()=>{
 })
 enableAutoUnmount(afterEach)
 async function view(){
-  const w=mount(CheckinView,{global:{stubs:{AppLayout:{template:'<div><slot/></div>'},Line:true,DataTable:{props:['columns','data'],emits:['sort'],template:'<div data-testid="table"><div v-for="row in data" :key="row.id||row.user_id||row.ip"><slot name="cell-actions" :row="row"/><slot name="cell-ip" :value="row.ip"/></div></div>'},Pagination:true,RouterLink:true,LoadingSpinner:true}}})
+  const w=mount(CheckinView,{global:{stubs:{AppLayout:{template:'<div><slot/></div>'},Line:true,DataTable:{props:['columns','data'],emits:['sort'],template:'<div data-testid="table"><div v-for="column in columns" :key="column.key"><slot :name="\'header-\'+column.key" /></div><div v-for="row in data" :key="row.id||row.user_id||row.ip"><slot name="cell-actions" :row="row"/><slot name="cell-ip" :value="row.ip"/></div></div>'},Pagination:true,RouterLink:true,LoadingSpinner:true}}})
   await flushPromises();return w
 }
 async function settingsView(){
@@ -231,6 +231,19 @@ describe('check-in management',()=>{
     await w.get('[data-testid=checkin-tab-users]').trigger('click');await flushPromises()
     expect((w.get('form input').element as HTMLInputElement).value).toBe('someone@example.com')
     expect(users).toHaveBeenCalledTimes(2)
+  })
+  it('sorts record and IP statistics on the loaded page without further reads', async()=>{
+    records.mockResolvedValue({...empty,items:[{id:1,amount:.2},{id:2,amount:1.5}],total:30,pages:2})
+    ips.mockResolvedValue({...empty,items:[{ip:'1.1.1.1',users:2},{ip:'2.2.2.2',users:8}],total:30,pages:2})
+    const w=await view()
+    await w.get('[data-testid=checkin-tab-records]').trigger('click');await flushPromises()
+    await w.get('button[aria-label="admin.checkin.amount (admin.sort.currentPage)"]').trigger('click')
+    expect(w.getComponent(DataTable).props('data').map((row:any)=>row.id)).toEqual([2,1])
+    expect(records).toHaveBeenCalledTimes(1)
+    await w.get('[data-testid=checkin-tab-ips]').trigger('click');await flushPromises()
+    await w.get('button[aria-label="admin.checkin.usersCount (admin.sort.currentPage)"]').trigger('click')
+    expect(w.getComponent(DataTable).props('data').map((row:any)=>row.ip)).toEqual(['2.2.2.2','1.1.1.1'])
+    expect(ips).toHaveBeenCalledTimes(1)
   })
   it('sends sort and pagination parameters and opens filtered record tabs',async()=>{
     const row={user_id:101,email:'a@example.test',total_amount:.23}

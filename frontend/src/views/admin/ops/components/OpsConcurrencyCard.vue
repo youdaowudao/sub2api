@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import RunningCapacityBadge from '@/components/admin/RunningCapacityBadge.vue'
+import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
+import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
 import RunningRequestsDialog from '@/components/admin/usage/RunningRequestsDialog.vue'
 import type { RunningFilter } from '@/api/admin/runningRequests'
 import { useI18n } from 'vue-i18n'
@@ -32,8 +35,11 @@ const realtimeEnabled = computed(() => {
   return (concurrency.value?.enabled ?? true) && (availability.value?.enabled ?? true)
 })
 
+function reportedNumber(n: unknown): number | null {
+  return typeof n === 'number' && Number.isFinite(n) ? n : null
+}
 function safeNumber(n: unknown): number {
-  return typeof n === 'number' && Number.isFinite(n) ? n : 0
+  return reportedNumber(n) ?? 0
 }
 
 // 计算显示维度
@@ -53,6 +59,7 @@ const displayDimension = computed<'platform' | 'group' | 'account' | 'user'>(() 
 // 平台/分组汇总行数据
 interface SummaryRow {
   runningCount: number | null
+  reportedCapacity: number | null
   observationOnly: boolean
   key: string
   name: string
@@ -74,6 +81,7 @@ interface SummaryRow {
 // 账号详细行数据
 interface AccountRow {
   runningCount: number | null
+  reportedCapacity: number | null
   observationOnly: boolean
   key: string
   name: string
@@ -97,6 +105,7 @@ interface AccountRow {
 // 用户行数据
 interface UserRow {
   runningCount: number | null
+  reportedCapacity: number | null
   observationOnly: boolean
   key: string
   user_id: number
@@ -127,6 +136,7 @@ const platformRows = computed((): SummaryRow[] => {
     return {
       key: platform,
       runningCount: conc.running_count ?? null,
+      reportedCapacity: reportedNumber(conc.max_capacity),
       observationOnly: !!conc.observation_only,
       name: platform.toUpperCase(),
       total_accounts: totalAccounts,
@@ -163,6 +173,7 @@ const groupRows = computed((): SummaryRow[] => {
       return {
         key: gid,
         runningCount: conc.current_in_use ?? null,
+        reportedCapacity: reportedNumber(conc.max_capacity),
         observationOnly: !availStats[gid],
         name: String(conc.group_name || avail.group_name || `Group ${gid}`),
         platform: String(conc.platform || avail.platform || ''),
@@ -198,6 +209,7 @@ const accountRows = computed((): AccountRow[] => {
       return {
         key: aid,
         runningCount: conc.running_count ?? null,
+        reportedCapacity: reportedNumber(conc.max_capacity),
         observationOnly: !!conc.observation_only,
         name: String(conc.account_name || avail.account_name || `Account ${aid}`),
         platform: String(conc.platform || avail.platform || ''),
@@ -236,6 +248,7 @@ const userRows = computed((): UserRow[] => {
       return {
         key: uid,
         runningCount: u.running_count ?? null,
+        reportedCapacity: reportedNumber(u.max_capacity),
         observationOnly: !!u.observation_only,
         user_id: safeNumber(u.user_id),
         user_email: u.user_email || `User ${uid}`,
@@ -250,11 +263,31 @@ const userRows = computed((): UserRow[] => {
 })
 
 // 根据维度选择数据
+const localSort = useAdminLocalSort()
+const sortOptions = computed(() => {
+  const options = [{ key: 'running', label: t('admin.sort.running') }, { key: 'name', label: t('admin.sort.name') }]
+  if (displayDimension.value === 'platform' || displayDimension.value === 'group') {
+    options.push({ key: 'available', label: t('admin.ops.accountAvailability.available') })
+    options.push({ key: 'capacity', label: t('admin.sort.capacity') })
+  } else if (displayDimension.value === 'account' || displayDimension.value === 'user' && !scoped.value) {
+    options.push({ key: 'capacity', label: t('admin.sort.capacity') })
+  }
+  if (!scoped.value && displayDimension.value !== 'group') options.push({ key: 'load', label: t('admin.sort.load') }, { key: 'queue', label: t('admin.sort.queue') })
+  return options
+})
 const displayRows = computed(() => {
-  if (displayDimension.value === 'user') return userRows.value
-  if (displayDimension.value === 'account') return accountRows.value
-  if (displayDimension.value === 'group') return groupRows.value
-  return platformRows.value
+  const rows: (UserRow | AccountRow | SummaryRow)[] = displayDimension.value === 'user' ? userRows.value : displayDimension.value === 'account' ? accountRows.value : displayDimension.value === 'group' ? groupRows.value : platformRows.value
+  return localSort.rows(rows, (row, key) => {
+    switch (key) {
+      case 'running': return row.runningCount
+      case 'name': return 'name' in row ? row.name : row.username || row.user_email
+      case 'capacity': return row.observationOnly ? null : row.reportedCapacity
+      case 'available': return 'available_accounts' in row && !row.observationOnly ? row.available_accounts : null
+      case 'load': return row.observationOnly ? null : 'concurrency_percentage' in row ? row.concurrency_percentage : row.load_percentage
+      case 'queue': return row.observationOnly ? null : row.waiting_in_queue
+      default: return null
+    }
+  })
 })
 
 const displayTitle = computed(() => {
@@ -267,6 +300,7 @@ const displayTitle = computed(() => {
 const runningDialog = ref(false)
 const runningFilter = ref<RunningFilter>({})
 const scoped = computed(() => !!props.groupIdFilter || !!props.platformFilter)
+watch(sortOptions, options => { if (localSort.key.value && !options.some(option => option.key === localSort.key.value)) localSort.clear() })
 const sampledAt = ref('')
 const runningAvailable = computed(() => (showByUser.value ? userConcurrency.value?.running_available : concurrency.value?.running_available) === true)
 let sequence = 0
@@ -408,6 +442,7 @@ function formatDuration(seconds: number): string {
         <span class="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
           {{ displayTitle }}
         </span>
+        <AdminSortHeader :label="t('admin.sort.pickMetric')" sort-key="running" :active-key="localSort.key.value" :order="localSort.order.value" :options="sortOptions" @sort="localSort.select" />
         <span class="text-[10px] text-gray-500 dark:text-gray-400">
           {{ t('admin.ops.concurrency.totalRows', { count: displayRows.length }) }} · {{ sampledAt }}
         </span>
@@ -432,7 +467,7 @@ function formatDuration(seconds: number): string {
               </span>
             </div>
             <div class="flex shrink-0 items-center gap-2 text-[10px]">
-              <button type="button" class="font-medium text-primary-600 hover:underline" :disabled="row.runningCount == null" @click="openRunning(row.key)">{{ t('admin.running.current') }} {{ row.runningCount ?? '—' }}</button>
+              <RunningCapacityBadge :count="row.runningCount" @open="openRunning(row.key)" />
               <span v-if="!scoped && !row.observationOnly" class="font-mono font-bold text-gray-900 dark:text-white"> {{ row.current_in_use }}/{{ row.max_capacity }} </span>
               <span v-if="!scoped && !row.observationOnly" :class="['font-bold', getLoadTextClass(row.load_percentage)]"> {{ Math.round(row.load_percentage) }}% </span>
             </div>
@@ -466,7 +501,7 @@ function formatDuration(seconds: number): string {
               </span>
             </div>
             <div class="flex shrink-0 items-center gap-2 text-[10px]">
-              <button type="button" class="font-medium text-primary-600 hover:underline" :disabled="row.runningCount == null" @click="openRunning(row.key)">{{ t('admin.running.current') }} {{ row.runningCount ?? '—' }}</button>
+              <RunningCapacityBadge :count="row.runningCount" :max="displayDimension === 'group' && !row.observationOnly ? row.reportedCapacity ?? undefined : undefined" @open="openRunning(row.key)" />
               <span v-if="displayDimension === 'platform' && !row.observationOnly" class="font-mono font-bold text-gray-900 dark:text-white"> {{ row.used_concurrency }}/{{ row.total_concurrency }} </span>
               <span v-if="displayDimension === 'platform' && !row.observationOnly" :class="['font-bold', getLoadTextClass(row.concurrency_percentage)]"> {{ row.concurrency_percentage }}% </span>
             </div>
@@ -542,7 +577,7 @@ function formatDuration(seconds: number): string {
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <!-- 并发使用 -->
-              <button type="button" class="font-medium text-primary-600 hover:underline" :disabled="row.runningCount == null" @click="openRunning(row.key)">{{ t('admin.running.current') }} {{ row.runningCount ?? '—' }}</button>
+              <RunningCapacityBadge :count="row.runningCount" :max="!row.observationOnly ? row.reportedCapacity ?? undefined : undefined" @open="openRunning(row.key)" />
               <!-- 状态徽章 -->
               <span
                 v-if="!row.observationOnly && row.is_available"

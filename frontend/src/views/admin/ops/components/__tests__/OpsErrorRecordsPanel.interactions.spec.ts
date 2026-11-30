@@ -32,7 +32,7 @@ const mountPanel = () => {
 } } })
 }
 const table = (wrapper: ReturnType<typeof mountPanel>, index = 0) => wrapper.findAllComponents(OpsErrorLogTable)[index]
-const header = (wrapper: ReturnType<typeof mountPanel>, key: string, index = 0) => table(wrapper, index).findAll('thead th').find(th => th.text() === `admin.ops.errorLog.${key === 'created_at' ? 'time' : key}`)!
+const header = (wrapper: ReturnType<typeof mountPanel>, key: string, index = 0) => table(wrapper, index).get(`thead th[data-col-key="${key}"]`)
 async function column(wrapper: ReturnType<typeof mountPanel>, key: string, show: boolean) {
   await wrapper.findAll('label').find(label => label.text() === `admin.ops.errorLog.${key}`)!.get('input').setValue(show)
   await flushPromises()

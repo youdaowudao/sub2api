@@ -40,7 +40,13 @@
             <label class="text-sm">{{t('admin.checkin.tier')}}<select v-model="usersFilter.tier" class="input mt-1"><option value="">{{t('admin.checkin.all')}}</option><option v-for="tier in tiers" :key="tier" :value="tier">{{tierText(tier)}}</option></select></label>
             <button class="btn btn-secondary" type="submit">{{t('admin.checkin.filter')}}</button>
           </form>
-          <DataTable admin-layout-key="checkin-users" v-if="!errors.users" :columns="usersColumns" :data="userRows" :loading="pending.users" row-key="user_id" server-side-sort :default-sort-key="usersFilter.sort" :default-sort-order="usersFilter.order" @sort="sortUsers">
+          <DataTable admin-layout-key="checkin-users" v-if="!errors.users" :columns="usersColumns" :data="sortedUsers" :loading="pending.users" row-key="user_id" server-side-sort :default-sort-key="usersFilter.sort" :default-sort-order="usersFilter.order" @sort="sortUsers">
+            <template #mobile-sort>
+            <AdminSortHeader :label="t('admin.sort.pickMetric')" sort-key="" :active-key="usersLocalSort.key.value" :order="usersLocalSort.order.value" :options="usersColumns.filter(column => !column.sortable && column.key !== 'actions')" page-only @sort="usersLocalSort.select" />
+          </template>
+            <template v-for="column in usersColumns.filter(column => !column.sortable && column.key !== 'actions')" :key="column.key" #[`header-${column.key}`]>
+              <AdminSortHeader :label="column.label" :sort-key="column.key" :active-key="usersLocalSort.key.value" :order="usersLocalSort.order.value" page-only @sort="usersLocalSort.select" />
+            </template>
             <template #cell-tier="{value}">{{tierText(value)}}</template>
             <template #cell-total_amount="{value}">{{money(value)}}</template>
             <template #cell-r="{value}">{{money(value)}}</template>
@@ -62,7 +68,13 @@
             <label class="text-sm">{{t('admin.checkin.verification')}}<select v-model="recordsFilter.verification" class="input mt-1"><option value="">{{t('admin.checkin.all')}}</option><option v-for="v in ['none','captcha','email']" :key="v" :value="v">{{t('admin.checkin.verifications.'+v)}}</option></select></label>
             <button class="btn btn-secondary" type="submit">{{t('admin.checkin.filter')}}</button>
           </form>
-          <DataTable admin-layout-key="checkin-records" v-if="!errors.records" :columns="recordsColumns" :data="recordRows" :loading="pending.records" row-key="id">
+          <DataTable admin-layout-key="checkin-records" v-if="!errors.records" :columns="recordsColumns" :data="sortedRecords" :loading="pending.records" row-key="id">
+            <template #mobile-sort>
+            <AdminSortHeader :label="t('admin.sort.pickMetric')" sort-key="" :active-key="recordsLocalSort.key.value" :order="recordsLocalSort.order.value" :options="recordsColumns" page-only @sort="recordsLocalSort.select" />
+          </template>
+            <template v-for="column in recordsColumns.filter(column => column.key !== 'emails')" :key="column.key" #[`header-${column.key}`]>
+              <AdminSortHeader :label="column.label" :sort-key="column.key" :active-key="recordsLocalSort.key.value" :order="recordsLocalSort.order.value" page-only @sort="recordsLocalSort.select" />
+            </template>
             <template #cell-tier="{value}">{{tierText(value)}}</template>
             <template #cell-amount="{value}">{{money(value)}}</template>
             <template #cell-created_at="{value}">{{formatDateTime(value)}}</template>
@@ -79,7 +91,13 @@
             <label class="text-sm">{{t('admin.checkin.min_users')}}<input v-model.number="ipsFilter.min_users" type="number" min="1" step="1" class="input mt-1"/></label>
             <button class="btn btn-secondary" type="submit">{{t('admin.checkin.filter')}}</button>
           </form>
-          <DataTable admin-layout-key="checkin-ips" v-if="!errors.ips" :columns="ipsColumns" :data="ipRows" :loading="pending.ips" row-key="ip">
+          <DataTable admin-layout-key="checkin-ips" v-if="!errors.ips" :columns="ipsColumns" :data="sortedIPs" :loading="pending.ips" row-key="ip">
+            <template #mobile-sort>
+            <AdminSortHeader :label="t('admin.sort.pickMetric')" sort-key="" :active-key="ipsLocalSort.key.value" :order="ipsLocalSort.order.value" :options="ipsColumns.filter(column => column.key !== 'emails')" page-only @sort="ipsLocalSort.select" />
+          </template>
+            <template v-for="column in ipsColumns.filter(column => column.key !== 'emails')" :key="column.key" #[`header-${column.key}`]>
+              <AdminSortHeader :label="column.label" :sort-key="column.key" :active-key="ipsLocalSort.key.value" :order="ipsLocalSort.order.value" page-only @sort="ipsLocalSort.select" />
+            </template>
             <template #cell-ip="{value}"><button class="text-primary-600" @click="viewRecords('',value)">{{value}}</button></template>
             <template #cell-total_amount="{value}">{{money(value)}}</template>
             <template #cell-emails="{value}">{{(value||[]).join(', ')}}</template>
@@ -126,6 +144,8 @@ import { Line } from 'vue-chartjs'
 import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend, type ChartOptions } from 'chart.js'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
+import { useAdminLocalSort, type AdminSortValue } from '@/composables/useAdminLocalSort'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import type { Column } from '@/components/common/types'
@@ -169,6 +189,15 @@ const trendData=computed(()=>({labels:overview.value?.trend.map(p=>p.date)||[],d
   {label:t('admin.checkin.amount'),data:overview.value?.trend.map(p=>p.amount)||[],borderColor:'#f59e0b',yAxisID:'amount',tension:.2},
 ]}))
 const trendOptions:ChartOptions<'line'>={responsive:true,maintainAspectRatio:false,scales:{users:{type:'linear',position:'left',beginAtZero:true,ticks:{precision:0}},amount:{type:'linear',position:'right',beginAtZero:true,grid:{drawOnChartArea:false}}}}
+const usersLocalSort = useAdminLocalSort(), recordsLocalSort = useAdminLocalSort(), ipsLocalSort = useAdminLocalSort()
+function checkinSortValue<T extends object>(row: T, key: string): AdminSortValue {
+  const value = row[key as keyof T]
+  if (typeof value === 'string' && ['created_at','first_checkin','last_checkin','date','first_date','last_date'].includes(key)) return value ? Date.parse(value) : null
+  return typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean' ? value : null
+}
+const sortedUsers = computed(() => usersLocalSort.rows(userRows.value, checkinSortValue))
+const sortedRecords = computed(() => recordsLocalSort.rows(recordRows.value, checkinSortValue))
+const sortedIPs = computed(() => ipsLocalSort.rows(ipRows.value, checkinSortValue))
 const col=(key:string,sortable=false):Column=>({key,label:t('admin.checkin.'+key),sortable})
 const usersColumns=computed(()=>['user_id','email','username','status','r','tier','total_days','total_amount','first_checkin','last_checkin','last_ip','shared_ip_users','email_verifications','pending_email','actions'].map(k=>col(k,['total_days','total_amount','last_checkin','shared_ip_users'].includes(k))))
 const recordsColumns=computed(()=>['created_at','date','user_id','email','amount','tier','ip','verification'].map(k=>col(k)))
@@ -194,7 +223,7 @@ function setDays(value:number){if(days.value!==value){days.value=value;void load
 function filter(tab:ListTab){filters[tab].page=1;void load(tab)}
 function page(tab:ListTab,value:number){filters[tab].page=value;void load(tab)}
 function pageSize(tab:ListTab,value:number){filters[tab].page_size=value;filter(tab)}
-function sortUsers(key:string,order:'asc'|'desc'){usersFilter.sort=key;usersFilter.order=order;filter('users')}
+function sortUsers(key:string,order:'asc'|'desc'){usersLocalSort.clear();usersFilter.sort=key;usersFilter.order=order;filter('users')}
 function viewRecords(search:string,ip:string){
   recordsFilter.search=search;recordsFilter.ip=ip;recordsFilter.page=1
   // A row action must not silently combine unrelated filters from a previous search.

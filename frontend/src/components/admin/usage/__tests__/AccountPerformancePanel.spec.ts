@@ -49,6 +49,18 @@ describe('account performance', () => {
   expect(getCacheHitRate).toHaveBeenLastCalledWith(expect.objectContaining({end_time:'2026-11-27T09:03:00Z'}))
   w.unmount()
  })
+ it('sorts names and schedulable state on the loaded result without a request', async () => {
+  getCacheHitRate.mockClear()
+  const w=mount(AccountPerformanceTable,{props:{result:{...result,items:[{...row,id:1,name:'Alpha',schedulable:false},{...row,id:2,name:'Zulu',schedulable:true}]},loading:false,error:null}})
+  await w.get('th[data-column-key="account"] button').trigger('click')
+  expect(w.findAll('tbody tr')[0].text()).toContain('Zulu')
+  await w.get('th[data-column-key="account"] button').trigger('click')
+  expect(w.findAll('tbody tr')[0].text()).toContain('Alpha')
+  await w.get('th[data-column-key="schedulable"] button').trigger('click')
+  expect(w.findAll('tbody tr')[0].text()).toContain('Zulu')
+  expect(getCacheHitRate).not.toHaveBeenCalled()
+  w.unmount()
+ })
  it('keeps error-only accounts, sorts by errors and opens the exact upstream detail window', async () => {
   push.mockReset()
   const w=mount(AccountPerformanceTable,{props:{result,loading:false,error:null,filters:{user_id:42,group_id:7,model:'fixture'}}})

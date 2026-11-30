@@ -14,8 +14,10 @@ import forkEmailSignupFilter from './forkEmailSignupFilter'
 import checkin from './checkin'
 
 export default {
+  sort: { reset: "Restore original order", inputTokens: "Input tokens", outputTokens: "Output tokens", imageCount: "Image count", errorCount: "Error count", currentPage: "Sort current page", pickMetric: "Sort by", reverse: "Reverse sort", capacity: "Total capacity", running: "Current requests", name: "Name", queue: "Queued", load: "Load" },
   running: {
     title: "Running requests",
+    capacityHint: "Running requests / account concurrency capacity (shared capacity is not a dedicated group limit). Click for details.",
     current: "Current requests",
     users: "Active users",
     longest: "Longest running",

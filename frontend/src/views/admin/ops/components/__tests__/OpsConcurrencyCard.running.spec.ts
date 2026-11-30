@@ -14,6 +14,39 @@ beforeEach(() => {
 })
 
 describe('Ops existing refresh cadence and current-execution scope', () => {
+  it('sorts returned group counts in either direction without another refresh', async () => {
+    concurrency.mockResolvedValue({enabled:true,running_available:true,platform:{},account:{},group:{
+      1:{group_id:1,group_name:'A group',current_in_use:1,max_capacity:2},
+      2:{group_id:2,group_name:'B group',current_in_use:3,max_capacity:20}
+    }})
+    availability.mockResolvedValue({enabled:true,platform:{},account:{},group:{1:{group_name:'A group'},2:{group_name:'B group'}}})
+    const wrapper = mount(OpsConcurrencyCard, { props: { refreshToken: 0, platformFilter: 'openai' }, global: { stubs: { RunningRequestsDialog: true } } })
+    await flushPromises()
+    await wrapper.get('select[aria-label="admin.sort.pickMetric"]').setValue('running')
+    expect(wrapper.text().indexOf('B group')).toBeLessThan(wrapper.text().indexOf('A group'))
+    await wrapper.get('button[aria-label="admin.sort.reverse"]').trigger('click')
+    expect(wrapper.text().indexOf('A group')).toBeLessThan(wrapper.text().indexOf('B group'))
+    expect(concurrency).toHaveBeenCalledTimes(1)
+    expect(availability).toHaveBeenCalledTimes(1)
+  })
+  it('does not invent zero capacity when only availability data has a group', async () => {
+    concurrency.mockResolvedValue({enabled:true,running_available:true,platform:{},account:{},group:{
+      1:{group_id:1,group_name:'Known positive',current_in_use:1,max_capacity:2},
+      2:{group_id:2,group_name:'Known zero',current_in_use:0,max_capacity:0}
+    }})
+    availability.mockResolvedValue({enabled:true,platform:{},account:{},group:{1:{group_name:'Known positive'},2:{group_name:'Known zero'},3:{group_name:'Unknown capacity'}}})
+    const wrapper = mount(OpsConcurrencyCard, {props:{refreshToken:0,platformFilter:'openai'},global:{stubs:{RunningRequestsDialog:true}}})
+    await flushPromises()
+    expect(wrapper.get('button[aria-label="admin.running.current —"]').text().replace(/\s/g,'')).not.toContain('/0')
+    expect(wrapper.get('button[aria-label="admin.running.current 0"]').text().replace(/\s/g,'')).toBe('0/0')
+    await wrapper.get('select[aria-label="admin.sort.pickMetric"]').setValue('capacity')
+    await wrapper.get('button[aria-label="admin.sort.reverse"]').trigger('click')
+    const text = wrapper.text()
+    expect(text.indexOf('Known zero')).toBeLessThan(text.indexOf('Known positive'))
+    expect(text.indexOf('Known positive')).toBeLessThan(text.indexOf('Unknown capacity'))
+    expect(concurrency).toHaveBeenCalledTimes(1)
+    expect(availability).toHaveBeenCalledTimes(1)
+  })
   it('clears old scope and waits for the existing parent refresh instead of double querying', async () => {
     const wrapper = mount(OpsConcurrencyCard, { props: { refreshToken: 0 }, global: { stubs: { RunningRequestsDialog: true } } })
     await flushPromises()

@@ -79,16 +79,16 @@
         <AdminColumnTable :layout-key="adminLayoutKey" class="w-full text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
-              <th data-column-key="endpoint" class="pb-2 text-left">{{ t('usage.endpoint') }}</th>
-              <th data-column-key="requests" class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
-              <th data-column-key="tokens" class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
-              <th data-column-key="actual" class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
-              <th data-column-key="account-cost" v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
-              <th data-column-key="standard" class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
+              <th data-column-key="endpoint" class="pb-2 text-left"><AdminSortHeader v-if="adminLayoutKey" :label="t('usage.endpoint')" sort-key="endpoint" :active-key="tableSort.key.value" :order="tableSort.order.value" @sort="tableSort.select" /><template v-else>{{ t('usage.endpoint') }}</template></th>
+              <th data-column-key="requests" class="pb-2 text-right"><AdminSortHeader v-if="adminLayoutKey" :label="t('admin.dashboard.requests')" sort-key="requests" :active-key="tableSort.key.value" :order="tableSort.order.value" @sort="tableSort.select" /><template v-else>{{ t('admin.dashboard.requests') }}</template></th>
+              <th data-column-key="tokens" class="pb-2 text-right"><AdminSortHeader v-if="adminLayoutKey" :label="t('admin.dashboard.tokens')" sort-key="total_tokens" :active-key="tableSort.key.value" :order="tableSort.order.value" @sort="tableSort.select" /><template v-else>{{ t('admin.dashboard.tokens') }}</template></th>
+              <th data-column-key="actual" class="pb-2 text-right"><AdminSortHeader v-if="adminLayoutKey" :label="t('admin.dashboard.actual')" sort-key="actual_cost" :active-key="tableSort.key.value" :order="tableSort.order.value" @sort="tableSort.select" /><template v-else>{{ t('admin.dashboard.actual') }}</template></th>
+              <th data-column-key="account-cost" v-if="showAccountCost" class="pb-2 text-right"><AdminSortHeader v-if="adminLayoutKey" :label="t('admin.dashboard.accountCost')" sort-key="account_cost" :active-key="tableSort.key.value" :order="tableSort.order.value" @sort="tableSort.select" /><template v-else>{{ t('admin.dashboard.accountCost') }}</template></th>
+              <th data-column-key="standard" class="pb-2 text-right"><AdminSortHeader v-if="adminLayoutKey" :label="t('admin.dashboard.standard')" sort-key="cost" :active-key="tableSort.key.value" :order="tableSort.order.value" @sort="tableSort.select" /><template v-else>{{ t('admin.dashboard.standard') }}</template></th>
             </tr>
           </thead>
           <tbody>
-            <template v-for="item in displayEndpointStats" :key="item.endpoint">
+            <template v-for="item in tableEndpointStats" :key="item.endpoint">
               <tr
                 class="border-t border-gray-100 transition-colors dark:border-dark-700"
                 :class="enableBreakdown ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-700/40' : ''"
@@ -138,6 +138,8 @@
 </template>
 
 <script setup lang="ts">
+import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
+import { useAdminLocalSort, type AdminSortValue } from '@/composables/useAdminLocalSort'
 import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -246,6 +248,12 @@ const displayEndpointStats = computed(() => {
   const metricKey = props.metric === 'actual_cost' ? 'actual_cost' : 'total_tokens'
   return [...sourceStats].sort((a, b) => b[metricKey] - a[metricKey])
 })
+const tableSort = useAdminLocalSort()
+const tableEndpointStats = computed(() => props.adminLayoutKey ? tableSort.rows(displayEndpointStats.value, (row, key): AdminSortValue => {
+  const value = row[key as keyof typeof row]
+  return typeof value === 'number' || typeof value === 'string' ? value : null
+}) : displayEndpointStats.value)
+
 
 const chartData = computed(() => {
   if (!displayEndpointStats.value?.length) return null

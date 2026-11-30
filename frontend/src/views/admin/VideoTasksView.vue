@@ -61,7 +61,13 @@
             {{ t('common.tryAgain') }}
           </button>
         </div>
-        <DataTable admin-layout-key="video-tasks" v-else :columns="columns" :data="tasks" :loading="loading" row-key="task_id" data-testid="video-task-data">
+        <DataTable admin-layout-key="video-tasks" v-else :columns="columns" :data="sortedTasks" :loading="loading" row-key="task_id" data-testid="video-task-data">
+          <template #mobile-sort>
+            <AdminSortHeader :label="t('admin.sort.pickMetric')" sort-key="" :active-key="localSort.key.value" :order="localSort.order.value" :options="columns" page-only @sort="localSort.select" />
+          </template>
+          <template v-for="column in columns" :key="column.key" #[`header-${column.key}`]>
+            <AdminSortHeader :label="column.label" :sort-key="column.key" :active-key="localSort.key.value" :order="localSort.order.value" page-only @sort="localSort.select" />
+          </template>
           <template #cell-task_id="{ value }">
             <span class="font-mono text-xs break-all md:break-normal">{{ value }}</span>
           </template>
@@ -172,6 +178,8 @@ import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
 import { videoStorageErrors, type VideoTask, type VideoTasksQuery, type VideoTaskStatus, type UpstreamChargeCheck } from '@/api/admin/videoTasks'
 import Icon from '@/components/icons/Icon.vue'
+import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
+import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
@@ -220,6 +228,16 @@ const allColumns = computed<Column[]>(() => [
   'created_at', 'settled_at', 'storage_state'
 ].map(key => ({ key, label: t(`admin.videoTasks.columns.${key}`) })))
 
+const localSort = useAdminLocalSort()
+const sortedTasks = computed(() => localSort.rows(tasks.value, (row, key) => {
+  if (key === 'user_id') return row.user_email || row.user_name || null
+  if (key === 'group_id') return row.group_name || null
+  if (key === 'account_id') return row.account_name || null
+  if (key === 'storage_state') return storageDisplayState(row)
+  if (key === 'created_at' || key === 'settled_at') return row[key] ? Date.parse(row[key]!) : null
+  const value = row[key as keyof typeof row]
+  return typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean' ? value : null
+}))
 const HIDDEN_COLUMNS_KEY = 'video-tasks-hidden-columns'
 const COLUMN_SETTINGS_VERSION_KEY = 'video-tasks-column-settings-version'
 const COLUMN_SETTINGS_VERSION = 1
@@ -228,6 +246,7 @@ const showColumnDropdown = ref(false)
 const columnDropdownRef = ref<HTMLElement | null>(null)
 const toggleableColumns = computed(() => allColumns.value.filter(col => col.key !== 'task_id'))
 const columns = computed(() => allColumns.value.filter(col => !hiddenColumns.value.has(col.key)))
+watch(columns, visible => { if (localSort.key.value && !visible.some(column => column.key === localSort.key.value)) localSort.clear() })
 
 function loadSavedColumns() {
   try {
