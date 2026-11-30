@@ -1356,7 +1356,8 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 	}
 	apiKey := getOpsAPIKey(c)
 	videoRelay := c.Request != nil && service.IsOpenAIVideoRelayRoute(apiKey, c.Request.Method, c.FullPath())
-	if !videoRelay && !(c.Request != nil && c.Request.URL != nil && IsOpenAISpeechPath(c.Request.URL.Path)) && entry.UpstreamErrorMessage != nil && strings.TrimSpace(*entry.UpstreamErrorMessage) != "" {
+	speech := c.Request != nil && c.Request.URL != nil && IsOpenAISpeechPath(c.Request.URL.Path)
+	if !videoRelay && !speech && entry.UpstreamErrorMessage != nil && strings.TrimSpace(*entry.UpstreamErrorMessage) != "" {
 		entry.ErrorMessage += ": " + strings.TrimSpace(*entry.UpstreamErrorMessage)
 	}
 	entry.ErrorMessage = truncateString(entry.ErrorMessage, 2048)

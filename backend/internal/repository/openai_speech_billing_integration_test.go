@@ -114,7 +114,29 @@ func newSpeechBillingFixture(t *testing.T, upstream string, balance, price, user
 	if subscription {
 		sub = mustCreateSubscription(t, client, &service.UserSubscription{UserID: user.ID, GroupID: group.ID})
 	}
+	// The shared repository harness must not retain this fixture's data after
+	// success or assertion failure. Scope cleanup strictly to its own IDs.
+	t.Cleanup(func() {
+		cleanup := context.Background()
+		for _, statement := range []struct {
+			query string
+			id    int64
+		}{
+			{`DELETE FROM video_relay_tasks WHERE api_key_id=$1`, key.ID},
+			{`DELETE FROM usage_billing_dedup WHERE api_key_id=$1`, key.ID},
+			{`DELETE FROM scheduler_outbox WHERE account_id=$1`, account.ID},
+			{`DELETE FROM users WHERE id=$1`, user.ID},
+			{`DELETE FROM accounts WHERE id=$1`, account.ID},
+			{`DELETE FROM groups WHERE id=$1`, group.ID},
+		} {
+			_, err := integrationDB.ExecContext(cleanup, statement.query, statement.id)
+			require.NoError(t, err)
+		}
+	})
 	var bc service.BillingCache = NewBillingCache(rdb)
+	// Warm the real cache so this test examines the synchronous reservation
+	// deduction rather than racing the existing asynchronous cache-fill path.
+	require.NoError(t, bc.SetUserBalance(ctx, user.ID, balance))
 	var failed *speechFailingReserveCache
 	if failReserve {
 		actual, ok := bc.(service.InflightBalanceReservationCache)
@@ -137,7 +159,7 @@ func newSpeechBillingFixture(t *testing.T, upstream string, balance, price, user
 		nil, cfg, nil, concurrency, billing, nil, cache, transport, &service.DeferredService{}, nil, nil, resolver, nil, nil, nil, nil)
 	gateway := handler.NewOpenAIGatewayHandler(openAI, concurrency, cache, keys, nil, nil, nil, nil, cfg)
 	catalog := service.NewGatewayService(accounts, groups, nil, nil, users, nil, nil, nil, cfg, nil, concurrency, billing,
-		nil, cache, nil, transport, nil, nil, nil, nil, nil, nil, nil, service.NewModelPricingResolver(nil, billing), nil, nil, nil)
+		nil, cache, nil, transport, nil, nil, nil, nil, nil, nil, nil, nil, service.NewModelPricingResolver(nil, billing), nil, nil, nil)
 	models := handler.NewGatewayHandler(catalog, openAI, nil, nil, nil, concurrency, cache, nil, keys, nil, nil, nil, nil, cfg, nil)
 	videoHandler := handler.NewVideoRelayHandler(service.NewVideoRelayService(NewVideoRelayRepository(integrationDB), openAI, keys), gateway)
 	router := gin.New()

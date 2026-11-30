@@ -263,8 +263,9 @@ try {
   await send('Page.enable');await send('Runtime.enable')
   const bootstrapScript=await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token","fixture-session"); localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(user))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");localStorage.setItem("admin_guide_1_admin_v4_interactive","true");}'})
   async function navigate(path,selector){
+    const previousDocument=await evaluate('performance.timeOrigin')
     await send('Page.navigate',{url:base+path})
-    await until(()=>evaluate('!!document.querySelector('+JSON.stringify(selector)+')'),'page did not render '+path+' '+selector,30000)
+    await until(()=>evaluate('performance.timeOrigin!=='+JSON.stringify(previousDocument)+'&&!!document.querySelector('+JSON.stringify(selector)+')'),'page did not render '+path+' '+selector,30000)
   }
   const rowText=(selector,text)=>evaluate('document.querySelector('+JSON.stringify(selector)+')?.textContent.includes('+JSON.stringify(text)+')')
   async function click(selector){
@@ -490,14 +491,18 @@ try {
   await navigate('/admin/accounts','[data-testid="account-edit"]')
   await pointerClick('[data-row-id="21"] input[type="checkbox"]')
   await pointerClick('[data-testid="account-bulk-edit-selected"]')
-  await pointerClick('#bulk-edit-openai-endpoint-capabilities-enabled')
+  await pointerClick('#bulk-edit-openai-endpoint-capabilities-label')
+  await until(()=>evaluate(`document.querySelector('#bulk-edit-openai-endpoint-capabilities-enabled')?.checked===true&&document.querySelector('[data-testid="bulk-edit-openai-append-capabilities"]')?.disabled===false`),'bulk capability switch did not enable')
   await pointerClick('[data-testid="bulk-edit-openai-append-capabilities"]')
+  await until(()=>evaluate(`document.querySelector('[data-testid="bulk-edit-openai-append-capabilities"]')?.checked===true&&!!document.querySelector('[data-testid="bulk-edit-openai-endpoint-capability-audio_speech"]')`),'bulk append did not enable')
   const addEmbedding='[data-testid="bulk-edit-openai-endpoint-capability-embeddings"]'
   assert(await evaluate(`!document.querySelector(${JSON.stringify(addEmbedding)}).checked&&!document.querySelector('[data-testid="bulk-edit-openai-endpoint-capability-videos"]')`),'append starts with no requested additions and cannot toggle videos')
   await pointerClick(addEmbedding)
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(addEmbedding)})?.checked===true`),'embedding addition not selected')
   const addSpeech='[data-testid="bulk-edit-openai-endpoint-capability-audio_speech"]'
   assert(await evaluate(`document.querySelector(${JSON.stringify(addSpeech)})?.checked===false`),'speech is never selected implicitly')
   await pointerClick(addSpeech)
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(addSpeech)})?.checked===true`),'speech addition not selected')
   await pointerClick('button[form="bulk-edit-account-form"][type="submit"]')
   await until(()=>changes.some(x=>x.kind==='bulkCapabilities'),'capability append did not reach original bulk endpoint')
   assert(JSON.stringify(changes.find(x=>x.kind==='bulkCapabilities').input.add_openai_capabilities)===JSON.stringify(['embeddings','audio_speech']),'append selected endpoints only')
@@ -702,12 +707,14 @@ try {
   // into view and require Chrome's hit test to resolve to the intended link
   // or control. Used for paging, mobile download and ordinary user navigation.
   async function pointerClick(selector){
-    let diagnostic
+    let diagnostic,previousTarget
     const target=await until(async()=>{
       diagnostic=await evaluate(`(()=>{
         const e=document.querySelector(${JSON.stringify(selector)})
         const context={bodyClass:document.body.className,scrollY,docHeight:document.scrollingElement.scrollHeight,windowHeight:innerHeight}
         if(!e||e.disabled)return {...context,missing:!e,disabled:!!e?.disabled}
+        const overlay=e.closest('.modal-overlay')
+        if(overlay&&[...overlay.classList].some(name=>/^modal-(enter|leave)-/.test(name)))return {...context,transitioning:true}
         e.scrollIntoView({block:'center',inline:'center',behavior:'instant'})
         const r=e.getBoundingClientRect(),rect={left:r.left,top:r.top,right:r.right,bottom:r.bottom}
         const left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom)
@@ -715,7 +722,12 @@ try {
         const x=(left+right)/2,y=(top+bottom)/2,hit=document.elementFromPoint(x,y)
         return {...context,rect,pointerEvents:getComputedStyle(e).pointerEvents,hit:hit?.tagName,hitClass:typeof hit?.className==='string'?hit.className.slice(0,120):undefined,target:hit&&(hit===e||e.contains(hit))?{x,y}:null}
       })()`)
-      return diagnostic?.target
+      const current=diagnostic?.target
+      // A real pointer click must use a stable hit-test position after the
+      // modal and scrolling settle; never bypass the actual control.
+      const stable=current&&previousTarget&&Math.abs(current.x-previousTarget.x)<1&&Math.abs(current.y-previousTarget.y)<1
+      previousTarget=current
+      return stable?current:null
     },'control not pointer-accessible: '+selector).catch(error=>{throw new Error(error.message+' '+JSON.stringify(diagnostic))})
     await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...target})
     await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...target})

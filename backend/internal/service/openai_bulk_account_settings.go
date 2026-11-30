@@ -349,9 +349,11 @@ func buildAddOpenAICapabilityUpdates(input *BulkUpdateAccountsInput, accounts ma
 				expected[key] = value
 			}
 		}
-		updates = append(updates, AccountCapabilityUpdate{
-			ID: id, Expected: expected, Next: candidate.Credentials[openAIEndpointCapabilitiesCredentialKey].([]string),
-		})
+		next, ok := candidate.Credentials[openAIEndpointCapabilitiesCredentialKey].([]string)
+		if !ok {
+			return nil, invalidMediaMultiEndpoint()
+		}
+		updates = append(updates, AccountCapabilityUpdate{ID: id, Expected: expected, Next: next})
 	}
 	return updates, nil
 }
