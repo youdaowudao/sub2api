@@ -2076,3 +2076,34 @@ func TestWSGenerationAuthorizationRefreshDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestAsyncImageTaskPollContinuesAfterBalanceExhausted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	user := &service.User{ID: 10, Role: service.RoleUser, Status: service.StatusActive, Balance: 0, Concurrency: 3}
+	apiKey := &service.APIKey{ID: 104, UserID: user.ID, Key: "synthetic-image-task-key", Status: service.StatusActive, User: user}
+	repo := &stubApiKeyRepo{getByKey: func(_ context.Context, key string) (*service.APIKey, error) {
+		if key != apiKey.Key {
+			return nil, service.ErrAPIKeyNotFound
+		}
+		copy := *apiKey
+		return &copy, nil
+	}}
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	svc := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
+	router := newAuthTestRouter(svc, nil, cfg)
+	router.GET("/v1/images/tasks/:task_id", func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.POST("/v1/images/generations/async", func(c *gin.Context) { c.Status(http.StatusAccepted) })
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodGet, "/v1/images/tasks/imgtask_0123456789abcdef0123456789abcdef", http.StatusOK},
+		{http.MethodPost, "/v1/images/generations/async", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("x-api-key", apiKey.Key)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, tc.status, w.Code)
+	}
+}

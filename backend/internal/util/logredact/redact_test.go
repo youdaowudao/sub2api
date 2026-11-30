@@ -104,3 +104,15 @@ func countExtraTextPatternCacheEntries() int {
 	})
 	return count
 }
+
+func TestRedactLocalImageQuery(t *testing.T) {
+	input := "GET /v1/images/tasks/imgtask_0123456789abcdef0123456789abcdef/content/0?token=synthetic&other=keep HTTP/1.1"
+	got := RedactLocalImageQuery(input)
+	if got != "GET /v1/images/tasks/imgtask_0123456789abcdef0123456789abcdef/content/0?token=***&other=keep HTTP/1.1" {
+		t.Fatalf("unexpected redaction: %s", got)
+	}
+	unchanged := "GET /unrelated?token=synthetic HTTP/1.1"
+	if got := RedactLocalImageQuery(unchanged); got != unchanged {
+		t.Fatalf("unrelated log changed: %s", got)
+	}
+}

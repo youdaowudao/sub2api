@@ -53,3 +53,19 @@ func TestLoadVideoStorageIndependentSwitch(t *testing.T) {
 	require.True(t, cfg.ImageStorage.VideoStorageEnabled)
 	require.False(t, cfg.ImageStorage.Active())
 }
+
+func TestLoadLocalImageStorageFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("IMAGE_STORAGE_ENABLED", "true")
+	t.Setenv("IMAGE_STORAGE_LOCAL_DIR", "/app/data/async-images")
+	t.Setenv("IMAGE_STORAGE_LOCAL_BASE_URL", "https://api.example.test")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, "/app/data/async-images", cfg.ImageStorage.LocalDir)
+	require.Equal(t, "https://api.example.test", cfg.ImageStorage.LocalBaseURL)
+	require.Equal(t, int64(10<<30), cfg.ImageStorage.LocalMaxBytes)
+	t.Setenv("IMAGE_STORAGE_LOCAL_MAX_BYTES", "12345678")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(12345678), cfg.ImageStorage.LocalMaxBytes)
+}

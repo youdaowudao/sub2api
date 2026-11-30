@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
@@ -32,13 +34,6 @@ func NewAsyncImageHandler(tasks *service.ImageTaskService, openAI *OpenAIGateway
 	return h
 }
 
-// enabled reports whether the async image task feature is available. Object
-// storage is the enablement gate: without it the endpoints are fully disabled
-// so that large base64 results never land in Redis.
-func (h *AsyncImageHandler) enabled() bool {
-	return h != nil && h.tasks != nil && h.tasks.Enabled()
-}
-
 // pollable reports whether task lookups can be served. It is deliberately weaker
 // than enabled(): results already written to Redis stay readable after the
 // feature is switched off, so an in-flight task is never stranded.
@@ -49,8 +44,13 @@ func (h *AsyncImageHandler) pollable() bool {
 // Submit accepts the same payload as the synchronous Images endpoint and
 // returns before the upstream image generation begins.
 func (h *AsyncImageHandler) Submit(c *gin.Context) {
-	if !h.enabled() {
-		imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "async image tasks are not enabled")
+	if h == nil {
+		imageTaskError(c, service.ErrImageTasksDisabled)
+		return
+	}
+	binding, err := h.tasks.ResolveForSubmit()
+	if err != nil {
+		imageTaskError(c, err)
 		return
 	}
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
@@ -70,7 +70,7 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		imageTaskJSONError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
-	if h == nil || h.tasks == nil || h.execute == nil {
+	if h.execute == nil {
 		imageTaskError(c, service.ErrImageTaskUnavailable)
 		return
 	}
@@ -108,7 +108,7 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		}
 		return
 	}
-	task, err := h.tasks.Create(c.Request.Context(), service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID})
+	task, err := h.tasks.CreateBound(c.Request.Context(), service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID}, binding)
 	if err != nil {
 		cancel()
 		imageTaskError(c, err)
@@ -129,7 +129,7 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		"poll_url":   pollURL,
 	})
 
-	go h.run(task.ID, platform, taskCtx, recorder, cancel)
+	go h.run(task.ID, platform, taskCtx, recorder, cancel, binding)
 }
 
 func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, platform string, body []byte) bool {
@@ -227,17 +227,37 @@ func (h *AsyncImageHandler) executeWithGateway(platform string, c *gin.Context) 
 	h.openAI.Images(c)
 }
 
-func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
+func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc, binding service.ImageTaskBinding) {
 	defer cancel()
+	generationReturned := false
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if binding.IsLocal() {
+				logger.L().Error("image_task.local_execution_panicked", zap.String("task_id", taskID))
+				if generationReturned {
+					// A write may already have committed; do not replace an
+					// uncertain final record with a second outcome.
+					return
+				}
+				ctx, finishCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				defer finishCancel()
+				if err := h.tasks.FailBound(ctx, taskID, http.StatusInternalServerError, imageTaskErrorPayload("result_unknown", "The final result of the original task is unknown; do not resubmit."), binding); err != nil {
+					logger.L().Error("image_task.local_failure_store_failed", zap.String("task_id", taskID))
+				}
+				return
+			}
 			logger.L().Error("image_task.execution_panicked", zap.String("task_id", taskID), zap.Any("panic", recovered))
 			h.failTask(taskID, http.StatusInternalServerError, imageTaskErrorPayload("api_error", "image generation task panicked"))
 		}
 	}()
 
 	h.execute(platform, taskCtx)
+	generationReturned = true
 	body := bytes.TrimSpace(recorder.Body.Bytes())
+	if binding.IsLocal() {
+		h.finishLocal(taskID, recorder.Code, body, taskCtx.Request.Context().Err(), binding)
+		return
+	}
 	if err := taskCtx.Request.Context().Err(); err != nil && len(body) == 0 {
 		h.failTask(taskID, http.StatusGatewayTimeout, imageTaskErrorPayload("timeout_error", "image generation task timed out"))
 		return
@@ -251,12 +271,111 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 			h.failTask(taskID, http.StatusBadGateway, imageTaskErrorPayload("api_error", "upstream returned an invalid image response"))
 			return
 		}
-		if err := h.tasks.Complete(context.Background(), taskID, statusCode, json.RawMessage(body)); err != nil {
+		if err := h.tasks.CompleteBound(context.Background(), taskID, statusCode, json.RawMessage(body), binding); err != nil {
 			logger.L().Error("image_task.complete_store_failed", zap.String("task_id", taskID), zap.Error(err))
 		}
 		return
 	}
 	h.failTask(taskID, statusCode, extractImageTaskError(body))
+}
+
+// Local persistence has its own completion budget, separate from the
+// accepted generation's deadline and from both client connections.
+func (h *AsyncImageHandler) finishLocal(taskID string, status int, body []byte, executionErr error, binding service.ImageTaskBinding) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if status == 0 {
+		status = http.StatusOK
+	}
+	fail := func(status int, payload json.RawMessage) {
+		if err := h.tasks.FailBound(ctx, taskID, status, payload, binding); err != nil {
+			logger.L().Error("image_task.local_failure_store_failed", zap.String("task_id", taskID))
+		}
+	}
+	if len(body) == 0 && executionErr != nil {
+		fail(http.StatusGatewayTimeout, imageTaskErrorPayload("result_unknown", "The original task did not return an image: "+executionErr.Error()+"; do not resubmit."))
+		return
+	}
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	valid := json.Unmarshal(body, &envelope) == nil
+	hasError := valid && len(envelope.Error) != 0 && string(envelope.Error) != "null"
+	if status < 200 || status >= 300 || hasError {
+		direct := "upstream returned HTTP " + strconv.Itoa(status) + " without a usable image"
+		if status >= 200 && status < 300 {
+			direct = "upstream returned HTTP " + strconv.Itoa(status) + " with an error object instead of a usable image"
+			status = http.StatusBadGateway
+		}
+		var upstream struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		}
+		if hasError && json.Unmarshal(extractImageTaskError(body), &upstream) == nil {
+			if upstream.Message != "" {
+				direct = redactLocalImageError(upstream.Message)
+			}
+			switch upstream.Type {
+			case "", "upstream_error", "api_error", "timeout_error":
+			default:
+				fail(status, imageTaskErrorPayload(redactLocalImageError(upstream.Type), direct))
+				return
+			}
+		} else if message := service.ExtractUpstreamErrorMessage(body); message != "" {
+			direct = redactLocalImageError(message)
+		}
+		fail(status, imageTaskErrorPayload("result_unknown", "The original task did not return a confirmed image: "+direct+"; do not resubmit."))
+		return
+	}
+	if len(body) == 0 || !valid {
+		fail(http.StatusBadGateway, imageTaskErrorPayload("result_unknown", "The original task returned an empty or invalid image response; do not resubmit."))
+		return
+	}
+	if err := h.tasks.CompleteBound(ctx, taskID, status, json.RawMessage(body), binding); err != nil {
+		logger.L().Error("image_task.local_complete_store_failed", zap.String("task_id", taskID))
+	}
+}
+
+func redactLocalImageError(message string) string {
+	return logredact.RedactText(service.SanitizeUpstreamErrorMessage(message), "token", "api_key", "authorization", "secret_access_key")
+}
+
+// DownloadLocal serves an already completed image using its short-lived link.
+// This endpoint uses no generation, routing or billing middleware.
+func (h *AsyncImageHandler) DownloadLocal(c *gin.Context) {
+	if h == nil {
+		imageTaskError(c, service.ErrImageResultUnavailable)
+		return
+	}
+	download, err := h.tasks.OpenLocalResult(c.Request.Context(), c.Param("task_id"), c.Param("index"), c.Query("token"))
+	if err != nil {
+		imageTaskError(c, err)
+		return
+	}
+	writeLocalImageDownload(c, download)
+}
+
+func writeLocalImageDownload(c *gin.Context, download *service.LocalImageDownload) {
+	defer func() { _ = download.Reader.Close() }()
+	if download.Expired() {
+		imageTaskError(c, service.ErrImageResultExpired)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Type", download.ContentType)
+	c.Header("Content-Length", strconv.FormatInt(download.SizeBytes, 10))
+	if download.Expired() {
+		c.Writer.Header().Del("Content-Length")
+		c.Writer.Header().Del("Content-Type")
+		imageTaskError(c, service.ErrImageResultExpired)
+		return
+	}
+	c.Status(http.StatusOK)
+	c.Writer.WriteHeaderNow()
+	if _, err := io.CopyN(c.Writer, download.Reader, download.SizeBytes); err != nil {
+		middleware2.AbortHTTPResponse(c)
+	}
 }
 
 func (h *AsyncImageHandler) failTask(taskID string, statusCode int, taskErr json.RawMessage) {

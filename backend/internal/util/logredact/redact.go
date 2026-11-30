@@ -2,6 +2,7 @@ package logredact
 
 import (
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -44,6 +45,8 @@ var (
 	reAIza   = regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`)
 	// Gemini auth key：AQ.Ab 前缀 + 48 位，长度放宽以覆盖格式变体。
 	reGeminiAuthKey   = regexp.MustCompile(`AQ\.Ab[0-9A-Za-z_-]{40,}`)
+	reLocalImageQuery = regexp.MustCompile(`/[^\s?#"'<>]+\?[^\s#"'<>]*`)
+	reLocalImagePath  = regexp.MustCompile(`/v1/images/tasks/[^/]+/content/[^/]+$`)
 	rePluginAssetPath = regexp.MustCompile(`(/api/v1/(?:plugin-ui/|plugin-entry-ui/[^/\s?#"'<>]+/))[^/\s?#"'<>]+`)
 
 	defaultTextRedactPatterns = compileTextRedactPatterns(nil)
@@ -54,6 +57,26 @@ var (
 // paths, preserving surrounding log text and the remaining path.
 func RedactPluginAssetPaths(input string) string {
 	return rePluginAssetPath.ReplaceAllString(input, `${1}***`)
+}
+
+// RedactLocalImageQuery removes the download capability from recovery logs.
+func RedactLocalImageQuery(input string) string {
+	return reLocalImageQuery.ReplaceAllStringFunc(input, func(match string) string {
+		path, query, _ := strings.Cut(match, "?")
+		decodedPath, err := url.PathUnescape(path)
+		if err != nil || !reLocalImagePath.MatchString(decodedPath) {
+			return match
+		}
+		parts := strings.Split(query, "&")
+		for i, part := range parts {
+			key, _, ok := strings.Cut(part, "=")
+			decoded, err := url.QueryUnescape(key)
+			if ok && err == nil && decoded == "token" {
+				parts[i] = key + "=***"
+			}
+		}
+		return path + "?" + strings.Join(parts, "&")
+	})
 }
 
 func RedactMap(input map[string]any, extraKeys ...string) map[string]any {

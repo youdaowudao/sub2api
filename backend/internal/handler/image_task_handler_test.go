@@ -288,3 +288,70 @@ func TestAsyncImageHandlerDisabledReturns404(t *testing.T) {
 	// No task was created / persisted.
 	require.Empty(t, store.tasks)
 }
+
+type bindingTestStorage struct {
+	mu    sync.Mutex
+	saves int
+}
+
+func (s *bindingTestStorage) Save(_ context.Context, _, _ string, _ []byte) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.saves++
+	return "https://example.test/stored.png", nil
+}
+
+func TestAsyncImageHandlerStorageBindingSurvivesDisable(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
+	storage := &bindingTestStorage{}
+	uploader := service.NewImageResultUploader(storage, "", 0, nil)
+	var resolverMu sync.Mutex
+	enabled := true
+	tasks := service.NewImageTaskServiceWithResolver(store, func() (*service.ImageResultUploader, bool) {
+		resolverMu.Lock()
+		defer resolverMu.Unlock()
+		if enabled {
+			return uploader, true
+		}
+		return nil, false
+	}, time.Hour, time.Minute)
+	release := make(chan struct{})
+	h := &AsyncImageHandler{tasks: tasks, execute: func(_ string, c *gin.Context) {
+		<-release
+		c.JSON(http.StatusOK, gin.H{"data": []gin.H{{"b64_json": "aW1hZ2U="}}})
+	}}
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 9, UserID: 7,
+			Group: &service.Group{ID: 3, Platform: service.PlatformOpenAI, AllowImageGeneration: true}})
+		c.Next()
+	})
+	router.POST("/v1/images/generations/async", h.Submit)
+	router.GET("/v1/images/tasks/:task_id", h.Get)
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations/async", strings.NewReader(`{"model":"gpt-image-1","prompt":"cat"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	resolverMu.Lock()
+	enabled = false
+	resolverMu.Unlock()
+	close(release)
+	require.Equal(t, http.StatusAccepted, w.Code)
+	var task service.ImageTask
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &task))
+	owner := service.ImageTaskOwner{UserID: 7, APIKeyID: 9}
+	require.Eventually(t, func() bool {
+		got, err := tasks.Get(context.Background(), owner, task.ID)
+		return err == nil && got.Status == service.ImageTaskStatusCompleted
+	}, time.Second, 10*time.Millisecond)
+	got, err := tasks.Get(context.Background(), owner, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, "https://example.test/stored.png", got.ImageURL)
+	require.NotContains(t, string(got.Result), "b64_json")
+	storage.mu.Lock()
+	require.Equal(t, 1, storage.saves)
+	storage.mu.Unlock()
+	_, err = tasks.Get(context.Background(), service.ImageTaskOwner{UserID: 7, APIKeyID: 10}, task.ID)
+	require.ErrorIs(t, err, service.ErrImageTaskNotFound)
+}

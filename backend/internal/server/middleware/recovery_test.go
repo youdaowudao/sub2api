@@ -127,3 +127,23 @@ func TestRecoveryPreservesHTTPAbortAfterResponseHasStarted(t *testing.T) {
 	require.Equal(t, http.StatusPartialContent, response.Code)
 	require.Equal(t, "partial body", response.Body.String())
 }
+
+func TestRecoveryRedactsLocalImageDownloadQuery(t *testing.T) {
+	// Debug mode exercises Gin's request dump during recovery.
+	previousMode := gin.Mode()
+	gin.SetMode(gin.DebugMode)
+	t.Cleanup(func() { gin.SetMode(previousMode) })
+	var buf bytes.Buffer
+	originalWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &buf
+	t.Cleanup(func() { gin.DefaultErrorWriter = originalWriter })
+	router := gin.New()
+	router.Use(Recovery())
+	router.GET("/v1/images/tasks/:task_id/content/:index", func(c *gin.Context) { panic("synthetic panic") })
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/images/tasks/imgtask_0123456789abcdef0123456789abcdef/content/0?token=synthetic-test-token", nil))
+	require.Equal(t, http.StatusInternalServerError, response.Code)
+	require.Contains(t, buf.String(), "synthetic panic")
+	require.NotContains(t, buf.String(), "synthetic-test-token")
+	require.Contains(t, buf.String(), "token=***")
+}
