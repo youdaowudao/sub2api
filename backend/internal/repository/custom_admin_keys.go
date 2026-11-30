@@ -101,6 +101,7 @@ func assignScopedAdminKey(row *sql.Row, k *service.ScopedAdminKey) error {
 		return err
 	}
 	item.PreviousFullAccess = k.PreviousFullAccess
+	item.PreviousAccountFullAccess = k.PreviousAccountFullAccess
 	*k = *item
 	return nil
 }

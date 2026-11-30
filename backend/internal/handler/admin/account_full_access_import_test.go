@@ -1,0 +1,122 @@
+//go:build unit && !red_old
+
+package admin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func accountFullAccessImportContext(c *gin.Context) {
+	ctx := adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{
+		Policy: adminaccess.Policy{AccountFullAccess: true},
+	})
+	c.Request = c.Request.WithContext(adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx)))
+	c.Next()
+}
+
+func TestAccountFullAccessStandardCodexImportCreatesAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newCodexImportMemoryAdminService(nil)
+	h := &AccountHandler{adminService: svc}
+	r := gin.New()
+	r.Use(accountFullAccessImportContext)
+	r.POST("/accounts/import/codex-session", h.ImportCodexSession)
+	// This existing import-test fixture is purely synthetic; no upstream login.
+	content, err := json.Marshal(buildCodexAccessOnlyImportValue(t, "fixture-account", "fixture-user"))
+	require.NoError(t, err)
+	body, err := json.Marshal(map[string]any{"content": string(content), "group_ids": []int64{7}})
+	require.NoError(t, err)
+	req := httptest.NewRequest("POST", "/accounts/import/codex-session", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Admin-Account-Contract", "standard")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"created":1`)
+	require.Contains(t, w.Body.String(), `"failed":0`)
+	require.Len(t, svc.createdAccounts, 1)
+	require.Equal(t, []int64{7}, svc.createdAccounts[0].GroupIDs)
+	require.Equal(t, "fixture-account", svc.createdAccounts[0].Credentials["chatgpt_account_id"])
+}
+
+type accountFullAccessCRSAccountRepo struct {
+	service.AccountRepository
+	created []*service.Account
+}
+
+func (*accountFullAccessCRSAccountRepo) GetByCRSAccountID(context.Context, string) (*service.Account, error) {
+	return nil, nil
+}
+func (r *accountFullAccessCRSAccountRepo) Create(_ context.Context, account *service.Account) error {
+	account.ID = 558
+	r.created = append(r.created, account)
+	return nil
+}
+
+type accountFullAccessCRSProxyRepo struct {
+	service.ProxyRepository
+	lists, writes int
+}
+
+func (r *accountFullAccessCRSProxyRepo) ListActive(context.Context) ([]service.Proxy, error) {
+	r.lists++
+	return nil, nil
+}
+func (r *accountFullAccessCRSProxyRepo) Create(_ context.Context, proxy *service.Proxy) error {
+	r.writes++
+	proxy.ID = 1
+	return nil
+}
+
+func TestAccountFullAccessCRSSyncOnlyAccountsSucceeds(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/web/auth/login":
+			_, _ = w.Write([]byte(`{"success":true,"token":"fixture-token"}`))
+		case "/admin/sync/export-accounts":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"openaiResponsesAccounts":[{"kind":"openai","id":"fixture-crs","name":"fixture","isActive":true,"schedulable":true,"credentials":{"api_key":"fixture-only","base_url":"https://fixture.test"},"proxy":{"protocol":"http","host":"proxy.fixture.test","port":8080}}]}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	accounts := &accountFullAccessCRSAccountRepo{}
+	proxies := &accountFullAccessCRSProxyRepo{}
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	h := &AccountHandler{crsSyncService: service.NewCRSSyncService(accounts, proxies, nil, nil, nil, cfg)}
+	r := gin.New()
+	r.Use(accountFullAccessImportContext)
+	r.POST("/accounts/sync/crs", h.SyncFromCRS)
+	body, err := json.Marshal(map[string]any{"base_url": upstream.URL, "username": "fixture", "password": "fixture-only", "sync_proxies": false})
+	require.NoError(t, err)
+	req := httptest.NewRequest("POST", "/accounts/sync/crs", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"created":1`)
+	require.Contains(t, w.Body.String(), `"failed":0`)
+	require.Equal(t, int32(2), upstreamCalls.Load())
+	require.Len(t, accounts.created, 1)
+	require.Equal(t, "fixture-crs", accounts.created[0].Extra["crs_account_id"])
+	require.Nil(t, accounts.created[0].ProxyID)
+	require.Zero(t, proxies.lists)
+	require.Zero(t, proxies.writes)
+}

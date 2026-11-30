@@ -1197,8 +1197,7 @@ func (h *AccountHandler) CheckMixedChannel(c *gin.Context) {
 // POST /api/v1/admin/accounts
 func (h *AccountHandler) Create(c *gin.Context) {
 	var req CreateAccountRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+	if !bindAccountWrite(c, &req) {
 		return
 	}
 	if err := service.ValidateOpenAILongContextBillingExtra(req.Platform, req.Extra); err != nil {
@@ -1345,8 +1344,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	}
 
 	var req UpdateAccountRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+	if !bindAccountWrite(c, &req) {
 		return
 	}
 	if req.RateMultiplier != nil && *req.RateMultiplier < 0 {
@@ -1590,6 +1588,10 @@ func (h *AccountHandler) SyncFromCRS(c *gin.Context) {
 	syncProxies := true
 	if req.SyncProxies != nil {
 		syncProxies = *req.SyncProxies
+	}
+	if syncProxies && adminaccess.AccountFullAccessFromContext(c.Request.Context()) {
+		response.Forbidden(c, "此密钥仅管理账号，不能同步或新建代理；请选择仅同步账号，本次未执行")
+		return
 	}
 
 	result, err := h.crsSyncService.SyncFromCRS(c.Request.Context(), service.SyncFromCRSInput{
@@ -2549,8 +2551,7 @@ func (h *AccountHandler) BatchUpdateCredentials(c *gin.Context) {
 // POST /api/v1/admin/accounts/bulk-update
 func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 	var req BulkUpdateAccountsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+	if !bindAccountWrite(c, &req) {
 		return
 	}
 	if req.RateMultiplier != nil && *req.RateMultiplier < 0 {

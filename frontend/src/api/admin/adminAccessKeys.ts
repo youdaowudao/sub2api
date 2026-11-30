@@ -8,10 +8,11 @@ export interface AccessRule {
   account_types: string[]
   platforms: string[]
 }
-export interface AccessPolicy { full_access?: boolean; rules: AccessRule[]; global_permissions: string[] }
+export interface AccessPolicy { full_access?: boolean; account_full_access?: boolean; rules: AccessRule[]; global_permissions: string[] }
 export interface Permission { id: string; label: string; category: string; scope: 'account' | 'group' | 'global' }
 export interface AdminKeyInput {
   confirm_full_access?: boolean
+  confirm_account_full_access?: boolean
   expected_updated_at?: string
   name: string
   description: string

@@ -571,7 +571,7 @@ func (s *AccountUsageService) GetUsageForAccount(ctx context.Context, account *A
 // Anthropic OAuth/SetupToken 统一走 passive 链路，其他账号复用现有主动查询逻辑。
 // 单个账号失败不会中断整批请求，错误会按账号返回。
 func (s *AccountUsageService) GetUsageBatch(ctx context.Context, accountIDs []int64, force bool) (map[int64]*UsageInfo, map[int64]string, error) {
-	if adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 		if len(accountIDs) > 100 {
 			return nil, nil, fmt.Errorf("账户数量超过限制")
 		}
@@ -613,7 +613,7 @@ func (s *AccountUsageService) GetUsageBatch(ctx context.Context, accountIDs []in
 		accountsByID[account.ID] = account
 	}
 
-	if adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 		for _, id := range uniqueIDs {
 			if err := scopedAccountAccess(ctx, s.accountRepo, accountsByID[id], "accounts.usage.read", true); err != nil {
 				return nil, nil, err
@@ -808,7 +808,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	applyExtraToUsage(usage, account.Extra, now)
 
 	if (force || shouldRefreshOpenAICodexSnapshot(account, usage, now)) && s.shouldProbeOpenAICodexSnapshot(account.ID, now, force) {
-		if adminaccess.RestrictedFromContext(ctx) != nil {
+		if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 			// 受限额度读取只调用额度 API，不生成 /responses 合成请求或消费重置次数。
 			if s.openAIQuotaService != nil {
 				if quotaUsage, err := s.openAIQuotaService.QueryUsage(WithScopedAdminAccountOperation(ctx, "accounts.usage.read"), account.ID); err == nil {
@@ -834,7 +834,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 					if updates := buildCodexSparkWindowExtraUpdates(quotaUsage, now); hasOpenAIQuotaObservation(updates) {
 						mergeAccountExtra(account, updates)
 						s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
-						if account.ParentAccountID != nil && adminaccess.RestrictedFromContext(ctx) == nil {
+						if account.ParentAccountID != nil && adminaccess.AccountRestrictedFromContext(ctx) == nil {
 							notifyOpenAIAutoReset(*account.ParentAccountID)
 						}
 						applyExtraToUsage(usage, account.Extra, now)
@@ -1038,7 +1038,7 @@ func (s *AccountUsageService) persistOpenAICodexProbeSnapshotContext(ctx context
 		if err := scopedAccountIDAccess(updateCtx, s.accountRepo, accountID, "accounts.usage.read", true); err != nil {
 			return
 		}
-		if err := s.accountRepo.UpdateExtra(updateCtx, accountID, updates); err == nil && adminaccess.RestrictedFromContext(ctx) == nil {
+		if err := s.accountRepo.UpdateExtra(updateCtx, accountID, updates); err == nil && adminaccess.AccountRestrictedFromContext(ctx) == nil {
 			notifyOpenAIAutoReset(accountID)
 		}
 	}()
@@ -1596,7 +1596,7 @@ func (s *AccountUsageService) attachTodayUpstreamErrors(ctx context.Context, res
 
 // GetTodayStatsBatch 批量获取账号今日统计，优先走批量 SQL，失败时回退单账号查询。
 func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs []int64) (map[int64]*WindowStats, error) {
-	if adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 		if len(accountIDs) > 100 {
 			return nil, fmt.Errorf("账户数量超过限制")
 		}
@@ -1853,7 +1853,7 @@ func parseTime(s string) (time.Time, error) {
 
 func (s *AccountUsageService) tryClearRecoverableAccountError(ctx context.Context, account *Account) {
 	// 额度读取不能隐式恢复账户状态或调度。
-	if adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 		return
 	}
 	if account == nil || account.Status != StatusError {

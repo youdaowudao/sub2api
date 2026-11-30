@@ -21,30 +21,32 @@ var ErrScopedAdminKeyConflict = infraerrors.Conflict("ADMIN_KEY_CONFLICT", "密�
 var ErrScopedAdminKeyNotFound = infraerrors.NotFound("ADMIN_KEY_NOT_FOUND", "Admin key not found")
 
 type ScopedAdminKeyInput struct {
-	ClientExpectedUpdatedAt *time.Time         `json:"expected_updated_at,omitempty"`
-	ConfirmFullAccess       bool               `json:"confirm_full_access,omitempty"`
-	Name                    string             `json:"name"`
-	Description             string             `json:"description"`
-	Enabled                 bool               `json:"enabled"`
-	ExpiresAt               *time.Time         `json:"expires_at"`
-	AllowedIPs              []string           `json:"allowed_ips"`
-	Policy                  adminaccess.Policy `json:"policy"`
+	ClientExpectedUpdatedAt  *time.Time         `json:"expected_updated_at,omitempty"`
+	ConfirmFullAccess        bool               `json:"confirm_full_access,omitempty"`
+	ConfirmAccountFullAccess bool               `json:"confirm_account_full_access,omitempty"`
+	Name                     string             `json:"name"`
+	Description              string             `json:"description"`
+	Enabled                  bool               `json:"enabled"`
+	ExpiresAt                *time.Time         `json:"expires_at"`
+	AllowedIPs               []string           `json:"allowed_ips"`
+	Policy                   adminaccess.Policy `json:"policy"`
 }
 type ScopedAdminKey struct {
 	ScopedAdminKeyInput
-	EnabledUntil       *time.Time `json:"enabled_until"`
-	DenialReason       string     `json:"-"`
-	PreviousFullAccess bool       `json:"-"`
-	ExpectedUpdatedAt  time.Time  `json:"-"`
-	ID                 string     `json:"id"`
-	KeyPrefix          string     `json:"key_prefix"`
-	Hash               string     `json:"-"`
-	CreatedBy          int64      `json:"created_by"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
-	LastUsedAt         *time.Time `json:"last_used_at"`
-	LastUsedIP         string     `json:"last_used_ip"`
-	RevokedAt          *time.Time `json:"revoked_at"`
+	EnabledUntil              *time.Time `json:"enabled_until"`
+	DenialReason              string     `json:"-"`
+	PreviousFullAccess        bool       `json:"-"`
+	PreviousAccountFullAccess bool       `json:"-"`
+	ExpectedUpdatedAt         time.Time  `json:"-"`
+	ID                        string     `json:"id"`
+	KeyPrefix                 string     `json:"key_prefix"`
+	Hash                      string     `json:"-"`
+	CreatedBy                 int64      `json:"created_by"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	UpdatedAt                 time.Time  `json:"updated_at"`
+	LastUsedAt                *time.Time `json:"last_used_at"`
+	LastUsedIP                string     `json:"last_used_ip"`
+	RevokedAt                 *time.Time `json:"revoked_at"`
 }
 type ScopedAdminKeyRepository interface {
 	ListScopedAdminKeys(context.Context) ([]*ScopedAdminKey, error)
@@ -137,7 +139,11 @@ func (s *SettingService) CreateScopedAdminKey(ctx context.Context, in ScopedAdmi
 	if in.Policy.FullAccess && !in.ConfirmFullAccess {
 		return "", nil, infraerrors.BadRequest("ADMIN_KEY_FULL_ACCESS_CONFIRMATION_REQUIRED", "开启全权访问需要显式确认")
 	}
+	if in.Policy.AccountFullAccess && !in.ConfirmAccountFullAccess {
+		return "", nil, infraerrors.BadRequest("ADMIN_KEY_ACCOUNT_FULL_ACCESS_CONFIRMATION_REQUIRED", "开启账号管理全权访问需要显式确认")
+	}
 	in.ConfirmFullAccess = false
+	in.ConfirmAccountFullAccess = false
 	in.ClientExpectedUpdatedAt = nil
 	if e := validateScopedAdminKeyInput(&in); e != nil {
 		return "", nil, e
@@ -181,11 +187,16 @@ func (s *SettingService) UpdateScopedAdminKey(ctx context.Context, id string, in
 	if in.Policy.FullAccess && !item.Policy.FullAccess && !in.ConfirmFullAccess {
 		return nil, infraerrors.BadRequest("ADMIN_KEY_FULL_ACCESS_CONFIRMATION_REQUIRED", "开启全权访问需要显式确认")
 	}
+	if in.Policy.AccountFullAccess && !item.Policy.AccountFullAccess && !in.ConfirmAccountFullAccess {
+		return nil, infraerrors.BadRequest("ADMIN_KEY_ACCOUNT_FULL_ACCESS_CONFIRMATION_REQUIRED", "开启账号管理全权访问需要显式确认")
+	}
 	in.ConfirmFullAccess = false
+	in.ConfirmAccountFullAccess = false
 	if e := validateScopedAdminKeyInputForUpdate(&in, item.ExpiresAt); e != nil {
 		return nil, e
 	}
 	item.PreviousFullAccess = item.Policy.FullAccess
+	item.PreviousAccountFullAccess = item.Policy.AccountFullAccess
 	item.ExpectedUpdatedAt = item.UpdatedAt
 	item.ScopedAdminKeyInput = in
 	item.UpdatedAt = time.Now().UTC()
