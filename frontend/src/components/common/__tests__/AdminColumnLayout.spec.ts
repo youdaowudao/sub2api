@@ -1,0 +1,208 @@
+import { mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { nextTick } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import DataTable from '../DataTable.vue'
+import AdminColumnTableFixture from './fixtures/AdminColumnTableFixture.vue'
+import { resolveColumnOrder } from '@/composables/useColumnLayout'
+
+let pinia = createPinia()
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+
+const columns = [
+  { key: 'select', label: '' },
+  { key: 'name', label: 'Name' },
+  { key: 'first', label: 'First', sortable: true },
+  { key: 'second', label: 'Second' },
+  { key: 'third', label: 'Third' },
+  { key: 'actions', label: 'Actions' },
+]
+const row = { select: '', name: 'N', first: 'A', second: 'B', third: 'C', actions: 'ACT' }
+const key = (table: string, suffix: string, id = 11) => `admin-table-layout:${id}:${table}:${suffix}`
+function rect(left: number, width: number): DOMRect {
+  return { x: left, y: 0, top: 0, bottom: 40, left, right: left + width, width, height: 40, toJSON: () => ({}) } as DOMRect
+}
+function setGeometry(w: VueWrapper, widths: Record<string, number> = {}) {
+  let left = 0
+  for (const th of w.findAll('thead th[data-col-key]')) {
+    const col = th.attributes('data-col-key')
+    const width = widths[col] ?? 100
+    const x = left
+    ;(th.element as HTMLElement).getBoundingClientRect = () => rect(x, width)
+    left += width
+  }
+  const scroller = w.find('.table-wrapper')
+  if (scroller.exists()) (scroller.element as HTMLElement).getBoundingClientRect = () => rect(0, left)
+}
+function drag(w: VueWrapper, col: string, type: 'col-resizer' | 'col-reorder', from: number, to: number, cancel = false) {
+  const handle = w.get(`thead th[data-col-key="${col}"] [data-test="${type}"]`).element
+  handle.dispatchEvent(new MouseEvent('pointerdown', { clientX: from, button: 0, bubbles: true }))
+  window.dispatchEvent(new MouseEvent('pointermove', { clientX: to }))
+  window.dispatchEvent(new MouseEvent(cancel ? 'pointercancel' : 'pointerup', { clientX: to }))
+}
+const order = (w: VueWrapper) => w.findAll('thead th[data-col-key]').map(h => h.attributes('data-col-key'))
+function mountData(overrides: Record<string, unknown> = {}) {
+  return mount(DataTable, { props: { columns, data: [row], adminLayoutKey: 'accounts', ...overrides }, global: { plugins: [pinia] } })
+}
+function mountNative(overrides: Record<string, unknown> = {}) {
+  return mount(AdminColumnTableFixture, {
+    attachTo: document.body,
+    props: { layoutKey: 'native', showExtra: true, showDetail: true, rows: ['one','two'], columns: ['first','second'], ...overrides },
+    global: { plugins: [pinia] },
+  })
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  pinia = createPinia()
+  pinia.state.value.auth = { user: { id: 11 } }
+  Object.defineProperty(window, 'matchMedia', { configurable: true, value: vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })) })
+})
+
+describe('admin table shared layout', () => {
+  it('preserves hidden keys while moving visible fields with fixed slots', () => {
+    expect(resolveColumnOrder(['select','first','second','actions'], ['third','second','first'], new Set(['select','actions']))).toEqual(['select','second','first','actions'])
+  })
+
+  it('resizes fixed selection and data columns, remembers actual widths and order, never emits sort during drag', async () => {
+    const w = mountData({ serverSideSort: true })
+    setGeometry(w, { select: 52, name: 160 })
+    drag(w, 'select', 'col-resizer', 48, 78)
+    await nextTick()
+    expect(w.get('.table-wrapper').attributes('style')).toContain('--select-col-width: 82px')
+    setGeometry(w)
+    drag(w, 'first', 'col-reorder', 250, 490)
+    await nextTick()
+    expect(order(w)).toEqual(['select','name','second','third','first','actions'])
+    expect(w.findAll('tbody tr:first-child td[data-col-key]').map(td => td.text())).toEqual(['','N','B','C','A','ACT'])
+    expect(w.emitted('sort')).toBeUndefined()
+    expect(w.find('[data-col-key="name"] [data-test="col-reorder"]').exists()).toBe(false)
+    expect(w.find('[data-col-key="actions"] [data-test="col-resizer"]').exists()).toBe(true)
+    const saved = JSON.parse(localStorage.getItem(key('accounts','widths'))!)
+    expect(saved.select).toBe(82)
+    expect(saved.name).toBe(160)
+    w.unmount()
+    const again = mountData()
+    expect(order(again)).toEqual(['select','name','second','third','first','actions'])
+    expect(again.get('th[data-col-key="select"]').attributes('style')).toContain('82px')
+    again.unmount()
+  })
+
+  it('keeps hidden columns and new columns valid, cancels unfinished gestures and restores one column only', async () => {
+    localStorage.setItem(key('accounts','order'), JSON.stringify(['third','first','second']))
+    localStorage.setItem(key('accounts','widths'), JSON.stringify({ select: 52, name: 180, first: 200, second: 250, third: 300, actions: 120 }))
+    const w = mountData()
+    await w.setProps({ columns: columns.filter(c => c.key !== 'second') })
+    expect(order(w)).toEqual(['select','name','third','first','actions'])
+    await w.setProps({ columns })
+    expect(order(w)).toEqual(['select','name','third','first','second','actions'])
+    setGeometry(w)
+    drag(w, 'first', 'col-resizer', 100, 170, true)
+    await nextTick()
+    expect(JSON.parse(localStorage.getItem(key('accounts','widths'))!).first).toBe(200)
+    await w.get('th[data-col-key="first"] [data-test="col-resizer"]').trigger('dblclick')
+    await nextTick(); await nextTick()
+    const stored = JSON.parse(localStorage.getItem(key('accounts','widths'))!)
+    expect(stored.first).toBe(100)
+    expect(stored.second).toBe(250)
+    await w.get('th[data-col-key="first"] [data-test="col-resizer"]').trigger('dblclick', { shiftKey: true })
+    expect(JSON.parse(localStorage.getItem(key('accounts','widths'))!)).toEqual({})
+    w.unmount()
+  })
+
+  it('keeps hidden order and widths during another column adjustment, and tolerates unavailable storage', async () => {
+    localStorage.setItem(key('accounts','order'), JSON.stringify(['third','first','second']))
+    localStorage.setItem(key('accounts','widths'), JSON.stringify({ first: 200, second: 250, third: 300 }))
+    const w = mountData()
+    await w.setProps({ columns: columns.filter(c => c.key !== 'second') })
+    const grip = w.get('th[data-col-key="first"] [data-test="col-reorder"]')
+    await grip.trigger('keydown', { key: 'ArrowLeft' })
+    expect(order(w)).toEqual(['select','name','first','third','actions'])
+    setGeometry(w)
+    await w.get('th[data-col-key="first"] [data-test="col-resizer"]').trigger('dblclick')
+    await nextTick(); await nextTick()
+    expect(JSON.parse(localStorage.getItem(key('accounts','widths'))!).second).toBe(250)
+    await w.setProps({ columns })
+    expect(order(w)).toEqual(['select','name','first','third','second','actions'])
+    w.unmount()
+
+    const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('unavailable') })
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('unavailable') })
+    try {
+      const pageOnly = mountData()
+      setGeometry(pageOnly)
+      drag(pageOnly, 'first', 'col-resizer', 100, 130)
+      await nextTick()
+      expect(pageOnly.get('th[data-col-key="first"]').attributes('style')).toContain('130px')
+      await pageOnly.get('th[data-col-key="first"] [data-test="col-reorder"]').trigger('keydown', { key: 'ArrowRight' })
+      expect(order(pageOnly)).toEqual(['select','name','second','first','third','actions'])
+      pageOnly.unmount()
+    } finally { read.mockRestore(); write.mockRestore() }
+  })
+
+  it('migrates old widths once, isolates signed-in administrators and resets a different table key', async () => {
+    localStorage.setItem('legacy-widths', JSON.stringify({ name: 240 }))
+    localStorage.setItem(key('accounts','widths',22), JSON.stringify({ name: 330 }))
+    const w = mountData({ columnWidthStorageKey: 'legacy-widths' })
+    expect(w.get('th[data-col-key="name"]').attributes('style')).toContain('240px')
+    pinia.state.value.auth.user.id = 22
+    await nextTick()
+    expect(w.get('th[data-col-key="name"]').attributes('style')).toContain('330px')
+    await w.get('th[data-col-key="name"] [data-test="col-resizer"]').trigger('dblclick', { shiftKey: true })
+    expect(localStorage.getItem(key('accounts','widths',22))).toBe('{}')
+    pinia.state.value.auth.user.id = 11
+    await nextTick()
+    expect(w.get('th[data-col-key="name"]').attributes('style')).toContain('240px')
+    await w.setProps({ adminLayoutKey: 'users', columnWidthStorageKey: undefined })
+    expect((w.get('th[data-col-key="name"]').element as HTMLElement).style.width).toBe('')
+    w.unmount()
+  })
+
+  it('reorders compiled native cells, keeps conditional/colspan rows and form state correct through updates', async () => {
+    const w = mountNative()
+    expect(order(w)).toEqual(['name','first','second','extra','select'])
+    setGeometry(w)
+    drag(w, 'first', 'col-reorder', 150, 349)
+    await nextTick()
+    expect(order(w)).toEqual(['name','second','first','extra','select'])
+    const input = w.get('tr[data-row="one"] input[data-field="first"]')
+    ;(input.element as HTMLInputElement).focus()
+    await input.setValue('edited')
+    expect((w.get('tr[data-row="two"] input[data-field="first"]').element as HTMLInputElement).value).toBe('edited')
+    expect(document.activeElement).toBe(input.element)
+    expect(w.get('tr[data-detail="one"] td').attributes('colspan')).toBe('5')
+    await w.setProps({ showExtra: false, rows: ['two','one','three'], columns: ['first','second','third'] })
+    expect(order(w)).toEqual(['name','second','first','third','select'])
+    expect(w.get('tr[data-row="three"] td[data-col-key="first"] input').attributes('data-field')).toBe('first')
+    expect(w.get('tr[data-detail="two"] td').attributes('colspan')).toBe('5')
+    await w.get('tr[data-row="two"] button').trigger('click')
+    expect(w.get('[data-test="clicked"]').text()).toBe('1')
+    await w.get('th[data-col-key="name"]').trigger('click')
+    expect(w.get('[data-test="sorted"]').text()).toBe('1')
+    setGeometry(w)
+    drag(w, 'second', 'col-resizer', 200, 170)
+    await nextTick()
+    const saved = JSON.parse(localStorage.getItem(key('native','widths'))!)
+    expect(saved.second).toBe(70)
+    expect(w.get('table').attributes('style')).toContain('min-width: 0')
+    w.unmount()
+    const again = mountNative({ showExtra: false, columns: ['first','second','third'] })
+    expect(order(again)).toEqual(['name','second','first','third','select'])
+    expect(again.get('th[data-col-key="second"]').attributes('style')).toContain('70px')
+    again.unmount()
+  })
+
+  it('does not activate a shared native table with no admin key and avoids writes without an identity', async () => {
+    const old = mountNative({ layoutKey: undefined })
+    expect(old.find('[data-test="col-resizer"]').exists()).toBe(false)
+    old.unmount()
+    pinia.state.value.auth.user.id = -1
+    const pageOnly = mountNative()
+    setGeometry(pageOnly)
+    drag(pageOnly, 'first', 'col-resizer', 100, 170)
+    await nextTick()
+    expect(pageOnly.get('th[data-col-key="first"]').attributes('style')).toContain('170px')
+    expect(localStorage.length).toBe(0)
+    pageOnly.unmount()
+  })
+})

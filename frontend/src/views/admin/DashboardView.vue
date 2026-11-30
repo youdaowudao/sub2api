@@ -136,7 +136,7 @@
 
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" :show-cache-hit-rate="false" />
-          <ModelDistributionChart
+          <ModelDistributionChart admin-layout-key="dashboard-model"
             :key="rangeKey"
             :model-stats="modelStats"
             :enable-ranking-view="false"
@@ -166,7 +166,7 @@
           />
           <AdminDashboardGroupCacheRate :groups="groupStats" :loading="chartsLoading" :range-label="groupCacheRateWindow" :date-mode="recentMode === null" />
         </div>
-        <AccountPerformancePanel :range="performanceRange" :refresh-token="performanceRefresh" />
+        <AccountPerformancePanel admin-layout-key="dashboard-account-performance" :range="performanceRange" :refresh-token="performanceRefresh" />
       </template>
     </div>
   </AppLayout>

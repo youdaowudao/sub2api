@@ -5,7 +5,7 @@
       <button v-if="expanded && range" class="btn btn-secondary" type="button" :disabled="loading" @click="load(true)">{{ t('common.refresh') }}</button>
     </div>
     <template v-if="expanded">
-      <AccountPerformanceTable v-if="range" :result="result" :loading="loading" :error="error" :filters="range" />
+      <AccountPerformanceTable :admin-layout-key="adminLayoutKey" v-if="range" :result="result" :loading="loading" :error="error" :filters="range" />
       <p v-else class="text-sm text-gray-500">{{ t('admin.usage.performance.unsupportedRange') }}</p>
     </template>
   </div>
@@ -18,7 +18,7 @@ import AccountPerformanceTable from '@/components/admin/usage/AccountPerformance
 import type { CacheHitRateResult } from '@/types'
 import type { AdminUsageQueryParams } from '@/api/admin/usage'
 import { extractApiErrorMessage } from '@/utils/apiError'
-const props = defineProps<{ range: (AdminUsageQueryParams & { platform?: string }) | null; currentRange?: (AdminUsageQueryParams & { platform?: string }) | null; refreshToken?: number }>()
+const props = defineProps<{ adminLayoutKey?: string; range: (AdminUsageQueryParams & { platform?: string }) | null; currentRange?: (AdminUsageQueryParams & { platform?: string }) | null; refreshToken?: number }>()
 const { t } = useI18n()
 const expanded = ref(false), loading = ref(false), error = ref<string|null>(null), result = ref<CacheHitRateResult|null>(null)
 let seq = 0

@@ -57,17 +57,17 @@
     </form>
     <div v-if="error" role="alert" class="mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{{ error }}</div>
     <div class="mt-5 overflow-x-auto rounded-xl border border-gray-200 dark:border-dark-700/60">
-      <table class="min-w-[1120px] w-full text-left text-sm">
+      <AdminColumnTable layout-key="prompt-audit-events" class="min-w-[1120px] w-full text-left text-sm">
         <thead class="bg-gray-50 text-xs uppercase tracking-wide text-gray-500 dark:bg-dark-900/70 dark:text-dark-400">
           <tr>
-            <th class="w-10 px-3 py-3"><input type="checkbox" :checked="allSelected" :aria-label="t('admin.promptAudit.events.selectAll')" @change="toggleAll" /></th>
-            <th class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.time') }}</th>
-            <th class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.identity') }}</th>
-            <th class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.group') }}</th>
-            <th class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.route') }}</th>
-            <th class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.result') }}</th>
-            <th class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.preview') }}</th>
-            <th class="px-3 py-3 text-right font-medium">{{ t('admin.promptAudit.common.actions') }}</th>
+            <th data-column-key="select" data-column-locked class="w-10 px-3 py-3"><input type="checkbox" :checked="allSelected" :aria-label="t('admin.promptAudit.events.selectAll')" @change="toggleAll" /></th>
+            <th data-column-key="time" class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.time') }}</th>
+            <th data-column-key="identity" class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.identity') }}</th>
+            <th data-column-key="group" class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.group') }}</th>
+            <th data-column-key="route" class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.route') }}</th>
+            <th data-column-key="result" class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.result') }}</th>
+            <th data-column-key="preview" class="px-3 py-3 font-medium">{{ t('admin.promptAudit.events.preview') }}</th>
+            <th data-column-key="actions" class="px-3 py-3 text-right font-medium">{{ t('admin.promptAudit.common.actions') }}</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-gray-100 bg-white dark:divide-dark-700 dark:bg-transparent">
@@ -97,13 +97,14 @@
             </td>
           </tr>
         </tbody>
-      </table>
+      </AdminColumnTable>
       <Pagination :total="total" :page="page" :page-size="pageSize" @update:page="$emit('page', $event)" @update:page-size="$emit('page-size', $event)" />
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, defineComponent, h, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Pagination from '@/components/common/Pagination.vue'

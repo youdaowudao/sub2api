@@ -213,18 +213,18 @@
         </div>
 
         <div class="overflow-x-auto">
-          <table class="w-full min-w-[800px] text-sm">
+          <AdminColumnTable layout-key="backup-records" class="w-full min-w-[800px] text-sm">
             <thead>
               <tr class="border-b border-gray-200 text-left text-xs uppercase tracking-wide text-gray-500 dark:border-dark-700 dark:text-gray-400">
-                <th class="py-2 pr-4">ID</th>
-                <th class="py-2 pr-4">{{ t('admin.backup.columns.status') }}</th>
-                <th class="py-2 pr-4">{{ t('admin.backup.columns.fileName') }}</th>
-                <th class="py-2 pr-4">{{ t('admin.backup.columns.size') }}</th>
-                <th class="py-2 pr-4">{{ t('admin.backup.columns.parts') }}</th>
-                <th class="py-2 pr-4">{{ t('admin.backup.columns.expiresAt') }}</th>
-                <th class="py-2 pr-4">{{ t('admin.backup.columns.triggeredBy') }}</th>
-                <th class="py-2 pr-4">{{ t('admin.backup.columns.startedAt') }}</th>
-                <th class="py-2">{{ t('admin.backup.columns.actions') }}</th>
+                <th data-column-key="id" class="py-2 pr-4">ID</th>
+                <th data-column-key="status" class="py-2 pr-4">{{ t('admin.backup.columns.status') }}</th>
+                <th data-column-key="file" class="py-2 pr-4">{{ t('admin.backup.columns.fileName') }}</th>
+                <th data-column-key="size" class="py-2 pr-4">{{ t('admin.backup.columns.size') }}</th>
+                <th data-column-key="parts" class="py-2 pr-4">{{ t('admin.backup.columns.parts') }}</th>
+                <th data-column-key="expires" class="py-2 pr-4">{{ t('admin.backup.columns.expiresAt') }}</th>
+                <th data-column-key="trigger" class="py-2 pr-4">{{ t('admin.backup.columns.triggeredBy') }}</th>
+                <th data-column-key="started" class="py-2 pr-4">{{ t('admin.backup.columns.startedAt') }}</th>
+                <th data-column-key="actions" class="py-2">{{ t('admin.backup.columns.actions') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -292,7 +292,7 @@
                 </td>
               </tr>
             </tbody>
-          </table>
+          </AdminColumnTable>
         </div>
       </div>
     </div>
@@ -426,6 +426,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'

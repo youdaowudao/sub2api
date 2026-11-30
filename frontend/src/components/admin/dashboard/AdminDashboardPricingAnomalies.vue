@@ -45,24 +45,26 @@
           <p v-if="day.value.items.length === 0" class="rounded-lg bg-gray-50 p-3 text-sm text-gray-500 dark:bg-dark-800 dark:text-gray-400" data-testid="pricing-anomaly-empty">
             {{ t('admin.dashboard.pricingAnomalies.empty') }}
           </p>
-          <table v-else class="w-full table-fixed text-left text-sm">
-            <thead class="text-xs text-gray-500 dark:text-gray-400">
-              <tr>
-                <th scope="col" class="w-2/5 pb-2 pr-2 font-medium">{{ t('admin.dashboard.pricingAnomalies.model') }}</th>
-                <th scope="col" class="w-1/4 pb-2 pr-2 font-medium">{{ t('admin.dashboard.pricingAnomalies.group') }}</th>
-                <th scope="col" class="pb-2 pr-2 text-right font-medium">{{ t('admin.dashboard.pricingAnomalies.calls') }}</th>
-                <th scope="col" class="pb-2 text-right font-medium">{{ t('admin.dashboard.pricingAnomalies.lastSeen') }}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
-              <tr v-for="item in day.value.items" :key="JSON.stringify([item.pricing_model, item.group_id])" data-testid="pricing-anomaly-row">
-                <td class="break-all py-2 pr-2 align-top text-gray-900 dark:text-white">{{ item.pricing_model || t('admin.dashboard.pricingAnomalies.unknownModel') }}</td>
-                <td class="break-words py-2 pr-2 align-top text-gray-600 dark:text-gray-400">{{ groupLabel(item) }}</td>
-                <td class="break-words py-2 pr-2 text-right align-top tabular-nums text-amber-700 dark:text-amber-400">{{ formatCount(item.count) }}</td>
-                <td class="break-all py-2 text-right align-top tabular-nums text-gray-600 dark:text-gray-400" :title="localTimestamp(item.last_seen)">{{ item.last_seen.slice(11, 19) }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div v-else class="overflow-x-auto">
+            <AdminColumnTable :layout-key="`dashboard-pricing-anomalies:${day.key}`" class="w-full table-fixed text-left text-sm">
+              <thead class="text-xs text-gray-500 dark:text-gray-400">
+                <tr>
+                  <th data-column-key="pricing-model" scope="col" class="w-2/5 pb-2 pr-2 font-medium">{{ t('admin.dashboard.pricingAnomalies.model') }}</th>
+                  <th data-column-key="group" scope="col" class="w-1/4 pb-2 pr-2 font-medium">{{ t('admin.dashboard.pricingAnomalies.group') }}</th>
+                  <th data-column-key="calls" scope="col" class="pb-2 pr-2 text-right font-medium">{{ t('admin.dashboard.pricingAnomalies.calls') }}</th>
+                  <th data-column-key="last-seen" scope="col" class="pb-2 text-right font-medium">{{ t('admin.dashboard.pricingAnomalies.lastSeen') }}</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+                <tr v-for="item in day.value.items" :key="JSON.stringify([item.pricing_model, item.group_id])" data-testid="pricing-anomaly-row">
+                  <td class="break-all py-2 pr-2 align-top text-gray-900 dark:text-white">{{ item.pricing_model || t('admin.dashboard.pricingAnomalies.unknownModel') }}</td>
+                  <td class="break-words py-2 pr-2 align-top text-gray-600 dark:text-gray-400">{{ groupLabel(item) }}</td>
+                  <td class="break-words py-2 pr-2 text-right align-top tabular-nums text-amber-700 dark:text-amber-400">{{ formatCount(item.count) }}</td>
+                  <td class="break-all py-2 text-right align-top tabular-nums text-gray-600 dark:text-gray-400" :title="localTimestamp(item.last_seen)">{{ item.last_seen.slice(11, 19) }}</td>
+                </tr>
+              </tbody>
+            </AdminColumnTable>
+          </div>
         </section>
         <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.pricingAnomalies.scope') }}</p>
       </template>
@@ -72,6 +74,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'

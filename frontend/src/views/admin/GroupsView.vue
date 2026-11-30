@@ -117,7 +117,7 @@
 
       <template #table>
         <p v-if="!hiddenColumns.has('cache_hit_rate') && cacheRateWindow" class="px-3 py-2 text-xs text-gray-500">{{ t('usage.cacheRateDateWindow', { range: cacheRateWindow }) }} · {{ t('usage.cacheRateRequestGroup') }}</p>
-        <DataTable
+        <DataTable admin-layout-key="groups"
           :columns="columns"
           :data="groups"
           :loading="loading"
@@ -3884,19 +3884,19 @@
               {{ t("admin.groups.compositeRoutes.empty") }}
             </div>
             <div v-else class="overflow-x-auto">
-              <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-600">
+              <AdminColumnTable layout-key="composite-routes" class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-600">
                 <thead class="bg-gray-50 text-left text-xs font-medium uppercase tracking-wide text-gray-500 dark:bg-dark-800 dark:text-gray-400">
                   <tr>
-                    <th class="px-3 py-2">
+                    <th data-column-key="public-model" class="px-3 py-2">
                       {{ t("admin.groups.compositeRoutes.publicModel") }}
                     </th>
-                    <th class="px-3 py-2">
+                    <th data-column-key="target" class="px-3 py-2">
                       {{ t("admin.groups.compositeRoutes.target") }}
                     </th>
-                    <th class="px-3 py-2">
+                    <th data-column-key="scope" class="px-3 py-2">
                       {{ t("admin.groups.compositeRoutes.scope") }}
                     </th>
-                    <th class="px-3 py-2 text-right">
+                    <th data-column-key="actions" class="px-3 py-2 text-right">
                       {{ t("admin.groups.columns.actions") }}
                     </th>
                   </tr>
@@ -3963,7 +3963,7 @@
                     </td>
                   </tr>
                 </tbody>
-              </table>
+              </AdminColumnTable>
             </div>
           </div>
         </section>
@@ -4213,6 +4213,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 import { groupByPlatformForDisplay, sortGroupsForDisplay, sortGroupIdsForDisplay } from '@/utils/groupDisplayOrder';
 import { GROUP_DISPLAY_CATEGORIES, GROUP_DISPLAY_ICON_PLATFORMS } from "@/utils/groupDisplay";

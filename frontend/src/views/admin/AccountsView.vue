@@ -207,7 +207,7 @@
           <span v-if="sortState.sort_by === 'cache_hit_rate' && cacheRangePending" class="min-w-0 truncate text-amber-600" :title="t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange })">{{ t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange }) }}</span>
         </div>
         <p v-if="metricListError" role="alert" class="px-3 py-2 text-sm text-rose-600">{{ metricListError }}</p>
-        <DataTable
+        <DataTable admin-layout-key="accounts"
           ref="dataTableRef"
           :columns="cols"
           :data="accounts"
