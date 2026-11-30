@@ -22,6 +22,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 	require.NoError(t, err)
 	pattern := regexp.MustCompile(`(?:gateway|gemini|r|codexDirect|antigravityV1|antigravityV1Beta)\.POST\("([^"]+)"`)
 	matches := pattern.FindAllStringSubmatch(string(routeSource), -1)
+	require.Contains(t, string(routeSource), `rootRoute(http.MethodPost, "/audio/speech", speechTextBodyLimit, h.OpenAIGateway.Speech)`)
 	actual := map[string]struct{}{}
 	for _, match := range matches {
 		actual[match[1]] = struct{}{}
@@ -34,6 +35,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/responses/*subpath":       {"gateway_handler_responses.go", "openai_gateway_handler.go"},
 		"/chat/completions":         {"gateway_handler_chat_completions.go", "openai_chat_completions.go"},
 		"/embeddings":               {"openai_embeddings.go"},
+		"/audio/speech":             {"openai_speech.go"},
 		"/alpha/search":             {"openai_alpha_search.go"},
 		"/live":                     {"openai_live.go"},
 		"/realtime/calls":           {"openai_live.go"},

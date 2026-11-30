@@ -169,6 +169,7 @@ type UpdateAccountRequest struct {
 
 // BulkUpdateAccountsRequest represents the payload for bulk editing accounts
 type BulkUpdateAccountsRequest struct {
+	AddOpenAICapabilities   []string                  `json:"add_openai_capabilities"`
 	AccountIDs              []int64                   `json:"account_ids"`
 	Filters                 *BulkUpdateAccountFilters `json:"filters"`
 	Name                    string                    `json:"name"`
@@ -2529,7 +2530,8 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		req.GroupIDs != nil ||
 		len(req.Credentials) > 0 ||
 		len(req.Extra) > 0 ||
-		req.ProbeEnabled != nil
+		req.ProbeEnabled != nil ||
+		req.AddOpenAICapabilities != nil
 
 	if !hasUpdates {
 		response.BadRequest(c, "No updates provided")
@@ -2538,6 +2540,7 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 
 	state := beginVideoComparison(c, h.isSimpleMode(), videoAccountChanges(req.Credentials, req.Extra, req.GroupIDs), false, false)
 	result, err := h.adminService.BulkUpdateAccounts(c.Request.Context(), &service.BulkUpdateAccountsInput{
+		AddOpenAICapabilities: req.AddOpenAICapabilities,
 		AccountIDs:            req.AccountIDs,
 		Filters:               toServiceBulkUpdateAccountFilters(req.Filters),
 		Name:                  req.Name,

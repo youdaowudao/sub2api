@@ -61,6 +61,18 @@ describe('inline saved model test', () => {
     w.unmount()
   })
 
+  it('does not send an OpenAI speech target through the text test', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const speechAccount = { ...account, platform: 'openai', credentials: { model_mapping: { voice: 'muse-tts' } } } as Account
+    const w = mount(AccountQuickModelTest, { props: { account: speechAccount, mappingKey: 'voice', target: 'muse-tts' } })
+    expect(w.get('button').attributes('disabled')).toBeDefined()
+    expect(w.get('button').attributes('title')).toBe('admin.accounts.quickTest.unsupported')
+    await w.get('button').trigger('click')
+    expect(fetchMock).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
   it('blocks unsaved targets but supports a fixed destination of a wildcard source', async () => {
     const w=mount(AccountQuickModelTest,{props:{account,mappingKey:'other-*',target:'B'}})
     expect(w.get('button').attributes('disabled')).toBeUndefined()

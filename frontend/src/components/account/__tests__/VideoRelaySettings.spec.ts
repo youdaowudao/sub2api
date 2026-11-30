@@ -3,13 +3,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { ref, defineComponent } from 'vue'
 import OpenAIVideoSettingsField from '../OpenAIVideoSettingsField.vue'
-import VideoRelayQuoteRows from '../VideoRelayQuoteRows.vue'
+import { collectVideoRelayQuoteCandidates, channelAllowsVideoQuote } from '../videoRelayQuoteCandidates'
 import VideoRelayAdvancedSettings from '../VideoRelayAdvancedSettings.vue'
 import type { VideoRelayQuoteGroup } from '@/types/videoRelay'
 import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, videoRelaySettingsPayload, type OpenAIVideoSettings, type VideoRelayModelOverride } from '../openAIVideoSettings'
 import en from '@/i18n/locales/en/admin/videoRelay'
 
 enableAutoUnmount(afterEach)
+const videoGroup = (models: string[]): VideoRelayQuoteGroup => ({id:1,name:'Fixture group',platform:'openai',rate_multiplier:1,video_rate_independent:false,video_rate_multiplier:1,model_pricing:[{models,billing_mode:'video',per_request_price:0.7,intervals:[]}],channel:null} as unknown as VideoRelayQuoteGroup)
 const i18n = () => createI18n({ legacy:false,locale:'en',messages:{en:{admin:en,common:{delete:'Delete',all:'All'}}}})
 
 describe('video relay account settings',()=>{
@@ -39,8 +40,8 @@ describe('video relay account settings',()=>{
     const settings = ref(defaultOpenAIVideoSettings())
     const wrapper=mount(defineComponent({
       components:{OpenAIVideoSettingsField},
-      setup:()=>({settings}),
-      template:`<OpenAIVideoSettingsField v-model="settings" :mappings="[{from:'public-video',to:'provider-video'}]" />`
+      setup:()=>({settings,quotes:[videoGroup(['public-video'])]}),
+      template:`<OpenAIVideoSettingsField v-model="settings" :quote-groups="quotes" :mappings="[{from:'public-video',to:'provider-video'}]" />`
     }),{global:{plugins:[i18n()]}})
     const select=wrapper.get<HTMLSelectElement>('[data-testid="video-status-identity"]')
     expect(select.element.value).toBe('strict')
@@ -86,8 +87,51 @@ describe('video relay account settings',()=>{
   })
 })
 
-describe('video relay mapping price display',()=>{
-  it('assigns prices to the mapped base row and labels both reference conditions',()=>{
+describe('video relay model classification',()=>{
+  it('only derives video base rows from the effective public price card, retains explicit overrides and selected unavailable rows', async()=>{
+    const settings=ref<OpenAIVideoSettings>({...defaultOpenAIVideoSettings(),model_overrides:{'existing-override':{max_seconds:40}}})
+    const group=videoGroup(['public-*'])
+    group.model_pricing.unshift({models:['public-image'],billing_mode:'per_request',per_request_price:0.4} as any)
+    group.channel={id:3,mapping:{openai:{'public-a':'alias-a','public-b':'alias-b'}},pricing:[],restrict_models:false,billing_model_source:'requested'}
+    const quotes=ref<VideoRelayQuoteGroup[]>([group])
+    const complete=ref(true)
+    const mappings=[{from:'alias-a',to:'base-a'},{from:'alias-b',to:'base-b'},{from:'public-image',to:'ordinary-image'},{from:'ordinary-text',to:'ordinary-text'}]
+    const wrapper=mount(defineComponent({components:{OpenAIVideoSettingsField},setup:()=>({settings,quotes,complete,mappings}),template:`<OpenAIVideoSettingsField v-model="settings" :quote-groups="quotes" :quote-groups-complete="complete" :mappings="mappings" bulk-enabled />`}),{global:{plugins:[i18n()]}})
+    const names=()=>wrapper.findAll<HTMLInputElement>('[data-testid="video-relay-select-model"]').map(row=>row.element.value)
+    expect(names()).toEqual(['base-a','base-b','existing-override'])
+    expect(wrapper.text()).not.toContain('Associated selling prices')
+    expect(wrapper.text()).not.toContain('关联分组售价')
+    expect(wrapper.text()).not.toContain('ordinary-image')
+    expect(wrapper.text()).not.toContain('ordinary-text')
+    expect(wrapper.text()).toContain('No matching currently offered video pricing card')
+    await wrapper.get('[data-testid="video-relay-select-all"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-open-bulk"]').trigger('click')
+    await wrapper.get('[data-testid="video-relay-bulk-preview"]').trigger('click')
+    complete.value=false
+    quotes.value=[]
+    await wrapper.vm.$nextTick()
+    expect(names()).toEqual(['existing-override','base-a','base-b'])
+    expect(wrapper.findAll<HTMLInputElement>('[data-testid="video-relay-select-model"]').every(row=>row.element.checked)).toBe(true)
+    expect(wrapper.find('[data-testid="video-relay-bulk-apply"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="video-relay-open-bulk"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('Pricing could not be fully checked')
+    quotes.value=[group]
+    complete.value=true
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('[data-testid="video-relay-open-bulk"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('input[placeholder="Exact provider model name"]').setValue('future-base')
+    await wrapper.findAll('button').filter(b=>b.text()==='Edit model settings').at(-1)!.trigger('click')
+    expect(settings.value.model_overrides?.['future-base']).toEqual({})
+  })
+  it('uses first matching wildcard price and labels only ambiguous channel/dynamic video regions as unverified',()=>{
+    const group=videoGroup(['video-*'])
+    group.model_pricing.unshift({models:['video-paid-*','video-image'],billing_mode:'token'} as any)
+    group.channel={id:3,mapping:{openai:{'video-*':'base-a','video-overlap-*':'base-b','unrelated-*':'ordinary'}},pricing:[],restrict_models:false,billing_model_source:'requested'}
+    const [candidates] = collectVideoRelayQuoteCandidates([group], [], [])
+    expect(candidates.unknown).toEqual(['video-overlap-*'])
+    expect(candidates.concrete).toEqual([{name:'video-*',base:'base-a',card:group.model_pricing[1],restricted:false}])
+  })
+  it('assigns the real public price card to each mapped base row',()=>{
     const group={
       id:1,name:'Group A',platform:'openai',rate_multiplier:1,video_rate_independent:false,video_rate_multiplier:1,
       model_pricing:[
@@ -97,14 +141,13 @@ describe('video relay mapping price display',()=>{
       channel:null
     } as unknown as VideoRelayQuoteGroup
     const mappings=[{from:'public-a',to:'base-a'},{from:'public-b',to:'base-b'}]
-    const override=mount(VideoRelayQuoteRows,{props:{groups:[group],mappings,allowedModels:[],base:'base-a'},global:{plugins:[i18n()]}})
-    expect(override.text()).toContain('public-a')
-    expect(override.text()).not.toContain('public-b')
-    expect(override.text()).toContain('With reference video')
-    const defaults=mount(VideoRelayQuoteRows,{props:{groups:[group],mappings,allowedModels:[],excludedBases:['base-a']},global:{plugins:[i18n()]}})
-    expect(defaults.text()).toContain('public-b')
-    expect(defaults.text()).toContain('Without reference video')
-    expect(defaults.text()).not.toContain('public-a')
+    const [candidates] = collectVideoRelayQuoteCandidates([group], mappings, [])
+    expect(candidates.concrete).toEqual([
+      {name:'public-a',base:'base-a',card:group.model_pricing[0],restricted:false},
+      {name:'public-b',base:'base-b',card:group.model_pricing[1],restricted:false},
+    ])
+    expect(candidates.concrete[0].card.video_rules?.[0].has_reference_video).toBe(true)
+    expect(candidates.concrete[1].card.video_rules?.[0].has_reference_video).toBe(false)
   })
 })
 
@@ -117,14 +160,15 @@ describe('video relay channel restriction sources and timing readback',()=>{
     } as unknown as VideoRelayQuoteGroup
     for(const source of ['response_model','channel_mapped','','requested','upstream']){
       const group={...base,channel:{...base.channel!,billing_model_source:source}}
-      const wrapper=mount(VideoRelayQuoteRows,{props:{groups:[group],mappings:[{from:'channel-a',to:'base-a'}],allowedModels:[],base:'base-a'},global:{plugins:[i18n()]}})
-      const card=wrapper.findAll('div.rounded').find(row=>row.text().includes('public-a'))!
-      expect(card.text().includes('does not allow this model')).toBe(source==='requested'||source==='upstream')
-      wrapper.unmount()
+      const [candidates] = collectVideoRelayQuoteCandidates([group], [{from:'channel-a',to:'base-a'}], [])
+      expect(candidates.concrete).toHaveLength(1)
+      expect(candidates.concrete[0]).toMatchObject({name:'public-a',base:'base-a',restricted:source==='requested'||source==='upstream'})
     }
     const group={...base,channel:{...base.channel!,billing_model_source:'upstream',pricing:[{platform:'openai',models:['base-a']}]}}
-    const wrapper=mount(VideoRelayQuoteRows,{props:{groups:[group],mappings:[{from:'channel-a',to:'base-a'}],allowedModels:[],base:'base-a',modelsBySeconds:{'10':'other-upstream'}},global:{plugins:[i18n()]}})
-    expect(wrapper.text()).toContain('These seconds use restricted upstream names: 10')
+    const [candidates] = collectVideoRelayQuoteCandidates([group], [{from:'channel-a',to:'base-a'}], [])
+    expect(candidates.concrete[0].restricted).toBe(false)
+    expect(channelAllowsVideoQuote(group,'base-a')).toBe(true)
+    expect(channelAllowsVideoQuote(group,'other-upstream')).toBe(false)
   })
   it('renders inherited values, explicit values and explicit clear after re-opening saved settings',async()=>{
     const defaults={...defaultOpenAIVideoSettings(),expected_minutes:2,longest_observed_minutes:6,timing_note:'fixture samples'}

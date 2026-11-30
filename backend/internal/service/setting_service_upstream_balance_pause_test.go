@@ -113,7 +113,10 @@ func TestUpstreamBalanceAutoPauseSettingReadFailureIsCachedAsDisabled(t *testing
 	require.True(t, fp)
 	require.False(t, svc.IsUpstreamBalanceAutoPauseEnabled(ctx))
 	require.Equal(t, 1, repo.getMultipleCalls)
-	cached := *gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
+	cachedPtr, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
+	require.True(t, ok)
+	require.NotNil(t, cachedPtr)
+	cached := *cachedPtr
 	require.Positive(t, time.Until(time.Unix(0, cached.expiresAt)))
 	require.LessOrEqual(t, time.Until(time.Unix(0, cached.expiresAt)), gatewayForwardingErrorTTL)
 	cached.expiresAt = time.Now().Add(-time.Second).UnixNano()

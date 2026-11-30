@@ -65,3 +65,9 @@ func (s *AccountTestService) completeAccountTest(c *gin.Context) error {
 	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 	return nil
 }
+
+// Explicit speech model tokens cannot be sent through the ordinary text test.
+// Do not guess the protocol for arbitrary model names.
+func isOpenAIQuickSpeechTarget(target string) bool {
+	return slices.Contains(strings.FieldsFunc(strings.ToLower(target), func(r rune) bool { return strings.ContainsRune("-_.:/", r) }), "tts")
+}

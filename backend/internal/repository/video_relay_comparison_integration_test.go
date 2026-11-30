@@ -447,10 +447,7 @@ func TestVideoRelayAdminRealSaveBatchCapLargeReplayAndGroupCopy(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, tooMany.Code, tooMany.Body.String())
 	require.Contains(t, tooMany.Body.String(), "video_rules")
 	updatedCopy := read(call(http.MethodPut, "/groups/"+strconv.FormatInt(copyID, 10), "", map[string]any{"model_pricing": []service.ChannelModelPricing{}}))
-	require.Contains(t, updatedCopy, "video_price_warnings", "deleting the last card still compares and warns")
-	require.NoError(t, json.Unmarshal(updatedCopy["video_price_warnings"], &warnings))
-	require.NotEmpty(t, warnings)
-	require.Contains(t, warnings[0].MissingReasons, "missing_price")
+	require.NotContains(t, updatedCopy, "video_price_warnings", "deleting the last card closes video sales; no bogus missing-price warning")
 	source, err := groups.GetByID(ctx, g.ID)
 	require.NoError(t, err)
 	require.Equal(t, g.ModelPricing, source.ModelPricing)
@@ -498,7 +495,7 @@ func TestVideoRelayBulkQuoteUsesFinalMappingAndPassthrough(t *testing.T) {
 		return result.Data.Warnings
 	}
 	before := probe.queries
-	warnings := save(map[string]any{"credentials": map[string]any{"model_mapping": map[string]any{"public-b": "base"}}, "extra": map[string]any{"openai_passthrough": false}})
+	warnings := save(map[string]any{"credentials": map[string]any{"model_mapping": map[string]any{"public-b": "base", "image-no-video-price": "image-base"}}, "extra": map[string]any{"openai_passthrough": false}})
 	require.Len(t, warnings, 1)
 	require.Equal(t, "public-b", warnings[0].Model)
 	require.Equal(t, "below_threshold", warnings[0].Reason)

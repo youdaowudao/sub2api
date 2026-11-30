@@ -552,6 +552,52 @@ class RedTestSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "未归属的同路径变更"):
             self.actual_changes(head)
 
+    def test_video_speech_exact_join_retains_actual_selected_source(self):
+        common, left, right = red_check.VIDEO_SPEECH_JOIN_PARENTS
+        merge = "fixture-merge"
+        scoped = red_check.VIDEO_SPEECH_SCOPED_PATH
+        duplicate = red_check.VIDEO_SPEECH_DUPLICATE_PATH
+        retained = red_check.VIDEO_SPEECH_RETAINED_PATH
+        left_paths, right_paths = {retained}, {scoped, duplicate}
+        state = {}
+        for path, values in (
+            (scoped, red_check.VIDEO_SPEECH_SCOPED_STATES),
+            (duplicate, (None, None, red_check.VIDEO_SPEECH_DUPLICATE_STATE, None)),
+            (retained, (None, red_check.VIDEO_SPEECH_RETAINED_STATE, None, red_check.VIDEO_SPEECH_RETAINED_STATE)),
+        ):
+            state.update({(commit, path): value for commit, value in zip((common, left, right, merge), values)})
+        with mock.patch.object(red_check, "file_state", side_effect=lambda commit, path: state.get((commit, path))):
+            red_check.verify_join_paths(common, left, right, merge, left_paths, right_paths)
+            # Both sources remain selected, including the one exact merged
+            # test. No generic acceptance of changed leaf entries or parents.
+            for key, value in (
+                ((merge, scoped), "100755 blob different"),
+                ((left, scoped), "100644 blob different"),
+                ((right, scoped), "100644 blob different"),
+                ((merge, duplicate), red_check.VIDEO_SPEECH_DUPLICATE_STATE),
+                ((merge, retained), None),
+            ):
+                with self.subTest(key=key):
+                    saved = state[key]
+                    state[key] = value
+                    try:
+                        with self.assertRaises(ValueError):
+                            red_check.verify_join_paths(common, left, right, merge, left_paths, right_paths)
+                    finally:
+                        state[key] = saved
+            changed_parent = "other-parent"
+            for path in (scoped, duplicate, retained):
+                state[changed_parent, path] = state[left, path]
+            with self.assertRaises(ValueError):
+                red_check.verify_join_paths(common, changed_parent, right, merge, left_paths, right_paths)
+            with self.assertRaises(ValueError):
+                red_check.verify_join_paths(common, left, right, merge, left_paths | {scoped}, right_paths)
+            extra = "backend/internal/service/ordinary_test.go"
+            state[right, extra] = "100644 blob expected"
+            state[merge, extra] = "100644 blob unexpected"
+            with self.assertRaises(ValueError):
+                red_check.verify_join_paths(common, left, right, merge, left_paths, right_paths | {extra})
+
     def test_invalid_marker_fails_even_when_there_are_no_red_targets(self):
         self.write("note.txt", "invalid second marker\n")
         self.commit("invalid marker\n\nRED-TEST-SOURCE: bad")

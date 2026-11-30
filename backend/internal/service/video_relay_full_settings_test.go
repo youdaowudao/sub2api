@@ -458,17 +458,74 @@ func TestVideoRelayFreshSelectedAccountUsesFullCostNotCandidateProjection(t *tes
 	}
 }
 
-func TestVideoRelayMissingWholeCardCountsDistinctSegmentsAndReasons(t *testing.T) {
+func TestVideoRelayNoVideoCardDoesNotWarn(t *testing.T) {
 	a := fullRelayAccount(1)
 	a.Credentials["model_mapping"] = map[string]any{"public": "base"}
 	a.Credentials[OpenAIVideoRelayCredentialsKey] = map[string]any{"resolutions": []string{"720p"}, "allowed_seconds": []int{5, 10}, "default_seconds": 5}
 	require.NoError(t, NormalizeOpenAIVideoRelayCredentials(a.Platform, a.Type, a.Credentials))
-	warnings := CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), VideoRelayQuoteGroup{ID: 1, Platform: PlatformOpenAI, RateMultiplier: 1})
+	quote := VideoRelayQuoteGroup{ID: 1, Platform: PlatformOpenAI, RateMultiplier: 1}
+	require.Empty(t, CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), quote))
+	price := 0.2
+	quote.ModelPricing = []ChannelModelPricing{{Models: []string{"public"}, BillingMode: BillingModePerRequest, PerRequestPrice: &price}}
+	require.Empty(t, CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), quote))
+}
+
+func TestVideoRelayComparisonOnlyActualVideoCards(t *testing.T) {
+	a := fullRelayAccount(1)
+	a.Credentials["model_mapping"] = map[string]any{"provider-video": "base", "image-1": "image-1", "public-image": "image-2", "other-*": "other"}
+	a.Credentials[OpenAIVideoRelayCredentialsKey] = map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 5, "default_seconds": 5, "cost_rules": []VideoRelayPriceRule{relayRule("", VideoRelayPricePerItem, 5, 5, 1)}, "model_overrides": map[string]any{"unpriced-base": map[string]any{}}}
+	price := 0.2
+	quote := VideoRelayQuoteGroup{ID: 1, Platform: PlatformOpenAI, RateMultiplier: 1,
+		ModelPricing: []ChannelModelPricing{
+			{Models: []string{"public-image", "image-1"}, BillingMode: BillingModePerRequest, PerRequestPrice: &price},
+			{Models: []string{"public-*"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{relayRule("720p", VideoRelayPricePerItem, 5, 5, 1)}},
+			{Models: []string{"second-alias"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{relayRule("720p", VideoRelayPricePerItem, 5, 5, 2)}},
+		}, Channel: &VideoRelayQuoteChannel{ID: 1, Mapping: map[string]map[string]string{PlatformOpenAI: {"public-video": "provider-video", "second-alias": "provider-video"}}},
+	}
+	warnings := CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), quote)
+	require.Len(t, warnings, 1, "%+v", warnings)
+	require.Equal(t, "public-video", warnings[0].Model)
+	require.Equal(t, "below_threshold", warnings[0].Reason)
+	quote.RateMultiplier = 0.5
+	warnings = CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), quote)
+	require.Len(t, warnings, 2)
+	require.Equal(t, "second-alias", warnings[1].Model)
+	// A genuine video card with no rule for this duration still warns, as does
+	// a missing cost. The exact nonvideo card shadows the public-* video card.
+	quote.ModelPricing[1].VideoRules = []VideoRelayPriceRule{relayRule("720p", VideoRelayPricePerItem, 10, 10, 1)}
+	a.Credentials[OpenAIVideoRelayCredentialsKey].(map[string]any)["cost_rules"] = []VideoRelayPriceRule{}
+	warnings = CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), quote)
+	require.Len(t, warnings, 2)
+	require.Equal(t, map[string]int64{"missing_price": 1, "missing_cost": 1}, warnings[0].MissingReasons)
+	require.Equal(t, map[string]int64{"missing_cost": 1}, warnings[1].MissingReasons)
+}
+
+func TestVideoRelayComparisonChecksOnlyVideoWildcardRegions(t *testing.T) {
+	a := fullRelayAccount(1)
+	a.Credentials["model_mapping"] = map[string]any{"media-*": "base", "text-*": "text-base"}
+	a.Credentials[OpenAIVideoRelayCredentialsKey] = map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 5, "default_seconds": 5, "cost_rules": []VideoRelayPriceRule{relayRule("", VideoRelayPricePerItem, 5, 5, 1)}}
+	quote := VideoRelayQuoteGroup{ID: 1, Platform: PlatformOpenAI, RateMultiplier: 1,
+		ModelPricing: []ChannelModelPricing{
+			{Models: []string{"media-image*"}, BillingMode: BillingModePerRequest},
+			{Models: []string{"media-*"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{relayRule("720p", VideoRelayPricePerItem, 5, 5, 1)}},
+		}}
+	warnings := CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), quote)
 	require.Len(t, warnings, 1)
-	require.Equal(t, "public", warnings[0].Model)
-	require.Equal(t, "missing_information", warnings[0].Reason)
-	require.EqualValues(t, 2, warnings[0].Count)
-	require.Equal(t, map[string]int64{"missing_price": 2, "missing_cost": 2}, warnings[0].MissingReasons)
+	require.Equal(t, "media-*", warnings[0].Model)
+	require.Equal(t, "below_threshold", warnings[0].Reason)
+	quote.Channel = &VideoRelayQuoteChannel{ID: 2, Mapping: map[string]map[string]string{PlatformOpenAI: {"media-*": "media-fixed", "media-special-*": "media-special"}}}
+	warnings = CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), quote)
+	require.Len(t, warnings, 2)
+	require.Equal(t, "below_threshold", warnings[0].Reason, "unambiguous fixed region remains comparable")
+	require.Equal(t, "unknown_pattern", warnings[1].Reason)
+	require.Equal(t, "media-special-*", warnings[1].Model)
+	// Dynamic upstream names are not evidence that a given specification or
+	// cost is missing across the entire wildcard region.
+	a.Credentials["model_mapping"] = map[string]any{}
+	quote.Channel = nil
+	warnings = CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), quote)
+	require.Len(t, warnings, 1)
+	require.Equal(t, "unknown_pattern", warnings[0].Reason)
 }
 
 func TestVideoRelayWildcardQuoteIncludesExplicitAllowedChannelName(t *testing.T) {

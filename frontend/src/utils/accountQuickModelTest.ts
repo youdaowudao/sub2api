@@ -36,6 +36,8 @@ export function detailedAccountTestMode(platform: string | undefined, model: str
     if (target.includes('tts')) return 'tts'
     if (target.includes('stt') || target.includes('transcrib')) return 'stt'
   }
+  // The ordinary OpenAI account tester has no speech request adapter.
+  if (platform === 'openai' && /(^|[-_.:/])tts($|[-_.:/])/.test(target)) return 'tts'
   if (target.includes('image') || target.includes('nano-banana') || target.includes('imagen')) return 'image'
   if (target.includes('video') || target.includes('veo-')) return 'video'
   return 'text'

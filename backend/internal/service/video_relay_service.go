@@ -365,7 +365,7 @@ func videoRelayRecordUnavailableCandidate(ctx context.Context, account *Account,
 		return
 	}
 	selection, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel)
-	if !ok || selection.specs == nil || !account.IsOpenAIVideoRelayDedicated() ||
+	if !ok || selection.specs == nil ||
 		!supportsOpenAIRequestModel(account, requestedModel, false) ||
 		!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
 		return

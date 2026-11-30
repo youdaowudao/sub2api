@@ -553,6 +553,38 @@ describe('BulkEditAccountModal', () => {
     expect(mixed.find('#bulk-edit-openai-image-size-tiers-enabled').exists()).toBe(false)
   })
 
+  it.each(['selected','filtered'] as const)('appends only selected non-video capabilities for %s targets without replacing original credentials',async mode=>{
+    const filters={platform:'openai',type:'apikey'}
+    const wrapper=mountModal({selectedPlatforms:['openai'],selectedTypes:['apikey'],allowMediaCapabilityAdd:true,...(mode==='filtered'?{target:{mode,filters,previewCount:2}}:{})})
+    await wrapper.get('#bulk-edit-openai-endpoint-capabilities-enabled').setValue(true)
+    await wrapper.get('[data-testid="bulk-edit-openai-append-capabilities"]').setValue(true)
+    expect(wrapper.find('[data-testid="bulk-edit-openai-endpoint-capability-videos"]').exists()).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="bulk-edit-openai-endpoint-capability-chat_completions"]').element.checked).toBe(false)
+    await wrapper.get('[data-testid="bulk-edit-openai-endpoint-capability-images"]').setValue(true)
+    await wrapper.get('#bulk-edit-openai-responses-mode-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.accounts.openai.appendCapabilitiesOnly')
+    await wrapper.get('#bulk-edit-openai-responses-mode-enabled').setValue(false)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    if(mode==='filtered')expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith({filters,add_openai_capabilities:['images']})
+    else expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1,2],{add_openai_capabilities:['images']})
+    wrapper.unmount()
+  })
+  it('exposes speech only in the additive operation and sends the ordinary account opt-in alone',async()=>{
+    const wrapper=mountModal({selectedPlatforms:['openai'],selectedTypes:['apikey'],allowMediaCapabilityAdd:true})
+    await wrapper.get('#bulk-edit-openai-endpoint-capabilities-enabled').setValue(true)
+    expect(wrapper.find('[data-testid="bulk-edit-openai-endpoint-capability-audio_speech"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="bulk-edit-openai-append-capabilities"]').setValue(true)
+    const audio=wrapper.get<HTMLInputElement>('[data-testid="bulk-edit-openai-endpoint-capability-audio_speech"]')
+    expect(audio.element.checked).toBe(false)
+    await audio.setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1,2],{add_openai_capabilities:['audio_speech']})
+    wrapper.unmount()
+  })
   it('端点能力默认值提交 null，表示恢复两个默认端点', async () => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai'],

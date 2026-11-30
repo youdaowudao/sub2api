@@ -169,6 +169,7 @@ type AdminAccountRepository interface {
 // Nil pointers mean "do not change".
 type AccountBulkUpdate struct {
 	ProtectGeminiFallbackMappings bool
+	CapabilityUpdates             []AccountCapabilityUpdate
 	Name                          *string
 	ProxyID                       *int64
 	Concurrency                   *int
@@ -183,6 +184,16 @@ type AccountBulkUpdate struct {
 	// EnsureCodexFingerprintSeed asks the repository to atomically preserve an
 	// existing valid Codex fingerprint seed or create one for eligible rows.
 	EnsureCodexFingerprintSeed bool
+}
+
+// AccountCapabilityUpdate carries the preloaded identity and raw credential
+// members for one additive update or a legacy overwrite expectation. Next
+// is used only for additions. A missing Expected key differs from an
+// explicitly stored JSON null.
+type AccountCapabilityUpdate struct {
+	ID       int64
+	Expected map[string]any
+	Next     []string
 }
 
 // CreateAccountRequest 创建账号请求

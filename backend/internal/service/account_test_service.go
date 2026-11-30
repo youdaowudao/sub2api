@@ -377,15 +377,32 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		if !accountTestTargetAllowed(account, modelID, testOpts.MappingTarget) {
 			return s.sendErrorAndEnd(c, "指定的测试目标不属于此账号已保存的模型映射")
 		}
-		if account.IsTypeSafe() || account.IsSyntheticUITest() || mode == AccountTestModeCompact {
+		if account.IsTypeSafe() || account.IsSyntheticUITest() || mode == AccountTestModeCompact || (account.IsOpenAI() && isOpenAIQuickSpeechTarget(testOpts.MappingTarget)) {
 			return s.sendErrorAndEnd(c, "当前测试方式不支持指定该模型")
 		}
 		c.Set(quickAccountTestStateKey, &quickAccountTestState{target: testOpts.MappingTarget})
 		c.Request = c.Request.WithContext(context.WithValue(ctx, quickAccountTestTargetContextKey{}, testOpts.MappingTarget))
 		modelID = testOpts.MappingTarget
 	}
-	if account.IsOpenAIVideoRelayDedicated() {
-		return s.sendErrorAndEnd(c, "请通过测试分组提交视频进行测试")
+	if account.HasOpenAIVideoRelaySettings() {
+		if account.IsOpenAIVideoRelayDedicated() {
+			return s.sendErrorAndEnd(c, "请通过测试分组提交视频进行测试")
+		}
+		// Mixed accounts must test only an explicitly enabled interface.
+		testMode := normalizeAccountTestMode(mode)
+		if testMode != AccountTestModeCompact && isOpenAIImageModel(resolveOpenAIAccountTestModel(c, account, modelID)) {
+			if !account.SupportsOpenAIImageCapability(OpenAIImagesCapabilityAPIKey) {
+				return s.sendErrorAndEnd(c, "请先启用该账号的图片接口能力")
+			}
+			return s.testOpenAIAccountConnection(c, account, modelID, prompt, testMode)
+		}
+		required := OpenAIEndpointCapabilityChatCompletions
+		if testMode == AccountTestModeCompact {
+			required = OpenAIEndpointCapabilityResponses
+		}
+		if !account.SupportsOpenAIEndpointCapability(required) {
+			return s.sendErrorAndEnd(c, "请先启用该账号的对话接口能力，视频请通过测试分组提交")
+		}
 	}
 
 	// Synthetic UI load-test accounts exercise the real SSE parsing and modal
@@ -831,22 +848,22 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 	return nil
 }
 
-// testOpenAIAccountConnection tests an OpenAI account's connection
+// resolveOpenAIAccountTestModel is shared by the capability gate and the
+// actual test dispatch so an omitted model cannot choose a different endpoint.
+func resolveOpenAIAccountTestModel(c *gin.Context, account *Account, modelID string) string {
+	if modelID == "" {
+		modelID = openai.DefaultTestModel
+	}
+	// Native remote compaction rides the ordinary /responses wire. The
+	// compact-only mapping remains reserved for /responses/compact.
+	return accountTestMappedModel(c, account, modelID)
+}
+
+// testOpenAIAccountConnection tests an OpenAI account's connection.
 func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string) error {
 	ctx := c.Request.Context()
 	mode = normalizeAccountTestMode(mode)
-
-	// Default to openai.DefaultTestModel for OpenAI testing
-	testModelID := modelID
-	if testModelID == "" {
-		testModelID = openai.DefaultTestModel
-	}
-
-	// Align test routing with gateway behavior: OpenAI accounts apply normal
-	// account model mapping. Native remote compaction v2 rides the ordinary
-	// /responses wire and does NOT apply the legacy compact-only mapping
-	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
-	testModelID = accountTestMappedModel(c, account, testModelID)
+	testModelID := resolveOpenAIAccountTestModel(c, account, modelID)
 	if mode == AccountTestModeCompact {
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}
