@@ -2,6 +2,8 @@ package service
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -178,6 +180,10 @@ func validateBulkOpenAISettingsTargets(
 			}
 		}
 
+		if settings.endpointCapabilities && account.HasOpenAIVideoRelaySettings() {
+			return 0, invalidBulkOpenAITarget(accountID, "video-configured accounts require the additive endpoint capability operation or individual editing")
+		}
+
 		if settings.forcedResponsesMode && !settings.capabilitiesIncludeChat &&
 			!settings.endpointCapabilities &&
 			!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions) {
@@ -222,4 +228,77 @@ func bulkUpdateOnlyChangesLongContext(input *BulkUpdateAccountsInput) bool {
 	}
 	_, ok := input.Extra[openAILongContextBillingEnabledKey]
 	return ok
+}
+
+var ErrBulkOpenAICapabilitiesChanged = infraerrors.Conflict(
+	"OPENAI_BULK_CAPABILITIES_CHANGED",
+	"Account capabilities changed while saving. No selected accounts were modified. Please refresh and select the accounts again.",
+)
+
+func validateAddOpenAICapabilities(input *BulkUpdateAccountsInput) error {
+	if input.AddOpenAICapabilities == nil {
+		return nil
+	}
+	if input.Name != "" || input.ProxyID != nil || input.Concurrency != nil ||
+		input.Priority != nil || input.RateMultiplier != nil || input.LoadFactor != nil ||
+		input.Status != "" || input.Schedulable != nil || input.GroupIDs != nil ||
+		len(input.Credentials) != 0 || len(input.Extra) != 0 || input.ProbeEnabled != nil ||
+		len(input.AddOpenAICapabilities) == 0 {
+		return invalidMediaMultiEndpoint()
+	}
+	for _, value := range input.AddOpenAICapabilities {
+		switch OpenAIEndpointCapability(value) {
+		case OpenAIEndpointCapabilityChatCompletions, OpenAIEndpointCapabilityEmbeddings, OpenAIEndpointCapabilityImages, OpenAIEndpointCapabilitySeedance:
+		default:
+			return invalidMediaMultiEndpoint()
+		}
+	}
+	return nil
+}
+
+func buildAddOpenAICapabilityUpdates(input *BulkUpdateAccountsInput, accounts map[int64]*Account) ([]AccountCapabilityUpdate, error) {
+	if input.AddOpenAICapabilities == nil {
+		return nil, nil
+	}
+	updates := make([]AccountCapabilityUpdate, 0, len(input.AccountIDs))
+	for _, id := range input.AccountIDs {
+		a := accounts[id]
+		if a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsShadow() || !a.HasOpenAIVideoRelaySettings() {
+			return nil, invalidMediaMultiEndpoint()
+		}
+		_, valid := a.OpenAIVideoRelaySettings()
+		if !valid || (hasMediaMultiEndpointMarker(a.Credentials) && !a.IsOpenAIMediaMultiEndpoint()) {
+			return nil, invalidMediaMultiEndpoint()
+		}
+		values := []string{openAIMediaMultiEndpointMarker}
+		if a.IsOpenAIMediaMultiEndpoint() {
+			current, _ := mediaMultiEndpointArray(a.Credentials[openAIEndpointCapabilitiesCredentialKey])
+			values = slices.Clone(current)
+		} else if a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+			// Old independent endpoint flags were historically ineffective.
+			// Preserve only the old effective video switch before adding others.
+			values = append(values, string(OpenAIEndpointCapabilityVideos))
+		}
+		for _, value := range input.AddOpenAICapabilities {
+			if !slices.Contains(values, value) {
+				values = append(values, value)
+			}
+		}
+		candidate := *a
+		candidate.Credentials = maps.Clone(a.Credentials)
+		candidate.Credentials[openAIEndpointCapabilitiesCredentialKey] = values
+		if err := normalizeMediaMultiEndpointCredentials(&candidate); err != nil {
+			return nil, err
+		}
+		expected := make(map[string]any, 3)
+		for _, key := range []string{openAIEndpointCapabilitiesCredentialKey, OpenAIVideoRelayCredentialsKey, "base_url"} {
+			if value, exists := a.Credentials[key]; exists {
+				expected[key] = value
+			}
+		}
+		updates = append(updates, AccountCapabilityUpdate{
+			ID: id, Expected: expected, Next: candidate.Credentials[openAIEndpointCapabilitiesCredentialKey].([]string),
+		})
+	}
+	return updates, nil
 }

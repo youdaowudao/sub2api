@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -51,12 +53,133 @@ var videoRelayMetadataKeys = []string{"cost_rules", "expected_minutes", "longest
 // Material capability is present in the account/candidate projection only.
 var videoRelayLocalSpecKeys = append(slices.Clone(videoRelaySpecKeys), "reference_limits")
 
-func (a *Account) IsOpenAIVideoRelayDedicated() bool {
+// HasOpenAIVideoRelaySettings is a presence test (including JSON null).
+// Keep this protection independent of the currently enabled endpoints.
+func (a *Account) HasOpenAIVideoRelaySettings() bool {
 	if a == nil {
 		return false
 	}
 	_, present := a.Credentials[OpenAIVideoRelayCredentialsKey]
 	return present
+}
+
+func (a *Account) IsOpenAIVideoRelayDedicated() bool {
+	return a.HasOpenAIVideoRelaySettings() && !a.IsOpenAIMediaMultiEndpoint()
+}
+
+const openAIMediaMultiEndpointMarker = "media_multi_endpoint"
+
+// Explicit arrays only. Historic maps or unknown/malformed combinations must
+// not grant permissions that previously were unavailable.
+func mediaMultiEndpointArray(raw any) ([]string, bool) {
+	switch values := raw.(type) {
+	case []string:
+		return values, true
+	case []any:
+		result := make([]string, 0, len(values))
+		for _, value := range values {
+			name, ok := value.(string)
+			if !ok {
+				return nil, false
+			}
+			result = append(result, name)
+		}
+		return result, true
+	default:
+		return nil, false
+	}
+}
+
+func validMediaMultiEndpointValue(value string) bool {
+	switch value {
+	case openAIMediaMultiEndpointMarker,
+		string(OpenAIEndpointCapabilityVideos),
+		string(OpenAIEndpointCapabilityChatCompletions),
+		string(OpenAIEndpointCapabilityEmbeddings),
+		string(OpenAIEndpointCapabilityImages),
+		string(OpenAIEndpointCapabilitySeedance):
+		return true
+	default:
+		return false
+	}
+}
+
+// IsOpenAIMediaMultiEndpoint is deliberately independent of video specification
+// parsing: a text candidate needs only its existing credential metadata.
+func (a *Account) IsOpenAIMediaMultiEndpoint() bool {
+	if !a.HasOpenAIVideoRelaySettings() || a.Credentials[OpenAIVideoRelayCredentialsKey] == nil ||
+		a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey ||
+		a.IsShadow() || strings.TrimSpace(a.GetCredential("base_url")) == "" {
+		return false
+	}
+	raw, ok := mediaMultiEndpointArray(a.Credentials[openAIEndpointCapabilitiesCredentialKey])
+	if !ok {
+		return false
+	}
+	marked := false
+	for _, value := range raw {
+		if !validMediaMultiEndpointValue(value) {
+			return false
+		}
+		marked = marked || value == openAIMediaMultiEndpointMarker
+	}
+	return marked
+}
+
+// Mixed-account image policy is separate from the group's existing image permission.
+func (a *Account) MixedOpenAIAccountDisallowsImages() bool {
+	return a.IsOpenAIMediaMultiEndpoint() && !a.SupportsOpenAIImageCapability(OpenAIImagesCapabilityBasic)
+}
+
+// A public alias can become an image model only after account mapping.
+// This is the same existing model chain used by the Responses forwarder.
+func mixedOpenAIAccountRejectsMappedImageModel(a *Account, required OpenAIEndpointCapability, requested string, compact bool) bool {
+	if required != OpenAIEndpointCapabilityChatCompletions && required != OpenAIEndpointCapabilityResponses {
+		return false
+	}
+	if !a.MixedOpenAIAccountDisallowsImages() {
+		return false
+	}
+	billingModel, upstreamModel := resolveOpenAIForwardMappedModels(a, requested, compact)
+	return isOpenAIImageGenerationModel(billingModel) || isOpenAIImageGenerationModel(upstreamModel)
+}
+
+const MixedOpenAIImagePermissionMessage = "The selected account does not have image generation enabled. Please reconnect or retry with an image-enabled account."
+
+func hasMediaMultiEndpointMarker(credentials map[string]any) bool {
+	account := &Account{Credentials: credentials}
+	configured, _ := account.openAIEndpointCapabilitySet()
+	return configured[openAIMediaMultiEndpointMarker]
+}
+
+func invalidMediaMultiEndpoint() error {
+	return infraerrors.BadRequest("OPENAI_MEDIA_CAPABILITIES_INVALID", "Choose supported OpenAI API Key accounts. Existing settings have not changed.")
+}
+
+func normalizeMediaMultiEndpointCredentials(account *Account) error {
+	if !hasMediaMultiEndpointMarker(account.Credentials) {
+		return nil
+	}
+	if !account.IsOpenAIMediaMultiEndpoint() {
+		return invalidMediaMultiEndpoint()
+	}
+	// URL format only; the original outbound security policy still applies
+	// independently to every actual upstream request.
+	if _, err := urlvalidator.ValidateURLFormat(account.GetCredential("base_url"), true); err != nil {
+		return invalidMediaMultiEndpoint()
+	}
+	values, _ := mediaMultiEndpointArray(account.Credentials[openAIEndpointCapabilitiesCredentialKey])
+	// Preserve first occurrence order, deduplicating all values.
+	unique := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		if !seen[value] {
+			unique = append(unique, value)
+			seen[value] = true
+		}
+	}
+	account.Credentials[openAIEndpointCapabilitiesCredentialKey] = unique
+	return nil
 }
 
 // videoRelayObject keeps the common decoded JSON path free of whole-table
@@ -403,9 +526,12 @@ func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error
 
 func NormalizeOpenAIVideoRelayCredentials(platform, accountType string, credentials map[string]any) error {
 	account := &Account{Platform: platform, Type: accountType, Credentials: credentials}
+	if err := normalizeMediaMultiEndpointCredentials(account); err != nil {
+		return err
+	}
 	configured, _ := account.openAIEndpointCapabilitySet()
 	enabled := configured[string(OpenAIEndpointCapabilityVideos)]
-	if !enabled && !account.IsOpenAIVideoRelayDedicated() {
+	if !enabled && !account.HasOpenAIVideoRelaySettings() {
 		return nil
 	}
 	raw, ok := videoRelayObject(credentials[OpenAIVideoRelayCredentialsKey])

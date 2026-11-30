@@ -281,6 +281,25 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     wrapper.unmount()
   })
 
+  it('creates a standard mixed account using the existing endpoint checkboxes and video specifications', async () => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('mixed fixture')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('mixed-fixture-key')
+    await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
+    const chat=wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]')
+    expect(chat.element.checked).toBe(true)
+    expect(chat.element.disabled).toBe(false)
+    await wrapper.get('[data-testid="openai-endpoint-capability-embeddings"]').setValue(false)
+    await wrapper.get('[data-testid="openai-endpoint-capability-images"]').setValue(true)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0][0].credentials.openai_capabilities).toEqual(['chat_completions','images','videos','media_multi_endpoint'])
+    expect(createAccountMock.mock.calls[0][0].credentials.openai_videos).toMatchObject({resolutions:['480p'],min_seconds:5,default_seconds:5,max_seconds:30})
+  })
+
   it.each(['path_bound', 'strict'] as const)('saves the selected %s query protocol only in the standard account root', async (protocol) => {
     authIsSimpleMode.value = false
     const wrapper = mountModal()
@@ -306,7 +325,8 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   it('uses only the current saved video mapping mode in the actual creation preview and payload', async () => {
     authIsSimpleMode.value = false
-    const wrapper = mountModal()
+    const group = { id: 1, name: 'openai-default', platform: 'openai', status: 'active' }
+    const wrapper = mountModal([{...group,video_pricing_comparison:{...group,rate_multiplier:1,video_rate_independent:false,video_rate_multiplier:1,model_pricing:[{models:['public-video'],billing_mode:'video',per_request_price:1,intervals:[]}],channel:null}}])
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
     await wrapper.get('form#create-account-form input[type="text"]').setValue('video preview fixture')

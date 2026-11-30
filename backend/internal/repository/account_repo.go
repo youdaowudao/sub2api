@@ -3300,6 +3300,22 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		idx++
 	}
 
+	capabilityUpdateSource := ""
+	_, overwriteCapabilities := updates.Credentials["openai_capabilities"]
+	if len(updates.CapabilityUpdates) > 0 {
+		if len(updates.Credentials) > 0 {
+			return 0, service.ErrBulkOpenAICapabilitiesChanged
+		}
+		payload, err := json.Marshal(updates.CapabilityUpdates)
+		if err != nil {
+			return 0, err
+		}
+		capabilityUpdateSource = " FROM jsonb_array_elements($" + itoa(idx) + "::jsonb) AS cap_update(entry)"
+		setClauses = append(setClauses, "credentials = jsonb_set(COALESCE(credentials, '{}'::jsonb), '{openai_capabilities}', cap_update.entry -> 'Next')")
+		args = append(args, payload)
+		idx++
+	}
+
 	ollamaGroupIdentityChanges := make([]string, 0, 2)
 	if _, ok := updates.Credentials["api_key"]; ok {
 		ollamaGroupIdentityChanges = append(ollamaGroupIdentityChanges, "credentials -> 'api_key' IS DISTINCT FROM "+credentialPlaceholder+"::jsonb -> 'api_key'")
@@ -3441,7 +3457,19 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		whereClause += " AND type = $" + itoa(idx)
 		args = append(args, service.AccountTypeAPIKey)
 	}
-	query := "UPDATE accounts SET " + joinClauses(setClauses, ", ") + whereClause
+	if overwriteCapabilities {
+		// The prefetch may have raced a separate editor adding a video root
+		// (even a JSON-null root is protected). Check again in the write.
+		whereClause += " AND NOT (COALESCE(credentials, '{}'::jsonb) ? 'openai_videos')"
+	}
+	if capabilityUpdateSource != "" {
+		whereClause += " AND id = (cap_update.entry ->> 'ID')::bigint" +
+			" AND platform = 'openai' AND type = 'apikey' AND parent_account_id IS NULL" +
+			" AND (credentials -> 'openai_capabilities') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'openai_capabilities')" +
+			" AND (credentials -> 'openai_videos') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'openai_videos')" +
+			" AND (credentials -> 'base_url') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'base_url')"
+	}
+	query := "UPDATE accounts SET " + joinClauses(setClauses, ", ") + capabilityUpdateSource + whereClause
 
 	baseCtx := ctx
 	contextTx := dbent.TxFromContext(ctx)
@@ -3470,7 +3498,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	if err != nil {
 		return 0, err
 	}
-	if updates.ProbeEnabled != nil {
+	if updates.ProbeEnabled != nil || overwriteCapabilities || capabilityUpdateSource != "" {
 		expectedRows := int64(0)
 		seenIDs := make(map[int64]struct{}, len(ids))
 		for _, id := range ids {
@@ -3481,6 +3509,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			expectedRows++
 		}
 		if rows != expectedRows {
+			if overwriteCapabilities || capabilityUpdateSource != "" {
+				return 0, service.ErrBulkOpenAICapabilitiesChanged
+			}
 			return 0, service.ErrUpstreamBillingProbeAccountInvalid
 		}
 	}

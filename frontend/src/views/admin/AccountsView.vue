@@ -512,6 +512,7 @@
       :selected-platforms="selPlatforms"
       :selected-types="selTypes"
       :target="bulkEditTarget ?? undefined"
+      :allow-media-capability-add="authStore.isAdmin && !authStore.isSimpleMode"
       :proxies="proxies"
       :groups="groups" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups"
       @close="showBulkEdit = false"

@@ -77,6 +77,9 @@ func parseScopedVideoPatch(raw json.RawMessage) (scopedVideoPatch, error) {
 // ScopedVideoConfig projects the current schema only. Unknown stored fields
 // must never be silently stripped by the existing full-object normalizer.
 func ScopedVideoConfig(a *Account) (*ScopedVideoDefaults, bool) {
+	if hasMediaMultiEndpointMarker(a.Credentials) {
+		return nil, false
+	}
 	raw, present := a.Credentials[OpenAIVideoRelayCredentialsKey]
 	if !present {
 		return nil, true
@@ -141,7 +144,7 @@ func applyScopedAccountConfig(a *Account, credentials map[string]any, fields map
 		if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || strings.TrimSpace(a.GetCredential("base_url")) == "" {
 			return nil, errScopedConfigInvalid
 		}
-		dedicated := a.IsOpenAIVideoRelayDedicated()
+		dedicated := a.HasOpenAIVideoRelaySettings()
 		capabilities, _ := a.openAIEndpointCapabilitySet()
 		if !dedicated && (p.Enabled == nil || !*p.Enabled) {
 			if p.Defaults != nil || p.Enabled == nil {

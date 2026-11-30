@@ -1144,6 +1144,10 @@
           role="group"
           aria-labelledby="bulk-edit-openai-endpoint-capabilities-label"
         >
+          <label v-if="allowMediaCapabilityAdd" class="mb-2 flex items-start gap-2 text-sm">
+            <input v-model="appendOpenAIEndpointCapabilities" type="checkbox" :disabled="!enableOpenAIEndpointCapabilities" class="mt-1 rounded border-gray-300 text-primary-600 dark:border-dark-500" data-testid="bulk-edit-openai-append-capabilities" />
+            <span>{{ t('admin.accounts.openai.appendCapabilities') }}<span class="mt-1 block text-xs text-gray-500">{{ t('admin.accounts.openai.appendCapabilitiesHint') }}</span></span>
+          </label>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label
               v-for="option in openAIEndpointCapabilityOptions"
@@ -1201,7 +1205,7 @@
             aria-labelledby="bulk-edit-openai-responses-mode-label"
           />
           <p
-            v-if="enableOpenAIEndpointCapabilities && !openAITextGenerationCapabilityEnabled"
+            v-if="enableOpenAIEndpointCapabilities && !appendCapabilitiesMode && !openAITextGenerationCapabilityEnabled"
             class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
             data-testid="bulk-edit-openai-responses-mode-not-applicable"
           >
@@ -1625,6 +1629,7 @@ interface Props {
   proxies: ProxyConfig[]
   groups: AdminGroupOption[]
   groupsReady?: boolean
+  allowMediaCapabilityAdd?: boolean
   groupsLoading?: boolean
   groupsFailed?: boolean
   retryGroups?: () => void
@@ -1767,6 +1772,8 @@ const enableOpenAIFlattenNamespaces = ref(false)
 const enableOpenAILongContextBilling = ref(false)
 const enableOpenAIImageSizeTiers = ref(false)
 const enableOpenAIEndpointCapabilities = ref(false)
+const appendOpenAIEndpointCapabilities = ref(false)
+const appendCapabilitiesMode = computed(() => props.allowMediaCapabilityAdd && appendOpenAIEndpointCapabilities.value)
 const enableOpenAIResponsesMode = ref(false)
 const enableOpenAIWSMode = ref(false)
 const enableOpenAIAPIKeyWSMode = ref(false)
@@ -1897,13 +1904,17 @@ const openAIEndpointCapabilityOptions = computed<
 >(() => [
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
-  { value: 'seedance', label: 'Seedance (Ark)' }
+  { value: 'seedance', label: 'Seedance (Ark)' },
+  ...(appendCapabilitiesMode.value ? [{ value: 'images' as const, label: t('admin.accounts.openai.capabilityImages') }] : [])
 ])
+watch(appendCapabilitiesMode, append => {
+  openAIEndpointCapabilities.value = append ? [] : ['chat_completions', 'embeddings']
+})
 const openAITextGenerationCapabilityEnabled = computed(() =>
   openAIEndpointCapabilities.value.includes('chat_completions')
 )
 const openAIResponsesModeApplicable = computed(
-  () => !enableOpenAIEndpointCapabilities.value || openAITextGenerationCapabilityEnabled.value
+  () => !enableOpenAIEndpointCapabilities.value || appendCapabilitiesMode.value || openAITextGenerationCapabilityEnabled.value
 )
 
 const normalizeOpenAIEndpointCapabilities = (values: OpenAIEndpointCapability[]) => {
@@ -1917,7 +1928,7 @@ const toggleOpenAIEndpointCapability = (
   event?: Event
 ) => {
   if (openAIEndpointCapabilities.value.includes(capability)) {
-    if (openAIEndpointCapabilities.value.length <= 1) {
+    if (!appendCapabilitiesMode.value && openAIEndpointCapabilities.value.length <= 1) {
       const input = event?.target as HTMLInputElement | null
       if (input) input.checked = true
       return
@@ -1925,15 +1936,14 @@ const toggleOpenAIEndpointCapability = (
     openAIEndpointCapabilities.value = openAIEndpointCapabilities.value.filter(
       (value) => value !== capability
     )
-    if (!openAITextGenerationCapabilityEnabled.value) {
+    if (!appendCapabilitiesMode.value && !openAITextGenerationCapabilityEnabled.value) {
       openAIResponsesMode.value = 'auto'
     }
     return
   }
-  openAIEndpointCapabilities.value = normalizeOpenAIEndpointCapabilities([
-    ...openAIEndpointCapabilities.value,
-    capability
-  ])
+  openAIEndpointCapabilities.value = appendCapabilitiesMode.value
+    ? [...openAIEndpointCapabilities.value, capability]
+    : normalizeOpenAIEndpointCapabilities([...openAIEndpointCapabilities.value, capability])
 }
 const openAIWSModeHintKey = computed(() =>
   resolveOpenAIWSModeHintKey(openaiOAuthResponsesWebSocketV2Mode.value)
@@ -2038,7 +2048,10 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   const applyOpenAILongContextBilling =
     enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value
   const applyOpenAIEndpointCapabilities =
-    enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value
+    enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value && !appendCapabilitiesMode.value
+  if (enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value && appendCapabilitiesMode.value) {
+    updates.add_openai_capabilities = [...openAIEndpointCapabilities.value]
+  }
   const applyOpenAIResponsesMode = enableOpenAIResponsesMode.value && allOpenAIAPIKey.value
   const ensureExtra = (): Record<string, unknown> => {
     if (!updates.extra) {
@@ -2393,6 +2406,17 @@ const handleSubmit = async () => {
     return
   }
 
+  if (appendCapabilitiesMode.value && enableOpenAIEndpointCapabilities.value) {
+    if (!openAIEndpointCapabilities.value.length) {
+      appStore.showError(t('admin.accounts.openai.appendCapabilitiesEmpty'))
+      return
+    }
+    if (Object.keys(built).length !== 1 || !('add_openai_capabilities' in built)) {
+      appStore.showError(t('admin.accounts.openai.appendCapabilitiesOnly'))
+      return
+    }
+  }
+
   const canContinue = await preCheckMixedChannelRisk(built)
   if (!canContinue) return
 
@@ -2451,6 +2475,8 @@ const submitBulkUpdate = async (baseUpdates: Record<string, unknown>) => {
       appStore.showError(t('admin.accounts.bulkEdit.rateSyncConflict', {
         count: error.metadata?.count ?? 1
       }))
+    } else if (error.reason === 'OPENAI_MEDIA_CAPABILITIES_INVALID') {
+      appStore.showError(t('admin.accounts.openai.mediaCapabilitiesInvalid'))
     } else if (error.reason === 'OPENAI_LONG_CONTEXT_PARENT_REQUIRED') {
       appStore.showError(t('admin.accounts.bulkEdit.longContextParentRequired'))
     } else {
@@ -2499,6 +2525,7 @@ watch(
       enableOpenAILongContextBilling.value = false
       enableOpenAIImageSizeTiers.value = false
       enableOpenAIEndpointCapabilities.value = false
+      appendOpenAIEndpointCapabilities.value = false
       enableOpenAIResponsesMode.value = false
       enableOpenAIWSMode.value = false
       enableOpenAIAPIKeyWSMode.value = false

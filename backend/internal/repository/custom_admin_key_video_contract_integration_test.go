@@ -134,4 +134,17 @@ func TestScopedVideoContractIntegrationPreservesStoredExtensions(t *testing.T) {
 		}
 	}
 
+	// The four-field row alone used to be safe; explicit coexistence must
+	// not let the old scoped projection or patch replace its capability array.
+	_, err = integrationDB.ExecContext(ctx, "UPDATE accounts SET credentials=jsonb_set(jsonb_set(credentials,'{openai_videos}',$2::jsonb),'{openai_capabilities}','[\"videos\",\"chat_completions\",\"media_multi_endpoint\"]'::jsonb) WHERE id=$1", a.ID, expected)
+	require.NoError(t, err)
+	mixedBefore := readRaw()
+	w = scopedConfigHTTPRequest(r, "GET", path, "")
+	require.Equal(t, 409, w.Code, w.Body.String())
+	w = scopedConfigHTTPRequest(r, "PUT", path, `{"video_settings_patch":{"enabled":false}}`)
+	require.Equal(t, 409, w.Code, w.Body.String())
+	w = scopedConfigHTTPRequest(r, "PUT", path, `{"model_mapping_patch":{"upsert":{"fixture":"changed"}}}`)
+	require.Equal(t, 409, w.Code, w.Body.String())
+	require.Equal(t, mixedBefore, readRaw())
+
 }

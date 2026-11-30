@@ -16,11 +16,11 @@ let fixtureSession = 'fixture-session'
 const settings = { site_name: 'Video validation', registration_enabled: false, backend_mode_enabled: false, custom_menu_items: [], guide_enabled: false }
 const time = '2026-11-29T00:00:00Z'
 const rule = (price, unit = 'per_item') => ({ resolution: '1440p', min_seconds: 5, max_seconds: 15, unit, price, has_reference_video: false })
-const priceCard = { platform: 'openai', models: ['video-public'], billing_mode: 'video', per_request_price: null, intervals: [], video_rules: [rule(0.7)], input_price: null, output_price: null, cache_read_price: null, cache_write_price: null, image_input_price: null, image_output_price: null, time_pricing: null }
-let group = { id: 11, name: 'Video group', description: 'Fixture', platform: 'openai', status: 'active', subscription_type: 'standard', rate_multiplier: 1, video_rate_independent: false, video_rate_multiplier: 1, sort_order: 1, is_exclusive: false, account_count: 1, model_pricing: [priceCard], long_context_pricing_enabled: false, supported_model_scopes: [], model_allowlist: { enabled: false, models: [] }, created_at: time, updated_at: time }
+const priceCard = { platform: 'openai', models: ['video-public','video-public-alt'], billing_mode: 'video', per_request_price: null, intervals: [], video_rules: [rule(0.7)], input_price: null, output_price: null, cache_read_price: null, cache_write_price: null, image_input_price: null, image_output_price: null, time_pricing: null }
+let group = { id: 11, name: 'Video group', description: 'Fixture', platform: 'openai', status: 'active', subscription_type: 'standard', rate_multiplier: 1, video_rate_independent: false, video_rate_multiplier: 1, sort_order: 1, is_exclusive: false, account_count: 1, model_pricing: [priceCard,{...priceCard,models:['public-image'],billing_mode:'per_request',video_rules:[],per_request_price:0.3}], long_context_pricing_enabled: false, supported_model_scopes: [], model_allowlist: { enabled: false, models: [] }, created_at: time, updated_at: time }
 function quote() { return { id: group.id, name:group.name, platform:group.platform, rate_multiplier:group.rate_multiplier, video_rate_independent:group.video_rate_independent, video_rate_multiplier:group.video_rate_multiplier, model_pricing:group.model_pricing, channel:null } }
 let account = { id: 21, name: 'Video provider account', platform: 'openai', type: 'apikey', status: 'active', schedulable: true, priority: 1, concurrency: 1, current_concurrency: 0, rate_multiplier: 1, credentials_status: { has_api_key: true }, group_ids: [11], extra: {}, proxy_id: null, created_at: time, updated_at: time,
-  credentials: { base_url:'https://provider.example.invalid', openai_capabilities:['videos'], model_mapping:{'video-public':'provider-video','video-public-alt':'provider-video-alt'}, openai_videos:{resolutions:['1440p'],min_seconds:5,max_seconds:10,default_seconds:5,allowed_seconds:[5,10],cost_rules:[rule(0.60)],model_overrides:{'provider-video':{cost_rules:[rule(0.60)],models_by_seconds:{'10':'provider-video-10'},expected_minutes:2,longest_observed_minutes:5,timing_note:'Fixture sample'}}} } }
+  credentials: { base_url:'https://provider.example.invalid', openai_capabilities:['videos','chat_completions','images'], model_mapping:{'video-public':'provider-video','video-public-alt':'provider-video-alt','public-image':'provider-image','public-chat':'provider-chat'}, openai_videos:{resolutions:['1440p'],min_seconds:5,max_seconds:10,default_seconds:5,allowed_seconds:[5,10],cost_rules:[rule(0.60)],model_overrides:{'provider-video':{cost_rules:[rule(0.60)],models_by_seconds:{'10':'provider-video-10'},expected_minutes:2,longest_observed_minutes:5,timing_note:'Fixture sample'}}} } }
 function accountDetail() {return {...account, groups:[group], video_pricing_comparison:[quote()]}}
 const warning = {account_id:21,account_name:account.name,group_id:11,group_name:group.name,model:'video-public',resolution:'1440p',min_seconds:5,max_seconds:5,selling_amount:0.7,cost_amount:0.6,selling_unit:'per_item',cost_unit:'per_item',has_reference_video:false,reason:'below_threshold'}
 const task = {task_id:'video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',user_id:2,user_email:'buyer@example.invalid',user_name:'Buyer',group_id:11,group_name:group.name,account_id:21,account_name:account.name,account_deleted:false,model:'video-public',upstream_model:'provider-video',seconds:5,resolution:'1440p',hold_amount:0.7,status:'completed',billing_state:'charged',upstream_task_id:'fixture-task',failure_reason:'',risk:false,created_at:time,settled_at:time}
@@ -86,6 +86,7 @@ const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cos
   reason:({1:'Cleanup failed',3:'Storage target changed',6:'Upload failed'})[index]??null,versioned:row.storage_versioned}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
 const changes = []
+let quoteReads=0
 const pricingPreviews = []
 const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.json':'application/json'}
 const server = createServer(async(req,res)=>{
@@ -108,6 +109,17 @@ const server = createServer(async(req,res)=>{
             segments:[{resolution:'1440p',min_seconds:5,max_seconds:10,final_model:'provider-video-alt',unit:'per_item',upstream_price:'0.8',price:1.6}],
             cost_rules:[{...rule(1.6),max_seconds:10}],removed_cost_rules:[rule(0.6)]}
         ]}
+      }else if(req.method==='POST' && path==='/api/v1/admin/accounts'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw);changes.push({kind:'createdAccount',input})
+        data={...accountDetail(),...input,id:22,credentials_status:{has_api_key:true}}
+      }else if(req.method==='POST' && path==='/api/v1/admin/accounts/bulk-update'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw);changes.push({kind:'bulkCapabilities',input})
+        assert(JSON.stringify(input.account_ids)===JSON.stringify([21]),'append must keep the selected target')
+        assert(JSON.stringify(Object.keys(input).sort())===JSON.stringify(['account_ids','add_openai_capabilities']),'append must not send replacement or other fields')
+        account.credentials.openai_capabilities=[...new Set([...account.credentials.openai_capabilities,...input.add_openai_capabilities])]
+        data={success:1,failed:0,success_ids:[21],results:[{account_id:21,success:true}]}
       }else if(req.method==='PUT' && path==='/api/v1/admin/accounts/21'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw);changes.push({kind:'account',input})
@@ -164,7 +176,10 @@ const server = createServer(async(req,res)=>{
       else if(fixtureUser.role==='user'&&path==='/api/v1/usage/dashboard/api-keys-usage')data={stats:{}}
       else if(path==='/api/v1/admin/accounts')data=page([accountDetail()])
       else if(path==='/api/v1/admin/accounts/21')data=accountDetail()
-      else if(path==='/api/v1/admin/groups/all')data=[{...group,video_pricing_comparison:quote()}]
+      else if(path==='/api/v1/admin/groups/all'){
+        if(requestURL.searchParams.has('include_video_pricing_comparison'))quoteReads++
+        data=[requestURL.searchParams.has('include_video_pricing_comparison')?{...group,video_pricing_comparison:quote()}:group]
+      }
       else if(path==='/api/v1/admin/groups')data=page([group])
       else if(path==='/api/v1/admin/groups/11')data=group
       else if(path==='/api/v1/admin/backups/image-storage'&&req.method==='GET'){
@@ -355,11 +370,18 @@ try {
   await click('[data-testid="account-edit"]')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-settings-specification"]\')'),'video account editor did not render')
   await matrix('account specification','[data-testid="video-settings-specification"]')
+  const endpoint=name=>`[data-testid="openai-endpoint-capability-${name}"]`
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(endpoint('chat_completions'))}).checked&&!document.querySelector(${JSON.stringify(endpoint('images'))}).checked&&!document.querySelector(${JSON.stringify(endpoint('chat_completions'))}).disabled`),'legacy ineffective capabilities must not be selected automatically')
+  await pointerClick(endpoint('chat_completions'))
+  await pointerClick(endpoint('images'))
+
   assert(await evaluate('document.querySelector(\'[data-testid="openai-video-default-seconds"]\').value')==='5','account original value')
   await setInput('[data-testid="openai-video-default-seconds"]','10')
   await click('button[form="edit-account-form"][type="submit"]')
   await until(()=>changes.some(x=>x.kind==='account'),'account save did not reach fixture')
   assert(changes.find(x=>x.kind==='account').input.credentials.openai_videos.default_seconds===10,'account saved duration')
+  assert(JSON.stringify(changes.find(x=>x.kind==='account').input.credentials.openai_capabilities)===JSON.stringify(['chat_completions','images','videos','media_multi_endpoint']),'explicit mixed capabilities saved')
+
   assert(changes.find(x=>x.kind==='account').input.load_factor===0&&!Object.hasOwn(account,'load_factor'),'fixture readback honors the original clear load factor contract')
   assert(changes.find(x=>x.kind==='account').input.credentials.openai_videos.model_overrides['provider-video'].cost_rules[0].price===0.6,'account cost override preserved')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-warnings"]\')'),'account parent warning missing')
@@ -418,7 +440,7 @@ try {
     throw new Error(error.message+' '+JSON.stringify(diagnostic))
   })
   const bulkSaved=changes.filter(x=>x.kind==='account').at(-1).input.credentials
-  assert(bulkSaved.model_mapping['video-public']==='provider-video'&&bulkSaved.model_mapping['video-public-alt']==='provider-video-alt','mappings unchanged')
+  assert(bulkSaved.model_mapping['video-public']==='provider-video'&&bulkSaved.model_mapping['video-public-alt']==='provider-video-alt'&&bulkSaved.model_mapping['public-image']==='provider-image'&&bulkSaved.model_mapping['public-chat']==='provider-chat','video and ordinary model mappings unchanged')
   assert(bulkSaved.openai_videos.model_overrides['provider-video'].min_seconds===4&&bulkSaved.openai_videos.model_overrides['provider-video'].cost_rules[0].price===0.6,'bulk original costs retained')
   assert(bulkSaved.openai_videos.model_overrides['provider-video'].models_by_seconds['10']==='provider-video-10'&&bulkSaved.openai_videos.model_overrides['provider-video'].timing_note==='Fixture sample','bulk old switch and timing retained')
   assert(bulkSaved.openai_videos.model_overrides['provider-video-alt'].cost_rules[0].price===1.6,'selected cost on original save')
@@ -462,6 +484,48 @@ try {
   await checkBulkLayout(defaultRef)
   console.log('PASS video references: account format, inherited and explicit frame-only material block, original save/readback, 1440/320/256 layouts')
   console.log('PASS B10 account query identifier protocol: default strict, root selection, original form save and readback')
+  // Mixed edit readback and original selected-account bulk entry: no new
+  // account split, no video toggle or credentials override in append payload.
+  assert(await evaluate(`document.querySelector(${JSON.stringify(endpoint('chat_completions'))}).checked&&document.querySelector(${JSON.stringify(endpoint('images'))}).checked&&document.querySelector(${JSON.stringify(endpoint('videos'))}).checked`),'mixed account readback')
+  await navigate('/admin/accounts','[data-testid="account-edit"]')
+  await pointerClick('[data-row-id="21"] input[type="checkbox"]')
+  await pointerClick('[data-testid="account-bulk-edit-selected"]')
+  await pointerClick('#bulk-edit-openai-endpoint-capabilities-enabled')
+  await pointerClick('[data-testid="bulk-edit-openai-append-capabilities"]')
+  const addEmbedding='[data-testid="bulk-edit-openai-endpoint-capability-embeddings"]'
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(addEmbedding)}).checked&&!document.querySelector('[data-testid="bulk-edit-openai-endpoint-capability-videos"]')`),'append starts with no requested additions and cannot toggle videos')
+  await pointerClick(addEmbedding)
+  await pointerClick('button[form="bulk-edit-account-form"][type="submit"]')
+  await until(()=>changes.some(x=>x.kind==='bulkCapabilities'),'capability append did not reach original bulk endpoint')
+  assert(JSON.stringify(changes.find(x=>x.kind==='bulkCapabilities').input.add_openai_capabilities)===JSON.stringify(['embeddings']),'append selected endpoints only')
+  await until(()=>evaluate('!document.querySelector("#bulk-edit-account-form")'),'bulk edit should close on success')
+  await pointerClick('[data-testid="account-edit"]')
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(endpoint('embeddings'))})?.checked`),'appended embedding capability did not reopen')
+
+  // Standard creation uses the real dialog, one existing quote request and
+  // the existing account create endpoint, not a second model-list control.
+  await navigate('/admin/accounts','[data-testid="account-create"]')
+  const initialQuoteReads=quoteReads
+  await pointerClick('[data-testid="account-create"]')
+  await until(()=>evaluate('!!document.querySelector("#create-account-form")'),'create account form unavailable')
+  await evaluate(`(()=>{const button=[...document.querySelectorAll('#create-account-form [data-tour="account-form-platform"] button')].find(b=>b.textContent.trim()==='OpenAI');if(!button)throw new Error('OpenAI platform unavailable');button.click()})()`)
+  await until(()=>evaluate(`!!document.querySelector('#create-account-form [data-tour="account-form-type"]')`),'OpenAI account type selector missing')
+  await evaluate(`(()=>{const button=[...document.querySelectorAll('#create-account-form [data-tour="account-form-type"] button')].find(b=>b.querySelector('span')?.textContent.trim()==='API Key');if(!button)throw new Error('API Key type unavailable');button.click()})()`)
+  await setInput('#create-account-form input[type="text"]','Mixed create fixture')
+  await setInput('#create-account-form input[type="password"]','fixture-mixed-key')
+  // Clear the ordinary whitelist using its existing affordance; no new model classification is needed.
+  await evaluate(`(()=>{const button=[...document.querySelectorAll('#create-account-form button')].find(b=>b.textContent.trim()==='Clear all models');if(!button)throw new Error('existing clear models action unavailable');button.click()})()`)
+  await pointerClick(endpoint('videos'))
+  await pointerClick(endpoint('images'))
+  await pointerClick('[data-tour="account-form-groups"] input[type="checkbox"]')
+  await until(()=>evaluate(`!!document.querySelector('[data-testid="video-relay-select-model"][value="video-public"]')`),'creation quote did not derive public video base from associated price')
+  assert(await evaluate(`!document.querySelector('[data-testid="video-relay-select-model"][value="public-image"]')`),'ordinary per-request card appeared as a video row')
+  await checkBulkLayout('[data-testid="video-settings-specification"]')
+  await pointerClick('button[form="create-account-form"][type="submit"]')
+  await until(()=>changes.some(x=>x.kind==='createdAccount'),'create save did not reach original endpoint')
+  assert(JSON.stringify(changes.find(x=>x.kind==='createdAccount').input.credentials.openai_capabilities)===JSON.stringify(['chat_completions','embeddings','images','videos','media_multi_endpoint']),'create mixed capability payload')
+  assert(quoteReads===initialQuoteReads+1,'creation must reuse the single lazy quote request')
+  console.log('PASS mixed capabilities: old ineffective entries not activated, explicit edit/reopen, selected target append, original create, video-only quote rows and 1440/320/256 layouts')
   await navigate('/admin/groups','[data-testid="group-edit"]')
   await click('[data-testid="group-edit"]')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="pricing-entry-toggle"]\')'),'group pricing editor missing')
@@ -790,6 +854,22 @@ try {
   assert(videoListCalls.length===expiryLists&&videoDownloadCalls.length===3,'local expiry made an unexpected network request')
   console.log('PASS video retention: stored download, pending/failed and expired states, authoritative 410, local completed-only expiry without refresh')
 
+
+  // Simple-mode existing mixed account: capability/specification projection
+  // cannot be sent as a replacement when another allowed field is saved.
+  fixtureUser={...user,run_mode:'simple',username:'Fixture simple admin'}
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  await navigate('/admin/accounts','[data-testid="account-edit"]')
+  await until(()=>evaluate(`JSON.parse(localStorage.getItem('auth_user')||'null')?.username==='Fixture simple admin'`),'simple admin auth state did not refresh')
+  await pointerClick('[data-testid="account-edit"]')
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(endpoint('videos'))})?.disabled===true`),'simple mixed capability control must be disabled')
+  assert(await evaluate(`!document.querySelector('[data-testid="video-settings-specification"]')`),'simple mixed account must not edit projected specifications')
+  const beforeSimpleSave=changes.filter(x=>x.kind==='account').length
+  await pointerClick('button[form="edit-account-form"][type="submit"]')
+  await until(()=>changes.filter(x=>x.kind==='account').length===beforeSimpleSave+1,'simple-mode unrelated account edit did not save')
+  const simpleCredentials=changes.filter(x=>x.kind==='account').at(-1).input.credentials
+  assert(!Object.hasOwn(simpleCredentials,'openai_capabilities')&&!Object.hasOwn(simpleCredentials,'openai_videos'),'simple projection was submitted as a replacement')
+  console.log('PASS simple mixed capability/specification protection on original edit save')
 
   // Representatives only, not a second viewport matrix. These are real
   // SPA navigation checks in the isolated fixture, NOT server-side JWT or
