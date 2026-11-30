@@ -409,6 +409,9 @@ export interface SystemSettings {
   user_account_block_duration_hours?: number;
   // Registration settings
   registration_enabled: boolean;
+  registration_overseas_verify_enabled?: boolean;
+  registration_repeat_ip_verify_enabled?: boolean;
+  registration_risk_settings_invalid?: boolean;
   email_verify_enabled: boolean;
   registration_email_suffix_whitelist: string[];
   registration_email_domain_quota_enabled: boolean;
@@ -776,6 +779,8 @@ export interface UpdateSettingsRequest {
   captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy;
   user_account_block_duration_hours?: number;
   registration_enabled?: boolean;
+  registration_overseas_verify_enabled?: boolean;
+  registration_repeat_ip_verify_enabled?: boolean;
   email_verify_enabled?: boolean;
   registration_email_suffix_whitelist?: string[];
   registration_email_domain_quota_enabled?: boolean;

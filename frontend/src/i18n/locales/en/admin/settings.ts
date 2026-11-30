@@ -192,6 +192,12 @@ export default {
         enableRegistrationHint: 'Allow new users to register',
         emailVerification: 'Email Verification',
         emailVerificationHint: 'Require email verification for new registrations',
+        overseasVerify: 'Require verification for overseas IP addresses',
+        overseasVerifyHint: 'New accounts from overseas or networks of unknown location must complete human and email verification.',
+        repeatIPVerify: 'Require verification for repeat registration from the same IP',
+        repeatIPVerifyHint: 'If an account was registered from the same network in the last 24 hours, new accounts must complete human and email verification. The first normal registration is unaffected by this option.',
+        riskVerifyHint: 'When either option is enabled, configure a working human verification provider and SMTP email service.',
+        riskVerifyInvalid: 'Registration risk verification settings are invalid. Invalid options are treated as enabled. Review and save the settings.',
         emailSuffixWhitelist: 'Email Domain Whitelist',
         emailSuffixWhitelistHint:
           "Only email addresses from the specified domains can register; leave empty for no restriction (for example, {'@'}qq.com, {'@'}gmail.com, *.edu.cn)",

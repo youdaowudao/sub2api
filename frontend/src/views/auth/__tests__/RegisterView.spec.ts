@@ -210,6 +210,47 @@ describe('RegisterView', () => {
     expect(registerMock).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('continues a rejected registration with a fresh send proof (global register captcha=%s)', async (globalCaptcha) => {
+    getPublicSettingsMock.mockResolvedValueOnce({
+      ...publicSettings,
+      captcha_scene_policy: { provider: 'tencent', register: globalCaptcha, login: true, forgot_password: false },
+      tencent_captcha_app_id: 'app-id'
+    })
+    registerMock.mockRejectedValueOnce({ reason: 'REGISTRATION_VERIFICATION_REQUIRED' })
+    if (globalCaptcha) verifyActionMock.mockResolvedValueOnce({ token: 'first-ticket', randstr: 'first-rand' })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(registerMock).toHaveBeenCalledOnce()
+    expect(showErrorMock).toHaveBeenCalledWith('auth.errors.REGISTRATION_VERIFICATION_REQUIRED')
+    expect(wrapper.find('[data-testid="registration-turnstile"]').exists()).toBe(true)
+    expect(verifyActionMock).toHaveBeenCalledTimes(globalCaptcha ? 1 : 0)
+    if (globalCaptcha) {
+      expect(registerMock).toHaveBeenCalledWith(expect.objectContaining({
+        tencent_captcha_ticket: 'first-ticket', tencent_captcha_randstr: 'first-rand'
+      }))
+    }
+    expect(pushMock).not.toHaveBeenCalled()
+
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledOnce()
+    expect(verifyActionMock).toHaveBeenCalledTimes(globalCaptcha ? 2 : 1)
+    expect(JSON.parse(sessionStorage.getItem('register_data')!)).toMatchObject({
+      email: 'user@example.com', password: 'secret-123',
+      registration_verification_required: true,
+      tencent_captcha_ticket: 'ticket', tencent_captcha_randstr: 'randstr'
+    })
+    expect(pushMock).toHaveBeenCalledWith('/email-verify')
+    expect(getPublicSettingsMock).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('keeps the optional affiliate invitation field before Turnstile', async () => {
     const wrapper = mountRegister()
     await flushPromises()

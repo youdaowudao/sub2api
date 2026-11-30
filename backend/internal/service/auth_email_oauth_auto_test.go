@@ -28,6 +28,7 @@ func newEmailOAuthAutoAuthService(
 		},
 	}
 
+	disableRegistrationRiskForLegacyTests(settings)
 	settingService := NewSettingService(&settingRepoStub{values: settings}, cfg)
 
 	return NewAuthService(

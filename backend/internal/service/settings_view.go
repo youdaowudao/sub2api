@@ -17,6 +17,9 @@ type SystemSettings struct {
 	Checkin                             *CheckinConfigResult
 	UserAccountBlockDurationHours       *int
 	RegistrationEnabled                 bool
+	RegistrationOverseasVerifyEnabled   bool
+	RegistrationRepeatIPVerifyEnabled   bool
+	RegistrationRiskSettingsInvalid     bool
 	EmailVerifyEnabled                  bool
 	RegistrationEmailSuffixWhitelist    []string
 	RegistrationEmailDomainQuotaEnabled bool // 白名单非空时放行非白名单域名限量注册（默认关闭）

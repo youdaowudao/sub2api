@@ -192,6 +192,12 @@ export default {
         enableRegistrationHint: '允许新用户注册',
         emailVerification: '邮箱验证',
         emailVerificationHint: '新用户注册时需要验证邮箱',
+        overseasVerify: '海外 IP 注册需要验证',
+        overseasVerifyHint: '海外或无法识别归属地的网络，注册新账号时需要完成人机验证和邮箱验证。',
+        repeatIPVerify: '同一 IP 重复注册需要验证',
+        repeatIPVerifyHint: '同一网络在最近 24 小时内已注册过账号，再次注册需完成人机验证和邮箱验证。首次正常注册不受此项限制。',
+        riskVerifyHint: '启用上述任一选项时，请确保已配置可用的人机验证服务和 SMTP 邮件服务。',
+        riskVerifyInvalid: '注册风险验证配置异常，异常选项已按开启处理。请检查并保存设置。',
         emailSuffixWhitelist: '邮箱域名白名单',
         emailSuffixWhitelistHint:
           "仅允许使用指定域名的邮箱注册账号；留空则不限制（例如 {'@'}qq.com, {'@'}gmail.com, *.edu.cn）",

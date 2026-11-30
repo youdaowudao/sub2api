@@ -127,6 +127,7 @@ func newOAuthEmailFlowAuthService(
 		},
 	}
 
+	disableRegistrationRiskForLegacyTests(settings)
 	settingService := NewSettingService(&settingRepoStub{values: settings}, cfg)
 	emailService := NewEmailService(&settingRepoStub{values: settings}, emailCache)
 

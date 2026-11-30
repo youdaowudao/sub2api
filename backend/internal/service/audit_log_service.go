@@ -228,6 +228,13 @@ func (s *AuditLogService) runRetentionOnce() {
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
 	defer cancel()
 
+	// Registration activity has its own short retention regardless of audit retention settings.
+	if cleaner, ok := s.repo.(interface{ DeleteExpiredRegistrationActivity(context.Context) error }); ok {
+		if err := cleaner.DeleteExpiredRegistrationActivity(ctx); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "time=%s level=WARN msg=\"registration activity cleanup failed\" err=%v\n", time.Now().Format(time.RFC3339Nano), err)
+		}
+	}
+
 	days := 0
 	if s.settingService != nil {
 		days = s.settingService.GetAuditLogRetentionDays(ctx)

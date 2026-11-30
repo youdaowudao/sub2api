@@ -1431,6 +1431,27 @@
                 <Toggle v-model="form.email_verify_enabled" />
               </div>
 
+              <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
+                <div>
+                  <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.registration.overseasVerify") }}</label>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.registration.overseasVerifyHint") }}</p>
+                </div>
+                <Toggle v-model="form.registration_overseas_verify_enabled" />
+              </div>
+              <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
+                <div>
+                  <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.registration.repeatIPVerify") }}</label>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.registration.repeatIPVerifyHint") }}</p>
+                </div>
+                <Toggle v-model="form.registration_repeat_ip_verify_enabled" />
+              </div>
+              <p v-if="form.registration_overseas_verify_enabled || form.registration_repeat_ip_verify_enabled" class="text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.registration.riskVerifyHint") }}
+              </p>
+              <p v-if="form.registration_risk_settings_invalid" role="alert" class="text-sm text-amber-600 dark:text-amber-400">
+                {{ t("admin.settings.registration.riskVerifyInvalid") }}
+              </p>
+
               <!-- Email Suffix Whitelist -->
               <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
                 <label class="font-medium text-gray-900 dark:text-white">{{
@@ -9819,6 +9840,8 @@ type SettingsForm = Omit<
   | "openai_oauth_scheduling_rate_multiplier"
 > & {
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
+  registration_overseas_verify_enabled: boolean;
+  registration_repeat_ip_verify_enabled: boolean;
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
   channel_monitor_hide_user_ranking: boolean;
@@ -9877,6 +9900,9 @@ function platformQuotaRows(map: DefaultPlatformQuotasMap | undefined): string[] 
 
 const form = reactive<SettingsForm>({
   registration_enabled: true,
+  registration_overseas_verify_enabled: true,
+  registration_repeat_ip_verify_enabled: true,
+  registration_risk_settings_invalid: false,
   email_verify_enabled: false,
   registration_email_suffix_whitelist: [],
   registration_email_domain_quota_enabled: false,
@@ -11192,6 +11218,9 @@ async function loadSettings() {
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
+    form.registration_overseas_verify_enabled = settings.registration_overseas_verify_enabled ?? true;
+    form.registration_repeat_ip_verify_enabled = settings.registration_repeat_ip_verify_enabled ?? true;
+    form.registration_risk_settings_invalid = settings.registration_risk_settings_invalid === true;
     savedQuickImportImageGroupId.value = settings.quick_import_image_group_id ?? 0;
     form.quick_import_image_group_id = savedQuickImportImageGroupId.value;
     savedUserAccountBlockDuration.value = settings.user_account_block_duration_hours ?? 12;
@@ -11630,6 +11659,8 @@ async function saveSettings() {
 
     const payload: UpdateSettingsRequest = {
       registration_enabled: form.registration_enabled,
+      registration_overseas_verify_enabled: form.registration_overseas_verify_enabled,
+      registration_repeat_ip_verify_enabled: form.registration_repeat_ip_verify_enabled,
       email_verify_enabled: form.email_verify_enabled,
       registration_email_suffix_whitelist:
         registrationEmailSuffixWhitelistTags.value.map((suffix) =>
@@ -12025,6 +12056,7 @@ async function saveSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    form.registration_risk_settings_invalid = updated.registration_risk_settings_invalid === true;
     syncCaptchaProviderSelection(updated);
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;

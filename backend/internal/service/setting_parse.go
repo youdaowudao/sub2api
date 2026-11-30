@@ -56,6 +56,8 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 	// 初始化默认设置
 	defaults := map[string]string{
 		SettingKeyRegistrationEnabled:                       "true",
+		SettingKeyRegistrationOverseasVerifyEnabled:         "true",
+		SettingKeyRegistrationRepeatIPVerifyEnabled:         "true",
 		SettingKeyEmailVerifyEnabled:                        "false",
 		SettingKeyRegistrationEmailSuffixWhitelist:          "[]",
 		SettingKeyRegistrationEmailDomainQuotaEnabled:       "false",
@@ -330,6 +332,9 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		CaptchaScenePolicy: policy, CaptchaScenePolicyInvalid: policyInvalid,
 		UserAccountBlockDurationHours:          &blockSettings.DurationHours,
 		RegistrationEnabled:                    settings[SettingKeyRegistrationEnabled] == "true",
+		RegistrationOverseasVerifyEnabled:      settings[SettingKeyRegistrationOverseasVerifyEnabled] != "false",
+		RegistrationRepeatIPVerifyEnabled:      settings[SettingKeyRegistrationRepeatIPVerifyEnabled] != "false",
+		RegistrationRiskSettingsInvalid:        invalidRegistrationRiskSetting(settings, SettingKeyRegistrationOverseasVerifyEnabled) || invalidRegistrationRiskSetting(settings, SettingKeyRegistrationRepeatIPVerifyEnabled),
 		EmailVerifyEnabled:                     emailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:       ParseRegistrationEmailSuffixWhitelist(settings[SettingKeyRegistrationEmailSuffixWhitelist]),
 		RegistrationEmailDomainQuotaEnabled:    settings[SettingKeyRegistrationEmailDomainQuotaEnabled] == "true",
@@ -1376,4 +1381,10 @@ func normalizeTablePreferences(defaultPageSize int, options []int) (int, []int) 
 	}
 
 	return defaultPageSize, normalizedOptions
+}
+
+// Invalid stored values retain the secure default; absent keys are normal during upgrades.
+func invalidRegistrationRiskSetting(values map[string]string, key string) bool {
+	value, present := values[key]
+	return present && value != "true" && value != "false"
 }

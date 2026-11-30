@@ -68,10 +68,11 @@ type EmailCache interface {
 
 // VerificationCodeData represents verification code data
 type VerificationCodeData struct {
-	Code      string
-	Attempts  int
-	CreatedAt time.Time
-	ExpiresAt time.Time // absolute expiry; used to preserve remaining TTL when updating attempts
+	Code                      string
+	Attempts                  int
+	CreatedAt                 time.Time
+	ExpiresAt                 time.Time // absolute expiry; used to preserve remaining TTL when updating attempts
+	RegistrationHumanVerified bool      `json:",omitempty"`
 }
 
 // PasswordResetTokenData represents password reset token data
@@ -326,6 +327,10 @@ func (s *EmailService) GenerateVerifyCode() (string, error) {
 
 // SendVerifyCode 发送验证码邮件
 func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName string, locale ...string) error {
+	return s.sendRegistrationVerifyCode(ctx, email, siteName, false, locale...)
+}
+
+func (s *EmailService) sendRegistrationVerifyCode(ctx context.Context, email, siteName string, humanVerified bool, locale ...string) error {
 	// 检查是否在冷却期内
 	existing, err := s.cache.GetVerificationCode(ctx, email)
 	if err == nil && existing != nil {
@@ -342,10 +347,11 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 
 	// 保存验证码到 Redis
 	data := &VerificationCodeData{
-		Code:      code,
-		Attempts:  0,
-		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(verifyCodeTTL),
+		Code:                      code,
+		Attempts:                  0,
+		CreatedAt:                 time.Now(),
+		ExpiresAt:                 time.Now().Add(verifyCodeTTL),
+		RegistrationHumanVerified: humanVerified,
 	}
 	if err := s.cache.SetVerificationCode(ctx, email, data, verifyCodeTTL); err != nil {
 		return fmt.Errorf("save verify code: %w", err)
@@ -385,13 +391,26 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 
 // VerifyCode 验证验证码
 func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error {
-	return verifyCodeWithAttempts(ctx, email, code,
+	_, err := s.verifyRegistrationCode(ctx, email, code)
+	return err
+}
+
+func (s *EmailService) verifyRegistrationCode(ctx context.Context, email, code string, beforeConsume ...func(bool) error) (bool, error) {
+	var humanVerified bool
+	err := verifyCodeWithAttempts(ctx, email, code,
 		s.cache.GetVerificationCode, s.cache.IncrVerificationCodeAttempts,
 		func() {
 			if err := s.cache.DeleteVerificationCode(ctx, email); err != nil {
 				slog.Error("failed to delete verification code after success", "email", email, "error", err)
 			}
+		}, func(data *VerificationCodeData) error {
+			humanVerified = data.RegistrationHumanVerified
+			if len(beforeConsume) > 0 {
+				return beforeConsume[0](humanVerified)
+			}
+			return nil
 		})
+	return err == nil && humanVerified, err
 }
 
 // verifyCodeWithAttempts checks a verification code while enforcing the attempt cap
@@ -402,6 +421,7 @@ func verifyCodeWithAttempts(
 	get func(context.Context, string) (*VerificationCodeData, error),
 	incr func(context.Context, string) (int, error),
 	onSuccess func(),
+	beforeSuccess ...func(*VerificationCodeData) error,
 ) error {
 	data, err := get(ctx, email)
 	if err != nil || data == nil {
@@ -426,6 +446,11 @@ func verifyCodeWithAttempts(
 		return ErrInvalidVerifyCode
 	}
 
+	if len(beforeSuccess) > 0 {
+		if err := beforeSuccess[0](data); err != nil {
+			return err
+		}
+	}
 	if onSuccess != nil {
 		onSuccess()
 	}
