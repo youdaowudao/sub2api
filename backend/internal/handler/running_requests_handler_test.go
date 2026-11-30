@@ -47,13 +47,20 @@ func TestRunningRequestsObservedOnRealHTTPAndBridgeTurns(t *testing.T) {
 			t.Fatal("actual upstream did not observe an execution")
 		}
 	}
-	req := httptest.NewRequest(http.MethodPost, "/openai/v1/responses", bytes.NewBufferString(`{"model":"grok","input":"hello","stream":false}`))
-	req.Header.Set("Content-Type", "application/json")
-	recorder := httptest.NewRecorder()
-	request(recorder, req)
-	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	check(service.RunningRequest)
-	require.Empty(t, tracker.Snapshot().Rows)
+	for _, tc := range []struct{ path, body string }{
+		{"/openai/v1/responses", `{"model":"grok","input":"hello","stream":false}`},
+		{"/openai/v1/messages", `{"model":"grok","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`},
+		{"/openai/v1/chat/completions", `{"model":"grok","messages":[{"role":"user","content":"hello"}],"stream":false}`},
+		{"/openai/v1/chat/completions", `{"model":"grok","messages":[{"role":"user","content":"hello"}],"stop":["END"],"stream":false}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		request(recorder, req)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		check(service.RunningRequest)
+		require.Empty(t, tracker.Snapshot().Rows)
+	}
 
 	server := httptest.NewServer(http.HandlerFunc(request))
 	defer server.Close()

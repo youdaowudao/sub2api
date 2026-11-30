@@ -176,7 +176,7 @@ const GroupDistributionChartStub = {
 
 const mountRouteFilteredUsageView = () => mount(UsageView, {
   global: { stubs: {
-    AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub, RunningRequestsPanel: { props: ['filters'], template: '<div data-test="running-panel">{{ filters }}</div>' },
+    AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub, RunningRequestsPanel: { name: 'RunningRequestsPanel', props: ['filters'], template: '<div data-test="running-panel">{{ filters }}</div>' },
     UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
     UserBalanceHistoryModal: true, Pagination: true, Select: true,
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
@@ -1180,7 +1180,7 @@ describe('admin UsageView ranking tab', () => {
     expect(wrapper.find('[data-test="ranking"]').exists()).toBe(false)
 
     const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
-    expect(tabs).toHaveLength(3)
+    expect(tabs).toHaveLength(4)
     await tabs[2].trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-test="ranking"]').exists()).toBe(true)

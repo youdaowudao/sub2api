@@ -582,11 +582,12 @@ func TestRunningRequestsLiveCreateTransfersActualLeasePastHandlerReturn(t *testi
 		require.Equal(t, "live-fixture", rows[0].AccountName)
 		require.Zero(t, cache.release, "the existing temporary slot is still held during upstream create")
 	}}
-	svc := &OpenAIGatewayService{cfg: cfg, cache: store, concurrencyService: concurrency, settingService: settings,
+	svc := &OpenAIGatewayService{cfg: cfg, cache: store, concurrencyService: concurrency, settingService: settings, rateLimitService: &RateLimitService{settingService: settings},
 		openaiScheduler: &runningLiveCreateScheduler{account: account, concurrency: concurrency},
 		httpUpstream:    upstream, liveAttestation: liveAttestationStub{header: `{"v":1,"s":0,"t":"fixture"}`},
 		liveAttestationCipher: newLiveAttestationCipher(cfg), usageLogRepo: &liveTestUsageRepo{}}
 	ctx := runningTestScope(concurrency, 8, 9, 10, "live-public", RunningLive)
+	require.NotNil(t, svc.getOpenAIAccountScheduler(ctx), "the fixture must use its injected scheduler")
 	ObserveRunningUpstreamModel(ctx, "live-actual")
 	gid := int64(10)
 	created, err := svc.CreateLiveCall(ctx, &LiveCallRequest{SDP: "v=offer\r\n", Session: json.RawMessage(`{"model":"live-actual"}`)}, LiveCallIdentity{APIKeyID: 9, UserID: 8, GroupID: &gid}, 2)

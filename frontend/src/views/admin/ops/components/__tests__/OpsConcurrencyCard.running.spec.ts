@@ -5,7 +5,7 @@ import { opsAPI } from '@/api/admin/ops'
 enableAutoUnmount(afterEach)
 const { concurrency, availability, users } = vi.hoisted(() => ({ concurrency: vi.fn(), availability: vi.fn(), users: vi.fn() }))
 vi.mock('@/api/admin/ops', () => ({ opsAPI: { getConcurrencyStats: concurrency, getAccountAvailabilityStats: availability, getUserConcurrencyStats: users } }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', async (original) => ({ ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key }) }))
 
 beforeEach(() => {
   concurrency.mockReset().mockResolvedValue({ enabled: true, running_available: true, platform: { openai: { platform: 'openai', current_in_use: 9, max_capacity: 10, running_count: 3 } }, account: {}, group: {} })

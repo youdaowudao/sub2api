@@ -6,7 +6,7 @@ import { formatRunningElapsed, readRunningFilter } from '@/api/admin/runningRequ
 const { get, push } = vi.hoisted(() => ({ get: vi.fn(), push: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('@/api/client', () => ({ apiClient: { get } }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', async (original) => ({ ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key }) }))
 
 const sample = (count = 2) => ({
   data: {
