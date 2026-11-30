@@ -122,6 +122,27 @@ describe('DataTable', () => {
     expect(instance.options.count).toBe(data.length)
   })
 
+  it('keeps standard pages in full-render mode and marks only virtualized pages as bounded', async () => {
+    const data = (count: number) => Array.from({ length: count }, (_, i) => ({ id: i + 1, name: `Row ${i + 1}` }))
+    const wrapper = mount(DataTable, {
+      props: {
+        columns: [{ key: 'name', label: 'Name' }],
+        data: [],
+        virtualizeThreshold: 50
+      }
+    })
+
+    for (const count of [0, 9, 20, 50, 51, 9]) {
+      await wrapper.setProps({ data: data(count) })
+      expect(wrapper.get('.table-wrapper').classes().includes('is-virtualized')).toBe(count > 50)
+      if (count <= 50) {
+        expect(wrapper.findAll('tbody tr[data-index]')).toHaveLength(count)
+        expect(wrapper.findAll('tbody tr[aria-hidden="true"]')).toHaveLength(0)
+      }
+    }
+    wrapper.unmount()
+  })
+
   it('keys the virtualizer size cache by row identity, not index (avoids stale heights on sort/filter)', async () => {
     const data = Array.from({ length: 12 }, (_, i) => ({ id: 100 + i, name: `Row ${i + 1}` }))
     const wrapper = mount(DataTable, {

@@ -14,11 +14,11 @@
         <label v-if="errorsAvailable" class="flex items-center gap-2 text-xs"><input v-model="errorsOnly" type="checkbox" />{{ t('admin.usage.performance.errorsOnly') }}</label>
       </div>
     </template>
-    <div :class="stable && 'h-96 overflow-auto'">
-      <div v-if="loading" class="flex items-center justify-center" :class="stable ? 'h-full' : 'h-32'"><LoadingSpinner /></div>
+    <div>
+      <div v-if="loading" class="flex items-center justify-center" :class="stable && rows.length > 20 ? 'h-96' : 'h-32'"><LoadingSpinner /></div>
       <div v-else-if="error" class="py-6 text-center text-sm text-gray-500">{{ t('admin.usage.performance.failed') }} {{ error }}</div>
       <p v-else-if="!rows.length" class="py-6 text-center text-sm text-gray-500">{{ t('admin.usage.performance.empty') }}</p>
-      <div v-else class="max-h-96 overflow-auto">
+      <div v-else class="overflow-x-auto" :class="rows.length > 20 && 'max-h-96'">
         <table class="w-full whitespace-nowrap text-xs">
           <thead class="sticky top-0 bg-white dark:bg-dark-800"><tr class="text-gray-500">
             <th class="py-2 text-left">{{ t('admin.usage.account') }}</th>

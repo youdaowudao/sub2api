@@ -108,7 +108,8 @@
     class="table-wrapper"
     :class="{
       'actions-expanded': actionsExpanded,
-      'is-scrollable': isScrollable
+      'is-scrollable': isScrollable,
+      'is-virtualized': shouldVirtualize
     }"
     v-bind="$attrs"
   >
