@@ -31,27 +31,26 @@ function setup(locale: 'en' | 'zh' = 'en') {
 }
 
 describe('管理员密钥英文体验', () => {
-  it('账号管理全权的确认随语言切换清除，且不会开启全站权限', async () => {
+  it('切换语言后保留本规则选项，账号全权没有独立确认且不会开启全站权限', async () => {
     const { wrapper, i18n } = setup('zh')
     await flushPromises()
     await wrapper.get('[data-test="create"]').trigger('click')
     await wrapper.get('[data-test="name"]').setValue('Example key')
-    await wrapper.get('[data-test="account-full-access"]').setValue(true)
-    await wrapper.get('[data-test="account-full-access-phrase"]').setValue('账号管理全权')
-    await wrapper.get('[data-test="account-full-access-confirm"]').trigger('click')
+    await wrapper.get('[data-test="groups-0"]').setValue(['7'])
+    await wrapper.get('input[value="apikey"]').setValue(true)
+    await wrapper.get('input[value="accounts.full"]').setValue(true)
     i18n.global.locale.value = 'en'
     await flushPromises()
-    expect(wrapper.get<HTMLInputElement>('[data-test="account-full-access"]').element.checked).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('input[value="accounts.full"]').element.checked).toBe(true)
+    expect(wrapper.text()).toContain('All account management permissions within this rule')
     expect(wrapper.text()).not.toMatch(/[\u3400-\u9fff]/u)
-    await wrapper.get('[data-test="account-full-access"]').setValue(true)
-    await wrapper.get('[data-test="account-full-access-phrase"]').setValue('ENABLE FULL ACCOUNT ACCESS')
-    await wrapper.get('[data-test="account-full-access-confirm"]').trigger('click')
+    expect(wrapper.find('[data-test="account-full-access-phrase"]').exists()).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('[data-test="full-access"]').element.checked).toBe(false)
     await wrapper.get('[data-test="save"]').trigger('click')
     await flushPromises()
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
-      confirm_account_full_access: true,
       confirm_full_access: false,
-      policy: expect.objectContaining({ account_full_access: true })
+      policy: expect.objectContaining({ rules: [expect.objectContaining({ permissions: ['accounts.full'], group_ids: [7] })] })
     }))
   })
 

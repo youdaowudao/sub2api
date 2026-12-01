@@ -26,7 +26,7 @@ func TestAccountFullAccessQuotaAndReferralUseOrdinaryContract(t *testing.T) {
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		ctx := adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{
-			Policy: adminaccess.Policy{AccountFullAccess: true},
+			Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.full"}, AllGroups: true, IncludeUngrouped: true, AccountTypes: []string{"oauth", "setup-token", "apikey", "upstream", "bedrock", "service_account"}}}},
 		})
 		c.Request = c.Request.WithContext(adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx)))
 	})

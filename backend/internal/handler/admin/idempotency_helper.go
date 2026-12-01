@@ -66,6 +66,7 @@ func executeAdminIdempotentWithTimeout(
 		IdempotencyKey:   c.GetHeader("Idempotency-Key"),
 		Payload:          payload,
 		RequireKey:       true,
+		RawReplayBody:    adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil,
 		TTL:              ttl,
 		ExecutionTimeout: executionTimeout,
 	}, execute)
@@ -75,7 +76,11 @@ func adminActorScope(c *gin.Context) string {
 	if principal := adminaccess.FromContext(c.Request.Context()); principal != nil {
 		policy, _ := json.Marshal(principal.Policy)
 		digest := sha256.Sum256(policy)
-		return "admin-key:" + principal.KeyID + ":" + hex.EncodeToString(digest[:])
+		scope := "admin-key:" + principal.KeyID + ":" + hex.EncodeToString(digest[:])
+		if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
+			scope += ":account-standard"
+		}
+		return scope
 	}
 	actorScope := "admin:0"
 	if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok {
@@ -128,11 +133,11 @@ func executeAdminIdempotentJSONWithMode(
 }
 
 // executeAdminIdempotentJSONWithResponse 在实际执行及缓存重放之后统一约束响应。
-func executeAdminIdempotentJSONWithResponse(c *gin.Context, scope string, payload any, ttl time.Duration, execute func(context.Context) (any, error), present func(any) any) {
-	executeAdminIdempotentJSONWithProjection(c, scope, payload, ttl, 0, idempotencyStoreUnavailableFailClose, execute, present)
+func executeAdminIdempotentJSONWithResponse(c *gin.Context, scope string, payload any, ttl time.Duration, execute func(context.Context) (any, error), present func(any) any, replay ...func(any) (any, error)) {
+	executeAdminIdempotentJSONWithProjection(c, scope, payload, ttl, 0, idempotencyStoreUnavailableFailClose, execute, present, replay...)
 }
 
-func executeAdminIdempotentJSONWithProjection(c *gin.Context, scope string, payload any, ttl time.Duration, executionTimeout time.Duration, mode idempotencyStoreUnavailableMode, execute func(context.Context) (any, error), present func(any) any) {
+func executeAdminIdempotentJSONWithProjection(c *gin.Context, scope string, payload any, ttl time.Duration, executionTimeout time.Duration, mode idempotencyStoreUnavailableMode, execute func(context.Context) (any, error), present func(any) any, replay ...func(any) (any, error)) {
 	if present == nil {
 		present = func(data any) any { return data }
 	}
@@ -163,6 +168,14 @@ func executeAdminIdempotentJSONWithProjection(c *gin.Context, scope string, payl
 		return
 	}
 	if result != nil && result.Replayed {
+		if len(replay) > 0 && replay[0] != nil {
+			data, err := replay[0](result.Data)
+			if err != nil {
+				response.ErrorFrom(c, err)
+				return
+			}
+			result.Data = data
+		}
 		c.Header("X-Idempotency-Replayed", "true")
 	}
 	response.Success(c, present(result.Data))

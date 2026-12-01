@@ -49,7 +49,7 @@ func TestAccountFullAccessMultiEndpointDetail(t *testing.T) {
 	settings := service.NewSettingService(nil, nil)
 	settings.SetScopedAdminKeyRepository(keys)
 	var input service.ScopedAdminKeyInput
-	require.NoError(t, json.Unmarshal([]byte(`{"name":"fixture","enabled":true,"confirm_account_full_access":true,"policy":{"account_full_access":true,"rules":[{"permissions":["accounts.config.read"],"group_ids":[2],"account_types":["apikey"]}]}}`), &input))
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"fixture","enabled":true,"confirm_account_full_access":true,"policy":{"rules":[{"permissions":["accounts.full","accounts.config.read"],"group_ids":[2],"account_types":["apikey"]}]}}`), &input))
 	key, _, err := settings.CreateScopedAdminKey(context.Background(), input, 9)
 	require.NoError(t, err)
 	svc := &accountFullAccessRoutesService{scopedRouteAccounts: scopedRouteAccounts{t: t}}
@@ -73,12 +73,12 @@ func TestAccountFullAccessMultiEndpointDetail(t *testing.T) {
 		r.ServeHTTP(w, req)
 		return w
 	}
-	w := do("GET", "/accounts/558", "", "")
+	w := do("GET", "/accounts/558", "", "standard")
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "media_multi_endpoint")
 	require.Contains(t, w.Body.String(), "chat_completions")
 	require.Contains(t, w.Body.String(), "upstream-compact")
-	require.Contains(t, w.Body.String(), `"group_ids":[2,3]`)
+	require.Contains(t, w.Body.String(), `"group_ids":[2]`)
 	require.Contains(t, w.Body.String(), `"has_api_key":true`)
 	require.NotContains(t, w.Body.String(), "synthetic-only")
 	require.Equal(t, 1, svc.reads)
@@ -95,13 +95,13 @@ func TestAccountFullAccessMultiEndpointDetail(t *testing.T) {
 		{"POST", "/accounts/bulk-update", `{"account_ids":[558],"priority":1}`},
 		{"POST", "/accounts/import/codex-session", `{"content":"fixture"}`},
 	} {
-		require.Equal(t, 400, do(tc.method, tc.path, tc.body, "").Code, tc.path)
+		require.Equal(t, 403, do(tc.method, tc.path, tc.body, "").Code, tc.path)
 	}
 	require.Equal(t, 400, do("PUT", "/accounts/558", `{"model_mapping_patch":{}}`, "standard").Code)
 	require.Equal(t, 400, do("POST", "/accounts/bulk-update", `{"account_ids":[558],"video_settings_patch":{}}`, "standard").Code)
 	require.Equal(t, 400, do("POST", "/accounts/import/codex-session", `{"content":"fixture","proxy_mode":"random"}`, "standard").Code)
-	require.Equal(t, 403, do("POST", "/accounts/sync/crs", `{"base_url":"https://fixture.test","username":"test","password":"fixture","sync_proxies":true}`, "").Code)
-	require.Equal(t, 403, do("POST", "/accounts/sync/crs", `{"base_url":"https://fixture.test","username":"test","password":"fixture"}`, "").Code)
+	require.Equal(t, 403, do("POST", "/accounts/sync/crs", `{"base_url":"https://fixture.test","username":"test","password":"fixture","sync_proxies":true}`, "standard").Code)
+	require.Equal(t, 403, do("POST", "/accounts/sync/crs", `{"base_url":"https://fixture.test","username":"test","password":"fixture"}`, "standard").Code)
 	require.Equal(t, 1, svc.reads, "拒绝合同误用不应读取账号")
 
 	// Disable only the new mode; the same key resumes its old fine-grained

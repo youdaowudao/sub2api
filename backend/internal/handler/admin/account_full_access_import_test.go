@@ -20,7 +20,7 @@ import (
 
 func accountFullAccessImportContext(c *gin.Context) {
 	ctx := adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{
-		Policy: adminaccess.Policy{AccountFullAccess: true},
+		Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.full"}, AllGroups: true, IncludeUngrouped: true, AccountTypes: []string{"oauth", "setup-token", "apikey", "upstream", "bedrock", "service_account"}}}},
 	})
 	c.Request = c.Request.WithContext(adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx)))
 	c.Next()
@@ -53,7 +53,9 @@ func TestAccountFullAccessStandardCodexImportCreatesAccount(t *testing.T) {
 
 type accountFullAccessCRSAccountRepo struct {
 	service.AccountRepository
-	created []*service.Account
+	created          []*service.Account
+	previewResources map[string]service.CRSAccountAccessResource
+	previewReads     int
 }
 
 func (*accountFullAccessCRSAccountRepo) GetByCRSAccountID(context.Context, string) (*service.Account, error) {
@@ -63,6 +65,11 @@ func (r *accountFullAccessCRSAccountRepo) Create(_ context.Context, account *ser
 	account.ID = 558
 	r.created = append(r.created, account)
 	return nil
+}
+
+func (r *accountFullAccessCRSAccountRepo) ListCRSAccountAccessResources(context.Context) (map[string]service.CRSAccountAccessResource, error) {
+	r.previewReads++
+	return r.previewResources, nil
 }
 
 type accountFullAccessCRSProxyRepo struct {
@@ -119,4 +126,104 @@ func TestAccountFullAccessCRSSyncOnlyAccountsSucceeds(t *testing.T) {
 	require.Nil(t, accounts.created[0].ProxyID)
 	require.Zero(t, proxies.lists)
 	require.Zero(t, proxies.writes)
+}
+
+type standardDuplicateReplayService struct {
+	duplicateAccountAdminServiceStub
+	resources map[int64]adminaccess.Account
+	reads     [][]int64
+}
+
+func (s *standardDuplicateReplayService) StandardAccountReplayResources(ctx context.Context, ids []int64) (map[int64]adminaccess.Account, error) {
+	s.reads = append(s.reads, append([]int64(nil), ids...))
+	p := adminaccess.StandardAccountPrincipal(ctx)
+	for _, id := range ids {
+		if !p.Policy.AllowsAccount("accounts.full", s.resources[id]) {
+			return nil, service.ErrAccountNotFound
+		}
+	}
+	return s.resources, nil
+}
+
+func TestStandardDuplicateReplayChecksCurrentGroupBindings(t *testing.T) {
+	const copiedID int64 = 9007199254740993
+	previous := service.DefaultIdempotencyCoordinator()
+	service.SetDefaultIdempotencyCoordinator(service.NewIdempotencyCoordinator(newMemoryIdempotencyRepoStub(), service.DefaultIdempotencyConfig()))
+	t.Cleanup(func() { service.SetDefaultIdempotencyCoordinator(previous) })
+	svc := &standardDuplicateReplayService{
+		duplicateAccountAdminServiceStub: duplicateAccountAdminServiceStub{account: &service.Account{
+			ID: copiedID, Name: "copied", Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI, GroupIDs: []int64{7, 8},
+		}},
+		resources: map[int64]adminaccess.Account{
+			42:       {ID: 42, Type: service.AccountTypeAPIKey, GroupIDs: []int64{7}},
+			copiedID: {ID: copiedID, Type: service.AccountTypeAPIKey, GroupIDs: []int64{7, 8}},
+		},
+	}
+	h := &AccountHandler{adminService: svc}
+	r := gin.New()
+	r.POST("/accounts/:id/duplicate", func(c *gin.Context) {
+		ctx := adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{KeyID: "fixture", Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{
+			Permissions: []string{"accounts.full"}, AccountTypes: []string{service.AccountTypeAPIKey}, GroupIDs: []int64{7, 8},
+		}}}})
+		c.Request = c.Request.WithContext(adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx)))
+	}, h.Duplicate)
+	request := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/accounts/42/duplicate", nil)
+		req.Header.Set("Idempotency-Key", "standard-copy-fixture")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	w := request()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Empty(t, svc.reads)
+
+	svc.resources[copiedID] = adminaccess.Account{ID: copiedID, Type: service.AccountTypeAPIKey, GroupIDs: []int64{7, 9}}
+	w = request()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, "true", w.Header().Get("X-Idempotency-Replayed"))
+	require.Contains(t, w.Body.String(), `"group_ids":[7]`)
+	require.Equal(t, [][]int64{{42, copiedID}}, svc.reads)
+
+	svc.resources[42] = adminaccess.Account{ID: 42, Type: service.AccountTypeAPIKey, GroupIDs: []int64{9}}
+	w = request()
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	require.Equal(t, 1, svc.calls)
+}
+
+func TestStandardCRSPreviewMatchesAuthorizationForExistingAccounts(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/web/auth/login":
+			_, _ = w.Write([]byte(`{"success":true,"token":"fixture-token"}`))
+		case "/admin/sync/export-accounts":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"openaiOAuthAccounts":[{"id":"same","name":"eligible"},{"id":"outside","name":"not eligible"},{"id":"linked","name":"not eligible"},{"id":"duplicate","name":"not eligible"}],"openaiResponsesAccounts":[{"id":"changed","name":"not eligible"}]}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	repo := &accountFullAccessCRSAccountRepo{previewResources: map[string]service.CRSAccountAccessResource{
+		"same":      {Account: adminaccess.Account{ID: 1, GroupIDs: []int64{7}, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}},
+		"outside":   {Account: adminaccess.Account{ID: 2, GroupIDs: []int64{9}, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}},
+		"changed":   {Account: adminaccess.Account{ID: 3, GroupIDs: []int64{7}, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}},
+		"linked":    {Account: adminaccess.Account{ID: 4, GroupIDs: []int64{7}, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth}, HasUnscopedShadow: true},
+		"duplicate": {},
+	}}
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	svc := service.NewCRSSyncService(repo, nil, nil, nil, nil, cfg)
+	ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{
+		Permissions: []string{"accounts.full"}, AccountTypes: []string{service.AccountTypeOAuth},
+		Platforms: []string{service.PlatformOpenAI}, GroupIDs: []int64{7},
+	}}}})
+	ctx = adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx))
+	result, err := svc.PreviewFromCRS(ctx, service.SyncFromCRSInput{BaseURL: upstream.URL, Username: "fixture", Password: "fixture-only"})
+	require.NoError(t, err)
+	require.Empty(t, result.NewAccounts)
+	require.Len(t, result.ExistingAccounts, 1)
+	require.Equal(t, "same", result.ExistingAccounts[0].CRSAccountID)
+	require.Equal(t, 1, repo.previewReads)
 }

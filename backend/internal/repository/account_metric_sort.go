@@ -27,6 +27,7 @@ func (r *accountRepository) listWithMetricSort(ctx context.Context, params pagin
 		return out, fmt.Errorf("unsupported account metric order")
 	}
 	q := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)
+	applyStandardAccountListScope(ctx, q, groupID)
 	if locateID > 0 {
 		q.Where(dbaccount.IDEQ(locateID))
 	}

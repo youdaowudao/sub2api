@@ -20,7 +20,7 @@ import (
 
 func accountFullAccessTestContext() context.Context {
 	ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{
-		KeyID: "fixture", Policy: adminaccess.Policy{AccountFullAccess: true},
+		KeyID: "fixture", Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.full"}, AllGroups: true, IncludeUngrouped: true, AccountTypes: []string{"oauth", "setup-token", "apikey", "upstream", "bedrock", "service_account"}}}},
 	})
 	return adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx))
 }
@@ -127,56 +127,79 @@ func TestAccountFullAccessConfirmationAndRestore(t *testing.T) {
 	repo := &scopedKeyMemoryRepo{}
 	s := &SettingService{scopedAdminKeyRepo: repo}
 	ctx := context.Background()
-	in := ScopedAdminKeyInput{Name: "fixture", Enabled: true, Policy: adminaccess.Policy{
-		AccountFullAccess: true,
-		Rules:             []adminaccess.Rule{{Permissions: []string{"accounts.read"}, GroupIDs: []int64{7}, AccountTypes: []string{"apikey"}}},
-		GlobalPermissions: []string{"models.defaults.read"},
-	}}
+	in := ScopedAdminKeyInput{Name: "fixture", Enabled: true, Policy: adminaccess.Policy{AccountFullAccess: true, Rules: []adminaccess.Rule{{Permissions: []string{"accounts.read"}, GroupIDs: []int64{7}, AccountTypes: []string{"apikey"}}}, GlobalPermissions: []string{"models.defaults.read"}}}
 	_, _, err := s.CreateScopedAdminKey(ctx, in, 9)
 	require.Error(t, err)
 	require.Nil(t, repo.item)
-	in.ConfirmAccountFullAccess = true
+	in.Policy.AccountFullAccess = false
+	in.Policy.Rules[0].Permissions = append(in.Policy.Rules[0].Permissions, "accounts.full")
 	key, item, err := s.CreateScopedAdminKey(ctx, in, 9)
 	require.NoError(t, err)
-	require.False(t, item.ConfirmAccountFullAccess)
+	require.True(t, item.Policy.HasAccountFullScope())
 	raw, err := json.Marshal(item)
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "confirm_account_full_access")
-	require.Contains(t, string(raw), `"account_full_access":true`)
-
-	in.ConfirmAccountFullAccess = false
+	require.NotContains(t, string(raw), `"account_full_access":true`)
 	in.Policy.FullAccess, in.ConfirmFullAccess = true, true
 	item, err = s.UpdateScopedAdminKey(ctx, item.ID, in)
-	require.NoError(t, err, "existing account authorization does not require reconfirmation")
-	require.True(t, item.Policy.AccountFullAccess)
+	require.NoError(t, err)
+	require.True(t, item.Policy.HasAccountFullScope())
 	in.Policy.FullAccess, in.ConfirmFullAccess = false, false
 	item, err = s.UpdateScopedAdminKey(ctx, item.ID, in)
 	require.NoError(t, err)
-	require.True(t, item.Policy.AccountFullAccess)
 	require.True(t, item.PreviousAccountFullAccess)
-
-	in.Policy.AccountFullAccess = false
+	in.Policy.Rules[0].Permissions = []string{"accounts.read"}
 	item, err = s.UpdateScopedAdminKey(ctx, item.ID, in)
 	require.NoError(t, err)
 	require.True(t, item.PreviousAccountFullAccess)
 	authenticated, err := s.AuthenticateScopedAdminKey(ctx, key, "192.0.2.1")
 	require.NoError(t, err)
-	require.Equal(t, in.Policy, authenticated.Policy, "same key, original scope restored")
+	require.False(t, authenticated.Policy.HasAccountFullScope())
 	in.Policy.AccountFullAccess = true
 	_, err = s.UpdateScopedAdminKey(ctx, item.ID, in)
 	require.Error(t, err)
 	require.False(t, repo.item.Policy.AccountFullAccess)
+	in.Policy.AccountFullAccess = false
+	in.Policy.Rules[0].Permissions = append(in.Policy.Rules[0].Permissions, "accounts.full")
 	old := item.UpdatedAt.Add(-time.Second)
 	in.ClientExpectedUpdatedAt = &old
-	in.ConfirmAccountFullAccess = true
 	_, err = s.UpdateScopedAdminKey(ctx, item.ID, in)
 	require.ErrorIs(t, err, ErrScopedAdminKeyConflict)
-	require.False(t, repo.item.Policy.AccountFullAccess)
 	in.ClientExpectedUpdatedAt = &item.UpdatedAt
 	item, err = s.UpdateScopedAdminKey(ctx, item.ID, in)
 	require.NoError(t, err)
 	require.False(t, item.PreviousAccountFullAccess)
-	authenticated, err = s.AuthenticateScopedAdminKey(ctx, key, "192.0.2.1")
-	require.NoError(t, err)
-	require.True(t, authenticated.Policy.AccountFullAccess)
+	require.True(t, item.Policy.HasAccountFullScope())
+}
+
+func TestAccountFullAccessWriteWarningsKeepOnlyAuthorizedGroup(t *testing.T) {
+	account := fullRelayAccount(1)
+	account.GroupIDs = []int64{7, 8}
+	raw := account.Credentials[OpenAIVideoRelayCredentialsKey].(map[string]any)
+	raw["model_overrides"] = map[string]any{}
+	raw["allowed_seconds"] = []int{5, 10, 15}
+	raw["cost_rules"] = []VideoRelayPriceRule{relayRule("", VideoRelayPricePerItem, 15, 15, 10)}
+	require.NoError(t, NormalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials))
+	price := []ChannelModelPricing{{
+		Models: []string{"channel-video"}, BillingMode: BillingModeVideo,
+		VideoRules: []VideoRelayPriceRule{relayRule("720p", VideoRelayPricePerItem, 15, 15, 1)},
+	}}
+	granted := VideoRelayQuoteGroup{ID: 7, Name: "granted", Platform: PlatformOpenAI, RateMultiplier: 1, ModelPricing: price}
+	outside := VideoRelayQuoteGroup{ID: 8, Name: "outside", Platform: PlatformOpenAI, RateMultiplier: 1, ModelPricing: price}
+	quote := VideoRelayQuoteFromAccount(&account)
+	require.NotEmpty(t, CompareVideoRelayPrices(quote, granted))
+	require.NotEmpty(t, CompareVideoRelayPrices(quote, outside))
+
+	ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{
+		Permissions: []string{"accounts.full"}, GroupIDs: []int64{granted.ID}, AccountTypes: []string{AccountTypeAPIKey},
+	}}}})
+	ctx = adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx))
+	ctx, state := WithVideoRelayComparison(ctx, false, false)
+	state.RecordAccount(&account)
+	state.Groups[granted.ID], state.Groups[outside.ID] = granted, outside
+	out := (&adminServiceImpl{}).FinishVideoRelayComparison(ctx, state)
+	require.NotEmpty(t, out.Warnings)
+	for _, warning := range out.Warnings {
+		require.Equal(t, granted.ID, warning.GroupID)
+	}
 }

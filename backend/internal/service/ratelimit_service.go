@@ -2296,7 +2296,7 @@ func (s *RateLimitService) ResetOpenAI403Counter(ctx context.Context, accountID 
 
 // RecoverAccountState 按需恢复账号的可恢复运行时状态。
 func (s *RateLimitService) RecoverAccountState(ctx context.Context, accountID int64, options AccountRecoveryOptions) (*SuccessfulTestRecoveryResult, error) {
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, err
 	}

@@ -52,6 +52,9 @@ func (s *adminServiceImpl) ListAccountsByMetricFresh(ctx context.Context, params
 	return s.listAccountsByMetric(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, true)
 }
 func (s *adminServiceImpl) listAccountsByMetric(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time, force bool) (AccountMetricSortResult, error) {
+	if err := StandardAccountGroupFilter(ctx, groupID, platform, accountType); err != nil {
+		return AccountMetricSortResult{}, err
+	}
 	if groupID > 0 {
 		if err := s.ValidateAccountGroupBindings(ctx, []int64{groupID}); err != nil {
 			return AccountMetricSortResult{}, err

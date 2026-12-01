@@ -22,6 +22,9 @@ func scopedAccountOperation(ctx context.Context, fallback string) string {
 }
 
 func scopedAccountAccess(ctx context.Context, repo AccountRepository, a *Account, action string, parent bool) error {
+	if p := adminaccess.StandardAccountPrincipal(ctx); p != nil {
+		return StandardAccountAccess(ctx, a)
+	}
 	p := adminaccess.AccountRestrictedFromContext(ctx)
 	if p == nil {
 		return nil

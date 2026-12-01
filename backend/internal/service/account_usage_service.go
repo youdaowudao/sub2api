@@ -552,7 +552,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 func (s *AccountUsageService) GetUsage(ctx context.Context, accountID int64, force ...bool) (*UsageInfo, error) {
 	forceProbe := len(force) > 0 && force[0]
 
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("get account failed: %w", err)
 	}
@@ -603,6 +603,9 @@ func (s *AccountUsageService) GetUsageBatch(ctx context.Context, accountIDs []in
 	accounts, err := s.accountRepo.GetByIDs(ctx, uniqueIDs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get accounts failed: %w", err)
+	}
+	if err := StandardAccountsAccess(ctx, uniqueIDs, accounts); err != nil {
+		return nil, nil, err
 	}
 
 	accountsByID := make(map[int64]*Account, len(accounts))
@@ -662,7 +665,7 @@ func (s *AccountUsageService) GetUsageBatch(ctx context.Context, accountIDs []in
 // GetPassiveUsage 从 Account.Extra 中的被动采样数据构建 UsageInfo，不调用外部 API。
 // 仅适用于 Anthropic OAuth / SetupToken 账号。
 func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int64) (*UsageInfo, error) {
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("get account failed: %w", err)
 	}

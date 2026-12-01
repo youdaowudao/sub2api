@@ -87,6 +87,8 @@ type IdempotencyExecuteOptions struct {
 	Payload        any
 	TTL            time.Duration
 	RequireKey     bool
+	// RawReplayBody preserves integer IDs for callers that must authorize the stored response.
+	RawReplayBody bool
 	// ExecutionTimeout opts into bounded execution independent of client cancellation,
 	// with lease renewal and a separate short window to persist the final result.
 	ExecutionTimeout time.Duration
@@ -340,7 +342,7 @@ func (c *IdempotencyCoordinator) Execute(
 		if !reclaimedByExpired {
 			switch existing.Status {
 			case IdempotencyStatusSucceeded:
-				data, parseErr := c.decodeStoredResponse(existing.ResponseBody)
+				data, parseErr := c.decodeStoredResponse(existing.ResponseBody, opts.RawReplayBody)
 				if parseErr != nil {
 					RecordIdempotencyStoreUnavailable(opts.Route, opts.Scope, "decode_stored_response_error")
 					logIdempotencyAudit(opts.Route, opts.Scope, keyHash, "succeeded->store_unavailable", false, map[string]string{
@@ -534,9 +536,16 @@ func truncateUTF8(s string, maxBytes int) string {
 	return s[:maxBytes]
 }
 
-func (c *IdempotencyCoordinator) decodeStoredResponse(stored *string) (any, error) {
+func (c *IdempotencyCoordinator) decodeStoredResponse(stored *string, raw ...bool) (any, error) {
 	if stored == nil || strings.TrimSpace(*stored) == "" {
 		return map[string]any{}, nil
+	}
+	if len(raw) > 0 && raw[0] {
+		var out json.RawMessage
+		if err := json.Unmarshal([]byte(*stored), &out); err != nil {
+			return nil, fmt.Errorf("decode stored response: %w", err)
+		}
+		return out, nil
 	}
 	var out any
 	if err := json.Unmarshal([]byte(*stored), &out); err != nil {

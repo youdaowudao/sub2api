@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
@@ -364,6 +366,13 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 			result.Items = append(result.Items, item)
 			continue
 		}
+		if err := standardCRSTargetAccess(ctx, existing, PlatformAnthropic, targetType); err != nil {
+			item.Action = "failed"
+			item.Error = "账号同步范围未授权"
+			result.Failed++
+			result.Items = append(result.Items, item)
+			continue
+		}
 		if existing != nil {
 			extra = mergeMap(existing.Extra, extra)
 			credentials = mergeMap(existing.Credentials, credentials)
@@ -496,6 +505,13 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		if err != nil {
 			item.Action = "failed"
 			item.Error = "db lookup failed: " + err.Error()
+			result.Failed++
+			result.Items = append(result.Items, item)
+			continue
+		}
+		if err := standardCRSTargetAccess(ctx, existing, PlatformAnthropic, AccountTypeAPIKey); err != nil {
+			item.Action = "failed"
+			item.Error = "账号同步范围未授权"
 			result.Failed++
 			result.Items = append(result.Items, item)
 			continue
@@ -644,6 +660,13 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 			result.Items = append(result.Items, item)
 			continue
 		}
+		if err := standardCRSTargetAccess(ctx, existing, PlatformOpenAI, AccountTypeOAuth); err != nil {
+			item.Action = "failed"
+			item.Error = "账号同步范围未授权"
+			result.Failed++
+			result.Items = append(result.Items, item)
+			continue
+		}
 		var existingExtra map[string]any
 		if existing != nil {
 			existingExtra = existing.Extra
@@ -698,6 +721,19 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 			continue
 		}
 
+		var shadows []*Account
+		if adminaccess.StandardAccountPrincipal(ctx) != nil {
+			var err error
+			shadows, err = authorizedStandardShadows(ctx, s.accountRepo, existing.ID)
+			if err != nil {
+				item.Action = "failed"
+				item.Error = "无法核对联动影子账号的授权范围"
+				result.Failed++
+				result.Items = append(result.Items, item)
+				continue
+			}
+		}
+
 		existing.Extra = extra
 		existing.Name = defaultName(src.Name, src.ID)
 		existing.Platform = PlatformOpenAI
@@ -727,7 +763,7 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		// 母账号 proxy 经 CRS 改动后同步到其 spark 影子,避免影子保留旧 proxy 出现出站漂移(外审第8轮)。
 		// 影子 proxy 恒继承母账号(创建即继承、AdminService 编辑也传播)。best-effort:母账号本身已成功
 		// 更新,影子传播失败仅记录告警,不回退该条目状态。
-		if perr := propagateAccountProxyToShadows(ctx, s.accountRepo, existing.ID, existing.ProxyID); perr != nil {
+		if perr := propagateAuthorizedShadows(ctx, s.accountRepo, existing.ID, existing.ProxyID, shadows); perr != nil {
 			slog.Warn("crs_sync_propagate_proxy_to_shadows_failed", "account_id", existing.ID, "error", perr)
 		}
 
@@ -791,6 +827,13 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		if err != nil {
 			item.Action = "failed"
 			item.Error = "db lookup failed: " + err.Error()
+			result.Failed++
+			result.Items = append(result.Items, item)
+			continue
+		}
+		if err := standardCRSTargetAccess(ctx, existing, PlatformOpenAI, AccountTypeAPIKey); err != nil {
+			item.Action = "failed"
+			item.Error = "账号同步范围未授权"
 			result.Failed++
 			result.Items = append(result.Items, item)
 			continue
@@ -936,6 +979,13 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 			result.Items = append(result.Items, item)
 			continue
 		}
+		if err := standardCRSTargetAccess(ctx, existing, PlatformGemini, AccountTypeOAuth); err != nil {
+			item.Action = "failed"
+			item.Error = "账号同步范围未授权"
+			result.Failed++
+			result.Items = append(result.Items, item)
+			continue
+		}
 		if existing != nil {
 			extra = mergeMap(existing.Extra, extra)
 			credentials = mergeMap(existing.Credentials, credentials)
@@ -1064,6 +1114,13 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		if err != nil {
 			item.Action = "failed"
 			item.Error = "db lookup failed: " + err.Error()
+			result.Failed++
+			result.Items = append(result.Items, item)
+			continue
+		}
+		if err := standardCRSTargetAccess(ctx, existing, PlatformGemini, AccountTypeAPIKey); err != nil {
+			item.Action = "failed"
+			item.Error = "账号同步范围未授权"
 			result.Failed++
 			result.Items = append(result.Items, item)
 			continue
@@ -1538,6 +1595,12 @@ type CRSPreviewAccount struct {
 	Type         string `json:"type"`
 }
 
+// CRSAccountAccessResource is the local identity and linked-account scope needed by the preview.
+type CRSAccountAccessResource struct {
+	adminaccess.Account
+	HasUnscopedShadow bool
+}
+
 // PreviewFromCRS connects to CRS, fetches all accounts, and classifies them
 // as new or existing by batch-querying local crs_account_id mappings.
 func (s *CRSSyncService) PreviewFromCRS(ctx context.Context, input SyncFromCRSInput) (*PreviewFromCRSResult, error) {
@@ -1546,8 +1609,19 @@ func (s *CRSSyncService) PreviewFromCRS(ctx context.Context, input SyncFromCRSIn
 		return nil, err
 	}
 
-	// Batch query all existing CRS account IDs
-	existingCRSIDs, err := s.accountRepo.ListCRSAccountIDs(ctx)
+	var existingCRSIDs map[string]int64
+	var scopedCRSAccounts map[string]CRSAccountAccessResource
+	if adminaccess.StandardAccountPrincipal(ctx) == nil {
+		existingCRSIDs, err = s.accountRepo.ListCRSAccountIDs(ctx)
+	} else {
+		reader, ok := s.accountRepo.(interface {
+			ListCRSAccountAccessResources(context.Context) (map[string]CRSAccountAccessResource, error)
+		})
+		if !ok {
+			return nil, infraerrors.ServiceUnavailable("ACCOUNT_SCOPE_UNAVAILABLE", "账号授权校验暂不可用")
+		}
+		scopedCRSAccounts, err = reader.ListCRSAccountAccessResources(ctx)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to list existing CRS accounts: %w", err)
 	}
@@ -1565,9 +1639,22 @@ func (s *CRSSyncService) PreviewFromCRS(ctx context.Context, input SyncFromCRSIn
 			Platform:     platform,
 			Type:         accountType,
 		}
-		if _, exists := existingCRSIDs[crsID]; exists {
+		_, exists := existingCRSIDs[crsID]
+		if account, matched := scopedCRSAccounts[crsID]; matched {
+			if account.ID == 0 || standardAccountChangeAccess(ctx, account.Account, platform, accountType, nil) != nil {
+				return
+			}
+			if platform == PlatformOpenAI && accountType == AccountTypeOAuth && account.HasUnscopedShadow {
+				return
+			}
+			exists = true
+		}
+		if exists {
 			result.ExistingAccounts = append(result.ExistingAccounts, preview)
 		} else {
+			if StandardAccountCreateAccess(ctx, platform, accountType, nil) != nil {
+				return
+			}
 			result.NewAccounts = append(result.NewAccounts, preview)
 		}
 	}
@@ -1596,4 +1683,11 @@ func (s *CRSSyncService) PreviewFromCRS(ctx context.Context, input SyncFromCRSIn
 	}
 
 	return result, nil
+}
+
+func standardCRSTargetAccess(ctx context.Context, existing *Account, platform, kind string) error {
+	if existing == nil {
+		return StandardAccountCreateAccess(ctx, platform, kind, nil)
+	}
+	return standardAccountChangeAccess(ctx, scopedAccountResource(existing), platform, kind, nil)
 }

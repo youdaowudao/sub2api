@@ -3,6 +3,8 @@ package admin
 import (
 	"context"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -44,7 +46,15 @@ func (h *AccountHandler) enrichShadowParents(ctx context.Context, items []Accoun
 	for pid := range seen {
 		parentIDs = append(parentIDs, pid)
 	}
-	parents, err := h.adminService.GetAccountsByIDs(ctx, parentIDs)
+	readParents := h.adminService.GetAccountsByIDs
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		if reader, ok := h.adminService.(interface {
+			GetStandardAccountParents(context.Context, []int64) ([]*service.Account, error)
+		}); ok {
+			readParents = reader.GetStandardAccountParents
+		}
+	}
+	parents, err := readParents(ctx, parentIDs)
 	if err != nil {
 		return
 	}
