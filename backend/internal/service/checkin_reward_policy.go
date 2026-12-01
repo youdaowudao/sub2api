@@ -33,13 +33,13 @@ type CheckinRewardPreset struct {
 
 func recommendedCheckinRewardPreset() CheckinRewardPreset {
 	return CheckinRewardPreset{
-		VeteranMin: 10, VeteranMax: 40,
+		VeteranMin: 1, VeteranMax: 40,
 		RewardPolicy: CheckinRewardPolicy{
-			Enabled: true, BaseMean: 13, Concentration: 19,
+			Enabled: true, BaseMean: 2, Concentration: 19,
 			Tiers: []CheckinRewardTier{
-				{MinRecharge: decimal.NewFromInt(100), Mean: 16},
+				{MinRecharge: decimal.NewFromInt(10), Mean: 5},
+				{MinRecharge: decimal.NewFromInt(100), Mean: 13},
 				{MinRecharge: decimal.NewFromInt(500), Mean: 20},
-				{MinRecharge: decimal.NewFromInt(2000), Mean: 27},
 			},
 			LuckyEnabled: false, LuckyProbability: 300, LuckyMin: 30,
 		},
@@ -142,7 +142,9 @@ func validateCheckinRewardPolicy(c CheckinConfig) error {
 	if err := validMean(p.BaseMean, "reward_policy.base_mean"); err != nil {
 		return err
 	}
-	prevRecharge, prevMean := c.VeteranThreshold, p.BaseMean
+	// The first recent-recharge tier starts at zero independently of the
+	// historical threshold used to identify veteran users.
+	prevRecharge, prevMean := decimal.Zero, p.BaseMean
 	for i, tier := range p.Tiers {
 		path := fmt.Sprintf("reward_policy.tiers[%d]", i)
 		if !tier.MinRecharge.GreaterThan(prevRecharge) {

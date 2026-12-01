@@ -280,9 +280,10 @@ func TestCheckinRepositoryStatsAndPrecision(t *testing.T) {
 		require.NoError(t, e)
 		require.Equal(t, adjustment, state.Stats.AdminNet.String())
 		require.Equal(t, "19.99999999", state.User.TotalRecharged.String())
-		stats, e := repo.LoadStats(ctx, id, "2026-11-26")
+		stats, e := repo.LoadStats(ctx, id, "2026-11-26", nil)
 		require.NoError(t, e)
 		require.Equal(t, adjustment, stats.AdminNet.String())
+		require.Nil(t, stats.RecentPaidRecharge)
 		require.Equal(t, i == 1, stats.AdminHasCredit)
 		require.Equal(t, int64(5), stats.TotalDays)
 		require.Equal(t, int64(15), stats.TotalCents)
@@ -438,7 +439,14 @@ func TestCheckinRepositoryExactRecordDrilldownAndUnknownIP(t *testing.T) {
 }
 
 func TestCheckinRepositoryLayeredRewardCommit(t *testing.T) {
+	previousTimezone := timezone.Name()
+	require.NoError(t, timezone.Init("America/Santiago"))
+	t.Cleanup(func() { require.NoError(t, timezone.Init(previousTimezone)) })
 	_, s, _ := checkinRepoFixture(t)
+	// The site is still on October 5. September 6 started at 01:00 local time.
+	now := time.Date(2026, 10, 6, 2, 30, 0, 0, time.UTC)
+	start := time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC)
+	s.Clock = func() time.Time { return now }
 	ctx := checkinRepoContext("192.0.2.8")
 	result, err := s.GetConfig(ctx)
 	require.NoError(t, err)
@@ -452,16 +460,28 @@ func TestCheckinRepositoryLayeredRewardCommit(t *testing.T) {
 	_, err = s.SaveConfigWithRevision(ctx, raw, result.ConfigRevision)
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		recharged, wantBalance string
-		amount                 float64
+		recharged, recent, wantBalance string
+		amount                         float64
 	}{
-		{"20", "0.12000000", .12},
-		{"2000", "0.26000000", .26},
+		{"20", "0", "0.02000000", .02},
+		{"2000", "0", "0.02000000", .02},
+		{"2000", "9.99", "0.02000000", .02},
+		{"2000", "10", "0.05000000", .05},
+		{"2000", "99.99", "0.05000000", .05},
+		{"2000", "100", "0.13000000", .13},
+		{"2000", "499.99", "0.13000000", .13},
+		{"2000", "500", "0.20000000", .20},
 	} {
 		id := checkinRepoUser(t, "reward", "0", tc.recharged)
+		if tc.recent != "0" {
+			checkinRepoPaymentOrder(t, id, "balance", "COMPLETED", tc.recent, tc.recent, "0", "0", start)
+		} else if tc.recharged == "2000" {
+			checkinRepoPaymentOrder(t, id, "balance", "COMPLETED", "500", "500", "0", "0", start.Add(-30*time.Minute))
+		}
 		s.Random = func(n int64) int64 { return n / 2 }
 		signed, err := s.Checkin(ctx, id, "", service.CheckinProof{}, "")
 		require.NoError(t, err)
+		require.Equal(t, "2026-10-05", signed.CheckinDate)
 		require.Equal(t, tc.amount, signed.Amount)
 		checkinRepoBalance(t, id, tc.wantBalance, decimal.RequireFromString(tc.recharged).StringFixed(8), 1)
 		_, err = s.Checkin(ctx, id, "", service.CheckinProof{}, "")
@@ -479,4 +499,146 @@ func TestCheckinRepositoryLayeredRewardCommit(t *testing.T) {
 	require.Equal(t, .40, signed.Amount)
 	require.Equal(t, 1, draws)
 	checkinRepoBalance(t, id, "0.40000000", "5.00000000", 1)
+}
+
+func checkinRepoPaymentOrder(t *testing.T, id int64, kind, status, amount, payAmount, bonus, refund string, completedAt any) {
+	t.Helper()
+	var orderID int64
+	require.NoError(t, integrationDB.QueryRow(`INSERT INTO payment_orders
+        (user_id,amount,pay_amount,bonus_amount,order_type,status,refund_amount,completed_at,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+		id, amount, payAmount, bonus, kind, status, refund, completedAt, checkinRepositoryNow.Add(time.Hour)).Scan(&orderID))
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec(`DELETE FROM payment_orders WHERE id=$1`, orderID)
+		require.NoError(t, err)
+	})
+}
+
+func TestCheckinRepositoryRecentPaidRecharge(t *testing.T) {
+	ctx := context.Background()
+	repo := NewCheckinRepository(testEntClient(t))
+	id := checkinRepoUser(t, "recent", "0", "2000")
+	other := checkinRepoUser(t, "other-recent", "0", "1000")
+	empty := checkinRepoUser(t, "no-recent", "0", "2000")
+	day := timezone.StartOfDay(checkinRepositoryNow)
+	start := day.AddDate(0, 0, -29)
+	end := checkinRepositoryNow
+	date := day.Format("2006-01-02")
+	for _, tc := range []struct {
+		kind, status, amount, payAmount, bonus, refund string
+		completedAt                                    any
+	}{
+		{"balance", "COMPLETED", "100", "100", "0", "0", start},          // included lower boundary, 1:1
+		{"balance", "COMPLETED", "120", "100", "20", "0", end},           // gift excluded, upper boundary
+		{"balance", "COMPLETED", "14", "100", "0", "0", end},             // historical multiplier: recorded amount
+		{"balance", "COMPLETED", "100", "80", "20", "0", end},            // discount's free portion excluded
+		{"balance", "PARTIALLY_REFUNDED", "120", "100", "20", "60", end}, // 50 principal remains
+		{"balance", "PARTIALLY_REFUNDED", "3", "2", "1", "1", end},       // rounded remaining principal 1.33
+		{"balance", "REFUND_REQUESTED", "80", "70", "10", "80", end},
+		{"balance", "REFUNDING", "50", "50", "0", "50", end},
+		{"balance", "REFUND_PENDING", "40", "40", "0", "40", end},
+		{"balance", "REFUND_FAILED", "30", "30", "0", "30", end},
+		{"balance", "REFUNDED", "500", "500", "0", "500", end},
+		{"balance", "COMPLETED", "900", "900", "0", "0", start.Add(-time.Second)},
+		{"balance", "COMPLETED", "900", "900", "0", "0", end.Add(time.Second)},
+		{"balance", "PAID", "900", "900", "0", "0", nil},
+		{"balance", "RECHARGING", "900", "900", "0", "0", nil},
+		{"balance", "PENDING", "900", "900", "0", "0", end},
+		{"balance", "FAILED", "900", "900", "0", "0", end},
+		{"subscription", "COMPLETED", "900", "900", "0", "0", end},
+	} {
+		checkinRepoPaymentOrder(t, id, tc.kind, tc.status, tc.amount, tc.payAmount, tc.bonus, tc.refund, tc.completedAt)
+	}
+	checkinRepoPaymentOrder(t, other, "balance", "COMPLETED", "1000", "1000", "0", "0", end)
+
+	// Make a realistic longer history without making old payments count.
+	_, err := integrationDB.Exec(`INSERT INTO payment_orders(user_id,amount,pay_amount,order_type,status,completed_at,expires_at)
+        SELECT $1, 5, 5, 'balance','COMPLETED',$2,$3 FROM generate_series(1,1000)`, id, start.Add(-time.Hour), end)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec(`DELETE FROM payment_orders WHERE user_id=$1 AND completed_at=$2`, id, start.Add(-time.Hour))
+		require.NoError(t, err)
+	})
+
+	// Other credits remain part of the existing historical statistics, not
+	// of paid-order recharge. The fractional adjustment checks the exact gate.
+	for _, tc := range []struct{ kind, value string }{{"admin_balance", "0.00000001"}, {"balance", "777"}} {
+		var codeID int64
+		require.NoError(t, integrationDB.QueryRow(`INSERT INTO redeem_codes(code,type,value,status,used_by,used_at)
+            VALUES($1,$2,$3,'used',$4,$5) RETURNING id`, fmt.Sprintf("ck-recent-%s-%d", tc.kind, id), tc.kind, tc.value, id, end).Scan(&codeID))
+		t.Cleanup(func() {
+			_, err := integrationDB.Exec(`DELETE FROM redeem_codes WHERE id=$1`, codeID)
+			require.NoError(t, err)
+		})
+	}
+
+	query := &service.CheckinRecentRechargeQuery{Start: start, End: end, MinAdminNet: decimal.RequireFromString("0.00000001")}
+	stats, err := repo.LoadStats(ctx, id, date, query)
+	require.NoError(t, err)
+	require.NotNil(t, stats.RecentPaidRecharge)
+	require.Equal(t, "535.33", stats.RecentPaidRecharge.StringFixed(2))
+	require.Equal(t, "0.00000001", stats.AdminNet.String())
+	noOrders, err := repo.LoadStats(ctx, empty, date, &service.CheckinRecentRechargeQuery{Start: start, End: end, MinAdminNet: decimal.Zero})
+	require.NoError(t, err)
+	require.NotNil(t, noOrders.RecentPaidRecharge)
+	require.True(t, noOrders.RecentPaidRecharge.IsZero())
+	skipped, err := repo.LoadStats(ctx, id, date, nil)
+	require.NoError(t, err)
+	require.Nil(t, skipped.RecentPaidRecharge)
+	plain, plainArgs := checkinLoadStatsQuery(id, date, nil)
+	require.NotContains(t, plain, "payment_orders")
+	require.Len(t, plainArgs, 2)
+
+	// Verify the actual query plan, not merely the existence of a CASE in
+	// the source. False branches must not execute the paid-order scan.
+	assertCheckinPaymentScan(t, id, date, query, 1)
+	query.MinAdminNet = decimal.RequireFromString("0.00000002")
+	notVeteran, err := repo.LoadStats(ctx, id, date, query)
+	require.NoError(t, err)
+	require.Nil(t, notVeteran.RecentPaidRecharge)
+	assertCheckinPaymentScan(t, id, date, query, 0)
+	query.MinAdminNet = decimal.Zero
+	for _, checkinDate := range []string{date, day.AddDate(0, 0, 1).Format("2006-01-02")} {
+		_, err = integrationDB.Exec(`INSERT INTO checkin_records(user_id,checkin_date,amount,user_tier,verification,ip,created_at)
+            VALUES($1,$2,0,'veteran','none','',$3)`, id, checkinDate, end)
+		require.NoError(t, err)
+		done, err := repo.LoadStats(ctx, id, date, query)
+		require.NoError(t, err)
+		require.Nil(t, done.RecentPaidRecharge)
+		assertCheckinPaymentScan(t, id, date, query, 0)
+		_, err = integrationDB.Exec(`DELETE FROM checkin_records WHERE user_id=$1 AND checkin_date=$2`, id, checkinDate)
+		require.NoError(t, err)
+	}
+}
+
+func assertCheckinPaymentScan(t *testing.T, id int64, date string, recent *service.CheckinRecentRechargeQuery, wantLoops float64) {
+	t.Helper()
+	query, args := checkinLoadStatsQuery(id, date, recent)
+	var raw []byte
+	require.NoError(t, integrationDB.QueryRow("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query, args...).Scan(&raw))
+	var explain []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &explain))
+	require.Len(t, explain, 1)
+	var scans []map[string]any
+	var walk func(any)
+	walk = func(v any) {
+		switch node := v.(type) {
+		case map[string]any:
+			if node["Relation Name"] == "payment_orders" {
+				scans = append(scans, node)
+			}
+			for _, child := range node {
+				walk(child)
+			}
+		case []any:
+			for _, child := range node {
+				walk(child)
+			}
+		}
+	}
+	walk(explain[0]["Plan"])
+	require.Len(t, scans, 1, "one paid-order subplan")
+	require.Equal(t, wantLoops, scans[0]["Actual Loops"])
+	t.Logf("payment_orders plan=%v loops=%v rows=%v filtered=%v execution_ms=%v",
+		scans[0]["Node Type"], scans[0]["Actual Loops"], scans[0]["Actual Rows"], scans[0]["Rows Removed by Filter"], explain[0]["Execution Time"])
 }

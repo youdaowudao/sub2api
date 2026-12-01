@@ -24,10 +24,7 @@ export function applyCheckinRewardPreset(config: CheckinConfig, preset: CheckinR
     ...config,
     veteran_min: preset.veteran_min,
     veteran_max: preset.veteran_max,
-    reward_policy: {
-      ...cloneCheckinRewardPolicy(preset.reward_policy),
-      tiers: preset.reward_policy.tiers.filter(tier => tier.min_recharge > config.veteran_threshold).map(tier => ({ ...tier })),
-    },
+    reward_policy: cloneCheckinRewardPolicy(preset.reward_policy),
   }
 }
 
@@ -54,8 +51,7 @@ export function checkinRewardPreview(config: CheckinConfig): Preview {
   const p = config.reward_policy
   const L = checkinMoneyCents(config.veteran_min)
   const H = checkinMoneyCents(config.veteran_max)
-  const threshold = checkinMoneyCents(config.veteran_threshold, 1000000)
-  if (L === null || H === null || L > H || threshold === null) return invalid('invalidRange')
+  if (L === null || H === null || L > H) return invalid('invalidRange')
   const base = checkinMoneyCents(p.base_mean)
   // Historical fields are retained in the API contract but do not affect
   // the available reward range or target averages.
@@ -77,7 +73,8 @@ export function checkinRewardPreview(config: CheckinConfig): Preview {
 
   const validMean = (mean: number) => mean >= L && mean <= H
   if (!validMean(base)) return invalid('impossibleMean', 1)
-  let prevThreshold = threshold
+  // Recent recharge always starts from zero, independently of lifetime qualification.
+  let prevThreshold = 0
   let prevMean = base
   const means = [base]
   for (let i = 0; i < tiers.length; i++) {

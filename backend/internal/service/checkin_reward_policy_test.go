@@ -4,11 +4,13 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"math/rand/v2"
 	"testing"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -16,8 +18,10 @@ import (
 func layeredCheckinConfig(t *testing.T) CheckinConfig {
 	t.Helper()
 	c := checkinConfigForTest()
-	preset := recommendedCheckinRewardPreset()
-	c.VeteranMin, c.VeteranMax, c.RewardPolicy = preset.VeteranMin, preset.VeteranMax, preset.RewardPolicy
+	// Keep the earlier legal distribution fixture independent of the
+	// changing recommended preset.
+	c.VeteranMin, c.VeteranMax = 10, 40
+	c.RewardPolicy.Enabled = true
 	c.VeteranThreshold = decimal.NewFromInt(5)
 	return c
 }
@@ -45,8 +49,23 @@ func TestCheckinRewardPolicyLegacyCompatibility(t *testing.T) {
 	require.Equal(t, int64(30), loaded.Config.VeteranMax)
 	require.NotNil(t, loaded.RecommendedReward)
 	require.True(t, loaded.RecommendedReward.RewardPolicy.Enabled)
-	require.Equal(t, int64(10), loaded.RecommendedReward.VeteranMin)
+	require.Equal(t, int64(1), loaded.RecommendedReward.VeteranMin)
 	require.Equal(t, int64(40), loaded.RecommendedReward.VeteranMax)
+	require.Equal(t, int64(2), loaded.RecommendedReward.RewardPolicy.BaseMean)
+	require.Equal(t, []CheckinRewardTier{
+		{MinRecharge: decimal.NewFromInt(10), Mean: 5},
+		{MinRecharge: decimal.NewFromInt(100), Mean: 13},
+		{MinRecharge: decimal.NewFromInt(500), Mean: 20},
+	}, loaded.RecommendedReward.RewardPolicy.Tiers)
+	require.Equal(t, int64(13), loaded.Config.RewardPolicy.BaseMean)
+	require.Equal(t, []CheckinRewardTier{
+		{MinRecharge: decimal.NewFromInt(100), Mean: 16},
+		{MinRecharge: decimal.NewFromInt(500), Mean: 20},
+		{MinRecharge: decimal.NewFromInt(2000), Mean: 27},
+	}, loaded.Config.RewardPolicy.Tiers)
+	enabledDefault := loaded.Config
+	enabledDefault.RewardPolicy.Enabled = true
+	require.NoError(t, validateCheckinRewardPolicy(enabledDefault))
 	presetJSON, err := json.Marshal(loaded.RecommendedReward)
 	require.NoError(t, err)
 	require.NotContains(t, string(presetJSON), "veteran_threshold")
@@ -92,7 +111,7 @@ func TestCheckinRewardPolicyConfigValidation(t *testing.T) {
 		{"concentration bounds", "concentration", "101"},
 		{"concentration zero", "concentration", "0"},
 		{"descending mean", "tiers", `[{"min_recharge":100,"mean":0.12}]`},
-		{"equal gate", "tiers", `[{"min_recharge":5,"mean":0.20}]`},
+		{"zero boundary", "tiers", `[{"min_recharge":0,"mean":0.20}]`},
 		{"duplicate gate", "tiers", `[{"min_recharge":100,"mean":0.15},{"min_recharge":100,"mean":0.16}]`},
 		{"reverse gate", "tiers", `[{"min_recharge":500,"mean":0.16},{"min_recharge":100,"mean":0.20}]`},
 		{"null tiers", "tiers", "null"},
@@ -121,11 +140,14 @@ func TestCheckinRewardPolicyConfigValidation(t *testing.T) {
 		})
 	}
 	c.VeteranThreshold = decimal.NewFromInt(100)
+	c.RewardPolicy.Tiers[0].MinRecharge = decimal.NewFromInt(5)
 	raw, err = json.Marshal(c)
 	require.NoError(t, err)
-	_, err = s.SaveConfig(f.ctx, raw)
-	require.Equal(t, "CHECKIN_CONFIG_INVALID", infraerrors.Reason(err))
+	saved, err = s.SaveConfig(f.ctx, raw)
+	require.NoError(t, err, "recent thresholds are independent of the historical qualification threshold")
+	require.True(t, saved.RewardPolicy.Tiers[0].MinRecharge.Equal(decimal.NewFromInt(5)))
 	c.RewardPolicy.Enabled = false
+	c.RewardPolicy.Tiers[0].MinRecharge = decimal.Zero
 	raw, err = json.Marshal(c)
 	require.NoError(t, err)
 	_, err = s.SaveConfig(f.ctx, raw)
@@ -185,34 +207,32 @@ func TestCheckinRewardPolicyTierAndTransaction(t *testing.T) {
 	for _, threshold := range []int64{5, 10, 20} {
 		c.VeteranThreshold = decimal.NewFromInt(threshold)
 		for _, tc := range []struct {
-			recharge, admin string
-			wantMean        int64
+			recent   string
+			wantMean int64
 		}{
-			{c.VeteranThreshold.String(), "0", 13},
-			{"99.99999999", "0", 13},
-			{"99.99999999", "0.00000001", 16},
-			{"100", "0", 16},
-			{"500", "-0.00000001", 16},
-			{"500", "0", 20},
-			{"2000", "-0.00000001", 20},
-			{"2000", "0", 27},
-			{"1000000", "0", 27},
+			{"0", 13},
+			{"99.99", 13},
+			{"100", 16},
+			{"499.99", 16},
+			{"500", 20},
+			{"1999.99", 20},
+			{"2000", 27},
+			{"1000000", 27},
 		} {
-			u := CheckinUser{TotalRecharged: decimal.RequireFromString(tc.recharge)}
-			stats := CheckinStats{AdminNet: decimal.RequireFromString(tc.admin)}
-			require.Equal(t, tc.wantMean, resolveCheckinRewardMean(c, checkinRechargeTotal(u, stats)))
+			require.Equal(t, tc.wantMean, resolveCheckinRewardMean(c, decimal.RequireFromString(tc.recent)))
 		}
 	}
 	c.VeteranThreshold = decimal.NewFromInt(5)
 	for _, tc := range []struct {
-		name, total, admin, tier string
-		enabled                  bool
-		want                     int64
+		name, total, admin, recent, tier string
+		enabled                          bool
+		want                             int64
 	}{
-		{"legacy", "20", "0", "veteran", false, 25},
-		{"base", "5", "0", "veteran", true, 12},
-		{"high", "1999.99999999", "0.00000001", "veteran", true, 26},
-		{"new", "4.99999999", "0", "new_funded", true, 3},
+		{"legacy", "20", "0", "", "veteran", false, 25},
+		{"base", "5", "0", "0", "veteran", true, 12},
+		{"lifetime high but inactive", "2000", "0", "0", "veteran", true, 12},
+		{"high", "1999.99999999", "0.00000001", "2000", "veteran", true, 26},
+		{"new", "4.99999999", "0", "", "new_funded", true, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newCheckinTestFixture(t)
@@ -220,6 +240,10 @@ func TestCheckinRewardPolicyTierAndTransaction(t *testing.T) {
 			c.NewcomerCaptcha = false
 			f.user.TotalRecharged = decimal.RequireFromString(tc.total)
 			f.stats.AdminNet = decimal.RequireFromString(tc.admin)
+			if tc.recent != "" {
+				recent := decimal.RequireFromString(tc.recent)
+				f.stats.RecentPaidRecharge = &recent
+			}
 			f.setConfig(t, c)
 			s.Random = func(n int64) int64 { return n / 2 }
 			result, err := s.Checkin(f.ctx, 1, "", CheckinProof{}, "")
@@ -227,6 +251,14 @@ func TestCheckinRewardPolicyTierAndTransaction(t *testing.T) {
 			require.Equal(t, tc.want, f.record.AmountCents)
 			require.Equal(t, tc.tier, f.record.Tier)
 			require.Equal(t, checkinCentsAmount(tc.want), result.Amount)
+			if tc.enabled {
+				require.NotNil(t, f.recentQuery)
+				require.True(t, f.recentQuery.MinAdminNet.Equal(c.VeteranThreshold.Sub(f.user.TotalRecharged)))
+				require.Equal(t, timezone.StartOfDay(checkinTestNow).AddDate(0, 0, -29), f.recentQuery.Start)
+				require.Equal(t, checkinTestNow, f.recentQuery.End)
+			} else {
+				require.Nil(t, f.recentQuery)
+			}
 			wantSequence := []string{"begin", "lock_user", "stats", "write", "commit"}
 			if tc.tier != "veteran" {
 				wantSequence = []string{"begin", "lock_user", "stats", "lock_ip", "write", "commit"}
@@ -238,6 +270,51 @@ func TestCheckinRewardPolicyTierAndTransaction(t *testing.T) {
 			require.Zero(t, f.email.calls)
 			require.Zero(t, f.verifyCalls)
 			require.Equal(t, 1, f.attempts)
+		})
+	}
+}
+
+func TestCheckinRecentRechargeOnlyRequiredForDistinctVeteranRewards(t *testing.T) {
+	for _, mode := range []string{"base only", "same means", "missing result", "negative result", "query failure", "already done", "later record"} {
+		t.Run(mode, func(t *testing.T) {
+			s, f := newCheckinTestFixture(t)
+			c := layeredCheckinConfig(t)
+			f.user.TotalRecharged = decimal.NewFromInt(2000)
+			switch mode {
+			case "base only":
+				c.RewardPolicy.Tiers = []CheckinRewardTier{}
+			case "same means":
+				for i := range c.RewardPolicy.Tiers {
+					c.RewardPolicy.Tiers[i].Mean = c.RewardPolicy.BaseMean
+				}
+			case "negative result":
+				amount := decimal.NewFromInt(-1)
+				f.stats.RecentPaidRecharge = &amount
+			case "query failure":
+				f.statsErr = errors.New("fixture order query failure")
+			case "already done":
+				amount := int64(0)
+				f.stats.TodayCents = &amount
+			case "later record":
+				f.stats.LaterExists = true
+			}
+			f.setConfig(t, c)
+			s.Random = func(n int64) int64 { return n / 2 }
+			result, err := s.Checkin(f.ctx, 1, "", CheckinProof{}, "")
+			if mode == "base only" || mode == "same means" {
+				require.NoError(t, err)
+				require.Nil(t, f.recentQuery)
+				require.Equal(t, .12, result.Amount)
+				require.Equal(t, 1, f.attempts)
+			} else {
+				require.NotNil(t, f.recentQuery)
+				if mode == "already done" || mode == "later record" {
+					require.Equal(t, "CHECKIN_ALREADY_DONE", infraerrors.Reason(err))
+				} else {
+					require.Equal(t, "CHECKIN_FAILED", infraerrors.Reason(err))
+				}
+				require.Zero(t, f.attempts, "failed or duplicate check-in must not write a reward")
+			}
 		})
 	}
 }

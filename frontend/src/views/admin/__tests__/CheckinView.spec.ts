@@ -5,17 +5,24 @@ import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import type { CheckinConfig, CheckinRewardPreset } from '@/api/admin/checkin'
 import { applyCheckinRewardPreset, checkinRewardMeanRange, checkinRewardPreview, cloneCheckinConfig } from '@/utils/checkinRewardPolicy'
+import checkinZh from '@/i18n/locales/zh/admin/checkin'
+import checkinEn from '@/i18n/locales/en/admin/checkin'
 
 const { overview, config, save, users, records, ips }=vi.hoisted(()=>({overview:vi.fn(),config:vi.fn(),save:vi.fn(),users:vi.fn(),records:vi.fn(),ips:vi.fn()}))
 vi.mock('@/api/admin/checkin',()=>({adminCheckinAPI:{overview,config,saveWithRevision:save,users,records,ips}}))
-vi.mock('vue-i18n',async()=>({...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),useI18n:()=>({t:(k:string)=>k})}))
+vi.mock('vue-i18n',async()=>({
+  ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
+  useI18n:()=>({t:(key:string,params?:{row?:number})=>
+    key === 'admin.checkin.rewardPolicy.thresholdOrder' ? `${key}:${params?.row}` : key,
+  }),
+}))
 const recommended:CheckinRewardPreset={
-  veteran_min:.10,veteran_max:.40,reward_policy:{
-    enabled:true,base_mean:.13,tiers:[{min_recharge:100,mean:.16},{min_recharge:500,mean:.20},{min_recharge:2000,mean:.27}],
+  veteran_min:.01,veteran_max:.40,reward_policy:{
+    enabled:true,base_mean:.02,tiers:[{min_recharge:10,mean:.05},{min_recharge:100,mean:.13},{min_recharge:500,mean:.20}],
     concentration:19,lucky_enabled:false,lucky_probability:3,lucky_min:.30,
   },
 }
-const settings:CheckinConfig={enabled:false,veteran_threshold:20,veteran_min:.05,veteran_max:.30,newcomer_min:.01,newcomer_max:.05,newcomer_cap:.05,newcomer_after_cap:.01,newcomer_captcha:true,min_account_age_days:1,ip_daily_limit:3,email_verify_enabled:false,email_verify_first:3,email_verify_every:7,email_verify_skip_reserved:true,reward_policy:{...recommended.reward_policy,enabled:false}}
+const settings:CheckinConfig={enabled:false,veteran_threshold:20,veteran_min:.05,veteran_max:.30,newcomer_min:.01,newcomer_max:.05,newcomer_cap:.05,newcomer_after_cap:.01,newcomer_captcha:true,min_account_age_days:1,ip_daily_limit:3,email_verify_enabled:false,email_verify_first:3,email_verify_every:7,email_verify_skip_reserved:true,reward_policy:{...recommended.reward_policy,enabled:false,base_mean:.13,tiers:[{min_recharge:100,mean:.16},{min_recharge:500,mean:.20},{min_recharge:2000,mean:.27}]}}
 const period={amount:0,users:0,tiers:{}}
 const empty={items:[],total:0,page:1,page_size:20,pages:0}
 beforeEach(()=>{
@@ -39,9 +46,10 @@ describe('check-in reward preview rules',()=>{
   const active=()=>applyCheckinRewardPreset(cloneCheckinConfig({...settings,veteran_threshold:5}),recommended)
   it('reports the exact feasible whole-cent range, including sub-ten-cent rewards',()=>{
     const c=active()
-    expect(checkinRewardMeanRange(c)).toEqual({min:10,max:40})
-    c.veteran_min=.01
     expect(checkinRewardMeanRange(c)).toEqual({min:1,max:40})
+    c.veteran_min=.05
+    expect(checkinRewardMeanRange(c)).toEqual({min:5,max:40})
+    c.veteran_min=.01
     c.reward_policy.lucky_enabled=true
     c.reward_policy.lucky_min=100
     expect(checkinRewardMeanRange(c)).toEqual({min:1,max:40})
@@ -50,15 +58,15 @@ describe('check-in reward preview rules',()=>{
   })
   it.each([
     ['upper impossible', {base_mean:.41}, 'impossibleMean'],
-    ['lower impossible', {base_mean:.09}, 'impossibleMean'],
+    ['lower impossible', {base_mean:0}, 'impossibleMean'],
     ['precision', {base_mean:.131}, 'invalidTier'],
     ['probability precision', {lucky_probability:3.001}, 'invalidInput'],
     ['probability outside basic limits', {lucky_enabled:false,lucky_probability:101}, 'invalidInput'],
     ['degree below limit', {concentration:1}, 'invalidInput'],
     ['degree above limit', {concentration:101}, 'invalidInput'],
     ['noninteger degree', {concentration:3.5}, 'invalidInput'],
-    ['descending mean', {tiers:[{min_recharge:100,mean:.12}]}, 'meanOrder'],
-    ['equal threshold', {tiers:[{min_recharge:5,mean:.16}]}, 'thresholdOrder'],
+    ['descending mean', {tiers:[{min_recharge:100,mean:.01}]}, 'meanOrder'],
+    ['zero threshold', {tiers:[{min_recharge:0,mean:.16}]}, 'thresholdOrder'],
     ['reverse thresholds', {tiers:[{min_recharge:500,mean:.16},{min_recharge:100,mean:.20}]}, 'thresholdOrder'],
     ['invalid threshold precision', {tiers:[{min_recharge:100.001,mean:.16}]}, 'invalidTier'],
     ['too many tiers', {tiers:Array.from({length:20},(_,i)=>({min_recharge:100+i,mean:.16}))}, 'invalidInput'],
@@ -86,6 +94,28 @@ describe('check-in reward preview rules',()=>{
     c.veteran_min=.24
     expect(checkinRewardPreview(c)).toMatchObject({valid:false,error:{key:'invalidRange'}})
   })
+  it('keeps recent recharge thresholds independent from the historical qualification threshold',()=>{
+    const c=active()
+    c.veteran_threshold=10000
+    expect(checkinRewardPreview(c)).toEqual({valid:true,meanCents:[2,5,13,20]})
+    c.reward_policy.tiers[0].min_recharge=.01
+    expect(checkinRewardPreview(c)).toEqual({valid:true,meanCents:[2,5,13,20]})
+  })
+  it('uses the existing currency and describes the recent-payment and static 30-check-in meaning',()=>{
+    expect(checkinZh.rewardPolicy.threshold).toBe('最近30天实充金额区间（元）')
+    expect(checkinZh.rewardPolicy.enabledHelp).toContain('赠送、兑换码及人工加款不计近期档')
+    expect(checkinZh.rewardPolicy.presetHelp).toContain('0.01～0.40元')
+    expect(checkinZh.rewardPolicy.presetHelp).not.toContain('仅保留高于')
+    expect(checkinZh.rewardPolicy.baseThreshold).toContain('从0开始')
+    expect(checkinZh.rewardPolicy.baseThreshold).not.toContain('引用当前老用户门槛')
+    expect(checkinZh.rewardPolicy.enabled).toContain('最近30天实充')
+    expect(checkinZh.rewardPolicy.enabled).not.toContain('累计充值')
+    expect(checkinZh.rewardPolicy.expected30EditHelp).toContain('单次和30天目标金额可双向编辑')
+    expect(checkinZh.rewardPolicy.previewHelp).toContain('近期充值档位会变动')
+    expect(checkinEn.rewardPolicy.threshold).toContain('last 30 days (¥)')
+    expect(checkinEn.rewardPolicy.previewHelp).toContain('all 30 check-ins')
+    expect(JSON.stringify({zh:checkinZh.rewardPolicy,en:checkinEn.rewardPolicy})).not.toContain('USD')
+  })
 })
 
 describe('check-in reward policy',()=>{
@@ -100,57 +130,73 @@ describe('check-in reward policy',()=>{
     const w=await open(threshold)
     await w.get('[data-testid=checkin-reward-preset]').trigger('click')
     expect((field(w,'veteran_threshold').element as HTMLInputElement).valueAsNumber).toBe(threshold)
-    expect(row(w,0).get('[data-testid=checkin-reward-base-threshold]').text()).toBe(String(threshold))
+    expect(row(w,0).get('[data-testid=checkin-reward-base-threshold]').text()).toBe('0')
     expect(w.get('[data-testid=checkin-reward-policy]').findAll('th[data-column-key]').map(cell=>cell.attributes('data-column-key'))).toEqual(['recharge','mean','expected30','actions'])
-    expect(expected30(w,0)).toBe(3.90)
-    const expectedTiers=recommended.reward_policy.tiers.filter(t=>t.min_recharge>threshold)
+    expect(expected30(w,0)).toBe(.60)
+    const expectedTiers=recommended.reward_policy.tiers
     expect(w.findAll('[data-testid^="checkin-reward-row-"]')).toHaveLength(1+expectedTiers.length)
     expectedTiers.forEach((tier,i)=>expect(expected30(w,i+1)).toBe(Number((tier.mean*30).toFixed(2))))
     expect(save).not.toHaveBeenCalled()
     expect(config).toHaveBeenCalledTimes(1)
     await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
-    expect(save).toHaveBeenLastCalledWith({...settings,enabled:true,veteran_threshold:threshold,veteran_min:.10,veteran_max:.40,reward_policy:{...recommended.reward_policy,tiers:expectedTiers}},'r1')
+    expect(save).toHaveBeenLastCalledWith({...settings,enabled:true,veteran_threshold:threshold,veteran_min:.01,veteran_max:.40,reward_policy:{...recommended.reward_policy,tiers:expectedTiers}},'r1')
+  })
+  it('renders the recent recharge, editable boundary and 30-check-in explanations',async()=>{
+    const w=await open(5)
+    await w.get('[data-testid=checkin-reward-preset]').trigger('click')
+    const editor=w.get('[data-testid=checkin-reward-policy]')
+    const key=(name:string)=>'admin.checkin.rewardPolicy.'+name
+    expect(editor.get('th[data-column-key=recharge]').text()).toBe(key('threshold'))
+    expect(row(w,0).text()).toContain(key('baseThreshold'))
+    expect(row(w,0).get('label').text()).toBe(key('baseUpperLabel'))
+    const toggleLabel=editor.get('[data-testid=checkin-reward-enabled]').element.closest('label')
+    const toggleText=Array.from(toggleLabel?.querySelectorAll('span > span') ?? [], item=>item.textContent?.trim())
+    expect(toggleText).toEqual([key('enabled'),key('enabledHelp')])
+    const helpText=editor.findAll('p').map(item=>item.text())
+    expect(helpText).toEqual(expect.arrayContaining(['presetHelp','expected30EditHelp','previewHelp'].map(key)))
   })
   it('updates draft expectations and preserves saved policy when a shared switch is saved',async()=>{
     const w=await open(5)
     expect(w.get('[data-testid=checkin-reward-uniform-mean]').text()).toBe('0.175')
     expect(w.get('[data-testid=checkin-reward-uniform-30]').text()).toBe('5.25')
     await w.get('[data-testid=checkin-reward-preset]').trigger('click')
-    await row(w,0).get('[data-testid=checkin-reward-mean]').setValue('0.14')
-    expect(expected30(w,0)).toBe(4.20)
+    await row(w,0).get('[data-testid=checkin-reward-mean]').setValue('0.03')
+    expect(expected30(w,0)).toBe(.90)
     await w.get('[data-testid=checkin-newcomer-captcha-toggle] button').trigger('click');await flushPromises()
     expect(save).toHaveBeenLastCalledWith({...settings,enabled:true,veteran_threshold:5,newcomer_captcha:false},'r1')
-    expect(expected30(w,0)).toBe(4.20)
+    expect(expected30(w,0)).toBe(.90)
     expect(w.findAll('[role=status]').map(item=>item.text())).toEqual(['admin.checkin.rewardPolicy.savedToggle','admin.checkin.rewardPolicy.savedToggle'])
     await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
-    expect(save).toHaveBeenLastCalledWith({...settings,enabled:true,veteran_threshold:5,newcomer_captcha:false,veteran_min:.1,veteran_max:.4,reward_policy:{...recommended.reward_policy,base_mean:.14}},'r2')
+    expect(save).toHaveBeenLastCalledWith({...settings,enabled:true,veteran_threshold:5,newcomer_captcha:false,veteran_min:.01,veteran_max:.4,reward_policy:{...recommended.reward_policy,base_mean:.03}},'r2')
     expect(w.findAll('[role=status]').map(item=>item.text())).toEqual(['admin.checkin.saved','admin.checkin.saved'])
   })
   it('rejects impossible means and threshold conflicts, retains parameter values when disabled',async()=>{
     const w=await open(5)
     await w.get('[data-testid=checkin-reward-preset]').trigger('click')
-    await row(w,0).get('[data-testid=checkin-reward-mean]').setValue('0.09')
+    await row(w,0).get('[data-testid=checkin-reward-mean]').setValue('0')
     expect(w.get('[data-testid=checkin-reward-error]').text()).toContain('admin.checkin.rewardPolicy.impossibleMean')
     expect(row(w,0).get('[data-testid=checkin-reward-error]').text()).toContain('impossibleMean')
-    expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([2.7,4.8,6,8.1])
+    expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([0,1.5,3.9,6])
     save.mockRejectedValueOnce({message:'unachievable average',metadata:{field:'reward_policy.base_mean'}})
     await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
     expect(w.get('[data-testid=checkin-save-error]').text()).toContain('reward_policy.base_mean')
-    expect((row(w,0).get('[data-testid=checkin-reward-mean]').element as HTMLInputElement).valueAsNumber).toBe(.09)
-    expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([2.7,4.8,6,8.1])
+    expect((row(w,0).get('[data-testid=checkin-reward-mean]').element as HTMLInputElement).valueAsNumber).toBe(0)
+    expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([0,1.5,3.9,6])
     // The failed full save must not replace the persisted snapshot.
     await w.get('[data-testid=checkin-newcomer-captcha-toggle] button').trigger('click');await flushPromises()
     expect(save).toHaveBeenLastCalledWith({...settings,enabled:true,veteran_threshold:5,newcomer_captcha:false},'r1')
-    expect((row(w,0).get('[data-testid=checkin-reward-mean]').element as HTMLInputElement).valueAsNumber).toBe(.09)
-    await row(w,0).get('[data-testid=checkin-reward-mean]').setValue('0.13')
+    expect((row(w,0).get('[data-testid=checkin-reward-mean]').element as HTMLInputElement).valueAsNumber).toBe(0)
+    await row(w,0).get('[data-testid=checkin-reward-mean]').setValue('0.02')
     await field(w,'veteran_threshold').setValue('100')
-    expect(w.get('[data-testid=checkin-reward-error]').text()).toContain('admin.checkin.rewardPolicy.thresholdOrder')
+    expect(w.find('[data-testid=checkin-reward-error]').exists()).toBe(false)
+    await row(w,1).get('[data-testid=checkin-reward-threshold]').setValue('100')
+    expect(row(w,2).get('[data-testid=checkin-reward-boundary-error]').text()).toContain('thresholdOrder')
     expect(w.findAll('[data-testid^="checkin-reward-row-"]')).toHaveLength(4)
     await w.get('[data-testid=checkin-reward-enabled]').setValue(false)
-    expect(w.get('[data-testid=checkin-reward-uniform-mean]').text()).toBe('0.25')
-    expect(w.get('[data-testid=checkin-reward-uniform-30]').text()).toBe('7.50')
+    expect(w.get('[data-testid=checkin-reward-uniform-mean]').text()).toBe('0.205')
+    expect(w.get('[data-testid=checkin-reward-uniform-30]').text()).toBe('6.15')
     await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
-    expect(save.mock.calls.at(-1)?.[0].reward_policy).toEqual({...recommended.reward_policy,enabled:false})
+    expect(save.mock.calls.at(-1)?.[0].reward_policy).toEqual({...recommended.reward_policy,enabled:false,tiers:[{...recommended.reward_policy.tiers[0],min_recharge:100},...recommended.reward_policy.tiers.slice(1)]})
     expect(w.find('[data-testid=checkin-save-error]').exists()).toBe(false)
   })
   it('allows .30 and .40 and keeps all targets visible with a genuine range error',async()=>{
@@ -167,10 +213,10 @@ describe('check-in reward policy',()=>{
     expect(w.find('[data-testid=checkin-reward-error]').exists()).toBe(false)
     await row(w,3).get('[data-testid=checkin-reward-mean]').setValue('0.41')
     expect(row(w,3).get('[data-testid=checkin-reward-error]').text()).toContain('impossibleMean')
-    expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([3.9,4.8,6,12.3])
-    await field(w,'veteran_max').setValue('0.05')
+    expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([.6,1.5,3.9,12.3])
+    await field(w,'veteran_max').setValue('0')
     expect(w.get('[data-testid=checkin-reward-error]').text()).toContain('invalidRange')
-    expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([3.9,4.8,6,12.3])
+    expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([.6,1.5,3.9,12.3])
     expect(save).not.toHaveBeenCalled()
   })
   it('reports invalid or empty first-tier amounts on that row only',async()=>{
@@ -181,30 +227,100 @@ describe('check-in reward policy',()=>{
       await mean.setValue(value)
       expect(row(w,0).get('[data-testid=checkin-reward-error]').text()).toContain('invalidTier')
       expect(expected30(w,0)).toBeNaN()
-      expect([1,2,3].map(i=>expected30(w,i))).toEqual([4.8,6,8.1])
+      expect(row(w,0).get('[data-testid=checkin-reward-expected-30-error]').text()).toContain('expected30Unavailable')
+      expect([1,2,3].map(i=>expected30(w,i))).toEqual([1.5,3.9,6])
     }
-    await mean.setValue('0.13')
+    await mean.setValue('0.02')
     expect(w.find('[data-testid=checkin-reward-error]').exists()).toBe(false)
-    expect(expected30(w,0)).toBe(3.9)
+    expect(expected30(w,0)).toBe(.6)
+  })
+  it('edits every recent recharge boundary independently of the veteran threshold',async()=>{
+    const w=await open(2500)
+    await w.get('[data-testid=checkin-reward-preset]').trigger('click')
+    const baseUpper=row(w,0).get('[data-testid=checkin-reward-base-upper]')
+    const threshold=(i:number)=>row(w,i).get('[data-testid=checkin-reward-threshold]')
+    const value=(input:ReturnType<typeof threshold>)=>(input.element as HTMLInputElement).valueAsNumber
+    expect(value(baseUpper)).toBe(10)
+    await baseUpper.setValue('20')
+    expect(value(threshold(1))).toBe(20)
+    await threshold(1).setValue('0.01')
+    expect(value(baseUpper)).toBe(.01)
+    expect((field(w,'veteran_threshold').element as HTMLInputElement).valueAsNumber).toBe(2500)
+    await threshold(2).setValue('')
+    expect(row(w,1).text()).toContain('boundaryPending')
+    expect(row(w,2).get('[data-testid=checkin-reward-boundary-error]').text()).toContain('invalidBoundary')
+    expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([.6,1.5,3.9,6])
+    const orderError=(i:number)=>row(w,i).get('[data-testid=checkin-reward-boundary-error]').text()
+    const orderMessage=(tier:number)=>`admin.checkin.rewardPolicy.thresholdOrder:${tier} admin.checkin.rewardPolicy.notSaved`
+    for(const invalid of ['0.01','0']){
+      await threshold(2).setValue(invalid)
+      expect([orderError(1),orderError(2)]).toEqual([orderMessage(3),orderMessage(3)])
+      expect(row(w,1).text()).not.toContain('admin.checkin.rewardPolicy.until')
+      expect([0,1,2,3].map(i=>expected30(w,i))).toEqual([.6,1.5,3.9,6])
+    }
+    await threshold(2).setValue('100')
+    await threshold(3).setValue('600')
+    expect(w.find('[data-testid=checkin-reward-boundary-error]').exists()).toBe(false)
+    await baseUpper.setValue('0')
+    expect([orderError(0),orderError(1)]).toEqual([orderMessage(2),orderMessage(2)])
+    await baseUpper.setValue('15')
+    expect(value(threshold(1))).toBe(15)
+    expect(save).not.toHaveBeenCalled()
+    await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
+    expect(save.mock.calls.at(-1)?.[0].reward_policy.tiers.map((tier:{min_recharge:number})=>tier.min_recharge)).toEqual([15,100,600])
+  })
+  it('explains every uncomputable row and still shows actual uniform expectation when off',async()=>{
+    const w=await open(5)
+    await w.get('[data-testid=checkin-reward-preset]').trigger('click')
+    await row(w,0).get('[data-testid=checkin-reward-mean]').setValue('')
+    await row(w,2).get('[data-testid=checkin-reward-mean]').setValue('0.131')
+    for(const i of [0,2]){
+      expect(expected30(w,i)).toBeNaN()
+      expect(row(w,i).get('[data-testid=checkin-reward-expected-30-error]').text()).toContain('expected30Unavailable')
+    }
+    expect([1,3].map(i=>expected30(w,i))).toEqual([1.5,6])
+    const expected=row(w,2).get('[data-testid=checkin-reward-expected-30]')
+    await expected.setValue('3.90')
+    expect(expected30(w,2)).toBe(3.9)
+    expect(row(w,2).find('[data-testid=checkin-reward-expected-30-error]').exists()).toBe(false)
+    await w.get('[data-testid=checkin-reward-enabled]').setValue(false)
+    expect(row(w,0).text()).toContain('tierInactive')
+    expect(w.get('[data-testid=checkin-reward-uniform-30]').text()).toBe('6.15')
+    await field(w,'veteran_max').setValue('0')
+    expect(w.find('[data-testid=checkin-reward-uniform-30]').exists()).toBe(false)
+    expect(w.get('[data-testid=checkin-reward-uniform-unavailable]').text()).toContain('uniformUnavailable')
+  })
+  it('keeps a single base tier covering all veterans and derives the next boundary from zero',async()=>{
+    const w=await open(5000)
+    await w.get('[data-testid=checkin-reward-preset]').trigger('click')
+    for(const i of [3,2,1])await row(w,i).get('[data-testid=checkin-reward-remove-tier]').trigger('click')
+    expect(row(w,0).text()).toContain('baseAll')
+    expect(row(w,0).find('[data-testid=checkin-reward-base-upper]').exists()).toBe(false)
+    expect(expected30(w,0)).toBe(.6)
+    await w.get('[data-testid=checkin-reward-add-tier]').trigger('click')
+    expect((row(w,0).get('[data-testid=checkin-reward-base-upper]').element as HTMLInputElement).valueAsNumber).toBe(100)
+    expect((row(w,1).get('[data-testid=checkin-reward-threshold]').element as HTMLInputElement).valueAsNumber).toBe(100)
+    expect(w.find('[data-testid=checkin-reward-boundary-error]').exists()).toBe(false)
+    expect(save).not.toHaveBeenCalled()
   })
   it('edits the 30-day target in exact whole-cent increments without rounding or auto-saving',async()=>{
     const w=await open(5)
     await w.get('[data-testid=checkin-reward-preset]').trigger('click')
     const expected=row(w,2).get('[data-testid=checkin-reward-expected-30]')
     const mean=row(w,2).get('[data-testid=checkin-reward-mean]').element as HTMLInputElement
-    await expected.setValue('6.60')
-    expect(mean.valueAsNumber).toBe(.22)
-    expect(expected30(w,2)).toBe(6.6)
-    await expected.setValue('6.61')
-    expect(mean.valueAsNumber).toBe(.22)
-    expect(expected30(w,2)).toBe(6.6)
+    await expected.setValue('4.80')
+    expect(mean.valueAsNumber).toBe(.16)
+    expect(expected30(w,2)).toBe(4.8)
+    await expected.setValue('4.81')
+    expect(mean.valueAsNumber).toBe(.16)
+    expect(expected30(w,2)).toBe(4.8)
     expect(row(w,2).text()).toContain('invalidExpected30')
     expect(save).not.toHaveBeenCalled()
-    await row(w,2).get('[data-testid=checkin-reward-mean]').setValue('0.23')
-    expect(expected30(w,2)).toBe(6.9)
+    await row(w,2).get('[data-testid=checkin-reward-mean]').setValue('0.17')
+    expect(expected30(w,2)).toBe(5.1)
     expect(row(w,2).text()).not.toContain('invalidExpected30')
     await w.get('[data-testid=checkin-save]').trigger('click');await flushPromises()
-    expect(save.mock.calls.at(-1)?.[0].reward_policy.tiers[1].mean).toBe(.23)
+    expect(save.mock.calls.at(-1)?.[0].reward_policy.tiers[1].mean).toBe(.17)
   })
   it('retains a decimal in progress instead of rewriting 0.0 to 0 during typing',async()=>{
     const w=await open(5)
@@ -237,14 +353,14 @@ describe('check-in reward policy',()=>{
     expect(w.find('[data-testid=checkin-reward-lucky-probability]').exists()).toBe(false)
     expect(w.find('[data-testid=checkin-reward-lucky-min]').exists()).toBe(false)
     expect(w.get('[data-testid=checkin-reward-concentration]').exists()).toBe(true)
-    await row(w,0).get('[data-testid=checkin-reward-mean]').setValue('0.10')
-    expect(expected30(w,0)).toBe(3.00)
+    await row(w,0).get('[data-testid=checkin-reward-mean]').setValue('0.03')
+    expect(expected30(w,0)).toBe(.90)
     await w.get('[data-testid=checkin-reward-add-tier]').trigger('click')
     expect(w.findAll('[data-testid^="checkin-reward-row-"]')).toHaveLength(5)
     await row(w,4).get('[data-testid=checkin-reward-remove-tier]').trigger('click')
     expect(w.findAll('[data-testid^="checkin-reward-row-"]')).toHaveLength(4)
     expect(save).not.toHaveBeenCalled()
-    expect(recommended.reward_policy.base_mean).toBe(.13)
+    expect(recommended.reward_policy.base_mean).toBe(.02)
     expect(recommended.reward_policy.tiers).toHaveLength(3)
   })
 })

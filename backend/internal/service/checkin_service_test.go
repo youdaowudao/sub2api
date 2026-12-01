@@ -419,6 +419,8 @@ type checkinTestRepo struct {
 	email                *checkinEmailFake
 	user                 CheckinUser
 	stats                CheckinStats
+	recentQuery          *CheckinRecentRechargeQuery
+	statsErr             error
 	lockedConfig         map[string]string
 	ipCount, ipLocks     int
 	attempts, commits    int
@@ -452,8 +454,12 @@ func (f *checkinTestRepo) LockUser(_ context.Context, _ int64, _ []string) (Chec
 	}
 	return u, nil
 }
-func (f *checkinTestRepo) LoadStats(_ context.Context, _ int64, _ string) (CheckinStats, error) {
+func (f *checkinTestRepo) LoadStats(_ context.Context, _ int64, _ string, recent *CheckinRecentRechargeQuery) (CheckinStats, error) {
 	f.sequence = append(f.sequence, "stats")
+	f.recentQuery = recent
+	if f.statsErr != nil {
+		return CheckinStats{}, f.statsErr
+	}
 	return f.stats, nil
 }
 func (f *checkinTestRepo) LoadState(_ context.Context, _ int64, _ []string, _, month string) (CheckinState, error) {

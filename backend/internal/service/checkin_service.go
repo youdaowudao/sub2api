@@ -52,11 +52,19 @@ type CheckinUser struct {
 type CheckinStats struct {
 	AdminNet                          decimal.Decimal
 	AdminHasCredit                    bool
+	RecentPaidRecharge                *decimal.Decimal
 	TotalDays, TotalCents, MonthCents int64
 	TodayCents                        *int64
 	LaterExists                       bool
 	PrevDate, LastEmailDate           string
 	SinceEmail, RunLen                int64
+}
+
+// CheckinRecentRechargeQuery is only supplied when a distinct layered reward
+// can require recent paid orders. A nil result means the query was not needed.
+type CheckinRecentRechargeQuery struct {
+	Start, End  time.Time
+	MinAdminNet decimal.Decimal
 }
 
 type CheckinRecord struct {
@@ -87,7 +95,7 @@ type CheckinRepository interface {
 	WithTx(context.Context, func(context.Context) error) error
 	LoadState(context.Context, int64, []string, string, string) (CheckinState, error)
 	LockUser(context.Context, int64, []string) (CheckinUser, error)
-	LoadStats(context.Context, int64, string) (CheckinStats, error)
+	LoadStats(context.Context, int64, string, *CheckinRecentRechargeQuery) (CheckinStats, error)
 	LockIP(context.Context, string, string) error
 	Commit(context.Context, CheckinRecord, int) (CheckinCommitResult, error)
 	ListMonth(context.Context, int64, string) (CheckinMonthData, error)
@@ -471,7 +479,20 @@ func (s *CheckinService) Checkin(ctx context.Context, id int64, _ string, proof 
 		now := s.Clock()
 		day := timezone.StartOfDay(now)
 		today := day.Format("2006-01-02")
-		stats, e := s.repo.LoadStats(tx, id, today)
+		var recent *CheckinRecentRechargeQuery
+		policy := c.RewardPolicy
+		// The validated, nondecreasing tier means make the last tier enough
+		// to determine whether every tier pays the same amount.
+		if policy.Enabled && len(policy.Tiers) > 0 && policy.Tiers[len(policy.Tiers)-1].Mean > policy.BaseMean {
+			year, month, date := now.In(timezone.Location()).Date()
+			// Count civil dates before resolving the start, since some local days skip midnight.
+			firstDate := time.Date(year, month, date-29, 0, 0, 0, 0, time.UTC)
+			recent = &CheckinRecentRechargeQuery{
+				Start: groupUsageDayStart(firstDate.Date()), End: now,
+				MinAdminNet: c.VeteranThreshold.Sub(user.TotalRecharged),
+			}
+		}
+		stats, e := s.repo.LoadStats(tx, id, today, recent)
 		if e != nil {
 			return ErrCheckinFailed
 		}
@@ -529,7 +550,13 @@ func (s *CheckinService) Checkin(ctx context.Context, id int64, _ string, proof 
 		}
 		var cents int64
 		if c.RewardPolicy.Enabled && r.Tier == checkinVeteran {
-			mean := resolveCheckinRewardMean(c, checkinRechargeTotal(user, stats))
+			mean := policy.BaseMean
+			if recent != nil {
+				if stats.RecentPaidRecharge == nil || stats.RecentPaidRecharge.IsNegative() {
+					return ErrCheckinFailed
+				}
+				mean = resolveCheckinRewardMean(c, *stats.RecentPaidRecharge)
+			}
 			cents = sampleCheckinLayeredReward(c, mean, s.Random)
 		} else {
 			cents = checkinRewardCents(c, r.Tier, stats.TotalCents, s.Random)

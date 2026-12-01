@@ -6,7 +6,7 @@
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ text('presetHelp') }}</p>
       </div>
       <button type="button" class="btn btn-secondary btn-sm" data-testid="checkin-reward-preset"
-        :disabled="disabled || !preset || thresholdCents === null" @click="applyPreset">
+        :disabled="disabled || !preset" @click="applyPreset">
         {{ text('applyPreset') }}
       </button>
     </div>
@@ -25,12 +25,13 @@
       {{ text('meanRange',{min:formatCheckinExpected(meanRange.min),max:formatCheckinExpected(meanRange.max)}) }}
     </p>
 
-    <div v-if="!policy.enabled && preview.valid" class="rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800">
+    <div v-if="!policy.enabled" class="rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800">
       <p>{{ text('uniformHelp') }}</p>
-      <div class="mt-2 flex flex-wrap gap-x-6 gap-y-1">
-        <span>{{ text('mean') }}：¥<strong data-testid="checkin-reward-uniform-mean">{{ formatCheckinExpected(preview.meanCents[0]) }}</strong></span>
-        <span>{{ text('expected30') }}：¥<strong data-testid="checkin-reward-uniform-30">{{ formatCheckinExpected(preview.meanCents[0] * 30) }}</strong></span>
+      <div v-if="uniformMean !== null" class="mt-2 flex flex-wrap gap-x-6 gap-y-1">
+        <span>{{ text('mean') }}：¥<strong data-testid="checkin-reward-uniform-mean">{{ formatCheckinExpected(uniformMean) }}</strong></span>
+        <span>{{ text('expected30') }}：¥<strong data-testid="checkin-reward-uniform-30">{{ formatCheckinExpected(uniformMean * 30) }}</strong></span>
       </div>
+      <p v-else data-testid="checkin-reward-uniform-unavailable" class="mt-1 text-xs text-red-700 dark:text-red-300">{{ text('uniformUnavailable') }}</p>
     </div>
 
     <div class="overflow-x-auto">
@@ -48,15 +49,34 @@
             class="border-t border-gray-100 dark:border-dark-700">
             <td class="p-2 align-top">
               <template v-if="i === 0">
-                <span class="font-medium" data-testid="checkin-reward-base-threshold">{{ Number.isFinite(config.veteran_threshold) ? config.veteran_threshold : '—' }}</span>
+                <span class="font-medium" data-testid="checkin-reward-base-threshold">0</span>
                 <p class="text-xs text-gray-500 dark:text-gray-400">{{ text('baseThreshold') }}</p>
+                <label v-if="rows.length > 1" class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
+                  {{ text('baseUpperLabel') }}
+                  <CheckinNumberInput step="0.01" min="0" max="1000000" class="input mt-1 min-w-24 text-sm"
+                    data-testid="checkin-reward-base-upper" :aria-label="text('baseUpperLabel')"
+                    :model-value="rows[1].min_recharge" :disabled="policyDisabled"
+                    @update:model-value="updateTier(1,{min_recharge:$event})" />
+                </label>
+                <p v-else class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ text('baseAll') }}</p>
+                <p v-if="policy.enabled && boundaryErrors[1]" data-testid="checkin-reward-boundary-error" class="mt-1 text-xs text-red-700 dark:text-red-300" role="alert">
+                  {{ text(boundaryErrors[1],{row:2}) }} {{ text('notSaved') }}
+                </p>
               </template>
-              <CheckinNumberInput v-else step="0.01" min="0" max="1000000" class="input min-w-24"
-                data-testid="checkin-reward-threshold" :aria-label="text('rowThreshold',{row:i+1})" :model-value="tier.min_recharge"
-                :disabled="policyDisabled" @update:model-value="updateTier(i,{min_recharge:$event})" />
-              <p v-if="policy.enabled" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                {{ i + 1 < rows.length ? text('until',{amount:rows[i+1].min_recharge}) : text('andAbove') }}
-              </p>
+              <template v-else>
+                <CheckinNumberInput step="0.01" min="0" max="1000000" class="input min-w-24"
+                  data-testid="checkin-reward-threshold" :aria-label="text('rowThreshold',{row:i+1})" :model-value="tier.min_recharge"
+                  :disabled="policyDisabled" @update:model-value="updateTier(i,{min_recharge:$event})" />
+                <p v-if="policy.enabled && boundaryErrors[i+1] === 'thresholdOrder'" data-testid="checkin-reward-boundary-error" class="mt-1 text-xs text-red-700 dark:text-red-300" role="alert">
+                  {{ text('thresholdOrder',{row:i+2}) }} {{ text('notSaved') }}
+                </p>
+                <p v-else-if="policy.enabled" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  {{ i + 1 < rows.length ? (boundaryErrors[i+1] ? text('boundaryPending') : text('until',{amount:rows[i+1].min_recharge})) : text('andAbove') }}
+                </p>
+                <p v-if="policy.enabled && boundaryErrors[i]" data-testid="checkin-reward-boundary-error" class="mt-1 text-xs text-red-700 dark:text-red-300" role="alert">
+                  {{ text(boundaryErrors[i],{row:i+1}) }} {{ text('notSaved') }}
+                </p>
+              </template>
             </td>
             <td class="p-2 align-top">
               <CheckinNumberInput step="0.01" min="0" max="100" class="input min-w-20"
@@ -69,12 +89,13 @@
                   data-testid="checkin-reward-expected-30" :aria-label="text('rowExpected30',{row:i+1})"
                   :value="expected30(tier.mean)" :disabled="policyDisabled" @change="updateExpected30(i,$event)" />
                 <p v-if="reverseError === i" role="alert" class="mt-1 text-xs text-red-700 dark:text-red-300">{{ text('invalidExpected30') }}</p>
-                <p v-if="!preview.valid && preview.error.row === i+1" role="alert" data-testid="checkin-reward-error"
+                <p v-if="expected30(tier.mean) === ''" role="alert" data-testid="checkin-reward-expected-30-error" class="mt-1 text-xs text-red-700 dark:text-red-300">{{ text('expected30Unavailable') }}</p>
+                <p v-if="!preview.valid && preview.error.row === i+1 && !boundaryErrors[i]" role="alert" data-testid="checkin-reward-error"
                   class="mt-1 text-xs text-red-700 dark:text-red-300">
                   {{ text(preview.error.key,{row:i+1}) }} {{ text('notSaved') }}
                 </p>
               </template>
-              <span v-else class="text-gray-500 dark:text-gray-400">—</span>
+              <span v-else class="text-gray-500 dark:text-gray-400">{{ text('tierInactive') }}</span>
             </td>
             <td class="p-2 align-top">
               <button v-if="i>0" type="button" class="btn btn-secondary btn-sm" data-testid="checkin-reward-remove-tier"
@@ -117,11 +138,18 @@ const emit = defineEmits<{(e:'update:config',config:CheckinConfig):void}>()
 const {t} = useI18n()
 const text = (key:string, params:Record<string,string|number>={}) => t('admin.checkin.rewardPolicy.'+key,params)
 const policy = computed(()=>props.config.reward_policy)
-const rows = computed(()=>[{min_recharge:props.config.veteran_threshold,mean:policy.value.base_mean},...policy.value.tiers])
-const thresholdCents = computed(()=>checkinMoneyCents(props.config.veteran_threshold,1000000))
+const rows = computed(()=>[{min_recharge:0,mean:policy.value.base_mean},...policy.value.tiers])
 const policyDisabled = computed(()=>props.disabled || !policy.value.enabled)
 const preview = computed(()=>checkinRewardPreview(props.config))
 const meanRange = computed(()=>checkinRewardMeanRange(props.config))
+const uniformMean = computed(()=>meanRange.value ? (meanRange.value.min+meanRange.value.max)/2 : null)
+const boundaryErrors = computed(()=>rows.value.map((tier,i)=>{
+  if(i===0)return ''
+  const current=checkinMoneyCents(tier.min_recharge,1000000)
+  if(current===null)return 'invalidBoundary'
+  const previous=checkinMoneyCents(rows.value[i-1].min_recharge,1000000)
+  return previous!==null && current<=previous ? 'thresholdOrder' : ''
+}))
 const reverseError = ref<number|null>(null)
 const lastThreshold = computed(()=>checkinMoneyCents(rows.value[rows.value.length-1].min_recharge,1000000))
 const canAddTier = computed(()=>rows.value.length < MAX_CHECKIN_REWARD_TIERS && lastThreshold.value !== null && lastThreshold.value < 100000000)
@@ -131,7 +159,7 @@ function setPolicy(patch:Partial<CheckinRewardPolicy>) {
   emit('update:config',{...props.config,reward_policy:{...policy.value,...patch}})
 }
 function applyPreset(){
-  if(!props.preset || props.disabled || thresholdCents.value===null)return
+  if(!props.preset || props.disabled)return
   reverseError.value=null
   emit('update:config',applyCheckinRewardPreset(props.config,props.preset))
 }

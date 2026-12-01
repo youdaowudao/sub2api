@@ -35,8 +35,17 @@ type CheckinConfig struct {
 }
 
 func defaultCheckinConfig() CheckinConfig {
-	policy := recommendedCheckinRewardPreset().RewardPolicy
-	policy.Enabled = false
+	// Preserve the original inactive default for old/missing policies. The
+	// explicit recommended preset may have a different reward range.
+	policy := CheckinRewardPolicy{
+		Enabled: false, BaseMean: 13, Concentration: 19,
+		Tiers: []CheckinRewardTier{
+			{MinRecharge: decimal.NewFromInt(100), Mean: 16},
+			{MinRecharge: decimal.NewFromInt(500), Mean: 20},
+			{MinRecharge: decimal.NewFromInt(2000), Mean: 27},
+		},
+		LuckyEnabled: false, LuckyProbability: 300, LuckyMin: 30,
+	}
 	return CheckinConfig{RewardPolicy: policy, VeteranThreshold: decimal.NewFromInt(20), VeteranMin: 5, VeteranMax: 30, NewcomerMin: 1, NewcomerMax: 5, NewcomerCap: 5, NewcomerAfterCap: 1, NewcomerCaptcha: true, MinAccountAgeDays: 1, IPDailyLimit: 3, EmailVerifyFirst: 3, EmailVerifyEvery: 7, EmailVerifySkipReserved: true}
 }
 
