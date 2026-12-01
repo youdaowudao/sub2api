@@ -48,6 +48,10 @@ func newLocalAsyncFixture(t *testing.T, cap int64) (*AsyncImageHandler, *asyncIm
 		LocalDir: root, LocalBaseURL: "https://api.example.test", LocalMaxBytes: cap,
 	}})
 	t.Cleanup(settings.StopLocalStorage)
+	require.Eventually(t, func() bool {
+		_, enabled := settings.Resolver()()
+		return enabled
+	}, time.Second, 5*time.Millisecond)
 	store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
 	tasks := service.ProvideImageTaskService(store, settings)
 	return &AsyncImageHandler{tasks: tasks}, store, settings, root

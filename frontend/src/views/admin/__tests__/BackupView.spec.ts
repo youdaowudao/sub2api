@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import BackupView from '../BackupView.vue'
 
 const {
+  appSettings,
   getS3Config,
   getImageStorageConfig,
   updateImageStorageConfig,
@@ -13,6 +14,7 @@ const {
   listBackups,
   getDownloadURL,
 } = vi.hoisted(() => ({
+  appSettings: { apiBaseUrl: '' },
   getS3Config: vi.fn(),
   getImageStorageConfig: vi.fn(),
   updateImageStorageConfig: vi.fn(),
@@ -46,6 +48,7 @@ vi.mock('@/api', () => ({
 
 vi.mock('@/stores', () => ({
   useAppStore: () => ({
+    ...appSettings,
     showError: vi.fn(),
     showSuccess: vi.fn(),
     showWarning: vi.fn(),
@@ -94,6 +97,7 @@ function mountBackupView() {
 
 describe('admin BackupView', () => {
   beforeEach(() => {
+    appSettings.apiBaseUrl = ''
     getS3Config.mockResolvedValue({})
     getImageStorageConfig.mockReset().mockResolvedValue({ config: {}, secret_configured: false })
     updateImageStorageConfig.mockReset().mockResolvedValue({})
@@ -137,6 +141,105 @@ describe('admin BackupView', () => {
     await video.setValue(false)
     expect(image.element.checked).toBe(true)
     expect(video.element.checked).toBe(false)
+  })
+
+  it('only submits edited settings when changing image storage in either direction', async () => {
+    const config = { enabled: true, video_storage_enabled: true, bucket: 'existing-video-bucket' }
+    const local = { local_dir: '/app/data/async-images', local_base_url: 'https://api.example.test' }
+    getImageStorageConfig.mockResolvedValueOnce({ config, image_storage: { mode: 's3', ...local } })
+      .mockResolvedValueOnce({ config, image_storage: { mode: 'local', ...local, local_dir: '/app/data/results' } })
+    const view = mountBackupView()
+    await flushPromises()
+    expect(view.find('[data-testid="local-image-directory"]').exists()).toBe(false)
+    await view.get('[data-testid="image-storage-local"]').setValue()
+    expect(view.get<HTMLInputElement>('[data-testid="image-storage-s3"]').element.checked).toBe(false)
+    expect(view.get<HTMLInputElement>('[data-testid="local-image-address"]').element.value).toBe(local.local_base_url)
+    await view.get('[data-testid="local-image-directory"]').setValue('/app/data/results')
+    expect(updateImageStorageConfig).not.toHaveBeenCalled()
+    await view.get('[data-testid="media-storage-save"]').trigger('click')
+    await flushPromises()
+    expect(updateImageStorageConfig).toHaveBeenNthCalledWith(1, {
+      image_storage_patch: { mode: 'local', ...local, local_dir: '/app/data/results' },
+    })
+    await view.get('[data-testid="image-storage-s3"]').setValue()
+    await view.get('[data-testid="video-storage-enabled"]').setValue(false)
+    await view.get('[data-testid="media-storage-save"]').trigger('click')
+    await flushPromises()
+    expect(updateImageStorageConfig).toHaveBeenNthCalledWith(2, {
+      video_storage_enabled: false,
+      image_storage_patch: { mode: 's3' },
+    })
+  })
+
+  it('saves the suggested API address for an already selected local directory with no address', async () => {
+    appSettings.apiBaseUrl = 'https://api.example.test/'
+    const image_storage = { mode: 'local', local_dir: '/app/data/async-images', local_base_url: '' }
+    getImageStorageConfig.mockResolvedValueOnce({ config: { enabled: false }, image_storage })
+    const view = mountBackupView()
+    await flushPromises()
+    expect(view.get<HTMLInputElement>('[data-testid="local-image-address"]').element.value).toBe('https://api.example.test')
+    await view.get('[data-testid="image-storage-enabled"]').setValue(true)
+    await view.get('[data-testid="media-storage-save"]').trigger('click')
+    await flushPromises()
+    expect(updateImageStorageConfig).toHaveBeenCalledWith({
+      enabled: true,
+      image_storage_patch: { ...image_storage, local_base_url: 'https://api.example.test' },
+    })
+  })
+
+  it.each(['https://api.example.test/', 'https://api_name.example'])(
+    'saves a video-only change without persisting the suggested image address from %s',
+    async (baseUrl) => {
+      appSettings.apiBaseUrl = baseUrl
+      getImageStorageConfig.mockResolvedValueOnce({
+        config: { enabled: false, video_storage_enabled: false },
+        image_storage: { mode: 'local', local_dir: '/app/data/async-images', local_base_url: '' },
+      })
+      const view = mountBackupView()
+      await flushPromises()
+      expect(view.get<HTMLInputElement>('[data-testid="local-image-address"]').element.value)
+        .toBe(baseUrl.includes('_') ? '' : 'https://api.example.test')
+      await view.get('[data-testid="video-storage-enabled"]').setValue(true)
+      await view.get('[data-testid="media-storage-save"]').trigger('click')
+      await flushPromises()
+      expect(updateImageStorageConfig).toHaveBeenCalledWith(expect.objectContaining({ video_storage_enabled: true }))
+      expect(updateImageStorageConfig.mock.calls[0][0]).not.toHaveProperty('image_storage_patch')
+    },
+  )
+
+  it('passes an empty local address to save validation when directly saving local settings', async () => {
+    const image_storage = { mode: 'local', local_dir: '/app/data/async-images', local_base_url: '' }
+    getImageStorageConfig.mockResolvedValueOnce({ config: { enabled: true }, image_storage })
+    updateImageStorageConfig.mockRejectedValueOnce(new Error('Enter a valid HTTPS API address'))
+    const view = mountBackupView()
+    await flushPromises()
+    await view.get('[data-testid="media-storage-save"]').trigger('click')
+    await flushPromises()
+    expect(updateImageStorageConfig).toHaveBeenCalledWith({ image_storage_patch: image_storage })
+    expect(getImageStorageConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a failed local draft and prevents saving when settings have not loaded', async () => {
+    getImageStorageConfig.mockRejectedValueOnce(new Error('Load failed'))
+      .mockResolvedValueOnce({
+        config: {},
+        image_storage: { mode: 'local', local_dir: '/app/data/async-images', local_base_url: 'https://api.example.test' },
+      })
+    updateImageStorageConfig.mockRejectedValueOnce(new Error('Directory is not writable'))
+    const view = mountBackupView()
+    await flushPromises()
+    const save = view.get<HTMLButtonElement>('[data-testid="media-storage-save"]')
+    expect(save.element.disabled).toBe(true)
+    const retry = view.findAll('button').find(button => button.text() === 'admin.backup.imageStorage.reload')
+    expect(retry).toBeDefined()
+    await retry?.trigger('click')
+    await flushPromises()
+    await view.get('[data-testid="local-image-directory"]').setValue('/app/data/invalid')
+    await save.trigger('click')
+    await flushPromises()
+    expect(getImageStorageConfig).toHaveBeenCalledTimes(2)
+    expect(view.get<HTMLInputElement>('[data-testid="local-image-directory"]').element.value).toBe('/app/data/invalid')
+    expect(save.element.disabled).toBe(false)
   })
 
   it.each(['backup', 'restore'])('does not resume %s polling after navigation during initial loading', async (operation) => {

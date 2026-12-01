@@ -30,38 +30,31 @@ index 0. Clients should use the exact URL in the task result.
 
 ### Local disk (single server)
 
-Choose a dedicated, private persistent directory and the public HTTPS origin
-of the API server. Local disk does not require any S3 or R2 credentials.
+Open **Admin → Backup → Image and video object storage**. Choose **Local disk**
+as the image storage method, check **Enable asynchronous image generation**, and
+save. The page suggests a dedicated directory under the data directory and the
+public HTTPS API address. You can edit both. The server creates a missing
+directory, verifies that it can write, read, and remove a probe file, and
+validates the address format. No S3 credentials or service restart are needed.
 
-```yaml
-image_storage:
-  enabled: true
-  local_dir: "/app/data/async-images"
-  local_base_url: "https://api.example.com"
-  local_max_bytes: 10737418240
-```
+Use an absolute, private (0700) directory on a persistent volume dedicated to
+this feature. The address must be the HTTPS origin through which clients can
+reach this API, without a path (except an optional trailing slash),
+credentials, query, or fragment. The save checks syntax without contacting the
+address. Keep any old origin available until tasks accepted before a change
+finish and their images expire.
 
-Environment equivalents: `IMAGE_STORAGE_LOCAL_DIR`,
-`IMAGE_STORAGE_LOCAL_BASE_URL`, `IMAGE_STORAGE_LOCAL_MAX_BYTES`.
-A nonempty `local_dir` selects local storage; an empty value preserves the
-existing S3 path. The directory must be absolute, writable, private (0700),
-not shared with other services, static assets, videos or backups, and mounted
-persistently across restarts. The base URL must be an HTTPS origin without a
-path (except an optional trailing slash), credentials, query or fragment.
-The capacity defaults to 10 GiB (positive bytes); allow sufficient free space
-for other services. It limits visible files and reserved writes, not physical
-filesystem blocks. This mode assumes a single application instance; do not
-move the directory or change the origin while links remain valid.
+This mode runs on a single application instance. The default capacity is
+10 GiB across current and previous local directories. Capacity covers visible
+files and reserved writes. Allow free space for other services. Changing the
+storage method, directory, or address applies to new submissions. Accepted
+tasks keep their original target, and existing links keep their original
+expiry. Changing the image method does not change video or backup storage.
 
-Use the existing **Admin → Backup → Async image object storage** enabled
-switch. If the admin setting was previously saved, it takes precedence over
-the YAML enabled value. Local disk settings are static deployment
-configuration, independent of the S3 fields in that form. The original
-download size limit remains effective. Disabling the switch rejects new
-submissions (404), not existing tasks or completed result downloads. If local
-storage or its settings are invalid, unavailable, or at capacity, new
-submissions return 503 without starting generation. This configuration example
-does not imply that any deployment has already enabled the feature.
+Disabling asynchronous images makes new submissions return 404. If the
+selected local storage is unavailable or full, new submissions return 503
+without running generation. Accepted work and existing downloads continue to
+use their original settings.
 
 Each successful image is stored locally once, with a private file and
 temporary link; Redis retains the original task record and compact result only.
@@ -76,7 +69,7 @@ Asynchronous image tasks are **disabled by default**. With local storage unselec
 
 #### From the admin UI
 
-**Admin → Backup → Async image object storage.** Saving the form takes effect immediately — the object-storage client is rebuilt on the next request, so there is no container restart.
+**Admin → Backup → Image and video object storage.** Select **S3** as the image storage method. Saving takes effect for new submissions without a container restart.
 
 Because the async image storage and the database backup share one S3 client, the form defaults to **reusing the backup S3 configuration**: it borrows the endpoint, region and credentials already configured above and keeps only its own bucket and prefix, so backups stay under `backups/` while images go to `images/`. Leave the bucket empty to use the backup bucket as well. Untick the box to point images at a completely separate account.
 
@@ -86,7 +79,13 @@ Turning the switch off stops new submissions but keeps already-accepted tasks po
 
 ### From the config file
 
-The admin setting takes precedence. When nothing has ever been saved there, the `image_storage` block in `config.yaml` is used instead, so deployments that enabled the feature before the admin UI existed keep working untouched.
+An explicitly saved image storage method takes precedence over deployment
+configuration. Without a saved method, the legacy `image_storage.local_dir`
+(and `IMAGE_STORAGE_LOCAL_DIR`) selects local disk when nonempty. The original
+`local_base_url` and `local_max_bytes` settings and environment equivalents
+remain supported. The saved asynchronous image switch takes precedence over
+the deployment switch. A deployment that already uses S3 keeps its configured
+target when only the image storage method changes.
 
 Configure an S3-compatible object store (AWS S3, Cloudflare R2, Aliyun OSS, MinIO, …) in `config.yaml` (all keys also accept the `IMAGE_STORAGE_*` environment overrides):
 
