@@ -32,6 +32,10 @@ import (
 
 type videoStorageEmptySettings struct{ service.SettingRepository }
 
+func (videoStorageEmptySettings) Get(context.Context, string) (*service.Setting, error) {
+	return nil, service.ErrSettingNotFound
+}
+
 func (videoStorageEmptySettings) GetValue(context.Context, string) (string, error) {
 	return "", service.ErrSettingNotFound
 }
