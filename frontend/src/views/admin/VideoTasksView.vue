@@ -2,7 +2,24 @@
   <AppLayout>
     <TablePageLayout>
       <template #filters>
-        <form class="card space-y-4 p-4 sm:p-6" @submit.prevent="search">
+        <div class="card min-w-0 space-y-4 p-4 sm:p-6">
+          <div class="flex min-w-0 flex-wrap items-end gap-3" data-testid="video-time-filter">
+            <div v-if="rangeMode === 'today' || rangeMode === 'dates'" class="video-task-date-picker min-w-0 w-full sm:w-auto">
+              <span class="input-label">{{ t('admin.videoTasks.dateRange') }}</span>
+              <DateRangePicker v-model:start-date="startDate" v-model:end-date="endDate" @change="applyDateRange" />
+            </div>
+            <button v-else type="button" class="btn btn-secondary" @click="resetDate">{{ t('dates.today') }}</button>
+            <div v-if="rangeMode === 'exact'" class="flex min-w-0 flex-wrap gap-2">
+              <label class="min-w-0 w-full sm:w-auto"><span class="input-label">{{ t('admin.videoTasks.startTime') }}</span><input v-model="startTime" type="datetime-local" class="input min-w-0 w-full" data-testid="video-start-time" /><span v-if="localTime(startTime)" class="text-xs text-gray-500">{{ localTime(startTime)?.toISOString() }}</span></label>
+              <label class="min-w-0 w-full sm:w-auto"><span class="input-label">{{ t('admin.videoTasks.endTime') }}</span><input v-model="endTime" type="datetime-local" class="input min-w-0 w-full" data-testid="video-end-time" /><span v-if="localTime(endTime)" class="text-xs text-gray-500">{{ localTime(endTime)?.toISOString() }}</span></label>
+            </div>
+            <button type="button" class="btn btn-secondary" data-testid="video-exact-range" @click="rangeMode = 'exact'">{{ t('admin.videoTasks.exactRange') }}</button>
+            <button type="button" class="btn btn-secondary" data-testid="video-all-time" @click="allTime">{{ t('admin.videoTasks.allTime') }}</button>
+            <button type="button" class="btn btn-secondary" data-testid="video-active-all" @click="quickRange('active')">{{ t('admin.videoTasks.activeAll') }}</button>
+            <button type="button" class="btn btn-secondary" data-testid="video-risk-all" @click="quickRange('risk')">{{ t('admin.videoTasks.riskAll') }}</button>
+          </div>
+          <p class="text-xs break-words text-gray-500" data-testid="video-applied-range">{{ t('admin.videoTasks.appliedRange', { range: appliedRange }) }} · {{ browserTimeZone }}</p>
+          <form class="space-y-4" @submit.prevent="search">
           <div class="flex flex-wrap items-end gap-4">
             <label class="w-full sm:w-48">
               <span class="input-label">{{ t('admin.videoTasks.columns.status') }}</span>
@@ -24,12 +41,20 @@
                 :aria-describedby="filterError === 'invalidTaskId' ? 'video-filter-error' : undefined"
               />
             </label>
+            <label class="w-full sm:w-40"><span class="input-label">{{ t('admin.videoTasks.accountId') }}</span><input v-model.trim="accountId" class="input" type="text" inputmode="numeric" data-testid="video-filter-account" /></label>
+            <label class="w-full sm:w-40"><span class="input-label">{{ t('admin.videoTasks.groupId') }}</span><input v-model.trim="groupId" class="input" type="text" inputmode="numeric" data-testid="video-filter-group" /></label>
+            <label class="w-full sm:w-40"><span class="input-label">{{ t('admin.videoTasks.keyId') }}</span><input v-model.trim="keyId" class="input" type="text" inputmode="numeric" data-testid="video-filter-key" /></label>
+            <label class="w-full sm:w-56"><span class="input-label">{{ t('admin.videoTasks.columns.model') }}</span><input v-model.trim="model" class="input" type="text" data-testid="video-filter-model" /></label>
+            <label class="w-full sm:w-40"><span class="input-label">{{ t('admin.videoTasks.columns.billing_state') }}</span><Select v-model="billing" :options="billingOptions" /></label>
+            <label class="w-full sm:w-48"><span class="input-label">{{ t('admin.videoTasks.columns.failure_reason') }}</span><Select v-model="reason" :options="reasonOptions" /></label>
             <label class="flex items-center gap-2 self-center text-sm">
               <input v-model="riskOnly" type="checkbox" class="rounded border-gray-300 text-primary-600 dark:border-dark-600" />
               {{ t(authStore.isSimpleMode ? 'admin.videoTasks.riskFilter' : 'admin.videoTasks.checkedRiskFilter') }}
             </label>
             <button class="btn btn-primary" type="submit">{{ t('common.search') }}</button>
-            <button class="btn btn-secondary" type="button" @click="loadPage()">{{ t('common.refresh') }}</button>
+            <button class="btn btn-secondary" type="button" :disabled="loading" @click="refresh()">{{ t('common.refresh') }}</button>
+            <button class="btn btn-secondary" type="button" @click="resetFilters">{{ t('common.reset') }}</button>
+            <button v-if="taskId" class="btn btn-secondary" type="button" @click="allTime">{{ t('admin.videoTasks.taskAllTime') }}</button>
             <div ref="columnDropdownRef" class="relative">
               <button type="button" class="btn btn-secondary" :aria-expanded="showColumnDropdown"
                 :title="t('admin.videoTasks.columnSettings')" @click="showColumnDropdown = !showColumnDropdown">
@@ -51,17 +76,20 @@
           </p>
           <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('admin.videoTasks.riskExplanation') }}</p>
           <p v-if="checkNotice" class="break-words text-sm text-gray-700 dark:text-gray-300" role="status">{{ checkNotice }}</p>
-        </form>
+          </form>
+          <p v-if="snapshotAt && hasSnapshot" class="text-xs text-gray-500" data-testid="video-list-updated">{{ t('admin.videoTasks.updated', { time: formatDateTime(new Date(snapshotAt)) }) }}</p>
+          <p v-if="stale" role="alert" class="text-sm text-amber-700 dark:text-amber-400" data-testid="video-list-stale">{{ t('admin.videoTasks.stale') }}</p>
+        </div>
       </template>
 
       <template #table>
         <div v-if="failed" class="card py-8 text-center" role="alert">
           <p class="mb-3">{{ t('admin.videoTasks.loadFailed') }}</p>
-          <button class="btn btn-secondary" type="button" data-test="retry-video-tasks" @click="loadPage()">
+          <button class="btn btn-secondary" type="button" data-test="retry-video-tasks" @click="refresh()">
             {{ t('common.tryAgain') }}
           </button>
         </div>
-        <DataTable admin-layout-key="video-tasks" v-else :columns="columns" :data="sortedTasks" :loading="loading" row-key="task_id" data-testid="video-task-data">
+        <DataTable admin-layout-key="video-tasks" v-else :columns="columns" :data="sortedTasks" :loading="loading && !hasSnapshot" row-key="task_id" data-testid="video-task-data">
           <template #mobile-sort>
             <AdminSortHeader :label="t('admin.sort.pickMetric')" sort-key="" :active-key="localSort.key.value" :order="localSort.order.value" :options="columns" page-only @sort="localSort.select" />
           </template>
@@ -74,22 +102,29 @@
           <template #cell-user_id="{ row }">
             <span class="break-all md:break-normal">{{ row.user_email || (!row.user_name ? '—' : '') }}</span>
             <span v-if="row.user_name" class="block text-xs text-gray-500 dark:text-gray-400">{{ row.user_name }}</span>
+            <button v-if="safeID(row.user_id)" type="button" class="block text-xs text-primary-600" @click="filterRow('user', String(row.user_id))">#{{ row.user_id }} · {{ t('admin.videoTasks.filterThis') }}</button>
+            <button v-if="row.api_key_id && isValidUserId(row.api_key_id)" type="button" class="block text-xs text-primary-600 break-all" @click="filterRow('key', row.api_key_id)">Key #{{ row.api_key_id }} · {{ t('admin.videoTasks.filterThis') }}</button>
           </template>
-          <template #cell-group_id="{ row }"><span class="break-all md:break-normal">{{ row.group_name || '—' }}</span></template>
+          <template #cell-group_id="{ row }"><span class="break-all md:break-normal">{{ row.group_name || '—' }}</span><button v-if="safeID(row.group_id)" type="button" class="block text-xs text-primary-600" @click="filterRow('group', String(row.group_id))">#{{ row.group_id }} · {{ t('admin.videoTasks.filterThis') }}</button></template>
           <template #cell-account_id="{ row }">
             <span class="break-all md:break-normal">{{ row.account_name || t('admin.videoTasks.deletedAccount') }}</span>
             <span v-if="row.account_name && row.account_deleted" class="ml-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.videoTasks.deleted') }}</span>
+            <button v-if="safeID(row.account_id)" type="button" class="block text-xs text-primary-600" data-testid="video-account-shortcut" @click="filterRow('account', String(row.account_id))">#{{ row.account_id }} · {{ t('admin.videoTasks.filterThis') }}</button>
           </template>
-          <template #cell-model="{ value }"><span class="break-all md:break-normal">{{ value }}</span></template>
+          <template #cell-model="{ value }"><span class="break-all md:break-normal">{{ value }}</span><button v-if="value" type="button" class="block text-xs text-primary-600" @click="filterRow('model', value)">{{ t('admin.videoTasks.filterThis') }}</button></template>
           <template #cell-upstream_model="{ value }"><span class="break-all md:break-normal">{{ value }}</span></template>
           <template #cell-seconds="{ value }">{{ t('admin.videoTasks.duration', { seconds: value }) }}</template>
           <template #cell-hold_amount="{ value }">${{ formatCostFixed(value) }}</template>
           <template #cell-upstream_cost="{ value }"><span data-testid="video-task-cost" class="break-all md:break-normal">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
           <template #cell-profit="{ value }"><span data-testid="video-task-profit" class="break-all md:break-normal" :class="value != null && value < 0 ? 'text-red-600' : ''">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
-          <template #cell-status="{ value }">{{ t(`admin.videoTasks.statuses.${value}`) }}</template>
+          <template #cell-status="{ row, value }">
+            <span>{{ row.display_stage ? t('myVideos.stages.' + row.display_stage) : t(`admin.videoTasks.statuses.${value}`) }}</span>
+            <p class="mt-1 text-xs text-gray-500" data-testid="video-task-progress">{{ typeof row.progress === 'number' ? t('myVideos.progress', { value: row.progress }) : '—' }}</p>
+          </template>
           <template #cell-billing_state="{ value }">{{ t(`admin.videoTasks.billing.${value}`) }}</template>
           <template #cell-failure_reason="{ row }">
             <span>{{ row.failure_reason ? t(`admin.videoTasks.reasons.${row.failure_reason}`) : '—' }}</span>
+            <p v-if="row.billing_state === 'refunded' && row.failure_message" class="mt-1 max-w-[18rem] whitespace-normal break-words text-xs text-red-600" data-testid="video-task-failure-message">{{ row.failure_message }}</p>
             <span v-if="row.risk && (authStore.isSimpleMode || !row.upstream_charge_check)" class="badge badge-warning mt-1 block w-fit">
               {{ t('admin.videoTasks.providerCostBadge') }}
             </span>
@@ -149,10 +184,17 @@
               </div>
             </div>
           </template>
-          <template #cell-created_at="{ value }">{{ formatDateTime(value) }}</template>
-          <template #cell-settled_at="{ value }">{{ value ? formatDateTime(value) : '—' }}</template>
+          <template #cell-created_at="{ row, value }">
+            <div class="whitespace-normal break-words text-xs">{{ formatDateTime(value) }}
+              <p v-if="row.sent_at !== undefined">{{ t('admin.videoTasks.sendAuthorized') }}: {{ row.sent_at ? formatDateTime(row.sent_at) : t('admin.videoTasks.notAuthorized') }}</p>
+              <p v-if="row.updated_at">{{ t('admin.videoTasks.recordUpdated') }}: {{ formatDateTime(row.updated_at) }}</p>
+              <p v-if="row.billing_state === 'held' && snapshotAt">{{ t('admin.videoTasks.elapsedEstimate', { time: elapsed(row.created_at, snapshotAt) }) }}</p>
+            </div>
+          </template>
+          <template #cell-settled_at="{ row, value }"><div class="whitespace-normal text-xs">{{ value ? formatDateTime(value) : '—' }}<p v-if="value">{{ t('admin.videoTasks.elapsedTotal', { time: elapsed(row.created_at, Date.parse(value)) }) }}</p></div></template>
           <template #empty>
-            <p class="py-8 text-center text-sm text-gray-500 dark:text-gray-400">{{ t('admin.videoTasks.empty') }}</p>
+            <p class="py-8 text-center text-sm text-gray-500 dark:text-gray-400">{{ t('admin.videoTasks.emptyFiltered') }}</p>
+            <button v-if="page > 1" data-testid="video-tasks-first-page" type="button" class="btn btn-secondary mx-auto block" @click="changePage(1)">{{ t('myVideos.firstPage') }}</button>
           </template>
         </DataTable>
       </template>
@@ -176,13 +218,15 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
-import { videoStorageErrors, type VideoTask, type VideoTasksQuery, type VideoTaskStatus, type UpstreamChargeCheck } from '@/api/admin/videoTasks'
+import { videoStorageErrors, type VideoTask, type VideoTasksQuery, type VideoTaskStatus, type VideoTaskBillingState, type VideoTaskFailureReason, type UpstreamChargeCheck } from '@/api/admin/videoTasks'
 import Icon from '@/components/icons/Icon.vue'
 import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
 import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import { getTodayRangeDates } from '@/utils/dateRange'
 import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -204,7 +248,18 @@ const riskOnly = ref(false)
 const checking = ref(new Set<string>())
 const checkMessages = ref(new Map<string, string>())
 const checkNotice = ref('')
-const filterError = ref<'invalidUserId' | 'invalidTaskId' | ''>('')
+const filterError = ref('')
+const accountId = ref(''), groupId = ref(''), keyId = ref(''), model = ref('')
+const billing = ref<VideoTaskBillingState | ''>(''), reason = ref<VideoTaskFailureReason>('')
+type RangeMode = 'today' | 'dates' | 'exact' | 'all'
+const rangeMode = ref<RangeMode>('today')
+const today = getTodayRangeDates()
+const startDate = ref(today.start), endDate = ref(today.end)
+const startTime = ref(''), endTime = ref('')
+const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+const hasSnapshot = ref(false), stale = ref(false), snapshotAt = ref(0)
+let appliedMode: RangeMode = 'today'
+let suppressFilterWatch = false
 
 let latestRequest = 0
 let viewGeneration = 0
@@ -213,7 +268,8 @@ let checkRevision = 0
 // the previous view, but a zero-charge-triggered refresh does not.
 type ChargeChange = { revision: number; risk: boolean; evidence?: UpstreamChargeCheck }
 const recentChargeChanges = new Map<string, ChargeChange>()
-let applied: Omit<VideoTasksQuery, 'page' | 'page_size'> = {}
+const applied = ref<Omit<VideoTasksQuery, 'page' | 'page_size'>>({ start_date: today.start, end_date: today.end })
+const appliedRange = computed(() => applied.value.start_date ? `${applied.value.start_date} – ${applied.value.end_date}` : applied.value.start_time ? `${formatDateTime(applied.value.start_time)} – ${formatDateTime(applied.value.end_time!)}` : t('admin.videoTasks.allTime'))
 
 const statuses = computed(() => [
   { label: t('common.all'), value: '' },
@@ -221,6 +277,9 @@ const statuses = computed(() => [
     label: t(`admin.videoTasks.statuses.${value}`), value
   }))
 ])
+
+const billingOptions = computed(() => [{ label: t('common.all'), value: '' }, ...(['held','charged','refunded'] as const).map(value => ({ label: t(`admin.videoTasks.billing.${value}`), value }))])
+const reasonOptions = computed(() => [{ label: t('common.all'), value: '' }, ...(['not_sent','upstream_rejected','upstream_failed','unconfirmed_unresolvable','tracking_expired','account_deleted','api_key_deleted','user_deleted'] as const).map(value => ({ label: t(`admin.videoTasks.reasons.${value}`), value }))])
 
 const allColumns = computed<Column[]>(() => [
   'task_id', 'user_id', 'group_id', 'account_id', 'model', 'upstream_model', 'seconds',
@@ -241,7 +300,7 @@ const sortedTasks = computed(() => localSort.rows(tasks.value, (row, key) => {
 const HIDDEN_COLUMNS_KEY = 'video-tasks-hidden-columns'
 const COLUMN_SETTINGS_VERSION_KEY = 'video-tasks-column-settings-version'
 const COLUMN_SETTINGS_VERSION = 1
-const hiddenColumns = ref(new Set<string>(['group_id']))
+const hiddenColumns = ref(new Set<string>())
 const showColumnDropdown = ref(false)
 const columnDropdownRef = ref<HTMLElement | null>(null)
 const toggleableColumns = computed(() => allColumns.value.filter(col => col.key !== 'task_id'))
@@ -314,19 +373,25 @@ function applyChargeChange(row: VideoTask, change: ChargeChange) {
   else delete row.upstream_charge_check
 }
 
-async function loadPage(fromCheck = false) {
-  if (!fromCheck) {
+async function loadPage(mode: 'replace' | 'refresh' | 'charge' = 'replace') {
+  if (mode === 'refresh' && loading.value) return
+  if (mode === 'replace') {
+    hasSnapshot.value = false
+    tasks.value = []
+    total.value = 0
     ++viewGeneration
     recentChargeChanges.clear()
     checkMessages.value.clear()
     checkNotice.value = ''
   }
+  if (mode === 'charge') hasSnapshot.value = false
   const request = ++latestRequest
   const revisionAtStart = checkRevision
   loading.value = true
   failed.value = false
+  stale.value = false
   try {
-    const result = await adminAPI.videoTasks.list({ page: page.value, page_size: pageSize.value, ...applied })
+    const result = await adminAPI.videoTasks.list({ page: page.value, page_size: pageSize.value, ...applied.value })
     if (request === latestRequest) {
       // A different row may finish its POST while the zero-triggered GET
       // is in flight. Preserve the newer result instead of replacing it with
@@ -338,12 +403,18 @@ async function loadPage(fromCheck = false) {
       recentChargeChanges.clear()
       tasks.value = result.items
       total.value = result.total
+      snapshotAt.value = Date.now()
+      hasSnapshot.value = true
     }
   } catch {
     if (request === latestRequest) {
-      failed.value = true
-      tasks.value = []
-      total.value = 0
+      if (mode === 'refresh' && hasSnapshot.value) stale.value = true
+      else {
+        failed.value = true
+        hasSnapshot.value = false
+        tasks.value = []
+        total.value = 0
+      }
     }
   } finally {
     if (request === latestRequest) loading.value = false
@@ -366,11 +437,11 @@ async function checkCharge(row: VideoTask) {
       const change = { revision: ++checkRevision, risk: result.risk, evidence: result.upstream_charge_check }
       if (current) applyChargeChange(current, change)
       if (loading.value) recentChargeChanges.set(taskId, change)
-      if (applied.risk_only && !result.risk) {
+      if (applied.value.risk_only && !result.risk) {
         checkNotice.value = t('admin.videoTasks.chargeZeroRemoved', { task: taskId })
         if (wasRisk) total.value = Math.max(0, total.value - 1)
         page.value = Math.min(page.value, Math.max(1, Math.ceil(total.value / pageSize.value)))
-        await loadPage(true)
+        await loadPage('charge')
       }
     } else if (result.outcome === 'invalidated') {
       const change = { revision: ++checkRevision, risk: true }
@@ -404,25 +475,87 @@ function isValidUserId(value: string) {
   return id > 0n && id <= 9223372036854775807n
 }
 
+function safeID(value: number) { return Number.isSafeInteger(value) && value > 0 }
+function elapsed(start: string, end: number) {
+  const seconds = Math.max(0, Math.floor((end - Date.parse(start)) / 1000))
+  if (!Number.isFinite(seconds)) return '—'
+  return `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2,'0')}:${String(seconds % 60).padStart(2,'0')}`
+}
+function localTime(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return null
+  const local = `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}T${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`
+  return local === value ? date : null
+}
 function search() {
-  checkNotice.value = ''
-  if (userId.value && !isValidUserId(userId.value)) {
-    filterError.value = 'invalidUserId'
-    return
+  if (userId.value && !isValidUserId(userId.value)) { filterError.value = 'invalidUserId'; return }
+  if (taskId.value && !/^video_[0-9a-f]{32}$/.test(taskId.value)) { filterError.value = 'invalidTaskId'; return }
+  for (const [value, key] of [[accountId.value,'invalidAccountId'], [groupId.value,'invalidGroupId'], [keyId.value,'invalidKeyId']] as const) {
+    if (value && !isValidUserId(value)) { filterError.value = key; return }
   }
-  if (taskId.value && !/^video_[0-9a-f]{32}$/.test(taskId.value)) {
-    filterError.value = 'invalidTaskId'
-    return
+  if (Array.from(model.value).length > 100) { filterError.value = 'invalidModel'; return }
+  const range: Omit<VideoTasksQuery, 'page' | 'page_size'> = {}
+  if (rangeMode.value === 'today') { const dates = getTodayRangeDates(); startDate.value = dates.start; endDate.value = dates.end }
+  if (rangeMode.value === 'today' || rangeMode.value === 'dates') {
+    if (!startDate.value || !endDate.value || startDate.value > endDate.value) { filterError.value = 'invalidRange'; return }
+    range.start_date = startDate.value; range.end_date = endDate.value
+  } else if (rangeMode.value === 'exact') {
+    const start = localTime(startTime.value), end = localTime(endTime.value)
+    if (!start || !end || start >= end) { filterError.value = 'invalidRange'; return }
+    range.start_time = start.toISOString(); range.end_time = end.toISOString()
   }
   filterError.value = ''
-  applied = {
-    status: status.value || undefined,
-    user_id: userId.value || undefined,
-    task_id: taskId.value || undefined,
-    risk_only: riskOnly.value ? true : undefined
+  appliedMode = rangeMode.value
+  applied.value = {
+    ...range, status: status.value || undefined, user_id: userId.value || undefined, task_id: taskId.value || undefined,
+    risk_only: riskOnly.value ? true : undefined, account_id: accountId.value || undefined, group_id: groupId.value || undefined,
+    api_key_id: keyId.value || undefined, model: model.value || undefined, billing_state: billing.value || undefined, failure_reason: reason.value || undefined
   }
   page.value = 1
-  void loadPage()
+  void loadPage('replace')
+}
+function applyDateRange(range: { startDate: string; endDate: string; preset: string | null }) {
+  rangeMode.value = range.preset === 'today' ? 'today' : 'dates'
+  search()
+}
+function resetDate() { rangeMode.value = 'today'; search() }
+function allTime() { rangeMode.value = 'all'; search() }
+function restoreAppliedScope() {
+  const f = applied.value
+  userId.value = f.user_id || ''; taskId.value = f.task_id || ''; accountId.value = f.account_id || ''; groupId.value = f.group_id || ''; keyId.value = f.api_key_id || ''; model.value = f.model || ''
+  status.value = f.status || ''; billing.value = f.billing_state || ''; reason.value = f.failure_reason || ''; riskOnly.value = !!f.risk_only
+  rangeMode.value = appliedMode
+  if (f.start_date) { startDate.value = f.start_date; endDate.value = f.end_date! }
+  // Exact-range inputs are restored from instants in the browser timezone.
+  if (f.start_time) { startTime.value = localMinute(new Date(f.start_time)); endTime.value = localMinute(new Date(f.end_time!)) }
+}
+function localMinute(date: Date) { return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}T${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}` }
+function changeFilters(change: () => void) {
+  suppressFilterWatch = true
+  try { change() } finally { suppressFilterWatch = false }
+  search()
+}
+function quickRange(kind: 'active' | 'risk') { changeFilters(() => {
+  restoreAppliedScope(); rangeMode.value = 'all'; taskId.value = ''; status.value = ''; reason.value = ''
+  billing.value = kind === 'active' ? 'held' : ''; riskOnly.value = kind === 'risk'
+}) }
+function resetFilters() { changeFilters(() => { userId.value = ''; taskId.value = ''; accountId.value = ''; groupId.value = ''; keyId.value = ''; model.value = ''; status.value = ''; billing.value = ''; reason.value = ''; riskOnly.value = false; rangeMode.value = 'today' }) }
+function filterRow(kind: 'user' | 'group' | 'account' | 'key' | 'model', value: string) { changeFilters(() => {
+  restoreAppliedScope()
+  switch (kind) { case 'user': userId.value = value; break; case 'group': groupId.value = value; break; case 'account': accountId.value = value; break; case 'key': keyId.value = value; break; case 'model': model.value = value; break }
+}) }
+function refresh() {
+  if (loading.value) return
+  if (appliedMode === 'today') {
+    const dates = getTodayRangeDates()
+    if (dates.start !== applied.value.start_date) {
+      applied.value = { ...applied.value, start_date: dates.start, end_date: dates.end }
+      if (rangeMode.value === 'today') { startDate.value = dates.start; endDate.value = dates.end }
+      page.value = 1; void loadPage('replace'); return
+    }
+  }
+  void loadPage('refresh')
 }
 
 function changePage(value: number) {
@@ -438,11 +571,11 @@ function changePageSize(value: number) {
   void loadPage()
 }
 
-watch([status, riskOnly], search)
+watch([status, riskOnly], () => { if (!suppressFilterWatch) search() }, { flush: 'sync' })
 onMounted(() => {
   loadSavedColumns()
   document.addEventListener('click', handleClickOutside)
-  void loadPage()
+  void loadPage('replace')
 })
 onUnmounted(() => {
   ++latestRequest
@@ -450,3 +583,12 @@ onUnmounted(() => {
   document.removeEventListener('click', handleClickOutside)
 })
 </script>
+
+<style scoped>
+@media (max-width: 480px) {
+  .video-task-date-picker :deep(.date-picker-trigger) { max-width: 100%; }
+  .video-task-date-picker :deep(.date-picker-dropdown) { min-width: 0; width: 100%; }
+  .video-task-date-picker :deep(.date-picker-custom) { flex-direction: column; align-items: stretch; }
+  .video-task-date-picker :deep(.date-picker-field), .video-task-date-picker :deep(.date-picker-input) { min-width: 0; width: 100%; }
+}
+</style>

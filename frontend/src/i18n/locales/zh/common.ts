@@ -167,6 +167,9 @@ export default {
   },
 
   myVideos: {
+    "activeHint": "只显示尚未结算的任务。完成或退款后请到全部历史查看；当前页有进行中任务时约每60秒更新，也可点击刷新。进度为最近一次已保存值。",
+    "requestedSpec": "请求规格",
+    "fileSize": "成片大小：{size}",
     "title": "我的视频",
     "description": "查看视频历史、状态及下载。",
     "active": "进行中",

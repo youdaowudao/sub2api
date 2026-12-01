@@ -785,6 +785,7 @@ func TestVideoRelayRefundsOnlyWhenTransportNeverGetsConnection(t *testing.T) {
 			require.Equal(t, VideoRelayRefunded, result.BillingState)
 			require.Equal(t, VideoRelayRefunded, store.task.BillingState)
 			require.Equal(t, VideoRelayNotSent, store.task.FailureReason)
+			require.Contains(t, VideoRelayTaskFailureMessage(&store.task), "提交连接未建立")
 			require.Zero(t, received.Load())
 		})
 	}

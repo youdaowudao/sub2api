@@ -22,6 +22,7 @@ export interface UserVideoTask {
   display_stage: VideoStage
   queue_position: number | null
   can_download: boolean
+  file_size_bytes?: number
   retention_expires_at: number | null
   retention_state: VideoRetentionState
 }

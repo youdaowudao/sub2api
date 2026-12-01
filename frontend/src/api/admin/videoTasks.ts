@@ -62,6 +62,12 @@ export interface VideoTask {
   upstream_cost?: number | null
   profit?: number | null
   status: VideoTaskStatus
+  progress?: number
+  display_stage?: string
+  failure_message?: string
+  api_key_id?: string
+  sent_at?: string | null
+  updated_at?: string
   billing_state: VideoTaskBillingState
   failure_reason: VideoTaskFailureReason
   upstream_task_id: string
@@ -87,6 +93,16 @@ export interface VideoTasksQuery {
   user_id?: string
   task_id?: string
   risk_only?: true
+  account_id?: string
+  group_id?: string
+  api_key_id?: string
+  model?: string
+  billing_state?: VideoTaskBillingState
+  failure_reason?: Exclude<VideoTaskFailureReason, ''>
+  start_date?: string
+  end_date?: string
+  start_time?: string
+  end_time?: string
 }
 
 async function list(params: VideoTasksQuery): Promise<PaginatedResponse<VideoTask>> {

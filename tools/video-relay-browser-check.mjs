@@ -31,7 +31,7 @@ const statusRecordFirst='record-first-'.padEnd(128,'a'),statusRecordLatest='reco
 const tasks = [
   {...task,upstream_status_ids:{id:{first:statusRecordFirst,latest:statusRecordLatest},task_id:{first:statusTaskRecord,latest:statusTaskRecord}},upstream_cost:0.8,profit:-0.1,storage_state:'stored',storage_due_at:time,storage_size:1048576,storage_attempts:1,retention_expires_at:retentionEnd},
   {...task,task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',upstream_cost:0,profit:0.7,storage_state:'failed',storage_due_at:time,storage_error:'cleanup_failed',storage_size:1048576,storage_attempts:5,retention_expires_at:retentionEnd},
-  {...task,task_id:'video_cccccccccccccccccccccccccccccccc',status:'failed',billing_state:'refunded',upstream_cost:0.6,failure_reason:'upstream_failed'},
+  {...task,task_id:'video_cccccccccccccccccccccccccccccccc',status:'failed',billing_state:'refunded',upstream_cost:0.6,failure_reason:'upstream_failed',progress:20,display_stage:'refunded',failure_message:'Reference material count exceeds limit (maximum: 12). Reduce the number and try again.'},
 ]
 tasks.push({...task,task_id:'video_dddddddddddddddddddddddddddddddd',storage_state:'stored',storage_due_at:time,storage_expired:true,storage_error:'target_changed',storage_size:1048576,storage_attempts:1,storage_versioned:true,retention_expires_at:retentionEnd})
 const chargePositiveID='video_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
@@ -43,6 +43,7 @@ const maximumQuota='9223372036854775807'
 const positiveEvidence={checked_at:time,quota:maximumQuota,quota_per_unit:'1',amount:maximumQuota,ratio_checked_at:time,display_type:'USD'}
 const zeroEvidence={checked_at:time,quota:'0'}
 let taskListCalls=0,positiveChecks=0,zeroChecks=0
+let lastVideoTaskQuery
 
 // Actual web-list contract, with maximum-length valid task IDs and Key names
 // and NUMERIC(20,8) amounts. Twenty rows fill the first page; the extra row
@@ -235,6 +236,7 @@ const server = createServer(async(req,res)=>{
       else if(path==='/api/v1/admin/payment/providers')data=[]
       else if(path==='/api/v1/admin/video-tasks'){
         taskListCalls++
+        lastVideoTaskQuery=new URLSearchParams(requestURL.searchParams)
         data=page(tasks.filter(row=>requestURL.searchParams.get('risk_only')!=='true'||row.risk))
       }else if(req.method==='POST'&&path.startsWith('/api/v1/admin/video-tasks/')&&path.endsWith('/check-upstream-charge')){
         const id=path.split('/')[5]
@@ -696,6 +698,33 @@ try {
   await click('form input[type="checkbox"]')
   await until(()=>rowText(zeroRow+quotaSelector,'No upstream charge in the verified record'),'zero evidence did not survive refresh')
   console.log('PASS upstream charge check: explicit action, per-row progress, exact maximum quota and amount, unconfirmed preservation, conflict invalidation, recheck, zero/risk refresh')
+  const failedProgressRow='[data-row-id="video_cccccccccccccccccccccccccccccccc"]'
+  await until(()=>rowText(failedProgressRow+' [data-testid="video-task-progress"]','20%'),'failed task progress missing')
+  assert(await rowText(failedProgressRow+' [data-testid="video-task-failure-message"]','maximum: 12'),'safe failure detail missing')
+  // Verify the opened date picker, not just its closed trigger, at the two
+  // smallest CSS widths in the existing matrix. Applying must issue one GET.
+  for(const width of [320,256]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false})
+    await sleep(350)
+    await click('.video-task-date-picker .date-picker-trigger')
+    await until(()=>evaluate('!!document.querySelector(".video-task-date-picker .date-picker-dropdown")'),'date picker not open')
+    const fits=await evaluate(`(()=>{const root=document.querySelector('.video-task-date-picker .date-picker-dropdown');const nodes=[root,...root.querySelectorAll('input[type=date],button.date-picker-apply')];return nodes.length===4&&nodes.every(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1})&&document.documentElement.scrollWidth<=innerWidth+1})()`)
+    assert(fits,'date picker overflow or inaccessible inputs at '+width)
+    const dateInputs=await evaluate(`(()=>{const a=[...document.querySelectorAll('.video-task-date-picker input[type=date]')];return a.map(e=>{e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return hit===e&&!e.disabled})})()`)
+    assert(dateInputs.length===2&&dateInputs.every(Boolean),'date inputs cannot receive a pointer at '+width)
+    const dates=width===320?['2026-11-21','2026-11-22']:['2026-11-23','2026-11-24']
+    await setInput('.video-task-date-picker .date-picker-field:nth-of-type(1) input',dates[0])
+    await setInput('.video-task-date-picker .date-picker-field:last-child input',dates[1])
+    const before=taskListCalls
+    const point=await evaluate(`(()=>{const e=document.querySelector('.video-task-date-picker .date-picker-apply');e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:null})()`)
+    assert(point,'date Apply cannot receive pointer at '+width)
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point})
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point})
+    await until(()=>taskListCalls>=before+1,'date apply did not refresh')
+    assert(lastVideoTaskQuery.get('start_date')===dates[0]&&lastVideoTaskQuery.get('end_date')===dates[1],'date Apply sent wrong range at '+width)
+    await until(()=>evaluate('!!document.querySelector("[data-testid=video-task-data] [data-row-id]")'),'date apply did not display tasks')
+    assert(taskListCalls===before+1,'date apply must issue one GET')
+  }
   await matrix('video tasks','[data-testid="video-task-data"]',true)
   assert(matrices===114&&layoutFailures.length===0,'layout matrix '+matrices+'/114, failures '+layoutFailures.length+' (see FAIL layout results above)')
   console.log('PASS B10 admin original query ID and two-source bounded history: exact 128-character values, duplicate suppression, old records, desktop/mobile matrix')

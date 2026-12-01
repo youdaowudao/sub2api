@@ -644,16 +644,17 @@ func (s *VideoRelayService) sendGrantedRequest(ctx, submitCtx context.Context, c
 	if err != nil || submitCtx.Err() != nil {
 		releaseNetwork()
 		logger.LegacyPrintf("service.video_relay", "background video %s: submission canceled or request could not be prepared before sending", sent.TaskID)
-		return s.finishUnsent(ctx, sent)
+		return s.finishUnsent(ctx, sent, videoRelayNotSentMessage)
 	}
 	resp, err := s.gateway.httpUpstream.Do(req, route.proxyURL, route.account.ID, route.account.Concurrency)
 	if err != nil {
 		releaseNetwork()
-		logger.LegacyPrintf("service.video_relay", "background video %s: upstream submission transport failed", sent.TaskID)
-		_ = s.gateway.handleOpenAIUpstreamTransportError(submitCtx, c, route.account, err, false, ctx)
 		traced, ok := s.gateway.httpUpstream.(interface{ SupportsVideoRelayConnectionTrace() bool })
-		if ok && traced.SupportsVideoRelayConnectionTrace() && !gotConn.Load() {
-			return s.finishUnsent(ctx, sent)
+		traceSupported := ok && traced.SupportsVideoRelayConnectionTrace()
+		logger.LegacyPrintf("service.video_relay", "background video %s: upstream submission transport failed category=%s connection_trace=%t got_conn=%t", sent.TaskID, videoRelayTransportFailureCategory(err), traceSupported, gotConn.Load())
+		_ = s.gateway.handleOpenAIUpstreamTransportError(submitCtx, c, route.account, err, false, ctx)
+		if traceSupported && !gotConn.Load() {
+			return s.finishUnsent(ctx, sent, videoRelayConnectionFailureMessage)
 		}
 		return s.recordSubmission(ctx, sent, "", ""), nil
 	}
@@ -717,10 +718,10 @@ func videoRelayRequestID(resp *http.Response) string {
 	return strings.TrimSpace(values[0])
 }
 
-func (s *VideoRelayService) finishUnsent(ctx context.Context, sent *VideoRelayTask) (*VideoRelayTask, *VideoRelayError) {
-	task := s.refund(ctx, sent, VideoRelayNotSent, videoRelayNotSentMessage)
+func (s *VideoRelayService) finishUnsent(ctx context.Context, sent *VideoRelayTask, message string) (*VideoRelayTask, *VideoRelayError) {
+	task := s.refund(ctx, sent, VideoRelayNotSent, message)
 	if task.BillingState == VideoRelayRefunded && task.FailureReason == VideoRelayNotSent {
-		return nil, &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "upstream_error", Message: videoRelayNotSentMessage}
+		return nil, &VideoRelayError{Status: http.StatusServiceUnavailable, Code: "upstream_error", Message: VideoRelayTaskFailureMessage(task)}
 	}
 	return task, nil
 }
@@ -951,6 +952,12 @@ func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task 
 	updated, result, err := s.repo.Settle(ctx, task, change)
 	if err != nil || result == nil || !result.Applied {
 		return updated, result, err
+	}
+	if updated.BillingState == VideoRelayRefunded {
+		switch updated.FailureReason {
+		case VideoRelayUpstreamRejected, VideoRelayUpstreamFailed, VideoRelayNotSent:
+			logger.LegacyPrintf("service.video_relay", "background video %s: settled failure reason=%s detail=%s", updated.TaskID, updated.FailureReason, VideoRelayTaskFailureMessage(updated))
+		}
 	}
 	if task.QueuePending || task.SentAt != nil && !ValidVideoRelayUpstreamTaskID(task.UpstreamTaskID) &&
 		(updated.FailureReason == VideoRelayNotSent || updated.FailureReason == VideoRelayUpstreamRejected) {
