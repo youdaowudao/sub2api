@@ -985,7 +985,7 @@ func TestAPIContracts(t *testing.T) {
 							"email_verify_first": 3,
 							"email_verify_every": 7,
 							"email_verify_skip_reserved": true,
-							"reward_policy": {"enabled":false,"base_mean":0.13,"tiers":[{"min_recharge":100,"mean":0.16},{"min_recharge":500,"mean":0.20},{"min_recharge":2000,"mean":0.27}],"concentration":19,"lucky_enabled":true,"lucky_probability":3,"lucky_min":0.30}
+							"reward_policy": {"enabled":false,"base_mean":0.13,"tiers":[{"min_recharge":100,"mean":0.16},{"min_recharge":500,"mean":0.20},{"min_recharge":2000,"mean":0.27}],"concentration":19,"lucky_enabled":false,"lucky_probability":3,"lucky_min":0.30}
 						},
 						"config_valid": true,
 						"captcha_provider": "turnstile",
@@ -1344,7 +1344,7 @@ func TestAPIContracts(t *testing.T) {
 							"email_verify_first": 3,
 							"email_verify_every": 7,
 							"email_verify_skip_reserved": true,
-							"reward_policy": {"enabled":false,"base_mean":0.13,"tiers":[{"min_recharge":100,"mean":0.16},{"min_recharge":500,"mean":0.20},{"min_recharge":2000,"mean":0.27}],"concentration":19,"lucky_enabled":true,"lucky_probability":3,"lucky_min":0.30}
+							"reward_policy": {"enabled":false,"base_mean":0.13,"tiers":[{"min_recharge":100,"mean":0.16},{"min_recharge":500,"mean":0.20},{"min_recharge":2000,"mean":0.27}],"concentration":19,"lucky_enabled":false,"lucky_probability":3,"lucky_min":0.30}
 						},
 						"config_valid": true,
 						"captcha_provider": "",

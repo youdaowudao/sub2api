@@ -10,6 +10,7 @@ export interface CheckinRewardPolicy {
   base_mean: number
   tiers: CheckinRewardTier[]
   concentration: number
+  // Deprecated fields retained for compatibility with saved policies.
   lucky_enabled: boolean
   lucky_probability: number
   lucky_min: number
