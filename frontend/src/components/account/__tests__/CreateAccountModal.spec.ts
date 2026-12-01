@@ -230,6 +230,51 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it.each([
+    ['default', true],
+    ['disabled', true],
+    ['only', false]
+  ] as const)('saves a separate standalone search mode %s (simple=%s)', async (mode, simple) => {
+    authIsSimpleMode.value = simple
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('search account')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('fixture-only')
+    const select = wrapper.getComponent('[data-testid="openai-alpha-search-mode-select"]')
+    expect(select.props('modelValue')).toBe('default')
+    select.vm.$emit('update:modelValue', mode)
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-embeddings"]').element.checked).toBe(true)
+    if (mode === 'only') expect(wrapper.text()).toContain('admin.accounts.openai.alphaSearchModeOnlyHint')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledOnce()
+    const payload = createAccountMock.mock.calls[0][0]
+    if (mode === 'default') expect(payload.extra).not.toHaveProperty('openai_alpha_search_mode')
+    else expect(payload.extra.openai_alpha_search_mode).toBe(mode)
+    expect(payload.credentials).not.toHaveProperty('openai_capabilities')
+    wrapper.unmount()
+  })
+
+  it('does not save a search-only option if the ordinary form changes to video', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('video account')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('fixture-only')
+    wrapper.getComponent('[data-testid="openai-alpha-search-mode-select"]').vm.$emit('update:modelValue', 'only')
+    await flushPromises()
+    await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(true)
+    expect(wrapper.find('[data-testid="openai-alpha-search-mode-select"]').exists()).toBe(false)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledOnce()
+    expect(createAccountMock.mock.calls[0][0].extra).not.toHaveProperty('openai_alpha_search_mode')
+    wrapper.unmount()
+  })
+
   it('never displays associated selling prices for default or selected groups in the real create form', async () => {
     authIsSimpleMode.value = false
     const options = [

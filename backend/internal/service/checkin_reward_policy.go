@@ -7,10 +7,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-const (
-	checkinRewardProbabilityScale = int64(10000)
-	checkinMaxRewardTiers         = 20
-)
+const checkinMaxRewardTiers = 20
 
 type CheckinRewardTier struct {
 	MinRecharge decimal.Decimal
@@ -18,10 +15,11 @@ type CheckinRewardTier struct {
 }
 
 type CheckinRewardPolicy struct {
-	Enabled          bool
-	BaseMean         int64 // cents
-	Tiers            []CheckinRewardTier
-	Concentration    int
+	Enabled       bool
+	BaseMean      int64 // cents
+	Tiers         []CheckinRewardTier
+	Concentration int
+	// Deprecated fields retained for saved JSON and older clients.
 	LuckyEnabled     bool
 	LuckyProbability int64 // basis points (3% = 300)
 	LuckyMin         int64 // cents
@@ -35,15 +33,15 @@ type CheckinRewardPreset struct {
 
 func recommendedCheckinRewardPreset() CheckinRewardPreset {
 	return CheckinRewardPreset{
-		VeteranMin: 10, VeteranMax: 40,
+		VeteranMin: 1, VeteranMax: 40,
 		RewardPolicy: CheckinRewardPolicy{
-			Enabled: true, BaseMean: 13, Concentration: 19,
+			Enabled: true, BaseMean: 2, Concentration: 19,
 			Tiers: []CheckinRewardTier{
-				{MinRecharge: decimal.NewFromInt(100), Mean: 16},
+				{MinRecharge: decimal.NewFromInt(10), Mean: 5},
+				{MinRecharge: decimal.NewFromInt(100), Mean: 13},
 				{MinRecharge: decimal.NewFromInt(500), Mean: 20},
-				{MinRecharge: decimal.NewFromInt(2000), Mean: 27},
 			},
-			LuckyEnabled: true, LuckyProbability: 300, LuckyMin: 30,
+			LuckyEnabled: false, LuckyProbability: 300, LuckyMin: 30,
 		},
 	}
 }
@@ -87,6 +85,9 @@ func parseCheckinRewardPolicy(raw []byte) (CheckinRewardPolicy, error) {
 	if err = fields.boolean("lucky_enabled", &p.LuckyEnabled); err != nil {
 		return p, err
 	}
+	// Lucky ranges no longer affect rewards. Persist a compatible off state
+	// on the next explicit save while retaining the historical numeric fields.
+	p.LuckyEnabled = false
 	for _, f := range []struct {
 		key string
 		dst *int64
@@ -127,48 +128,23 @@ func parseCheckinRewardPolicy(raw []byte) (CheckinRewardPolicy, error) {
 	return p, nil
 }
 
-// ordinaryRewardParameters represents the probability of success a/b for
-// each Bernoulli draw, after including the lucky branch in the target mean.
-// All arithmetic is integral; valid inputs have b <= 200,000,000.
-func ordinaryRewardParameters(c CheckinConfig, mean int64) (upper, a, b int64) {
-	upper = c.VeteranMax
-	q := int64(0)
-	luckyContribution := int64(0)
-	if c.RewardPolicy.LuckyEnabled {
-		q = c.RewardPolicy.LuckyProbability
-		upper = c.RewardPolicy.LuckyMin - 1
-		luckyContribution = q * (c.RewardPolicy.LuckyMin + c.VeteranMax)
-	}
-	d := 2 * (checkinRewardProbabilityScale - q)
-	a = 2*checkinRewardProbabilityScale*mean - luckyContribution - d*c.VeteranMin
-	b = d * (upper - c.VeteranMin)
-	return
-}
-
 func validateCheckinRewardPolicy(c CheckinConfig) error {
 	p := c.RewardPolicy
 	if !p.Enabled {
 		return nil
 	}
-	if p.LuckyEnabled {
-		if p.LuckyProbability <= 0 || p.LuckyProbability >= checkinRewardProbabilityScale {
-			return checkinConfigInvalid("reward_policy.lucky_probability", "must be greater than 0 and less than 100 when lucky rewards are enabled")
-		}
-		if p.LuckyMin <= c.VeteranMin || p.LuckyMin > c.VeteranMax {
-			return checkinConfigInvalid("reward_policy.lucky_min", "must exceed the veteran minimum and not exceed the veteran maximum")
-		}
-	}
 	validMean := func(mean int64, path string) error {
-		_, a, b := ordinaryRewardParameters(c, mean)
-		if a < 0 || a > b {
-			return checkinConfigInvalid(path, "target average cannot be achieved within the reward ranges and lucky probability")
+		if mean < c.VeteranMin || mean > c.VeteranMax {
+			return checkinConfigInvalid(path, "target average must be within the minimum and maximum reward")
 		}
 		return nil
 	}
 	if err := validMean(p.BaseMean, "reward_policy.base_mean"); err != nil {
 		return err
 	}
-	prevRecharge, prevMean := c.VeteranThreshold, p.BaseMean
+	// The first recent-recharge tier starts at zero independently of the
+	// historical threshold used to identify veteran users.
+	prevRecharge, prevMean := decimal.Zero, p.BaseMean
 	for i, tier := range p.Tiers {
 		path := fmt.Sprintf("reward_policy.tiers[%d]", i)
 		if !tier.MinRecharge.GreaterThan(prevRecharge) {
@@ -196,34 +172,26 @@ func resolveCheckinRewardMean(c CheckinConfig, recharge decimal.Decimal) int64 {
 	return mean
 }
 
-// sampleCheckinLayeredReward is called only with an enabled, validated
-// configuration. The credit is integral cents; unbiased stochastic rounding
-// preserves the configured unconditional mean for every permitted span and n.
+// sampleCheckinLayeredReward is called only with an enabled, validated config.
+// Each of the endpoint and symmetric near-target distributions has mean M.
+// Their integer ticket blocks yield the exact mean in one random draw.
 func sampleCheckinLayeredReward(c CheckinConfig, mean int64, random func(int64) int64) int64 {
-	p := c.RewardPolicy
-	if p.LuckyEnabled && random(checkinRewardProbabilityScale) < p.LuckyProbability {
-		return p.LuckyMin + random(c.VeteranMax-p.LuckyMin+1)
+	a, b := mean-c.VeteranMin, c.VeteranMax-c.VeteranMin
+	if a == 0 || a == b {
+		return mean
 	}
-	upper, a, b := ordinaryRewardParameters(c, mean)
-	if a == 0 || upper == c.VeteranMin {
+	concentration := int64(c.RewardPolicy.Concentration)
+	d := min(a, b-a)
+	w := (d + concentration - 1) / concentration
+	s := 2*w + 1
+	r := random(concentration * b * s)
+	if r < a*s {
+		return c.VeteranMax
+	}
+	if r < b*s {
 		return c.VeteranMin
 	}
-	if a == b {
-		return upper
-	}
-	n := int64(p.Concentration)
-	var k int64
-	for i := int64(0); i < n; i++ {
-		if random(b) < a {
-			k++
-		}
-	}
-	scaled := (upper - c.VeteranMin) * k
-	reward, remainder := c.VeteranMin+scaled/n, scaled%n
-	if remainder != 0 && random(n) < remainder {
-		reward++
-	}
-	return reward
+	return mean - w + r%s
 }
 
 func checkinRechargeTotal(u CheckinUser, stats CheckinStats) decimal.Decimal {

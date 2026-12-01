@@ -58,13 +58,14 @@ type PreparedVideoPricingPreview struct {
 }
 
 type VideoPricingPreviewResult struct {
-	UpstreamGroups   []string                 `json:"upstream_groups"`
-	UpstreamGroup    string                   `json:"upstream_group,omitempty"`
-	GroupRatio       string                   `json:"group_ratio,omitempty"`
-	ConversionFactor string                   `json:"conversion_factor"`
-	FetchedAt        time.Time                `json:"fetched_at"`
-	Reason           string                   `json:"reason,omitempty"`
-	Rows             []VideoPricingPreviewRow `json:"rows"`
+	UpstreamGroups               []string                      `json:"upstream_groups"`
+	UpstreamGroup                string                        `json:"upstream_group,omitempty"`
+	GroupRatio                   string                        `json:"group_ratio,omitempty"`
+	ConversionFactor             string                        `json:"conversion_factor"`
+	FetchedAt                    time.Time                     `json:"fetched_at"`
+	Reason                       string                        `json:"reason,omitempty"`
+	Rows                         []VideoPricingPreviewRow      `json:"rows"`
+	UpstreamReferenceVideoPrices *map[string]map[string]string `json:"upstream_reference_video_prices,omitempty"`
 }
 
 type VideoPricingPreviewRow struct {
@@ -352,13 +353,14 @@ func videoPricingNumber(raw json.RawMessage) (decimal.Decimal, bool) {
 type videoPricingMode struct {
 	unit       string
 	scalar     decimal.Decimal
+	hasScalar  bool
 	byRes      map[string]decimal.Decimal
 	invalidRes map[string]bool
 	positive   bool
 	malformed  bool
 }
 
-func readVideoPricingMode(object map[string]json.RawMessage, unit, scalarKey, tableKey string) videoPricingMode {
+func readVideoPricingMode(object map[string]json.RawMessage, unit, scalarKey, tableKey string, allowZero bool) videoPricingMode {
 	mode := videoPricingMode{unit: unit}
 	if table, exists := object[tableKey]; exists {
 		mode.byRes = make(map[string]decimal.Decimal)
@@ -375,12 +377,12 @@ func readVideoPricingMode(object map[string]json.RawMessage, unit, scalarKey, ta
 				return mode
 			}
 			n, valid := videoPricingNumber(raw)
-			if !valid || !n.IsPositive() {
+			if !valid || (!allowZero && !n.IsPositive()) {
 				mode.invalidRes[resolution] = true
 				continue
 			}
 			mode.byRes[resolution] = n
-			mode.positive = true
+			mode.positive = mode.positive || n.IsPositive()
 		}
 		return mode
 	}
@@ -389,6 +391,7 @@ func readVideoPricingMode(object map[string]json.RawMessage, unit, scalarKey, ta
 		mode.scalar = n
 		mode.malformed = !valid
 		mode.positive = valid && n.IsPositive()
+		mode.hasScalar = valid && (allowZero || mode.positive)
 	}
 	return mode
 }
@@ -404,15 +407,16 @@ func (mode videoPricingMode) quote(resolution string) (decimal.Decimal, string) 
 		}
 		return value, ""
 	}
-	if !mode.scalar.IsPositive() {
+	if !mode.hasScalar {
 		return decimal.Zero, "invalid_price"
 	}
 	return mode.scalar, ""
 }
 
 type videoPricingQuotedModel struct {
-	mode   videoPricingMode
-	reason string
+	mode      videoPricingMode
+	reference videoPricingMode
+	reason    string
 }
 
 func classifyVideoPricingModel(object map[string]json.RawMessage, group string) videoPricingQuotedModel {
@@ -449,7 +453,7 @@ func classifyVideoPricingModel(object map[string]json.RawMessage, group string) 
 		if billingMode == "per_request" {
 			unit = VideoRelayPricePerItem
 		}
-		return videoPricingQuotedModel{mode: videoPricingMode{unit: unit, scalar: value, positive: true}}
+		return videoPricingQuotedModel{mode: videoPricingMode{unit: unit, scalar: value, hasScalar: true}}
 	case "video_multi":
 		pricing, err := decodeVideoRelayObject(object["video_pricing"])
 		if err != nil {
@@ -464,21 +468,26 @@ func classifyVideoPricingModel(object map[string]json.RawMessage, group string) 
 				return videoPricingQuotedModel{reason: "unsupported_pricing"}
 			}
 		}
-		sec := readVideoPricingMode(pricing, VideoRelayPricePerSecond, "output_per_second", "resolution_per_second")
-		item := readVideoPricingMode(pricing, VideoRelayPricePerItem, "per_request", "resolution_per_request")
+		quote := videoPricingQuotedModel{
+			reference: readVideoPricingMode(pricing, "", "ref_video_per_second", "resolution_ref_video_per_second", true),
+		}
+		sec := readVideoPricingMode(pricing, VideoRelayPricePerSecond, "output_per_second", "resolution_per_second", false)
+		item := readVideoPricingMode(pricing, VideoRelayPricePerItem, "per_request", "resolution_per_request", false)
 		if sec.malformed || item.malformed || (sec.byRes != nil && !sec.positive) || (item.byRes != nil && !item.positive) {
-			return videoPricingQuotedModel{reason: "invalid_price"}
+			quote.reason = "invalid_price"
+			return quote
 		}
-		if sec.positive && item.positive {
-			return videoPricingQuotedModel{reason: "unsupported_pricing"}
+		switch {
+		case sec.positive && item.positive:
+			quote.reason = "unsupported_pricing"
+		case sec.positive:
+			quote.mode = sec
+		case item.positive:
+			quote.mode = item
+		default:
+			quote.reason = "invalid_price"
 		}
-		if sec.positive {
-			return videoPricingQuotedModel{mode: sec}
-		}
-		if item.positive {
-			return videoPricingQuotedModel{mode: item}
-		}
-		return videoPricingQuotedModel{reason: "invalid_price"}
+		return quote
 	default:
 		return videoPricingQuotedModel{reason: "unsupported_pricing"}
 	}
@@ -560,11 +569,46 @@ func buildVideoPricingPreview(prepared *PreparedVideoPricingPreview, body []byte
 		}
 		result.Rows = append(result.Rows, mergeVideoPricingRow(row, quotes, ratio.Mul(prepared.factor)))
 	}
+	if result.Reason == "" {
+		referencePrices := collectVideoPricingReferencePrices(result.Rows, quotes)
+		result.UpstreamReferenceVideoPrices = &referencePrices
+	}
 	payload, err := json.Marshal(result)
+	if err == nil && len(payload) > videoPricingPreviewMaxOutput && result.UpstreamReferenceVideoPrices != nil {
+		// Keep the original cost preview available if the display-only quotes do not fit.
+		result.UpstreamReferenceVideoPrices = nil
+		payload, err = json.Marshal(result)
+	}
 	if err != nil || len(payload) > videoPricingPreviewMaxOutput {
 		return nil, videoPricingPreviewLimit()
 	}
 	return result, nil
+}
+
+func collectVideoPricingReferencePrices(rows []VideoPricingPreviewRow, quotes map[string]videoPricingQuotedModel) map[string]map[string]string {
+	prices := make(map[string]map[string]string)
+	for _, row := range rows {
+		for _, segment := range row.Segments {
+			byResolution := prices[segment.FinalModel]
+			if _, found := byResolution[segment.Resolution]; found {
+				continue
+			}
+			mode := quotes[segment.FinalModel].reference
+			if mode.malformed {
+				continue
+			}
+			price, reason := mode.quote(segment.Resolution)
+			if reason != "" {
+				continue
+			}
+			if byResolution == nil {
+				byResolution = make(map[string]string)
+				prices[segment.FinalModel] = byResolution
+			}
+			byResolution[segment.Resolution] = price.String()
+		}
+	}
+	return prices
 }
 
 func videoPricingSegment(row videoPricingPreparedRow, resolution string, bounds videoRelaySecondsRange, quotes map[string]videoPricingQuotedModel, factor decimal.Decimal) VideoPricingPreviewSegment {

@@ -842,6 +842,35 @@ export default {
       peakNote: '高峰时段 {window} 计费倍率 ×{multiplier}',
       longContextDisabledNote: '该分组未启用长上下文阶梯计费，超阈值请求仍按基础档计费，官方阶梯仅供参考'
     },
+    video: {
+      label: '视频',
+      seconds: '{duration} 秒',
+      perOutputSecond: '/ 出片秒',
+      perItem: '/ 条',
+      images: '最多 {count} 张参考图',
+      audios: '最多 {count} 段参考音频',
+      videoCount: '{min}–{max} 段参考视频',
+      total: '素材合计最多 {count} 份',
+      firstFrame: '可用首帧',
+      firstLastFrame: '可用首尾帧，尾帧须配首帧',
+      requireImage: '需要至少一张图或首帧',
+      noAudioOnly: '音频须配图',
+      textOnly: '纯文字',
+      durationRequirements: '素材时长要求 · {details}',
+      videoDurationUnknown: '参考视频时长未确认',
+      audioDurationUnknown: '参考音频时长未确认',
+      videoMinSeconds: '单段参考视频至少 {seconds} 秒',
+      videoMaxSeconds: '单段参考视频最多 {seconds} 秒',
+      videoTotalSeconds: '参考视频合计最多 {seconds} 秒',
+      videoWithinOutput: '参考视频总时长不超过出片时长',
+      audioTotalSeconds: '参考音频合计最多 {seconds} 秒',
+      temporarilyUnavailable: '暂时无法读取视频规格，请稍后刷新。',
+      status: {
+        not_open_for_group: '参考视频待开放',
+        unsupported: '不支持参考视频',
+        unknown: '参考视频规格未确认'
+      }
+    },
     table: {
       model: '模型',
       copyModelId: '复制模型 ID {model}',

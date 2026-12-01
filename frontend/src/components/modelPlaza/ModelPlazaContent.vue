@@ -152,7 +152,7 @@ const filteredGroups = computed(() => {
   if (q) {
     groups = groups
       .map((g) => ({ ...g, models: g.models.filter((m) => m.name.toLowerCase().includes(q)) }))
-      .filter((g) => g.models.length > 0)
+      .filter((g) => g.models.length > 0 || g.video_catalog === 'temporarily_unavailable')
   }
   return sortForPlaza(groups)
 })

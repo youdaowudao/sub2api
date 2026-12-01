@@ -6,26 +6,80 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
+func TestImageStorageSettingsLocalModeAppliesOnSave(t *testing.T) {
+	ctx := context.Background()
+	settings, _, s3Calls := newImageStorageFixture(t, config.ImageStorageConfig{})
+	t.Cleanup(settings.StopLocalStorage)
+	dir := filepath.Join(t.TempDir(), "generated")
+	payload, err := json.Marshal(map[string]any{
+		"enabled": true,
+		"image_storage_patch": map[string]string{
+			"mode": "local", "local_dir": dir, "local_base_url": "https://api.example.test/",
+		},
+	})
+	require.NoError(t, err)
+	var input ImageStorageSettings
+	require.NoError(t, json.Unmarshal(payload, &input))
+	_, err = settings.Update(ctx, input)
+	require.NoError(t, err)
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	binding, err := settings.ResolveSubmission()
+	require.NoError(t, err)
+	require.True(t, binding.IsLocal())
+	require.Empty(t, *s3Calls)
+}
+
 type stubSettingRepo struct {
-	mu      sync.Mutex
-	values  map[string]string
-	readErr error
-	reads   int
+	mu            sync.Mutex
+	values        map[string]string
+	readErr       error
+	reads         int
+	imageRevision time.Time
 }
 
 func newStubSettingRepo() *stubSettingRepo {
 	return &stubSettingRepo{values: map[string]string{}}
 }
 
-func (r *stubSettingRepo) Get(context.Context, string) (*Setting, error) { return nil, nil }
+func (r *stubSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reads++
+	if r.readErr != nil {
+		return nil, r.readErr
+	}
+	value, ok := r.values[key]
+	if !ok {
+		return nil, ErrSettingNotFound
+	}
+	return &Setting{Key: key, Value: value, UpdatedAt: r.imageRevision}, nil
+}
+
+func (r *stubSettingRepo) CompareAndSetImageStorageConfig(_ context.Context, expected *time.Time, revision time.Time, value string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, exists := r.values[settingKeyImageStorageConfig]
+	if exists != (expected != nil) || expected != nil && !expected.Equal(r.imageRevision) {
+		return false, nil
+	}
+	r.values[settingKeyImageStorageConfig], r.imageRevision = value, revision
+	return true, nil
+}
+
 func (r *stubSettingRepo) GetValue(_ context.Context, key string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

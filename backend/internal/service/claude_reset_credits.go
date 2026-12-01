@@ -99,6 +99,9 @@ func NewClaudeResetCreditService(accounts AccountRepository, tokens *ClaudeToken
 
 func (s *ClaudeResetCreditService) account(ctx context.Context, id int64) (*Account, string, string, error) {
 	a, err := s.accounts.GetByID(ctx, id)
+	if err == nil {
+		err = StandardAccountAccess(ctx, a)
+	}
 	if err != nil {
 		return nil, "", "", err
 	}

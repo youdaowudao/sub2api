@@ -837,6 +837,35 @@ export default {
       peakNote: 'Peak hours {window}: billing rate ×{multiplier}',
       longContextDisabledNote: 'Long-context tier pricing is disabled for this group: requests above the threshold are billed at the base tier; official tiers are for reference only'
     },
+    video: {
+      label: 'Video',
+      seconds: '{duration} s',
+      perOutputSecond: '/ output second',
+      perItem: '/ video',
+      images: 'Up to {count} reference images',
+      audios: 'Up to {count} audio references',
+      videoCount: '{min}–{max} reference videos',
+      total: 'Up to {count} references total',
+      firstFrame: 'First frame supported',
+      firstLastFrame: 'First and last frames supported, last frame requires first',
+      requireImage: 'Requires an image or first frame',
+      noAudioOnly: 'Audio requires an image',
+      textOnly: 'Text only',
+      durationRequirements: 'Reference duration requirements · {details}',
+      videoDurationUnknown: 'Reference video duration unconfirmed',
+      audioDurationUnknown: 'Reference audio duration unconfirmed',
+      videoMinSeconds: 'At least {seconds} s per reference video',
+      videoMaxSeconds: 'At most {seconds} s per reference video',
+      videoTotalSeconds: 'Up to {seconds} s of reference video total',
+      videoWithinOutput: 'Total reference video duration cannot exceed output duration',
+      audioTotalSeconds: 'Up to {seconds} s of audio references total',
+      temporarilyUnavailable: 'Video specifications are temporarily unavailable. Refresh to try again.',
+      status: {
+        not_open_for_group: 'Reference video pending',
+        unsupported: 'Reference video unsupported',
+        unknown: 'Reference video specifications unconfirmed'
+      }
+    },
     table: {
       model: 'Model',
       copyModelId: 'Copy model ID {model}',

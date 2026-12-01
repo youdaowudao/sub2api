@@ -198,7 +198,7 @@ func TestCheckinConfigEachFieldEffective(t *testing.T) {
 	cases := map[string]effect{
 		"reward_policy": func(t *testing.T) {
 			c := layeredCheckinConfig(t)
-			require.Equal(t, int64(29), sampleCheckinLayeredReward(c, 27, func(n int64) int64 { return n / 2 }))
+			require.Equal(t, int64(26), sampleCheckinLayeredReward(c, 27, func(n int64) int64 { return n / 2 }))
 			c.RewardPolicy.Enabled = false
 			require.Equal(t, int64(25), checkinRewardCents(c, "veteran", 0, func(n int64) int64 { return n / 2 }))
 		},
@@ -419,6 +419,8 @@ type checkinTestRepo struct {
 	email                *checkinEmailFake
 	user                 CheckinUser
 	stats                CheckinStats
+	recentQuery          *CheckinRecentRechargeQuery
+	statsErr             error
 	lockedConfig         map[string]string
 	ipCount, ipLocks     int
 	attempts, commits    int
@@ -452,8 +454,12 @@ func (f *checkinTestRepo) LockUser(_ context.Context, _ int64, _ []string) (Chec
 	}
 	return u, nil
 }
-func (f *checkinTestRepo) LoadStats(_ context.Context, _ int64, _ string) (CheckinStats, error) {
+func (f *checkinTestRepo) LoadStats(_ context.Context, _ int64, _ string, recent *CheckinRecentRechargeQuery) (CheckinStats, error) {
 	f.sequence = append(f.sequence, "stats")
+	f.recentQuery = recent
+	if f.statsErr != nil {
+		return CheckinStats{}, f.statsErr
+	}
 	return f.stats, nil
 }
 func (f *checkinTestRepo) LoadState(_ context.Context, _ int64, _ []string, _, month string) (CheckinState, error) {

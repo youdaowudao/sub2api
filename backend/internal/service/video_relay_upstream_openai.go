@@ -325,24 +325,32 @@ type videoRelayRoute struct {
 	fingerprint string
 }
 
-func (s *OpenAIGatewayService) videoRelayRoute(account *Account) (*videoRelayRoute, error) {
+func (s *OpenAIGatewayService) videoRelayRouteConfig(account *Account) (*url.URL, string, error) {
 	if account == nil || account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
-		return nil, errors.New("video route is unavailable")
+		return nil, "", errors.New("video route is unavailable")
 	}
 	base := strings.TrimSpace(account.GetCredential("base_url"))
 	// The public validator checks the host and scheme. Video routing preserves
 	// the validated configuration's escaped path for both sending and lookup.
 	if _, err := s.validateUpstreamBaseURL(base); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	collection, err := canonicalVideoRelayCollectionURL(base)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	rawBearer := account.GetOpenAIProtocolAPIKey()
 	bearer := strings.TrimSpace(rawBearer)
 	if bearer == "" || strings.ContainsAny(rawBearer, "\r\n") {
-		return nil, errors.New("video route credential is unavailable")
+		return nil, "", errors.New("video route credential is unavailable")
+	}
+	return collection, bearer, nil
+}
+
+func (s *OpenAIGatewayService) videoRelayRoute(account *Account) (*videoRelayRoute, error) {
+	collection, bearer, err := s.videoRelayRouteConfig(account)
+	if err != nil {
+		return nil, err
 	}
 	headers := make(http.Header)
 	// Bind persisted tasks to configuration, never to a particular user's

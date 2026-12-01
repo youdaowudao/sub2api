@@ -2,8 +2,9 @@
 package routes
 
 import (
+	"net/http"
+
 	"github.com/Wei-Shaw/sub2api/internal/handler"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -32,8 +33,9 @@ func RegisterAdminRoutes(
 		middleware.AdminComplianceGuard(settingService),
 		h.Admin.Account.ScopedAdminKeyAccounts,
 	}
-	admin := adminRouteGroup(v1, false, common...)
-	accountAdmin := adminRouteGroup(v1, true, common...)
+	admin := v1.Group("/admin", common...)
+	accountAdmin := accountRouteGroup{group: v1.Group("/admin"), common: common, account: h.Admin.Account}
+	registerExistingScopedAccountRoutes(accountAdmin, h)
 	{
 		// 部署与运营合规确认
 		registerAdminComplianceRoutes(admin, h)
@@ -53,20 +55,8 @@ func RegisterAdminRoutes(
 		// 公告管理
 		registerAnnouncementRoutes(admin, h)
 
-		// OpenAI OAuth
-		registerOpenAIOAuthRoutes(accountAdmin, h)
-
-		// Gemini OAuth
-		registerGeminiOAuthRoutes(accountAdmin, h)
-
-		// Antigravity OAuth
-		registerAntigravityOAuthRoutes(accountAdmin, h)
-
 		// Grok OAuth
 		registerGrokOAuthRoutes(admin, accountAdmin, h)
-
-		// 国产供应商（kimi/zhipu/deepseek）额度与余额
-		registerCNProviderRoutes(accountAdmin, h)
 
 		// 代理管理
 		registerProxyRoutes(admin, h, stepUpAuth)
@@ -119,9 +109,6 @@ func RegisterAdminRoutes(
 		// API Key 管理
 		registerAdminAPIKeyRoutes(admin, h)
 
-		// 定时测试计划
-		registerScheduledTestRoutes(accountAdmin, h)
-
 		// 渠道管理
 		registerChannelRoutes(admin, h)
 
@@ -141,19 +128,6 @@ func RegisterAdminRoutes(
 		// 操作审计日志
 		registerAuditLogRoutes(admin, h, stepUpAuth)
 	}
-}
-
-// The account group declares its server-owned domain before authentication.
-func adminRouteGroup(v1 *gin.RouterGroup, accountDomain bool, common ...gin.HandlerFunc) *gin.RouterGroup {
-	group := v1.Group("/admin")
-	if accountDomain {
-		group.Use(func(c *gin.Context) {
-			c.Request = c.Request.WithContext(adminaccess.WithAccountDomain(c.Request.Context()))
-			c.Next()
-		})
-	}
-	group.Use(common...)
-	return group
 }
 
 func registerPromptAuditRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
@@ -387,94 +361,41 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	}
 }
 
-func registerAccountRoutes(admin, accountAdmin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
+func registerAccountRoutes(admin *gin.RouterGroup, accountAdmin accountRouteGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
 	accounts := accountAdmin.Group("/accounts")
 	// Site-wide settings and cross-resource backup/import remain outside the
 	// account domain, even though their original URL includes /accounts.
 	independent := admin.Group("/accounts")
-	{
-		accounts.GET("", h.Admin.Account.List)
-		accounts.GET("/upstream-billing-rates", h.Admin.Account.GetUpstreamBillingRates)
-		independent.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
-		independent.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)
-		accounts.POST("/upstream-billing-probe/batch", h.Admin.Account.ProbeUpstreamBillingBatch)
-		accounts.POST("/upstream-billing-probe/group-preview", h.Admin.Account.PreviewUpstreamGroup)
-		independent.GET("/ollama-cloud-usage/settings", h.Admin.Account.GetOllamaCloudUsageSettings)
-		independent.PUT("/ollama-cloud-usage/settings", h.Admin.Account.UpdateOllamaCloudUsageSettings)
-		independent.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
-		independent.PUT("/opencode-go-usage/settings", h.Admin.Account.UpdateOpenCodeGoUsageSettings)
-		accounts.GET("/:id", h.Admin.Account.GetByID)
-		accounts.GET("/:id/claude/reset-credits", h.Admin.Account.ClaudeResetCredits)
-		// Same protection as the Codex reset-quota route (admin auth, audit, compliance guard).
-		accounts.POST("/:id/claude/reset-credits/redeem", h.Admin.Account.RedeemClaudeResetCredit)
-		accounts.POST("", h.Admin.Account.Create)
-		accounts.POST("/:id/duplicate", h.Admin.Account.Duplicate)
-		accounts.POST("/check-mixed-channel", h.Admin.Account.CheckMixedChannel)
-		accounts.POST("/import/codex-session", h.Admin.Account.ImportCodexSession)
-		accounts.POST("/sync/crs", h.Admin.Account.SyncFromCRS)
-		accounts.POST("/sync/crs/preview", h.Admin.Account.PreviewFromCRS)
-		accounts.PUT("/:id", h.Admin.Account.Update)
-		accounts.GET("/:id/grok-media-eligibility", h.Admin.Account.GetGrokMediaEligibility)
-		accounts.PUT("/:id/grok-media-eligibility", h.Admin.Account.UpdateGrokMediaEligibility)
-		accounts.PUT("/:id/upstream-billing-probe", h.Admin.Account.SetUpstreamBillingProbeEnabled)
-		accounts.POST("/:id/upstream-billing-probe", h.Admin.Account.ProbeUpstreamBilling)
-		accounts.GET("/:id/ollama-cloud-usage", h.Admin.Account.GetOllamaCloudUsage)
-		accounts.PUT("/:id/ollama-cloud-usage/session", h.Admin.Account.SaveOllamaCloudUsageSession)
-		accounts.DELETE("/:id/ollama-cloud-usage/session", h.Admin.Account.DeleteOllamaCloudUsageSession)
-		accounts.PUT("/:id/ollama-cloud-usage/auto-refresh", h.Admin.Account.SetOllamaCloudUsageAutoRefresh)
-		accounts.POST("/:id/ollama-cloud-usage/refresh", h.Admin.Account.RefreshOllamaCloudUsage)
-		accounts.GET("/:id/opencode-go-usage", h.Admin.Account.GetOpenCodeGoUsage)
-		accounts.PUT("/:id/opencode-go-usage/auto-refresh", h.Admin.Account.SetOpenCodeGoUsageAutoRefresh)
-		accounts.POST("/:id/opencode-go-usage/refresh", h.Admin.Account.RefreshOpenCodeGoUsage)
-		accounts.DELETE("/:id", h.Admin.Account.Delete)
-		accounts.POST("/:id/test", h.Admin.Account.Test)
-		accounts.POST("/:id/recover-state", h.Admin.Account.RecoverState)
-		accounts.POST("/:id/refresh", h.Admin.Account.Refresh)
-		accounts.POST("/:id/apply-oauth-credentials", h.Admin.Account.ApplyOAuthCredentials)
-		accounts.POST("/:id/set-privacy", h.Admin.Account.SetPrivacy)
-		accounts.POST("/:id/refresh-tier", h.Admin.Account.RefreshTier)
-		accounts.GET("/:id/stats", h.Admin.Account.GetStats)
-		accounts.POST("/:id/clear-error", h.Admin.Account.ClearError)
-		accounts.POST("/:id/revert-proxy-fallback", h.Admin.Account.RevertProxyFallback)
-		accounts.GET("/:id/usage", h.Admin.Account.GetUsage)
-		accounts.GET("/:id/today-stats", h.Admin.Account.GetTodayStats)
-		accounts.POST("/usage/batch", h.Admin.Account.GetBatchUsage)
-		accounts.POST("/today-stats/batch", h.Admin.Account.GetBatchTodayStats)
-		accounts.POST("/:id/clear-rate-limit", h.Admin.Account.ClearRateLimit)
-		accounts.POST("/:id/reset-quota", h.Admin.Account.ResetQuota)
-		accounts.GET("/:id/temp-unschedulable", h.Admin.Account.GetTempUnschedulable)
-		accounts.DELETE("/:id/temp-unschedulable", h.Admin.Account.ClearTempUnschedulable)
-		accounts.POST("/:id/schedulable", h.Admin.Account.SetSchedulable)
-		accounts.POST("/:id/scheduling-timer", h.Admin.Account.StartScheduleTimer)
-		accounts.POST("/models/sync-upstream-preview", h.Admin.Account.SyncUpstreamModelsPreview)
-		accounts.POST("/video-pricing-preview", h.Admin.Account.PreviewVideoPricing)
-		accounts.GET("/:id/models", h.Admin.Account.GetAvailableModels)
-		accounts.POST("/:id/models/sync-upstream", h.Admin.Account.SyncUpstreamModels)
-		accounts.POST("/batch", h.Admin.Account.BatchCreate)
-		// 账号导出泄露上游凭证原文——要求 step-up 2FA
-		independent.GET("/data", gin.HandlerFunc(stepUpAuth), h.Admin.Account.ExportData)
-		independent.POST("/data", h.Admin.Account.ImportData)
-		accounts.POST("/batch-update-credentials", h.Admin.Account.BatchUpdateCredentials)
-		accounts.POST("/batch-refresh-tier", h.Admin.Account.BatchRefreshTier)
-		accounts.POST("/bulk-update", h.Admin.Account.BulkUpdate)
-		accounts.POST("/batch-delete", h.Admin.Account.BatchDelete)
-		accounts.POST("/batch-clear-error", h.Admin.Account.BatchClearError)
-		accounts.POST("/batch-refresh", h.Admin.Account.BatchRefresh)
 
-		// Antigravity 默认模型映射
-		accounts.GET("/antigravity/default-model-mapping", h.Admin.Account.GetAntigravityDefaultModelMapping)
+	independent.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
+	independent.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)
 
-		// Spark 影子账号
-		accounts.POST("/:id/shadow", h.Admin.OpenAIOAuth.CreateShadow)
+	independent.GET("/ollama-cloud-usage/settings", h.Admin.Account.GetOllamaCloudUsageSettings)
+	independent.PUT("/ollama-cloud-usage/settings", h.Admin.Account.UpdateOllamaCloudUsageSettings)
+	independent.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
+	independent.PUT("/opencode-go-usage/settings", h.Admin.Account.UpdateOpenCodeGoUsageSettings)
 
-		// Claude OAuth routes
-		accounts.POST("/generate-auth-url", h.Admin.OAuth.GenerateAuthURL)
-		accounts.POST("/generate-setup-token-url", h.Admin.OAuth.GenerateSetupTokenURL)
-		accounts.POST("/exchange-code", h.Admin.OAuth.ExchangeCode)
-		accounts.POST("/exchange-setup-token-code", h.Admin.OAuth.ExchangeSetupTokenCode)
-		accounts.POST("/cookie-auth", h.Admin.OAuth.CookieAuth)
-		accounts.POST("/setup-token-cookie-auth", h.Admin.OAuth.SetupTokenCookieAuth)
-	}
+	accounts.mountByAccountID(http.MethodPost, "/:id/upstream-billing-probe", h.Admin.Account.ProbeUpstreamBilling)
+
+	accounts.mountByAccountID(http.MethodDelete, "/:id", h.Admin.Account.Delete)
+
+	accounts.mountByAccountID(http.MethodGet, "/:id/stats", h.Admin.Account.GetStats)
+	accounts.mountByAccountID(http.MethodPost, "/:id/clear-error", h.Admin.Account.ClearError)
+	accounts.mountByAccountID(http.MethodPost, "/:id/revert-proxy-fallback", h.Admin.Account.RevertProxyFallback)
+
+	accounts.mountByAccountID(http.MethodGet, "/:id/today-stats", h.Admin.Account.GetTodayStats)
+
+	accounts.mountByAccountID(http.MethodPost, "/:id/clear-rate-limit", h.Admin.Account.ClearRateLimit)
+
+	accounts.mountByAccountID(http.MethodGet, "/:id/temp-unschedulable", h.Admin.Account.GetTempUnschedulable)
+	accounts.mountByAccountID(http.MethodDelete, "/:id/temp-unschedulable", h.Admin.Account.ClearTempUnschedulable)
+	accounts.mountByAccountID(http.MethodPost, "/:id/schedulable", h.Admin.Account.SetSchedulable)
+	accounts.mountByAccountID(http.MethodPost, "/:id/scheduling-timer", h.Admin.Account.StartScheduleTimer)
+
+	// 账号导出泄露上游凭证原文——要求 step-up 2FA
+	independent.GET("/data", gin.HandlerFunc(stepUpAuth), h.Admin.Account.ExportData)
+	independent.POST("/data", h.Admin.Account.ImportData)
+
 }
 
 func registerAnnouncementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
@@ -489,69 +410,9 @@ func registerAnnouncementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	}
 }
 
-func registerOpenAIOAuthRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
-	openai := admin.Group("/openai")
-	{
-		openai.POST("/generate-auth-url", h.Admin.OpenAIOAuth.GenerateAuthURL)
-		openai.POST("/exchange-code", h.Admin.OpenAIOAuth.ExchangeCode)
-		openai.POST("/refresh-token", h.Admin.OpenAIOAuth.RefreshToken)
-		openai.POST("/accounts/:id/refresh", h.Admin.OpenAIOAuth.RefreshAccountToken)
-		openai.POST("/create-from-oauth", h.Admin.OpenAIOAuth.CreateAccountFromOAuth)
-		openai.POST("/create-from-codex-pat", h.Admin.OpenAIOAuth.CreateAccountFromCodexPAT)
-		openai.GET("/accounts/:id/quota", h.Admin.OpenAIOAuth.QueryQuota)
-		openai.POST("/accounts/:id/quota/refresh", h.Admin.OpenAIOAuth.RefreshQuota)
-		openai.POST("/accounts/:id/reset-quota", h.Admin.OpenAIOAuth.ResetQuota)
-		openai.POST("/accounts/:id/referrals/refresh", h.Admin.OpenAIOAuth.RefreshReferrals)
-		openai.POST("/accounts/:id/referrals/invite", h.Admin.OpenAIOAuth.SendReferralInvite)
-	}
-}
-
-func registerGeminiOAuthRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
-	gemini := admin.Group("/gemini")
-	{
-		gemini.POST("/oauth/auth-url", h.Admin.GeminiOAuth.GenerateAuthURL)
-		gemini.POST("/oauth/exchange-code", h.Admin.GeminiOAuth.ExchangeCode)
-		gemini.GET("/oauth/capabilities", h.Admin.GeminiOAuth.GetCapabilities)
-	}
-}
-
-func registerAntigravityOAuthRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
-	antigravity := admin.Group("/antigravity")
-	{
-		antigravity.POST("/oauth/auth-url", h.Admin.AntigravityOAuth.GenerateAuthURL)
-		antigravity.POST("/oauth/exchange-code", h.Admin.AntigravityOAuth.ExchangeCode)
-		antigravity.POST("/oauth/refresh-token", h.Admin.AntigravityOAuth.RefreshToken)
-	}
-}
-
-func registerGrokOAuthRoutes(admin, accountAdmin *gin.RouterGroup, h *handler.Handlers) {
-	grok := accountAdmin.Group("/grok")
-	{
-		grok.GET("/oauth/capabilities", h.Admin.GrokOAuth.GetCapabilities)
-		grok.POST("/oauth/auth-url", h.Admin.GrokOAuth.GenerateAuthURL)
-		grok.POST("/oauth/exchange-code", h.Admin.GrokOAuth.ExchangeCode)
-		grok.POST("/oauth/refresh-token", h.Admin.GrokOAuth.RefreshToken)
-		grok.POST("/oauth/sso-token", h.Admin.GrokOAuth.ValidateSSOToken)
-		grok.POST("/oauth/password", h.Admin.GrokOAuth.AuthorizePassword)
-		grok.POST("/oauth/create-from-oauth", h.Admin.GrokOAuth.CreateAccountFromOAuth)
-		grok.POST("/sso-to-oauth", h.Admin.GrokOAuth.CreateAccountsFromSSO)
-		grok.POST("/oauth/reconcile", h.Admin.GrokOAuth.ReconcileOAuthAccounts)
-		grok.POST("/accounts/:id/refresh", h.Admin.GrokOAuth.RefreshAccountToken)
-		grok.GET("/accounts/:id/quota", h.Admin.GrokOAuth.QueryQuota)
-		grok.POST("/accounts/:id/reset-quota", h.Admin.GrokOAuth.ResetQuota)
-		admin.GET("/grok/runtime-sanity", h.Admin.GrokOAuth.RuntimeSanity)
-	}
-}
-
-// registerCNProviderRoutes 注册国产供应商（kimi/zhipu/deepseek）的额度与余额查询端点。
-func registerCNProviderRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
-	cn := admin.Group("/cn-providers")
-	{
-		// Coding Plan 滚动窗口用量（kimi/zhipu coding 账号）。
-		cn.GET("/accounts/:id/quota", h.Admin.CNProvider.QueryQuota)
-		// payg 账号余额（kimi/deepseek；zhipu 无余额端点）。
-		cn.GET("/accounts/:id/balance", h.Admin.CNProvider.QueryBalance)
-	}
+func registerGrokOAuthRoutes(admin *gin.RouterGroup, accountAdmin accountRouteGroup, h *handler.Handlers) {
+	accountAdmin.mountByAccountID(http.MethodGet, "/grok/accounts/:id/quota", h.Admin.GrokOAuth.QueryQuota)
+	admin.GET("/grok/runtime-sanity", h.Admin.GrokOAuth.RuntimeSanity)
 }
 
 func registerProxyRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
@@ -775,18 +636,6 @@ func registerUserAttributeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		attrs.PUT("/:id", h.Admin.UserAttribute.UpdateDefinition)
 		attrs.DELETE("/:id", h.Admin.UserAttribute.DeleteDefinition)
 	}
-}
-
-func registerScheduledTestRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
-	plans := admin.Group("/scheduled-test-plans")
-	{
-		plans.POST("", h.Admin.ScheduledTest.Create)
-		plans.PUT("/:id", h.Admin.ScheduledTest.Update)
-		plans.DELETE("/:id", h.Admin.ScheduledTest.Delete)
-		plans.GET("/:id/results", h.Admin.ScheduledTest.ListResults)
-	}
-	// Nested under accounts
-	admin.GET("/accounts/:id/scheduled-test-plans", h.Admin.ScheduledTest.ListByAccount)
 }
 
 func registerErrorPassthroughRoutes(admin *gin.RouterGroup, h *handler.Handlers) {

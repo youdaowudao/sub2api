@@ -245,6 +245,29 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 	return accounts, useMixed, nil
 }
 
+// listConfiguredVideoAccounts reads a group's configured pool without live
+// scheduling filters, hydration or a cache write on a database fallback.
+func (s *SchedulerSnapshotService) listConfiguredVideoAccounts(ctx context.Context, groupID int64) ([]Account, error) {
+	bucket := s.bucketFor(&groupID, PlatformOpenAI, SchedulerModeSingle)
+	if reader, ok := s.cache.(interface {
+		GetConfiguredSnapshotValues(context.Context, SchedulerBucket) ([]Account, bool, error)
+	}); ok {
+		accounts, hit, err := reader.GetConfiguredSnapshotValues(ctx, bucket)
+		if err == nil && hit {
+			return accounts, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.guardFallback(ctx); err != nil {
+		return nil, err
+	}
+	fallbackCtx, cancel := s.withFallbackTimeout(ctx)
+	defer cancel()
+	return s.loadAccountsFromDB(fallbackCtx, bucket, false)
+}
+
 // readSnapshotAccounts 读取 bucket 快照，只返回当前可调度的账号；缓存实现能直接返回值切片时直接使用该切片。
 // 快照缓存的是配置的账号池，限流、过载、临时不可调度等限时封禁在每次读取时判定，到期无需写入或 outbox 事件。
 func (s *SchedulerSnapshotService) readSnapshotAccounts(ctx context.Context, bucket SchedulerBucket) ([]Account, bool, error) {
@@ -754,7 +777,8 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 	if len(groupIDs) == 0 {
 		groupIDs = account.GroupIDs
 	}
-	return s.rebuildByAccount(ctx, account, groupIDs, "account_change", seen)
+	refreshUngrouped, _ := payload["refresh_ungrouped"].(bool)
+	return s.rebuildByAccount(ctx, account, groupIDs, refreshUngrouped && len(account.GroupIDs) == 0, "account_change", seen)
 }
 
 func (s *SchedulerSnapshotService) handleGroupEvent(ctx context.Context, groupID *int64, seen map[batchSeenKey]struct{}) error {
@@ -879,13 +903,17 @@ func markGroupLifecycleSeen(seen map[batchSeenKey]struct{}, groupID int64) {
 	}
 }
 
-func (s *SchedulerSnapshotService) rebuildByAccount(ctx context.Context, account *Account, groupIDs []int64, reason string, seen map[batchSeenKey]struct{}) error {
+func (s *SchedulerSnapshotService) rebuildByAccount(ctx context.Context, account *Account, groupIDs []int64, refreshUngrouped bool, reason string, seen map[batchSeenKey]struct{}) error {
 	if account == nil {
 		return nil
 	}
 	groupIDs = s.normalizeGroupIDs(groupIDs)
 	if len(groupIDs) == 0 {
 		return nil
+	}
+
+	if refreshUngrouped && groupIDs[0] != 0 {
+		groupIDs = append(groupIDs, 0)
 	}
 
 	buckets := s.bucketsForPlatform(account.Platform, groupIDs, seen)

@@ -359,7 +359,10 @@ type AccountSchedulerGroupScore struct {
 
 const accountListGroupUngroupedQueryValue = "ungrouped"
 
-func (h *AccountHandler) accountResponseFromService(account *service.Account) *dto.Account {
+func (h *AccountHandler) accountResponseFromService(account *service.Account, ctxs ...context.Context) *dto.Account {
+	if len(ctxs) > 0 {
+		account = service.StandardAccountResponse(ctxs[0], account)
+	}
 	out := dto.AccountFromService(account)
 	if h.isSimpleMode() && out != nil {
 		out.Credentials = service.StripVideoRelayAdminSettings(out.Credentials)
@@ -370,7 +373,10 @@ func (h *AccountHandler) accountResponseFromService(account *service.Account) *d
 	return out
 }
 
-func (h *AccountHandler) accountListResponseFromService(account *service.Account) *dto.Account {
+func (h *AccountHandler) accountListResponseFromService(account *service.Account, ctxs ...context.Context) *dto.Account {
+	if len(ctxs) > 0 {
+		account = service.StandardAccountResponse(ctxs[0], account)
+	}
 	out := dto.AccountFromServiceShallow(account)
 	if h.isSimpleMode() && out != nil {
 		out.Credentials = service.StripVideoRelayAdminSettings(out.Credentials)
@@ -398,7 +404,7 @@ func (h *AccountHandler) videoAccountConfirmation(ctx context.Context, account *
 
 func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, account *service.Account) AccountWithConcurrency {
 	item := AccountWithConcurrency{
-		Account:            h.accountResponseFromService(account),
+		Account:            h.accountResponseFromService(account, ctx),
 		simpleMode:         h.isSimpleMode(),
 		CurrentConcurrency: 0,
 	}
@@ -529,7 +535,7 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 	pageOpenAIAccountIDs := make(map[int64]struct{})
 	groupIDs := make(map[int64]struct{})
 	for i := range accounts {
-		account := &accounts[i]
+		account := service.StandardAccountResponse(ctx, &accounts[i])
 		if account.Platform != service.PlatformOpenAI {
 			continue
 		}
@@ -888,9 +894,9 @@ func (h *AccountHandler) List(c *gin.Context) {
 	result := make([]AccountWithConcurrency, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
-		accountResponse := h.accountResponseFromService(acc)
+		accountResponse := h.accountResponseFromService(acc, c.Request.Context())
 		if lite {
-			accountResponse = h.accountListResponseFromService(acc)
+			accountResponse = h.accountListResponseFromService(acc, c.Request.Context())
 			if h.isSimpleMode() {
 				accountResponse.GroupIDs = filterSimpleModeGroupIDs(accountResponse.GroupIDs, simpleModeCompositeServiceGroupIDs(acc))
 			}
@@ -905,7 +911,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 
 		if state != nil {
-			item.VideoPricingComparison = state.ReadGroups(acc.GroupIDs)
+			item.VideoPricingComparison = state.ReadGroups(item.GroupIDs)
 		}
 		// 添加窗口费用（仅当启用时）
 		if windowCosts != nil {
@@ -1141,7 +1147,7 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 		result.GeminiFallbackRuntime = h.rateLimitService.GeminiFallbackRuntime(account)
 	}
 	if state != nil {
-		result.VideoPricingComparison = state.ReadGroups(account.GroupIDs)
+		result.VideoPricingComparison = state.ReadGroups(result.GroupIDs)
 	}
 	if h.accountTestService != nil && account != nil && account.IsGrok() {
 		result.GrokModelDiagnostics = h.accountTestService.GetGrokModelDiagnostics(c.Request.Context(), account)
@@ -1168,7 +1174,42 @@ func (h *AccountHandler) CheckMixedChannel(c *gin.Context) {
 		accountID = *req.AccountID
 	}
 
-	err := h.adminService.CheckMixedChannelRisk(c.Request.Context(), accountID, req.Platform, req.GroupIDs)
+	platform := req.Platform
+	ctx := c.Request.Context()
+	if p := adminaccess.StandardAccountPrincipal(ctx); p != nil {
+		if accountID > 0 {
+			reader, ok := h.adminService.(standardAccountResourceReader)
+			if !ok {
+				response.ErrorFrom(c, service.ErrAccountNotFound)
+				return
+			}
+			resources, err := reader.StandardAccountReplayResources(ctx, []int64{accountID})
+			if err != nil {
+				response.ErrorFrom(c, err)
+				return
+			}
+			account := resources[accountID]
+			if platform != account.Platform {
+				response.BadRequest(c, "请求平台与现有账号的平台不一致")
+				return
+			}
+			for _, id := range req.GroupIDs {
+				if !p.Policy.AllowsGroup(adminaccess.AccountFullPermission, account, id) {
+					response.ErrorFrom(c, service.ErrAccountNotFound)
+					return
+				}
+			}
+			platform = account.Platform
+		} else {
+			for _, groupID := range req.GroupIDs {
+				if err := service.StandardAccountGroupFilter(ctx, groupID, platform, ""); err != nil {
+					response.ErrorFrom(c, err)
+					return
+				}
+			}
+		}
+	}
+	err := h.adminService.CheckMixedChannelRisk(ctx, accountID, platform, req.GroupIDs)
 	if err != nil {
 		var mixedErr *service.MixedChannelError
 		if errors.As(err, &mixedErr) {
@@ -1198,6 +1239,9 @@ func (h *AccountHandler) CheckMixedChannel(c *gin.Context) {
 func (h *AccountHandler) Create(c *gin.Context) {
 	var req CreateAccountRequest
 	if !bindAccountWrite(c, &req) {
+		return
+	}
+	if !standardAccountCreateAllowed(c, req.Platform, req.Type, req.GroupIDs) {
 		return
 	}
 	if err := service.ValidateOpenAILongContextBillingExtra(req.Platform, req.Extra); err != nil {
@@ -1274,6 +1318,12 @@ func (h *AccountHandler) Create(c *gin.Context) {
 	}
 
 	if result != nil && result.Replayed {
+		data, err := h.standardReplay(c, "account")(result.Data)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		result.Data = data
 		c.Header("X-Idempotency-Replayed", "true")
 	}
 	// OpenAI APIKey 账号创建后异步探测上游 /v1/responses 能力。
@@ -1329,6 +1379,12 @@ func (h *AccountHandler) Duplicate(c *gin.Context) {
 		c.Header("X-Idempotency-Recovered", "true")
 	}
 	if result != nil && result.Replayed {
+		data, err := h.standardReplay(c, "account", accountID)(result.Data)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		result.Data = data
 		c.Header("X-Idempotency-Replayed", "true")
 	}
 	response.Success(c, videoWarningsResponse(c, h.adminService, state, result.Data))
@@ -1518,6 +1574,11 @@ func (h *AccountHandler) Test(c *gin.Context) {
 			}
 		}
 	}
+	alphaSearchMode := service.IsAlphaSearchAccountTestMode(req.Mode)
+	if alphaSearchMode && (req.MappingTarget != nil || req.ImageDataURL != "" || req.AudioDataURL != "") {
+		response.BadRequest(c, "独立网页搜索只需输入模型和关键词")
+		return
+	}
 	var mappingTarget string
 	if req.MappingTarget != nil {
 		if json.Unmarshal(req.MappingTarget, &mappingTarget) != nil || strings.TrimSpace(mappingTarget) == "" || strings.TrimSpace(req.ModelID) == "" {
@@ -1538,7 +1599,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	if mappingTarget == "" && h.rateLimitService != nil {
+	if !alphaSearchMode && mappingTarget == "" && h.rateLimitService != nil {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}
@@ -2094,7 +2155,23 @@ func (h *AccountHandler) BatchDelete(c *gin.Context) {
 	}
 
 	const maxConcurrency = 5
-	g, gctx := errgroup.WithContext(c.Request.Context())
+	ctx := c.Request.Context()
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		prep, ok := h.adminService.(interface {
+			PrepareStandardBatchDelete(context.Context, []int64) (context.Context, error)
+		})
+		if !ok {
+			response.ErrorFrom(c, service.ErrAccountNotFound)
+			return
+		}
+		var err error
+		ctx, err = prep.PrepareStandardBatchDelete(ctx, rootIDs)
+		if err != nil {
+			response.ErrorFrom(c, service.StandardAccountBatchError(ctx, err))
+			return
+		}
+	}
+	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(maxConcurrency)
 
 	var mu sync.Mutex
@@ -2160,6 +2237,9 @@ func (h *AccountHandler) BatchClearError(c *gin.Context) {
 		return
 	}
 
+	if !h.authorizeStandardBatchAccounts(c, req.AccountIDs) {
+		return
+	}
 	ctx := c.Request.Context()
 
 	const maxConcurrency = 10
@@ -2318,6 +2398,11 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 		return
 	}
 	for _, item := range req.Accounts {
+		if !standardAccountCreateAllowed(c, item.Platform, item.Type, item.GroupIDs) {
+			return
+		}
+	}
+	for _, item := range req.Accounts {
 		if err := service.ValidateOpenAILongContextBillingExtra(item.Platform, item.Extra); err != nil {
 			response.ErrorFrom(c, err)
 			return
@@ -2455,7 +2540,7 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 			"failed":  failed,
 			"results": results,
 		}, nil
-	}, func(data any) any { return videoWarningsResponse(c, h.adminService, state, data) })
+	}, func(data any) any { return videoWarningsResponse(c, h.adminService, state, data) }, h.standardReplay(c, "batch"))
 }
 
 // BatchUpdateCredentialsRequest represents batch credentials update request
@@ -2502,7 +2587,11 @@ func (h *AccountHandler) BatchUpdateCredentials(c *gin.Context) {
 	for _, accountID := range req.AccountIDs {
 		account, err := h.adminService.GetAccount(ctx, accountID)
 		if err != nil {
-			response.Error(c, 404, fmt.Sprintf("Account %d not found", accountID))
+			if adminaccess.StandardAccountPrincipal(ctx) != nil {
+				response.ErrorFrom(c, service.StandardAccountBatchError(ctx, err))
+			} else {
+				response.Error(c, 404, fmt.Sprintf("Account %d not found", accountID))
+			}
 			return
 		}
 		if account.Credentials == nil {
@@ -2949,6 +3038,9 @@ func (h *AccountHandler) GetBatchTodayStats(c *gin.Context) {
 		return
 	}
 
+	if !h.authorizeStandardBatchAccounts(c, accountIDs) {
+		return
+	}
 	cacheKey := buildAccountTodayStatsBatchCacheKey(accountIDs)
 	if cached, ok := accountTodayStatsBatchCache.Get(cacheKey); ok {
 		if cached.ETag != "" {

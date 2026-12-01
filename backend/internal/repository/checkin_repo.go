@@ -135,19 +135,59 @@ func (r *checkinRepository) LockUser(ctx context.Context, id int64, keys []strin
 	e = json.Unmarshal([]byte(raw), &user.Settings)
 	return user, e
 }
-func (r *checkinRepository) LoadStats(ctx context.Context, id int64, date string) (service.CheckinStats, error) {
-	query := checkinStatsCTE + ` SELECT ` + checkinStatsColumns + ` FROM admin_adjustments a CROSS JOIN summary s`
-	rows, e := clientFromContext(ctx, r.client).QueryContext(ctx, query, id, date)
+func checkinLoadStatsQuery(id int64, date string, recent *service.CheckinRecentRechargeQuery) (string, []any) {
+	query := checkinStatsCTE + ` SELECT ` + checkinStatsColumns
+	args := []any{id, date}
+	if recent != nil {
+		// The existing aggregates establish veteran qualification and whether
+		// today's reward has already been issued. PostgreSQL only evaluates
+		// the paid-order aggregate when that data is needed for the reward.
+		query += `, CASE WHEN a.admin_net::numeric >= $3::numeric
+                       AND s.today_cents IS NULL AND NOT s.later_exists
+                  THEN (SELECT COALESCE(SUM(
+                      CASE WHEN po.amount <= 0 THEN 0
+                           WHEN po.status = 'PARTIALLY_REFUNDED' THEN
+                             ROUND(GREATEST(po.amount-GREATEST(po.bonus_amount,0),0)
+                                  * (po.amount-LEAST(GREATEST(po.refund_amount,0),po.amount))
+                                  / NULLIF(po.amount,0),2)
+                           ELSE GREATEST(po.amount-GREATEST(po.bonus_amount,0),0)
+                      END),0)::text
+                      FROM payment_orders po
+                      WHERE po.user_id=$1 AND po.order_type='balance'
+                        AND po.completed_at >= $4::timestamptz AND po.completed_at <= $5::timestamptz
+                        AND po.status IN ('COMPLETED','REFUND_REQUESTED','REFUNDING',
+                                         'REFUND_PENDING','REFUND_FAILED','PARTIALLY_REFUNDED'))
+                  ELSE NULL END AS recent_paid_recharge`
+		args = append(args, recent.MinAdminNet.String(), recent.Start, recent.End)
+	}
+	return query + ` FROM admin_adjustments a CROSS JOIN summary s`, args
+}
+
+func (r *checkinRepository) LoadStats(ctx context.Context, id int64, date string, recent *service.CheckinRecentRechargeQuery) (service.CheckinStats, error) {
+	query, args := checkinLoadStatsQuery(id, date, recent)
+	rows, e := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
 	if e != nil {
 		return service.CheckinStats{}, e
 	}
 	var stats service.CheckinStats
 	var today sql.NullInt64
-	if e = scanCheckinFirst(rows, checkinStatDestinations(&stats, &today)...); e != nil {
+	var recentAmount sql.NullString
+	dest := checkinStatDestinations(&stats, &today)
+	if recent != nil {
+		dest = append(dest, &recentAmount)
+	}
+	if e = scanCheckinFirst(rows, dest...); e != nil {
 		return service.CheckinStats{}, e
 	}
 	if today.Valid {
 		stats.TodayCents = &today.Int64
+	}
+	if recentAmount.Valid {
+		amount, err := decimal.NewFromString(recentAmount.String)
+		if err != nil || amount.IsNegative() {
+			return service.CheckinStats{}, fmt.Errorf("invalid recent paid recharge aggregate")
+		}
+		stats.RecentPaidRecharge = &amount
 	}
 	return stats, nil
 }

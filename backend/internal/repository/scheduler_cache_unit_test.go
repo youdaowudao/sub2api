@@ -1266,3 +1266,37 @@ func TestBuildSchedulerMetadataAccount_KeepsRPMFieldsForRPMGate(t *testing.T) {
 			"投影裁掉 rpm_strategy 会让粘性豁免账号退回三区判定")
 	})
 }
+
+func TestSchedulerCacheAlphaSearchModeSnapshotRefresh(t *testing.T) {
+	ctx := context.Background()
+	cache := newSchedulerCacheUnit(t)
+	a := service.Account{
+		ID: 42, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Extra: map[string]any{service.OpenAIAlphaSearchModeExtraKey: service.OpenAIAlphaSearchModeOnly},
+	}
+	bucket := service.SchedulerBucket{GroupID: 17, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}
+	token, err := cache.CaptureBucketWriteToken(ctx, bucket)
+	require.NoError(t, err)
+	_, err = cache.SetSnapshotAndReturnAccountIDs(ctx, bucket, token, []service.Account{a})
+	require.NoError(t, err)
+	check := func(wantSearch, wantChat bool) {
+		t.Helper()
+		accounts, ok, err := cache.GetSnapshot(ctx, bucket)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Len(t, accounts, 1)
+		require.Equal(t, wantSearch, accounts[0].SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityAlphaSearch))
+		require.Equal(t, wantChat, accounts[0].SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityChatCompletions))
+		full, err := cache.GetAccount(ctx, a.ID)
+		require.NoError(t, err)
+		require.Equal(t, wantSearch, full.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityAlphaSearch))
+		require.Equal(t, wantChat, full.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityChatCompletions))
+	}
+	check(true, false)
+	a.Extra[service.OpenAIAlphaSearchModeExtraKey] = service.OpenAIAlphaSearchModeDisabled
+	require.NoError(t, cache.SetAccount(ctx, &a))
+	check(false, true)
+	delete(a.Extra, service.OpenAIAlphaSearchModeExtraKey)
+	require.NoError(t, cache.SetAccount(ctx, &a))
+	check(true, true)
+}

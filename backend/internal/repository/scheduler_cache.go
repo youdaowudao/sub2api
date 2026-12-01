@@ -362,6 +362,20 @@ func (c *schedulerCache) GetSnapshotValues(ctx context.Context, bucket service.S
 	return accounts, true, nil
 }
 
+// GetConfiguredSnapshotValues reads the existing configured pool without
+// fetching last_used. Account maps remain shared and read-only.
+func (c *schedulerCache) GetConfiguredSnapshotValues(ctx context.Context, bucket service.SchedulerBucket) ([]service.Account, bool, error) {
+	entry, err := c.snapshotEntry(ctx, bucket)
+	if err != nil || entry == nil {
+		return nil, false, err
+	}
+	accounts := make([]service.Account, len(entry.accounts))
+	for i, master := range entry.accounts {
+		accounts[i] = *master
+	}
+	return accounts, true, nil
+}
+
 // snapshotEntry 返回 bucket 当前可用的条目；nil 表示快照未命中。
 func (c *schedulerCache) snapshotEntry(ctx context.Context, bucket service.SchedulerBucket) (*schedulerSnapshotEntry, error) {
 	bucketKey := bucket.String()
@@ -1556,6 +1570,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_ws_enabled",
 		"openai_ws_force_http",
 		"openai_responses_mode",
+		service.OpenAIAlphaSearchModeExtraKey,
 		"openai_responses_supported",
 		// 透传开关必须进投影：候选过滤(ListSchedulableAccounts)读的是本投影，
 		// 而 Account.IsModelSupported 靠 extra 上的这两个键短路 model_mapping 白名单。

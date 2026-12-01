@@ -459,7 +459,7 @@ func (s *OpenCodeGoUsageService) GetState(ctx context.Context, accountID int64) 
 	if s == nil || s.accountRepo == nil {
 		return nil, ErrOpenCodeGoUsageUnavailable
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +472,7 @@ func (s *OpenCodeGoUsageService) GetState(ctx context.Context, accountID int64) 
 // ResolveOpenCodeGoUsageAccounts overlays group-owned managed state onto the
 // supplied account objects. The repository resolves all matching siblings in one
 // bounded query, so account-list responses do not issue one query per row.
-func (s *OpenCodeGoUsageService) ResolveOpenCodeGoUsageAccounts(ctx context.Context, accounts []*Account) error {
+func (s *OpenCodeGoUsageService) ResolveOpenCodeGoUsageAccounts(ctx context.Context, accounts []*Account, requireAll ...bool) error {
 	if s == nil || s.accountRepo == nil || len(accounts) == 0 {
 		return nil
 	}
@@ -496,6 +496,12 @@ func (s *OpenCodeGoUsageService) ResolveOpenCodeGoUsageAccounts(ctx context.Cont
 	sources := make(map[string]*Account)
 	for index := range siblings {
 		candidate := &siblings[index]
+		if err := StandardAccountAccess(ctx, candidate); err != nil {
+			if len(requireAll) > 0 && requireAll[0] {
+				return err
+			}
+			continue
+		}
 		fingerprint, valid := openCodeGoUsageGroupFingerprint(candidate)
 		if !valid {
 			continue
@@ -515,6 +521,12 @@ func (s *OpenCodeGoUsageService) ResolveOpenCodeGoUsageAccounts(ctx context.Cont
 	}
 	for index := range siblings {
 		candidate := &siblings[index]
+		if err := StandardAccountAccess(ctx, candidate); err != nil {
+			if len(requireAll) > 0 && requireAll[0] {
+				return err
+			}
+			continue
+		}
 		fingerprint, valid := openCodeGoUsageGroupFingerprint(candidate)
 		source := resolvedSources[fingerprint]
 		if !valid || source == nil {
@@ -557,14 +569,14 @@ func (s *OpenCodeGoUsageService) SetAutoRefresh(ctx context.Context, accountID i
 	if s == nil || s.accountRepo == nil {
 		return nil, ErrOpenCodeGoUsageUnavailable
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, err
 	}
 	if !IsOpenCodeGoUsageAccount(account) {
 		return nil, ErrOpenCodeGoUsageAccountInvalid
 	}
-	if err := s.ResolveOpenCodeGoUsageAccounts(ctx, []*Account{account}); err != nil {
+	if err := s.ResolveOpenCodeGoUsageAccounts(ctx, []*Account{account}, true); err != nil {
 		return nil, err
 	}
 	writer, ok := s.accountRepo.(openCodeGoUsageRepository)
@@ -661,7 +673,7 @@ func (s *OpenCodeGoUsageService) refreshAccount(ctx context.Context, accountID i
 	}
 	intervalMinutes := settings.IntervalMinutes
 	debounce, maxWait := openCodeGoUsageDurations(settings)
-	anchor, err := s.accountRepo.GetByID(ctx, accountID)
+	anchor, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -669,6 +681,12 @@ func (s *OpenCodeGoUsageService) refreshAccount(ctx context.Context, accountID i
 	if !valid {
 		return nil, ErrOpenCodeGoUsageAccountInvalid
 	}
+	if !requireEnabled {
+		if err := authorizeStandardUsageGroup(ctx, s.accountRepo, anchor); err != nil {
+			return nil, err
+		}
+	}
+
 	value, err, _ := s.refreshGroup.Do(key, func() (any, error) {
 		select {
 		case s.refreshSlots <- struct{}{}:
@@ -676,7 +694,7 @@ func (s *OpenCodeGoUsageService) refreshAccount(ctx context.Context, accountID i
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		account, loadErr := s.accountRepo.GetByID(ctx, accountID)
+		account, loadErr := loadStandardAccount(ctx, s.accountRepo, accountID)
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -687,7 +705,7 @@ func (s *OpenCodeGoUsageService) refreshAccount(ctx context.Context, accountID i
 		if currentKey != key {
 			return nil, ErrOpenCodeGoUsageIdentityChanged
 		}
-		if err := s.ResolveOpenCodeGoUsageAccounts(ctx, []*Account{account}); err != nil {
+		if err := s.ResolveOpenCodeGoUsageAccounts(ctx, []*Account{account}, true); err != nil {
 			return nil, err
 		}
 		if !requireEnabled {

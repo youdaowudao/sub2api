@@ -41,19 +41,20 @@ var (
 // ImageTaskRecord is the private Redis representation of an asynchronous image
 // request. Ownership fields are intentionally omitted from the public view.
 type ImageTaskRecord struct {
-	ID              string                `json:"id"`
-	UserID          int64                 `json:"user_id"`
-	APIKeyID        int64                 `json:"api_key_id"`
-	Status          string                `json:"status"`
-	HTTPStatus      int                   `json:"http_status,omitempty"`
-	Result          json.RawMessage       `json:"result,omitempty"`
-	Error           json.RawMessage       `json:"error,omitempty"`
-	CreatedAt       int64                 `json:"created_at"`
-	CompletedAt     *int64                `json:"completed_at,omitempty"`
-	ExpiresAt       int64                 `json:"expires_at"`
-	StorageKind     string                `json:"storage_kind,omitempty"`
-	LocalResults    []LocalImageReference `json:"local_results,omitempty"`
-	ResultExpiresAt int64                 `json:"result_expires_at,omitempty"`
+	ID               string                `json:"id"`
+	UserID           int64                 `json:"user_id"`
+	APIKeyID         int64                 `json:"api_key_id"`
+	Status           string                `json:"status"`
+	HTTPStatus       int                   `json:"http_status,omitempty"`
+	Result           json.RawMessage       `json:"result,omitempty"`
+	Error            json.RawMessage       `json:"error,omitempty"`
+	CreatedAt        int64                 `json:"created_at"`
+	CompletedAt      *int64                `json:"completed_at,omitempty"`
+	ExpiresAt        int64                 `json:"expires_at"`
+	LocalDirectoryID string                `json:"local_directory_id,omitempty"`
+	StorageKind      string                `json:"storage_kind,omitempty"`
+	LocalResults     []LocalImageReference `json:"local_results,omitempty"`
+	ResultExpiresAt  int64                 `json:"result_expires_at,omitempty"`
 }
 
 // ImageTask is the API-safe task representation returned to callers.
@@ -92,6 +93,13 @@ type ImageStorageResolver func() (uploader *ImageResultUploader, enabled bool)
 // accepted work keeps its binding even if an administrator disables submissions.
 type ImageTaskBinding struct {
 	uploader *ImageResultUploader
+	release  func()
+}
+
+func (b ImageTaskBinding) Release() {
+	if b.release != nil {
+		b.release()
+	}
 }
 
 func (b ImageTaskBinding) IsLocal() bool {
@@ -101,6 +109,7 @@ func (b ImageTaskBinding) IsLocal() bool {
 type ImageTaskService struct {
 	resolveSubmission func() (ImageTaskBinding, error)
 	localStore        *LocalImageStore
+	lookupLocalStore  func(string) *LocalImageStore
 	store             ImageTaskStore
 	uploader          *ImageResultUploader
 	enabled           bool
@@ -181,6 +190,7 @@ func (s *ImageTaskService) ResolveForSubmit() (ImageTaskBinding, error) {
 		binding = ImageTaskBinding{uploader: uploader}
 	}
 	if binding.IsLocal() && !binding.uploader.localStore.available() {
+		binding.Release()
 		return ImageTaskBinding{}, ErrImageTaskUnavailable
 	}
 	return binding, nil
@@ -284,10 +294,10 @@ func (s *ImageTaskService) Fail(ctx context.Context, id string, statusCode int, 
 }
 
 func (s *ImageTaskService) finish(ctx context.Context, id, status string, statusCode int, result, taskErr json.RawMessage) error {
-	return s.finishRecord(ctx, id, status, statusCode, result, taskErr, time.Time{}, nil, false)
+	return s.finishRecord(ctx, id, status, statusCode, result, taskErr, time.Time{}, nil, "", false)
 }
 
-func (s *ImageTaskService) finishRecord(ctx context.Context, id, status string, statusCode int, result, taskErr json.RawMessage, at time.Time, refs []LocalImageReference, retry bool) error {
+func (s *ImageTaskService) finishRecord(ctx context.Context, id, status string, statusCode int, result, taskErr json.RawMessage, at time.Time, refs []LocalImageReference, directoryID string, retry bool) error {
 	if s == nil || s.store == nil {
 		return ErrImageTaskUnavailable
 	}
@@ -311,6 +321,7 @@ func (s *ImageTaskService) finishRecord(ctx context.Context, id, status string, 
 	task.ExpiresAt = now.Add(s.ttl).Unix()
 	if refs != nil {
 		task.LocalResults = refs
+		task.LocalDirectoryID = directoryID
 		task.ResultExpiresAt = now.Add(localImageRetention).Unix()
 	}
 	if retry && ctx.Err() != nil {
@@ -383,7 +394,7 @@ func (s *ImageTaskService) FailBound(ctx context.Context, id string, statusCode 
 	if !binding.IsLocal() {
 		return s.Fail(ctx, id, statusCode, taskErr)
 	}
-	return s.finishRecord(ctx, id, ImageTaskStatusFailed, statusCode, nil, taskErr, time.Now().UTC(), nil, true)
+	return s.finishRecord(ctx, id, ImageTaskStatusFailed, statusCode, nil, taskErr, time.Now().UTC(), nil, "", true)
 }
 
 func (s *ImageTaskService) completeLocal(ctx context.Context, id string, statusCode int, result json.RawMessage, binding ImageTaskBinding) error {
@@ -393,7 +404,7 @@ func (s *ImageTaskService) completeLocal(ctx context.Context, id string, statusC
 	if statusCode < 200 || statusCode >= 300 {
 		return fail("result_unknown", "The original response did not contain a confirmed image; do not resubmit.")
 	}
-	writer := &localImageWriter{store: binding.uploader.localStore, id: id}
+	writer := &localImageWriter{store: binding.uploader.localStore, id: id, baseURL: binding.uploader.localBaseURL}
 	defer writer.end()
 	uploader := *binding.uploader
 	uploader.storage = writer
@@ -419,7 +430,7 @@ func (s *ImageTaskService) completeLocal(ctx context.Context, id string, statusC
 	if err := writer.complete(at); err != nil {
 		return fail("image_result_unavailable", "Generated images could not be finalized in local storage.")
 	}
-	return s.finishRecord(ctx, id, ImageTaskStatusCompleted, statusCode, out, nil, at, writer.refs, true)
+	return s.finishRecord(ctx, id, ImageTaskStatusCompleted, statusCode, out, nil, at, writer.refs, binding.uploader.localDirectoryID, true)
 }
 
 // OpenLocalResult uses the original task record as the sole authorization and
@@ -457,7 +468,11 @@ func (s *ImageTaskService) OpenLocalResult(ctx context.Context, id, indexText, t
 	if time.Now().Unix() >= task.ResultExpiresAt {
 		return nil, ErrImageResultExpired
 	}
-	download, err := s.localStore.openResult(id, index, ref, task.ResultExpiresAt)
+	directory := s.localStore
+	if s.lookupLocalStore != nil {
+		directory = s.lookupLocalStore(task.LocalDirectoryID)
+	}
+	download, err := directory.openResult(id, index, ref, task.ResultExpiresAt)
 	if err != nil {
 		if time.Now().Unix() >= task.ResultExpiresAt {
 			return nil, ErrImageResultExpired

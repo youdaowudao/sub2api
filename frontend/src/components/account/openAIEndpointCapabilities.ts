@@ -1,4 +1,4 @@
-import type { OpenAIEndpointCapability } from '@/types'
+import type { Account, OpenAIEndpointCapability } from '@/types'
 
 // Internal compatibility marker: never displayed as an endpoint.
 export const MEDIA_MULTI_ENDPOINT = 'media_multi_endpoint'
@@ -61,4 +61,22 @@ export function applyVideoOpenAICapabilities(credentials: Record<string, unknown
   if (keepMarker || values.some(value => MEDIA_OPENAI_ENDPOINTS.includes(value))) selected.push(MEDIA_MULTI_ENDPOINT)
   if (selected.length) credentials.openai_capabilities = selected
   else delete credentials.openai_capabilities
+}
+
+
+// Standalone search scheduling is separate from the underlying endpoint list.
+export type OpenAIAlphaSearchMode = 'default' | 'disabled' | 'only'
+
+export function normalizeOpenAIAlphaSearchMode(value: unknown): OpenAIAlphaSearchMode {
+  return value === 'disabled' || value === 'only' ? value : 'default'
+}
+
+export function isOrdinaryOpenAIAlphaSearchAccount(account?: Account | null): boolean {
+  return account?.platform === 'openai' && account.type === 'apikey' &&
+    account.parent_account_id == null && !hasVideoRelayCredentials(account.credentials)
+}
+
+export function applyOpenAIAlphaSearchMode(extra: Record<string, unknown>, mode: OpenAIAlphaSearchMode) {
+  if (mode === 'default') delete extra.openai_alpha_search_mode
+  else extra.openai_alpha_search_mode = mode
 }

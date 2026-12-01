@@ -20,7 +20,7 @@ func TestAccountFullAccessAuditAndOtherPermissionsStayIndependent(t *testing.T) 
 	settings.SetScopedAdminKeyRepository(repo)
 	key, item, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{
 		Name: "fixture", Enabled: true, ConfirmAccountFullAccess: true,
-		Policy: adminaccess.Policy{AccountFullAccess: true, GlobalPermissions: []string{"users.read"}},
+		Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.full"}, AllGroups: true, IncludeUngrouped: true, AccountTypes: []string{"oauth", "setup-token", "apikey", "upstream", "bedrock", "service_account"}}}, GlobalPermissions: []string{"users.read"}},
 	}, 9)
 	require.NoError(t, err)
 	capture := &auditCaptureRepository{}
@@ -56,6 +56,7 @@ func TestAccountFullAccessAuditAndOtherPermissionsStayIndependent(t *testing.T) 
 	do := func(path string, status int) {
 		req := httptest.NewRequest("GET", path, nil)
 		req.Header.Set("x-api-key", key)
+		req.Header.Set("X-Admin-Account-Contract", "standard")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		require.Equal(t, status, w.Code)

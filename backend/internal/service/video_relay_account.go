@@ -397,11 +397,17 @@ func VideoRelaySchedulerProjection(raw any) any {
 		return raw
 	}
 	result := effectiveVideoRelaySpec(defaults, nil)
+	if limits, ok := defaults["reference_upstream_limits"]; ok {
+		result["reference_upstream_limits"] = limits
+	}
 	if overrides, ok := videoRelayObject(defaults["model_overrides"]); ok {
 		rows := make(map[string]any)
 		for name, value := range overrides {
 			if row, ok := videoRelayObject(value); ok {
 				spec := pickVideoRelaySettings(row, nil, videoRelayLocalSpecKeys)
+				if limits, ok := row["reference_upstream_limits"]; ok {
+					spec["reference_upstream_limits"] = limits
+				}
 				if len(spec) != 0 {
 					rows[name] = spec
 				}

@@ -15,7 +15,7 @@
       <AppHeader><template #actions><slot name="header-actions" /></template></AppHeader>
 
       <!-- Main Content -->
-      <main ref="contentRef" :class="redesigned ? 'px-[14px] pb-[110px] pt-4 lg:px-6 lg:pb-[120px] lg:pt-5' : 'p-4 md:p-6 lg:p-8'">
+      <main ref="contentRef" :class="canvasPage ? '' : redesigned ? 'px-[14px] pb-[110px] pt-4 lg:px-6 lg:pb-[120px] lg:pt-5' : 'p-4 md:p-6 lg:p-8'">
         <slot />
       </main>
     </div>
@@ -34,6 +34,7 @@ import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
 import { pluginLayoutKey } from '@/components/plugins/layoutContext'
 
+const { canvasPage = false } = defineProps<{ canvasPage?: boolean }>()
 const route = useRoute()
 const redesigned = computed(() => route.path === '/dashboard' || route.path === '/profile')
 const appStore = useAppStore()

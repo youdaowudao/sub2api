@@ -971,6 +971,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 							)
 							select {
 							case <-c.Request.Context().Done():
+								failoverClientGone(c)
 								return
 							case <-time.After(retryDelay):
 							}
@@ -1549,6 +1550,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 							)
 							select {
 							case <-c.Request.Context().Done():
+								failoverClientGone(c)
 								return
 							case <-time.After(retryDelay):
 							}

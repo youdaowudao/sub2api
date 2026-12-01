@@ -75,6 +75,44 @@ describe('video cost import in the original account settings', () => {
     expect(preview).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['__v_raw', '0'],
+    ['__v_isReactive', '0.15']
+  ])('shows the published quote for the actual model %s', async (model, price) => {
+    const { wrapper } = setup()
+    const result = fixture()
+    result.rows![0].segments![0].final_model = model
+    result.upstream_reference_video_prices = { [model]: { '480p': price } }
+    preview.mockResolvedValue(result)
+    await open(wrapper)
+    await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
+    await flushPromises()
+    expect(preview).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="video-relay-reference-price"]').text()).toContain(
+      `Public upstream reference video price: ${price} per reference video second (before conversion)`
+    )
+    expect(wrapper.get('[data-testid="video-relay-reference-price-note"]').text()).toContain('Current cost rules do not use it')
+  })
+
+  it.each([true, false])('preserves the original cost candidate when the quote map is empty: %s', async hasMap => {
+    const { wrapper, settings, original } = setup()
+    const result = fixture()
+    if (hasMap) result.upstream_reference_video_prices = {}
+    preview.mockResolvedValue(result)
+    await open(wrapper)
+    await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
+    await flushPromises()
+    if (hasMap) {
+      expect(wrapper.get('[data-testid="video-relay-reference-price"]').text()).toContain('No separate upstream price')
+    } else {
+      expect(wrapper.find('[data-testid="video-relay-reference-price"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="video-relay-reference-price-note"]').text()).toContain('This preview did not return reference video prices')
+    }
+    await wrapper.get('[data-testid="video-relay-cost-candidate"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-cost-apply"]').trigger('click')
+    expect(settings.value).toEqual({ ...original, model_overrides: { ...original.model_overrides, 'base-a': { cost_rules: [rule] } } })
+  })
+
   it('cancels an in-flight request and discards late responses when the base, proxy or draft changes', async () => {
     const { wrapper, settings, original, proxy } = setup()
     await open(wrapper)
@@ -87,7 +125,7 @@ describe('video cost import in the original account settings', () => {
     proxy.value = 10
     await flushPromises()
     expect(preview.mock.calls[0][1].aborted).toBe(true)
-    resolve(fixture())
+    resolve({ ...fixture(), upstream_reference_video_prices: { 'base-a': { '480p': '0.15' } } })
     await flushPromises()
     expect(wrapper.find('[data-testid="video-relay-cost-result"]').exists()).toBe(false)
     expect(wrapper.get('[role="alert"]').text()).toContain('configuration has changed')

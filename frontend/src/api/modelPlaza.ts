@@ -44,8 +44,44 @@ export interface PlazaTimePricing {
   periods: PlazaTimePricingPeriod[]
 }
 
+export interface VideoModelCombination {
+  resolution: string
+  seconds: { min: number; max: number; values?: never } | { values: number[]; min?: never; max?: never }
+  references: {
+    max_images?: number
+    max_audios?: number
+    max_videos?: number
+    max_total?: number
+    min_videos: number
+    allow_first_frame?: boolean
+    allow_last_frame?: boolean
+    allow_image_base64?: boolean
+    allow_audio_only?: boolean
+    require_image_or_video?: boolean
+    image_base64_max_bytes?: number
+    base64_total_max_bytes?: number
+    upstream_duration_limits?: {
+      video_min_seconds?: number
+      video_max_seconds?: number
+      video_total_max_seconds?: number
+      video_total_le_output?: boolean
+      audio_total_max_seconds?: number
+    }
+  }
+  reference_video_status?: 'not_open_for_group' | 'unsupported' | 'unknown'
+  price: { unit: 'per_output_second' | 'per_item'; amount: number }
+}
+
+export interface VideoModelSpec {
+  protocol: 'openai_video_relay'
+  operations: ('create' | 'status' | 'download' | 'list')[]
+  max_create_body_bytes: number
+  combinations: VideoModelCombination[]
+}
+
 export interface PlazaModel {
   name: string
+  video?: VideoModelSpec
   platform: string
   /** 实收口径的展示定价：档位可提供绝对单价或相对基础价倍率；均为标准时段价。 */
   pricing: UserSupportedModelPricing | null
@@ -82,6 +118,7 @@ export interface ModelPlazaGroup {
   video_rate_multiplier: number
   /** 分组是否启用长上下文阶梯计费；false 时实付列只展示最低档，官方阶梯仅供参考。 */
   long_context_pricing_enabled: boolean
+  video_catalog?: 'temporarily_unavailable'
   models: PlazaModel[]
 }
 

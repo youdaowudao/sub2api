@@ -503,22 +503,21 @@ func (r *accountRepository) GetByCRSAccountID(ctx context.Context, crsAccountID 
 	return &accounts[0], nil
 }
 
-func (r *accountRepository) ListCRSAccountIDs(ctx context.Context) (map[string]int64, error) {
-	// parent_account_id IS NULL 排除 spark 影子账号:影子不是 CRS 账号,绝不能进 CRS 同步映射
-	// (否则会被当普通账号更新而覆盖 type/credentials/proxy)(外审第7轮 P1)。
-	rows, err := r.sql.QueryContext(ctx, `
-		SELECT id, extra->>'crs_account_id'
+const crsPreviewAccountRows = `
 		FROM accounts
 		WHERE deleted_at IS NULL
 			AND parent_account_id IS NULL
 			AND extra->>'crs_account_id' IS NOT NULL
 			AND extra->>'crs_account_id' != ''
-	`)
+`
+
+func (r *accountRepository) ListCRSAccountIDs(ctx context.Context) (map[string]int64, error) {
+	// Spark shadows are not CRS accounts and cannot be matched for an update.
+	rows, err := r.sql.QueryContext(ctx, `SELECT id, extra->>'crs_account_id' `+crsPreviewAccountRows)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-
 	result := make(map[string]int64)
 	for rows.Next() {
 		var id int64
@@ -528,10 +527,43 @@ func (r *accountRepository) ListCRSAccountIDs(ctx context.Context) (map[string]i
 		}
 		result[crsID] = id
 	}
-	if err := rows.Err(); err != nil {
+	return result, rows.Err()
+}
+
+// ListCRSAccountAccessResources reads the same identity map with enough
+// information to check both the existing and proposed account identity.
+func (r *accountRepository) ListCRSAccountAccessResources(ctx context.Context) (map[string]service.CRSAccountAccessResource, error) {
+	var args []any
+	shadowScope := standardAccountScopeSQL(ctx, "shadow", &args)
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT id, extra->>'crs_account_id', type, platform,
+			ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=accounts.id),
+			EXISTS (
+				SELECT 1 FROM accounts shadow
+				WHERE shadow.parent_account_id=accounts.id AND shadow.deleted_at IS NULL
+					AND shadow.quota_dimension='spark' AND NOT (`+shadowScope+`)
+			)
+	`+crsPreviewAccountRows, args...)
+	if err != nil {
 		return nil, err
 	}
-	return result, nil
+	defer func() { _ = rows.Close() }()
+	result := make(map[string]service.CRSAccountAccessResource)
+	for rows.Next() {
+		var account service.CRSAccountAccessResource
+		var crsID string
+		if err := rows.Scan(&account.ID, &crsID, &account.Type, &account.Platform, pq.Array(&account.GroupIDs), &account.HasUnscopedShadow); err != nil {
+			return nil, err
+		}
+		if _, duplicated := result[crsID]; duplicated {
+			// The ordinary identity lookup rejects multiple rows. Keep a
+			// placeholder so preview cannot classify this identity as new.
+			result[crsID] = service.CRSAccountAccessResource{}
+			continue
+		}
+		result[crsID] = account
+	}
+	return result, rows.Err()
 }
 
 func (r *accountRepository) Update(ctx context.Context, account *service.Account) error {
@@ -1279,6 +1311,7 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 
 func (r *accountRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, accountIDs ...int64) ([]service.Account, *pagination.PaginationResult, error) {
 	q := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)
+	applyStandardAccountListScope(ctx, q, groupID)
 	if len(accountIDs) > 0 && accountIDs[0] > 0 {
 		q.Where(dbaccount.IDEQ(accountIDs[0]))
 	}
@@ -1311,7 +1344,9 @@ func (r *accountRepository) ListWithFilters(ctx context.Context, params paginati
 }
 
 func (r *accountRepository) ListAllWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, error) {
-	accounts, err := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode).All(ctx)
+	query := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)
+	applyStandardAccountListScope(ctx, query, groupID)
+	accounts, err := query.All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1520,11 +1555,15 @@ func (r *accountRepository) ListOAuthRefreshCandidatePage(ctx context.Context, o
 				AND temp_unschedulable_reason LIKE 'token refresh retry exhausted:%'
 			) IS NOT TRUE`
 	}
+	args := []any{pq.Array(options.Platforms), options.AfterID, options.Limit}
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		query += " AND " + standardAccountScopeSQL(ctx, "accounts", &args)
+	}
 	query += `
 		ORDER BY id ASC
 		LIMIT $3`
 
-	rows, err := r.sql.QueryContext(ctx, query, pq.Array(options.Platforms), options.AfterID, options.Limit)
+	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2171,15 +2210,23 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 	if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 		return r.scopedAdminBindGroups(ctx, accountID, groupIDs)
 	}
-	existingGroupIDs, err := r.loadAccountGroupIDs(ctx, accountID)
-	if err != nil {
-		return err
-	}
-	if state := service.VideoRelayComparisonFromContext(ctx); state != nil {
-		if _, known := state.PreviousBindings[accountID]; !known {
-			state.PreviousBindings[accountID] = existingGroupIDs
+	principal := adminaccess.StandardAccountPrincipal(ctx)
+	var binding service.StandardAccountBinding
+	var existingGroupIDs []int64
+	var err error
+	if principal == nil {
+		existingGroupIDs, err = r.loadAccountGroupIDs(ctx, accountID)
+		if err != nil {
+			return err
+		}
+	} else {
+		var ok bool
+		binding, ok = service.StandardAccountBindingFromContext(ctx)
+		if !ok || binding.Before.ID != accountID {
+			return service.ErrAccountNotFound
 		}
 	}
+
 	// 使用事务保证删除旧绑定与创建新绑定的原子性
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
@@ -2194,32 +2241,66 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 		// 已处于外部事务中（ErrTxStarted），复用当前 client
 		txClient = r.client
 	}
+
+	deleteQuery := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(accountID))
+	finalGroupIDs := groupIDs
+	if principal != nil {
+		// Reuse the original association read, now inside the existing transaction.
+		reader := *r
+		reader.client = txClient
+		existingGroupIDs, err = reader.loadAccountGroupIDs(ctx, accountID)
+		if err != nil {
+			return err
+		}
+		var allowed, retained []int64
+		for _, id := range existingGroupIDs {
+			if principal.Policy.AllowsGroup(adminaccess.AccountFullPermission, binding.Before, id) {
+				allowed = append(allowed, id)
+			} else {
+				retained = append(retained, id)
+			}
+		}
+		for _, id := range groupIDs {
+			if !service.AllowsStandardAccountGroupDestination(principal.Policy, binding.Before, binding.After, id) ||
+				(slices.Contains(existingGroupIDs, id) && !slices.Contains(allowed, id)) {
+				return service.ErrAccountNotFound
+			}
+		}
+		if len(allowed) == 0 {
+			deleteQuery.Where(dbaccountgroup.GroupIDEQ(0))
+		} else {
+			deleteQuery.Where(dbaccountgroup.GroupIDIn(allowed...))
+		}
+		finalGroupIDs = mergeGroupIDs(retained, groupIDs)
+	}
+	if state := service.VideoRelayComparisonFromContext(ctx); state != nil {
+		if _, known := state.PreviousBindings[accountID]; !known {
+			state.PreviousBindings[accountID] = existingGroupIDs
+		}
+	}
+
 	if err := lockLiveGroups(ctx, txClient, groupIDs); err != nil {
 		return err
 	}
 
-	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(accountID)).Exec(ctx); err != nil {
+	removed, err := deleteQuery.Exec(ctx)
+	if err != nil {
 		return err
 	}
 
-	if len(groupIDs) == 0 {
-		if tx != nil {
-			return tx.Commit()
+	if len(groupIDs) > 0 {
+		builders := make([]*dbent.AccountGroupCreate, 0, len(groupIDs))
+		for i, groupID := range groupIDs {
+			builders = append(builders, txClient.AccountGroup.Create().
+				SetAccountID(accountID).
+				SetGroupID(groupID).
+				SetPriority(i+1),
+			)
 		}
-		return nil
-	}
 
-	builders := make([]*dbent.AccountGroupCreate, 0, len(groupIDs))
-	for i, groupID := range groupIDs {
-		builders = append(builders, txClient.AccountGroup.Create().
-			SetAccountID(accountID).
-			SetGroupID(groupID).
-			SetPriority(i+1),
-		)
-	}
-
-	if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
-		return err
+		if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
+			return err
+		}
 	}
 
 	if tx != nil {
@@ -2227,7 +2308,21 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 			return err
 		}
 	}
-	payload := buildSchedulerGroupPayload(mergeGroupIDs(existingGroupIDs, groupIDs))
+	var payload any
+	if principal != nil && len(groupIDs) == 0 {
+		if removed == 0 {
+			return nil
+		}
+		// Publish after commit, as in the ordinary binding path. A later
+		// visible notification must observe this request's committed change
+		// even if the outbox consumer advances past a delayed notification.
+		payload = map[string]any{"group_ids": existingGroupIDs, "refresh_ungrouped": true}
+	} else {
+		if len(finalGroupIDs) == 0 {
+			return nil
+		}
+		payload = buildSchedulerGroupPayload(mergeGroupIDs(existingGroupIDs, finalGroupIDs))
+	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountGroupsChanged, &accountID, nil, payload); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue bind groups failed: account=%d err=%v", accountID, err)
 	}
@@ -2429,7 +2524,7 @@ func (r *accountRepository) ListSchedulableByPlatforms(ctx context.Context, plat
 
 func (r *accountRepository) ListSchedulableUngroupedByPlatform(ctx context.Context, platform string) ([]service.Account, error) {
 	now := time.Now()
-	accounts, err := r.client.Account.Query().
+	q := r.client.Account.Query().
 		Where(
 			dbaccount.PlatformEQ(platform),
 			dbaccount.StatusEQ(service.StatusActive),
@@ -2440,8 +2535,9 @@ func (r *accountRepository) ListSchedulableUngroupedByPlatform(ctx context.Conte
 			dbaccount.Or(dbaccount.OverloadUntilIsNil(), dbaccount.OverloadUntilLTE(now)),
 			dbaccount.Or(dbaccount.RateLimitResetAtIsNil(), dbaccount.RateLimitResetAtLTE(now)),
 		).
-		Order(dbent.Asc(dbaccount.FieldPriority)).
-		All(ctx)
+		Order(dbent.Asc(dbaccount.FieldPriority))
+	applyStandardAccountListScope(ctx, q, service.AccountListGroupUngrouped)
+	accounts, err := q.All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -3743,6 +3839,15 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 		}
 	}
 
+	if opts.schedulable {
+		if policy, ok := standardAccountReadPolicy(ctx, groupID); ok {
+			scope := scopedAdminAccountPredicates(policy, adminaccess.AccountFullPermission)
+			if len(scope) == 0 {
+				return nil, nil
+			}
+			preds = append(preds, dbaccount.Or(scope...))
+		}
+	}
 	if len(preds) > 0 {
 		q = q.Where(dbaccountgroup.HasAccountWith(preds...))
 	}
@@ -4491,15 +4596,39 @@ func (r *accountRepository) ListShadowsByParent(ctx context.Context, parentID in
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.ListShadowsByParent(ctx, parentID)
 	}
-	rows, err := r.client.Account.Query().
-		Where(dbaccount.ParentAccountIDEQ(parentID), dbaccount.QuotaDimensionEQ(dbaccount.QuotaDimensionSpark)).
-		All(ctx)
+	q := r.client.Account.Query().Where(dbaccount.ParentAccountIDEQ(parentID), dbaccount.QuotaDimensionEQ(dbaccount.QuotaDimensionSpark))
+	scoped := adminaccess.StandardAccountPrincipal(ctx) != nil
+	if scoped {
+		q.Where(func(selector *entsql.Selector) {
+			selector.AppendSelectExprAs(entsql.Expr("(SELECT COALESCE(json_agg(ag.group_id),'[]')::text FROM account_groups ag WHERE ag.account_id="+selector.C(dbaccount.FieldID)+")"), "scope_groups")
+		})
+	}
+	rows, err := q.All(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]*service.Account, 0, len(rows))
 	for _, m := range rows {
-		out = append(out, accountEntityToService(m))
+		account := accountEntityToService(m)
+		if scoped {
+			value, err := m.Value("scope_groups")
+			if err != nil {
+				return nil, err
+			}
+			var raw []byte
+			switch v := value.(type) {
+			case string:
+				raw = []byte(v)
+			case []byte:
+				raw = v
+			default:
+				return nil, service.ErrAccountNotFound
+			}
+			if err := json.Unmarshal(raw, &account.GroupIDs); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, account)
 	}
 	return out, nil
 }

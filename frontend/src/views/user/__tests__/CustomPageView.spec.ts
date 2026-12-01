@@ -1,30 +1,45 @@
+// @vitest-environment-options {"url":"https://www.usegoodai.com/"}
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { useRoute } from 'vue-router'
+import { apiClient } from '@/api/client'
+import { AxiosHeaders, type InternalAxiosRequestConfig } from 'axios'
 import CustomPageView from '../CustomPageView.vue'
 
-const { appStore, guideRoute } = vi.hoisted(() => ({
+const { appStore, guideRoute, auth, adminSettings } = vi.hoisted(() => ({
   guideRoute: { params: { id: 'docs' } },
   appStore: {
     publicSettingsLoaded: true,
-    cachedPublicSettings: { custom_menu_items: [{ id: 'docs', url: 'https://example.com/docs' }] },
+    cachedPublicSettings: { quick_import_image_group_id: 47, custom_menu_items: [{ id: 'docs', url: 'https://example.com/docs' }] },
   },
+  auth: { isAdmin: false, isAuthenticated: true, logoutVersion: 0, user: { id: 7 }, token: 'test-token' },
+  adminSettings: { customMenuItems: [] as Array<{ id: string; url: string; visibility: string }> },
 }))
 
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
-vi.mock('vue-router', () => ({ useRoute: () => guideRoute }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
+vi.mock('vue-router', async () => {
+  const { reactive } = await import('vue')
+  const route = reactive(guideRoute)
+  return { useRoute: () => route }
+})
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key: string) => key === 'canvas.error.creationUncertain' ? 'Key creation is pending.' : key,
+    locale: { value: 'en' },
+  }),
+}))
+vi.mock('@/i18n', () => ({ getLocale: () => 'en' }))
 vi.mock('@/stores', () => ({ useAppStore: () => appStore }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: false, user: { id: 7 }, token: 'test-token' }) }))
-vi.mock('@/stores/adminSettings', () => ({ useAdminSettingsStore: () => ({ customMenuItems: [] }) }))
-vi.mock('@/api/client', () => ({ buildApiUrl: (path: string) => `/api/v1${path}` }))
-
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+vi.mock('@/stores/adminSettings', () => ({ useAdminSettingsStore: () => adminSettings }))
 let notifyResize: () => void
 const wrappers: ReturnType<typeof mount>[] = []
 
 function mountPage() {
   const wrapper = mount(CustomPageView, {
-    global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } },
+    attachTo: document.body,
+    global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true, RouterLink: true } },
   })
   wrappers.push(wrapper)
   return wrapper
@@ -69,6 +84,9 @@ describe('custom page open button', () => {
   beforeEach(() => {
     guideRoute.params.id = 'docs'
     appStore.cachedPublicSettings.custom_menu_items = [{ id: 'docs', url: 'https://example.com/docs' }]
+    auth.isAdmin = false
+    adminSettings.customMenuItems = []
+    localStorage.setItem('auth_token', 'sample.' + btoa(JSON.stringify({ user_id: 7, sid: 'synthetic-session' })) + '.sample')
     vi.stubGlobal('ResizeObserver', class {
       constructor(callback: () => void) { notifyResize = callback }
       observe() {}
@@ -79,6 +97,118 @@ describe('custom page open button', () => {
   afterEach(() => {
     wrappers.splice(0).forEach(wrapper => wrapper.unmount())
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    localStorage.removeItem('auth_token')
+  })
+
+  it.each(['canvas-demo-one', 'canvas-demo-two'])('uses the configured canvas URL without login parameters for %s', async (id) => {
+    guideRoute.params.id = id
+    appStore.cachedPublicSettings.custom_menu_items = [
+      { id, url: 'https://canvas.usegoodai.com/', visibility: 'user' } as typeof appStore.cachedPublicSettings.custom_menu_items[number],
+    ]
+    const wrapper = mountPage()
+    await nextTick()
+    expect(wrapper.get('iframe').attributes('title')).toBe('canvas.title')
+    expect(wrapper.find('.custom-open-fab').exists()).toBe(false)
+    const source = wrapper.get('iframe').attributes('src')
+    expect(source).toBe('https://canvas.usegoodai.com/')
+  })
+
+  it('never embeds an invalid canvas menu URL', () => {
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], {
+      url: 'https://canvas.usegoodai.com/?query=example', visibility: 'user',
+    })
+    const wrapper = mountPage()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toBe('canvas.error.menuInvalid')
+  })
+
+  it.each(['https://canvas.usegoodai.com/', 'https://canvas.usegoodai.com/?other=1'])(
+    'blocks old admin-only canvas cache entries (%s)', (url) => {
+      auth.isAdmin = true
+      appStore.cachedPublicSettings.custom_menu_items = []
+      adminSettings.customMenuItems = [{ id: 'docs', url, visibility: 'user' }]
+      const wrapper = mountPage()
+      expect(wrapper.find('iframe').exists()).toBe(false)
+      expect(wrapper.get('[role="alert"]').text()).toBe('canvas.error.menuInvalid')
+    },
+  )
+
+  it('ends the successful iframe handshake until the user explicitly creates a new one', async () => {
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const frame = wrapper.get<HTMLIFrameElement>('iframe')
+    const target = frame.element.contentWindow!
+    const send = vi.spyOn(target, 'postMessage')
+    const readyId = crypto.randomUUID()
+    const deliver = (type: string, data: object = {}) => window.dispatchEvent(new MessageEvent('message', {
+      source: target, origin: 'https://canvas.usegoodai.com',
+      data: { type: 'usegoodai:canvas:' + type, version: 2, readyId, ...data },
+    }))
+    deliver('ready')
+    await flushPromises()
+    const inspect = send.mock.lastCall?.[0]
+    expect(inspect.type).toBe('usegoodai:canvas:inspect')
+    deliver('inspected', { requestId: inspect.requestId, status: 'configured' })
+    await nextTick()
+    expect(wrapper.get('[role="status"]').text()).toBe('canvas.existing')
+    const count = send.mock.calls.length
+    await frame.trigger('load')
+    deliver('ready')
+    expect(send).toHaveBeenCalledTimes(count)
+    const retry = wrapper.findAll('button').find((item) => item.text() === 'canvas.reconnect')
+    expect(retry).toBeDefined()
+    await retry?.trigger('click')
+    await nextTick()
+    expect(wrapper.get<HTMLIFrameElement>('iframe').element).not.toBe(frame.element)
+    expect(wrapper.get('[role="status"]').text()).toBe('canvas.waiting')
+  })
+
+  it('does not repeat a pending creation when navigating to another canvas menu after a retry', async () => {
+    const url = 'https://canvas.usegoodai.com/'
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url, visibility: 'user' })
+    appStore.cachedPublicSettings.custom_menu_items.push({ id: 'other-canvas', url, visibility: 'user' } as typeof appStore.cachedPublicSettings.custom_menu_items[number])
+    const wrapper = mountPage()
+    await nextTick()
+    const retry = wrapper.findAll('button').find((button) => button.text() === 'canvas.reconnect')
+    expect(retry).toBeDefined()
+    await retry?.trigger('click')
+    await nextTick()
+    const operationName = 'usegoodai:canvas:create:7:47'
+    localStorage.setItem(operationName, JSON.stringify({ id: crypto.randomUUID(), start: Date.now() }))
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true, value: { request: (_name: string, _options: LockOptions, run: LockGrantedCallback) => run(null) },
+    })
+    const original = apiClient.defaults.adapter
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config, headers: new AxiosHeaders(), status: 200, statusText: 'OK',
+      data: { code: 0, data: { items: [], total: 0, page: 1, page_size: 100, pages: 1 } },
+    }))
+    apiClient.defaults.adapter = adapter
+    try {
+      useRoute().params.id = 'other-canvas'
+      await nextTick()
+      const target = wrapper.get<HTMLIFrameElement>('iframe').element.contentWindow!
+      const send = vi.spyOn(target, 'postMessage')
+      const readyId = crypto.randomUUID()
+      const deliver = (type: string, data: object = {}) => window.dispatchEvent(new MessageEvent('message', {
+        source: target, origin: 'https://canvas.usegoodai.com',
+        data: { type: 'usegoodai:canvas:' + type, version: 2, readyId, ...data },
+      }))
+      deliver('ready')
+      await flushPromises()
+      const inspect = send.mock.lastCall?.[0]
+      expect(inspect.type).toBe('usegoodai:canvas:inspect')
+      deliver('inspected', { requestId: inspect.requestId, status: 'empty' })
+      await flushPromises()
+      expect(adapter.mock.calls.map(([config]) => [config.method, config.url])).toEqual([['get', '/keys']])
+      expect(wrapper.get('[role="status"]').text()).toBe('Key creation is pending.')
+    } finally {
+      apiClient.defaults.adapter = original
+      localStorage.removeItem(operationName)
+      Reflect.deleteProperty(navigator, 'locks')
+    }
   })
 
   it.each([undefined, false, true])('honors the per-menu hide button setting %s while keeping the iframe', (hidden) => {

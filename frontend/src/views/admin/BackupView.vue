@@ -76,6 +76,38 @@
             </label>
           </div>
         </div>
+        <fieldset v-if="imageStorageSelection" class="mb-4 min-w-0 space-y-2">
+          <legend class="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
+            {{ t('admin.backup.imageStorage.method') }}
+          </legend>
+          <div class="flex flex-wrap gap-4">
+            <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input v-model="imageStorageSelection.mode" data-testid="image-storage-local" name="image-storage-mode" type="radio" value="local" />
+              <span>{{ t('admin.backup.imageStorage.local') }}</span>
+            </label>
+            <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input v-model="imageStorageSelection.mode" data-testid="image-storage-s3" name="image-storage-mode" type="radio" value="s3" />
+              <span>S3</span>
+            </label>
+          </div>
+          <template v-if="imageStorageSelection.mode === 'local'">
+            <p class="break-words text-sm text-gray-600 dark:text-gray-300">{{ t('admin.backup.imageStorage.localInfo') }}</p>
+            <div class="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
+              <label class="block min-w-0 text-sm text-gray-700 dark:text-gray-300">
+                {{ t('admin.backup.imageStorage.localDir') }}
+                <input v-model="imageStorageSelection.local_dir" data-testid="local-image-directory" class="input mt-1 w-full min-w-0" spellcheck="false" />
+              </label>
+              <label class="block min-w-0 text-sm text-gray-700 dark:text-gray-300">
+                {{ t('admin.backup.imageStorage.localAddress') }}
+                <input v-model="imageStorageSelection.local_base_url" data-testid="local-image-address" class="input mt-1 w-full min-w-0" type="url" aria-describedby="local-image-address-hint" spellcheck="false" />
+                <span id="local-image-address-hint" class="mt-1 block break-words text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.backup.imageStorage.localAddressHint') }}
+                </span>
+              </label>
+            </div>
+          </template>
+        </fieldset>
+        <p class="mb-2 text-sm text-gray-600 dark:text-gray-300">{{ t('admin.backup.imageStorage.s3Usage') }}</p>
         <div class="mb-4 space-y-2 break-words text-sm text-gray-600 dark:text-gray-300">
           <p data-testid="video-storage-description">{{ t('admin.backup.imageStorage.videoDescription') }}</p>
           <p>{{ t('admin.backup.imageStorage.videoRequirements') }}</p>
@@ -132,11 +164,14 @@
         </div>
 
         <div class="mt-4 flex flex-wrap gap-2">
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="testingImageStorage" @click="testImageStorage">
-            {{ testingImageStorage ? t('common.loading') : t('admin.backup.s3.testConnection') }}
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="testingImageStorage || !imageStorageLoaded" @click="testImageStorage">
+            {{ testingImageStorage ? t('common.loading') : t('admin.backup.imageStorage.testS3') }}
           </button>
-          <button type="button" class="btn btn-primary btn-sm" data-testid="media-storage-save" :disabled="savingImageStorage" @click="saveImageStorageConfig">
+          <button type="button" class="btn btn-primary btn-sm" data-testid="media-storage-save" :disabled="savingImageStorage || !imageStorageLoaded" @click="saveImageStorageConfig">
             {{ savingImageStorage ? t('common.loading') : t('common.save') }}
+          </button>
+          <button v-if="imageStorageLoadFailed" type="button" class="btn btn-secondary btn-sm" @click="loadImageStorageConfig">
+            {{ t('admin.backup.imageStorage.reload') }}
           </button>
         </div>
       </div>
@@ -438,6 +473,8 @@ import type {
   BackupRecord,
   BackupDownloadPart,
   ImageStorageConfig,
+  ImageStorageConfigUpdate,
+  ImageStorageSelection,
 } from '@/api/admin/backup'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
@@ -489,6 +526,12 @@ const imageStorageForm = ref<ImageStorageConfig>({
   secret_access_key: '',
   force_path_style: false,
 })
+const imageStorageSelection = ref<ImageStorageSelection | null>(null)
+const imageStorageLoaded = ref(false)
+const imageStorageLoadFailed = ref(false)
+let savedImageStorageForm: ImageStorageConfig | undefined
+let savedImageStorageSelection: ImageStorageSelection | null = null
+let initialLocalDownloadAddress = ''
 const imageStorageSecretConfigured = ref(false)
 const savingImageStorage = ref(false)
 const testingImageStorage = ref(false)
@@ -702,9 +745,31 @@ async function saveS3Config() {
   }
 }
 
+function suggestedImageDownloadOrigin(): string {
+  for (const value of [appStore.apiBaseUrl, window.location.origin]) {
+    const candidate = value?.trim()
+    if (!candidate || !/^https:\/\/[^/?#]+\/?$/i.test(candidate)) continue
+    try {
+      const url = new URL(candidate)
+      const hostname = url.hostname.replace(/\.$/, '')
+      const validHost = hostname.startsWith('[') || (
+        hostname.length <= 253 && hostname.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+      )
+      if (validHost && url.protocol === 'https:' && url.port !== '0' && !url.username && !url.password && url.pathname === '/') {
+        return url.origin
+      }
+    } catch {
+      // An invalid suggestion leaves the editable address empty.
+    }
+  }
+  return ''
+}
+
 async function loadImageStorageConfig() {
+  imageStorageLoaded.value = false
+  imageStorageLoadFailed.value = false
   try {
-    const { config, secret_configured } = await adminAPI.backup.getImageStorageConfig()
+    const { config, secret_configured, image_storage } = await adminAPI.backup.getImageStorageConfig()
     imageStorageForm.value = {
       ...config,
       video_storage_enabled: config.video_storage_enabled === true,
@@ -712,23 +777,50 @@ async function loadImageStorageConfig() {
       region: config.region || 'auto',
       secret_access_key: '',
     }
+    savedImageStorageForm = { ...imageStorageForm.value }
+    savedImageStorageSelection = image_storage ? { ...image_storage } : null
+    imageStorageSelection.value = image_storage
+      ? { ...image_storage, local_base_url: image_storage.local_base_url || suggestedImageDownloadOrigin() }
+      : null
+    initialLocalDownloadAddress = imageStorageSelection.value?.local_base_url || ''
     imageStorageSecretConfigured.value = secret_configured
+    imageStorageLoaded.value = true
   } catch (error) {
+    imageStorageLoadFailed.value = true
     appStore.showError((error as { message?: string })?.message || t('errors.networkError'))
   }
 }
 
 async function saveImageStorageConfig() {
+  if (!imageStorageLoaded.value || savingImageStorage.value) return
   savingImageStorage.value = true
   try {
-    await backupStepUp.run(() => adminAPI.backup.updateImageStorageConfig(imageStorageForm.value))
+    const form = imageStorageForm.value
+    const selection = imageStorageSelection.value
+    const previous = savedImageStorageSelection
+    let input: ImageStorageConfigUpdate = form
+    if (selection && previous) {
+      const changes = Object.fromEntries(Object.entries(form).filter(([key, value]) =>
+        value !== savedImageStorageForm?.[key as keyof ImageStorageConfig]
+      ))
+      const localFieldsEdited = selection.mode === 'local' && (
+        selection.local_dir !== previous.local_dir || selection.local_base_url !== initialLocalDownloadAddress
+      )
+      const acceptingSuggestedAddress = selection.mode === 'local' && !previous.local_base_url && (
+        changes.enabled === true || Object.keys(changes).length === 0
+      )
+      if (selection.mode !== previous.mode || localFieldsEdited || acceptingSuggestedAddress) {
+        input = {
+          ...changes,
+          image_storage_patch: selection.mode === 'local' ? { ...selection } : { mode: 's3' },
+        }
+      }
+    }
+    await backupStepUp.run(() => adminAPI.backup.updateImageStorageConfig(input))
     appStore.showSuccess(t('admin.backup.imageStorage.saved'))
     await loadImageStorageConfig()
   } catch (error) {
-    if (isStepUpCancelled(error)) {
-      savingImageStorage.value = false
-      return
-    }
+    if (isStepUpCancelled(error)) return
     appStore.showError((error as { message?: string })?.message || t('errors.networkError'))
   } finally {
     savingImageStorage.value = false

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/shopspring/decimal"
 )
 
@@ -116,7 +117,7 @@ func (group VideoRelayQuoteGroup) lookup() *channelLookup {
 	return &channelLookup{cache: cache, channel: cache.channelByGroupID[group.ID], platform: group.Platform}
 }
 func (account VideoRelayQuoteAccount) account() *Account {
-	return &Account{ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type, Credentials: account.Credentials, Extra: account.Extra}
+	return &Account{ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type, GroupIDs: account.GroupIDs, Credentials: account.Credentials, Extra: account.Extra}
 }
 
 type videoRelaySecondsRange struct{ min, max int }
@@ -698,7 +699,11 @@ func (s *adminServiceImpl) FinishVideoRelayComparison(ctx context.Context, state
 			needAccounts = append(needAccounts, id)
 		}
 	}
-	for _, a := range state.Targets {
+	for id, a := range state.Targets {
+		if adminaccess.StandardAccountPrincipal(ctx) != nil {
+			a.GroupIDs = StandardAccountResponse(ctx, a.account()).GroupIDs
+			state.Targets[id] = a
+		}
 		for _, id := range a.GroupIDs {
 			if _, ok := state.Groups[id]; !ok && !state.GroupReadAttempted[id] {
 				needGroups = append(needGroups, id)
@@ -717,6 +722,9 @@ func (s *adminServiceImpl) FinishVideoRelayComparison(ctx context.Context, state
 					state.Groups[g.ID] = g
 				}
 				for _, a := range accounts {
+					if adminaccess.StandardAccountPrincipal(ctx) != nil {
+						a.GroupIDs = StandardAccountResponse(ctx, a.account()).GroupIDs
+					}
 					state.Targets[a.ID] = a
 				}
 			}

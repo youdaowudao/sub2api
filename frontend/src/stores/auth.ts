@@ -79,6 +79,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   const user = ref<User | null>(null)
   let balanceSeq = 0
+  const logoutVersion = ref(0)
+  const isLoggingOut = ref(false)
   const token = ref<string | null>(null)
   const refreshTokenValue = ref<string | null>(null)
   const tokenExpiresAt = ref<number | null>(null) // 过期时间戳（毫秒）
@@ -415,6 +417,8 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
+    isLoggingOut.value = true
+    const version = ++logoutVersion.value
     try {
       // Call API logout (revokes refresh token on server)
       await authAPI.logout()
@@ -424,6 +428,7 @@ export const useAuthStore = defineStore('auth', () => {
     } finally {
       // Always clear local state (tokens, user data, refresh timers)
       clearAuth()
+      if (logoutVersion.value === version) isLoggingOut.value = false
     }
   }
 
@@ -506,6 +511,8 @@ export const useAuthStore = defineStore('auth', () => {
     token,
     runMode: readonly(runMode),
     pendingAuthSession: readonly(pendingAuthSession),
+    logoutVersion: readonly(logoutVersion),
+    isLoggingOut: readonly(isLoggingOut),
 
     // Computed
     isAuthenticated,

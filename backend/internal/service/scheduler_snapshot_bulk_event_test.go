@@ -27,6 +27,15 @@ func (r *bulkEventAccountRepo) GetByIDs(context.Context, []int64) ([]*Account, e
 	return append([]*Account(nil), r.accounts...), nil
 }
 
+func (r *bulkEventAccountRepo) GetByID(_ context.Context, id int64) (*Account, error) {
+	for _, account := range r.accounts {
+		if account.ID == id {
+			return account, nil
+		}
+	}
+	return nil, ErrAccountNotFound
+}
+
 type bulkEventSnapshotCache struct {
 	*batchSnapshotCache
 
@@ -223,4 +232,34 @@ func TestSchedulerBulkAccountEventUnknownPlatformFallsBackToAllPlatforms(t *test
 	require.NoError(t, err)
 	platforms := schedulerSnapshotPlatforms()
 	require.ElementsMatch(t, schedulerBucketsForTest([]int64{41, 42}, platforms[:]...), cache.capturedBuckets())
+}
+
+func TestLastAccountGroupRemovalRebuildsPreviousAndUngroupedBuckets(t *testing.T) {
+	cache := newBulkEventSnapshotCache()
+	account := &Account{ID: 8, Platform: PlatformOpenAI}
+	repo := newBulkEventAccountRepo(account)
+	repo.results[batchAccountQueryKey{groupID: 51, platform: PlatformOpenAI}] = []batchAccountQueryResult{{accounts: []Account{}}}
+	repo.results[batchAccountQueryKey{platform: PlatformOpenAI}] = []batchAccountQueryResult{{accounts: []Account{*account}}}
+	svc := newBulkEventTestService(cache, repo)
+	event := SchedulerOutboxEvent{
+		EventType: SchedulerOutboxEventAccountGroupsChanged, AccountID: &account.ID,
+		Payload: map[string]any{"group_ids": []any{int64(51)}, "refresh_ungrouped": true},
+	}
+
+	err := svc.handleOutboxEvent(context.Background(), event, make(map[batchSeenKey]struct{}))
+
+	require.NoError(t, err)
+	require.ElementsMatch(t, schedulerBucketsForTest([]int64{0, 51}, PlatformOpenAI), cache.capturedBuckets())
+	writes, _ := cache.accountWrites()
+	require.Equal(t, []int64{account.ID}, writes)
+	for _, bucket := range schedulerBucketsForTest([]int64{0, 51}, PlatformOpenAI) {
+		_, _, _, snapshots := cache.bucketState(bucket)
+		require.Len(t, snapshots, 1, bucket.String())
+		if bucket.GroupID == 0 {
+			require.Len(t, snapshots[0].accounts, 1, bucket.String())
+			require.Equal(t, account.ID, snapshots[0].accounts[0].ID, bucket.String())
+		} else {
+			require.Empty(t, snapshots[0].accounts, bucket.String())
+		}
+	}
 }

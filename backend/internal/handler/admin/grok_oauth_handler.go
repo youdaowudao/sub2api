@@ -214,7 +214,7 @@ func (h *GrokOAuthHandler) RefreshAccountToken(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, dto.AccountFromService(updatedAccount))
+	response.Success(c, dto.AccountFromService(service.StandardAccountResponse(c.Request.Context(), updatedAccount)))
 }
 
 type GrokOAuthReconcileRequest struct {
@@ -277,6 +277,9 @@ func (h *GrokOAuthHandler) CreateAccountFromOAuth(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
+	if !standardAccountCreateAllowed(c, service.PlatformGrok, service.AccountTypeOAuth, req.GroupIDs) {
+		return
+	}
 	tokenInfo, err := h.grokOAuthService.ExchangeCode(c.Request.Context(), &service.GrokExchangeCodeInput{
 		SessionID:   req.SessionID,
 		Code:        req.Code,
@@ -313,7 +316,7 @@ func (h *GrokOAuthHandler) CreateAccountFromOAuth(c *gin.Context) {
 		return
 	}
 	h.scheduleGrokImportProbe(account)
-	response.Success(c, dto.AccountFromService(account))
+	response.Success(c, dto.AccountFromService(service.StandardAccountResponse(c.Request.Context(), account)))
 }
 
 type GrokSSOToOAuthRequest struct {
@@ -360,6 +363,9 @@ func (h *GrokOAuthHandler) CreateAccountsFromSSO(c *gin.Context) {
 	var req GrokSSOToOAuthRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if !standardAccountCreateAllowed(c, service.PlatformGrok, service.AccountTypeOAuth, req.GroupIDs) {
 		return
 	}
 	tokens := normalizeSSOImportTokens(req.SSOTokens, req.SSOToken)
@@ -455,7 +461,7 @@ func (h *GrokOAuthHandler) createAccountFromSSOToken(ctx context.Context, req Gr
 			Index:   index,
 			Name:    name,
 			Email:   tokenInfo.Email,
-			Account: dto.AccountFromService(account),
+			Account: dto.AccountFromService(service.StandardAccountResponse(ctx, account)),
 		},
 	}
 }

@@ -34,6 +34,7 @@ const canPreview = computed(() => !busy.value && !!props.baseUrl.trim() && props
 const applicableRows = computed(() => (result.value?.rows ?? []).filter(
   row => Array.isArray(row.cost_rules) && props.selectedModels.includes(row.model)
 ))
+const hasPriceSegments = computed(() => result.value?.rows?.some(row => row.segments?.length) ?? false)
 const chosenRows = computed(() => applicableRows.value.filter(row => selectedCandidates.value.includes(row.model)))
 const canApply = computed(() => !!result.value && resultVersion.value === version.value && chosenRows.value.length > 0)
 const own = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key)
@@ -139,6 +140,13 @@ function specText(row: VideoPricingPreviewRow) {
   const spec = row.spec
   return `${spec.resolutions.join(', ')} · ${spec.allowed_seconds?.length ? spec.allowed_seconds.join(', ') : spec.min_seconds + '–' + spec.max_seconds}s · ${t('admin.videoRelay.default_seconds')}: ${spec.default_seconds}s`
 }
+function referencePriceText(quotes: NonNullable<VideoPricingPreviewResult['upstream_reference_video_prices']>, model: string, resolution: string) {
+  const byResolution = Object.getOwnPropertyDescriptor(quotes, model)?.value
+  const price = byResolution && Object.getOwnPropertyDescriptor(byResolution, resolution)?.value
+  return price === undefined
+    ? t('admin.videoRelay.costImport.referencePriceUnknown')
+    : t('admin.videoRelay.costImport.referencePrice', { price })
+}
 </script>
 
 <template>
@@ -172,6 +180,9 @@ function specText(row: VideoPricingPreviewRow) {
       <p v-if="result.reason" class="break-words text-amber-700 dark:text-amber-400">{{ reasonText(result.reason) }}</p>
       <p class="break-all text-xs">{{ t('admin.videoRelay.costImport.fetchedAt') }}: {{ result.fetched_at }}</p>
       <p v-if="result.upstream_group" class="break-all text-xs">{{ t('admin.videoRelay.costImport.group') }}: {{ result.upstream_group }} · {{ t('admin.videoRelay.multiplier') }}: {{ result.group_ratio }} · {{ t('admin.videoRelay.costImport.factor') }}: {{ result.conversion_factor }}</p>
+      <p v-if="hasPriceSegments" class="break-words text-xs text-gray-500" data-testid="video-relay-reference-price-note">
+        {{ t(result.upstream_reference_video_prices ? 'admin.videoRelay.costImport.referencePriceNote' : 'admin.videoRelay.costImport.referencePriceUnavailable') }}
+      </p>
       <div class="max-h-96 min-w-0 space-y-2 overflow-y-auto">
         <article v-for="row in result.rows ?? []" :key="row.model" class="min-w-0 space-y-1 rounded border border-gray-200 p-2 dark:border-dark-600" data-testid="video-relay-cost-row">
           <label class="flex min-w-0 items-start gap-2 font-medium">
@@ -191,6 +202,7 @@ function specText(row: VideoPricingPreviewRow) {
               <p>{{ segment.final_model }} · {{ segment.resolution }} · {{ segment.min_seconds }}–{{ segment.max_seconds }}s</p>
               <p v-if="segment.old_rule">{{ t('admin.videoRelay.costImport.oldCosts') }}: {{ ruleText(segment.old_rule) }}</p>
               <p v-if="segment.price !== undefined">{{ segment.upstream_price }} × {{ result.group_ratio }} × {{ result.conversion_factor }} = {{ segment.price }} · {{ segment.unit ? t('admin.videoRelay.'+segment.unit) : '' }}</p>
+              <p v-if="result.upstream_reference_video_prices" data-testid="video-relay-reference-price">{{ referencePriceText(result.upstream_reference_video_prices, segment.final_model, segment.resolution) }}</p>
               <p v-if="segment.reason" class="text-amber-700 dark:text-amber-400">{{ reasonText(segment.reason) }}</p>
             </div>
           </details>

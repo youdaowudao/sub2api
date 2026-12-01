@@ -101,8 +101,9 @@ type channelCache struct {
 	groupPlatform           map[int64]string                                    // groupID → platform
 
 	// 冷路径（CRUD 操作）
-	byID     map[int64]*Channel
-	loadedAt time.Time
+	byID       map[int64]*Channel
+	loadedAt   time.Time
+	loadFailed bool
 }
 
 // ChannelMappingResult 渠道映射查找结果
@@ -282,6 +283,7 @@ func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 // 通过回退 loadedAt 使剩余 TTL = channelErrorTTL。
 func (s *ChannelService) storeErrorCache() {
 	errorCache := newEmptyChannelCache()
+	errorCache.loadFailed = true
 	errorCache.loadedAt = time.Now().Add(-(channelCacheTTL - channelErrorTTL))
 	s.cache.Store(errorCache)
 }
@@ -553,15 +555,19 @@ func (s *ChannelService) lookupGroupChannel(ctx context.Context, groupID int64) 
 	if err != nil {
 		return nil, err
 	}
+	return cache.lookupGroupChannel(ctx, groupID), nil
+}
+
+func (cache *channelCache) lookupGroupChannel(ctx context.Context, groupID int64) *channelLookup {
 	ch, ok := cache.channelByGroupID[groupID]
 	if !ok || !ch.IsActive() {
-		return nil, nil
+		return nil
 	}
 	return &channelLookup{
 		cache:    cache,
 		channel:  ch,
 		platform: channelLookupPlatform(ctx, cache.groupPlatform[groupID]),
-	}, nil
+	}
 }
 
 // GetChannelModelPricing 获取指定分组+模型的渠道定价（热路径 O(1)）。

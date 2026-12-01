@@ -2,6 +2,9 @@ package routes
 
 import (
 	"net/http"
+	"net/url"
+	"path"
+	"regexp"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -32,12 +35,7 @@ func RegisterGatewayRoutes(
 	if bodyMemoryBudget == nil {
 		bodyMemoryBudget = pkghttputil.NewBodyMemoryBudget(cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	}
-	relayMax := int64(64 << 20)
-	for _, limit := range []int64{cfg.Gateway.MaxBodySize, cfg.Server.MaxRequestBodySize} {
-		if limit > 0 && limit < relayMax {
-			relayMax = limit
-		}
-	}
+	relayMax := service.VideoRelayCreateBodyLimit(cfg)
 	relayBodyLimit := middleware.RequestBodyLimit(relayMax)
 	relayBeforePreread := func(c *gin.Context) {
 		key, _ := middleware.GetAPIKeyFromContext(c)
@@ -275,8 +273,6 @@ func RegisterGatewayRoutes(
 		// /models endpoint with a client_version query and expect the ChatGPT
 		// Codex manifest format; other clients keep the OpenAI-style list.
 		gateway.GET("/models", modelsHandler)
-		// Single-model discovery never selects the Codex client_version manifest.
-		gateway.GET("/models/:model", h.Gateway.Models)
 		gateway.GET("/usage", h.Gateway.Usage)
 		gateway.POST("/live", h.OpenAIGateway.Live)
 		gateway.GET("/live/:call_id", h.OpenAIGateway.LiveSideband)
@@ -442,8 +438,9 @@ func RegisterGatewayRoutes(
 	}
 	// 根路径别名共用中间件链：白名单准入在 apiKeyAuth 之后、compositeTarget
 	// 之前，避免逐条路由手工维护链导致漏挂。
-	rootRoute := func(method, path string, limit gin.HandlerFunc, handler gin.HandlerFunc) {
-		r.Handle(method, path, limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), relayBeforePreread, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
+	rootRoute := func(method, path string, limit gin.HandlerFunc, handler gin.HandlerFunc, beforeGateway ...gin.HandlerFunc) {
+		chain := append(beforeGateway, limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), relayBeforePreread, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
+		r.Handle(method, path, chain...)
 	}
 	for _, prefix := range []string{"/api/v3", "/v3", "/v1", ""} {
 		rootRoute(http.MethodPost, prefix+"/contents/generations/tasks", bodyLimit, h.OpenAIGateway.SeedanceTasks)
@@ -457,7 +454,10 @@ func RegisterGatewayRoutes(
 		h.OpenAIGateway.ResponsesWebSocket(c)
 	})
 	rootRoute(http.MethodGet, "/models", bodyLimit, modelsHandler)
-	rootRoute(http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models)
+	// Single-model lookups use the ordinary catalog. Paths that Gin used to
+	// reject or redirect are handled before any gateway middleware runs.
+	rootRoute(http.MethodGet, "/v1/models/*model", groupBodyLimit, h.Gateway.Models, normalizeModelRetrievePath)
+	rootRoute(http.MethodGet, "/models/*model", bodyLimit, h.Gateway.Models, normalizeModelRetrievePath)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)
 	codexDirect := r.Group("/backend-api/codex")
 	codexDirect.Use(groupBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
@@ -601,6 +601,55 @@ func RegisterGatewayRoutes(
 		antigravityV1Beta.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
 	}
 
+}
+
+var modelRedirectSafePrefix = regexp.MustCompile("[^a-zA-Z0-9/-]+")
+var modelRedirectRepeatedSlash = regexp.MustCompile("/{2,}")
+
+// Gin routes on the decoded path by default. Limit the catch-all to one
+// encoded model segment and share that decoded ID with the existing whitelist.
+func normalizeModelRetrievePath(c *gin.Context) {
+	template := c.FullPath()
+	escaped := c.Request.URL.EscapedPath()
+	modelParam := strings.TrimPrefix(c.Param("model"), "/")
+	modelStart := strings.LastIndexByte(escaped, '/') + 1
+	prefix, _ := url.PathUnescape(escaped[:modelStart])
+	singleEncodedSegment := prefix == strings.TrimSuffix(template, "*model")
+	plainModel, trailing := strings.CutSuffix(modelParam, "/")
+	if modelParam == "" || (trailing && !singleEncodedSegment && !strings.Contains(plainModel, "/")) {
+		// Match Gin's trailing-slash redirect, including its proxy prefix.
+		target := c.Request.URL
+		if prefix := path.Clean(c.GetHeader("X-Forwarded-Prefix")); prefix != "." {
+			prefix = modelRedirectSafePrefix.ReplaceAllString(prefix, "")
+			prefix = modelRedirectRepeatedSlash.ReplaceAllString(prefix, "/")
+			target.Path = prefix + "/" + target.Path
+		}
+		target.Path = strings.TrimSuffix(target.Path, "/")
+		middleware.MarkRouterRedirect(c)
+		c.Redirect(http.StatusMovedPermanently, target.String())
+		c.Abort()
+		return
+	}
+
+	var id string
+	if singleEncodedSegment {
+		id, _ = url.PathUnescape(escaped[modelStart:])
+	} else if !strings.Contains(modelParam, "/") {
+		// Gin has already decoded a separately escaped fixed prefix.
+		id = modelParam
+	}
+	if id != "" {
+		for i := range c.Params {
+			if c.Params[i].Key == "model" {
+				c.Params[i].Value = id
+				break
+			}
+		}
+		c.Next()
+		return
+	}
+	c.Abort()
+	c.String(http.StatusNotFound, "404 page not found")
 }
 
 func dispatchCodexModelsGateway(c *gin.Context, openAIHandler, generatedHandler gin.HandlerFunc) {

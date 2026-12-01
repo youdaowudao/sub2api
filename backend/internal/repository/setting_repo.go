@@ -82,6 +82,24 @@ func (r *settingRepository) Set(ctx context.Context, key, value string) error {
 		Exec(ctx)
 }
 
+// CompareAndSetImageStorageConfig prevents a stale or late save from
+// replacing an already confirmed revision.
+func (r *settingRepository) CompareAndSetImageStorageConfig(ctx context.Context, previous *time.Time, revision time.Time, value string) (bool, error) {
+	const key = "image_storage_config"
+	query := `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING`
+	args := []any{key, value, revision}
+	if previous != nil {
+		query = `UPDATE settings SET value = $2, updated_at = $3 WHERE key = $1 AND updated_at = $4`
+		args = append(args, *previous)
+	}
+	result, err := r.client.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
 // CompareAndSetRegistrationIPBlacklist preserves changes committed since the
 // caller read the list. A nil previous value means the key did not exist.
 func (r *settingRepository) CompareAndSetRegistrationIPBlacklist(ctx context.Context, previous *string, value string) (bool, error) {

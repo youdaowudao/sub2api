@@ -497,7 +497,7 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		account, loadErr := s.accountRepo.GetByID(ctx, accountID)
+		account, loadErr := loadStandardAccount(ctx, s.accountRepo, accountID)
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -605,7 +605,7 @@ func (s *UpstreamBillingProbeService) SetAccountEnabled(ctx context.Context, acc
 	if s == nil || s.accountRepo == nil {
 		return ErrUpstreamBillingProbeUnavailable
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return err
 	}

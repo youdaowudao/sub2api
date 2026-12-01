@@ -3,7 +3,8 @@
  * Handles CRUD operations for user API keys
  */
 
-import { apiClient } from './client'
+import { AxiosHeaders } from 'axios'
+import { apiClient, type SessionRequestOptions } from './client'
 import type { ApiKey, CreateApiKeyRequest, UpdateApiKeyRequest, PaginatedResponse } from '@/types'
 
 /**
@@ -24,13 +25,11 @@ export async function list(
     sort_by?: string
     sort_order?: 'asc' | 'desc'
   },
-  options?: {
-    signal?: AbortSignal
-  }
+  options?: SessionRequestOptions
 ): Promise<PaginatedResponse<ApiKey>> {
   const { data } = await apiClient.get<PaginatedResponse<ApiKey>>('/keys', {
     params: { page, page_size: pageSize, ...filters },
-    signal: options?.signal
+    ...options
   })
   return data
 }
@@ -40,8 +39,8 @@ export async function list(
  * @param id - API key ID
  * @returns API key details
  */
-export async function getById(id: number): Promise<ApiKey> {
-  const { data } = await apiClient.get<ApiKey>(`/keys/${id}`)
+export async function getById(id: number, options?: SessionRequestOptions): Promise<ApiKey> {
+  const { data } = await apiClient.get<ApiKey>(`/keys/${id}`, options)
   return data
 }
 
@@ -98,6 +97,14 @@ export async function create(
 
   const { data } = await apiClient.post<ApiKey>('/keys', payload)
   return data
+}
+
+export async function createWithIdempotency(
+  name: string, groupId: number, operation: string, options: SessionRequestOptions,
+): Promise<{ key: ApiKey; replayed: boolean }> {
+  const config = { ...options, headers: { 'Idempotency-Key': operation } }
+  const { data, headers } = await apiClient.post<ApiKey>('/keys', { name, group_id: groupId }, config)
+  return { key: data, replayed: AxiosHeaders.from(headers as AxiosHeaders).get('X-Idempotency-Replayed') === 'true' }
 }
 
 /**
@@ -158,6 +165,7 @@ export async function toggleStatus(id: number, status: 'active' | 'inactive'): P
 }
 
 export const keysAPI = {
+  createWithIdempotency,
   list,
   getById,
   create,

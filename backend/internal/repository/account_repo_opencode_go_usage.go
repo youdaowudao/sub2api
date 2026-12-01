@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -305,7 +307,7 @@ func lockOpenCodeGoUsageGroup(
 	if account.ProxyID != nil {
 		proxyID = *account.ProxyID
 	}
-	rows, err := client.QueryContext(ctx, `
+	query := `
 		SELECT
 			id,
 			id = $2
@@ -317,11 +319,18 @@ func lockOpenCodeGoUsageGroup(
 			COALESCE((extra -> 'opencode_go_usage_snapshot')::text, 'null')
 		FROM accounts
 		WHERE deleted_at IS NULL
-			AND `+opencodeGoUsageEligibleSQL+`
+			AND ` + opencodeGoUsageEligibleSQL + `
 			AND credentials ->> 'api_key' = $1
 		ORDER BY id
 		FOR NO KEY UPDATE
-	`, apiKey, account.ID, account.Platform, account.Type, string(credentials), proxyID)
+	`
+	args := []any{apiKey, account.ID, account.Platform, account.Type, string(credentials), proxyID}
+	scoped := adminaccess.StandardAccountPrincipal(ctx) != nil
+	if scoped {
+		scope := standardAccountScopeSQL(ctx, "accounts", &args)
+		query = strings.Replace(query, "FROM accounts", ", ("+scope+") AS scope_allowed FROM accounts", 1)
+	}
+	rows, err := client.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -329,8 +338,16 @@ func lockOpenCodeGoUsageGroup(
 	members := make([]lockedOpenCodeGoUsageMember, 0, 1)
 	for rows.Next() {
 		var member lockedOpenCodeGoUsageMember
-		if err := rows.Scan(&member.id, &member.anchorMatches, &member.autoJSON, &member.snapshotJSON); err != nil {
+		dest := []any{&member.id, &member.anchorMatches, &member.autoJSON, &member.snapshotJSON}
+		var allowed bool
+		if scoped {
+			dest = append(dest, &allowed)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
+		}
+		if scoped && !allowed {
+			return nil, service.ErrAccountNotFound
 		}
 		members = append(members, member)
 	}

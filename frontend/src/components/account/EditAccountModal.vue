@@ -2268,6 +2268,14 @@
         >
           {{ t('admin.accounts.openai.responsesModeTextDisabledHint') }}
         </div>
+        <div v-if="openAIAlphaSearchModeApplicable">
+          <label class="input-label">{{ t('admin.accounts.openai.alphaSearchMode') }}</label>
+          <Select v-model="openAIAlphaSearchMode" :options="openAIAlphaSearchModeOptions" data-testid="openai-alpha-search-mode-select" />
+          <p class="input-hint">{{ t('admin.accounts.openai.alphaSearchModeHint') }}</p>
+          <p v-if="openAIAlphaSearchMode === 'only'" class="input-hint">
+            {{ t('admin.accounts.openai.alphaSearchModeOnlyHint') }}
+          </p>
+        </div>
         <div>
           <label class="input-label mb-2 block">{{ t('admin.accounts.openai.endpointCapabilities') }}</label>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -3490,6 +3498,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIVideoSettingsField from '@/components/account/OpenAIVideoSettingsField.vue'
 import { MEDIA_MULTI_ENDPOINT, MEDIA_OPENAI_ENDPOINTS, ORDINARY_OPENAI_ENDPOINTS, applyOrdinaryOpenAICapabilities, applyVideoOpenAICapabilities, hasVideoRelayCredentials, hasExplicitMediaCapabilities, readNonVideoCapabilities, readOpenAIEndpointCapabilitySet } from '@/components/account/openAIEndpointCapabilities'
+import { applyOpenAIAlphaSearchMode, isOrdinaryOpenAIAlphaSearchAccount, normalizeOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
 import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, videoRelayMappingRows, videoRelaySettingsPayload, type OpenAIVideoSettings } from '@/components/account/openAIVideoSettings'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
@@ -4303,6 +4312,7 @@ const openAILongContextBillingEnabled = ref(false)
 const editPlanType = ref<string>('')
 const openAICompactMode = ref<OpenAICompactMode>('auto')
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
+const openAIAlphaSearchMode = ref<OpenAIAlphaSearchMode>('default')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
 const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
@@ -4318,6 +4328,9 @@ const videoQuoteGroups = computed<VideoRelayQuoteGroup[]>(() => {
 const videoQuoteGroupsComplete = computed(() => props.groupsReady !== false && form.group_ids.every(id => videoQuoteGroups.value.some(group => group.id === id)))
 const openAIVideoDedicated = computed(() => hasVideoRelayCredentials(props.account?.credentials))
 const openAIVideoOnly = computed(() => openAIVideoEnabled.value || openAIVideoDedicated.value)
+const openAIAlphaSearchModeApplicable = computed(() =>
+  isOrdinaryOpenAIAlphaSearchAccount(props.account) && !openAIVideoEnabled.value
+)
 const explicitMediaCapabilities = computed(() => !isSparkShadow.value && hasExplicitMediaCapabilities(props.account?.credentials))
 const rawMediaMarker = computed(() => readOpenAIEndpointCapabilitySet(props.account?.credentials?.openai_capabilities).has(MEDIA_MULTI_ENDPOINT))
 const rawSpeechCapability = computed(() => readOpenAIEndpointCapabilitySet(props.account?.credentials?.openai_capabilities).has('audio_speech'))
@@ -4459,6 +4472,11 @@ const openAICompactModeOptions = computed(() => [
 const planTypeOptions = computed(() =>
   buildPlanTypeOptions(editPlanType.value, t('admin.accounts.openai.planTypeClear'))
 )
+const openAIAlphaSearchModeOptions = computed(() => [
+  { value: 'default', label: t('admin.accounts.openai.alphaSearchModeDefault') },
+  { value: 'disabled', label: t('admin.accounts.openai.alphaSearchModeDisabled') },
+  { value: 'only', label: t('admin.accounts.openai.alphaSearchModeOnly') }
+])
 const openAIResponsesModeOptions = computed(() => [
   { value: 'auto', label: t('admin.accounts.openai.responsesModeAuto') },
   { value: 'force_responses', label: t('admin.accounts.openai.responsesModeForceResponses') },
@@ -4854,6 +4872,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   editPlanType.value = ''
   openAICompactMode.value = 'auto'
   openAIResponsesMode.value = 'auto'
+  openAIAlphaSearchMode.value = 'default'
   openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
   openAIVideoEnabled.value = false
   openAIVideoSettings.value = defaultOpenAIVideoSettings()
@@ -4881,6 +4900,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     openAICompactMode.value = (extra?.openai_compact_mode as OpenAICompactMode) || 'auto'
     if (newAccount.type === 'apikey') {
       openAIResponsesMode.value = normalizeOpenAIResponsesMode(extra?.openai_responses_mode)
+      openAIAlphaSearchMode.value = normalizeOpenAIAlphaSearchMode(extra?.openai_alpha_search_mode)
       const capabilityConfig = readOpenAIEndpointCapabilitySet(newAccount.credentials?.openai_capabilities)
       openAIVideoEnabled.value = hasVideoRelayCredentials(newAccount.credentials) && capabilityConfig.has('videos')
       openAIVideoSettings.value = readOpenAIVideoSettings(newAccount.credentials?.openai_videos)
@@ -6466,6 +6486,9 @@ const handleSubmit = async () => {
           } else {
             newExtra.openai_responses_mode = openAIResponsesMode.value
           }
+        }
+        if (isOrdinaryOpenAIAlphaSearchAccount(props.account)) {
+          applyOpenAIAlphaSearchMode(newExtra, openAIAlphaSearchModeApplicable.value ? openAIAlphaSearchMode.value : 'default')
         }
         if (openAIImagesUrlToB64JsonEnabled.value) {
           newExtra.images_url_to_b64_json = true

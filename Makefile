@@ -1,6 +1,8 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/components/modelPlaza/__tests__/PlazaModelPricingTable.spec.ts \
+	src/components/modelPlaza/__tests__/PlazaGroupSection.spec.ts \
 	src/components/admin/usage/__tests__/RunningRequestsPanel.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsConcurrencyCard.running.spec.ts \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.spec.ts \
@@ -56,6 +58,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/auth/__tests__/RegisterView.spec.ts \
 	src/views/auth/__tests__/EmailVerifyView.spec.ts \
 	src/views/user/__tests__/CustomPageView.spec.ts \
+	src/features/canvas/__tests__/connection.spec.ts \
 	src/views/user/__tests__/UserOrdersView.guide.spec.ts \
 	src/components/common/__tests__/DataTable.spec.ts \
 	src/components/common/__tests__/AdminColumnLayout.spec.ts \

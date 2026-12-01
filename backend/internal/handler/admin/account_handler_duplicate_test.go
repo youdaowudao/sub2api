@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -292,4 +293,70 @@ func TestDuplicateAccountHandlerDoesNotReexecuteWhileOriginalIsProcessing(t *tes
 	case <-time.After(time.Second):
 		t.Fatal("original duplicate request did not finish")
 	}
+}
+
+type standardDuplicateReplayService struct {
+	duplicateAccountAdminServiceStub
+	resources map[int64]adminaccess.Account
+	reads     [][]int64
+}
+
+func (s *standardDuplicateReplayService) StandardAccountReplayResources(ctx context.Context, ids []int64) (map[int64]adminaccess.Account, error) {
+	s.reads = append(s.reads, append([]int64(nil), ids...))
+	p := adminaccess.FromContext(ctx)
+	for _, id := range ids {
+		if !p.Policy.AllowsAccount("accounts.full", s.resources[id]) {
+			return nil, service.ErrAccountNotFound
+		}
+	}
+	return s.resources, nil
+}
+
+func TestStandardDuplicateReplayChecksCurrentGroupBindings(t *testing.T) {
+	const copiedID int64 = 9007199254740993
+	previous := service.DefaultIdempotencyCoordinator()
+	service.SetDefaultIdempotencyCoordinator(service.NewIdempotencyCoordinator(newMemoryIdempotencyRepoStub(), service.DefaultIdempotencyConfig()))
+	t.Cleanup(func() { service.SetDefaultIdempotencyCoordinator(previous) })
+	svc := &standardDuplicateReplayService{
+		duplicateAccountAdminServiceStub: duplicateAccountAdminServiceStub{account: &service.Account{
+			ID: copiedID, Name: "copied", Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI, GroupIDs: []int64{7, 8},
+		}},
+		resources: map[int64]adminaccess.Account{
+			42:       {ID: 42, Type: service.AccountTypeAPIKey, GroupIDs: []int64{7}},
+			copiedID: {ID: copiedID, Type: service.AccountTypeAPIKey, GroupIDs: []int64{7, 8}},
+		},
+	}
+	h := &AccountHandler{adminService: svc}
+	r := gin.New()
+	r.POST("/accounts/:id/duplicate", func(c *gin.Context) {
+		ctx := adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{KeyID: "fixture", Policy: adminaccess.Policy{
+			// Exercise the ordinary route on both sides of the regression check.
+			AccountFullAccess: true, Rules: []adminaccess.Rule{{
+				Permissions: []string{"accounts.full"}, AccountTypes: []string{service.AccountTypeAPIKey}, GroupIDs: []int64{7, 8},
+			}}}})
+		c.Request = c.Request.WithContext(adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx)))
+	}, h.Duplicate)
+	request := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/accounts/42/duplicate", nil)
+		req.Header.Set("Idempotency-Key", "standard-copy-fixture")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	w := request()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Empty(t, svc.reads)
+
+	svc.resources[copiedID] = adminaccess.Account{ID: copiedID, Type: service.AccountTypeAPIKey, GroupIDs: []int64{7, 9}}
+	w = request()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, "true", w.Header().Get("X-Idempotency-Replayed"))
+	require.Contains(t, w.Body.String(), `"id":9007199254740993`, "the stored response must preserve the exact account ID")
+	require.Contains(t, w.Body.String(), `"group_ids":[7]`)
+	require.Equal(t, [][]int64{{42, copiedID}}, svc.reads)
+
+	svc.resources[42] = adminaccess.Account{ID: 42, Type: service.AccountTypeAPIKey, GroupIDs: []int64{9}}
+	w = request()
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	require.Equal(t, 1, svc.calls)
 }

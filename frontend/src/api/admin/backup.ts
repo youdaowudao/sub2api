@@ -114,9 +114,20 @@ export interface ImageStorageConfig {
   force_path_style: boolean
 }
 
+export interface ImageStorageSelection {
+  mode: 'local' | 's3'
+  local_dir: string
+  local_base_url: string
+}
+
+export type ImageStorageConfigUpdate = Partial<ImageStorageConfig> & {
+  image_storage_patch?: { mode: 's3' } | ImageStorageSelection
+}
+
 export interface ImageStorageConfigResponse {
   config: ImageStorageConfig
   secret_configured: boolean
+  image_storage?: ImageStorageSelection
 }
 
 export async function getImageStorageConfig(): Promise<ImageStorageConfigResponse> {
@@ -125,7 +136,7 @@ export async function getImageStorageConfig(): Promise<ImageStorageConfigRespons
 }
 
 export async function updateImageStorageConfig(
-  config: ImageStorageConfig,
+  config: ImageStorageConfigUpdate,
 ): Promise<ImageStorageConfig> {
   const { data } = await apiClient.put<ImageStorageConfig>('/admin/backups/image-storage', config)
   return data

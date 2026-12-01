@@ -4,14 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
-func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group) {
+func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, key *service.APIKey) {
 	if c.Request.Context().Err() != nil {
 		return
 	}
@@ -19,12 +22,10 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 		writeOpenAIModelsError(c, http.StatusInternalServerError, "api_error", "OpenAI model discovery is not configured")
 		return
 	}
-	etag := c.GetHeader("If-None-Match")
-	if c.Param("model") != "" {
-		etag = "" // A collection ETag cannot validate a single-model representation.
-	}
+	// The final response, with locally resolved specs and effective prices,
+	// is the only representation that can be compared with client ETags.
 	response, account, err := h.openAIGatewayService.FetchPinnedOpenAIModelsList(
-		c.Request.Context(), group, h.maxAccountSwitches, etag,
+		c.Request.Context(), key.Group, h.maxAccountSwitches, "",
 	)
 	if c.Request.Context().Err() != nil {
 		return
@@ -38,7 +39,107 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 		return
 	}
 	observeOpsSelectedAccount(c, account)
+	h.writeVideoAwareOpenAIModels(c, key, response, true)
+}
+
+type openAIModelCatalog struct {
+	Object       string            `json:"object"`
+	Data         []json.RawMessage `json:"data"`
+	VideoCatalog string            `json:"video_catalog,omitempty"`
+}
+
+func (h *GatewayHandler) writeVideoAwareOpenAIModels(c *gin.Context, key *service.APIKey, response *service.OpenAIModelsResponse, pinned bool) {
+	videos, err := h.openAIGatewayService.VideoCatalogForKey(c.Request.Context(), key)
+	if c.Request.Context().Err() != nil {
+		return
+	}
+	status := ""
+	if err != nil {
+		if modelID := c.Param("model"); modelID != "" && service.HasExactVideoCatalogPrice(key.Group, modelID) {
+			c.Header("Cache-Control", "no-store")
+			writeOpenAIModelsError(c, http.StatusServiceUnavailable, "api_error", "视频规格暂时无法读取，请稍后重试。")
+			return
+		}
+		status = service.VideoCatalogTemporarilyUnavailable
+	}
+	body, changed, mergeErr := mergeOpenAIModelVideos(response.Body, videos, status)
+	if mergeErr != nil {
+		writeOpenAIModelsError(c, http.StatusInternalServerError, "api_error", "Failed to encode model catalogue")
+		return
+	}
+	response.Body = body
+	if status != "" {
+		c.Header("Cache-Control", "no-store")
+		response.ETag = ""
+	} else if pinned && c.Param("model") == "" {
+		if changed {
+			response.ETag = service.CodexModelsManifestETag(body)
+		}
+		response.NotModified = service.CodexModelsManifestETagMatches(c.GetHeader("If-None-Match"), response.ETag)
+	}
 	writeOpenAIModelsResponse(c, response)
+}
+
+func mergeOpenAIModelVideos(body []byte, videos map[string]*service.VideoModelSpec, status string) ([]byte, bool, error) {
+	var catalog openAIModelCatalog
+	if err := json.Unmarshal(body, &catalog); err != nil {
+		return nil, false, err
+	}
+	catalog.VideoCatalog = status
+	changed := status != ""
+	seen := make(map[string]struct{}, len(videos))
+	for i, raw := range catalog.Data {
+		var item struct {
+			ID    string          `json:"id"`
+			Video json.RawMessage `json:"video"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, false, err
+		}
+		video := videos[item.ID]
+		if video == nil && len(item.Video) == 0 {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, false, err
+		}
+		if video == nil {
+			delete(fields, "video")
+		} else {
+			value, err := json.Marshal(video)
+			if err != nil {
+				return nil, false, err
+			}
+			fields["video"] = value
+			seen[item.ID] = struct{}{}
+		}
+		entry, err := json.Marshal(fields)
+		if err != nil {
+			return nil, false, err
+		}
+		catalog.Data[i] = entry
+		changed = true
+	}
+	for _, id := range slices.Sorted(maps.Keys(videos)) {
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		entry, err := json.Marshal(struct {
+			openai.Model
+			Video *service.VideoModelSpec `json:"video"`
+		}{Model: openAIModelEntry(id), Video: videos[id]})
+		if err != nil {
+			return nil, false, err
+		}
+		catalog.Data = append(catalog.Data, entry)
+		changed = true
+	}
+	if !changed {
+		return body, false, nil
+	}
+	body, err := json.Marshal(catalog)
+	return body, true, err
 }
 
 func writeOpenAIModelsError(c *gin.Context, status int, errorType, message string) {

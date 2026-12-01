@@ -122,7 +122,7 @@
             <div v-for="field in group.fields" :key="field.key" class="grid grid-cols-1 items-center gap-2 border-t border-gray-100 pt-4 first:border-t-0 dark:border-dark-700 sm:grid-cols-[1fr_200px]" :class="fieldDisabled(field.key)?'opacity-50':''">
               <label :for="'checkin-field-'+field.key"><span class="text-sm font-medium">{{t('admin.checkin.fields.'+field.key+'.label')}}</span><p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{t('admin.checkin.fields.'+field.key+'.help')}}</p></label>
               <input v-if="field.kind==='bool'" :id="'checkin-field-'+field.key" :data-testid="'checkin-field-'+field.key" type="checkbox" class="h-5 w-5 accent-primary-600" :checked="Boolean(config[field.key])" :disabled="saving||fieldDisabled(field.key)" @change="setField(field.key,($event.target as HTMLInputElement).checked)"/>
-              <input v-else :id="'checkin-field-'+field.key" :data-testid="'checkin-field-'+field.key" type="number" class="input" :step="field.kind==='money'?'0.01':'1'" :min="field.min||0" :max="field.max" :value="config[field.key]" :disabled="saving||fieldDisabled(field.key)" @input="setField(field.key,($event.target as HTMLInputElement).valueAsNumber)"/>
+              <CheckinNumberInput v-else :id="'checkin-field-'+field.key" :data-testid="'checkin-field-'+field.key" class="input" :step="field.kind==='money'?'0.01':'1'" :min="field.min||0" :max="field.max" :model-value="Number(config[field.key])" :disabled="saving||fieldDisabled(field.key)" @update:model-value="setField(field.key,$event)"/>
             </div>
           </div>
           <CheckinRewardPolicyEditor v-if="group.key==='veteran'" :config="config" :preset="recommendedReward" :disabled="saving||(configValid&&!config.enabled)" :dirty="configDirty" @update:config="updateRewardConfig" />
@@ -152,6 +152,7 @@ import type { Column } from '@/components/common/types'
 import { formatDateTime } from '@/utils/format'
 import CheckinConfigToggle from '@/components/admin/checkin/CheckinConfigToggle.vue'
 import CheckinRewardPolicyEditor from '@/components/admin/checkin/CheckinRewardPolicyEditor.vue'
+import CheckinNumberInput from '@/components/admin/checkin/CheckinNumberInput.vue'
 import { cloneCheckinConfig } from '@/utils/checkinRewardPolicy'
 import { adminCheckinAPI, type CheckinRewardPreset, type CheckinConfigSnapshot, type CheckinTier, type CheckinConfig, type CheckinOverview, type CheckinPeriod, type CheckinAdminUser, type CheckinAdminRecord, type CheckinAdminIP, type CheckinUserParams, type CheckinRecordParams, type CheckinIPParams } from '@/api/admin/checkin'
 

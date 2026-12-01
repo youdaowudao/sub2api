@@ -365,6 +365,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 							)
 							select {
 							case <-c.Request.Context().Done():
+								failoverClientGone(c)
 								return
 							case <-time.After(retryDelay):
 							}

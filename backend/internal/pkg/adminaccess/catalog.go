@@ -20,6 +20,7 @@ type permissionDefinition struct {
 // 接口按方法和 Gin 完整路径精确登记；新增接口不会继承同目录权限。
 // 全站权限与账户规则独立，选中分组绝不会隐式授予全站操作。
 var definitions = []permissionDefinition{
+	{Permission{"accounts.full", "本规则内全部账号管理权限", "账户", "account"}, nil},
 	{Permission{"groups.pricing.read", "读取所选分组定价", "分组", "group"}, []string{"GET /groups/:id"}},
 	{Permission{"groups.pricing.write", "修改所选分组定价（按模型增减）", "分组", "group"}, []string{"PATCH /groups/:id"}},
 	{Permission{"groups.status.write", "启用或停用所选分组", "分组", "group"}, []string{"PATCH /groups/:id"}},
