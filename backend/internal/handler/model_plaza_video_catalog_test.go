@@ -58,7 +58,7 @@ func TestModelPlazaVideoDiscoversAndPricesRelay(t *testing.T) {
 				}}
 			}
 			cfg := &config.Config{}
-			h := NewModelPlazaHandler(newPlazaVideoFixtureService(channels, plazaVideoFixtureRepo{group}, cfg), nil,
+			h := NewModelPlazaHandler(newPlazaVideoFixtureService(channels, plazaVideoFixtureRepo{group: group}, cfg), nil,
 				service.NewSettingService(plazaVarySettingRepo{}, cfg))
 			router := gin.New()
 			router.GET("/api/v1/model-plaza", h.Get)

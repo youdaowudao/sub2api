@@ -174,24 +174,10 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	})
 }
 
-// filterPlazaVisibleGroups 按登录态裁剪分组可见性。
+// plazaGroupVisible 判断当前访客能否查看该分组。
 // allowedGroups == nil 表示匿名（仅非专属）；非 nil 包含普通授权及有效订阅分组。
 // restrictPublicGroups 为 true 时，公开分组也必须落在 allowedGroups 内，否则用户会
 // 在广场看到自己实际绑定不了的分组。
-func filterPlazaVisibleGroups(
-	groups []service.PlazaGroup,
-	allowedGroups map[int64]struct{},
-	restrictPublicGroups bool,
-) []service.PlazaGroup {
-	visible := make([]service.PlazaGroup, 0, len(groups))
-	for _, g := range groups {
-		if plazaGroupVisible(g.ID, g.IsExclusive, allowedGroups, restrictPublicGroups) {
-			visible = append(visible, g)
-		}
-	}
-	return visible
-}
-
 func plazaGroupVisible(groupID int64, exclusive bool, allowedGroups map[int64]struct{}, restrictPublicGroups bool) bool {
 	if !exclusive && (!restrictPublicGroups || allowedGroups == nil) {
 		return true
