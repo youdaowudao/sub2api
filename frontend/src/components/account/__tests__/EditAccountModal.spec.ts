@@ -1381,6 +1381,69 @@ describe('EditAccountModal', () => {
     })
   })
 
+  it.each([true, false])('reads and changes search mode without overwriting ordinary capabilities (simple=%s)', async (simple) => {
+    authIsSimpleMode.value = simple
+    const account = buildAccount()
+    account.credentials.openai_capabilities = ['chat_completions']
+    account.extra = { openai_alpha_search_mode: 'only', openai_responses_mode: 'force_responses' }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="openai-alpha-search-mode-select"]')
+    expect(select.element.value).toBe('only')
+    expect(wrapper.text()).toContain('admin.accounts.openai.alphaSearchModeOnlyHint')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-embeddings"]').element.checked).toBe(false)
+    await select.setValue('disabled')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const payload = updateAccountMock.mock.calls[0][1]
+    expect(payload.extra.openai_alpha_search_mode).toBe('disabled')
+    expect(payload.extra.openai_responses_mode).toBe('force_responses')
+    expect(payload.credentials.openai_capabilities).toEqual(['chat_completions'])
+    wrapper.unmount()
+
+    const reopened = mountModal({ ...account, extra: payload.extra, credentials: payload.credentials })
+    expect(reopened.get<HTMLSelectElement>('[data-testid="openai-alpha-search-mode-select"]').element.value).toBe('disabled')
+    await reopened.get('[data-testid="openai-alpha-search-mode-select"]').setValue('default')
+    await reopened.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const reset = updateAccountMock.mock.calls[1][1]
+    expect(reset.extra).not.toHaveProperty('openai_alpha_search_mode')
+    expect(reset.extra.openai_responses_mode).toBe('force_responses')
+    expect(reset.credentials.openai_capabilities).toEqual(['chat_completions'])
+    reopened.unmount()
+  })
+
+  it('retains the selected search mode after a rejected save and displays the saved mode on reopen', async () => {
+    const account = buildAccount()
+    account.extra = { openai_alpha_search_mode: 'disabled' }
+    updateAccountMock.mockReset().mockRejectedValue(new Error('fixture save rejected'))
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="openai-alpha-search-mode-select"]').setValue('only')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="openai-alpha-search-mode-select"]').element.value).toBe('only')
+    expect(wrapper.emitted('updated')).toBeUndefined()
+    wrapper.unmount()
+    const reopened = mountModal(account)
+    expect(reopened.get<HTMLSelectElement>('[data-testid="openai-alpha-search-mode-select"]').element.value).toBe('disabled')
+    reopened.unmount()
+  })
+
+  it('does not expose standalone search routing on OAuth or a video-configured account', () => {
+    const oauth = mountModal(buildOpenAIOAuthParentAccount())
+    expect(oauth.find('[data-testid="openai-alpha-search-mode-select"]').exists()).toBe(false)
+    oauth.unmount()
+    const account = buildAccount()
+    account.credentials.openai_videos = null
+    account.extra = { openai_alpha_search_mode: 'only' }
+    const video = mountModal(account)
+    expect(video.find('[data-testid="openai-alpha-search-mode-select"]').exists()).toBe(false)
+    video.unmount()
+  })
+
   it('submits OpenAI APIKey Responses support override mode', async () => {
     const account = buildAccount()
     account.extra = {

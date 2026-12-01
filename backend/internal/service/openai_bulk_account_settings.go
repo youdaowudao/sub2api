@@ -190,7 +190,7 @@ func validateBulkOpenAISettingsTargets(
 
 		if settings.forcedResponsesMode && !settings.capabilitiesIncludeChat &&
 			!settings.endpointCapabilities &&
-			!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions) {
+			!account.supportsOpenAIEndpointCapabilityConfigured(OpenAIEndpointCapabilityChatCompletions) {
 			return 0, invalidBulkOpenAITarget(accountID, "a forced Responses route requires the chat_completions endpoint capability")
 		}
 	}
@@ -314,7 +314,7 @@ func buildAddOpenAICapabilityUpdates(input *BulkUpdateAccountsInput, accounts ma
 				return nil, invalidMediaMultiEndpoint()
 			}
 			for _, capability := range []OpenAIEndpointCapability{OpenAIEndpointCapabilityChatCompletions, OpenAIEndpointCapabilityEmbeddings, OpenAIEndpointCapabilitySeedance, OpenAIEndpointCapabilityAudioSpeech} {
-				if a.SupportsOpenAIEndpointCapability(capability) {
+				if a.supportsOpenAIEndpointCapabilityConfigured(capability) {
 					values = append(values, string(capability))
 				}
 			}

@@ -1520,6 +1520,11 @@ func (h *AccountHandler) Test(c *gin.Context) {
 			}
 		}
 	}
+	alphaSearchMode := service.IsAlphaSearchAccountTestMode(req.Mode)
+	if alphaSearchMode && (req.MappingTarget != nil || req.ImageDataURL != "" || req.AudioDataURL != "") {
+		response.BadRequest(c, "独立网页搜索只需输入模型和关键词")
+		return
+	}
 	var mappingTarget string
 	if req.MappingTarget != nil {
 		if json.Unmarshal(req.MappingTarget, &mappingTarget) != nil || strings.TrimSpace(mappingTarget) == "" || strings.TrimSpace(req.ModelID) == "" {
@@ -1540,7 +1545,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	if mappingTarget == "" && h.rateLimitService != nil {
+	if !alphaSearchMode && mappingTarget == "" && h.rateLimitService != nil {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}

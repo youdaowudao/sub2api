@@ -1944,6 +1944,24 @@ func (a *Account) GetOpenAISessionID() string {
 }
 
 func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapability) bool {
+	if a != nil && a.isOrdinaryOpenAIAPIKey() {
+		mode, _ := a.Extra[OpenAIAlphaSearchModeExtraKey].(string)
+		switch mode {
+		case OpenAIAlphaSearchModeOnly:
+			return capability == OpenAIEndpointCapabilityAlphaSearch
+		case OpenAIAlphaSearchModeDisabled:
+			if capability == OpenAIEndpointCapabilityAlphaSearch {
+				return false
+			}
+		}
+	}
+	return a.supportsOpenAIEndpointCapabilityConfigured(capability)
+}
+
+// supportsOpenAIEndpointCapabilityConfigured preserves the underlying endpoint
+// configuration. Configuration editors must not reconstruct it from temporary
+// routing restrictions (for example, search-only scheduling).
+func (a *Account) supportsOpenAIEndpointCapabilityConfigured(capability OpenAIEndpointCapability) bool {
 	if a == nil {
 		return false
 	}
@@ -1979,7 +1997,7 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	if capability == "" {
 		// Existing unclassified selection is used by OpenAI model-list probes.
 		// Do not give image-only/embedding-only mixed accounts that path.
-		return !a.HasOpenAIVideoRelaySettings() || a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions)
+		return !a.HasOpenAIVideoRelaySettings() || a.supportsOpenAIEndpointCapabilityConfigured(OpenAIEndpointCapabilityChatCompletions)
 	}
 	if !a.IsOpenAICompatible() {
 		return false

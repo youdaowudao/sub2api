@@ -367,12 +367,30 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	ctx := c.Request.Context()
 	testOpts := firstAccountTestOptions(opts)
 
+	alphaSearchMode := IsAlphaSearchAccountTestMode(mode)
+	if alphaSearchMode {
+		// Keep validation failures on the same SSE contract as a started test.
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.Header().Set("Cache-Control", "no-cache")
+		c.Writer.Header().Set("Connection", "keep-alive")
+		c.Writer.Header().Set("X-Accel-Buffering", "no")
+	}
+
 	// Get account
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	bindAccountTestPlatform(c, account)
+	if alphaSearchMode {
+		if testOpts.MappingTarget != "" || testOpts.ImageDataURL != "" || testOpts.AudioDataURL != "" {
+			return s.sendErrorAndEnd(c, "独立网页搜索只需输入模型和关键词")
+		}
+		if !account.isOrdinaryOpenAIAPIKey() || account.IsSyntheticUITest() {
+			return s.sendErrorAndEnd(c, "此账号不适用独立网页搜索测试，仅普通 OpenAI API Key 账号可测试")
+		}
+		return s.testOpenAIAlphaSearchConnection(c, account, modelID, prompt)
+	}
 	if testOpts.MappingTarget != "" {
 		if !accountTestTargetAllowed(account, modelID, testOpts.MappingTarget) {
 			return s.sendErrorAndEnd(c, "指定的测试目标不属于此账号已保存的模型映射")

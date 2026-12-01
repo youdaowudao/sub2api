@@ -63,7 +63,7 @@
           {{ t('admin.accounts.selectTestModel') }}
         </label>
         <Select
-          v-model="selectedModelId"
+          v-model="selectedModelForMode"
           :options="modelOptionsForMode"
           :disabled="loadingModels || status === 'connecting' || !!quickSelection"
           value-key="id"
@@ -78,14 +78,32 @@
         </label>
         <Select
           v-model="testMode"
+          data-testid="openai-account-test-mode"
           :options="openAITestModeOptions"
           :disabled="status === 'connecting' || !!quickSelection"
         />
       </div>
 
+      <div v-if="isAlphaSearchTest" class="space-y-1.5">
+        <label for="alpha-search-test-model" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+          {{ t('admin.accounts.openai.alphaSearchTestModel') }}
+        </label>
+        <input
+          id="alpha-search-test-model"
+          v-model="alphaSearchModelId"
+          class="input"
+          type="text"
+          :placeholder="t('admin.accounts.openai.alphaSearchTestModelPlaceholder')"
+          :disabled="status === 'connecting'"
+          data-testid="alpha-search-test-model"
+        />
+        <p class="input-hint">{{ t('admin.accounts.openai.alphaSearchTestModelHint') }}</p>
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.alphaSearchTestHint') }}</p>
+      </div>
+
       <div v-if="supportsPromptInput" class="space-y-1.5">
         <TextArea
-          v-model="testPrompt"
+          v-model="promptForMode"
           :label="promptInputLabel"
           :placeholder="promptInputPlaceholder"
           :hint="promptInputHint"
@@ -379,6 +397,7 @@ import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
 import type { Account, ClaudeModel } from '@/types'
 import type { DetailedAccountTestMode } from '@/utils/accountQuickModelTest'
+import { isOrdinaryOpenAIAlphaSearchAccount } from '@/components/account/openAIEndpointCapabilities'
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
@@ -406,6 +425,7 @@ const emit = defineEmits<{
 
 let quickStarted = 0
 let testGeneration = 0
+let modelLoadGeneration = 0
 const quickActualModel = ref('')
 const terminalRef = ref<HTMLElement | null>(null)
 const status = ref<'idle' | 'connecting' | 'success' | 'error'>('idle')
@@ -415,13 +435,15 @@ const errorMessage = ref('')
 const availableModels = ref<ClaudeModel[]>([])
 const selectedModelId = ref('')
 const testPrompt = ref('')
+const alphaSearchModelId = ref('')
+const alphaSearchPrompt = ref('')
 const loadingModels = ref(false)
 let abortController: AbortController | null = null
 const generatedImages = ref<PreviewMedia[]>([])
 const generatedAudios = ref<PreviewMedia[]>([])
 const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
-const testMode = ref<'default' | 'compact'>('default')
+const testMode = ref<'default' | 'compact' | 'alpha_search'>('default')
 const grokTestMode = ref<'text' | 'image' | 'video' | 'search' | 'tts' | 'stt' | 'realtime'>('text')
 const uploadImageDataURL = ref('')
 const uploadImagePreview = ref('')
@@ -432,9 +454,29 @@ const imageFileInput = ref<HTMLInputElement | null>(null)
 const audioFileInput = ref<HTMLInputElement | null>(null)
 const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
+const canTestAlphaSearch = computed(() =>
+  !props.quickSelection && isOrdinaryOpenAIAlphaSearchAccount(props.account) &&
+  props.account?.extra?.synthetic_ui_test !== true
+)
+const isAlphaSearchTest = computed(() => canTestAlphaSearch.value && testMode.value === 'alpha_search')
+const selectedModelForMode = computed({
+  get: () => isAlphaSearchTest.value ? alphaSearchModelId.value : selectedModelId.value,
+  set: (value: string) => {
+    if (isAlphaSearchTest.value) alphaSearchModelId.value = value
+    else selectedModelId.value = value
+  }
+})
+const promptForMode = computed({
+  get: () => isAlphaSearchTest.value ? alphaSearchPrompt.value : testPrompt.value,
+  set: (value: string) => {
+    if (isAlphaSearchTest.value) alphaSearchPrompt.value = value
+    else testPrompt.value = value
+  }
+})
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
-  { value: 'compact', label: t('admin.accounts.openai.testModeCompact') }
+  { value: 'compact', label: t('admin.accounts.openai.testModeCompact') },
+  ...(canTestAlphaSearch.value ? [{ value: 'alpha_search', label: t('admin.accounts.openai.testModeAlphaSearch') }] : [])
 ])
 const grokTestModeOptions = computed(() => [
   { value: 'text', label: t('admin.accounts.grok.testModeText') },
@@ -505,6 +547,7 @@ const modelOptionsForMode = computed(() => {
 })
 
 const supportsPromptInput = computed(() => {
+  if (isAlphaSearchTest.value) return true
   if (!isGrokAccount.value) {
     return supportsImageTest.value
   }
@@ -605,6 +648,7 @@ const clearMediaUploads = () => {
 }
 
 const promptInputLabel = computed(() => {
+  if (isAlphaSearchTest.value) return t('admin.accounts.openai.alphaSearchTestQuery')
   if (supportsGrokVideoTest.value || grokTestMode.value === 'video') {
     return t('admin.accounts.videoPromptLabel')
   }
@@ -621,6 +665,7 @@ const promptInputLabel = computed(() => {
 })
 
 const promptInputPlaceholder = computed(() => {
+  if (isAlphaSearchTest.value) return t('admin.accounts.openai.alphaSearchTestQueryDefault')
   if (grokTestMode.value === 'video') {
     return t('admin.accounts.videoPromptPlaceholder')
   }
@@ -637,6 +682,7 @@ const promptInputPlaceholder = computed(() => {
 })
 
 const promptInputHint = computed(() => {
+  if (isAlphaSearchTest.value) return ''
   if (grokTestMode.value === 'video') {
     return t('admin.accounts.videoTestHint')
   }
@@ -659,6 +705,7 @@ const promptInputHint = computed(() => {
 })
 
 const testModeSummary = computed(() => {
+  if (isAlphaSearchTest.value) return t('admin.accounts.openai.testModeAlphaSearch')
   if (isGrokAccount.value) {
     switch (grokTestMode.value) {
       case 'video':
@@ -683,6 +730,7 @@ const testModeSummary = computed(() => {
 
 const canStartTest = computed(() => {
   if (status.value === 'connecting') return false
+  if (testMode.value === 'alpha_search') return isAlphaSearchTest.value && !!alphaSearchModelId.value.trim() && !!alphaSearchPrompt.value.trim()
   if (props.quickSelection?.mode === 'stt') return !!uploadAudioDataURL.value
   if (isGrokAccount.value) {
     if (
@@ -751,33 +799,57 @@ watch(grokTestMode, () => {
   applyDefaultPromptForMode()
 })
 
+watch(testMode, (mode, previousMode) => {
+  // A successful ordinary test is not evidence that standalone search works.
+  if (mode !== previousMode && (mode === 'alpha_search' || previousMode === 'alpha_search')) {
+    testGeneration++
+    // The ordinary test may have flushed its terminal event but still be
+    // performing its original success-recovery operation. Let that stream
+    // finish without writing into this mode's results or being aborted by
+    // the next search test.
+    if (previousMode !== 'alpha_search' && (status.value === 'success' || status.value === 'error')) {
+      abortController = null
+    }
+    resetState()
+  }
+  if (mode !== 'alpha_search' || !canTestAlphaSearch.value) return
+  alphaSearchModelId.value = alphaSearchModelId.value || selectedModelId.value
+  alphaSearchPrompt.value = alphaSearchPrompt.value || t('admin.accounts.openai.alphaSearchTestQueryDefault')
+})
+
 const loadAvailableModels = async () => {
-  if (!props.account) return
+  const account = props.account
+  if (!account) return
+  const generation = ++modelLoadGeneration
+  const stale = () => generation !== modelLoadGeneration || !props.show || props.account?.id !== account.id
 
   loadingModels.value = true
   selectedModelId.value = '' // Reset selection before loading
   try {
-    const models = await adminAPI.accounts.getAvailableModels(props.account.id)
-    availableModels.value = props.account.platform === 'gemini' || props.account.platform === 'antigravity'
+    const models = await adminAPI.accounts.getAvailableModels(account.id)
+    if (stale()) return
+    availableModels.value = account.platform === 'gemini' || account.platform === 'antigravity'
       ? sortTestModels(models)
       : models
     // Default selection by platform
     if (availableModels.value.length > 0) {
-      if (props.account.platform === 'gemini') {
+      if (account.platform === 'gemini') {
         selectedModelId.value = availableModels.value[0].id
       } else {
         // Try to select Sonnet as default, otherwise use first model
         const sonnetModel = availableModels.value.find((m) => m.id.includes('sonnet'))
         selectedModelId.value = sonnetModel?.id || availableModels.value[0].id
       }
+      if (isAlphaSearchTest.value && !alphaSearchModelId.value.trim()) alphaSearchModelId.value = selectedModelId.value
     }
   } catch (error) {
+    if (stale()) return
     console.error('Failed to load available models:', error)
     // Fallback to empty list
     availableModels.value = []
     selectedModelId.value = ''
   } finally {
-    loadingModels.value = false
+    if (!stale()) loadingModels.value = false
   }
 }
 
@@ -817,7 +889,10 @@ const scrollToBottom = async () => {
   }
 }
 
-onBeforeUnmount(() => { if (props.quickSelection) abortStream() })
+onBeforeUnmount(() => {
+  modelLoadGeneration++
+  if (props.quickSelection || isAlphaSearchTest.value) abortStream()
+})
 
 const startTest = async () => {
   if (!props.account || !canStartTest.value) return
@@ -840,7 +915,11 @@ const startTest = async () => {
   abortController = new AbortController()
   const current = testGeneration
   const controller = abortController
-  const stale = () => !!props.quickSelection && (current !== testGeneration || controller.signal.aborted)
+  const alphaSearch = isAlphaSearchTest.value
+  const accountId = props.account.id
+  const stopOnTerminal = alphaSearch || !!props.quickSelection
+  const protectResult = stopOnTerminal || canTestAlphaSearch.value
+  const stale = () => protectResult && (current !== testGeneration || controller.signal.aborted || !props.show || props.account?.id !== accountId)
 
   try {
     const requestBody: {
@@ -851,8 +930,8 @@ const startTest = async () => {
       image_data_url?: string
       audio_data_url?: string
     } = {
-      model_id: showModelSelect.value ? selectedModelId.value : '',
-      prompt: supportsPromptInput.value ? testPrompt.value.trim() : ''
+      model_id: alphaSearch ? alphaSearchModelId.value.trim() : showModelSelect.value ? selectedModelId.value : '',
+      prompt: alphaSearch ? alphaSearchPrompt.value.trim() : supportsPromptInput.value ? testPrompt.value.trim() : ''
     }
     if (isOpenAIAccount.value) {
       requestBody.mode = testMode.value
@@ -912,7 +991,16 @@ const startTest = async () => {
 
     while (true) {
       const { done, value } = await reader.read()
-      if (stale()) { void reader.cancel().catch(() => undefined); return }
+      if (stale()) {
+        if (!stopOnTerminal && !controller.signal.aborted) {
+          // A detached ordinary test must drain its original response so its
+          // server-side completion/recovery is not interrupted.
+          if (done) return
+          continue
+        }
+        void reader.cancel().catch(() => undefined)
+        return
+      }
       if (done) break
 
       buffer += decoder.decode(value, { stream: true })
@@ -925,20 +1013,20 @@ const startTest = async () => {
           if (jsonStr) {
             try {
               const event = JSON.parse(jsonStr)
-              if (!props.quickSelection || status.value === 'connecting') handleEvent(event)
+              if (!stopOnTerminal || status.value === 'connecting') handleEvent(event)
             } catch (e) {
               console.error('Failed to parse SSE event:', e)
             }
           }
         }
       }
-      if (props.quickSelection && status.value !== 'connecting') { void reader.cancel().catch(() => undefined); break }
+      if (stopOnTerminal && status.value !== 'connecting') { void reader.cancel().catch(() => undefined); break }
     }
     if (stale()) return
-    if (props.quickSelection && status.value === 'connecting') {
+    if (stopOnTerminal && status.value === 'connecting') {
       status.value = 'error'
-      errorMessage.value = t('admin.accounts.quickTest.incomplete')
-      emit('quick-result', { success: false, elapsed: performance.now() - quickStarted, error: errorMessage.value, model: quickActualModel.value, session: props.quickSelection.session })
+      errorMessage.value = t(alphaSearch ? 'admin.accounts.openai.alphaSearchTestIncomplete' : 'admin.accounts.quickTest.incomplete')
+      if (props.quickSelection) emit('quick-result', { success: false, elapsed: performance.now() - quickStarted, error: errorMessage.value, model: quickActualModel.value, session: props.quickSelection.session })
     }
   } catch (error: unknown) {
     if (stale()) return
@@ -967,6 +1055,11 @@ const handleEvent = (event: {
 }) => {
   switch (event.type) {
     case 'test_start':
+      if (isAlphaSearchTest.value) {
+        if (event.model) addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-cyan-400')
+        addLine(t('admin.accounts.openai.alphaSearchTestRequesting'), 'text-gray-400')
+        break
+      }
       if (props.quickSelection && event.model) quickActualModel.value = event.model
       addLine(t('admin.accounts.connectedToApi'), 'text-green-400')
       if (event.model) {
@@ -997,6 +1090,7 @@ const handleEvent = (event: {
       break
 
     case 'content':
+      if (isAlphaSearchTest.value) break
       if (event.text) {
         streamingContent.value += event.text
         scrollToBottom()
@@ -1004,6 +1098,7 @@ const handleEvent = (event: {
       break
 
     case 'image':
+      if (isAlphaSearchTest.value) break
       if (event.image_url) {
         generatedImages.value.push({
           url: event.image_url,
@@ -1014,6 +1109,7 @@ const handleEvent = (event: {
       break
 
     case 'audio':
+      if (isAlphaSearchTest.value) break
       if (event.audio_url) {
         generatedAudios.value.push({
           url: event.audio_url,
@@ -1024,6 +1120,7 @@ const handleEvent = (event: {
       break
 
     case 'video':
+      if (isAlphaSearchTest.value) break
       if (event.video_url) {
         generatedVideos.value.push({
           url: event.video_url,
@@ -1072,10 +1169,14 @@ const copyOutput = () => {
 }
 
 watch(
-  () => props.show,
-  async (newVal) => {
+  () => [props.show, props.account?.id] as const,
+  async ([newVal]) => {
+    abortStream()
+    modelLoadGeneration++
     if (newVal && props.account) {
       testPrompt.value = ''
+      alphaSearchModelId.value = ''
+      alphaSearchPrompt.value = ''
       testMode.value = 'default'
       grokTestMode.value = props.quickSelection?.mode || 'text'
       resetState()
@@ -1088,7 +1189,7 @@ watch(
         applyDefaultPromptForMode()
       }
     } else {
-      abortStream()
+      loadingModels.value = false
     }
   },
   { immediate: !!props.quickSelection }

@@ -3641,6 +3641,14 @@
         >
           {{ t('admin.accounts.openai.responsesModeTextDisabledHint') }}
         </p>
+        <div v-if="!openAIVideoEnabled">
+          <label class="input-label">{{ t('admin.accounts.openai.alphaSearchMode') }}</label>
+          <Select v-model="openAIAlphaSearchMode" :options="openAIAlphaSearchModeOptions" data-testid="openai-alpha-search-mode-select" />
+          <p class="input-hint">{{ t('admin.accounts.openai.alphaSearchModeHint') }}</p>
+          <p v-if="openAIAlphaSearchMode === 'only'" class="input-hint">
+            {{ t('admin.accounts.openai.alphaSearchModeOnlyHint') }}
+          </p>
+        </div>
         <div>
           <label class="input-label mb-2 block">{{ t('admin.accounts.openai.endpointCapabilities') }}</label>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -4192,6 +4200,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIVideoSettingsField from '@/components/account/OpenAIVideoSettingsField.vue'
 import { MEDIA_OPENAI_ENDPOINTS, ORDINARY_OPENAI_ENDPOINTS, applyOrdinaryOpenAICapabilities, applyVideoOpenAICapabilities } from '@/components/account/openAIEndpointCapabilities'
+import { applyOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
 import { defaultOpenAIVideoSettings, videoRelayMappingRows, videoRelaySettingsPayload } from '@/components/account/openAIVideoSettings'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
@@ -4782,6 +4791,7 @@ const openAILongContextBillingEnabled = ref(false)
 const openAILongContextBillingTouched = ref(false)
 const openAICompactMode = ref<OpenAICompactMode>('auto')
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
+const openAIAlphaSearchMode = ref<OpenAIAlphaSearchMode>('default')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
 const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
@@ -4879,6 +4889,11 @@ const openAICompactModeOptions = computed(() => [
   { value: 'auto', label: t('admin.accounts.openai.compactModeAuto') },
   { value: 'force_on', label: t('admin.accounts.openai.compactModeForceOn') },
   { value: 'force_off', label: t('admin.accounts.openai.compactModeForceOff') }
+])
+const openAIAlphaSearchModeOptions = computed(() => [
+  { value: 'default', label: t('admin.accounts.openai.alphaSearchModeDefault') },
+  { value: 'disabled', label: t('admin.accounts.openai.alphaSearchModeDisabled') },
+  { value: 'only', label: t('admin.accounts.openai.alphaSearchModeOnly') }
 ])
 const openAIResponsesModeOptions = computed(() => [
   { value: 'auto', label: t('admin.accounts.openai.responsesModeAuto') },
@@ -5306,6 +5321,7 @@ watch(
       openaiPassthroughEnabled.value = false
       openaiPassthroughModelFilterEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
+      openAIAlphaSearchMode.value = 'default'
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
       openAIVideoEnabled.value = false
       openAIVideoSettings.value = defaultOpenAIVideoSettings()
@@ -5776,6 +5792,7 @@ const resetForm = () => {
   openAILongContextBillingTouched.value = false
   openAICompactMode.value = 'auto'
   openAIResponsesMode.value = 'auto'
+  openAIAlphaSearchMode.value = 'default'
   openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
   openAIVideoEnabled.value = false
   openAIVideoSettings.value = defaultOpenAIVideoSettings()
@@ -5911,6 +5928,9 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.openai_responses_mode = openAIResponsesMode.value
   } else {
     delete extra.openai_responses_mode
+  }
+  if (accountCategory.value === 'apikey') {
+    applyOpenAIAlphaSearchMode(extra, openAIVideoEnabled.value ? 'default' : openAIAlphaSearchMode.value)
   }
   if (accountCategory.value === 'apikey' && openAIImagesUrlToB64JsonEnabled.value) {
     extra.images_url_to_b64_json = true

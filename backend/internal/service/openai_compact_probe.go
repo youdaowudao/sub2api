@@ -13,15 +13,24 @@ const (
 	// AccountTestModeCompact drives the remote-compaction probe test
 	// (native v2: streaming /responses with a compaction_trigger input item).
 	AccountTestModeCompact = "compact"
+	// AccountTestModeAlphaSearch is an explicit fixed-account standalone search test.
+	AccountTestModeAlphaSearch = "alpha_search"
 )
 
 func normalizeAccountTestMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case AccountTestModeCompact:
 		return AccountTestModeCompact
+	case AccountTestModeAlphaSearch:
+		return AccountTestModeAlphaSearch
 	default:
 		return AccountTestModeDefault
 	}
+}
+
+// IsAlphaSearchAccountTestMode keeps handler validation and service dispatch aligned.
+func IsAlphaSearchAccountTestMode(mode string) bool {
+	return normalizeAccountTestMode(mode) == AccountTestModeAlphaSearch
 }
 
 // createOpenAICompactProbePayload 构造原生 remote compaction v2 探测载荷：

@@ -505,6 +505,9 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 }
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
+	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if input.OrdinaryVideoForm && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple &&
 		(HasVideoRelayAdminExtensions(input.Credentials) || hasMediaMultiEndpointMarker(input.Credentials) || hasOpenAIAudioSpeechConfig(input.Credentials)) {
 		return nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "Advanced video settings and speech capability require standard mode. Existing settings have not changed.")
@@ -615,6 +618,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 }
 
 func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *UpdateAccountInput) (*Account, error) {
+	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	account, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -1082,6 +1088,9 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 // BulkUpdateAccounts updates multiple accounts in one request.
 // It merges credentials/extra keys instead of overwriting the whole object.
 func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUpdateAccountsInput) (*BulkUpdateAccountsResult, error) {
+	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if _, present := input.Credentials[GeminiModelFallbacksKey]; present {
 		return nil, infraerrors.BadRequest("GEMINI_FALLBACK_BULK_UNSUPPORTED", "请在单个账号编辑页修改备用映射")
 	}
