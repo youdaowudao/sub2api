@@ -362,6 +362,20 @@ func (c *schedulerCache) GetSnapshotValues(ctx context.Context, bucket service.S
 	return accounts, true, nil
 }
 
+// GetConfiguredSnapshotValues reads the existing configured pool without
+// fetching last_used. Account maps remain shared and read-only.
+func (c *schedulerCache) GetConfiguredSnapshotValues(ctx context.Context, bucket service.SchedulerBucket) ([]service.Account, bool, error) {
+	entry, err := c.snapshotEntry(ctx, bucket)
+	if err != nil || entry == nil {
+		return nil, false, err
+	}
+	accounts := make([]service.Account, len(entry.accounts))
+	for i, master := range entry.accounts {
+		accounts[i] = *master
+	}
+	return accounts, true, nil
+}
+
 // snapshotEntry 返回 bucket 当前可用的条目；nil 表示快照未命中。
 func (c *schedulerCache) snapshotEntry(ctx context.Context, bucket service.SchedulerBucket) (*schedulerSnapshotEntry, error) {
 	bucketKey := bucket.String()

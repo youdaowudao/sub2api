@@ -17,7 +17,9 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string, values?: Record<string, unknown>) => key.startsWith('modelPlaza.video.') && values
+        ? `${key} ${Object.values(values).join(' ')}`
+        : key
     })
   }
 })
@@ -67,6 +69,62 @@ function mountTable(
 }
 
 describe('PlazaModelPricingTable', () => {
+  it('keeps each video tier and its already adjusted price in the same model row', () => {
+    const model = tokenModel({
+      name: 'video/clip',
+      platform: 'openai',
+      pricing: null,
+      official_pricing: null,
+      video: {
+        protocol: 'openai_video_relay',
+        operations: ['create', 'status', 'download', 'list'],
+        max_create_body_bytes: 64 * 1024 * 1024,
+        combinations: [
+          {
+            resolution: '720p',
+            seconds: { min: 4, max: 15 },
+            references: { max_images: 9, max_videos: 0, min_videos: 0 },
+            reference_video_status: 'not_open_for_group',
+            price: { unit: 'per_output_second', amount: 0.53 }
+          },
+          {
+            resolution: '720p',
+            seconds: { values: [5, 10] },
+            references: { max_images: 4, max_videos: 3, min_videos: 1 },
+            price: { unit: 'per_item', amount: 3.9 }
+          },
+          {
+            resolution: '1080p',
+            seconds: { values: [5] },
+            references: { max_total: 0, min_videos: 0 },
+            price: { unit: 'per_item', amount: 0 }
+          }
+        ]
+      }
+    })
+    const wrapper = mountTable([model], 3, 2, { videoRateIndependent: true, videoRateMultiplier: 5 })
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    const tiers = wrapper.findAll('tbody li')
+    expect(tiers).toHaveLength(3)
+    expect(tiers[0].text()).toContain('4–15')
+    expect(tiers[0].text()).toContain('images 9')
+    expect(tiers[0].text()).toContain('status.not_open_for_group')
+    expect(tiers[0].text()).toContain('$0.53')
+    expect(tiers[0].text()).toContain('perOutputSecond')
+    expect(tiers[1].text()).toContain('5 / 10')
+    expect(tiers[1].text()).toContain('images 4')
+    expect(tiers[1].text()).toContain('videoCount 1 3')
+    expect(tiers[1].text()).toContain('videoDurationUnknown')
+    expect(tiers[0].text()).not.toContain('videoDurationUnknown')
+    expect(tiers[1].text()).toContain('$3.90')
+    expect(tiers[1].text()).toContain('perItem')
+    expect(tiers[2].text()).toContain('$0.00')
+    expect(tiers[2].text()).toContain('textOnly')
+    expect(wrapper.text()).not.toContain('$2.65')
+    expect(wrapper.text()).not.toContain('$19.50')
+    wrapper.unmount()
+  })
+
   it('copies the exact model ID from the clicked pricing row', async () => {
     const model = tokenModel({
       name: 'provider/Model-v2',

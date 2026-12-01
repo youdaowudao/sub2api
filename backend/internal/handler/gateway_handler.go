@@ -1172,7 +1172,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 }
 
 // Models lists visible models, or retrieves the exact list entry for a model path parameter.
-// GET /v1/models and /v1/models/:model (also exposed through root aliases)
+// GET /v1/models and /v1/models/{model} (also exposed through root aliases)
 // Returns models based on account configurations (model_mapping whitelist)
 // Falls back to default models if no whitelist is configured
 func (h *GatewayHandler) Models(c *gin.Context) {
@@ -1191,7 +1191,7 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 
 	if platform == service.PlatformOpenAI && apiKey != nil && apiKey.Group != nil &&
 		apiKey.Group.Platform == service.PlatformOpenAI && apiKey.Group.CodexModelsManifestConfig.Enabled {
-		h.pinnedOpenAIModels(c, apiKey.Group)
+		h.pinnedOpenAIModels(c, apiKey)
 		return
 	}
 
@@ -1231,6 +1231,26 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 			availableModels = expanded
 		}
 	}
+	if platform == service.PlatformOpenAI && apiKey != nil && h.openAIGatewayService.VideoCatalogEnabled(apiKey.Group) {
+		var models []openai.Model
+		switch {
+		case apiKey.Group.ModelAllowlistEnabled():
+			source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
+			models = openAIModelsList(apiKey.Group.ModelAllowlist.FilterForListing(source))
+		case availableModels != nil:
+			models = openAIModelsList(availableModels)
+		default:
+			models = openai.DefaultModels
+		}
+		body, err := json.Marshal(gin.H{"object": "list", "data": models})
+		if err != nil {
+			writeOpenAIModelsError(c, http.StatusInternalServerError, "api_error", "Failed to encode model catalogue")
+			return
+		}
+		h.writeVideoAwareOpenAIModels(c, apiKey, &service.OpenAIModelsResponse{Body: body}, false)
+		return
+	}
+
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
 		source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
 		writeAllowlistedModelsList(c, platform, apiKey.Group.ModelAllowlist.FilterForListing(source))
@@ -1474,6 +1494,10 @@ func grokModelSupportsConfigurableReasoning(modelID string) bool {
 }
 
 func writeOpenAIModelsList(c *gin.Context, modelIDs []string) {
+	writeModelsListResponse(c, openAIModelsList(modelIDs))
+}
+
+func openAIModelsList(modelIDs []string) []openai.Model {
 	defaultsByID := make(map[string]openai.Model, len(openai.DefaultModels))
 	for _, model := range openai.DefaultModels {
 		defaultsByID[model.ID] = model
@@ -1485,16 +1509,20 @@ func writeOpenAIModelsList(c *gin.Context, modelIDs []string) {
 			models = append(models, model)
 			continue
 		}
-		models = append(models, openai.Model{
-			ID:          modelID,
-			Object:      "model",
-			Created:     1704067200,
-			OwnedBy:     "openai",
-			Type:        "model",
-			DisplayName: modelID,
-		})
+		models = append(models, openAIModelEntry(modelID))
 	}
-	writeModelsListResponse(c, models)
+	return models
+}
+
+func openAIModelEntry(modelID string) openai.Model {
+	return openai.Model{
+		ID:          modelID,
+		Object:      "model",
+		Created:     1704067200,
+		OwnedBy:     "openai",
+		Type:        "model",
+		DisplayName: modelID,
+	}
 }
 
 // modelListingSource 汇总模型列表过滤的候选来源：账号映射键（availableModels）

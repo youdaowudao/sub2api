@@ -66,6 +66,7 @@ type modelPlazaTimePricing struct {
 // modelPlazaModel 广场模型条目：实收口径展示定价（白名单形态）+ 官方参考价。
 type modelPlazaModel struct {
 	Name            string                     `json:"name"`
+	Video           *service.VideoModelSpec    `json:"video,omitempty"`
 	Platform        string                     `json:"platform"`
 	Pricing         *userSupportedModelPricing `json:"pricing"`
 	OfficialPricing *modelPlazaOfficialPricing `json:"official_pricing"`
@@ -101,6 +102,7 @@ type modelPlazaGroup struct {
 	// 分组是否启用长上下文阶梯计费；关闭时模型实付列只展示最低档/基础价。
 	LongContextPricingEnabled bool              `json:"long_context_pricing_enabled"`
 	Models                    []modelPlazaModel `json:"models"`
+	VideoCatalog              string            `json:"video_catalog,omitempty"`
 }
 
 // modelPlazaResponse 广场页响应。
@@ -128,16 +130,11 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		return
 	}
 
-	groups, err := h.plazaService.ListGroups(c.Request.Context())
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
 	// allowedGroups == nil 表示匿名；登录用户恒为非 nil（可能为空集合）。
 	var allowedGroups map[int64]struct{}
 	var restrictPublicGroups bool
 	var userRates map[int64]float64
+	var err error
 	if authed {
 		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
 		if err != nil {
@@ -153,7 +150,19 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		}
 	}
 
-	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
+	visible, err := h.plazaService.ListGroupsForViewer(c.Request.Context(), func(groupID int64, exclusive bool) bool {
+		return plazaGroupVisible(groupID, exclusive, allowedGroups, restrictPublicGroups)
+	}, userRates)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	for _, group := range visible {
+		if group.VideoCatalog != "" {
+			c.Header("Cache-Control", "no-store")
+			break
+		}
+	}
 
 	// 广场可匿名访问，分组文案随请求语言变化，提示中间缓存按语言区分。
 	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
@@ -176,17 +185,19 @@ func filterPlazaVisibleGroups(
 ) []service.PlazaGroup {
 	visible := make([]service.PlazaGroup, 0, len(groups))
 	for _, g := range groups {
-		if g.IsExclusive || (restrictPublicGroups && allowedGroups != nil) {
-			if allowedGroups == nil {
-				continue
-			}
-			if _, ok := allowedGroups[g.ID]; !ok {
-				continue
-			}
+		if plazaGroupVisible(g.ID, g.IsExclusive, allowedGroups, restrictPublicGroups) {
+			visible = append(visible, g)
 		}
-		visible = append(visible, g)
 	}
 	return visible
+}
+
+func plazaGroupVisible(groupID int64, exclusive bool, allowedGroups map[int64]struct{}, restrictPublicGroups bool) bool {
+	if !exclusive && (!restrictPublicGroups || allowedGroups == nil) {
+		return true
+	}
+	_, allowed := allowedGroups[groupID]
+	return allowed
 }
 
 // toLocalizedModelPlazaGroups 转换可见分组，并把名称与描述换成请求首选语言的版本。
@@ -207,6 +218,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		m := &g.Models[i]
 		models = append(models, modelPlazaModel{
 			Name:             m.Name,
+			Video:            m.Video,
 			Platform:         m.Platform,
 			Pricing:          toUserPricing(m.Pricing),
 			OfficialPricing:  toModelPlazaOfficialPricing(m.OfficialPricing),
@@ -235,6 +247,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		VideoRateMultiplier:       g.VideoRateMultiplier,
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		Models:                    models,
+		VideoCatalog:              g.VideoCatalog,
 	}
 	if rate, ok := userRates[g.ID]; ok {
 		dto.UserRateMultiplier = &rate

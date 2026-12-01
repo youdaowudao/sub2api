@@ -127,6 +127,16 @@ describe('PlazaGroupSection 前台图标与分类', () => {
 })
 
 describe('PlazaGroupSection 长上下文说明', () => {
+  it('keeps ordinary prices visible and labels only the affected video catalog', () => {
+    const degraded = mountSection(group({ video_catalog: 'temporarily_unavailable' }))
+    expect(degraded.findComponent(PlazaModelPricingTable).exists()).toBe(true)
+    expect(degraded.text()).toContain('modelPlaza.video.temporarilyUnavailable')
+    const empty = mountSection(group({ video_catalog: 'temporarily_unavailable', models: [] }))
+    expect(empty.text()).toContain('modelPlaza.video.temporarilyUnavailable')
+    expect(empty.text()).not.toContain('modelPlaza.detail.noModels')
+    expect(mountSection(group()).text()).not.toContain('modelPlaza.video.temporarilyUnavailable')
+  })
+
   it('passes video-specific rates to the pricing table', () => {
     const wrapper = mountSection(group({ video_rate_independent: true, video_rate_multiplier: 0 }))
     expect(wrapper.findComponent(PlazaModelPricingTable).props()).toMatchObject({

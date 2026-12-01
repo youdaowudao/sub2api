@@ -1,0 +1,594 @@
+package service
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/shopspring/decimal"
+)
+
+const VideoCatalogTemporarilyUnavailable = "temporarily_unavailable"
+
+// VideoModelSpec is the customer-facing projection shared by the two model catalogs.
+type VideoModelSpec struct {
+	Protocol           string                  `json:"protocol"`
+	Operations         []string                `json:"operations"`
+	MaxCreateBodyBytes int64                   `json:"max_create_body_bytes"`
+	Combinations       []VideoModelCombination `json:"combinations"`
+}
+
+type VideoModelCombination struct {
+	Resolution           string               `json:"resolution"`
+	Seconds              VideoModelSeconds    `json:"seconds"`
+	References           VideoModelReferences `json:"references"`
+	ReferenceVideoStatus string               `json:"reference_video_status,omitempty"`
+	Price                VideoModelPrice      `json:"price"`
+}
+
+type VideoModelSeconds struct {
+	Min    int   `json:"min,omitempty"`
+	Max    int   `json:"max,omitempty"`
+	Values []int `json:"values,omitempty"`
+}
+
+type VideoModelReferences struct {
+	MaxImages              *int                      `json:"max_images,omitempty"`
+	MaxAudios              *int                      `json:"max_audios,omitempty"`
+	MaxVideos              *int                      `json:"max_videos,omitempty"`
+	MaxTotal               *int                      `json:"max_total,omitempty"`
+	MinVideos              int                       `json:"min_videos"`
+	AllowFirstFrame        *bool                     `json:"allow_first_frame,omitempty"`
+	AllowLastFrame         *bool                     `json:"allow_last_frame,omitempty"`
+	AllowImageBase64       *bool                     `json:"allow_image_base64,omitempty"`
+	AllowAudioOnly         *bool                     `json:"allow_audio_only,omitempty"`
+	RequireImageOrVideo    *bool                     `json:"require_image_or_video,omitempty"`
+	ImageBase64MaxBytes    int                       `json:"image_base64_max_bytes,omitempty"`
+	Base64TotalMaxBytes    int                       `json:"base64_total_max_bytes,omitempty"`
+	UpstreamDurationLimits *videoModelDurationLimits `json:"upstream_duration_limits,omitempty"`
+}
+
+type videoModelDurationLimits struct {
+	VideoMinSeconds      *float64 `json:"video_min_seconds,omitempty"`
+	VideoMaxSeconds      *float64 `json:"video_max_seconds,omitempty"`
+	VideoTotalMaxSeconds *float64 `json:"video_total_max_seconds,omitempty"`
+	VideoTotalLEOutput   *bool    `json:"video_total_le_output,omitempty"`
+	AudioTotalMaxSeconds *float64 `json:"audio_total_max_seconds,omitempty"`
+}
+
+type VideoModelPrice struct {
+	Unit   string  `json:"unit"`
+	Amount float64 `json:"amount"`
+}
+
+func VideoRelayCreateBodyLimit(cfg *config.Config) int64 {
+	limit := int64(64 << 20)
+	if cfg != nil {
+		for _, configured := range []int64{cfg.Gateway.MaxBodySize, cfg.Server.MaxRequestBodySize} {
+			if configured > 0 {
+				limit = min(limit, configured)
+			}
+		}
+	}
+	return limit
+}
+
+// HasExactVideoCatalogPrice identifies a video ID without querying accounts or
+// assuming that every ID matched by a wildcard belongs to video.
+func HasExactVideoCatalogPrice(group *Group, model string) bool {
+	if group == nil {
+		return false
+	}
+	model = normalizeChannelPricingModelName(model)
+	for _, card := range group.ModelPricing {
+		for _, id := range card.Models {
+			if normalizeChannelPricingModelName(id) == model && !strings.Contains(id, "*") {
+				return card.BillingMode == BillingModeVideo
+			}
+		}
+	}
+	return false
+}
+
+func (s *OpenAIGatewayService) VideoCatalogEnabled(group *Group) bool {
+	return s != nil && group != nil && group.ID > 0 &&
+		(s.cfg == nil || s.cfg.RunMode != config.RunModeSimple) &&
+		!group.IsSubscriptionType() && GroupAllowsImageGeneration(group) &&
+		HasVideoRelayGroupPrice(group.Platform, group.ModelPricing)
+}
+
+func (s *OpenAIGatewayService) VideoCatalogForKey(ctx context.Context, key *APIKey) (map[string]*VideoModelSpec, error) {
+	if key == nil || !s.VideoCatalogEnabled(key.Group) {
+		return nil, nil
+	}
+	group := key.Group
+	loadChannel := func() (*channelLookup, error) {
+		if s.channelService == nil {
+			return nil, nil
+		}
+		cache, err := s.channelService.loadCache(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if cache.loadFailed {
+			return nil, errors.New("channel configuration unavailable")
+		}
+		return cache.lookupGroupChannel(ctx, group.ID), nil
+	}
+	return s.videoCatalogForGroup(ctx, group, loadChannel, func() float64 {
+		if group.VideoRateIndependent {
+			return resolveVideoRateMultiplier(key, group.RateMultiplier)
+		}
+		return s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)
+	})
+}
+
+func (s *OpenAIGatewayService) videoCatalogForGroup(
+	ctx context.Context,
+	group *Group,
+	loadChannel func() (*channelLookup, error),
+	effectiveRate func() float64,
+) (map[string]*VideoModelSpec, error) {
+	if !s.VideoCatalogEnabled(group) {
+		return nil, nil
+	}
+	var accounts []Account
+	var err error
+	switch {
+	case s.schedulerSnapshot != nil:
+		accounts, err = s.schedulerSnapshot.listConfiguredVideoAccounts(ctx, group.ID)
+	case s.accountRepo != nil:
+		accounts, err = s.accountRepo.ListModelAvailabilityCandidates(ctx, &group.ID, []string{PlatformOpenAI}, false)
+	default:
+		err = ErrSchedulerCacheNotReady
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	lanes := make([]*Account, 0, len(accounts))
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Status != StatusActive || !account.Schedulable || !openAIStickyAccountMatchesGroup(account, &group.ID) ||
+			(group.RequirePrivacySet && !account.IsPrivacySet()) ||
+			!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+			continue
+		}
+		if _, _, err := s.videoRelayRouteConfig(account); err == nil {
+			lanes = append(lanes, account)
+		}
+	}
+	if len(lanes) == 0 {
+		return nil, nil
+	}
+	lookup, err := loadChannel()
+	if err != nil {
+		return nil, err
+	}
+
+	var result map[string]*VideoModelSpec
+	modelIDs := videoCatalogModelIDs(group, lanes, lookup)
+	getRate := sync.OnceValue(effectiveRate)
+	for _, model := range slices.Sorted(maps.Keys(modelIDs)) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !group.ModelAllowlist.Allows(model) {
+			continue
+		}
+		card := matchGroupModelPricingForRelay(group, model, true)
+		if card == nil || card.BillingMode != BillingModeVideo {
+			continue
+		}
+		combinations := videoCatalogCombinations(group.ID, model, card, lanes, lookup, getRate)
+		if len(combinations) == 0 {
+			continue
+		}
+		if result == nil {
+			result = make(map[string]*VideoModelSpec)
+		}
+		result[model] = &VideoModelSpec{
+			Protocol:           "openai_video_relay",
+			Operations:         []string{"create", "status", "download", "list"},
+			MaxCreateBodyBytes: VideoRelayCreateBodyLimit(s.cfg),
+			Combinations:       combinations,
+		}
+	}
+	return result, nil
+}
+
+func videoCatalogModelIDs(group *Group, accounts []*Account, lookup *channelLookup) map[string]struct{} {
+	ids := make(map[string]struct{})
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !strings.Contains(id, "*") && utf8.RuneCountInString(id) <= 100 {
+			ids[id] = struct{}{}
+		}
+	}
+	for _, card := range group.ModelPricing {
+		if card.BillingMode == BillingModeVideo {
+			for _, model := range card.Models {
+				add(model)
+			}
+		}
+	}
+	if group.ModelAllowlist.Enabled {
+		for _, model := range group.ModelAllowlist.Models {
+			add(model)
+		}
+	}
+	if lookup != nil {
+		for id := range lookup.channel.ModelMapping[PlatformOpenAI] {
+			add(id)
+		}
+		for _, model := range lookup.channel.SupportedModels() {
+			if model.Platform == PlatformOpenAI {
+				add(model.Name)
+			}
+		}
+	}
+	for _, account := range accounts {
+		for id := range account.GetModelMapping() {
+			add(id)
+		}
+	}
+	return ids
+}
+
+type videoCatalogSegment struct {
+	row      VideoModelCombination
+	bounds   videoRelaySecondsRange
+	account  int
+	discrete bool
+}
+
+func videoCatalogCombinations(
+	groupID int64,
+	model string,
+	card *ChannelModelPricing,
+	accounts []*Account,
+	lookup *channelLookup,
+	getRate func() float64,
+) []VideoModelCombination {
+	mapped := model
+	if lookup != nil {
+		mapped = resolveMapping(lookup, groupID, model).MappedModel
+	}
+	var segments []videoCatalogSegment
+	for index, account := range accounts {
+		if !supportsOpenAIRequestModel(account, mapped, false) {
+			continue
+		}
+		base := strings.TrimSpace(account.GetMappedModel(mapped))
+		if base == "" || utf8.RuneCountInString(base) > 100 {
+			continue
+		}
+		settings, ok := account.VideoRelaySettingsForModel(base)
+		if !ok {
+			continue
+		}
+		upstream := videoCatalogUpstreamLimits(account, base)
+		for _, resolution := range settings.Resolutions {
+			var resolutionRules []VideoRelayPriceRule
+			for _, rule := range card.VideoRules {
+				if rule.Resolution == "" || rule.Resolution == resolution {
+					resolutionRules = append(resolutionRules, rule)
+				}
+			}
+			for _, withVideo := range []bool{false, true} {
+				if !videoRelayReferenceConditionPossible(settings, resolution, withVideo) {
+					continue
+				}
+				references := videoCatalogReferenceSpec(settings, resolution, withVideo, upstream)
+				// Both boundaries matter for the ordinary row's reference status.
+				var ranges []videoRelaySecondsRange
+				if withVideo {
+					ranges = videoRelaySegmentsForReference(settings, resolutionRules, nil, true)
+				} else {
+					ranges = videoRelaySegments(settings, resolutionRules, nil)
+				}
+				for _, bounds := range ranges {
+					final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, bounds.min)
+					if !videoRelayPermitted(lookup, groupID, model, mapped, base, final) {
+						continue
+					}
+					rule := videoRelaySellingRule(card, resolution, bounds.min, withVideo)
+					if rule == nil {
+						continue
+					}
+					multiplier := getRate()
+					end := videoCatalogPricedEnd(rule, bounds, multiplier, card.VideoRules != nil)
+					if end < bounds.min {
+						continue
+					}
+					unit := "per_item"
+					if rule.Unit == VideoRelayPricePerSecond {
+						unit = "per_output_second"
+					}
+					actual, _ := decimal.NewFromFloat(*rule.Price).Mul(decimal.NewFromFloat(multiplier)).Float64()
+					if !videoRelayFiniteNonnegative(actual) {
+						continue
+					}
+					segment := videoCatalogSegment{
+						row: VideoModelCombination{
+							Resolution: resolution, References: references,
+							Price: VideoModelPrice{Unit: unit, Amount: actual},
+						},
+						bounds: videoRelaySecondsRange{bounds.min, end}, account: index,
+						discrete: len(settings.AllowedSeconds) > 0,
+					}
+					if !withVideo {
+						segment.row.ReferenceVideoStatus = videoCatalogReferenceVideoStatus(settings, resolution, bounds.min, card)
+					}
+					segments = append(segments, segment)
+				}
+			}
+		}
+	}
+	return videoCatalogRows(segments)
+}
+
+func videoCatalogPricedEnd(rule *VideoRelayPriceRule, bounds videoRelaySecondsRange, rate float64, explicitRule bool) int {
+	if !videoRelayFiniteNonnegative(rate) {
+		return 0
+	}
+	allows := func(seconds int) bool {
+		if explicitRule {
+			_, _, err := rule.Amount(seconds, rate)
+			return err == nil
+		}
+		// Keep legacy billing's float operations and verify that both amounts
+		// fit the same usage-log columns as relay-specific price rules.
+		total := *rule.Price * float64(seconds)
+		actual := total * rate
+		if total <= 0 || !videoRelayFiniteNonnegative(total) || !videoRelayFiniteNonnegative(actual) {
+			return false
+		}
+		_, _, totalErr := videoRelaySQLAmount(decimal.NewFromFloat(total))
+		_, _, actualErr := videoRelaySQLAmount(decimal.NewFromFloat(QuantizeUsageBillingAmount(actual)))
+		return totalErr == nil && actualErr == nil
+	}
+	if !allows(bounds.min) {
+		return 0
+	}
+	if allows(bounds.max) {
+		return bounds.max
+	}
+	return bounds.min + sort.Search(bounds.max-bounds.min, func(i int) bool {
+		return !allows(bounds.min + i + 1)
+	})
+}
+
+func videoCatalogReferenceVideoStatus(settings OpenAIVideoRelaySettings, resolution string, seconds int, card *ChannelModelPricing) string {
+	if videoRelayReferenceConditionPossible(settings, resolution, true) {
+		if MatchVideoRelayPriceRule(card.VideoRules, resolution, seconds, true) == nil {
+			return "not_open_for_group"
+		}
+		// The published video rows determine whether this sale is available.
+		return "unknown"
+	}
+	if settings.ReferenceLimits != nil || settings.referenceFormat() == VideoRelayReferenceFrames {
+		return "unsupported"
+	}
+	return "unknown"
+}
+
+func videoCatalogReferenceSpec(
+	settings OpenAIVideoRelaySettings,
+	resolution string,
+	withVideo bool,
+	upstream *videoModelDurationLimits,
+) VideoModelReferences {
+	limits := settings.referenceLimits()
+	zero := 0
+	no := false
+	if !slices.Contains(limits.ReferenceResolutions, resolution) {
+		return VideoModelReferences{
+			MaxImages: &zero, MaxAudios: &zero, MaxVideos: &zero, MaxTotal: &zero,
+			AllowFirstFrame: &no, AllowLastFrame: &no, AllowImageBase64: &no,
+			AllowAudioOnly: &no, RequireImageOrVideo: &no,
+		}
+	}
+	if settings.ReferenceLimits == nil {
+		result := VideoModelReferences{MaxImages: &limits.MaxImages, MaxTotal: &limits.MaxTotal}
+		if settings.referenceFormat() == VideoRelayReferenceFrames {
+			result.MaxVideos, result.MaxAudios = &zero, &zero
+		}
+		return result
+	}
+	minVideos := 0
+	if withVideo {
+		minVideos = 1
+	} else {
+		limits.MaxVideos = 0
+	}
+	maxImages := min(limits.MaxImages, limits.MaxTotal-minVideos)
+	maxAudios := min(limits.MaxAudios, limits.MaxTotal-minVideos)
+	if !withVideo && !limits.AllowAudioOnly {
+		if maxImages == 0 {
+			maxAudios = 0
+		} else {
+			maxAudios = min(maxAudios, limits.MaxTotal-1)
+		}
+	}
+	maxVideos := min(limits.MaxVideos, limits.MaxTotal)
+	first := !withVideo && limits.AllowFirstFrame
+	last := !withVideo && limits.AllowLastFrame
+	frameCount := 0
+	if first {
+		frameCount = 1
+	}
+	if last {
+		frameCount = 2
+	}
+	maxTotal := min(limits.MaxTotal, max(maxImages+maxAudios+maxVideos, frameCount))
+	base64 := limits.AllowImageBase64 && (maxImages > 0 || first)
+	audioOnly := !withVideo && maxAudios > 0 && limits.AllowAudioOnly
+	requireVisual := limits.RequireImageOrVideo
+
+	result := VideoModelReferences{
+		MaxImages: &maxImages, MaxAudios: &maxAudios, MaxVideos: &maxVideos, MaxTotal: &maxTotal,
+		MinVideos: minVideos, AllowFirstFrame: &first, AllowLastFrame: &last,
+		AllowImageBase64: &base64, AllowAudioOnly: &audioOnly, RequireImageOrVideo: &requireVisual,
+	}
+	if base64 {
+		result.ImageBase64MaxBytes = limits.ImageBase64MaxBytes
+		result.Base64TotalMaxBytes = limits.Base64TotalMaxBytes
+	}
+	if upstream != nil {
+		public := *upstream
+		if !withVideo {
+			public.VideoMinSeconds, public.VideoMaxSeconds, public.VideoTotalMaxSeconds, public.VideoTotalLEOutput = nil, nil, nil, nil
+		}
+		if maxAudios == 0 {
+			public.AudioTotalMaxSeconds = nil
+		}
+		if public != (videoModelDurationLimits{}) {
+			result.UpstreamDurationLimits = &public
+		}
+	}
+	return result
+}
+
+func videoCatalogUpstreamLimits(account *Account, base string) *videoModelDurationLimits {
+	raw, ok := videoRelayObject(account.Credentials[OpenAIVideoRelayCredentialsKey])
+	if !ok {
+		return nil
+	}
+	override, ok := videoRelayOverride(raw, base)
+	if !ok {
+		return nil
+	}
+	value, exists := override["reference_upstream_limits"]
+	if !exists {
+		value, exists = raw["reference_upstream_limits"]
+	}
+	if !exists {
+		return nil
+	}
+	limits, err := normalizeVideoRelayReferenceUpstreamLimits(value)
+	if err != nil {
+		return nil
+	}
+	return &videoModelDurationLimits{
+		VideoMinSeconds: limits.VideoMinSeconds, VideoMaxSeconds: limits.VideoMaxSeconds,
+		VideoTotalMaxSeconds: limits.VideoTotalMaxSeconds, VideoTotalLEOutput: limits.VideoTotalLEOutput,
+		AudioTotalMaxSeconds: limits.AudioTotalMaxSeconds,
+	}
+}
+
+// videoCatalogRows splits ordinary ranges wherever a published reference-video
+// sale starts or stops, then removes exact duplicates without combining lanes.
+func videoCatalogRows(segments []videoCatalogSegment) []VideoModelCombination {
+	open := make(map[string][]videoRelaySecondsRange)
+	for _, segment := range segments {
+		if segment.row.References.MinVideos > 0 {
+			open[segment.row.Resolution] = append(open[segment.row.Resolution], segment.bounds)
+		}
+	}
+	for resolution, ranges := range open {
+		slices.SortFunc(ranges, func(a, b videoRelaySecondsRange) int { return cmp.Compare(a.min, b.min) })
+		merged := ranges[:0]
+		for _, bounds := range ranges {
+			if len(merged) > 0 && bounds.min <= merged[len(merged)-1].max+1 {
+				merged[len(merged)-1].max = max(merged[len(merged)-1].max, bounds.max)
+			} else {
+				merged = append(merged, bounds)
+			}
+		}
+		open[resolution] = merged
+	}
+
+	type discreteKey struct {
+		account int
+		payload string
+	}
+	discrete := make(map[discreteKey]int)
+	var rows []VideoModelCombination
+	add := func(segment videoCatalogSegment, minSeconds, maxSeconds int, withVideoOpen bool) {
+		row := segment.row
+		if withVideoOpen {
+			row.ReferenceVideoStatus = ""
+		}
+		if !segment.discrete {
+			row.Seconds = VideoModelSeconds{Min: minSeconds, Max: maxSeconds}
+		} else {
+			payload, _ := json.Marshal(row)
+			key := discreteKey{segment.account, string(payload)}
+			if index, found := discrete[key]; found {
+				rows[index].Seconds.Values = append(rows[index].Seconds.Values, minSeconds)
+				return
+			}
+			discrete[key] = len(rows)
+			row.Seconds.Values = []int{minSeconds}
+		}
+		rows = append(rows, row)
+	}
+	for _, segment := range segments {
+		start, end := segment.bounds.min, segment.bounds.max
+		if segment.row.References.MinVideos > 0 {
+			add(segment, start, end, true)
+			continue
+		}
+		for _, bounds := range open[segment.row.Resolution] {
+			if bounds.max < start {
+				continue
+			}
+			if bounds.min > end {
+				break
+			}
+			if start < bounds.min {
+				add(segment, start, bounds.min-1, false)
+			}
+			add(segment, max(start, bounds.min), min(end, bounds.max), true)
+			start = bounds.max + 1
+			if start > end {
+				break
+			}
+		}
+		if start <= end {
+			add(segment, start, end, false)
+		}
+	}
+	type sortedRow struct {
+		row     VideoModelCombination
+		payload string
+		start   int
+	}
+	seen := make(map[string]struct{})
+	sorted := make([]sortedRow, 0, len(rows))
+	for _, row := range rows {
+		if len(row.Seconds.Values) != 0 {
+			slices.Sort(row.Seconds.Values)
+			row.Seconds.Values = slices.Compact(row.Seconds.Values)
+		}
+		raw, _ := json.Marshal(row)
+		key := string(raw)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		start := row.Seconds.Min
+		if len(row.Seconds.Values) != 0 {
+			start = row.Seconds.Values[0]
+		}
+		sorted = append(sorted, sortedRow{row, key, start})
+	}
+	slices.SortFunc(sorted, func(a, b sortedRow) int {
+		return cmp.Or(cmp.Compare(a.row.Resolution, b.row.Resolution), cmp.Compare(a.start, b.start),
+			cmp.Compare(a.row.References.MinVideos, b.row.References.MinVideos), cmp.Compare(a.payload, b.payload))
+	})
+	out := make([]VideoModelCombination, 0, len(sorted))
+	for _, entry := range sorted {
+		out = append(out, entry.row)
+	}
+	return out
+}

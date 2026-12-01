@@ -166,7 +166,7 @@ func TestVideoRelayReferenceLimitsNormalizeInheritAndProject(t *testing.T) {
 	raw, err := json.Marshal(projection)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), "reference_limits")
-	require.NotContains(t, string(raw), "reference_upstream_limits")
+	require.Contains(t, string(raw), "reference_upstream_limits")
 	projected := a
 	projected.Credentials = maps.Clone(a.Credentials)
 	projected.Credentials[OpenAIVideoRelayCredentialsKey] = projection

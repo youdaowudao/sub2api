@@ -54,6 +54,12 @@
 
     <!-- 模型价格表:整行(含 hover 底色/分区底色)顶到卡片边缘,左右留白由表格首列/末列的 padding 提供 -->
     <div>
+      <p
+        v-if="group.video_catalog === 'temporarily_unavailable'"
+        class="px-5 py-3 text-sm text-gray-500 dark:text-dark-400"
+      >
+        {{ t('modelPlaza.video.temporarilyUnavailable') }}
+      </p>
       <PlazaModelPricingTable
         v-if="group.models.length > 0"
         :models="group.models"
@@ -68,7 +74,7 @@
         :peak-window="peakWindow"
         :peak-rate-multiplier="group.peak_rate_multiplier"
       />
-      <p v-else class="px-5 py-4 text-center text-sm text-gray-400 dark:text-dark-500">
+      <p v-else-if="!group.video_catalog" class="px-5 py-4 text-center text-sm text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.detail.noModels') }}
       </p>
     </div>
