@@ -19,7 +19,7 @@ func parseVideoTaskFilters(c *gin.Context, f *service.VideoRelayAdminFilter) err
 	q, queryErr := url.ParseQuery(c.Request.URL.RawQuery)
 	invalid := func(field string) error {
 		label := map[string]string{"query": "查询参数", "account_id": "账号编号", "group_id": "分组编号", "api_key_id": "Key 编号", "model": "模型名称", "billing_state": "结算状态", "failure_reason": "失败原因", "start_date": "开始日期", "end_date": "结束日期", "start_time": "开始时刻", "end_time": "结束时刻", "start_date/end_date": "日期范围", "start_time/end_time": "精确时段", "start_date/end_date/start_time/end_time": "时间筛选方式"}[field]
-		return fmt.Errorf("Invalid video task filter: %s. 视频任务筛选无效，请检查%s后重试。", field, label)
+		return fmt.Errorf("invalid video task filter: %s. 视频任务筛选无效，请检查%s后重试。", field, label)
 	}
 	if queryErr != nil {
 		return invalid("query")
