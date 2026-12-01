@@ -1,6 +1,6 @@
 <template>
-  <AppLayout>
-    <div class="custom-page-layout">
+  <AppLayout :canvas-page="isCanvasPage">
+    <div class="custom-page-layout" :class="{ 'canvas-page-layout': isCanvasPage }">
       <div class="card flex-1 min-h-0 overflow-hidden">
         <div v-if="loading" class="flex h-full items-center justify-center py-12">
           <div
@@ -78,6 +78,25 @@
           ></div>
         </div>
 
+        <div v-else-if="canvasMode === 'invalid'" class="p-6 text-center" role="alert">
+          {{ t('canvas.error.menuInvalid') }}
+        </div>
+
+        <div v-else-if="isCanvasPage" class="flex h-full min-h-0 flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+            <span role="status">{{ canvasStatusText }}</span>
+            <div class="flex items-center gap-2">
+              <router-link v-if="canvasStatus.reason === 'noUsableKeys' || canvasStatus.reason === 'createInKeys'"
+                to="/keys" class="btn btn-secondary btn-sm">{{ t('canvas.manageKeys') }}</router-link>
+              <button type="button" class="btn btn-secondary btn-sm" @click="restartCanvas">
+                {{ t('canvas.reconnect') }}
+              </button>
+            </div>
+          </div>
+          <iframe :key="canvasFrameVersion" ref="canvasFrame" :title="t('canvas.title')"
+            class="min-h-0 w-full flex-1" allowfullscreen @load="canvasAttempt?.hello()" />
+        </div>
+
         <!-- URL not configured -->
         <div v-else-if="!isValidUrl" class="flex h-full items-center justify-center p-10 text-center">
           <div class="max-w-md">
@@ -131,6 +150,9 @@
 import QuickStartArticle from '@/features/guide/components/QuickStartArticle.vue'
 import { boundQuickStartMenuId } from '@/features/guide/config'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { canvasMenuMode, CANVAS_URL } from '@/features/canvas/menu'
+import { startCanvasConnection, type CanvasStatus } from '@/features/canvas/connection'
+import { captureCanvasSession } from '@/features/canvas/session'
 import { useRoute } from 'vue-router'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -225,18 +247,63 @@ useResizeObserver([embedShell, openButton], () => {
 
 const menuItemId = computed(() => route.params.id as string)
 
+const publicMenuItem = computed(() => appStore.cachedPublicSettings?.custom_menu_items
+  ?.find((item) => item.id === menuItemId.value))
+
 const menuItem = computed(() => {
-  const id = menuItemId.value
-  const publicItems = appStore.cachedPublicSettings?.custom_menu_items ?? []
-  const found = publicItems.find((item) => item.id === id) ?? null
-  if (found) return found
+  if (publicMenuItem.value) return publicMenuItem.value
   if (authStore.isAdmin) {
-    return adminSettingsStore.customMenuItems.find((item) => item.id === id) ?? null
+    return adminSettingsStore.customMenuItems.find((item) => item.id === menuItemId.value) ?? null
   }
   return null
 })
 
 const isBuiltinQuickStart = computed(() => !!menuItem.value && menuItem.value.id === boundQuickStartMenuId())
+
+const canvasMode = computed(() => {
+  const mode = canvasMenuMode(menuItem.value, boundQuickStartMenuId())
+  return mode === 'canvas' && !publicMenuItem.value ? 'invalid' : mode
+})
+const isCanvasPage = computed(() => canvasMode.value === 'canvas')
+const canvasFrame = ref<HTMLIFrameElement | null>(null)
+const canvasFrameVersion = ref(0)
+const canvasStatus = ref<CanvasStatus>({ stage: 'waiting' })
+let canvasAttempt: ReturnType<typeof startCanvasConnection> | undefined
+let pendingRetry: { menuId: string; session: ReturnType<typeof captureCanvasSession> } | undefined
+
+const canvasStatusText = computed(() => {
+  const { stage, reason, retryAfterSeconds } = canvasStatus.value
+  if (stage !== 'error') return t('canvas.' + stage)
+  const key = 'canvas.error.' + reason
+  const translated = t(key)
+  const message = translated === key ? t('canvas.error.connectionFailed') : translated
+  return retryAfterSeconds ? message + ' ' + t('canvas.retryAfter', { seconds: retryAfterSeconds }) : message
+})
+
+watch(() => [canvasFrame.value, menuItemId.value, canvasMode.value] as const, ([frame, menuId, mode], _, onCleanup) => {
+  if (mode !== 'canvas' || pendingRetry?.menuId !== menuId) pendingRetry = undefined
+  if (!frame || mode !== 'canvas') return
+  const retry = pendingRetry
+  pendingRetry = undefined
+  const attempt = startCanvasConnection(() => {
+    frame.src = CANVAS_URL
+    return frame.contentWindow
+  }, retry?.session ?? captureCanvasSession(appStore, authStore), (status) => {
+    canvasStatus.value = status
+  }, Boolean(retry))
+  canvasAttempt = attempt
+  onCleanup(() => {
+    attempt.dispose()
+    canvasAttempt = undefined
+  })
+}, { flush: 'post' })
+
+function restartCanvas() {
+  canvasAttempt?.dispose()
+  pendingRetry = { menuId: menuItemId.value, session: captureCanvasSession(appStore, authStore) }
+  canvasFrameVersion.value++
+}
+
 
 const markdownSlug = computed(() => {
   if (isBuiltinQuickStart.value) return ''
@@ -250,7 +317,7 @@ const markdownSlug = computed(() => {
 const isMarkdownMode = computed(() => !!markdownSlug.value)
 
 const embeddedUrl = computed(() => {
-  if (isBuiltinQuickStart.value || !menuItem.value || isMarkdownMode.value) return ''
+  if (isBuiltinQuickStart.value || !menuItem.value || isMarkdownMode.value || canvasMode.value) return ''
   return buildEmbeddedUrl(
     menuItem.value.url,
     authStore.user?.id,
@@ -463,6 +530,10 @@ onUnmounted(() => {
 .custom-page-layout {
   @apply flex flex-col;
   height: calc(100vh - 64px - 4rem);
+}
+
+.canvas-page-layout {
+  height: calc(100dvh - 56px);
 }
 
 .toc-sidebar {

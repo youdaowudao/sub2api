@@ -3,7 +3,7 @@
  * Handles group-related operations for regular users
  */
 
-import { apiClient } from './client'
+import { apiClient, type SessionRequestOptions } from './client'
 import type { Group } from '@/types'
 
 /**
@@ -13,8 +13,8 @@ import type { Group } from '@/types'
  * - Subscription groups: user has active subscription
  * @returns List of available groups
  */
-export async function getAvailable(): Promise<Group[]> {
-  const { data } = await apiClient.get<Group[]>('/groups/available')
+export async function getAvailable(options?: SessionRequestOptions): Promise<Group[]> {
+  const { data } = await apiClient.get<Group[]>('/groups/available', options)
   return data
 }
 
