@@ -15,7 +15,7 @@ import { apiClient } from '@/api/client'
 import { authAPI } from '@/api/auth'
 import { canvasMenuMode, CANVAS_URL } from '../menu'
 import { confirmCanvasCreation, confirmCanvasKey, resolveCanvasKey } from '../key'
-import { startCanvasConnection, startManualCanvasConnection } from '../connection'
+import { startCanvasConnection, startManualCanvasConnection, type CanvasHandoff } from '../connection'
 import { captureCanvasSession } from '../session'
 import type { CanvasKeyContext } from '../key'
 
@@ -536,8 +536,8 @@ describe('canvas window handoff', () => {
     const start = (session: ReturnType<typeof captureCanvasSession> = {
         isCurrent: context.isCurrent,
         resolve: async (signal) => ({ ...context, signal }),
-    }) => {
-      const attempt = startCanvasConnection(() => peer, session, notify)
+    }, handoff?: CanvasHandoff) => {
+      const attempt = startCanvasConnection(() => peer, session, notify, false, { acceptLateReady: Boolean(handoff), handoff })
       sessions.push(attempt)
       return attempt
     }
@@ -683,6 +683,121 @@ describe('canvas window handoff', () => {
     vi.advanceTimersByTime(30_000)
     expect(target.postMessage).toHaveBeenCalledTimes(sent)
     expect(adapter.mock.calls.map(([cfg]) => cfg.method)).toEqual(requests ? ['get'] : [])
+  })
+
+  it.each(['inspected', 'result'] as const)('uses a late %s only to wake a retry against a busy canvas', async (type) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const adapter = vi.fn(async (cfg: InternalAxiosRequestConfig) => response(cfg, page([key(2)])))
+    apiClient.defaults.adapter = adapter
+    const { start, receive, payload, notify, target } = fixture()
+    const handoff: CanvasHandoff = {}
+    start(undefined, handoff)
+    receive('ready', { readyId: id })
+    await flushPromises()
+    if (type === 'result') {
+      receive('inspected', { readyId: id, requestId: payload().requestId, status: 'empty' })
+      await flushPromises()
+    }
+    const old = payload()
+    vi.advanceTimersByTime(type === 'result' ? 30_000 : 10_000)
+    start(undefined, handoff)
+    vi.advanceTimersByTime(10_000)
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'error', reason: 'readyTimeout' })
+
+    const reply = { readyId: id, requestId: old.requestId, ...(type === 'result' ? { ok: true } : { status: 'empty' }) }
+    const sent = target.postMessage.mock.calls.length
+    receive(type, { ...reply, requestId: crypto.randomUUID() })
+    receive(type, reply, 'https://example.test')
+    receive(type, reply, CANVAS_ORIGIN, window)
+    expect(target.postMessage).toHaveBeenCalledTimes(sent)
+    receive(type, reply)
+    receive(type, reply)
+    expect(target.postMessage).toHaveBeenCalledTimes(sent + 1)
+    expect(payload().type).toBe('usegoodai:canvas:hello')
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'waiting' })
+    expect(adapter).toHaveBeenCalledTimes(type === 'result' ? 1 : 0)
+
+    const freshReadyId = type === 'result' ? crypto.randomUUID() : id
+    receive('ready', { readyId: freshReadyId })
+    await flushPromises()
+    const inspection = payload()
+    expect(inspection.type).toBe('usegoodai:canvas:inspect')
+    expect(inspection.requestId).not.toBe(old.requestId)
+    receive('inspected', { readyId: freshReadyId, requestId: inspection.requestId, status: 'configured' })
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'existing' })
+    expect(adapter.mock.calls.map(([cfg]) => cfg.method)).toEqual(type === 'result' ? ['get'] : [])
+  })
+
+  it('resends the current inspection once if a queued ready arrived while the previous inspection was busy', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const adapter = vi.fn()
+    apiClient.defaults.adapter = adapter
+    const { start, receive, payload, notify, target } = fixture()
+    const handoff: CanvasHandoff = {}
+    start(undefined, handoff)
+    receive('ready', { readyId: id })
+    await flushPromises()
+    const first = payload()
+    vi.advanceTimersByTime(10_000)
+    start(undefined, handoff)
+    receive('ready', { readyId: id })
+    await flushPromises()
+    const current = payload()
+    expect(current.type).toBe('usegoodai:canvas:inspect')
+    expect(current.requestId).not.toBe(first.requestId)
+    vi.advanceTimersByTime(12_000)
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'error', reason: 'inspectionTimeout' })
+    const sent = target.postMessage.mock.calls.length
+    const oldReply = { readyId: id, requestId: first.requestId, status: 'empty' }
+    receive('inspected', oldReply)
+    receive('inspected', oldReply)
+    expect(target.postMessage).toHaveBeenCalledTimes(sent + 1)
+    expect(payload()).toEqual(current)
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'waiting' })
+    expect(adapter).not.toHaveBeenCalled()
+    receive('inspected', { readyId: id, requestId: current.requestId, status: 'configured' })
+    expect(adapter).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'existing' })
+  })
+
+  it('keeps the latest in-flight inspection across repeated retries after an older one has finished', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const adapter = vi.fn()
+    apiClient.defaults.adapter = adapter
+    const { start, receive, payload, notify, target } = fixture()
+    const handoff: CanvasHandoff = {}
+    let attempt = start(undefined, handoff)
+    receive('ready', { readyId: id })
+    await flushPromises()
+    const first = payload()
+    expect(attempt.canRetryOnLoad()).toBe(true)
+    vi.advanceTimersByTime(11_000)
+    expect(attempt.canRetryOnLoad()).toBe(false)
+    const sent = target.postMessage.mock.calls.length
+    receive('inspected', { readyId: id, requestId: first.requestId, status: 'empty' })
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'error', reason: 'inspectionTimeout' })
+    expect(target.postMessage).toHaveBeenCalledTimes(sent)
+    expect(adapter).not.toHaveBeenCalled()
+
+    attempt.dispose()
+    attempt = start(undefined, handoff)
+    receive('ready', { readyId: id })
+    await flushPromises()
+    const second = payload()
+    expect(second.requestId).not.toBe(first.requestId)
+    vi.advanceTimersByTime(10_000)
+    attempt.dispose()
+    start(undefined, handoff)
+    vi.advanceTimersByTime(11_000)
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'error', reason: 'readyTimeout' })
+    receive('inspected', { readyId: id, requestId: second.requestId, status: 'empty' })
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'waiting' })
+    expect(payload().type).toBe('usegoodai:canvas:hello')
+    receive('ready', { readyId: id })
+    await flushPromises()
+    receive('inspected', { readyId: id, requestId: payload().requestId, status: 'configured' })
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'existing' })
+    expect(adapter).not.toHaveBeenCalled()
   })
 
   it.each(['deadline', 'new session'])('discards a manual success after %s', (scenario) => {

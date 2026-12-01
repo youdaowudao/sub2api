@@ -370,11 +370,13 @@ describe('custom page open button', () => {
     await nextTick()
     const frame = wrapper.get<HTMLIFrameElement>('iframe')
     const peer = canvasPeer(frame.element)
+    expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
     vi.advanceTimersByTime(10_000)
     await nextTick()
     expect(wrapper.get('header [role="status"]').text()).toBe('The canvas page has not finished loading.')
     expect(wrapper.get('main').text()).toContain('The canvas page has not finished loading.')
     await frame.trigger('load')
+    expect(wrapper.get('main').text()).toBe('')
     expect(peer.request().type).toBe('usegoodai:canvas:hello')
     peer.deliver('ready')
     await flushPromises()
@@ -382,6 +384,75 @@ describe('custom page open button', () => {
     peer.deliver('inspected', { requestId: peer.request().requestId, status: 'configured' })
     await nextTick()
     expect(wrapper.find('header details').exists()).toBe(false)
+  })
+
+  it.each([false, true])('opens a fresh iframe only when the user chooses to reopen (load fired: %s)', async (loaded) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const stalled = wrapper.get<HTMLIFrameElement>('iframe')
+    if (loaded) await stalled.trigger('load')
+    vi.advanceTimersByTime(10_000)
+    await nextTick()
+    const reopen = wrapper.findAll(loaded ? 'header button' : 'main button')
+      .find((button) => button.text() === 'canvas.reopenPage')!
+    await reopen.trigger('click')
+    const fresh = wrapper.get<HTMLIFrameElement>('iframe')
+    expect(fresh.element).not.toBe(stalled.element)
+    expect(fresh.attributes('src')).toBe(stalled.attributes('src'))
+    expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
+  })
+
+  it.each([false, true])('keeps an explicit retry across iframe load (ready before load: %s)', async (readyBeforeLoad) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const frame = wrapper.get<HTMLIFrameElement>('iframe')
+    const peer = canvasPeer(frame.element)
+    const original = apiClient.defaults.adapter
+    const savedKey = {
+      id: 1, user_id: 7, group_id: 47, status: 'active', key: 'synthetic-drawing-key',
+      quota: 0, quota_used: 0, expires_at: null, group: { id: 47, status: 'active', platform: 'openai' },
+    }
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config, headers: new AxiosHeaders(), status: 200, statusText: 'OK',
+      data: { code: 0, data: { items: [savedKey], total: 1, page: 1, page_size: 100, pages: 1 } },
+    }))
+    apiClient.defaults.adapter = adapter
+    try {
+      await frame.trigger('load')
+      vi.advanceTimersByTime(10_000)
+      await nextTick()
+      expect(wrapper.get('main').text()).toBe('')
+      expect(wrapper.get('header [role="status"]').text()).toBe('The canvas did not report that it was ready.')
+      await wrapper.get('header button').trigger('click')
+      let priorInspection: string | undefined
+      if (readyBeforeLoad) {
+        peer.deliver('ready')
+        await flushPromises()
+        priorInspection = peer.request().requestId
+      }
+      await frame.trigger('load')
+      if (priorInspection) {
+        peer.deliver('inspected', { requestId: priorInspection, status: 'empty' })
+        await flushPromises()
+      }
+      expect(adapter).not.toHaveBeenCalled()
+      peer.deliver('ready')
+      await flushPromises()
+      peer.deliver('inspected', { requestId: peer.request().requestId, status: 'empty' })
+      await flushPromises()
+      expect(adapter.mock.calls.map(([request]) => [request.method, request.url])).toEqual([['get', '/keys']])
+      expect(peer.request().type).toBe('usegoodai:canvas:connect')
+      peer.deliver('result', { requestId: peer.request().requestId, ok: true })
+      await nextTick()
+      expect(wrapper.get('iframe').element).toBe(frame.element)
+      expect(wrapper.find('header details').exists()).toBe(false)
+    } finally {
+      apiClient.defaults.adapter = original
+    }
   })
 
   it('retries an inspection timeout in the existing iframe and ignores the old result', async () => {
