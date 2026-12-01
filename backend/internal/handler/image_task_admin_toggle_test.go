@@ -20,15 +20,39 @@ import (
 )
 
 type toggleSettingRepo struct {
-	mu     sync.Mutex
-	values map[string]string
+	mu            sync.Mutex
+	values        map[string]string
+	imageRevision time.Time
 }
 
-func (r *toggleSettingRepo) Get(context.Context, string) (*service.Setting, error) { return nil, nil }
-func (r *toggleSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+func (r *toggleSettingRepo) Get(_ context.Context, key string) (*service.Setting, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.values[key], nil
+	value, ok := r.values[key]
+	if !ok {
+		return nil, service.ErrSettingNotFound
+	}
+	return &service.Setting{Key: key, Value: value, UpdatedAt: r.imageRevision}, nil
+}
+
+func (r *toggleSettingRepo) GetValue(ctx context.Context, key string) (string, error) {
+	row, err := r.Get(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	return row.Value, nil
+}
+
+func (r *toggleSettingRepo) CompareAndSetImageStorageConfig(_ context.Context, expected *time.Time, revision time.Time, value string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	const key = "image_storage_config"
+	_, exists := r.values[key]
+	if exists != (expected != nil) || expected != nil && !expected.Equal(r.imageRevision) {
+		return false, nil
+	}
+	r.values[key], r.imageRevision = value, revision
+	return true, nil
 }
 
 func (r *toggleSettingRepo) Set(_ context.Context, key, value string) error {

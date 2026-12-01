@@ -53,6 +53,12 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		imageTaskError(c, err)
 		return
 	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			binding.Release()
+		}
+	}()
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok || apiKey == nil || apiKey.UserID <= 0 || apiKey.ID <= 0 {
 		imageTaskError(c, service.ErrImageTaskForbidden)
@@ -129,6 +135,7 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		"poll_url":   pollURL,
 	})
 
+	handedOff = true
 	go h.run(task.ID, platform, taskCtx, recorder, cancel, binding)
 }
 
@@ -229,6 +236,7 @@ func (h *AsyncImageHandler) executeWithGateway(platform string, c *gin.Context) 
 
 func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc, binding service.ImageTaskBinding) {
 	defer cancel()
+	defer binding.Release()
 	generationReturned := false
 	defer func() {
 		if recovered := recover(); recovered != nil {

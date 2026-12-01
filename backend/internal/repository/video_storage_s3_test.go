@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
@@ -214,7 +215,8 @@ func TestS3VideoStorageDeleteMarkersAndObjectErrors(t *testing.T) {
 // production factory, AWS signer, metadata parser and endpoint resolution run.
 type videoStorageSettingsFixture struct {
 	service.SettingRepository
-	value string
+	value    string
+	revision time.Time
 }
 
 func (r *videoStorageSettingsFixture) GetValue(_ context.Context, key string) (string, error) {
@@ -222,6 +224,22 @@ func (r *videoStorageSettingsFixture) GetValue(_ context.Context, key string) (s
 		return "", service.ErrSettingNotFound
 	}
 	return r.value, nil
+}
+
+func (r *videoStorageSettingsFixture) Get(ctx context.Context, key string) (*service.Setting, error) {
+	value, err := r.GetValue(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &service.Setting{Key: key, Value: value, UpdatedAt: r.revision}, nil
+}
+
+func (r *videoStorageSettingsFixture) CompareAndSetImageStorageConfig(_ context.Context, expected *time.Time, revision time.Time, value string) (bool, error) {
+	if (r.value != "") != (expected != nil) || expected != nil && !expected.Equal(r.revision) {
+		return false, nil
+	}
+	r.value, r.revision = value, revision
+	return true, nil
 }
 
 func (r *videoStorageSettingsFixture) Set(_ context.Context, key, value string) error {

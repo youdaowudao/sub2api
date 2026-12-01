@@ -219,7 +219,7 @@ func (h *BackupHandler) RestoreBackup(c *gin.Context) {
 
 func (h *BackupHandler) GetImageStorageConfig(c *gin.Context) {
 	ctx := c.Request.Context()
-	cfg, err := h.imageStorage.Get(ctx)
+	cfg, selection, err := h.imageStorage.GetWithSelection(ctx)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -227,6 +227,7 @@ func (h *BackupHandler) GetImageStorageConfig(c *gin.Context) {
 	response.Success(c, gin.H{
 		"config":            cfg,
 		"secret_configured": h.imageStorage.SecretConfigured(ctx),
+		"image_storage":     selection,
 	})
 }
 

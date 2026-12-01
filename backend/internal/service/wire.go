@@ -732,14 +732,8 @@ func ProvideImageStorageSettingService(
 			zap.Strings("missing_keys", cfg.ImageStorage.MissingCredentialKeys()))
 	}
 	svc := NewImageStorageSettingService(settingRepo, encryptor, backup, factory, cfg.ImageStorage)
-	if cfg.ImageStorage.LocalDir != "" {
-		store, err := NewLocalImageStore(cfg.ImageStorage.LocalDir, cfg.ImageStorage.LocalBaseURL, cfg.ImageStorage.LocalMaxBytes)
-		if err != nil {
-			logger.L().Warn("image_storage.local_initialization_failed", zap.Error(err))
-		} else {
-			svc.localStore = store
-		}
-	}
+	svc.managedStartup = true
+	svc.startImageDirectoryWorker()
 	return svc
 }
 
@@ -752,7 +746,7 @@ func ProvideImageTaskService(store ImageTaskStore, settings *ImageStorageSetting
 	svc := NewImageTaskServiceWithResolver(store, settings.Resolver(), defaultImageTaskTTL, defaultImageTaskExecutionTimeout)
 	if settings != nil {
 		svc.resolveSubmission = settings.ResolveSubmission
-		svc.localStore = settings.localStore
+		svc.lookupLocalStore = settings.openImageDirectory
 	}
 	return svc
 }

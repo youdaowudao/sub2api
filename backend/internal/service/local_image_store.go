@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,15 +24,21 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
+	"golang.org/x/net/idna"
 )
 
-const localImageRetention = time.Hour
+const (
+	localImageRetention             = time.Hour
+	localImageCleanupInterval       = time.Minute
+	defaultLocalImageCapacity int64 = 10 << 30
+)
 
 var (
 	localImageTaskID         = regexp.MustCompile(`^imgtask_[0-9a-f]{32}$`)
 	localImageFile           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(png|jpg|webp|gif)$`)
 	localImageTemp           = regexp.MustCompile(`^\.image-[0-9]+$`)
 	errLocalImageUnavailable = errors.New("local image storage is unavailable")
+	localImageDomainProfile  = idna.New(idna.MapForLookup(), idna.CheckHyphens(false))
 )
 
 type LocalImageReference struct {
@@ -49,12 +56,17 @@ type localImageDirectory struct {
 
 // LocalImageStore owns a single private directory on one server. The cap
 // covers visible files and outstanding reservations, not physical disk blocks.
+type localImageQuota struct {
+	sync.Mutex
+	used int64
+}
+
 type LocalImageStore struct {
 	root     string
 	rootInfo os.FileInfo
 	baseURL  string
 	maxBytes int64
-	mu       sync.Mutex
+	quota    *localImageQuota
 	used     int64
 	dirs     map[string]*localImageDirectory
 	stop     chan struct{}
@@ -62,44 +74,127 @@ type LocalImageStore struct {
 	stopOnce sync.Once
 }
 
-func NewLocalImageStore(dir, baseURL string, maxBytes int64) (*LocalImageStore, error) {
+func normalizeLocalImageOrigin(baseURL string) (string, error) {
+	baseURL = strings.TrimSpace(baseURL)
 	origin, err := url.Parse(baseURL)
-	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
+	invalid := errors.New("enter a valid HTTPS API download address without a path, credentials, query, or fragment")
+	if err != nil || origin.Scheme != "https" || origin.User != nil ||
 		(origin.Path != "" && origin.Path != "/") || origin.RawPath != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" || strings.Contains(baseURL, "#") {
-		return nil, errors.New("local image base URL must be an HTTPS origin")
+		return "", invalid
 	}
-	if !filepath.IsAbs(dir) || filepath.Clean(dir) == string(filepath.Separator) || maxBytes <= 0 {
-		return nil, errors.New("local image directory must be absolute and capacity must be positive")
+	host, port := origin.Hostname(), origin.Port()
+	if strings.ContainsAny(origin.Host, "[]") || strings.Contains(host, ":") {
+		if !strings.Contains(host, ":") || net.ParseIP(host) == nil || !strings.HasPrefix(origin.Host, "["+host+"]") {
+			return "", invalid
+		}
+	} else {
+		ascii, err := localImageDomainProfile.ToASCII(host)
+		if err != nil || !validLocalImageOriginHost(ascii) {
+			return "", invalid
+		}
+		if port == "" && !strings.HasSuffix(origin.Host, ":") {
+			origin.Host = ascii
+		} else {
+			origin.Host = net.JoinHostPort(ascii, port)
+		}
 	}
-	dir = filepath.Clean(dir)
-	// Refuse links along the existing directory chain before creating anything.
-	for parent := dir; ; parent = filepath.Dir(parent) {
-		info, statErr := os.Lstat(parent)
-		if statErr == nil && !info.IsDir() {
-			return nil, errors.New("local image directory chain is not a directory")
+	if port != "" || strings.HasSuffix(origin.Host, ":") {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return "", errors.New("enter a valid port for the HTTPS API download address")
 		}
-		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			return nil, errors.New("cannot inspect local image directory")
+	}
+	return strings.TrimSuffix(origin.String(), "/"), nil
+}
+
+func validLocalImageOriginHost(host string) bool {
+	host = strings.TrimSuffix(host, ".")
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	last := strings.ToLower(labels[len(labels)-1])
+	// Browsers interpret a hostname ending in a number as an IPv4
+	// address. Require a valid IP above instead of saving a broken link.
+	if strings.Trim(last, "0123456789") == "" ||
+		strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == "" {
+		return false
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
 		}
-		if parent == filepath.Dir(parent) {
-			break
+		for _, char := range label {
+			if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-') {
+				return false
+			}
 		}
+	}
+	return true
+}
+
+func normalizeLocalImageDir(dir string) (string, error) {
+	dir = filepath.Clean(strings.TrimSpace(dir))
+	if !filepath.IsAbs(dir) || dir == string(filepath.Separator) {
+		return "", errors.New("enter an absolute path to a private image directory")
+	}
+	return dir, nil
+}
+
+func NewLocalImageStore(dir, baseURL string, maxBytes int64) (*LocalImageStore, error) {
+	origin, err := normalizeLocalImageOrigin(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	store, err := openLocalImageStore(dir, maxBytes, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.probeWritable(); err != nil {
+		return nil, err
+	}
+	store.baseURL = origin
+	store.stop, store.done = make(chan struct{}), make(chan struct{})
+	store.cleanup(time.Now())
+	go store.cleanLoop()
+	return store, nil
+}
+
+// openLocalImageStore inventories a directory before publication. It never
+// cleans files or starts a worker, so an unsuccessful save cannot alter results.
+func openLocalImageStore(dir string, maxBytes int64, create bool) (*LocalImageStore, error) {
+	dir, err := normalizeLocalImageDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes <= 0 {
+		return nil, errors.New("local image capacity must be positive")
+	}
+	if err := checkLocalImageDirectoryChain(dir); err != nil {
+		return nil, err
 	}
 	_, existingErr := os.Lstat(dir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, errors.New("cannot create local image directory")
-	}
-	if errors.Is(existingErr, os.ErrNotExist) {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return nil, errors.New("cannot set private local image directory permissions")
+	if errors.Is(existingErr, os.ErrNotExist) && create {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, errors.New("cannot create the image directory")
 		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, errors.New("cannot set private image directory permissions")
+		}
+	} else if existingErr != nil {
+		if errors.Is(existingErr, os.ErrNotExist) {
+			return nil, os.ErrNotExist
+		}
+		return nil, errors.New("cannot inspect the image directory")
 	}
 	info, err := privateImageDirectory(dir)
 	if err != nil {
 		return nil, err
 	}
-	s := &LocalImageStore{root: dir, rootInfo: info, baseURL: strings.TrimSuffix(baseURL, "/"), maxBytes: maxBytes,
-		dirs: make(map[string]*localImageDirectory), stop: make(chan struct{}), done: make(chan struct{})}
+	s := &LocalImageStore{root: dir, rootInfo: info, maxBytes: maxBytes, quota: &localImageQuota{},
+		dirs: make(map[string]*localImageDirectory)}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, errors.New("cannot scan local image directory")
@@ -111,7 +206,7 @@ func NewLocalImageStore(dir, baseURL string, maxBytes int64) (*LocalImageStore, 
 		}
 		files, err := s.taskFiles(id)
 		if err != nil {
-			return nil, err
+			return nil, errors.New("an existing image task directory contains files with invalid names or permissions")
 		}
 		d := &localImageDirectory{}
 		for _, file := range files {
@@ -123,19 +218,61 @@ func NewLocalImageStore(dir, baseURL string, maxBytes int64) (*LocalImageStore, 
 		}
 		s.dirs[id] = d
 	}
-	// Verify the configured directory really permits creation. A crash
-	// between mkdir and removal leaves an ordinary empty task directory
-	// that the next startup can recognize and clean.
-	probe := filepath.Join(dir, "imgtask_"+strings.ReplaceAll(uuid.NewString(), "-", ""))
-	if err := os.Mkdir(probe, 0o700); err != nil {
-		return nil, errors.New("local image directory is not writable")
-	}
-	if err := os.Remove(probe); err != nil {
-		return nil, errors.New("local image directory write check failed")
-	}
-	s.cleanup(time.Now())
-	go s.cleanLoop()
+	s.quota.used = s.used
 	return s, nil
+}
+
+func checkLocalImageDirectoryChain(dir string) error {
+	// Refuse links along the existing directory chain before creating anything.
+	for parent := dir; ; parent = filepath.Dir(parent) {
+		info, statErr := os.Lstat(parent)
+		if statErr == nil && !info.IsDir() {
+			return errors.New("local image directory chain is not a directory")
+		}
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return errors.New("cannot inspect local image directory")
+		}
+		if parent == filepath.Dir(parent) {
+			break
+		}
+	}
+	return nil
+}
+
+func (s *LocalImageStore) probeWritable() error {
+	if err := checkLocalImageDirectoryChain(s.root); err != nil {
+		return err
+	}
+	if err := s.checkRoot(); err != nil {
+		return errors.New("the image directory permissions or location have changed")
+	}
+	probe := filepath.Join(s.root, "imgtask_"+strings.ReplaceAll(uuid.NewString(), "-", ""))
+	if err := os.Mkdir(probe, 0o700); err != nil {
+		return errors.New("the image directory is not writable")
+	}
+	file, err := os.CreateTemp(probe, ".image-")
+	if err != nil {
+		_ = os.Remove(probe)
+		return errors.New("cannot create a file in the image directory")
+	}
+	path := file.Name()
+	content := []byte{1}
+	written, writeErr := file.Write(content)
+	closeErr := file.Close()
+	read, readErr := os.ReadFile(path)
+	removeErr := os.Remove(path)
+	dirErr := os.Remove(probe)
+	if written != len(content) || writeErr != nil || closeErr != nil ||
+		readErr != nil || !bytes.Equal(read, content) || removeErr != nil || dirErr != nil {
+		return errors.New("cannot write, read, and remove a file in the image directory")
+	}
+	return nil
+}
+
+func (s *LocalImageStore) empty() bool {
+	s.quota.Lock()
+	defer s.quota.Unlock()
+	return s.used == 0 && len(s.dirs) == 0
 }
 
 func privateImageDirectory(path string) (os.FileInfo, error) {
@@ -184,14 +321,14 @@ func (s *LocalImageStore) available() bool {
 	if s == nil || s.checkRoot() != nil {
 		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.used < s.maxBytes
+	s.quota.Lock()
+	defer s.quota.Unlock()
+	return s.quota.used < s.maxBytes
 }
 
 func (s *LocalImageStore) cleanLoop() {
 	defer close(s.done)
-	ticker := time.NewTicker(time.Minute)
+	ticker := time.NewTicker(localImageCleanupInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -204,6 +341,9 @@ func (s *LocalImageStore) cleanLoop() {
 }
 
 func (s *LocalImageStore) Stop() {
+	if s.stop == nil {
+		return
+	}
 	s.stopOnce.Do(func() { close(s.stop) })
 	<-s.done
 }
@@ -215,33 +355,34 @@ func (s *LocalImageStore) cleanup(now time.Time) {
 	}
 	// The map includes every task directory discovered at startup or created
 	// by this process. Copy IDs so the lock is only held per directory.
-	s.mu.Lock()
+	s.quota.Lock()
 	ids := make([]string, 0, len(s.dirs))
 	for id := range s.dirs {
 		ids = append(ids, id)
 	}
-	s.mu.Unlock()
+	s.quota.Unlock()
 	for _, id := range ids {
 		s.cleanupTask(id, now)
 	}
 }
 
 func (s *LocalImageStore) cleanupTask(id string, now time.Time) {
-	s.mu.Lock()
+	s.quota.Lock()
 	d := s.dirs[id]
 	if d == nil || d.active {
-		s.mu.Unlock()
+		s.quota.Unlock()
 		return
 	}
 	// Use the same exclusion as a writer, but don't hold the quota lock
 	// during filesystem reads or deletion.
 	d.active = true
-	s.mu.Unlock()
+	s.quota.Unlock()
 	removed, pending := s.removeExpiredTask(id, d.cleanupPending, now)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.quota.Lock()
+	defer s.quota.Unlock()
 	if removed {
 		s.used -= d.bytes
+		s.quota.used -= d.bytes
 		delete(s.dirs, id)
 	} else {
 		d.active = false
@@ -287,6 +428,7 @@ func (s *LocalImageStore) removeExpiredTask(id string, pending bool, now time.Ti
 }
 
 type localImageWriter struct {
+	baseURL string
 	store   *LocalImageStore
 	id      string
 	refs    []LocalImageReference
@@ -298,12 +440,12 @@ func (w *localImageWriter) start() error {
 	if !localImageTaskID.MatchString(id) || s.checkRoot() != nil {
 		return fmt.Errorf("%w: image directory is unavailable", errLocalImageUnavailable)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.quota.Lock()
+	defer s.quota.Unlock()
 	if _, exists := s.dirs[id]; exists {
 		return fmt.Errorf("%w: task directory already exists", errLocalImageUnavailable)
 	}
-	if s.used >= s.maxBytes {
+	if s.quota.used >= s.maxBytes {
 		return fmt.Errorf("%w: local capacity limit reached", errLocalImageUnavailable)
 	}
 	dir := filepath.Join(s.root, id)
@@ -323,8 +465,8 @@ func (w *localImageWriter) end() {
 	if !w.started {
 		return
 	}
-	w.store.mu.Lock()
-	defer w.store.mu.Unlock()
+	w.store.quota.Lock()
+	defer w.store.quota.Unlock()
 	w.store.dirs[w.id].active = false
 }
 
@@ -383,14 +525,15 @@ func (w *localImageWriter) Save(ctx context.Context, _ string, contentType strin
 		return "", errLocalImageUnavailable
 	}
 	size := int64(len(data))
-	s.mu.Lock()
-	if size > s.maxBytes-s.used {
-		s.mu.Unlock()
+	s.quota.Lock()
+	if size > s.maxBytes-s.quota.used {
+		s.quota.Unlock()
 		return "", fmt.Errorf("%w: local capacity limit reached", errLocalImageUnavailable)
 	}
 	s.used += size
+	s.quota.used += size
 	s.dirs[w.id].bytes += size
-	s.mu.Unlock()
+	s.quota.Unlock()
 
 	var temp string
 	saved := false
@@ -403,10 +546,11 @@ func (w *localImageWriter) Save(ctx context.Context, _ string, contentType strin
 			removeErr = os.Remove(temp)
 		}
 		if removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
-			s.mu.Lock()
+			s.quota.Lock()
 			s.used -= size
+			s.quota.used -= size
 			s.dirs[w.id].bytes -= size
-			s.mu.Unlock()
+			s.quota.Unlock()
 		}
 	}()
 	file, err := os.CreateTemp(dir, ".image-")
@@ -430,7 +574,11 @@ func (w *localImageWriter) Save(ctx context.Context, _ string, contentType strin
 	w.refs = append(w.refs, LocalImageReference{
 		Key: w.id + "/" + name, ContentType: contentType, SizeBytes: size, TokenHash: sha256.Sum256(token[:]),
 	})
-	return fmt.Sprintf("%s/v1/images/tasks/%s/content/%d?token=%s", s.baseURL, w.id, index, base64.RawURLEncoding.EncodeToString(token[:])), nil
+	baseURL := w.baseURL
+	if baseURL == "" {
+		baseURL = s.baseURL
+	}
+	return fmt.Sprintf("%s/v1/images/tasks/%s/content/%d?token=%s", baseURL, w.id, index, base64.RawURLEncoding.EncodeToString(token[:])), nil
 }
 
 type LocalImageDownload struct {
