@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -10,6 +11,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
+
+const routerRedirectAccessLogKey = "router_redirect_access_log"
+
+// MarkRouterRedirect preserves the logging behavior of a redirect produced
+// by the router before a gateway route ran.
+func MarkRouterRedirect(c *gin.Context) {
+	c.Set(routerRedirectAccessLogKey, true)
+}
 
 // Logger 请求日志中间件
 func Logger() gin.HandlerFunc {
@@ -24,7 +33,8 @@ func Logger() gin.HandlerFunc {
 		c.Next()
 
 		// 跳过健康检查等高频探针路径的日志
-		if path == "/health" || path == "/setup/status" {
+		if path == "/health" || path == "/setup/status" ||
+			(c.Writer.Status() == http.StatusMovedPermanently && c.GetBool(routerRedirectAccessLogKey)) {
 			return
 		}
 

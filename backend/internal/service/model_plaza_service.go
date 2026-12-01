@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -23,6 +24,7 @@ type PlazaOfficialPricing struct {
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价 + 官方参考价。
 type PlazaModel struct {
 	Name            string
+	Video           *VideoModelSpec
 	Platform        string
 	Pricing         *ChannelModelPricing
 	OfficialPricing *PlazaOfficialPricing
@@ -63,6 +65,7 @@ type PlazaGroup struct {
 	// LongContextPricingEnabled 分组是否按上下文长度应用阶梯价；关闭时模型展示的是最低档。
 	LongContextPricingEnabled bool
 	Models                    []PlazaModel
+	VideoCatalog              string
 }
 
 // ModelPlazaService 聚合模型广场数据。
@@ -75,6 +78,7 @@ type ModelPlazaService struct {
 	pricingService *PricingService
 	billingService *BillingService
 	resolver       *ModelPricingResolver
+	videoGateway   *OpenAIGatewayService
 }
 
 // NewModelPlazaService 创建模型广场服务。
@@ -94,6 +98,19 @@ func NewModelPlazaService(
 	}
 }
 
+func ProvideModelPlazaService(
+	channelRepo ChannelRepository,
+	groupRepo GroupRepository,
+	pricingService *PricingService,
+	billingService *BillingService,
+	resolver *ModelPricingResolver,
+	videoGateway *OpenAIGatewayService,
+) *ModelPlazaService {
+	service := NewModelPlazaService(channelRepo, groupRepo, pricingService, billingService, resolver)
+	service.videoGateway = videoGateway
+	return service
+}
+
 // ListGroups 返回模型广场数据：每个活跃分组附带其可用模型与定价。
 //
 // 模型枚举口径与 ListAvailable 一致（Active 渠道、SupportedModels ∪ 全局定价回落、
@@ -108,6 +125,16 @@ func NewModelPlazaService(
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
+	return s.ListGroupsForViewer(ctx, nil, nil)
+}
+
+// ListGroupsForViewer filters groups before reading any video settings and
+// reuses the same visit's loaded user multipliers.
+func (s *ModelPlazaService) ListGroupsForViewer(
+	ctx context.Context,
+	visible func(groupID int64, exclusive bool) bool,
+	userRates map[int64]float64,
+) ([]PlazaGroup, error) {
 	channels, err := s.channelRepo.ListAll(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list channels: %w", err)
@@ -117,6 +144,18 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
 
+	videoGroups := make(map[int64]string)
+	for i := range groups {
+		g := &groups[i]
+		if (visible == nil || visible(g.ID, g.IsExclusive)) && s.videoGateway.VideoCatalogEnabled(g) {
+			videoGroups[g.ID] = g.Platform
+		}
+	}
+	var videoChannels *channelCache
+	if len(videoGroups) != 0 {
+		// Preserve repository ID order for the same channel selection as the gateway.
+		videoChannels = populateChannelCache(slices.Clone(channels), videoGroups)
+	}
 	sort.SliceStable(channels, func(i, j int) bool {
 		return strings.ToLower(channels[i].Name) < strings.ToLower(channels[j].Name)
 	})
@@ -126,6 +165,9 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	order := make([]int64, 0, len(groups))
 	for i := range groups {
 		g := &groups[i]
+		if visible != nil && !visible(g.ID, g.IsExclusive) {
+			continue
+		}
 		byGroup[g.ID] = &PlazaGroup{
 			SortOrder:                 g.SortOrder,
 			ID:                        g.ID,
@@ -208,7 +250,11 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	out := make([]PlazaGroup, 0, len(order))
 	for _, gid := range order {
 		pg := byGroup[gid]
-		if len(pg.Models) == 0 {
+		g := groupEnt[gid]
+		if _, candidate := videoGroups[gid]; candidate {
+			s.addVideoModels(ctx, g, pg, videoChannels, userRates)
+		}
+		if len(pg.Models) == 0 && pg.VideoCatalog == "" {
 			continue
 		}
 		sort.SliceStable(pg.Models, func(i, j int) bool {
@@ -217,15 +263,59 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			}
 			return pg.Models[i].Platform < pg.Models[j].Platform
 		})
-		g := groupEnt[gid]
 		for j := range pg.Models {
-			s.fillDisplayPricing(ctx, &pg.Models[j], g)
-			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
+			model := &pg.Models[j]
+			if model.Video != nil {
+				continue
+			}
+			relayPrice := false
+			if _, candidate := videoGroups[gid]; candidate && model.Platform == PlatformOpenAI {
+				card := matchGroupModelPricingForRelay(g, model.Name, true)
+				relayPrice = card != nil && card.BillingMode == BillingModeVideo
+			}
+			// A normal token schedule may preserve PerRequestPrice from the
+			// input. Strip a channel video offer before that projection.
+			if relayPrice && model.Pricing != nil && model.Pricing.BillingMode == BillingModeVideo {
+				model.Pricing = nil
+			}
+			s.fillDisplayPricing(ctx, model, g)
+			if relayPrice && model.Pricing != nil && model.Pricing.BillingMode == BillingModeVideo {
+				model.Pricing = nil
+				continue
+			}
+			model.OfficialPricing = s.lookupOfficialPricing(ctx, model.Name, officialMemo)
 		}
 		out = append(out, *pg)
 	}
 
 	return out, nil
+}
+
+func (s *ModelPlazaService) addVideoModels(ctx context.Context, group *Group, plaza *PlazaGroup, channels *channelCache, userRates map[int64]float64) {
+	videos, err := s.videoGateway.videoCatalogForGroup(ctx, group, func() (*channelLookup, error) {
+		return channels.lookupGroupChannel(ctx, group.ID), nil
+	}, func() float64 {
+		rate := group.RateMultiplier
+		if preferred, ok := userRates[group.ID]; ok {
+			rate = preferred
+		}
+		return resolveVideoRateMultiplier(&APIKey{Group: group}, rate)
+	})
+	if err != nil {
+		plaza.VideoCatalog = VideoCatalogTemporarilyUnavailable
+		return
+	}
+	for i := range plaza.Models {
+		model := &plaza.Models[i]
+		if model.Platform == PlatformOpenAI && videos[model.Name] != nil {
+			model.Video = videos[model.Name]
+			model.Pricing = nil
+			delete(videos, model.Name)
+		}
+	}
+	for name, video := range videos {
+		plaza.Models = append(plaza.Models, PlazaModel{Name: name, Platform: PlatformOpenAI, Video: video})
+	}
 }
 
 // fillDisplayPricing 把模型的展示定价换成实收口径：

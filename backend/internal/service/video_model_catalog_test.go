@@ -1,0 +1,280 @@
+//go:build unit && !red_old
+
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/require"
+)
+
+type videoCatalogTestRepo struct {
+	AccountRepository
+	accounts []Account
+	calls    int
+	err      error
+}
+
+func (r *videoCatalogTestRepo) ListModelAvailabilityCandidates(_ context.Context, group *int64, platforms []string, includeGrouped bool) ([]Account, error) {
+	r.calls++
+	if group == nil || !slices.Equal(platforms, []string{PlatformOpenAI}) || includeGrouped {
+		return nil, errors.New("expected one grouped, platform scoped read")
+	}
+	return r.accounts, r.err
+}
+
+type videoCatalogTestCache struct {
+	SchedulerCache
+	accounts []Account
+	hit      bool
+	calls    int
+}
+
+func (c *videoCatalogTestCache) GetConfiguredSnapshotValues(_ context.Context, _ SchedulerBucket) ([]Account, bool, error) {
+	c.calls++
+	return c.accounts, c.hit, nil
+}
+
+func videoCatalogTestAccount(groupID int64, names []string, settings map[string]any) Account {
+	mapping := make(map[string]any, len(names))
+	for _, name := range names {
+		mapping[name] = "private-upstream"
+	}
+	return Account{
+		ID: 1, GroupIDs: []int64{groupID}, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{
+			"api_key": "synthetic", "base_url": "https://video.example/v1", "model_mapping": mapping,
+			"openai_capabilities": []string{"videos"}, "openai_videos": settings,
+		},
+	}
+}
+
+func videoCatalogTestRule(resolution string, start, end int, video bool, unit string, amount float64) VideoRelayPriceRule {
+	return VideoRelayPriceRule{Resolution: resolution, MinSeconds: start, MaxSeconds: end,
+		HasReferenceVideo: video, Unit: unit, Price: &amount}
+}
+
+func TestVideoCatalogBuildsConfiguredTenantCombinations(t *testing.T) {
+	ctx := context.Background()
+	group := &Group{ID: 8, Platform: PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 7,
+		VideoRateIndependent: true, VideoRateMultiplier: 1,
+		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"fast/720p", "fast/480p", "multi"}},
+	}
+	group.ModelPricing = []ChannelModelPricing{
+		{Models: []string{"Fast/720p", "multi"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{
+			videoCatalogTestRule("", 4, 15, false, VideoRelayPricePerSecond, 0.53),
+		}},
+		{Models: []string{"fast/*"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{
+			videoCatalogTestRule("480p", 4, 15, false, VideoRelayPricePerSecond, 0.3),
+			videoCatalogTestRule("480p", 4, 15, true, VideoRelayPricePerSecond, 0.4),
+		}},
+	}
+	fast720 := videoCatalogTestAccount(group.ID, []string{"Fast/720p"}, map[string]any{
+		"resolutions": []string{"720p"}, "min_seconds": 4, "max_seconds": 15, "default_seconds": 5,
+		"reference_limits": map[string]any{
+			"max_images": 9, "max_audios": 3, "max_videos": 3, "max_total": 12,
+			"allow_audio_only": true, "reference_resolutions": []string{"720p"},
+		},
+	})
+	fast480 := videoCatalogTestAccount(group.ID, []string{"fast/480p"}, map[string]any{
+		"resolutions": []string{"480p"}, "min_seconds": 4, "max_seconds": 15, "default_seconds": 5,
+		"reference_limits": map[string]any{
+			"max_images": 9, "max_audios": 3, "max_videos": 3, "max_total": 8,
+			"reference_resolutions": []string{"480p"},
+		},
+		"reference_upstream_limits": map[string]any{"audio_total_max_seconds": 7.5, "video_total_le_output": true},
+	})
+	multi720 := videoCatalogTestAccount(group.ID, []string{"multi"}, map[string]any{
+		"resolutions": []string{"720p"}, "min_seconds": 4, "max_seconds": 15, "default_seconds": 5,
+		"reference_limits": map[string]any{
+			"max_images": 30, "max_total": 30, "reference_resolutions": []string{"720p"},
+		},
+	})
+	multi1080 := videoCatalogTestAccount(group.ID, []string{"multi"}, map[string]any{
+		"resolutions": []string{"1080p"}, "min_seconds": 5, "max_seconds": 10, "default_seconds": 5,
+		"reference_limits": map[string]any{"max_images": 0, "max_videos": 0, "max_total": 0},
+	})
+	cache := &videoCatalogTestCache{hit: true, accounts: []Account{fast720, fast480, multi720, multi1080, multi720}}
+	repo := &videoCatalogTestRepo{accounts: cache.accounts}
+	cfg := &config.Config{}
+	cfg.Server.MaxRequestBodySize = 16 << 20
+	cfg.Gateway.Scheduling.DbFallbackEnabled = true
+	gateway := &OpenAIGatewayService{
+		cfg: cfg, accountRepo: repo, schedulerSnapshot: &SchedulerSnapshotService{cfg: cfg, cache: cache, accountRepo: repo},
+	}
+
+	got, err := gateway.VideoCatalogForKey(ctx, &APIKey{Group: group})
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	require.NotContains(t, got, "fast/720p")
+	require.Equal(t, 1, cache.calls)
+	require.Zero(t, repo.calls)
+	require.EqualValues(t, 16<<20, got["Fast/720p"].MaxCreateBodyBytes)
+	row := got["Fast/720p"].Combinations[0]
+	require.Equal(t, "not_open_for_group", row.ReferenceVideoStatus)
+	require.Equal(t, VideoModelSeconds{Min: 4, Max: 15}, row.Seconds)
+	require.Equal(t, 9, *row.References.MaxImages)
+	require.Equal(t, 3, *row.References.MaxAudios)
+	require.Zero(t, *row.References.MaxVideos)
+	require.Equal(t, 12, *row.References.MaxTotal)
+	require.Equal(t, VideoModelPrice{"per_output_second", 0.53}, row.Price)
+	refRows := got["fast/480p"].Combinations
+	require.Len(t, refRows, 2)
+	require.Empty(t, refRows[0].ReferenceVideoStatus)
+	require.Equal(t, 1, refRows[1].References.MinVideos)
+	require.Equal(t, 7, *refRows[1].References.MaxImages, "one reference slot is reserved for video")
+	require.Equal(t, 0.4, refRows[1].Price.Amount)
+	require.Nil(t, refRows[0].References.UpstreamDurationLimits.VideoTotalLEOutput)
+	require.True(t, *refRows[1].References.UpstreamDurationLimits.VideoTotalLEOutput)
+	require.Len(t, got["multi"].Combinations, 2, "only exact duplicates are removed")
+	for _, combination := range got["multi"].Combinations {
+		if combination.Resolution == "720p" {
+			require.Equal(t, 30, *combination.References.MaxImages)
+		} else {
+			require.Equal(t, "1080p", combination.Resolution)
+			require.Zero(t, *combination.References.MaxImages)
+		}
+	}
+
+	cache.hit = false
+	fallback, err := gateway.VideoCatalogForKey(ctx, &APIKey{Group: group})
+	require.NoError(t, err)
+	require.Equal(t, got, fallback)
+	require.Equal(t, 2, cache.calls)
+	require.Equal(t, 1, repo.calls)
+
+	group.RequirePrivacySet = true
+	repo.accounts = append([]Account(nil), repo.accounts...)
+	repo.accounts[1].Extra = map[string]any{"privacy_mode": PrivacyModeTrainingOff}
+	private, err := gateway.VideoCatalogForKey(ctx, &APIKey{Group: group})
+	require.NoError(t, err)
+	require.Len(t, private, 1)
+	require.NotNil(t, private["fast/480p"])
+
+	group.AllowImageGeneration = false
+	groupModels, err := gateway.VideoCatalogForKey(ctx, &APIKey{Group: group})
+	require.NoError(t, err)
+	require.Empty(t, groupModels)
+	require.Equal(t, 3, cache.calls, "groups without video permission never read a snapshot")
+	require.Equal(t, 2, repo.calls)
+}
+
+func TestVideoCatalogLegacyPriceAndUnknownLimits(t *testing.T) {
+	group := &Group{ID: 12, Platform: PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 0}
+	unitPrice := 1.25
+	group.ModelPricing = []ChannelModelPricing{{
+		Models: []string{"legacy"}, BillingMode: BillingModeVideo, PerRequestPrice: &unitPrice,
+	}}
+	account := videoCatalogTestAccount(group.ID, []string{"legacy"}, map[string]any{
+		"resolutions": []string{"720p"}, "default_seconds": 10, "allowed_seconds": []int{5, 10, 15},
+	})
+	gateway := &OpenAIGatewayService{accountRepo: &videoCatalogTestRepo{accounts: []Account{account}}}
+	got, err := gateway.VideoCatalogForKey(context.Background(), &APIKey{Group: group})
+	require.NoError(t, err)
+	require.Len(t, got["legacy"].Combinations, 1)
+	row := got["legacy"].Combinations[0]
+	require.Equal(t, []int{5, 10, 15}, row.Seconds.Values)
+	require.Equal(t, "unknown", row.ReferenceVideoStatus)
+	require.Nil(t, row.References.MaxVideos)
+	require.Equal(t, 1, *row.References.MaxImages)
+	require.Equal(t, VideoModelPrice{"per_output_second", 0}, row.Price)
+	raw, err := json.Marshal(row)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "max_videos")
+	require.Contains(t, string(raw), `"amount":0`)
+}
+
+func TestVideoCatalogTreatsColdChannelErrorAndItsCachedResultAsUnavailable(t *testing.T) {
+	group := &Group{ID: 27, Platform: PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 1,
+		ModelPricing: []ChannelModelPricing{{Models: []string{"video"}, BillingMode: BillingModeVideo,
+			VideoRules: []VideoRelayPriceRule{videoCatalogTestRule("720p", 4, 10, false, VideoRelayPricePerItem, 1)}}},
+	}
+	account := videoCatalogTestAccount(group.ID, []string{"video"}, map[string]any{
+		"resolutions": []string{"720p"}, "min_seconds": 4, "max_seconds": 10, "default_seconds": 5,
+	})
+	reads := 0
+	repo := &mockChannelRepository{listAllFn: func(context.Context) ([]Channel, error) {
+		reads++
+		return nil, errors.New("unavailable")
+	}}
+	gateway := &OpenAIGatewayService{
+		accountRepo:    &videoCatalogTestRepo{accounts: []Account{account}},
+		channelService: NewChannelService(repo, nil, nil, nil, nil),
+	}
+	for i := 0; i < 2; i++ {
+		models, err := gateway.VideoCatalogForKey(context.Background(), &APIKey{Group: group})
+		require.Error(t, err)
+		require.Empty(t, models)
+	}
+	require.Equal(t, 1, reads, "the second failure uses the existing short-lived error cache")
+	lookup, err := gateway.channelService.lookupGroupChannel(context.Background(), group.ID)
+	require.NoError(t, err, "ordinary channel callers keep their existing fallback")
+	require.Nil(t, lookup)
+}
+
+func TestVideoCatalogKeepsExactChannelAliasAndLegacyStoredAmounts(t *testing.T) {
+	group := &Group{ID: 27, Platform: PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 1}
+	price := 1e9
+	group.ModelPricing = []ChannelModelPricing{{Models: []string{"video-*"}, BillingMode: BillingModeVideo, PerRequestPrice: &price}}
+	account := videoCatalogTestAccount(group.ID, []string{"base"}, map[string]any{
+		"resolutions": []string{"720p"}, "min_seconds": 4, "max_seconds": 15, "default_seconds": 5,
+	})
+	channels := populateChannelCache([]Channel{{
+		ID: 12, Status: StatusActive, GroupIDs: []int64{group.ID},
+		ModelMapping: map[string]map[string]string{PlatformOpenAI: {"Video-Fast": "base"}},
+		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"video-fast"}}},
+	}}, map[int64]string{group.ID: PlatformOpenAI})
+	gateway := &OpenAIGatewayService{accountRepo: &videoCatalogTestRepo{accounts: []Account{account}}}
+	got, err := gateway.videoCatalogForGroup(context.Background(), group, func() (*channelLookup, error) {
+		return channels.lookupGroupChannel(context.Background(), group.ID), nil
+	}, func() float64 { return 1 })
+	require.NoError(t, err)
+	require.NotNil(t, got["Video-Fast"])
+	require.Equal(t, VideoModelSeconds{Min: 4, Max: 9}, got["Video-Fast"].Combinations[0].Seconds)
+
+	adjusted, err := gateway.videoCatalogForGroup(context.Background(), group, func() (*channelLookup, error) {
+		return channels.lookupGroupChannel(context.Background(), group.ID), nil
+	}, func() float64 { return 2 })
+	require.NoError(t, err)
+	require.NotNil(t, adjusted["Video-Fast"])
+	require.Equal(t, VideoModelSeconds{Min: 4, Max: 4}, adjusted["Video-Fast"].Combinations[0].Seconds,
+		"the effective charge can reach the usage limit before the base cost")
+}
+
+func TestVideoCatalogPlazaDoesNotAttachChannelVideoPriceToTokenRow(t *testing.T) {
+	cost := 9.9
+	channel := Channel{
+		ID: 4, Status: StatusActive, GroupIDs: []int64{10},
+		ModelMapping: map[string]map[string]string{PlatformOpenAI: {"gpt-5.4": "video-target"}},
+		ModelPricing: []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"video-target"},
+			BillingMode: BillingModeVideo, PerRequestPrice: &cost,
+		}},
+	}
+	group := Group{ID: 10, Platform: PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 1,
+		ModelPricing: []ChannelModelPricing{{
+			Models: []string{"gpt-5.4"}, BillingMode: BillingModeVideo,
+			VideoRules: []VideoRelayPriceRule{videoCatalogTestRule("720p", 4, 15, false, VideoRelayPricePerSecond, 0.53)},
+		}},
+	}
+	plaza := newPlazaServiceWithBilling([]Channel{channel}, []Group{group}, map[int64]string{10: PlatformOpenAI},
+		newStubPricingServiceFromJSON(t, openAILadderCatalogJSON))
+	plaza.videoGateway = &OpenAIGatewayService{accountRepo: &videoCatalogTestRepo{err: errors.New("configuration temporarily unavailable")}}
+	result, err := plaza.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	require.Equal(t, VideoCatalogTemporarilyUnavailable, result[0].VideoCatalog)
+	model := plazaModelsByName(result[0].Models)["gpt-5.4"]
+	require.Nil(t, model.Video)
+	require.NotNil(t, model.Pricing)
+	require.Equal(t, BillingModeToken, model.Pricing.BillingMode)
+	require.NotNil(t, model.Pricing.InputPrice)
+	require.NotNil(t, model.OfficialPricing)
+	require.Nil(t, model.Pricing.PerRequestPrice)
+}

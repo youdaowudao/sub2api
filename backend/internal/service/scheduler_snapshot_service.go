@@ -245,6 +245,29 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 	return accounts, useMixed, nil
 }
 
+// listConfiguredVideoAccounts reads a group's configured pool without live
+// scheduling filters, hydration or a cache write on a database fallback.
+func (s *SchedulerSnapshotService) listConfiguredVideoAccounts(ctx context.Context, groupID int64) ([]Account, error) {
+	bucket := s.bucketFor(&groupID, PlatformOpenAI, SchedulerModeSingle)
+	if reader, ok := s.cache.(interface {
+		GetConfiguredSnapshotValues(context.Context, SchedulerBucket) ([]Account, bool, error)
+	}); ok {
+		accounts, hit, err := reader.GetConfiguredSnapshotValues(ctx, bucket)
+		if err == nil && hit {
+			return accounts, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.guardFallback(ctx); err != nil {
+		return nil, err
+	}
+	fallbackCtx, cancel := s.withFallbackTimeout(ctx)
+	defer cancel()
+	return s.loadAccountsFromDB(fallbackCtx, bucket, false)
+}
+
 // readSnapshotAccounts 读取 bucket 快照，只返回当前可调度的账号；缓存实现能直接返回值切片时直接使用该切片。
 // 快照缓存的是配置的账号池，限流、过载、临时不可调度等限时封禁在每次读取时判定，到期无需写入或 outbox 事件。
 func (s *SchedulerSnapshotService) readSnapshotAccounts(ctx context.Context, bucket SchedulerBucket) ([]Account, bool, error) {

@@ -120,10 +120,35 @@
                 {{ t('modelPlaza.table.reasoningMultiplierBadge', { effort, multiplier }) }}
               </span>
             </div>
+            <p v-if="m.video" class="mt-1 text-xs text-gray-500 dark:text-dark-400">
+              {{ videoModelSummary(m.video.combinations) }}
+            </p>
+          </td>
+
+          <td v-if="m.video" colspan="3" class="pz-cell px-3 py-2.5 align-middle">
+            <ul class="space-y-2">
+              <li v-for="(combination, index) in m.video.combinations" :key="index" class="space-y-0.5">
+                <div class="flex flex-wrap items-baseline gap-x-2">
+                  <span class="text-xs text-gray-600 dark:text-dark-300">{{ videoDuration(combination) }}</span>
+                  <span class="font-mono font-semibold text-gray-900 dark:text-gray-50">
+                    {{ formatScaled(combination.price.amount, 1, MIN_DECIMALS) }}
+                    <span class="font-sans text-xs font-normal">
+                      {{ t(combination.price.unit === 'per_item' ? 'modelPlaza.video.perItem' : 'modelPlaza.video.perOutputSecond') }}
+                    </span>
+                  </span>
+                </div>
+                <p class="text-xs text-gray-500 dark:text-dark-400">
+                  {{ videoReferenceSummary(combination) }}
+                </p>
+                <p v-if="combination.references.min_videos || combination.references.max_audios" class="text-xs text-gray-500 dark:text-dark-400">
+                  {{ t('modelPlaza.video.durationRequirements', { details: videoReferenceDuration(combination) }) }}
+                </p>
+              </li>
+            </ul>
           </td>
 
           <!-- token 计费:输入 / 输出 / 缓存(写/读),有阶梯时每档一行;档位标签只放输入列,其余列按行对齐 -->
-          <template v-if="billingMode(m) === BILLING_MODE_TOKEN">
+          <template v-else-if="billingMode(m) === BILLING_MODE_TOKEN">
             <td class="pz-cell px-3 py-2.5 align-middle font-mono font-semibold text-gray-900 dark:text-gray-50">
               <template v-if="tokenIntervals(m).length">
                 <div
@@ -342,7 +367,7 @@ import {
   REASONING_EFFORT_LEVELS,
   type BillingMode
 } from '@/constants/channel'
-import type { PlazaModel, PlazaTimePricingPeriod } from '@/api/modelPlaza'
+import type { PlazaModel, PlazaTimePricingPeriod, VideoModelCombination } from '@/api/modelPlaza'
 import type { UserPricingInterval } from '@/api/channels'
 
 function reasoningEffortMultipliers(model: PlazaModel): [string, number][] {
@@ -413,13 +438,64 @@ const hasCustomRate = computed(
 )
 
 function billingMode(m: PlazaModel): BillingMode {
+  if (m.video) return BILLING_MODE_VIDEO
   return (m.pricing?.billing_mode || BILLING_MODE_TOKEN) as BillingMode
 }
 
 function billingModeLabel(m: PlazaModel): string {
+  if (m.video) return t('modelPlaza.video.label')
   return billingMode(m) === BILLING_MODE_IMAGE
     ? t('modelPlaza.table.perImage')
     : t('modelPlaza.table.perRequest')
+}
+
+function videoDuration(combination: VideoModelCombination): string {
+  const { min, max, values } = combination.seconds
+  const duration = values?.join(' / ') ?? (min === max ? String(min) : `${min}–${max}`)
+  return `${combination.resolution} · ${t('modelPlaza.video.seconds', { duration })}`
+}
+
+function videoModelSummary(combinations: VideoModelCombination[]): string {
+  return [...new Set(combinations.map((combination) => combination.resolution))].join(' / ')
+}
+
+function videoReferenceSummary(combination: VideoModelCombination): string {
+  const { references: refs, reference_video_status: status } = combination
+  const details: string[] = []
+  if (refs.min_videos > 0) {
+    details.push(t('modelPlaza.video.videoCount', { min: refs.min_videos, max: refs.max_videos }))
+  }
+  if (refs.max_images) details.push(t('modelPlaza.video.images', { count: refs.max_images }))
+  if (refs.max_audios) details.push(t('modelPlaza.video.audios', { count: refs.max_audios }))
+  if (refs.max_total && refs.max_total < ((refs.max_images ?? 0) + (refs.max_videos ?? 0) + (refs.max_audios ?? 0))) {
+    details.push(t('modelPlaza.video.total', { count: refs.max_total }))
+  }
+  if (refs.allow_last_frame) details.push(t('modelPlaza.video.firstLastFrame'))
+  else if (refs.allow_first_frame) details.push(t('modelPlaza.video.firstFrame'))
+  if (!refs.min_videos && refs.require_image_or_video) details.push(t('modelPlaza.video.requireImage'))
+  if (!refs.min_videos && refs.max_audios && refs.allow_audio_only === false) details.push(t('modelPlaza.video.noAudioOnly'))
+  if (refs.max_total === 0) details.push(t('modelPlaza.video.textOnly'))
+  if (status) details.push(t(`modelPlaza.video.status.${status}`))
+
+  return details.join(' · ')
+}
+
+function videoReferenceDuration({ references: refs }: VideoModelCombination): string {
+  const time = refs.upstream_duration_limits
+  const details: string[] = []
+  if (refs.min_videos) {
+    if (time?.video_min_seconds != null) details.push(t('modelPlaza.video.videoMinSeconds', { seconds: time.video_min_seconds }))
+    if (time?.video_max_seconds != null) details.push(t('modelPlaza.video.videoMaxSeconds', { seconds: time.video_max_seconds }))
+    if (time?.video_total_max_seconds != null) details.push(t('modelPlaza.video.videoTotalSeconds', { seconds: time.video_total_max_seconds }))
+    if (time?.video_total_le_output) details.push(t('modelPlaza.video.videoWithinOutput'))
+    if (details.length === 0) details.push(t('modelPlaza.video.videoDurationUnknown'))
+  }
+  if (refs.max_audios) {
+    details.push(time?.audio_total_max_seconds == null
+      ? t('modelPlaza.video.audioDurationUnknown')
+      : t('modelPlaza.video.audioTotalSeconds', { seconds: time.audio_total_max_seconds }))
+  }
+  return details.join(' · ')
 }
 
 /** 价格统一保底 2 位小数,更长的有效小数原样保留。 */
