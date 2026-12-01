@@ -13,6 +13,7 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
+import { CANVAS_IMPORT_PATH } from '@/features/canvas/menu'
 
 /**
  * Route definitions with lazy loading
@@ -432,6 +433,12 @@ const routes: RouteRecordRaw[] = [
       title: 'Payment',
       requiresPayment: false
     }
+  },
+  {
+    path: CANVAS_IMPORT_PATH,
+    name: 'CanvasImport',
+    component: () => import('@/views/user/CanvasImportView.vue'),
+    meta: { requiresAuth: true, title: 'Canvas import', titleKey: 'canvas.importTitle' },
   },
   {
     path: '/custom/:id',

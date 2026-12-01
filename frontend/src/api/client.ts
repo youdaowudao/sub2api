@@ -3,7 +3,8 @@
  * Base client with interceptors for authentication, token refresh, and error handling
  */
 
-import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
+import axios, { AxiosHeaders, AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
+import type { AxiosRequestConfig } from 'axios'
 import type { ApiResponse } from '@/types'
 import { getLocale } from '@/i18n'
 import {
@@ -27,6 +28,11 @@ export const apiClient: AxiosInstance = axios.create({
   }
 })
 
+export interface SessionRequestOptions extends Pick<AxiosRequestConfig, 'signal'> {
+  sessionGuard?: (token: string | null) => boolean
+  beforeDispatch?: () => boolean
+}
+
 // ==================== Request Interceptor ====================
 
 // Get user's timezone
@@ -42,8 +48,30 @@ apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     // Attach token from localStorage
     const token = localStorage.getItem('auth_token')
+    const session = config as InternalAxiosRequestConfig & SessionRequestOptions
+    if (session.sessionGuard && !session.sessionGuard(token)) {
+      throw new axios.CanceledError('SESSION_CHANGED')
+    }
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`
+    }
+    if (session.sessionGuard || session.beforeDispatch) {
+      const configuredAdapter = config.adapter ?? apiClient.defaults.adapter
+      config.adapter = async (request) => {
+        // Axios checks cancellation before reaching the adapter. Resolve the
+        // original adapter again on a 401 retry to apply the same guards.
+        request.adapter = configuredAdapter
+        const adapter = axios.getAdapter(configuredAdapter)
+        const currentToken = localStorage.getItem('auth_token')
+        if (request.signal?.aborted || (session.sessionGuard && !session.sessionGuard(currentToken))) {
+          throw new axios.CanceledError('SESSION_CHANGED', request)
+        }
+        if (currentToken) request.headers.set('Authorization', `Bearer ${currentToken}`)
+        if (session.beforeDispatch && !session.beforeDispatch()) {
+          throw new axios.CanceledError('REQUEST_WINDOW_CLOSED', request)
+        }
+        return adapter(request)
+      }
     }
 
     // Attach locale for backend translations
@@ -80,7 +108,7 @@ apiClient.interceptors.request.use(
 
 // Retry-After 只接受整数秒；跨域部署未暴露该头或为 HTTP-date 形式时返回 undefined。
 const parseRetryAfterSeconds = (headers: unknown): number | undefined => {
-  const raw = (headers as Record<string, unknown> | undefined)?.['retry-after']
+  const raw = headers instanceof AxiosHeaders ? headers.get('Retry-After') : (headers as Record<string, unknown> | undefined)?.['retry-after']
   if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) return undefined
   return Number(raw.trim())
 }
@@ -114,7 +142,7 @@ apiClient.interceptors.response.use(
       return Promise.reject(error)
     }
 
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean }
+    const originalRequest = error.config as (InternalAxiosRequestConfig & SessionRequestOptions & { _retry?: boolean }) | undefined
 
     // Handle common errors
     if (error.response) {
@@ -169,7 +197,12 @@ apiClient.interceptors.response.use(
 
       // 401: Try to refresh the token if we have a refresh token
       // This handles TOKEN_EXPIRED, INVALID_TOKEN, TOKEN_REVOKED, etc.
-      if (status === 401 && !originalRequest._retry) {
+      if (status === 401 && originalRequest && !originalRequest._retry) {
+        const current = () => !originalRequest.signal?.aborted &&
+          (!originalRequest.sessionGuard || originalRequest.sessionGuard(localStorage.getItem('auth_token')))
+        if (originalRequest.sessionGuard && !current()) {
+          return Promise.reject(new axios.CanceledError('SESSION_CHANGED'))
+        }
         const refreshToken = localStorage.getItem('refresh_token')
         const isAuthEndpoint =
           url.includes('/auth/login') || url.includes('/auth/register') || url.includes('/auth/refresh')
@@ -187,6 +220,9 @@ apiClient.interceptors.response.use(
                 ? authHeader.slice('Bearer '.length)
                 : null
             const tokens = await refreshAuthTokens({ failedAccessToken })
+            if (originalRequest.sessionGuard && !current()) {
+              return Promise.reject(new axios.CanceledError('SESSION_CHANGED'))
+            }
 
             // Retry the original request with the refreshed token
             if (originalRequest.headers) {
@@ -194,6 +230,9 @@ apiClient.interceptors.response.use(
             }
             return apiClient(originalRequest)
           } catch (refreshError) {
+            if (originalRequest.sessionGuard && !current()) {
+              return Promise.reject(new axios.CanceledError('SESSION_CHANGED'))
+            }
             // A stale request must never destroy a session that was logged out or replaced while
             // its refresh was in flight (for example, when another tab signs in as another user).
             const sessionChanged =

@@ -51,6 +51,12 @@
           <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
         </router-link>
 
+        <button v-if="hasCanvas" type="button" class="btn btn-ghost btn-sm shrink-0 gap-1"
+          :aria-label="canvasButtonLabel" :title="canvasButtonLabel" @click="openCanvas">
+          <Icon name="externalLink" size="sm" />
+          <span class="hidden sm:inline">{{ canvasButtonLabel }}</span>
+        </button>
+
         <!-- Language Switcher -->
         <LocaleSwitcher class="header-locale" header-style />
 
@@ -256,6 +262,16 @@
   </header>
 </template>
 
+<script lang="ts">
+import type { startCanvasConnection as StartCanvasConnection } from '@/features/canvas/connection'
+import type { captureCanvasSession as CaptureCanvasSession } from '@/features/canvas/session'
+
+// The header remounts across routes, but its canvas popup stays open.
+let popupAttempt: ReturnType<typeof StartCanvasConnection> | undefined
+let popupToast: string | undefined
+let popupRetry: ReturnType<typeof CaptureCanvasSession>['isCurrent'] | undefined
+</script>
+
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -271,6 +287,11 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { boundQuickStartMenuId } from '@/features/guide/config'
+import { canvasMenuMode, CANVAS_URL } from '@/features/canvas/menu'
+import { startCanvasConnection } from '@/features/canvas/connection'
+import { captureCanvasSession } from '@/features/canvas/session'
+import { getAuthToken } from '@/api/auth'
 
 const router = useRouter()
 const route = useRoute()
@@ -281,6 +302,39 @@ const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
 
 const user = computed(() => authStore.user)
+const canvasItems = computed(() => (appStore.cachedPublicSettings?.custom_menu_items ?? [])
+  .filter((item) => canvasMenuMode(item, boundQuickStartMenuId()) === 'canvas'))
+const hasCanvas = computed(() => authStore.isAuthenticated && canvasItems.value.length > 0)
+const canvasButtonLabel = computed(() => t(
+  route.name === 'CustomPage' && canvasItems.value.some((item) => item.id === route.params.id)
+    ? 'customPage.openInNewTab' : 'canvas.title',
+))
+function openCanvas() {
+  popupAttempt?.dispose()
+  if (popupToast) appStore.hideToast(popupToast)
+  if (!popupRetry?.(getAuthToken())) popupRetry = undefined
+  const session = captureCanvasSession(appStore, authStore)
+  popupAttempt = startCanvasConnection(() => window.open(CANVAS_URL, '_blank'),
+    session,
+    (status) => {
+      if (popupToast) appStore.hideToast(popupToast)
+      if (status.stage === 'waiting') {
+        popupToast = appStore.showInfo(t('canvas.waiting'))
+      } else if (status.stage === 'error') {
+        if (status.reason === 'creationUncertain') popupRetry = session.isCurrent
+        const key = 'canvas.error.' + status.reason
+        const translated = t(key)
+        const message = translated === key ? t('canvas.error.connectionFailed') : translated
+        popupToast = appStore.showError(status.retryAfterSeconds
+          ? message + ' ' + t('canvas.retryAfter', { seconds: status.retryAfterSeconds })
+          : message)
+      } else {
+        popupRetry = undefined
+        popupToast = appStore.showSuccess(t('canvas.' + status.stage))
+      }
+    }, Boolean(popupRetry))
+}
+
 const dropdownOpen = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
 const contactInfo = computed(() => appStore.contactInfo)
