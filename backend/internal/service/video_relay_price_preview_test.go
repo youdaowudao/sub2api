@@ -296,6 +296,98 @@ func TestVideoPricingPreviewVideoMultiModes(t *testing.T) {
 	require.Equal(t, "group_not_enabled", out.Rows[0].Segments[0].Reason)
 }
 
+func TestVideoPricingPreviewReferenceQuote(t *testing.T) {
+	const groups = `{"standard":1.5}`
+	row := func(name, pricing string) string {
+		return videoPricingRow(name, "video_multi", 1, "99", `,"video_pricing":`+pricing)
+	}
+	readWire := func(t *testing.T, result *VideoPricingPreviewResult) (string, bool) {
+		t.Helper()
+		wire, err := json.Marshal(result)
+		require.NoError(t, err)
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(wire, &fields))
+		price, exists := fields["upstream_reference_video_prices"]
+		return string(price), exists
+	}
+
+	t.Run("final model and resolution", func(t *testing.T) {
+		req := videoPricingFixture("base")
+		req.OpenAIVideos["max_seconds"] = 12
+		req.OpenAIVideos["resolutions"] = []string{"480p", "720p"}
+		req.OpenAIVideos["models_by_seconds"] = map[string]string{"10": "special"}
+		basic := row("base", `{"per_request":1}`)
+		special := row("special", `{"output_per_second":1,"per_request":1}`)
+		old := videoPricingPreviewFixture(t, req, groups, basic, special)
+		result := videoPricingPreviewFixture(t, req, groups,
+			row("base", `{"per_request":1,"ref_video_per_second":99,"resolution_ref_video_per_second":{"480p":0,"hd":1.5e-1}}`),
+			row("special", `{"output_per_second":1,"per_request":1,"ref_video_per_second":0.2}`))
+		require.Equal(t, old.Rows, result.Rows)
+		require.Len(t, result.Rows[0].Segments, 6)
+		require.Equal(t, "unsupported_pricing", result.Rows[0].Segments[1].Reason)
+		price, exists := readWire(t, result)
+		require.True(t, exists)
+		require.JSONEq(t, `{"base":{"480p":"0","720p":"0.15"},"special":{"480p":"0.2","720p":"0.2"}}`, price)
+	})
+
+	t.Run("missing or invalid", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			rows []string
+		}{
+			{"missing model", nil},
+			{"old mode", []string{videoPricingRow("base", "per_request", 1, "2", "")}},
+			{"output tier and token rate", []string{row("base", `{"per_request":1,"with_ref_video_per_second":0.3,"with_ref_video_token_per_million":80}`)}},
+			{"missing resolution", []string{row("base", `{"per_request":1,"ref_video_per_second":0.5,"resolution_ref_video_per_second":{"480p":0.2}}`)}},
+			{"null table overrides scalar", []string{row("base", `{"per_request":1,"ref_video_per_second":0.5,"resolution_ref_video_per_second":null}`)}},
+			{"conflicting table aliases", []string{row("base", `{"per_request":1,"resolution_ref_video_per_second":{"720p":0,"hd":0.2}}`)}},
+			{"invalid resolution", []string{row("base", `{"per_request":1,"resolution_ref_video_per_second":{"720p":0.1,"unknown":0.2}}`)}},
+			{"invalid scalar", []string{row("base", `{"per_request":1,"ref_video_per_second":"0"}`)}},
+			{"invalid amount", []string{row("base", `{"per_request":1,"ref_video_per_second":-0.01}`)}},
+			{"unknown structure", []string{row("base", `{"per_request":1,"ref_video_per_second":0.02,"unknown_formula":0}`)}},
+			{"duplicate model", []string{row("base", `{"per_request":1,"ref_video_per_second":0.02}`), row("base", `{"per_request":1}`)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				result := videoPricingPreviewFixture(t, videoPricingFixture("base"), groups, tc.rows...)
+				price, exists := readWire(t, result)
+				require.True(t, exists)
+				require.JSONEq(t, `{}`, price)
+			})
+		}
+	})
+
+	t.Run("optional quotes cannot invalidate a usable cost preview", func(t *testing.T) {
+		prepared := videoPricingPreparedFixture(t, videoPricingFixture("base"))
+		body := videoPricingTable(groups, row("base", `{"per_request":1,"ref_video_per_second":0}`))
+		fetched := time.Unix(42, 0).UTC()
+
+		// Pad the prepared fixture to exercise the serialized size boundary precisely.
+		prepared.rows[0].spec.ReferenceFormat = "x"
+		regular, err := buildVideoPricingPreview(prepared, body, fetched)
+		require.NoError(t, err)
+		price, exists := readWire(t, regular)
+		require.True(t, exists)
+		require.JSONEq(t, `{"base":{"720p":"0"}}`, price)
+		regular.UpstreamReferenceVideoPrices = nil
+		original, err := json.Marshal(regular)
+		require.NoError(t, err)
+		atLimit := videoPricingPreviewMaxOutput - len(original) + 1
+		prepared.rows[0].spec.ReferenceFormat = strings.Repeat("x", atLimit)
+		result, err := buildVideoPricingPreview(prepared, body, fetched)
+		require.NoError(t, err)
+		_, exists = readWire(t, result)
+		require.False(t, exists)
+		require.Equal(t, regular.Rows[0].CostRules, result.Rows[0].CostRules)
+		wire, err := json.Marshal(result)
+		require.NoError(t, err)
+		require.Len(t, wire, videoPricingPreviewMaxOutput)
+
+		prepared.rows[0].spec.ReferenceFormat += "x"
+		_, err = buildVideoPricingPreview(prepared, body, fetched)
+		require.Equal(t, "VIDEO_PRICING_PREVIEW_LIMIT", infraerrors.Reason(err))
+	})
+}
+
 func TestVideoPricingPreviewFinalMappingRanges(t *testing.T) {
 	req := videoPricingFixture("base")
 	req.OpenAIVideos["max_seconds"] = math.MaxInt32
