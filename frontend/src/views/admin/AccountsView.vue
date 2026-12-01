@@ -217,7 +217,7 @@
         <DataTable admin-layout-key="accounts"
           ref="dataTableRef"
           :columns="cols"
-          :data="accounts"
+          :data="locallySortedAccounts"
           :loading="listPreparationPending || loading && accounts.length === 0"
           row-key="id"
           :server-side-sort="true"
@@ -317,11 +317,15 @@
               </div>
             </div>
           </template>
+          <template #mobile-sort>
+            <AdminSortHeader v-if="!hiddenColumns.has('capacity')" :label="t('admin.sort.pickMetric')" sort-key="" :active-key="capacitySort.key.value" :order="capacitySort.order.value" :options="capacitySortOptions" page-only @sort="capacitySort.select" />
+          </template>
+          <template #header-capacity="{ column }">
+            <AdminSortHeader :label="column.label" sort-key="capacity" :active-key="capacitySort.key.value" :order="capacitySort.order.value" :options="capacitySortOptions" page-only @sort="capacitySort.select" />
+          </template>
           <template #cell-capacity="{ row }">
             <AccountCapacityCell :account="row" :hide-concurrency="actualGroupID(params.group) > 0" />
-            <button type="button" data-testid="account-running-count" class="text-xs text-primary-600 hover:underline" :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)" @click="openAccountRunning(row.id)">
-              {{ t('admin.running.current') }} {{ currentRunningSample ? row.running_summary?.count ?? '—' : '—' }}
-            </button>
+            <RunningCapacityBadge data-testid="account-running-count" :count="currentRunningSample ? row.running_summary?.count : null" :max="actualGroupID(params.group) > 0 ? row.concurrency : undefined" :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)" @open="openAccountRunning(row.id)" />
             <div v-if="currentRunningSample && row.running_summary?.count" class="max-w-48 space-y-0.5 text-xs text-gray-500">
               <div v-for="item in row.running_summary.models" :key="item.model" class="truncate" :title="item.model">{{ item.model || t('admin.running.unknownModel') }} × {{ item.count }}</div>
               <div v-if="row.running_summary.other_model_count">{{ t('admin.running.otherModels', { count: row.running_summary.other_model_count }) }}</div>
@@ -593,6 +597,9 @@ import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import RunningRequestsDialog from '@/components/admin/usage/RunningRequestsDialog.vue'
 import { formatRunningElapsed, type RunningFilter } from '@/api/admin/runningRequests'
 import type { AccountListPage } from '@/api/admin/accounts'
+import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
+import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
+import RunningCapacityBadge from '@/components/admin/RunningCapacityBadge.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import AccountScheduleTimer from '@/components/account/AccountScheduleTimer.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
@@ -1378,6 +1385,7 @@ const toggleColumn = (key: string) => {
     hiddenColumns.delete(key)
   } else {
     hiddenColumns.add(key)
+    if (key === 'capacity') capacitySort.clear()
   }
   saveColumnsToStorage()
   if (!wasHidden && sortColumnHidden(sortState.sort_by)) { const next = fallbackVisibleSort(); handleSort(next.sort_by, next.sort_order); return }
@@ -1478,6 +1486,12 @@ const {
   }
 })
 
+const capacitySort = useAdminLocalSort()
+const capacitySortOptions = computed(() => [
+  { key: 'running', label: t('admin.sort.running') },
+  { key: 'capacity', label: t('admin.sort.capacity') },
+])
+const locallySortedAccounts = computed(() => capacitySort.rows(accounts.value, (row, key) => key === 'capacity' ? row.concurrency : currentRunningSample.value ? row.running_summary?.count : null))
 const currentRunningSample = computed(() => runningSample.value?.key === JSON.stringify([pagination.page, pagination.page_size, params]) ? runningSample.value : null)
 const runningNow = computed(() => {
   const sample = currentRunningSample.value
@@ -1744,6 +1758,7 @@ const handlePageSizeChange = (size: number) => {
 }
 
 const handleSort = (key: string, order: AccountSortOrder) => {
+  capacitySort.clear()
   if (key !== sortState.sort_by && isMetricSort(key)) order = 'desc'
   sortState.sort_by = key
   if (key !== 'cache_hit_rate') cacheRangePending.value = false

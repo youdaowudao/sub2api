@@ -11,6 +11,7 @@
               </div>
               <button type="button" class="btn btn-secondary" data-testid="videos-refresh" :disabled="loading" @click="loadPage(false)">{{ t('common.refresh') }}</button>
             </div>
+            <p v-if="view === 'active'" class="text-xs text-gray-500 break-words" data-testid="videos-active-hint">{{ t('myVideos.activeHint') }}</p>
             <form class="flex min-w-0 flex-wrap items-end gap-2" @submit.prevent="applyFilters">
               <label class="min-w-0 flex-1 basis-40">
                 <span class="input-label">{{ t('myVideos.keyId') }}</span>
@@ -56,6 +57,7 @@
           <DataTable :columns="columns" :data="rows" :loading="loading && !hasSnapshot" row-key="id" :sticky-first-column="false" :sticky-actions-column="false" :expandable-actions="false" data-testid="my-videos-data">
             <template #empty>
               <p class="p-4 text-center text-sm text-gray-500" data-testid="videos-empty">{{ stale ? t('myVideos.stale') : emptyMessage }}</p>
+              <button v-if="view === 'active' && !stale" type="button" class="btn btn-secondary mx-auto block" data-testid="videos-open-history" @click="setView('all')">{{ t('myVideos.all') }}</button>
             </template>
             <template #cell-id="{ row }">
               <div class="max-w-[15rem] min-w-0 whitespace-normal break-all">
@@ -68,7 +70,7 @@
                 {{ row.api_key_name ? row.api_key_name + (row.api_key_deleted ? ' (' + t('myVideos.deleted') + ')' : '') : t('myVideos.missingKey', { id: row.api_key_id }) }}
               </button>
             </template>
-            <template #cell-model="{ row }"><span class="block max-w-[12rem] whitespace-normal break-all">{{ row.model }}</span><span class="text-xs text-gray-500">{{ row.seconds }}s · {{ row.resolution }}</span></template>
+            <template #cell-model="{ row }"><span class="block max-w-[12rem] whitespace-normal break-all">{{ row.model }}</span><span class="text-xs text-gray-500">{{ t('myVideos.requestedSpec') }}: {{ row.seconds }}s · {{ row.resolution }}</span></template>
             <template #cell-status="{ row }">
               <div class="min-w-0 max-w-[15rem] whitespace-normal break-words">
                 <span class="inline-block max-w-full rounded-full px-2 py-1 text-xs font-medium" :class="stageColor(row)" data-testid="video-stage">{{ t('myVideos.stages.' + row.display_stage) }}</span>
@@ -91,6 +93,7 @@
               <div v-if="downloading === row.id || canDownload(row) || retentionState(row) !== 'legacy'" class="min-w-0 max-w-[16rem] space-y-2 whitespace-normal">
                 <button v-if="downloading === row.id" type="button" class="btn btn-secondary max-w-full" data-testid="video-cancel-download" @click="cancelDownload">{{ t('myVideos.cancelDownload') }}</button>
                 <button v-else-if="canDownload(row)" type="button" :disabled="downloading !== null" class="btn btn-secondary max-w-full" data-testid="video-download" @click="download(row)">{{ t('myVideos.download') }}</button>
+                <p v-if="retentionState(row) === 'stored' && canDownload(row) && row.file_size_bytes != null && row.file_size_bytes > 0" class="text-xs text-gray-500" data-testid="video-file-size">{{ t('myVideos.fileSize', { size: formatBytes(row.file_size_bytes) }) }}</p>
                 <p v-if="retentionMessage(row)" class="break-words text-xs text-gray-500" data-testid="video-retention">{{ retentionMessage(row) }}</p>
               </div>
               <span v-else class="text-gray-400">—</span>
@@ -118,7 +121,7 @@ import { userVideoTasksAPI, type UserVideoTask, type UserVideoFilters, type Vide
 import { keysAPI } from '@/api/keys'
 import { saveBlob } from '@/api/batchImage'
 import { useClipboard } from '@/composables/useClipboard'
-import { formatDateTime } from '@/utils/format'
+import { formatBytes, formatDateTime } from '@/utils/format'
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()

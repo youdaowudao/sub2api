@@ -10,7 +10,7 @@ vi.mock('@/stores/auth',()=>({useAuthStore:()=>({get isSimpleMode(){return mode.
 vi.mock('@/api/admin', () => ({ adminAPI: { videoTasks: { list, checkUpstreamCharge } } }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
-  useI18n: () => ({ t: (key: string, values?: Record<string, unknown>) => values ? `${key} ${Object.values(values).join(' ')}` : key })
+  useI18n: () => ({ locale: { value: 'en' }, t: (key: string, values?: Record<string, unknown>) => values ? `${key} ${Object.values(values).join(' ')}` : key })
 }))
 
 enableAutoUnmount(afterEach)
@@ -63,6 +63,21 @@ describe('VideoTasksView', () => {
     }))
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('sorts existing video costs in each direction without changing the page request', async () => {
+    const second = { ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', hold_amount: 8 }
+    list.mockResolvedValue(page([refund, second], 100))
+    const view = render()
+    await flushPromises()
+    const header = view.get('th[data-col-key="hold_amount"] button')
+    await header.trigger('click')
+    expect(view.findAll('tbody tr').map(row => row.attributes('data-row-id'))).toEqual([second.task_id, refund.task_id])
+    await header.trigger('click')
+    expect(view.findAll('tbody tr').map(row => row.attributes('data-row-id'))).toEqual([refund.task_id, second.task_id])
+    expect(view.text()).toContain('admin.sort.currentPage')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+  })
 
   it.each([
     { desktop: true, simple: false }, { desktop: false, simple: false },
@@ -147,6 +162,11 @@ describe('VideoTasksView', () => {
     expect(rows[5].text()).toContain('admin.videoTasks.storage.reasons.cleanup_failed')
     expect(rows[6].text()).toContain('admin.videoTasks.storage.reasons.target_changed')
     expect(rows[8].text()).toContain('admin.videoTasks.storage.versioned')
+    const storageHeader = view.get('th[data-col-key="storage_state"] button')
+    await storageHeader.trigger('click')
+    expect(view.findAll('[data-testid="video-storage-state"]').map(node => node.text())).toEqual(
+      ['stored', 'retry', 'pending', 'legacy', 'failed', 'expiredCleanupPending', 'expiredCleanupFailed', 'deleted', 'cleanupPending'].map(state => 'admin.videoTasks.storage.states.' + state)
+    )
     expect(list).toHaveBeenCalledTimes(1)
     expect(checkUpstreamCharge).not.toHaveBeenCalled()
   })
@@ -186,7 +206,7 @@ describe('VideoTasksView', () => {
     expect(completedRow.text()).not.toContain('admin.videoTasks.providerCostBadge')
   })
 
-  it('shows names rather than IDs and preserves column choices across remounts', async () => {
+  it('shows names and filterable IDs and preserves column choices across remounts', async () => {
     const normal = { ...refund, user_email: 'customer@example.com', user_name: 'Customer', group_name: 'Video group', account_name: 'Video account' }
     const deleted = { ...normal, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', account_name: 'Old account', account_deleted: true }
     list.mockResolvedValue(page([normal, deleted, refund]))
@@ -196,11 +216,11 @@ describe('VideoTasksView', () => {
     expect(rows[0].text()).toContain('customer@example.com')
     expect(rows[0].text()).toContain('Customer')
     expect(rows[0].text()).toContain('Video account')
-    expect(rows[0].text()).not.toContain('Video group')
+    expect(rows[0].text()).toContain('Video group')
     expect(rows[1].text()).toContain('Old account')
     expect(rows[1].text()).toContain('admin.videoTasks.deleted')
     expect(rows[2].text()).toContain('admin.videoTasks.deletedAccount')
-    for (const row of rows) for (const id of ['#12', '#15', '#17']) expect(row.text()).not.toContain(id)
+    for (const row of rows) for (const id of ['#12', '#15', '#17']) expect(row.text()).toContain(id)
     async function openColumns() {
       await view.get('button[title="admin.videoTasks.columnSettings"]').trigger('click')
     }
@@ -209,7 +229,6 @@ describe('VideoTasksView', () => {
     }
     await openColumns()
     expect(option('task_id')).toBeUndefined()
-    await option('group_id').trigger('click')
     await option('account_id').trigger('click')
     expect(view.text()).toContain('Video group')
     expect(view.text()).not.toContain('Video account')
@@ -481,4 +500,104 @@ describe('VideoTasksView', () => {
     expect(simple.text()).not.toContain('checkedRiskFilter')
   })
 
+})
+
+
+describe('video task information and filters', () => {
+  beforeEach(() => { mode.simple=false; localStorage.clear(); vi.stubGlobal('matchMedia', () => ({matches:true, addEventListener:vi.fn(), removeEventListener:vi.fn()})) })
+  afterEach(() => vi.unstubAllGlobals())
+  it('uses today by default, displays real progress and filters an account across all time', async () => {
+    list.mockReset()
+    localStorage.clear()
+    list.mockResolvedValue(page([{...refund, progress:20, display_stage:'refunded', api_key_id:'9007199254740993', failure_message:'参考素材总数量超过限制（上限：12）', sent_at:'2026-11-24T03:01:00Z', updated_at:'2026-11-24T08:00:00Z'}]))
+    const view=render(); await flushPromises()
+    expect(list).toHaveBeenCalledTimes(1)
+    const initial=list.mock.calls[0][0]
+    expect(initial.start_date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(initial.start_date).toBe(initial.end_date)
+    expect(view.get('[data-testid="video-task-progress"]').text()).toContain('20')
+    expect(view.get('[data-testid="video-task-failure-message"]').text()).toContain('上限：12')
+    await view.get('[data-testid="video-account-shortcut"]').trigger('click');await flushPromises()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({account_id:'17',start_date:initial.start_date}))
+    await view.get('[data-testid="video-active-all"]').trigger('click');await flushPromises()
+    expect(list).toHaveBeenCalledTimes(3)
+    const active=list.mock.calls[2][0];expect(active.account_id).toBe('17');expect(active.billing_state).toBe('held');expect(active.start_date).toBeUndefined()
+  })
+  it('does not restore a risk row after the charge-triggered GET fails', async () => {
+    list.mockReset(); checkUpstreamCharge.mockReset()
+    list.mockResolvedValue(page([{...refund}], 21))
+    const view=render();await flushPromises()
+    await view.get('input[type="checkbox"]').setValue(true);await flushPromises()
+    await view.get('[data-test="next-page"]').trigger('click');await flushPromises()
+    checkUpstreamCharge.mockResolvedValueOnce({outcome:'confirmed',risk:false,upstream_charge_check:{checked_at:'2026-11-29T08:00:00Z',quota:'0'}})
+    list.mockRejectedValueOnce(new Error('offline'))
+    const before=list.mock.calls.length
+    await view.get('[data-testid="check-upstream-charge"]').trigger('click');await flushPromises()
+    expect(list).toHaveBeenCalledTimes(before+1)
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({risk_only:true,page:1}))
+    expect(view.get('[data-test="retry-video-tasks"]').exists()).toBe(true)
+    expect(view.find('[data-row-id]').exists()).toBe(false)
+    expect(view.text()).toContain('admin.videoTasks.chargeZeroRemoved')
+  })
+  it('applies a custom date range once, then an exact local time range', async () => {
+    list.mockReset();list.mockResolvedValue(page([refund]))
+    const view=render();await flushPromises()
+    await view.get('.date-picker-trigger').trigger('click')
+    const dates=view.findAll('input[type="date"]')
+    await dates[0].setValue('2026-11-23');await dates[1].setValue('2026-11-25')
+    expect(list).toHaveBeenCalledTimes(1)
+    await view.get('.date-picker-apply').trigger('click');await flushPromises()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({start_date:'2026-11-23',end_date:'2026-11-25',page:1}))
+    await view.get('[data-testid="video-exact-range"]').trigger('click')
+    await view.get('[data-testid="video-start-time"]').setValue('2026-11-24T01:20')
+    await view.get('[data-testid="video-end-time"]').setValue('2026-11-24T02:40')
+    expect(list).toHaveBeenCalledTimes(2)
+    await view.get('form').trigger('submit');await flushPromises()
+    expect(list).toHaveBeenCalledTimes(3)
+    const exact=list.mock.calls[2][0]
+    expect(exact.start_time).toBe(new Date(2026,10,24,1,20).toISOString())
+    expect(exact.end_time).toBe(new Date(2026,10,24,2,40).toISOString())
+    expect(exact.start_date).toBeUndefined();expect(exact.end_date).toBeUndefined()
+  })
+  it('rolls the relative today query across midnight without applying draft filters', async () => {
+    vi.useFakeTimers({toFake:['Date']})
+    try {
+      vi.setSystemTime(new Date(2026,11,1,23,59))
+      list.mockReset();list.mockResolvedValue(page([refund],21))
+      const view=render();await flushPromises()
+      expect(list).toHaveBeenLastCalledWith(expect.objectContaining({start_date:'2026-12-01',end_date:'2026-12-01'}))
+      await view.get('[data-testid="video-account-shortcut"]').trigger('click');await flushPromises()
+      await view.get('[data-test="next-page"]').trigger('click');await flushPromises()
+      await view.get('[data-testid="video-filter-account"]').setValue('999')
+      vi.setSystemTime(new Date(2026,11,2,0,1))
+      const before=list.mock.calls.length
+      await view.findAll('button').find(b=>b.text()==='common.refresh')!.trigger('click');await flushPromises()
+      expect(list).toHaveBeenCalledTimes(before+1)
+      expect(list).toHaveBeenLastCalledWith(expect.objectContaining({page:1,account_id:'17',start_date:'2026-12-02',end_date:'2026-12-02'}))
+    } finally {vi.useRealTimers()}
+  })
+  it('returns from an empty later page to the first page with the applied scope', async () => {
+    list.mockReset();list.mockResolvedValue(page([refund],21))
+    const view=render();await flushPromises()
+    await view.get('[data-testid="video-account-shortcut"]').trigger('click');await flushPromises()
+    await view.get('[data-test="next-page"]').trigger('click');await flushPromises()
+    await view.get('[data-testid="video-filter-account"]').setValue('999')
+    list.mockResolvedValueOnce(page([],0))
+    await view.findAll('button').find(b=>b.text()==='common.refresh')!.trigger('click');await flushPromises()
+    const before=list.mock.calls.length
+    await view.get('[data-testid="video-tasks-first-page"]').trigger('click');await flushPromises()
+    expect(list).toHaveBeenCalledTimes(before+1)
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({page:1,account_id:'17'}))
+  })
+  it('keeps an existing same-page snapshot on manual refresh failure', async () => {
+    list.mockReset();list.mockResolvedValueOnce(page([refund])).mockRejectedValueOnce(new Error('offline'))
+    const view=render();await flushPromises()
+    const refresh=view.findAll('button').find(b=>b.text()==='common.refresh')!
+    await refresh.trigger('click');await flushPromises()
+    expect(view.get('[data-testid="video-list-stale"]').exists()).toBe(true)
+    expect(view.text()).toContain(refund.task_id)
+    expect(list).toHaveBeenCalledTimes(2)
+  })
 })

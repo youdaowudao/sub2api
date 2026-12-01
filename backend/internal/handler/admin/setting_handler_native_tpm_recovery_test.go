@@ -1,0 +1,57 @@
+//go:build unit && !red_old
+
+package admin
+
+import (
+	"bytes"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestUpdateSettingsNativeTPMRecovery(t *testing.T) {
+	const key = service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled
+	var auditLog bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&auditLog, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	rec := doUpdateSettings(t, h, map[string]any{"site_name": "Example Gateway"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"`+key+`":true`)
+	require.NotContains(t, repo.lastUpdates, key)
+	require.NotContains(t, auditLog.String(), key)
+	for _, enabled := range []bool{false, true, false} {
+		auditLog.Reset()
+		rec = doUpdateSettings(t, h, map[string]any{key: enabled}, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, strconv.FormatBool(enabled), repo.values[key])
+		require.Contains(t, auditLog.String(), key)
+		require.Contains(t, rec.Body.String(), `"`+key+`":`+strconv.FormatBool(enabled))
+		getRec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(getRec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings", nil)
+		h.GetSettings(c)
+		require.Equal(t, http.StatusOK, getRec.Code)
+		require.Contains(t, getRec.Body.String(), `"`+key+`":`+strconv.FormatBool(enabled))
+		for _, omitted := range []map[string]any{{"site_name": "Example Gateway"}, {key: nil}} {
+			auditLog.Reset()
+			rec = doUpdateSettings(t, h, omitted, nil)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.NotContains(t, repo.lastUpdates, key)
+			require.NotContains(t, auditLog.String(), key)
+			require.Equal(t, strconv.FormatBool(enabled), repo.values[key])
+		}
+	}
+	for _, invalid := range []any{"true", 1, []bool{false}} {
+		rec = doUpdateSettings(t, h, map[string]any{key: invalid}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, "false", repo.values[key])
+	}
+}

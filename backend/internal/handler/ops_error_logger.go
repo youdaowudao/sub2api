@@ -1158,6 +1158,21 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		}
 		if status < 400 {
 			if parsed.StreamFailure {
+				// A native TPM mark is set only when the gateway actually
+				// returned the terminal bare TPM failure. A partial wire
+				// parse (e.g. a truncated frame after event:error) may have
+				// lost its classification. Preserve complete wire parses.
+				if parsed.Code != "rate_limit_exceeded" || inferStreamFailureStatus(c, parsed) != http.StatusTooManyRequests {
+					for _, marked := range service.GetOpsStreamErrors(c) {
+						if isFinalNativeTPMOpsMark(marked) {
+							parsed.Code = marked.Code
+							parsed.Message = marked.Message
+							parsed.ErrorType = marked.ErrType
+							parsed.StatusCode = marked.IntendedStatus
+							break
+						}
+					}
+				}
 				status = inferStreamFailureStatus(c, parsed)
 			} else {
 				// A marked in-band error is a visible request failure even though its
@@ -1459,6 +1474,19 @@ func opsRequestTypeFromContext(c *gin.Context) *int16 {
 		}
 	}
 	return nil
+}
+
+// The upstream event identifies the narrow native HTTP path; other marked
+// in-band errors retain the previous middleware classification.
+func isFinalNativeTPMOpsMark(mark service.OpsStreamError) bool {
+	if mark.RequestScoped || mark.Turn != 0 || !mark.CountTowardsSLA ||
+		mark.Code != "rate_limit_exceeded" || mark.IntendedStatus != http.StatusTooManyRequests ||
+		len(mark.UpstreamErrors) == 0 {
+		return false
+	}
+	last := mark.UpstreamErrors[len(mark.UpstreamErrors)-1]
+	return last != nil && last.UpstreamStatusCode == http.StatusTooManyRequests &&
+		strings.HasPrefix(last.Reason, "native_tpm_")
 }
 
 // logOpsStreamError 记录挂在 2xx 响应上的带内错误（就地 SSE error 帧、非流式正文里的

@@ -6,7 +6,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -64,6 +66,49 @@ func TestVideoRelayAdminProfitHiddenInSimpleMode(t *testing.T) {
 		} else {
 			require.NotContains(t, rec.Body.String(), "upstream_cost")
 			require.NotContains(t, rec.Body.String(), "profit")
+		}
+	}
+}
+
+func TestVideoRelayAdminFiltersAndDates(t *testing.T) {
+	repo := &adminVideoTaskStore{}
+	router := gin.New()
+	router.GET("/video-tasks", NewVideoTaskHandler(repo, nil, nil).List)
+	for _, query := range []string{"account_id=0", "group_id=abc", "start_date=%ZZ&end_date=%ZZ", "start_date=2026-12-1&end_date=2026-12-1", "start_date=2011-12-30&end_date=2011-12-30&timezone=Pacific%2FApia", "start_time=2026-12-01T02:00:00Z&end_time=2026-12-01T01:00:00Z", "api_key_id=1&api_key_id=2", "model=", "billing_state=unknown", "failure_reason=unknown", "start_date=2026-12-01", "start_date=2026-12-02&end_date=2026-12-01", "start_time=2026-12-01T01:00:00Z", "start_date=2026-12-01&end_date=2026-12-01&start_time=2026-12-01T00:00:00Z&end_time=2026-12-01T01:00:00Z"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks?"+query, nil))
+		require.Equal(t, http.StatusBadRequest, rec.Code, query)
+		require.Zero(t, repo.limit)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks?account_id=1&group_id=2&api_key_id=3&model=fixture&billing_state=refunded&failure_reason=not_sent&start_date=2026-12-01&end_date=2026-12-01&timezone=Asia%2FTokyo", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	fields := reflect.ValueOf(repo.filter)
+	for key, want := range map[string]int64{"AccountID": 1, "GroupID": 2, "APIKeyID": 3} {
+		require.Equal(t, want, fields.FieldByName(key).Int())
+	}
+	for key, want := range map[string]string{"Model": "fixture", "BillingState": "refunded", "FailureReason": "not_sent"} {
+		require.Equal(t, want, fields.FieldByName(key).String())
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks?start_time=2026-12-01T01:00:00Z&end_time=2026-12-01T02:30:00Z", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	for field, want := range map[string]string{"StartAt": "2026-12-01T01:00:00Z", "EndAt": "2026-12-01T02:30:00Z"} {
+		value := reflect.ValueOf(repo.filter).FieldByName(field).Interface().(*time.Time)
+		require.Equal(t, want, value.UTC().Format(time.RFC3339))
+	}
+	for _, tc := range []struct{ date, zone, from, to string }{
+		{"2026-12-01", "Asia%2FTokyo", "2026-11-30T15:00:00Z", "2026-12-01T15:00:00Z"},
+		{"2026-09-06", "America%2FSantiago", "2026-09-06T04:00:00Z", "2026-09-07T03:00:00Z"},
+		{"2026-11-01", "America%2FHavana", "2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z"},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks?start_date="+tc.date+"&end_date="+tc.date+"&timezone="+tc.zone, nil))
+		require.Equal(t, http.StatusOK, rec.Code, tc.zone)
+		f := reflect.ValueOf(repo.filter)
+		for field, want := range map[string]string{"StartAt": tc.from, "EndAt": tc.to} {
+			value := f.FieldByName(field).Interface().(*time.Time)
+			require.Equal(t, want, value.UTC().Format(time.RFC3339), tc.zone)
 		}
 	}
 }

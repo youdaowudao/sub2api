@@ -195,8 +195,8 @@ type OpenAICodexPATCreateRequest struct {
 // RefreshToken refreshes an OpenAI OAuth token
 // POST /api/v1/admin/openai/refresh-token
 func (h *OpenAIOAuthHandler) RefreshToken(c *gin.Context) {
-	scoped := adminaccess.RestrictedFromContext(c.Request.Context()) != nil
-	if scoped && !adminaccess.RouteAllowed(adminaccess.RestrictedFromContext(c.Request.Context()).Policy, c.Request.Method, c.FullPath()) {
+	scoped := adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil
+	if scoped && !adminaccess.RouteAllowed(adminaccess.AccountRestrictedFromContext(c.Request.Context()).Policy, c.Request.Method, c.FullPath()) {
 		response.Error(c, 403, "调用方令牌刷新未授权")
 		return
 	}
@@ -491,7 +491,7 @@ func buildOpenAICodexPATAccountName(name string, tokenInfo *service.OpenAITokenI
 // QueryQuota queries the rate-limit / quota usage for an OpenAI account.
 // GET /api/v1/admin/openai/accounts/:id/quota
 func (h *OpenAIOAuthHandler) QueryQuota(c *gin.Context) {
-	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
 		h.scopedOpenAIQuota(c, false)
 		return
 	}
@@ -522,7 +522,7 @@ func (h *OpenAIOAuthHandler) QueryQuota(c *gin.Context) {
 // state: the audit middleware only records mutating verbs, so a persisting GET
 // would mutate the database without an audit trail.
 func (h *OpenAIOAuthHandler) RefreshQuota(c *gin.Context) {
-	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
 		h.scopedOpenAIQuota(c, true)
 		return
 	}
@@ -617,7 +617,7 @@ func (h *OpenAIOAuthHandler) ResetQuota(c *gin.Context) {
 		response.BadRequest(c, "openai quota service is not enabled")
 		return
 	}
-	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
 		c.Request = c.Request.WithContext(service.WithScopedAdminAccountOperation(c.Request.Context(), "openai.quota.reset"))
 	}
 	result, err := h.quotaService.ResetCredit(c.Request.Context(), accountID)
@@ -648,7 +648,7 @@ func (h *OpenAIOAuthHandler) ResetQuota(c *gin.Context) {
 	if postResult.Account != nil {
 		resetResponse.Account = dto.AccountFromService(postResult.Account)
 	}
-	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
 		if h.scopedOpenAIHasPermission(c, accountID, "openai.quota.read", true) {
 			resetResponse.Quota = h.scopedQuotaDTO(c, accountID, resetResponse.Quota)
 		} else {

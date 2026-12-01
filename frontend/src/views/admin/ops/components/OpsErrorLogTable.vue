@@ -5,7 +5,7 @@
 
       <DataTable :admin-layout-key="adminLayoutKey"
         :columns="columns"
-        :data="rows"
+        :data="locallySortedRows"
         :column-width-storage-key="columnWidthStorageKey"
         :loading="loading"
         clickable-rows
@@ -17,6 +17,12 @@
         @sort="onSort"
         @rowClick="(row) => emit('openErrorDetail', row.id)"
       >
+        <template #mobile-sort>
+            <AdminSortHeader v-if="mobileSortOptions.length > 0" :label="t('admin.sort.pickMetric')" sort-key="" :active-key="localSort.key.value" :order="localSort.order.value" :options="mobileSortOptions" page-only @sort="localSort.select" />
+          </template>
+        <template v-for="column in localColumns" :key="column.key" #[`header-${column.key}`]>
+          <AdminSortHeader :label="column.label" :sort-key="column.key" :options="column.key === 'message' && recordMeta ? messageSortOptions : undefined" :active-key="localSort.key.value" :order="localSort.order.value" page-only @sort="localSort.select" />
+        </template>
         <template #cell-created_at="{ row }">
           <div v-if="(recordOf(row)?.count ?? 0) > 1" class="space-y-0.5 text-xs text-gray-500 dark:text-gray-400">
             <div class="font-medium text-gray-700 dark:text-gray-200">{{ t('admin.ops.records.latest') }} {{ formatDateTime(recordOf(row)?.last_at || row.created_at) }}</div>
@@ -225,8 +231,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
+import { useAdminLocalSort, type AdminSortValue } from '@/composables/useAdminLocalSort'
 import DataTable from '@/components/common/DataTable.vue'
 import UsageQuickFilterButton from '@/components/admin/usage/UsageQuickFilterButton.vue'
 import { uniqueErrorUser, uniqueErrorKey } from '../errorRecordPresentation'
@@ -403,6 +411,33 @@ interface Emits {
 const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
 const recordOf = (row: OpsErrorLog) => props.recordMeta?.[row.id]
+const localSort = useAdminLocalSort()
+const localColumns = computed(() => columns.value.filter(column => !column.sortable && column.key !== 'actions'))
+const messageSortOptions = computed(() => [{ key: 'message', label: t('admin.ops.errorLog.message') }, { key: 'error_count', label: t('admin.sort.errorCount') }])
+const mobileSortOptions = computed(() => localColumns.value.flatMap(column => column.key === 'message' && props.recordMeta ? messageSortOptions.value : [{ key: column.key, label: column.label }]))
+watch([localColumns, () => props.recordMeta], ([visible, meta]) => {
+  if (localSort.key.value && !visible.some(column => column.key === localSort.key.value || column.key === 'message' && !!meta && localSort.key.value === 'error_count')) localSort.clear()
+})
+const locallySortedRows = computed(() => localSort.rows(props.rows, (row, key): AdminSortValue => {
+  const meta = recordOf(row)
+  switch (key) {
+    case 'user': return uniqueErrorUser(meta) && row.user_id ? row.user_email || `#${row.user_id}` : null
+    case 'api_key': return uniqueErrorKey(meta) && row.api_key_id ? row.api_key_name || `#${row.api_key_id}` : null
+    case 'account': return row.account_id ? row.account_name || `#${row.account_id}` : null
+    case 'group': return row.group_id ? row.group_name || `#${row.group_id}` : null
+    case 'endpoint': return row.inbound_endpoint
+    case 'type': return getTypeBadge(row).label
+    case 'category': return t('usage.errors.categories.' + mapErrorCategory(row.phase, row.type))
+    case 'error_count': return meta?.count ?? 1
+    case 'user_agent': return (meta?.user_agent_count ?? 0) > 1 ? null : row.user_agent
+    case 'client_ip': return (meta?.client_ip_count ?? 0) > 1 ? null : row.client_ip
+    default: {
+      const value = row[key as keyof OpsErrorLog]
+      return typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean' ? value : null
+    }
+  }
+}))
+
 function formatSpan(record?: OpsErrorRecord): string {
   if (!record) return ''
   const seconds = Math.max(0, Math.floor((Date.parse(record.last_at) - Date.parse(record.first_at)) / 1000))
@@ -413,6 +448,7 @@ function messageTone(severity: string): string {
 }
 
 function onSort(key: string, order: 'asc' | 'desc') {
+  localSort.clear()
   emit('sort', mapErrorSortKey(key), order)
 }
 

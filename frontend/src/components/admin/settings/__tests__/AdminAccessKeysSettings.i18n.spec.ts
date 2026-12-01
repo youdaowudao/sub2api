@@ -31,6 +31,30 @@ function setup(locale: 'en' | 'zh' = 'en') {
 }
 
 describe('管理员密钥英文体验', () => {
+  it('账号管理全权的确认随语言切换清除，且不会开启全站权限', async () => {
+    const { wrapper, i18n } = setup('zh')
+    await flushPromises()
+    await wrapper.get('[data-test="create"]').trigger('click')
+    await wrapper.get('[data-test="name"]').setValue('Example key')
+    await wrapper.get('[data-test="account-full-access"]').setValue(true)
+    await wrapper.get('[data-test="account-full-access-phrase"]').setValue('账号管理全权')
+    await wrapper.get('[data-test="account-full-access-confirm"]').trigger('click')
+    i18n.global.locale.value = 'en'
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[data-test="account-full-access"]').element.checked).toBe(false)
+    expect(wrapper.text()).not.toMatch(/[\u3400-\u9fff]/u)
+    await wrapper.get('[data-test="account-full-access"]').setValue(true)
+    await wrapper.get('[data-test="account-full-access-phrase"]').setValue('ENABLE FULL ACCOUNT ACCESS')
+    await wrapper.get('[data-test="account-full-access-confirm"]').trigger('click')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      confirm_account_full_access: true,
+      confirm_full_access: false,
+      policy: expect.objectContaining({ account_full_access: true })
+    }))
+  })
+
   it('各自后端目录的每个权限都有准确的中英文标签与分类', () => {
     expect(catalog.length).toBeGreaterThan(50)
     expect(new Set(catalog.map(permission => permission.id)).size).toBe(catalog.length)

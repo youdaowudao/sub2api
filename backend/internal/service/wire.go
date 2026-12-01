@@ -725,13 +725,22 @@ func ProvideImageStorageSettingService(
 	factory ImageStorageFactory,
 	cfg *config.Config,
 ) *ImageStorageSettingService {
-	if cfg.ImageStorage.Enabled && !cfg.ImageStorage.Active() {
+	if cfg.ImageStorage.LocalDir == "" && cfg.ImageStorage.Enabled && !cfg.ImageStorage.Active() {
 		// 列出具体缺失的键。若这些键其实已在环境变量里设过，说明它们没被读进来，
 		// 请确认 setDefaults 中已为其注册默认值（见 config.setEnvReachableDefaults）。
 		logger.L().Warn("image_storage.enabled is true in config but object storage is not fully configured; configure it in the admin UI or complete the config file",
 			zap.Strings("missing_keys", cfg.ImageStorage.MissingCredentialKeys()))
 	}
-	return NewImageStorageSettingService(settingRepo, encryptor, backup, factory, cfg.ImageStorage)
+	svc := NewImageStorageSettingService(settingRepo, encryptor, backup, factory, cfg.ImageStorage)
+	if cfg.ImageStorage.LocalDir != "" {
+		store, err := NewLocalImageStore(cfg.ImageStorage.LocalDir, cfg.ImageStorage.LocalBaseURL, cfg.ImageStorage.LocalMaxBytes)
+		if err != nil {
+			logger.L().Warn("image_storage.local_initialization_failed", zap.Error(err))
+		} else {
+			svc.localStore = store
+		}
+	}
+	return svc
 }
 
 // ProvideImageTaskService 构造异步图片任务服务。
@@ -740,7 +749,12 @@ func ProvideImageStorageSettingService(
 // （handler 返回 404，不创建任务、不写 Redis），从而避免大 base64 结果撑爆 Redis。
 // 启用状态由 settings 服务在运行时解析，因此后台改开关后无需重启即可生效。
 func ProvideImageTaskService(store ImageTaskStore, settings *ImageStorageSettingService) *ImageTaskService {
-	return NewImageTaskServiceWithResolver(store, settings.Resolver(), defaultImageTaskTTL, defaultImageTaskExecutionTimeout)
+	svc := NewImageTaskServiceWithResolver(store, settings.Resolver(), defaultImageTaskTTL, defaultImageTaskExecutionTimeout)
+	if settings != nil {
+		svc.resolveSubmission = settings.ResolveSubmission
+		svc.localStore = settings.localStore
+	}
+	return svc
 }
 
 // ProvideBackupService creates and starts BackupService

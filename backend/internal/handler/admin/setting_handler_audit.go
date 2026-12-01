@@ -471,6 +471,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.EnableFingerprintUnification != after.EnableFingerprintUnification {
 		changed = append(changed, "enable_fingerprint_unification")
 	}
+	if before.OpenAINativeTPMStreamRecoveryEnabled != after.OpenAINativeTPMStreamRecoveryEnabled {
+		changed = append(changed, service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled)
+	}
 	if before.OpenAITTFTMode != after.OpenAITTFTMode {
 		changed = append(changed, "openai_ttft_mode")
 	}

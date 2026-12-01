@@ -22,7 +22,7 @@ func scopedAccountOperation(ctx context.Context, fallback string) string {
 }
 
 func scopedAccountAccess(ctx context.Context, repo AccountRepository, a *Account, action string, parent bool) error {
-	p := adminaccess.RestrictedFromContext(ctx)
+	p := adminaccess.AccountRestrictedFromContext(ctx)
 	if p == nil {
 		return nil
 	}
@@ -42,7 +42,7 @@ func scopedAccountAccess(ctx context.Context, repo AccountRepository, a *Account
 	return nil
 }
 func scopedAccountIDAccess(ctx context.Context, repo AccountRepository, id int64, action string, parent bool) error {
-	if adminaccess.RestrictedFromContext(ctx) == nil {
+	if adminaccess.AccountRestrictedFromContext(ctx) == nil {
 		return nil
 	}
 	if repo == nil {

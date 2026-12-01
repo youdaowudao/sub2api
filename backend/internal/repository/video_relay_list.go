@@ -44,7 +44,7 @@ func videoRelayListSQL(f service.VideoRelayListFilter) (string, []any) {
 	extraSelect := ""
 	extraJoin := ""
 	if f.Web {
-		extra = ", t.user_id,t.api_key_id,t.hold_amount,t.upstream_site_fingerprint,t.upstream_credential_fingerprint,(t.queued_payload IS NOT NULL) AS pending,t.storage_state"
+		extra = ", t.user_id,t.api_key_id,t.hold_amount,t.upstream_site_fingerprint,t.upstream_credential_fingerprint,(t.queued_payload IS NOT NULL) AS pending,t.storage_state,t.storage_size"
 		extraSelect = `, COALESCE(p.api_key_id,0),COALESCE(k.name,''),(k.id IS NULL OR k.deleted_at IS NOT NULL),
 			COALESCE(p.hold_amount::text,''),COALESCE(p.pending,false),
 			CASE WHEN p.pending AND p.billing_state='held' AND p.sent_at IS NULL AND p.created_at>now()-interval '10 minutes' THEN
@@ -52,7 +52,7 @@ func videoRelayListSQL(f service.VideoRelayListFilter) (string, []any) {
 				 AND q.upstream_credential_fingerprint=p.upstream_credential_fingerprint
 				 AND q.queued_payload IS NOT NULL AND q.billing_state='held' AND q.sent_at IS NULL
 				 AND q.created_at>now()-interval '10 minutes' AND (q.created_at,q.task_id)<(p.created_at,p.task_id))
-			END,COALESCE(p.storage_state,''),now()`
+			END,COALESCE(p.storage_state,''),COALESCE(p.storage_size,0),now()`
 		extraJoin = " LEFT JOIN api_keys k ON k.id=p.api_key_id AND k.user_id=p.user_id"
 	}
 	limit := bind(f.Limit)
@@ -96,7 +96,7 @@ func (r *videoRelayRepository) ListVideoRelay(ctx context.Context, f service.Vid
 			&t.Seconds, &t.Resolution, &t.FailureReason, &t.ErrorMessage, &t.SentAt, &t.UpstreamTaskID, &t.UpstreamRequestID,
 		}
 		if f.Web {
-			fields = append(fields, &t.APIKeyID, &row.KeyName, &row.KeyDeleted, &row.Amount, &t.QueuePending, &row.QueuePosition, &t.StorageState, &t.StorageReadAt)
+			fields = append(fields, &t.APIKeyID, &row.KeyName, &row.KeyDeleted, &row.Amount, &t.QueuePending, &row.QueuePosition, &t.StorageState, &t.StorageSize, &t.StorageReadAt)
 		}
 		if err := rows.Scan(fields...); err != nil {
 			return service.VideoRelayListPage{}, err

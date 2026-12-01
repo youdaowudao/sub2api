@@ -77,7 +77,11 @@ func (s *VideoRelayService) GetOwnedByUser(ctx context.Context, userID int64, id
 }
 
 func (row VideoRelayListRow) DisplayStage() string {
-	task := &row.Task
+	return VideoRelayDisplayStage(&row.Task, row.QueuePosition != nil)
+}
+
+// VideoRelayDisplayStage shares status semantics without requiring a queue-position query.
+func VideoRelayDisplayStage(task *VideoRelayTask, queueActive bool) string {
 	if task.BillingState == VideoRelayCharged {
 		return "completed"
 	}
@@ -86,7 +90,7 @@ func (row VideoRelayListRow) DisplayStage() string {
 	}
 	if task.SentAt == nil {
 		if task.QueuePending {
-			if row.QueuePosition != nil {
+			if queueActive {
 				return "local_queued"
 			}
 			return "local_timeout"

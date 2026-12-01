@@ -479,6 +479,7 @@ const baseSettingsResponse = {
   max_claude_code_version: "",
   allow_ungrouped_key_scheduling: false,
   openai_ttft_mode: "semantic",
+  openai_native_tpm_stream_recovery_enabled: true,
   enable_fingerprint_unification: true,
   enable_metadata_passthrough: false,
   enable_cch_signing: false,
@@ -1767,6 +1768,63 @@ describe("admin SettingsView payment visible method controls", () => {
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ upstream_balance_auto_pause_enabled: false }));
+    expect(showError).toHaveBeenCalled();
+    expect(showSuccess).not.toHaveBeenCalled();
+  });
+
+  it("persists the native TPM recovery toggle and displays actual values after reload", async () => {
+    let enabled = false;
+    getSettings.mockImplementation(async () => ({
+      ...baseSettingsResponse,
+      openai_native_tpm_stream_recovery_enabled: enabled,
+    }));
+    updateSettings.mockImplementation(async (payload) => {
+      enabled = payload.openai_native_tpm_stream_recovery_enabled;
+      return { ...baseSettingsResponse, ...payload };
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="openai-native-tpm-recovery-toggle"]');
+    expect(toggle.element.checked).toBe(false);
+    expect(toggle.attributes("disabled")).toBeUndefined();
+    await toggle.setValue(true);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ openai_native_tpm_stream_recovery_enabled: true }));
+    await toggle.setValue(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ openai_native_tpm_stream_recovery_enabled: false }));
+    wrapper.unmount();
+    const reloaded = mountView();
+    await flushPromises();
+    await openGatewayTab(reloaded);
+    expect(reloaded.get<HTMLInputElement>('[data-testid="openai-native-tpm-recovery-toggle"]').element.checked).toBe(false);
+  });
+
+  it("omits the toggle when connected to an older server", async () => {
+    const { openai_native_tpm_stream_recovery_enabled: _missing, ...legacy } = baseSettingsResponse;
+    getSettings.mockResolvedValueOnce(legacy);
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    expect(wrapper.get('[data-testid="openai-native-tpm-recovery-toggle"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("admin.settings.gatewayForwarding.openaiNativeTPMRecoveryUnsupported");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty("openai_native_tpm_stream_recovery_enabled");
+  });
+
+  it("does not claim recovery-toggle save success after a failed save", async () => {
+    updateSettings.mockRejectedValueOnce(new Error("test save failed"));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    await wrapper.get('[data-testid="openai-native-tpm-recovery-toggle"]').setValue(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(wrapper.text()).toContain("admin.settings.gatewayForwarding.openaiNativeTPMRecoveryUnconfirmed");
     expect(showError).toHaveBeenCalled();
     expect(showSuccess).not.toHaveBeenCalled();
   });

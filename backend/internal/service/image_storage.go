@@ -37,6 +37,7 @@ type ImageStorage interface {
 // 把上游生图响应里的每张图片（b64_json 解码 / url 下载）转存到对象存储，
 // 并把响应结果改写为只含短链接的紧凑 JSON，从而避免大 base64 落 Redis。
 type ImageResultUploader struct {
+	localStore       *LocalImageStore
 	storage          ImageStorage
 	httpClient       *http.Client
 	prefix           string
@@ -189,8 +190,16 @@ func (u *ImageResultUploader) Rewrite(ctx context.Context, taskID string, result
 	if err := json.Unmarshal(result, &top); err != nil {
 		return nil, fmt.Errorf("parse image response: %w", err)
 	}
+	if u.localStore != nil {
+		if rawError := top["error"]; len(rawError) != 0 && string(rawError) != "null" {
+			return nil, errors.New("image response contains an upstream error")
+		}
+	}
 	rawData, ok := top["data"]
 	if !ok {
+		if u.localStore != nil {
+			return nil, errors.New("image response has no data array")
+		}
 		// 没有 data 数组（结构不符合预期），保持原样返回，交由上层决定。
 		return result, nil
 	}
@@ -199,6 +208,9 @@ func (u *ImageResultUploader) Rewrite(ctx context.Context, taskID string, result
 		return nil, fmt.Errorf("parse image response data: %w", err)
 	}
 	if len(items) == 0 {
+		if u.localStore != nil {
+			return nil, errors.New("image response has an empty data array")
+		}
 		return result, nil
 	}
 	for i, item := range items {
@@ -209,6 +221,9 @@ func (u *ImageResultUploader) Rewrite(ctx context.Context, taskID string, result
 		key := u.buildKey(taskID, i, contentType)
 		url, err := u.storage.Save(ctx, key, contentType, data)
 		if err != nil {
+			if u.localStore != nil {
+				return nil, fmt.Errorf("image %d: save to local storage: %w", i, err)
+			}
 			return nil, fmt.Errorf("image %d: upload to object storage: %w", i, err)
 		}
 		urlRaw, err := json.Marshal(url)
@@ -306,6 +321,9 @@ func (u *ImageResultUploader) decodeImageDataURL(rawURL string) ([]byte, string,
 	}
 
 	contentType := detectedImageContentType(data)
+	if u.localStore != nil && contentType != declaredType {
+		return nil, "", errors.New("image data URL content does not match its declared image type")
+	}
 	if contentType == "" {
 		contentType = declaredType
 	}
@@ -337,6 +355,9 @@ func (u *ImageResultUploader) download(ctx context.Context, rawURL string) ([]by
 		return nil, "", fmt.Errorf("downloaded image exceeds %d bytes", limit)
 	}
 	contentType := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if u.localStore != nil && strings.HasPrefix(contentType, "image/") && contentType != detectedImageContentType(data) {
+		return nil, "", errors.New("downloaded image does not match its declared type")
+	}
 	if !strings.HasPrefix(contentType, "image/") {
 		// 声明与嗅探都不是图片时拒绝，避免把任意响应体（内部接口的 JSON/HTML 等）转存给租户。
 		if contentType = detectedImageContentType(data); contentType == "" {

@@ -50,6 +50,9 @@ func VideoRelayTaskFailureMessage(task *VideoRelayTask) string {
 	if task.BillingState == VideoRelayRefunded && (task.FailureReason == VideoRelayUpstreamRejected || task.FailureReason == VideoRelayUpstreamFailed) && isVideoRelayFixedFailure(task.ErrorMessage) {
 		return task.ErrorMessage
 	}
+	if task.BillingState == VideoRelayRefunded && task.FailureReason == VideoRelayNotSent && task.SentAt != nil && task.UpstreamTaskID == "" && task.UpstreamRequestID == "" && task.ErrorMessage == videoRelayConnectionFailureMessage {
+		return task.ErrorMessage
+	}
 	if task.BillingState == VideoRelayRefunded && task.FailureReason == VideoRelayNotSent && task.SentAt == nil && task.UpstreamTaskID == "" && task.UpstreamRequestID == "" {
 		switch task.ErrorMessage {
 		case videoRelayQueueTimeoutMessage, videoRelayQueuePermissionMessage, videoRelayQueueUserBusyMessage:

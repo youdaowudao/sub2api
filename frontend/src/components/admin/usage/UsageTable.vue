@@ -19,7 +19,7 @@
     <div class="overflow-auto">
       <DataTable :admin-layout-key="adminLayoutKey"
         :columns="columns"
-        :data="data"
+        :data="locallySortedData"
         :loading="loading"
         :server-side-sort="serverSideSort"
         :default-sort-key="defaultSortKey"
@@ -27,8 +27,14 @@
          :column-width-storage-key="columnWidthStorageKey"
         :top-horizontal-scroll="topHorizontalScroll"
         :controlled-sort="controlledSort"
-        @sort="(key, order) => $emit('sort', key, order)"
+        @sort="onSort"
       >
+        <template #mobile-sort>
+            <AdminSortHeader v-if="mobileSortOptions.length > 0" :label="t('admin.sort.pickMetric')" sort-key="" :active-key="localSort.key.value" :order="localSort.order.value" :options="mobileSortOptions" page-only @sort="localSort.select" />
+          </template>
+        <template v-for="column in localColumns" :key="column.key" #[`header-${column.key}`]>
+          <AdminSortHeader :label="column.label" :sort-key="column.key" :options="localOptions[column.key]" :active-key="localSort.key.value" :order="localSort.order.value" page-only @sort="localSort.select" />
+        </template>
         <template #cell-user="{ row }">
           <div class="text-sm">
             <button
@@ -567,7 +573,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, type Ref } from 'vue'
+import { computed, nextTick, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
@@ -615,6 +621,8 @@ function accountBilled(row: { total_cost?: number | null; account_stats_cost?: n
 }
 
 
+import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
+import { useAdminLocalSort, type AdminSortValue } from '@/composables/useAdminLocalSort'
 import DataTable from '@/components/common/DataTable.vue'
 import UsageQuickFilterButton from './UsageQuickFilterButton.vue'
 import type { UsageQuickFilter } from '@/utils/usageQuickFilter'
@@ -665,6 +673,50 @@ const appStore = useAppStore()
 const copiedRequestId = ref<string | null>(null)
 const showAccountBilling = props.showAccountBilling
 const showUpstreamEndpoint = props.showUpstreamEndpoint
+
+const localSort = useAdminLocalSort()
+const localColumns = computed(() => props.adminLayoutKey ? props.columns.filter(column => !column.sortable && column.key !== 'actions') : [])
+const localOptions = computed<Record<string, { key: string; label: string }[]>>(() => ({
+  tokens: [
+    { key: 'total_tokens', label: t('usage.totalTokens') },
+    { key: 'input_tokens', label: t('admin.sort.inputTokens') },
+    { key: 'output_tokens', label: t('admin.sort.outputTokens') },
+    { key: 'cache_read_tokens', label: t('usage.cacheReadTokensLabel') },
+    { key: 'cache_creation_tokens', label: t('usage.cacheCreationTokensLabel') },
+    { key: 'image_count', label: t('admin.sort.imageCount') },
+  ],
+  cost: [
+    { key: 'actual_cost', label: t('admin.dashboard.actual') },
+    ...(showAccountBilling ? [{ key: 'account_cost', label: t('admin.dashboard.accountCost') }] : []),
+  ],
+  latency: [{ key: 'first_token_ms', label: t('usage.firstToken') }, { key: 'duration_ms', label: t('usage.duration') }],
+}))
+const mobileSortOptions = computed(() => localColumns.value.flatMap(column => localOptions.value[column.key] ?? [{ key: column.key, label: column.label }]))
+watch([localColumns, localOptions], ([columns, options]) => {
+  if (localSort.key.value && !columns.some(column => column.key === localSort.key.value || options[column.key]?.some(option => option.key === localSort.key.value))) localSort.clear()
+})
+const locallySortedData = computed(() => localSort.rows(props.data, (row: AdminUsageLog, key: string): AdminSortValue => {
+  switch (key) {
+    case 'user': return row.user?.email
+    case 'username': return row.user?.username
+    case 'api_key': return row.api_key?.name
+    case 'account': return row.account?.name
+    case 'group': return row.group?.name
+    case 'endpoint': return row.inbound_endpoint
+    case 'stream': return resolveUsageRequestType(row)
+    case 'billing_mode': return getDisplayBillingMode(row)
+    case 'account_cost': return row.account_rate_multiplier == null ? null : accountBilled(row)
+    case 'total_tokens': return isImageUsage(row) ? null : (row.input_tokens || 0) + (row.output_tokens || 0) + (row.cache_read_tokens || 0) + (row.cache_creation_tokens || 0)
+    case 'input_tokens': case 'output_tokens': case 'cache_read_tokens': case 'cache_creation_tokens': return isImageUsage(row) ? null : row[key]
+    case 'image_count': return isImageUsage(row) ? row.image_count : null
+    default: {
+      const value = row[key as keyof AdminUsageLog]
+      return typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean' ? value : null
+    }
+  }
+}))
+function onSort(key: string, order: 'asc' | 'desc') { localSort.clear(); emit('sort', key, order) }
+
 const ipGeoBatchLoading = ref(false)
 
 const showIpGeoToolbar = computed(() => props.columns.some((col) => col.key === 'ip_address'))

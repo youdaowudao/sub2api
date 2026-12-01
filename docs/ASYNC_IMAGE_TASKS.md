@@ -16,11 +16,65 @@ The aliases are `/images/generations/async`, `/images/edits/async`, and `/images
 
 Only OpenAI and Grok groups are supported. Requests use the same JSON or multipart payload as the corresponding synchronous endpoint. Streaming image requests are rejected because a polled task returns one final JSON result.
 
-## Enabling the feature (object storage)
+The local-storage result download endpoint is a normal HTTPS GET using the
+temporary authorization embedded in the returned URL (no API key header):
 
-Asynchronous image tasks are **disabled by default** and gated on object storage. When the switch is off — or the S3 credentials are incomplete — the async endpoints return `404` and never create a task or write to Redis. This is deliberate: without offloading, large `b64_json` results (several MB each, e.g. `gpt-image-1`) would accumulate in Redis and exhaust its memory.
+```text
+GET /v1/images/tasks/{task_id}/content/{index}?token={temporary_token}
+```
 
-### From the admin UI (recommended)
+There is no no-prefix alias for this content endpoint. The first image has
+index 0. Clients should use the exact URL in the task result.
+
+## Enabling the feature
+
+### Local disk (single server)
+
+Choose a dedicated, private persistent directory and the public HTTPS origin
+of the API server. Local disk does not require any S3 or R2 credentials.
+
+```yaml
+image_storage:
+  enabled: true
+  local_dir: "/app/data/async-images"
+  local_base_url: "https://api.example.com"
+  local_max_bytes: 10737418240
+```
+
+Environment equivalents: `IMAGE_STORAGE_LOCAL_DIR`,
+`IMAGE_STORAGE_LOCAL_BASE_URL`, `IMAGE_STORAGE_LOCAL_MAX_BYTES`.
+A nonempty `local_dir` selects local storage; an empty value preserves the
+existing S3 path. The directory must be absolute, writable, private (0700),
+not shared with other services, static assets, videos or backups, and mounted
+persistently across restarts. The base URL must be an HTTPS origin without a
+path (except an optional trailing slash), credentials, query or fragment.
+The capacity defaults to 10 GiB (positive bytes); allow sufficient free space
+for other services. It limits visible files and reserved writes, not physical
+filesystem blocks. This mode assumes a single application instance; do not
+move the directory or change the origin while links remain valid.
+
+Use the existing **Admin → Backup → Async image object storage** enabled
+switch. If the admin setting was previously saved, it takes precedence over
+the YAML enabled value. Local disk settings are static deployment
+configuration, independent of the S3 fields in that form. The original
+download size limit remains effective. Disabling the switch rejects new
+submissions (404), not existing tasks or completed result downloads. If local
+storage or its settings are invalid, unavailable, or at capacity, new
+submissions return 503 without starting generation. This configuration example
+does not imply that any deployment has already enabled the feature.
+
+Each successful image is stored locally once, with a private file and
+temporary link; Redis retains the original task record and compact result only.
+Images are available for one hour from completion; the server scans once per
+minute and on startup to delete expired private files. Cleanup continues when
+the submit switch is off. With the same persistent disk and Redis records, a
+completed task remains downloadable across process restarts until expiry.
+
+### Existing S3 object storage (unchanged)
+
+Asynchronous image tasks are **disabled by default**. With local storage unselected, they retain the original object storage gate. When the switch is off — or the S3 credentials are incomplete — the async endpoints return `404` and never create a task or write to Redis. This is deliberate: without offloading, large `b64_json` results (several MB each, e.g. `gpt-image-1`) would accumulate in Redis and exhaust its memory.
+
+#### From the admin UI
 
 **Admin → Backup → Async image object storage.** Saving the form takes effect immediately — the object-storage client is rebuilt on the next request, so there is no container restart.
 
@@ -55,7 +109,7 @@ When a task completes, each generated image is uploaded to the bucket and the re
 
 To support a different vendor beyond the S3-compatible client, implement the `service.ImageStorage` interface (`Save(ctx, key, contentType, data) (url, error)`) and provide it in place of the S3 implementation.
 
-### Troubleshooting: the endpoints return 404 after enabling
+#### Troubleshooting: the endpoints return 404 after enabling
 
 `404 async image tasks are not enabled` means `image_storage` did not resolve to a complete configuration, so the feature stayed off. The route exists either way — the 404 comes from the handler, not from an unregistered path, which makes it easy to mistake for a missing build.
 
@@ -88,13 +142,13 @@ The server stores the initial task in Redis and responds with `202 Accepted`:
 
 ```json
 {
-  "id": "imgtask_0123456789abcdef",
-  "task_id": "imgtask_0123456789abcdef",
+  "id": "imgtask_0123456789abcdef0123456789abcdef",
+  "task_id": "imgtask_0123456789abcdef0123456789abcdef",
   "object": "image.generation.task",
   "status": "processing",
   "created_at": 1784092800,
   "expires_at": 1784179200,
-  "poll_url": "/v1/images/tasks/imgtask_0123456789abcdef"
+  "poll_url": "/v1/images/tasks/imgtask_0123456789abcdef0123456789abcdef"
 }
 ```
 
@@ -105,7 +159,7 @@ The server stores the initial task in Redis and responds with `202 Accepted`:
 Use the same API key that submitted the task:
 
 ```bash
-curl https://api.example.com/v1/images/tasks/imgtask_0123456789abcdef \
+curl https://api.example.com/v1/images/tasks/imgtask_0123456789abcdef0123456789abcdef \
   -H 'Authorization: Bearer sk-...'
 ```
 
@@ -113,8 +167,8 @@ While work is in progress:
 
 ```json
 {
-  "id": "imgtask_0123456789abcdef",
-  "task_id": "imgtask_0123456789abcdef",
+  "id": "imgtask_0123456789abcdef0123456789abcdef",
+  "task_id": "imgtask_0123456789abcdef0123456789abcdef",
   "object": "image.generation.task",
   "status": "processing",
   "created_at": 1784092800,
@@ -122,23 +176,24 @@ While work is in progress:
 }
 ```
 
-On success, `result` mirrors the synchronous image API body, except each image has been offloaded to object storage: `data[].url` points at the stored object and `b64_json` is stripped (so both URL and base64 upstream formats end up as compact stored links):
+On success, `result` mirrors the synchronous image API body, except each image is stored locally or in the configured S3 bucket: `data[].url` points at the stored image and `b64_json` is stripped. Local results also include `result_expires_at` (Unix seconds); existing S3 results do not change:
 
 ```json
 {
-  "id": "imgtask_0123456789abcdef",
-  "task_id": "imgtask_0123456789abcdef",
+  "id": "imgtask_0123456789abcdef0123456789abcdef",
+  "task_id": "imgtask_0123456789abcdef0123456789abcdef",
   "object": "image.generation.task",
   "status": "completed",
   "http_status": 200,
-  "image_url": "https://...",
+  "image_url": "https://api.example.com/v1/images/tasks/imgtask_0123456789abcdef0123456789abcdef/content/0?token=EXAMPLE",
   "result": {
     "created": 1784092923,
-    "data": [{"url": "https://..."}]
+    "data": [{"url": "https://api.example.com/v1/images/tasks/imgtask_0123456789abcdef0123456789abcdef/content/0?token=EXAMPLE"}]
   },
   "created_at": 1784092800,
   "completed_at": 1784092923,
-  "expires_at": 1784179323
+  "expires_at": 1784179323,
+  "result_expires_at": 1784096523
 }
 ```
 
@@ -146,8 +201,8 @@ For URL responses, `image_url` mirrors the first `data[].url` for simple clients
 
 ```json
 {
-  "id": "imgtask_0123456789abcdef",
-  "task_id": "imgtask_0123456789abcdef",
+  "id": "imgtask_0123456789abcdef0123456789abcdef",
+  "task_id": "imgtask_0123456789abcdef0123456789abcdef",
   "object": "image.generation.task",
   "status": "failed",
   "http_status": 502,
@@ -161,6 +216,42 @@ For URL responses, `image_url` mirrors the first `data[].url` for simple clients
 }
 ```
 
-All submit and poll responses include `Cache-Control: no-store`, preventing a CDN from caching the `processing` state. Tasks and results expire 24 hours after their latest state update. A task executes for at most 30 minutes.
+All submit and poll responses include `Cache-Control: no-store`, preventing a CDN from caching the `processing` state. Task metadata expires 24 hours after its latest state update. Local image links have their own one-hour expiry; an expired task result remains `completed` until the task record itself expires. The existing task execution context has a 30-minute deadline, not a guarantee of the upstream's actual stop time. Local result completion has a separate five-minute budget.
 
 Task ownership is scoped to both user and API key. Unknown task IDs and IDs owned by another key both return `404`, avoiding task-existence disclosure. Polling remains available when the completed generation used the key's remaining balance; normal authentication, disabled-key, user, IP, and group checks still apply.
+
+
+## Recover the original task after disconnection
+
+1. Persist the returned `task_id` and use the original API key. After a
+   connection failure, poll the same task ID; keep the original three-second
+   polling interval (`Retry-After: 3`).
+2. When the status becomes `completed`, save each image from its exact
+   `result.data[].url`. The first link is also in `image_url`.
+3. For local results, repeat GET of the same authorized URL if the image
+   download was interrupted. Verify the response is complete according to
+   Content-Length. Do not issue another generation request to restore the
+   same result.
+
+A local result link returns 200 with the complete image before
+`result_expires_at`, `404` for an unknown or invalid authorization,
+`410 image_result_expired` when the authorized link has expired, or
+`503 image_result_unavailable` if the file or task record cannot be read.
+A partial image stream is interrupted, not followed by JSON. Range is ignored.
+Local responses are private and not cacheable. Treat the link as a temporary
+credential, and configure any reverse proxy not to log its token.
+
+If a locally stored task is still recorded as `processing` 35 minutes after
+creation, polling reports `unknown` with `error.type=result_unknown`;
+this is an unconfirmed result, not proof that generation or billing failed.
+A late original result can still complete normally. A local `failed` status
+reports that a final deliverable could not be obtained or stored, including
+`result_unknown` or `image_result_unavailable`, or the original explicit
+upstream business error where available. Do not automatically regenerate.
+
+Recovery requires the original task ID and an original result that the main
+server actually obtained. It cannot restore a lost initial 202 without an ID,
+an upstream response the server never received, lost Redis records, expired
+files, or an in-progress execution interrupted by a process crash. No paid
+generation is automatically replayed. Existing synchronous image endpoints,
+video handling, backup and billing are unchanged.

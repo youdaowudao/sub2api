@@ -9,7 +9,7 @@ import (
 )
 
 func beginVideoComparison(c *gin.Context, simple, relevant, group, read bool) *service.VideoRelayComparison {
-	if simple || !relevant || adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if simple || !relevant || adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
 		return nil
 	}
 	ctx, state := service.WithVideoRelayComparison(c.Request.Context(), group, read)

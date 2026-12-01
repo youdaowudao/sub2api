@@ -89,10 +89,11 @@ vi.mock('vue-i18n', async () => {
 })
 
 const DataTableStub = defineComponent({
-  props: { data: { type: Array, default: () => [] }, loading: Boolean },
+  props: { data: { type: Array, default: () => [] }, columns: { type: Array, default: () => [] }, loading: Boolean },
   setup: () => ({ visible: ref(true) }),
   template: `
     <div>
+      <div v-if="columns.some(col => col.key === 'capacity')" data-test="capacity-sort-header"><slot name="header-capacity" :column="columns.find(col => col.key === 'capacity')" /></div>
       <button data-test="virtual-window" @click="visible = !visible">toggle visible rows</button>
       <template v-if="!loading && visible"><div v-for="row in data" :key="row.id" :data-account-name="row.name">
         <slot name="cell-schedulable" :row="row" />
@@ -223,6 +224,27 @@ describe('admin AccountsView lite account list', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('orders the sampled current page by real request count and capacity without another query', async () => {
+    const running = (count: number) => ({ count, models: [], other_model_count: 0, oldest_started_at: null })
+    listAccounts.mockResolvedValue({
+      items: [{ ...listRow, name: 'A', concurrency: 20, running_summary: running(1) }, { ...listRow, id: 43, name: 'B', concurrency: 10, running_summary: running(3) }],
+      total: 10, page: 1, page_size: 20, pages: 2,
+      running_available: true, running_collected_at: new Date().toISOString(), group_running_count: null,
+    })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      const before = [listAccounts, listWithEtag, getBatchUsage, getBatchTodayStats].map(fn => fn.mock.calls.length)
+      const data = () => (wrapper.getComponent(DataTableStub).props('data') as any[]).map(row => row.name)
+      const sort = wrapper.get('[data-test="capacity-sort-header"] select')
+      await sort.setValue('running')
+      expect(data()).toEqual(['B', 'A'])
+      await sort.setValue('capacity')
+      expect(data()).toEqual(['A', 'B'])
+      expect([listAccounts, listWithEtag, getBatchUsage, getBatchTodayStats].map(fn => fn.mock.calls.length)).toEqual(before)
+    } finally { wrapper.unmount() }
   })
 
   it('keeps the current-group anchor through 304 and hides stale data immediately on scope change', async () => {

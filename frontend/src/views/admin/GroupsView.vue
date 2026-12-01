@@ -119,7 +119,7 @@
         <p v-if="!hiddenColumns.has('cache_hit_rate') && cacheRateWindow" class="px-3 py-2 text-xs text-gray-500">{{ t('usage.cacheRateDateWindow', { range: cacheRateWindow }) }} · {{ t('usage.cacheRateRequestGroup') }}</p>
         <DataTable admin-layout-key="groups"
           :columns="columns"
-          :data="groups"
+          :data="sortedGroups"
           :loading="loading"
           :server-side-sort="true"
           default-sort-key="display_order"
@@ -324,6 +324,18 @@
             </div>
           </template>
 
+          <template #mobile-sort>
+            <AdminSortHeader v-if="mobileSortOptions.length > 0" :label="t('admin.sort.pickMetric')" sort-key="" :active-key="localSort.key.value" :order="localSort.order.value" :options="mobileSortOptions" page-only @sort="localSort.select" />
+          </template>
+          <template #header-capacity="{ column }">
+            <AdminSortHeader :label="column.label" sort-key="capacity" :active-key="localSort.key.value" :order="localSort.order.value" :options="capacitySortOptions" page-only @sort="localSort.select" />
+          </template>
+          <template #header-usage="{ column }">
+            <AdminSortHeader :label="column.label" sort-key="usage" :active-key="localSort.key.value" :order="localSort.order.value" :options="usageSortOptions" page-only @sort="localSort.select" />
+          </template>
+          <template #header-cache_hit_rate="{ column }">
+            <AdminSortHeader :label="column.label" sort-key="cache_hit_rate" :active-key="localSort.key.value" :order="localSort.order.value" page-only @sort="localSort.select" />
+          </template>
           <template #cell-capacity="{ row }">
             <GroupCapacityBadge
               v-if="capacityMap.get(row.id)"
@@ -4266,6 +4278,8 @@ import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipl
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
 import RunningRequestsDialog from '@/components/admin/usage/RunningRequestsDialog.vue'
 import type { RunningFilter } from '@/api/admin/runningRequests'
+import AdminSortHeader from '@/components/admin/AdminSortHeader.vue';
+import { useAdminLocalSort } from '@/composables/useAdminLocalSort';
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
@@ -4589,6 +4603,8 @@ const toggleColumn = (key: string) => {
     hiddenColumns.delete(key);
   } else {
     hiddenColumns.add(key);
+    if ((key === 'capacity' && capacitySortOptions.value.some(option => option.key === localSort.key.value)) ||
+      (key === 'usage' && usageSortOptions.value.some(option => option.key === localSort.key.value)) || key === localSort.key.value) localSort.clear();
   }
   saveColumnsToStorage();
   if (key === "cache_hit_rate") void loadCacheHitRates();
@@ -4833,6 +4849,27 @@ const capacityMap = ref<
     }
   >
 >(new Map());
+const localSort = useAdminLocalSort();
+const capacitySortOptions = computed(() => [
+  { key: 'concurrencyUsed', label: t('admin.sort.running') },
+  { key: 'concurrencyMax', label: t('admin.sort.capacity') },
+]);
+const usageSortOptions = computed(() => [
+  { key: 'today_cost', label: t('admin.groups.usageToday') },
+  { key: 'yesterday_cost', label: t('admin.groups.usageYesterday') },
+  { key: 'total_cost', label: t('admin.groups.usageTotal') },
+]);
+const mobileSortOptions = computed(() => [
+  ...(hasVisibleCapacityColumn.value ? capacitySortOptions.value : []),
+  ...(!authStore.isSimpleMode && isColumnVisible('usage') ? usageSortOptions.value : []),
+  ...(isColumnVisible('cache_hit_rate') ? [{ key: 'cache_hit_rate', label: t('admin.groups.columns.cacheHitRate') }] : []),
+]);
+const sortedGroups = computed(() => localSort.rows(groups.value, (row, key) => {
+  if (key === 'cache_hit_rate') return cacheHitRateByGroupId.value[row.id]?.cache_hit_rate;
+  if (key === 'concurrencyUsed' || key === 'concurrencyMax') return capacityMap.value.get(row.id)?.[key];
+  if (key === 'today_cost' || key === 'yesterday_cost' || key === 'total_cost') return usageLoading.value ? null : usageMap.value.get(row.id)?.[key];
+  return null;
+}));
 const searchQuery = ref("");
 const filters = reactive({
   platform: "",
@@ -5967,6 +6004,7 @@ const handlePageSizeChange = (pageSize: number) => {
 };
 
 const handleSort = (key: string, order: 'asc' | 'desc') => {
+  localSort.clear();
   sortState.sort_by = key;
   sortState.sort_order = order;
   pagination.page = 1;

@@ -64,6 +64,10 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 			return
 		}
 	}
+	if err := parseVideoTaskFilters(c, &filter); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 	tasks, total, err := h.repo.ListAdmin(c.Request.Context(), filter, (page-1)*pageSize, pageSize)
 	if err != nil {
 		response.ErrorFrom(c, err)

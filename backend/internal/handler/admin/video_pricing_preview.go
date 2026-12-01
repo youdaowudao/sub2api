@@ -21,7 +21,7 @@ const videoPricingPreviewBodyLimit = 2 << 20
 // The ordinary account create/update handlers remain the only save path.
 func (h *AccountHandler) PreviewVideoPricing(c *gin.Context) {
 	ctx := c.Request.Context()
-	if h.isSimpleMode() || adminaccess.RestrictedFromContext(ctx) != nil {
+	if h.isSimpleMode() || adminaccess.AccountRestrictedFromContext(ctx) != nil {
 		response.ErrorWithDetails(c, http.StatusForbidden, "Public cost preview requires a full administrator in standard mode.", "VIDEO_PRICING_FORBIDDEN", nil)
 		return
 	}
@@ -83,7 +83,7 @@ func writeVideoPricingPreviewError(c *gin.Context, err error) {
 
 func (h *AccountHandler) previewScopedVideoPricing(c *gin.Context) {
 	ctx := c.Request.Context()
-	p := adminaccess.RestrictedFromContext(ctx)
+	p := adminaccess.AccountRestrictedFromContext(ctx)
 	if p == nil || h.isSimpleMode() || len(p.Policy.RulesFor("accounts.video_cost.preview")) == 0 {
 		response.Forbidden(c, "未授权或当前模式不支持视频成本预览")
 		return

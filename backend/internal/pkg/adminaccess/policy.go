@@ -19,6 +19,7 @@ type Rule struct {
 
 type Policy struct {
 	FullAccess        bool     `json:"full_access,omitempty"`
+	AccountFullAccess bool     `json:"account_full_access,omitempty"`
 	Rules             []Rule   `json:"rules"`
 	GlobalPermissions []string `json:"global_permissions"`
 }
@@ -56,6 +57,40 @@ func RestrictedFromContext(ctx context.Context) *Principal {
 		return principal
 	}
 	return nil
+}
+
+// The domain is declared by server-side route registration, not by the caller.
+// Only the authentication middleware can mark an authenticated request as
+// authorized for the standard account contract.
+type accountDomainContextKey struct{}
+type accountFullAccessContextKey struct{}
+
+func WithAccountDomain(ctx context.Context) context.Context {
+	return context.WithValue(ctx, accountDomainContextKey{}, true)
+}
+
+func IsAccountDomain(ctx context.Context) bool {
+	declared, _ := ctx.Value(accountDomainContextKey{}).(bool)
+	return declared
+}
+
+func WithAccountFullAccess(ctx context.Context) context.Context {
+	return context.WithValue(ctx, accountFullAccessContextKey{}, true)
+}
+
+func AccountFullAccessFromContext(ctx context.Context) bool {
+	authorized, _ := ctx.Value(accountFullAccessContextKey{}).(bool)
+	p := RestrictedFromContext(ctx)
+	return authorized && IsAccountDomain(ctx) && p != nil && p.Policy.AccountFullAccess
+}
+
+// AccountRestrictedFromContext selects the account management contract only.
+// Other domains and identity-sensitive checks continue using RestrictedFromContext.
+func AccountRestrictedFromContext(ctx context.Context) *Principal {
+	if AccountFullAccessFromContext(ctx) {
+		return nil
+	}
+	return RestrictedFromContext(ctx)
 }
 
 // Matches 保持分组、类型和平台在同一规则中匹配，不拆开合并授权条件。

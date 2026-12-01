@@ -722,7 +722,7 @@ func parseVideoRelayReplyWithIdentity(body []byte, expectedID string, pathBound 
 		}
 	case "failed", "failure", "cancelled", "canceled":
 		result.Status = VideoRelayStatusFailed
-		result.FailureDetail = classifyVideoRelayFailure(body)
+		result.FailureDetail = classifyVideoRelayFailureObject(object)
 	case "queued", "pending", "submitted":
 		result.Status = VideoRelayStatusQueued
 	case "in_progress", "processing", "running":

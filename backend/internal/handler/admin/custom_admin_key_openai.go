@@ -10,7 +10,7 @@ import (
 )
 
 func (h *OpenAIOAuthHandler) scopedOpenAIAllowed(c *gin.Context, id int64, action string, parent bool) bool {
-	if adminaccess.RestrictedFromContext(c.Request.Context()) == nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) == nil {
 		return true
 	}
 	_, ok := scopedAuthorizedAccount(c, h.adminService, id, action, parent)
@@ -18,7 +18,7 @@ func (h *OpenAIOAuthHandler) scopedOpenAIAllowed(c *gin.Context, id int64, actio
 }
 
 func (h *OpenAIOAuthHandler) scopedOpenAIHasPermission(c *gin.Context, id int64, action string, parent bool) bool {
-	p := adminaccess.RestrictedFromContext(c.Request.Context())
+	p := adminaccess.AccountRestrictedFromContext(c.Request.Context())
 	if p == nil {
 		return true
 	}
@@ -40,7 +40,7 @@ func (h *OpenAIOAuthHandler) scopedOpenAIHasPermission(c *gin.Context, id int64,
 }
 
 func scopedOpenAIError(c *gin.Context, err error) {
-	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
 		scopedAdminAccountError(c, err)
 		return
 	}
@@ -52,7 +52,7 @@ func (h *OpenAIOAuthHandler) scopedQuotaDTO(c *gin.Context, id int64, u *service
 		return nil
 	}
 	safe := *u
-	p := adminaccess.RestrictedFromContext(c.Request.Context())
+	p := adminaccess.AccountRestrictedFromContext(c.Request.Context())
 	if p == nil {
 		return &safe
 	}
@@ -101,7 +101,7 @@ func (h *OpenAIOAuthHandler) scopedOpenAIQuota(c *gin.Context, refresh bool) {
 }
 
 func (h *OpenAIOAuthHandler) scopedReferralDTO(c *gin.Context, e *service.OpenAIReferralEligibility) *service.OpenAIReferralEligibility {
-	if e == nil || adminaccess.RestrictedFromContext(c.Request.Context()) == nil {
+	if e == nil || adminaccess.AccountRestrictedFromContext(c.Request.Context()) == nil {
 		return e
 	}
 	// 邀请资格只展示容量和流程字段，不回传上游自由文本及收件人资料。

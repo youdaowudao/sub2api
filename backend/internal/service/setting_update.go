@@ -92,8 +92,12 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 // it omitted, so in that case the caches are rebuilt from storage rather than
 // from the request struct.
 func (s *SettingService) refreshCachedSettingsAfterWrite(ctx context.Context, settings *SystemSettings, omitted OmittedSettingKeys) {
+	epoch := gatewayForwardingRecoveryEpoch.Load()
+	if _, skipped := omitted[SettingKeyOpenAINativeTPMStreamRecoveryEnabled]; !skipped {
+		epoch = publishNativeTPMRecoveryToggle(settings.OpenAINativeTPMStreamRecoveryEnabled)
+	}
 	if len(omitted) == 0 {
-		s.refreshCachedSettings(settings)
+		s.refreshCachedSettings(settings, epoch)
 		return
 	}
 	stored, err := s.GetAllSettings(ctx)
@@ -101,7 +105,7 @@ func (s *SettingService) refreshCachedSettingsAfterWrite(ctx context.Context, se
 		slog.Warn("refresh cached settings after partial update failed", "error", err)
 		return
 	}
-	s.refreshCachedSettings(stored)
+	s.refreshCachedSettings(stored, epoch)
 }
 
 func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, settings *SystemSettings) (map[string]string, error) {
@@ -507,6 +511,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, fmt.Errorf("%s must be one of: %s/%s", SettingKeyOpenAITTFTMode, OpenAITTFTModeSemantic, OpenAITTFTModeVisible)
 	}
 	updates[SettingKeyOpenAITTFTMode] = mode
+	updates[SettingKeyOpenAINativeTPMStreamRecoveryEnabled] = strconv.FormatBool(settings.OpenAINativeTPMStreamRecoveryEnabled)
 	updates[SettingKeyEnableFingerprintUnification] = strconv.FormatBool(settings.EnableFingerprintUnification)
 	updates[SettingKeyEnableMetadataPassthrough] = strconv.FormatBool(settings.EnableMetadataPassthrough)
 	updates[SettingKeyEnableCCHSigning] = strconv.FormatBool(settings.EnableCCHSigning)
@@ -736,7 +741,14 @@ func (s *SettingService) buildAuthSourceDefaultUpdates(ctx context.Context, sett
 	return updates, nil
 }
 
-func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
+// The write path supplies the epoch captured before reading the candidate.
+// Direct refreshes of known settings (e.g. existing test fixtures) use the
+// current epoch without creating a separate publishing path.
+func (s *SettingService) refreshCachedSettings(settings *SystemSettings, capturedEpoch ...uint64) {
+	epoch := gatewayForwardingRecoveryEpoch.Load()
+	if len(capturedEpoch) != 0 {
+		epoch = capturedEpoch[0]
+	}
 	if settings == nil {
 		return
 	}
@@ -754,19 +766,20 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
 		expiresAt: time.Now().Add(backendModeCacheTTL).UnixNano(),
 	})
 	gatewayForwardingSF.Forget("gateway_forwarding")
-	gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{
-		openAITTFTMode:                   normalizeOpenAITTFTMode(settings.OpenAITTFTMode),
-		fingerprintUnification:           settings.EnableFingerprintUnification,
-		metadataPassthrough:              settings.EnableMetadataPassthrough,
-		cchSigning:                       settings.EnableCCHSigning,
-		claudeOAuthSystemPromptInjection: settings.EnableClaudeOAuthSystemPromptInjection,
-		claudeOAuthSystemPrompt:          settings.ClaudeOAuthSystemPrompt,
-		claudeOAuthSystemPromptBlocks:    settings.ClaudeOAuthSystemPromptBlocks,
-		anthropicCacheTTL1hInjection:     settings.EnableAnthropicCacheTTL1hInjection,
-		rewriteMessageCacheControl:       settings.RewriteMessageCacheControl,
-		upstreamBalanceAutoPauseEnabled:  settings.UpstreamBalanceAutoPauseEnabled,
-		clientDatelineNormalization:      settings.EnableClientDatelineNormalization,
-		expiresAt:                        time.Now().Add(gatewayForwardingCacheTTL).UnixNano(),
+	publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
+		openAINativeTPMStreamRecoveryEnabled: settings.OpenAINativeTPMStreamRecoveryEnabled,
+		openAITTFTMode:                       normalizeOpenAITTFTMode(settings.OpenAITTFTMode),
+		fingerprintUnification:               settings.EnableFingerprintUnification,
+		metadataPassthrough:                  settings.EnableMetadataPassthrough,
+		cchSigning:                           settings.EnableCCHSigning,
+		claudeOAuthSystemPromptInjection:     settings.EnableClaudeOAuthSystemPromptInjection,
+		claudeOAuthSystemPrompt:              settings.ClaudeOAuthSystemPrompt,
+		claudeOAuthSystemPromptBlocks:        settings.ClaudeOAuthSystemPromptBlocks,
+		anthropicCacheTTL1hInjection:         settings.EnableAnthropicCacheTTL1hInjection,
+		rewriteMessageCacheControl:           settings.RewriteMessageCacheControl,
+		upstreamBalanceAutoPauseEnabled:      settings.UpstreamBalanceAutoPauseEnabled,
+		clientDatelineNormalization:          settings.EnableClientDatelineNormalization,
+		expiresAt:                            time.Now().Add(gatewayForwardingCacheTTL).UnixNano(),
 	})
 	s.antigravityUAVersionSF.Forget("antigravity_user_agent_version")
 	antigravityUserAgentVersion := antigravity.NormalizeUserAgentVersion(settings.AntigravityUserAgentVersion)
