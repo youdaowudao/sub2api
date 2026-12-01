@@ -1,9 +1,9 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <TablePageLayout class="account-page-layout">
       <template #filters>
         <VideoPriceWarnings :warnings="videoPriceWarnings" :replayed="videoPriceReplayed" :total="videoPriceWarningTotal" :truncated="videoPriceTruncated" @close="clearVideoPriceWarnings" />
-        <div class="flex flex-wrap-reverse items-start justify-between gap-3" :inert="listPreparationPending" :aria-busy="listPreparationPending">
+        <div class="flex flex-wrap items-center gap-2" :inert="listPreparationPending" :aria-busy="listPreparationPending">
           <AccountTableFilters
             v-model:searchQuery="params.search"
             :filters="params"
@@ -14,12 +14,20 @@
             @update:filters="(newFilters) => Object.assign(params, newFilters)"
             @change="debouncedReload"
             @update:searchQuery="debouncedReload"
-          />
-          <AccountTableActions
-            :loading="loading"
-            @refresh="handleManualRefresh"
-            @create="showCreate = true"
           >
+            <template #group-status>
+              <button
+                v-if="isColumnVisible('capacity') && actualGroupID(params.group)"
+                data-testid="account-group-running-count"
+                class="btn btn-secondary btn-sm shrink-0 whitespace-nowrap"
+                type="button"
+                :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)"
+                :title="t('admin.running.groupCurrent')"
+                @click="openAccountRunning()"
+              >{{ t('admin.accounts.runningNow', { count: currentRunningSample?.count ?? '—' }) }}</button>
+            </template>
+          </AccountTableFilters>
+          <AccountTableActions @create="showCreate = true">
             <template #after>
               <!-- Auto Refresh Dropdown -->
               <div class="relative" ref="autoRefreshDropdownRef">
@@ -28,24 +36,39 @@
                     showAutoRefreshDropdown = !showAutoRefreshDropdown;
                     showAccountToolsDropdown = false
                   "
-                  class="btn btn-secondary px-2 md:px-3"
-                  :title="t('admin.accounts.autoRefresh')"
+                  type="button"
+                  class="btn btn-secondary btn-sm min-h-9"
+                  data-testid="account-refresh-trigger"
+                  :title="t('common.refresh')"
+                  :aria-expanded="showAutoRefreshDropdown"
                 >
                   <Icon name="refresh" size="sm" :class="[autoRefreshEnabled ? 'animate-spin' : '']" />
-                  <span class="hidden md:inline">
-                    {{
-                      autoRefreshEnabled
-                        ? t('admin.accounts.autoRefreshCountdown', { seconds: autoRefreshCountdown })
-                        : t('admin.accounts.autoRefresh')
-                    }}
-                  </span>
+                  <span>{{ t('common.refresh') }}</span>
+                  <Icon name="chevronDown" size="xs" aria-hidden="true" />
                 </button>
                 <div
                   v-if="showAutoRefreshDropdown"
-                  class="absolute right-0 z-50 mt-2 w-56 origin-top-right rounded-lg border border-gray-200 bg-white shadow-lg dark:border-dark-700 dark:bg-dark-800"
+                  class="absolute left-0 z-50 mt-2 w-56 rounded-lg border border-gray-200 bg-white shadow-lg dark:border-dark-700 dark:bg-dark-800 sm:left-auto sm:right-0"
                 >
-                  <div class="p-2">
+                  <div class="p-2" @keydown.esc.stop="showAutoRefreshDropdown = false">
                     <button
+                      type="button"
+                      class="account-tools-menu-item"
+                      data-test="manual-refresh"
+                      :disabled="loading"
+                      @click="showAutoRefreshDropdown = false; handleManualRefresh()"
+                    >{{ t('common.refresh') }}</button>
+                    <div class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
+                    <div class="px-3 py-1 text-xs text-gray-500 dark:text-gray-400">
+                      <span v-if="autoRefreshEnabled">{{ t('admin.accounts.autoRefreshCountdown', { seconds: autoRefreshCountdown }) }}</span>
+                      <span v-else>{{ t('admin.running.paused') }}</span>
+                      <template v-if="isColumnVisible('capacity') && currentRunningSample">
+                        <div>{{ t('admin.running.updatedAt', { time: currentRunningSample.updated }) }}</div>
+                        <div v-if="!Number.isFinite(currentRunningSample.server)">{{ t('admin.running.unavailable') }}</div>
+                      </template>
+                    </div>
+                    <button
+                      type="button"
                       @click="setAutoRefreshEnabled(!autoRefreshEnabled)"
                       class="flex w-full items-center justify-between rounded-md px-3 py-2 text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-dark-700"
                     >
@@ -71,22 +94,32 @@
                 <button
                   ref="accountToolsTriggerRef"
                   @click="toggleAccountToolsDropdown"
-                  class="btn btn-secondary px-2 md:px-3"
+                  type="button"
+                  class="btn btn-secondary btn-sm min-h-9"
+                  data-testid="account-tools-trigger"
                   :title="t('admin.accounts.moreActions')"
                   :aria-expanded="showAccountToolsDropdown"
                 >
-                  <Icon name="more" size="sm" class="md:mr-1.5" />
-                  <span class="hidden md:inline">{{ t('admin.accounts.moreActions') }}</span>
-                  <Icon name="chevronDown" size="xs" class="ml-1 hidden md:inline" />
+                  <span>{{ t('common.more') }}</span>
+                  <Icon name="chevronDown" size="xs" aria-hidden="true" />
                 </button>
                 <Teleport to="body">
                   <div
                     v-if="showAccountToolsDropdown"
+                    ref="accountToolsMenuRef"
                     class="fixed z-[9999] origin-top-right overflow-hidden rounded-lg border border-gray-200 bg-white shadow-xl dark:border-dark-700 dark:bg-dark-800"
                     :style="accountToolsDropdownStyle"
                     @click.stop
+                    @keydown.esc.stop="closeAccountToolsDropdown(); accountToolsTriggerRef?.focus()"
                   >
                     <div class="overflow-y-auto p-2" :style="{ maxHeight: `${accountToolsDropdownPosition.maxHeight}px` }">
+                      <button
+                        v-if="!bulkActionsUnavailable && pagination.total > 0"
+                        type="button"
+                        class="account-tools-menu-item"
+                        data-testid="account-bulk-edit-filtered"
+                        @click="closeAccountToolsDropdown(); openBulkEditFiltered()"
+                      >{{ t('admin.accounts.filteredBulkUpdate', { count: pagination.total }) }}</button>
                       <div class="px-2 py-2">
                         <div class="text-xs font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
                           {{ t('admin.accounts.dataActions') }}
@@ -165,6 +198,9 @@
             </template>
           </AccountTableActions>
         </div>
+        <p v-if="isColumnVisible('capacity') && currentRunningSample?.failed" role="status" class="mt-1 text-xs text-amber-700 dark:text-amber-400">
+          {{ t('admin.running.refreshFailed') }} {{ currentRunningSample.updated }}
+        </p>
         <div
           v-if="hasPendingListSync"
           class="mt-2 flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-700/40 dark:bg-amber-900/20 dark:text-amber-200"
@@ -184,14 +220,7 @@
           <button class="btn btn-secondary btn-sm" type="button" @click="clearLocatedAccount">{{ t('common.clear') }}</button>
           <span v-if="locatedAccountMissing" class="text-gray-500">{{ t('admin.accounts.locateMissing') }}</span>
         </div>
-        <div v-if="isColumnVisible('capacity')" class="mb-2 flex flex-wrap items-center gap-2 text-xs text-gray-500">
-          <button v-if="actualGroupID(params.group)" data-testid="account-group-running-count" class="btn btn-secondary btn-sm" type="button" :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)" @click="openAccountRunning()">{{ t('admin.running.groupCurrent') }} {{ currentRunningSample?.count ?? '—' }}</button>
-          <span v-if="currentRunningSample">{{ t('admin.running.updatedAt', { time: currentRunningSample.updated }) }}</span>
-          <span v-if="currentRunningSample && !Number.isFinite(currentRunningSample.server)" class="text-gray-500">{{ t('admin.running.unavailable') }}</span>
-          <span v-if="currentRunningSample?.failed" class="text-amber-600">{{ t('admin.running.refreshFailed') }}</span>
-          <span v-if="!autoRefreshEnabled">{{ t('admin.running.paused') }}</span>
-        </div>
-        <AccountBulkActionsBar v-if="!bulkActionsUnavailable"
+        <AccountBulkActionsBar v-if="!bulkActionsUnavailable && selIds.length"
           :selected-ids="selIds"
           :schedule-busy="selIds.some(isScheduleOperationPending)"
           :total-results="pagination.total"
@@ -202,19 +231,23 @@
           @refresh-token="handleBulkRefreshToken"
           @probe-upstream-billing="handleBulkProbeUpstreamBilling"
           @edit-selected="openBulkEditSelected"
-          @edit-filtered="openBulkEditFiltered"
           @clear="clearSelection"
           @select-page="selectPage"
           @select-all-results="handleSelectAllResults"
           @toggle-schedulable="handleBulkToggleSchedulable"
         />
         <div ref="accountTableRef" class="flex min-h-0 flex-1 flex-col overflow-hidden" :aria-busy="listPreparationPending || loading" :inert="listPreparationPending || loading && accounts.length > 0">
-        <div v-if="!hiddenColumns.has('cache_hit_rate')" class="flex h-9 shrink-0 items-center gap-2 overflow-hidden px-3 py-2 text-xs text-gray-500">
-          <span class="min-w-0 truncate" :title="cacheScopeLabel">{{ cacheScopeLabel || (cacheHitRateError ? t('usage.cacheRateLoadFailed', { reason: cacheHitRateError }) : t('admin.accounts.cacheRangeLoading')) }}</span>
-          <span v-if="sortState.sort_by === 'cache_hit_rate' && cacheRangePending" class="min-w-0 truncate text-amber-600" :title="t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange })">{{ t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange }) }}</span>
+        <div v-if="!isDesktopViewport && isColumnVisible('cache_hit_rate')" class="flex px-2 py-1">
+          <AccountTableSortMenu
+            :label="t('admin.accounts.columns.cacheHitRate')"
+            :options="cacheInfoOptions"
+            :detail="cacheShortDateRange"
+            :warning="cacheHeaderWarning"
+          />
         </div>
         <p v-if="metricListError" role="alert" class="px-3 py-2 text-sm text-rose-600">{{ metricListError }}</p>
         <DataTable admin-layout-key="accounts"
+          class="accounts-table"
           ref="dataTableRef"
           :columns="cols"
           :data="locallySortedAccounts"
@@ -224,6 +257,7 @@
           @sort="handleSort"
           :controlled-sort="{ key: sortState.sort_by, order: sortState.sort_order }"
           top-horizontal-scroll
+          hide-top-horizontal-scroll-hint
           :estimate-row-height="156"
           :overscan="5"
           :virtualize-threshold="50"
@@ -321,7 +355,13 @@
             <AdminSortHeader v-if="!hiddenColumns.has('capacity')" :label="t('admin.sort.pickMetric')" sort-key="" :active-key="capacitySort.key.value" :order="capacitySort.order.value" :options="capacitySortOptions" page-only @sort="capacitySort.select" />
           </template>
           <template #header-capacity="{ column }">
-            <AdminSortHeader :label="column.label" sort-key="capacity" :active-key="capacitySort.key.value" :order="capacitySort.order.value" :options="capacitySortOptions" page-only @sort="capacitySort.select" />
+            <AccountTableSortMenu
+              :label="column.label"
+              :active-key="capacitySort.key.value"
+              :order="capacitySort.order.value"
+              :options="capacityMenuOptions"
+              @sort="capacitySort.select"
+            />
           </template>
           <template #cell-capacity="{ row }">
             <AccountCapacityCell :account="row" :hide-concurrency="actualGroupID(params.group) > 0" />
@@ -345,18 +385,28 @@
               </button>
             </div>
           </template>
+          <template #header-cache_hit_rate="{ column }">
+            <AccountTableSortMenu
+              :label="column.label"
+              :active-key="sortState.sort_by === 'cache_hit_rate' ? 'cache_hit_rate' : ''"
+              :order="sortState.sort_order"
+              :options="cacheMenuOptions"
+              :detail="cacheShortDateRange"
+              :warning="cacheHeaderWarning"
+              @sort="changeCacheSort"
+            />
+          </template>
           <template #cell-cache_hit_rate="{ row }">
             <CacheHitRateCell :item="cacheHitRateByAccountId[row.id]" :loading="cacheHitRateLoading" :error="cacheHitRateError" />
           </template>
           <template #header-today_stats="{ column }">
-            <div class="flex flex-col gap-1" @click.stop>
-              <span>{{ column.label }}</span>
-              <select class="input py-1 text-xs" :aria-label="t('admin.accounts.todaySortMetric')" :value="isTodaySort(sortState.sort_by) ? sortState.sort_by : ''" @change="changeTodaySort(($event.target as HTMLSelectElement).value)">
-                <option value="" disabled>{{ t('admin.accounts.todaySortMetric') }}</option>
-                <option v-for="item in todaySortOptions" :key="item.key" :value="item.key">{{ item.label }}</option>
-              </select>
-              <button v-if="isTodaySort(sortState.sort_by)" class="text-xs text-primary-600" type="button" @click="handleSort(sortState.sort_by, sortState.sort_order === 'asc' ? 'desc' : 'asc')">{{ sortState.sort_order === 'asc' ? '↑' : '↓' }} {{ t('admin.accounts.reverseSort') }}</button>
-            </div>
+            <AccountTableSortMenu
+              :label="column.label"
+              :active-key="isTodaySort(sortState.sort_by) ? sortState.sort_by : ''"
+              :order="sortState.sort_order"
+              :options="todayMenuOptions"
+              @sort="changeTodaySort"
+            />
           </template>
           <template #cell-today_stats="{ row }">
             <AccountTodayStatsCell
@@ -554,7 +604,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch } from 'vue'
+import { ref, reactive, computed, nextTick, onMounted, onUnmounted, toRaw, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDebounceFn, useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -582,6 +632,7 @@ import type { VideoPriceSaveResult, VideoRelayPriceWarning, VideoRelayQuoteGroup
 import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
+import AccountTableSortMenu from '@/components/admin/account/AccountTableSortMenu.vue'
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 import ImportDataModal from '@/components/admin/account/ImportDataModal.vue'
@@ -699,10 +750,10 @@ const groupsForVideoModals = computed(() => authStore.isSimpleMode ? groups.valu
   return quote ? { ...group, video_pricing_comparison: quote } : group
 }))
 const groupsByID = computed(() => new Map(groups.value.map(group => [group.id, group])))
-const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): (Pick<AdminGroupOption, 'id' | 'name'> & Partial<AdminGroupOption>)[] => {
+const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): (Pick<AdminGroupOption, 'id' | 'name'> & Partial<AdminGroupOption> & { unresolved?: boolean })[] => {
   const groupIDs = account.group_ids ?? []
   if (groupIDs.length === 0) return []
-  return groupIDs.map(id => groupsByID.value.get(id) ?? { id, name: t('admin.accounts.groupIdLabel', { id }) })
+  return groupIDs.map(id => groupsByID.value.get(id) ?? { id, name: t('admin.accounts.groupIdLabel', { id }), unresolved: true })
 }
 const accountTableRef = ref<HTMLElement | null>(null)
 const dataTableRef = ref<InstanceType<typeof DataTable> | null>(null)
@@ -839,6 +890,7 @@ useIntervalFn(() => { upstreamBillingNow.value = Date.now() }, 60_000)
 const showAccountToolsDropdown = ref(false)
 const accountToolsDropdownRef = ref<HTMLElement | null>(null)
 const accountToolsTriggerRef = ref<HTMLElement | null>(null)
+const accountToolsMenuRef = ref<HTMLElement | null>(null)
 const accountToolsDropdownPosition = reactive({
   top: null as number | null,
   bottom: null as number | null,
@@ -901,7 +953,17 @@ const todaySortOptions = computed(() => [
   { key: 'today_account_cost', label: t('usage.accountBilled') },
   { key: 'today_user_cost', label: t('usage.userBilled') }
 ])
-const changeTodaySort = (key: string) => { if (isTodaySort(key)) handleSort(key, 'desc') }
+const todayMenuOptions = computed(() => [
+  ...todaySortOptions.value.map(({ key, label }) => ({ value: key, label })),
+  ...(isTodaySort(sortState.sort_by) ? [{ value: 'reverse', label: t('admin.accounts.reverseSort') }] : []),
+])
+const changeTodaySort = (key: string) => {
+  if (key === 'reverse' && isTodaySort(sortState.sort_by)) {
+    handleSort(sortState.sort_by, sortState.sort_order === 'asc' ? 'desc' : 'asc')
+  } else if (isTodaySort(key) && key !== sortState.sort_by) {
+    handleSort(key, 'desc')
+  }
+}
 type AccountSortOrder = 'asc' | 'desc'
 type AccountSortState = {
   sort_by: string
@@ -1145,6 +1207,35 @@ const cacheScopeLabel = computed(() => {
   const scope = group ? t('usage.cacheRateSelectedGroup', { name: groups.value.find(g => g.id === group)?.name || '#' + group }) : t('usage.cacheRateAllGroups')
   return t('usage.cacheRateDateWindow', { range: cacheActualRange.value }) + ' · ' + scope
 })
+const cacheShortDateRange = computed(() => {
+  if (!cacheScopeLabel.value) return ''
+  const dates = /^(\d{4})-(\d{2}-\d{2}) – (\d{4})-(\d{2}-\d{2})$/.exec(cacheActualRange.value)
+  if (!dates || dates[1] === dates[3] && dates[2] === dates[4]) return ''
+  return dates[1] === dates[3] ? `${dates[2]}–${dates[4]}` : cacheActualRange.value
+})
+const cacheHeaderWarning = computed(() => {
+  if (cacheHitRateError.value) return t('usage.cacheRateLoadFailed', { reason: cacheHitRateError.value })
+  if (sortState.sort_by === 'cache_hit_rate' && cacheRangePending.value) {
+    return t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange.value })
+  }
+  return ''
+})
+const cacheInfoOptions = computed(() => [
+  { value: 'window', label: cacheScopeLabel.value || cacheHeaderWarning.value || t('admin.accounts.cacheRangeLoading'), kind: 'group' },
+  ...(cacheScopeLabel.value && cacheHeaderWarning.value
+    ? [{ value: 'warning', label: cacheHeaderWarning.value, kind: 'group' }]
+    : []),
+])
+const cacheMenuOptions = computed(() => [
+  ...cacheInfoOptions.value,
+  {
+    value: 'cache_hit_rate',
+    label: sortState.sort_by === 'cache_hit_rate' ? t('admin.accounts.reverseSort') : t('admin.accounts.sortCacheRate'),
+  },
+])
+const changeCacheSort = () => {
+  handleSort('cache_hit_rate', sortState.sort_by === 'cache_hit_rate' && sortState.sort_order === 'desc' ? 'asc' : 'desc')
+}
 const invalidateCacheRate = () => {
   cacheHitRateReqSeq++
   cacheHitRateByAccountId.value = {}
@@ -1490,6 +1581,14 @@ const capacitySort = useAdminLocalSort()
 const capacitySortOptions = computed(() => [
   { key: 'running', label: t('admin.sort.running') },
   { key: 'capacity', label: t('admin.sort.capacity') },
+])
+const capacityMenuOptions = computed(() => [
+  { value: 'scope', label: t('admin.sort.currentPage'), kind: 'group' },
+  ...capacitySortOptions.value.map(({ key, label }) => ({
+    value: key,
+    label: key === capacitySort.key.value ? `${label} · ${t('admin.accounts.reverseSort')}` : label,
+  })),
+  ...(capacitySort.key.value ? [{ value: '', label: t('admin.sort.reset') }] : []),
 ])
 const locallySortedAccounts = computed(() => capacitySort.rows(accounts.value, (row, key) => key === 'capacity' ? row.concurrency : currentRunningSample.value ? row.running_summary?.count : null))
 const currentRunningSample = computed(() => runningSample.value?.key === JSON.stringify([pagination.page, pagination.page_size, params]) ? runningSample.value : null)
@@ -1988,6 +2087,7 @@ const toggleAccountToolsDropdown = () => {
   showAutoRefreshDropdown.value = false
   if (nextVisible) updateAccountToolsDropdownPosition()
   showAccountToolsDropdown.value = nextVisible
+  if (nextVisible) void nextTick(() => accountToolsMenuRef.value?.querySelector('button')?.focus())
 }
 
 const openSyncFromCrs = () => {
@@ -2265,7 +2365,7 @@ const allColumns = computed(() => {
     { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
     { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false },
-    { key: 'cache_hit_rate', label: t('admin.accounts.columns.cacheHitRate'), sortable: true }
+    { key: 'cache_hit_rate', label: t('admin.accounts.columns.cacheHitRate'), sortable: true, sortInHeader: true }
   ]
   if (!authStore.isSimpleMode) {
     c.push({ key: 'groups', label: t('admin.accounts.columns.groups'), sortable: false })
@@ -3193,6 +3293,18 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.account-page-layout {
+  @apply gap-2;
+}
+.account-page-layout :deep(.accounts-table thead th) {
+  @apply py-2 normal-case tracking-normal;
+}
+@media (pointer: fine), (pointer: none) {
+  .account-page-layout :deep(.accounts-table th:not(:hover):not(:focus-within):not(.col-layout-dragging) .col-reorder),
+  .account-page-layout :deep(.accounts-table th:not(:hover):not(:focus-within) .col-resizer:not(.is-resizing)::after) {
+    opacity: 0;
+  }
+}
 .account-tools-menu-item {
   @apply flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-dark-700;
 }

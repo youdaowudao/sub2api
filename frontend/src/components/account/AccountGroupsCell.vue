@@ -1,6 +1,5 @@
 <template>
   <div v-if="groups && groups.length > 0" class="relative max-w-56">
-    <!-- 限制列宽但不裁切行高，完整显示分组名称和 +N 按钮 -->
     <div class="flex gap-1" :class="stable ? 'w-48 flex-col' : 'flex-wrap'">
       <GroupBadge
         v-for="group in displayGroups"
@@ -10,19 +9,22 @@
         :subscription-type="group.subscription_type"
         :rate-multiplier="group.rate_multiplier"
         :show-rate="false"
-        :truncate="stable"
+        :truncate="false"
         :title="group.name"
-        :class="stable && 'h-6'"
+        :class="stable && 'min-h-6'"
         class="min-w-0 max-w-full"
       />
       <!-- 更多数量徽章 -->
       <button
-        v-if="hiddenCount > 0"
+        v-if="hiddenCount > 0 || unresolvedCount > 0"
         ref="moreButtonRef"
+        type="button"
+        :aria-expanded="showPopover"
         @click.stop="showPopover = !showPopover"
-        class="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-xs font-medium bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500 transition-colors cursor-pointer whitespace-nowrap"
+        class="self-start rounded-md bg-gray-100 px-1.5 py-0.5 text-left text-xs font-medium text-gray-600 transition-colors hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500"
       >
-        <span>+{{ hiddenCount }}</span>
+        <span v-if="unresolvedCount">{{ t('admin.accounts.groupNamesUnavailable', { count: unresolvedCount }) }}</span>
+        <span v-if="hiddenCount">{{ unresolvedCount ? ' · ' : '' }}+{{ hiddenCount }}</span>
       </button>
     </div>
 
@@ -91,7 +93,7 @@ import GroupBadge from '@/components/common/GroupBadge.vue'
 import type { AdminGroupOption } from '@/types'
 
 interface Props {
-  groups: (Pick<AdminGroupOption, 'id' | 'name'> & Partial<AdminGroupOption>)[] | null | undefined
+  groups: (Pick<AdminGroupOption, 'id' | 'name'> & Partial<AdminGroupOption> & { unresolved?: boolean })[] | null | undefined
   stable?: boolean
   maxDisplay?: number
 }
@@ -106,23 +108,14 @@ const moreButtonRef = ref<HTMLElement | null>(null)
 const popoverRef = ref<HTMLElement | null>(null)
 const showPopover = ref(false)
 
-// 显示的分组（最多显示 maxDisplay 个）
 const orderedGroups = computed(() => sortGroupsForDisplay(props.groups ?? []))
+const namedGroups = computed(() => orderedGroups.value.filter(group => !group.unresolved))
+const unresolvedCount = computed(() => orderedGroups.value.length - namedGroups.value.length)
 const displayGroups = computed(() => {
-  if (!props.groups) return []
-  if (props.groups.length <= props.maxDisplay) {
-    return orderedGroups.value
-  }
-  // 留一个位置给 +N 按钮
-  return orderedGroups.value.slice(0, props.maxDisplay - 1)
+  const hasMore = unresolvedCount.value > 0 || namedGroups.value.length > props.maxDisplay
+  return hasMore ? namedGroups.value.slice(0, Math.max(0, props.maxDisplay - 1)) : namedGroups.value
 })
-
-// 隐藏的数量
-const hiddenCount = computed(() => {
-  if (!props.groups) return 0
-  if (props.groups.length <= props.maxDisplay) return 0
-  return props.groups.length - (props.maxDisplay - 1)
-})
+const hiddenCount = computed(() => namedGroups.value.length - displayGroups.value.length)
 
 // Popover 位置样式
 const popoverStyle = computed(() => {

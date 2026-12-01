@@ -16,4 +16,17 @@ describe('account group display copies', () => {
     expect(groups.map((g: any) => g.id)).toEqual([3, 2, 1])
     w.unmount()
   })
+
+  it('keeps an unresolved binding readable without displaying the ID until expanded', async () => {
+    const wrapper = mount(AccountGroupsCell, {
+      props: { groups: [{ id: 5, name: 'Gemini', platform: 'gemini' }, { id: 54, name: 'Group #54', unresolved: true }] },
+      global: { stubs: { Teleport: true, GroupBadge: { props: ['name'], template: '<span>{{ name }}</span>' } } },
+    })
+    expect(wrapper.text()).toContain('Gemini')
+    expect(wrapper.text()).not.toContain('#54')
+    expect(wrapper.get('button').text()).toBe('admin.accounts.groupNamesUnavailable')
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.text()).toContain('Group #54')
+    wrapper.unmount()
+  })
 })

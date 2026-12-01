@@ -92,7 +92,11 @@
                 focusedIndex === index && !isGroupHeaderOption(option) && 'select-option-focused'
               ]"
             >
-              <span v-if="isGroupHeaderOption(option)" class="select-option-label">{{ getOptionLabel(option) }}</span>
+              <template v-if="isGroupHeaderOption(option)">
+                <slot name="group" :label="getOptionLabel(option)">
+                  <span class="select-option-label">{{ getOptionLabel(option) }}</span>
+                </slot>
+              </template>
               <slot v-else name="option" :option="option" :selected="isSelected(option)">
                 <Icon
                   v-if="option._creatable"

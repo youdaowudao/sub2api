@@ -94,7 +94,7 @@
 
   <template v-else>
     <div v-if="topHorizontalScroll && isScrollable" class="shrink-0">
-      <div class="px-2 text-xs text-gray-500 dark:text-gray-400">{{ t('common.horizontalScrollHint') }}</div>
+      <div v-if="!hideTopHorizontalScrollHint" class="px-2 text-xs text-gray-500 dark:text-gray-400">{{ t('common.horizontalScrollHint') }}</div>
       <div ref="topScrollRef" tabindex="0" role="region" :aria-label="t('common.horizontalScrollHint')"
         class="table-top-scroll" :style="{ width: scrollViewportWidth + 'px' }" @scroll="onHorizontalTopScroll()" @wheel="onTopWheel">
         <div :style="{ width: scrollContentWidth + 'px', height: '1px' }"></div>
@@ -145,7 +145,7 @@
             :class="[
               'sticky-header-cell py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-dark-400',
               getAdaptivePaddingClass(),
-              { 'cursor-pointer hover:bg-gray-100 dark:hover:bg-dark-700': column.sortable },
+              { 'cursor-pointer hover:bg-gray-100 dark:hover:bg-dark-700': column.sortable && !column.sortInHeader },
               { 'overflow-hidden whitespace-nowrap': isFixedLayout },
               getStickyColumnClass(column, index),
               columnLayoutClass(column.key),
@@ -153,7 +153,7 @@
             ]"
             :style="isFixedLayout ? { width: `${columnWidthOf(column.key)}px` } : undefined"
             :data-col-key="column.key"
-            @click="column.sortable && handleSort(column.key)"
+            @click="column.sortable && !column.sortInHeader && handleSort(column.key)"
           >
             <div :class="['flex items-center space-x-1', getHeaderContentAlignmentClass(column)]">
               <slot
@@ -165,7 +165,7 @@
                 <span>{{ column.label }}</span>
               </slot>
               <span
-                v-if="column.sortable"
+                v-if="column.sortable && !column.sortInHeader"
                 class="inline-flex h-5 w-4 flex-col items-center justify-center"
                 aria-hidden="true"
               >
@@ -570,6 +570,7 @@ interface Props {
   serverSideSort?: boolean
   controlledSort?: { key: string; order: 'asc' | 'desc' }
   topHorizontalScroll?: boolean
+  hideTopHorizontalScrollHint?: boolean
   /** Emit 'rowClick' on row/card click and show pointer cursor (interactive cells should @click.stop) */
   clickableRows?: boolean
   /** Estimated row height in px for the virtualizer (default 56) */
