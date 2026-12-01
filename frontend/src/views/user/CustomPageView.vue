@@ -1,5 +1,33 @@
 <template>
   <AppLayout :canvas-page="isCanvasPage">
+    <template v-if="isCanvasPage && (canvasStatus.stage === 'waiting' || canvasStatus.stage === 'error')" #headerStatus>
+      <div class="relative shrink-0">
+        <span class="sr-only" role="status">{{ canvasStatusText }}</span>
+        <details>
+          <summary class="canvas-status-trigger btn btn-ghost btn-sm cursor-pointer gap-1 px-2 xl:px-3"
+            :aria-label="t('canvas.connectionStatus')" @keydown.esc.stop="closeCanvasStatus">
+            <Icon :name="canvasStatus.stage === 'error' ? 'exclamationCircle' : 'link'" size="sm" aria-hidden="true" />
+            <span class="hidden xl:inline">
+              {{ t(canvasStatus.stage === 'error' ? 'canvas.connectionNeedsAttention' : 'canvas.waiting') }}
+            </span>
+          </summary>
+          <div class="absolute right-0 top-full z-40 mt-2 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-xl border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-dark-600 dark:bg-dark-800"
+            @keydown.esc.stop="closeCanvasStatus">
+            <p class="break-words">{{ canvasStatusText }}</p>
+            <div v-if="canvasStatus.stage === 'error'" class="flex flex-wrap justify-end gap-2">
+              <router-link
+                v-if="canvasStatus.reason === 'noUsableKeys' || canvasStatus.reason === 'createInKeys'"
+                to="/keys"
+                class="btn btn-secondary btn-sm"
+              >{{ t('canvas.manageKeys') }}</router-link>
+              <button type="button" class="btn btn-secondary btn-sm" @click="restartCanvas">
+                {{ t('canvas.reconnect') }}
+              </button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </template>
     <div class="custom-page-layout" :class="{ 'canvas-page-layout': isCanvasPage }">
       <div class="card flex-1 min-h-0 overflow-hidden">
         <div v-if="loading" class="flex h-full items-center justify-center py-12">
@@ -82,19 +110,18 @@
           {{ t('canvas.error.menuInvalid') }}
         </div>
 
-        <div v-else-if="isCanvasPage" class="flex h-full min-h-0 flex-col">
-          <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
-            <span role="status">{{ canvasStatusText }}</span>
-            <div class="flex items-center gap-2">
-              <router-link v-if="canvasStatus.reason === 'noUsableKeys' || canvasStatus.reason === 'createInKeys'"
-                to="/keys" class="btn btn-secondary btn-sm">{{ t('canvas.manageKeys') }}</router-link>
-              <button type="button" class="btn btn-secondary btn-sm" @click="restartCanvas">
+        <div v-else-if="isCanvasPage" class="relative flex h-full min-h-0 flex-col">
+          <iframe ref="canvasFrame" :src="CANVAS_URL" :title="t('canvas.title')"
+            class="min-h-0 w-full flex-1" allowfullscreen @load="handleCanvasLoad" />
+          <div v-if="!canvasReady" class="pointer-events-none absolute inset-x-0 top-4 flex justify-center px-4">
+            <div class="max-w-md rounded-lg border border-gray-200 bg-white/95 px-3 py-2 text-sm text-gray-700 shadow-sm dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200">
+              <p>{{ canvasStatus.stage === 'error' ? canvasStatusText : t('canvas.loadingPage') }}</p>
+              <button v-if="canvasStatus.stage === 'error'" type="button"
+                class="pointer-events-auto btn btn-secondary btn-sm mt-2" @click="restartCanvas">
                 {{ t('canvas.reconnect') }}
               </button>
             </div>
           </div>
-          <iframe :key="canvasFrameVersion" ref="canvasFrame" :title="t('canvas.title')"
-            class="min-h-0 w-full flex-1" allowfullscreen @load="canvasAttempt?.hello()" />
         </div>
 
         <!-- URL not configured -->
@@ -266,44 +293,85 @@ const canvasMode = computed(() => {
 })
 const isCanvasPage = computed(() => canvasMode.value === 'canvas')
 const canvasFrame = ref<HTMLIFrameElement | null>(null)
-const canvasFrameVersion = ref(0)
+const canvasReady = ref(false)
+const loadedCanvasFrame = ref<HTMLIFrameElement>()
 const canvasStatus = ref<CanvasStatus>({ stage: 'waiting' })
 let canvasAttempt: ReturnType<typeof startCanvasConnection> | undefined
-let pendingRetry: { menuId: string; session: ReturnType<typeof captureCanvasSession> } | undefined
+let canvasHandoff: { sentReadyId?: string } = {}
 
 const canvasStatusText = computed(() => {
   const { stage, reason, retryAfterSeconds } = canvasStatus.value
   if (stage !== 'error') return t('canvas.' + stage)
-  const key = 'canvas.error.' + reason
+  const key = 'canvas.error.' + (
+    reason === 'readyTimeout' && !loadedCanvasFrame.value ? 'frameLoadTimeout' : reason
+  )
   const translated = t(key)
   const message = translated === key ? t('canvas.error.connectionFailed') : translated
   return retryAfterSeconds ? message + ' ' + t('canvas.retryAfter', { seconds: retryAfterSeconds }) : message
 })
 
-watch(() => [canvasFrame.value, menuItemId.value, canvasMode.value] as const, ([frame, menuId, mode], _, onCleanup) => {
-  if (mode !== 'canvas' || pendingRetry?.menuId !== menuId) pendingRetry = undefined
-  if (!frame || mode !== 'canvas') return
-  const retry = pendingRetry
-  pendingRetry = undefined
-  const attempt = startCanvasConnection(() => {
-    frame.src = CANVAS_URL
-    return frame.contentWindow
-  }, retry?.session ?? captureCanvasSession(appStore, authStore), (status) => {
-    canvasStatus.value = status
-  }, Boolean(retry))
-  canvasAttempt = attempt
-  onCleanup(() => {
-    attempt.dispose()
-    canvasAttempt = undefined
-  })
-}, { flush: 'post' })
+watch(
+  () => [canvasFrame.value, menuItemId.value, isCanvasPage.value] as const,
+  ([frame, , active], previous, onCleanup) => {
+    if (frame !== previous?.[0]) {
+      loadedCanvasFrame.value = undefined
+      canvasReady.value = false
+      canvasHandoff = {}
+    }
+    if (!active || !frame) return
+    connectCanvas(frame)
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted && isCanvasPage.value && canvasFrame.value === frame) connectCanvas(frame, 'restore')
+    }
+    window.addEventListener('pageshow', restore)
+    onCleanup(() => {
+      window.removeEventListener('pageshow', restore)
+      canvasAttempt?.dispose()
+      canvasAttempt = undefined
+    })
+  },
+  { flush: 'post' },
+)
 
-function restartCanvas() {
+function connectCanvas(frame: HTMLIFrameElement, mode: 'initial' | 'retry' | 'restore' = 'initial') {
   canvasAttempt?.dispose()
-  pendingRetry = { menuId: menuItemId.value, session: captureCanvasSession(appStore, authStore) }
-  canvasFrameVersion.value++
+  const retryCreation = mode === 'retry' && canvasStatus.value.reason === 'creationUncertain'
+  canvasAttempt = startCanvasConnection(
+    () => frame.contentWindow,
+    captureCanvasSession(appStore, authStore),
+    (status) => { canvasStatus.value = status },
+    retryCreation,
+    {
+      restoreOnly: mode === 'restore',
+      acceptLateReady: true,
+      onReady: () => { canvasReady.value = true },
+      handoff: canvasHandoff,
+    },
+  )
 }
 
+function handleCanvasLoad(event: Event) {
+  const frame = canvasFrame.value
+  if (!isCanvasPage.value || !frame || event.currentTarget !== frame) return
+  if (frame === loadedCanvasFrame.value) {
+    canvasReady.value = false
+    connectCanvas(frame, 'restore')
+    return
+  }
+  loadedCanvasFrame.value = frame
+  canvasAttempt?.hello(true)
+}
+
+function restartCanvas() {
+  if (isCanvasPage.value && canvasFrame.value) connectCanvas(canvasFrame.value, 'retry')
+}
+
+function closeCanvasStatus(event: KeyboardEvent) {
+  const details = (event.currentTarget as HTMLElement).closest('details')
+  if (!details?.open) return
+  details.open = false
+  details.querySelector('summary')?.focus()
+}
 
 const markdownSlug = computed(() => {
   if (isBuiltinQuickStart.value) return ''
@@ -527,6 +595,14 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.canvas-status-trigger {
+  list-style: none;
+}
+
+.canvas-status-trigger::-webkit-details-marker {
+  display: none;
+}
+
 .custom-page-layout {
   @apply flex flex-col;
   height: calc(100vh - 64px - 4rem);
