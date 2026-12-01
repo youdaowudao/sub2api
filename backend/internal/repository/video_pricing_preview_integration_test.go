@@ -33,7 +33,7 @@ func (f *pricingPreviewFixtureTransport) Do(req *http.Request, _ string, _ int64
 	if req.URL.Host != "pricing.example.com" || req.URL.Path != "/api/pricing" || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" {
 		return nil, fmt.Errorf("unexpected public preview route or credentials")
 	}
-	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"success":true,"group_ratio":{"default":1},"data":[{"model_name":"base","billing_mode":"per_request","quota_type":1,"model_price":0.8,"enable_groups":["default"]}]}`))}, nil
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"success":true,"group_ratio":{"default":1},"data":[{"model_name":"base","billing_mode":"video_multi","quota_type":1,"video_pricing":{"per_request":0.8,"ref_video_per_second":0},"enable_groups":["default"]}]}`))}, nil
 }
 
 // Use the real existing account update/normalize/repository/comparison path.
@@ -175,6 +175,7 @@ func TestVideoPricingPreviewOriginalAccountSave(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &scopedEnvelope))
 	require.Len(t, scopedEnvelope.Data.Rows, 1)
+	require.NotNil(t, scopedEnvelope.Data.UpstreamReferenceVideoPrices)
 	scopedRow := scopedEnvelope.Data.Rows[0]
 	require.Equal(t, "unchanged", scopedRow.Reason, "already applied costs are not proposed a second time")
 	require.Empty(t, scopedRow.CostRules)
@@ -183,6 +184,7 @@ func TestVideoPricingPreviewOriginalAccountSave(t *testing.T) {
 	require.JSONEq(t, string(rulesExpected), string(scopedRules))
 	require.NotEmpty(t, scopedRow.Segments)
 	for _, segment := range scopedRow.Segments {
+		require.Equal(t, "0", (*scopedEnvelope.Data.UpstreamReferenceVideoPrices)[segment.FinalModel][segment.Resolution])
 		require.Equal(t, "unchanged", segment.Reason)
 		require.NotNil(t, segment.Price)
 		require.InDelta(t, 0.8, *segment.Price, 1e-9)

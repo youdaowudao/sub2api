@@ -4,6 +4,7 @@ package routes
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +28,7 @@ type videoPricingRouteFixture struct {
 
 func (f *videoPricingRouteFixture) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 	f.calls++
-	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"success":true,"group_ratio":{"default":1},"data":[{"model_name":"base","billing_mode":"per_request","quota_type":1,"model_price":0.5,"enable_groups":["default"]}]}`))}, nil
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"success":true,"group_ratio":{"default":1},"data":[{"model_name":"base","billing_mode":"video_multi","quota_type":1,"video_pricing":{"per_request":0.5,"ref_video_per_second":0.15},"enable_groups":["default"]}]}`))}, nil
 }
 
 func TestVideoPricingPreviewRegisteredAdminRoute(t *testing.T) {
@@ -35,23 +36,31 @@ func TestVideoPricingPreviewRegisteredAdminRoute(t *testing.T) {
 	const path = "/api/v1/admin/accounts/video-pricing-preview"
 	const body = `{"base_url":"https://pricing.example.com/v1","models":["base"],"conversion_factor":"2","openai_videos":{"resolutions":["720p"],"min_seconds":5,"default_seconds":5,"max_seconds":10}}`
 	for _, tc := range []struct {
-		name                string
-		full, authenticated bool
-		status, calls       int
+		name                             string
+		full, authenticated, accountFull bool
+		standardContract                 bool
+		status, calls                    int
 	}{
-		{"full administrator", true, true, http.StatusOK, 1},
-		{"restricted administrator", false, true, http.StatusForbidden, 0},
-		{"not signed in", false, false, http.StatusUnauthorized, 0},
+		{name: "full administrator", full: true, authenticated: true, status: http.StatusOK, calls: 1},
+		{name: "standard account contract", authenticated: true, accountFull: true, standardContract: true, status: http.StatusOK, calls: 1},
+		{name: "account permission without standard contract", authenticated: true, accountFull: true, status: http.StatusForbidden},
+		{name: "restricted administrator", authenticated: true, standardContract: true, status: http.StatusForbidden},
+		{name: "not signed in", status: http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			keys := &scopedRouteKeys{}
 			settings := service.NewSettingService(nil, nil)
 			settings.SetScopedAdminKeyRepository(keys)
 			policy := adminaccess.Policy{FullAccess: tc.full}
-			if !tc.full {
+			switch {
+			case tc.accountFull:
+				policy.Rules = []adminaccess.Rule{{GroupIDs: []int64{1}, Permissions: []string{"accounts.full"}, AccountTypes: []string{"apikey"}}}
+			case !tc.full:
 				policy.Rules = []adminaccess.Rule{{GroupIDs: []int64{1}, Permissions: []string{"accounts.read"}}}
 			}
-			key, _, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{Name: "Pricing preview fixture", Enabled: true, ConfirmFullAccess: tc.full, Policy: policy}, 9)
+			key, _, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{
+				Name: "Pricing preview fixture", Enabled: true, ConfirmFullAccess: tc.full, ConfirmAccountFullAccess: tc.accountFull, Policy: policy,
+			}, 9)
 			require.NoError(t, err)
 			cfg := &config.Config{RunMode: config.RunModeStandard}
 			transport := &videoPricingRouteFixture{}
@@ -66,12 +75,21 @@ func TestVideoPricingPreviewRegisteredAdminRoute(t *testing.T) {
 			if tc.authenticated {
 				req.Header.Set("x-api-key", key)
 			}
+			if tc.standardContract {
+				req.Header.Set("X-Admin-Account-Contract", "standard")
+			}
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 			require.Equal(t, tc.status, w.Code, w.Body.String())
 			require.Equal(t, tc.calls, transport.calls)
-			if tc.full {
+			if tc.status == http.StatusOK {
 				require.Contains(t, w.Body.String(), `"cost_rules"`)
+				var envelope struct {
+					Data map[string]json.RawMessage
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
+				require.Contains(t, envelope.Data, "rows")
+				require.JSONEq(t, `{"base":{"720p":"0.15"}}`, string(envelope.Data["upstream_reference_video_prices"]))
 			}
 		})
 	}

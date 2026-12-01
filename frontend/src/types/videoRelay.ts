@@ -101,4 +101,5 @@ export interface VideoPricingPreviewResult {
   fetched_at: string
   reason?: string
   rows: VideoPricingPreviewRow[] | null
+  upstream_reference_video_prices?: Record<string, Record<string, string>>
 }
