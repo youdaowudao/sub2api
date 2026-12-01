@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -153,8 +154,12 @@ func testImageStorageDirectoryChange(t *testing.T, legacy bool) {
 	completed, err := tasks.Get(ctx, owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, ImageTaskStatusCompleted, completed.Status)
-	require.Contains(t, completed.ImageURL, "https://old-api.example.test/")
-	token := localTestToken(t, completed.ImageURL)
+	link, err := url.Parse(completed.ImageURL)
+	require.NoError(t, err)
+	require.Equal(t, "https", link.Scheme)
+	require.Equal(t, "old-api.example.test", link.Host)
+	token := link.Query().Get("token")
+	require.NotEmpty(t, token)
 	require.FileExists(t, filepath.Join(first, task.ID, "0.png"))
 	require.NoFileExists(t, filepath.Join(second, task.ID, "0.png"))
 	_, err = tasks.ResolveForSubmit()
