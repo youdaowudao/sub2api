@@ -652,8 +652,37 @@ describe('canvas window handoff', () => {
     const inspection = payload()
     vi.setSystemTime(Date.now() + 10_001)
     receive('inspected', { readyId: id, requestId: inspection.requestId, status: 'empty' })
-    expect(notify).toHaveBeenLastCalledWith({ stage: 'error', reason: 'connectionTimeout' })
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'error', reason: 'inspectionTimeout' })
     expect(adapter).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { stage: 'ready', timeout: 10_000, reason: 'readyTimeout', requests: 0 },
+    { stage: 'inspected', timeout: 10_000, reason: 'inspectionTimeout', requests: 0 },
+    { stage: 'result', timeout: 30_000, reason: 'resultTimeout', requests: 1 },
+  ])('reports a missing $stage without any creation or implicit retry', async ({ stage, timeout, reason, requests }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const adapter = vi.fn(async (cfg: InternalAxiosRequestConfig) => response(cfg, page([key(2)])))
+    apiClient.defaults.adapter = adapter
+    const { start, receive, payload, notify, target } = fixture()
+    start()
+    if (stage !== 'ready') {
+      receive('ready', { readyId: id })
+      await flushPromises()
+      expect(payload().type).toBe('usegoodai:canvas:inspect')
+    }
+    if (stage === 'result') {
+      receive('inspected', { readyId: id, requestId: payload().requestId, status: 'empty' })
+      await flushPromises()
+      expect(payload().type).toBe('usegoodai:canvas:connect')
+    }
+
+    vi.advanceTimersByTime(timeout)
+    expect(notify).toHaveBeenLastCalledWith({ stage: 'error', reason })
+    const sent = target.postMessage.mock.calls.length
+    vi.advanceTimersByTime(30_000)
+    expect(target.postMessage).toHaveBeenCalledTimes(sent)
+    expect(adapter.mock.calls.map(([cfg]) => cfg.method)).toEqual(requests ? ['get'] : [])
   })
 
   it.each(['deadline', 'new session'])('discards a manual success after %s', (scenario) => {
@@ -742,7 +771,10 @@ it('keeps the real main layout and sidebar available while opening canvas from t
   const open = vi.spyOn(window, 'open').mockReturnValueOnce(null).mockReturnValue(target as unknown as Window)
   const shell = defineComponent({
     components: { AppLayout },
-    template: '<AppLayout :key="$route.path" :canvas-page="$route.name === \'CustomPage\'"><div>Page content</div></AppLayout>',
+    template: `<AppLayout :key="$route.path" :canvas-page="$route.name === 'CustomPage'">
+      <template v-if="$route.name === 'CustomPage'" #headerStatus><span data-testid="canvas-status">Canvas status</span></template>
+      <div>Page content</div>
+    </AppLayout>`,
   })
   const wrapper = mount(shell, { global: {
     plugins: [pinia, router, i18n], stubs: { AnnouncementBell: true, SubscriptionProgressMini: true },
@@ -754,6 +786,7 @@ it('keeps the real main layout and sidebar available while opening canvas from t
     await router.push('/custom/synthetic-first')
     await nextTick()
     expect(wrapper.get('main').classes()).not.toContain('pt-4')
+    expect(wrapper.get('header .header-row .header-actions [data-testid="canvas-status"]').text()).toBe('Canvas status')
     const selector = 'a[href="/custom/synthetic-first"]'
     expect(wrapper.find(selector).exists()).toBe(true)
     const button = headerButton('customPage.openInNewTab')
@@ -769,6 +802,7 @@ it('keeps the real main layout and sidebar available while opening canvas from t
     await router.push('/dashboard')
     await nextTick()
     expect(wrapper.get('main').classes()).toContain('pt-4')
+    expect(wrapper.find('[data-testid="canvas-status"]').exists()).toBe(false)
     const deliver = (type: string, data: object) => window.dispatchEvent(new MessageEvent('message', {
       source: target as unknown as Window, origin: CANVAS_ORIGIN,
       data: { type: 'usegoodai:canvas:' + type, version: 2, ...data },

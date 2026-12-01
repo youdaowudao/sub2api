@@ -10,6 +10,12 @@ const resultTimeout = 30_000
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 type Session = ReturnType<typeof captureCanvasSession>
+interface CanvasConnectionOptions {
+  restoreOnly?: boolean
+  acceptLateReady?: boolean
+  onReady?: () => void
+  handoff?: { sentReadyId?: string }
+}
 export type CanvasStatus = { stage: 'waiting' | 'existing' | 'done' | 'error'; reason?: string; retryAfterSeconds?: number }
 
 export function canvasFailure(error: unknown, fallback: string): CanvasStatus {
@@ -36,14 +42,17 @@ function scope(ctx: CanvasKeyContext) {
 
 export function startCanvasConnection(
   openTarget: () => Window | null, session: Session, notify: (status: CanvasStatus) => void, retry = false,
+  { restoreOnly = false, acceptLateReady = false, onReady, handoff }: CanvasConnectionOptions = {},
 ) {
   const controller = new AbortController()
   let target: Window | null = null
   let context: CanvasKeyContext | undefined
-  let state = 'ready'
+  let state: 'ready' | 'scope' | 'inspect' | 'lookup' | 'result' = 'ready'
   let readyId = ''
   let requestId = ''
   let deadline = Date.now() + handshakeTimeout
+  let waitingForLateReady = false
+  let timer: number | undefined
   const dispose = () => {
     controller.abort()
     window.clearInterval(timer)
@@ -58,22 +67,49 @@ export function startCanvasConnection(
   const fail = (reason: string) => finish({ stage: 'error', reason })
   const valid = () => Boolean(!controller.signal.aborted && target && !target.closed &&
     (context ?? session).isCurrent(getAuthToken()))
-  const expired = () => state !== 'lookup' && state !== 'scope' && Date.now() >= deadline
-  const hello = () => {
-    if (state === 'ready' && target && valid()) send(target, 'hello')
+  const timeoutReason = () => {
+    if (waitingForLateReady || Date.now() < deadline) return
+    if (state === 'ready') return 'readyTimeout'
+    if (state === 'inspect') return 'inspectionTimeout'
+    if (state === 'result') return 'resultTimeout'
+  }
+  const reportTimeout = (reason: string) => {
+    if (reason !== 'readyTimeout' || !acceptLateReady) {
+      fail(reason)
+      return
+    }
+    // The first document can start after the parent has stopped sending hello.
+    waitingForLateReady = true
+    window.clearInterval(timer)
+    notify({ stage: 'error', reason })
+  }
+  const resume = () => {
+    if (!waitingForLateReady) return
+    waitingForLateReady = false
+    timer = window.setInterval(poll, interval)
+    notify({ stage: 'waiting' })
+  }
+  const hello = (loaded = false) => {
+    if (state !== 'ready' || !target || !valid()) return
+    if (loaded) {
+      deadline = Date.now() + handshakeTimeout
+      resume()
+    }
+    send(target, 'hello')
   }
 
   async function receive(event: MessageEvent) {
     const data = message(event, target)
     if (!data || !valid() || !target) return
-    if (expired()) {
-      fail('connectionTimeout')
-      return
-    }
+    const timeout = timeoutReason()
+    if (timeout) reportTimeout(timeout)
+    if (controller.signal.aborted) return
     if (state === 'ready' && data.type === prefix + 'ready' &&
-        typeof data.readyId === 'string' && uuid.test(data.readyId)) {
+        typeof data.readyId === 'string' && uuid.test(data.readyId) && data.readyId !== handoff?.sentReadyId) {
       state = 'scope'
       readyId = data.readyId
+      resume()
+      onReady?.()
       try {
         context = await session.resolve(controller.signal)
         if (!valid()) return
@@ -93,6 +129,10 @@ export function startCanvasConnection(
       } else if (data.status === 'manual_required' || data.status === 'storage_failed') {
         fail(data.status === 'manual_required' ? 'MANUAL_REQUIRED' : 'STORAGE_FAILED')
       } else if (data.status === 'empty') {
+        if (restoreOnly) {
+          fail('savedConnectionMissing')
+          return
+        }
         state = 'lookup'
         try {
           const apiKey = await resolveCanvasKey(context, retry, () => Boolean(target && !target.closed))
@@ -100,6 +140,7 @@ export function startCanvasConnection(
           state = 'result'
           requestId = crypto.randomUUID()
           deadline = Date.now() + resultTimeout
+          if (handoff) handoff.sentReadyId = readyId
           send(target, 'connect', { readyId, requestId, ...scope(context), apiKey })
         } catch (error) {
           if (target.closed) fail('windowClosed')
@@ -112,12 +153,13 @@ export function startCanvasConnection(
     }
   }
 
-  const timer = window.setInterval(() => {
+  function poll() {
+    const timeout = timeoutReason()
     if (target?.closed) fail('windowClosed')
     else if (!valid()) fail('sessionChanged')
-    else if (expired()) fail('connectionTimeout')
+    else if (timeout) reportTimeout(timeout)
     else hello()
-  }, interval)
+  }
   if (!CANVAS_HOST_ORIGINS.includes(window.location.origin)) {
     fail('unsupportedHost')
     return { dispose, hello }
@@ -137,6 +179,7 @@ export function startCanvasConnection(
     fail('popupBlocked')
     return { dispose, hello }
   }
+  timer = window.setInterval(poll, interval)
   notify({ stage: 'waiting' })
   hello()
   return { dispose, hello }

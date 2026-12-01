@@ -1,6 +1,7 @@
 <template>
-  <header class="redesign-header glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50">
-    <div class="flex h-14 items-center justify-between gap-3 px-3 lg:px-5">
+  <header class="redesign-header glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50"
+    :class="{ 'header-with-canvas-status': $slots.status }">
+    <div class="header-row flex h-14 items-center justify-between gap-3 px-3 lg:px-5">
       <!-- Left: Mobile Menu Toggle + Page Title -->
       <div class="flex min-w-0 items-center gap-2 sm:gap-4">
         <button
@@ -51,7 +52,7 @@
           <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
         </router-link>
 
-        <button v-if="hasCanvas" type="button" class="btn btn-ghost btn-sm shrink-0 gap-1"
+        <button v-if="hasCanvas" type="button" class="header-canvas-link btn btn-ghost btn-sm shrink-0 gap-1"
           :aria-label="canvasButtonLabel" :title="canvasButtonLabel" @click="openCanvas">
           <Icon name="externalLink" size="sm" />
           <span class="hidden sm:inline">{{ canvasButtonLabel }}</span>
@@ -257,6 +258,7 @@
             </div>
           </transition>
         </div>
+        <slot name="status" />
       </div>
     </div>
   </header>
@@ -321,7 +323,7 @@ function openCanvas() {
       if (status.stage === 'waiting') {
         popupToast = appStore.showInfo(t('canvas.waiting'))
       } else if (status.stage === 'error') {
-        if (status.reason === 'creationUncertain') popupRetry = session.isCurrent
+        popupRetry = status.reason === 'creationUncertain' ? session.isCurrent : undefined
         const key = 'canvas.error.' + status.reason
         const translated = t(key)
         const message = translated === key ? t('canvas.error.connectionFailed') : translated
@@ -482,5 +484,11 @@ html:not(.dark) .header-actions > a:hover { background: rgb(var(--p500) / .08); 
 html:not(.dark) .header-subscription :deep(> button) { background: rgba(128,116,199,.12); color:#8074c7; }
 html:not(.dark) .header-subscription :deep(> button svg), html:not(.dark) .header-subscription :deep(> button span) { color:#8074c7; }
 .header-subscription :deep(> button) { height:34px; padding-inline:11px; }
+@media (max-width: 639px) {
+  .header-with-canvas-status .header-row { gap: 4px; padding-inline: 8px; }
+  .header-with-canvas-status .header-canvas-link { padding-inline: 7px; }
+  .header-with-canvas-status .header-subscription :deep(> button) { padding-inline: 8px; }
+  .header-with-canvas-status .header-subscription :deep(> button > div) { display: none; }
+}
 html:not(.dark) [data-tour="header-balance"] { background: rgb(var(--p500) / .1); }
 </style>
