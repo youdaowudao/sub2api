@@ -3,9 +3,12 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // --- Plan Repository ---
@@ -28,6 +31,23 @@ func (r *scheduledTestPlanRepository) Create(ctx context.Context, plan *service.
 }
 
 func (r *scheduledTestPlanRepository) GetByID(ctx context.Context, id int64) (*service.ScheduledTestPlan, error) {
+	if principal := adminaccess.StandardAccountPrincipal(ctx); principal != nil {
+		row := r.db.QueryRowContext(ctx, `SELECT p.id,p.account_id,p.model_id,p.cron_expression,p.enabled,p.max_results,p.auto_recover,p.last_run_at,p.next_run_at,p.created_at,p.updated_at,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1`, id)
+		plan := &service.ScheduledTestPlan{}
+		var resource adminaccess.Account
+		if err := row.Scan(&plan.ID, &plan.AccountID, &plan.ModelID, &plan.CronExpression, &plan.Enabled, &plan.MaxResults, &plan.AutoRecover, &plan.LastRunAt, &plan.NextRunAt, &plan.CreatedAt, &plan.UpdatedAt, &resource.Type, &resource.Platform, pq.Array(&resource.GroupIDs)); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrAccountNotFound
+			}
+			return nil, err
+		}
+		resource.ID = plan.AccountID
+		if !principal.Policy.AllowsAccount(adminaccess.AccountFullPermission, resource) {
+			return nil, service.ErrAccountNotFound
+		}
+		return plan, nil
+	}
+
 	row := r.db.QueryRowContext(ctx, `
 		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at
 		FROM scheduled_test_plans WHERE id = $1
@@ -180,4 +200,26 @@ func scanPlans(rows *sql.Rows) ([]*service.ScheduledTestPlan, error) {
 		plans = append(plans, p)
 	}
 	return plans, rows.Err()
+}
+
+func (r *scheduledTestPlanRepository) AuthorizeStandardScheduledTarget(ctx context.Context, id int64, plan bool) error {
+	principal := adminaccess.StandardAccountPrincipal(ctx)
+	if principal == nil {
+		return nil
+	}
+	query := `SELECT a.id,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM accounts a WHERE a.id=$1 AND a.deleted_at IS NULL`
+	if plan {
+		query = `SELECT a.id,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1`
+	}
+	var resource adminaccess.Account
+	if err := r.db.QueryRowContext(ctx, query, id).Scan(&resource.ID, &resource.Type, &resource.Platform, pq.Array(&resource.GroupIDs)); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrAccountNotFound
+		}
+		return err
+	}
+	if !principal.Policy.AllowsAccount(adminaccess.AccountFullPermission, resource) {
+		return service.ErrAccountNotFound
+	}
+	return nil
 }

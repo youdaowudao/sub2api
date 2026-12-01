@@ -253,7 +253,7 @@ describe('管理员受限密钥配置', () => {
     expect(wrapper.text()).not.toContain('kiro')
     await wrapper.get('[data-test="save"]').trigger('click')
     await flushPromises()
-    expect(mocks.update).toHaveBeenCalledWith('key-2', expect.objectContaining({ name: '新名称', allowed_ips: [], policy: { rules, global_permissions: [], full_access: false, account_full_access: false } }))
+    expect(mocks.update).toHaveBeenCalledWith('key-2', expect.objectContaining({ name: '新名称', allowed_ips: [], policy: { rules, global_permissions: [], full_access: false } }))
   })
   it('空数组返回 null 时仍可创建默认无权限密钥', async () => {
     mocks.list.mockResolvedValueOnce({ items: null, permissions: null })
@@ -390,60 +390,70 @@ describe('全权确认失败与重复开启', () => {
   })
 })
 
-describe('账号管理全权访问', () => {
-  it('默认关闭，必须确认，取消不会改变原权限，保存前不显示已授权', async () => {
+describe('本规则内全部账号管理权限', () => {
+  const permissions = videoOpsPermissions(['accounts.full', 'accounts.read', 'groups.models.read'])
+
+  it('要求先选择分组范围和账号类型，仅保存当前规则的全权选项', async () => {
+    mocks.list.mockResolvedValueOnce({ items: [], permissions })
     const wrapper = mountSettings()
     await flushPromises()
     await wrapper.get('[data-test="create"]').trigger('click')
     await wrapper.get('[data-test="name"]').setValue('账号运营')
-    const toggle = wrapper.get<HTMLInputElement>('[data-test="account-full-access"]')
-    expect(toggle.element.checked).toBe(false)
-    await toggle.setValue(true)
-    expect(wrapper.get('[data-test="save"]').attributes('disabled')).toBeDefined()
-    await wrapper.get('[data-test="account-full-access-cancel"]').trigger('click')
-    expect(toggle.element.checked).toBe(false)
+    await wrapper.get('[data-test="add-rule"]').trigger('click')
+    const [first, second] = wrapper.findAll<HTMLInputElement>('input[value="accounts.full"]')
+    expect(first!.element.checked).toBe(false)
+    expect(second!.element.checked).toBe(false)
+    await first!.setValue(true)
+    await wrapper.get('[data-test="save"]').trigger('click')
+    expect(wrapper.get('[role="alert"]').text()).toContain('必须选择分组范围及账号类型')
     expect(mocks.create).not.toHaveBeenCalled()
-    await toggle.setValue(true)
-    await wrapper.get('[data-test="account-full-access-phrase"]').setValue('开启全权访问')
-    expect(wrapper.get('[data-test="account-full-access-confirm"]').attributes('disabled')).toBeDefined()
-    await wrapper.get('[data-test="account-full-access-phrase"]').setValue('账号管理全权')
-    await wrapper.get('[data-test="account-full-access-confirm"]').trigger('click')
-    expect(wrapper.find('[data-test="account-full-access-status"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="groups-0"]').setValue(['7'])
+    await wrapper.findAll('input[value="apikey"]')[0]!.setValue(true)
+    await wrapper.findAll('input[value="accounts.read"]')[1]!.setValue(true)
+    expect(wrapper.find('[data-test="account-full-access"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="account-full-access-phrase"]').exists()).toBe(false)
     expect(wrapper.get<HTMLInputElement>('[data-test="full-access"]').element.checked).toBe(false)
-    mocks.create.mockResolvedValueOnce({ key: 'fixture', item: { id: 'new', policy: { account_full_access: true, rules: [], global_permissions: [] } } })
+    mocks.create.mockResolvedValueOnce({ key: 'fixture', item: { id: 'new', policy: { rules: [], global_permissions: [] } } })
     await wrapper.get('[data-test="save"]').trigger('click')
     await flushPromises()
-    expect(mocks.create.mock.calls[0]![0]).toMatchObject({
-      policy: { account_full_access: true, global_permissions: [] },
-      confirm_account_full_access: true,
-      confirm_full_access: false
-    })
-    expect(wrapper.find('[data-test="account-full-access-status"]').exists()).toBe(true)
+    const input = mocks.create.mock.calls[0]![0]
+    expect(input.policy.rules[0]).toMatchObject({ permissions: ['accounts.full'], group_ids: [7], account_types: ['apikey'] })
+    expect(input.policy.rules[1].permissions).toEqual(['accounts.read'])
+    expect(input.policy).not.toHaveProperty('account_full_access')
+    expect(input.confirm_full_access).toBe(false)
   })
 
-  it('全站全权关闭后回显已保存的账号模式，关闭账号模式恢复原规则', async () => {
-    const rules = [{ permissions: ['accounts.read', 'groups.models.read'], group_ids: [7], all_groups: false, include_ungrouped: false, account_types: ['apikey'], platforms: ['openai'] }]
-    const item = { id: 'fixture', name: '账号运营', enabled: true, allowed_ips: [], policy: { full_access: true, account_full_access: true, rules, global_permissions: [] } }
-    mocks.list.mockResolvedValueOnce({ items: [item], permissions: [] })
+  it('重载后按原规则回显，取消和保存失败都保留服务器已保存的权限', async () => {
+    const rule = { permissions: ['accounts.read', 'groups.models.read', 'accounts.full'], group_ids: [7], all_groups: false, include_ungrouped: false, account_types: ['apikey'], platforms: ['openai'] }
+    const item = { id: 'fixture', name: '账号运营', enabled: true, allowed_ips: [], policy: { account_full_access: true, rules: [rule], global_permissions: [] } }
+    mocks.list.mockResolvedValueOnce({ items: [item], permissions })
     const wrapper = mountSettings()
     await flushPromises()
-    await wrapper.findAll('button').find(b => b.text() === '编辑权限')!.trigger('click')
-    expect(wrapper.find('[data-test="account-full-access"]').exists()).toBe(false)
-    await wrapper.get('[data-test="full-access"]').setValue(false)
-    expect(wrapper.get<HTMLInputElement>('[data-test="account-full-access"]').element.checked).toBe(true)
-    await wrapper.get('[data-test="account-full-access"]').setValue(false)
-    const disabled = { ...item, policy: { ...item.policy, full_access: false, account_full_access: false } }
+    const edit = () => wrapper.findAll('button').find(b => b.text() === '编辑权限')!.trigger('click')
+    const toggle = () => wrapper.get<HTMLInputElement>('input[value="accounts.full"]')
+    await edit()
+    expect(toggle().element.checked).toBe(true)
+    await toggle().setValue(false)
+    await wrapper.findAll('button').find(b => b.text() === '取消')!.trigger('click')
+    expect(mocks.update).not.toHaveBeenCalled()
+    await edit()
+    expect(toggle().element.checked).toBe(true)
+    await toggle().setValue(false)
     mocks.update.mockRejectedValueOnce(new Error('fixture conflict'))
     await wrapper.get('[data-test="save"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-test="account-full-access-status"]').exists()).toBe(true)
-    mocks.update.mockResolvedValueOnce(disabled)
+    expect(wrapper.get('[role="alert"]').text()).toBe('fixture conflict')
+    expect(toggle().element.checked).toBe(false)
+    const saved = { ...item, policy: { rules: [{ ...rule, permissions: ['accounts.read', 'groups.models.read'] }], global_permissions: [] } }
+    mocks.update.mockResolvedValueOnce(saved)
     await wrapper.get('[data-test="save"]').trigger('click')
     await flushPromises()
-    expect(mocks.update).toHaveBeenLastCalledWith('fixture', expect.objectContaining({
-      policy: disabled.policy, confirm_account_full_access: false, confirm_full_access: false
-    }))
-    expect(wrapper.find('[data-test="account-full-access-status"]').exists()).toBe(false)
+    const input = mocks.update.mock.lastCall![1]
+    expect(input.policy).toMatchObject(saved.policy)
+    expect(input.policy).not.toHaveProperty('account_full_access')
+    await edit()
+    expect(toggle().element.checked).toBe(false)
   })
 })
 

@@ -93,7 +93,7 @@ func (s *GrokQuotaService) SetSettingService(settingService *SettingService) {
 func (s *GrokQuotaService) QueryQuota(ctx context.Context, accountID int64) (*GrokQuotaProbeResult, error) {
 	billingResult, billingErr := s.ProbeBilling(ctx, accountID)
 	if billingErr == nil && billingResult != nil && grokBillingHasAuthoritativeQuota(billingResult.Billing) {
-		if acc, err := s.accountRepo.GetByID(ctx, accountID); err == nil {
+		if acc, err := loadStandardAccount(ctx, s.accountRepo, accountID); err == nil {
 			s.scheduleGrokObservedModelsSync(acc)
 		}
 		return billingResult, nil
@@ -121,7 +121,7 @@ func (s *GrokQuotaService) QueryQuota(ctx context.Context, accountID int64) (*Gr
 		probeResult.LocalUsageMonthly = billingResult.LocalUsageMonthly
 		probeResult.Persisted = probeResult.Persisted || billingResult.Persisted
 	}
-	if acc, err := s.accountRepo.GetByID(ctx, accountID); err == nil {
+	if acc, err := loadStandardAccount(ctx, s.accountRepo, accountID); err == nil {
 		s.scheduleGrokObservedModelsSync(acc)
 	}
 	return probeResult, nil
@@ -543,7 +543,7 @@ func (s *GrokQuotaService) loadGrokOAuthAccount(ctx context.Context, accountID i
 	if s == nil || s.accountRepo == nil {
 		return nil, infraerrors.New(http.StatusInternalServerError, "GROK_QUOTA_NOT_CONFIGURED", "grok quota service is not configured")
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusNotFound, "GROK_QUOTA_ACCOUNT_NOT_FOUND", "account not found: %v", err)
 	}

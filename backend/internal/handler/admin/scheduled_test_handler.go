@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -46,7 +47,11 @@ func (h *ScheduledTestHandler) ListByAccount(c *gin.Context) {
 
 	plans, err := h.scheduledTestSvc.ListPlansByAccount(c.Request.Context(), accountID)
 	if err != nil {
-		response.InternalError(c, err.Error())
+		if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
+			response.ErrorFrom(c, err)
+		} else {
+			response.InternalError(c, err.Error())
+		}
 		return
 	}
 	c.JSON(http.StatusOK, plans)
@@ -76,7 +81,11 @@ func (h *ScheduledTestHandler) Create(c *gin.Context) {
 
 	created, err := h.scheduledTestSvc.CreatePlan(c.Request.Context(), plan)
 	if err != nil {
-		response.BadRequest(c, err.Error())
+		if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
+			response.ErrorFrom(c, err)
+		} else {
+			response.BadRequest(c, err.Error())
+		}
 		return
 	}
 	c.JSON(http.StatusOK, created)
@@ -92,7 +101,11 @@ func (h *ScheduledTestHandler) Update(c *gin.Context) {
 
 	existing, err := h.scheduledTestSvc.GetPlan(c.Request.Context(), planID)
 	if err != nil {
-		response.NotFound(c, "plan not found")
+		if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
+			response.ErrorFrom(c, err)
+		} else {
+			response.NotFound(c, "plan not found")
+		}
 		return
 	}
 
@@ -135,7 +148,11 @@ func (h *ScheduledTestHandler) Delete(c *gin.Context) {
 	}
 
 	if err := h.scheduledTestSvc.DeletePlan(c.Request.Context(), planID); err != nil {
-		response.InternalError(c, err.Error())
+		if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
+			response.ErrorFrom(c, err)
+		} else {
+			response.InternalError(c, err.Error())
+		}
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "deleted"})
@@ -156,7 +173,11 @@ func (h *ScheduledTestHandler) ListResults(c *gin.Context) {
 
 	results, err := h.scheduledTestSvc.ListResults(c.Request.Context(), planID, limit)
 	if err != nil {
-		response.InternalError(c, err.Error())
+		if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
+			response.ErrorFrom(c, err)
+		} else {
+			response.InternalError(c, err.Error())
+		}
 		return
 	}
 	c.JSON(http.StatusOK, results)

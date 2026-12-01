@@ -20,7 +20,7 @@ func TestAccountFullAccessPolicyUpdatePreservesAuditBeforeValue(t *testing.T) {
 	settings.SetScopedAdminKeyRepository(NewScopedAdminKeyRepository(integrationDB))
 	input := service.ScopedAdminKeyInput{
 		Name: "account-full-access-fixture", Enabled: true, ConfirmAccountFullAccess: true,
-		Policy: adminaccess.Policy{AccountFullAccess: true},
+		Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.full"}, AllGroups: true, IncludeUngrouped: true, AccountTypes: []string{"oauth", "setup-token", "apikey", "upstream", "bedrock", "service_account"}}}},
 	}
 	key, item, err := settings.CreateScopedAdminKey(ctx, input, user.ID)
 	require.NoError(t, err)
@@ -29,17 +29,17 @@ func TestAccountFullAccessPolicyUpdatePreservesAuditBeforeValue(t *testing.T) {
 		_, err := integrationDB.ExecContext(context.Background(), "DELETE FROM scoped_admin_api_keys WHERE id=$1", id)
 		require.NoError(t, err)
 	})
-	require.True(t, item.Policy.AccountFullAccess)
+	require.True(t, item.Policy.HasAccountFullScope())
 	require.False(t, item.ConfirmAccountFullAccess)
 	input.ConfirmAccountFullAccess = false
-	input.Policy.AccountFullAccess = false
+	input.Policy.Rules = nil
 	input.ClientExpectedUpdatedAt = &item.UpdatedAt
 	item, err = settings.UpdateScopedAdminKey(ctx, id, input)
 	require.NoError(t, err)
 	require.True(t, item.PreviousAccountFullAccess, "RETURNING must preserve the effective previous policy for audit")
-	require.False(t, item.Policy.AccountFullAccess)
+	require.False(t, item.Policy.HasAccountFullScope())
 	authenticated, err := settings.AuthenticateScopedAdminKey(ctx, key, "192.0.2.1")
 	require.NoError(t, err)
-	require.False(t, authenticated.Policy.AccountFullAccess)
+	require.False(t, authenticated.Policy.HasAccountFullScope())
 	require.False(t, authenticated.PreviousAccountFullAccess, "audit-only before value must not be persisted")
 }

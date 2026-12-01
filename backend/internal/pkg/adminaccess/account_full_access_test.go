@@ -10,7 +10,7 @@ import (
 
 func TestAccountFullAccessContractRequiresAuthenticatedDomain(t *testing.T) {
 	base := context.Background()
-	p := &Principal{KeyID: "fixture-key", Policy: Policy{AccountFullAccess: true}}
+	p := &Principal{KeyID: "fixture-key", Policy: Policy{Rules: []Rule{{Permissions: []string{AccountFullPermission}, GroupIDs: []int64{7}, AccountTypes: []string{"apikey"}}}}}
 	identity := WithPrincipal(base, p)
 	domain := WithAccountDomain(identity)
 	for _, ctx := range []context.Context{identity, domain, WithAccountFullAccess(identity)} {
@@ -44,7 +44,7 @@ func TestAccountFullAccessPolicyDefaultKeepsLegacyJSON(t *testing.T) {
 	if err != nil || string(raw) != legacy {
 		t.Fatalf("legacy policy serialization changed: %s, %v", raw, err)
 	}
-	p.AccountFullAccess = true
+	p.Rules = []Rule{{Permissions: []string{AccountFullPermission}, GroupIDs: []int64{7}, AccountTypes: []string{"apikey"}}}
 	raw, err = json.Marshal(p)
 	if err != nil || string(raw) == legacy {
 		t.Fatal("new policy must have a distinct idempotency digest")

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -22,6 +23,9 @@ import (
 
 // Account management implementations
 func (s *adminServiceImpl) ListAccounts(ctx context.Context, page, pageSize int, platform, accountType, status, search string, groupID int64, privacyMode string, sortBy, sortOrder string, accountIDs ...int64) ([]Account, int64, error) {
+	if err := StandardAccountGroupFilter(ctx, groupID, platform, accountType); err != nil {
+		return nil, 0, err
+	}
 	if groupID > 0 {
 		if err := s.ValidateAccountGroupBindings(ctx, []int64{groupID}); err != nil {
 			return nil, 0, err
@@ -53,7 +57,7 @@ func (s *adminServiceImpl) ListOpenAISchedulableAccountsForSchedulerScore(ctx co
 }
 
 func (s *adminServiceImpl) GetAccount(ctx context.Context, id int64) (*Account, error) {
-	return s.accountRepo.GetByID(ctx, id)
+	return loadStandardAccount(ctx, s.accountRepo, id)
 }
 
 func (s *adminServiceImpl) GetAccountsByIDs(ctx context.Context, ids []int64) ([]*Account, error) {
@@ -66,6 +70,9 @@ func (s *adminServiceImpl) GetAccountsByIDs(ctx context.Context, ids []int64) ([
 		return nil, fmt.Errorf("failed to get accounts by IDs: %w", err)
 	}
 
+	if err := StandardAccountsAccess(ctx, ids, accounts); err != nil {
+		return nil, err
+	}
 	return accounts, nil
 }
 
@@ -229,7 +236,17 @@ func (s *adminServiceImpl) findDuplicateByOperationID(ctx context.Context, opera
 // succeeded, and deliberately never repeats the create side effect.
 func (s *adminServiceImpl) RecoverDuplicateAccount(ctx context.Context, id int64, actorScope, operationKey string) (*Account, error) {
 	ctx = WithoutVideoRelayComparison(ctx)
-	return s.findDuplicateByOperationID(ctx, duplicateAccountOperationID(id, actorScope, operationKey))
+	account, err := s.findDuplicateByOperationID(ctx, duplicateAccountOperationID(id, actorScope, operationKey))
+	if err != nil || account == nil {
+		return account, err
+	}
+	if err := StandardAccountAccess(ctx, account); err != nil {
+		return nil, err
+	}
+	if _, err := standardAccountResources(ctx, s.accountRepo, []int64{id}); err != nil {
+		return nil, err
+	}
+	return account, nil
 }
 
 func cloneAccountValuePointer[T any](value *T) *T {
@@ -257,7 +274,7 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		return existing, nil
 	}
 
-	source, err := s.accountRepo.GetByID(ctx, id)
+	source, err := loadStandardAccount(ctx, s.accountRepo, id)
 	if err != nil {
 		return nil, err
 	}
@@ -296,6 +313,9 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	}
 	autoPauseOnExpired := source.AutoPauseOnExpired
 	groups, groupIDs := duplicateAccountGroups(source)
+	if err := StandardAccountCreateAccess(ctx, source.Platform, source.Type, groupIDs); err != nil {
+		return nil, err
+	}
 	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
 		return nil, err
 	}
@@ -508,6 +528,12 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := StandardAccountCreateAccess(ctx, input.Platform, input.Type, input.GroupIDs); err != nil {
+		return nil, err
+	}
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		input.SkipDefaultGroupBind = true
+	}
 	if input.OrdinaryVideoForm && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple &&
 		(HasVideoRelayAdminExtensions(input.Credentials) || hasMediaMultiEndpointMarker(input.Credentials) || hasOpenAIAudioSpeechConfig(input.Credentials)) {
 		return nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "Advanced video settings and speech capability require standard mode. Existing settings have not changed.")
@@ -571,14 +597,18 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
 		return nil, err
 	}
-	if err := s.accountRepo.Create(ctx, account); err != nil {
-		return nil, err
-	}
-
-	// 绑定分组
-	if len(groupIDs) > 0 {
-		if err := s.accountRepo.BindGroups(ctx, account.ID, groupIDs); err != nil {
+	if len(groupIDs) > 0 && adminaccess.StandardAccountPrincipal(ctx) != nil {
+		if err := s.createStandardGroupedAccount(ctx, account, groupIDs); err != nil {
 			return nil, err
+		}
+	} else {
+		if err := s.accountRepo.Create(ctx, account); err != nil {
+			return nil, err
+		}
+		if len(groupIDs) > 0 {
+			if err := s.accountRepo.BindGroups(ctx, account.ID, groupIDs); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -621,8 +651,12 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
 		return nil, err
 	}
-	account, err := s.accountRepo.GetByID(ctx, id)
+	account, err := loadStandardAccount(ctx, s.accountRepo, id)
 	if err != nil {
+		return nil, err
+	}
+	originalResource := scopedAccountResource(account)
+	if err := standardAccountChangeAccess(ctx, originalResource, "", input.Type, input.GroupIDs); err != nil {
 		return nil, err
 	}
 	state := VideoRelayComparisonFromContext(ctx)
@@ -884,7 +918,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if groupSyncUpdate != nil {
 		account.Extra[UpstreamBillingGroupSyncEnabledExtraKey] = *groupSyncUpdate
 	}
-	// 影子代理恒继承母账号(由 propagateProxyToShadows 同步),不接受独立编辑——外审 B/P1;
+	// 影子代理恒继承母账号(由母账号操作同步),不接受独立编辑——外审 B/P1;
 	// 否则要等母账号下次改 proxy 才被覆盖,期间影子会出现"有时继承、有时独立"的漂移。
 	if input.ProxyID != nil && !account.IsCredentialShadow() {
 		// 0 表示清除代理（前端发送 0 而不是 null 来表达清除意图）
@@ -987,6 +1021,13 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 
+	var authorizedShadows []*Account
+	if adminaccess.StandardAccountPrincipal(ctx) != nil && input.ProxyID != nil && !account.IsCredentialShadow() {
+		authorizedShadows, err = authorizedStandardShadows(ctx, s.accountRepo, id)
+		if err != nil {
+			return nil, err
+		}
+	}
 	billingSettingsAppliedAtomically := false
 	updater := s.accountBillingRepo
 	if updater == nil {
@@ -1033,14 +1074,14 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	// 将 proxy 变更传播到 spark 影子账号（同步；Update 内部已触发调度快照）。
 	// 影子自身 proxy 不可独立编辑(见上),故对影子的更新不触发传播。
 	if input.ProxyID != nil && !account.IsCredentialShadow() {
-		if err := s.propagateProxyToShadows(ctx, id, account.ProxyID); err != nil {
+		if err := propagateAuthorizedShadows(ctx, s.accountRepo, id, account.ProxyID, authorizedShadows); err != nil {
 			return nil, err
 		}
 	}
 
 	// 绑定分组
 	if input.GroupIDs != nil {
-		if err := s.accountRepo.BindGroups(ctx, account.ID, *input.GroupIDs); err != nil {
+		if err := s.accountRepo.BindGroups(WithStandardAccountBinding(ctx, originalResource, account.Type), account.ID, *input.GroupIDs); err != nil {
 			return nil, err
 		}
 	}
@@ -1118,8 +1159,12 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(input.Extra, OpenCodeGoUsageSnapshotExtraKey)
 
+	var scopeResources map[int64]adminaccess.Account
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		scopeResources = make(map[int64]adminaccess.Account)
+	}
 	if len(input.AccountIDs) == 0 && input.Filters != nil {
-		accountIDs, err := s.resolveBulkUpdateTargetIDs(ctx, input.Filters)
+		accountIDs, err := s.resolveBulkUpdateTargetIDs(ctx, input.Filters, scopeResources)
 		if err != nil {
 			return nil, err
 		}
@@ -1148,11 +1193,17 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if len(input.AccountIDs) == 0 {
 		return result, nil
 	}
-	if input.GroupIDs != nil {
-		if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
-			return nil, err
+	validateGroups := func() error {
+		if input.GroupIDs == nil {
+			return nil
 		}
-		if err := s.ValidateAccountGroupBindings(ctx, *input.GroupIDs); err != nil {
+		if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
+			return err
+		}
+		return s.ValidateAccountGroupBindings(ctx, *input.GroupIDs)
+	}
+	if scopeResources == nil {
+		if err := validateGroups(); err != nil {
 			return nil, err
 		}
 	}
@@ -1165,12 +1216,37 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 
 	// 预取所有目标账号，供凭据守卫/代理守卫/混合渠道检查共用，避免多次 DB 查询。
 	var cachedTargets []*Account
-	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.AddOpenAICapabilities != nil {
+	needsTargets := len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.AddOpenAICapabilities != nil
+	if needsTargets {
 		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
 		}
 		cachedTargets = loaded
+	}
+	if scopeResources != nil {
+		if needsTargets {
+			if err := StandardAccountsAccess(ctx, input.AccountIDs, cachedTargets); err != nil {
+				return nil, err
+			}
+			for _, account := range cachedTargets {
+				scopeResources[account.ID] = scopedAccountResource(account)
+			}
+		} else if len(scopeResources) == 0 {
+			var err error
+			scopeResources, err = standardAccountResources(ctx, s.accountRepo, input.AccountIDs)
+			if err != nil {
+				return nil, StandardAccountBatchError(ctx, err)
+			}
+		}
+		for _, id := range input.AccountIDs {
+			if err := standardAccountChangeAccess(ctx, scopeResources[id], "", "", input.GroupIDs); err != nil {
+				return nil, StandardAccountBatchError(ctx, err)
+			}
+		}
+		if err := validateGroups(); err != nil {
+			return nil, err
+		}
 	}
 	targetsByID := make(map[int64]*Account, len(cachedTargets))
 	for _, account := range cachedTargets {
@@ -1363,6 +1439,17 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		repoUpdates.Schedulable = input.Schedulable
 	}
 
+	var authorizedShadows map[int64][]*Account
+	if scopeResources != nil && repoUpdates.ProxyID != nil {
+		authorizedShadows = make(map[int64][]*Account)
+		for _, id := range input.AccountIDs {
+			shadows, err := authorizedStandardShadows(ctx, s.accountRepo, id)
+			if err != nil {
+				return nil, StandardAccountBatchError(ctx, err)
+			}
+			authorizedShadows[id] = shadows
+		}
+	}
 	// Run bulk update for column/jsonb fields first.
 	if _, err := s.accountRepo.BulkUpdate(ctx, input.AccountIDs, repoUpdates); err != nil {
 		return nil, err
@@ -1375,7 +1462,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			effectiveProxyID = repoUpdates.ProxyID
 		}
 		for _, accountID := range input.AccountIDs {
-			if err := s.propagateProxyToShadows(ctx, accountID, effectiveProxyID); err != nil {
+			if err := propagateAuthorizedShadows(ctx, s.accountRepo, accountID, effectiveProxyID, authorizedShadows[accountID]); err != nil {
 				return nil, err
 			}
 		}
@@ -1386,7 +1473,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		entry := BulkUpdateAccountResult{AccountID: accountID}
 
 		if input.GroupIDs != nil {
-			if err := s.accountRepo.BindGroups(ctx, accountID, *input.GroupIDs); err != nil {
+			if err := s.accountRepo.BindGroups(WithStandardAccountBinding(ctx, scopeResources[accountID], ""), accountID, *input.GroupIDs); err != nil {
 				entry.Success = false
 				entry.Error = err.Error()
 				result.Failed++
@@ -1487,7 +1574,7 @@ func upstreamBillingProbeIdentity(account *Account) map[string]any {
 	return identity
 }
 
-func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filters *BulkUpdateAccountFilters) ([]int64, error) {
+func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filters *BulkUpdateAccountFilters, scope ...map[int64]adminaccess.Account) ([]int64, error) {
 	if filters == nil {
 		return nil, nil
 	}
@@ -1528,6 +1615,9 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 		}
 		for _, account := range accounts {
 			accountIDs = append(accountIDs, account.ID)
+			if len(scope) > 0 && scope[0] != nil {
+				scope[0][account.ID] = scopedAccountResource(&account)
+			}
 			if state := VideoRelayComparisonFromContext(ctx); state != nil {
 				state.Accounts[account.ID] = VideoRelayQuoteFromAccount(&account)
 			}
@@ -1541,7 +1631,7 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 
 func (s *adminServiceImpl) DeleteAccount(ctx context.Context, id int64) error {
 	// 级联删除 spark 影子账号（先删影子，再删母账号）
-	shadows, err := s.accountRepo.ListShadowsByParent(ctx, id)
+	shadows, err := standardDeleteShadows(ctx, s.accountRepo, id)
 	if err != nil {
 		return fmt.Errorf("list spark shadows for cascade delete: %w", err)
 	}
@@ -1613,6 +1703,14 @@ func (s *adminServiceImpl) StartAccountScheduleTimer(ctx context.Context, id int
 }
 
 func (s *adminServiceImpl) RevertAccountProxyFallback(ctx context.Context, id int64) error {
+	var shadows []*Account
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		var err error
+		shadows, err = authorizedStandardShadows(ctx, s.accountRepo, id)
+		if err != nil {
+			return err
+		}
+	}
 	if err := s.accountRepo.RevertProxyFallback(ctx, id); err != nil {
 		return err
 	}
@@ -1621,14 +1719,14 @@ func (s *adminServiceImpl) RevertAccountProxyFallback(ctx context.Context, id in
 	if err != nil {
 		return fmt.Errorf("get account after proxy revert: %w", err)
 	}
-	return s.propagateProxyToShadows(ctx, id, account.ProxyID)
+	return propagateAuthorizedShadows(ctx, s.accountRepo, id, account.ProxyID, shadows)
 }
 
 // CreateShadow 为指定 OpenAI OAuth 母账号创建 spark 维度影子账号（一母一影）。
 // 安全不变量：Credentials 恒不含 auth token（仅 model_mapping，守卫 isAllowedSparkShadowCredentialsUpdate 放行）。
 func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opts ShadowOptions) (*Account, error) {
 	// 1. 加载母账号并校验平台/类型
-	parent, err := s.accountRepo.GetByID(ctx, parentID)
+	parent, err := loadStandardAccount(ctx, s.accountRepo, parentID)
 	if err != nil {
 		return nil, fmt.Errorf("get parent account: %w", err)
 	}
@@ -1658,23 +1756,27 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 	// 显式指定 GroupIDs 时,与 UpdateAccount 对齐先校验存在性(创建前),避免建出影子后再因无效组
 	// 失败而留下孤儿影子(一母一影唯一索引会挡住重试)——外审 C/P1。
 	groupIDs := opts.GroupIDs
-	if len(groupIDs) > 0 {
-		if s.groupRepo != nil {
-			if err := s.validateGroupIDsExist(ctx, groupIDs); err != nil {
-				return nil, err
-			}
-		}
-	} else if len(parent.GroupIDs) > 0 {
-		groupIDs = append([]int64(nil), parent.GroupIDs...)
-	} else if s.groupRepo != nil {
-		defaultGroupName := PlatformOpenAI + "-default"
-		if groups, gerr := s.groupRepo.ListActiveByPlatform(ctx, PlatformOpenAI); gerr == nil {
-			for _, g := range groups {
-				if g.Name == defaultGroupName {
-					groupIDs = []int64{g.ID}
-					break
+	if len(groupIDs) == 0 {
+		if len(parent.GroupIDs) > 0 {
+			groupIDs = append([]int64(nil), parent.GroupIDs...)
+		} else if s.groupRepo != nil && adminaccess.StandardAccountPrincipal(ctx) == nil {
+			defaultGroupName := PlatformOpenAI + "-default"
+			if groups, gerr := s.groupRepo.ListActiveByPlatform(ctx, PlatformOpenAI); gerr == nil {
+				for _, g := range groups {
+					if g.Name == defaultGroupName {
+						groupIDs = []int64{g.ID}
+						break
+					}
 				}
 			}
+		}
+	}
+	if err := StandardAccountCreateAccess(ctx, PlatformOpenAI, AccountTypeOAuth, groupIDs); err != nil {
+		return nil, err
+	}
+	if len(opts.GroupIDs) > 0 && s.groupRepo != nil {
+		if err := s.validateGroupIDsExist(ctx, groupIDs); err != nil {
+			return nil, err
 		}
 	}
 	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
@@ -1723,19 +1825,26 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 
 	// 5. 持久化（Create 填充 shadow.ID）。并发竞态:预查(步骤2)放行后另一请求抢先建成,本次会撞
 	// 一母一影唯一索引。复查确认确为"已存在"竞态时返回结构化 409 而非裸 500——外审 A/P1。
-	if err := s.accountRepo.Create(ctx, shadow); err != nil {
+	atomicGroupCreate := len(groupIDs) > 0 && adminaccess.StandardAccountPrincipal(ctx) != nil
+	var createErr error
+	if atomicGroupCreate {
+		createErr = s.createStandardGroupedAccount(ctx, shadow, groupIDs)
+	} else {
+		createErr = s.accountRepo.Create(ctx, shadow)
+	}
+	if createErr != nil {
 		if existing, qerr := s.accountRepo.ListShadowsByParent(ctx, parentID); qerr == nil && len(existing) > 0 {
 			return nil, infraerrors.New(http.StatusConflict, "SPARK_SHADOW_ALREADY_EXISTS",
 				"parent account already has a spark shadow account")
 		}
-		return nil, fmt.Errorf("create spark shadow: %w", err)
+		return nil, fmt.Errorf("create spark shadow: %w", createErr)
 	}
 
 	// 6. 绑定分组。注意:create+bind 非单一 DB 事务(通用 Create 走 r.client、outbox 走 r.sql,
 	// 无现成共享事务路径),故绑组失败时做 best-effort 补偿删除刚建的影子,避免半成品影子(否则
 	// 一母一影唯一索引会挡住重试)——外审 C/P1。补偿删除用 detached ctx,即便请求 ctx 已取消/超时
 	// 仍能完成清理(外审第4轮);进程崩溃这种极端仍可能残留,属已知权衡。
-	if len(groupIDs) > 0 {
+	if len(groupIDs) > 0 && !atomicGroupCreate {
 		if err := s.accountRepo.BindGroups(ctx, shadow.ID, groupIDs); err != nil {
 			if delErr := s.accountRepo.Delete(context.WithoutCancel(ctx), shadow.ID); delErr != nil {
 				slog.Error("spark_shadow_bind_groups_rollback_failed",
@@ -1749,21 +1858,16 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 	return shadow, nil
 }
 
-// propagateProxyToShadows syncs proxyID to all spark shadow accounts of parentID.
-// It is called synchronously so that proxy changes are immediately consistent;
-// accountRepo.Update triggers the scheduler outbox + cache propagation internally.
-// Calling this for a non-parent account is a harmless no-op.
-func (s *adminServiceImpl) propagateProxyToShadows(ctx context.Context, parentID int64, proxyID *int64) error {
-	return propagateAccountProxyToShadows(ctx, s.accountRepo, parentID, proxyID)
-}
-
-// propagateAccountProxyToShadows 把母账号的 proxy 同步到其所有 spark 影子(影子 proxy 恒继承母账号)。
-// 供 AdminService 编辑路径与 CRS 同步路径共用——后者改动母账号 proxy 后必须同样传播,否则影子保留
-// 旧 proxy 出现出站漂移(外审第8轮)。
+// propagateAccountProxyToShadows updates each linked Spark proxy and its scheduler snapshot.
 func propagateAccountProxyToShadows(ctx context.Context, repo AccountRepository, parentID int64, proxyID *int64) error {
 	shadows, err := repo.ListShadowsByParent(ctx, parentID)
 	if err != nil {
 		return fmt.Errorf("list spark shadows for proxy propagation: %w", err)
+	}
+	for _, shadow := range shadows {
+		if err := StandardAccountAccess(ctx, shadow); err != nil {
+			return err
+		}
 	}
 	for _, shadow := range shadows {
 		shadow.ProxyID = proxyID
@@ -1912,7 +2016,7 @@ func (e *MixedChannelError) Error() string {
 }
 
 func (s *adminServiceImpl) ResetAccountQuota(ctx context.Context, id int64) error {
-	account, err := s.accountRepo.GetByID(ctx, id)
+	account, err := loadStandardAccount(ctx, s.accountRepo, id)
 	if err != nil {
 		return err
 	}

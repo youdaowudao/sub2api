@@ -512,7 +512,7 @@ func (s *OllamaCloudUsageService) GetState(ctx context.Context, accountID int64)
 	if s == nil || s.accountRepo == nil {
 		return nil, ErrOllamaCloudUsageUnavailable
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +527,7 @@ func (s *OllamaCloudUsageService) GetState(ctx context.Context, accountID int64)
 // ResolveAccounts overlays group-owned managed state onto the supplied account
 // objects. The repository resolves all matching siblings in one bounded query,
 // so account-list responses do not issue one query per row.
-func (s *OllamaCloudUsageService) ResolveAccounts(ctx context.Context, accounts []*Account) error {
+func (s *OllamaCloudUsageService) ResolveAccounts(ctx context.Context, accounts []*Account, requireAll ...bool) error {
 	if s == nil || s.accountRepo == nil || len(accounts) == 0 {
 		return nil
 	}
@@ -551,6 +551,12 @@ func (s *OllamaCloudUsageService) ResolveAccounts(ctx context.Context, accounts 
 	sources := make(map[string]*Account)
 	for index := range siblings {
 		candidate := &siblings[index]
+		if err := StandardAccountAccess(ctx, candidate); err != nil {
+			if len(requireAll) > 0 && requireAll[0] {
+				return err
+			}
+			continue
+		}
 		fingerprint, valid := ollamaCloudUsageGroupFingerprint(candidate)
 		if !valid || !ollamaCloudUsageConfigured(candidate) {
 			continue
@@ -570,6 +576,12 @@ func (s *OllamaCloudUsageService) ResolveAccounts(ctx context.Context, accounts 
 	}
 	for index := range siblings {
 		candidate := &siblings[index]
+		if err := StandardAccountAccess(ctx, candidate); err != nil {
+			if len(requireAll) > 0 && requireAll[0] {
+				return err
+			}
+			continue
+		}
 		fingerprint, valid := ollamaCloudUsageGroupFingerprint(candidate)
 		source := resolvedSources[fingerprint]
 		if !valid || source == nil || !sameOllamaCloudUsageSession(source, candidate) {
@@ -629,14 +641,14 @@ func (s *OllamaCloudUsageService) SaveSession(ctx context.Context, accountID int
 	if err != nil {
 		return nil, infraerrors.BadRequest("INVALID_OLLAMA_CLOUD_USAGE_SESSION", err.Error())
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, err
 	}
 	if !IsOllamaCloudUsageAccount(account) {
 		return nil, ErrOllamaCloudUsageAccountInvalid
 	}
-	if err := s.ResolveAccounts(ctx, []*Account{account}); err != nil {
+	if err := s.ResolveAccounts(ctx, []*Account{account}, true); err != nil {
 		return nil, err
 	}
 	ciphertext, err := s.encryptor.Encrypt(normalized)
@@ -658,14 +670,14 @@ func (s *OllamaCloudUsageService) DeleteSession(ctx context.Context, accountID i
 	if s == nil || s.accountRepo == nil {
 		return nil, ErrOllamaCloudUsageUnavailable
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, err
 	}
 	if !IsOllamaCloudUsageAccount(account) {
 		return nil, ErrOllamaCloudUsageAccountInvalid
 	}
-	if err := s.ResolveAccounts(ctx, []*Account{account}); err != nil {
+	if err := s.ResolveAccounts(ctx, []*Account{account}, true); err != nil {
 		return nil, err
 	}
 	writer, ok := s.accountRepo.(ollamaCloudUsageRepository)
@@ -682,14 +694,14 @@ func (s *OllamaCloudUsageService) SetAutoRefresh(ctx context.Context, accountID 
 	if s == nil || s.accountRepo == nil {
 		return nil, ErrOllamaCloudUsageUnavailable
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, err
 	}
 	if !IsOllamaCloudUsageAccount(account) {
 		return nil, ErrOllamaCloudUsageAccountInvalid
 	}
-	if err := s.ResolveAccounts(ctx, []*Account{account}); err != nil {
+	if err := s.ResolveAccounts(ctx, []*Account{account}, true); err != nil {
 		return nil, err
 	}
 	if enabled && !ollamaCloudUsageConfigured(account) {
@@ -789,7 +801,7 @@ func (s *OllamaCloudUsageService) refreshAccount(ctx context.Context, accountID 
 	}
 	intervalMinutes := settings.IntervalMinutes
 	debounce, maxWait := ollamaCloudUsageDurations(settings)
-	anchor, err := s.accountRepo.GetByID(ctx, accountID)
+	anchor, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -797,6 +809,12 @@ func (s *OllamaCloudUsageService) refreshAccount(ctx context.Context, accountID 
 	if !valid {
 		return nil, ErrOllamaCloudUsageAccountInvalid
 	}
+	if !requireEnabled {
+		if err := authorizeStandardUsageGroup(ctx, s.accountRepo, anchor); err != nil {
+			return nil, err
+		}
+	}
+
 	value, err, _ := s.refreshGroup.Do(key, func() (any, error) {
 		select {
 		case s.refreshSlots <- struct{}{}:
@@ -804,7 +822,7 @@ func (s *OllamaCloudUsageService) refreshAccount(ctx context.Context, accountID 
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		account, loadErr := s.accountRepo.GetByID(ctx, accountID)
+		account, loadErr := loadStandardAccount(ctx, s.accountRepo, accountID)
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -815,7 +833,7 @@ func (s *OllamaCloudUsageService) refreshAccount(ctx context.Context, accountID 
 		if currentKey != key {
 			return nil, ErrOllamaCloudUsageIdentityChanged
 		}
-		if err := s.ResolveAccounts(ctx, []*Account{account}); err != nil {
+		if err := s.ResolveAccounts(ctx, []*Account{account}, true); err != nil {
 			return nil, err
 		}
 		if !ollamaCloudUsageConfigured(account) {

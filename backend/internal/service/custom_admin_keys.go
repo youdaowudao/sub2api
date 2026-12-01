@@ -139,9 +139,6 @@ func (s *SettingService) CreateScopedAdminKey(ctx context.Context, in ScopedAdmi
 	if in.Policy.FullAccess && !in.ConfirmFullAccess {
 		return "", nil, infraerrors.BadRequest("ADMIN_KEY_FULL_ACCESS_CONFIRMATION_REQUIRED", "开启全权访问需要显式确认")
 	}
-	if in.Policy.AccountFullAccess && !in.ConfirmAccountFullAccess {
-		return "", nil, infraerrors.BadRequest("ADMIN_KEY_ACCOUNT_FULL_ACCESS_CONFIRMATION_REQUIRED", "开启账号管理全权访问需要显式确认")
-	}
 	in.ConfirmFullAccess = false
 	in.ConfirmAccountFullAccess = false
 	in.ClientExpectedUpdatedAt = nil
@@ -187,16 +184,13 @@ func (s *SettingService) UpdateScopedAdminKey(ctx context.Context, id string, in
 	if in.Policy.FullAccess && !item.Policy.FullAccess && !in.ConfirmFullAccess {
 		return nil, infraerrors.BadRequest("ADMIN_KEY_FULL_ACCESS_CONFIRMATION_REQUIRED", "开启全权访问需要显式确认")
 	}
-	if in.Policy.AccountFullAccess && !item.Policy.AccountFullAccess && !in.ConfirmAccountFullAccess {
-		return nil, infraerrors.BadRequest("ADMIN_KEY_ACCOUNT_FULL_ACCESS_CONFIRMATION_REQUIRED", "开启账号管理全权访问需要显式确认")
-	}
 	in.ConfirmFullAccess = false
 	in.ConfirmAccountFullAccess = false
 	if e := validateScopedAdminKeyInputForUpdate(&in, item.ExpiresAt); e != nil {
 		return nil, e
 	}
 	item.PreviousFullAccess = item.Policy.FullAccess
-	item.PreviousAccountFullAccess = item.Policy.AccountFullAccess
+	item.PreviousAccountFullAccess = item.Policy.HasAccountFullScope()
 	item.ExpectedUpdatedAt = item.UpdatedAt
 	item.ScopedAdminKeyInput = in
 	item.UpdatedAt = time.Now().UTC()

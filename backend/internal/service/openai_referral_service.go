@@ -61,7 +61,7 @@ func (s *OpenAIQuotaService) referralAccount(ctx context.Context, id int64, send
 	if s == nil || s.accountRepo == nil {
 		return nil, infraerrors.New(http.StatusServiceUnavailable, "OPENAI_REFERRAL_NOT_CONFIGURED", "referral service is unavailable")
 	}
-	a, err := s.accountRepo.GetByID(ctx, id)
+	a, err := loadStandardAccount(ctx, s.accountRepo, id)
 	if err != nil {
 		return nil, err
 	}

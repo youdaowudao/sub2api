@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+// AccountFullPermission grants all ordinary account operations within one rule only.
+const AccountFullPermission = "accounts.full"
+
 type Rule struct {
 	Permissions      []string `json:"permissions"`
 	GroupIDs         []int64  `json:"group_ids"`
@@ -19,7 +22,7 @@ type Rule struct {
 
 type Policy struct {
 	FullAccess        bool     `json:"full_access,omitempty"`
-	AccountFullAccess bool     `json:"account_full_access,omitempty"`
+	AccountFullAccess bool     `json:"account_full_access,omitempty"` // obsolete, retained for reading legacy policies only
 	Rules             []Rule   `json:"rules"`
 	GlobalPermissions []string `json:"global_permissions"`
 }
@@ -78,10 +81,16 @@ func WithAccountFullAccess(ctx context.Context) context.Context {
 	return context.WithValue(ctx, accountFullAccessContextKey{}, true)
 }
 
+// WithoutStandardAccountContract is for internal identity matching only. It
+// must not be used to execute user-selected operations or present results.
+func WithoutStandardAccountContract(ctx context.Context) context.Context {
+	return context.WithValue(ctx, accountFullAccessContextKey{}, false)
+}
+
 func AccountFullAccessFromContext(ctx context.Context) bool {
 	authorized, _ := ctx.Value(accountFullAccessContextKey{}).(bool)
 	p := RestrictedFromContext(ctx)
-	return authorized && IsAccountDomain(ctx) && p != nil && p.Policy.AccountFullAccess
+	return authorized && IsAccountDomain(ctx) && p != nil && p.Policy.HasAccountFullScope()
 }
 
 // AccountRestrictedFromContext selects the account management contract only.
@@ -110,6 +119,24 @@ func (r Rule) Matches(a Account) bool {
 		}
 	}
 	return false
+}
+
+func (p Policy) HasAccountFullScope() bool {
+	for _, r := range p.Rules {
+		if slices.Contains(r.Permissions, AccountFullPermission) && len(r.AccountTypes) > 0 && (r.AllGroups || r.IncludeUngrouped || len(r.GroupIDs) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// StandardAccountPrincipal is the restricted identity selecting the ordinary
+// account contract; selecting that contract does not remove resource scope.
+func StandardAccountPrincipal(ctx context.Context) *Principal {
+	if AccountFullAccessFromContext(ctx) {
+		return FromContext(ctx)
+	}
+	return nil
 }
 
 func (p Policy) RulesFor(permission string) []Rule {
@@ -159,6 +186,9 @@ func (p Policy) AllowsGroupConfig(permission string, id int64, platform string) 
 }
 
 func ValidatePolicy(p Policy) error {
+	if p.AccountFullAccess {
+		return fmt.Errorf("旧版全局账号全权已停用，请在指定资源规则内选择账号管理权限")
+	}
 	if len(p.Rules) > 32 || len(p.GlobalPermissions) > 128 {
 		return fmt.Errorf("授权规则数量超过限制")
 	}
@@ -172,6 +202,9 @@ func ValidatePolicy(p Policy) error {
 		}
 	}
 	for _, r := range p.Rules {
+		if slices.Contains(r.Permissions, AccountFullPermission) && (len(r.AccountTypes) == 0 || (!r.AllGroups && !r.IncludeUngrouped && len(r.GroupIDs) == 0)) {
+			return fmt.Errorf("账号管理全权必须选择分组范围及账号类型")
+		}
 		if len(r.Permissions) > 64 || len(r.GroupIDs) > 1000 || len(r.AccountTypes) > 32 || len(r.Platforms) > 64 {
 			return fmt.Errorf("授权范围超过限制")
 		}

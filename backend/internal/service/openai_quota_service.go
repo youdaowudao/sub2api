@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -381,7 +382,7 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 	// shadow to its parent and would perform a parent-level reset — exactly
 	// what this guard must prevent. Return the load error instead.
 	if s.accountRepo != nil {
-		acc, loadErr := s.accountRepo.GetByID(ctx, accountID)
+		acc, loadErr := loadStandardAccount(ctx, s.accountRepo, accountID)
 		if loadErr != nil {
 			return nil, infraerrors.Newf(http.StatusNotFound, "OPENAI_QUOTA_ACCOUNT_NOT_FOUND", "account not found: %v", loadErr)
 		}
@@ -460,7 +461,7 @@ func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID 
 		return "", "", "", false, infraerrors.New(http.StatusInternalServerError, "OPENAI_QUOTA_NOT_CONFIGURED", "openai quota service is not configured")
 	}
 
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
 		return "", "", "", false, infraerrors.Newf(http.StatusNotFound, "OPENAI_QUOTA_ACCOUNT_NOT_FOUND", "account not found: %v", err)
 	}
@@ -483,6 +484,9 @@ func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID 
 	if account.IsShadow() {
 		resolved, rerr := resolveCredentialAccount(ctx, s.accountRepo, account)
 		if rerr != nil {
+			if adminaccess.StandardAccountPrincipal(ctx) != nil && errors.Is(rerr, ErrAccountNotFound) {
+				return "", "", "", false, ErrAccountNotFound
+			}
 			return "", "", "", false, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_SHADOW_RESOLVE_FAILED", "failed to resolve shadow account: %v", rerr)
 		}
 		account = resolved
@@ -537,7 +541,7 @@ func (s *OpenAIQuotaService) recoverAgentIdentityTask(ctx context.Context, accou
 	if s == nil || s.accountRepo == nil {
 		return fmt.Errorf("account repository is unavailable")
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil || account == nil {
 		return fmt.Errorf("account is unavailable")
 	}
@@ -563,7 +567,7 @@ func (s *OpenAIQuotaService) isAgentIdentityAccount(ctx context.Context, account
 	if s == nil || s.accountRepo == nil {
 		return false
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil || account == nil {
 		return false
 	}
@@ -579,17 +583,17 @@ func (s *OpenAIQuotaService) isAgentIdentityAccount(ctx context.Context, account
 func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, accountID int64, accessToken, chatGPTAccountID string, fedRAMP bool) (map[string]string, string, error) {
 	headers := buildCodexCommonHeaders(accessToken, chatGPTAccountID, fedRAMP)
 	if s == nil || s.accountRepo == nil {
-		if adminaccess.AccountRestrictedFromContext(ctx) != nil {
+		if adminaccess.RestrictedFromContext(ctx) != nil {
 			return nil, "", infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
 		return headers, "", nil
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if scopeErr := scopedAccountAccess(ctx, s.accountRepo, account, scopedAccountOperation(ctx, "openai.quota.read"), true); scopeErr != nil {
 		return nil, "", scopeErr
 	}
 	if err != nil || account == nil {
-		if adminaccess.AccountRestrictedFromContext(ctx) != nil {
+		if adminaccess.RestrictedFromContext(ctx) != nil {
 			return nil, "", infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
 		if strings.TrimSpace(accessToken) == "" {
@@ -603,7 +607,7 @@ func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, account
 			if scopeErr := scopedAccountAccess(ctx, s.accountRepo, account, scopedAccountOperation(ctx, "openai.quota.read"), false); scopeErr != nil {
 				return nil, "", scopeErr
 			}
-		} else if adminaccess.AccountRestrictedFromContext(ctx) != nil {
+		} else if adminaccess.RestrictedFromContext(ctx) != nil {
 			return nil, "", infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		} else if strings.TrimSpace(accessToken) == "" {
 			return nil, "", fmt.Errorf("agent identity shadow credentials are unavailable")
@@ -631,7 +635,7 @@ func (s *OpenAIQuotaService) redactQuotaErrorBody(ctx context.Context, accountID
 	if s == nil || s.accountRepo == nil {
 		return body
 	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil || account == nil {
 		return body
 	}

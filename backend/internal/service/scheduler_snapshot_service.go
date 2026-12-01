@@ -754,7 +754,8 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 	if len(groupIDs) == 0 {
 		groupIDs = account.GroupIDs
 	}
-	return s.rebuildByAccount(ctx, account, groupIDs, "account_change", seen)
+	refreshUngrouped, _ := payload["refresh_ungrouped"].(bool)
+	return s.rebuildByAccount(ctx, account, groupIDs, refreshUngrouped && len(account.GroupIDs) == 0, "account_change", seen)
 }
 
 func (s *SchedulerSnapshotService) handleGroupEvent(ctx context.Context, groupID *int64, seen map[batchSeenKey]struct{}) error {
@@ -879,13 +880,17 @@ func markGroupLifecycleSeen(seen map[batchSeenKey]struct{}, groupID int64) {
 	}
 }
 
-func (s *SchedulerSnapshotService) rebuildByAccount(ctx context.Context, account *Account, groupIDs []int64, reason string, seen map[batchSeenKey]struct{}) error {
+func (s *SchedulerSnapshotService) rebuildByAccount(ctx context.Context, account *Account, groupIDs []int64, refreshUngrouped bool, reason string, seen map[batchSeenKey]struct{}) error {
 	if account == nil {
 		return nil
 	}
 	groupIDs = s.normalizeGroupIDs(groupIDs)
 	if len(groupIDs) == 0 {
 		return nil
+	}
+
+	if refreshUngrouped && groupIDs[0] != 0 {
+		groupIDs = append(groupIDs, 0)
 	}
 
 	buckets := s.bucketsForPlatform(account.Platform, groupIDs, seen)

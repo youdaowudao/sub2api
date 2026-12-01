@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/robfig/cron/v3"
 )
 
@@ -29,8 +31,14 @@ func NewScheduledTestService(
 
 // CreatePlan validates the cron expression, computes next_run_at, and persists the plan.
 func (s *ScheduledTestService) CreatePlan(ctx context.Context, plan *ScheduledTestPlan) (*ScheduledTestPlan, error) {
+	if err := s.authorizeStandardTarget(ctx, plan.AccountID, false); err != nil {
+		return nil, err
+	}
 	nextRun, err := computeNextRun(plan.CronExpression, time.Now())
 	if err != nil {
+		if adminaccess.StandardAccountPrincipal(ctx) != nil {
+			return nil, infraerrors.BadRequest("INVALID_SCHEDULED_TEST_CRON", fmt.Sprintf("invalid cron expression: %s", err))
+		}
 		return nil, fmt.Errorf("invalid cron expression: %w", err)
 	}
 	plan.NextRunAt = &nextRun
@@ -49,6 +57,9 @@ func (s *ScheduledTestService) GetPlan(ctx context.Context, id int64) (*Schedule
 
 // ListPlansByAccount returns all plans for a given account.
 func (s *ScheduledTestService) ListPlansByAccount(ctx context.Context, accountID int64) ([]*ScheduledTestPlan, error) {
+	if err := s.authorizeStandardTarget(ctx, accountID, false); err != nil {
+		return nil, err
+	}
 	return s.planRepo.ListByAccountID(ctx, accountID)
 }
 
@@ -65,11 +76,17 @@ func (s *ScheduledTestService) UpdatePlan(ctx context.Context, plan *ScheduledTe
 
 // DeletePlan removes a plan and its results (via CASCADE).
 func (s *ScheduledTestService) DeletePlan(ctx context.Context, id int64) error {
+	if err := s.authorizeStandardTarget(ctx, id, true); err != nil {
+		return err
+	}
 	return s.planRepo.Delete(ctx, id)
 }
 
 // ListResults returns the most recent results for a plan.
 func (s *ScheduledTestService) ListResults(ctx context.Context, planID int64, limit int) ([]*ScheduledTestResult, error) {
+	if err := s.authorizeStandardTarget(ctx, planID, true); err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = 50
 	}
@@ -91,4 +108,17 @@ func computeNextRun(cronExpr string, from time.Time) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return sched.Next(from), nil
+}
+
+func (s *ScheduledTestService) authorizeStandardTarget(ctx context.Context, id int64, plan bool) error {
+	if adminaccess.StandardAccountPrincipal(ctx) == nil {
+		return nil
+	}
+	reader, ok := s.planRepo.(interface {
+		AuthorizeStandardScheduledTarget(context.Context, int64, bool) error
+	})
+	if !ok {
+		return ErrAccountNotFound
+	}
+	return reader.AuthorizeStandardScheduledTarget(ctx, id, plan)
 }

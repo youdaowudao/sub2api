@@ -1,6 +1,7 @@
 package logredact
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/url"
 	"regexp"
@@ -99,6 +100,25 @@ func RedactJSON(raw []byte, extraKeys ...string) string {
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return "<non-json payload redacted>"
 	}
+	return marshalRedactedJSON(value, extraKeys)
+}
+
+// RedactJSONPreservingNumbers applies the default redaction without rounding
+// numbers such as IDs that will be used to authorize a stored response.
+func RedactJSONPreservingNumbers(raw []byte) string {
+	if !json.Valid(raw) {
+		return "<non-json payload redacted>"
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return "<non-json payload redacted>"
+	}
+	return marshalRedactedJSON(value, nil)
+}
+
+func marshalRedactedJSON(value any, extraKeys []string) string {
 	keys := buildKeySet(extraKeys)
 	redacted := redactValueWithDepth(value, keys, 0)
 	encoded, err := json.Marshal(redacted)

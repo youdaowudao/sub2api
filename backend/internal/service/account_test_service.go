@@ -27,10 +27,12 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gin-gonic/gin"
@@ -377,8 +379,12 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	}
 
 	// Get account
-	account, err := s.accountRepo.GetByID(ctx, accountID)
+	account, err := loadStandardAccount(ctx, s.accountRepo, accountID)
 	if err != nil {
+		if adminaccess.StandardAccountPrincipal(ctx) != nil {
+			response.ErrorFrom(c, err)
+			return err
+		}
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	bindAccountTestPlatform(c, account)
@@ -902,7 +908,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if account.IsCredentialShadow() {
 		resolved, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 		if err != nil {
-			return s.sendErrorAndEnd(c, err.Error())
+			return s.sendAccountTestCredentialError(c, err, err.Error())
 		}
 		credentialAccount = resolved
 	}
@@ -2285,7 +2291,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	if account.IsShadow() {
 		resolved, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 		if err != nil {
-			return s.sendErrorAndEnd(c, "Failed to resolve account credentials")
+			return s.sendAccountTestCredentialError(c, err, "Failed to resolve account credentials")
 		}
 		credentialAccount = resolved
 	}
@@ -3301,7 +3307,7 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	if account.IsShadow() {
 		resolved, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 		if err != nil {
-			return s.sendErrorAndEnd(c, "Failed to resolve account credentials")
+			return s.sendAccountTestCredentialError(c, err, "Failed to resolve account credentials")
 		}
 		credentialAccount = resolved
 	}
@@ -3483,6 +3489,14 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 		return
 	}
 	c.Writer.Flush()
+}
+
+func (s *AccountTestService) sendAccountTestCredentialError(c *gin.Context, err error, message string) error {
+	if !c.Writer.Written() && adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil && errors.Is(err, ErrAccountNotFound) {
+		response.ErrorFrom(c, ErrAccountNotFound)
+		return err
+	}
+	return s.sendErrorAndEnd(c, message)
 }
 
 // sendErrorAndEnd sends an error event and ends the stream

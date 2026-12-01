@@ -58,6 +58,15 @@ func (s *accountFullAccessWriteService) DeleteAccount(ctx context.Context, id in
 	return nil
 }
 
+func (s *accountFullAccessWriteService) AuthorizeStandardAccountIDs(_ context.Context, ids []int64) error {
+	for _, id := range ids {
+		if id != 558 {
+			return service.ErrAccountNotFound
+		}
+	}
+	return nil
+}
+
 type accountFullAccessConcurrencyCache struct {
 	service.ConcurrencyCache
 	requests [][]int64
@@ -75,7 +84,7 @@ func TestAccountFullAccessDomainAndStandardWrites(t *testing.T) {
 	settings.SetScopedAdminKeyRepository(keys)
 	key, _, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{
 		Name: "fixture", Enabled: true, ConfirmAccountFullAccess: true,
-		Policy: adminaccess.Policy{AccountFullAccess: true},
+		Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.full"}, AllGroups: true, IncludeUngrouped: true, AccountTypes: []string{"oauth", "setup-token", "apikey", "upstream", "bedrock", "service_account"}}}},
 	}, 9)
 	require.NoError(t, err)
 	svc := &accountFullAccessWriteService{accountFullAccessRoutesService: accountFullAccessRoutesService{scopedRouteAccounts: scopedRouteAccounts{t: t}}}
@@ -87,16 +96,22 @@ func TestAccountFullAccessDomainAndStandardWrites(t *testing.T) {
 	RegisterAdminRoutes(v1, &handler.Handlers{Admin: &handler.AdminHandlers{Account: account}}, auth,
 		middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
 		middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.AbortWithStatus(403) }), nil, nil)
-	// The domain, not the path or a permission catalog entry, decides access.
-	adminRouteGroup(v1, true, gin.HandlerFunc(auth)).GET("/future-account-action", func(c *gin.Context) {
+	accountRoutes := accountRouteGroup{group: v1.Group("/admin"), common: []gin.HandlerFunc{gin.HandlerFunc(auth)}, account: account}
+	accountRoutes.mountByAccountID("GET", "/future-account-action/:id", func(c *gin.Context) {
 		require.True(t, adminaccess.AccountFullAccessFromContext(c.Request.Context()))
 		require.NotNil(t, adminaccess.RestrictedFromContext(c.Request.Context()))
 		require.Equal(t, service.AuditAuthMethodAdminAPIKey, c.GetString("auth_method"))
 		c.Status(204)
 	})
-	adminRouteGroup(v1, false, gin.HandlerFunc(auth)).GET("/accounts/future-other-action", func(c *gin.Context) {
-		t.Fatal("independent action without permission must be denied")
-	})
+	for _, path := range []string{"/accounts/future-other-action", "/accounts/future-unchecked-read/:id", "/accounts/future-unchecked-input"} {
+		method := "GET"
+		if path == "/accounts/future-unchecked-input" {
+			method = "POST"
+		}
+		accountRoutes.mount(method, path, func(c *gin.Context) {
+			t.Fatal("a new handler without a resolver must not run")
+		}, nil)
+	}
 	do := func(method, path, body string, standard bool) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1/admin"+path, strings.NewReader(body))
@@ -109,12 +124,16 @@ func TestAccountFullAccessDomainAndStandardWrites(t *testing.T) {
 		r.ServeHTTP(w, req)
 		return w
 	}
-	require.Equal(t, 204, do("GET", "/future-account-action", "", false).Code)
+	require.Equal(t, 204, do("GET", "/future-account-action/558", "", true).Code)
+	require.Equal(t, 404, do("GET", "/future-account-action/560", "", true).Code)
+	require.Equal(t, 403, do("GET", "/accounts/future-other-action", "", true).Code)
+	require.Equal(t, 403, do("GET", "/accounts/future-unchecked-read/558", "", true).Code)
+	require.Equal(t, 403, do("POST", "/accounts/future-unchecked-input", `{"account_id":558}`, true).Code)
 	require.Equal(t, 403, do("GET", "/accounts/future-other-action", "", false).Code)
-	w := do("GET", "/accounts/558", "", false)
+	w := do("GET", "/accounts/558", "", true)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"current_concurrency":2`)
-	w = do("GET", "/accounts?group=ungrouped", "", false)
+	w = do("GET", "/accounts?group=ungrouped", "", true)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Equal(t, 1, svc.reads)
 	require.Equal(t, 1, svc.listCalls)
@@ -140,15 +159,15 @@ func TestAccountFullAccessDomainAndStandardWrites(t *testing.T) {
 	w = do("POST", "/accounts/bulk-update", `{"account_ids":[558],"priority":8}`, true)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Equal(t, 8, *svc.bulk.Priority)
-	require.Equal(t, 200, do("DELETE", "/accounts/558", "", false).Code)
+	require.Equal(t, 200, do("DELETE", "/accounts/558", "", true).Code)
 	require.Equal(t, int64(558), svc.deleted)
 
 	keys.item.Enabled = false
-	require.Equal(t, 401, do("GET", "/accounts/558", "", false).Code)
+	require.Equal(t, 401, do("GET", "/accounts/558", "", true).Code)
 	keys.item.Enabled = true
-	keys.item.Policy.AccountFullAccess = false
-	require.Equal(t, 403, do("GET", "/future-account-action", "", false).Code)
-	require.Equal(t, 403, do("GET", "/accounts/558", "", false).Code)
+	keys.item.Policy.Rules = nil
+	require.Equal(t, 403, do("GET", "/future-account-action/558", "", true).Code)
+	require.Equal(t, 403, do("GET", "/accounts/558", "", true).Code)
 }
 
 func TestAccountFullAccessRouteRegistrationHasExplicitDomain(t *testing.T) {
