@@ -250,6 +250,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 				)
 				select {
 				case <-c.Request.Context().Done():
+					failoverClientGone(c)
 					return
 				case <-time.After(retryDelay):
 				}
