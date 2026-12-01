@@ -83,13 +83,12 @@ func TestCheckinRewardPolicyConfigValidation(t *testing.T) {
 		name, key, value string
 	}{
 		{"missing", "base_mean", ""},
-		{"upper", "base_mean", "0.40"},
-		{"lower", "base_mean", "0.10"},
+		{"upper", "base_mean", "0.41"},
+		{"lower", "base_mean", "0.09"},
 		{"precision", "base_mean", "0.131"},
-		{"probability", "lucky_probability", "100"},
-		{"zero probability", "lucky_probability", "0"},
-		{"invalid lucky range", "lucky_min", "0.10"},
-		{"too high lucky range", "lucky_min", "0.41"},
+		{"legacy probability format", "lucky_probability", "100.01"},
+		{"legacy lucky amount format", "lucky_min", "0.001"},
+		{"legacy toggle type", "lucky_enabled", "null"},
 		{"concentration bounds", "concentration", "101"},
 		{"concentration zero", "concentration", "0"},
 		{"descending mean", "tiers", `[{"min_recharge":100,"mean":0.12}]`},
@@ -152,6 +151,35 @@ func TestCheckinRewardPolicyConfigValidation(t *testing.T) {
 	require.Equal(t, "CHECKIN_CONFIG_INVALID", infraerrors.Reason(err))
 }
 
+func TestCheckinLegacyLuckyConfigNormalizesOnSave(t *testing.T) {
+	s, f := newCheckinTestFixture(t)
+	c := layeredCheckinConfig(t)
+	c.RewardPolicy.LuckyEnabled = true
+	raw, err := json.Marshal(c)
+	require.NoError(t, err)
+	f.setting.values[SettingKeyCheckinConfig] = string(raw)
+
+	loaded, err := s.GetConfig(f.ctx)
+	require.NoError(t, err)
+	require.True(t, loaded.ConfigValid)
+	require.False(t, loaded.Config.RewardPolicy.LuckyEnabled)
+	require.Equal(t, string(raw), f.setting.values[SettingKeyCheckinConfig])
+	require.Zero(t, f.setting.writes)
+	require.Equal(t, c.RewardPolicy.LuckyProbability, loaded.Config.RewardPolicy.LuckyProbability)
+	require.Equal(t, c.RewardPolicy.LuckyMin, loaded.Config.RewardPolicy.LuckyMin)
+	c.RewardPolicy.BaseMean = c.VeteranMin
+	c.RewardPolicy.Tiers[len(c.RewardPolicy.Tiers)-1].Mean = c.VeteranMax
+	raw, err = json.Marshal(c)
+	require.NoError(t, err)
+	saved, err := s.SaveConfigWithRevision(f.ctx, raw, loaded.ConfigRevision)
+	require.NoError(t, err)
+	require.False(t, saved.Config.RewardPolicy.LuckyEnabled)
+	require.Contains(t, f.setting.values[SettingKeyCheckinConfig], `"lucky_enabled":false`)
+	require.Equal(t, c.RewardPolicy.BaseMean, saved.Config.RewardPolicy.BaseMean)
+	require.Equal(t, c.VeteranMax, saved.Config.RewardPolicy.Tiers[len(c.RewardPolicy.Tiers)-1].Mean)
+	require.Equal(t, 1, f.setting.writes)
+}
+
 func TestCheckinRewardPolicyTierAndTransaction(t *testing.T) {
 	c := layeredCheckinConfig(t)
 	for _, threshold := range []int64{5, 10, 20} {
@@ -182,8 +210,8 @@ func TestCheckinRewardPolicyTierAndTransaction(t *testing.T) {
 		want                     int64
 	}{
 		{"legacy", "20", "0", "veteran", false, 25},
-		{"base", "5", "0", "veteran", true, 10},
-		{"high", "1999.99999999", "0.00000001", "veteran", true, 29},
+		{"base", "5", "0", "veteran", true, 12},
+		{"high", "1999.99999999", "0.00000001", "veteran", true, 26},
 		{"new", "4.99999999", "0", "new_funded", true, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,85 +242,82 @@ func TestCheckinRewardPolicyTierAndTransaction(t *testing.T) {
 	}
 }
 
-func TestCheckinLayeredRewardBoundsRoundingAndDistribution(t *testing.T) {
+func TestCheckinLayeredRewardBoundsAndDistribution(t *testing.T) {
 	c := layeredCheckinConfig(t)
 	for _, mean := range []int64{13, 16, 20, 27} {
 		calls := 0
-		high := sampleCheckinLayeredReward(c, mean, func(n int64) int64 {
+		high := sampleCheckinLayeredReward(c, mean, func(int64) int64 {
 			calls++
-			if calls == 1 {
-				return 0
-			}
-			return n - 1
+			return 0
 		})
 		require.Equal(t, int64(40), high)
-		require.Equal(t, 2, calls)
-		require.Equal(t, int64(30), sampleCheckinLayeredReward(c, mean, func(int64) int64 { return 0 }))
-		calls = 0
-		ordinary := sampleCheckinLayeredReward(c, mean, func(n int64) int64 { calls++; return n - 1 })
-		require.Equal(t, int64(10), ordinary)
-		require.LessOrEqual(t, calls, 21)
-		// Fixed seed makes the frequency test reproducible. Error bounds use the
-		// theoretical variance and six standard errors, not equality to a random sample.
+		require.Equal(t, 1, calls)
+		// With the default range and concentration, w=1, s=3.
+		require.Equal(t, int64(10), sampleCheckinLayeredReward(c, mean, func(int64) int64 { return (mean - 10) * 3 }))
+		require.Equal(t, mean-1, sampleCheckinLayeredReward(c, mean, func(int64) int64 { return 90 }))
+		require.Equal(t, mean, sampleCheckinLayeredReward(c, mean, func(int64) int64 { return 91 }))
+		require.Equal(t, mean+1, sampleCheckinLayeredReward(c, mean, func(int64) int64 { return 92 }))
+		// Fixed seed and a six-standard-error tolerance verify the distribution.
 		rng := rand.New(rand.NewPCG(42, uint64(mean)))
 		const count = 40000
-		var sum, lucky int64
+		var sum, highest int64
 		for i := 0; i < count; i++ {
 			got := sampleCheckinLayeredReward(c, mean, rng.Int64N)
 			require.GreaterOrEqual(t, got, int64(10))
 			require.LessOrEqual(t, got, int64(40))
 			sum += got
-			if got >= 30 {
-				lucky++
+			if got == 40 {
+				highest++
 			}
 		}
-		m := (float64(mean) - .03*35) / .97
-		p := (m - 10) / 19
-		variance := .97*(19*p*(1-p)+math.Pow(m-float64(mean), 2)) + .03*(10+math.Pow(35-float64(mean), 2))
+		variance := float64((mean-10)*(40-mean))/19 + 18.0/19*(2.0/3)
 		require.InDelta(t, float64(mean), float64(sum)/count, 6*math.Sqrt(variance/count))
-		require.InDelta(t, .03, float64(lucky)/count, 6*math.Sqrt(.03*.97/count))
+		highProbability := float64(mean-10) / (19 * 30)
+		require.InDelta(t, highProbability, float64(highest)/count, 6*math.Sqrt(highProbability*(1-highProbability)/count))
 	}
-	c.RewardPolicy.LuckyEnabled = false
-	c.VeteranMin, c.VeteranMax, c.RewardPolicy.Concentration = 10, 13, 2
-	for _, roundUp := range []bool{false, true} {
-		calls := 0
-		got := sampleCheckinLayeredReward(c, 11, func(n int64) int64 {
-			calls++
-			if calls == 1 || calls == 3 && roundUp {
-				return 0
+
+	// Exhaust the tickets of small integer ranges, including asymmetric means.
+	c.VeteranMin, c.VeteranMax = 10, 15
+	for _, concentration := range []int{2, 3, 19, 100} {
+		c.RewardPolicy.Concentration = concentration
+		for mean := int64(11); mean < 15; mean++ {
+			var tickets, sum int64
+			sampleCheckinLayeredReward(c, mean, func(n int64) int64 { tickets = n; return 0 })
+			require.Positive(t, tickets)
+			for r := int64(0); r < tickets; r++ {
+				calls := 0
+				got := sampleCheckinLayeredReward(c, mean, func(n int64) int64 {
+					calls++
+					require.Equal(t, tickets, n)
+					return r
+				})
+				require.Equal(t, 1, calls)
+				require.GreaterOrEqual(t, got, c.VeteranMin)
+				require.LessOrEqual(t, got, c.VeteranMax)
+				sum += got
 			}
+			require.Equal(t, tickets*mean, sum)
+		}
+	}
+
+	// Endpoint goals remain possible even if a legacy lucky flag is present.
+	c.RewardPolicy.LuckyEnabled = true
+	for _, mean := range []int64{10, 15} {
+		require.Equal(t, mean, sampleCheckinLayeredReward(c, mean, func(int64) int64 { t.Fatal("endpoint should not draw"); return 0 }))
+	}
+	c.VeteranMin, c.VeteranMax = 0, 10000
+	for _, mean := range []int64{1, 5000, 9999} {
+		calls := 0
+		got := sampleCheckinLayeredReward(c, mean, func(n int64) int64 {
+			calls++
+			require.Positive(t, n)
+			require.LessOrEqual(t, n, int64(5001000000))
 			return n - 1
 		})
-		want := int64(11)
-		if roundUp {
-			want++
-		}
-		require.Equal(t, want, got)
-		require.Equal(t, 3, calls)
+		require.Equal(t, 1, calls)
+		require.GreaterOrEqual(t, got, c.VeteranMin)
+		require.LessOrEqual(t, got, c.VeteranMax)
 	}
-	// A fixed ordinary reward is compatible with a nonzero lucky chance.
-	c.VeteranMin, c.VeteranMax = 10, 29
-	c.RewardPolicy.LuckyEnabled, c.RewardPolicy.LuckyMin, c.RewardPolicy.LuckyProbability = true, 11, 3000
-	c.RewardPolicy.BaseMean = 13
-	c.RewardPolicy.Tiers = []CheckinRewardTier{}
-	require.NoError(t, validateCheckinRewardPolicy(c))
-	require.Equal(t, int64(10), sampleCheckinLayeredReward(c, 13, func(n int64) int64 { return n - 1 }))
-	c.RewardPolicy.LuckyEnabled = false
-	require.Equal(t, int64(10), sampleCheckinLayeredReward(c, 10, func(n int64) int64 { t.Fatal("endpoint should not draw"); return 0 }))
-	require.Equal(t, int64(29), sampleCheckinLayeredReward(c, 29, func(n int64) int64 { t.Fatal("endpoint should not draw"); return 0 }))
-	// Force one successful draw in a 100-trial ordinary branch and a
-	// nonzero remainder; the lucky decision and rounding each add one draw.
-	c = layeredCheckinConfig(t)
-	c.RewardPolicy.Concentration = 100
-	calls := 0
-	sampleCheckinLayeredReward(c, 20, func(n int64) int64 {
-		calls++
-		if calls == 2 {
-			return 0
-		}
-		return n - 1
-	})
-	require.Equal(t, 102, calls)
 }
 
 func TestCheckinRewardConcentrationChangesVarianceNotMean(t *testing.T) {

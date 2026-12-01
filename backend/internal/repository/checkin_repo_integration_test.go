@@ -455,8 +455,8 @@ func TestCheckinRepositoryLayeredRewardCommit(t *testing.T) {
 		recharged, wantBalance string
 		amount                 float64
 	}{
-		{"20", "0.10000000", .10},
-		{"2000", "0.29000000", .29},
+		{"20", "0.12000000", .12},
+		{"2000", "0.26000000", .26},
 	} {
 		id := checkinRepoUser(t, "reward", "0", tc.recharged)
 		s.Random = func(n int64) int64 { return n / 2 }
@@ -472,13 +472,11 @@ func TestCheckinRepositoryLayeredRewardCommit(t *testing.T) {
 	draws := 0
 	s.Random = func(n int64) int64 {
 		draws++
-		if draws == 1 {
-			return 0
-		}
-		return n - 1
+		return 0
 	}
 	signed, err := s.Checkin(ctx, id, "", service.CheckinProof{}, "")
 	require.NoError(t, err)
 	require.Equal(t, .40, signed.Amount)
+	require.Equal(t, 1, draws)
 	checkinRepoBalance(t, id, "0.40000000", "5.00000000", 1)
 }
