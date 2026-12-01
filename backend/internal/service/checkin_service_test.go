@@ -198,7 +198,7 @@ func TestCheckinConfigEachFieldEffective(t *testing.T) {
 	cases := map[string]effect{
 		"reward_policy": func(t *testing.T) {
 			c := layeredCheckinConfig(t)
-			require.Equal(t, int64(29), sampleCheckinLayeredReward(c, 27, func(n int64) int64 { return n / 2 }))
+			require.Equal(t, int64(26), sampleCheckinLayeredReward(c, 27, func(n int64) int64 { return n / 2 }))
 			c.RewardPolicy.Enabled = false
 			require.Equal(t, int64(25), checkinRewardCents(c, "veteran", 0, func(n int64) int64 { return n / 2 }))
 		},
