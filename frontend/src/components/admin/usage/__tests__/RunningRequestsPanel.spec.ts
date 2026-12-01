@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import RunningRequestsPanel from '../RunningRequestsPanel.vue'
+import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
 import { formatRunningElapsed, readRunningFilter } from '@/api/admin/runningRequests'
 
 const { get, push } = vi.hoisted(() => ({ get: vi.fn(), push: vi.fn().mockResolvedValue(undefined) }))
@@ -19,8 +20,8 @@ const sample = (count = 2) => ({
   },
 })
 const stub = {
-  props: ['data'],
-  template: '<div><div v-for="row in data" :key="row.execution_id"><slot name="cell-requested_model" :row="row" /><slot name="cell-actions" :row="row" /></div></div>',
+  props: ['data', 'columns'],
+  template: '<div><div v-for="column in columns" :key="column.key"><slot :name="\'header-\'+column.key" /></div><div v-for="row in data" :key="row.execution_id"><slot name="cell-requested_model" :row="row" /><slot name="cell-actions" :row="row" /></div></div>',
 }
 const mountPanel = (filters = {}) => mount(RunningRequestsPanel, {
   props: { filters, showOpenUsage: true },
@@ -70,6 +71,22 @@ describe('running requests observation view', () => {
     expect(get).toHaveBeenCalledTimes(4)
   })
 
+  it('sorts the already loaded page by elapsed time in both directions without fetching again', async () => {
+    const fixture = sample()
+    fixture.data.items.push({ ...fixture.data.items[0], execution_id: '43', requested_model: 'short-running', started_at: '2026-11-30T00:00:30Z' })
+    get.mockResolvedValue(fixture)
+    const wrapper = mountPanel()
+    try {
+      await flushPromises()
+      const button = wrapper.get('button[aria-label="admin.running.elapsed (admin.sort.currentPage)"]')
+      await button.trigger('click')
+      expect(wrapper.text().indexOf('test-model')).toBeLessThan(wrapper.text().indexOf('short-running'))
+      await button.trigger('click')
+      expect(wrapper.text().indexOf('short-running')).toBeLessThan(wrapper.text().indexOf('test-model'))
+      expect(get).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
   it('ignores delayed previous scope and forwards the full current filter to usage', async () => {
     let resolveOld!: (value: ReturnType<typeof sample>) => void
     get.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
@@ -105,6 +122,15 @@ describe('running requests observation view', () => {
       expect(wrapper.text()).toContain('admin.running.preparing')
       expect(wrapper.text()).not.toContain('admin.running.empty')
     } finally { wrapper.unmount() }
+  })
+  it('keeps zero distinct from missing and preserves equal-value source order', () => {
+    const rows = [{ id: 1, value: null }, { id: 2, value: 0 }, { id: 3, value: 5 }, { id: 4, value: 5 }]
+    const sort = useAdminLocalSort()
+    sort.select('value')
+    expect(sort.rows(rows, row => row.value).map(row => row.id)).toEqual([3, 4, 2, 1])
+    sort.select('value')
+    expect(sort.rows(rows, row => row.value).map(row => row.id)).toEqual([2, 3, 4, 1])
+    expect(rows.map(row => row.id)).toEqual([1, 2, 3, 4])
   })
   it('normalizes only valid URL filters and calculates elapsed from server time', () => {
     expect(readRunningFilter({ group_id: '-1', account_id: '17', platform: ' openai ', q: ' Alice Smith ', model: 'model' })).toEqual({ account_id: 17, platform: 'openai', q: 'Alice Smith', model: 'model' })

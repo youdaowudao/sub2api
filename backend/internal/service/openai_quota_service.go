@@ -579,7 +579,7 @@ func (s *OpenAIQuotaService) isAgentIdentityAccount(ctx context.Context, account
 func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, accountID int64, accessToken, chatGPTAccountID string, fedRAMP bool) (map[string]string, string, error) {
 	headers := buildCodexCommonHeaders(accessToken, chatGPTAccountID, fedRAMP)
 	if s == nil || s.accountRepo == nil {
-		if adminaccess.RestrictedFromContext(ctx) != nil {
+		if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 			return nil, "", infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
 		return headers, "", nil
@@ -589,7 +589,7 @@ func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, account
 		return nil, "", scopeErr
 	}
 	if err != nil || account == nil {
-		if adminaccess.RestrictedFromContext(ctx) != nil {
+		if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 			return nil, "", infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
 		if strings.TrimSpace(accessToken) == "" {
@@ -603,7 +603,7 @@ func (s *OpenAIQuotaService) buildCodexQuotaHeaders(ctx context.Context, account
 			if scopeErr := scopedAccountAccess(ctx, s.accountRepo, account, scopedAccountOperation(ctx, "openai.quota.read"), false); scopeErr != nil {
 				return nil, "", scopeErr
 			}
-		} else if adminaccess.RestrictedFromContext(ctx) != nil {
+		} else if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 			return nil, "", infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		} else if strings.TrimSpace(accessToken) == "" {
 			return nil, "", fmt.Errorf("agent identity shadow credentials are unavailable")

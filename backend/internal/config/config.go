@@ -313,6 +313,9 @@ type BatchImageConfig struct {
 // Enabled 同时作为异步图片任务功能的总开关：未启用或未配置完整凭证时，
 // 异步生图接口整体禁用，避免把上游返回的大 base64 结果塞进 Redis。
 type ImageStorageConfig struct {
+	LocalDir            string `mapstructure:"local_dir"`
+	LocalBaseURL        string `mapstructure:"local_base_url"`
+	LocalMaxBytes       int64  `mapstructure:"local_max_bytes"`
 	VideoStorageEnabled bool   `mapstructure:"video_storage_enabled"` // 独立于异步图片功能的视频成片保存开关
 	Enabled             bool   `mapstructure:"enabled"`
 	Endpoint            string `mapstructure:"endpoint"` // e.g. https://<account_id>.r2.cloudflarestorage.com
@@ -2388,6 +2391,9 @@ func setDefaults() {
 
 	// Image storage (async image task result offload to S3-compatible object storage)
 	viper.SetDefault("image_storage.enabled", false)
+	viper.SetDefault("image_storage.local_dir", "")
+	viper.SetDefault("image_storage.local_base_url", "")
+	viper.SetDefault("image_storage.local_max_bytes", int64(10<<30))
 	viper.SetDefault("image_storage.video_storage_enabled", false)
 	viper.SetDefault("image_storage.region", "auto")
 	viper.SetDefault("image_storage.prefix", "images/")

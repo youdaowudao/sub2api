@@ -395,3 +395,25 @@ func TestVideoRelayUserListSnapshotQueuePrecisionAndPlans(t *testing.T) {
 		require.Contains(t, plan, tc.index)
 	}
 }
+
+func TestVideoRelayUserListStoredFileSize(t *testing.T) {
+	ctx := context.Background()
+	task := newVideoRelayTask(t, 0, 0)
+	now := time.Now().Truncate(time.Second)
+	insertVideoListFixture(t, task, videoListFixtureState{status: "completed", billing: "charged", amount: "0", created: now.Add(-time.Minute), settled: &now, sent: true, upstreamID: "fixture-completed"})
+	_, err := integrationDB.ExecContext(ctx, `UPDATE video_relay_tasks SET storage_state='stored',storage_key=$2,storage_target=$3,storage_size=987654 WHERE task_id=$1`, task.TaskID, "videos/"+strings.Repeat("a", 32)+".mp4", strings.Repeat("a", 64))
+	require.NoError(t, err)
+	repo := NewVideoRelayRepository(integrationDB)
+	router := newVideoRelayAuditRouter(t, integrationDB, repo)
+	token, _, _ := registerVideoListJWT(t, router, repo)
+	request := func() map[string]any {
+		response := videoRelayAuditRequest(router, token(task.UserID), http.MethodGet, "/api/v1/user/video-tasks?view=all&task_id="+task.TaskID, "")
+		rows := decodeVideoListJSON(t, response, true)["items"].([]any)
+		require.Len(t, rows, 1)
+		return rows[0].(map[string]any)
+	}
+	require.Equal(t, float64(987654), request()["file_size_bytes"])
+	_, err = integrationDB.ExecContext(ctx, `UPDATE video_relay_tasks SET settled_at=$2 WHERE task_id=$1`, task.TaskID, now.Add(-8*24*time.Hour))
+	require.NoError(t, err)
+	require.NotContains(t, request(), "file_size_bytes")
+}

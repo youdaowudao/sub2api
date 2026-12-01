@@ -73,6 +73,20 @@ describe('ModelDistributionChart', () => {
     },
   ]
 
+  it('adds table sorting only to admin charts, keeping the chart and customer table unchanged', async () => {
+    const admin = mount(ModelDistributionChart, { props: { modelStats, adminLayoutKey: 'test-admin-model' } })
+    const originalChart = admin.get('.chart-data').text()
+    await admin.get('th[data-column-key="actual"] button').trigger('click')
+    expect(admin.findAll('tbody tr')[0].text()).toContain('model-b')
+    await admin.get('th[data-column-key="actual"] button').trigger('click')
+    expect(admin.findAll('tbody tr')[0].text()).toContain('model-a')
+    expect(admin.get('.chart-data').text()).toBe(originalChart)
+    const customer = mount(ModelDistributionChart, { props: { modelStats } })
+    expect(customer.find('thead button').exists()).toBe(false)
+    expect(customer.findAll('tbody tr')[0].text()).toContain('model-a')
+    admin.unmount(); customer.unmount()
+  })
+
   it('uses total_tokens and token ordering by default', () => {
     const wrapper = mount(ModelDistributionChart, {
       props: {

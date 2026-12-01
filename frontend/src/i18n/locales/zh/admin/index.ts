@@ -14,8 +14,10 @@ import forkEmailSignupFilter from './forkEmailSignupFilter'
 import checkin from './checkin'
 
 export default {
+  sort: { reset: "恢复原顺序", inputTokens: "输入 Token", outputTokens: "输出 Token", imageCount: "图片数量", errorCount: "错误次数", currentPage: "当前页排序", pickMetric: "选择排序指标", reverse: "反转排序", capacity: "总容量", running: "当前请求数", name: "名称", queue: "排队数", load: "负载" },
   running: {
     title: "运行中请求",
+    capacityHint: "真实运行中请求 / 账号并发容量（共享容量不代表本组独享上限），点击查看运行明细",
     current: "当前请求",
     users: "使用人数",
     longest: "最长运行",

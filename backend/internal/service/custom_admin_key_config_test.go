@@ -149,3 +149,10 @@ func TestScopedGroupAdvancedVideoPricePatch(t *testing.T) {
 	require.Equal(t, []string{"a"}, cards[1].Models)
 	require.True(t, cards[1].VideoRules[0].HasReferenceVideo)
 }
+
+// Shared test compatibility helper also used by old-code RED runs. Both
+// the current and previous baseline expose applyScopedAccountConfigMode.
+func applyScopedAccountConfig(a *Account, credentials map[string]any, fields map[string]json.RawMessage) (map[string]any, error) {
+	result, _, err := applyScopedAccountConfigMode(a, credentials, fields, false)
+	return result, err
+}

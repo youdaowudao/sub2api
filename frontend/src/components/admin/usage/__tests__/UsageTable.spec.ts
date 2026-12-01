@@ -99,9 +99,10 @@ vi.mock('vue-i18n', async () => {
 })
 
 const DataTableStub = {
-  props: ['data'],
+  props: ['data', 'columns'],
   template: `
     <div>
+      <div v-for="column in columns" :key="column.key"><slot :name="'header-'+column.key" /></div>
       <div v-for="row in data" :key="row.request_id" :data-request-id="row.request_id">
         <slot name="cell-model" :row="row" :value="row.model" />
         <slot name="cell-reasoning_effort" :row="row" :value="row.reasoning_effort" />
@@ -143,6 +144,23 @@ const baseImageRow = {
   image_size_source: null,
   image_size_breakdown: null,
 }
+
+describe('admin-only current page sorting', () => {
+  it('sorts cost and elapsed time without notifying the server, and leaves customer headers unchanged', async () => {
+    const props = { data: [{ ...baseImageRow, request_id:'A', actual_cost: 1, duration_ms: 12000 }, { ...baseImageRow, request_id:'B', actual_cost: 8, duration_ms: 4000 }], loading:false, columns:[{key:'cost',label:'Cost'},{key:'latency',label:'Latency'}], serverSideSort:true }
+    const global = { stubs: { DataTable: DataTableStub, EmptyState:true, Icon:true, Teleport:true } }
+    const admin = mount(UsageTable,{props:{...props,adminLayoutKey:'test-usage'},global})
+    const rowIds = () => admin.findAll('[data-request-id]').map(node => node.attributes('data-request-id'))
+    await admin.get('select[aria-label="Cost"]').setValue('actual_cost')
+    expect(rowIds()).toEqual(['B','A'])
+    await admin.get('select[aria-label="Latency"]').setValue('duration_ms')
+    expect(rowIds()).toEqual(['A','B'])
+    expect(admin.emitted('sort')).toBeUndefined()
+    const customer = mount(UsageTable,{props,global})
+    expect(customer.find('select[aria-label="Cost"]').exists()).toBe(false)
+    admin.unmount(); customer.unmount()
+  })
+})
 
 describe('admin UsageTable tooltip', () => {
   it('shows the two OpenAI cache-write buckets without Anthropic lifetime labels', async () => {

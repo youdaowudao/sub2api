@@ -135,6 +135,7 @@ func TestGatewayRoutesAsyncImagesPathsAreRegistered(t *testing.T) {
 		"POST /v1/images/generations/async",
 		"POST /v1/images/edits/async",
 		"GET /v1/images/tasks/:task_id",
+		"GET /v1/images/tasks/:task_id/content/:index",
 		"POST /images/generations/async",
 		"POST /images/edits/async",
 		"GET /images/tasks/:task_id",
@@ -511,4 +512,24 @@ func TestGatewayRoutesOpenAICountTokensPathIsRegistered(t *testing.T) {
 
 	router.ServeHTTP(w, req)
 	require.NotEqual(t, http.StatusNotFound, w.Code)
+}
+
+func TestGatewayLocalImageDownloadUsesOnlyLinkAuthorization(t *testing.T) {
+	router := gin.New()
+	authCalls := 0
+	RegisterGatewayRoutes(router, &handler.Handlers{
+		Gateway: &handler.GatewayHandler{}, OpenAIGateway: &handler.OpenAIGatewayHandler{},
+		AsyncImage: handler.NewAsyncImageHandler(nil, nil),
+	}, servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		authCalls++
+		c.AbortWithStatus(http.StatusUnauthorized)
+	}), nil, nil, nil, nil, nil, &config.Config{Gateway: config.GatewayConfig{MaxBodySize: 1 << 20, TextMaxBodySize: 1 << 20}})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/images/tasks/imgtask_invalid/content/0", nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Zero(t, authCalls)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/images/tasks/imgtask_invalid", nil))
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	require.Equal(t, 1, authCalls)
 }

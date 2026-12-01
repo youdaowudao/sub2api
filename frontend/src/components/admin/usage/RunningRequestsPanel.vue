@@ -29,7 +29,13 @@
     <p v-if="error" role="alert" class="text-sm text-amber-600">{{ t(data ? 'admin.running.refreshFailed' : 'admin.running.unavailable') }} {{ error }}</p>
     <div v-if="data && !data.available" class="py-8 text-center text-sm text-gray-500">{{ t(data.reason === 'preparing' ? 'admin.running.preparing' : 'admin.running.unavailable') }}</div>
     <div v-else-if="data && data.available && data.total === 0" class="py-8 text-center text-sm text-gray-500">{{ t('admin.running.empty') }}</div>
-    <DataTable v-else :columns="columns" :data="data?.items ?? []" :loading="loading && !data" row-key="execution_id" admin-layout-key="admin-running-requests" top-horizontal-scroll>
+    <DataTable v-else :columns="columns" :data="sortedRunningRows" :loading="loading && !data" row-key="execution_id" admin-layout-key="admin-running-requests" top-horizontal-scroll>
+      <template #mobile-sort>
+            <AdminSortHeader :label="t('admin.sort.pickMetric')" sort-key="" :active-key="localSort.key.value" :order="localSort.order.value" :options="columns.filter(column => column.key !== 'actions')" page-only @sort="localSort.select" />
+          </template>
+      <template v-for="column in columns.filter(column => column.key !== 'actions')" :key="column.key" #[`header-${column.key}`]>
+        <AdminSortHeader :label="column.label" :sort-key="column.key" :active-key="localSort.key.value" :order="localSort.order.value" page-only @sort="localSort.select" />
+      </template>
       <template #cell-user_name="{ row }"><button class="text-primary-600 hover:underline" type="button" @click="quick('user_id', row.user_id)">{{ name(row.user_name, row.user_id) }}</button></template>
       <template #cell-api_key_name="{ row }"><button class="text-primary-600 hover:underline" type="button" @click="quick('api_key_id', row.api_key_id)">{{ name(row.api_key_name, row.api_key_id) }}</button></template>
       <template #cell-group_name="{ row }"><button v-if="row.group_id" class="text-primary-600 hover:underline" type="button" @click="quick('group_id', row.group_id)">{{ name(row.group_name, row.group_id) }}</button><span v-else>{{ t('admin.running.ungrouped') }}</span></template>
@@ -48,6 +54,8 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
+import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import { getRunningRequests, readRunningFilter, runningFilterQuery, formatRunningElapsed, RUNNING_FILTER_IDS, type RunningFilter, type RunningRequestResult, type RunningRequestRow } from '@/api/admin/runningRequests'
@@ -78,6 +86,19 @@ const columns = computed(() => [
   { key: 'requested_model', label: t('admin.running.model') }, { key: 'kind', label: t('admin.running.kind') },
   { key: 'started_at', label: t('admin.running.elapsed') }, { key: 'actions', label: t('admin.running.actions') }
 ])
+const localSort = useAdminLocalSort()
+const sortedRunningRows = computed(() => localSort.rows(data.value?.items ?? [], (row, key) => {
+  switch (key) {
+    case 'started_at': return row.started_at ? -Date.parse(row.started_at) : null // longest elapsed first
+    case 'user_name': return row.user_name || `#${row.user_id}`
+    case 'api_key_name': return row.api_key_name || `#${row.api_key_id}`
+    case 'group_name': return row.group_name || (row.group_id ? `#${row.group_id}` : null)
+    case 'account_name': return row.account_name || `#${row.account_id}`
+    case 'requested_model': return row.requested_model || null
+    case 'kind': return t('admin.running.kinds.' + row.kind)
+    default: return null
+  }
+}))
 function name(label: string, id: number) { return label ? `${label} · #${id}` : `#${id}` }
 function elapsed(start?: string | null, approximate?: boolean) { return formatRunningElapsed(start, now.value, approximate) }
 function clearPoll() { if (poll !== undefined) clearTimeout(poll); poll = undefined }

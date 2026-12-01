@@ -27,6 +27,7 @@
       <p class="text-sm text-gray-500">{{ t('adminAccessKeys.lastUsed', { value: item.last_used_at || t('adminAccessKeys.neverUsed') }) }} {{ item.last_used_ip }}</p>
       <div class="space-y-1 text-sm text-gray-500" :aria-label="t('adminAccessKeys.summaryLabel')">
         <p v-if="item.policy.full_access" class="font-semibold text-red-600">{{ t('adminAccessKeys.fullAccessLabel') }}</p>
+        <p v-if="item.policy.account_full_access" data-test="account-full-access-status" class="font-semibold text-amber-700 dark:text-amber-300">{{ t('adminAccessKeys.accountFullAccessLabel') }}<span v-if="item.policy.full_access"> · {{ t('adminAccessKeys.accountFullAccessSaved') }}</span></p>
         <p>{{ t('adminAccessKeys.summary', { globals: item.policy.global_permissions.length, rules: item.policy.rules.length }) }}</p>
         <p v-for="(rule, index) in item.policy.rules" :key="index">{{ t('adminAccessKeys.ruleLine', { index: index + 1, summary: ruleSummary(rule) }) }}</p>
       </div>
@@ -54,9 +55,14 @@
       <label class="flex gap-2"><input v-model="draft.enabled" type="checkbox" />{{ t('adminAccessKeys.enabled') }}</label>
       <p v-if="editingID" class="text-sm text-gray-500">{{ t('adminAccessKeys.windowEditHint') }}</p>
       <div class="space-y-2 rounded-lg border border-red-300 p-3">
-        <label class="flex gap-2"><input data-test="full-access" type="checkbox" :checked="draft.policy.full_access || fullAccessPrompt" :disabled="busy" @change="changeFullAccess" />{{ t('adminAccessKeys.fullAccessLabel') }}</label>
+        <label class="flex gap-2"><input data-test="full-access" type="checkbox" :checked="draft.policy.full_access || fullAccessPrompt" :disabled="busy || accountFullAccessPrompt" @change="changeFullAccess" />{{ t('adminAccessKeys.fullAccessLabel') }}</label>
         <p class="text-sm text-red-700 dark:text-red-300">{{ t('adminAccessKeys.fullAccessWarning') }}</p>
         <p v-if="draft.policy.full_access" class="text-sm">{{ t('adminAccessKeys.rulesSuspended') }}</p>
+      </div>
+      <div v-if="!draft.policy.full_access" class="space-y-2 rounded-lg border border-amber-300 p-3">
+        <label class="flex gap-2"><input data-test="account-full-access" type="checkbox" :checked="draft.policy.account_full_access || accountFullAccessPrompt" :disabled="busy || fullAccessPrompt" @change="changeAccountFullAccess" />{{ t('adminAccessKeys.accountFullAccessLabel') }}</label>
+        <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('adminAccessKeys.accountFullAccessWarning') }}</p>
+        <p v-if="draft.policy.account_full_access" class="text-sm">{{ t('adminAccessKeys.accountRulesSuspended') }}</p>
       </div>
       <fieldset :disabled="busy || !!draft.policy.full_access" class="space-y-4">
       <fieldset v-for="(rule, index) in draft.policy.rules" :key="index" class="space-y-3 rounded-lg border border-gray-200 p-3 dark:border-dark-700">
@@ -87,7 +93,7 @@
         </fieldset>
       </fieldset>
       </fieldset>
-      <div class="flex gap-2"><button type="button" data-test="save" class="btn btn-primary" :disabled="busy || fullAccessPrompt || !ready" @click="save">{{ busy ? t('adminAccessKeys.processing') : t('adminAccessKeys.save') }}</button><button type="button" class="btn btn-secondary" :disabled="busy" @click="draft = null">{{ t('adminAccessKeys.cancel') }}</button></div>
+      <div class="flex gap-2"><button type="button" data-test="save" class="btn btn-primary" :disabled="busy || fullAccessPrompt || accountFullAccessPrompt || !ready" @click="save">{{ busy ? t('adminAccessKeys.processing') : t('adminAccessKeys.save') }}</button><button type="button" class="btn btn-secondary" :disabled="busy" @click="draft = null">{{ t('adminAccessKeys.cancel') }}</button></div>
     </div>
     <BaseDialog :show="fullAccessPrompt" :title="t('adminAccessKeys.fullAccessConfirmTitle')" width="normal" @close="cancelFullAccess">
       <p class="text-red-700 dark:text-red-300">{{ t('adminAccessKeys.fullAccessWarning') }}</p>
@@ -95,6 +101,14 @@
       <template #footer>
         <button type="button" data-test="full-access-cancel" class="btn btn-secondary" @click="cancelFullAccess">{{ t('adminAccessKeys.cancel') }}</button>
         <button type="button" data-test="full-access-confirm" class="btn btn-danger" :disabled="fullAccessPhrase !== t('adminAccessKeys.fullAccessPhrase')" @click="confirmFullAccess">{{ t('adminAccessKeys.fullAccessConfirmTitle') }}</button>
+      </template>
+    </BaseDialog>
+    <BaseDialog :show="accountFullAccessPrompt" :title="t('adminAccessKeys.accountFullAccessConfirmTitle')" width="normal" @close="cancelAccountFullAccess">
+      <p class="text-amber-700 dark:text-amber-300">{{ t('adminAccessKeys.accountFullAccessWarning') }}</p>
+      <label class="mt-4 block">{{ t('adminAccessKeys.fullAccessPhraseHint', { phrase: t('adminAccessKeys.accountFullAccessPhrase') }) }}<input v-model="accountFullAccessPhrase" data-test="account-full-access-phrase" class="input mt-1" autocomplete="off" /></label>
+      <template #footer>
+        <button type="button" data-test="account-full-access-cancel" class="btn btn-secondary" @click="cancelAccountFullAccess">{{ t('adminAccessKeys.cancel') }}</button>
+        <button type="button" data-test="account-full-access-confirm" class="btn btn-danger" :disabled="accountFullAccessPhrase !== t('adminAccessKeys.accountFullAccessPhrase')" @click="confirmAccountFullAccess">{{ t('adminAccessKeys.accountFullAccessConfirmTitle') }}</button>
       </template>
     </BaseDialog>
     <TotpStepUpDialog :controller="stepUp" />
@@ -139,11 +153,17 @@ const ips = ref('')
 const fullAccessPrompt = ref(false)
 const fullAccessPhrase = ref('')
 const fullAccessConfirmed = ref(false)
+const accountFullAccessPrompt = ref(false)
+const accountFullAccessPhrase = ref('')
+const accountFullAccessConfirmed = ref(false)
 // 切换语言后重新阅读当前语言的风险说明，不能复用尚未保存的扩权确认。
 watch(locale, () => {
   if (fullAccessConfirmed.value && draft.value) draft.value.policy.full_access = false
   fullAccessConfirmed.value = false
   cancelFullAccess()
+  if (accountFullAccessConfirmed.value && draft.value) draft.value.policy.account_full_access = false
+  accountFullAccessConfirmed.value = false
+  cancelAccountFullAccess()
 })
 const accountTypes = ['oauth', 'setup-token', 'apikey', 'upstream', 'bedrock', 'service_account']
 const videoOpsPreset = [
@@ -172,6 +192,7 @@ const globalCategories = computed(() => {
 function normalizeItem(item: AdminKey): AdminKey {
   return { ...item, allowed_ips: item.allowed_ips ?? [], policy: {
     full_access: item.policy?.full_access ?? false,
+    account_full_access: item.policy?.account_full_access ?? false,
     global_permissions: item.policy?.global_permissions ?? [],
     rules: (item.policy?.rules ?? []).map(rule => ({ ...rule,
       permissions: rule.permissions ?? [], group_ids: rule.group_ids ?? [],
@@ -216,6 +237,8 @@ function edit(item?: AdminKey) {
   error.value = ''; notice.value = ''; secret.value = ''
   cancelFullAccess()
   fullAccessConfirmed.value = false
+  cancelAccountFullAccess()
+  accountFullAccessConfirmed.value = false
   editingID.value = item?.id || ''
   draft.value = item ? JSON.parse(JSON.stringify({ name: item.name, description: item.description, enabled: item.enabled, expires_at: item.expires_at, allowed_ips: item.allowed_ips, policy: item.policy, expected_updated_at: item.updated_at })) : { name: '', description: '', enabled: true, expires_at: null, allowed_ips: [], policy: { rules: [emptyRule()], global_permissions: [] } }
   const date = item?.expires_at ? new Date(item.expires_at) : null
@@ -243,6 +266,26 @@ function confirmFullAccess() {
   fullAccessConfirmed.value = true
   cancelFullAccess()
 }
+function changeAccountFullAccess(event: Event) {
+  if (!draft.value || busy.value || draft.value.policy.full_access) return
+  if ((event.target as HTMLInputElement).checked) {
+    accountFullAccessPhrase.value = ''
+    accountFullAccessPrompt.value = true
+  } else {
+    draft.value.policy.account_full_access = false
+    accountFullAccessConfirmed.value = false
+  }
+}
+function cancelAccountFullAccess() {
+  accountFullAccessPrompt.value = false
+  accountFullAccessPhrase.value = ''
+}
+function confirmAccountFullAccess() {
+  if (!draft.value || accountFullAccessPhrase.value !== t('adminAccessKeys.accountFullAccessPhrase')) return
+  draft.value.policy.account_full_access = true
+  accountFullAccessConfirmed.value = true
+  cancelAccountFullAccess()
+}
 async function mutate(action: () => Promise<void>) {
   if (!ready.value) return
   busy.value = true; error.value = ''; notice.value = ''; secret.value = ''
@@ -250,12 +293,13 @@ async function mutate(action: () => Promise<void>) {
 }
 function replace(item: AdminKey) { items.value = [normalizeItem(item), ...items.value.filter(key => key.id !== item.id)] }
 async function save() {
-  if (!draft.value || busy.value || fullAccessPrompt.value || !ready.value) return
+  if (!draft.value || busy.value || fullAccessPrompt.value || accountFullAccessPrompt.value || !ready.value) return
   if (!draft.value.name.trim()) { error.value = t('adminAccessKeys.nameRequired'); return }
   const date = expiration.value ? new Date(expiration.value) : null
   if (date && !Number.isFinite(date.getTime())) { error.value = t('adminAccessKeys.expirationInvalid'); return }
   const input: AdminKeyInput = JSON.parse(JSON.stringify(draft.value))
   input.confirm_full_access = !!input.policy.full_access && fullAccessConfirmed.value
+  input.confirm_account_full_access = !!input.policy.account_full_access && accountFullAccessConfirmed.value
   input.name = input.name.trim()
   // 未修改日期时保留服务端原值，避免丢失秒数、微秒或时区精度。
   if (expiration.value !== initialExpiration.value) input.expires_at = date?.toISOString() || null

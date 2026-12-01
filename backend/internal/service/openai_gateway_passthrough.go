@@ -1544,6 +1544,19 @@ func (s *OpenAIGatewayService) openAITTFTMode(ctx context.Context) string {
 	return normalizeOpenAITTFTMode(mode)
 }
 
+func (s *OpenAIGatewayService) openAINativeHTTPStreamSettings(ctx context.Context) (string, bool) {
+	if s != nil && s.settingService != nil {
+		mode, enabled := s.settingService.GetOpenAINativeHTTPStreamSettings(ctx)
+		return normalizeOpenAITTFTMode(mode), enabled
+	}
+	if cached, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && cached != nil {
+		if cached.expiresAt == 0 || time.Now().UnixNano() < cached.expiresAt {
+			return normalizeOpenAITTFTMode(cached.openAITTFTMode), cached.openAINativeTPMStreamRecoveryEnabled
+		}
+	}
+	return OpenAITTFTModeSemantic, false
+}
+
 func openAIStreamDataStartsTTFT(data, eventType string, forceOutput bool, mode string) bool {
 	if mode == OpenAITTFTModeVisible {
 		return openAIStreamDataStartsVisibleOutput(data, eventType)
@@ -2009,6 +2022,21 @@ func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 	payload []byte,
 	message string,
 ) string {
+	event := s.buildOpenAIStreamUpstreamError(account, passthrough, upstreamRequestID, kind, payload, message)
+	appendOpenAIStreamUpstreamError(c, event)
+	return event.Message
+}
+
+// Build without publishing: complex SSE events can replace the actual terminal
+// error before the legacy consumer decides the outcome of the stream.
+func (s *OpenAIGatewayService) buildOpenAIStreamUpstreamError(
+	account *Account,
+	passthrough bool,
+	upstreamRequestID string,
+	kind string,
+	payload []byte,
+	message string,
+) OpsUpstreamErrorEvent {
 	message = sanitizeUpstreamErrorMessage(strings.TrimSpace(message))
 	if message == "" {
 		message = "OpenAI upstream response failed"
@@ -2022,27 +2050,30 @@ func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 		}
 		detail = truncateString(string(payload), maxBytes)
 	}
+	event := OpsUpstreamErrorEvent{
+		ProxyID:            opsUpstreamProxyID(account),
+		ProxyName:          opsUpstreamProxyName(account),
+		Platform:           PlatformOpenAI,
+		UpstreamStatusCode: statusCode,
+		UpstreamRequestID:  strings.TrimSpace(upstreamRequestID),
+		Passthrough:        passthrough,
+		Kind:               kind,
+		Message:            message,
+		Detail:             detail,
+	}
+	if account != nil {
+		event.Platform = account.Platform
+		event.AccountID = account.ID
+		event.AccountName = account.Name
+	}
+	return event
+}
+
+func appendOpenAIStreamUpstreamError(c *gin.Context, event OpsUpstreamErrorEvent) {
 	if c != nil {
-		setOpsUpstreamError(c, statusCode, message, detail)
-		event := OpsUpstreamErrorEvent{
-			ProxyID:            opsUpstreamProxyID(account),
-			ProxyName:          opsUpstreamProxyName(account),
-			Platform:           PlatformOpenAI,
-			UpstreamStatusCode: statusCode,
-			UpstreamRequestID:  strings.TrimSpace(upstreamRequestID),
-			Passthrough:        passthrough,
-			Kind:               kind,
-			Message:            message,
-			Detail:             detail,
-		}
-		if account != nil {
-			event.Platform = account.Platform
-			event.AccountID = account.ID
-			event.AccountName = account.Name
-		}
+		setOpsUpstreamError(c, event.UpstreamStatusCode, event.Message, event.Detail)
 		appendOpsUpstreamError(c, event)
 	}
-	return message
 }
 
 func (s *OpenAIGatewayService) newOpenAIStreamFailoverError(

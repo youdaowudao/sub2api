@@ -126,7 +126,11 @@ func (h *VideoRelayHandler) ListForUser(c *gin.Context) {
 		retentionState, retentionExpiresAt := row.Task.RetentionState(now)
 		item["retention_state"] = retentionState
 		item["retention_expires_at"] = retentionExpiresAt
-		item["can_download"] = row.Task.CanDownload() && retentionState != "expired"
+		canDownload := row.Task.CanDownload() && retentionState != "expired"
+		item["can_download"] = canDownload
+		if retentionState == service.VideoStorageStored && canDownload && row.Task.StorageSize != nil && *row.Task.StorageSize > 0 {
+			item["file_size_bytes"] = *row.Task.StorageSize
+		}
 		items = append(items, item)
 	}
 	if page.HasMore && len(page.Rows) > 0 {

@@ -119,7 +119,25 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		maxLineSize = s.cfg.Gateway.MaxLineSize
 	}
 	var firstTokenMs *int
-	ttftMode := s.openAITTFTMode(ctx)
+	ttftMode, tpmRecoveryEnabled := s.openAINativeHTTPStreamSettings(ctx)
+	nativeTPMAccount := account != nil && account.IsOpenAIApiKey()
+	var tpmRecovery *nativeTPMRecovery
+	tpmClientCancelled := func() bool {
+		return ctx.Err() != nil || (c.Request != nil && c.Request.Context().Err() != nil)
+	}
+	if nativeTPMAccount && tpmRecoveryEnabled {
+		tpmRecovery = newNativeTPMRecovery(resp.Body, account, tpmClientCancelled)
+		defer func() {
+			tpmRecovery.stop()
+			if tpmRecovery.attempted {
+				logger.L().Info("openai.native_tpm_recovery",
+					zap.Int64("account_id", account.ID), zap.String("model", originalModel),
+					zap.String("outcome", tpmRecovery.outcome),
+					zap.Bool("progress", tpmRecovery.progress),
+					zap.Duration("grace_elapsed", tpmRecovery.graceElapsed))
+			}
+		}()
+	}
 	firstOutputProgressObserved := false
 	bufferedWriter := bufio.NewWriterSize(w, 4*1024)
 	var firstOutputStage *openAIFirstOutputStage
@@ -262,6 +280,19 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	failureDelivered := false
 	suppressCurrentEvent := false
 	var bareErrorPayload []byte
+	var pendingTPMOps *OpsUpstreamErrorEvent
+	recordPendingTPMOps := func() {
+		if pendingTPMOps == nil {
+			return
+		}
+		event := *pendingTPMOps
+		pendingTPMOps = nil
+		appendOpenAIStreamUpstreamError(c, event)
+		// This is the actual service-level final error. Ops may be unable
+		// to parse a complex, truncated or omitted wire frame. The existing
+		// mark is its fallback, not a second error log.
+		MarkOpsStreamFailure(c, "upstream_error", "rate_limit_exceeded", event.Message, event.UpstreamStatusCode)
+	}
 	bareErrorAccountSideEffectsPending := false
 	pendingSSEEventType := ""
 	eventInProgress := false
@@ -413,6 +444,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete: missing terminal event")
 		}
 		if sawFailedEvent {
+			recordPendingTPMOps()
 			return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 		}
 		logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, terminalEventType, clientDisconnected)
@@ -505,7 +537,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
 		}
 	}
-	processSSELine := func(line string, queueDrained bool) {
+	processLegacySSELine := func(line string, queueDrained bool) {
 		if streamEarlyErr != nil {
 			return
 		}
@@ -560,6 +592,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			forceFlushFailedEvent := false
 			cyberHit := false
 			if eventType == "response.failed" || eventType == "error" {
+				// Only a new actual error replaces the old failure decision.
+				pendingTPMOps = nil
 				recoveryStarted := openAIHTTPStreamRecoveryOutputStarted(c, account, clientOutputStarted)
 				legacyStarted := openAIStreamClientOutputStarted(c, clientOutputStarted) || relayReadySeen
 				if !capacityFailoverSuppressedLogged && account != nil && account.Platform == PlatformOpenAI &&
@@ -626,6 +660,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					} else {
 						s.handleOpenAIStreamTerminalAccountSideEffects(c, account, dataBytes, failedMessage, resp.Header, mappedModel)
 						bareErrorAccountSideEffectsPending = false
+					}
+					if nativeTPMAccount && recoveryStarted && !nativeHTTP2Error && isOpenAINativeTPMBareError(dataBytes, eventType) {
+						event := s.buildOpenAIStreamUpstreamError(account, false, upstreamRequestID, "stream_failed", dataBytes, failedMessage)
+						event.Reason = "native_tpm_stream_terminal"
+						pendingTPMOps = &event
 					}
 					if eventType == "response.failed" || (nativeHTTP2Error && recoveryStarted) {
 						// Once semantic output is committed, failover replay is unsafe. Keep
@@ -874,11 +913,105 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 	}
 
+	noteTPMClientDisconnected := func() bool {
+		// The upstream reader may intentionally outlive the downstream
+		// request. During a held failure no write need have noticed cancel.
+		if tpmClientCancelled() {
+			clientDisconnected = true
+			return true
+		}
+		return false
+	}
+	waitingTPMDownstreamFailure := func() string {
+		if !tpmRecovery.active {
+			return ""
+		}
+		cancelled := noteTPMClientDisconnected()
+		if tpmRecovery.progress {
+			return ""
+		}
+		if cancelled {
+			return "client_cancelled"
+		}
+		if clientDisconnected {
+			return "client_disconnected"
+		}
+		return ""
+	}
+
+	// The wrapper is attempt-local. Normal frames pass straight through the
+	// original consumer; only a qualified error can suspend terminal handling.
+	processSSELine := func(line string, queueDrained bool) string {
+		if tpmRecovery == nil {
+			processLegacySSELine(line, queueDrained)
+			return ""
+		}
+		if reason := waitingTPMDownstreamFailure(); reason != "" {
+			return reason
+		}
+		committed := responsesSemanticOutputSeen && clientOutputStarted && firstOutputStage != nil && firstOutputStage.closed &&
+			!clientDisconnected && !eventInProgress && !tpmClientCancelled() && openAIHTTPStreamRecoveryOutputStarted(c, account, clientOutputStarted)
+		return tpmRecovery.consume(line, queueDrained, committed, processLegacySSELine)
+	}
+	finishTPM := func(reason string) (*openaiStreamingResult, error) {
+		if noteTPMClientDisconnected() && !tpmRecovery.progress {
+			reason = "client_cancelled"
+		}
+		tpmRecovery.stop()
+		tpmRecovery.outcome = reason
+		_ = resp.Body.Close()
+		if tpmRecovery.progress {
+			event := s.buildOpenAIStreamUpstreamError(account, false, upstreamRequestID, "stream_failed", nil,
+				"OpenAI upstream stream protocol conflict after TPM recovery")
+			event.Reason = "native_tpm_recovery_" + reason
+			appendOpenAIStreamUpstreamError(c, event)
+			MarkOpsStreamFailure(c, "upstream_error", "upstream_protocol_error", event.Message, event.UpstreamStatusCode)
+			flushPending("Client disconnected during final flush after upstream protocol conflict")
+			return resultWithUsage(), fmt.Errorf("upstream response failed: %s", event.Message)
+		}
+		// Never send the earlier frame after a later sequence reached the
+		// client, or when its boundary was not confirmed.
+		if tpmRecovery.confirmed && !tpmRecovery.forwardedHigh && !clientDisconnected {
+			tpmRecovery.held.replay(processLegacySSELine, true)
+			if pendingTPMOps != nil {
+				pendingTPMOps.Reason = "native_tpm_recovery_" + reason
+			}
+			if streamEarlyErr != nil {
+				return resultWithUsage(), streamEarlyErr
+			}
+			return finalizeStream()
+		}
+		payload := []byte(tpmRecovery.held.data)
+		failedMessage = extractOpenAISSEErrorMessage(payload)
+		if failedMessage == "" {
+			failedMessage = "Upstream response failed"
+		}
+		s.parseSSEUsageBytesWithType(payload, "error", usage)
+		s.handleOpenAIStreamTerminalAccountSideEffects(c, account, payload, failedMessage, resp.Header, mappedModel)
+		event := s.buildOpenAIStreamUpstreamError(account, false, upstreamRequestID, "stream_failed", payload, failedMessage)
+		event.Reason = "native_tpm_recovery_" + reason
+		pendingTPMOps = &event
+		recordPendingTPMOps()
+		flushPending("Client disconnected during final flush after upstream TPM error")
+		return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
+	}
+	endTPM := func(natural bool, reason string) string {
+		if tpmRecovery == nil {
+			return ""
+		}
+		if reason := waitingTPMDownstreamFailure(); reason != "" {
+			return reason
+		}
+		return tpmRecovery.end(natural, reason, processLegacySSELine)
+	}
+
 	// 无超时/无 keepalive 的常见路径走同步扫描，减少 goroutine 与 channel 开销。
 	if streamInterval <= 0 && keepaliveInterval <= 0 && firstOutputTimeout <= 0 {
 		defer putSSEScannerBuf64K(scanBuf)
 		for documentScanner.Scan() {
-			processSSELine(documentScanner.Text(), true)
+			if reason := processSSELine(documentScanner.Text(), true); reason != "" {
+				return finishTPM(reason)
+			}
 			if streamEarlyErr != nil {
 				return resultWithUsage(), streamEarlyErr
 			}
@@ -889,7 +1022,18 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return finalizeStream()
 			}
 		}
-		if result, err, done := handleScanErr(documentScanner.Err()); done {
+		scanErr := documentScanner.Err()
+		endReason := "read_error"
+		if scanErr == nil {
+			endReason = "eof"
+		}
+		if reason := endTPM(scanErr == nil, endReason); reason != "" {
+			return finishTPM(reason)
+		}
+		if streamEarlyErr != nil {
+			return resultWithUsage(), streamEarlyErr
+		}
+		if result, err, done := handleScanErr(scanErr); done {
 			return result, err
 		}
 		return finalizeStream()
@@ -959,6 +1103,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				queueBudget.release(len(ev.line))
 			}
 			if !ok {
+				if reason := endTPM(true, "eof"); reason != "" {
+					return finishTPM(reason)
+				}
+				if streamEarlyErr != nil {
+					return resultWithUsage(), streamEarlyErr
+				}
 				if stageFirstOutput && eventInProgress {
 					// EOF dispatches the final SSE event even without a trailing blank
 					// line. Do not synthesize extra bytes on the downstream wire.
@@ -966,12 +1116,21 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				return finalizeStream()
 			}
-			if result, err, done := handleScanErr(ev.err); done {
-				markEventProcessed(ev)
-				return result, err
+			if ev.err != nil {
+				if reason := endTPM(false, "read_error"); reason != "" {
+					markEventProcessed(ev)
+					return finishTPM(reason)
+				}
+				if result, err, done := handleScanErr(ev.err); done {
+					markEventProcessed(ev)
+					return result, err
+				}
 			}
-			processSSELine(ev.line, len(events) == 0)
+			reason := processSSELine(ev.line, len(events) == 0)
 			markEventProcessed(ev)
+			if reason != "" {
+				return finishTPM(reason)
+			}
 			if streamEarlyErr != nil {
 				return resultWithUsage(), streamEarlyErr
 			}
@@ -987,6 +1146,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 
 		case <-intervalCh:
 			if failureDelivered {
+				recordPendingTPMOps()
 				return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 			}
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
@@ -994,6 +1154,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				// Re-arm for the actual last-read deadline.
 				intervalTimer.Reset(remaining)
 				continue
+			}
+			if reason := endTPM(false, "stream_interval"); reason != "" {
+				return finishTPM(reason)
 			}
 			if codexFailureTerminal && sawBareError && !sawResponseFailed {
 				_ = resp.Body.Close()

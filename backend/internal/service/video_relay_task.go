@@ -220,14 +220,23 @@ type VideoRelayBillingSources struct {
 }
 
 type VideoRelayAdminFilter struct {
-	UserID          int64
-	TaskID          string
-	Status          string
-	RiskOnly        bool
-	HideChargeCheck bool
+	AccountID, GroupID, APIKeyID       int64
+	Model, BillingState, FailureReason string
+	StartAt, EndAt                     *time.Time
+	UserID                             int64
+	TaskID                             string
+	Status                             string
+	RiskOnly                           bool
+	HideChargeCheck                    bool
 }
 
 type VideoRelayAdminRow struct {
+	Progress            int                      `json:"progress"`
+	DisplayStage        string                   `json:"display_stage"`
+	FailureMessage      string                   `json:"failure_message,omitempty"`
+	APIKeyID            string                   `json:"api_key_id"`
+	SentAt              *time.Time               `json:"sent_at"`
+	UpdatedAt           time.Time                `json:"updated_at"`
 	TaskID              string                   `json:"task_id"`
 	UserID              int64                    `json:"user_id"`
 	UserEmail           string                   `json:"user_email"`

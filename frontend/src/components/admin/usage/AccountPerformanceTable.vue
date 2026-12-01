@@ -21,11 +21,11 @@
       <div v-else class="overflow-x-auto" :class="rows.length > 20 && 'max-h-96'">
         <AdminColumnTable :layout-key="adminLayoutKey" class="w-full whitespace-nowrap text-xs">
           <thead class="sticky top-0 bg-white dark:bg-dark-800"><tr class="text-gray-500">
-            <th data-column-key="account" class="py-2 text-left">{{ t('admin.usage.account') }}</th>
+            <th data-column-key="account" class="py-2 text-left"><button type="button" @click="sort('name')">{{ t('admin.usage.account') }} {{ sortKey === 'name' ? (descending ? '↓' : '↑') : '↕' }}</button></th>
             <th :data-column-key="col.key" v-for="col in columns" :key="col.key" class="px-2 py-2 text-right">
               <button type="button" @click="sort(col.key)">{{ t(col.label) }} {{ sortKey === col.key ? (descending ? '↓' : '↑') : '' }}</button>
             </th>
-            <th data-column-key="schedulable" class="px-2 py-2 text-left">{{ t('admin.accounts.schedulable') }}</th>
+            <th data-column-key="schedulable" class="px-2 py-2 text-left"><button type="button" @click="sort('schedulable')">{{ t('admin.accounts.schedulable') }} {{ sortKey === 'schedulable' ? (descending ? '↓' : '↑') : '↕' }}</button></th>
           </tr></thead>
           <tbody>
             <tr v-for="row in rows" :key="row.id" class="border-t border-gray-100 dark:border-dark-700">
@@ -37,7 +37,7 @@
               <td class="px-2 text-right"><button v-if="row.upstream_error_count" class="text-rose-600 hover:underline" @click="details(row, false)">{{ row.upstream_error_count }}</button><span v-else>{{ row.upstream_error_count ?? '—' }}</span></td>
               <td class="px-2 text-right"><button v-if="row.rate_limit_count" class="text-amber-600 hover:underline" @click="details(row, true)">{{ row.rate_limit_count }}</button><span v-else>{{ row.rate_limit_count ?? '—' }}</span></td>
               <td class="px-2 text-right text-blue-600">{{ formatCacheHitRate(row.cache_hit_rate) }}</td>
-              <td class="px-2 text-right">{{ row.average_duration_ms == null ? '—' : Math.round(row.average_duration_ms).toLocaleString() + 'ms' }}</td>
+              <td class="px-2 text-right">{{ row.average_duration_ms == null ? '—' : formatDuration(row.average_duration_ms) }}</td>
               <td class="px-2">{{ row.schedulable == null ? '—' : t(row.schedulable ? 'admin.accounts.schedulableEnabled' : 'admin.accounts.schedulableDisabled') }}</td>
             </tr>
           </tbody>
@@ -57,13 +57,14 @@ import { useRouter } from 'vue-router'
 import Select from '@/components/common/Select.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { formatCacheHitRate } from '@/utils/format'
+import { formatDuration } from '@/utils/dashboardMetrics'
 import { displayAdminWindow } from '@/utils/adminRecentRange'
 import type { CacheHitRateResult, CacheHitRateItem } from '@/types'
 import type { AdminUsageQueryParams } from '@/api/admin/usage'
 const props = defineProps<{ adminLayoutKey?: string; result: CacheHitRateResult | null; loading: boolean; error: string | null; filters?: AdminUsageQueryParams & { platform?: string }; stable?: boolean }>()
 const { t } = useI18n()
 const router = useRouter()
-type SortKey = 'requests' | 'upstream_error_count' | 'rate_limit_count' | 'cache_hit_rate' | 'average_duration_ms'
+type SortKey = 'name' | 'schedulable' | 'requests' | 'upstream_error_count' | 'rate_limit_count' | 'cache_hit_rate' | 'average_duration_ms'
 const columns: { key: SortKey; label: string }[] = [
   { key: 'requests', label: 'admin.usage.performance.requests' },
   { key: 'upstream_error_count', label: 'admin.usage.performance.errors' },
@@ -88,7 +89,8 @@ const rows = computed(() => (props.result?.items ?? []).filter(x =>
 ).slice().sort((a,b) => {
   const av = a[sortKey.value], bv = b[sortKey.value]
   if (av == null || bv == null) return av == null && bv == null ? a.id-b.id : av == null ? 1 : -1
-  return (descending.value ? bv-av : av-bv) || a.id-b.id
+  const cmp = typeof av === 'string' && typeof bv === 'string' ? av.localeCompare(bv) : Number(av) - Number(bv)
+  return (descending.value ? -cmp : cmp) || a.id-b.id
 }))
 function sort(key: SortKey) { if (sortKey.value === key) descending.value = !descending.value; else { sortKey.value = key; descending.value = true } }
 function manage(row: CacheHitRateItem) { void router.push({ path: '/admin/accounts', query: { account_id: String(row.id) } }) }

@@ -209,9 +209,9 @@ func TestVideoRelayFixedDetailsThroughSenderCustomerLookupAndTracker(t *testing.
 		if r.Method == http.MethodPost {
 			w.Header().Set("X-Oneapi-Request-Id", "fixture-request")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":{"message":"total reference video duration exceeds output duration fixture-media-marker"}}`)
+			_, _ = io.WriteString(w, `{"error":{"message":"内容数量超过限制（上限：12），fixture-media-marker"}}`)
 		} else {
-			_, _ = io.WriteString(w, `{"id":"fixture-task","status":"failed","error":{"message":"reference material download failed fixture-media-marker"}}`)
+			_, _ = io.WriteString(w, `{"id":"fixture-task","status":"failed","fail_reason":"内容数量超过限制（上限：9），fixture-media-marker"}`)
 		}
 	}))
 	defer server.Close()
@@ -233,7 +233,7 @@ func TestVideoRelayFixedDetailsThroughSenderCustomerLookupAndTracker(t *testing.
 		require.Nil(t, failure)
 		require.Equal(t, VideoRelayRefunded, result.BillingState)
 		require.Equal(t, VideoRelayUpstreamRejected, result.FailureReason)
-		require.Contains(t, VideoRelayTaskFailureMessage(result), "参考视频总时长超过输出时长")
+		require.Contains(t, VideoRelayTaskFailureMessage(result), "上限：12")
 		require.NotContains(t, result.ErrorMessage, "fixture-media-marker")
 	})
 	for _, tracking := range []bool{false, true} {
@@ -267,7 +267,7 @@ func TestVideoRelayFixedDetailsThroughSenderCustomerLookupAndTracker(t *testing.
 			}
 			require.Equal(t, VideoRelayRefunded, store.task.BillingState)
 			require.Equal(t, VideoRelayUpstreamFailed, store.task.FailureReason)
-			require.Contains(t, VideoRelayTaskFailureMessage(&store.task), "无法读取参考素材")
+			require.Contains(t, VideoRelayTaskFailureMessage(&store.task), "上限：9")
 			require.NotContains(t, store.task.ErrorMessage, "fixture-media-marker")
 		})
 	}

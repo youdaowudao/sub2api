@@ -289,10 +289,14 @@ func authenticateScopedAdminRequest(c *gin.Context, key string, settings *servic
 	c.Set(ContextKeyAuthEmail, user.Email)
 	c.Set("auth_method", service.AuditAuthMethodAdminAPIKey)
 	c.Set(auditCtxKeySkip, true)
-	if strings.Contains(c.FullPath(), "/settings/admin-api-key") || !adminaccess.RouteAllowed(item.Policy, c.Request.Method, c.FullPath()) {
+	accountFullAccess := !item.Policy.FullAccess && item.Policy.AccountFullAccess && adminaccess.IsAccountDomain(c.Request.Context())
+	if strings.Contains(c.FullPath(), "/settings/admin-api-key") || (!accountFullAccess && !adminaccess.RouteAllowed(item.Policy, c.Request.Method, c.FullPath())) {
 		c.Set("admin_key_denial_reason", "permission_denied")
 		AbortWithError(c, 403, "FORBIDDEN", "管理密钥未获此操作权限")
 		return
+	}
+	if accountFullAccess {
+		c.Request = c.Request.WithContext(adminaccess.WithAccountFullAccess(c.Request.Context()))
 	}
 	c.Next()
 }
@@ -302,7 +306,7 @@ func recordAdminKeyRequest(c *gin.Context, audit *service.AuditLogService, item 
 	}
 	entry := &service.AuditLog{CreatedAt: time.Now().UTC(), AuthMethod: service.AuditAuthMethodAdminAPIKey, Action: "admin.api_key.request", Method: c.Request.Method, Path: c.Request.URL.Path, StatusCode: c.Writer.Status(), ClientIP: SecurityClientIP(c), UserAgent: c.Request.UserAgent()}
 	if item != nil {
-		entry.Extra = map[string]any{"admin_key_id": item.ID, "admin_key_name": item.Name, "full_access": item.Policy.FullAccess}
+		entry.Extra = map[string]any{"admin_key_id": item.ID, "admin_key_name": item.Name, "full_access": item.Policy.FullAccess, "account_full_access": adminaccess.AccountFullAccessFromContext(c.Request.Context())}
 		uid := item.CreatedBy
 		entry.ActorUserID = &uid
 	}

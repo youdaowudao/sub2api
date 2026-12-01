@@ -167,6 +167,9 @@ export default {
   },
 
   myVideos: {
+    "activeHint": "Only unsettled tasks appear here. View completed or refunded tasks in All history. While the page has active tasks, it refreshes about every 60 seconds; you can also refresh manually. Progress is the latest saved value.",
+    "requestedSpec": "Requested spec",
+    "fileSize": "Video size: {size}",
     "title": "My Videos",
     "description": "Video history, status and downloads.",
     "active": "In progress",
