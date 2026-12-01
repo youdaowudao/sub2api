@@ -17,7 +17,43 @@ import (
 type dashboardUsageRepoCacheProbe struct {
 	service.UsageLogRepository
 	trendCalls      atomic.Int32
+	adminTrendCalls atomic.Int32
 	usersTrendCalls atomic.Int32
+}
+
+func (r *dashboardUsageRepoCacheProbe) GetAdminUsageTrend(context.Context, time.Time, time.Time, string, usagestats.UsageLogFilters) ([]usagestats.AdminTrendPoint, error) {
+	r.adminTrendCalls.Add(1)
+	return []usagestats.AdminTrendPoint{{
+		TrendDataPoint: usagestats.TrendDataPoint{Date: "2026-03-11", Requests: 1, TotalTokens: 8},
+		AccountCost:    2,
+	}}, nil
+}
+
+func TestDashboardSnapshotTrendBreakdownSeparatesBothCaches(t *testing.T) {
+	resetDashboardReadCachesForTest()
+	t.Cleanup(resetDashboardReadCachesForTest)
+	gin.SetMode(gin.TestMode)
+	repo := &dashboardUsageRepoCacheProbe{}
+	handler := NewDashboardHandler(service.NewDashboardService(repo, nil, nil, nil), nil)
+	router := gin.New()
+	router.GET("/snapshot", handler.GetSnapshotV2)
+	base := "/snapshot?start_date=2026-03-01&end_date=2026-03-07&granularity=day&include_stats=false&include_model_stats=false"
+	request := func(path, cacheStatus string) string {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, cacheStatus, rec.Header().Get("X-Snapshot-Cache"))
+		return rec.Body.String()
+	}
+	require.NotContains(t, request(base, "miss"), "account_cost")
+	require.Contains(t, request(base+"&include_trend_breakdown=1", "miss"), `"video_tokens":null`)
+	require.Contains(t, request(base+"&include_trend_breakdown=1", "hit"), `"account_cost":2`)
+	require.NotContains(t, request(base, "hit"), "account_cost")
+	// Change only the top-level key. Each trend shape must reuse its own cached rows.
+	require.Contains(t, request(base+"&include_trend_breakdown=1&match_usage_filters=1", "miss"), `"account_cost":2`)
+	require.NotContains(t, request(base+"&match_usage_filters=1", "miss"), "account_cost")
+	require.EqualValues(t, 1, repo.trendCalls.Load())
+	require.EqualValues(t, 1, repo.adminTrendCalls.Load())
 }
 
 func (r *dashboardUsageRepoCacheProbe) GetUsageTrendWithFilters(

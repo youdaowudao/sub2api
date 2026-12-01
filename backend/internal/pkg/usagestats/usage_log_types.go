@@ -124,6 +124,16 @@ type TrendDataPoint struct {
 	ActualCost          float64 `json:"actual_cost"` // 实际扣除
 }
 
+// AdminTrendPoint adds costs and media totals to the opt-in admin snapshot.
+type AdminTrendPoint struct {
+	TrendDataPoint
+	AccountCost   float64 `json:"account_cost"`
+	ImageRequests *int64  `json:"image_requests"`
+	ImageTokens   *int64  `json:"image_tokens"`
+	VideoRequests *int64  `json:"video_requests"`
+	VideoTokens   *int64  `json:"video_tokens"`
+}
+
 // ModelStat represents usage statistics for a single model
 type ModelStat struct {
 	Model               string  `json:"model"`

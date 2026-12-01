@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 const (
@@ -296,6 +297,15 @@ func (s *DashboardAggregationService) runStartupGroupUsageSync() {
 	defer release()
 	if err := s.syncGroupUsageRollups(ctx, time.Now().UTC()); err != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 启动分组用量回填失败: %v", err)
+	}
+	type dashboardMediaBackfillRepository interface {
+		BackfillDashboardMedia(context.Context, time.Time, time.Duration, time.Duration) error
+	}
+	if repo, ok := s.repo.(dashboardMediaBackfillRepository); ok && ctx.Err() == nil {
+		lookback := time.Duration(s.cfg.LookbackSeconds) * time.Second
+		if err := repo.BackfillDashboardMedia(ctx, time.Now(), lookback, defaultDashboardAggregationTimeout); err != nil {
+			logger.L().Warn("dashboard.media_backfill_failed", zap.Error(err), zap.Bool(logger.OpsSystemLogSkipField, true))
+		}
 	}
 }
 

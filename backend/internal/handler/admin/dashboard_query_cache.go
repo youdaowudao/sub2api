@@ -18,6 +18,7 @@ var (
 )
 
 type dashboardTrendCacheKey struct {
+	IncludeBreakdown      bool   `json:"include_breakdown,omitempty"`
 	StartTime             string `json:"start_time"`
 	EndTime               string `json:"end_time"`
 	Granularity           string `json:"granularity"`
@@ -103,17 +104,22 @@ func (h *DashboardHandler) getUsageTrendCached(
 	})
 }
 
-func (h *DashboardHandler) getUsageTrendWithFiltersCached(ctx context.Context, startTime, endTime time.Time, granularity string, f usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, bool, error) {
+func usageTrendCacheKey(startTime, endTime time.Time, granularity string, f usagestats.UsageLogFilters, breakdown bool) string {
 	if f.Model == "" {
 		f.ModelFilterSource = ""
 	}
-	key := mustMarshalDashboardCacheKey(dashboardTrendCacheKey{
-		StartTime: startTime.UTC().Format(time.RFC3339), EndTime: endTime.UTC().Format(time.RFC3339), Granularity: granularity,
+	return mustMarshalDashboardCacheKey(dashboardTrendCacheKey{
+		IncludeBreakdown: breakdown,
+		StartTime:        startTime.UTC().Format(time.RFC3339), EndTime: endTime.UTC().Format(time.RFC3339), Granularity: granularity,
 		UserID: f.UserID, APIKeyID: f.APIKeyID, AccountID: f.AccountID, GroupID: f.GroupID,
 		Model: f.Model, ModelFilterSource: f.ModelFilterSource, BillingMode: f.BillingMode,
 		RequestType: f.RequestType, Stream: f.Stream, NativeCompactionV2: f.NativeCompactionV2,
 		BillingType: f.BillingType, UpstreamModelMismatch: f.UpstreamModelMismatch,
 	})
+}
+
+func (h *DashboardHandler) getUsageTrendWithFiltersCached(ctx context.Context, startTime, endTime time.Time, granularity string, f usagestats.UsageLogFilters) ([]usagestats.TrendDataPoint, bool, error) {
+	key := usageTrendCacheKey(startTime, endTime, granularity, f, false)
 	entry, hit, err := dashboardTrendCache.GetOrLoad(key, func() (any, error) {
 		return h.dashboardService.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, f)
 	})
@@ -122,6 +128,17 @@ func (h *DashboardHandler) getUsageTrendWithFiltersCached(ctx context.Context, s
 	}
 	trend, err := snapshotPayloadAs[[]usagestats.TrendDataPoint](entry.Payload)
 	return trend, hit, err
+}
+
+func (h *DashboardHandler) getAdminUsageTrendCached(ctx context.Context, startTime, endTime time.Time, granularity string, f usagestats.UsageLogFilters) ([]usagestats.AdminTrendPoint, error) {
+	key := usageTrendCacheKey(startTime, endTime, granularity, f, true)
+	entry, _, err := dashboardTrendCache.GetOrLoad(key, func() (any, error) {
+		return h.dashboardService.GetAdminUsageTrend(ctx, startTime, endTime, granularity, f)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return snapshotPayloadAs[[]usagestats.AdminTrendPoint](entry.Payload)
 }
 
 func (h *DashboardHandler) getModelStatsCached(

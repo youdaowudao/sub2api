@@ -60,6 +60,42 @@ func TestUsageLogRepositoryGetMinuteUsageTrendWithUsageFilters(t *testing.T) {
 	}
 }
 
+func TestUsageLogRepositoryAdminTrendPreservesRollupNullAndReusesFallback(t *testing.T) {
+	start := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 1)
+	columns := []string{
+		"date", "requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost",
+		"account_cost", "image_requests", "image_tokens", "video_requests", "video_tokens",
+	}
+	t.Run("pre-aggregated point", func(t *testing.T) {
+		repo, mock, queries := newDashboardSQLRecorder(t)
+		mock.ExpectQuery("daily").WithArgs(start, end).WillReturnRows(sqlmock.NewRows(columns).
+			AddRow("2026-11-27", 2, 100, 20, 15, 25, 160, 0.5, 0.4, 0.3, 0, 0, nil, nil))
+		got, err := repo.GetAdminUsageTrend(context.Background(), start, end, "day", UsageLogFilters{})
+		require.NoError(t, err)
+		require.Len(t, *queries, 1)
+		require.Contains(t, (*queries)[0], "FROM usage_dashboard_daily")
+		require.Equal(t, int64(160), got[0].TotalTokens)
+		require.Equal(t, float64(0.3), got[0].AccountCost)
+		require.NotNil(t, got[0].ImageTokens)
+		require.Zero(t, *got[0].ImageTokens)
+		require.Nil(t, got[0].VideoTokens)
+	})
+	t.Run("empty pre-aggregation", func(t *testing.T) {
+		repo, mock, queries := newDashboardSQLRecorder(t)
+		mock.ExpectQuery("daily").WithArgs(start, end).WillReturnRows(sqlmock.NewRows(columns))
+		mock.ExpectQuery("raw").WithArgs(start, end).WillReturnRows(sqlmock.NewRows(columns).
+			AddRow("2026-11-27", 2, 100, 20, 15, 25, 160, 0.5, 0.4, 0.3, 1, 90, 0, 0))
+		got, err := repo.GetAdminUsageTrend(context.Background(), start, end, "day", UsageLogFilters{})
+		require.NoError(t, err)
+		require.Len(t, *queries, 2)
+		require.Contains(t, (*queries)[1], "FROM usage_logs")
+		require.Contains(t, (*queries)[1], "COUNT(*) FILTER")
+		require.Equal(t, int64(90), *got[0].ImageTokens)
+		require.Zero(t, *got[0].VideoTokens)
+	})
+}
+
 func TestUsageLogRepositoryGetUserSpendingRankingTotalUsers(t *testing.T) {
 	start := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 	end := start.Add(time.Hour)

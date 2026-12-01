@@ -6,6 +6,7 @@
 import { apiClient } from '../client'
 import type {
   DashboardStats,
+  AdminTrendPoint,
   TrendDataPoint,
   ModelStat,
   GroupStat,
@@ -140,6 +141,7 @@ export interface DashboardSnapshotV2Params extends TrendParams {
   include_stats?: boolean
   include_pricing_anomalies?: boolean
   include_trend?: boolean
+  include_trend_breakdown?: boolean
   include_model_stats?: boolean
   include_group_stats?: boolean
   include_users_trend?: boolean
@@ -178,7 +180,7 @@ export interface DashboardSnapshotV2Response {
   granularity: string
   stats?: DashboardSnapshotV2Stats
   pricing_anomalies?: PricingAnomalyDays
-  trend?: TrendDataPoint[]
+  trend?: AdminTrendPoint[]
   models?: ModelStat[]
   groups?: GroupStat[]
   users_trend?: UserUsageTrendPoint[]

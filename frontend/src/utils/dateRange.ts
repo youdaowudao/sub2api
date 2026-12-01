@@ -11,6 +11,22 @@ export function getGranularityForDateRange(start: string, end: string): 'hour' |
   return days <= 1 ? 'hour' : 'day'
 }
 
+export const dashboardDatePresetLabels = {
+  today: 'dates.today',
+  yesterday: 'dates.yesterday',
+  yesterdayAndToday: 'dates.yesterdayAndToday',
+  '7days': 'dates.last7Days'
+} as const
+
+export type DashboardDatePreset = keyof typeof dashboardDatePresetLabels
+
+export function getDashboardDatePreset(preset: DashboardDatePreset, now = new Date()) {
+  if (preset !== '7days') return getCacheHitRateRangeDates(preset, now)
+  const start = new Date(now)
+  start.setDate(start.getDate() - 6)
+  return { start: formatDateLocalInput(start), end: formatDateLocalInput(now) }
+}
+
 
 export type CacheHitRateRange = 'today' | 'yesterday' | 'yesterdayAndToday'
 
