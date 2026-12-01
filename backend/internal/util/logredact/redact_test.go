@@ -19,6 +19,14 @@ func TestRedactText_JSONLike(t *testing.T) {
 	}
 }
 
+func TestRedactJSONPreservingNumbers(t *testing.T) {
+	raw := []byte(`{"id":9007199254740993,"nested":[{"group_id":9223372036854775807,"access_token":"synthetic"}]}`)
+	want := `{"id":9007199254740993,"nested":[{"access_token":"***","group_id":9223372036854775807}]}`
+	if got := RedactJSONPreservingNumbers(raw); got != want {
+		t.Fatalf("unexpected redacted response: %s", got)
+	}
+}
+
 func TestRedactText_QueryLike(t *testing.T) {
 	in := "access_token=ya29.a0AfH6SMDUMMY refresh_token=1//0gDUMMY"
 	out := RedactText(in)

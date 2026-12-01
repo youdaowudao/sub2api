@@ -87,7 +87,7 @@ type IdempotencyExecuteOptions struct {
 	Payload        any
 	TTL            time.Duration
 	RequireKey     bool
-	// RawReplayBody preserves integer IDs for callers that must authorize the stored response.
+	// RawReplayBody preserves integer IDs in storage and replay for callers that authorize the stored response.
 	RawReplayBody bool
 	// ExecutionTimeout opts into bounded execution independent of client cancellation,
 	// with lease renewal and a separate short window to persist the final result.
@@ -441,7 +441,7 @@ func (c *IdempotencyCoordinator) Execute(
 		return nil, execErr
 	}
 
-	storedBody, marshalErr := c.marshalStoredResponse(data)
+	storedBody, marshalErr := c.marshalStoredResponse(data, opts.RawReplayBody)
 	if marshalErr != nil {
 		RecordIdempotencyStoreUnavailable(opts.Route, opts.Scope, "marshal_response_error")
 		logIdempotencyAudit(opts.Route, opts.Scope, keyHash, "processing->store_unavailable", false, map[string]string{
@@ -514,12 +514,17 @@ func (c *IdempotencyCoordinator) conflictWithRetryAfter(base *infraerrors.Applic
 	return base.WithMetadata(map[string]string{"retry_after": strconv.Itoa(sec)})
 }
 
-func (c *IdempotencyCoordinator) marshalStoredResponse(data any) (string, error) {
+func (c *IdempotencyCoordinator) marshalStoredResponse(data any, rawReplayBody ...bool) (string, error) {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return "", err
 	}
-	redacted := logredact.RedactText(string(raw))
+	var redacted string
+	if len(rawReplayBody) > 0 && rawReplayBody[0] {
+		redacted = logredact.RedactJSONPreservingNumbers(raw)
+	} else {
+		redacted = logredact.RedactText(string(raw))
+	}
 	if c.cfg.MaxStoredResponseLen > 0 && len(redacted) > c.cfg.MaxStoredResponseLen {
 		redacted = truncateUTF8(redacted, c.cfg.MaxStoredResponseLen) + "...(truncated)"
 	}

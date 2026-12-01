@@ -127,12 +127,19 @@ func TestAccountFullAccessConfirmationAndRestore(t *testing.T) {
 	repo := &scopedKeyMemoryRepo{}
 	s := &SettingService{scopedAdminKeyRepo: repo}
 	ctx := context.Background()
-	in := ScopedAdminKeyInput{Name: "fixture", Enabled: true, Policy: adminaccess.Policy{AccountFullAccess: true, Rules: []adminaccess.Rule{{Permissions: []string{"accounts.read"}, GroupIDs: []int64{7}, AccountTypes: []string{"apikey"}}}, GlobalPermissions: []string{"models.defaults.read"}}}
+	readRule := adminaccess.Rule{Permissions: []string{"accounts.read"}, GroupIDs: []int64{7}, AccountTypes: []string{"apikey"}}
+	fullRule := readRule
+	fullRule.Permissions = []string{"accounts.read", "accounts.full"}
+	in := ScopedAdminKeyInput{Name: "fixture", Enabled: true, Policy: adminaccess.Policy{
+		AccountFullAccess: true,
+		Rules:             []adminaccess.Rule{readRule},
+		GlobalPermissions: []string{"models.defaults.read"},
+	}}
 	_, _, err := s.CreateScopedAdminKey(ctx, in, 9)
 	require.Error(t, err)
 	require.Nil(t, repo.item)
 	in.Policy.AccountFullAccess = false
-	in.Policy.Rules[0].Permissions = append(in.Policy.Rules[0].Permissions, "accounts.full")
+	in.Policy.Rules = []adminaccess.Rule{fullRule}
 	key, item, err := s.CreateScopedAdminKey(ctx, in, 9)
 	require.NoError(t, err)
 	require.True(t, item.Policy.HasAccountFullScope())
@@ -148,7 +155,7 @@ func TestAccountFullAccessConfirmationAndRestore(t *testing.T) {
 	item, err = s.UpdateScopedAdminKey(ctx, item.ID, in)
 	require.NoError(t, err)
 	require.True(t, item.PreviousAccountFullAccess)
-	in.Policy.Rules[0].Permissions = []string{"accounts.read"}
+	in.Policy.Rules = []adminaccess.Rule{readRule}
 	item, err = s.UpdateScopedAdminKey(ctx, item.ID, in)
 	require.NoError(t, err)
 	require.True(t, item.PreviousAccountFullAccess)
@@ -160,7 +167,7 @@ func TestAccountFullAccessConfirmationAndRestore(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, repo.item.Policy.AccountFullAccess)
 	in.Policy.AccountFullAccess = false
-	in.Policy.Rules[0].Permissions = append(in.Policy.Rules[0].Permissions, "accounts.full")
+	in.Policy.Rules = []adminaccess.Rule{fullRule}
 	old := item.UpdatedAt.Add(-time.Second)
 	in.ClientExpectedUpdatedAt = &old
 	_, err = s.UpdateScopedAdminKey(ctx, item.ID, in)
