@@ -12,9 +12,27 @@ import (
 // OpsErrorRecordsFilter is a read-only projection; it never changes log ingestion.
 type OpsErrorRecordsFilter struct {
 	OpsErrorLogFilter
-	Scope   string
-	Display string
-	Finance string
+	Scope               string
+	Display             string
+	Finance             string
+	RecoveryState       string
+	RecoveryWindowStart *time.Time
+	RecoveryAsOf        *time.Time
+}
+
+// OpsErrorRecovery is a log-observation projection, never a persisted incident.
+type OpsErrorRecovery struct {
+	State            string     `json:"state"`
+	LatestErrorAt    *time.Time `json:"latest_error_at,omitempty"`
+	ThresholdErrorAt *time.Time `json:"threshold_error_at,omitempty"`
+	RecoveredAt      *time.Time `json:"recovered_at,omitempty"`
+	EverHighRisk     bool       `json:"ever_high_risk,omitempty"`
+	Reason           string     `json:"reason,omitempty"`
+	ScopeKey         string     `json:"scope_key,omitempty"`
+}
+
+func (f *OpsErrorRecordsFilter) HasRecoveryWindow() bool {
+	return f != nil && f.RecoveryWindowStart != nil && f.RecoveryAsOf != nil && f.RecoveryWindowStart.Before(*f.RecoveryAsOf)
 }
 
 type OpsErrorRecordUser struct {
@@ -32,9 +50,16 @@ type OpsErrorRecordKey struct {
 // while identity counts/singletons describe all matching members, never the sample.
 type OpsErrorRecord struct {
 	*OpsErrorLog
-	Representative      *OpsErrorLog        `json:"representative,omitempty"`
-	RepresentativeID    int64               `json:"representative_id,omitempty"`
-	ClientStatusCode    *int                `json:"client_status_code"`
+	Representative      *OpsErrorLog `json:"representative,omitempty"`
+	RepresentativeID    int64        `json:"representative_id,omitempty"`
+	ClientStatusCode    *int         `json:"client_status_code"`
+	RecordCategory      string       `json:"record_category,omitempty"`
+	RecoveryCandidateID int64        `json:"recovery_candidate_id,omitempty"`
+	RecoveryCandidateAt *time.Time   `json:"recovery_candidate_at,omitempty"`
+	RecoveryScopeKey    string       `json:"recovery_scope_key,omitempty"`
+	// The repository returns this only for active recovery filtering. It is
+	// collected into the response map (one result per candidate) below.
+	Recovery            *OpsErrorRecovery   `json:"recovery,omitempty"`
 	IsRequestError      bool                `json:"is_request_error"`
 	IsUpstreamError     bool                `json:"is_upstream_error"`
 	Count               int64               `json:"count,omitempty"`
@@ -55,13 +80,17 @@ type OpsErrorRecord struct {
 }
 
 type OpsErrorRecordsList struct {
-	Items        []*OpsErrorRecord `json:"items"`
-	Total        int64             `json:"total"`
-	TotalRecords int64             `json:"total_records"`
-	Page         int               `json:"page"`
-	PageSize     int               `json:"page_size"`
-	WindowStart  time.Time         `json:"window_start"`
-	WindowEnd    time.Time         `json:"window_end"`
+	Items               []*OpsErrorRecord           `json:"items"`
+	Total               int64                       `json:"total"`
+	TotalRecords        int64                       `json:"total_records"`
+	Page                int                         `json:"page"`
+	PageSize            int                         `json:"page_size"`
+	WindowStart         time.Time                   `json:"window_start"`
+	WindowEnd           time.Time                   `json:"window_end"`
+	Recovery            map[int64]*OpsErrorRecovery `json:"recovery,omitempty"`
+	RecoveryWindowStart *time.Time                  `json:"recovery_window_start,omitempty"`
+	RecoveryAsOf        *time.Time                  `json:"recovery_as_of,omitempty"`
+	RecoveryError       string                      `json:"recovery_error,omitempty"`
 }
 
 func (s *OpsService) GetErrorRecords(ctx context.Context, filter *OpsErrorRecordsFilter) (*OpsErrorRecordsList, error) {
@@ -81,6 +110,16 @@ func (s *OpsService) getErrorRecords(ctx context.Context, filter *OpsErrorRecord
 	}
 	if s.opsRepo == nil {
 		return nil, infraerrors.ServiceUnavailable("OPS_ERROR_RECORDS_LOAD_FAILED", "读取错误记录失败，本次未更新结果。请稍后重试。")
+	}
+	if filter.RecoveryState != "" && !filter.HasRecoveryWindow() {
+		return nil, infraerrors.BadRequest("OPS_ERROR_RECORDS_INVALID_RANGE", "故障状态仅查询今天、昨天，请重新选择时间。")
+	}
+	if filter.RecoveryState != "" && !filter.StartTime.Before(*filter.EndTime) {
+		return &OpsErrorRecordsList{
+			Items: []*OpsErrorRecord{}, Page: filter.Page, PageSize: filter.PageSize,
+			WindowStart: *filter.StartTime, WindowEnd: *filter.EndTime,
+			RecoveryWindowStart: filter.RecoveryWindowStart, RecoveryAsOf: filter.RecoveryAsOf,
+		}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -106,6 +145,45 @@ func (s *OpsService) getErrorRecords(ctx context.Context, filter *OpsErrorRecord
 		}
 		if item.Representative != nil {
 			item.Representative.Message = sanitizeOpsErrorRecordMessage(item.Representative.Message)
+		}
+	}
+	if filter.HasRecoveryWindow() {
+		result.RecoveryWindowStart = filter.RecoveryWindowStart
+		result.RecoveryAsOf = filter.RecoveryAsOf
+		// Active filters already calculated state before pagination. Members
+		// use the parent snapshot, not an additional recovery query.
+		if id == 0 && filter.RecoveryState == "" {
+			ids := make([]int64, 0, len(result.Items))
+			seen := make(map[int64]struct{}, len(result.Items))
+			for _, item := range result.Items {
+				if item == nil || item.RecoveryCandidateID <= 0 {
+					continue
+				}
+				if _, ok := seen[item.RecoveryCandidateID]; !ok {
+					seen[item.RecoveryCandidateID] = struct{}{}
+					ids = append(ids, item.RecoveryCandidateID)
+				}
+			}
+			if len(ids) > 0 {
+				if ctx.Err() != nil {
+					result.RecoveryError = "timeout"
+				} else {
+					// Only this optional bulk read has a short sub-budget.
+					// Do not apply the list-query error mapping to it.
+					recoveryCtx, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+					recovery, queryErr := s.opsRepo.LoadErrorRecordRecovery(recoveryCtx, ids, *filter.RecoveryWindowStart, *filter.RecoveryAsOf)
+					timedOut := errors.Is(queryErr, context.DeadlineExceeded) || errors.Is(recoveryCtx.Err(), context.DeadlineExceeded)
+					stop()
+					if queryErr != nil || timedOut {
+						result.RecoveryError = "unavailable"
+						if timedOut {
+							result.RecoveryError = "timeout"
+						}
+					} else {
+						result.Recovery = recovery
+					}
+				}
+			}
 		}
 	}
 	result.WindowStart = *filter.StartTime

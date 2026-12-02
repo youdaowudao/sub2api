@@ -201,3 +201,7 @@ func (m *opsRepoMock) ListErrorRecords(ctx context.Context, filter *OpsErrorReco
 func (m *opsRepoMock) ListErrorRecordMembers(ctx context.Context, filter *OpsErrorRecordsFilter, id int64) (*OpsErrorRecordsList, error) {
 	return m.ListErrorRecords(ctx, filter)
 }
+
+func (m *opsRepoMock) LoadErrorRecordRecovery(context.Context, []int64, time.Time, time.Time) (map[int64]*OpsErrorRecovery, error) {
+	return nil, nil
+}

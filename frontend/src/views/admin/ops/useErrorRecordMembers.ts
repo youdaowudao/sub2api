@@ -1,5 +1,6 @@
 import { onUnmounted, ref, watch, type Ref } from 'vue'
 import { opsAPI, type OpsErrorRecord, type OpsErrorRecordsParams, type OpsErrorRecordsResponse } from '@/api/admin/ops'
+import { attachMemberRecovery } from './errorRecoveryPresentation'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 export function useErrorRecordMembers(activeParams: Ref<OpsErrorRecordsParams | null>, translate: (key: string) => string) {
@@ -14,7 +15,7 @@ export function useErrorRecordMembers(activeParams: Ref<OpsErrorRecordsParams | 
   async function loadMembers(force = false) {
     if (!showGroup.value || !group.value || !activeParams.value) return
     const id = group.value.representative_id
-    const { display: _display, ...query } = activeParams.value
+    const { display: _display, recovery_state: _recoveryState, ...query } = activeParams.value
     const memberParams = { ...query, page: memberPage.value, page_size: memberPageSize.value, sort_by: memberSortBy.value, sort_order: memberSortOrder.value }
     const key = JSON.stringify([id, memberParams])
     if (!force && key === loadedMemberKey) return
@@ -23,7 +24,7 @@ export function useErrorRecordMembers(activeParams: Ref<OpsErrorRecordsParams | 
     try {
       const data: OpsErrorRecordsResponse = await opsAPI.listErrorRecordMembers(id, memberParams, { signal: memberController.signal })
       if (sequence !== memberSequence || disposed) return
-      memberItems.value = data.items; memberTotal.value = data.total; loadedMemberKey = key
+      memberItems.value = attachMemberRecovery(data, group.value!); memberTotal.value = data.total; loadedMemberKey = key
     } catch (err) {
       if (sequence === memberSequence && !memberController.signal.aborted && !disposed) memberError.value = extractApiErrorMessage(err, translate('admin.ops.records.loadFailed'))
     } finally { if (sequence === memberSequence && !disposed) memberLoading.value = false }

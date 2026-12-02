@@ -37,7 +37,9 @@ func TestAdminFullAccessRegisteredRoutesPreserveFullHandlers(t *testing.T) {
 	account := adminhandler.NewAccountHandler(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	auth := middleware.NewAdminAuthMiddleware(nil, service.NewUserService(&scopedRouteUsers{}, nil, nil, nil), settings, nil)
 	r := gin.New()
-	RegisterAdminRoutes(r.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: account, Group: adminhandler.NewGroupHandler(svc, nil, nil), Proxy: adminhandler.NewProxyHandler(svc)}}, auth, middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.AbortWithStatus(403) }), nil, nil)
+	opsRepo := &errorRecoveryRouteRepo{}
+	ops := adminhandler.NewOpsHandler(service.NewOpsService(opsRepo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil))
+	RegisterAdminRoutes(r.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: account, Group: adminhandler.NewGroupHandler(svc, nil, nil), Proxy: adminhandler.NewProxyHandler(svc), Ops: ops}}, auth, middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.AbortWithStatus(403) }), nil, nil)
 	for _, tc := range []struct{ path, contains string }{
 		{"/accounts/3", `"group_ids":[2]`},
 		{"/groups/9", `"rate_multiplier":12.5`},
@@ -50,6 +52,13 @@ func TestAdminFullAccessRegisteredRoutesPreserveFullHandlers(t *testing.T) {
 		require.Equal(t, 200, w.Code, tc.path+": "+w.Body.String())
 		require.Contains(t, w.Body.String(), tc.contains)
 	}
+	req := httptest.NewRequest("GET", "/api/v1/admin/ops/error-records?timezone=UTC", nil)
+	req.Header.Set("x-api-key", key)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Equal(t, 1, opsRepo.listCalls)
+	require.Equal(t, 1, opsRepo.recoveryCalls)
 	// 密钥全权模式仍不跨越真人会话边界。
 	for _, path := range []string{"/api/v1/admin/settings/admin-api-keys", "/api/v1/admin/accounts/data"} {
 		req := httptest.NewRequest("GET", path, nil)

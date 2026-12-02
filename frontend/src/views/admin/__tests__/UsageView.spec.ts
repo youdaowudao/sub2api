@@ -1007,7 +1007,11 @@ describe('admin UsageView errors tab filter forwarding', () => {
     await flushPromises()
 
     expect(listErrorRecords).not.toHaveBeenCalled()
-    listErrorRecords.mockResolvedValueOnce({ items: [{ id: 81, message: 'inline witness' }], total: 1 })
+    listErrorRecords.mockResolvedValueOnce({
+      items: [{ id: 81, message: 'inline witness', recovery_candidate_id: 81 }], total: 1,
+      recovery: { 81: { state: 'high_risk' } }, recovery_as_of: '2026-09-15T08:00:00Z',
+      recovery_window_start: '2026-09-14T00:00:00Z'
+    })
     const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
     await tabs[1].trigger('click')
     await flushPromises()
@@ -1025,10 +1029,14 @@ describe('admin UsageView errors tab filter forwarding', () => {
       expect.objectContaining({ id: 81, message: 'inline witness' }),
     ])
     const table = wrapper.findComponent({ name: 'OpsErrorLogTable' })
+    expect(table.props('recordMeta')[81].recovery.state).toBe('high_risk')
+    expect(wrapper.text()).toContain('admin.ops.records.recovery.observation')
+    expect(listErrorRecords).toHaveBeenCalledTimes(1)
     table.vm.$emit('openErrorDetail', 81)
     await flushPromises()
     const detail = wrapper.findComponent({ name: 'OpsErrorDetailModal' })
-    expect(detail.props()).toMatchObject({ show: true, errorId: 81, errorType: 'request' })
+    expect(detail.props()).toMatchObject({ show: true, errorId: 81, errorType: 'request', record: { recovery: { state: 'high_risk' } } })
+    expect(listErrorRecords).toHaveBeenCalledTimes(1)
     detail.vm.$emit('update:show', false)
     await flushPromises()
     expect(detail.props('show')).toBe(false)
