@@ -547,7 +547,8 @@ func (h *SettingHandler) TestWebSearchEmulation(c *gin.Context) {
 
 	result, err := service.TestWebSearch(c.Request.Context(), req.Query)
 	if err != nil {
-		response.ErrorFrom(c, err)
+		// TestWebSearch returns only local configuration or safe provider failures.
+		response.BadRequest(c, "Web search test failed: "+err.Error()+". Check saved provider settings and retry.")
 		return
 	}
 	response.Success(c, result)

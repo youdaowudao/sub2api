@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -350,22 +351,67 @@ func (m *Manager) rollbackQuota(ctx context.Context, cfg ProviderConfig) {
 // --- Search execution ---
 
 // TestSearch executes a search using the first available provider without reserving quota.
-// Intended for admin test functionality only.
+// Intended for admin test functionality only. Report every failed attempt, but
+// never expose raw provider responses or proxy/client errors to the admin API.
 func (m *Manager) TestSearch(ctx context.Context, req SearchRequest) (*SearchResponse, string, error) {
 	if strings.TrimSpace(req.Query) == "" {
 		return nil, "", fmt.Errorf("websearch: empty search query")
 	}
+	var failures []error
 	for _, cfg := range m.configs {
 		if !m.isProviderAvailable(cfg) {
 			continue
 		}
 		resp, err := m.executeSearch(ctx, cfg, req)
 		if err != nil {
+			failures = append(failures, safeTestSearchFailure(cfg.Type, err))
 			continue
 		}
 		return resp, cfg.Type, nil
 	}
+	if len(failures) > 0 {
+		return nil, "", fmt.Errorf("websearch: all providers failed: %w", errors.Join(failures...))
+	}
 	return nil, "", fmt.Errorf("websearch: no available provider")
+}
+
+// safeTestSearchFailure translates the fixed error prefixes emitted by the
+// existing executeSearch/provider implementations. Only the known provider,
+// failure stage and numeric HTTP status are retained; the remainder may contain
+// arbitrary upstream text, an API key, a proxy URL or the user's search query.
+// This intentionally applies only to the administrative test path.
+func safeTestSearchFailure(provider string, err error) error {
+	switch provider {
+	case braveProviderName, tavilyProviderName, exaProviderName:
+	default:
+		// buildProvider falls back to Brave for an unknown type.
+		provider = braveProviderName
+	}
+	message := err.Error()
+	if strings.HasPrefix(message, "websearch: ") {
+		return fmt.Errorf("%s: proxy configuration failed", provider)
+	}
+	detail, _ := strings.CutPrefix(message, provider+": ")
+	if raw, ok := strings.CutPrefix(detail, "status "); ok {
+		if value, _, found := strings.Cut(raw, ":"); found {
+			if status, parseErr := strconv.Atoi(value); parseErr == nil && status >= 100 && status <= 599 {
+				return fmt.Errorf("%s: status %d", provider, status)
+			}
+		}
+		return fmt.Errorf("%s: provider returned an unsuccessful response", provider)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: request timed out", provider)
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%s: request canceled", provider)
+	}
+	for _, stage := range []string{"encode request", "build request", "request failed", "read body", "decode response"} {
+		if strings.HasPrefix(detail, stage+":") {
+			return fmt.Errorf("%s: %s", provider, stage)
+		}
+	}
+	return fmt.Errorf("%s: search failed", provider)
 }
 
 func (m *Manager) executeSearch(ctx context.Context, cfg ProviderConfig, req SearchRequest) (*SearchResponse, error) {
