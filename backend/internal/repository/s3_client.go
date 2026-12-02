@@ -13,11 +13,12 @@ import (
 
 // s3ClientParams 描述构造 S3 兼容客户端所需的参数。
 type s3ClientParams struct {
-	Endpoint        string
-	Region          string
-	AccessKeyID     string
-	SecretAccessKey string
-	ForcePathStyle  bool
+	Endpoint         string
+	Region           string
+	AccessKeyID      string
+	SecretAccessKey  string
+	ForcePathStyle   bool
+	RetryMaxAttempts int // Optional; zero keeps the existing SDK default.
 }
 
 // newS3Client 构造一个 S3 兼容客户端，兼容 AWS S3 / Cloudflare R2 / 阿里云 OSS / MinIO。
@@ -49,5 +50,8 @@ func newS3Client(ctx context.Context, p s3ClientParams) (*s3.Client, error) {
 		}
 		o.APIOptions = append(o.APIOptions, v4.SwapComputePayloadSHA256ForUnsignedPayloadMiddleware)
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		if p.RetryMaxAttempts > 0 {
+			o.RetryMaxAttempts = p.RetryMaxAttempts
+		}
 	}), nil
 }

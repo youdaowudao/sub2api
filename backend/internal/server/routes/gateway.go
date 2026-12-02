@@ -404,6 +404,16 @@ func RegisterGatewayRoutes(
 		})
 	}
 
+	// Reference media accepts small JSON only, bypassing generation preread and
+	// composite route selection while keeping ordinary API-Key authorization.
+	mediaLimit := middleware.RequestBodyLimit(16*1024, bodyMemoryBudget)
+	mediaNoStore := func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() }
+	r.POST("/v1/media/uploads", mediaNoStore, mediaLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), h.ReferenceMedia.Create)
+	r.POST("/v1/media/uploads/:batch_id/complete", mediaNoStore, mediaLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), h.ReferenceMedia.Complete)
+	for path := range middleware.ReferenceMediaCORSRoutes() {
+		r.OPTIONS(path, func(c *gin.Context) { c.AbortWithStatus(http.StatusNoContent) })
+	}
+
 	// Gemini 原生 API 兼容层（Gemini SDK/CLI 直连）
 	gemini := r.Group("/v1beta")
 	gemini.Use(bodyLimit)

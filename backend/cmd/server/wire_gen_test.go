@@ -183,6 +183,7 @@ func testServerCleanup(entClient *ent.Client, tracker *service.VideoRelayTracker
 		nil, // promptAudit
 		nil, // pluginManager
 		tracker,
+		nil, // referenceMediaService
 		nil, // userAccountBlocks
 	)
 }

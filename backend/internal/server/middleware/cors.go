@@ -64,6 +64,7 @@ func CORS(cfg config.CORSConfig) gin.HandlerFunc {
 		allowHeaders = append(allowHeaders, "x-stainless-"+prop)
 	}
 	allowHeadersValue := strings.Join(allowHeaders, ", ")
+	referenceRoutes := ReferenceMediaCORSRoutes()
 
 	return func(c *gin.Context) {
 		// OAuth discovery and public-client protocol endpoints use no browser
@@ -92,6 +93,10 @@ func CORS(cfg config.CORSConfig) gin.HandlerFunc {
 		originAllowed := allowAll
 		if origin != "" && !allowAll {
 			_, originAllowed = allowedSet[origin]
+		}
+
+		if referenceMediaCORS(c, referenceRoutes, originAllowed, allowAll, allowCredentials, allowHeaders, openAIProperties) {
+			return
 		}
 
 		if originAllowed {
