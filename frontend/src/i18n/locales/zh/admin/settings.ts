@@ -591,8 +591,12 @@ export default {
         accountSchedulingThresholdsRangeHint: '整数 1–100（百分比）。仅 OpenAI / Anthropic / Grok。'
       },
       upstreamBillingProbe: {
+        schedule: "探测时间",
+        twiceDaily: "每天 06:00、18:00（按主站时区）",
+        customInterval: "自定义间隔",
+
         title: '上游倍率自动探测',
-        description: '定期获取 API Key 账号所连接上游 Sub2API 站点声明的计费倍率；只有另行开启“同步上游声明倍率”的账号才会更新账号倍率。',
+        description: '定期获取上游 Sub2API 声明的计费倍率和已登记 New API 固定分组的公开倍率。New API 仅供查看；Sub2API 只有另行开启同步时才更新账号倍率。',
         enabled: '启用全局自动探测',
         enabledHint: '开启后，仅对账号自身已启用自动检测的账号执行定时探测；关闭后停止所有定时探测，手动探测不受影响。',
         intervalMinutes: '探测周期（分钟）',

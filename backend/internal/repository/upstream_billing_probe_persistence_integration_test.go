@@ -204,7 +204,7 @@ func TestAccountUpdateClearsProbeSnapshotWhenIdentityChanges(t *testing.T) {
 
 	got, err := repo.GetByID(ctx, account.ID)
 	require.NoError(t, err)
-	require.NotContains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
+	requirePendingBillingProbe(t, got.Extra)
 }
 
 func TestBulkUpdateAndCredentialUpdateDeleteProbeKey(t *testing.T) {
@@ -231,13 +231,13 @@ func TestBulkUpdateAndCredentialUpdateDeleteProbeKey(t *testing.T) {
 	require.NoError(t, err)
 	got, err := repo.GetByID(ctx, bulkAccount.ID)
 	require.NoError(t, err)
-	require.NotContains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
+	requirePendingBillingProbe(t, got.Extra)
 
 	credentialAccount := newAccount("probe-credentials-clear")
 	require.NoError(t, repo.UpdateCredentials(ctx, credentialAccount.ID, map[string]any{"api_key": "sk-new"}))
 	got, err = repo.GetByID(ctx, credentialAccount.ID)
 	require.NoError(t, err)
-	require.NotContains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
+	requirePendingBillingProbe(t, got.Extra)
 }
 
 func TestProbeSnapshotCASIncludesLoadedEnabledState(t *testing.T) {
@@ -284,7 +284,11 @@ func TestProbeSnapshotCASIncludesLoadedEnabledState(t *testing.T) {
 			got, err := repo.GetByID(ctx, account.ID)
 			require.NoError(t, err)
 			if tt.wantConflict {
-				require.NotContains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
+				if tt.concurrentFlip != nil && *tt.concurrentFlip {
+					requirePendingBillingProbe(t, got.Extra)
+				} else {
+					require.NotContains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
+				}
 			} else {
 				require.Contains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
 			}
@@ -386,7 +390,9 @@ func TestProxyIdentityUpdateInvalidatesProbeAndRejectsInFlightSnapshot(t *testin
 
 			got, err := accountRepo.GetByID(ctx, account.ID)
 			require.NoError(t, err)
-			if tt.wantInvalidation || !tt.includeProbeKey {
+			if tt.wantInvalidation {
+				requirePendingBillingProbe(t, got.Extra)
+			} else if !tt.includeProbeKey {
 				require.NotContains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
 			} else {
 				require.Contains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
@@ -475,7 +481,11 @@ func TestSweepExpiredProxyWithoutFallbackInvalidatesOnlyExistingProbeSnapshot(t 
 
 	got, err := accountRepo.GetByID(ctx, withSnapshot.ID)
 	require.NoError(t, err)
-	require.NotContains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
+	if got.Extra[service.UpstreamBillingProbeEnabledExtraKey] == true {
+		requirePendingBillingProbe(t, got.Extra)
+	} else {
+		require.NotContains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
+	}
 	for _, untouched := range []*service.Account{withoutSnapshot, withJSONNull} {
 		got, err = accountRepo.GetByID(ctx, untouched.ID)
 		require.NoError(t, err)
@@ -522,7 +532,7 @@ func TestSweepExpiredProxyFallbackRerouteDeletesProbeSnapshot(t *testing.T) {
 	got, err := accountRepo.GetByID(ctx, account.ID)
 	require.NoError(t, err)
 	require.Nil(t, got.ProxyID)
-	require.NotContains(t, got.Extra, service.UpstreamBillingProbeExtraKey)
+	requirePendingBillingProbe(t, got.Extra)
 	require.Equal(t, []int64{account.ID}, latestBulkAccountOutboxPayload(t, ctx, tx))
 }
 
@@ -574,4 +584,98 @@ func TestProbeGroupWriteHonorsDisableDuringRequest(t *testing.T) {
 	require.Equal(t, "Pro", after.Name)
 	require.Equal(t, notes, *after.Notes)
 	require.Equal(t, false, after.Extra[service.UpstreamBillingGroupSyncEnabledExtraKey])
+}
+
+func requirePendingBillingProbe(t *testing.T, extra map[string]any) {
+	t.Helper()
+	snapshot, ok := extra[service.UpstreamBillingProbeExtraKey].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, service.UpstreamBillingProbeStatusPending, snapshot["status"])
+	require.NotContains(t, snapshot, "data")
+	require.NotContains(t, snapshot, "last_attempt_at")
+	_, err := time.Parse(time.RFC3339Nano, snapshot["next_probe_at"].(string))
+	require.NoError(t, err)
+}
+
+func TestNewAPIGroupChangeInvalidatesPriorProbeAndRejectsStaleCAS(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	rate := 0.25
+	account := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name: "newapi-local-name", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "synthetic", "base_url": "https://relay.example/v1"}, RateMultiplier: &rate,
+		Extra: map[string]any{service.UpstreamBillingNewAPIGroupExtraKey: "old", service.UpstreamBillingProbeEnabledExtraKey: true, service.UpstreamBillingRateSyncEnabledExtraKey: true, service.UpstreamBillingGroupSyncEnabledExtraKey: true, service.UpstreamBillingProbeExtraKey: map[string]any{"status": "ok"}},
+	})
+	stale, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.NoError(t, repo.UpdateUpstreamNewAPIGroup(ctx, stale, "renamed"))
+	got, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.Equal(t, "renamed", got.Extra[service.UpstreamBillingNewAPIGroupExtraKey])
+	require.Equal(t, false, got.Extra[service.UpstreamBillingRateSyncEnabledExtraKey])
+	require.Equal(t, false, got.Extra[service.UpstreamBillingGroupSyncEnabledExtraKey])
+	requirePendingBillingProbe(t, got.Extra)
+	require.ErrorIs(t, repo.UpdateUpstreamBillingProbeSnapshot(ctx, stale, &service.UpstreamBillingProbeSnapshot{Status: service.UpstreamBillingProbeStatusOK}, &rate, service.BillingGroupInfo{Name: "wrong"}), service.ErrUpstreamBillingProbeIdentityChanged)
+	require.ErrorIs(t, repo.UpdateUpstreamNewAPIGroup(ctx, stale, "other"), service.ErrNewAPIGroupIdentityChanged)
+	stale.Name = "edited"
+	require.NoError(t, repo.Update(ctx, stale))
+	got, err = repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.Equal(t, "renamed", got.Extra[service.UpstreamBillingNewAPIGroupExtraKey])
+	requirePendingBillingProbe(t, got.Extra)
+	flag := true
+	require.ErrorIs(t, repo.UpdateWithAccountBillingSettings(ctx, got, service.AccountBillingSettingsUpdate{RateSyncEnabled: &flag}), service.ErrNewAPISyncUnsupported)
+	require.NoError(t, repo.UpdateUpstreamBillingProbeSnapshot(ctx, got, &service.UpstreamBillingProbeSnapshot{Status: service.UpstreamBillingProbeStatusOK}, new(float64), service.BillingGroupInfo{Name: "wrong"}))
+	got, err = repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.Equal(t, 0.25, *got.RateMultiplier)
+	require.NotEqual(t, "wrong", got.Name)
+	require.NoError(t, repo.UpdateCredentials(ctx, account.ID, map[string]any{"api_key": "rotated", "base_url": "https://relay.example/v1"}))
+	got, err = repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.NotContains(t, got.Extra, service.UpstreamBillingNewAPIGroupExtraKey)
+	requirePendingBillingProbe(t, got.Extra)
+}
+
+func TestBillingProbeReenablePreservesManualHistoryAndDefersWithoutHistory(t *testing.T) {
+	for _, path := range []string{"switch", "edit", "bulk"} {
+		for _, history := range []bool{false, true} {
+			t.Run(path+map[bool]string{false: "_without_history", true: "_with_history"}[history], func(t *testing.T) {
+				ctx := context.Background()
+				tx := testEntTx(t)
+				repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+				account := mustCreateAccount(t, tx.Client(), &service.Account{Name: "reenable", Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI,
+					Credentials: map[string]any{"api_key": "synthetic"}, Extra: map[string]any{service.UpstreamBillingProbeEnabledExtraKey: false}})
+				loaded, err := repo.GetByID(ctx, account.ID)
+				require.NoError(t, err)
+				if history {
+					now := time.Now().UTC()
+					require.NoError(t, repo.UpdateUpstreamBillingProbeSnapshot(ctx, loaded, &service.UpstreamBillingProbeSnapshot{Status: service.UpstreamBillingProbeStatusOK, LastAttemptAt: now, NextProbeAt: now.Add(time.Hour)}, nil, service.BillingGroupInfo{}))
+					loaded, err = repo.GetByID(ctx, account.ID)
+					require.NoError(t, err)
+				}
+				before := loaded.Extra[service.UpstreamBillingProbeExtraKey]
+				enabled := true
+				switch path {
+				case "switch":
+					require.NoError(t, repo.UpdateExtra(ctx, account.ID, map[string]any{service.UpstreamBillingProbeEnabledExtraKey: true}))
+				case "edit":
+					require.NoError(t, repo.UpdateWithAccountBillingSettings(ctx, loaded, service.AccountBillingSettingsUpdate{ProbeEnabled: &enabled}))
+				case "bulk":
+					n, err := repo.BulkUpdate(ctx, []int64{account.ID}, service.AccountBulkUpdate{ProbeEnabled: &enabled, Extra: map[string]any{service.UpstreamBillingProbeEnabledExtraKey: true}})
+					require.NoError(t, err)
+					require.EqualValues(t, 1, n)
+				}
+				got, err := repo.GetByID(ctx, account.ID)
+				require.NoError(t, err)
+				require.Equal(t, true, got.Extra[service.UpstreamBillingProbeEnabledExtraKey])
+				if history {
+					require.Equal(t, before, got.Extra[service.UpstreamBillingProbeExtraKey])
+				} else {
+					requirePendingBillingProbe(t, got.Extra)
+				}
+			})
+		}
+	}
 }

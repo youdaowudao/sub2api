@@ -224,15 +224,14 @@ func lockProxyProbeIdentity(ctx context.Context, client *dbent.Client, proxyID i
 func invalidateProxyProbeSnapshots(ctx context.Context, exec sqlExecutor, proxyID int64) ([]int64, error) {
 	rows, err := exec.QueryContext(ctx, `
 		UPDATE accounts
-		SET extra = COALESCE(extra, '{}'::jsonb)
-				- 'upstream_billing_probe'
+		SET extra = (`+resetBillingProbeSQL("COALESCE(extra, '{}'::jsonb)", "("+billingProbeEnabledSQL+") AND extra -> 'upstream_billing_probe' <> 'null'::jsonb")+`)
 				- 'ollama_cloud_usage_snapshot'
 				- 'opencode_go_usage_snapshot',
 			updated_at = NOW()
 		WHERE proxy_id = $1
 			AND type = 'apikey'
 			AND (
-				(extra ? 'upstream_billing_probe'
+                (extra ? 'upstream_billing_probe'
 					AND extra -> 'upstream_billing_probe' <> 'null'::jsonb)
 				OR (platform IN (`+ollamaCloudUsagePlatformsSQL+`)
 					AND extra ? 'ollama_cloud_usage_snapshot'
@@ -766,8 +765,8 @@ func (r *proxyRepository) sweepOneExpiredProxyOnExec(ctx context.Context, exec s
 		rows, err = exec.QueryContext(ctx, `
 			UPDATE accounts SET proxy_id=NULL, proxy_fallback_origin_id=COALESCE(proxy_fallback_origin_id,$1),
 				extra=CASE
-					WHEN type='apikey' AND extra ? 'upstream_billing_probe'
-					THEN extra - 'upstream_billing_probe'
+					WHEN type='apikey' AND (extra ? 'upstream_billing_probe' OR (`+billingProbeEnabledSQL+`))
+                    THEN `+resetBillingProbeSQL("COALESCE(extra, '{}'::jsonb)", billingProbeEnabledSQL)+`
 					ELSE extra
 				END,
 				updated_at=NOW()
@@ -777,8 +776,8 @@ func (r *proxyRepository) sweepOneExpiredProxyOnExec(ctx context.Context, exec s
 		rows, err = exec.QueryContext(ctx, `
 			UPDATE accounts SET proxy_id=$2, proxy_fallback_origin_id=COALESCE(proxy_fallback_origin_id,$1),
 				extra=CASE
-					WHEN type='apikey' AND extra ? 'upstream_billing_probe'
-					THEN extra - 'upstream_billing_probe'
+					WHEN type='apikey' AND (extra ? 'upstream_billing_probe' OR (`+billingProbeEnabledSQL+`))
+                    THEN `+resetBillingProbeSQL("COALESCE(extra, '{}'::jsonb)", billingProbeEnabledSQL)+`
 					ELSE extra
 				END,
 				updated_at=NOW()

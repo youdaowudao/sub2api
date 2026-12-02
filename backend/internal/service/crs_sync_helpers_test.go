@@ -119,6 +119,7 @@ func TestReconcileCRSUpstreamBillingProbeExtra(t *testing.T) {
 		UpstreamBillingProbeEnabledExtraKey:    true,
 		UpstreamBillingRateSyncEnabledExtraKey: true,
 		UpstreamBillingProbeExtraKey:           map[string]any{"status": "remote"},
+		UpstreamBillingNewAPIGroupExtraKey:     "forged-remote",
 	}
 
 	t.Run("create drops remote managed fields", func(t *testing.T) {
@@ -127,6 +128,7 @@ func TestReconcileCRSUpstreamBillingProbeExtra(t *testing.T) {
 		require.NotContains(t, extra, UpstreamBillingProbeEnabledExtraKey)
 		require.NotContains(t, extra, UpstreamBillingRateSyncEnabledExtraKey)
 		require.NotContains(t, extra, UpstreamBillingProbeExtraKey)
+		require.NotContains(t, extra, UpstreamBillingNewAPIGroupExtraKey)
 	})
 
 	existing := &Account{

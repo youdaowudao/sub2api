@@ -413,8 +413,9 @@ type UpdateGroupInput struct {
 }
 
 type CreateAccountInput struct {
-	Schedulable       *bool // Optional initial scheduling state; nil retains the original default.
-	OrdinaryVideoForm bool  // Set only by the ordinary admin account form.
+	UpstreamNewAPIGroup *string
+	Schedulable         *bool // Optional initial scheduling state; nil retains the original default.
+	OrdinaryVideoForm   bool  // Set only by the ordinary admin account form.
 
 	ProxyMode          string // 受限写入在验权后选择代理。
 	Name               string

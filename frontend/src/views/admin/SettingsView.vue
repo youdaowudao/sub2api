@@ -4770,6 +4770,16 @@
                   v-if="upstreamBillingProbeForm.enabled"
                   class="border-t border-gray-100 pt-4 dark:border-dark-700"
                 >
+                  <label class="mb-2 block text-sm font-medium" for="upstream-billing-schedule">{{ t("admin.settings.upstreamBillingProbe.schedule") }}</label>
+                  <select id="upstream-billing-schedule" v-model="upstreamBillingProbeForm.schedule_mode" class="input w-auto">
+                    <option value="twice_daily">{{ t("admin.settings.upstreamBillingProbe.twiceDaily") }}</option>
+                    <option value="interval">{{ t("admin.settings.upstreamBillingProbe.customInterval") }}</option>
+                  </select>
+                </div>
+                <div
+                  v-if="upstreamBillingProbeForm.enabled && upstreamBillingProbeForm.schedule_mode === 'interval'"
+                  class="border-t border-gray-100 pt-4 dark:border-dark-700"
+                >
                   <label
                     class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                     for="upstream-billing-probe-interval"
@@ -9337,7 +9347,8 @@ const upstreamBillingProbeLoading = ref(true);
 const upstreamBillingProbeSaving = ref(false);
 const upstreamBillingProbeForm = reactive({
   enabled: true,
-  interval_minutes: 30,
+  schedule_mode: "twice_daily" as "twice_daily" | "interval",
+  interval_minutes: 720,
 });
 
 const ollamaCloudUsageLoading = ref(true);
@@ -12338,10 +12349,8 @@ function copyNewKey() {
 async function loadUpstreamBillingProbeSettings() {
   upstreamBillingProbeLoading.value = true;
   try {
-    Object.assign(
-      upstreamBillingProbeForm,
-      await adminAPI.accounts.getUpstreamBillingProbeSettings(),
-    );
+    const settings = await adminAPI.accounts.getUpstreamBillingProbeSettings();
+    Object.assign(upstreamBillingProbeForm, settings, { schedule_mode: settings.schedule_mode ?? "interval" });
   } catch (_error: unknown) {
     // Keep defaults when this optional setting cannot be loaded.
   } finally {
@@ -12354,8 +12363,9 @@ async function saveUpstreamBillingProbeSettings() {
   try {
     const updated = await adminAPI.accounts.updateUpstreamBillingProbeSettings({
       ...upstreamBillingProbeForm,
+      interval_minutes: upstreamBillingProbeForm.schedule_mode === "twice_daily" ? 720 : upstreamBillingProbeForm.interval_minutes,
     });
-    Object.assign(upstreamBillingProbeForm, updated);
+    Object.assign(upstreamBillingProbeForm, updated, { schedule_mode: updated.schedule_mode ?? "interval" });
     appStore.showSuccess(t("admin.settings.upstreamBillingProbe.saved"));
   } catch (error: unknown) {
     appStore.showError(

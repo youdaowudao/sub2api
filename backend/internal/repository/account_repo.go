@@ -803,7 +803,11 @@ func lockAndMergeAccountProbeExtra(
 			extra -> 'opencode_go_usage_snapshot',
 			extra -> 'grok_observed_models',
 			extra -> 'upstream_model_metadata',
-			extra -> 'upstream_billing_group_sync_enabled'`+geminiProjection+`
+			extra -> 'upstream_billing_group_sync_enabled',
+            platform = $2 AND type = 'apikey' AND $3 = 'apikey'
+                AND credentials -> 'api_key' IS NOT DISTINCT FROM $4::jsonb -> 'api_key'
+                AND credentials -> 'base_url' IS NOT DISTINCT FROM $4::jsonb -> 'base_url',
+            extra -> 'upstream_newapi_group'`+geminiProjection+`
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -827,6 +831,8 @@ func lockAndMergeAccountProbeExtra(
 		currentEnabled                 []byte
 		currentRateSyncEnabled         []byte
 		currentGroupSyncEnabled        []byte
+		newAPIIdentityUnchanged        bool
+		currentNewAPIGroup             []byte
 		currentSnapshot                []byte
 		currentOllamaSession           []byte
 		currentOllamaAutoRefresh       []byte
@@ -853,6 +859,8 @@ func lockAndMergeAccountProbeExtra(
 		&currentGrokObservedModels,
 		&currentUpstreamModelMetadata,
 		&currentGroupSyncEnabled,
+		&newAPIIdentityUnchanged,
+		&currentNewAPIGroup,
 	}
 	if geminiProjection != "" {
 		scanArgs = append(scanArgs, &currentGeminiMapping, &currentGeminiOrder, &currentGeminiFallbacks, &currentGeminiLimits)
@@ -925,6 +933,7 @@ func lockAndMergeAccountProbeExtra(
 		service.UpstreamBillingRateSyncEnabledExtraKey,
 		service.UpstreamBillingGroupSyncEnabledExtraKey,
 		service.UpstreamBillingProbeExtraKey,
+		service.UpstreamBillingNewAPIGroupExtraKey,
 		service.OllamaCloudUsageSessionExtraKey,
 		service.OllamaCloudUsageAutoRefreshExtraKey,
 		service.OllamaCloudUsageSnapshotExtraKey,
@@ -934,6 +943,18 @@ func lockAndMergeAccountProbeExtra(
 		delete(extra, key)
 	}
 	probeAccount := service.IsUpstreamBillingProbeIdentity(account.Platform, account.Type)
+	newAPIRegistered := false
+	if probeAccount && newAPIIdentityUnchanged {
+		value, _, err := decodeAccountExtraJSON(currentNewAPIGroup)
+		if err != nil {
+			return nil, err
+		}
+		if group, ok := value.(string); ok {
+			newAPIRegistered = true
+			extra[service.UpstreamBillingNewAPIGroupExtraKey] = group
+		}
+	}
+	oldProbeEnabled := false
 	probeEnabled := false
 	probeEnabledPresent := false
 	if probeAccount {
@@ -941,6 +962,7 @@ func lockAndMergeAccountProbeExtra(
 			return nil, err
 		} else if value, isBool := enabled.(bool); ok && isBool {
 			probeEnabled = value
+			oldProbeEnabled = value
 			probeEnabledPresent = true
 		}
 		if settings.ProbeEnabled != nil {
@@ -963,6 +985,13 @@ func lockAndMergeAccountProbeExtra(
 				return nil, err
 			}
 			enabled, present := value.(bool)
+			if newAPIRegistered {
+				if flag.requested != nil && *flag.requested {
+					return nil, service.ErrNewAPISyncUnsupported
+				}
+				extra[flag.key] = false
+				continue
+			}
 			if flag.requested != nil {
 				enabled, present = *flag.requested, true
 			}
@@ -980,6 +1009,9 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 
+	if probeEnabled && (!identityUnchanged || (!oldProbeEnabled && settings.ProbeEnabled != nil && !service.HasRecognizedUpstreamBillingProbeSnapshot(extra))) {
+		extra[service.UpstreamBillingProbeExtraKey] = service.NewPendingUpstreamBillingProbe(time.Now())
+	}
 	if service.IsOllamaCloudUsageAccount(account) && ollamaGroupIdentityUnchanged {
 		for key, raw := range map[string][]byte{
 			service.OllamaCloudUsageSessionExtraKey:     currentOllamaSession,
@@ -1074,7 +1106,7 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 		UPDATE accounts
 		SET
 			credentials = $1::jsonb,
-			extra = CASE
+			extra = ((CASE
 				-- 正确性依赖（非防御）：OpenCode 分支必须先于 Ollama 分支求值。两分支
 				-- 的 WHEN 并不互斥：Ollama 分支的守卫是宽谓词——NOT(ollamaMatch(old)
 				-- AND ollamaMatch(new)) 在旧行不匹配 ollama.com 基址时恒真，且两侧
@@ -1136,8 +1168,11 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 					AND credentials IS DISTINCT FROM $1::jsonb
 				THEN COALESCE(extra, '{}'::jsonb) - 'upstream_billing_probe'
 				ELSE extra
-			END,
-			updated_at = NOW()
+			END) || CASE WHEN type = 'apikey' AND credentials IS DISTINCT FROM $1::jsonb AND `+billingProbeEnabledSQL+`
+            THEN `+pendingBillingProbeSQL+` ELSE '{}'::jsonb END)
+            - CASE WHEN type = 'apikey' AND (credentials -> 'api_key' IS DISTINCT FROM $1::jsonb -> 'api_key' OR credentials -> 'base_url' IS DISTINCT FROM $1::jsonb -> 'base_url')
+            THEN ARRAY['upstream_newapi_group']::text[] ELSE ARRAY[]::text[] END,
+            updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 	`, string(payload), id)
 	if err != nil {
@@ -1475,7 +1510,14 @@ func upstreamBillingRateSortExpression(extra string) string {
 		" THEN " + peakMultiplierValue + " ELSE 1 END ELSE NULL END"
 	legacySnapshot := "jsonb_typeof(" + resolvedJSON + ") IS NULL AND jsonb_typeof(" + peakEnabledJSON + ") IS NULL"
 
-	return "CASE WHEN " + status + " IN ('ok', 'failed') AND (jsonb_typeof(" + resolvedJSON + ") = 'number' OR jsonb_typeof(" + effectiveJSON + ") = 'number') THEN CASE WHEN jsonb_typeof(" +
+	group := extra + " ->> 'upstream_newapi_group'"
+	ratio := extra + " #>> '{upstream_billing_probe,data,group_rate_multiplier}'"
+	ratioJSON := extra + " #> '{upstream_billing_probe,data,group_rate_multiplier}'"
+	fresh := extra + " #>> '{upstream_billing_probe,fresh_until}'"
+	parsed := "jsonb_path_query_first_tz(jsonb_build_object('value', replace(regexp_replace(regexp_replace(" + fresh + ", '(\\.[0-9]{6})[0-9]+(Z|[+-][0-9]{2}:[0-9]{2})$', '\\1\\2'), 'Z$', '+00:00'), 'T', ' ')), '$.value.datetime()', '{}'::jsonb,true) #>> '{}'"
+	validTime := "(CASE WHEN " + fresh + " ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' THEN (" + parsed + ")::timestamptz END)"
+	groupRate := "(CASE WHEN jsonb_typeof(" + ratioJSON + ") = 'number' THEN (" + ratio + ")::numeric END)"
+	return "CASE WHEN jsonb_typeof(" + extra + " -> 'upstream_newapi_group') = 'string' THEN CASE WHEN " + group + " <> '' AND " + status + " = 'ok' AND " + billingScope + " = 'newapi_public_group' AND " + extra + " #>> '{upstream_billing_probe,data,group_name}' = " + group + " AND " + validTime + " > CURRENT_TIMESTAMP AND " + groupRate + " >= 0 THEN " + groupRate + " END WHEN " + status + " IN ('ok', 'failed') AND (jsonb_typeof(" + resolvedJSON + ") = 'number' OR jsonb_typeof(" + effectiveJSON + ") = 'number') THEN CASE WHEN jsonb_typeof(" +
 		resolvedJSON + ") = 'number' AND jsonb_typeof(" + peakEnabledJSON + ") = 'boolean' THEN CASE WHEN " + billingScope + " = 'token' THEN " + dynamicRate + " ELSE NULL END WHEN " + legacySnapshot +
 		" AND jsonb_typeof(" + effectiveJSON + ") = 'number' THEN (" + effective + ")::numeric END END"
 }
@@ -3214,9 +3256,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		}
 	}
 	extraExpression := "COALESCE(extra, '{}'::jsonb) || $1::jsonb"
-	if clearProbeSnapshot {
-		extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe'"
-	}
+	extraExpression = applyBillingProbeEligibilitySQL(extraExpression, updates)
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
 	}
@@ -3272,7 +3312,7 @@ func (r *accountRepository) UpdateUpstreamBillingProbeSnapshot(
 	if account == nil || snapshot == nil {
 		return service.ErrAccountNilInput
 	}
-	if snapshot.Status != service.UpstreamBillingProbeStatusOK {
+	if snapshot.Status != service.UpstreamBillingProbeStatusOK || service.HasUpstreamNewAPIGroup(account) {
 		rateMultiplier = nil
 		group = service.BillingGroupInfo{}
 	}
@@ -3339,6 +3379,10 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	if err != nil {
 		return err
 	}
+	expectedNewAPIGroupJSON, err := json.Marshal(account.Extra[service.UpstreamBillingNewAPIGroupExtraKey])
+	if err != nil {
+		return err
+	}
 	client := clientFromContext(ctx, r.client)
 	proxyMatches, err := lockAndMatchProbeProxyIdentity(ctx, client, account)
 	if err != nil {
@@ -3375,8 +3419,9 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 			AND COALESCE(extra -> 'upstream_billing_probe', 'null'::jsonb) = $7::jsonb
 			AND COALESCE(extra -> 'upstream_billing_probe_enabled', 'null'::jsonb) = $8::jsonb
 			AND COALESCE(extra -> 'upstream_billing_rate_sync_enabled', 'null'::jsonb) = $9::jsonb
+ AND COALESCE(extra -> 'upstream_newapi_group', 'null'::jsonb) = $13::jsonb
 			AND deleted_at IS NULL
-	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), proxyID, string(expectedSnapshotJSON), string(expectedEnabledJSON), string(expectedRateSyncEnabledJSON), rateMultiplier, group.Name, group.Description)
+	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), proxyID, string(expectedSnapshotJSON), string(expectedEnabledJSON), string(expectedRateSyncEnabledJSON), rateMultiplier, group.Name, group.Description, string(expectedNewAPIGroupJSON))
 	if err != nil {
 		return err
 	}
@@ -3449,6 +3494,29 @@ func isSchedulerNeutralExtraKey(key string) bool {
 	return false
 }
 
+// The operation time is eligibility for the next round; it is not a probe result.
+const pendingBillingProbeSQL = `jsonb_build_object('upstream_billing_probe', jsonb_build_object('status','pending','next_probe_at',to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))`
+const billingProbeEnabledSQL = `extra @> '{"upstream_billing_probe_enabled": true}'::jsonb`
+
+func resetBillingProbeSQL(expr string, enabled string) string {
+	return "((" + expr + ") - 'upstream_billing_probe') || CASE WHEN " + enabled + " THEN " + pendingBillingProbeSQL + " ELSE '{}'::jsonb END"
+}
+func applyBillingProbeEligibilitySQL(expr string, updates map[string]any) string {
+	if upstreamBillingProbeExplicitlyDisabled(updates) {
+		return "(" + expr + ") - 'upstream_billing_probe'"
+	}
+	if upstreamBillingProbeSnapshotClearRequested(updates) {
+		enabled := billingProbeEnabledSQL
+		if value, _ := updates[service.UpstreamBillingProbeEnabledExtraKey].(bool); value {
+			enabled = "TRUE"
+		}
+		return resetBillingProbeSQL(expr, "type = 'apikey' AND ("+enabled+")")
+	}
+	if enabled, _ := updates[service.UpstreamBillingProbeEnabledExtraKey].(bool); enabled {
+		return "(" + expr + ") || CASE WHEN type = 'apikey' AND (" + billingProbeEnabledSQL + ") IS NOT TRUE AND (extra #>> '{upstream_billing_probe,status}' IN ('ok','failed','unsupported','pending')) IS NOT TRUE THEN " + pendingBillingProbeSQL + " ELSE '{}'::jsonb END"
+	}
+	return expr
+}
 func upstreamBillingProbeExplicitlyDisabled(extra map[string]any) bool {
 	enabled, ok := extra[service.UpstreamBillingProbeEnabledExtraKey].(bool)
 	return ok && !enabled
@@ -3622,9 +3690,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			extraExpression += " || $" + itoa(idx) + "::jsonb"
 			args = append(args, payload)
 			idx++
-			if upstreamBillingProbeExplicitlyDisabled(updates.Extra) || upstreamBillingProbeSnapshotClearRequested(updates.Extra) {
-				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe'"
-			}
+			extraExpression = applyBillingProbeEligibilitySQL(extraExpression, updates.Extra)
 			if ollamaCloudUsageSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'ollama_cloud_usage_snapshot'"
 			}
@@ -3691,6 +3757,23 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		if len(caseBranches) > 0 {
 			extraExpression = "CASE" + strings.Join(caseBranches, "") + " ELSE " + extraExpression + " END"
+		}
+		newAPIIdentityChanges := []string{}
+		for _, key := range []string{"api_key", "base_url"} {
+			if _, provided := updates.Credentials[key]; provided {
+				newAPIIdentityChanges = append(newAPIIdentityChanges, "credentials -> '"+key+"' IS DISTINCT FROM "+credentialPlaceholder+"::jsonb -> '"+key+"'")
+			}
+		}
+		if len(newAPIIdentityChanges) > 0 {
+			changedGroupExpression := "(" + extraExpression + ") - 'upstream_newapi_group'"
+			if !upstreamBillingProbeExplicitlyDisabled(updates.Extra) && !upstreamBillingProbeSnapshotClearRequested(updates.Extra) {
+				enabled := billingProbeEnabledSQL
+				if value, _ := updates.Extra[service.UpstreamBillingProbeEnabledExtraKey].(bool); value {
+					enabled = "TRUE"
+				}
+				changedGroupExpression = resetBillingProbeSQL(changedGroupExpression, enabled)
+			}
+			extraExpression = "CASE WHEN type = 'apikey' AND jsonb_typeof(extra -> 'upstream_newapi_group') = 'string' AND (" + strings.Join(newAPIIdentityChanges, " OR ") + ") THEN " + changedGroupExpression + " ELSE " + extraExpression + " END"
 		}
 		if updates.EnsureCodexFingerprintSeed {
 			extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
@@ -4272,6 +4355,12 @@ func (r *accountRepository) FindByExtraField(ctx context.Context, key string, va
 // fail-open ordering pins the cycle to the lowest account IDs, starving the
 // rest of the pool.
 func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Context, now time.Time, limit int) ([]service.Account, error) {
+	return r.listDueUpstreamBillingProbeAccounts(ctx, now, limit, false)
+}
+func (r *accountRepository) ListDueUpstreamBillingProbeAccountsAtSlot(ctx context.Context, cutoff time.Time, limit int) ([]service.Account, error) {
+	return r.listDueUpstreamBillingProbeAccounts(ctx, cutoff, limit, true)
+}
+func (r *accountRepository) listDueUpstreamBillingProbeAccounts(ctx context.Context, now time.Time, limit int, fixed bool) ([]service.Account, error) {
 	if limit <= 0 {
 		return []service.Account{}, nil
 	}
@@ -4279,6 +4368,10 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 		return nil, errors.New("account repository SQL executor not configured")
 	}
 
+	cutoffFilter := ""
+	if fixed {
+		cutoffFilter = " AND created_at <= $1"
+	}
 	rows, err := r.sql.QueryContext(ctx, `
 		WITH candidates AS (
 			SELECT
@@ -4290,6 +4383,7 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 				AND status = 'active'
 				AND type = 'apikey'
 				AND extra @> '{"upstream_billing_probe_enabled": true}'::jsonb
+ AND (extra ->> 'upstream_newapi_group') IS DISTINCT FROM '' `+cutoffFilter+`
 		), parsed AS MATERIALIZED (
 			SELECT
 				id,
@@ -4321,14 +4415,14 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 		)
 		SELECT id
 		FROM normalized
-		WHERE probe_status NOT IN ('ok', 'unsupported', 'failed')
+		WHERE probe_status NOT IN ('ok', 'unsupported', 'failed', 'pending')
 			OR probe_status IS NULL
 			OR next_probe_at IS NULL
 			OR NOT valid_next_probe_at
 			OR CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz <= $1 ELSE FALSE END
 		ORDER BY
 			CASE
-				WHEN probe_status NOT IN ('ok', 'unsupported', 'failed')
+				WHEN probe_status NOT IN ('ok', 'unsupported', 'failed', 'pending')
 					OR probe_status IS NULL
 					OR next_probe_at IS NULL
 					OR NOT valid_next_probe_at
@@ -4572,7 +4666,7 @@ func (r *accountRepository) RevertProxyFallback(ctx context.Context, accountID i
 	res, err := r.sql.ExecContext(ctx, `
 		UPDATE accounts SET
 			extra=CASE WHEN type='apikey' AND proxy_id IS DISTINCT FROM proxy_fallback_origin_id
-				THEN extra - 'upstream_billing_probe' ELSE extra END,
+				THEN `+resetBillingProbeSQL("COALESCE(extra, '{}'::jsonb)", billingProbeEnabledSQL)+` ELSE extra END,
 			proxy_id=proxy_fallback_origin_id, proxy_fallback_origin_id=NULL, updated_at=NOW()
 		WHERE id=$1 AND proxy_fallback_origin_id IS NOT NULL AND deleted_at IS NULL`, accountID)
 	if err != nil {
