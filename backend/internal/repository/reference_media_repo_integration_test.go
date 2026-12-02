@@ -234,31 +234,45 @@ FROM generate_series(1,2501) n`, tag)
 
 func TestReferenceMediaRealAPIKeyChainDefaultsDisabled(t *testing.T) {
 	ctx := context.Background()
-	fixture := newVideoRelayTask(t, 10, 0)
 	client := testEntClient(t)
 	tag := uuid.NewString()
+	// Upload authorization has no upstream account or generation task. Use
+	// only the user, group and Key fixtures it needs, so later scheduler
+	// membership tests cannot observe an unrelated schedulable account.
+	fixtureUser := mustCreateUser(t, client, &service.User{Email: "reference-owner-" + tag + "@example.invalid", Balance: 10})
+	fixtureGroup := mustCreateGroup(t, client, &service.Group{Name: "reference-video-" + tag, Platform: service.PlatformOpenAI})
+	fixtureKey := mustCreateApiKey(t, client, &service.APIKey{UserID: fixtureUser.ID, GroupID: &fixtureGroup.ID, Key: "synthetic-" + uuid.NewString(), Name: "fixture"})
+
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM reference_media_batches WHERE client_batch_id LIKE $1`, tag+"%")
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM settings WHERE key='reference_media_config'`)
 	})
 	pricing := json.RawMessage(`[{"platform":"openai","billing_mode":"video","models":["fixture-video"],"per_request_price":0.1}]`)
-	require.NoError(t, client.Group.UpdateOneID(fixture.GroupID).SetAllowImageGeneration(true).SetModelPricing(pricing).Exec(ctx))
+	require.NoError(t, client.Group.UpdateOneID(fixtureGroup.ID).SetAllowImageGeneration(true).SetModelPricing(pricing).Exec(ctx))
 	userRepo := NewUserRepository(client, integrationDB)
 	groupRepo := NewGroupRepository(client, integrationDB)
 	keyRepo := NewAPIKeyRepository(client, integrationDB)
-	key, err := keyRepo.GetByID(ctx, fixture.APIKeyID)
+	key, err := keyRepo.GetByID(ctx, fixtureKey.ID)
 	require.NoError(t, err)
 	noVideoGroup := mustCreateGroup(t, client, &service.Group{Name: "no-video-" + tag, Platform: service.PlatformOpenAI})
 	makeKey := func(user, group int64, state string) *service.APIKey {
 		return mustCreateApiKey(t, client, &service.APIKey{UserID: user, GroupID: &group, Status: state, Key: "synthetic-" + uuid.NewString(), Name: "fixture"})
 	}
-	noVideo := makeKey(fixture.UserID, noVideoGroup.ID, service.StatusActive)
-	disabled := makeKey(fixture.UserID, fixture.GroupID, service.StatusAPIKeyDisabled)
-	restricted := makeKey(fixture.UserID, fixture.GroupID, service.StatusActive)
+	noVideo := makeKey(fixtureUser.ID, noVideoGroup.ID, service.StatusActive)
+	disabled := makeKey(fixtureUser.ID, fixtureGroup.ID, service.StatusAPIKeyDisabled)
+	restricted := makeKey(fixtureUser.ID, fixtureGroup.ID, service.StatusActive)
 	require.NoError(t, client.APIKey.UpdateOneID(restricted.ID).SetIPWhitelist([]string{"203.0.113.8"}).Exec(ctx))
-	otherKey := makeKey(fixture.UserID, fixture.GroupID, service.StatusActive)
+	otherKey := makeKey(fixtureUser.ID, fixtureGroup.ID, service.StatusActive)
 	otherUser := mustCreateUser(t, client, &service.User{Email: "reference-other-" + tag + "@example.invalid", Balance: 10})
-	foreign := makeKey(otherUser.ID, fixture.GroupID, service.StatusActive)
+	foreign := makeKey(otherUser.ID, fixtureGroup.ID, service.StatusActive)
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(ctx, `DELETE FROM api_keys WHERE user_id IN ($1,$2)`, fixtureUser.ID, otherUser.ID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(ctx, `DELETE FROM users WHERE id IN ($1,$2)`, fixtureUser.ID, otherUser.ID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(ctx, `DELETE FROM groups WHERE id IN ($1,$2)`, fixtureGroup.ID, noVideoGroup.ID)
+		require.NoError(t, err)
+	})
 	cfg := &config.Config{RunMode: config.RunModeStandard, Gateway: config.GatewayConfig{MaxBodySize: 1024 * 1024, TextMaxBodySize: 1024 * 1024}}
 	keys := service.NewAPIKeyService(keyRepo, userRepo, groupRepo, nil, nil, nil, cfg)
 	repo := NewReferenceMediaRepository(integrationDB)
@@ -314,7 +328,7 @@ func TestReferenceMediaRealAPIKeyChainDefaultsDisabled(t *testing.T) {
 	require.NotEmpty(t, result.BatchID)
 	require.NotNil(t, result.Files[0].Put)
 	require.Empty(t, result.Files[0].GetURL)
-	b, _, _, err := repo.ReadBatch(ctx, service.ReferenceMediaOwner{UserID: fixture.UserID, KeyID: key.ID}, result.BatchID)
+	b, _, _, err := repo.ReadBatch(ctx, service.ReferenceMediaOwner{UserID: fixtureUser.ID, KeyID: key.ID}, result.BatchID)
 	require.NoError(t, err)
 	item := b.Items[0]
 	store.objects[item.ObjectKey] = service.ReferenceMediaObject{Size: item.SizeBytes, ContentType: item.ContentType}
@@ -330,7 +344,7 @@ func TestReferenceMediaRealAPIKeyChainDefaultsDisabled(t *testing.T) {
 	require.Contains(t, w.Body.String(), "get_url")
 	require.Equal(t, 1, store.heads)
 	var balance, frozen float64
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, fixture.UserID).Scan(&balance, &frozen))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, fixtureUser.ID).Scan(&balance, &frozen))
 	require.Equal(t, float64(10), balance)
 	require.Zero(t, frozen)
 	for _, query := range []string{`SELECT count(*) FROM usage_logs WHERE api_key_id=$1`, `SELECT count(*) FROM video_relay_tasks WHERE api_key_id=$1`} {
