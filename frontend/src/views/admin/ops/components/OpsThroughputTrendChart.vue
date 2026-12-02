@@ -224,7 +224,7 @@ function downloadChart() {
     </div>
 
     <!-- Drilldown chips (baseline interaction: click to set global filter) -->
-    <div v-if="(props.topGroups?.length ?? 0) > 0" class="mb-3 flex flex-wrap gap-2">
+    <div v-if="(props.topGroups?.length ?? 0) > 0" class="custom-scrollbar mb-3 flex max-h-16 shrink-0 flex-wrap content-start gap-2 overflow-y-auto">
       <button
         v-for="g in props.topGroups"
         :key="g.group_id"
@@ -237,7 +237,7 @@ function downloadChart() {
       </button>
     </div>
 
-    <div v-else-if="(props.byPlatform?.length ?? 0) > 0" class="mb-3 flex flex-wrap gap-2">
+    <div v-else-if="(props.byPlatform?.length ?? 0) > 0" class="custom-scrollbar mb-3 flex max-h-16 shrink-0 flex-wrap content-start gap-2 overflow-y-auto">
       <button
         v-for="p in props.byPlatform"
         :key="p.platform"

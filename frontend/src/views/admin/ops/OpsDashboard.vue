@@ -41,33 +41,12 @@
         @exit-fullscreen="exitFullscreen"
       />
 
-      <!-- Row: Concurrency + Throughput -->
-      <div v-if="opsEnabled && !(loading && !hasLoadedOnce)" class="grid grid-cols-1 gap-6 lg:grid-cols-4">
-        <div class="lg:col-span-1 min-h-[360px]">
-          <OpsConcurrencyCard :platform-filter="platform" :group-id-filter="groupId" :refresh-token="dashboardRefreshToken" />
-        </div>
-        <div class="lg:col-span-1 h-[360px]">
-          <OpsSwitchRateTrendChart
-            :points="switchTrend?.points ?? []"
-            :loading="loadingSwitchTrend"
-            :time-range="switchTrendTimeRange"
-            :fullscreen="isFullscreen"
-          />
-        </div>
-        <div class="lg:col-span-2 h-[360px]">
-          <OpsThroughputTrendChart
-            :points="throughputTrend?.points ?? []"
-            :by-platform="throughputTrend?.by_platform ?? []"
-            :top-groups="throughputTrend?.top_groups ?? []"
-            :loading="loadingTrend"
-            :time-range="timeRange"
-            :fullscreen="isFullscreen"
-            @select-platform="handleThroughputSelectPlatform"
-            @select-group="handleThroughputSelectGroup"
-            @open-details="handleOpenRequestDetails"
-          />
-        </div>
-      </div>
+      <OpsConcurrencyCard
+        v-if="opsEnabled && !(loading && !hasLoadedOnce)"
+        :platform-filter="platform"
+        :group-id-filter="groupId"
+        :refresh-token="dashboardRefreshToken"
+      />
 
       <AccountPerformancePanel admin-layout-key="ops-account-performance" v-if="!isFullscreen && opsEnabled && hasLoadedOnce" :range="performanceRange" :current-range="latestPerformanceRange" :refresh-token="performanceRefreshToken" />
 
@@ -115,6 +94,30 @@
         :platform-filter="platform"
         :refresh-token="dashboardRefreshToken"
       />
+
+      <div v-if="opsEnabled && !(loading && !hasLoadedOnce)" class="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <div class="h-72 min-w-0 lg:h-64">
+          <OpsSwitchRateTrendChart
+            :points="switchTrend?.points ?? []"
+            :loading="loadingSwitchTrend"
+            :time-range="switchTrendTimeRange"
+            :fullscreen="isFullscreen"
+          />
+        </div>
+        <div class="h-72 min-w-0 lg:col-span-2 lg:h-64">
+          <OpsThroughputTrendChart
+            :points="throughputTrend?.points ?? []"
+            :by-platform="throughputTrend?.by_platform ?? []"
+            :top-groups="throughputTrend?.top_groups ?? []"
+            :loading="loadingTrend"
+            :time-range="timeRange"
+            :fullscreen="isFullscreen"
+            @select-platform="handleThroughputSelectPlatform"
+            @select-group="handleThroughputSelectGroup"
+            @open-details="handleOpenRequestDetails"
+          />
+        </div>
+      </div>
 
       <!-- Settings Dialog (hidden in fullscreen mode) -->
       <template v-if="!isFullscreen">
