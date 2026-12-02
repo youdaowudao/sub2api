@@ -11,19 +11,30 @@
         </span>
       </template>
       <div class="space-y-1">
-        <template v-if="hasEffectiveRate && data">
-          <p>{{ t('admin.accounts.upstreamBilling.groupRate', { value: data.group_rate_multiplier }) }}</p>
-          <p v-if="data.user_rate_multiplier != null">
-            {{ t('admin.accounts.upstreamBilling.userRate', { value: data.user_rate_multiplier }) }}
+        <template v-if="registeredNewAPI">
+          <p>{{ t('admin.accounts.upstreamBilling.newAPITitle') }}</p>
+          <p v-if="group">{{ t('admin.accounts.upstreamBilling.newAPIGroup', { value: group }) }}</p>
+          <p v-if="hasEffectiveRate">{{ t('admin.accounts.upstreamBilling.groupRate', { value: newAPIValue }) }}</p>
+          <p v-else>{{ statusLabel }}</p>
+          <p v-if="!hasEffectiveRate && newAPIValue != null">{{ t('admin.accounts.upstreamBilling.lastDetectedRate', { value: newAPIValue }) }}</p>
+          <p v-if="newAPIValue != null">{{ t('admin.accounts.upstreamBilling.lastDetectedAt', { value: formatDate(snapshot?.received_at) }) }}</p>
+          <p v-if="snapshot?.last_attempt_at && snapshot.status !== 'pending' && snapshot.status !== 'ok'">{{ t('admin.accounts.upstreamBilling.lastAttemptAt', { value: formatDate(snapshot.last_attempt_at) }) }}</p>
+          <p v-if="snapshot?.last_error === 'newapi_group_unavailable'">{{ t('admin.accounts.upstreamBilling.newAPIGroupUnavailable') }}</p>
+          <p>{{ t('admin.accounts.upstreamBilling.newAPIScopeHint') }}</p>
+        </template>
+        <template v-else-if="hasEffectiveRate && tokenData">
+          <p>{{ t('admin.accounts.upstreamBilling.groupRate', { value: tokenData.group_rate_multiplier }) }}</p>
+          <p v-if="tokenData.user_rate_multiplier != null">
+            {{ t('admin.accounts.upstreamBilling.userRate', { value: tokenData.user_rate_multiplier }) }}
           </p>
           <p>
             {{
-              data.peak_rate_enabled
+              tokenData.peak_rate_enabled
                 ? t('admin.accounts.upstreamBilling.peakRate', {
-                    start: data.peak_start,
-                    end: data.peak_end,
-                    value: data.peak_rate_multiplier,
-                    timezone: data.timezone
+                    start: tokenData.peak_start,
+                    end: tokenData.peak_end,
+                    value: tokenData.peak_rate_multiplier,
+                    timezone: tokenData.timezone
                   })
                 : t('admin.accounts.upstreamBilling.noPeakRate')
             }}
@@ -65,6 +76,7 @@
         </p>
       </div>
     </HelpTooltip>
+    <span v-if="registeredNewAPI && hasEffectiveRate" class="whitespace-nowrap text-[10px] text-gray-500">{{ t('admin.accounts.upstreamBilling.newAPIBadge') }}</span>
     <span v-if="hasEffectiveRate && statusLabel" :class="statusClass" class="whitespace-nowrap text-[10px] font-medium">
       {{ statusLabel }}
     </span>
@@ -110,8 +122,17 @@ const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000
 const eligible = computed(() => props.account.type === 'apikey')
 const snapshot = computed<UpstreamBillingProbeSnapshot | undefined>(() => props.account.extra?.upstream_billing_probe)
 const data = computed(() => snapshot.value?.data)
+const group = computed(() => props.account.extra?.upstream_newapi_group)
+const registeredNewAPI = computed(() => typeof group.value === 'string')
+const tokenData = computed(() => data.value?.billing_scope === 'token' ? data.value : undefined)
+const newAPIValue = computed(() => {
+  const value = data.value
+  if (!group.value || value?.billing_scope !== 'newapi_public_group' || value.group_name !== group.value) return null
+  return typeof value.group_rate_multiplier === 'number' && Number.isFinite(value.group_rate_multiplier) && value.group_rate_multiplier >= 0 ? value.group_rate_multiplier : null
+})
 const probeEnabled = computed(() => props.account.extra?.upstream_billing_probe_enabled === true)
 const nextProbeAt = computed(() => {
+  if (snapshot.value?.status === 'pending') return ''
   const value = snapshot.value?.next_probe_at
   return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : ''
 })
@@ -175,7 +196,7 @@ const currentEffectiveRate = computed(() => {
   return Number.isFinite(value) ? value : null
 })
 const lastDetectedRate = computed(() => {
-  const value = data.value?.effective_rate_multiplier
+  const value = tokenData.value?.effective_rate_multiplier
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
     ? Number(value.toPrecision(12))
     : null
@@ -190,11 +211,18 @@ const elapsedSinceLastSuccess = computed(() => {
   return t('admin.accounts.upstreamBilling.daysAgo', { count: Math.floor(elapsedHours / 24) })
 })
 const effectiveRate = computed(() => {
+  if (registeredNewAPI.value) {
+    return snapshot.value?.status === 'ok' && validTimestamps.value && typeof snapshot.value.fresh_until === 'string' && props.now < freshUntil.value && newAPIValue.value != null
+      ? `${formatMultiplier(newAPIValue.value)}x` : '-'
+  }
   if (!validTimestamps.value || stale.value || !['ok', 'failed'].includes(snapshot.value?.status ?? '')) return '-'
   const value = currentEffectiveRate.value
   return value == null ? '-' : `${formatMultiplier(value)}x`
 })
 const statusLabel = computed(() => {
+  if (registeredNewAPI.value && group.value === '') return t('admin.accounts.upstreamBilling.newAPIUnconfirmed')
+  if (snapshot.value?.status === 'pending') return t('admin.accounts.upstreamBilling.pending')
+  if (registeredNewAPI.value && snapshot.value?.status === 'ok' && effectiveRate.value === '-') return newAPIValue.value == null ? t('admin.accounts.upstreamBilling.notProbed') : t('admin.accounts.upstreamBilling.stale')
   if (!snapshot.value) return t('admin.accounts.upstreamBilling.notProbed')
   if (snapshot.value.status === 'unsupported') return t('admin.accounts.upstreamBilling.unsupported')
   if (stale.value) return t('admin.accounts.upstreamBilling.stale')

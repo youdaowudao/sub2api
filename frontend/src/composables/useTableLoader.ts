@@ -12,6 +12,7 @@ interface PaginationState {
 
 interface TableLoaderOptions<T, P> {
   fetchFn: (page: number, pageSize: number, params: P, options?: FetchOptions) => Promise<BasePaginationResponse<T>>
+  mergeItems?: (next: T[], current: T[]) => T[]
   initialParams?: P
   pageSize?: number
   debounceMs?: number
@@ -56,7 +57,7 @@ export function useTableLoader<T, P extends Record<string, any>>(options: TableL
         { signal: currentController.signal }
       )
 
-      items.value = response.items || []
+      items.value = options.mergeItems ? options.mergeItems(response.items || [], items.value as T[]) : (response.items || [])
       pagination.total = response.total || 0
       pagination.pages = response.pages || 0
     } catch (error) {

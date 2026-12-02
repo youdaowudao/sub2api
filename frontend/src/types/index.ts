@@ -1122,7 +1122,7 @@ export interface TempUnschedulableStatus {
   state?: TempUnschedulableState
 }
 
-export interface UpstreamBillingData {
+export interface Sub2APIUpstreamBillingData {
   object: 'sub2api.key_billing'
   schema_version: 1
   billing_scope: 'token'
@@ -1139,14 +1139,24 @@ export interface UpstreamBillingData {
   observed_at: string
 }
 
-export type UpstreamBillingProbeStatus = 'ok' | 'unsupported' | 'failed'
+export interface NewAPIUpstreamBillingData {
+  object: 'newapi.public_group_billing'
+  schema_version: 1
+  billing_scope: 'newapi_public_group'
+  group_name: string
+  group_rate_multiplier: number
+  observed_at: string
+}
+
+export type UpstreamBillingData = Sub2APIUpstreamBillingData | NewAPIUpstreamBillingData
+export type UpstreamBillingProbeStatus = 'ok' | 'unsupported' | 'failed' | 'pending'
 
 export interface UpstreamBillingProbeSnapshot {
   status: UpstreamBillingProbeStatus
   data?: UpstreamBillingData
   received_at?: string
   fresh_until?: string
-  last_attempt_at: string
+  last_attempt_at?: string
   next_probe_at: string
   failure_count?: number
   http_status?: number
@@ -1156,18 +1166,23 @@ export interface UpstreamBillingProbeSnapshot {
   synced_rate_multiplier?: number
 }
 
+export type UpstreamBillingScheduleMode = 'twice_daily' | 'interval'
+
 export interface UpstreamBillingProbeSettings {
+  schedule_mode?: UpstreamBillingScheduleMode
   enabled: boolean
   interval_minutes: number
 }
 
 export interface UpstreamBillingProbeResult {
+  upstream_newapi_group?: string | null
   account_id: number
   snapshot?: UpstreamBillingProbeSnapshot
   error?: string
 }
 
 export interface UpstreamBillingRateSnapshotItem {
+  upstream_newapi_group?: string | null
   account_id: number
   snapshot?: UpstreamBillingProbeSnapshot | null
 }
@@ -1328,6 +1343,7 @@ export interface Account {
     upstream_billing_probe_enabled?: boolean
     upstream_billing_group_sync_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
+    upstream_newapi_group?: string
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
     codex_reset_credit_snapshot?: {
       available_count?: number

@@ -204,3 +204,24 @@ func TestListDueUpstreamBillingProbeAccountsIncludesAllAPIKeyPlatforms(t *testin
 	require.Equal(t, anthropicDue, accounts[1].ID)
 	require.Equal(t, grokDue, accounts[2].ID)
 }
+
+func TestListDueUpstreamBillingProbeAccountsAtSlotFiltersBeforeLimit(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	cutoff := time.Date(2026, 12, 2, 6, 0, 0, 0, time.UTC)
+	add := func(name string, created time.Time, group string, next time.Time) int64 {
+		var id int64
+		extra := fmt.Sprintf(`{"upstream_billing_probe_enabled":true,"upstream_newapi_group":%q,"upstream_billing_probe":{"status":"pending","next_probe_at":%q}}`, group, next.Format(time.RFC3339Nano))
+		require.NoError(t, scanSingleRow(ctx, tx, `INSERT INTO accounts (name,platform,type,status,extra,created_at) VALUES ($1,'openai','apikey','active',$2::jsonb,$3) RETURNING id`, []any{name, extra, created}, &id))
+		return id
+	}
+	add("created after slot", cutoff.Add(time.Second), "fixed", cutoff.Add(-time.Hour))
+	add("unconfirmed", cutoff.Add(-time.Hour), "", cutoff.Add(-time.Hour))
+	add("pending after slot", cutoff.Add(-time.Hour), "fixed", cutoff.Add(time.Second))
+	expected := add("due", cutoff.Add(-time.Hour), "fixed", cutoff)
+	rows, err := repo.ListDueUpstreamBillingProbeAccountsAtSlot(ctx, cutoff, 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, expected, rows[0].ID)
+}

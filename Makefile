@@ -84,6 +84,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/credentialsBuilder.platformCatalog.spec.ts \
 	src/components/account/__tests__/CNProviderQuotaCell.spec.ts \
 	src/components/account/__tests__/CreateAccountModal.spec.ts \
+	src/components/account/__tests__/UpstreamBillingRateCell.spec.ts \
+	src/utils/__tests__/upstreamBillingProjection.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
 	src/components/account/__tests__/AccountQuickModelTest.spec.ts \
 	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \

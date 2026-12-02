@@ -138,3 +138,25 @@ func (s *AccountRepoSuite) TestListWithFilters_SortByCurrentUpstreamBillingRateD
 		}
 	}
 }
+
+func (s *AccountRepoSuite) TestListWithFilters_SortNewAPIPublicGroupOnlyWhenFreshAndMatching() {
+	now := time.Now().UTC()
+	add := func(name, status, group, observedGroup, fresh string, rate any) {
+		mustCreateAccount(s.T(), s.client, &service.Account{Name: name, Type: service.AccountTypeAPIKey, Extra: map[string]any{
+			service.UpstreamBillingNewAPIGroupExtraKey: group,
+			service.UpstreamBillingProbeExtraKey:       map[string]any{"status": status, "fresh_until": fresh, "data": map[string]any{"billing_scope": "newapi_public_group", "group_name": observedGroup, "group_rate_multiplier": rate}},
+		}})
+	}
+	fresh := now.Add(time.Hour).Format(time.RFC3339Nano)
+	add("valid-zero", "ok", "fixed", "fixed", fresh, 0)
+	add("valid-high", "ok", "fixed", "fixed", fresh, 1)
+	add("wrong-group", "ok", "renamed", "fixed", fresh, 0.01)
+	add("failed", "failed", "fixed", "fixed", fresh, 0.02)
+	add("stale", "ok", "fixed", "fixed", now.Add(-time.Hour).Format(time.RFC3339Nano), 0.03)
+	add("bad-time", "ok", "fixed", "fixed", "2026-02-31T00:00:00Z", 0.04)
+	rows, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10, SortBy: "upstream_billing_rate", SortOrder: "asc"}, "", "", "", "", 0, "")
+	s.Require().NoError(err)
+	s.Require().Len(rows, 6)
+	s.Equal("valid-zero", rows[0].Name)
+	s.Equal("valid-high", rows[1].Name)
+}

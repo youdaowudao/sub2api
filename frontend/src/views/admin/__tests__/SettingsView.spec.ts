@@ -233,7 +233,10 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.openaiExperimentalScheduler.previousResponseWeight": "previous_response 粘性",
     "admin.settings.openaiExperimentalScheduler.sessionStickyWeight": "session_hash 粘性",
     "admin.settings.upstreamBillingProbe.title": "上游倍率自动探测",
-    "admin.settings.upstreamBillingProbe.description": "定期获取 OpenAI API Key 所连接上游 Sub2API 站点声明的计费倍率。",
+    "admin.settings.upstreamBillingProbe.description": "定期获取上游 Sub2API 声明的计费倍率和已登记 New API 固定分组的公开倍率。New API 仅供查看；Sub2API 只有另行开启同步时才更新账号倍率。",
+    "admin.settings.upstreamBillingProbe.schedule": "探测时间",
+    "admin.settings.upstreamBillingProbe.twiceDaily": "每天 06:00、18:00（按主站时区）",
+    "admin.settings.upstreamBillingProbe.customInterval": "自定义间隔",
     "admin.settings.upstreamBillingProbe.enabled": "启用全局自动探测",
     "admin.settings.upstreamBillingProbe.enabledHint": "开启后，仅对账号自身已启用自动检测的账号执行定时探测。",
     "admin.settings.upstreamBillingProbe.intervalMinutes": "探测周期（分钟）",
@@ -1743,9 +1746,32 @@ describe("admin SettingsView payment visible method controls", () => {
 
     expect(updateUpstreamBillingProbeSettings).toHaveBeenCalledWith({
       enabled: true,
+      schedule_mode: "interval",
       interval_minutes: 60,
     });
     expect(showSuccess).toHaveBeenCalledWith("上游倍率自动探测设置已保存");
+  });
+
+  it("switches from a cleared custom interval to fixed morning/evening rounds", async () => {
+    getUpstreamBillingProbeSettings.mockResolvedValueOnce({ enabled: true, interval_minutes: 45, schedule_mode: "interval" });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const card = wrapper.get('[data-testid="upstream-billing-probe-settings"]');
+    await card.get('[data-testid="upstream-billing-probe-interval"]').setValue("");
+    await card.get("#upstream-billing-schedule").setValue("twice_daily");
+    expect(card.text()).toContain("06:00");
+    expect(card.find('[data-testid="upstream-billing-probe-interval"]').exists()).toBe(false);
+    updateUpstreamBillingProbeSettings.mockRejectedValueOnce(new Error("fixture failure"));
+    await card.get('[data-testid="upstream-billing-probe-save"]').trigger("click");
+    await flushPromises();
+    expect(showError).toHaveBeenCalled();
+    expect((card.get("#upstream-billing-schedule").element as HTMLSelectElement).value).toBe("twice_daily");
+    await card.get('[data-testid="upstream-billing-probe-save"]').trigger("click");
+    await flushPromises();
+    expect(updateUpstreamBillingProbeSettings).toHaveBeenLastCalledWith({ enabled: true, schedule_mode: "twice_daily", interval_minutes: 720 });
+    await card.get("#upstream-billing-schedule").setValue("interval");
+    expect(card.get('[data-testid="upstream-billing-probe-interval"]').isVisible()).toBe(true);
   });
 
   it("loads and saves configurable Grok cross-client model mapping", async () => {

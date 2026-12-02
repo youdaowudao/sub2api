@@ -468,8 +468,7 @@ func TestUpdateCredentialsPlainCNAPIKeyAccountCleanupIsSemanticallyEquivalent(t 
 
 	loaded, err := repo.GetByID(ctx, account.ID)
 	require.NoError(t, err)
-	require.NotContains(t, loaded.Extra, service.UpstreamBillingProbeExtraKey,
-		"probe 快照仍必须被清理")
+	requirePendingBillingProbe(t, loaded.Extra)
 	require.Equal(t, true, loaded.Extra[service.UpstreamBillingProbeEnabledExtraKey],
 		"探测开关键不受清理影响")
 	require.Equal(t, "keep-me", loaded.Extra["custom_note"], "其它 extra 键不得误伤")
@@ -620,8 +619,7 @@ func TestUpdateCredentialsUnchangedCredentialsPreserveManagedExtra(t *testing.T)
 	}))
 	probeLoaded, err = repo.GetByID(ctx, probeAccount.ID)
 	require.NoError(t, err)
-	require.NotContains(t, probeLoaded.Extra, service.UpstreamBillingProbeExtraKey,
-		"changed credentials must keep clearing the probe snapshot")
+	requirePendingBillingProbe(t, probeLoaded.Extra)
 }
 
 // TestListDueOllamaCloudUsageAccountsSQLDueRulesMatchService proves the SQL

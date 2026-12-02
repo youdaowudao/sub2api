@@ -148,9 +148,9 @@ const ModelWhitelistSelectorStub = defineComponent({
   >models</button>`,
 })
 
-function mountModal(groups: any[] = []) {
+function mountModal(groups: any[] = [], scheduleMode: 'interval' | 'twice_daily' | null = 'interval') {
   return mount(CreateAccountModal, {
-    props: { show: true, proxies: [], groups },
+    props: { show: true, proxies: [], groups, upstreamBillingScheduleMode: scheduleMode ?? undefined },
     global: {
       stubs: {
         BaseDialog: BaseDialogStub,
@@ -178,9 +178,10 @@ async function selectButtonByText(wrapper: ReturnType<typeof mountModal>, text: 
 async function submitApiKeyAccount(
   platform: 'openai' | 'anthropic',
   enableLongContextBilling = false,
-  disableUpstreamBillingProbe = false
+  disableUpstreamBillingProbe = false,
+  mode: 'interval' | 'twice_daily' | null = 'interval'
 ) {
-  const wrapper = mountModal()
+  const wrapper = mountModal([], mode)
   await selectButtonByText(wrapper, platform === 'openai' ? 'OpenAI' : 'admin.accounts.claudeConsole')
   if (platform === 'openai') {
     await selectButtonByText(wrapper, 'API Key')
@@ -751,6 +752,13 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await submitApiKeyAccount('openai')
 
     expect(createAccountMock.mock.calls[0]?.[0]?.upstream_billing_probe_enabled).toBe(true)
+  })
+
+  it.each(['twice_daily', null] as const)('does not probe immediately for fixed or unknown schedule %s', async (mode) => {
+    const wrapper = await submitApiKeyAccount('openai', false, false, mode)
+    expect(createAccountMock.mock.calls[0]?.[0]?.upstream_billing_probe_enabled).toBe(true)
+    expect(probeUpstreamBillingMock).not.toHaveBeenCalled()
+    expect(wrapper.emitted('created')).toHaveLength(1)
   })
 
   it('waits for the initial upstream billing probe before refreshing the account list', async () => {
