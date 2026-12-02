@@ -2544,8 +2544,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	reqLog.Info("openai.websocket_ingress_started")
 	clientIP := ip.GetClientIP(c)
 	userAgent := strings.TrimSpace(c.GetHeader("User-Agent"))
-	clientReadLimit := service.ResolveOpenAIWSClientReadLimitBytes(h.cfg)
-	clientLifecycleCtx, releaseWSMemory, memoryErr := pkghttputil.BeginWSRequestBodyMemory(c.Request.Context(), clientReadLimit)
+	ingressConfig := h.gatewayService.WSIngressAdmissionConfig(h.cfg)
+	if !ingressConfig.Enabled {
+		h.errorResponse(c, http.StatusUpgradeRequired, "temporarily_unavailable", "WebSocket ingress is paused; use HTTP Responses instead or reconnect later")
+		return
+	}
+	clientReadLimit := ingressConfig.ClientReadLimitBytes
+	ingressCtx := service.WithWSIngressConfig(c.Request.Context(), ingressConfig)
+	clientLifecycleCtx, releaseWSMemory, memoryErr := pkghttputil.BeginWSRequestBodyMemory(ingressCtx, clientReadLimit)
 	if memoryErr != nil {
 		h.errorResponse(c, http.StatusUpgradeRequired, "temporarily_unavailable", "WebSocket request memory is temporarily unavailable; use HTTP Responses instead")
 		return
@@ -2554,10 +2560,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	defer service.ReleaseOpenAIWSHTTPBridgeToolMemory(c)
 	c.Request = c.Request.WithContext(clientLifecycleCtx)
 	ctx := clientLifecycleCtx
-	maxIngressConnections := 0
-	if h.cfg != nil {
-		maxIngressConnections = h.cfg.Gateway.OpenAIWS.MaxIngressConnectionsPerAPIKey
-	}
+	maxIngressConnections := ingressConfig.MaxIngressConnectionsPerAPIKey
 	ingressLease, ingressLeaseAcquired, ingressLeaseErr := h.concurrencyHelper.AcquireOpenAIWSIngressLease(ctx, apiKey.ID, maxIngressConnections)
 	if ingressLeaseErr != nil {
 		reqLog.Error("openai.websocket_ingress_lease_acquire_failed", zap.Error(ingressLeaseErr))
@@ -2592,12 +2595,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		)
 		return
 	}
+	firstReadDone, ingressClosed := h.gatewayService.TrackWSIngressConnection()
+	defer ingressClosed()
 	defer func() {
 		_ = wsConn.CloseNow()
 	}()
 	wsConn.SetReadLimit(clientReadLimit)
 
-	firstMessageTimeout := service.ResolveOpenAIWSClientFirstMessageTimeout(h.cfg)
+	firstMessageTimeout := time.Duration(ingressConfig.FirstMessageTimeoutSeconds) * time.Second
 	msgType, firstMessage, firstMessageOwner, err := service.ReadOpenAIWSClientMessageWithBodyMemory(
 		ctx, clientLifecycleCtx, clientReadLimit,
 		wsConn,
@@ -2605,6 +2610,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		coderws.StatusPolicyViolation,
 		"missing first response.create message",
 	)
+	firstReadDone()
 	defer firstMessageOwner.Drop()
 	if err != nil {
 		if errors.Is(context.Cause(ctx), service.ErrOpenAIWSIngressLeaseLost) {

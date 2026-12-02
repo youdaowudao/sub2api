@@ -1016,7 +1016,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	var acceptedTurnStartedAt atomic.Pointer[time.Time]
 	clientFrameConn := &openAIWSClientFrameConn{
 		conn:       clientConn,
-		controlCtx: ctx, memoryCtx: ctx, readLimit: ResolveOpenAIWSClientReadLimitBytes(s.cfg),
+		controlCtx: ctx, memoryCtx: ctx, readLimit: WSIngressReadLimit(ctx, s.cfg),
 		interTurnIdleTimeout: s.openAIWSIngressInterTurnIdleTimeout(),
 		interTurnStarted:     make(chan struct{}, 1),
 		restoreResponseModel: func(payload []byte) []byte {

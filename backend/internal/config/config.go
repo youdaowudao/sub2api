@@ -1077,6 +1077,11 @@ type GatewayConfig struct {
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
 	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
 	RequestBodyMemoryBudgetBytes int64 `mapstructure:"request_body_memory_budget_bytes"`
+	// Startup-only memory sizing facts used for safe panel overrides.
+	RequestBodyMemoryDetectedLimitBytes uint64 `mapstructure:"-"`
+	RequestBodyMemoryAutoBudgetBytes    int64  `mapstructure:"-"`
+	RequestBodyMemoryBudgetAuto         bool   `mapstructure:"-"`
+
 	// RequestBodyReadTimeoutSeconds bounds each socket read during upload; 0 disables it.
 	RequestBodyReadTimeoutSeconds int `mapstructure:"request_body_read_timeout_seconds"`
 	// DownstreamWriteTimeoutSeconds bounds each HTTP write/flush, not the lifetime of a stream.
@@ -1346,8 +1351,8 @@ func (c *UserMessageQueueConfig) GetEffectiveMode() string {
 	return ""
 }
 
-// DefaultOpenAIWSClientFirstMessageTimeoutSeconds preserves the legacy ingress deadline.
-const DefaultOpenAIWSClientFirstMessageTimeoutSeconds = 30
+// DefaultOpenAIWSClientFirstMessageTimeoutSeconds allows larger first-message uploads.
+const DefaultOpenAIWSClientFirstMessageTimeoutSeconds = 120
 
 // GatewayOpenAIWSConfig OpenAI Responses WebSocket 配置。
 // 注意：默认全局开启；如需回滚可使用 force_http 或关闭 enabled。
@@ -1964,9 +1969,12 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	cfg.Server.TrustedProxiesConfigured = trustedProxiesConfigured
 	// Mirror viper's own precedence: an empty environment variable is ignored by
 	// viper, so it must not pin the static default either (e.g. Compose ${VAR:-}).
-	if !viper.InConfig("gateway.request_body_memory_budget_bytes") && os.Getenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES") == "" {
-		memoryLimit := detectMemoryLimitBytes()
-		cfg.Gateway.RequestBodyMemoryBudgetBytes = autoRequestBodyMemoryBudget(memoryLimit)
+	memoryLimit := detectMemoryLimitBytes()
+	cfg.Gateway.RequestBodyMemoryDetectedLimitBytes = memoryLimit
+	cfg.Gateway.RequestBodyMemoryAutoBudgetBytes = autoRequestBodyMemoryBudget(memoryLimit)
+	cfg.Gateway.RequestBodyMemoryBudgetAuto = !viper.InConfig("gateway.request_body_memory_budget_bytes") && os.Getenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES") == ""
+	if cfg.Gateway.RequestBodyMemoryBudgetAuto {
+		cfg.Gateway.RequestBodyMemoryBudgetBytes = cfg.Gateway.RequestBodyMemoryAutoBudgetBytes
 		slog.Info("gateway.request_body_memory_budget_bytes auto-sized from memory limit",
 			"budget_bytes", cfg.Gateway.RequestBodyMemoryBudgetBytes,
 			"memory_limit_bytes", memoryLimit)

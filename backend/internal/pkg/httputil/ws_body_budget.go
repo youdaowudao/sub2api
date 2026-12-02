@@ -36,6 +36,13 @@ func wsReadChunkPlan(limit int64) (int, int64, error) {
 	return int(count), 2*limit + count*headSize + 1, nil
 }
 
+// WSBodyReadCapacity returns the worst-case buffered capacity of reading one
+// complete message, for validating a configured limit against a shared budget.
+func WSBodyReadCapacity(limit int64) (int64, error) {
+	_, capacity, err := wsReadChunkPlan(limit)
+	return capacity, err
+}
+
 type wsReadCreditKey struct{}
 type wsReadCredit struct {
 	mu          sync.Mutex
@@ -51,7 +58,7 @@ func (c *wsReadCredit) take() *bodyMemoryReservation {
 }
 
 // BeginWSRequestBodyMemory uses the original shared budget, a WS category
-// inside it, and first-message reading credit. It must run before accepting
+// inside it, and bounded first-message reading credit. It must run before accepting
 // a socket. No capacity is allocated for the unsent first message.
 func BeginWSRequestBodyMemory(ctx context.Context, limit int64) (context.Context, func(), error) {
 	parent, _ := ctx.Value(bodyMemoryReservationKey{}).(*bodyMemoryReservation)
@@ -70,6 +77,7 @@ func BeginWSRequestBodyMemory(ctx context.Context, limit int64) (context.Context
 	}
 	r := &bodyMemoryReservation{budget: parent.budget, ws: true}
 	root := context.WithValue(ctx, bodyMemoryReservationKey{}, r)
+	n = min(n, int64(requestBodyReadMaxInitCap))
 	creditReservation := &bodyMemoryReservation{budget: r.budget, ws: true}
 	creditCtx := context.WithValue(root, bodyMemoryReservationKey{}, creditReservation)
 	if err := ReserveRequestBodyMemory(creditCtx, n); err != nil {
@@ -169,11 +177,13 @@ func ReadWSBody(ctx context.Context, reader io.Reader, limit int64) (data []byte
 	}
 	r := &bodyMemoryReservation{budget: parent.budget, ws: true}
 	credit, _ := ctx.Value(wsReadCreditKey{}).(*wsReadCredit)
-	first := false
+	var prepaid int64
 	if credit != nil {
 		if taken := credit.take(); taken != nil {
 			r = taken
-			first = true
+			r.mu.Lock()
+			prepaid = r.bytes
+			r.mu.Unlock()
 		}
 	}
 	readCtx := context.WithValue(ctx, bodyMemoryReservationKey{}, r)
@@ -183,10 +193,9 @@ func ReadWSBody(ctx context.Context, reader io.Reader, limit int64) (data []byte
 		}
 	}()
 	reserve := func(n int64) error {
-		if first {
-			return nil
-		}
-		return ReserveRequestBodyMemory(readCtx, n)
+		covered := min(prepaid, n)
+		prepaid -= covered
+		return ReserveRequestBodyMemory(readCtx, n-covered)
 	}
 	if err = reserve(int64(count) * int64(unsafe.Sizeof([]byte(nil)))); err != nil {
 		return nil, nil, err

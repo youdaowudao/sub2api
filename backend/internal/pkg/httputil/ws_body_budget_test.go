@@ -5,6 +5,7 @@ package httputil
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -70,4 +71,62 @@ func TestWSBodyReadConfiguredLimit(t *testing.T) {
 	require.ErrorIs(t, err, ErrWSBodySizeLimit)
 	require.Nil(t, owner)
 	require.Zero(t, budget.used)
+}
+
+// A client that has not sent a first message must not reserve two entire
+// maximum-sized frames. The old full-credit admission rejected connection 12
+// despite having no actual client bodies buffered.
+func TestWSIdleHandshakeDoesNotReserveWholeMessage(t *testing.T) {
+	const limit = int64(64 << 20)
+	const total = int64(3 << 30)
+	budget := NewBodyMemoryBudget(total)
+	var cleanup []func()
+	defer func() {
+		for i := len(cleanup) - 1; i >= 0; i-- {
+			cleanup[i]()
+		}
+	}()
+	for i := 0; i < 12; i++ {
+		ctx, done := WithRequestBodyMemoryBudget(context.Background(), budget)
+		cleanup = append(cleanup, done)
+		_, release, err := BeginWSRequestBodyMemory(ctx, limit)
+		require.NoError(t, err, "idle connection %d", i+1)
+		cleanup = append(cleanup, release)
+	}
+	require.Equal(t, int64(12<<20), budget.used)
+	require.Equal(t, budget.used, budget.wsUsed)
+	for i := len(cleanup) - 1; i >= 0; i-- {
+		cleanup[i]()
+	}
+	cleanup = nil
+	require.Zero(t, budget.used)
+	require.Zero(t, budget.wsUsed)
+}
+
+func TestWSFirstReadExtendsAndRefundsPartialCredit(t *testing.T) {
+	const limit = int64(2 << 20)
+	for _, total := range []int64{8 << 20, 2 << 20} {
+		t.Run(fmt.Sprint(total), func(t *testing.T) {
+			budget := NewBodyMemoryBudget(total)
+			httpCtx, httpDone := WithRequestBodyMemoryBudget(context.Background(), budget)
+			defer httpDone()
+			ctx, done, err := BeginWSRequestBodyMemory(httpCtx, limit)
+			require.NoError(t, err)
+			defer done()
+			require.Equal(t, int64(1<<20), budget.wsUsed)
+			input := bytes.Repeat([]byte("x"), 1200000)
+			body, owner, err := ReadWSBody(ctx, bytes.NewReader(input), limit)
+			if total == 2<<20 {
+				require.ErrorIs(t, err, ErrRequestBodyMemoryBudget)
+				require.Nil(t, owner)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, input, body)
+				require.Equal(t, int64(cap(body)), budget.wsUsed)
+				owner.Drop()
+			}
+			require.Zero(t, budget.used)
+			require.Zero(t, budget.wsUsed)
+		})
+	}
 }

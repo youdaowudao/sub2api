@@ -639,7 +639,7 @@ per-turn user and account concurrency slots, which are released between turns.
 gateway:
   openai_ws:
     # Total time to receive and decompress the first client message.
-    client_first_message_timeout_seconds: 30
+    client_first_message_timeout_seconds: 120
     # Close a client socket idle between completed turns; 0 disables this safeguard.
     ingress_inter_turn_idle_timeout_seconds: 300
     # Distributed API-key limit for live client ingress sessions; 0 disables it.

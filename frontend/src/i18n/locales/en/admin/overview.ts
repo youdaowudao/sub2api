@@ -1,6 +1,26 @@
 export default {
     // Dashboard
     dashboard: {
+      wsRuntime: {
+        title: "WebSocket ingress · this instance",
+        trigger: "View WebSocket ingress status",
+        loading: "Reading…",
+        forbidden: "Permission denied",
+        unavailable: "Runtime status unavailable",
+        failed: "Could not read status; close and reopen to retry",
+        newConnections: "New connections",
+        enabled: "Accepting",
+        paused: "Paused",
+        totalBudget: "Body budget",
+        wsBudget: "WS body budget",
+        budgetDisabled: "Body budgeting disabled by deployment",
+        budgetDraining: "Waiting for reserved memory to be released",
+        connections: "Open connections",
+        waiting: "Awaiting first message",
+        denied: "Budget denials (since startup)",
+        degraded: "Settings degraded; applied values shown",
+        sampledAt: "Updated {time}",
+      },
       title: 'Admin Dashboard',
       description: 'System overview and real-time statistics',
       apiKeys: 'API Keys',

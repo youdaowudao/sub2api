@@ -199,8 +199,12 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 		SettingKeyOpsMonitoringEnabled,
 		SettingKeyOpsAdvancedSettings,
 		SettingKeyOpsRuntimeLogConfig,
+		SettingKeyWSIngressSettings,
 	})
 	if err != nil {
+		if s.openAIGatewayService != nil && s.openAIGatewayService.cfg != nil {
+			s.openAIGatewayService.markWSIngressConfigFailure()
+		}
 		return err
 	}
 
@@ -228,6 +232,23 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 			}
 		}
 		s.systemLogSink.SetPersistAccessLogs(persistAccessLogs)
+	}
+	if gateway := s.openAIGatewayService; gateway != nil && gateway.cfg != nil {
+		overrides := WSIngressOverrides{BudgetMode: "inherit"}
+		if raw, ok := values[SettingKeyWSIngressSettings]; ok {
+			decoded, decodeErr := DecodeWSIngressOverrides([]byte(raw), false)
+			if decodeErr != nil {
+				gateway.markWSIngressConfigFailure()
+				return ErrWSIngressSettingsInvalid
+			}
+			overrides = decoded
+		}
+		view, resolveErr := resolveWSIngressConfig(gateway.cfg, overrides)
+		if resolveErr != nil {
+			gateway.markWSIngressConfigFailure()
+			return ErrWSIngressSettingsInvalid
+		}
+		gateway.publishWSIngressConfig(view)
 	}
 	return nil
 }
