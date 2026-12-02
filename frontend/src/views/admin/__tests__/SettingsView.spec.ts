@@ -12,6 +12,7 @@ enableAutoUnmount(afterEach);
 
 const {
   getSettings,
+  updateWSIngressSettings,
   updateSettings,
   getWebSearchEmulationConfig,
   updateWebSearchEmulationConfig,
@@ -41,6 +42,7 @@ const {
   showSuccess,
 } = vi.hoisted(() => ({
   getSettings: vi.fn(),
+  updateWSIngressSettings: vi.fn(),
   updateSettings: vi.fn(),
   getWebSearchEmulationConfig: vi.fn(),
   updateWebSearchEmulationConfig: vi.fn(),
@@ -90,6 +92,7 @@ const localeRef = vi.hoisted(() => ({ value: "zh-CN" }));
 vi.mock("@/api", () => ({
   adminAPI: {
     settings: {
+      updateWSIngressSettings,
       getSettings,
       updateSettings,
       getWebSearchEmulationConfig,
@@ -664,6 +667,7 @@ describe("admin SettingsView email domain quota copy", () => {
 describe("admin SettingsView payment visible method controls", () => {
   beforeEach(() => {
     getSettings.mockReset();
+    updateWSIngressSettings.mockReset();
     updateSettings.mockReset();
     getWebSearchEmulationConfig.mockReset();
     updateWebSearchEmulationConfig.mockReset();
@@ -753,6 +757,116 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     fetchPublicSettings.mockResolvedValue(undefined);
     adminSettingsFetch.mockResolvedValue(undefined);
+  });
+
+  it("loads WS configuration from the existing settings request and saves only the dedicated card", async () => {
+    const overrides = {
+      enabled: null, budget_mode: "inherit", budget_bytes: null,
+      first_message_timeout_seconds: null, client_read_limit_bytes: null,
+      max_ingress_connections_per_api_key: null,
+    };
+    const deployed = {
+      enabled: true, budget_mode: "auto", budget_bytes: 3 * 1024 ** 3,
+      first_message_timeout_seconds: 120, client_read_limit_bytes: 64 * 1024 ** 2,
+      max_ingress_connections_per_api_key: 64,
+    };
+    const config = {
+      overrides, deployment: deployed, effective: deployed,
+      automatic_budget_bytes: deployed.budget_bytes, manual_budget_max_bytes: 4 * 1024 ** 3,
+      config_state: "ready",
+    };
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ws_ingress_config: config });
+    updateWSIngressSettings.mockImplementation(async (request) => ({
+      ...config, overrides: request,
+      effective: { ...deployed, first_message_timeout_seconds: request.first_message_timeout_seconds },
+    }));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const card = wrapper.get('[data-testid="ws-ingress-settings"]');
+    const save = card.get('[data-testid="ws-settings-save"]');
+    expect((save.element as HTMLButtonElement).disabled).toBe(true);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(updateWSIngressSettings).not.toHaveBeenCalled();
+    await card.get('#ws-first-timeout').setValue('60');
+    expect((save.element as HTMLButtonElement).disabled).toBe(false);
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    card.get('#ws-first-timeout').element.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(updateSettings).not.toHaveBeenCalled();
+    await save.trigger('click');
+    await flushPromises();
+    expect(updateWSIngressSettings).toHaveBeenCalledWith({ ...overrides, first_message_timeout_seconds: 60 });
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect((save.element as HTMLButtonElement).disabled).toBe(true);
+    // Browsers expose malformed partial numeric input as value="" + badInput.
+    // It must not silently clear the existing 60-second override.
+    const timeoutInput = card.get('#ws-first-timeout');
+    await timeoutInput.setValue('');
+    Object.defineProperty(timeoutInput.element, 'validity', { configurable: true, value: { valid: false, badInput: true } });
+    await save.trigger('click');
+    expect(updateWSIngressSettings).toHaveBeenCalledTimes(1);
+    Reflect.deleteProperty(timeoutInput.element, 'validity');
+    await timeoutInput.setValue('60');
+    await card.get('#ws-budget-mode').setValue('manual');
+    await card.get('#ws-budget-mib').setValue('4097');
+    await save.trigger('click');
+    expect(updateWSIngressSettings).toHaveBeenCalledTimes(1);
+    await card.get('#ws-budget-mib').setValue('3072');
+    await save.trigger('click');
+    await flushPromises();
+    expect(updateWSIngressSettings).toHaveBeenLastCalledWith(expect.objectContaining({ budget_mode: 'manual', budget_bytes: 3 * 1024 ** 3 }));
+    await card.get('#ws-budget-mode').setValue('auto');
+    await save.trigger('click');
+    await flushPromises();
+    expect(updateWSIngressSettings).toHaveBeenLastCalledWith(expect.objectContaining({ budget_mode: 'auto', budget_bytes: null }));
+    await card.get('#ws-budget-mode').setValue('inherit');
+    await save.trigger('click');
+    await flushPromises();
+    expect(updateWSIngressSettings).toHaveBeenLastCalledWith(expect.objectContaining({ budget_mode: 'inherit', budget_bytes: null }));
+    expect(updateSettings).not.toHaveBeenCalled();
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalled();
+    expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty('ws_ingress_config');
+    wrapper.unmount();
+  });
+
+  it("allows a deliberate same-value repair of degraded WS configuration and preserves effective values on failure", async () => {
+    const overrides = {
+      enabled: null, budget_mode: "inherit", budget_bytes: null,
+      first_message_timeout_seconds: null, client_read_limit_bytes: null,
+      max_ingress_connections_per_api_key: null,
+    };
+    const deployed = {
+      enabled: true, budget_mode: "auto", budget_bytes: 3 * 1024 ** 3,
+      first_message_timeout_seconds: 120, client_read_limit_bytes: 64 * 1024 ** 2,
+      max_ingress_connections_per_api_key: 64,
+    };
+    const config = {
+      overrides, deployment: deployed, effective: { ...deployed, enabled: false },
+      automatic_budget_bytes: deployed.budget_bytes, manual_budget_max_bytes: 4 * 1024 ** 3,
+      config_state: "degraded",
+    };
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ws_ingress_config: config });
+    updateWSIngressSettings.mockRejectedValueOnce({ message: "fixture failure" });
+    updateWSIngressSettings.mockResolvedValueOnce({ ...config, effective: deployed, config_state: "ready" });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const card = wrapper.get('[data-testid="ws-ingress-settings"]');
+    const save = card.get('[data-testid="ws-settings-save"]');
+    expect((save.element as HTMLButtonElement).disabled).toBe(false);
+    await save.trigger('click');
+    await flushPromises();
+    expect(updateWSIngressSettings).toHaveBeenCalledWith(overrides);
+    expect(card.text()).toContain("admin.settings.wsIngress.degraded");
+    await save.trigger('click');
+    await flushPromises();
+    expect(updateWSIngressSettings).toHaveBeenCalledTimes(2);
+    expect((save.element as HTMLButtonElement).disabled).toBe(true);
+    wrapper.unmount();
   });
 
   it("places the guide configuration directly after saved custom-menu settings", async () => {

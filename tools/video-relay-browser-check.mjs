@@ -86,6 +86,19 @@ const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cos
   storage:({0:'Stored',1:'Cleanup pending',3:'Expired: cleanup failed or needs attention',6:'Storage failed'})[index]??'Not managed',
   reason:({1:'Cleanup failed',3:'Storage target changed',6:'Upload failed'})[index]??null,versioned:row.storage_versioned}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
+let wsConfigReads=0,wsConfigSaves=0,wsGeneralSaves=0,wsConfigFailure=false
+const wsDeployment={enabled:true,budget_mode:'auto',budget_bytes:3221225472,first_message_timeout_seconds:120,client_read_limit_bytes:67108864,max_ingress_connections_per_api_key:64}
+let wsConfig={overrides:{enabled:null,budget_mode:'inherit',budget_bytes:null,first_message_timeout_seconds:null,client_read_limit_bytes:null,max_ingress_connections_per_api_key:null},deployment:wsDeployment,effective:{...wsDeployment},automatic_budget_bytes:3221225472,manual_budget_max_bytes:4294967296,config_state:'ready'}
+let wsRuntimeReads=0
+let wsRuntimeUnavailable=false
+const wsDashboardStats={
+  total_users:0,today_new_users:0,active_users:0,hourly_active_users:0,stats_updated_at:time,stats_stale:false,
+  total_api_keys:0,active_api_keys:0,total_accounts:0,normal_accounts:0,error_accounts:0,ratelimit_accounts:0,overload_accounts:0,
+  total_requests:0,total_input_tokens:0,total_output_tokens:0,total_cache_creation_tokens:0,total_cache_read_tokens:0,
+  total_tokens:0,total_cost:0,total_actual_cost:0,total_account_cost:0,today_requests:0,today_input_tokens:0,
+  today_output_tokens:0,today_cache_creation_tokens:0,today_cache_read_tokens:0,today_tokens:0,today_cost:0,today_actual_cost:0,
+  today_account_cost:0,average_duration_ms:0,uptime:0,rpm:0,tpm:0,connection_usage:{ws_users:12,http_users:45,window_end:time}
+}
 const runningReads=[]
 let runningFixtureEnabled=false
 const runningRows=[
@@ -253,9 +266,31 @@ const server = createServer(async(req,res)=>{
           data={outcome:'confirmed',risk:false,upstream_charge_check:zeroEvidence}
         }else throw new Error('unexpected charge request '+id)
       }
+      else if(path==='/api/v1/admin/dashboard/snapshot-v2')data={stats:wsDashboardStats,trend:[],models:[],groups:[],generated_at:time}
+      else if(path==='/api/v1/admin/dashboard/users-ranking')data={ranking:[],total_users:0,total_requests:0,total_tokens:0,total_actual_cost:0}
+      else if(path==='/api/v1/admin/dashboard/ws-ingress-runtime'){
+        wsRuntimeReads++
+        if(wsRuntimeUnavailable){res.statusCode=503;res.setHeader('content-type','application/json');res.end(JSON.stringify({code:503,message:'Runtime unavailable'}));return}
+        data={sampled_at:time,enabled:true,config_state:'ready',budget_total_bytes:3221225472,budget_used_bytes:12582912,
+          ws_budget_limit_bytes:1610612736,ws_budget_used_bytes:12582912,open_connections:12,waiting_first_message:12,ws_budget_denied_total:0}
+      }
       else if(path.includes('/proxies'))data=[]
       else if(path.endsWith('/today-stats'))data={requests:0,input_tokens:0,output_tokens:0,actual_cost:0,total_cost:0,standard_cost:0}
       else if(path.endsWith('/live-capability'))data={supported:false}
+      else if(path==='/api/v1/admin/settings/ws-ingress'&&req.method==='PUT'){
+        wsConfigSaves++
+        let raw='';for await(const chunk of req)raw+=chunk
+        const overrides=JSON.parse(raw)
+        if(wsConfigFailure){res.statusCode=500;res.setHeader('content-type','application/json');res.end(JSON.stringify({code:500,message:'fixture save failure'}));return}
+        const effective={...wsDeployment,...Object.fromEntries(Object.entries(overrides).filter(([k,v])=>v!==null&&k!=='budget_mode'))}
+        if(overrides.budget_mode==='manual')effective.budget_mode='manual'
+        wsConfig={...wsConfig,overrides,effective}
+        data=wsConfig
+      }
+      else if(path==='/api/v1/admin/settings'){
+        if(req.method==='PUT')wsGeneralSaves++;else wsConfigReads++
+        data={...settings,ws_ingress_config:wsConfig}
+      }
       else if(path.endsWith('/settings'))data=settings
       else if(path.includes('/plugins')||path.includes('/announcements'))data=[]
       res.setHeader('content-type','application/json')
@@ -446,6 +481,42 @@ try {
   runningFixtureEnabled=false
   console.log('PASS administrator current requests browser: group and account scope, actual model/user, running link, desktop/narrow viewport, pause, direct platform scope and historical tab')
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  // Real pointer events and the actual built dashboard, with no production traffic.
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await navigate('/admin/dashboard','[data-testid="ws-runtime-trigger"]')
+  await sleep(300)
+  assert(wsRuntimeReads===0,'dashboard first screen requested WS runtime')
+  const runtimeTrigger='[data-testid="ws-runtime-trigger"]'
+  const runtimePanel='[data-testid="ws-runtime-panel"]'
+  async function hoverWSRuntime(){
+    const point=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(runtimeTrigger)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point})
+  }
+  await hoverWSRuntime()
+  await until(()=>rowText(runtimePanel,'Awaiting first message'),'WS runtime details not shown')
+  assert(wsRuntimeReads===1,'WS runtime must read exactly once on hover')
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await until(()=>evaluate(`!document.querySelector(${JSON.stringify(runtimePanel)})`),'WS hover panel did not close')
+  await hoverWSRuntime()
+  await until(()=>rowText(runtimePanel,'Awaiting first message'),'cached WS runtime not shown')
+  assert(wsRuntimeReads===1,'quick reopen must reuse successful WS runtime')
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await until(()=>evaluate(`!document.querySelector(${JSON.stringify(runtimePanel)})`),'WS hover panel did not close again')
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:850,deviceScaleFactor:1,mobile:false})
+  await click(runtimeTrigger)
+  await until(()=>rowText(runtimePanel,'Awaiting first message'),'narrow keyboard/click WS panel missing')
+  await until(()=>evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(runtimePanel)}).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1})()`),'WS panel outside narrow viewport')
+  assert(wsRuntimeReads===1,'narrow reopen must reuse WS runtime')
+  wsRuntimeUnavailable=true
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await navigate('/admin/dashboard',runtimeTrigger)
+  assert(wsRuntimeReads===1,'new dashboard mount requested WS runtime')
+  await click(runtimeTrigger)
+  await until(()=>rowText(runtimePanel,'Runtime status unavailable'),'WS runtime 503 unavailable not shown')
+  assert(wsRuntimeReads===2,'unavailable WS runtime should not poll')
+  wsRuntimeUnavailable=false
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  console.log('PASS dashboard WS runtime browser: no initial request, hover, cached reopen, narrow click and unavailable state')
   const initialPageQuoteReads=quoteReads
   const initialDetailQuoteReads=detailQuoteReads
   await navigate('/admin/accounts','[data-testid="account-edit"]')
@@ -807,6 +878,33 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   await evaluate('localStorage.setItem("admin_guide_1_admin_v4_interactive","true")')
   await navigate('/admin/settings','#settings-tab-backup')
+  const wsCard='[data-testid="ws-ingress-settings"]'
+  await click('#settings-tab-gateway')
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(wsCard)}+' #ws-first-timeout')?.placeholder==='120'`),'WS settings not rendered with default')
+  const beforeWSSettingsRead=wsConfigReads
+  await setInput('#ws-first-timeout','60')
+  await evaluate('document.querySelector("#ws-first-timeout").focus()')
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+  await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+  await sleep(150)
+  assert(wsConfigSaves===0&&wsGeneralSaves===0,'Enter leaked to global settings submission')
+  await click('[data-testid="ws-settings-save"]')
+  await until(()=>wsConfigSaves===1,'WS settings dedicated PUT missing')
+  await until(()=>rowText(wsCard,'60'),'WS settings updated value missing')
+  assert(wsConfigReads===beforeWSSettingsRead&&wsGeneralSaves===0,'WS settings save added global read or write')
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:850,deviceScaleFactor:1,mobile:false})
+  await evaluate('document.documentElement.classList.add("dark");document.querySelector("#ws-first-timeout").scrollIntoView({block:"center"})')
+  await sleep(150)
+  assert(await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(wsCard)}),r=e.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1})()`),'WS settings overflow in narrow dark viewport')
+  wsConfigFailure=true
+  await setInput('#ws-first-timeout','45')
+  await click('[data-testid="ws-settings-save"]')
+  await until(()=>rowText(wsCard,'fixture save failure'),'WS settings failure feedback missing')
+  assert(wsConfig.effective.first_message_timeout_seconds===60&&wsConfigSaves===2&&wsGeneralSaves===0,'WS settings failure corrupted applied value')
+  wsConfigFailure=false
+  await evaluate('document.documentElement.classList.remove("dark")')
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  console.log('PASS WS settings browser: default, independently saved values, Enter isolation, narrow dark and failure')
   const storageCard='[data-testid="media-storage-settings"]'
   const storageTest=name=>storageCard+' [data-testid="'+name+'"]'
   await click('#settings-tab-backup')

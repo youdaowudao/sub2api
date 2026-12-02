@@ -1,6 +1,26 @@
 export default {
     // Dashboard
     dashboard: {
+      wsRuntime: {
+        title: "WebSocket 接入状态 · 本实例",
+        trigger: "查看 WebSocket 接入状态",
+        loading: "正在读取…",
+        forbidden: "无权限",
+        unavailable: "未取得运行状态",
+        failed: "读取失败，请关闭后重新打开",
+        newConnections: "新连接",
+        enabled: "接入中",
+        paused: "已暂停",
+        totalBudget: "正文总额度",
+        wsBudget: "WS 正文额度",
+        budgetDisabled: "部署配置未启用预算",
+        budgetDraining: "等待已占用额度释放",
+        connections: "当前已连接",
+        waiting: "等待首消息",
+        denied: "额度申请被拒（启动以来）",
+        degraded: "配置异常，显示当前生效值",
+        sampledAt: "更新于 {time}",
+      },
       title: '管理控制台',
       description: '系统概览与统计数据',
       apiKeys: 'API 密钥',

@@ -30,3 +30,22 @@ func TestAdminFullAccessRouteBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestWSIngressSettingsAndRuntimeAreFullAdminOnly(t *testing.T) {
+	full := Policy{FullAccess: true}
+	var restricted Policy
+	if err := json.Unmarshal([]byte(`{"global_permissions":["dashboard.read","ops.read"]}`), &restricted); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []struct{ method, path string }{
+		{"GET", "/api/v1/admin/dashboard/ws-ingress-runtime"},
+		{"PUT", "/api/v1/admin/settings/ws-ingress"},
+	} {
+		if !RouteAllowed(full, route.method, route.path) {
+			t.Fatalf("full administrator denied %s", route.path)
+		}
+		if RouteAllowed(restricted, route.method, route.path) {
+			t.Fatalf("restricted administrator allowed %s", route.path)
+		}
+	}
+}

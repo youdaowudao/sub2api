@@ -33,6 +33,43 @@ jobs:
           GOFLAGS: -v
         run: make test-integration
 
+      # Temporary, user-approved measurements on the isolated WS development branch.
+      - name: WS ingress bounded capacity
+        if: github.ref == 'refs/heads/ws-ingress-runtime'
+        working-directory: backend
+        run: |
+          set -eu
+          baseline=5d501fc8f00932be422501a1e7f0b260abb7e35e
+          baseline_tree="$RUNNER_TEMP/ws-ingress-baseline"
+          old_bin="$RUNNER_TEMP/ws-ingress-base.test"
+          new_bin="$RUNNER_TEMP/ws-ingress-new.test"
+          cleanup() {
+            test ! -e "$old_bin" || unlink "$old_bin"
+            test ! -e "$new_bin" || unlink "$new_bin"
+            test ! -d "$baseline_tree" || git worktree remove "$baseline_tree"
+          }
+          trap cleanup EXIT
+          git fetch --no-tags origin "$baseline"
+          git worktree add --detach "$baseline_tree" "$baseline"
+          (cd "$baseline_tree/backend"; go test -c -tags=unit -o "$old_bin" ./internal/handler)
+          go test -c -tags=unit -o "$new_bin" ./internal/handler
+          measure() {
+            sudo systemd-run --wait --pipe --collect --quiet \
+              --uid="$(id -u)" --gid="$(id -g)" --working-directory="$1" \
+              -p MemoryMax=1792M -p MemorySwapMax=0 -p CPUQuota=100% \
+              -p PrivateNetwork=yes -p RuntimeMaxSec=210s \
+              --setenv=SUB2API_WS_BODY_MEMORY_MEASURE=1 \
+              --setenv=GOMAXPROCS=1 --setenv=GOMEMLIMIT=1536MiB \
+              "$2" -test.v -test.run="^$3$" -test.timeout=200s
+          }
+          measure "$baseline_tree/backend" "$old_bin" TestOpenAIWSBodyMemoryLocalMeasure
+          measure "$PWD" "$new_bin" TestOpenAIWSBodyMemoryLocalMeasure
+          measure "$PWD" "$new_bin" TestOpenAIWSIdleConnectionsLocalMeasure
+      - name: WS ingress targeted race
+        if: github.ref == 'refs/heads/ws-ingress-runtime'
+        working-directory: backend
+        run: go test -race -tags=unit ./internal/service -run '^Test(WSIngressRuntimeColdReadFailureAndConcurrentPublication|BodyMemoryBudgetSetLimitDrainsExistingOwners)$' -count=1 -v
+
   # RED 回归核对：提交说明写了 "RED: ./<包> <测试名>" 时，证明该测试在旧代码上失败、在新代码上通过；没写且不需要时直接通过。
   red:
     runs-on: ubuntu-latest

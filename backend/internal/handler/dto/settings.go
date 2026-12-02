@@ -28,6 +28,7 @@ type CustomEndpoint struct {
 
 // SystemSettings represents the admin settings API response payload.
 type SystemSettings struct {
+	WSIngressConfig                     *service.WSIngressConfigView `json:"ws_ingress_config,omitempty"`
 	CaptchaScenePolicy                  *service.CaptchaScenePolicy  `json:"captcha_scene_policy,omitempty"`
 	CaptchaScenePolicyInvalid           bool                         `json:"captcha_scene_policy_invalid,omitempty"`
 	Checkin                             *service.CheckinConfigResult `json:"checkin,omitempty"`

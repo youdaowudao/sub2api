@@ -402,7 +402,36 @@ export function deriveWeChatConnectStoredMode(
 /**
  * System settings interface
  */
+export interface WSIngressOverrides {
+  enabled: boolean | null;
+  budget_mode: 'inherit' | 'auto' | 'manual';
+  budget_bytes: number | null;
+  first_message_timeout_seconds: number | null;
+  client_read_limit_bytes: number | null;
+  max_ingress_connections_per_api_key: number | null;
+}
+
+export interface WSIngressConfig {
+  enabled: boolean;
+  budget_mode: 'auto' | 'manual';
+  budget_bytes: number;
+  first_message_timeout_seconds: number;
+  client_read_limit_bytes: number;
+  max_ingress_connections_per_api_key: number;
+}
+
+export interface WSIngressConfigView {
+  overrides: WSIngressOverrides;
+  deployment: WSIngressConfig;
+  effective: WSIngressConfig;
+  automatic_budget_bytes: number;
+  manual_budget_max_bytes: number;
+  config_state: 'ready' | 'degraded';
+  config_error?: string;
+}
+
 export interface SystemSettings {
+  ws_ingress_config?: WSIngressConfigView;
   captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy;
   captcha_scene_policy_invalid?: boolean;
   checkin?: import('./checkin').CheckinConfigResponse;
@@ -1108,6 +1137,12 @@ export async function getSettings(): Promise<SystemSettings> {
   return data;
 }
 
+export async function updateWSIngressSettings(settings: WSIngressOverrides): Promise<WSIngressConfigView> {
+  const { data } = await apiClient.put<WSIngressConfigView>("/admin/settings/ws-ingress", settings);
+  return data;
+}
+
+
 /**
  * Update system settings
  * @param settings - Partial settings to update
@@ -1698,6 +1733,7 @@ export async function deleteUserAccountBlock(userId: number, accountId: number):
 
 export const settingsAPI = {
   getSettings,
+  updateWSIngressSettings,
   updateSettings,
   listUserAccountBlocks,
   createUserAccountBlock,

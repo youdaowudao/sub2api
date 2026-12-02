@@ -433,6 +433,11 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		payload.DefaultPlatformQuotas = platformQuotas
 	}
 
+	if h.opsService != nil {
+		if view, err := h.opsService.WSIngressSettings(); err == nil {
+			payload.WSIngressConfig = &view
+		}
+	}
 	response.Success(c, systemSettingsResponseData(payload, authSourceDefaults))
 }
 
