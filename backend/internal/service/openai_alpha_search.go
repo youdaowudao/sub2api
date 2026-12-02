@@ -91,8 +91,9 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		return nil, fmt.Errorf("read alpha search response: %w", err)
 	}
 
+	var upstreamMessage string
 	if resp.StatusCode >= http.StatusBadRequest {
-		upstreamMessage := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
+		upstreamMessage = sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		legacyFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMessage, respBody) ||
 			isOpenAIAlphaSearchEndpointUnsupported(account, resp.StatusCode)
 		balancePaused := s.rateLimitService.TryPauseUpstreamBalance(ctx, account, resp.StatusCode, respBody, true)
@@ -122,22 +123,21 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 			}
 			return nil, markUpstreamBalanceFailover(&UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}, balancePaused)
 		}
-
-		// API key 中转可能只拒绝独立搜索端点。既有错误分类和余额停调优先；
-		// 其余会被透传的普通 400 直接换号，不重试同一账号，也不计入账号健康。
-		if account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
-			!isOpenAIAlphaSearchRequestScoped400(upstreamMessage, respBody) {
-			return nil, &UpstreamFailoverError{
-				StatusCode:      resp.StatusCode,
-				ResponseBody:    respBody,
-				ResponseHeaders: resp.Header,
-				Reason:          OpenAIAlphaSearchRejectedReason,
-			}
-		}
 	}
 
 	if !account.IsShadow() {
 		s.UpdateCodexUsageSnapshotFromHeaders(ctx, account.ID, resp.Header)
+	}
+	// API key 中转可能只拒绝独立搜索端点。既有错误分类和余额停调优先；
+	// 其余原会透传的普通 400 先保留原额度头观察，再换号，不重试同一账号，也不计入账号健康。
+	if account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
+		!isOpenAIAlphaSearchRequestScoped400(upstreamMessage, respBody) {
+		return nil, &UpstreamFailoverError{
+			StatusCode:      resp.StatusCode,
+			ResponseBody:    respBody,
+			ResponseHeaders: resp.Header,
+			Reason:          OpenAIAlphaSearchRejectedReason,
+		}
 	}
 	s.WriteAlphaSearchResponse(c, resp.StatusCode, resp.Header, respBody)
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
