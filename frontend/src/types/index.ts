@@ -248,6 +248,8 @@ export interface PublicSettings {
   compact_home_enabled: boolean
   hide_ccs_import_button: boolean
   quick_import_image_group_id?: number
+  quick_import_gpt_group_ids?: number[]
+  quick_import_text_model_id?: string
   payment_enabled: boolean
   risk_control_enabled: boolean
   table_default_page_size: number

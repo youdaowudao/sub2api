@@ -267,11 +267,13 @@
 <script lang="ts">
 import type { startCanvasConnection as StartCanvasConnection } from '@/features/canvas/connection'
 import type { captureCanvasSession as CaptureCanvasSession } from '@/features/canvas/session'
+import type { startLocalCanvasGroupHost as StartLocalCanvasGroupHost } from '@/features/canvas/hostEntry'
 
 // The header remounts across routes, but its canvas popup stays open.
 let popupAttempt: ReturnType<typeof StartCanvasConnection> | undefined
 let popupToast: string | undefined
 let popupRetry: ReturnType<typeof CaptureCanvasSession>['isCurrent'] | undefined
+const popupGroupHosts = new Map<Window, NonNullable<ReturnType<typeof StartLocalCanvasGroupHost>>>()
 </script>
 
 <script setup lang="ts">
@@ -292,6 +294,7 @@ import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { boundQuickStartMenuId } from '@/features/guide/config'
 import { canvasMenuMode, CANVAS_URL } from '@/features/canvas/menu'
 import { startCanvasConnection } from '@/features/canvas/connection'
+import { startLocalCanvasGroupHost } from '@/features/canvas/hostEntry'
 import { captureCanvasSession } from '@/features/canvas/session'
 import { getAuthToken } from '@/api/auth'
 
@@ -316,25 +319,44 @@ function openCanvas() {
   if (popupToast) appStore.hideToast(popupToast)
   if (!popupRetry?.(getAuthToken())) popupRetry = undefined
   const session = captureCanvasSession(appStore, authStore)
-  popupAttempt = startCanvasConnection(() => window.open(CANVAS_URL, '_blank'),
-    session,
-    (status) => {
-      if (popupToast) appStore.hideToast(popupToast)
-      if (status.stage === 'waiting') {
-        popupToast = appStore.showInfo(t('canvas.waiting'))
-      } else if (status.stage === 'error') {
-        popupRetry = status.reason === 'creationUncertain' ? session.isCurrent : undefined
-        const key = 'canvas.error.' + status.reason
-        const translated = t(key)
-        const message = translated === key ? t('canvas.error.connectionFailed') : translated
-        popupToast = appStore.showError(status.retryAfterSeconds
-          ? message + ' ' + t('canvas.retryAfter', { seconds: status.retryAfterSeconds })
-          : message)
-      } else {
-        popupRetry = undefined
-        popupToast = appStore.showSuccess(t('canvas.' + status.stage))
-      }
-    }, Boolean(popupRetry))
+  const notify: Parameters<typeof startCanvasConnection>[2] = (status) => {
+    if (popupToast) appStore.hideToast(popupToast)
+    if (status.stage === 'waiting') {
+      popupToast = appStore.showInfo(t('canvas.waiting'))
+    } else if (status.stage === 'error') {
+      popupRetry = status.reason === 'creationUncertain' || (groups && status.reason === 'connectionFailed')
+        ? session.isCurrent : undefined
+      const key = 'canvas.error.' + status.reason
+      const translated = t(key)
+      const message = translated === key ? t('canvas.error.connectionFailed') : translated
+      popupToast = appStore.showError(status.retryAfterSeconds
+        ? message + ' ' + t('canvas.retryAfter', { seconds: status.retryAfterSeconds })
+        : message)
+    } else {
+      popupRetry = undefined
+      popupToast = appStore.showSuccess(t('canvas.' + status.stage))
+    }
+  }
+  for (const [target, groups] of popupGroupHosts) {
+    if (!target.closed) continue
+    groups.dispose()
+    popupGroupHosts.delete(target)
+  }
+  const groups = startLocalCanvasGroupHost(authStore, () => appStore.cachedPublicSettings)
+  popupAttempt = startCanvasConnection(() => {
+    const target = window.open(CANVAS_URL, '_blank')
+    if (target && groups) {
+      popupGroupHosts.get(target)?.dispose()
+      popupGroupHosts.set(target, groups)
+    }
+    else groups?.dispose()
+    return target
+  }, session, notify, Boolean(popupRetry), {
+    negotiate: groups && ((target, readyId) => groups.negotiate(target, readyId, {
+      retryCreation: Boolean(popupRetry),
+      restoreOnly: false, watchReload: true, notify,
+    })),
+  })
 }
 
 const dropdownOpen = ref(false)

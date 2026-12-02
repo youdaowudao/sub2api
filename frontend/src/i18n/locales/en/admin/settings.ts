@@ -839,6 +839,13 @@ export default {
         quickImportImageGroupNone: 'This site has no dedicated image group',
         quickImportImageGroupLoadFailed: 'The group list could not load. The current choice was kept. Refresh to try again.',
         quickImportImageGroupUnavailable: 'The saved group is no longer eligible. Choose another one.',
+        quickImportGPTGroups: 'GPT groups',
+        quickImportGPTGroupsHint: 'Search for existing usable keys in this order. If none exist, create one in the first available group. Move selected groups up or down.',
+        quickImportGPTMoveUp: 'Move up',
+        quickImportGPTMoveDown: 'Move down',
+        quickImportGPTGroupOverlap: 'The image group cannot also be a GPT group. Adjust the selection before saving.',
+        quickImportTextModel: 'Text model',
+        quickImportTextModelHint: 'Enter the exact model ID. If either the groups or model is empty, canvas only connects the image group automatically.',
         hideCcsImportButton: 'Hide CCS Import Button',
         hideCcsImportButtonHint: 'When enabled, the "Import to CCS" button will be hidden on the API Keys page'
       },

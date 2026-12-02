@@ -582,6 +582,7 @@ function mountView() {
         BackupSettings: true,
         ForkEmailSignupFilterSettings: true,
         UserAccountBlockSettings: true,
+        AdminAccessKeysSettings: true,
         EmailTemplateEditor: true,
       },
     },
@@ -828,6 +829,74 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("quick_import_image_group_id", 34);
     expect(selector.attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("saves the ordered GPT group list, clears it, and does not change the image group", async () => {
+    const groups = [
+      { id: 47, name: "Image", platform: "openai", status: "active" },
+      { id: 48, name: "First", platform: "openai", status: "active" },
+      { id: 49, name: "Second", platform: "composite", status: "active" },
+    ];
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_gpt_group_ids: [] });
+    getGroups.mockResolvedValueOnce(groups);
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="gpt-check-47"]').attributes("disabled")).toBeDefined();
+    expect(getGroups).toHaveBeenCalledWith();
+    await wrapper.get('[data-testid="gpt-check-48"]').setValue(true);
+    await wrapper.get('[data-testid="gpt-check-49"]').setValue(true);
+    await wrapper.get('[data-testid="gpt-selected-49"]').findAll('button')[0].trigger('click');
+    updateSettings.mockImplementationOnce(async payload => ({ ...baseSettingsResponse, ...payload }));
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("quick_import_gpt_group_ids", [49,48]);
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("quick_import_image_group_id");
+    wrapper.unmount();
+
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_gpt_group_ids: [49,48] });
+    getGroups.mockResolvedValueOnce(groups);
+    const reopened = mountView();
+    await flushPromises();
+    expect(reopened.findAll('[data-testid^="gpt-selected-"]').map(row => row.attributes("data-testid"))).toEqual(["gpt-selected-49","gpt-selected-48"]);
+    await reopened.get('[data-testid="gpt-check-49"]').setValue(false);
+    await reopened.get('[data-testid="gpt-check-48"]').setValue(false);
+    updateSettings.mockImplementationOnce(async payload => ({ ...baseSettingsResponse, ...payload }));
+    await reopened.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("quick_import_gpt_group_ids", []);
+    reopened.unmount();
+  });
+
+  it("rejects a change that makes the image group overlap with GPT groups", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_gpt_group_ids: [48] });
+    getGroups.mockResolvedValueOnce([
+      { id: 47, name: "Image", platform: "openai", status: "active" },
+      { id: 48, name: "Text", platform: "openai", status: "active" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    const target = wrapper.get('[data-testid="quick-import-image-group"]');
+    wrapper.findAllComponents(SelectStub).find(c => c.element === target.element)!.vm.$emit("update:modelValue",48);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("saves the exact text model ID and supports clearing it", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_text_model_id: "" });
+    const wrapper = mountView();
+    await flushPromises();
+    const input = wrapper.get('[data-testid="quick-import-text-model"]');
+    for (const value of ["custom-text-model", ""]) {
+      await input.setValue(value);
+      updateSettings.mockImplementationOnce(async payload => ({ ...baseSettingsResponse, ...payload }));
+      await wrapper.get("form").trigger("submit");
+      await flushPromises();
+      expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("quick_import_text_model_id", value);
+      expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("quick_import_image_group_id");
+    }
     wrapper.unmount();
   });
 

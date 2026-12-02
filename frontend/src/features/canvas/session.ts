@@ -15,19 +15,29 @@ function sessionIdentity(token: string | null, accountId: number) {
   }
 }
 
-export function captureCanvasSession(
-  app: ReturnType<typeof useAppStore>, auth: ReturnType<typeof useAuthStore>,
-) {
+type IdentityState = Pick<ReturnType<typeof useAuthStore>, 'isAuthenticated' | 'isLoggingOut' | 'logoutVersion'> & {
+  user: { id: number } | null
+}
+
+export function captureCanvasIdentity(auth: IdentityState) {
   const accountId = auth.user?.id ?? 0
   const identity = sessionIdentity(getAuthToken(), accountId)
   const logoutVersion = auth.logoutVersion
-  const initialSettings = app.cachedPublicSettings
-  const initialGroupId = initialSettings?.quick_import_image_group_id
   const isCurrent = (token: string | null) => Boolean(identity && Number.isSafeInteger(accountId) && accountId > 0 &&
     auth.isAuthenticated && auth.user?.id === accountId && !auth.isLoggingOut &&
     auth.logoutVersion === logoutVersion &&
-    (!initialSettings || app.cachedPublicSettings?.quick_import_image_group_id === initialGroupId) &&
     sessionIdentity(token, accountId) === identity)
+  return { accountId, isCurrent }
+}
+
+export function captureCanvasSession(
+  app: ReturnType<typeof useAppStore>, auth: ReturnType<typeof useAuthStore>,
+) {
+  const identity = captureCanvasIdentity(auth)
+  const initialSettings = app.cachedPublicSettings
+  const initialGroupId = initialSettings?.quick_import_image_group_id
+  const isCurrent = (token: string | null) => identity.isCurrent(token) &&
+    (!initialSettings || app.cachedPublicSettings?.quick_import_image_group_id === initialGroupId)
 
   async function resolve(signal: AbortSignal): Promise<CanvasKeyContext> {
     if (signal.aborted || !isCurrent(getAuthToken())) throw new CanvasKeyError('sessionChanged')
@@ -39,7 +49,7 @@ export function captureCanvasSession(
     const scopeIsCurrent = (token: string | null) => isCurrent(token) &&
       app.cachedPublicSettings?.quick_import_image_group_id === groupId
     if (signal.aborted || !scopeIsCurrent(getAuthToken())) throw new CanvasKeyError('sessionChanged')
-    return { accountId, groupId, signal, isCurrent: scopeIsCurrent }
+    return { accountId: identity.accountId, groupId, signal, isCurrent: scopeIsCurrent }
   }
 
   return { isCurrent, resolve }

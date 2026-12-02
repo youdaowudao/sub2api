@@ -1,11 +1,12 @@
 // @vitest-environment-options {"url":"https://www.usegoodai.com/"}
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { defineComponent, nextTick } from 'vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import CanvasImportView from '@/views/user/CanvasImportView.vue'
+import CustomPageView from '@/views/user/CustomPageView.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { i18n, initI18n } from '@/i18n'
@@ -16,8 +17,23 @@ import { authAPI } from '@/api/auth'
 import { canvasMenuMode, CANVAS_URL } from '../menu'
 import { confirmCanvasCreation, confirmCanvasKey, resolveCanvasKey } from '../key'
 import { startCanvasConnection, startManualCanvasConnection, type CanvasHandoff } from '../connection'
-import { captureCanvasSession } from '../session'
+import { captureCanvasIdentity, captureCanvasSession } from '../session'
 import type { CanvasKeyContext } from '../key'
+
+// jsdom 24 has no AbortSignal.any; compose signals in the simulated DOM realm.
+const abortAny = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+beforeAll(() => {
+  if (abortAny) return
+  Object.defineProperty(AbortSignal, 'any', { configurable:true, value:(signals:AbortSignal[])=>{
+    const controller=new AbortController()
+    for (const signal of signals) {
+      if(signal.aborted) controller.abort(signal.reason)
+      else signal.addEventListener('abort',()=>controller.abort(signal.reason),{once:true})
+    }
+    return controller.signal
+  } })
+})
+afterAll(()=>{ if(!abortAny) Reflect.deleteProperty(AbortSignal,'any') })
 
 const CANVAS_ORIGIN = new URL(CANVAS_URL).origin
 const fake = 'synthetic-panel-token'
@@ -38,6 +54,7 @@ function key(id: number, status = 'active') {
     key: 'synthetic-image-key-' + id,
     status,
     created_at: '2026-11-01T10:00:00Z',
+    last_used_at: null,
     quota: 0,
     quota_used: 0,
     expires_at: null,
@@ -128,6 +145,36 @@ describe('canvas key using the existing panel API', () => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     vi.useRealTimers()
+  })
+
+  it('keeps bridge authentication failure in the current document without clearing the local session', async () => {
+    const adapter = vi.fn(async (cfg: InternalAxiosRequestConfig) => { throw rejected(cfg, 401) })
+    apiClient.defaults.adapter = adapter
+    localStorage.setItem('refresh_token','synthetic-refresh')
+    await expect(apiClient.get('/groups/available', {
+      passthroughUnauthorized:true, sessionGuard:() => true,
+    } as import('@/api/client').SessionRequestOptions)).rejects.toMatchObject({ status:401, code:'UNAUTHORIZED' })
+    expect(adapter).toHaveBeenCalledOnce()
+    expect(localStorage.getItem('auth_token')).toBe(fake)
+    expect(localStorage.getItem('refresh_token')).toBe('synthetic-refresh')
+    expect(window.location.pathname).toBe('/')
+  })
+
+  it('binds the login independently of the drawing group and still checks logout and renewal', async () => {
+    const { app, auth, login } = signedIn()
+    const identity = captureCanvasIdentity(auth)
+    const drawing = captureCanvasSession(app, auth)
+    app.cachedPublicSettings!.quick_import_image_group_id = -1
+    expect(identity.accountId).toBe(context.accountId)
+    expect(identity.isCurrent(login)).toBe(true)
+    expect(drawing.isCurrent(login)).toBe(false)
+    expect(identity.isCurrent(login.replace(/sample$/, 'renewed'))).toBe(true)
+
+    auth.user = { id: context.accountId + 1, role: 'user' } as User
+    expect(identity.isCurrent(login)).toBe(false)
+    auth.user = { id: context.accountId, role: 'user' } as User
+    auth.token = null
+    expect(identity.isCurrent(login)).toBe(false)
   })
 
   it('selects the newest valid key from the configured group on an initial import', async () => {
@@ -884,6 +931,8 @@ it('keeps the real main layout and sidebar available while opening canvas from t
   apiClient.defaults.adapter = vi.fn(async (cfg: InternalAxiosRequestConfig) => response(cfg, {}))
   const target = { postMessage: vi.fn(), closed: false }
   const open = vi.spyOn(window, 'open').mockReturnValueOnce(null).mockReturnValue(target as unknown as Window)
+  const lookupDeadline = new AbortController()
+  const lookupTimeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(lookupDeadline.signal)
   const shell = defineComponent({
     components: { AppLayout },
     template: `<AppLayout :key="$route.path" :canvas-page="$route.name === 'CustomPage'">
@@ -909,10 +958,6 @@ it('keeps the real main layout and sidebar available while opening canvas from t
     await button?.trigger('click')
     expect(open).toHaveBeenCalledWith(CANVAS_URL, '_blank')
     expect(app.toasts.some(({ message }) => message === i18n.global.t('canvas.error.popupBlocked'))).toBe(true)
-    const collapse = wrapper.findAll('aside button').find((entry) => entry.attributes('title') === i18n.global.t('nav.collapse'))
-    expect(collapse).toBeDefined()
-    await collapse?.trigger('click')
-    expect(app.sidebarCollapsed).toBe(true)
     await button?.trigger('click')
     await router.push('/dashboard')
     await nextTick()
@@ -922,31 +967,47 @@ it('keeps the real main layout and sidebar available while opening canvas from t
       source: target as unknown as Window, origin: CANVAS_ORIGIN,
       data: { type: 'usegoodai:canvas:' + type, version: 2, ...data },
     }))
-    const readyId = crypto.randomUUID()
-    deliver('ready', { readyId })
+    const readyAndInspect = async () => {
+      const readyId = crypto.randomUUID()
+      deliver('ready', { readyId })
+      await flushPromises()
+      const capabilities = target.postMessage.mock.lastCall?.[0]
+      expect(capabilities.type).toBe('usegoodai:canvas:capabilities')
+      deliver('capabilities-result', { version:3, readyId, requestId:capabilities.requestId, ok:true })
+      await flushPromises()
+      const identity = target.postMessage.mock.lastCall?.[0]
+      expect(identity.type).toBe('usegoodai:canvas:identity')
+      deliver('identity-result', { version:3, readyId, requestId:identity.requestId, ok:true })
+      await flushPromises()
+      const inspect = target.postMessage.mock.lastCall?.[0]
+      expect(inspect.type).toBe('usegoodai:canvas:inspect')
+      return inspect
+    }
+    const first = await readyAndInspect()
+    deliver('inspected', { version:3, readyId:first.readyId, requestId:first.requestId, accountId:first.accountId, sessionId:first.sessionId,
+      image:'restored', text:'restored' })
     await flushPromises()
-    const inspect = target.postMessage.mock.lastCall?.[0]
-    expect(inspect.type).toBe('usegoodai:canvas:inspect')
-    deliver('inspected', { readyId, requestId: inspect.requestId, status: 'configured' })
     expect(app.toasts.some(({ message }) => message === i18n.global.t('canvas.existing'))).toBe(true)
 
     mockLocks()
     let posts = 0
     const adapter = vi.fn(async (cfg: InternalAxiosRequestConfig) => {
       if (cfg.method === 'post') {
-        if (++posts === 1) throw { code: 'ECONNABORTED' }
+        if (++posts === 1) {
+          // The host's existing lookup deadline expires after the POST was dispatched.
+          return await new Promise<never>((_resolve,reject) => {
+            cfg.signal?.addEventListener?.('abort', () => reject({code:'ERR_CANCELED'}))
+          })
+        }
         return response(cfg, { ...key(2), group: undefined })
       }
-      return response(cfg, cfg.url === '/groups/available' ? [key(2).group] : page([]))
+      return response(cfg, cfg.url === '/groups/available' ? [{ ...key(2).group, name:'Image' }] : page([]))
     })
     apiClient.defaults.adapter = adapter
     const signalEmpty = async () => {
-      const id = crypto.randomUUID()
-      deliver('ready', { readyId: id })
-      await flushPromises()
-      const inspect = target.postMessage.mock.lastCall?.[0]
-      expect(inspect.type).toBe('usegoodai:canvas:inspect')
-      deliver('inspected', { readyId: id, requestId: inspect.requestId, status: 'empty' })
+      const inspect = await readyAndInspect()
+      deliver('inspected', { version:3, readyId:inspect.readyId, requestId:inspect.requestId, accountId:inspect.accountId, sessionId:inspect.sessionId,
+        image:'never_connected', text:'restored' })
       await flushPromises()
     }
     await headerButton('canvas.title')?.trigger('click')
@@ -954,15 +1015,19 @@ it('keeps the real main layout and sidebar available while opening canvas from t
     await nextTick()
     await signalEmpty()
     expect(posts).toBe(1)
-    expect(app.toasts.some(({ message }) => message === i18n.global.t('canvas.error.creationUncertain'))).toBe(true)
+    lookupDeadline.abort(new DOMException('Lookup deadline','TimeoutError'))
+    await flushPromises()
+    expect(app.toasts.some(({ message }) => message === i18n.global.t('canvas.error.connectionFailed'))).toBe(true)
     await headerButton('customPage.openInNewTab')?.trigger('click')
     await signalEmpty()
     expect(posts).toBe(2)
     const operations = adapter.mock.calls.filter(([cfg]) => cfg.method === 'post').map(([cfg]) => cfg.headers.get('Idempotency-Key'))
     expect(operations[0]).toBe(operations[1])
     const connected = target.postMessage.mock.lastCall?.[0]
-    expect(connected.type).toBe('usegoodai:canvas:connect')
-    deliver('result', { readyId: connected.readyId, requestId: connected.requestId, ok: true })
+    expect(connected.type).toBe('usegoodai:canvas:connect-group')
+    deliver('group-result', { version:3, readyId:connected.readyId, requestId:connected.requestId, accountId:connected.accountId,
+      sessionId:connected.sessionId, ok:true })
+
 
     await router.push('/dashboard')
     app.cachedPublicSettings = { custom_menu_items: [menu('synthetic-other')] } as PublicSettings
@@ -972,10 +1037,102 @@ it('keeps the real main layout and sidebar available while opening canvas from t
   } finally {
     wrapper.unmount()
     open.mockRestore()
+    lookupTimeout.mockRestore()
     apiClient.defaults.adapter = originalAdapter
     localStorage.removeItem('auth_token')
     localStorage.removeItem('usegoodai:canvas:create:12:47')
     Reflect.deleteProperty(navigator, 'locks')
+  }
+})
+
+it.each([
+  { desktop: true, wasCollapsed: false },
+  { desktop: true, wasCollapsed: true },
+  { desktop: false, wasCollapsed: false },
+])('scopes the canvas sidebar to the desktop and restores the previous state ($desktop, $wasCollapsed)', async ({ desktop, wasCollapsed }) => {
+  await initI18n()
+  const { pinia, app } = signedIn()
+  const matchMedia = window.matchMedia
+  const desktopMedia = Object.assign(new EventTarget(), { matches: desktop })
+  const mediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+    query === '(min-width: 1024px)' ? desktopMedia as MediaQueryList : matchMedia(query),
+  )
+  app.setSidebarCollapsed(wasCollapsed)
+  app.cachedPublicSettings = {
+    ...app.cachedPublicSettings,
+    affiliate_enabled: true,
+    custom_menu_items: [
+      { ...menu('renamed-canvas'), label: '工作台' },
+      { ...menu('ordinary-page', 'https://example.com/docs'), label: '无限画布' },
+    ],
+  } as PublicSettings
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/dashboard', component: defineComponent({ components: { AppLayout }, template: '<AppLayout />' }) },
+      { path: '/custom/:id', name: 'CustomPage', component: CustomPageView },
+      { path: '/:pathMatch(.*)*', component: defineComponent({ template: '<div />' }) },
+    ],
+  })
+  await router.push('/dashboard')
+  const originalAdapter = apiClient.defaults.adapter
+  const adapter = vi.fn(async (cfg: InternalAxiosRequestConfig) => {
+    if (cfg.url === '/user/aff/rate') throw rejected(cfg, 503)
+    return response(cfg, {})
+  })
+  apiClient.defaults.adapter = adapter
+  const wrapper = mount(RouterView, {
+    attachTo: document.body,
+    global: { plugins: [pinia, router, i18n], stubs: { AnnouncementBell: true, SubscriptionProgressMini: true } },
+  })
+  const clickMenu = async (path: string) => {
+    await wrapper.get(`aside a[href="${path}"]`).trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(path)
+  }
+  try {
+    await clickMenu('/custom/ordinary-page')
+    expect(app.sidebarCollapsed).toBe(wasCollapsed)
+    const count = () => adapter.mock.calls.filter(([config]) => config.url === '/user/aff/rate').length
+    const previousRateReads = count()
+    expect(previousRateReads).toBe(wasCollapsed ? 0 : 2)
+    await clickMenu('/custom/renamed-canvas')
+    expect(app.sidebarCollapsed).toBe(desktop)
+    expect(wrapper.get('aside.sidebar').classes()).toContain(desktop ? 'lg:w-[68px]' : 'lg:w-[232px]')
+    expect(wrapper.get('iframe').attributes('src')).toBe(CANVAS_URL)
+    const headerActions = wrapper.get('header .header-actions')
+    expect(headerActions.get('[role="status"]').text()).toBe(i18n.global.t('canvas.waiting'))
+    const details = headerActions.get<HTMLDetailsElement>('details')
+    await details.get('summary').trigger('click')
+    expect(details.element.open).toBe(true)
+    expect(wrapper.get('main').classes()).toContain('flex-1')
+    expect(wrapper.find('main [role="status"]').exists()).toBe(false)
+    expect(count()).toBe(previousRateReads)
+    if (desktop) {
+      const manual = wrapper.findAll('aside button').find(item => item.attributes('title') === i18n.global.t('nav.expand'))
+      expect(manual).toBeDefined()
+      await manual?.trigger('click')
+      await flushPromises()
+      expect(count()).toBe(previousRateReads + (wasCollapsed ? 1 : 0))
+      desktopMedia.matches = false
+      desktopMedia.dispatchEvent(new Event('change'))
+      await nextTick()
+      desktopMedia.matches = true
+      desktopMedia.dispatchEvent(new Event('change'))
+      await nextTick()
+    }
+    expect(app.sidebarCollapsed).toBe(false)
+    await clickMenu('/custom/ordinary-page')
+    expect(app.sidebarCollapsed).toBe(wasCollapsed)
+    expect(count()).toBe(previousRateReads + (desktop && wasCollapsed ? 1 : 0))
+    await clickMenu('/custom/renamed-canvas')
+    await clickMenu('/dashboard')
+    expect(app.sidebarCollapsed).toBe(wasCollapsed)
+  } finally {
+    wrapper.unmount()
+    mediaSpy.mockRestore()
+    apiClient.defaults.adapter = originalAdapter
+    localStorage.removeItem('auth_token')
   }
 })
 

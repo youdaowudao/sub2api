@@ -166,6 +166,8 @@ type SystemSettings struct {
 	CompactHomeEnabled          bool
 	HideCcsImportButton         bool
 	QuickImportImageGroupID     int64
+	QuickImportGPTGroupIDs      []int64
+	QuickImportTextModelID      string
 	PurchaseSubscriptionEnabled bool
 	PurchaseSubscriptionURL     string
 	TableDefaultPageSize        int
@@ -380,6 +382,8 @@ type PublicSettings struct {
 	CompactHomeEnabled                  bool
 	HideCcsImportButton                 bool
 	QuickImportImageGroupID             int64
+	QuickImportGPTGroupIDs              []int64
+	QuickImportTextModelID              string
 
 	PurchaseSubscriptionEnabled bool
 	PurchaseSubscriptionURL     string

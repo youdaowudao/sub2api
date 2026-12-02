@@ -834,6 +834,13 @@ export default {
         quickImportImageGroupNone: '本站没有专用画图分组',
         quickImportImageGroupLoadFailed: '暂时无法加载分组，当前选择已保留。请刷新后重试。',
         quickImportImageGroupUnavailable: '原分组已不可选，请重新选择。',
+        quickImportGPTGroups: 'GPT 分组',
+        quickImportGPTGroupsHint: '按此顺序查找已有可用密钥；都没有时在第一个可用组创建。勾选后可上下调整顺序。',
+        quickImportGPTMoveUp: '上移',
+        quickImportGPTMoveDown: '下移',
+        quickImportGPTGroupOverlap: '画图分组不能同时设为 GPT 分组，请调整后保存。',
+        quickImportTextModel: '文本模型',
+        quickImportTextModelHint: '输入准确的模型 ID。分组或模型留空时，画布只自动连接画图分组。',
         hideCcsImportButton: '隐藏 CCS 导入按钮',
         hideCcsImportButtonHint: '启用后将在 API Keys 页面隐藏"导入 CCS"按钮'
       },

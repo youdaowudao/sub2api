@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"https://www.usegoodai.com/"}
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { useRoute } from 'vue-router'
@@ -7,7 +7,23 @@ import { apiClient } from '@/api/client'
 import { AxiosHeaders, type InternalAxiosRequestConfig } from 'axios'
 import CustomPageView from '../CustomPageView.vue'
 
-const { appStore, guideRoute, auth, adminSettings } = vi.hoisted(() => ({
+// jsdom 24 has no AbortSignal.any; compose signals in the simulated DOM realm.
+const abortAny = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+beforeAll(() => {
+  if (abortAny) return
+  Object.defineProperty(AbortSignal, 'any', { configurable:true, value:(signals:AbortSignal[])=>{
+    const controller=new AbortController()
+    for (const signal of signals) {
+      if(signal.aborted) controller.abort(signal.reason)
+      else signal.addEventListener('abort',()=>controller.abort(signal.reason),{once:true})
+    }
+    return controller.signal
+  } })
+})
+afterAll(()=>{ if(!abortAny) Reflect.deleteProperty(AbortSignal,'any') })
+
+const { appStore, guideRoute, auth, adminSettings, canvasMode } = vi.hoisted(() => ({
+  canvasMode: { production: false },
   guideRoute: { params: { id: 'docs' } },
   appStore: {
     publicSettingsLoaded: true,
@@ -45,6 +61,14 @@ vi.mock('@/i18n', () => ({ getLocale: () => 'en' }))
 vi.mock('@/stores', () => ({ useAppStore: () => appStore }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/stores/adminSettings', () => ({ useAdminSettingsStore: () => adminSettings }))
+// Keep the existing v2 lifecycle fixtures scoped to their original protocol.
+// The production entry is exercised with the real v3 host in the explicit test below.
+vi.mock('@/features/canvas/hostEntry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/canvas/hostEntry')>()
+  return { ...actual, startLocalCanvasGroupHost: (...args: Parameters<typeof actual.startLocalCanvasGroupHost>) =>
+    canvasMode.production ? actual.startLocalCanvasGroupHost(...args) : undefined }
+})
+
 let notifyResize: () => void
 const wrappers: ReturnType<typeof mount>[] = []
 
@@ -108,6 +132,7 @@ function click(button: HTMLElement, detail = 1) {
 describe('custom page open button', () => {
   beforeEach(() => {
     guideRoute.params.id = 'docs'
+    canvasMode.production = false
     appStore.cachedPublicSettings.custom_menu_items = [{ id: 'docs', url: 'https://example.com/docs' }]
     auth.isAdmin = false
     adminSettings.customMenuItems = []
@@ -138,6 +163,50 @@ describe('custom page open button', () => {
     expect(wrapper.find('.custom-open-fab').exists()).toBe(false)
     const source = wrapper.get('iframe').attributes('src')
     expect(source).toBe('https://canvas.usegoodai.com/')
+  })
+
+  it('uses the ordinary public configuration on the production v3 iframe entry', async () => {
+    canvasMode.production = true
+    Object.assign(appStore.cachedPublicSettings, { quick_import_gpt_group_ids: [48], quick_import_text_model_id: 'configured-text' })
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const originalAdapter = apiClient.defaults.adapter
+    const adapter = vi.fn(async (req: InternalAxiosRequestConfig) => ({
+      config: req, status: 200, statusText: 'OK', headers: new AxiosHeaders(),
+      data: { code: 0, data: req.url === '/groups/available'
+        ? [{ id:47, name:'Image', status:'active', platform:'openai' }, { id:48, name:'Text', status:'active', platform:'openai' }]
+        : { page:1, page_size:100, pages:1, total:2, items:
+          [47,48].map(group_id => ({ id:group_id+100, user_id:7,group_id,key:'test-key-'+group_id, name:'Test',status:'active',
+            created_at:'2026-01-01T00:00:00Z', last_used_at:null, quota:0,quota_used:0, expires_at:null,
+            group:{ id:group_id, status:'active', platform:'openai' } })) } },
+    }))
+    apiClient.defaults.adapter = adapter
+    try {
+      const wrapper = mountPage()
+      await nextTick()
+      const peer = canvasPeer(wrapper.get<HTMLIFrameElement>('iframe').element)
+      peer.deliver('ready')
+      await flushPromises()
+      const cap = peer.request()
+      expect(cap.type).toBe('usegoodai:canvas:capabilities')
+      peer.deliver('capabilities-result', { version:3, requestId:cap.requestId, ok:true })
+      await flushPromises()
+      const identity = peer.request()
+      peer.deliver('identity-result', { version:3, requestId:identity.requestId, ok:true })
+      await flushPromises()
+      const inspect = peer.request()
+      peer.deliver('inspected', { version:3, requestId:inspect.requestId, accountId:identity.accountId, sessionId:identity.sessionId,
+        image:'never_connected',text:'never_connected' })
+      await flushPromises()
+      const deliveries = peer.send.mock.calls.map(([packet])=>packet).filter(packet=>packet.type==='usegoodai:canvas:connect-group')
+      expect(deliveries.map(packet=>[packet.groupId, packet.route])).toEqual([
+        ['47',{purpose:'image',protocol:'model-list'}],
+        ['48',{purpose:'text',protocol:'responses',modelId:'configured-text'}],
+      ])
+    } finally {
+      apiClient.defaults.adapter = originalAdapter
+      Reflect.deleteProperty(appStore.cachedPublicSettings,'quick_import_gpt_group_ids')
+      Reflect.deleteProperty(appStore.cachedPublicSettings,'quick_import_text_model_id')
+    }
   })
 
   it('never embeds an invalid canvas menu URL', () => {

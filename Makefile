@@ -59,6 +59,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/auth/__tests__/EmailVerifyView.spec.ts \
 	src/views/user/__tests__/CustomPageView.spec.ts \
 	src/features/canvas/__tests__/connection.spec.ts \
+	src/features/canvas/__tests__/groupDiscovery.spec.ts \
+	src/features/canvas/__tests__/groupHost.spec.ts \
 	src/views/user/__tests__/UserOrdersView.guide.spec.ts \
 	src/components/common/__tests__/DataTable.spec.ts \
 	src/components/common/__tests__/AdminColumnLayout.spec.ts \
