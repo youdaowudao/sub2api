@@ -69,6 +69,25 @@ function mountTable(
 }
 
 describe('PlazaModelPricingTable', () => {
+  it('reorders only video row slots and shows the single shared presentation note', () => {
+    const video = (name: string, rank: number): PlazaModel => ({
+      name, platform: 'openai', pricing: null, official_pricing: null,
+      video: { protocol: 'openai_video_relay', operations: ['create'], max_create_body_bytes: 1024,
+        presentation: { note: 'Recommendation '+name, rank },
+        combinations: [{ resolution: '720p', seconds: { min: 5, max: 5 }, references: { min_videos: 0 }, price: { unit: 'per_item', amount: 1 } }]
+      }
+    })
+    const middle = tokenModel({ name: 'middle-model', official_pricing: null })
+    middle.pricing!.billing_mode='image'
+    const wrapper=mountTable([video('z-video',2),middle,video('a-video',1)],1,1)
+    const rows=wrapper.findAll('tbody tr')
+    expect(rows[0].text()).toContain('a-video')
+    expect(rows[0].text()).toContain('Recommendation a-video')
+    expect(rows[1].text()).toContain('middle-model')
+    expect(rows[2].text()).toContain('z-video')
+    wrapper.unmount()
+  })
+
   it('keeps each video tier and its already adjusted price in the same model row', () => {
     const model = tokenModel({
       name: 'video/clip',

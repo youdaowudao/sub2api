@@ -6,7 +6,7 @@ import { type VideoRelayModelOverride, type VideoRelaySpecFields } from './openA
 import type { VideoRelayPriceRule } from '@/types/videoRelay'
 
 const settings = defineModel<VideoRelayModelOverride>({required:true})
-const props = defineProps<{ defaults?: VideoRelaySpecFields }>()
+const props = defineProps<{ defaults?: VideoRelaySpecFields; specOnly?: boolean }>()
 const { t } = useI18n()
 
 const discrete = computed(() => (settings.value.allowed_seconds?.length ?? 0) > 0)
@@ -121,7 +121,7 @@ function noteChange(event:Event) {
         <textarea :value="switchText" class="input mt-1 min-h-16" placeholder="5=video-5s" @change="switchChange" />
       </label>
     </div>
-    <div class="space-y-1">
+    <div v-if="!specOnly" class="space-y-1">
       <label v-if="defaults" class="block text-sm">{{ t('admin.videoRelay.costRules') }}
         <select :value="settings.cost_rules===undefined?'inherit':'custom'" class="input mt-1" @change="setCostMode(($event.target as HTMLSelectElement).value)">
           <option value="inherit">{{ t('admin.videoRelay.inherit') }}</option>
@@ -130,7 +130,7 @@ function noteChange(event:Event) {
       </label>
       <VideoPriceRulesField v-if="!defaults || settings.cost_rules!==undefined" :model-value="settings.cost_rules ?? []" cost @update:model-value="updateCosts" />
     </div>
-    <div class="space-y-2">
+    <div v-if="!specOnly" class="space-y-2">
       <label v-if="defaults" class="flex items-center gap-2 text-xs">
         <input type="checkbox" :checked="timingExplicit" @change="setTimingMode(($event.target as HTMLInputElement).checked?'custom':'inherit')" />
         {{ t('admin.videoRelay.customTiming') }}

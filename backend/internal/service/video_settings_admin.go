@@ -1,0 +1,369 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+)
+
+type VideoSettingsSource struct {
+	AccountID         int64                     `json:"account_id"`
+	Name              string                    `json:"name"`
+	Status            string                    `json:"status"`
+	BaseModel         string                    `json:"base_model,omitempty"`
+	GroupIDs          []int64                   `json:"group_ids,omitempty"`
+	Groups            []VideoCatalogGroupRef    `json:"groups,omitempty"`
+	VideosConfigured  bool                      `json:"videos_configured"`
+	HasSettingsObject bool                      `json:"has_settings_object"`
+	HasValidRoute     bool                      `json:"has_valid_route"`
+	SpecState         string                    `json:"spec_state"`
+	SpecIssue         string                    `json:"spec_issue,omitempty"`
+	Defaults          map[string]any            `json:"defaults"`
+	Overrides         map[string]map[string]any `json:"overrides"`
+	BaseModels        []string                  `json:"base_models,omitempty"`
+	ExpectedRevision  string                    `json:"expected_revision"`
+}
+
+type VideoSettingsPatch struct {
+	GroupID          int64          `json:"group_id"`
+	Target           string         `json:"target"`
+	BaseModel        string         `json:"base_model,omitempty"`
+	ExpectedRevision string         `json:"expected_revision"`
+	Spec             map[string]any `json:"spec"`
+}
+type VideoSettingsResult struct {
+	AccountID        int64          `json:"account_id"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+	CurrentSpec      map[string]any `json:"current_spec"`
+	ExpectedRevision string         `json:"expected_revision"`
+}
+
+var errVideoSettingsUnavailable = infraerrors.BadRequest("VIDEO_SETTINGS_UNAVAILABLE", "此账号尚未配置可编辑的视频设置，请在原账号管理完善后刷新；本次未保存")
+var errVideoSettingsConflict = infraerrors.Conflict("VIDEO_SETTINGS_CONFLICT", "账号配置或分组已变化，本次未保存，请刷新后重新修改")
+var errVideoSettingsInvalid = infraerrors.BadRequest("VIDEO_SETTINGS_INVALID", "视频规格无效或账号其他已保存设置异常，本次未保存，请核对规格；如仍失败请在原账号管理处理")
+
+func videoSettingsKeys(defaults bool) []string {
+	keys := append(slices.Clone(videoRelayLocalSpecKeys), "reference_upstream_limits")
+	if defaults {
+		keys = append(keys, "reference_format")
+	}
+	return keys
+}
+
+// Converting individual fields into typed values prevents malformed legacy
+// nested objects or unknown keys from escaping into the management response.
+func safeVideoSettingsRow(row map[string]any, defaults bool) (map[string]any, string) {
+	out := map[string]any{}
+	issue := ""
+	for _, key := range videoSettingsKeys(defaults) {
+		v, ok := row[key]
+		if !ok {
+			continue
+		}
+		if v == nil {
+			issue = key
+			continue
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			issue = key
+			continue
+		}
+		var target any
+		switch key {
+		case "resolutions":
+			target = new([]string)
+		case "allowed_seconds":
+			target = new([]int)
+		case "min_seconds", "max_seconds", "default_seconds":
+			target = new(int)
+		case "models_by_seconds":
+			target = new(map[string]string)
+		case "reference_format":
+			target = new(string)
+		case "reference_limits":
+			target = new(VideoRelayReferenceLimits)
+		case "reference_upstream_limits":
+			target = new(videoRelayReferenceUpstreamLimits)
+		}
+		if target == nil {
+			continue
+		}
+		if adminaccess.DecodeStrictJSON(b, target) != nil {
+			issue = key
+			// Keep known, well-typed values available for correcting legacy
+			// reference objects; do not return unknown fields.
+			if json.Unmarshal(b, target) != nil {
+				continue
+			}
+		}
+		if limits, ok := target.(*VideoRelayReferenceLimits); ok && limits.ReferenceResolutions == nil {
+			limits.ReferenceResolutions = []string{}
+		}
+		if key == "reference_upstream_limits" {
+			if _, err := normalizeVideoRelayReferenceUpstreamLimits(v); err != nil {
+				issue = key
+			}
+		}
+		out[key] = target
+	}
+	return out, issue
+}
+
+func videoSettingsSource(a *Account, cfg *config.Config) VideoSettingsSource {
+	configured, _ := a.openAIEndpointCapabilitySet()
+	raw, ok := videoRelayObject(a.Credentials[OpenAIVideoRelayCredentialsKey])
+	_, _, routeErr := (&OpenAIGatewayService{cfg: cfg}).videoRelayRouteConfig(a)
+	safeDefaults, issue := safeVideoSettingsRow(raw, true)
+	out := VideoSettingsSource{
+		AccountID: a.ID, Name: a.Name, Status: a.Status, GroupIDs: slices.Clone(a.GroupIDs),
+		VideosConfigured: configured[string(OpenAIEndpointCapabilityVideos)], HasSettingsObject: ok,
+		HasValidRoute: routeErr == nil && !a.IsShadow(), SpecState: "missing",
+		Defaults: safeDefaults, Overrides: map[string]map[string]any{},
+	}
+	for _, g := range a.Groups {
+		if g != nil {
+			out.Groups = append(out.Groups, videoGroupRef(g))
+		}
+	}
+	if a.HasOpenAIVideoRelaySettings() {
+		out.SpecState = "invalid"
+	}
+	if ok {
+		if _, valid := a.OpenAIVideoRelaySettings(); valid && issue == "" {
+			out.SpecState = "valid"
+		} else {
+			if issue == "" {
+				issue = "output_or_reference"
+			}
+			out.SpecIssue = issue
+		}
+	}
+	bases := map[string]bool{}
+	for _, model := range a.GetModelMapping() {
+		if validVideoPresentationID(model) {
+			bases[model] = true
+		}
+	}
+	overrides, validOverrides := videoRelayObject(raw["model_overrides"])
+	if _, exists := raw["model_overrides"]; exists && !validOverrides {
+		out.SpecState = "invalid"
+		out.SpecIssue = "model_overrides"
+	}
+	for model, value := range overrides {
+		if !validVideoPresentationID(model) {
+			continue
+		}
+		if row, ok := videoRelayObject(value); ok {
+			projected, bad := safeVideoSettingsRow(row, false)
+			out.Overrides[model] = projected
+			bases[model] = true
+			if _, valid := a.VideoRelaySettingsForModel(model); !valid || bad != "" {
+				out.SpecState = "invalid"
+				if bad == "" {
+					bad = "output_or_reference"
+				}
+				out.SpecIssue = bad
+			}
+		} else {
+			out.SpecState = "invalid"
+			out.SpecIssue = "model_overrides"
+		}
+	}
+	out.BaseModels = slices.Sorted(maps.Keys(bases))
+	// Same limited projection is available on scheduler snapshots, selector
+	// rows and the locked live account. Do not include secret or runtime state.
+	material, _ := json.Marshal([]any{a.ID, a.Platform, a.Type, a.IsShadow(), configured, a.GetModelMapping(),
+		VideoRelaySchedulerProjection(a.Credentials[OpenAIVideoRelayCredentialsKey]), a.HasOpenAIVideoRelaySettings(),
+		strings.TrimSpace(a.GetCredential("base_url")), out.HasValidRoute})
+	hash := sha256.Sum256(material)
+	out.ExpectedRevision = hex.EncodeToString(hash[:])
+	return out
+}
+
+func replaceVideoSettingsRow(old map[string]any, submitted map[string]any, defaults bool) map[string]any {
+	out := maps.Clone(old)
+	if out == nil {
+		out = map[string]any{}
+	}
+	for _, key := range videoSettingsKeys(defaults) {
+		delete(out, key)
+	}
+	maps.Copy(out, submitted)
+	return out
+}
+
+// applyVideoSettingsPatch never sets/removes the root, capabilities or price
+// metadata. Normalization validates the complete candidate but only the target
+// explicit fields are copied back to the original configuration.
+func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.Config) (map[string]any, bool, error) {
+	source := videoSettingsSource(a, cfg)
+	if !source.VideosConfigured || !source.HasSettingsObject || !source.HasValidRoute || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey {
+		return nil, false, errVideoSettingsUnavailable
+	}
+	groupOK := false
+	for _, g := range a.Groups {
+		if g != nil && g.ID == patch.GroupID && g.Platform == PlatformOpenAI && !g.IsSubscriptionType() {
+			groupOK = true
+			break
+		}
+	}
+	if !groupOK || patch.ExpectedRevision == "" || source.ExpectedRevision != patch.ExpectedRevision {
+		return nil, false, errVideoSettingsConflict
+	}
+	defaults := patch.Target == "defaults"
+	if patch.Spec == nil || (defaults && patch.BaseModel != "") || (!defaults && (patch.Target != "override" || !validVideoPresentationID(patch.BaseModel))) {
+		return nil, false, errVideoSettingsInvalid
+	}
+	keys := videoSettingsKeys(defaults)
+	for key, v := range patch.Spec {
+		if !slices.Contains(keys, key) || v == nil {
+			return nil, false, errVideoSettingsInvalid
+		}
+	}
+	raw, _ := videoRelayObject(a.Credentials[OpenAIVideoRelayCredentialsKey])
+	candidateRoot := maps.Clone(raw)
+	overrides, _ := videoRelayObject(raw["model_overrides"])
+	var old map[string]any
+	if defaults {
+		old = raw
+		candidateRoot = replaceVideoSettingsRow(raw, patch.Spec, true)
+	} else {
+		row, valid := videoRelayOverride(raw, patch.BaseModel)
+		if !valid {
+			return nil, false, errVideoSettingsInvalid
+		}
+		old = row
+		candidateRows := maps.Clone(overrides)
+		if candidateRows == nil {
+			candidateRows = map[string]any{}
+		}
+		candidateRows[patch.BaseModel] = replaceVideoSettingsRow(old, patch.Spec, false)
+		candidateRoot["model_overrides"] = candidateRows
+	}
+	// JSON deep copy: shared originals must not be mutated even when a
+	// legacy normalizer updates related credentials during validation.
+	payload, err := json.Marshal(a.Credentials)
+	if err != nil {
+		return nil, false, errVideoSettingsInvalid
+	}
+	var candidate map[string]any
+	if json.Unmarshal(payload, &candidate) != nil {
+		return nil, false, errVideoSettingsInvalid
+	}
+	b, err := json.Marshal(candidateRoot)
+	if err != nil {
+		return nil, false, errVideoSettingsInvalid
+	}
+	var candidateCopy map[string]any
+	if json.Unmarshal(b, &candidateCopy) != nil {
+		return nil, false, errVideoSettingsInvalid
+	}
+	candidate[OpenAIVideoRelayCredentialsKey] = candidateCopy
+	if NormalizeOpenAIVideoRelayCredentials(a.Platform, a.Type, candidate) != nil {
+		return nil, false, errVideoSettingsInvalid
+	}
+	norm, _ := videoRelayObject(candidate[OpenAIVideoRelayCredentialsKey])
+	if !defaults {
+		norm, _ = videoRelayOverride(norm, patch.BaseModel)
+	}
+	normalized := map[string]any{}
+	for _, key := range keys {
+		if v, ok := norm[key]; ok {
+			normalized[key] = v
+		}
+	}
+	updated := replaceVideoSettingsRow(old, normalized, defaults)
+	final := maps.Clone(raw)
+	if defaults {
+		final = updated
+	} else {
+		rows := maps.Clone(overrides)
+		if rows == nil {
+			rows = map[string]any{}
+		}
+		if len(updated) == 0 {
+			delete(rows, patch.BaseModel)
+		} else {
+			rows[patch.BaseModel] = updated
+		}
+		if len(rows) == 0 {
+			delete(final, "model_overrides")
+		} else {
+			final["model_overrides"] = rows
+		}
+	}
+	before, err := json.Marshal(raw)
+	if err != nil {
+		return nil, false, errVideoSettingsInvalid
+	}
+	after, err := json.Marshal(final)
+	if err != nil {
+		return nil, false, errVideoSettingsInvalid
+	}
+	if bytes.Equal(before, after) {
+		current, _ := safeVideoSettingsRow(norm, defaults)
+		return current, false, nil
+	}
+	credentials := maps.Clone(a.Credentials)
+	credentials[OpenAIVideoRelayCredentialsKey] = final
+	a.Credentials = credentials
+	current, _ := safeVideoSettingsRow(norm, defaults)
+	return current, true, nil
+}
+
+type videoSettingsRepository interface {
+	GetVideoSettingsAccountForUpdate(context.Context, int64) (*Account, error)
+	PatchVideoSettingsLocked(context.Context, *Account) error
+	ScopedAdminCommitted(context.Context, int64, bool)
+}
+
+func (s *adminServiceImpl) PatchAccountVideoSettings(ctx context.Context, id int64, patch VideoSettingsPatch) (VideoSettingsResult, error) {
+	if adminaccess.RestrictedFromContext(ctx) != nil {
+		return VideoSettingsResult{}, infraerrors.Forbidden("VIDEO_SETTINGS_FORBIDDEN", "无权修改视频规格")
+	}
+	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationCompositeRoute); err != nil {
+		return VideoSettingsResult{}, err
+	}
+	repo, ok := s.accountRepo.(videoSettingsRepository)
+	if !ok || s.entClient == nil {
+		return VideoSettingsResult{}, infraerrors.ServiceUnavailable("VIDEO_SETTINGS_UNAVAILABLE", "视频规格服务暂不可用")
+	}
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return VideoSettingsResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txctx := dbent.NewTxContext(ctx, tx)
+	a, err := repo.GetVideoSettingsAccountForUpdate(txctx, id)
+	if err != nil {
+		return VideoSettingsResult{}, err
+	}
+	current, changed, err := applyVideoSettingsPatch(a, patch, s.cfg)
+	if err != nil {
+		return VideoSettingsResult{}, err
+	}
+	if changed {
+		if err = repo.PatchVideoSettingsLocked(txctx, a); err != nil {
+			return VideoSettingsResult{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return VideoSettingsResult{}, err
+	}
+	if changed {
+		repo.ScopedAdminCommitted(ctx, a.ID, false)
+	}
+	return VideoSettingsResult{AccountID: a.ID, UpdatedAt: a.UpdatedAt, CurrentSpec: current, ExpectedRevision: videoSettingsSource(a, s.cfg).ExpectedRevision}, nil
+}

@@ -123,6 +123,7 @@
             <p v-if="m.video" class="mt-1 text-xs text-gray-500 dark:text-dark-400">
               {{ videoModelSummary(m.video.combinations) }}
             </p>
+            <p v-if="m.video?.presentation?.note" class="mt-1 whitespace-pre-wrap break-words text-xs text-gray-600 dark:text-dark-300">{{ m.video.presentation.note }}</p>
           </td>
 
           <td v-if="m.video" colspan="3" class="pz-cell px-3 py-2.5 align-middle">
@@ -419,7 +420,7 @@ const PER_MILLION = 1_000_000
  * 3. 同价按名称降序(新版本号在前,如 gpt-5.6 先于 gpt-5.5)。
  */
 const sortedModels = computed(() => {
-  return [...props.models].sort((a, b) => {
+  const sorted = [...props.models].sort((a, b) => {
     const ta = billingMode(a) === BILLING_MODE_TOKEN
     const tb = billingMode(b) === BILLING_MODE_TOKEN
     if (ta !== tb) return ta ? -1 : 1
@@ -430,6 +431,11 @@ const sortedModels = computed(() => {
     if (pa == null && pb != null) return 1
     return b.name.localeCompare(a.name)
   })
+  const videos = sorted.filter(m => m.video).sort((a, b) =>
+    (a.video?.presentation?.rank || Number.MAX_SAFE_INTEGER) - (b.video?.presentation?.rank || Number.MAX_SAFE_INTEGER)
+    || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  let index = 0
+  return sorted.map(m => m.video ? videos[index++] : m)
 })
 
 const effectiveRate = computed(() => props.userRateMultiplier ?? props.rateMultiplier)

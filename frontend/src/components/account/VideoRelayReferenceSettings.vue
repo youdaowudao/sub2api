@@ -61,7 +61,7 @@ function upstreamText(value: VideoRelayReferenceUpstreamLimits | undefined, key:
       {{ t(defaults ? 'admin.videoRelay.inherit' : 'admin.videoRelay.referenceLegacy') }} ·
       {{ t('admin.videoRelay.max_images') }}: {{ effective.max_images }} · {{ t('admin.videoRelay.max_videos') }}: {{ effective.max_videos }} ·
       {{ t('admin.videoRelay.max_audios') }}: {{ effective.max_audios }} · {{ t('admin.videoRelay.max_total') }}: {{ effective.max_total }} ·
-      {{ t('admin.videoRelay.reference_resolutions') }}: {{ effective.reference_resolutions.join(', ') || '—' }}
+      {{ t('admin.videoRelay.reference_resolutions') }}: {{ (effective.reference_resolutions || []).join(', ') || '—' }}
       <span v-for="key in booleans.filter(key => effective[key])" :key="key"> · {{ t('admin.videoRelay.' + key) }}</span>
       <span v-if="effective.allow_image_base64"> · {{ effective.image_base64_max_bytes }} / {{ effective.base64_total_max_bytes }}</span>
     </p>
@@ -89,7 +89,7 @@ function upstreamText(value: VideoRelayReferenceUpstreamLimits | undefined, key:
       </div>
       <p class="text-xs">{{ t('admin.videoRelay.reference_resolutions') }}</p>
       <div class="flex flex-wrap gap-2">
-        <label v-for="resolution in [...new Set([...resolutions, ...row.reference_limits.reference_resolutions])]" :key="resolution" class="flex items-center gap-2 text-xs">
+        <label v-for="resolution in [...new Set([...resolutions, ...(row.reference_limits.reference_resolutions || [])])]" :key="resolution" class="flex items-center gap-2 text-xs">
           <input v-model="row.reference_limits.reference_resolutions" type="checkbox" :value="resolution" />
           {{ resolution }}
         </label>

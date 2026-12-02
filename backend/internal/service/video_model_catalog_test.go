@@ -278,3 +278,73 @@ func TestVideoCatalogPlazaDoesNotAttachChannelVideoPriceToTokenRow(t *testing.T)
 	require.NotNil(t, model.OfficialPricing)
 	require.Nil(t, model.Pricing.PerRequestPrice)
 }
+
+type panelVideoGroupRepo struct {
+	GroupRepository
+	groups []Group
+	calls  int
+}
+
+func (r *panelVideoGroupRepo) ListVideoCatalogGroups(context.Context, bool) ([]Group, error) {
+	r.calls++
+	return r.groups, nil
+}
+
+type panelVideoSubscriptionRepo struct {
+	UserSubscriptionRepository
+	calls int
+}
+
+func (r *panelVideoSubscriptionRepo) ListActiveByUserID(context.Context, int64) ([]UserSubscription, error) {
+	r.calls++
+	return nil, nil
+}
+
+type panelVideoRateRepo struct {
+	UserGroupRateRepository
+	calls int
+}
+
+func (r *panelVideoRateRepo) GetByUserID(context.Context, int64) (map[int64]float64, error) {
+	r.calls++
+	return map[int64]float64{8: 2}, nil
+}
+func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
+	ctx := context.Background()
+	group := Group{ID: 8, Name: "video-group", Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1,
+		VideoPresentation: map[string]VideoModelPresentation{"video-a": {Note: "Recommended", Rank: 1}},
+		ModelPricing:      []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"video-a"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{videoCatalogTestRule("720p", 5, 10, false, VideoRelayPricePerSecond, 0.5)}}}}
+	hidden := group
+	hidden.ID = 9
+	hidden.IsExclusive = true
+	account := videoCatalogTestAccount(group.ID, []string{"video-a"}, map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 10, "default_seconds": 5})
+	cache := &videoCatalogTestCache{hit: true, accounts: []Account{account}}
+	accounts := &videoCatalogTestRepo{accounts: cache.accounts}
+	cfg := &config.Config{}
+	gateway := &OpenAIGatewayService{cfg: cfg, schedulerSnapshot: &SchedulerSnapshotService{cfg: cfg, cache: cache, accountRepo: accounts}, accountRepo: accounts}
+	groups := &panelVideoGroupRepo{groups: []Group{group, hidden}}
+	service := &ModelPlazaService{videoGateway: gateway, groupRepo: groups}
+	sub := &panelVideoSubscriptionRepo{}
+	rates := &panelVideoRateRepo{}
+	keyService := &APIKeyService{userSubRepo: sub, userGroupRateRepo: rates}
+	user, err := service.UserVideoCatalog(ctx, keyService, 1, nil, false)
+	require.NoError(t, err)
+	require.Len(t, user, 1)
+	require.Len(t, user[0].Models, 1)
+	require.Equal(t, 1, groups.calls)
+	require.Equal(t, 1, sub.calls)
+	require.Equal(t, 1, rates.calls)
+	require.Equal(t, 1, cache.calls)
+	require.Zero(t, accounts.calls)
+	require.Nil(t, user[0].Models[0].Source)
+	require.Equal(t, 1.0, user[0].Models[0].Video.Combinations[0].Price.Amount)
+	require.Equal(t, "Recommended", user[0].Models[0].Video.Presentation.Note)
+	admin, err := service.AdminVideoCatalog(ctx, 8)
+	require.NoError(t, err)
+	require.NotNil(t, admin.Selected)
+	require.Len(t, admin.Selected.Models, 1)
+	require.Equal(t, 0.5, admin.Selected.Models[0].Video.Combinations[0].Price.Amount)
+	require.Equal(t, 0, admin.Selected.Models[0].Source.PriceCardIndex)
+	require.Equal(t, "private-upstream", admin.Selected.Models[0].Source.Accounts[0].BaseModel)
+	require.Equal(t, 2, cache.calls)
+}

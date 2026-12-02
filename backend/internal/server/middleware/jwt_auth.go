@@ -101,6 +101,10 @@ func jwtAuth(
 			Concurrency: user.Concurrency,
 		})
 		c.Set(string(ContextKeyUserRole), user.Role)
+		// Only the dedicated catalog needs these preloaded visibility fields.
+		if c.FullPath() == "/api/v1/user/video-models" {
+			c.Set(videoCatalogViewerKey, VideoCatalogViewer{AllowedGroups: user.AllowedGroups, RestrictPublicGroups: user.RestrictPublicGroups})
+		}
 		c.Set(ContextKeyAuthEmail, user.Email)
 		c.Set(ContextKeySessionID, claims.SessionID)
 		c.Set(string(ContextKeyAccessTokenVersion), claims.TokenVersion)
@@ -113,3 +117,19 @@ func jwtAuth(
 }
 
 // Deprecated: prefer GetAuthSubjectFromContext in auth_subject.go.
+
+const videoCatalogViewerKey = "video_catalog_viewer"
+
+type VideoCatalogViewer struct {
+	AllowedGroups        []int64
+	RestrictPublicGroups bool
+}
+
+func GetVideoCatalogViewer(c *gin.Context) (VideoCatalogViewer, bool) {
+	v, ok := c.Get(videoCatalogViewerKey)
+	if !ok {
+		return VideoCatalogViewer{}, false
+	}
+	viewer, ok := v.(VideoCatalogViewer)
+	return viewer, ok
+}

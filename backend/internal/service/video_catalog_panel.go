@@ -1,0 +1,267 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"reflect"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+)
+
+type VideoCatalogGroupRef struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Status    string `json:"status"`
+	SortOrder int    `json:"sort_order"`
+}
+type VideoCatalogModel struct {
+	ID     string              `json:"id"`
+	Video  *VideoModelSpec     `json:"video"`
+	Source *VideoCatalogSource `json:"source,omitempty"`
+}
+type VideoCatalogSource struct {
+	PriceCardIndex int                   `json:"price_card_index"`
+	Accounts       []VideoSettingsSource `json:"accounts"`
+}
+type VideoCatalogGroup struct {
+	VideoCatalogGroupRef
+	Models       []VideoCatalogModel `json:"models"`
+	VideoCatalog string              `json:"video_catalog,omitempty"`
+}
+type AdminVideoCatalogGroup struct {
+	VideoCatalogGroup
+	UpdatedAt            time.Time                         `json:"updated_at"`
+	RateMultiplier       float64                           `json:"rate_multiplier"`
+	VideoRateIndependent bool                              `json:"video_rate_independent"`
+	Enabled              bool                              `json:"enabled"`
+	PriceCards           []ChannelModelPricing             `json:"price_cards"`
+	Presentation         map[string]VideoModelPresentation `json:"presentation"`
+}
+type AdminVideoCatalog struct {
+	Groups   []VideoCatalogGroupRef  `json:"groups"`
+	Selected *AdminVideoCatalogGroup `json:"selected"`
+}
+type VideoRepairAccounts struct {
+	Accounts []VideoSettingsSource `json:"accounts"`
+	HasMore  bool                  `json:"has_more"`
+}
+
+type videoCatalogGroupReader interface {
+	ListVideoCatalogGroups(context.Context, bool) ([]Group, error)
+}
+type videoRepairAccountReader interface {
+	ListVideoRepairAccounts(context.Context, int64, int, int) ([]Account, error)
+}
+
+func (s *ModelPlazaService) videoPanelAvailable() error {
+	if s == nil || s.videoGateway == nil {
+		return infraerrors.ServiceUnavailable("VIDEO_CATALOG_UNAVAILABLE", "视频规格暂不可用")
+	}
+	if s.videoGateway.cfg != nil && s.videoGateway.cfg.RunMode == config.RunModeSimple {
+		return infraerrors.Forbidden("VIDEO_CATALOG_UNAVAILABLE", "当前运行模式不支持视频规格")
+	}
+	return nil
+}
+func (s *ModelPlazaService) videoPanelGroups(ctx context.Context, admin bool) ([]Group, error) {
+	if err := s.videoPanelAvailable(); err != nil {
+		return nil, err
+	}
+	if admin && adminaccess.RestrictedFromContext(ctx) != nil {
+		return nil, infraerrors.Forbidden("VIDEO_CATALOG_FORBIDDEN", "无权查看管理规格")
+	}
+	reader, ok := s.groupRepo.(videoCatalogGroupReader)
+	if !ok {
+		return nil, infraerrors.ServiceUnavailable("VIDEO_CATALOG_UNAVAILABLE", "视频规格暂不可用")
+	}
+	return reader.ListVideoCatalogGroups(ctx, admin)
+}
+func videoGroupRef(g *Group) VideoCatalogGroupRef {
+	return VideoCatalogGroupRef{ID: g.ID, Name: g.Name, Status: g.Status, SortOrder: g.SortOrder}
+}
+func videoPresentationRank(v *VideoModelSpec) int {
+	if v != nil && v.Presentation != nil && v.Presentation.Rank > 0 {
+		return v.Presentation.Rank
+	}
+	return int(^uint(0) >> 1)
+}
+func sortedVideoCatalogModels(videos map[string]*VideoModelSpec) []VideoCatalogModel {
+	out := make([]VideoCatalogModel, 0, len(videos))
+	for _, id := range slices.Sorted(maps.Keys(videos)) {
+		out = append(out, VideoCatalogModel{ID: id, Video: videos[id]})
+	}
+	slices.SortStableFunc(out, func(a, b VideoCatalogModel) int {
+		ar, br := videoPresentationRank(a.Video), videoPresentationRank(b.Video)
+		if ar < br {
+			return -1
+		}
+		if ar > br {
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+func (s *ModelPlazaService) videoPanelChannelLoader(ctx context.Context) func(int64) (*channelLookup, error) {
+	load := sync.OnceValues(func() (*channelCache, error) {
+		if s.videoGateway.channelService == nil {
+			return nil, nil
+		}
+		c, err := s.videoGateway.channelService.loadCache(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if c.loadFailed {
+			return nil, errors.New("channel configuration unavailable")
+		}
+		return c, nil
+	})
+	return func(id int64) (*channelLookup, error) {
+		c, err := load()
+		if err != nil || c == nil {
+			return nil, err
+		}
+		return c.lookupGroupChannel(ctx, id), nil
+	}
+}
+func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *APIKeyService, userID int64, allowedGroups []int64, restrict bool) ([]VideoCatalogGroup, error) {
+	groups, err := s.videoPanelGroups(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	allowed, restrict, err := keyService.GetUserGroupVisibilityFromAuth(ctx, userID, allowedGroups, restrict)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]VideoCatalogGroup, 0, len(groups))
+	var candidates []*Group
+	needRate := false
+	for i := range groups {
+		g := &groups[i]
+		_, permitted := allowed[g.ID]
+		if (!permitted && (restrict || g.IsExclusive)) || !s.videoGateway.VideoCatalogEnabled(g) {
+			continue
+		}
+		candidates = append(candidates, g)
+		needRate = needRate || !g.VideoRateIndependent
+	}
+	var rates map[int64]float64
+	if needRate {
+		rates, err = keyService.GetUserGroupRates(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	load := s.videoPanelChannelLoader(ctx)
+	for _, g := range candidates {
+		row := VideoCatalogGroup{VideoCatalogGroupRef: videoGroupRef(g), Models: []VideoCatalogModel{}}
+		videos, err := s.videoGateway.videoCatalogForGroup(ctx, g, func() (*channelLookup, error) { return load(g.ID) }, func() float64 {
+			rate := g.RateMultiplier
+			if userRate, ok := rates[g.ID]; ok {
+				rate = userRate
+			}
+			return resolveVideoRateMultiplier(&APIKey{Group: g}, rate)
+		})
+		if err != nil {
+			row.VideoCatalog = VideoCatalogTemporarilyUnavailable
+		} else {
+			row.Models = sortedVideoCatalogModels(videos)
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (AdminVideoCatalog, error) {
+	groups, err := s.videoPanelGroups(ctx, true)
+	if err != nil {
+		return AdminVideoCatalog{}, err
+	}
+	out := AdminVideoCatalog{Groups: make([]VideoCatalogGroupRef, 0, len(groups))}
+	var g *Group
+	for i := range groups {
+		out.Groups = append(out.Groups, videoGroupRef(&groups[i]))
+		if (id == 0 && i == 0) || groups[i].ID == id {
+			g = &groups[i]
+		}
+	}
+	if g == nil {
+		if id != 0 {
+			return out, ErrGroupNotFound
+		}
+		return out, nil
+	}
+	rate := resolveVideoRateMultiplier(&APIKey{Group: g}, g.RateMultiplier)
+	selected := &AdminVideoCatalogGroup{
+		VideoCatalogGroup: VideoCatalogGroup{VideoCatalogGroupRef: videoGroupRef(g), Models: []VideoCatalogModel{}},
+		UpdatedAt:         g.UpdatedAt, RateMultiplier: rate, VideoRateIndependent: g.VideoRateIndependent,
+		Enabled: g.IsActive() && s.videoGateway.VideoCatalogEnabled(g), Presentation: g.VideoPresentation,
+		PriceCards: []ChannelModelPricing{},
+	}
+	out.Selected = selected
+	for _, card := range g.ModelPricing {
+		if card.BillingMode == BillingModeVideo {
+			selected.PriceCards = append(selected.PriceCards, card)
+		}
+	}
+	if !selected.Enabled {
+		return out, nil
+	}
+	sources := map[string][]VideoSettingsSource{}
+	safeAccounts := map[int64]VideoSettingsSource{}
+	load := s.videoPanelChannelLoader(ctx)
+	videos, err := s.videoGateway.videoCatalogForGroupWithSources(ctx, g, func() (*channelLookup, error) { return load(g.ID) }, func() float64 { return rate }, func(model string, a *Account, base string) {
+		source, ok := safeAccounts[a.ID]
+		if !ok {
+			source = videoSettingsSource(a, s.videoGateway.cfg)
+			safeAccounts[a.ID] = source
+		}
+		source.BaseModel = base
+		sources[model] = append(sources[model], source)
+	})
+	if err != nil {
+		selected.VideoCatalog = VideoCatalogTemporarilyUnavailable
+		return out, nil
+	}
+	selected.Models = sortedVideoCatalogModels(videos)
+	for i := range selected.Models {
+		m := &selected.Models[i]
+		card := matchGroupModelPricingForRelay(g, m.ID, true)
+		m.Source = &VideoCatalogSource{PriceCardIndex: -1, Accounts: sources[m.ID]}
+		for j := range selected.PriceCards {
+			if card != nil && reflect.DeepEqual(*card, selected.PriceCards[j].Clone()) {
+				m.Source.PriceCardIndex = j
+				break
+			}
+		}
+	}
+	return out, nil
+}
+func (s *ModelPlazaService) ListVideoRepairAccounts(ctx context.Context, groupID int64, page, pageSize int) (VideoRepairAccounts, error) {
+	if err := s.videoPanelAvailable(); err != nil {
+		return VideoRepairAccounts{}, err
+	}
+	if adminaccess.RestrictedFromContext(ctx) != nil {
+		return VideoRepairAccounts{}, infraerrors.Forbidden("VIDEO_CATALOG_FORBIDDEN", "无权查看管理规格")
+	}
+	reader, ok := s.videoGateway.accountRepo.(videoRepairAccountReader)
+	if !ok {
+		return VideoRepairAccounts{}, infraerrors.ServiceUnavailable("VIDEO_CATALOG_UNAVAILABLE", "视频账号选择暂不可用")
+	}
+	if groupID <= 0 || page < 1 || pageSize < 1 || pageSize > 100 || page > 100000 {
+		return VideoRepairAccounts{}, infraerrors.BadRequest("VIDEO_CATALOG_INVALID", "分组或分页参数无效")
+	}
+	accounts, err := reader.ListVideoRepairAccounts(ctx, groupID, pageSize+1, (page-1)*pageSize)
+	if err != nil {
+		return VideoRepairAccounts{}, err
+	}
+	out := VideoRepairAccounts{HasMore: len(accounts) > pageSize, Accounts: []VideoSettingsSource{}}
+	for i := 0; i < min(pageSize, len(accounts)); i++ {
+		out.Accounts = append(out.Accounts, videoSettingsSource(&accounts[i], s.videoGateway.cfg))
+	}
+	return out, nil
+}

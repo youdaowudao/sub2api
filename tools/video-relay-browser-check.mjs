@@ -12,7 +12,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'backend/internal/web/dist')
 const user = { id: 1, email: 'admin@example.invalid', username: 'Fixture administrator', role: 'admin', balance: 100, concurrency: 2, status: 'active', run_mode: 'standard' }
 let fixtureUser = user
-let fixtureSession = 'fixture-session'
+let fixtureSession = 'fixture.'+Buffer.from(JSON.stringify({user_id:user.id,sid:'video-browser-fixture'})).toString('base64url')+'.synthetic'
 const settings = { site_name: 'Video validation', registration_enabled: false, backend_mode_enabled: false, custom_menu_items: [], guide_enabled: false }
 const time = '2026-11-29T00:00:00Z'
 const rule = (price, unit = 'per_item') => ({ resolution: '1440p', min_seconds: 5, max_seconds: 15, unit, price, has_reference_video: false })
@@ -93,6 +93,12 @@ const runningRows=[
   { execution_id:'2', user_id:35, user_name:'Other fixture user', api_key_id:24, api_key_name:'Other Key name', group_id:12, group_name:'Other group', account_id:21, account_name:'Video provider account', platform:'openai', requested_model:'other-model', upstream_model:'other-model', started_at:new Date(Date.now()-30000).toISOString(), kind:'request' }
 ]
 const changes = []
+const catalogGroup={id:11,name:'Video group',status:'active',sort_order:1}
+let catalogNote='Fixture recommendation'
+let catalogUpdated='2026-12-02T00:00:00Z'
+let catalogReads=0,catalogWrites=0
+const catalogModels=()=>[{id:'video-'+ 'long-model-'.repeat(7),video:{protocol:'openai_video_relay',operations:['create','status','download','list'],max_create_body_bytes:67108864,presentation:{note:catalogNote,rank:1},combinations:[{resolution:'720p',seconds:{min:5,max:15},references:{max_images:9,max_videos:0,max_audios:0,max_total:9,min_videos:0},price:{amount:0.53,unit:'per_output_second'}}]}}]
+
 let quoteReads=0
 let detailQuoteReads=0
 const pricingPreviews = []
@@ -162,6 +168,20 @@ const server = createServer(async(req,res)=>{
         fixtureMeCalls.push(fixtureUser.id)
         if(fixtureMeGate)await fixtureMeGate
         data=fixtureUser
+      }
+      else if(path==='/api/v1/user/video-models'&&req.method==='GET'){
+        catalogReads++
+        data={groups:[{...catalogGroup,models:catalogModels()}]}
+      }else if(path==='/api/v1/admin/video-models'&&req.method==='GET'){
+        catalogReads++
+        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,price_cards:[],presentation:{}}}
+      }else if(path==='/api/v1/admin/groups/11'&&req.method==='PATCH'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw);catalogWrites++
+        assert(input.expected_updated_at===catalogUpdated,'catalog note must use the observed timestamp')
+        catalogNote=Object.values(input.video_presentation_patch.notes)[0]
+        catalogUpdated='2026-12-02T00:01:00Z'
+        data={id:11,updated_at:catalogUpdated,video_presentation:{[catalogModels()[0].id]:{note:catalogNote,rank:1}}}
       }
       else if(path==='/api/v1/user/video-tasks'&&req.method==='GET'){
         assert(req.headers.authorization==='Bearer '+fixtureSession&&req.headers['x-user-ui-request']==='1','unexpected web video list headers')
@@ -299,7 +319,7 @@ try {
     return result.result.value
   }
   await send('Page.enable');await send('Runtime.enable')
-  const bootstrapScript=await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token","fixture-session"); localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(user))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");localStorage.setItem("admin_guide_1_admin_v4_interactive","true");}'})
+  const bootstrapScript=await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token",'+JSON.stringify(fixtureSession)+'); localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(user))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");localStorage.setItem("admin_guide_1_admin_v4_interactive","true");}'})
   async function navigate(path,selector){
     const previousDocument=await evaluate('performance.timeOrigin')
     await send('Page.navigate',{url:base+path})
@@ -728,6 +748,32 @@ try {
   await matrix('video tasks','[data-testid="video-task-data"]',true)
   assert(matrices===114&&layoutFailures.length===0,'layout matrix '+matrices+'/114, failures '+layoutFailures.length+' (see FAIL layout results above)')
   console.log('PASS B10 admin original query ID and two-source bounded history: exact 128-character values, duplicate suppression, old records, desktop/mobile matrix')
+  // Independent specification tab and one same-table presentation write.
+  const specRoot='[data-testid="video-model-specs"]'
+  const specTable='[data-testid="video-specs-table"]'
+  const oldTasks=taskListCalls,oldCatalogReads=catalogReads
+  await pointerClick('[data-testid="video-models-tab"]')
+  await until(()=>rowText(specTable,'Fixture recommendation'),'admin video catalog was not loaded')
+  assert(taskListCalls===oldTasks&&catalogReads===oldCatalogReads+1,'opening specifications must not request task list')
+  assert(await rowText(specTable,'$0.53'),'selling price missing')
+  assert(!(await rowText(specRoot,'Upstream cost'))&&!(await rowText(specRoot,'Profit')),'admin catalog must not show cost or profit')
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Edit note').click()`)
+  await setInput(specTable+' textarea','Fixture edited recommendation')
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Save').click()`)
+  await until(()=>rowText(specTable,'Fixture edited recommendation'),'saved note missing')
+  assert(catalogWrites===1&&catalogReads===oldCatalogReads+1,'note save must not re-read catalog')
+  for(const width of [390,1200]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false})
+    await sleep(150)
+    assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),'specification page overflow '+width)
+    assert(await evaluate(`(()=>{const a=document.querySelector('${specTable} .spec-output'),b=document.querySelector('${specTable} .spec-material'),c=document.querySelector('${specTable} .spec-selling');return new Set([a,b,c].map(x=>getComputedStyle(x).backgroundColor)).size===3})()`),'column backgrounds missing')
+  }
+  await evaluate("document.documentElement.classList.add('dark')")
+  assert(await evaluate(`(()=>{const a=document.querySelector('${specTable} .spec-output'),b=document.querySelector('${specTable} .spec-material'),c=document.querySelector('${specTable} .spec-selling');return new Set([a,b,c].map(x=>getComputedStyle(x).backgroundColor)).size===3})()`),'dark column backgrounds missing')
+  await evaluate("document.documentElement.classList.remove('dark')")
+  await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
+  console.log('PASS admin independent video specifications and same-table note edit')
+
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')
   // Keep the original English matrix unchanged; additionally verify the
   // real Chinese locale and exact strings on the actual task page.
@@ -1035,6 +1081,14 @@ try {
   assert(!(await evaluate('!!document.querySelector('+JSON.stringify(videoRowTest(expiring,'video-download'))+')')),'expired local download still visible')
   assert(videoListCalls.length===expiryLists&&videoDownloadCalls.length===3,'local expiry made an unexpected network request')
   console.log('PASS video retention: stored download, pending/failed and expired states, authoritative 410, local completed-only expiry without refresh')
+  const userTasksBeforeSpecs=videoListCalls.length
+  await pointerClick('[data-testid="video-models-tab"]')
+  await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'user did not see shared saved note')
+  assert(await rowText('[data-testid="video-specs-table"]','$0.53'),'user selling price missing')
+  assert(videoListCalls.length===userTasksBeforeSpecs,'opening user specifications requested tasks')
+  assert(await evaluate('!document.querySelector("[data-testid=video-specs-table] tbody td:last-child button")'),'user must not get management controls')
+  console.log('PASS user independent specifications, same model and selling price')
+
 
 
   // Simple-mode existing mixed account: capability/specification projection
@@ -1072,7 +1126,7 @@ try {
     await until(()=>evaluate('location.href==="about:blank"'),'previous fixture document not unloaded')
     await send('Storage.clearDataForOrigin',{origin:base,storageTypes:'all'})
     fixtureUser={...user,id:mode==='standard'?2:3,email:`${mode}@example.invalid`,username:`Fixture ${mode} refreshed`,role:'user',run_mode:mode}
-    fixtureSession=`fixture-${mode}-session`
+    fixtureSession='fixture.'+Buffer.from(JSON.stringify({user_id:fixtureUser.id,sid:'ordinary-'+mode})).toString('base64url')+'.synthetic'
     const cachedUser={...fixtureUser,username:`Fixture ${mode} bootstrap`}
     let releaseMe
     // Before delivering the simple-mode response, prove the identical
@@ -1109,6 +1163,12 @@ try {
       if(mode==='simple'){
         const destinationPaths=await ordinaryNavPaths()
         assert(oldSimpleHidden.every(path=>!destinationPaths.includes(path)),'simple-mode navigation restored old hidden links')
+        assert(await evaluate('!document.querySelector("[data-testid=video-models-tab]")'),'simple mode must not show the specifications tab')
+      }else{
+        const before=videoListCalls.length
+        await pointerClick('[data-testid="video-models-tab"]')
+        await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'ordinary user cannot see the same model note')
+        assert(videoListCalls.length===before,'opening ordinary user specs requested old tasks')
       }
       console.log('PASS isolated ordinary user sidebar',mode,'actual top-level Keys -> My Videos navigation; auth/me applied; old visibility and order preserved')
     }finally{

@@ -600,6 +600,12 @@ func (_c *GroupCreate) SetModelPricing(v jsontext.Value) *GroupCreate {
 	return _c
 }
 
+// SetVideoPresentation sets the "video_presentation" field.
+func (_c *GroupCreate) SetVideoPresentation(v jsontext.Value) *GroupCreate {
+	_c.mutation.SetVideoPresentation(v)
+	return _c
+}
+
 // SetClaudeCodeOnly sets the "claude_code_only" field.
 func (_c *GroupCreate) SetClaudeCodeOnly(v bool) *GroupCreate {
 	_c.mutation.SetClaudeCodeOnly(v)
@@ -1730,6 +1736,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 		_spec.SetField(group.FieldModelPricing, field.TypeJSON, value)
 		_node.ModelPricing = value
 	}
+	if value, ok := _c.mutation.VideoPresentation(); ok {
+		_spec.SetField(group.FieldVideoPresentation, field.TypeJSON, value)
+		_node.VideoPresentation = value
+	}
 	if value, ok := _c.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
 		_node.ClaudeCodeOnly = value
@@ -2725,6 +2735,24 @@ func (u *GroupUpsert) UpdateModelPricing() *GroupUpsert {
 // ClearModelPricing clears the value of the "model_pricing" field.
 func (u *GroupUpsert) ClearModelPricing() *GroupUpsert {
 	u.SetNull(group.FieldModelPricing)
+	return u
+}
+
+// SetVideoPresentation sets the "video_presentation" field.
+func (u *GroupUpsert) SetVideoPresentation(v jsontext.Value) *GroupUpsert {
+	u.Set(group.FieldVideoPresentation, v)
+	return u
+}
+
+// UpdateVideoPresentation sets the "video_presentation" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateVideoPresentation() *GroupUpsert {
+	u.SetExcluded(group.FieldVideoPresentation)
+	return u
+}
+
+// ClearVideoPresentation clears the value of the "video_presentation" field.
+func (u *GroupUpsert) ClearVideoPresentation() *GroupUpsert {
+	u.SetNull(group.FieldVideoPresentation)
 	return u
 }
 
@@ -4028,6 +4056,27 @@ func (u *GroupUpsertOne) UpdateModelPricing() *GroupUpsertOne {
 func (u *GroupUpsertOne) ClearModelPricing() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearModelPricing()
+	})
+}
+
+// SetVideoPresentation sets the "video_presentation" field.
+func (u *GroupUpsertOne) SetVideoPresentation(v jsontext.Value) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetVideoPresentation(v)
+	})
+}
+
+// UpdateVideoPresentation sets the "video_presentation" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateVideoPresentation() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateVideoPresentation()
+	})
+}
+
+// ClearVideoPresentation clears the value of the "video_presentation" field.
+func (u *GroupUpsertOne) ClearVideoPresentation() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearVideoPresentation()
 	})
 }
 
@@ -5565,6 +5614,27 @@ func (u *GroupUpsertBulk) UpdateModelPricing() *GroupUpsertBulk {
 func (u *GroupUpsertBulk) ClearModelPricing() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearModelPricing()
+	})
+}
+
+// SetVideoPresentation sets the "video_presentation" field.
+func (u *GroupUpsertBulk) SetVideoPresentation(v jsontext.Value) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetVideoPresentation(v)
+	})
+}
+
+// UpdateVideoPresentation sets the "video_presentation" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateVideoPresentation() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateVideoPresentation()
+	})
+}
+
+// ClearVideoPresentation clears the value of the "video_presentation" field.
+func (u *GroupUpsertBulk) ClearVideoPresentation() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearVideoPresentation()
 	})
 }
 

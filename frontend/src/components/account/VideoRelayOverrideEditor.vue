@@ -5,7 +5,7 @@ import VideoRelayReferenceSettings from './VideoRelayReferenceSettings.vue'
 import { normalizeVideoResolution, OPENAI_VIDEO_MAX_SECONDS, type VideoRelayModelOverride, type VideoRelaySpecFields } from './openAIVideoSettings'
 
 const row = defineModel<VideoRelayModelOverride>({required:true})
-const props = defineProps<{ defaults: VideoRelaySpecFields }>()
+const props = defineProps<{ defaults: VideoRelaySpecFields; specOnly?: boolean }>()
 const {t} = useI18n()
 const seconds=['min_seconds','default_seconds','max_seconds'] as const
 
@@ -45,6 +45,6 @@ function toggleSeconds(key: typeof seconds[number],event:Event) {
       </label>
     </div>
     <VideoRelayReferenceSettings :model-value="row" :defaults="defaults" />
-    <VideoRelayAdvancedSettings :model-value="row" :defaults="defaults" />
+    <VideoRelayAdvancedSettings :model-value="row" :defaults="defaults" :spec-only="specOnly" />
   </div>
 </template>

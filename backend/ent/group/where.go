@@ -2115,6 +2115,16 @@ func ModelPricingNotNil() predicate.Group {
 	return predicate.Group(sql.FieldNotNull(FieldModelPricing))
 }
 
+// VideoPresentationIsNil applies the IsNil predicate on the "video_presentation" field.
+func VideoPresentationIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldVideoPresentation))
+}
+
+// VideoPresentationNotNil applies the NotNil predicate on the "video_presentation" field.
+func VideoPresentationNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldVideoPresentation))
+}
+
 // ClaudeCodeOnlyEQ applies the EQ predicate on the "claude_code_only" field.
 func ClaudeCodeOnlyEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldClaudeCodeOnly, v))

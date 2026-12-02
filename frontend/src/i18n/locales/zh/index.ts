@@ -8,8 +8,10 @@ import batchImage from './batchImage'
 import admin from './admin'
 import checkin from './checkin'
 import misc from './misc'
+import videoSpecs from './videoSpecs'
 
 export default {
+  videoSpecs,
   adminAccessKeys,
   mcp,
   ...landing,

@@ -3970,6 +3970,10 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 }
 
 func (r *accountRepository) accountsToService(ctx context.Context, accounts []*dbent.Account) ([]service.Account, error) {
+	return r.accountsToServiceWithGroupLock(ctx, accounts, false)
+}
+
+func (r *accountRepository) accountsToServiceWithGroupLock(ctx context.Context, accounts []*dbent.Account, lockGroups bool) ([]service.Account, error) {
 	if len(accounts) == 0 {
 		return []service.Account{}, nil
 	}
@@ -3990,7 +3994,7 @@ func (r *accountRepository) accountsToService(ctx context.Context, accounts []*d
 	if err != nil {
 		return nil, err
 	}
-	groupsByAccount, groupIDsByAccount, accountGroupsByAccount, err := r.loadAccountGroups(ctx, accountIDs)
+	groupsByAccount, groupIDsByAccount, accountGroupsByAccount, err := r.loadAccountGroupsWithLock(ctx, accountIDs, lockGroups)
 	if err != nil {
 		return nil, err
 	}
@@ -4070,6 +4074,10 @@ func (r *accountRepository) loadProxies(ctx context.Context, proxyIDs []int64) (
 }
 
 func (r *accountRepository) loadAccountGroups(ctx context.Context, accountIDs []int64) (map[int64][]*service.Group, map[int64][]int64, map[int64][]service.AccountGroup, error) {
+	return r.loadAccountGroupsWithLock(ctx, accountIDs, false)
+}
+
+func (r *accountRepository) loadAccountGroupsWithLock(ctx context.Context, accountIDs []int64, lock bool) (map[int64][]*service.Group, map[int64][]int64, map[int64][]service.AccountGroup, error) {
 	groupsByAccount := make(map[int64][]*service.Group)
 	groupIDsByAccount := make(map[int64][]int64)
 	accountGroupsByAccount := make(map[int64][]service.AccountGroup)
@@ -4084,10 +4092,13 @@ func (r *accountRepository) loadAccountGroups(ctx context.Context, accountIDs []
 		if end > len(accountIDs) {
 			end = len(accountIDs)
 		}
-		entries, err := r.client.AccountGroup.Query().
+		query := r.client.AccountGroup.Query().
 			Where(dbaccountgroup.AccountIDIn(accountIDs[start:end]...)).
-			Order(dbaccountgroup.ByAccountID(), dbaccountgroup.ByPriority()).
-			All(ctx)
+			Order(dbaccountgroup.ByAccountID(), dbaccountgroup.ByPriority())
+		if lock {
+			query.ForUpdate()
+		}
+		entries, err := query.All(ctx)
 		if err != nil {
 			return nil, nil, nil, err
 		}

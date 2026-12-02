@@ -182,6 +182,10 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	defer func() { _ = tx.Rollback() }()
 	txctx := dbent.NewTxContext(ctx, tx)
 	col := scopedPriceSelectColumns()
+	presentation := policy == nil && fields["video_presentation_patch"] != nil
+	if presentation {
+		col += ",video_presentation"
+	}
 	row, err := scopedPriceScan(txctx, tx.Client(), "SELECT row_to_json(g) FROM (SELECT "+col+" FROM groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE) g", id)
 	if err != nil {
 		return result, false, err
@@ -194,6 +198,10 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 		return result, false, err
 	}
 	_ = json.Unmarshal(row["updated_at"], &result.UpdatedAt)
+	if presentation {
+		value := service.DecodeVideoPresentation(row["video_presentation"])
+		result.VideoPresentation = &value
+	}
 	if len(changes) == 0 {
 		if err = tx.Commit(); err != nil {
 			return result, false, err
@@ -204,14 +212,18 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	keys := []string{}
 	args := []any{id}
 	sets := []string{}
-	for _, key := range append([]string{"status"}, service.ScopedGroupPriceColumns...) {
+	columns := append([]string{"status"}, service.ScopedGroupPriceColumns...)
+	if presentation {
+		columns = append(columns, "video_presentation")
+	}
+	for _, key := range columns {
 		raw, ok := changes[key]
 		if !ok {
 			continue
 		}
 		keys = append(keys, key)
 		var v any
-		if key == "model_pricing" || key == "video_model_prices" {
+		if key == "model_pricing" || key == "video_model_prices" || key == "video_presentation" {
 			v = string(raw)
 		} else if string(raw) != "null" {
 			if err = json.Unmarshal(raw, &v); err != nil {
@@ -227,6 +239,10 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 		return result, false, err
 	}
 	_ = json.Unmarshal(after["updated_at"], &result.UpdatedAt)
+	if presentation {
+		value := service.DecodeVideoPresentation(after["video_presentation"])
+		result.VideoPresentation = &value
+	}
 	changed := false
 	for _, key := range keys {
 		if !service.ScopedGroupJSONEqual(row[key], after[key]) {

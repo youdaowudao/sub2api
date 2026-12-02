@@ -30,6 +30,9 @@ func RegisterUserRoutes(
 		{
 			user.GET("/profile", h.User.GetProfile)
 			user.GET("/video-tasks", h.VideoRelay.ListForUser)
+			if h.ModelPlaza != nil {
+				user.GET("/video-models", h.ModelPlaza.GetUserVideoCatalog)
+			}
 			user.GET("/video-tasks/:request_id/content", h.VideoRelay.DownloadForUser)
 			if h.Checkin != nil {
 				registerCheckinUserRoutes(user, h.Checkin)

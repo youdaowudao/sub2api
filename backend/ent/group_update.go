@@ -840,6 +840,24 @@ func (_u *GroupUpdate) ClearModelPricing() *GroupUpdate {
 	return _u
 }
 
+// SetVideoPresentation sets the "video_presentation" field.
+func (_u *GroupUpdate) SetVideoPresentation(v jsontext.Value) *GroupUpdate {
+	_u.mutation.SetVideoPresentation(v)
+	return _u
+}
+
+// AppendVideoPresentation appends value to the "video_presentation" field.
+func (_u *GroupUpdate) AppendVideoPresentation(v jsontext.Value) *GroupUpdate {
+	_u.mutation.AppendVideoPresentation(v)
+	return _u
+}
+
+// ClearVideoPresentation clears the value of the "video_presentation" field.
+func (_u *GroupUpdate) ClearVideoPresentation() *GroupUpdate {
+	_u.mutation.ClearVideoPresentation()
+	return _u
+}
+
 // SetClaudeCodeOnly sets the "claude_code_only" field.
 func (_u *GroupUpdate) SetClaudeCodeOnly(v bool) *GroupUpdate {
 	_u.mutation.SetClaudeCodeOnly(v)
@@ -1900,6 +1918,17 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.ModelPricingCleared() {
 		_spec.ClearField(group.FieldModelPricing, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.VideoPresentation(); ok {
+		_spec.SetField(group.FieldVideoPresentation, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedVideoPresentation(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldVideoPresentation, value)
+		})
+	}
+	if _u.mutation.VideoPresentationCleared() {
+		_spec.ClearField(group.FieldVideoPresentation, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
@@ -3150,6 +3179,24 @@ func (_u *GroupUpdateOne) ClearModelPricing() *GroupUpdateOne {
 	return _u
 }
 
+// SetVideoPresentation sets the "video_presentation" field.
+func (_u *GroupUpdateOne) SetVideoPresentation(v jsontext.Value) *GroupUpdateOne {
+	_u.mutation.SetVideoPresentation(v)
+	return _u
+}
+
+// AppendVideoPresentation appends value to the "video_presentation" field.
+func (_u *GroupUpdateOne) AppendVideoPresentation(v jsontext.Value) *GroupUpdateOne {
+	_u.mutation.AppendVideoPresentation(v)
+	return _u
+}
+
+// ClearVideoPresentation clears the value of the "video_presentation" field.
+func (_u *GroupUpdateOne) ClearVideoPresentation() *GroupUpdateOne {
+	_u.mutation.ClearVideoPresentation()
+	return _u
+}
+
 // SetClaudeCodeOnly sets the "claude_code_only" field.
 func (_u *GroupUpdateOne) SetClaudeCodeOnly(v bool) *GroupUpdateOne {
 	_u.mutation.SetClaudeCodeOnly(v)
@@ -4240,6 +4287,17 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if _u.mutation.ModelPricingCleared() {
 		_spec.ClearField(group.FieldModelPricing, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.VideoPresentation(); ok {
+		_spec.SetField(group.FieldVideoPresentation, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedVideoPresentation(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldVideoPresentation, value)
+		})
+	}
+	if _u.mutation.VideoPresentationCleared() {
+		_spec.ClearField(group.FieldVideoPresentation, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)

@@ -1,6 +1,11 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <div v-if="!authStore.isSimpleMode" class="mb-4 flex gap-2 border-b border-gray-200 dark:border-dark-700" role="tablist">
+      <button type="button" role="tab" :aria-selected="activeTab==='tasks'" :class="activeTab==='tasks'?'border-primary-500 text-primary-600':'border-transparent text-gray-500'" class="border-b-2 px-4 py-3 text-sm font-medium" @click="switchTab('tasks')">{{ t('videoSpecs.adminTasks') }}</button>
+      <button type="button" role="tab" data-testid="video-models-tab" :aria-selected="activeTab==='models'" :class="activeTab==='models'?'border-primary-500 text-primary-600':'border-transparent text-gray-500'" class="border-b-2 px-4 py-3 text-sm font-medium" @click="switchTab('models')">{{ t('videoSpecs.title') }}</button>
+    </div>
+    <VideoModelSpecsTable v-if="activeTab==='models' && !authStore.isSimpleMode" ref="specTable" admin />
+    <TablePageLayout v-else>
       <template #filters>
         <div class="card min-w-0 space-y-4 p-4 sm:p-6">
           <div class="flex min-w-0 flex-wrap items-end gap-3" data-testid="video-time-filter">
@@ -216,6 +221,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import VideoModelSpecsTable from '@/components/video/VideoModelSpecsTable.vue'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
 import { videoStorageErrors, type VideoTask, type VideoTasksQuery, type VideoTaskStatus, type VideoTaskBillingState, type VideoTaskFailureReason, type UpstreamChargeCheck } from '@/api/admin/videoTasks'
@@ -235,6 +242,33 @@ import { formatBytes, formatCostFixed, formatDateTime } from '@/utils/format'
 const { t } = useI18n()
 const statusIDSources = ['id', 'task_id'] as const
 const authStore=useAuthStore()
+const route = useRoute()
+const router = useRouter()
+const activeTab = ref<'tasks'|'models'>(!authStore.isSimpleMode && route?.query?.tab==='models'?'models':'tasks')
+const specTable = ref<InstanceType<typeof VideoModelSpecsTable>|null>(null)
+function switchTab(tab:'tasks'|'models', updateURL=true) {
+  if (authStore.isSimpleMode) tab='tasks'
+  if (tab===activeTab.value) return
+  if (specTable.value && !specTable.value.canLeave()) {
+    if (!updateURL && router && route) void router.replace({query:{...route.query,tab:'models'}})
+    return
+  }
+  activeTab.value=tab
+  if (tab==='models') {
+    ++latestRequest; loading.value=false
+  } else {
+    refresh()
+  }
+  if (updateURL&&router&&route) {
+    const query={...route.query}
+    if(tab==='models')query.tab='models';else delete query.tab
+    void router.replace({query})
+  }
+}
+watch(() => route?.query?.tab, value=>switchTab(value==='models'?'models':'tasks',false))
+watch(() => authStore.isSimpleMode, simple=>{if(simple)switchTab('tasks')})
+if(route)onBeforeRouteLeave(()=>!specTable.value||specTable.value.canLeave())
+
 const tasks = ref<VideoTask[]>([])
 const loading = ref(false)
 const failed = ref(false)
@@ -374,6 +408,7 @@ function applyChargeChange(row: VideoTask, change: ChargeChange) {
 }
 
 async function loadPage(mode: 'replace' | 'refresh' | 'charge' = 'replace') {
+  if(activeTab.value!=='tasks')return
   if (mode === 'refresh' && loading.value) return
   if (mode === 'replace') {
     hasSnapshot.value = false

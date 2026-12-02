@@ -92,6 +92,11 @@ func RegisterAdminRoutes(
 		// 使用记录管理
 		registerUsageRoutes(admin, h)
 		admin.GET("/video-tasks", h.Admin.VideoTask.List)
+		if h.ModelPlaza != nil {
+			admin.GET("/video-models", h.ModelPlaza.GetAdminVideoCatalog)
+			admin.GET("/video-models/repair-accounts", h.ModelPlaza.GetVideoRepairAccounts)
+		}
+		admin.PATCH("/accounts/:id/video-settings", h.Admin.Account.PatchVideoSettings)
 		admin.POST("/video-tasks/:task_id/check-upstream-charge", h.Admin.VideoTask.CheckUpstreamCharge)
 
 		// 用户属性管理

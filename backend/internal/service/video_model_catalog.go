@@ -20,6 +20,7 @@ const VideoCatalogTemporarilyUnavailable = "temporarily_unavailable"
 
 // VideoModelSpec is the customer-facing projection shared by the two model catalogs.
 type VideoModelSpec struct {
+	Presentation       *VideoModelPresentation `json:"presentation,omitempty"`
 	Protocol           string                  `json:"protocol"`
 	Operations         []string                `json:"operations"`
 	MaxCreateBodyBytes int64                   `json:"max_create_body_bytes"`
@@ -137,6 +138,13 @@ func (s *OpenAIGatewayService) videoCatalogForGroup(
 	loadChannel func() (*channelLookup, error),
 	effectiveRate func() float64,
 ) (map[string]*VideoModelSpec, error) {
+	return s.videoCatalogForGroupWithSources(ctx, group, loadChannel, effectiveRate, nil)
+}
+
+func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
+	ctx context.Context, group *Group, loadChannel func() (*channelLookup, error),
+	effectiveRate func() float64, collect func(string, *Account, string),
+) (map[string]*VideoModelSpec, error) {
 	if !s.VideoCatalogEnabled(group) {
 		return nil, nil
 	}
@@ -188,7 +196,7 @@ func (s *OpenAIGatewayService) videoCatalogForGroup(
 		if card == nil || card.BillingMode != BillingModeVideo {
 			continue
 		}
-		combinations := videoCatalogCombinations(group.ID, model, card, lanes, lookup, getRate)
+		combinations := videoCatalogCombinations(group.ID, model, card, lanes, lookup, getRate, collect)
 		if len(combinations) == 0 {
 			continue
 		}
@@ -200,6 +208,7 @@ func (s *OpenAIGatewayService) videoCatalogForGroup(
 			Operations:         []string{"create", "status", "download", "list"},
 			MaxCreateBodyBytes: VideoRelayCreateBodyLimit(s.cfg),
 			Combinations:       combinations,
+			Presentation:       videoCatalogPresentation(group, model),
 		}
 	}
 	return result, nil
@@ -251,12 +260,8 @@ type videoCatalogSegment struct {
 }
 
 func videoCatalogCombinations(
-	groupID int64,
-	model string,
-	card *ChannelModelPricing,
-	accounts []*Account,
-	lookup *channelLookup,
-	getRate func() float64,
+	groupID int64, model string, card *ChannelModelPricing, accounts []*Account, lookup *channelLookup,
+	getRate func() float64, collect func(string, *Account, string),
 ) []VideoModelCombination {
 	mapped := model
 	if lookup != nil {
@@ -275,6 +280,7 @@ func videoCatalogCombinations(
 		if !ok {
 			continue
 		}
+		start := len(segments)
 		upstream := videoCatalogUpstreamLimits(account, base)
 		for _, resolution := range settings.Resolutions {
 			var resolutionRules []VideoRelayPriceRule
@@ -331,6 +337,9 @@ func videoCatalogCombinations(
 					segments = append(segments, segment)
 				}
 			}
+		}
+		if collect != nil && len(segments) > start {
+			collect(model, account, base)
 		}
 	}
 	return videoCatalogRows(segments)
