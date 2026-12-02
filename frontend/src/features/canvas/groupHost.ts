@@ -196,7 +196,7 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
       JSON.stringify(now.gptGroupIds) === JSON.stringify(config.gptGroupIds)
   }
 
-  async function groups(session: Identity, signal: AbortSignal) {
+  async function groups(session: Identity, signal: AbortSignal): Promise<CanvasSnapshot> {
     const result = await dataSource.groups(session.accountId, signal)
     signal.throwIfAborted()
     const ids = new Set<string>()
