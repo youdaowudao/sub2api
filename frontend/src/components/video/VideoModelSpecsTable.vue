@@ -67,33 +67,35 @@
     </div>
 
     <div v-else-if="visibleModels.length" class="card overflow-x-auto" data-testid="video-specs-table">
-      <table class="w-full min-w-[780px] border-collapse text-sm">
+      <AdminColumnTable :layout-key="admin ? 'video-model-specs' : undefined" class="w-full min-w-[780px] border-collapse text-sm">
         <thead>
           <tr class="text-left text-xs font-semibold">
-            <th scope="col" class="spec-model px-4 py-3">{{ t('videoSpecs.model') }}</th>
-            <th scope="col" class="spec-output px-4 py-3">{{ t('videoSpecs.output') }}</th>
-            <th scope="col" class="spec-material px-4 py-3">{{ t('videoSpecs.references') }}</th>
-            <th scope="col" class="spec-selling px-4 py-3">{{ t('videoSpecs.selling') }}</th>
-            <th v-if="admin" scope="col" class="px-4 py-3">{{ t('common.actions') }}</th>
+            <th scope="col" data-column-key="model" class="spec-model px-4 py-3">{{ t('videoSpecs.model') }}</th>
+            <th scope="col" data-column-key="output" class="spec-output px-4 py-3">{{ t('videoSpecs.output') }}</th>
+            <th scope="col" data-column-key="references" class="spec-material px-4 py-3">{{ t('videoSpecs.references') }}</th>
+            <th scope="col" data-column-key="selling" class="spec-selling px-4 py-3">{{ t('videoSpecs.selling') }}</th>
+            <th v-if="admin" scope="col" data-column-key="actions" data-column-locked class="px-4 py-3">{{ t('common.actions') }}</th>
           </tr>
         </thead>
         <tbody v-for="model in visibleModels" :key="model.id" class="border-t border-gray-200 dark:border-dark-700">
           <tr v-for="(combination,index) in model.combinations" :key="index" class="border-b border-gray-100 dark:border-dark-700">
-            <th v-if="index===0" :rowspan="model.combinations.length" scope="rowgroup" class="spec-model w-[22%] px-4 py-3 text-left align-top">
-              <div class="flex items-start gap-2">
-                <span class="min-w-0 break-all font-mono text-sm font-semibold">{{ model.id }}</span>
-                <button type="button" class="shrink-0 text-xs text-primary-600" @click="copyToClipboard(model.id)">{{ t('videoSpecs.copy') }}</button>
-              </div>
-              <template v-if="noteId===model.id">
-                <textarea v-model="noteDraft" :disabled="saving" maxlength="600" rows="4" class="input mt-2 text-sm font-normal" :placeholder="t('videoSpecs.noteExample')" />
-                <p class="mt-1 text-xs font-normal text-gray-500">{{ t('videoSpecs.noteHint') }} · {{ [...noteDraft].length }}/300</p>
-                <div class="mt-2 flex flex-wrap gap-2">
-                  <button class="btn btn-primary" :disabled="saving || [...noteDraft].length>300" @click="savePresentation({notes:{[model.id]:noteDraft}})">{{ t('common.save') }}</button>
-                  <button class="btn btn-secondary" :disabled="saving" @click="noteId=''">{{ t('common.cancel') }}</button>
+            <th scope="rowgroup" :aria-hidden="index!==0 ? true : undefined" class="spec-model w-[22%] px-4 py-3 text-left align-top">
+              <template v-if="index===0">
+                <div class="flex items-start gap-2">
+                  <span class="min-w-0 break-all font-mono text-sm font-semibold">{{ model.id }}</span>
+                  <button type="button" class="shrink-0 text-xs text-primary-600" @click="copyToClipboard(model.id)">{{ t('videoSpecs.copy') }}</button>
                 </div>
+                <template v-if="noteId===model.id">
+                  <textarea v-model="noteDraft" :disabled="saving" maxlength="600" rows="4" class="input mt-2 text-sm font-normal" :placeholder="t('videoSpecs.noteExample')" />
+                  <p class="mt-1 text-xs font-normal text-gray-500">{{ t('videoSpecs.noteHint') }} · {{ [...noteDraft].length }}/300</p>
+                  <div class="mt-2 flex flex-wrap gap-2">
+                    <button class="btn btn-primary" :disabled="saving || [...noteDraft].length>300" @click="savePresentation({notes:{[model.id]:noteDraft}})">{{ t('common.save') }}</button>
+                    <button class="btn btn-secondary" :disabled="saving" @click="noteId=''">{{ t('common.cancel') }}</button>
+                  </div>
+                </template>
+                <p v-else-if="model.video.presentation?.note" class="mt-2 whitespace-pre-wrap break-words text-xs font-normal leading-relaxed">{{ model.video.presentation.note }}</p>
+                <button v-if="admin && noteId!==model.id" type="button" class="mt-2 text-xs font-normal text-primary-600" :disabled="!canEdit" @click="editNote(model.id,model.video.presentation?.note)">{{ t('videoSpecs.editNote') }}</button>
               </template>
-              <p v-else-if="model.video.presentation?.note" class="mt-2 whitespace-pre-wrap break-words text-xs font-normal leading-relaxed">{{ model.video.presentation.note }}</p>
-              <button v-if="admin && noteId!==model.id" type="button" class="mt-2 text-xs font-normal text-primary-600" :disabled="!canEdit" @click="editNote(model.id,model.video.presentation?.note)">{{ t('videoSpecs.editNote') }}</button>
             </th>
             <td class="spec-output w-[17%] px-4 py-3 align-top">
               <div class="font-semibold">{{ combination.resolution }}</div>
@@ -127,15 +129,15 @@
                 </ul>
               </details>
             </td>
-            <td v-if="admin && index===0" :rowspan="model.combinations.length" class="w-[14%] px-3 py-3 align-top">
-              <div class="flex flex-col items-start gap-2">
+            <td v-if="admin" class="w-[14%] px-3 py-3 align-top">
+              <div v-if="index===0" class="flex flex-col items-start gap-2">
                 <button class="btn btn-secondary text-xs" :disabled="!canEdit || !cardFor(model)" @click="openPrice(cardFor(model)!,model.id)">{{ t('videoSpecs.editPrice') }}</button>
                 <button class="btn btn-secondary text-xs" :disabled="!canEdit || !model.source?.accounts.length" @click="openSpecs(model.source!.accounts)">{{ t('videoSpecs.editSpec') }}</button>
               </div>
             </td>
           </tr>
         </tbody>
-      </table>
+      </AdminColumnTable>
     </div>
 
     <div v-if="admin && selected && !sorting" class="card space-y-3 p-4">
@@ -257,6 +259,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { VueDraggable } from 'vue-draggable-plus'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
 import { createDefaultTimePricingForm, toNullableNumber, type PricingFormEntry } from '@/components/admin/channel/types'
 import VideoRelayOverrideEditor from '@/components/account/VideoRelayOverrideEditor.vue'

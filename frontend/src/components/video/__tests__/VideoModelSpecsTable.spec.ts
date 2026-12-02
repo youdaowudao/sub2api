@@ -43,6 +43,7 @@ describe('VideoModelSpecsTable',()=>{
     expect(wrapper.text()).toContain('videoSpecs.images 0')
     expect(wrapper.text()).toContain('$0.53')
     expect(wrapper.text()).not.toContain('videoSpecs.editPrice')
+    expect(wrapper.find('[data-test="col-reorder"]').exists()).toBe(false)
     await wrapper.get('[data-testid="video-catalog-group"]').setValue('8')
     expect(wrapper.text()).toContain('video-c')
     expect(api.user).toHaveBeenCalledTimes(1)
@@ -222,5 +223,45 @@ describe('legacy repair while other models remain available',()=>{
     expect(wrapper.text()).not.toContain('videoSpecs.editPrice')
     await button(wrapper,'videoSpecs.repairSpec').trigger('click');await flushPromises()
     expect(wrapper.find('#video-spec-form').exists()).toBe(true)
+  })
+})
+
+describe('shared administrator column layout integration', () => {
+  it('keeps multiple combinations aligned while the actual shared column controls reorder whole columns', async () => {
+    const g = configuredGroup()
+    const model = g.models[0]
+    model.video.combinations.push({
+      resolution: '1080p', seconds: { min: 8, max: 15 },
+      references: { min_videos: 1, max_videos: 2 },
+      price: { amount: 1.25, unit: 'per_item' },
+    })
+    api.admin.mockResolvedValueOnce({ groups: [group], selected: g })
+    const wrapper = renderAdmin()
+    await flushPromises()
+    const keys = (selector: string) => wrapper.findAll(selector).map(cell => cell.attributes('data-col-key'))
+    const original = ['model', 'output', 'references', 'selling', 'actions']
+    const rows = wrapper.findAll('tbody')[0].findAll('tr')
+    expect(rows).toHaveLength(2)
+    expect(keys('thead th')).toEqual(original)
+    for (const row of rows) {
+      expect(row.findAll('th,td').map(cell => cell.attributes('data-col-key'))).toEqual(original)
+    }
+    expect(rows[0].find('[data-col-key="model"]').text()).toContain('Recommended video-a')
+    expect(rows[1].find('[data-col-key="model"]').text()).toBe('')
+    expect(rows[1].find('[data-col-key="actions"]').text()).toBe('')
+    expect(rows[1].find('[data-col-key="selling"]').text()).toContain('$1.25')
+    expect(wrapper.findAll('thead [data-test="col-resizer"]')).toHaveLength(5)
+    await wrapper.get('thead [data-col-key="output"] [data-test="col-reorder"]').trigger('keydown.right')
+    const rearranged = ['model', 'references', 'output', 'selling', 'actions']
+    expect(keys('thead th')).toEqual(rearranged)
+    for (const row of wrapper.findAll('tbody')[0].findAll('tr')) {
+      expect(row.findAll('th,td').map(cell => cell.attributes('data-col-key'))).toEqual(rearranged)
+      expect(row.find('[data-col-key="output"]').classes()).toContain('spec-output')
+      expect(row.find('[data-col-key="references"]').classes()).toContain('spec-material')
+      expect(row.find('[data-col-key="selling"]').classes()).toContain('spec-selling')
+    }
+    expect(wrapper.findAll('tbody')[0].findAll('tr')[1].find('[data-col-key="output"]').text()).toContain('1080p')
+    expect(api.saveGroup).not.toHaveBeenCalled()
+    expect(api.admin).toHaveBeenCalledTimes(1)
   })
 })
