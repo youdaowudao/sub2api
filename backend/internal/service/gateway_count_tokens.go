@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
 
 	"github.com/gin-gonic/gin"
 )
@@ -223,10 +224,15 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 
 	// 处理错误响应
 	if resp.StatusCode >= 400 {
+		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
+		if account.Platform == PlatformAnthropic && account.Type == AccountTypeAPIKey && isCountTokensExplicitEndpoint404(resp.StatusCode, upstreamMsg) {
+			s.writeCountTokensEndpointUnavailable(ctx, c, account, upstreamMsg)
+			return nil
+		}
+
 		// 标记账号状态（429/529等）；传入实际发往上游的模型，临时不可调度规则才能按模型隔离
 		s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, reqModel)
 
-		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 		upstreamDetail := ""
 		if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
@@ -327,11 +333,16 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 	}
 
 	if resp.StatusCode >= 400 {
+		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
+		if isCountTokensExplicitEndpoint404(resp.StatusCode, upstreamMsg) {
+			s.writeCountTokensEndpointUnavailable(ctx, c, account, upstreamMsg)
+			return nil
+		}
+
 		if s.rateLimitService != nil {
 			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, upstreamModel)
 		}
 
-		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
 		// 中转站不支持 count_tokens 端点时（404），返回 404 让客户端 fallback 到本地估算。
@@ -646,6 +657,19 @@ func sanitizeCountTokensRequestBody(body []byte) []byte {
 		}
 	}
 	return out
+}
+
+// writeCountTokensEndpointUnavailable handles only explicit endpoint 404s. It
+// records this response, not a persistent account capability or an upstream
+// fault affecting normal Messages requests.
+func (s *GatewayService) writeCountTokensEndpointUnavailable(ctx context.Context, c *gin.Context, account *Account, upstreamMsg string) {
+	logger.FromContext(ctx).Info("gateway.count_tokens_endpoint_unavailable",
+		zap.String("component", "service.gateway"),
+		zap.Int64("account_id", account.ID),
+		zap.Int("upstream_status_code", http.StatusNotFound),
+		zap.String("upstream_message", truncateString(sanitizeUpstreamErrorMessage(upstreamMsg), 512)),
+	)
+	s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported by upstream")
 }
 
 // countTokensError 返回 count_tokens 错误响应
