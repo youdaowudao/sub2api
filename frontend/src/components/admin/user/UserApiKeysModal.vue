@@ -53,13 +53,8 @@
 
   <!-- Group Selector Dropdown -->
   <Teleport to="body">
-    <div
-      v-if="groupSelectorKeyId !== null && dropdownPosition"
-      ref="dropdownRef"
-      class="animate-in fade-in slide-in-from-top-2 fixed z-[100000020] w-64 overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 duration-200 dark:bg-dark-800 dark:ring-white/10"
-      :style="{ top: dropdownPosition.top + 'px', left: dropdownPosition.left + 'px' }"
-    >
-      <div class="max-h-64 overflow-y-auto p-1.5">
+    <GroupPickerOverlay v-if="selectedKeyForGroup" :anchor="groupPickerAnchor" :columns="groupColumnCount">
+      <div ref="dropdownRef" class="rounded-xl bg-white p-1.5 shadow-lg ring-1 ring-black/5 dark:bg-dark-800 dark:ring-white/10">
         <!-- Unbind option -->
         <button
           @click="changeGroup(selectedKeyForGroup!, null)"
@@ -78,38 +73,41 @@
           ><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
         </button>
         <!-- Group options -->
-        <CategorizedGroupList :groups="displayGroups" #default="{ group }">
+        <CategorizedGroupList columns :groups="displayGroups" #default="{ group }">
           <button
-          :key="group.id"
-          @click="changeGroup(selectedKeyForGroup!, group.id)"
-          :class="[
-            'flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm transition-colors',
-            selectedKeyForGroup?.group_id === group.id
-              ? 'bg-primary-50 dark:bg-primary-900/20'
-              : 'hover:bg-gray-100 dark:hover:bg-dark-700'
-          ]"
-        >
-          <GroupOptionItem
-            :name="group.name"
-            :platform="group.platform"
-            :subscription-type="group.subscription_type"
-            :rate-multiplier="group.rate_multiplier"
-            :peak-rate-enabled="group.peak_rate_enabled"
-            :peak-start="group.peak_start"
-            :peak-end="group.peak_end"
-            :peak-rate-multiplier="group.peak_rate_multiplier"
-            :description="group.description"
-            :selected="selectedKeyForGroup?.group_id === group.id"
-          />
-        </button>
+            :key="group.id"
+            @click="changeGroup(selectedKeyForGroup!, group.id)"
+            :class="[
+              'flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm transition-colors',
+              selectedKeyForGroup?.group_id === group.id
+                ? 'bg-primary-50 dark:bg-primary-900/20'
+                : 'hover:bg-gray-100 dark:hover:bg-dark-700'
+            ]"
+          >
+            <GroupOptionItem
+              :name="group.name"
+              :platform="group.platform"
+              :subscription-type="group.subscription_type"
+              :rate-multiplier="group.rate_multiplier"
+              :peak-rate-enabled="group.peak_rate_enabled"
+              :peak-start="group.peak_start"
+              :peak-end="group.peak_end"
+              :peak-rate-multiplier="group.peak_rate_multiplier"
+              :description="group.description"
+              wrap-name
+              :selected="selectedKeyForGroup?.group_id === group.id"
+            />
+          </button>
         </CategorizedGroupList>
       </div>
-    </div>
+    </GroupPickerOverlay>
   </Teleport>
 </template>
 
 <script setup lang="ts">
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
+import GroupPickerOverlay from '@/components/common/GroupPickerOverlay.vue'
+import { groupCategory } from '@/utils/groupDisplay'
 import CategorizedGroupList from '@/components/common/CategorizedGroupList.vue'
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 
@@ -138,7 +136,6 @@ const loading = ref(false)
 let requestVersion = 0
 const updatingKeyIds = ref(new Set<number>())
 const groupSelectorKeyId = ref<number | null>(null)
-const dropdownPosition = ref<{ top: number; left: number } | null>(null)
 const dropdownRef = ref<HTMLElement | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const groupButtonRefs = ref<Map<number, HTMLElement>>(new Map())
@@ -194,31 +191,16 @@ const loadGroups = async () => {
   } finally { groupsLoading.value = false }
 }
 
-const DROPDOWN_HEIGHT = 272 // max-h-64 = 16rem = 256px + padding
-const DROPDOWN_GAP = 4
+const groupPickerAnchor = computed(() => groupButtonRefs.value.get(groupSelectorKeyId.value ?? 0) ?? null)
+const groupColumnCount = computed(() => new Set(displayGroups.value.map(groupCategory)).size)
 
 const openGroupSelector = (key: ApiKey) => {
   if (!groupsReady.value) return
-  if (groupSelectorKeyId.value === key.id) {
-    closeGroupSelector()
-  } else {
-    const buttonEl = groupButtonRefs.value.get(key.id)
-    if (buttonEl) {
-      const rect = buttonEl.getBoundingClientRect()
-      const spaceBelow = window.innerHeight - rect.bottom
-      const openUpward = spaceBelow < DROPDOWN_HEIGHT && rect.top > spaceBelow
-      dropdownPosition.value = {
-        top: openUpward ? rect.top - DROPDOWN_HEIGHT - DROPDOWN_GAP : rect.bottom + DROPDOWN_GAP,
-        left: rect.left
-      }
-    }
-    groupSelectorKeyId.value = key.id
-  }
+  groupSelectorKeyId.value = groupSelectorKeyId.value === key.id ? null : key.id
 }
 
 const closeGroupSelector = () => {
   groupSelectorKeyId.value = null
-  dropdownPosition.value = null
 }
 
 const changeGroup = async (key: ApiKey, newGroupId: number | null) => {

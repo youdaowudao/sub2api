@@ -1,0 +1,37 @@
+export default {
+  invalidCard: 'Invalid historical model identifiers', invalidCardHint: 'This card cannot safely be edited here. Check its model identifiers in group management. Account specifications can still be corrected.', notSet: 'Not set', defaultPrice: 'Default base selling price', fallbackPrice: 'Uses the default selling price',
+
+  invalidDuration: 'Reference duration settings are invalid.', invalidReference: 'Reference limits are invalid.', invalidOutput: 'Check output specifications, reference protocol and model overrides.',
+
+  identityChanged: 'Your login changed. Previous data and drafts were cleared; refresh to continue.', forbidden: 'This session cannot view or change these specifications.',
+  framesExclusive: 'First/last frames cannot be combined with reference materials.', lastNeedsFirst: 'A last frame requires a first frame.',
+
+  title: 'Video model specifications', adminTasks: 'Video tasks', userTasks: 'My tasks',
+  adminIntro: 'Review and maintain the actual video specifications, selling prices and model notes for each group. Changes use the same configuration as the catalogs and future tasks.',
+  userIntro: 'Compare available groups by output specifications, reference limits and selling prices.',
+  group: 'Group', inactive: 'Inactive', searchHint: 'Model ID or note', resolution: 'Resolution', references: 'Reference materials',
+  images: 'Images', videos: 'Videos', audios: 'Audio', total: 'Total', model: 'Model', output: 'Output', selling: 'Selling price',
+  addPrice: 'Add price', repairSpec: 'Correct account video settings', sort: 'Reorder', sortHint: 'Drag models or use the up and down buttons, then save once.',
+  drag: 'Drag to reorder', up: 'Move up', down: 'Move down', saveOrder: 'Save order', copy: 'Copy',
+  noteHint: 'Write a customer-facing description, recommendation or usage note. Edit prices and specifications in their own columns. This text appears in client and tool catalogs; do not include keys, accounts or internal information.',
+  noteExample: 'Recommended for short drafts; choose a higher-quality model for important final output.',
+  editNote: 'Edit note', bodyLimit: 'Body limit {size}', minVideos: 'At least {count} reference videos', details: 'Detailed limits',
+  basePrice: 'Base selling prices', multiplier: 'Default video multiplier × {value}', editPrice: 'Edit price', editSpec: 'Edit specification',
+  configuredPrices: 'Configured video selling prices', configuredHint: 'Price cards without a currently sellable combination can also be corrected here.',
+  noPrice: 'No video price cards configured.', pendingNotes: 'Notes awaiting correction', clearNote: 'Clear note',
+  scope: 'Scope', oneModel: 'This model only: {model}', wholeCard: 'Entire card', affected: 'Affected models',
+  priceHint: 'Base selling price × group default video multiplier ({value}) = default customer price. Actual charges use the effective multiplier of the Key. Future tasks only.',
+  specHint: 'Changes affect the actual settings for this account and model, including other groups and aliases using them. Future tasks only.',
+  account: 'Select source account', noAccounts: 'No editable video account is bound to this group. Bind one in account management and refresh.',
+  enableFirst: 'Enable video capability in account management, then refresh.', setupFirst: 'Complete video setup in account management, then refresh.',
+  invalidSpec: 'Some current specifications are missing or invalid. Review and correct them.', modelSpec: 'Model override', defaultSpec: 'Account defaults',
+  baseModel: 'Actual mapped upstream model ID', defaultHint: 'Changing defaults affects every model that inherits those settings.',
+  referenceFormat: 'Reference protocol', unavailable: 'Specifications are temporarily unavailable. Refresh to retry.', empty: 'No currently sellable combinations.',
+  notEnabled: 'Video selling is not enabled for this group, or no video price card is configured.', discard: 'Discard unsaved changes?',
+  loadFailed: 'Could not load video specifications. Refresh to retry.', savedUnconfirmed: 'Configuration saved, but updated availability could not be confirmed. Refresh to continue.',
+  saved: 'Configuration saved.', saveFailed: 'Nothing was saved. Review the settings and retry.', invalidModel: 'Enter an exact model ID, without wildcards.',
+  unknown: 'Unknown', yes: 'Yes', no: 'No', firstFrame: 'First frame supported', lastFrame: 'Last frame supported', audioOnly: 'Audio only allowed',
+  imageRequired: 'Image or video required', imageBytes: 'Base64 limit per image', totalBytes: 'Combined Base64 limit',
+  videoMin: 'Minimum clip duration (s)', videoMax: 'Maximum clip duration (s)', videoTotal: 'Total reference video limit (s)',
+  withinOutput: 'Reference video duration within output duration', audioTotal: 'Reference audio limit (s)', withVideo: 'With reference video', withoutVideo: 'Without reference video'
+}

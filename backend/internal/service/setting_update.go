@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
@@ -41,6 +42,9 @@ func (s *SettingService) UpdateSettingsOmitting(ctx context.Context, settings *S
 	if err := s.validateQuickImportImageGroupSetting(ctx, settings.QuickImportImageGroupID, omitted); err != nil {
 		return err
 	}
+	if err := validateQuickImportGPTGroupSetting(settings.QuickImportGPTGroupIDs, settings.QuickImportImageGroupID, omitted); err != nil {
+		return err
+	}
 	updates, err := s.buildSystemSettingsUpdates(ctx, settings)
 	if err != nil {
 		return err
@@ -64,6 +68,9 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaults(ctx context.Contex
 // stored value.
 func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx context.Context, settings *SystemSettings, authDefaults *AuthSourceDefaultSettings, omitted OmittedSettingKeys) error {
 	if err := s.validateQuickImportImageGroupSetting(ctx, settings.QuickImportImageGroupID, omitted); err != nil {
+		return err
+	}
+	if err := validateQuickImportGPTGroupSetting(settings.QuickImportGPTGroupIDs, settings.QuickImportImageGroupID, omitted); err != nil {
 		return err
 	}
 	updates, err := s.buildSystemSettingsUpdates(ctx, settings)
@@ -371,6 +378,20 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyCompactHomeEnabled] = strconv.FormatBool(settings.CompactHomeEnabled)
 	updates[SettingKeyHideCcsImportButton] = strconv.FormatBool(settings.HideCcsImportButton)
 	updates[SettingKeyQuickImportImageGroupID] = strconv.FormatInt(settings.QuickImportImageGroupID, 10)
+	gptGroupIDs := settings.QuickImportGPTGroupIDs
+	if gptGroupIDs == nil {
+		gptGroupIDs = []int64{}
+	}
+	gptGroupIDsJSON, err := json.Marshal(gptGroupIDs)
+	if err != nil {
+		return nil, err
+	}
+	updates[SettingKeyQuickImportGPTGroupIDs] = string(gptGroupIDsJSON)
+	textModelID := strings.TrimSpace(settings.QuickImportTextModelID)
+	if len(textModelID) > 256 || strings.IndexFunc(textModelID, unicode.IsSpace) >= 0 {
+		return nil, infraerrors.BadRequest("QUICK_IMPORT_TEXT_MODEL_INVALID", "Choose a valid canvas text model ID")
+	}
+	updates[SettingKeyQuickImportTextModelID] = textModelID
 	if hours := settings.UserAccountBlockDurationHours; hours != nil {
 		if !validUserAccountBlockDuration(*hours) {
 			return nil, ErrUserAccountBlockInvalidDuration
@@ -912,12 +933,40 @@ func (s *SettingService) validateDefaultSubscriptionGroups(ctx context.Context, 
 
 const maxQuickImportGroupID int64 = 1<<53 - 1
 
-func parseQuickImportImageGroupID(raw string) int64 {
+func parseQuickImportGroupID(raw string) int64 {
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id < -1 || id > maxQuickImportGroupID {
 		return 0
 	}
 	return id
+}
+
+func parseQuickImportGPTGroupIDs(raw string) []int64 {
+	ids := []int64{}
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil || ids == nil ||
+		validateQuickImportGPTGroupSetting(ids, 0, nil) != nil {
+		return []int64{}
+	}
+	return ids
+}
+
+func validateQuickImportGPTGroupSetting(ids []int64, imageGroupID int64, omitted OmittedSettingKeys) error {
+	_, gptOmitted := omitted[SettingKeyQuickImportGPTGroupIDs]
+	_, imageOmitted := omitted[SettingKeyQuickImportImageGroupID]
+	if gptOmitted && imageOmitted {
+		return nil
+	}
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || id > maxQuickImportGroupID || seen[id] {
+			return infraerrors.BadRequest("QUICK_IMPORT_GPT_GROUP_INVALID", "Choose distinct valid GPT groups")
+		}
+		if id == imageGroupID {
+			return infraerrors.BadRequest("QUICK_IMPORT_GPT_GROUP_OVERLAP", "The image group cannot also be a GPT group")
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 func (s *SettingService) validateQuickImportImageGroupSetting(ctx context.Context, id int64, omitted OmittedSettingKeys) error {

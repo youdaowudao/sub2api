@@ -1,0 +1,65 @@
+package handler
+
+import (
+	"strconv"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/gin-gonic/gin"
+)
+
+func (h *ModelPlazaHandler) GetUserVideoCatalog(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	viewer, loaded := middleware.GetVideoCatalogViewer(c)
+	if !ok || !loaded {
+		response.Unauthorized(c, "无法确认用户分组权限")
+		return
+	}
+	groups, err := h.plazaService.UserVideoCatalog(c.Request.Context(), h.apiKeyService, subject.UserID, viewer.AllowedGroups, viewer.RestrictPublicGroups)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"groups": groups})
+}
+func (h *ModelPlazaHandler) GetAdminVideoCatalog(c *gin.Context) {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		response.Error(c, 403, "无权查看管理规格")
+		return
+	}
+	var id int64
+	if raw := c.Query("group_id"); raw != "" {
+		var err error
+		id, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			response.BadRequest(c, "分组 ID 无效")
+			return
+		}
+	}
+	result, err := h.plazaService.AdminVideoCatalog(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+func (h *ModelPlazaHandler) GetVideoRepairAccounts(c *gin.Context) {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		response.Error(c, 403, "无权查看管理规格")
+		return
+	}
+	id, err := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	page, e2 := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, e3 := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	if err != nil || e2 != nil || e3 != nil || id <= 0 {
+		response.BadRequest(c, "分组或分页参数无效")
+		return
+	}
+	result, err := h.plazaService.ListVideoRepairAccounts(c.Request.Context(), id, page, size)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}

@@ -62,7 +62,20 @@
       <fieldset v-for="(rule, index) in draft.policy.rules" :key="index" class="space-y-3 rounded-lg border border-gray-200 p-3 dark:border-dark-700">
         <legend>{{ t('adminAccessKeys.ruleLegend', { index: index + 1 }) }}</legend>
         <label class="flex gap-2"><input v-model="rule.all_groups" type="checkbox" />{{ t('adminAccessKeys.allGroups') }}</label>
-        <label class="block">{{ t('adminAccessKeys.groups') }}<select v-model="rule.group_ids" :data-test="`groups-${index}`" multiple class="input mt-1" :disabled="rule.all_groups"><optgroup v-for="section in groupedGroups" :key="section.category" :label="t('keys.providers.' + section.category)"><option v-for="group in section.groups" :key="group.id" :value="group.id">{{ group.name }}</option></optgroup></select></label>
+        <fieldset :data-test="`groups-${index}`" :disabled="rule.all_groups">
+          <legend>{{ t('adminAccessKeys.groups') }}</legend>
+          <CategorizedGroupList columns :groups="groups" #default="{ group }">
+            <label class="flex items-start gap-2 px-2 py-1">
+              <input
+                type="checkbox"
+                :value="group.id"
+                :checked="rule.group_ids.includes(group.id)"
+                @change="changeRuleGroup(rule, group.id, ($event.target as HTMLInputElement).checked)"
+              />
+              <span>{{ group.name }}</span>
+            </label>
+          </CategorizedGroupList>
+        </fieldset>
         <label class="flex gap-2"><input v-model="rule.include_ungrouped" type="checkbox" />{{ t('adminAccessKeys.includeUngrouped') }}</label>
         <div>{{ t('adminAccessKeys.accountTypes') }}<div class="flex flex-wrap gap-4"><label v-for="type in accountTypes" :key="type" class="flex gap-2"><input v-model="rule.account_types" type="checkbox" :value="type" />{{ type }}</label></div></div>
         <label class="block">{{ t('adminAccessKeys.platforms') }}<select v-model="rule.platforms" multiple class="input mt-1"><option v-for="platform in CONCRETE_PLATFORM_OPTIONS" :key="platform.value" :value="platform.value">{{ platform.label }}</option></select></label>
@@ -110,6 +123,7 @@ import type { AccessRule, AdminKey, AdminKeyInput, Permission } from '@/api/admi
 import { getAllOptions } from '@/api/admin/groups'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import CategorizedGroupList from '@/components/common/CategorizedGroupList.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { useAdminAccessKeyPermissions } from '@/composables/useAdminAccessKeyPermissions'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
@@ -121,6 +135,15 @@ const items = ref<AdminKey[]>([])
 const permissions = ref<Permission[]>([])
 const groups = ref<{ id: number; name: string; platform: string; display_category?: string; sort_order?: number }[]>([])
 const groupedGroups = computed(() => groupGroupsByCategory(groups.value))
+function changeRuleGroup(rule: AccessRule, id: number, checked: boolean) {
+  if (rule.all_groups) return
+  const selected = new Set(rule.group_ids)
+  if (checked) selected.add(id)
+  else selected.delete(id)
+  rule.group_ids = groupedGroups.value.flatMap(section =>
+    section.groups.filter(group => selected.has(group.id)).map(group => group.id),
+  )
+}
 const loading = ref(false)
 const loaded = ref(false)
 const groupsLoading = ref(false)

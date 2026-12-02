@@ -3,7 +3,7 @@
  * Provides system-wide statistics and metrics
  */
 
-import { apiClient } from '../client'
+import { apiClient, type SessionRequestOptions } from '../client'
 import type {
   DashboardStats,
   AdminTrendPoint,
@@ -369,7 +369,26 @@ export async function getBatchApiKeysUsage(
   return data
 }
 
+export interface WSIngressRuntimeStatus {
+  sampled_at: string
+  enabled: boolean
+  config_state: 'ready' | 'degraded'
+  budget_total_bytes: number
+  budget_used_bytes: number
+  ws_budget_limit_bytes: number
+  ws_budget_used_bytes: number
+  open_connections: number
+  waiting_first_message: number
+  ws_budget_denied_total: number
+}
+
+export async function getWSIngressRuntime(options?: SessionRequestOptions): Promise<WSIngressRuntimeStatus> {
+  const { data } = await apiClient.get<WSIngressRuntimeStatus>('/admin/dashboard/ws-ingress-runtime', options)
+  return data
+}
+
 export const dashboardAPI = {
+  getWSIngressRuntime,
   getStats,
   getRealtimeMetrics,
   getUsageTrend,

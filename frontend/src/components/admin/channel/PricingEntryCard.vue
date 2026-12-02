@@ -53,6 +53,7 @@
 
       <!-- Remove button (always visible, stop propagation) -->
       <button
+        v-if="!videoOnly"
         type="button"
         @click.stop="emit('remove')"
         class="flex-shrink-0 rounded p-1 text-gray-400 hover:text-red-500"
@@ -74,14 +75,16 @@
               {{ t('admin.channels.form.models') }} <span class="text-red-500">*</span>
             </label>
             <ModelTagInput
+              v-if="!videoOnly"
               :models="entry.models"
               :platform="props.platform"
               @update:models="onModelsUpdate($event)"
               :placeholder="t('admin.channels.form.modelsPlaceholder')"
               class="mt-1"
             />
+            <div v-else class="mt-1 break-all text-sm">{{ entry.models.join(' · ') }}</div>
           </div>
-          <div class="w-40">
+          <div v-if="!videoOnly" class="w-40">
             <label class="text-xs font-medium text-gray-500 dark:text-gray-400">
               {{ t('admin.channels.form.billingMode') }}
             </label>
@@ -238,7 +241,7 @@
 
         <!-- Image/video mode -->
         <div v-else-if="entry.billing_mode === 'image' || entry.billing_mode === 'video'">
-          <label v-if="props.enableVideoRules && entry.billing_mode==='video' && (props.platform==='openai'||entry.video_rules!=null)" class="mt-3 block text-sm">{{ t('admin.videoRelay.priceMode') }}
+          <label v-if="!videoOnly && props.enableVideoRules && entry.billing_mode==='video' && (props.platform==='openai'||entry.video_rules!=null)" class="mt-3 block text-sm">{{ t('admin.videoRelay.priceMode') }}
             <select class="input mt-1" :value="entry.video_rules!=null?'rules':'legacy'" @change="setVideoPriceMode(($event.target as HTMLSelectElement).value)">
               <option value="legacy">{{ t('admin.videoRelay.legacyPrice') }}</option>
               <option value="rules" :disabled="props.platform!=='openai'">{{ t('admin.videoRelay.rulesPrice') }}</option>
@@ -291,7 +294,7 @@
           </template>
         </div>
 
-        <div class="mt-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="reasoning-effort-multipliers">
+        <div v-if="!videoOnly" class="mt-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="reasoning-effort-multipliers">
           <div class="flex items-center justify-between gap-2">
             <label class="text-xs font-medium text-gray-500 dark:text-gray-400">
               {{ t('admin.channels.form.reasoningEffortMultipliers') }}
@@ -358,12 +361,14 @@ const props = withDefaults(defineProps<{
   enableTierMultipliers?: boolean
   customerVideoPricing?: boolean
   enableVideoRules?: boolean
+  videoOnly?: boolean
 }>(), {
   hideTokenIntervals: false,
   enableTimePricing: false,
   enableTierMultipliers: false,
   customerVideoPricing: false,
   enableVideoRules: false,
+  videoOnly: false,
 })
 
 const emit = defineEmits<{
@@ -459,6 +464,7 @@ function removeInterval(idx: number) {
 }
 
 async function onModelsUpdate(newModels: string[]) {
+  if (props.videoOnly) return
   const oldModels = props.entry.models
   emit('update', { ...props.entry, models: newModels })
 

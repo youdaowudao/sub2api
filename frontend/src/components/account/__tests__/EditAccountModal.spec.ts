@@ -1486,6 +1486,27 @@ describe('EditAccountModal', () => {
     )
   })
 
+  it('permits New API cost edits and emits the actual probe toggle without enabling sync', async () => {
+    const account = buildAccount()
+    account.credentials.base_url = 'https://relay.example/v1'
+    account.extra = { upstream_newapi_group: 'fixed', upstream_billing_probe_enabled: true,
+      upstream_billing_group_sync_enabled: true, upstream_billing_rate_sync_enabled: true }
+    updateAccountMock.mockReset().mockResolvedValue({ ...account, extra: { upstream_newapi_group: 'fixed', upstream_billing_probe_enabled: false } })
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.findComponent({ name: 'UpstreamGroupSyncButton' }).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="upstream-billing-rate-sync"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="account-rate-multiplier"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-testid="account-rate-multiplier"]').setValue(0.8)
+    await wrapper.get('[data-testid="upstream-billing-auto-probe"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0]?.[1]).toMatchObject({ rate_multiplier: 0.8, upstream_billing_probe_enabled: false, upstream_billing_group_sync_enabled: false, upstream_billing_rate_sync_enabled: false })
+    const event = wrapper.emitted('updated')?.[0]
+    expect(event?.[1]).toMatchObject({ enabled: false, capture: { registered: true } })
+    wrapper.unmount()
+  })
+
   it('exposes the upstream billing auto-probe toggle for non-OpenAI API-key accounts', async () => {
     // 探测已放宽到全部 API-key 平台：grok 账号同样能开启并保存。
     const account = buildAccount()

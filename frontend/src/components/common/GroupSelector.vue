@@ -21,13 +21,13 @@
     </div>
     <div v-else
       :class="[
-        'grid max-h-32 grid-cols-2 gap-1 overflow-y-auto p-2',
+        'p-2',
         isSearchable
           ? 'rounded-b-lg border border-t-0 border-gray-200 bg-gray-50 dark:border-dark-600 dark:bg-dark-800'
           : 'rounded-lg border border-gray-200 bg-gray-50 dark:border-dark-600 dark:bg-dark-800'
       ]"
     >
-      <CategorizedGroupList :groups="filteredGroups" #default="{ group }">
+      <CategorizedGroupList columns :groups="filteredGroups" #default="{ group }">
       <label
         :key="group.id"
         class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 transition-colors hover:bg-white dark:hover:bg-dark-700"
@@ -45,14 +45,14 @@
           :platform="group.platform"
           :subscription-type="group.subscription_type || undefined"
           :rate-multiplier="group.rate_multiplier == null ? undefined : group.rate_multiplier"
-          class="min-w-0 flex-1"
+          class="min-w-0 flex-1" :truncate="false"
         />
         <span class="shrink-0 text-xs text-gray-400">{{ group.account_count || 0 }}</span>
       </label>
       </CategorizedGroupList>
       <div
         v-if="filteredGroups.length === 0"
-        class="col-span-2 py-2 text-center text-sm text-gray-500 dark:text-gray-400"
+        class="py-2 text-center text-sm text-gray-500 dark:text-gray-400"
       >
         {{ t('common.noGroupsAvailable') }}
       </div>

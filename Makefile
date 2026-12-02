@@ -1,6 +1,8 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/components/video/__tests__/VideoModelSpecsTable.spec.ts \
+	src/views/admin/__tests__/VideoTasksView.spec.ts \
 	src/components/modelPlaza/__tests__/PlazaModelPricingTable.spec.ts \
 	src/components/modelPlaza/__tests__/PlazaGroupSection.spec.ts \
 	src/components/admin/usage/__tests__/RunningRequestsPanel.spec.ts \
@@ -59,6 +61,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/auth/__tests__/EmailVerifyView.spec.ts \
 	src/views/user/__tests__/CustomPageView.spec.ts \
 	src/features/canvas/__tests__/connection.spec.ts \
+	src/features/canvas/__tests__/groupDiscovery.spec.ts \
+	src/features/canvas/__tests__/groupHost.spec.ts \
 	src/views/user/__tests__/UserOrdersView.guide.spec.ts \
 	src/components/common/__tests__/DataTable.spec.ts \
 	src/components/common/__tests__/AdminColumnLayout.spec.ts \
@@ -82,6 +86,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/credentialsBuilder.platformCatalog.spec.ts \
 	src/components/account/__tests__/CNProviderQuotaCell.spec.ts \
 	src/components/account/__tests__/CreateAccountModal.spec.ts \
+	src/components/account/__tests__/UpstreamBillingRateCell.spec.ts \
+	src/utils/__tests__/upstreamBillingProjection.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
 	src/components/account/__tests__/AccountQuickModelTest.spec.ts \
 	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \

@@ -22219,6 +22219,8 @@ type GroupMutation struct {
 	long_context_pricing_enabled            *bool
 	model_pricing                           *jsontext.Value
 	appendmodel_pricing                     jsontext.Value
+	video_presentation                      *jsontext.Value
+	appendvideo_presentation                jsontext.Value
 	claude_code_only                        *bool
 	fallback_group_id                       *int64
 	addfallback_group_id                    *int64
@@ -24624,6 +24626,71 @@ func (m *GroupMutation) ResetModelPricing() {
 	delete(m.clearedFields, group.FieldModelPricing)
 }
 
+// SetVideoPresentation sets the "video_presentation" field.
+func (m *GroupMutation) SetVideoPresentation(j jsontext.Value) {
+	m.video_presentation = &j
+	m.appendvideo_presentation = nil
+}
+
+// VideoPresentation returns the value of the "video_presentation" field in the mutation.
+func (m *GroupMutation) VideoPresentation() (r jsontext.Value, exists bool) {
+	v := m.video_presentation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVideoPresentation returns the old "video_presentation" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldVideoPresentation(ctx context.Context) (v jsontext.Value, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVideoPresentation is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVideoPresentation requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVideoPresentation: %w", err)
+	}
+	return oldValue.VideoPresentation, nil
+}
+
+// AppendVideoPresentation adds j to the "video_presentation" field.
+func (m *GroupMutation) AppendVideoPresentation(j jsontext.Value) {
+	m.appendvideo_presentation = append(m.appendvideo_presentation, j...)
+}
+
+// AppendedVideoPresentation returns the list of values that were appended to the "video_presentation" field in this mutation.
+func (m *GroupMutation) AppendedVideoPresentation() (jsontext.Value, bool) {
+	if len(m.appendvideo_presentation) == 0 {
+		return nil, false
+	}
+	return m.appendvideo_presentation, true
+}
+
+// ClearVideoPresentation clears the value of the "video_presentation" field.
+func (m *GroupMutation) ClearVideoPresentation() {
+	m.video_presentation = nil
+	m.appendvideo_presentation = nil
+	m.clearedFields[group.FieldVideoPresentation] = struct{}{}
+}
+
+// VideoPresentationCleared returns if the "video_presentation" field was cleared in this mutation.
+func (m *GroupMutation) VideoPresentationCleared() bool {
+	_, ok := m.clearedFields[group.FieldVideoPresentation]
+	return ok
+}
+
+// ResetVideoPresentation resets all changes to the "video_presentation" field.
+func (m *GroupMutation) ResetVideoPresentation() {
+	m.video_presentation = nil
+	m.appendvideo_presentation = nil
+	delete(m.clearedFields, group.FieldVideoPresentation)
+}
+
 // SetClaudeCodeOnly sets the "claude_code_only" field.
 func (m *GroupMutation) SetClaudeCodeOnly(b bool) {
 	m.claude_code_only = &b
@@ -26246,7 +26313,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 72)
+	fields := make([]string, 0, 73)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26375,6 +26442,9 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.model_pricing != nil {
 		fields = append(fields, group.FieldModelPricing)
+	}
+	if m.video_presentation != nil {
+		fields = append(fields, group.FieldVideoPresentation)
 	}
 	if m.claude_code_only != nil {
 		fields = append(fields, group.FieldClaudeCodeOnly)
@@ -26557,6 +26627,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.LongContextPricingEnabled()
 	case group.FieldModelPricing:
 		return m.ModelPricing()
+	case group.FieldVideoPresentation:
+		return m.VideoPresentation()
 	case group.FieldClaudeCodeOnly:
 		return m.ClaudeCodeOnly()
 	case group.FieldFallbackGroupID:
@@ -26710,6 +26782,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldLongContextPricingEnabled(ctx)
 	case group.FieldModelPricing:
 		return m.OldModelPricing(ctx)
+	case group.FieldVideoPresentation:
+		return m.OldVideoPresentation(ctx)
 	case group.FieldClaudeCodeOnly:
 		return m.OldClaudeCodeOnly(ctx)
 	case group.FieldFallbackGroupID:
@@ -27077,6 +27151,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetModelPricing(v)
+		return nil
+	case group.FieldVideoPresentation:
+		v, ok := value.(jsontext.Value)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVideoPresentation(v)
 		return nil
 	case group.FieldClaudeCodeOnly:
 		v, ok := value.(bool)
@@ -27695,6 +27776,9 @@ func (m *GroupMutation) ClearedFields() []string {
 	if m.FieldCleared(group.FieldModelPricing) {
 		fields = append(fields, group.FieldModelPricing)
 	}
+	if m.FieldCleared(group.FieldVideoPresentation) {
+		fields = append(fields, group.FieldVideoPresentation)
+	}
 	if m.FieldCleared(group.FieldFallbackGroupID) {
 		fields = append(fields, group.FieldFallbackGroupID)
 	}
@@ -27777,6 +27861,9 @@ func (m *GroupMutation) ClearField(name string) error {
 		return nil
 	case group.FieldModelPricing:
 		m.ClearModelPricing()
+		return nil
+	case group.FieldVideoPresentation:
+		m.ClearVideoPresentation()
 		return nil
 	case group.FieldFallbackGroupID:
 		m.ClearFallbackGroupID()
@@ -27926,6 +28013,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldModelPricing:
 		m.ResetModelPricing()
+		return nil
+	case group.FieldVideoPresentation:
+		m.ResetVideoPresentation()
 		return nil
 	case group.FieldClaudeCodeOnly:
 		m.ResetClaudeCodeOnly()

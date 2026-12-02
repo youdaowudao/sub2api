@@ -28,6 +28,7 @@ type CustomEndpoint struct {
 
 // SystemSettings represents the admin settings API response payload.
 type SystemSettings struct {
+	WSIngressConfig                     *service.WSIngressConfigView `json:"ws_ingress_config,omitempty"`
 	CaptchaScenePolicy                  *service.CaptchaScenePolicy  `json:"captcha_scene_policy,omitempty"`
 	CaptchaScenePolicyInvalid           bool                         `json:"captcha_scene_policy_invalid,omitempty"`
 	Checkin                             *service.CheckinConfigResult `json:"checkin,omitempty"`
@@ -166,6 +167,8 @@ type SystemSettings struct {
 	CompactHomeEnabled          bool             `json:"compact_home_enabled"`
 	HideCcsImportButton         bool             `json:"hide_ccs_import_button"`
 	QuickImportImageGroupID     int64            `json:"quick_import_image_group_id"`
+	QuickImportGPTGroupIDs      []int64          `json:"quick_import_gpt_group_ids"`
+	QuickImportTextModelID      string           `json:"quick_import_text_model_id"`
 	PurchaseSubscriptionEnabled bool             `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     string           `json:"purchase_subscription_url"`
 	TableDefaultPageSize        int              `json:"table_default_page_size"`
@@ -416,6 +419,8 @@ type PublicSettings struct {
 	CompactHomeEnabled                  bool                        `json:"compact_home_enabled"`
 	HideCcsImportButton                 bool                        `json:"hide_ccs_import_button"`
 	QuickImportImageGroupID             int64                       `json:"quick_import_image_group_id"`
+	QuickImportGPTGroupIDs              []int64                     `json:"quick_import_gpt_group_ids"`
+	QuickImportTextModelID              string                      `json:"quick_import_text_model_id"`
 	PurchaseSubscriptionEnabled         bool                        `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL             string                      `json:"purchase_subscription_url"`
 	TableDefaultPageSize                int                         `json:"table_default_page_size"`

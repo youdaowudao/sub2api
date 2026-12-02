@@ -142,7 +142,7 @@ func scopedAuditField(key string, before, after any) (ScopedConfigAuditField, bo
 }
 func ScopedGroupConfigChange(id int64, before, after ScopedGroupPriceRow) ScopedConfigAuditChange {
 	change := ScopedConfigAuditChange{ID: id}
-	for _, key := range append([]string{"status", "model_allowlist"}, ScopedGroupPriceColumns...) {
+	for _, key := range append([]string{"status", "model_allowlist", "video_presentation"}, ScopedGroupPriceColumns...) {
 		if b, ok := before[key]; ok {
 			if a, ok := after[key]; ok {
 				if f, changed := scopedAuditField(key, b, a); changed {

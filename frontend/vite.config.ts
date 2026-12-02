@@ -77,6 +77,23 @@ function injectPublicSettings(backendUrl: string): Plugin {
   }
 }
 
+function localCanvasBridge(): Plugin {
+  return {
+    name: 'local-canvas-bridge',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = req.url?.split('?', 1)[0]
+        if (req.headers.host === 'www.usegoodai.com' && path === '/canvas/bridge' && (req.method === 'GET' || req.method === 'HEAD')) {
+          res.setHeader('Content-Security-Policy', 'frame-ancestors https://canvas.usegoodai.com')
+        } else {
+          res.setHeader('X-Frame-Options', 'DENY')
+        }
+        next()
+      })
+    },
+  }
+}
+
 export default defineConfig(({ mode }) => {
   // 加载环境变量
   const env = loadEnv(mode, process.cwd(), '')
@@ -89,7 +106,8 @@ export default defineConfig(({ mode }) => {
       checker({
         vueTsc: true
       }),
-      injectPublicSettings(backendUrl)
+      injectPublicSettings(backendUrl),
+      localCanvasBridge(),
     ],
   resolve: {
     alias: {
@@ -152,6 +170,7 @@ export default defineConfig(({ mode }) => {
   },
     server: {
       host: '0.0.0.0',
+      allowedHosts: ['www.usegoodai.com', 'api.usegoodai.com'],
       port: devPort,
       proxy: {
         '/api': {

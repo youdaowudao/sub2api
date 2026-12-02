@@ -55,10 +55,12 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/x_search":                 {"gateway_web_search.go"},
 	}
 	excluded := map[string]string{
-		"/messages/count_tokens":     "tokenization only; it does not execute a model request",
-		"/images/batches/:id/cancel": "control-plane cancellation with no user prompt",
-		"/stt":                       "speech transcription is not a text-generation prompt",
-		"/custom-voices":             "voice profile management has no model prompt",
+		"/v1/media/uploads":                    "reference-media metadata reservation only; no prompt or model execution",
+		"/v1/media/uploads/:batch_id/complete": "reference-media metadata confirmation/renewal only; no prompt or model execution",
+		"/messages/count_tokens":               "tokenization only; it does not execute a model request",
+		"/images/batches/:id/cancel":           "control-plane cancellation with no user prompt",
+		"/stt":                                 "speech transcription is not a text-generation prompt",
+		"/custom-voices":                       "voice profile management has no model prompt",
 	}
 
 	unclassified := make([]string, 0)

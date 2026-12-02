@@ -50,6 +50,7 @@ func sanitizeOpsErrorRecordMessage(raw string) string {
 }
 
 func sanitizeOpsErrorRecordText(raw string) string {
+	raw = redactReferenceMediaSignedURLs(raw)
 	raw = opsRecordPEM.ReplaceAllString(raw, "[REDACTED PRIVATE KEY]")
 	if strings.Contains(strings.ToUpper(raw), "-----BEGIN ") && strings.Contains(strings.ToUpper(raw), "PRIVATE KEY-----") {
 		return opsErrorRecordHiddenMessage

@@ -1127,8 +1127,12 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 	if err != nil {
 		return nil, false, fmt.Errorf("get user: %w", err)
 	}
-	allowed := make(map[int64]struct{}, len(user.AllowedGroups))
-	for _, id := range user.AllowedGroups {
+	return s.GetUserGroupVisibilityFromAuth(ctx, userID, user.AllowedGroups, user.RestrictPublicGroups)
+}
+
+func (s *APIKeyService) GetUserGroupVisibilityFromAuth(ctx context.Context, userID int64, allowedGroups []int64, restrictPublicGroups bool) (map[int64]struct{}, bool, error) {
+	allowed := make(map[int64]struct{}, len(allowedGroups))
+	for _, id := range allowedGroups {
 		allowed[id] = struct{}{}
 	}
 	subscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
@@ -1138,7 +1142,7 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 	for _, sub := range subscriptions {
 		allowed[sub.GroupID] = struct{}{}
 	}
-	return allowed, user.RestrictPublicGroups, nil
+	return allowed, restrictPublicGroups, nil
 }
 
 // GetUserGroupRates 获取用户的专属分组倍率配置

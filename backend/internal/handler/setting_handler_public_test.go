@@ -155,3 +155,38 @@ func TestSettingHandler_GetPublicSettings_ExposesWeChatOAuthModeCapabilities(t *
 	require.True(t, resp.Data.WeChatOAuthOpenEnabled)
 	require.True(t, resp.Data.WeChatOAuthMPEnabled)
 }
+
+func TestSettingHandler_GetPublicSettings_CanvasConfiguration(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &settingHandlerPublicRepoStub{values: map[string]string{
+		service.SettingKeyQuickImportImageGroupID: "47",
+		service.SettingKeyQuickImportGPTGroupIDs:  "[50,48,49]",
+		service.SettingKeyQuickImportTextModelID:  "configured-text-model",
+	}}
+	svc := service.NewSettingService(repo, &config.Config{})
+	h := NewSettingHandler(svc, "test-version")
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	h.GetPublicSettings(c)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var got struct {
+		Code int `json:"code"`
+		Data struct {
+			Images int64   `json:"quick_import_image_group_id"`
+			GPT    []int64 `json:"quick_import_gpt_group_ids"`
+			Model  string  `json:"quick_import_text_model_id"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &got))
+	require.Equal(t, 0, got.Code)
+	require.Equal(t, int64(47), got.Data.Images)
+	require.Equal(t, []int64{50, 48, 49}, got.Data.GPT)
+	require.Equal(t, "configured-text-model", got.Data.Model)
+	injection, err := svc.GetPublicSettingsForInjection(context.Background())
+	require.NoError(t, err)
+	raw, err := json.Marshal(injection)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"quick_import_gpt_group_ids":[50,48,49]`)
+	require.Contains(t, string(raw), `"quick_import_text_model_id":"configured-text-model"`)
+}

@@ -79,6 +79,7 @@ type Group struct {
 	// Token intervals are selected only when LongContextPricingEnabled is true.
 	LongContextPricingEnabled bool
 	ModelPricing              []ChannelModelPricing
+	VideoPresentation         map[string]VideoModelPresentation
 
 	// Claude Code 客户端限制
 	ClaudeCodeOnly  bool

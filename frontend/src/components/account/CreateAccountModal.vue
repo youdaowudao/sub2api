@@ -4369,6 +4369,7 @@ const apiKeyValuePlaceholder = computed(() => {
 })
 
 interface Props {
+  upstreamBillingScheduleMode?: 'interval' | 'twice_daily'
   show: boolean
   proxies: Proxy[]
   groups: AdminGroupOption[]
@@ -5692,6 +5693,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       }
     }
     if (
+      props.upstreamBillingScheduleMode === 'interval' &&
       payload.type === 'apikey' &&
       payload.upstream_billing_probe_enabled === true
     ) {

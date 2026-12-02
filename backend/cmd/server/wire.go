@@ -135,12 +135,16 @@ func provideCleanup(
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
 	videoRelayTracker *service.VideoRelayTracker,
+	referenceMediaService *service.ReferenceMediaService,
 	userAccountBlocks *service.UserAccountBlockService,
 ) func() {
 	return func() {
 		// Tracking can still be finishing a committed settlement. Wait while
 		// its billing, notification, cache and database dependencies are live.
 		videoRelayTracker.Stop()
+		if referenceMediaService != nil {
+			referenceMediaService.Stop()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 

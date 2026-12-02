@@ -168,6 +168,12 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		MaxReasoningEffortOverLimit: source.MaxReasoningEffortOverLimit,
 		ReasoningEffortMappings:     append([]ReasoningEffortMapping(nil), source.ReasoningEffortMappings...),
 	}
+	if len(source.VideoPresentation) > 0 {
+		duplicate.VideoPresentation = make(map[string]VideoModelPresentation, len(source.VideoPresentation))
+		for id, entry := range source.VideoPresentation {
+			duplicate.VideoPresentation[id] = entry
+		}
+	}
 	if groupHasVideoRules(source.ModelPricing) {
 		duplicate.ModelPricing = make([]ChannelModelPricing, len(source.ModelPricing))
 		for i, pricing := range source.ModelPricing {

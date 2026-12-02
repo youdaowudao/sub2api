@@ -358,3 +358,40 @@ describe('UpstreamBillingRateCell', () => {
     expect(wrapper.text()).not.toContain('-admin.accounts.upstreamBilling.unsupported')
   })
 })
+
+describe('New API public billing values', () => {
+  it('shows only a fresh successful rate for the exact registered group and never a failed rate as current', async () => {
+    const value = {
+      status: 'ok' as const,
+      data: { object: 'newapi.public_group_billing' as const, schema_version: 1 as const, billing_scope: 'newapi_public_group' as const, group_name: 'fixed', group_rate_multiplier: 0, observed_at: '2026-12-02T06:00:00Z' },
+      received_at: '2026-12-02T06:00:00Z',
+      fresh_until: '2026-12-03T06:00:00Z',
+      last_attempt_at: '2026-12-02T06:00:00Z',
+      next_probe_at: '2026-12-02T18:00:00Z'
+    }
+    const wrapper = mount(UpstreamBillingRateCell, { props: {
+      account: makeAccount({ extra: { upstream_newapi_group: 'fixed', upstream_billing_probe: value } }),
+      now: Date.parse('2026-12-02T06:30:00Z')
+    } })
+    const rate = () => wrapper.get('[data-testid="upstream-billing-rate"]').text()
+    expect(rate()).toBe('0.0x')
+    expect(wrapper.text()).toContain('admin.accounts.upstreamBilling.newAPIBadge')
+    await wrapper.get('[data-testid="upstream-billing-details"]').trigger('mouseenter')
+    await flushPromises()
+    const tooltip = () => Array.from(document.body.querySelectorAll('[role="tooltip"]')).at(-1)!
+    expect(tooltip().textContent).toContain('admin.accounts.upstreamBilling.newAPIGroup:fixed')
+    expect(tooltip().textContent).toContain('admin.accounts.upstreamBilling.newAPIScopeHint')
+    await wrapper.setProps({ account: makeAccount({ extra: { upstream_newapi_group: 'fixed', upstream_billing_probe: { ...value, status: 'failed' } } }) })
+    expect(rate()).toBe('admin.accounts.upstreamBilling.failed')
+    expect(tooltip().textContent).toContain('admin.accounts.upstreamBilling.lastDetectedRate:0')
+    expect(tooltip().textContent).toContain('admin.accounts.upstreamBilling.lastAttemptAt:')
+    await wrapper.setProps({ account: makeAccount({ extra: { upstream_newapi_group: 'renamed', upstream_billing_probe: value } }) })
+    expect(rate()).toBe('admin.accounts.upstreamBilling.notProbed')
+    await wrapper.setProps({ account: makeAccount({ extra: { upstream_newapi_group: '', upstream_billing_probe: value } }) })
+    expect(rate()).toBe('admin.accounts.upstreamBilling.newAPIUnconfirmed')
+    await wrapper.setProps({ account: makeAccount({ extra: { upstream_newapi_group: 'fixed', upstream_billing_probe_enabled: true, upstream_billing_probe: { status: 'pending', next_probe_at: '2026-12-02T06:40:00Z' } } }) })
+    expect(rate()).toBe('admin.accounts.upstreamBilling.pending')
+    expect(tooltip().querySelector('[data-testid="upstream-billing-next-probe"]')).toBeNull()
+    wrapper.unmount()
+  })
+})

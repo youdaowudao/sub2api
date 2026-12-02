@@ -165,8 +165,9 @@ func scopedPriceCardPatch(raw, patch json.RawMessage, platform string) (json.Raw
 		}
 	}
 	var input struct {
-		Upsert []ChannelModelPricing `json:"upsert"`
-		Remove []scopedPriceTarget   `json:"remove"`
+		Upsert     []ChannelModelPricing `json:"upsert"`
+		Remove     []scopedPriceTarget   `json:"remove"`
+		CreateOnly *bool                 `json:"create_only"`
 	}
 	if adminaccess.DecodeStrictJSON(patch, &input) != nil {
 		return nil, errScopedGroupPricingStructure
@@ -210,6 +211,16 @@ func scopedPriceCardPatch(raw, patch json.RawMessage, platform string) (json.Raw
 	newCards, err := normalizeGroupModelPricing(platform, input.Upsert)
 	if err != nil {
 		return nil, scopedGroupPricingValidationError(err)
+	}
+	if input.CreateOnly != nil {
+		if !*input.CreateOnly || platform != PlatformOpenAI || len(newCards) != 1 || len(input.Remove) != 0 ||
+			newCards[0].BillingMode != BillingModeVideo || newCards[0].Platform != PlatformOpenAI ||
+			len(newCards[0].Models) != 1 || !validVideoPresentationID(newCards[0].Models[0]) {
+			return nil, ErrVideoPresentationInvalid
+		}
+		if matchGroupModelPricingForRelay(&Group{ModelPricing: cards}, newCards[0].Models[0], true) != nil {
+			return nil, ErrVideoPriceAlreadyExists
+		}
 	}
 	// Target index: -1 removes, >=0 points at the corresponding new card.
 	targets := map[scopedPriceKey]int{}
@@ -415,9 +426,15 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 		return nil, ErrScopedGroupPricingInvalid
 	}
 	platform := row.Text("platform")
+	if err := validateVideoGroupPatchTime(row, fields, policy); err != nil {
+		return nil, err
+	}
 	out := maps.Clone(row)
 	touchedPeak, touchedBatch := false, false
 	for key, raw := range fields {
+		if key == "expected_updated_at" || key == "video_presentation_patch" {
+			continue
+		}
 		permission := "groups.pricing.write"
 		if key == "status" {
 			permission = "groups.status.write"
@@ -427,6 +444,18 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 		}
 		switch key {
 		case "model_pricing_patch":
+			var flags map[string]json.RawMessage
+			if json.Unmarshal(raw, &flags) != nil {
+				return nil, errScopedGroupPricingStructure
+			}
+			if _, present := flags["create_only"]; present {
+				if policy != nil {
+					return nil, infraerrors.Forbidden("SCOPED_GROUP_FORBIDDEN", "分组字段未授权")
+				}
+				if fields["expected_updated_at"] == nil || string(flags["create_only"]) != "true" {
+					return nil, ErrVideoPresentationInvalid
+				}
+			}
 			b, err := scopedPriceCardPatch(row["model_pricing"], raw, platform)
 			if err != nil {
 				return nil, err
@@ -494,6 +523,13 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 		out.Set("peak_end", end)
 		out.Set("peak_rate_multiplier", mult)
 	}
+	if raw, ok := fields["video_presentation_patch"]; ok {
+		b, err := videoPresentationPatch(out, raw)
+		if err != nil {
+			return nil, err
+		}
+		out["video_presentation"] = b
+	}
 	changes := ScopedGroupPriceRow{}
 	for key, value := range out {
 		if !ScopedGroupJSONEqual(row[key], value) {
@@ -504,8 +540,9 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 }
 
 type ScopedGroupPricingResult struct {
-	ID        int64     `json:"id"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID                int64                              `json:"id"`
+	UpdatedAt         time.Time                          `json:"updated_at"`
+	VideoPresentation *map[string]VideoModelPresentation `json:"video_presentation,omitempty"`
 }
 type scopedGroupPricingRepository interface {
 	ScopedAdminReadGroupPricing(context.Context, int64, bool, bool) (ScopedGroupPriceRow, *Group, error)

@@ -183,6 +183,7 @@ import { boundQuickStartMenuId } from '@/features/guide/config'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { canvasMenuMode, CANVAS_URL } from '@/features/canvas/menu'
 import { startCanvasConnection, type CanvasHandoff, type CanvasStatus } from '@/features/canvas/connection'
+import { startLocalCanvasGroupHost } from '@/features/canvas/hostEntry'
 import { captureCanvasSession } from '@/features/canvas/session'
 import { useRoute } from 'vue-router'
 import { useResizeObserver } from '@vueuse/core'
@@ -302,6 +303,7 @@ const canvasReady = ref(false)
 const loadedCanvasFrame = ref<HTMLIFrameElement>()
 const canvasStatus = ref<CanvasStatus>({ stage: 'waiting' })
 let canvasAttempt: ReturnType<typeof startCanvasConnection> | undefined
+let canvasGroupHost: ReturnType<typeof startLocalCanvasGroupHost>
 let canvasHandoff: CanvasHandoff = {}
 let canvasRetry: { retryCreation: boolean } | undefined
 
@@ -325,6 +327,7 @@ watch(
       canvasHandoff = {}
     }
     if (!active || !frame) return
+    canvasGroupHost = startLocalCanvasGroupHost(authStore, () => appStore.cachedPublicSettings)
     connectCanvas(frame)
     const restore = (event: PageTransitionEvent) => {
       if (event.persisted && isCanvasPage.value && canvasFrame.value === frame) connectCanvas(frame, 'restore')
@@ -334,6 +337,8 @@ watch(
       window.removeEventListener('pageshow', restore)
       canvasAttempt?.dispose()
       canvasAttempt = undefined
+      canvasGroupHost?.dispose()
+      canvasGroupHost = undefined
     })
   },
   { flush: 'post' },
@@ -341,20 +346,27 @@ watch(
 
 function connectCanvas(
   frame: HTMLIFrameElement, mode: 'initial' | 'retry' | 'restore' = 'initial',
-  retryCreation = mode === 'retry' && canvasStatus.value.reason === 'creationUncertain',
+  retryCreation = mode === 'retry' && (canvasStatus.value.reason === 'creationUncertain' ||
+    (Boolean(canvasGroupHost) && canvasStatus.value.reason === 'connectionFailed')),
 ) {
   canvasAttempt?.dispose()
   canvasRetry = mode === 'retry' ? { retryCreation } : undefined
+  const notify = (status: CanvasStatus) => { canvasStatus.value = status }
+  const groups = canvasGroupHost
   canvasAttempt = startCanvasConnection(
     () => frame.contentWindow,
     captureCanvasSession(appStore, authStore),
-    (status) => { canvasStatus.value = status },
+    notify,
     retryCreation,
     {
       restoreOnly: mode === 'restore',
       acceptLateReady: true,
       onReady: () => { canvasReady.value = true },
       handoff: canvasHandoff,
+      negotiate: groups && ((target, readyId) => groups.negotiate(target, readyId, {
+        retryCreation,
+        restoreOnly: mode === 'restore', notify,
+      })),
     },
   )
 }
@@ -626,7 +638,7 @@ onUnmounted(() => {
 }
 
 .canvas-page-layout {
-  height: calc(100dvh - 56px);
+  height: 100%;
 }
 
 .toc-sidebar {

@@ -12,7 +12,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'backend/internal/web/dist')
 const user = { id: 1, email: 'admin@example.invalid', username: 'Fixture administrator', role: 'admin', balance: 100, concurrency: 2, status: 'active', run_mode: 'standard' }
 let fixtureUser = user
-let fixtureSession = 'fixture-session'
+let fixtureSession = 'fixture.'+Buffer.from(JSON.stringify({user_id:user.id,sid:'video-browser-fixture'})).toString('base64url')+'.synthetic'
 const settings = { site_name: 'Video validation', registration_enabled: false, backend_mode_enabled: false, custom_menu_items: [], guide_enabled: false }
 const time = '2026-11-29T00:00:00Z'
 const rule = (price, unit = 'per_item') => ({ resolution: '1440p', min_seconds: 5, max_seconds: 15, unit, price, has_reference_video: false })
@@ -74,6 +74,9 @@ const videoRows = Array.from({length:21},(_,index)=>{
 const videoListCalls=[],videoDownloadCalls=[],fixtureKeyCalls=[],fixtureMeCalls=[]
 let storageConfig={enabled:false,video_storage_enabled:false,reuse_backup_s3:false,bucket:'fixture-bucket',prefix:'media/',public_base_url:'https://images.example.invalid',presign_expiry_hours:24,max_download_bytes:33554432,endpoint:'https://objects.example.invalid',region:'auto',access_key_id:'fixture-id',force_path_style:false}
 let storageSaves=0,storageReads=0
+let referenceMediaConfig={revision:0,enabled:false,endpoint:'https://synthetic.r2.cloudflarestorage.com',region:'auto',bucket:'fixture-media',prefix:'reference-media',access_key_id:'fixture-id',force_path_style:true,max_video_bytes:220000000,max_audio_bytes:60000000,max_batch_bytes:3000000000,max_user_bytes:4000000000,max_site_bytes:8000000000,max_user_items:60,max_site_items:1000}
+const referenceMediaUsage={site_bytes:2800000000,site_items:20,active_batches:1,confirmed_bytes:60000000,confirmed_items:1,anomaly_batches:0}
+let referenceMediaSaves=0,referenceMediaReads=0
 
 let fixtureMeGate
 // Synthetic binary response only; playable media validation belongs to the
@@ -86,6 +89,19 @@ const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cos
   storage:({0:'Stored',1:'Cleanup pending',3:'Expired: cleanup failed or needs attention',6:'Storage failed'})[index]??'Not managed',
   reason:({1:'Cleanup failed',3:'Storage target changed',6:'Upload failed'})[index]??null,versioned:row.storage_versioned}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
+let wsConfigReads=0,wsConfigSaves=0,wsGeneralSaves=0,wsConfigFailure=false
+const wsDeployment={enabled:true,budget_mode:'auto',budget_bytes:3221225472,first_message_timeout_seconds:120,client_read_limit_bytes:67108864,max_ingress_connections_per_api_key:64}
+let wsConfig={overrides:{enabled:null,budget_mode:'inherit',budget_bytes:null,first_message_timeout_seconds:null,client_read_limit_bytes:null,max_ingress_connections_per_api_key:null},deployment:wsDeployment,effective:{...wsDeployment},automatic_budget_bytes:3221225472,manual_budget_max_bytes:4294967296,config_state:'ready'}
+let wsRuntimeReads=0
+let wsRuntimeUnavailable=false
+const wsDashboardStats={
+  total_users:0,today_new_users:0,active_users:0,hourly_active_users:0,stats_updated_at:time,stats_stale:false,
+  total_api_keys:0,active_api_keys:0,total_accounts:0,normal_accounts:0,error_accounts:0,ratelimit_accounts:0,overload_accounts:0,
+  total_requests:0,total_input_tokens:0,total_output_tokens:0,total_cache_creation_tokens:0,total_cache_read_tokens:0,
+  total_tokens:0,total_cost:0,total_actual_cost:0,total_account_cost:0,today_requests:0,today_input_tokens:0,
+  today_output_tokens:0,today_cache_creation_tokens:0,today_cache_read_tokens:0,today_tokens:0,today_cost:0,today_actual_cost:0,
+  today_account_cost:0,average_duration_ms:0,uptime:0,rpm:0,tpm:0,connection_usage:{ws_users:12,http_users:45,window_end:time}
+}
 const runningReads=[]
 let runningFixtureEnabled=false
 const runningRows=[
@@ -93,6 +109,12 @@ const runningRows=[
   { execution_id:'2', user_id:35, user_name:'Other fixture user', api_key_id:24, api_key_name:'Other Key name', group_id:12, group_name:'Other group', account_id:21, account_name:'Video provider account', platform:'openai', requested_model:'other-model', upstream_model:'other-model', started_at:new Date(Date.now()-30000).toISOString(), kind:'request' }
 ]
 const changes = []
+const catalogGroup={id:11,name:'Video group',status:'active',sort_order:1}
+let catalogNote='Fixture recommendation'
+let catalogUpdated='2026-12-02T00:00:00Z'
+let catalogReads=0,catalogWrites=0
+const catalogModels=()=>[{id:'video-'+ 'long-model-'.repeat(7),video:{protocol:'openai_video_relay',operations:['create','status','download','list'],max_create_body_bytes:67108864,presentation:{note:catalogNote,rank:1},combinations:[{resolution:'720p',seconds:{min:5,max:15},references:{max_images:9,max_videos:0,max_audios:0,max_total:9,min_videos:0},price:{amount:0.53,unit:'per_output_second'}}]}}]
+
 let quoteReads=0
 let detailQuoteReads=0
 const pricingPreviews = []
@@ -163,6 +185,20 @@ const server = createServer(async(req,res)=>{
         if(fixtureMeGate)await fixtureMeGate
         data=fixtureUser
       }
+      else if(path==='/api/v1/user/video-models'&&req.method==='GET'){
+        catalogReads++
+        data={groups:[{...catalogGroup,models:catalogModels()}]}
+      }else if(path==='/api/v1/admin/video-models'&&req.method==='GET'){
+        catalogReads++
+        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,price_cards:[],presentation:{}}}
+      }else if(path==='/api/v1/admin/groups/11'&&req.method==='PATCH'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw);catalogWrites++
+        assert(input.expected_updated_at===catalogUpdated,'catalog note must use the observed timestamp')
+        catalogNote=Object.values(input.video_presentation_patch.notes)[0]
+        catalogUpdated='2026-12-02T00:01:00Z'
+        data={id:11,updated_at:catalogUpdated,video_presentation:{[catalogModels()[0].id]:{note:catalogNote,rank:1}}}
+      }
       else if(path==='/api/v1/user/video-tasks'&&req.method==='GET'){
         assert(req.headers.authorization==='Bearer '+fixtureSession&&req.headers['x-user-ui-request']==='1','unexpected web video list headers')
         const filters=Object.fromEntries(requestURL.searchParams)
@@ -230,6 +266,15 @@ const server = createServer(async(req,res)=>{
         storageSaves++
         storageConfig={...storageConfig,video_storage_enabled:input.video_storage_enabled}
         data=storageConfig
+      }else if(path==='/api/v1/admin/backups/reference-media'&&req.method==='GET'){
+        referenceMediaReads++;data={config:referenceMediaConfig,secret_configured:true,usage:referenceMediaUsage}
+      }else if(path==='/api/v1/admin/backups/reference-media'&&req.method==='PUT'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw)
+        assert(input.revision===referenceMediaConfig.revision&&input.secret_access_key===''&&input.max_site_bytes===8000000000&&input.max_batch_bytes===3000000000,'reference media save lost exact values or old credential marker')
+        referenceMediaSaves++
+        referenceMediaConfig={...referenceMediaConfig,enabled:input.enabled,revision:input.revision+1}
+        data={config:referenceMediaConfig,secret_configured:true,usage:referenceMediaUsage}
       }else if(path==='/api/v1/admin/backups/s3-config')data={}
       else if(path==='/api/v1/admin/backups/schedule')data={enabled:false,retain_days:14,retain_count:10,cron_expr:'0 2 * * *'}
       else if(path==='/api/v1/admin/backups')data=page([])
@@ -253,9 +298,31 @@ const server = createServer(async(req,res)=>{
           data={outcome:'confirmed',risk:false,upstream_charge_check:zeroEvidence}
         }else throw new Error('unexpected charge request '+id)
       }
+      else if(path==='/api/v1/admin/dashboard/snapshot-v2')data={stats:wsDashboardStats,trend:[],models:[],groups:[],generated_at:time}
+      else if(path==='/api/v1/admin/dashboard/users-ranking')data={ranking:[],total_users:0,total_requests:0,total_tokens:0,total_actual_cost:0}
+      else if(path==='/api/v1/admin/dashboard/ws-ingress-runtime'){
+        wsRuntimeReads++
+        if(wsRuntimeUnavailable){res.statusCode=503;res.setHeader('content-type','application/json');res.end(JSON.stringify({code:503,message:'Runtime unavailable'}));return}
+        data={sampled_at:time,enabled:true,config_state:'ready',budget_total_bytes:3221225472,budget_used_bytes:12582912,
+          ws_budget_limit_bytes:1610612736,ws_budget_used_bytes:12582912,open_connections:12,waiting_first_message:12,ws_budget_denied_total:0}
+      }
       else if(path.includes('/proxies'))data=[]
       else if(path.endsWith('/today-stats'))data={requests:0,input_tokens:0,output_tokens:0,actual_cost:0,total_cost:0,standard_cost:0}
       else if(path.endsWith('/live-capability'))data={supported:false}
+      else if(path==='/api/v1/admin/settings/ws-ingress'&&req.method==='PUT'){
+        wsConfigSaves++
+        let raw='';for await(const chunk of req)raw+=chunk
+        const overrides=JSON.parse(raw)
+        if(wsConfigFailure){res.statusCode=500;res.setHeader('content-type','application/json');res.end(JSON.stringify({code:500,message:'fixture save failure'}));return}
+        const effective={...wsDeployment,...Object.fromEntries(Object.entries(overrides).filter(([k,v])=>v!==null&&k!=='budget_mode'))}
+        if(overrides.budget_mode==='manual')effective.budget_mode='manual'
+        wsConfig={...wsConfig,overrides,effective}
+        data=wsConfig
+      }
+      else if(path==='/api/v1/admin/settings'){
+        if(req.method==='PUT')wsGeneralSaves++;else wsConfigReads++
+        data={...settings,ws_ingress_config:wsConfig}
+      }
       else if(path.endsWith('/settings'))data=settings
       else if(path.includes('/plugins')||path.includes('/announcements'))data=[]
       res.setHeader('content-type','application/json')
@@ -299,7 +366,7 @@ try {
     return result.result.value
   }
   await send('Page.enable');await send('Runtime.enable')
-  const bootstrapScript=await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token","fixture-session"); localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(user))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");localStorage.setItem("admin_guide_1_admin_v4_interactive","true");}'})
+  const bootstrapScript=await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token",'+JSON.stringify(fixtureSession)+'); localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(user))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");localStorage.setItem("admin_guide_1_admin_v4_interactive","true");}'})
   async function navigate(path,selector){
     const previousDocument=await evaluate('performance.timeOrigin')
     await send('Page.navigate',{url:base+path})
@@ -446,6 +513,42 @@ try {
   runningFixtureEnabled=false
   console.log('PASS administrator current requests browser: group and account scope, actual model/user, running link, desktop/narrow viewport, pause, direct platform scope and historical tab')
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  // Real pointer events and the actual built dashboard, with no production traffic.
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await navigate('/admin/dashboard','[data-testid="ws-runtime-trigger"]')
+  await sleep(300)
+  assert(wsRuntimeReads===0,'dashboard first screen requested WS runtime')
+  const runtimeTrigger='[data-testid="ws-runtime-trigger"]'
+  const runtimePanel='[data-testid="ws-runtime-panel"]'
+  async function hoverWSRuntime(){
+    const point=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(runtimeTrigger)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point})
+  }
+  await hoverWSRuntime()
+  await until(()=>rowText(runtimePanel,'Awaiting first message'),'WS runtime details not shown')
+  assert(wsRuntimeReads===1,'WS runtime must read exactly once on hover')
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await until(()=>evaluate(`!document.querySelector(${JSON.stringify(runtimePanel)})`),'WS hover panel did not close')
+  await hoverWSRuntime()
+  await until(()=>rowText(runtimePanel,'Awaiting first message'),'cached WS runtime not shown')
+  assert(wsRuntimeReads===1,'quick reopen must reuse successful WS runtime')
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await until(()=>evaluate(`!document.querySelector(${JSON.stringify(runtimePanel)})`),'WS hover panel did not close again')
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:850,deviceScaleFactor:1,mobile:false})
+  await click(runtimeTrigger)
+  await until(()=>rowText(runtimePanel,'Awaiting first message'),'narrow keyboard/click WS panel missing')
+  await until(()=>evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(runtimePanel)}).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1})()`),'WS panel outside narrow viewport')
+  assert(wsRuntimeReads===1,'narrow reopen must reuse WS runtime')
+  wsRuntimeUnavailable=true
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await navigate('/admin/dashboard',runtimeTrigger)
+  assert(wsRuntimeReads===1,'new dashboard mount requested WS runtime')
+  await click(runtimeTrigger)
+  await until(()=>rowText(runtimePanel,'Runtime status unavailable'),'WS runtime 503 unavailable not shown')
+  assert(wsRuntimeReads===2,'unavailable WS runtime should not poll')
+  wsRuntimeUnavailable=false
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  console.log('PASS dashboard WS runtime browser: no initial request, hover, cached reopen, narrow click and unavailable state')
   const initialPageQuoteReads=quoteReads
   const initialDetailQuoteReads=detailQuoteReads
   await navigate('/admin/accounts','[data-testid="account-edit"]')
@@ -728,6 +831,32 @@ try {
   await matrix('video tasks','[data-testid="video-task-data"]',true)
   assert(matrices===114&&layoutFailures.length===0,'layout matrix '+matrices+'/114, failures '+layoutFailures.length+' (see FAIL layout results above)')
   console.log('PASS B10 admin original query ID and two-source bounded history: exact 128-character values, duplicate suppression, old records, desktop/mobile matrix')
+  // Independent specification tab and one same-table presentation write.
+  const specRoot='[data-testid="video-model-specs"]'
+  const specTable='[data-testid="video-specs-table"]'
+  const oldTasks=taskListCalls,oldCatalogReads=catalogReads
+  await pointerClick('[data-testid="video-models-tab"]')
+  await until(()=>rowText(specTable,'Fixture recommendation'),'admin video catalog was not loaded')
+  assert(taskListCalls===oldTasks&&catalogReads===oldCatalogReads+1,'opening specifications must not request task list')
+  assert(await rowText(specTable,'$0.53'),'selling price missing')
+  assert(!(await rowText(specRoot,'Upstream cost'))&&!(await rowText(specRoot,'Profit')),'admin catalog must not show cost or profit')
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Edit note').click()`)
+  await setInput(specTable+' textarea','Fixture edited recommendation')
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Save').click()`)
+  await until(()=>rowText(specTable,'Fixture edited recommendation'),'saved note missing')
+  assert(catalogWrites===1&&catalogReads===oldCatalogReads+1,'note save must not re-read catalog')
+  for(const width of [390,1200]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false})
+    await sleep(150)
+    assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),'specification page overflow '+width)
+    assert(await evaluate(`(()=>{const a=document.querySelector('${specTable} .spec-output'),b=document.querySelector('${specTable} .spec-material'),c=document.querySelector('${specTable} .spec-selling');return new Set([a,b,c].map(x=>getComputedStyle(x).backgroundColor)).size===3})()`),'column backgrounds missing')
+  }
+  await evaluate("document.documentElement.classList.add('dark')")
+  assert(await evaluate(`(()=>{const a=document.querySelector('${specTable} .spec-output'),b=document.querySelector('${specTable} .spec-material'),c=document.querySelector('${specTable} .spec-selling');return new Set([a,b,c].map(x=>getComputedStyle(x).backgroundColor)).size===3})()`),'dark column backgrounds missing')
+  await evaluate("document.documentElement.classList.remove('dark')")
+  await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
+  console.log('PASS admin independent video specifications and same-table note edit')
+
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')
   // Keep the original English matrix unchanged; additionally verify the
   // real Chinese locale and exact strings on the actual task page.
@@ -807,6 +936,33 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   await evaluate('localStorage.setItem("admin_guide_1_admin_v4_interactive","true")')
   await navigate('/admin/settings','#settings-tab-backup')
+  const wsCard='[data-testid="ws-ingress-settings"]'
+  await click('#settings-tab-gateway')
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(wsCard)}+' #ws-first-timeout')?.placeholder==='120'`),'WS settings not rendered with default')
+  const beforeWSSettingsRead=wsConfigReads
+  await setInput('#ws-first-timeout','60')
+  await evaluate('document.querySelector("#ws-first-timeout").focus()')
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+  await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+  await sleep(150)
+  assert(wsConfigSaves===0&&wsGeneralSaves===0,'Enter leaked to global settings submission')
+  await click('[data-testid="ws-settings-save"]')
+  await until(()=>wsConfigSaves===1,'WS settings dedicated PUT missing')
+  await until(()=>rowText(wsCard,'60'),'WS settings updated value missing')
+  assert(wsConfigReads===beforeWSSettingsRead&&wsGeneralSaves===0,'WS settings save added global read or write')
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:850,deviceScaleFactor:1,mobile:false})
+  await evaluate('document.documentElement.classList.add("dark");document.querySelector("#ws-first-timeout").scrollIntoView({block:"center"})')
+  await sleep(150)
+  assert(await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(wsCard)}),r=e.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1})()`),'WS settings overflow in narrow dark viewport')
+  wsConfigFailure=true
+  await setInput('#ws-first-timeout','45')
+  await click('[data-testid="ws-settings-save"]')
+  await until(()=>rowText(wsCard,'fixture save failure'),'WS settings failure feedback missing')
+  assert(wsConfig.effective.first_message_timeout_seconds===60&&wsConfigSaves===2&&wsGeneralSaves===0,'WS settings failure corrupted applied value')
+  wsConfigFailure=false
+  await evaluate('document.documentElement.classList.remove("dark")')
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  console.log('PASS WS settings browser: default, independently saved values, Enter isolation, narrow dark and failure')
   const storageCard='[data-testid="media-storage-settings"]'
   const storageTest=name=>storageCard+' [data-testid="'+name+'"]'
   await click('#settings-tab-backup')
@@ -829,14 +985,33 @@ try {
     await until(()=>evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-enabled'))}).checked===${expected}&&!document.querySelector(${JSON.stringify(storageTest('media-storage-save'))}).disabled`),'storage switch persistence not displayed')
     assert(storageConfig.video_storage_enabled===expected,'storage switch was not persisted')
   }
+  const referenceCard='[data-testid="reference-media-card"]'
+  const referenceTest=name=>referenceCard+' [data-testid="reference-media-'+name+'"]'
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest('max_site_bytes'))})?.value==="8000000000"&&!document.querySelector(${JSON.stringify(referenceTest('save'))})?.disabled`),'reference media config did not load')
+  assert(await rowText(referenceCard,'视频参考素材上传'),'reference media Chinese title missing')
+  async function requireReferenceLayout(width){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:880,deviceScaleFactor:1,mobile:false})
+    await sleep(400)
+    const layout=await evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(referenceCard)}),r=root.getBoundingClientRect();return {doc:document.documentElement.scrollWidth,outside:[...root.querySelectorAll("input,button,label,p")].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect()).filter(v=>v.width>0&&(v.left<r.left-2||v.right>r.right+2)).length}})()`)
+    assert(layout.doc<=width+2&&layout.outside===0,'reference media layout '+JSON.stringify(layout))
+  }
   await requireStorageLayout(1440)
+  await requireReferenceLayout(1440)
+  const priorImageSaves=storageSaves,priorReferenceReads=referenceMediaReads
+  await pointerClick(referenceTest('enabled'))
+  await pointerClick(referenceTest('save'))
+  await until(()=>referenceMediaSaves===1&&referenceMediaConfig.enabled===true,'independent reference media save missing')
+  assert(storageSaves===priorImageSaves&&referenceMediaReads===priorReferenceReads,'reference media save changed image storage or redundantly reloaded')
   await saveVideoSwitch(true)
   await send('Page.reload')
   await until(()=>evaluate('!!document.querySelector("#settings-tab-backup")'),'settings route did not reopen')
   await click('#settings-tab-backup')
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-enabled'))})?.checked===true`),'saved storage switch was not restored')
   await requireStorageLayout(320)
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest("enabled"))})?.checked===true`),"reference media saved state was not restored")
+  await requireReferenceLayout(320)
   await saveVideoSwitch(false)
+  console.log("PASS independent reference media configuration, exact byte values and desktop/narrow layout")
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   console.log('PASS image and video object storage: independent switch, private-prefix warning, original save/reopen, desktop and narrow layout')
 
@@ -1035,6 +1210,14 @@ try {
   assert(!(await evaluate('!!document.querySelector('+JSON.stringify(videoRowTest(expiring,'video-download'))+')')),'expired local download still visible')
   assert(videoListCalls.length===expiryLists&&videoDownloadCalls.length===3,'local expiry made an unexpected network request')
   console.log('PASS video retention: stored download, pending/failed and expired states, authoritative 410, local completed-only expiry without refresh')
+  const userTasksBeforeSpecs=videoListCalls.length
+  await pointerClick('[data-testid="video-models-tab"]')
+  await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'user did not see shared saved note')
+  assert(await rowText('[data-testid="video-specs-table"]','$0.53'),'user selling price missing')
+  assert(videoListCalls.length===userTasksBeforeSpecs,'opening user specifications requested tasks')
+  assert(await evaluate('!document.querySelector("[data-testid=video-specs-table] tbody td:last-child button")'),'user must not get management controls')
+  console.log('PASS user independent specifications, same model and selling price')
+
 
 
   // Simple-mode existing mixed account: capability/specification projection
@@ -1072,7 +1255,7 @@ try {
     await until(()=>evaluate('location.href==="about:blank"'),'previous fixture document not unloaded')
     await send('Storage.clearDataForOrigin',{origin:base,storageTypes:'all'})
     fixtureUser={...user,id:mode==='standard'?2:3,email:`${mode}@example.invalid`,username:`Fixture ${mode} refreshed`,role:'user',run_mode:mode}
-    fixtureSession=`fixture-${mode}-session`
+    fixtureSession='fixture.'+Buffer.from(JSON.stringify({user_id:fixtureUser.id,sid:'ordinary-'+mode})).toString('base64url')+'.synthetic'
     const cachedUser={...fixtureUser,username:`Fixture ${mode} bootstrap`}
     let releaseMe
     // Before delivering the simple-mode response, prove the identical
@@ -1109,6 +1292,12 @@ try {
       if(mode==='simple'){
         const destinationPaths=await ordinaryNavPaths()
         assert(oldSimpleHidden.every(path=>!destinationPaths.includes(path)),'simple-mode navigation restored old hidden links')
+        assert(await evaluate('!document.querySelector("[data-testid=video-models-tab]")'),'simple mode must not show the specifications tab')
+      }else{
+        const before=videoListCalls.length
+        await pointerClick('[data-testid="video-models-tab"]')
+        await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'ordinary user cannot see the same model note')
+        assert(videoListCalls.length===before,'opening ordinary user specs requested old tasks')
       }
       console.log('PASS isolated ordinary user sidebar',mode,'actual top-level Keys -> My Videos navigation; auth/me applied; old visibility and order preserved')
     }finally{

@@ -112,7 +112,9 @@
               <div class="min-w-0 break-words">
                 <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.connectionUsageTitle') }}</p>
                 <p class="text-sm font-semibold text-gray-900 dark:text-white">
-                  WS <span data-testid="connection-ws-users">{{ connectionUsage ? t('admin.dashboard.connectionUsageUsers', { count: formatNumber(connectionUsage.ws_users) }) : '—' }}</span>
+                  <WSIngressStatusTooltip>
+                    WS <span data-testid="connection-ws-users">{{ connectionUsage ? t('admin.dashboard.connectionUsageUsers', { count: formatNumber(connectionUsage.ws_users) }) : '—' }}</span>
+                  </WSIngressStatusTooltip>
                 </p>
                 <p class="text-sm font-semibold text-gray-900 dark:text-white">
                   HTTP <span data-testid="connection-http-users">{{ connectionUsage ? t('admin.dashboard.connectionUsageUsers', { count: formatNumber(connectionUsage.http_users) }) : '—' }}</span>
@@ -203,6 +205,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import WSIngressStatusTooltip from '@/components/admin/dashboard/WSIngressStatusTooltip.vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'

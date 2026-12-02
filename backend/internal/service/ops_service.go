@@ -199,8 +199,12 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 		SettingKeyOpsMonitoringEnabled,
 		SettingKeyOpsAdvancedSettings,
 		SettingKeyOpsRuntimeLogConfig,
+		SettingKeyWSIngressSettings,
 	})
 	if err != nil {
+		if s.openAIGatewayService != nil && s.openAIGatewayService.cfg != nil {
+			s.openAIGatewayService.markWSIngressConfigFailure()
+		}
 		return err
 	}
 
@@ -228,6 +232,23 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 			}
 		}
 		s.systemLogSink.SetPersistAccessLogs(persistAccessLogs)
+	}
+	if gateway := s.openAIGatewayService; gateway != nil && gateway.cfg != nil {
+		overrides := WSIngressOverrides{BudgetMode: "inherit"}
+		if raw, ok := values[SettingKeyWSIngressSettings]; ok {
+			decoded, decodeErr := DecodeWSIngressOverrides([]byte(raw), false)
+			if decodeErr != nil {
+				gateway.markWSIngressConfigFailure()
+				return ErrWSIngressSettingsInvalid
+			}
+			overrides = decoded
+		}
+		view, resolveErr := resolveWSIngressConfig(gateway.cfg, overrides)
+		if resolveErr != nil {
+			gateway.markWSIngressConfigFailure()
+			return ErrWSIngressSettingsInvalid
+		}
+		gateway.publishWSIngressConfig(view)
 	}
 	return nil
 }
@@ -511,6 +532,7 @@ func (s *OpsService) prepareErrorLogInput(ctx context.Context, entry *OpsInsertE
 		break
 	}
 
+	entry.ErrorMessage = redactReferenceMediaSignedURLs(entry.ErrorMessage)
 	// Sanitize + truncate error_body to avoid storing sensitive data.
 	if strings.TrimSpace(entry.ErrorBody) != "" {
 		sanitized, _ := sanitizeErrorBodyForStorage(entry.ErrorBody, opsMaxStoredErrorBodyBytes)
@@ -903,6 +925,8 @@ func redactSensitiveJSON(v any) any {
 			out = append(out, redactSensitiveJSON(vv))
 		}
 		return out
+	case string:
+		return redactReferenceMediaSignedURLs(t)
 	default:
 		return v
 	}
@@ -1126,7 +1150,8 @@ func sanitizeErrorBodyForStorage(raw string, maxBytes int) (sanitized string, tr
 		return out, trunc
 	}
 
-	// Non-JSON: best-effort truncate.
+	// Non-JSON: redact signed media links before truncation.
+	raw = redactReferenceMediaSignedURLs(raw)
 	if maxBytes > 0 && len(raw) > maxBytes {
 		return truncateString(raw, maxBytes), true
 	}

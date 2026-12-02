@@ -9,6 +9,11 @@ import { i18n } from '@/i18n'
 import en from '@/i18n/locales/en/common'
 import zh from '@/i18n/locales/zh/common'
 import MyVideosView from '../MyVideosView.vue'
+import enSpecs from '@/i18n/locales/en/videoSpecs'
+import zhSpecs from '@/i18n/locales/zh/videoSpecs'
+
+vi.mock('@/stores/auth', () => ({useAuthStore:()=>({isSimpleMode:false})}))
+
 
 // Use the real table, list/download clients, session interceptor and Blob saver.
 // Only the unrelated application shell, clipboard and network transport are isolated.
@@ -73,7 +78,7 @@ function mountPage(locale: 'en' | 'zh' = 'en', mobile = false) {
     matches: false, media: query, onchange: null,
     addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
   }))
-  return mount(MyVideosView, { global: { plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })] } })
+  return mount(MyVideosView, { global: { plugins: [createI18n({ legacy: false, locale, messages: { en:{...en,videoSpecs:enSpecs}, zh:{...zh,videoSpecs:zhSpecs} } })] } })
 }
 async function open(locale: 'en' | 'zh' = 'en', mobile = false) {
   wrapper = mountPage(locale, mobile)

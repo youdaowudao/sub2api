@@ -10,7 +10,8 @@ import (
 )
 
 type upstreamBillingProbeEnabledRequest struct {
-	Enabled *bool `json:"enabled" binding:"required"`
+	Enabled           *bool                      `json:"enabled"`
+	NewAPIGroupUpdate *service.NewAPIGroupUpdate `json:"newapi_group_update"`
 }
 
 type upstreamBillingProbeBatchRequest struct {
@@ -67,6 +68,19 @@ func (h *AccountHandler) SetUpstreamBillingProbeEnabled(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
+	if (req.Enabled == nil) == (req.NewAPIGroupUpdate == nil) {
+		response.BadRequest(c, "Provide exactly one of enabled or newapi_group_update")
+		return
+	}
+	if req.NewAPIGroupUpdate != nil {
+		result, err := h.upstreamBillingProbe.UpdateNewAPIGroup(c.Request.Context(), accountID, *req.NewAPIGroupUpdate)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, result)
+		return
+	}
 	if err := h.upstreamBillingProbe.SetAccountEnabled(c.Request.Context(), accountID, *req.Enabled); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -84,12 +98,15 @@ func (h *AccountHandler) ProbeUpstreamBilling(c *gin.Context) {
 		response.BadRequest(c, "Invalid account ID")
 		return
 	}
-	snapshot, err := h.upstreamBillingProbe.ProbeAccount(c.Request.Context(), accountID)
+	result, err := h.upstreamBillingProbe.ProbeAccountResult(c.Request.Context(), accountID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, service.UpstreamBillingProbeResult{AccountID: accountID, Snapshot: snapshot})
+	if result == nil {
+		result = &service.UpstreamBillingProbeResult{AccountID: accountID}
+	}
+	response.Success(c, result)
 }
 
 // PreviewUpstreamGroup reads the saved account's connection or the editor's draft credentials.

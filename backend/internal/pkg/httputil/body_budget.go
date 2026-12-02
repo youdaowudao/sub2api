@@ -14,14 +14,45 @@ var ErrRequestBodyMemoryBudget = errors.New("request body memory budget exhauste
 // counts chunks, their contiguous copy, decoded output and the decoder window;
 // it is not a bound on the application's total heap or protocol conversion.
 type BodyMemoryBudget struct {
-	mu     sync.Mutex
-	limit  int64
-	used   int64
-	wsUsed int64
+	mu       sync.Mutex
+	enabled  bool // immutable: runtime updates cannot cross zero
+	limit    int64
+	used     int64
+	wsUsed   int64
+	wsDenied uint64
 }
 
 func NewBodyMemoryBudget(limit int64) *BodyMemoryBudget {
-	return &BodyMemoryBudget{limit: limit}
+	return &BodyMemoryBudget{enabled: limit > 0, limit: limit}
+}
+
+// SetLimit updates the same shared budget; existing owners retain their
+// reservations. A zero/positive transition is forbidden because old requests
+// may have no reservation at all. Validation occurs before settings persist.
+func (b *BodyMemoryBudget) SetLimit(limit int64) bool {
+	if b == nil || limit < 0 || (limit > 0) != b.enabled {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.limit = limit
+	return true
+}
+
+type BodyMemoryBudgetSnapshot struct {
+	Limit    int64
+	Used     int64
+	WSUsed   int64
+	WSDenied uint64
+}
+
+func (b *BodyMemoryBudget) Snapshot() BodyMemoryBudgetSnapshot {
+	if b == nil {
+		return BodyMemoryBudgetSnapshot{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return BodyMemoryBudgetSnapshot{Limit: b.limit, Used: b.used, WSUsed: b.wsUsed, WSDenied: b.wsDenied}
 }
 
 type bodyMemoryReservation struct {
@@ -39,7 +70,7 @@ type bodyMemoryReservationKey struct{}
 // Read/decode/normalize helpers release temporary allocations when no longer
 // owned. No goroutines or wait queue are created on exhaustion.
 func WithRequestBodyMemoryBudget(ctx context.Context, budget *BodyMemoryBudget) (context.Context, func()) {
-	if budget == nil || budget.limit <= 0 || ctx.Value(bodyMemoryReservationKey{}) != nil {
+	if budget == nil || !budget.enabled || ctx.Value(bodyMemoryReservationKey{}) != nil {
 		return ctx, func() {}
 	}
 	r := &bodyMemoryReservation{budget: budget}
@@ -158,6 +189,9 @@ func reserveBodyMemory(ctx context.Context, n int64) error {
 	r.budget.mu.Lock()
 	defer r.budget.mu.Unlock()
 	if n > r.budget.limit-r.budget.used || (r.ws && n > r.budget.limit/2-r.budget.wsUsed) {
+		if r.ws {
+			r.budget.wsDenied++
+		}
 		return ErrRequestBodyMemoryBudget
 	}
 	r.budget.used += n

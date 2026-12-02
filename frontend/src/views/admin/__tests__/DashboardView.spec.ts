@@ -6,7 +6,8 @@ import type { DashboardStats, UserSpendingRankingItem } from '@/types'
 import { buildAdminDashboardTokenBuckets, dashboardMediaTokens } from '@/components/admin/dashboard/adminDashboardTokenBuckets'
 import DashboardView from '../DashboardView.vue'
 
-const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, refreshBatchImageAccess, showError, push } = vi.hoisted(() => ({
+const { getWSIngressRuntime, getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, refreshBatchImageAccess, showError, push } = vi.hoisted(() => ({
+  getWSIngressRuntime: vi.fn(),
   getSnapshotV2: vi.fn(),
   getUserUsageTrend: vi.fn(),
   getUserSpendingRanking: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('vue-chartjs', () => ({
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     dashboard: {
+      getWSIngressRuntime,
       getSnapshotV2,
       getUserUsageTrend,
       getUserSpendingRanking
@@ -165,6 +167,7 @@ describe('admin DashboardView', () => {
     setActivePinia(createPinia())
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     vi.setSystemTime(new Date('2026-11-27T01:37:25Z'))
+    getWSIngressRuntime.mockReset()
     getSnapshotV2.mockReset()
     getUserUsageTrend.mockReset()
     getUserSpendingRanking.mockReset()
@@ -435,6 +438,137 @@ describe('admin DashboardView', () => {
       await applyRange(wrapper, '2026-11-21', '2026-11-27')
       expect(wrapper.get('[data-testid="today-average-response"]').text()).toBe('1.25s')
     } finally { wrapper.unmount() }
+  })
+
+  it('reads WS runtime only after real hover, reuses recent values, and never polls', async () => {
+    getWSIngressRuntime.mockResolvedValue({
+      sampled_at: '2026-11-27T01:37:25Z', enabled: true, config_state: 'ready',
+      budget_total_bytes: 3 * 1024 ** 3, budget_used_bytes: 0,
+      ws_budget_limit_bytes: 1.5 * 1024 ** 3, ws_budget_used_bytes: 0,
+      open_connections: 0, waiting_first_message: 0, ws_budget_denied_total: 0
+    })
+    const wrapper = mountDashboard()
+    const trigger = () => wrapper.get('[data-testid="ws-runtime-trigger"]')
+    const panel = () => document.querySelector('[data-testid="ws-runtime-panel"]')
+    try {
+      await flushPromises()
+      expect(getWSIngressRuntime).not.toHaveBeenCalled()
+      await button(wrapper, 'common.refresh').trigger('click')
+      await flushPromises()
+      expect(getWSIngressRuntime).not.toHaveBeenCalled()
+      await trigger().trigger('focus')
+      expect(getWSIngressRuntime).not.toHaveBeenCalled()
+      await trigger().trigger('pointerenter', { pointerType: 'mouse' })
+      await vi.advanceTimersByTimeAsync(100)
+      await trigger().trigger('pointerleave', { pointerType: 'mouse' })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(getWSIngressRuntime).not.toHaveBeenCalled()
+      expect(panel()).toBeNull()
+      await trigger().trigger('pointerenter', { pointerType: 'mouse' })
+      await vi.advanceTimersByTimeAsync(150)
+      await flushPromises()
+      expect(getWSIngressRuntime).toHaveBeenCalledTimes(1)
+      expect(panel()?.textContent).toContain('admin.dashboard.wsRuntime.connections')
+      expect(panel()?.textContent).toContain('0')
+      await trigger().trigger('pointerleave', { pointerType: 'mouse' })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(panel()).toBeNull()
+      await trigger().trigger('pointerenter', { pointerType: 'mouse' })
+      await vi.advanceTimersByTimeAsync(150)
+      expect(getWSIngressRuntime).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(getWSIngressRuntime).toHaveBeenCalledTimes(1)
+      await trigger().trigger('pointerleave', { pointerType: 'mouse' })
+      await vi.advanceTimersByTimeAsync(100)
+      await trigger().trigger('pointerenter', { pointerType: 'mouse' })
+      await vi.advanceTimersByTimeAsync(150)
+      await flushPromises()
+      expect(getWSIngressRuntime).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
+  })
+
+  it('deduplicates WS status in flight and permits deliberate retry after failure', async () => {
+    let reject!: (reason: unknown) => void
+    getWSIngressRuntime.mockImplementationOnce(() => new Promise((_resolve, rejectRequest) => { reject = rejectRequest }))
+    getWSIngressRuntime.mockRejectedValueOnce({ status: 404 })
+    const wrapper = mountDashboard()
+    try {
+      await flushPromises()
+      const trigger = wrapper.get('[data-testid="ws-runtime-trigger"]')
+      // Keyboard activation is a native button click with detail 0.
+      await trigger.trigger('click')
+      await flushPromises()
+      expect(getWSIngressRuntime).toHaveBeenCalledTimes(1)
+      await trigger.trigger('click')
+      await trigger.trigger('click')
+      expect(getWSIngressRuntime).toHaveBeenCalledTimes(1)
+      reject({ status: 403 })
+      await flushPromises()
+      expect(document.querySelector('[data-testid="ws-runtime-panel"]')?.textContent).toContain('admin.dashboard.wsRuntime.forbidden')
+      await trigger.trigger('click')
+      await trigger.trigger('pointerenter', { pointerType: 'touch' })
+      await vi.advanceTimersByTimeAsync(150)
+      expect(getWSIngressRuntime).toHaveBeenCalledTimes(1)
+      await trigger.trigger('click')
+      await flushPromises()
+      expect(getWSIngressRuntime).toHaveBeenCalledTimes(2)
+      expect(document.querySelector('[data-testid="ws-runtime-panel"]')?.textContent).toContain('admin.dashboard.wsRuntime.unavailable')
+    } finally { wrapper.unmount() }
+  })
+
+  it('cancels a pending WS runtime read on unmount and ignores a late response', async () => {
+    let resolve!: (value: unknown) => void
+    getWSIngressRuntime.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const wrapper = mountDashboard()
+    await flushPromises()
+    await wrapper.get('[data-testid="ws-runtime-trigger"]').trigger('click')
+    await flushPromises()
+    const signal: AbortSignal = getWSIngressRuntime.mock.calls[0][0].signal
+    expect(signal.aborted).toBe(false)
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    resolve({ sampled_at: windowEnd, enabled: true })
+    await flushPromises()
+    expect(document.querySelector('[data-testid="ws-runtime-panel"]')).toBeNull()
+    expect(getWSIngressRuntime).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the same administrator response across token and profile refresh, not a changed identity', async () => {
+    localStorage.setItem('auth_token', 'synthetic-a')
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1, role: 'admin', balance: 1 }))
+    const runtime = { sampled_at: windowEnd, enabled: true, config_state: 'ready',
+      budget_total_bytes: 1024, budget_used_bytes: 0, ws_budget_limit_bytes: 512, ws_budget_used_bytes: 0,
+      open_connections: 0, waiting_first_message: 0, ws_budget_denied_total: 0 }
+    let resolve!: (v: unknown) => void
+    getWSIngressRuntime.mockImplementation(() => new Promise(done => { resolve = done }))
+    const wrapper = mountDashboard()
+    try {
+      await flushPromises()
+      const trigger = wrapper.get('[data-testid="ws-runtime-trigger"]')
+      await trigger.trigger('click')
+      await flushPromises()
+      const guard = getWSIngressRuntime.mock.calls[0][0].sessionGuard
+      localStorage.setItem('auth_token', 'synthetic-b')
+      localStorage.setItem('auth_user', JSON.stringify({ id: 1, role: 'admin', balance: 2 }))
+      expect(guard('synthetic-b')).toBe(true)
+      resolve(runtime)
+      await flushPromises()
+      expect(document.querySelector('[data-testid="ws-runtime-panel"]')?.textContent).toContain('admin.dashboard.wsRuntime.connections')
+      await trigger.trigger('click')
+      await vi.advanceTimersByTimeAsync(10001)
+      await trigger.trigger('click')
+      await flushPromises()
+      const nextGuard = getWSIngressRuntime.mock.calls[1][0].sessionGuard
+      localStorage.setItem('auth_user', JSON.stringify({ id: 2, role: 'admin' }))
+      expect(nextGuard('synthetic-b')).toBe(false)
+      resolve(runtime)
+      await flushPromises()
+      expect(document.querySelector('[data-testid="ws-runtime-panel"]')?.textContent).not.toContain('admin.dashboard.wsRuntime.connections')
+    } finally {
+      wrapper.unmount()
+      localStorage.removeItem('auth_token')
+      localStorage.removeItem('auth_user')
+    }
   })
 
   it('connection usage keeps its sampling time on range changes and failures; refresh replaces it', async () => {

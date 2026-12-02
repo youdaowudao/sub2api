@@ -378,6 +378,17 @@ export default {
         }
       },
       upstreamBilling: {
+        newAPITitle: 'New API public group multiplier',
+        newAPIGroup: 'Registered group: {value}',
+        newAPIBadge: 'Public group',
+        newAPIUnconfirmedAction: 'The upstream group is unconfirmed. Check the Key’s group in the dispatch hub and retry.',
+        lastAttemptAt: 'Last attempt: {value}',
+        newAPIUnconfirmed: 'Group unconfirmed',
+        newAPIGroupUnavailable: 'The registered group is absent from the public list. It may have been renamed or hidden; check it in the dispatch hub.',
+        newAPIScopeHint: 'Uses the last registered group; does not verify current Key membership or user-specific rates.',
+        newAPIReadOnlyHint: 'Only probes public group rates; does not change account costs, names or notes.',
+        pending: 'Awaiting next probe',
+
         autoSyncGroup: 'Auto-sync upstream group name and notes',
         autoSyncGroupHint: 'A successful probe replaces the local name and notes with any text the upstream provides. Account rate sync is controlled separately.',
         syncGroup: 'Sync upstream group name and notes',
@@ -386,7 +397,7 @@ export default {
         groupUnavailable: 'The upstream returned no group name or description to sync.',
         groupFailed: 'Failed to sync upstream group details',
         groupSynced: 'Account name and notes synced',
-        trustWarning: 'This rate is declared by the upstream site for the current API key. Sub2API cannot verify that it matches actual charges. The upstream site or an intermediary may return forged, stale, or modified data. Verify it against bills, balance changes, and actual usage.',
+        trustWarning: 'Sub2API displays the upstream declaration for the current API key; New API displays the last registered group’s public rate. Sub2API cannot verify that it matches actual charges. The upstream site or an intermediary may return forged, stale, or modified data. Verify it against bills, balance changes, and actual usage.',
         autoProbe: 'Automatically probe upstream declared rate',
         autoProbeHint: 'Refresh the upstream declared rate on the global interval. This switch alone does not change the account rate.',
         syncRate: 'Sync upstream declared rate',

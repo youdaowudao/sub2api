@@ -6,6 +6,7 @@ import i18n, { initI18n } from './i18n'
 import { useAppStore } from '@/stores/app'
 import { updateFavicon } from '@/utils/branding'
 import { isIOSDevice } from '@/utils/device'
+import { isCanvasBridgePage, startDirectCanvasBridge } from '@/features/canvas/hostEntry'
 import './style.css'
 
 function initIOSViewportZoomFix() {
@@ -60,4 +61,5 @@ async function bootstrap() {
   app.mount('#app')
 }
 
-bootstrap()
+if (isCanvasBridgePage(window.location)) startDirectCanvasBridge()
+else void bootstrap()

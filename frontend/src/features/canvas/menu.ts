@@ -3,6 +3,7 @@ import type { CustomMenuItem } from '@/types'
 export const CANVAS_URL = 'https://canvas.usegoodai.com/'
 export const CANVAS_ORIGIN = new URL(CANVAS_URL).origin
 export const CANVAS_IMPORT_PATH = '/canvas/import'
+export const CANVAS_BRIDGE_PATH = '/canvas/bridge'
 export const CANVAS_IMPORT_ORIGIN = 'https://www.usegoodai.com'
 export const CANVAS_HOST_ORIGINS = [CANVAS_IMPORT_ORIGIN, 'https://api.usegoodai.com']
 

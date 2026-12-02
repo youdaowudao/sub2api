@@ -92,6 +92,11 @@ func RegisterAdminRoutes(
 		// 使用记录管理
 		registerUsageRoutes(admin, h)
 		admin.GET("/video-tasks", h.Admin.VideoTask.List)
+		if h.ModelPlaza != nil {
+			admin.GET("/video-models", h.ModelPlaza.GetAdminVideoCatalog)
+			admin.GET("/video-models/repair-accounts", h.ModelPlaza.GetVideoRepairAccounts)
+		}
+		admin.PATCH("/accounts/:id/video-settings", h.Admin.Account.PatchVideoSettings)
 		admin.POST("/video-tasks/:task_id/check-upstream-charge", h.Admin.VideoTask.CheckUpstreamCharge)
 
 		// 用户属性管理
@@ -285,6 +290,8 @@ func registerDashboardRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		dashboard.GET("/snapshot-v2", h.Admin.Dashboard.GetSnapshotV2)
 		dashboard.GET("/stats", h.Admin.Dashboard.GetStats)
+		// Full administrator only: deliberately absent from scoped permission catalog.
+		dashboard.GET("/ws-ingress-runtime", h.Admin.Ops.GetWSIngressRuntime)
 		dashboard.GET("/realtime", h.Admin.Dashboard.GetRealtimeMetrics)
 		dashboard.GET("/trend", h.Admin.Dashboard.GetUsageTrend)
 		dashboard.GET("/models", h.Admin.Dashboard.GetModelStats)
@@ -470,6 +477,8 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 	{
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
+		// Independent persisted WS card; not part of the global form save.
+		adminSettings.PUT("/ws-ingress", h.Admin.Setting.UpdateWSIngressSettings)
 		adminSettings.POST("/test-smtp", h.Admin.Setting.TestSMTPConnection)
 		adminSettings.POST("/send-test-email", h.Admin.Setting.SendTestEmail)
 		adminSettings.GET("/email-templates", h.Admin.Setting.ListEmailTemplates)
@@ -558,6 +567,9 @@ func registerBackupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAut
 		// 同 S3 配置：改写对象存储目标可将生成内容导向外部账号——要求 step-up 2FA
 		backup.PUT("/image-storage", gin.HandlerFunc(stepUpAuth), h.Admin.Backup.UpdateImageStorageConfig)
 		backup.POST("/image-storage/test", h.Admin.Backup.TestImageStorageConnection)
+		backup.GET("/reference-media", h.Admin.ReferenceMedia.Get)
+		backup.PUT("/reference-media", gin.HandlerFunc(stepUpAuth), h.Admin.ReferenceMedia.Save)
+		backup.POST("/reference-media/test", h.Admin.ReferenceMedia.Test)
 
 		// 定时备份配置
 		backup.GET("/schedule", h.Admin.Backup.GetSchedule)

@@ -32,45 +32,27 @@ const mountPicker = (modelValue: number | string | null = 22) => mount(AdminGrou
   props: { modelValue, groups, options, specialOptions },
   global: { plugins: [createPinia()], stubs: { Teleport: true } },
 })
-const category = (wrapper: ReturnType<typeof mountPicker>, name: string) =>
-  wrapper.findAll('button[aria-pressed]').find(button => button.text().includes('keys.providers.' + name))!
 const groupNames = (wrapper: ReturnType<typeof mountPicker>) =>
   wrapper.findAllComponents(GroupOptionItem).map(item => item.props('name'))
 
 describe('AdminGroupPicker', () => {
-  it('renders the current GroupBadge and opens on its category', async () => {
+  it('renders the current GroupBadge and all eligible groups in separate platform columns', async () => {
     const wrapper = mountPicker()
     expect(wrapper.findComponent(GroupBadge).props('name')).toBe('Claude Group')
-    expect(wrapper.text()).not.toContain('keys.selectGroup')
     await wrapper.get('button').trigger('click')
-    expect(category(wrapper, 'anthropic').attributes('aria-pressed')).toBe('true')
-    expect(groupNames(wrapper)).toEqual(['Claude Group'])
+    expect(groupNames(wrapper)).toEqual(['GPT Group', 'Claude Group', 'Gemini Group'])
+    expect(wrapper.findAll('[data-group-category]').map(column => column.attributes('data-group-category'))).toEqual([
+      'openai', 'anthropic', 'gemini',
+    ])
+    expect(wrapper.findAllComponents(GroupOptionItem).filter(item => item.props('selected')).map(item => item.props('name'))).toEqual(['Claude Group'])
   })
 
-  it('switches categories by click and after a 150ms pointer hover', async () => {
-    vi.useFakeTimers()
-    const wrapper = mountPicker(null)
-    expect(wrapper.get('button').text()).toContain('All groups')
-    await wrapper.get('button').trigger('click')
-    expect(category(wrapper, 'openai').attributes('aria-pressed')).toBe('true')
-    await category(wrapper, 'gemini').trigger('click')
-    expect(groupNames(wrapper)).toEqual(['Gemini Group'])
-    await category(wrapper, 'anthropic').trigger('pointerenter', { pointerType: 'mouse' })
-    vi.advanceTimersByTime(149)
-    await nextTick()
-    expect(groupNames(wrapper)).toEqual(['Gemini Group'])
-    vi.advanceTimersByTime(1)
-    await nextTick()
-    expect(groupNames(wrapper)).toEqual(['Claude Group'])
-  })
-
-  it('searches labels and descriptions across categories and freezes category changes', async () => {
+  it('searches labels and descriptions across categories and keeps fixed choices', async () => {
     const wrapper = mountPicker()
     await wrapper.get('button').trigger('click')
     const search = wrapper.get('input')
     await search.setValue('STANDARD')
     expect(groupNames(wrapper)).toEqual(['GPT Group', 'Gemini Group'])
-    expect(category(wrapper, 'openai').attributes('disabled')).toBeDefined()
     await search.setValue('claude')
     expect(groupNames(wrapper)).toEqual(['Claude Group'])
     await search.setValue('missing')
@@ -80,15 +62,11 @@ describe('AdminGroupPicker', () => {
     expect(wrapper.text()).toContain('Ungrouped')
   })
 
-  it('places special options first in every category and emits Select-compatible events', async () => {
+  it('places special options before the platform columns and emits Select-compatible events', async () => {
     const wrapper = mountPicker()
     await wrapper.get('button').trigger('click')
-    for (const name of ['openai', 'anthropic', 'gemini', 'image']) {
-      await category(wrapper, name).trigger('click')
-      const buttons = wrapper.findAll('button[title]').slice(1)
-      expect(buttons.slice(0, 2).map(button => button.text())).toEqual(['All groups', 'Ungrouped'])
-    }
-    await category(wrapper, 'openai').trigger('click')
+    const buttons = wrapper.findAll('button[title]').slice(1)
+    expect(buttons.slice(0, 2).map(button => button.text())).toEqual(['All groups', 'Ungrouped'])
     await wrapper.get('button[title="Standard access"]').trigger('click')
     expect(wrapper.emitted('update:modelValue')).toEqual([[11]])
     expect(wrapper.emitted('change')).toEqual([[11, options[0]]])
@@ -109,7 +87,7 @@ describe('AdminGroupPicker', () => {
     })
     expect(wrapper.findComponent(GroupBadge).props('name')).toBe('Claude Group')
     await wrapper.get('button').trigger('click')
-    expect(wrapper.find('button[aria-pressed="true"]').text()).toContain('keys.providers.anthropic')
+    expect(groupNames(wrapper)).toEqual(['GPT Group', 'Claude Group', 'Gemini Group'])
     await wrapper.get('button[title="All groups"]').trigger('click')
     expect(wrapper.emitted('update:modelValue')).toEqual([['']])
   })

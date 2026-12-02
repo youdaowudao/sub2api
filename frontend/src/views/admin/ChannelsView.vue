@@ -305,15 +305,15 @@
                   ({{ t('admin.channels.form.selectedCount', { count: section.group_ids.length }) }})
                 </span>
               </label>
-              <div class="max-h-40 overflow-auto rounded-lg border border-gray-200 bg-gray-50 p-2 dark:border-dark-600 dark:bg-dark-900">
+              <div class="rounded-lg border border-gray-200 bg-gray-50 p-2 dark:border-dark-600 dark:bg-dark-900">
                 <div v-if="groupsLoading" class="py-2 text-center text-xs text-gray-500">
                   {{ t('common.loading', 'Loading...') }}
                 </div>
                 <div v-else-if="getGroupsForPlatform(section.platform).length === 0" class="py-2 text-center text-xs text-gray-500">
                   {{ t('admin.channels.form.noGroupsAvailable', 'No groups available') }}
                 </div>
-                <div v-else class="flex flex-wrap gap-1">
-                  <CategorizedGroupList :groups="getGroupsForPlatform(section.platform)" #default="{ group }">
+                <div v-else>
+                  <CategorizedGroupList columns :groups="getGroupsForPlatform(section.platform)" #default="{ group }">
                     <label
                     :key="group.id"
                     class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-gray-200 px-2 py-1 text-xs transition-colors hover:bg-gray-50 dark:border-dark-600 dark:hover:bg-dark-700"
@@ -518,7 +518,7 @@
 
                 <div>
                   <label class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.channels.form.ruleGroups') }}</label>
-                  <div class="mt-1 flex flex-wrap gap-1">
+                  <div class="mt-1 flex flex-col gap-1">
                     <label
                       v-for="gid in sortGroupIdsForDisplay(section.group_ids, allGroups)"
                       :key="gid"

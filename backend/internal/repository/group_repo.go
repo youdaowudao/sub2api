@@ -160,6 +160,13 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
+	if len(groupIn.VideoPresentation) > 0 {
+		presentation, err := json.Marshal(groupIn.VideoPresentation)
+		if err != nil {
+			return err
+		}
+		builder.SetVideoPresentation(presentation)
+	}
 	if groupIn.DuplicateOperationID != "" {
 		builder = builder.SetDuplicateOperationID(groupIn.DuplicateOperationID)
 	}
@@ -1344,4 +1351,22 @@ func (r *groupRepository) UpdateSortOrders(ctx context.Context, updates []servic
 		}
 	}
 	return nil
+}
+
+// ListVideoCatalogGroups reads the existing groups in display order without
+// querying account counts (not used by the specifications page).
+func (r *groupRepository) ListVideoCatalogGroups(ctx context.Context, includeInactive bool) ([]service.Group, error) {
+	q := r.client.Group.Query().Where(group.PlatformEQ(service.PlatformOpenAI), group.SubscriptionTypeEQ("standard"))
+	if !includeInactive {
+		q.Where(group.StatusEQ(service.StatusActive))
+	}
+	rows, err := q.Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]service.Group, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, *groupEntityToService(row))
+	}
+	return out, nil
 }

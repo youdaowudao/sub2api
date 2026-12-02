@@ -20,7 +20,7 @@ func (s *ProxyExpirySuite) TestRevertClearsBillingProbe() {
 	s.Require().NoError(scanSingleRow(s.ctx, s.tx, `SELECT extra FROM accounts WHERE id=$1`, []any{account}, &raw))
 	var extra map[string]any
 	s.Require().NoError(json.Unmarshal(raw, &extra))
-	s.NotContains(extra, "upstream_billing_probe", "probe from previous network identity must be invalidated")
+	requirePendingBillingProbe(s.T(), extra)
 	s.Equal(true, extra["keep_me"])
 }
 
@@ -54,7 +54,7 @@ func (s *ProxyExpirySuite) TestRevertProbeInvalidationScope() {
 			var extra map[string]any
 			s.Require().NoError(json.Unmarshal(raw, &extra))
 			if tc.clear {
-				s.NotContains(extra, "upstream_billing_probe")
+				requirePendingBillingProbe(s.T(), extra)
 			} else {
 				s.Contains(extra, "upstream_billing_probe")
 			}

@@ -165,6 +165,8 @@ type UpdateSettingsRequest struct {
 	CompactHomeEnabled          bool                  `json:"compact_home_enabled"`
 	HideCcsImportButton         bool                  `json:"hide_ccs_import_button"`
 	QuickImportImageGroupID     int64                 `json:"quick_import_image_group_id"`
+	QuickImportGPTGroupIDs      []int64               `json:"quick_import_gpt_group_ids"`
+	QuickImportTextModelID      string                `json:"quick_import_text_model_id"`
 	PurchaseSubscriptionEnabled *bool                 `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
 	TableDefaultPageSize        int                   `json:"table_default_page_size"`
@@ -530,6 +532,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if string(sentFields[service.SettingKeyQuickImportImageGroupID]) == "null" {
 		delete(sentFields, service.SettingKeyQuickImportImageGroupID)
 	}
+	if string(sentFields[service.SettingKeyQuickImportGPTGroupIDs]) == "null" {
+		delete(sentFields, service.SettingKeyQuickImportGPTGroupIDs)
+	}
+	if string(sentFields[service.SettingKeyQuickImportTextModelID]) == "null" {
+		delete(sentFields, service.SettingKeyQuickImportTextModelID)
+	}
 	omitted := omittedSettingKeys(sentFields)
 	if req.OpenAINativeTPMStreamRecoveryEnabled == nil {
 		omitted[service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled] = struct{}{}
@@ -548,6 +556,14 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	quickImportImageGroupID := req.QuickImportImageGroupID
 	if _, skipped := omitted[service.SettingKeyQuickImportImageGroupID]; skipped {
 		quickImportImageGroupID = previousSettings.QuickImportImageGroupID
+	}
+	quickImportGPTGroupIDs := req.QuickImportGPTGroupIDs
+	if _, skipped := omitted[service.SettingKeyQuickImportGPTGroupIDs]; skipped {
+		quickImportGPTGroupIDs = previousSettings.QuickImportGPTGroupIDs
+	}
+	quickImportTextModelID := strings.TrimSpace(req.QuickImportTextModelID)
+	if _, skipped := omitted[service.SettingKeyQuickImportTextModelID]; skipped {
+		quickImportTextModelID = previousSettings.QuickImportTextModelID
 	}
 	previousAuthSourceDefaults, err := h.settingService.GetAuthSourceDefaultSettings(c.Request.Context())
 	if err != nil {
@@ -1731,6 +1747,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
 		HideCcsImportButton:                    req.HideCcsImportButton,
 		QuickImportImageGroupID:                quickImportImageGroupID,
+		QuickImportGPTGroupIDs:                 quickImportGPTGroupIDs,
+		QuickImportTextModelID:                 quickImportTextModelID,
 		PurchaseSubscriptionEnabled:            purchaseEnabled,
 		PurchaseSubscriptionURL:                purchaseURL,
 		TableDefaultPageSize:                   req.TableDefaultPageSize,
@@ -2445,6 +2463,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,
 		HideCcsImportButton:                                    updatedSettings.HideCcsImportButton,
 		QuickImportImageGroupID:                                updatedSettings.QuickImportImageGroupID,
+		QuickImportGPTGroupIDs:                                 updatedSettings.QuickImportGPTGroupIDs,
+		QuickImportTextModelID:                                 updatedSettings.QuickImportTextModelID,
 		PurchaseSubscriptionEnabled:                            updatedSettings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                updatedSettings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                                   updatedSettings.TableDefaultPageSize,

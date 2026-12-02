@@ -86,6 +86,8 @@ func scopedGroupPriceError(c *gin.Context, err error) {
 	switch infraerrors.Code(err) {
 	case 400:
 		switch infraerrors.Reason(err) {
+		case "VIDEO_PRESENTATION_INVALID":
+			response.BadRequest(c, "说明或顺序无效，本次未保存，请核对模型及文本")
 		case "SCOPED_GROUP_PRICING_STRUCTURE":
 			response.BadRequest(c, "定价补丁字段或结构无效；本次未保存，请核对规则后重试")
 		case "SCOPED_GROUP_BATCH_MULTIPLIER":
@@ -102,6 +104,14 @@ func scopedGroupPriceError(c *gin.Context, err error) {
 	case 404:
 		response.Error(c, 404, "分组不存在")
 	case 409:
+		switch infraerrors.Reason(err) {
+		case "VIDEO_PRESENTATION_CONFLICT":
+			response.Error(c, 409, "配置已变化，本次未保存，请刷新后重新修改")
+			return
+		case "VIDEO_PRICE_ALREADY_EXISTS":
+			response.Error(c, 409, "已有价卡匹配此模型，本次未新增；请编辑现有视频价卡或在原分组管理核实冲突")
+			return
+		}
 		response.Error(c, 409, "现有定价无法安全备份或修改，请由管理员修正")
 	default:
 		response.Error(c, 503, "分组定价操作失败，请稍后重试")

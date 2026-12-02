@@ -77,6 +77,7 @@ export interface VideoModelSpec {
   operations: ('create' | 'status' | 'download' | 'list')[]
   max_create_body_bytes: number
   combinations: VideoModelCombination[]
+  presentation?: { note?: string; rank?: number }
 }
 
 export interface PlazaModel {

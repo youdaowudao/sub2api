@@ -1,0 +1,37 @@
+export default {
+  invalidCard: '历史价卡模型标识异常', invalidCardHint: '此价卡无法安全编辑，请在原分组管理核对模型标识。仍可修正账号规格。', notSet: '未设置', defaultPrice: '默认基础售价', fallbackPrice: '使用默认售价',
+
+  invalidDuration: '参考素材时长设置无效。', invalidReference: '参考素材限制无效。', invalidOutput: '请检查出片规格、参考协议和模型覆盖。',
+
+  identityChanged: '登录身份已变化，旧目录和草稿已清除，请刷新。', forbidden: '当前身份没有查看或修改此规格的权限。',
+  framesExclusive: '首尾帧不得与参考素材混用。', lastNeedsFirst: '尾帧须配合首帧。',
+
+  title: '视频模型规格', adminTasks: '视频任务', userTasks: '我的任务',
+  adminIntro: '在这里查看和维护各分组真实视频规格、售价与模型说明。修改后，目录与后续任务使用同一套配置。',
+  userIntro: '比较各可用分组的真实出片规格、参考素材限制与售价。',
+  group: '分组', inactive: '已停用', searchHint: '模型名称或说明', resolution: '分辨率', references: '参考素材',
+  images: '图片', videos: '视频', audios: '音频', total: '合计', model: '模型', output: '出片规格', selling: '售价',
+  addPrice: '新增价格', repairSpec: '修正账号视频规格', sort: '调整顺序', sortHint: '拖动模型调整展示顺序，也可使用上下箭头。保存后同组目录使用此顺序。',
+  drag: '拖动排序', up: '上移', down: '下移', saveOrder: '保存顺序', copy: '复制',
+  noteHint: '填写面向客户的模型介绍、推荐场景或注意事项。价格和规格请在相应列修改；文字会展示给客户和调用工具，请勿填写密钥、账号或其他内部资料。',
+  noteExample: '推荐用于日常短片，适合先出草稿，重要成片可选更高画质型号。',
+  editNote: '编辑说明', bodyLimit: '请求体上限 {size}', minVideos: '至少 {count} 个参考视频', details: '详细限制',
+  basePrice: '基础售价明细', multiplier: '默认视频倍率 × {value}', editPrice: '编辑价格', editSpec: '编辑规格',
+  configuredPrices: '已配置视频售价', configuredHint: '未形成可出售组合的价卡也在此显示，可直接修正。',
+  noPrice: '尚未配置视频价卡。', pendingNotes: '待修正的模型说明', clearNote: '清除说明',
+  scope: '修改范围', oneModel: '仅本模型：{model}', wholeCard: '整张价卡', affected: '影响模型',
+  priceHint: '基础售价 × 分组默认视频倍率（{value}）= 默认实付；实际扣费按所用 Key 的有效视频倍率。只影响之后创建的任务。',
+  specHint: '修改此账号及对应映射的实际规格，所有使用该账号及模型的分组、别名可能受影响。只影响之后创建的任务。',
+  account: '选择实际来源账号', noAccounts: '此分组尚未绑定可编辑的视频账号，请先通过原账号管理绑定，完成后刷新。',
+  enableFirst: '请先通过原账号管理启用视频能力，完成后刷新。', setupFirst: '请先在原账号管理完善视频设置，完成后刷新。',
+  invalidSpec: '现有规格有未配置或无效项，请核对并修正。', modelSpec: '指定模型的覆盖规格', defaultSpec: '账号默认规格',
+  baseModel: '实际映射后的模型 ID', defaultHint: '默认规格的修改会影响所有继承这些值的模型。',
+  referenceFormat: '参考素材协议', unavailable: '当前规格暂时无法获取，请刷新后重试。', empty: '当前没有可出售的组合。',
+  notEnabled: '当前分组未启用视频销售或尚未配置视频价卡。', discard: '有未保存的修改，确定放弃吗？',
+  loadFailed: '无法读取视频规格，请刷新后重试。', savedUnconfirmed: '配置已保存，暂时无法确认新的可用规格，请刷新。',
+  saved: '配置已保存。', saveFailed: '本次未保存，请核对设置后重试。', invalidModel: '请输入完整的精确模型 ID，不能使用通配符。',
+  unknown: '未知', yes: '是', no: '否', firstFrame: '支持首帧', lastFrame: '支持尾帧', audioOnly: '允许仅音频',
+  imageRequired: '必须有图片或视频', imageBytes: '单图 Base64 上限', totalBytes: 'Base64 合计上限',
+  videoMin: '单段视频最短（秒）', videoMax: '单段视频最长（秒）', videoTotal: '参考视频总时长上限（秒）',
+  withinOutput: '参考视频总时长不得超过出片', audioTotal: '参考音频时长上限（秒）', withVideo: '带参考视频', withoutVideo: '不带参考视频'
+}

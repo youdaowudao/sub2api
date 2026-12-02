@@ -299,7 +299,7 @@
                 </HelpTooltip>
                 <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
                 <button
-                  v-if="row.type === 'apikey' || (row.platform === 'antigravity' && row.type === 'upstream')"
+                  v-if="!hasNewAPIGroup(row.extra) && (row.type === 'apikey' || (row.platform === 'antigravity' && row.type === 'upstream'))"
                   type="button"
                   class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-blue-600 hover:bg-blue-50 disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
                   :title="t('admin.accounts.upstreamBilling.saveGroup')"
@@ -463,7 +463,7 @@
             <span class="inline-flex items-center gap-1 text-sm font-mono text-gray-700 dark:text-gray-300">
               <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
               <span
-                v-if="row.extra?.upstream_billing_rate_sync_enabled === true"
+                v-if="!hasNewAPIGroup(row.extra) && row.extra?.upstream_billing_rate_sync_enabled === true"
                 class="inline-flex cursor-help text-emerald-600 dark:text-emerald-400"
                 :aria-label="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
                 :title="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
@@ -566,7 +566,7 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
+    <CreateAccountModal :upstream-billing-schedule-mode="upstreamBillingScheduleMode" :show="showCreate" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
     <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
@@ -653,6 +653,7 @@ import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
 import RunningCapacityBadge from '@/components/admin/RunningCapacityBadge.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import AccountScheduleTimer from '@/components/account/AccountScheduleTimer.vue'
+import { billingResponseExtra, captureBillingRows, hasNewAPIGroup, mergeBillingProjection, mergeBillingEdit, type BillingProjectionCapture, type BillingEditAction } from '@/utils/upstreamBillingProjection'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import AccountPriorityCell from '@/components/account/AccountPriorityCell.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
@@ -667,7 +668,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { formatMultiplier } from '@/utils/formatters'
-import type { Account, AccountListItem, BasePaginationResponse, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroupOption, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
+import type { Account, AccountListItem, BasePaginationResponse, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroupOption, WindowStats, ClaudeModel, UpstreamBillingProbeResult, UpstreamBillingScheduleMode } from '@/types'
 
 const accountRoute = useRoute()
 const accountRouter = useRouter()
@@ -879,6 +880,7 @@ const menu = reactive<{show:boolean, acc:Account|null, anchorRect:DOMRect|null}>
 const exportingData = ref(false)
 const probingUpstreamBilling = reactive(new Set<number>())
 const syncingUpstreamGroup = reactive(new Set<number>())
+const upstreamBillingScheduleMode = ref<UpstreamBillingScheduleMode>()
 const upstreamBillingProbeGloballyEnabled = ref<boolean | undefined>(undefined)
 const upstreamBillingNow = ref(Date.now())
 const upstreamBillingRateETag = ref<string | null>(null)
@@ -1512,6 +1514,8 @@ const syncAccountListDerivedParams = () => {
   } else { delete requestParams.start_date; delete requestParams.end_date }
 }
 
+const fullBillingCaptures = new WeakMap<AccountListItem[], Map<number, BillingProjectionCapture>>()
+
 const {
   items: accounts,
   loading,
@@ -1522,8 +1526,19 @@ const {
   handlePageChange: baseHandlePageChange,
   handlePageSizeChange: baseHandlePageSizeChange
 } = useTableLoader<AccountListItem, any>({
+  mergeItems: (rows, current) => {
+    const captures = fullBillingCaptures.get(rows)
+    if (!captures) return rows
+    const byID = new Map(current.map(row => [row.id, row]))
+    return rows.map(row => {
+      const merged = mergeBillingProjection(byID.get(row.id), row, captures.get(row.id))
+      if (merged.changed || merged.discarded) invalidateBillingETags()
+      return merged.row
+    })
+  },
   fetchFn: async (page, size, filters, options): Promise<BasePaginationResponse<AccountListItem>> => {
     if (listPreparationPending.value) throw new DOMException('Aborted', 'AbortError')
+    const billingCaptures = captureBillingRows(accounts.value)
     const revision = scheduleRevision
     const routeRevision = locationRevision
     const request = { ...filters }
@@ -1553,12 +1568,13 @@ const {
     acceptRunningSample(key, result)
     acceptedAccountGroup.value = actualGroupID(request.group)
     sortedMetricsFromRows(result.items, request.sort_by, result.cache_hit_rate_window)
-    if (revision === scheduleRevision) return result
+    if (revision === scheduleRevision) { fullBillingCaptures.set(result.items, billingCaptures); return result }
     // An already in-flight list must not put a successfully cancelled timer back.
     const rows = result.items.flatMap(row => {
       const saved = preserveSavedSchedule(row, revision)
       return saved !== row && !accountMatchesCurrentFilters(saved) ? [] : [saved]
     })
+    fullBillingCaptures.set(rows, billingCaptures)
     const total = Math.max(0, result.total - (result.items.length - rows.length))
     return { ...result, items: rows, total, pages: Math.ceil(total / size) }
   },
@@ -1660,6 +1676,10 @@ useSwipeSelect(accountTableRef, {
 }, swipeVirtualContext)
 
 let autoRefreshVersion = 0
+const invalidateBillingETags = () => {
+  autoRefreshETag.value = null
+  upstreamBillingRateETag.value = null
+}
 const resetAutoRefreshCache = () => {
   autoRefreshVersion++
   autoRefreshETag.value = null
@@ -1722,7 +1742,9 @@ const upstreamBillingRateContextKey = () => JSON.stringify({
 })
 
 const applyUpstreamBillingRateSnapshots = async (
-  result: NonNullable<Awaited<ReturnType<typeof adminAPI.accounts.getUpstreamBillingRatesWithEtag>>['data']>
+  result: NonNullable<Awaited<ReturnType<typeof adminAPI.accounts.getUpstreamBillingRatesWithEtag>>['data']>,
+  captures: Map<number, BillingProjectionCapture>,
+  etag: string | null
 ) => {
   const nextIDs = result.items.map(item => item.account_id)
   const currentIDs = accounts.value.map(account => account.id)
@@ -1735,28 +1757,28 @@ const applyUpstreamBillingRateSnapshots = async (
     } catch (error) {
       console.error('Failed to reconcile upstream billing sort:', error)
     }
+    upstreamBillingRateETag.value = null
     return
   }
 
   if (isMetricSort(sortState.sort_by) && currentIDs.some(id => !nextIDs.includes(id))) hasPendingListSync.value = true
   const itemsByID = new Map(result.items.map(item => [item.account_id, item]))
   let changed = false
+  let discarded = false
   const nextAccounts = accounts.value.map(account => {
     const item = itemsByID.get(account.id)
     if (!item) return account
-    const nextSnapshot = item.snapshot ?? null
-    const previousSnapshot = account.extra?.upstream_billing_probe ?? null
-    if (JSON.stringify(previousSnapshot) === JSON.stringify(nextSnapshot)) return account
-
-    const nextExtra = { ...(account.extra ?? {}) }
-    if (nextSnapshot) nextExtra.upstream_billing_probe = nextSnapshot
-    else delete nextExtra.upstream_billing_probe
+    const snapshot = item.snapshot ?? null
+    const extra = billingResponseExtra(account.extra, snapshot, item.upstream_newapi_group)
+    const merged = mergeBillingProjection(account, { ...account, extra }, captures.get(account.id))
+    discarded ||= merged.discarded
+    if (merged.changed) autoRefreshETag.value = null
+    if (JSON.stringify(account.extra) === JSON.stringify(merged.row.extra)) return account
     const nextAccount = {
-      ...account,
-      ...(typeof nextSnapshot?.synced_rate_multiplier === 'number'
-        ? { rate_multiplier: nextSnapshot.synced_rate_multiplier }
-        : {}),
-      extra: nextExtra
+      ...merged.row,
+      ...(!hasNewAPIGroup(merged.row.extra) && !merged.discarded && typeof snapshot?.synced_rate_multiplier === 'number'
+        ? { rate_multiplier: snapshot.synced_rate_multiplier }
+        : {})
     }
     syncAccountRefs(nextAccount)
     changed = true
@@ -1767,6 +1789,7 @@ const applyUpstreamBillingRateSnapshots = async (
     accounts.value = nextAccounts
     upstreamBillingNow.value = Date.now()
   }
+  upstreamBillingRateETag.value = discarded ? null : etag
 }
 
 const refreshUpstreamBillingRates = async (force = false) => {
@@ -1787,6 +1810,7 @@ const refreshUpstreamBillingRates = async (force = false) => {
   try {
     syncAccountListDerivedParams()
     const requestContextKey = upstreamBillingRateContextKey()
+    const captures = captureBillingRows(accounts.value)
     const result = await adminAPI.accounts.getUpstreamBillingRatesWithEtag(
       pagination.page,
       pagination.page_size,
@@ -1794,8 +1818,9 @@ const refreshUpstreamBillingRates = async (force = false) => {
       { etag: force ? null : upstreamBillingRateETag.value, signal: controller.signal }
     )
     if (locatedAccountID.value || loading.value || requestContextKey !== upstreamBillingRateContextKey()) return
-    if (result.etag) upstreamBillingRateETag.value = result.etag
-    if (!result.notModified && result.data) await applyUpstreamBillingRateSnapshots(result.data)
+    if (!result.notModified && result.data) {
+      await applyUpstreamBillingRateSnapshots(result.data, captures, result.etag ?? null)
+    }
   } catch (error) {
     const refreshError = error as { name?: string; code?: string }
     if (refreshError.name !== 'AbortError' && refreshError.name !== 'CanceledError' && refreshError.code !== 'ERR_CANCELED') {
@@ -1957,7 +1982,8 @@ const syncAccountRefs = (nextAccount: Account) => {
   if (menu.acc?.id === nextAccount.id) menu.acc = nextAccount
 }
 
-const mergeAccountsIncrementally = (nextRows: Account[]) => {
+const mergeAccountsIncrementally = (nextRows: Account[], captures: Map<number, BillingProjectionCapture>) => {
+  let discarded = false
   const currentRows = accounts.value
   const currentByID = new Map(currentRows.map(row => [row.id, row]))
   let changed = nextRows.length !== currentRows.length
@@ -1967,10 +1993,13 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
       changed = true
       return nextRow
     }
-    if (shouldReplaceAutoRefreshRow(currentRow, nextRow)) {
+    const merged = mergeBillingProjection(currentRow, nextRow, captures.get(nextRow.id))
+    discarded ||= merged.discarded
+    if (merged.changed) upstreamBillingRateETag.value = null
+    if (merged.changed || shouldReplaceAutoRefreshRow(currentRow, merged.row)) {
       changed = true
-      syncAccountRefs(nextRow)
-      return nextRow
+      syncAccountRefs(merged.row)
+      return merged.row
     }
     return currentRow
   })
@@ -1985,6 +2014,7 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
   if (changed) {
     accounts.value = mergedRows
   }
+  return !discarded
 }
 
 const refreshAccountsIncrementally = async () => {
@@ -1996,6 +2026,7 @@ const refreshAccountsIncrementally = async () => {
   const requestPage = pagination.page, requestSize = pagination.page_size
   const requestFilters = { ...toRaw(params) }
   const requestKey = JSON.stringify([requestPage, requestSize, requestFilters])
+  const captures = captureBillingRows(accounts.value)
   try {
     const result = await adminAPI.accounts.listWithEtag(
       requestPage,
@@ -2016,9 +2047,6 @@ const refreshAccountsIncrementally = async () => {
 
     if (version !== autoRefreshVersion || revision !== scheduleRevision || requestKey !== JSON.stringify([pagination.page,pagination.page_size,toRaw(params)])) return
     lastListKey.value = requestKey
-    if (result.etag) {
-      autoRefreshETag.value = result.etag
-    }
     if (!result.notModified && result.data) {
       acceptRunningSample(requestKey, result.data)
       pagination.total = result.data.total || 0
@@ -2026,7 +2054,8 @@ const refreshAccountsIncrementally = async () => {
       acceptedAccountGroup.value = actualGroupID(requestFilters.group)
       sortedMetricsFromRows(result.data.items || [], sortState.sort_by, result.data.cache_hit_rate_window)
       metricListError.value = ''
-      mergeAccountsIncrementally(result.data.items || [])
+      const applied = mergeAccountsIncrementally(result.data.items || [], captures)
+      autoRefreshETag.value = applied ? result.etag ?? null : null
       hasPendingListSync.value = false
     }
     if (result.notModified && runningSample.value?.key === requestKey) {
@@ -2061,6 +2090,7 @@ const loadUpstreamBillingProbeGlobalState = async () => {
   try {
     const settings = await adminAPI.accounts.getUpstreamBillingProbeSettings()
     upstreamBillingProbeGloballyEnabled.value = settings.enabled
+    upstreamBillingScheduleMode.value = settings.schedule_mode ?? 'interval'
   } catch (error) {
     console.error('Failed to load upstream billing probe settings:', error)
   }
@@ -2505,19 +2535,20 @@ const handleBulkProbeUpstreamBilling = async () => {
     return
   }
   accountIDs.forEach(id => probingUpstreamBilling.add(id))
+  const captures = captureBillingRows(accounts.value)
   try {
     const results = await adminAPI.accounts.probeUpstreamBillingBatch(accountIDs)
     let patched = false
     results.forEach(result => {
-      if (result.snapshot) {
-        patchUpstreamBillingSnapshot(result.account_id, result.snapshot)
-        patched = true
-      }
+      patchUpstreamBillingSnapshot(result, captures)
+      if (result.snapshot) patched = true
     })
     if (patched) await refreshAccountsAfterUpstreamBillingProbe()
     const failed = results.filter(result => result.error).length
     if (failed > 0) {
-      appStore.showError(t('admin.accounts.upstreamBilling.batchPartial', { success: results.length - failed, failed }))
+      const summary = t('admin.accounts.upstreamBilling.batchPartial', { success: results.length - failed, failed })
+      const unconfirmed = results.some(result => result.upstream_newapi_group === '' && result.error)
+      appStore.showError(unconfirmed ? `${summary} ${t('admin.accounts.upstreamBilling.newAPIUnconfirmedAction')}` : summary)
     } else {
       appStore.showSuccess(t('admin.accounts.upstreamBilling.batchCompleted', { count: results.length }))
     }
@@ -2802,11 +2833,13 @@ const syncPaginationAfterLocalRemoval = () => {
   hasPendingListSync.value = nextTotal > 0
 }
 
-const patchAccountInList = (updatedAccount: Account, revision = scheduleRevision) => {
+const patchAccountInList = (updatedAccount: Account, revision = scheduleRevision, billing?: BillingEditAction, authoritativeBilling = false) => {
   if (!accountTargetAllowed(updatedAccount.id)) return
   const index = accounts.value.findIndex(account => account.id === updatedAccount.id)
   if (index === -1) return
-  const mergedAccount = mergeRuntimeFields(accounts.value[index], preserveSavedSchedule(updatedAccount, revision))
+  const mergedProjection = authoritativeBilling ? { row: updatedAccount, changed: false, discarded: false } : mergeBillingEdit(accounts.value[index], updatedAccount, billing)
+  if (mergedProjection.changed || mergedProjection.discarded) invalidateBillingETags()
+  const mergedAccount = mergeRuntimeFields(accounts.value[index], preserveSavedSchedule(mergedProjection.row, revision))
   if (!accountMatchesCurrentFilters(mergedAccount)) {
     accounts.value = accounts.value.filter(account => account.id !== mergedAccount.id)
     syncPaginationAfterLocalRemoval()
@@ -2822,17 +2855,24 @@ const patchAccountInList = (updatedAccount: Account, revision = scheduleRevision
   accounts.value = nextAccounts
   syncAccountRefs(mergedAccount)
 }
-const patchUpstreamBillingSnapshot = (accountID: number, snapshot: UpstreamBillingProbeSnapshot) => {
-  const account = accounts.value.find(item => item.id === accountID)
-  if (!account) return
+const patchUpstreamBillingSnapshot = (result: UpstreamBillingProbeResult, captures: Map<number, BillingProjectionCapture>) => {
+  const account = accounts.value.find(item => item.id === result.account_id)
+  if (!account || (!result.snapshot && result.upstream_newapi_group !== '')) return false
+  const snapshot = result.snapshot
+  const merged = mergeBillingProjection(account, {
+    ...account,
+    extra: billingResponseExtra(account.extra, snapshot, result.upstream_newapi_group)
+  }, captures.get(account.id))
+  if (merged.changed || merged.discarded) invalidateBillingETags()
+  if (merged.discarded) return false
   upstreamBillingNow.value = Date.now()
   patchAccountInList({
-    ...account,
-    ...(typeof snapshot.synced_rate_multiplier === 'number'
+    ...merged.row,
+    ...(!hasNewAPIGroup(merged.row.extra) && typeof snapshot?.synced_rate_multiplier === 'number'
       ? { rate_multiplier: snapshot.synced_rate_multiplier }
-      : {}),
-    extra: { ...account.extra, upstream_billing_probe: snapshot }
-  })
+      : {})
+  }, scheduleRevision, undefined, true)
+  return true
 }
 const refreshAccountsAfterUpstreamBillingProbe = async () => {
   await refreshUpstreamBillingSortedList(true)
@@ -2840,12 +2880,11 @@ const refreshAccountsAfterUpstreamBillingProbe = async () => {
 const handleProbeUpstreamBilling = async (account: Account) => {
   if (!accountTargetAllowed(account.id) || probingUpstreamBilling.has(account.id)) return
   probingUpstreamBilling.add(account.id)
+  const captures = captureBillingRows(accounts.value)
   try {
     const result = await adminAPI.accounts.probeUpstreamBilling(account.id)
-    if (result.snapshot) {
-      patchUpstreamBillingSnapshot(account.id, result.snapshot)
-      await refreshAccountsAfterUpstreamBillingProbe()
-    }
+    if (patchUpstreamBillingSnapshot(result, captures) && result.snapshot) await refreshAccountsAfterUpstreamBillingProbe()
+    if (result.error) appStore.showError(result.error)
   } catch (error) {
     console.error('Failed to probe upstream billing:', error)
     appStore.showError(extractApiErrorMessage(error, t('admin.accounts.upstreamBilling.probeFailed')))
@@ -2853,18 +2892,18 @@ const handleProbeUpstreamBilling = async (account: Account) => {
     probingUpstreamBilling.delete(account.id)
   }
 }
-const handleAccountUpdated = (updatedAccount?: Account) => {
+const handleAccountUpdated = (updatedAccount?: Account, billing?: BillingEditAction) => {
   if (!updatedAccount) return
   keepVideoPriceWarnings(updatedAccount)
   const current = accounts.value.find(row => row.id === updatedAccount.id)
   if (!current) return
   // Priority, quota and ordinary edit callbacks do not own scheduling. Keep
   // the current switch/deadline instead of accepting their stale snapshot.
-  patchAccountInList({ ...updatedAccount, schedulable: current.schedulable, schedule_resume_at: current.schedule_resume_at })
+  patchAccountInList({ ...updatedAccount, schedulable: current.schedulable, schedule_resume_at: current.schedule_resume_at }, scheduleRevision, billing)
   enterAutoRefreshSilentWindow()
 }
 const syncUpstreamGroup = async (account: AccountListItem) => {
-  if (!accountTargetAllowed(account.id) || syncingUpstreamGroup.has(account.id)) return
+  if (!accountTargetAllowed(account.id) || hasNewAPIGroup(account.extra) || syncingUpstreamGroup.has(account.id)) return
   syncingUpstreamGroup.add(account.id)
   const revision = scheduleRevision
   try {

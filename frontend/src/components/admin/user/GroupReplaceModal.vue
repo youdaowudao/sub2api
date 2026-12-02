@@ -20,8 +20,8 @@
       </div>
 
       <!-- 可选分组列表 -->
-      <div v-if="availableGroups.length > 0" class="max-h-64 space-y-2 overflow-y-auto">
-        <CategorizedGroupList :groups="availableGroups" #default="{ group }">
+      <div v-if="availableGroups.length > 0" class="space-y-2">
+        <CategorizedGroupList columns :groups="availableGroups" #default="{ group }">
           <label
           :key="group.id"
           class="flex cursor-pointer items-center gap-3 rounded-lg border-2 p-3 transition-all"

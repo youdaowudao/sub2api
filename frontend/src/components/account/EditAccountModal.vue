@@ -16,7 +16,7 @@
         <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
           <label class="input-label mb-0">{{ t('common.name') }}</label>
           <UpstreamGroupSyncButton
-            v-if="account.type === 'apikey' || (account.platform === 'antigravity' && account.type === 'upstream')"
+            v-if="!hasNewAPIGroup(account.extra) && (account.type === 'apikey' || (account.platform === 'antigravity' && account.type === 'upstream'))"
             v-model:name="form.name"
             v-model:notes="form.notes"
             :source="upstreamGroupSource"
@@ -26,7 +26,8 @@
           />
         </div>
         <input v-model="form.name" type="text" required class="input" data-tour="edit-account-form-name" />
-        <p v-if="account.type === 'apikey' && upstreamGroupSyncEnabled" class="input-hint">
+        <p v-if="hasNewAPIGroup(account.extra)" class="input-hint">{{ t('admin.accounts.upstreamBilling.newAPIReadOnlyHint') }}</p>
+        <p v-if="account.type === 'apikey' && !hasNewAPIGroup(account.extra) && upstreamGroupSyncEnabled" class="input-hint">
           {{ t('admin.accounts.upstreamBilling.autoSyncGroupHint') }}
         </p>
       </div>
@@ -2028,19 +2029,19 @@
             step="0.001"
             class="input disabled:cursor-not-allowed disabled:opacity-60"
             data-testid="account-rate-multiplier"
-            :disabled="upstreamBillingRateSyncEnabled"
+            :disabled="!hasNewAPIGroup(account?.extra) && upstreamBillingRateSyncEnabled"
           />
           <p class="input-hint">
             {{
               t(
-                upstreamBillingRateSyncEnabled
+                !hasNewAPIGroup(account?.extra) && upstreamBillingRateSyncEnabled
                   ? 'admin.accounts.upstreamBilling.syncRateManagedHint'
                   : 'admin.accounts.billingRateMultiplierHint'
               )
             }}
           </p>
           <div
-            v-if="account?.type === 'apikey'"
+            v-if="account?.type === 'apikey' && !hasNewAPIGroup(account.extra)"
             class="mt-3 flex items-center justify-between gap-3"
           >
             <div class="min-w-0">
@@ -3500,6 +3501,7 @@ import OpenAIVideoSettingsField from '@/components/account/OpenAIVideoSettingsFi
 import { MEDIA_MULTI_ENDPOINT, MEDIA_OPENAI_ENDPOINTS, ORDINARY_OPENAI_ENDPOINTS, applyOrdinaryOpenAICapabilities, applyVideoOpenAICapabilities, hasVideoRelayCredentials, hasExplicitMediaCapabilities, readNonVideoCapabilities, readOpenAIEndpointCapabilitySet } from '@/components/account/openAIEndpointCapabilities'
 import { applyOpenAIAlphaSearchMode, isOrdinaryOpenAIAlphaSearchAccount, normalizeOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
 import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, videoRelayMappingRows, videoRelaySettingsPayload, type OpenAIVideoSettings } from '@/components/account/openAIVideoSettings'
+import { captureBillingProjection, hasNewAPIGroup, type BillingEditAction } from '@/utils/upstreamBillingProjection'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -3612,7 +3614,7 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), { groupsReady: true })
 const emit = defineEmits<{
   close: []
-  updated: [account: Account]
+  updated: [account: Account, billing?: BillingEditAction]
 }>()
 
 const { t } = useI18n()
@@ -4860,9 +4862,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 		typeof extra?.auto_reset_credit_7d_threshold === 'number' ? extra.auto_reset_credit_7d_threshold * 100 : 100
 	upstreamBillingAutoProbeEnabled.value = extra?.upstream_billing_probe_enabled === true
   upstreamGroupSyncEnabled.value =
-    upstreamBillingAutoProbeEnabled.value && extra?.upstream_billing_group_sync_enabled === true
+    !hasNewAPIGroup(extra) && upstreamBillingAutoProbeEnabled.value && extra?.upstream_billing_group_sync_enabled === true
   upstreamBillingRateSyncEnabled.value =
-    upstreamBillingAutoProbeEnabled.value && extra?.upstream_billing_rate_sync_enabled === true
+    !hasNewAPIGroup(extra) && upstreamBillingAutoProbeEnabled.value && extra?.upstream_billing_rate_sync_enabled === true
 
   // Load OpenAI passthrough toggle (OpenAI OAuth/SetupToken/API Key)
   openaiPassthroughEnabled.value = false
@@ -5834,11 +5836,26 @@ const persistGrokMediaEligibility = async (accountID: number, updatedAccount: Ac
 
 const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>) => {
   submitting.value = true
+  const original = props.account
+  const capture = captureBillingProjection(original?.extra)
+  const credentials = updatePayload.credentials as Record<string, unknown> | undefined
+  const originalCredentials = original?.credentials ?? {}
+  const identityChanged = (updatePayload.type !== undefined && updatePayload.type !== original?.type) ||
+    (credentials && credentials.base_url !== originalCredentials.base_url)
+  const keySubmitted = typeof credentials?.api_key === 'string' && credentials.api_key.trim() !== ''
+  // Header keys are a map in the backend's JSONB identity comparison.
+  const headerSignature = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
+    ? JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+    : JSON.stringify(value)
+  const probeIdentityChanged = (updatePayload.proxy_id !== undefined && (updatePayload.proxy_id || null) !== (original?.proxy_id || null)) ||
+    (credentials && ['header_override_enabled', 'header_overrides'].some(key => headerSignature(credentials[key]) !== headerSignature(originalCredentials[key])))
+  const enabled = typeof updatePayload.upstream_billing_probe_enabled === 'boolean' ? updatePayload.upstream_billing_probe_enabled : undefined
   try {
     let updatedAccount = await adminAPI.accounts.update(accountID, withAntigravityConfirmFlag(updatePayload))
     updatedAccount = await persistGrokMediaEligibility(accountID, updatedAccount)
     appStore.showSuccess(t('admin.accounts.accountUpdated'))
-    emit('updated', updatedAccount)
+    const identity = identityChanged || (keySubmitted && !hasNewAPIGroup(updatedAccount.extra)) ? 'group' : probeIdentityChanged ? 'probe' : undefined
+    emit('updated', updatedAccount, { capture, identity, enabled })
     handleClose()
   } catch (error: any) {
     if (error.status === 409 && error.error === 'mixed_channel_warning' && needsMixedChannelCheck()) {
@@ -5892,10 +5909,10 @@ const handleSubmit = async () => {
     if (props.account.type === 'apikey') {
       if (form.name === props.account.name) delete updatePayload.name
       if (form.notes === (props.account.notes || '')) delete updatePayload.notes
-      updatePayload.upstream_billing_group_sync_enabled = upstreamGroupSyncEnabled.value
+      updatePayload.upstream_billing_group_sync_enabled = !hasNewAPIGroup(props.account.extra) && upstreamGroupSyncEnabled.value
       updatePayload.upstream_billing_probe_enabled = upstreamBillingAutoProbeEnabled.value
-      updatePayload.upstream_billing_rate_sync_enabled = upstreamBillingRateSyncEnabled.value
-      if (upstreamBillingRateSyncEnabled.value) {
+      updatePayload.upstream_billing_rate_sync_enabled = !hasNewAPIGroup(props.account.extra) && upstreamBillingRateSyncEnabled.value
+      if (!hasNewAPIGroup(props.account.extra) && upstreamBillingRateSyncEnabled.value) {
         delete updatePayload.rate_multiplier
       }
     }

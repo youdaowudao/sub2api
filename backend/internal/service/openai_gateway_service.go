@@ -485,6 +485,11 @@ type OpenAIGatewayService struct {
 	imageLimiter          ImageConcurrencyLimiter
 	requestBodyBudgetOnce sync.Once
 	requestBodyBudget     *httputil.BodyMemoryBudget
+	wsIngressMu           sync.RWMutex
+	wsIngressView         *WSIngressConfigView
+	wsIngressConnections  int64
+	wsIngressWaiting      int64
+
 	userAccountBlocks     *UserAccountBlockService
 	accountRepo           AccountRepository
 	usageLogRepo          UsageLogRepository

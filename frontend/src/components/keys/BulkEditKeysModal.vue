@@ -24,6 +24,7 @@
           <Select
             v-if="enabled.group_id"
             v-model="groupId"
+            expand-groups
             :options="groupOptions"
             :placeholder="t('keys.selectGroup')"
             :disabled="submitting"

@@ -357,6 +357,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.QuickImportImageGroupID != after.QuickImportImageGroupID {
 		changed = append(changed, service.SettingKeyQuickImportImageGroupID)
 	}
+	if !reflect.DeepEqual(before.QuickImportGPTGroupIDs, after.QuickImportGPTGroupIDs) {
+		changed = append(changed, service.SettingKeyQuickImportGPTGroupIDs)
+	}
+	if before.QuickImportTextModelID != after.QuickImportTextModelID {
+		changed = append(changed, service.SettingKeyQuickImportTextModelID)
+	}
 	if before.DefaultConcurrency != after.DefaultConcurrency {
 		changed = append(changed, "default_concurrency")
 	}

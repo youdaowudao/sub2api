@@ -697,13 +697,29 @@ func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	}
 }
 
+func TestLoadWSRecommendedDefaultsFor12GiBProcess(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	stubMemoryLimit(t, 12<<30)
+	t.Setenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES", "")
+	t.Setenv("GATEWAY_OPENAI_WS_CLIENT_FIRST_MESSAGE_TIMEOUT_SECONDS", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(3<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	require.Equal(t, uint64(12<<30), cfg.Gateway.RequestBodyMemoryDetectedLimitBytes)
+	require.Equal(t, int64(3<<30), cfg.Gateway.RequestBodyMemoryAutoBudgetBytes)
+	require.True(t, cfg.Gateway.RequestBodyMemoryBudgetAuto)
+	require.Equal(t, 120, cfg.Gateway.OpenAIWS.ClientFirstMessageTimeoutSeconds)
+	require.Equal(t, int64(64<<20), cfg.Gateway.OpenAIWS.ClientReadLimitBytes)
+	require.Equal(t, 64, cfg.Gateway.OpenAIWS.MaxIngressConnectionsPerAPIKey)
+}
+
 func TestLoadOpenAIWSClientFirstMessageTimeoutFromEnv(t *testing.T) {
 	resetViperWithJWTSecret(t)
-	t.Setenv("GATEWAY_OPENAI_WS_CLIENT_FIRST_MESSAGE_TIMEOUT_SECONDS", "120")
+	t.Setenv("GATEWAY_OPENAI_WS_CLIENT_FIRST_MESSAGE_TIMEOUT_SECONDS", "30")
 
 	cfg, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, 120, cfg.Gateway.OpenAIWS.ClientFirstMessageTimeoutSeconds)
+	require.Equal(t, 30, cfg.Gateway.OpenAIWS.ClientFirstMessageTimeoutSeconds)
 }
 
 func TestLoadOpenAIWSForceHTTPFromEnv(t *testing.T) {

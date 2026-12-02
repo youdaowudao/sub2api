@@ -669,7 +669,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	readClientMessage := func() ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
 		idleTimeout := s.openAIWSIngressInterTurnIdleTimeout()
 		msgType, payload, owner, readErr := ReadOpenAIWSClientMessageWithBodyMemory(
-			ctx, ctx, ResolveOpenAIWSClientReadLimitBytes(s.cfg),
+			ctx, ctx, WSIngressReadLimit(ctx, s.cfg),
 			clientConn,
 			idleTimeout,
 			coderws.StatusNormalClosure,

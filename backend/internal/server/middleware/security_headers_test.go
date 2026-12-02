@@ -516,3 +516,36 @@ func BenchmarkSecurityHeadersMiddleware(b *testing.B) {
 		middleware(c)
 	}
 }
+
+func TestSecurityHeadersCanvasBridge(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		cfg := config.CSPConfig{Enabled: enabled, Policy: "default-src 'self'; frame-ancestors 'none';"}
+		for _, tc := range []struct {
+			method, url string
+			allowed     bool
+		}{
+			{http.MethodGet, "https://www.usegoodai.com/canvas/bridge", true},
+			{http.MethodHead, "https://www.usegoodai.com/canvas/bridge", true},
+			{http.MethodGet, "https://api.usegoodai.com/canvas/bridge", false},
+			{http.MethodGet, "https://www.usegoodai.com/canvas/bridge/", false},
+			{http.MethodGet, "https://www.usegoodai.com/canvas/import", false},
+			{http.MethodPost, "https://www.usegoodai.com/canvas/bridge", false},
+			{http.MethodGet, "https://www.usegoodai.com/canvas%2Fbridge", false},
+		} {
+			t.Run(tc.method+tc.url, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(tc.method, tc.url, nil)
+				SecurityHeaders(cfg, nil)(c)
+				if tc.allowed {
+					assert.Empty(t, w.Header().Get("X-Frame-Options"))
+					assert.Contains(t, w.Header().Get("Content-Security-Policy"), "frame-ancestors https://canvas.usegoodai.com")
+					assert.NotContains(t, w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'")
+				} else {
+					assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+					assert.NotContains(t, w.Header().Get("Content-Security-Policy"), "frame-ancestors https://canvas.usegoodai.com")
+				}
+			})
+		}
+	}
+}
