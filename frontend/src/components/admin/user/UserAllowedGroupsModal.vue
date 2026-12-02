@@ -29,8 +29,8 @@
             <h4 class="text-sm font-semibold text-gray-700 dark:text-gray-300">{{ t('admin.users.exclusiveGroups') }}</h4>
             <span class="text-xs text-gray-400">({{ exclusiveGroupConfigs.filter(c => c.isSelected).length }}/{{ exclusiveGroupConfigs.length }})</span>
           </div>
-          <div class="grid gap-3">
-            <CategorizedGroupList :groups="exclusiveGroupConfigs" #default="{ group: config }">
+          <div class="min-w-0">
+            <CategorizedGroupList columns :groups="exclusiveGroupConfigs" #default="{ group: config }">
               <div
               :key="config.groupId"
               class="group relative overflow-hidden rounded-xl border-2 p-4 transition-all duration-200"
@@ -38,7 +38,7 @@
                 ? 'border-primary-400 bg-primary-50/50 shadow-sm dark:border-primary-500 dark:bg-primary-900/20'
                 : 'border-gray-200 bg-white hover:border-gray-300 dark:border-dark-600 dark:bg-dark-800 dark:hover:border-dark-500'"
             >
-              <div class="flex items-center gap-4">
+              <div class="flex flex-wrap items-center gap-3">
                 <!-- 复选框 -->
                 <div class="flex-shrink-0">
                   <label class="relative flex h-6 w-6 cursor-pointer items-center justify-center">
@@ -57,14 +57,14 @@
                 </div>
 
                 <!-- 分组信息 -->
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
+                <div class="min-w-0 flex-1 basis-28">
+                  <div class="flex flex-wrap items-center gap-2">
                     <span class="text-base font-semibold text-gray-900 dark:text-white">{{ config.groupName }}</span>
                     <span class="inline-flex items-center rounded-full bg-purple-100 px-2 py-0.5 text-xs font-medium text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                       {{ t('admin.groups.exclusive') }}
                     </span>
                   </div>
-                  <div class="mt-1.5 flex items-center gap-3 text-sm">
+                  <div class="mt-1.5 flex flex-wrap items-center gap-2 text-sm">
                     <span class="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
                       <PlatformIcon :platform="config.platform" size="xs" />
                       <span>{{ config.platform }}</span>
@@ -114,13 +114,13 @@
             </label>
           </div>
           <p class="mb-3 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.users.restrictPublicGroupsHint') }}</p>
-          <div class="grid gap-3">
-            <CategorizedGroupList :groups="publicGroupConfigs" #default="{ group: config }">
+          <div class="min-w-0">
+            <CategorizedGroupList columns :groups="publicGroupConfigs" #default="{ group: config }">
               <div
               :key="config.groupId"
               class="relative overflow-hidden rounded-xl border-2 border-green-200 bg-green-50/50 p-4 dark:border-green-800/50 dark:bg-green-900/10"
             >
-              <div class="flex items-center gap-4">
+              <div class="flex flex-wrap items-center gap-3">
                 <!-- 未开启限制时公开分组恒可用，此处仅作展示；开启后才是真实开关 -->
                 <div class="flex-shrink-0">
                   <input
@@ -141,11 +141,11 @@
                 </div>
 
                 <!-- 分组信息 -->
-                <div class="min-w-0 flex-1">
+                <div class="min-w-0 flex-1 basis-28">
                   <div class="flex items-center gap-2">
                     <span class="text-base font-semibold text-gray-900 dark:text-white">{{ config.groupName }}</span>
                   </div>
-                  <div class="mt-1.5 flex items-center gap-3 text-sm">
+                  <div class="mt-1.5 flex flex-wrap items-center gap-2 text-sm">
                     <span class="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
                       <PlatformIcon :platform="config.platform" size="xs" />
                       <span>{{ config.platform }}</span>

@@ -13,6 +13,7 @@
             <Select
               :model-value="filterGroupId"
               class="w-40"
+              expand-groups
               :options="groupFilterOptions"
               @update:model-value="onGroupFilterChange"
             />
@@ -550,6 +551,7 @@
             id="key-form-group"
             :aria-label="t('keys.groupLabel')"
             v-model="formData.group_id"
+            expand-groups
             :options="formGroupOptions"
             :placeholder="t('keys.selectGroup')"
             :empty-text="t('common.noGroupsAvailable')"
@@ -575,6 +577,7 @@
             <template #option="{ option, selected }">
               <span v-if="option.kind === 'group'">{{ option.label }}</span>
               <GroupOptionItem
+                wrap-name
                 v-else
                 :name="(option as unknown as GroupOption).label"
                 :platform="(option as unknown as GroupOption).platform"
@@ -1167,111 +1170,69 @@
 
     <!-- Group Selector Dropdown (Teleported to body to avoid overflow clipping) -->
     <Teleport to="body">
-      <div
-        v-if="groupSelectorKeyId !== null && dropdownPosition"
-        ref="dropdownRef"
-        data-tour="key-group-dropdown"
-        class="animate-in fade-in slide-in-from-top-2 fixed z-[100000020] flex w-max min-w-[min(380px,calc(100vw-16px))] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 duration-200 dark:bg-dark-800 dark:ring-white/10"
-        style="pointer-events: auto !important;"
-        :style="{
-          top: dropdownPosition.top !== undefined ? dropdownPosition.top + 'px' : undefined,
-          bottom: dropdownPosition.bottom !== undefined ? dropdownPosition.bottom + 'px' : undefined,
-          left: dropdownPosition.left + 'px',
-          maxHeight: `calc(100dvh - ${(dropdownPosition.top ?? dropdownPosition.bottom ?? 0) + 8}px)`
-        }"
-      >
-        <!-- Search box -->
-        <div class="shrink-0 border-b border-gray-100 p-2 [contain:inline-size] dark:border-dark-700">
-          <div class="relative">
-            <svg class="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
-            <input
-              v-model="groupSearchQuery"
-              type="text"
-              class="w-full rounded-lg border border-gray-200 bg-gray-50 py-1.5 pl-8 pr-3 text-sm text-gray-900 placeholder-gray-400 outline-none focus:border-primary-300 focus:ring-1 focus:ring-primary-300 dark:border-dark-600 dark:bg-dark-700 dark:text-white dark:placeholder-gray-500 dark:focus:border-primary-600 dark:focus:ring-primary-600"
-              :placeholder="t('keys.searchGroup')"
-              @click.stop
-            />
+      <GroupPickerOverlay v-if="selectedKeyForGroup" :anchor="groupPickerAnchor" :columns="groupPickerColumnCount">
+        <div
+          ref="dropdownRef"
+          data-tour="key-group-dropdown"
+          class="rounded-xl bg-white shadow-lg ring-1 ring-black/5 dark:bg-dark-800 dark:ring-white/10"
+        >
+          <!-- Search box -->
+          <div class="border-b border-gray-100 p-2 dark:border-dark-700">
+            <div class="relative">
+              <svg class="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+              <input
+                v-model="groupSearchQuery"
+                type="text"
+                class="w-full rounded-lg border border-gray-200 bg-gray-50 py-1.5 pl-8 pr-3 text-sm text-gray-900 placeholder-gray-400 outline-none focus:border-primary-300 focus:ring-1 focus:ring-primary-300 dark:border-dark-600 dark:bg-dark-700 dark:text-white dark:placeholder-gray-500 dark:focus:border-primary-600 dark:focus:ring-primary-600"
+                :placeholder="t('keys.searchGroup')"
+                @click.stop
+              />
+            </div>
+          </div>
+          <div class="p-1.5">
+            <CategorizedGroupList columns :groups="visiblePickerGroups" #default="{ group: { option } }">
+              <button
+                type="button"
+                data-tour="key-group-option"
+                @click="changeGroup(selectedKeyForGroup!, option.value)"
+                :class="[
+                  'flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm transition-colors',
+                  'border-b border-gray-100 last:border-0 dark:border-dark-700',
+                  selectedKeyForGroup?.group_id === option.value ||
+                  (!selectedKeyForGroup?.group_id && option.value === null)
+                    ? 'bg-primary-50 dark:bg-primary-900/20'
+                    : 'hover:bg-gray-100 dark:hover:bg-dark-700'
+                ]"
+                :title="option.description || option.label"
+              >
+                <GroupOptionItem
+                  :name="option.label"
+                  :platform="option.platform"
+                  :subscription-type="option.subscriptionType"
+                  :rate-multiplier="option.rate"
+                  :user-rate-multiplier="option.userRate"
+                  :peak-rate-enabled="option.peakRateEnabled"
+                  :peak-start="option.peakStart"
+                  :peak-end="option.peakEnd"
+                  :peak-rate-multiplier="option.peakRateMultiplier"
+                  :description="option.description"
+                  wrap-name
+                  :selected="
+                    selectedKeyForGroup?.group_id === option.value ||
+                    (!selectedKeyForGroup?.group_id && option.value === null)
+                  "
+                />
+              </button>
+            </CategorizedGroupList>
+            <!-- Empty state when search has no results -->
+            <div v-if="visiblePickerGroups.length === 0" class="py-4 text-center text-sm text-gray-400 dark:text-gray-500">
+              {{ t('keys.noGroupFound') }}
+            </div>
           </div>
         </div>
-        <div
-          v-if="groupPickerCategories.length"
-          class="flex shrink-0 flex-wrap items-center gap-1 border-b border-gray-100 px-2 py-2 dark:border-dark-700"
-        >
-          <button
-            v-for="section in groupPickerCategories"
-            :key="section.category"
-            type="button"
-            class="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-semibold ring-inset"
-            :class="[
-              platformBadgeLightClass(section.category === 'image' ? 'antigravity' : GROUP_DISPLAY_CATEGORY_ICONS[section.category][0]),
-              activeGroupCategory === section.category && 'ring-1 ring-current',
-              searchingGroupPicker && 'opacity-50',
-            ]"
-            :aria-pressed="activeGroupCategory === section.category"
-            :disabled="searchingGroupPicker"
-            @pointerenter="scheduleGroupCategory(section.category, $event)"
-            @pointerleave="cancelGroupCategoryHover"
-            @click="selectGroupCategory(section.category)"
-          >
-            <Icon v-if="section.category === 'image'" name="sparkles" size="xs" aria-hidden="true" />
-            <PlatformIcon
-              v-for="platform in GROUP_DISPLAY_CATEGORY_ICONS[section.category]"
-              :key="platform"
-              :platform="platform"
-              size="xs"
-              aria-hidden="true"
-            />
-            {{ groupCategoryLabel(section.category) }} {{ section.groups.length }}
-          </button>
-        </div>
-        <!-- Group list -->
-        <div
-          ref="groupPickerListRef"
-          class="min-h-0 max-h-80 overflow-y-auto p-1.5 [contain:inline-size]"
-          :class="groupPickerCategories.length > 1 && 'h-80'"
-        >
-          <button
-            v-for="option in visibleGroupPickerOptions"
-            :key="option.value"
-            type="button"
-            data-tour="key-group-option"
-            @click="changeGroup(selectedKeyForGroup!, option.value)"
-            :class="[
-              'flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm transition-colors',
-              'border-b border-gray-100 last:border-0 dark:border-dark-700',
-              selectedKeyForGroup?.group_id === option.value ||
-              (!selectedKeyForGroup?.group_id && option.value === null)
-                ? 'bg-primary-50 dark:bg-primary-900/20'
-                : 'hover:bg-gray-100 dark:hover:bg-dark-700'
-            ]"
-            :title="option.description || option.label"
-          >
-            <GroupOptionItem
-              :name="option.label"
-              :platform="option.platform"
-              :subscription-type="option.subscriptionType"
-              :rate-multiplier="option.rate"
-              :user-rate-multiplier="option.userRate"
-              :peak-rate-enabled="option.peakRateEnabled"
-              :peak-start="option.peakStart"
-              :peak-end="option.peakEnd"
-              :peak-rate-multiplier="option.peakRateMultiplier"
-              :description="option.description"
-              wrap-name
-              :selected="
-                selectedKeyForGroup?.group_id === option.value ||
-                (!selectedKeyForGroup?.group_id && option.value === null)
-              "
-            />
-          </button>
-          <!-- Empty state when search has no results -->
-          <div v-if="visibleGroupPickerOptions.length === 0 && (searchingGroupPicker || activeGroupCategory !== 'image')" class="py-4 text-center text-sm text-gray-400 dark:text-gray-500">
-            {{ t('keys.noGroupFound') }}
-          </div>
-        </div>
-      </div>
+      </GroupPickerOverlay>
     </Teleport>
   </AppLayout>
 </template>
@@ -1279,7 +1240,7 @@
 <script setup lang="ts">
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 import {
-  buildGroupSelectOptionsByCategory, GROUP_DISPLAY_CATEGORY_ICONS, groupCategory, groupGroupsByCategory, groupIconPlatform,
+  buildGroupSelectOptionsByCategory, groupCategory, groupIconPlatform,
 } from '@/utils/groupDisplay'
 	import { beginGuideAction, completeGuideAction } from '@/features/guide/businessEvents'
 import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
@@ -1314,6 +1275,8 @@ import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
 import { maskApiKey } from '@/utils/maskApiKey'
+import CategorizedGroupList from '@/components/common/CategorizedGroupList.vue'
+import GroupPickerOverlay from '@/components/common/GroupPickerOverlay.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { platformBadgeLightClass } from '@/utils/platformColors'
 import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, getKeyGroupProvider, type KeyGroupProvider } from '@/utils/keyGroupProviders'
@@ -1502,7 +1465,6 @@ const groupSelectorKeyId = ref<number | null>(null)
 const publicSettings = ref<PublicSettings | null>(null)
 const dropdownRef = ref<HTMLElement | null>(null)
 const columnDropdownRef = ref<HTMLElement | null>(null)
-const dropdownPosition = ref<{ top?: number; bottom?: number; left: number; anchorLeft: number } | null>(null)
 const groupButtonRefs = ref<Map<number, HTMLElement>>(new Map())
 let abortController: AbortController | null = null
 
@@ -1673,51 +1635,8 @@ watch([showCreateModal, groups, publicSettings], () => {
   formData.value.group_id = group.id
 })
 
-// Group dropdown search
 const groupSearchQuery = ref('')
-const searchingGroupPicker = computed(() => groupSearchQuery.value.trim() !== '')
-const groupPickerListRef = ref<HTMLElement | null>(null)
-const activeGroupCategory = ref<KeyGroupProvider | null>(null)
-const groupPickerCategories = computed(() => groupGroupsByCategory(groups.value, true))
-let groupCategoryHoverTimer: ReturnType<typeof setTimeout> | undefined
-
-function cancelGroupCategoryHover() {
-  clearTimeout(groupCategoryHoverTimer)
-  groupCategoryHoverTimer = undefined
-}
-
-function selectGroupCategory(category: KeyGroupProvider) {
-  cancelGroupCategoryHover()
-  if (!searchingGroupPicker.value) activeGroupCategory.value = category
-}
-
-function scheduleGroupCategory(category: KeyGroupProvider, event: PointerEvent) {
-  cancelGroupCategoryHover()
-  if (event.pointerType === 'touch' || searchingGroupPicker.value || category === activeGroupCategory.value) return
-  groupCategoryHoverTimer = setTimeout(() => selectGroupCategory(category), 150)
-}
-
-watch([groupSelectorKeyId, groupPickerCategories], ([keyID, categories], [previousKeyID]) => {
-  cancelGroupCategoryHover()
-  if (keyID === null) {
-    activeGroupCategory.value = null
-  } else if (keyID !== previousKeyID || !categories.some(section => section.category === activeGroupCategory.value)) {
-    const current = categories.find(section => section.groups.some(group => group.id === selectedKeyForGroup.value?.group_id))
-    activeGroupCategory.value = current?.category ?? categories.find(section => section.groups.length > 0)?.category ?? null
-  }
-})
-
-watch(searchingGroupPicker, cancelGroupCategoryHover)
-watch([activeGroupCategory, searchingGroupPicker], () => {
-  if (groupPickerListRef.value) groupPickerListRef.value.scrollTop = 0
-})
-
-watch([dropdownRef, groupPickerCategories], () => {
-  const panel = dropdownRef.value
-  const position = dropdownPosition.value
-  if (!panel || !position) return
-  position.left = Math.max(8, Math.min(position.anchorLeft, window.innerWidth - panel.offsetWidth - 8))
-}, { flush: 'post' })
+const groupPickerAnchor = computed(() => groupButtonRefs.value.get(groupSelectorKeyId.value ?? 0) ?? null)
 
 const filteredGroupOptions = computed(() => {
   const query = groupSearchQuery.value.trim().toLowerCase()
@@ -1728,13 +1647,14 @@ const filteredGroupOptions = computed(() => {
   })
 })
 
-const visibleGroupPickerOptions = computed(() => {
+const visiblePickerGroups = computed(() => {
   const optionsByID = new Map(filteredGroupOptions.value.map(option => [option.value, option]))
-  const sections = searchingGroupPicker.value
-    ? groupPickerCategories.value
-    : groupPickerCategories.value.filter(section => section.category === activeGroupCategory.value)
-  return sections.flatMap(section => section.groups.flatMap(group => optionsByID.get(group.id) ?? []))
+  return groups.value.flatMap(group => {
+    const option = optionsByID.get(group.id)
+    return option ? [{ ...group, option }] : []
+  })
 })
+const groupPickerColumnCount = computed(() => new Set(visiblePickerGroups.value.map(groupCategory)).size)
 
 const copyToClipboard = async (text: string, keyId: number) => {
   const guideTicket = beginGuideAction('key-copy', keyId)
@@ -1900,44 +1820,12 @@ const editKey = (key: ApiKey) => {
 }
 
 const openGroupSelector = (key: ApiKey) => {
-  if (groupSelectorKeyId.value === key.id) {
-    groupSelectorKeyId.value = null
-    dropdownPosition.value = null
-  } else {
-    const buttonEl = groupButtonRefs.value.get(key.id)
-    if (buttonEl) {
-      const rect = buttonEl.getBoundingClientRect()
-      const dropdownEstHeight = 400 // estimated max dropdown height
-      const dropdownEstWidth = Math.min(380, window.innerWidth - 16)
-      const spaceBelow = window.innerHeight - rect.bottom
-      const spaceAbove = rect.top
-      // 夹取 left，避免窄屏下浮层超出视口右缘
-      const left = Math.max(8, Math.min(rect.left, window.innerWidth - dropdownEstWidth - 8))
-
-      if (spaceBelow < dropdownEstHeight && spaceAbove > spaceBelow) {
-        // Not enough space below, pop upward
-        dropdownPosition.value = {
-          bottom: window.innerHeight - rect.top + 4,
-          left,
-          anchorLeft: rect.left
-        }
-      } else {
-        // Default: pop downward
-        dropdownPosition.value = {
-          top: rect.bottom + 4,
-          left,
-          anchorLeft: rect.left
-        }
-      }
-    }
-    groupSelectorKeyId.value = key.id
-    groupSearchQuery.value = ''
-  }
+  groupSelectorKeyId.value = groupSelectorKeyId.value === key.id ? null : key.id
+  groupSearchQuery.value = ''
 }
 
 const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
   groupSelectorKeyId.value = null
-  dropdownPosition.value = null
   if (key.group_id === newGroupId) return
 
   try {
@@ -1954,7 +1842,6 @@ const closeGroupSelector = (event: MouseEvent) => {
   // Check if click is inside the dropdown or the trigger button
   if (!target.closest('.group\\/dropdown') && !dropdownRef.value?.contains(target)) {
     groupSelectorKeyId.value = null
-    dropdownPosition.value = null
   }
   if (columnDropdownRef.value && !columnDropdownRef.value.contains(target)) {
     showColumnDropdown.value = false
@@ -2276,7 +2163,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.removeEventListener('click', closeGroupSelector)
-  cancelGroupCategoryHover()
   if (resetTimer) clearInterval(resetTimer)
 })
 </script>

@@ -29,51 +29,65 @@
     </button>
 
     <Teleport to="body">
-      <Transition name="select-dropdown">
-        <div
-          v-if="isOpen"
-          ref="dropdownRef"
-          class="select-dropdown-portal dropdown filter-dropdown"
-          :class="[instanceId]"
-          :style="dropdownStyle"
-          role="listbox"
-          aria-multiselectable="true"
-          @click.stop
-          @mousedown.stop
-        >
-          <button
-            type="button"
-            class="dropdown-item select-option select-option-group flex w-full items-center justify-between border-b border-gray-100 px-4 py-2 text-left text-sm font-semibold text-gray-700 hover:bg-gray-100 dark:border-dark-700 dark:text-gray-300 dark:hover:bg-dark-700"
-            @click="clear"
+      <component
+        :is="expandGroups ? GroupPickerOverlay : 'div'"
+        v-if="!expandGroups || isOpen"
+        :class="!expandGroups && 'contents'"
+        v-bind="expandGroups ? { anchor: triggerRef, columns: optionSections.length } : {}"
+      >
+        <Transition name="select-dropdown">
+          <div
+            v-if="isOpen"
+            ref="dropdownRef"
+            class="select-dropdown-portal filter-dropdown"
+            :class="[instanceId, expandGroups ? 'filter-dropdown-expanded' : 'dropdown']"
+            :style="expandGroups ? undefined : dropdownStyle"
+            role="listbox"
+            aria-multiselectable="true"
+            @click.stop
+            @mousedown.stop
           >
-            <span>{{ allLabel }}</span>
-            <Icon v-if="modelValue.length === 0" name="check" size="sm" class="text-primary-500" />
-          </button>
+            <button
+              type="button"
+              class="dropdown-item select-option select-option-group flex w-full items-center justify-between border-b border-gray-100 px-4 py-2 text-left text-sm font-semibold text-gray-700 hover:bg-gray-100 dark:border-dark-700 dark:text-gray-300 dark:hover:bg-dark-700"
+              @click="clear"
+            >
+              <span>{{ allLabel }}</span>
+              <Icon v-if="modelValue.length === 0" name="check" size="sm" class="text-primary-500" />
+            </button>
 
-          <button
-            v-for="option in options"
-            :key="option.value"
-            type="button"
-            role="option"
-            class="dropdown-item select-option flex w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-            :class="modelValue.includes(option.value) ? 'select-option-selected' : ''"
-            :aria-selected="modelValue.includes(option.value)"
-            @click="toggle(option.value)"
-          >
-            <span class="flex min-w-0 flex-1 items-center gap-2">
-              <span
-                class="checkbox flex h-4 w-4 items-center justify-center rounded border border-gray-300 bg-white text-primary-500 dark:border-dark-600 dark:bg-dark-900"
-                :class="modelValue.includes(option.value) ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30' : ''"
-              >
-                <Icon v-if="modelValue.includes(option.value)" name="check" size="sm" class="text-primary-500" />
-              </span>
-              <span class="min-w-0 flex-1 truncate">{{ option.label }}</span>
-            </span>
-            <small v-if="option.count != null" class="text-xs text-gray-400">{{ formatCount(option.count) }}</small>
-          </button>
-          <p v-if="options.length === 0" class="px-4 py-3 text-center text-xs text-gray-400">{{ t('channelMonitorV2.filters.empty') }}</p>
-        </div>
-      </Transition>
+            <div :class="expandGroups ? 'group-option-columns' : 'contents'">
+              <div v-for="section in optionSections" :key="section.platform" :class="expandGroups ? 'group-option-column' : 'contents'">
+                <div v-if="expandGroups" class="select-option select-option-group">
+                  {{ section.platform ? platformLabel(section.platform) : t('common.unknownPlatform') }}
+                </div>
+                <button
+                  v-for="option in section.options"
+                  :key="option.value"
+                  type="button"
+                  role="option"
+                  class="dropdown-item select-option flex w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
+                  :class="modelValue.includes(option.value) ? 'select-option-selected' : ''"
+                  :aria-selected="modelValue.includes(option.value)"
+                  @click="toggle(option.value)"
+                >
+                  <span class="flex min-w-0 flex-1 items-center gap-2">
+                    <span
+                      class="checkbox flex h-4 w-4 items-center justify-center rounded border border-gray-300 bg-white text-primary-500 dark:border-dark-600 dark:bg-dark-900"
+                      :class="modelValue.includes(option.value) ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30' : ''"
+                    >
+                      <Icon v-if="modelValue.includes(option.value)" name="check" size="sm" class="text-primary-500" />
+                    </span>
+                    <span class="min-w-0 flex-1" :class="!expandGroups && 'truncate'">{{ option.label }}</span>
+                  </span>
+                  <small v-if="option.count != null" class="text-xs text-gray-400">{{ formatCount(option.count) }}</small>
+                </button>
+              </div>
+            </div>
+            <p v-if="options.length === 0" class="px-4 py-3 text-center text-xs text-gray-400">{{ t('channelMonitorV2.filters.empty') }}</p>
+          </div>
+        </Transition>
+      </component>
     </Teleport>
   </div>
 </template>
@@ -83,12 +97,15 @@ import type { CSSProperties } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
+import GroupPickerOverlay from '@/components/common/GroupPickerOverlay.vue'
+import { platformLabel } from '@/utils/platformColors'
 import { monitorIntlLocale } from '@/features/channel-monitor-v2/monitorFormat'
 
 interface FilterOption {
   value: string
   label: string
   count?: number
+  platform?: string
 }
 
 const props = withDefaults(
@@ -100,6 +117,7 @@ const props = withDefaults(
     options: FilterOption[]
     /** Compact trigger for single-row toolbars. */
     compact?: boolean
+    expandGroups?: boolean
   }>(),
   { compact: false },
 )
@@ -118,6 +136,18 @@ const selectionLabel = computed(() => {
     return props.options.find((item) => item.value === props.modelValue[0])?.label || props.modelValue[0]
   }
   return t('channelMonitorV2.filters.selectedCount', { count: props.modelValue.length })
+})
+
+const optionSections = computed(() => {
+  if (!props.expandGroups) return [{ platform: '', options: props.options }]
+  const byPlatform = new Map<string, FilterOption[]>()
+  for (const option of props.options) {
+    const platform = option.platform || ''
+    const options = byPlatform.get(platform)
+    if (options) options.push(option)
+    else byPlatform.set(platform, [option])
+  }
+  return [...byPlatform].map(([platform, options]) => ({ platform, options }))
 })
 
 const dropdownStyle = computed<CSSProperties>(() => {
@@ -169,7 +199,7 @@ function close() {
 function positionDropdown() {
   const trigger = triggerRef.value
   const dropdown = dropdownRef.value
-  if (!trigger || !dropdown) return
+  if (props.expandGroups || !trigger || !dropdown) return
   const rect = trigger.getBoundingClientRect()
   const padding = 8
   const viewportRight = Math.max(padding, window.innerWidth - padding)
@@ -253,6 +283,10 @@ onBeforeUnmount(() => {
 
 .filter-dropdown {
   @apply w-max min-w-[200px] max-h-[min(50vh,360px)] overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-lg dark:border-dark-600 dark:bg-dark-800;
+}
+
+.filter-dropdown.filter-dropdown-expanded {
+  @apply w-full min-w-0 max-h-none overflow-hidden;
 }
 
 .dropdown-item {

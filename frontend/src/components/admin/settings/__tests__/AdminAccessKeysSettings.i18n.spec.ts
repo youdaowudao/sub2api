@@ -36,7 +36,7 @@ describe('管理员密钥英文体验', () => {
     await flushPromises()
     await wrapper.get('[data-test="create"]').trigger('click')
     await wrapper.get('[data-test="name"]').setValue('Example key')
-    await wrapper.get('[data-test="groups-0"]').setValue(['7'])
+    await wrapper.get('[data-test="groups-0"] input[value="7"]').setValue(true)
     await wrapper.get('input[value="apikey"]').setValue(true)
     await wrapper.get('input[value="accounts.full"]').setValue(true)
     i18n.global.locale.value = 'en'

@@ -318,6 +318,7 @@
                 <Select
                   v-model="generateForm.group_id"
                   :disabled="!groupOptionsReady"
+                  expand-groups
                   :options="subscriptionGroupOptions"
                   :placeholder="t('admin.redeem.selectGroupPlaceholder')"
                 >
@@ -335,6 +336,7 @@
                   </template>
                   <template #option="{ option, selected }">
                     <GroupOptionItem
+                      wrap-name
                       :name="(option as unknown as GroupOption).label"
                       :platform="(option as unknown as GroupOption).platform"
                       :subscription-type="(option as unknown as GroupOption).subscriptionType"
@@ -503,6 +505,7 @@
                 v-if="batchUpdateForm.update_group_id"
                 v-model="batchUpdateForm.group_id"
                 :disabled="!groupOptionsReady"
+                  expand-groups
                   :options="batchGroupOptions"
                 :placeholder="t('admin.redeem.selectGroupPlaceholder')"
               />

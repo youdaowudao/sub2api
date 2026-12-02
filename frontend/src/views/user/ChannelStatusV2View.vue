@@ -120,6 +120,7 @@
           <FilterMultiSelect
             v-model="selectedGroupIds"
             compact
+            expand-groups
             :label="t('channelMonitorV2.filters.group')"
             :all-label="t('channelMonitorV2.filters.allGroups')"
             :options="groupOptions"
@@ -603,6 +604,7 @@ const groupOptions = computed(() =>
     )
     .map((item) => ({
       value: String(item.id),
+      platform: item.platform || undefined,
       label: item.platform ? `${item.platform} / ${item.name || `#${item.id}`}` : item.name || `#${item.id}`,
     }))
 )

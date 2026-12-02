@@ -620,6 +620,7 @@
           <Select
             id="create-copy-source"
             :model-value="null"
+            expand-groups
             :options="copySourceSelectOptions('create')"
             :placeholder="t('admin.groups.copyAccounts.selectPlaceholder')"
             :aria-label="t('admin.groups.copyAccounts.title')"
@@ -1417,6 +1418,7 @@
             <Select
               id="create-fallback"
               :model-value="createForm.fallback_group_id"
+              expand-groups
               :options="fallbackSelectOptions('create', 'fallback_group_id')"
               :placeholder="t('admin.groups.claudeCode.noFallback')"
               @open="loadFormCandidates"
@@ -1894,6 +1896,7 @@
           <Select
             id="create-invalid-fallback"
             :model-value="createForm.fallback_group_id_on_invalid_request"
+            expand-groups
             :options="fallbackSelectOptions('create', 'fallback_group_id_on_invalid_request')"
             :placeholder="t('admin.groups.invalidRequestFallback.noFallback')"
             @open="loadFormCandidates"
@@ -2238,6 +2241,7 @@
           <Select
             id="edit-copy-source"
             :model-value="null"
+            expand-groups
             :options="copySourceSelectOptions('edit')"
             :placeholder="t('admin.groups.copyAccounts.selectPlaceholder')"
             :aria-label="t('admin.groups.copyAccounts.title')"
@@ -3037,6 +3041,7 @@
             <Select
               id="edit-fallback"
               :model-value="editForm.fallback_group_id"
+              expand-groups
               :options="fallbackSelectOptions('edit', 'fallback_group_id')"
               :placeholder="t('admin.groups.claudeCode.noFallback')"
               @open="loadFormCandidates"
@@ -3523,6 +3528,7 @@
           <Select
             id="edit-invalid-fallback"
             :model-value="editForm.fallback_group_id_on_invalid_request"
+            expand-groups
             :options="fallbackSelectOptions('edit', 'fallback_group_id_on_invalid_request')"
             :placeholder="t('admin.groups.invalidRequestFallback.noFallback')"
             @open="loadFormCandidates"
@@ -4269,7 +4275,7 @@ import BaseDialog from "@/components/common/BaseDialog.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import GroupDeletionDialog from "@/components/admin/group/GroupDeletionDialog.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
-import Select from "@/components/common/Select.vue";
+import Select, { type SelectOption } from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
@@ -5014,10 +5020,10 @@ const fallbackSelectOptions = (mode: CandidateForm, field: FallbackField) => {
   const original = initialFallback(mode, field);
   const restoring = original !== null && formForCandidates(mode)[field] !== original;
   const noFallback = t(field === "fallback_group_id" ? "admin.groups.claudeCode.noFallback" : "admin.groups.invalidRequestFallback.noFallback");
-  const options = [{ value: null, label: noFallback }, ...available.map(option => restoring && option.value === original
+  const options: SelectOption[] = [{ value: null, label: noFallback }, ...available.map(option => restoring && option.value === original
     ? { ...option, label: t("admin.groups.formCandidatesRestore", { name: candidateLabel(original) }) } : option)];
   if (restoring && !available.some(option => option.value === original)) {
-    options.push({ value: original, label: t("admin.groups.formCandidatesRestore", { name: candidateLabel(original) }) });
+    options.push({ value: original, label: t("admin.groups.formCandidatesRestore", { name: candidateLabel(original) }), groupStandalone: true });
   }
   if (!available.length) options.push(candidateStatus());
   return options;

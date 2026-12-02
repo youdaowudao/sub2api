@@ -30,6 +30,7 @@
               id="group-deletion-target"
               v-model="targetId"
               :aria-label="t('admin.groups.deletion.target')"
+              expand-groups
               :options="targetOptions"
               :placeholder="t('admin.groups.deletion.target')"
               :disabled="submitting || uncertain || targetOptions.length === 0"
@@ -78,7 +79,7 @@ import { adminAPI } from '@/api/admin'
 import type { GroupDeleteOptions, GroupDeletionPreview } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
 import { useAppStore } from '@/stores/app'
-import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
+import { buildGroupSelectOptions } from '@/utils/groupDisplayOrder'
 import { platformLabel } from '@/utils/platformColors'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -101,11 +102,11 @@ let previewController: AbortController | undefined
 let sequence = 0
 let disposed = false
 
-const targetOptions = computed(() => sortGroupsForDisplay(preview.value?.targets ?? []).map(group => ({
+const targetOptions = computed(() => buildGroupSelectOptions(preview.value?.targets ?? [], group => ({
   value: group.id,
   label: `${group.name} · ${platformLabel(group.platform)}${!props.simpleMode && group.rate_multiplier !== undefined ? ` · ${group.rate_multiplier}×` : ''}`,
   group
-})))
+}), t('common.unknownPlatform')))
 const targetValid = computed(() => targetId.value !== null && targetOptions.value.some(option => option.value === targetId.value))
 const canSubmit = computed(() => !loading.value && !previewFailed.value && !!preview.value && !submitting.value && !uncertain.value &&
   (preview.value.bound_key_count === 0 || mode.value === 'without_migration' || (preview.value.migration_supported && targetValid.value)))

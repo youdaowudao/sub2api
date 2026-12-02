@@ -52,6 +52,7 @@
             <div v-if="visibleFilters.has('group')" class="w-full sm:w-44">
               <Select
                 v-model="filters.group" :disabled="!groupsReady"
+                expand-groups
                 :options="groupFilterOptions"
                 searchable
                 creatable
@@ -67,6 +68,7 @@
             <div v-if="visibleFilters.has('apiKeyGroup')" class="w-full sm:w-44">
               <Select
                 v-model="filters.apiKeyGroup" :disabled="!keyGroupsReady"
+                expand-groups
                 :options="apiKeyGroupFilterOptions"
                 searchable
                 :search-placeholder="t('admin.users.searchApiKeyGroups')"
@@ -1139,11 +1141,11 @@ const getUserGroups = (user: AdminUser) => {
 
 // Group filter options: "All Groups" + active exclusive groups (value = group name for fuzzy match)
 const groupFilterOptions = computed(() => {
-  const options: { value: string; label: string }[] = [
+  const options: SelectOption[] = [
     { value: '', label: t('admin.users.allAuthorizedGroups') }
   ]
   options.push(...buildAdminGroupSelectOptions(displayAllGroups.value.filter(g => g.status === 'active' && g.is_exclusive && g.subscription_type === 'standard'), g => ({ value: g.name, label: g.name }), t))
-  if (filters.group && !options.some(option => option.value === filters.group)) options.push({ value: filters.group, label: filters.group })
+  if (filters.group && !options.some(option => option.value === filters.group)) options.push({ value: filters.group, label: filters.group, groupStandalone: true })
   return options
 })
 
@@ -1158,7 +1160,7 @@ const apiKeyGroupFilterOptions = computed(() => {
     disabled: t('admin.users.apiKeyGroupDisabled'),
     categoryLabel: t,
   }) as SelectOption[]
-  if (filters.apiKeyGroup && !allGroupsForApiKeyFilter.value.some(group => group.id === filters.apiKeyGroup)) options.push({ value: filters.apiKeyGroup, label: t('admin.accounts.groupIdLabel', { id: filters.apiKeyGroup }) })
+  if (filters.apiKeyGroup && !allGroupsForApiKeyFilter.value.some(group => group.id === filters.apiKeyGroup)) options.push({ value: filters.apiKeyGroup, label: t('admin.accounts.groupIdLabel', { id: filters.apiKeyGroup }), groupStandalone: true })
   return options
 })
 
