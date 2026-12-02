@@ -796,8 +796,8 @@ func (h *AuthHandler) CompleteDingTalkOAuthRegistration(c *gin.Context) {
 		req.registrationCaptcha(c),
 	)
 	if err != nil {
-		if errors.Is(err, service.ErrRegistrationVerificationRequired) && user == nil {
-			h.respondRiskEmailConversion(c, session, "dingtalk", req.InvitationCode, req.AffCode, username, decision)
+		if mode := service.RegistrationVerificationMode(err); user == nil && (mode == "both" || mode == "email") {
+			h.respondRiskEmailConversion(c, session, "dingtalk", req.InvitationCode, req.AffCode, username, mode, decision)
 			return
 		}
 		response.ErrorFrom(c, err)

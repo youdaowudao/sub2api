@@ -650,7 +650,7 @@ func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
 		return
 	}
 	if isOAuthRegistrationCaptchaSession(session) {
-		h.completeOAuthRegistrationCaptchaPending(c, pendingSvc, session, browserSessionKey, "oidc", req.InvitationCode, req.OAuthRegistrationCaptchaProof)
+		h.completeOAuthRegistrationCaptchaPending(c, pendingSvc, session, browserSessionKey, "oidc", req.InvitationCode, "", req.OAuthRegistrationCaptchaProof)
 		return
 	}
 	if strings.TrimSpace(req.InvitationCode) == "" {
@@ -710,8 +710,8 @@ func (h *AuthHandler) CompleteOIDCOAuthRegistration(c *gin.Context) {
 		req.registrationCaptcha(c),
 	)
 	if err != nil {
-		if errors.Is(err, service.ErrRegistrationVerificationRequired) && user == nil {
-			h.respondRiskEmailConversion(c, session, "oidc", req.InvitationCode, req.AffCode, username, decision)
+		if mode := service.RegistrationVerificationMode(err); user == nil && (mode == "both" || mode == "email") {
+			h.respondRiskEmailConversion(c, session, "oidc", req.InvitationCode, req.AffCode, username, mode, decision)
 			return
 		}
 		response.ErrorFrom(c, err)
@@ -1288,13 +1288,13 @@ func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
 		readOAuthPromoCode(c),
 	)
 	if err != nil {
-		if errors.Is(err, service.ErrOAuthRegistrationCaptchaRequired) || errors.Is(err, service.ErrRegistrationVerificationRequired) {
+		if errors.Is(err, service.ErrOAuthRegistrationCaptchaRequired) || service.RegistrationVerificationMode(err) != "" {
 			browserKey, e := readOAuthPendingBrowserCookie(c)
 			if e != nil || strings.TrimSpace(browserKey) == "" {
 				redirectOAuthError(c, frontendCallback, "missing_browser_session", "missing browser session", "")
 				return true
 			}
-			if e = h.createOAuthRegistrationCaptchaPending(c, identity, verifiedEmail, redirectTo, browserKey, "oidc_verified", upstreamMetadata, errors.Is(err, service.ErrRegistrationVerificationRequired)); e != nil {
+			if e = h.createOAuthRegistrationCaptchaPending(c, identity, verifiedEmail, redirectTo, browserKey, "oidc_verified", upstreamMetadata, service.RegistrationVerificationMode(err)); e != nil {
 				redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(e), infraerrors.Message(e))
 				return true
 			}

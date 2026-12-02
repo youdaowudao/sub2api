@@ -371,16 +371,16 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			redirectOAuthTokenPair(c, frontendCallback, tokenPair, redirectTo, user.ID)
 			return
 		}
-		if errors.Is(err, service.ErrRegistrationVerificationRequired) {
-			if e := h.createLinuxDoOAuthChoicePendingSession(c, identityKey, email, email, redirectTo, browserSessionKey, upstreamClaims, compatEmail, nil, false, true, true); e != nil {
+		if mode := service.RegistrationVerificationMode(err); mode == "both" || mode == "email" {
+			if e := h.createLinuxDoOAuthChoicePendingSession(c, identityKey, email, email, redirectTo, browserSessionKey, upstreamClaims, compatEmail, nil, false, true, mode); e != nil {
 				redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(e), infraerrors.Message(e))
 				return
 			}
 			redirectToFrontendCallback(c, frontendCallback)
 			return
 		}
-		if errors.Is(err, service.ErrOAuthRegistrationCaptchaRequired) {
-			if e := h.createOAuthRegistrationCaptchaPending(c, identityKey, email, redirectTo, browserSessionKey, "linuxdo", upstreamClaims); e != nil {
+		if errors.Is(err, service.ErrOAuthRegistrationCaptchaRequired) || errors.Is(err, service.ErrRegistrationCaptchaRequired) {
+			if e := h.createOAuthRegistrationCaptchaPending(c, identityKey, email, redirectTo, browserSessionKey, "linuxdo", upstreamClaims, service.RegistrationVerificationMode(err)); e != nil {
 				redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(e), infraerrors.Message(e))
 				return
 			}
@@ -455,7 +455,7 @@ func (h *AuthHandler) createLinuxDoOAuthChoicePendingSession(
 	compatEmailUser *dbent.User,
 	emailVerificationRequired bool,
 	forceEmailOnSignup bool,
-	riskConversion ...bool,
+	riskConversion ...string,
 ) error {
 	suggestionEmail := strings.TrimSpace(suggestedEmail)
 	canonicalEmail := strings.TrimSpace(resolvedEmail)
@@ -501,8 +501,8 @@ func (h *AuthHandler) createLinuxDoOAuthChoicePendingSession(
 		resolvedChoiceEmail = ""
 	}
 
-	if len(riskConversion) != 0 && riskConversion[0] {
-		completionResponse["registration_verification_required"] = true
+	if len(riskConversion) != 0 && riskConversion[0] != "" {
+		setRegistrationVerificationMode(completionResponse, riskConversion[0])
 		completionResponse["risk_email_conversion"] = true
 	}
 	var targetUserID *int64
@@ -568,7 +568,7 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		return
 	}
 	if isOAuthRegistrationCaptchaSession(session) {
-		h.completeOAuthRegistrationCaptchaPending(c, pendingSvc, session, browserSessionKey, "linuxdo", req.InvitationCode, req.OAuthRegistrationCaptchaProof)
+		h.completeOAuthRegistrationCaptchaPending(c, pendingSvc, session, browserSessionKey, "linuxdo", req.InvitationCode, req.AffCode, req.OAuthRegistrationCaptchaProof)
 		return
 	}
 	if strings.TrimSpace(req.InvitationCode) == "" {
@@ -628,8 +628,8 @@ func (h *AuthHandler) CompleteLinuxDoOAuthRegistration(c *gin.Context) {
 		req.registrationCaptcha(c),
 	)
 	if err != nil {
-		if errors.Is(err, service.ErrRegistrationVerificationRequired) && user == nil {
-			h.respondRiskEmailConversion(c, session, "linuxdo", req.InvitationCode, req.AffCode, username, decision)
+		if mode := service.RegistrationVerificationMode(err); user == nil && (mode == "both" || mode == "email") {
+			h.respondRiskEmailConversion(c, session, "linuxdo", req.InvitationCode, req.AffCode, username, mode, decision)
 			return
 		}
 		response.ErrorFrom(c, err)

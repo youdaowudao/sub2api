@@ -194,8 +194,8 @@ func (h *AuthHandler) emailOAuthCallbackWithProfile(
 		readOAuthPromoCode(c),
 	)
 	if err != nil {
-		if errors.Is(err, service.ErrOAuthInvitationRequired) || errors.Is(err, service.ErrRegistrationVerificationRequired) {
-			if pendingErr := h.createEmailOAuthRegistrationPendingSession(c, provider, frontendCallback, redirectTo, profile, errors.Is(err, service.ErrRegistrationVerificationRequired)); pendingErr != nil {
+		if errors.Is(err, service.ErrOAuthInvitationRequired) || service.RegistrationVerificationMode(err) != "" {
+			if pendingErr := h.createEmailOAuthRegistrationPendingSession(c, provider, frontendCallback, redirectTo, profile, service.RegistrationVerificationMode(err)); pendingErr != nil {
 				redirectOAuthError(c, frontendCallback, infraerrors.Reason(pendingErr), infraerrors.Message(pendingErr), "")
 				return
 			}
@@ -264,7 +264,7 @@ func (h *AuthHandler) createEmailOAuthRegistrationPendingSession(
 	frontendCallback string,
 	redirectTo string,
 	profile *emailOAuthProfile,
-	riskRequired ...bool,
+	riskMode ...string,
 ) error {
 	if h == nil || profile == nil {
 		return infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
@@ -322,8 +322,8 @@ func (h *AuthHandler) createEmailOAuthRegistrationPendingSession(
 		"provider":                  provider,
 		"redirect":                  redirectTo,
 	}
-	if len(riskRequired) != 0 && riskRequired[0] {
-		completionResponse["registration_verification_required"] = true
+	if len(riskMode) != 0 {
+		setRegistrationVerificationMode(completionResponse, riskMode[0])
 	}
 	if strings.TrimSpace(frontendCallback) != "" {
 		completionResponse["frontend_callback"] = strings.TrimSpace(frontendCallback)

@@ -130,6 +130,41 @@ describe('PendingOAuthCreateAccountForm', () => {
     expect(turnstileReset).toHaveBeenCalledTimes(2)
   })
 
+  it('retains the already-issued email code and submits a fresh required human proof', async () => {
+    getPublicSettings.mockResolvedValue({
+      captcha_scene_policy: { provider: 'tencent', register: false, login: true, forgot_password: false },
+      tencent_captcha_app_id: 'fixture-app'
+    })
+    sendPendingOAuthVerifyCode.mockResolvedValue({ countdown: 60 })
+    verifyAction.mockResolvedValue({ token: 'fresh-ticket', randstr: 'rand' })
+    const captcha = defineComponent({
+      setup(_, { expose }) {
+        expose({ verifyAction, reset: turnstileReset })
+        return () => h('div')
+      }
+    })
+    const wrapper = mount(PendingOAuthCreateAccountForm, {
+      props: { testIdPrefix: 'oidc', initialEmail: 'user@example.com', isSubmitting: false, verificationMode: 'email' },
+      global: { stubs: { TurnstileWidget: captcha } }
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="oidc-create-account-password"]').setValue('secret-123')
+    await wrapper.get('[data-testid="oidc-create-account-send-code"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="oidc-create-account-verify-code"]').setValue('123456')
+    await wrapper.get('[data-testid="oidc-create-account-submit"]').trigger('click')
+    await wrapper.setProps({ verificationMode: 'both', errorMessage: 'auth.errors.REGISTRATION_VERIFICATION_REQUIRED' })
+    await flushPromises()
+    expect((wrapper.get('[data-testid="oidc-create-account-verify-code"]').element as HTMLInputElement).value).toBe('123456')
+    await wrapper.get('[data-testid="oidc-create-account-submit"]').trigger('click')
+    await flushPromises()
+    expect(sendPendingOAuthVerifyCode).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('submit')?.[1]?.[0]).toEqual(expect.objectContaining({
+      verifyCode: '123456', tencentCaptchaTicket: 'fresh-ticket', tencentCaptchaRandstr: 'rand'
+    }))
+    wrapper.unmount()
+  })
+
   it('emits trimmed email, password, and verify code on submit', async () => {
     const wrapper = mount(PendingOAuthCreateAccountForm, {
       props: {

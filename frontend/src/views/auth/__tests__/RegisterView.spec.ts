@@ -210,6 +210,55 @@ describe('RegisterView', () => {
     expect(registerMock).not.toHaveBeenCalled()
   })
 
+  it('opens email verification without adding a human challenge for email-only registration', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({
+      ...publicSettings,
+      captcha_scene_policy: { provider: 'tencent', register: false, login: true, forgot_password: false },
+      tencent_captcha_app_id: 'app-id'
+    })
+    registerMock.mockRejectedValueOnce({ reason: 'REGISTRATION_EMAIL_VERIFICATION_REQUIRED' })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="registration-turnstile"]').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledOnce()
+    expect(verifyActionMock).not.toHaveBeenCalled()
+    expect(JSON.parse(sessionStorage.getItem('register_data')!)).toMatchObject({ registration_verification_mode: 'email' })
+    expect(pushMock).toHaveBeenCalledWith('/email-verify')
+    wrapper.unmount()
+  })
+
+  it('completes a captcha-only registration in the original form without visiting email verification', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({
+      ...publicSettings,
+      captcha_scene_policy: { provider: 'tencent', register: false, login: true, forgot_password: false },
+      tencent_captcha_app_id: 'app-id'
+    })
+    registerMock.mockRejectedValueOnce({ reason: 'REGISTRATION_CAPTCHA_REQUIRED' })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="registration-turnstile"]').exists()).toBe(true)
+    expect(pushMock).not.toHaveBeenCalled()
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledTimes(2)
+    expect(registerMock).toHaveBeenLastCalledWith(expect.objectContaining({ tencent_captcha_ticket: 'ticket', tencent_captcha_randstr: 'randstr' }))
+    expect(pushMock).not.toHaveBeenCalledWith('/email-verify')
+    expect(sessionStorage.getItem('register_data')).toBeNull()
+    wrapper.unmount()
+  })
+
   it.each([false, true])('continues a rejected registration with a fresh send proof (global register captcha=%s)', async (globalCaptcha) => {
     getPublicSettingsMock.mockResolvedValueOnce({
       ...publicSettings,

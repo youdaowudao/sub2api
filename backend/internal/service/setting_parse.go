@@ -57,6 +57,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 	defaults := map[string]string{
 		SettingKeyRegistrationEnabled:                       "true",
 		SettingKeyRegistrationOverseasVerifyEnabled:         "true",
+		SettingKeyRegistrationOverseasEmailVerifyEnabled:    "false",
 		SettingKeyRegistrationRepeatIPVerifyEnabled:         "true",
 		SettingKeyEmailVerifyEnabled:                        "false",
 		SettingKeyRegistrationEmailSuffixWhitelist:          "[]",
@@ -333,8 +334,9 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		UserAccountBlockDurationHours:          &blockSettings.DurationHours,
 		RegistrationEnabled:                    settings[SettingKeyRegistrationEnabled] == "true",
 		RegistrationOverseasVerifyEnabled:      settings[SettingKeyRegistrationOverseasVerifyEnabled] != "false",
+		RegistrationOverseasEmailVerifyEnabled: registrationRiskSetting(settings, SettingKeyRegistrationOverseasEmailVerifyEnabled, false),
 		RegistrationRepeatIPVerifyEnabled:      settings[SettingKeyRegistrationRepeatIPVerifyEnabled] != "false",
-		RegistrationRiskSettingsInvalid:        invalidRegistrationRiskSetting(settings, SettingKeyRegistrationOverseasVerifyEnabled) || invalidRegistrationRiskSetting(settings, SettingKeyRegistrationRepeatIPVerifyEnabled),
+		RegistrationRiskSettingsInvalid:        invalidRegistrationRiskSetting(settings, SettingKeyRegistrationOverseasVerifyEnabled) || invalidRegistrationRiskSetting(settings, SettingKeyRegistrationOverseasEmailVerifyEnabled) || invalidRegistrationRiskSetting(settings, SettingKeyRegistrationRepeatIPVerifyEnabled),
 		EmailVerifyEnabled:                     emailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:       ParseRegistrationEmailSuffixWhitelist(settings[SettingKeyRegistrationEmailSuffixWhitelist]),
 		RegistrationEmailDomainQuotaEnabled:    settings[SettingKeyRegistrationEmailDomainQuotaEnabled] == "true",
@@ -1384,6 +1386,15 @@ func normalizeTablePreferences(defaultPageSize int, options []int) (int, []int) 
 	}
 
 	return defaultPageSize, normalizedOptions
+}
+
+// Absent settings use their own defaults; invalid explicit values fail closed.
+func registrationRiskSetting(values map[string]string, key string, defaultValue bool) bool {
+	value, present := values[key]
+	if !present {
+		return defaultValue
+	}
+	return value != "false"
 }
 
 // Invalid stored values retain the secure default; absent keys are normal during upgrades.

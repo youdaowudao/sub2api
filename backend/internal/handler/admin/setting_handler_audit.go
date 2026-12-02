@@ -39,6 +39,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.RegistrationOverseasVerifyEnabled != after.RegistrationOverseasVerifyEnabled {
 		changed = append(changed, "registration_overseas_verify_enabled")
 	}
+	if before.RegistrationOverseasEmailVerifyEnabled != after.RegistrationOverseasEmailVerifyEnabled {
+		changed = append(changed, "registration_overseas_email_verify_enabled")
+	}
 	if before.RegistrationRepeatIPVerifyEnabled != after.RegistrationRepeatIPVerifyEnabled {
 		changed = append(changed, "registration_repeat_ip_verify_enabled")
 	}

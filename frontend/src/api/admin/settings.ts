@@ -439,6 +439,7 @@ export interface SystemSettings {
   // Registration settings
   registration_enabled: boolean;
   registration_overseas_verify_enabled?: boolean;
+  registration_overseas_email_verify_enabled?: boolean;
   registration_repeat_ip_verify_enabled?: boolean;
   registration_risk_settings_invalid?: boolean;
   email_verify_enabled: boolean;
@@ -812,6 +813,7 @@ export interface UpdateSettingsRequest {
   user_account_block_duration_hours?: number;
   registration_enabled?: boolean;
   registration_overseas_verify_enabled?: boolean;
+  registration_overseas_email_verify_enabled?: boolean;
   registration_repeat_ip_verify_enabled?: boolean;
   email_verify_enabled?: boolean;
   registration_email_suffix_whitelist?: string[];

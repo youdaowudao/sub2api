@@ -186,8 +186,9 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	if isReservedEmail(email) {
 		return "", nil, ErrEmailReserved
 	}
-	if policy.requiresDual(registrationNetworkFromContext(ctx)) && strings.TrimSpace(verifyCode) == "" {
-		return "", nil, s.missingRegistrationVerification(policy, nil)
+	req := policy.requirements(registrationNetworkFromContext(ctx))
+	if strings.TrimSpace(verifyCode) == "" && (req.email || req.human && !input.humanVerified && !hasCaptchaProof(input.Proof)) {
+		return "", nil, s.missingRegistrationVerification(policy, req, nil)
 	}
 	// 检查是否需要邀请码
 	var invitationRedeemCode *RedeemCode

@@ -91,7 +91,7 @@
                 @keyup.enter="handleSubmitInvitation"
               />
             </div>
-            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" />
+            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" :verification-mode="registrationVerificationMode" @update:verification-mode="registrationVerificationMode = $event" />
             <button
               class="btn btn-primary w-full"
               :disabled="isSubmitting || !invitationCode.trim()"
@@ -200,6 +200,7 @@
               :is-submitting="isSubmitting"
               :error-message="accountActionError"
               :registration-verification-required="registrationVerificationRequired"
+              :verification-mode="registrationVerificationMode"
               :initial-invitation-code="invitationCode"
               @submit="handleCreateAccount"
               @switch-to-bind="switchToBindLoginMode"
@@ -323,7 +324,7 @@ import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError } from '@/utils/authError'
+import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError, registrationModeFromCompletion, registrationModeFromError, type RegistrationVerificationMode } from '@/utils/authError'
 import { AuthLayout } from '@/components/layout'
 import PendingOAuthCreateAccountForm, {
   type PendingOAuthCreateAccountPayload
@@ -360,7 +361,8 @@ const appStore = useAppStore()
 
 const isProcessing = ref(true)
 const errorMessage = ref('')
-const registrationVerificationRequired = ref(false)
+const registrationVerificationMode = ref<RegistrationVerificationMode>('')
+const registrationVerificationRequired = computed(() => registrationVerificationMode.value === 'both')
 const needsInvitation = ref(false)
 const registrationCaptchaRef = ref<InstanceType<typeof OAuthRegistrationCaptcha>|null>(null)
 const needsChooser = ref(false)
@@ -719,7 +721,7 @@ function resolvePendingAccountAction(
 }
 
 function applyPendingAccountAction(completion: PendingWeChatCompletion) {
-  registrationVerificationRequired.value = completion.registration_verification_required === true
+  registrationVerificationMode.value = registrationModeFromCompletion(completion)
   if (completion.risk_email_conversion) {
     needsInvitation.value = false
     needsAdoptionConfirmation.value = false
@@ -902,6 +904,8 @@ async function handleSubmitInvitation() {
         : await completeWeChatOAuthRegistration(invitationCode.value.trim(), decision)
     await finalizePendingAccountResponse(completion)
   } catch (e: unknown) {
+    const mode = registrationModeFromError(e)
+    if (mode) registrationVerificationMode.value = mode
     invitationError.value = getRequestErrorMessage(e, t('auth.oidc.completeRegistrationFailed'))
   } finally {
     registrationCaptchaRef.value?.reset?.()
@@ -949,7 +953,8 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
       switchToBindLoginMode(payload.email.trim())
       return
     }
-    if (registrationVerificationError(e) === 'REGISTRATION_VERIFICATION_REQUIRED') registrationVerificationRequired.value = true
+    const mode = registrationModeFromError(e)
+    if (mode) registrationVerificationMode.value = mode
     accountActionError.value = getRequestErrorMessage(e, t('auth.loginFailed'))
   } finally {
     isSubmitting.value = false
@@ -1073,6 +1078,7 @@ onMounted(async () => {
     }
 
     const completion = await exchangePendingOAuthCompletion() as PendingWeChatCompletion
+    registrationVerificationMode.value = registrationModeFromCompletion(completion)
     const completionRedirect = sanitizeRedirectPath(
       completion.redirect || (route.query.redirect as string | undefined) || '/dashboard'
     )

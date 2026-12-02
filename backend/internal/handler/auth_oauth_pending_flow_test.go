@@ -2525,6 +2525,7 @@ type oauthPendingFlowTestHandlerOptions struct {
 	totpCache          service.TotpCache
 	totpEncryptor      service.SecretEncryptor
 	userRepoOptions    oauthPendingFlowUserRepoOptions
+	queryLog           func(...any)
 }
 
 func newOAuthPendingFlowTestHandlerWithDependencies(
@@ -2578,7 +2579,11 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 	require.NoError(t, err)
 
 	drv := entsql.OpenDB(dialect.SQLite, db)
-	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
+	clientOptions := []dbent.Option{dbent.Driver(drv)}
+	if options.queryLog != nil {
+		clientOptions = append(clientOptions, dbent.Debug(), dbent.Log(options.queryLog))
+	}
+	client := enttest.NewClient(t, enttest.WithOptions(clientOptions...))
 
 	cfg := &config.Config{
 		JWT: config.JWTConfig{
@@ -3112,9 +3117,18 @@ var _ service.RegistrationEmailDomainRepository = (*oauthPendingFlowUserRepo)(ni
 
 type oauthPendingFlowUserRepoOptions struct {
 	rejectDeleteWhileAuthIdentityExists bool
+	rejectRegistrationWithoutDualProof  bool
 }
 
 func (r *oauthPendingFlowUserRepo) Create(ctx context.Context, user *service.User) error {
+	// Model a late repeat-IP decision for the handler continuation test. The
+	// actual concurrent SQL gate is covered by repository integration tests.
+	if r.options.rejectRegistrationWithoutDualProof {
+		_, dualVerified, enabled := service.RegistrationActivityFromContext(ctx)
+		if enabled && !dualVerified {
+			return service.ErrRegistrationVerificationRequired
+		}
+	}
 	entity, err := r.client.User.Create().
 		SetEmail(user.Email).
 		SetUsername(user.Username).

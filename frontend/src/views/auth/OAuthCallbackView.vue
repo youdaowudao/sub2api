@@ -70,6 +70,8 @@
             v-model:verify-code="verifyCode"
             :verified-email="registrationEmail"
             :risk-required="registrationVerificationRequired"
+              :verification-mode="registrationVerificationMode"
+              @update:verification-mode="registrationVerificationMode = $event"
             :disabled="isSubmitting"
           />
           <p v-if="registrationError" class="text-sm text-red-600 dark:text-red-400">
@@ -156,7 +158,7 @@
 import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError } from '@/utils/authError'
+import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError, registrationModeFromCompletion, registrationModeFromError, registrationModeNeedsEmail, registrationModeNeedsCaptcha, mergeRegistrationModes, type RegistrationVerificationMode } from '@/utils/authError'
 import { useRoute, useRouter } from 'vue-router'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore, useAuthStore } from '@/stores'
@@ -185,7 +187,8 @@ const needsRegistrationCompletion = ref(false)
 const invitationRequired = ref(false)
 const registrationCaptchaRef = ref<InstanceType<typeof OAuthRegistrationCaptcha>|null>(null)
 const registrationEmail = ref('')
-const registrationVerificationRequired = ref(false)
+const registrationVerificationMode = ref<RegistrationVerificationMode>('')
+const registrationVerificationRequired = computed(() => registrationVerificationMode.value === 'both')
 const verifyCode = ref('')
 const password = ref('')
 const confirmPassword = ref('')
@@ -203,6 +206,7 @@ type EmailOAuthPendingCompletion = Partial<OAuthTokenResponse> & {
   email?: string
   resolved_email?: string
   invitation_required?: boolean
+  registration_verification_mode?: RegistrationVerificationMode
   registration_verification_required?: boolean
 }
 
@@ -323,7 +327,7 @@ async function resumePendingEmailOAuth() {
 
     if (completion.error === 'invitation_required' || completion.error === 'registration_completion_required') {
       invitationRequired.value = completion.error === 'invitation_required' || completion.invitation_required === true
-      registrationVerificationRequired.value = completion.registration_verification_required === true
+      registrationVerificationMode.value = registrationModeFromCompletion(completion)
       registrationEmail.value = String(completion.resolved_email || completion.email || '').trim()
       needsRegistrationCompletion.value = true
       isProcessing.value = false
@@ -368,7 +372,7 @@ async function handleSubmitRegistration() {
     const payload: { password: string; invitation_code?: string; aff_code?: string; verify_code?: string } = {
       ...proof,
       password: password.value,
-      ...(registrationVerificationRequired.value ? { verify_code: verifyCode.value.trim() } : {}),
+      ...(registrationModeNeedsEmail(registrationVerificationMode.value) ? { verify_code: verifyCode.value.trim() } : {}),
       ...oauthAffiliatePayload(loadOAuthAffiliateCode())
     }
     if (invitationRequired.value) {
@@ -381,9 +385,10 @@ async function handleSubmitRegistration() {
     await finalizeTokenResponse(data, redirectTo.value)
   } catch (e: unknown) {
     const riskError = registrationVerificationError(e)
-    if (riskError === 'REGISTRATION_VERIFICATION_REQUIRED') {
-      registrationVerificationRequired.value = true
-      registrationCaptchaRef.value?.requireNewCode?.()
+    const mode = registrationModeFromError(e)
+    if (mode) {
+      registrationVerificationMode.value = mode === 'email' ? mode : mergeRegistrationModes(registrationVerificationMode.value, mode)
+      if (registrationModeNeedsCaptcha(mode)) registrationCaptchaRef.value?.requireHumanProof?.()
     }
     const err = e as { message?: string; response?: { data?: { message?: string } } }
     registrationError.value = isRegistrationIPBlocked(e)

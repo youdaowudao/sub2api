@@ -12,8 +12,10 @@ import (
 )
 
 var (
-	ErrRegistrationVerificationRequired    = infraerrors.BadRequest("REGISTRATION_VERIFICATION_REQUIRED", "为保护账号安全，请先完成人机验证，再接收并输入邮箱验证码。")
-	ErrRegistrationVerificationUnavailable = infraerrors.ServiceUnavailable("REGISTRATION_VERIFICATION_UNAVAILABLE", "暂时无法完成注册验证，请稍后重试或联系管理员。")
+	ErrRegistrationCaptchaRequired           = infraerrors.BadRequest("REGISTRATION_CAPTCHA_REQUIRED", "为保护账号安全，请先完成人机验证，再继续注册。")
+	ErrRegistrationEmailVerificationRequired = infraerrors.BadRequest("REGISTRATION_EMAIL_VERIFICATION_REQUIRED", "请接收并输入邮箱验证码，再继续注册。")
+	ErrRegistrationVerificationRequired      = infraerrors.BadRequest("REGISTRATION_VERIFICATION_REQUIRED", "为保护账号安全，请先完成人机验证，再接收并输入邮箱验证码。")
+	ErrRegistrationVerificationUnavailable   = infraerrors.ServiceUnavailable("REGISTRATION_VERIFICATION_UNAVAILABLE", "暂时无法完成注册验证，请稍后重试或联系管理员。")
 )
 
 // RegistrationNetwork is supplied exclusively by the trusted registration HTTP entrypoints.
@@ -48,7 +50,7 @@ type RegistrationActivityReader interface {
 
 type registrationPolicy struct {
 	registrationEnabled, emailVerifyEnabled, backendModeEnabled bool
-	overseasEnabled, repeatEnabled                              bool
+	overseasEnabled, overseasEmailEnabled, repeatEnabled        bool
 	blacklist                                                   []string
 	captcha                                                     CaptchaProviderConfig
 	turnstileSiteKey, aliyunPrefix                              string
@@ -59,23 +61,23 @@ func (s *AuthService) loadRegistrationPolicy(ctx context.Context) (*registration
 		return nil, ErrRegDisabled
 	}
 	keys := append([]string{SettingKeyRegistrationEnabled, SettingKeyRegistrationIPBlacklist, SettingKeyEmailVerifyEnabled,
-		SettingKeyRegistrationOverseasVerifyEnabled, SettingKeyRegistrationRepeatIPVerifyEnabled, SettingKeyBackendModeEnabled,
+		SettingKeyRegistrationOverseasVerifyEnabled, SettingKeyRegistrationOverseasEmailVerifyEnabled, SettingKeyRegistrationRepeatIPVerifyEnabled, SettingKeyBackendModeEnabled,
 		SettingKeyTurnstileSiteKey, SettingKeyAliyunCaptchaPrefix}, captchaProviderConfigKeys...)
 	values, err := s.settingService.settingRepo.GetMultiple(ctx, keys)
 	if err != nil {
 		return nil, ErrRegistrationVerificationUnavailable
 	}
-	flag := func(key string) bool {
+	flag := func(key string, defaultValue bool) bool {
 		if value, exists := values[key]; exists && value != "true" && value != "false" {
 			slog.Warn("invalid registration risk flag; using enabled default", "setting", key)
 		}
-		return values[key] != "false"
+		return registrationRiskSetting(values, key, defaultValue)
 	}
 	blacklist, _ := ParseRegistrationIPBlacklist(values[SettingKeyRegistrationIPBlacklist])
 	return &registrationPolicy{
 		registrationEnabled: values[SettingKeyRegistrationEnabled] == "true", emailVerifyEnabled: values[SettingKeyEmailVerifyEnabled] == "true",
 		backendModeEnabled: values[SettingKeyBackendModeEnabled] == "true", blacklist: blacklist,
-		overseasEnabled: flag(SettingKeyRegistrationOverseasVerifyEnabled), repeatEnabled: flag(SettingKeyRegistrationRepeatIPVerifyEnabled),
+		overseasEnabled: flag(SettingKeyRegistrationOverseasVerifyEnabled, true), overseasEmailEnabled: flag(SettingKeyRegistrationOverseasEmailVerifyEnabled, false), repeatEnabled: flag(SettingKeyRegistrationRepeatIPVerifyEnabled, true),
 		captcha:          parseCaptchaProviderConfig(values),
 		turnstileSiteKey: values[SettingKeyTurnstileSiteKey], aliyunPrefix: values[SettingKeyAliyunCaptchaPrefix],
 	}, nil
@@ -100,8 +102,37 @@ func (s *AuthService) registrationPolicyForAttempt(ctx context.Context, input OA
 }
 
 func (p *registrationPolicy) riskActive() bool { return p.overseasEnabled || p.repeatEnabled }
-func (p *registrationPolicy) requiresDual(network RegistrationNetwork) bool {
-	return p.overseasEnabled && network.Country != "CN" || p.repeatEnabled && network.IP == ""
+
+type registrationRequirements struct{ human, email bool }
+
+func (p *registrationPolicy) requirements(network RegistrationNetwork) registrationRequirements {
+	overseas := network.Country != "CN"
+	unknownIP := p.repeatEnabled && network.IP == ""
+	return registrationRequirements{human: overseas && p.overseasEnabled || unknownIP, email: overseas && p.overseasEmailEnabled || unknownIP}
+}
+
+func (r registrationRequirements) requiredError() error {
+	if r.human && r.email {
+		return ErrRegistrationVerificationRequired
+	}
+	if r.human {
+		return ErrRegistrationCaptchaRequired
+	}
+	return ErrRegistrationEmailVerificationRequired
+}
+
+// RegistrationVerificationMode describes the next UI step, not a verified credential.
+func RegistrationVerificationMode(err error) string {
+	switch {
+	case errors.Is(err, ErrRegistrationVerificationRequired):
+		return "both"
+	case errors.Is(err, ErrRegistrationCaptchaRequired):
+		return "captcha"
+	case errors.Is(err, ErrRegistrationEmailVerificationRequired):
+		return "email"
+	default:
+		return ""
+	}
 }
 
 func registrationNetworkFromContext(ctx context.Context) RegistrationNetwork {
@@ -139,27 +170,32 @@ func (s *AuthService) selectedRiskCaptcha(policy *registrationPolicy) (CaptchaPr
 	return cfg, ErrRegistrationVerificationUnavailable
 }
 
-func (s *AuthService) missingRegistrationVerification(policy *registrationPolicy, codeErr error) error {
-	if _, err := s.selectedRiskCaptcha(policy); err != nil || s.emailService == nil {
+func (s *AuthService) missingRegistrationVerification(policy *registrationPolicy, req registrationRequirements, codeErr error) error {
+	if req.human {
+		if _, err := s.selectedRiskCaptcha(policy); err != nil {
+			return ErrRegistrationVerificationUnavailable
+		}
+	}
+	if req.email && s.emailService == nil {
 		return ErrRegistrationVerificationUnavailable
 	}
 	if codeErr != nil {
 		return codeErr
 	}
-	return ErrRegistrationVerificationRequired
+	return req.requiredError()
 }
 
-func (s *AuthService) verifyRiskCaptcha(ctx context.Context, policy *registrationPolicy, input OAuthRegistrationCaptcha) (bool, error) {
+func (s *AuthService) verifyRiskCaptcha(ctx context.Context, policy *registrationPolicy, input OAuthRegistrationCaptcha, req registrationRequirements) (bool, error) {
 	selected, err := s.selectedRiskCaptcha(policy)
 	if err != nil {
 		return false, err
 	}
 	if selected.Tencent.Enabled {
 		if strings.TrimSpace(input.Proof.TencentTicket) == "" || strings.TrimSpace(input.Proof.TencentRandstr) == "" {
-			return false, ErrRegistrationVerificationRequired
+			return false, req.requiredError()
 		}
 	} else if strings.TrimSpace(input.Proof.TurnstileToken) == "" {
-		return false, ErrRegistrationVerificationRequired
+		return false, req.requiredError()
 	}
 	// The policy selection has already been applied. Force the existing verifier to run
 	// even when the global register scene is disabled, without modifying stored policy.
@@ -192,8 +228,8 @@ func (s *AuthService) registrationCaptchaRequired(cfg CaptchaProviderConfig) boo
 
 func (s *AuthService) verifyRegistrationSendCaptcha(ctx context.Context, input OAuthRegistrationCaptcha, p *registrationPolicy) (bool, error) {
 	network := registrationNetworkFromContext(ctx)
-	required := p.requiresDual(network)
-	if !required && p.repeatEnabled && network.IP != "" && !input.humanVerified && !s.registrationCaptchaRequired(p.captcha) {
+	req := p.requirements(network)
+	if !req.human && p.repeatEnabled && network.IP != "" && !input.humanVerified && !s.registrationCaptchaRequired(p.captcha) {
 		reader, ok := s.userRepo.(RegistrationActivityReader)
 		if !ok {
 			return false, ErrRegistrationVerificationUnavailable
@@ -202,16 +238,21 @@ func (s *AuthService) verifyRegistrationSendCaptcha(ctx context.Context, input O
 		if err != nil {
 			return false, ErrRegistrationVerificationUnavailable
 		}
-		required = recent
+		if recent {
+			req = registrationRequirements{human: true, email: true}
+		}
 	}
-	if required {
-		if _, err := s.selectedRiskCaptcha(p); err != nil || s.emailService == nil {
+	if req.human {
+		if _, err := s.selectedRiskCaptcha(p); err != nil || req.email && s.emailService == nil {
 			return false, ErrRegistrationVerificationUnavailable
 		}
 		if input.humanVerified {
 			return true, nil
 		}
-		return s.verifyRiskCaptcha(ctx, p, input)
+		return s.verifyRiskCaptcha(ctx, p, input, req)
+	}
+	if req.email && s.emailService == nil {
+		return false, ErrRegistrationVerificationUnavailable
 	}
 	if input.humanVerified {
 		return true, nil
@@ -239,7 +280,7 @@ func (a registrationAttempt) creationContext(ctx context.Context) context.Contex
 
 func (s *AuthService) registrationCreationError(attempt registrationAttempt, err error) error {
 	if errors.Is(err, ErrRegistrationVerificationRequired) {
-		return s.missingRegistrationVerification(attempt.policy, attempt.codeErr)
+		return s.missingRegistrationVerification(attempt.policy, registrationRequirements{human: true, email: true}, attempt.codeErr)
 	}
 	return err
 }
@@ -258,30 +299,24 @@ const (
 
 func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPolicy, email, code string, input OAuthRegistrationCaptcha, mode registrationMode) (registrationAttempt, error) {
 	a := registrationAttempt{policy: p, network: registrationNetworkFromContext(ctx)}
-	riskRequired := p.requiresDual(a.network)
+	req := p.requirements(a.network)
 	hasCode := strings.TrimSpace(code) != ""
-	// Check the current risk configuration even if the code already carries a proof.
-	// Without a complete current provider configuration the registration cannot be
-	// accepted as dual-verified. Low-risk users retain their existing global rules.
+	// Only the existing human/repeat rules make an otherwise optional code useful.
+	// An overseas email-only switch must not cause unrelated domestic code lookups.
+	// If the existing global registration scene already requires human verification,
+	// a real proof attached to the required email code remains usable.
+	riskEvidence := p.riskActive() || req.email && s.registrationCaptchaRequired(p.captcha)
 	var riskConfigErr error
-	if p.riskActive() && (riskRequired || hasCode) {
+	if req.human || riskEvidence && hasCode {
 		_, riskConfigErr = s.selectedRiskCaptcha(p)
-		if s.emailService == nil {
-			riskConfigErr = ErrRegistrationVerificationUnavailable
-		}
 	}
-	if riskRequired {
-		if riskConfigErr != nil {
-			return a, riskConfigErr
-		}
-		if !hasCode || isReservedEmail(email) {
-			return a, ErrRegistrationVerificationRequired
-		}
+	if req.human && riskConfigErr != nil || req.email && s.emailService == nil {
+		return a, ErrRegistrationVerificationUnavailable
+	}
+	if req.email && (!hasCode || isReservedEmail(email)) {
+		return a, req.requiredError()
 	}
 
-	// Preserve the original independent OAuth challenge and ordinary email-code
-	// skip. Only an ordinary risk continuation may reuse the human proof from
-	// a matching code in place of the old standalone registration challenge.
 	legacyCheck := mode == registrationOrdinary || mode == registrationOAuthEmail ||
 		(mode != registrationOAuthLegacy && (p.captcha.Policy != nil || p.captcha.PolicyInvalid))
 	oldEmailSkip := mode == registrationOrdinary && p.emailVerifyEnabled && hasCode
@@ -293,14 +328,14 @@ func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPo
 		}
 		globalChecked = true
 		if mode != registrationOrdinary && mode != registrationOAuthEmail && p.captcha.Policy != nil && p.captcha.Policy.Register && !hasCaptchaProof(input.Proof) {
-			if riskRequired {
-				return ErrRegistrationVerificationRequired
+			if req.human {
+				return req.requiredError()
 			}
 			return ErrOAuthRegistrationCaptchaRequired
 		}
 		human, err := s.verifyCaptchaConfigResult(ctx, p.captcha, CaptchaRegister, input.Proof, input.RemoteIP)
 		if err != nil {
-			if riskRequired {
+			if req.human {
 				return registrationCaptchaError(err)
 			}
 			return err
@@ -308,107 +343,116 @@ func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPo
 		currentHumanVerified = human
 		return nil
 	}
-	// A code marker is usable only under current, complete risk/provider config
-	// and while the risk rules are enabled. Defer the old ordinary global check
-	// until we know if the actual code matches. Do not bypass a server-forced
-	// captcha when an explicit policy incorrectly disabled the register scene.
 	deferOrdinaryGlobal := !globalChecked && mode == registrationOrdinary && !p.emailVerifyEnabled &&
-		p.riskActive() && hasCode && riskConfigErr == nil && s.registrationCaptchaRequired(p.captcha) &&
+		riskEvidence && hasCode && riskConfigErr == nil && s.emailService != nil && s.registrationCaptchaRequired(p.captcha) &&
 		(p.captcha.Policy == nil || p.captcha.Policy.Register)
 	if !deferOrdinaryGlobal {
 		if err := checkGlobal(); err != nil {
 			return a, err
 		}
 	}
-	codeRequired := mode == registrationOAuthEmail || mode == registrationOrdinary && p.emailVerifyEnabled
+
+	legacyCodeRequired := mode == registrationOAuthEmail || mode == registrationOrdinary && p.emailVerifyEnabled
+	codeRequired := legacyCodeRequired || req.email
 	if mode == registrationOrdinary && p.emailVerifyEnabled && s.emailService == nil {
 		return a, ErrServiceUnavailable
 	}
-	if codeRequired && (!hasCode || mode == registrationOAuthEmail && email == "") {
+	if legacyCodeRequired && (!hasCode || mode == registrationOAuthEmail && email == "") {
 		return a, ErrEmailVerifyRequired
 	}
-	if (!codeRequired && !p.riskActive()) || !hasCode || isReservedEmail(email) {
-		return a, nil
+	ensureRiskHuman := func() error {
+		if !req.human || currentHumanVerified {
+			return nil
+		}
+		human, err := s.verifyRiskCaptcha(ctx, p, input, req)
+		if err == nil {
+			currentHumanVerified = human
+		}
+		return err
+	}
+	if (!codeRequired && !riskEvidence) || !hasCode || isReservedEmail(email) {
+		return a, ensureRiskHuman()
 	}
 	if s.emailService == nil {
 		if codeRequired {
 			return a, ErrServiceUnavailable
 		}
 		a.codeErr = ErrRegistrationVerificationUnavailable
-		return a, nil
+		return a, ensureRiskHuman()
 	}
 
-	// Once the actual email and code have matched, validate any additional human
-	// proof before the normal delete-on-success. This preserves the valid email
-	// code when a required risk challenge is missing, fails or is unavailable, with
-	// the same GET/attempt increment/delete commands as the original verifier.
-	var deferredGlobalErr error
+	// Validate a required human proof before consuming the matching email code.
+	// Actual human and email results only become dual evidence if both succeeded.
+	var deferredGlobalErr, requiredHumanErr error
 	_, a.codeErr = s.emailService.verifyRegistrationCode(ctx, email, code, func(markedHuman bool) error {
 		if deferOrdinaryGlobal && !globalChecked {
 			if markedHuman {
 				globalChecked = true
 			} else {
-				// The marker is absent, so a correct email code alone cannot bypass
-				// the old global challenge. A failed challenge leaves the code intact.
 				deferredGlobalErr = checkGlobal()
 				if deferredGlobalErr != nil {
 					return deferredGlobalErr
 				}
 			}
 		}
-		if !p.riskActive() {
+		if !riskEvidence {
 			return nil
 		}
 		if riskConfigErr != nil {
-			// Do not convert an existing global email requirement into a new
-			// configuration gate for a domestic first signup. The repository's
-			// repeat-IP decision maps the late rejection to unavailable.
 			if codeRequired {
 				return nil
 			}
 			return riskConfigErr
 		}
 		if markedHuman || currentHumanVerified {
-			a.dualVerified = true
+			currentHumanVerified = true
 			return nil
 		}
-		if riskRequired || hasCaptchaProof(input.Proof) {
-			human, err := s.verifyRiskCaptcha(ctx, p, input)
+		if req.human || hasCaptchaProof(input.Proof) {
+			proofReq := req
+			if !proofReq.human {
+				proofReq = registrationRequirements{human: true, email: true}
+			}
+			human, err := s.verifyRiskCaptcha(ctx, p, input, proofReq)
 			if err != nil {
-				// A failed *optional* human proof must not reject a valid code
-				// expected by the old global email flow. If repeat IP is later
-				// discovered, this attempt is still not dual-verified.
-				if !riskRequired && codeRequired {
+				if req.human {
+					requiredHumanErr = err
+				}
+				if !req.human && codeRequired {
 					return nil
 				}
 				return err
 			}
-			a.dualVerified = human
+			currentHumanVerified = human
 		}
 		return nil
 	})
 	if deferredGlobalErr != nil {
 		return a, deferredGlobalErr
 	}
+	if requiredHumanErr != nil {
+		return a, requiredHumanErr
+	}
 	if deferOrdinaryGlobal && !globalChecked {
-		// The code did not validate, so the old ordinary challenge still applies.
 		if err := checkGlobal(); err != nil {
 			return a, err
 		}
 	}
 	if a.codeErr != nil {
-		a.dualVerified = false
-		if codeRequired || riskRequired {
-			if mode == registrationOrdinary && codeRequired && !riskRequired {
-				// Preserve the original ordinary registration error context.
+		if codeRequired {
+			if mode == registrationOrdinary && legacyCodeRequired && !req.human && !req.email {
 				return a, fmt.Errorf("verify code: %w", a.codeErr)
 			}
 			return a, a.codeErr
 		}
+		// An optional invalid code is not email proof, but a first signup may
+		// still proceed once its independent human requirement is satisfied.
+		return a, ensureRiskHuman()
 	}
-	if riskRequired && !a.dualVerified {
-		return a, s.missingRegistrationVerification(p, a.codeErr)
+	if err := ensureRiskHuman(); err != nil {
+		return a, err
 	}
+	a.dualVerified = riskEvidence && riskConfigErr == nil && currentHumanVerified
 	return a, nil
 }
 

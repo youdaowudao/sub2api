@@ -565,8 +565,8 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 		req.registrationCaptcha(c),
 	)
 	if err != nil {
-		if errors.Is(err, service.ErrRegistrationVerificationRequired) && user == nil {
-			h.respondRiskEmailConversion(c, session, "wechat", req.InvitationCode, req.AffCode, username)
+		if mode := service.RegistrationVerificationMode(err); user == nil && (mode == "both" || mode == "email") {
+			h.respondRiskEmailConversion(c, session, "wechat", req.InvitationCode, req.AffCode, username, mode)
 			return
 		}
 		response.ErrorFrom(c, err)

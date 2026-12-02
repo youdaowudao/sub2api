@@ -351,6 +351,8 @@ export default {
     errors: {
       USER_NOT_ACTIVE: 'Account has been disabled.',
       REGISTRATION_IP_BLOCKED: 'Your current network cannot register new accounts. Existing accounts can still sign in. Contact the site administrator if you have questions.',
+      REGISTRATION_CAPTCHA_REQUIRED: 'To protect your account, complete human verification before continuing registration.',
+      REGISTRATION_EMAIL_VERIFICATION_REQUIRED: 'Receive and enter the email verification code to continue registration.',
       REGISTRATION_VERIFICATION_REQUIRED: 'To protect your account, complete human verification, then receive and enter an email verification code.',
       REGISTRATION_VERIFICATION_UNAVAILABLE: 'Registration verification is temporarily unavailable. Please retry later or contact the administrator.',
       OAUTH_REGISTRATION_CHANGED: 'The account state has changed. Return to the login page and start third-party sign-in again.',
