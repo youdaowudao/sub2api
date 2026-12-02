@@ -99,20 +99,51 @@ describe('LinuxDoCallbackView', () => {
     sessionStorage.clear()
   })
 
-  it('completes a verified third-party new-account step using the configured registration challenge', async () => {
-    cachedPublicSettings = { captcha_scene_policy: {provider:'turnstile',register:true,login:false,forgot_password:false}, turnstile_site_key:'fixture-site' }
-    exchangePendingOAuthCompletion.mockResolvedValue({step:'registration_captcha_required',redirect:'/dashboard'})
+  it.each([false, true])('completes a verified third-party new-account step using the configured registration challenge (global=%s)', async (globalRequired) => {
+    cachedPublicSettings = { captcha_scene_policy: {provider:'turnstile',register:globalRequired,login:false,forgot_password:false}, turnstile_site_key:'fixture-site' }
+    exchangePendingOAuthCompletion.mockResolvedValue({step:'registration_captcha_required',redirect:'/dashboard', ...(!globalRequired ? { registration_verification_mode: 'captcha' } : {})})
     apiClientPost.mockResolvedValue({data:{access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:3600,token_type:'Bearer'}})
     setToken.mockResolvedValue({})
     const wrapper=mount(LinuxDoCallbackView,{global:{stubs:{AuthLayout:{template:'<div><slot/></div>'},Icon:true,RouterLink:true,transition:false,CaptchaChallenge:{template:`<button type="button" data-testid="registration-captcha-fixture" @click="$emit('verify','fixture-proof','')">verify</button>`,methods:{reset(){}}}}}})
     await flushPromises()
-    expect(wrapper.text()).toContain('auth.registrationCaptchaRequired')
+    expect(wrapper.text()).toContain(globalRequired ? 'auth.registrationCaptchaRequired' : 'auth.errors.REGISTRATION_CAPTCHA_REQUIRED')
     expect(wrapper.find('input[type="text"]').exists()).toBe(false)
     await wrapper.get('[data-testid="registration-captcha-fixture"]').trigger('click')
     await wrapper.findAll('button').find(b=>b.text()==='auth.continue')!.trigger('click');await flushPromises()
     expect(apiClientPost).toHaveBeenCalledWith('/auth/oauth/linuxdo/complete-registration',expect.objectContaining({turnstile_token:'fixture-proof',invitation_code:''}))
     expect(setToken).toHaveBeenCalledWith('fixture-access')
     expect(replace).toHaveBeenCalledWith('/dashboard')
+  })
+
+  it('does not repeat an already saved unchanged adoption decision after another failed challenge', async () => {
+    cachedPublicSettings = { captcha_scene_policy: {provider:'tencent',register:false,login:false,forgot_password:false}, tencent_captcha_app_id:'fixture-app' }
+    exchangePendingOAuthCompletion.mockResolvedValue({error:'invitation_required',redirect:'/dashboard'})
+    completeLinuxDoOAuthRegistration.mockRejectedValueOnce({reason:'REGISTRATION_CAPTCHA_REQUIRED'})
+    apiClientPost.mockRejectedValueOnce({reason:'TENCENT_CAPTCHA_VERIFICATION_FAILED'})
+      .mockResolvedValueOnce({data:{access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:3600,token_type:'Bearer'}})
+    setToken.mockResolvedValue({})
+    const verifyAction = vi.fn().mockResolvedValue({token:'fixture-ticket', randstr:'fixture-rand'})
+    const wrapper = mount(LinuxDoCallbackView, {
+      global: { stubs: { AuthLayout: { template: '<div><slot /></div>' }, Icon: true, RouterLink: true, transition: false,
+        CaptchaChallenge: {template:'<div />', methods:{verifyAction,reset:vi.fn()}} } }
+    })
+    await flushPromises()
+    await wrapper.get('input[type="text"]').setValue('fixture-invitation')
+    const submit = () => wrapper.findAll('button').find(b=>b.text()==='auth.linuxdo.completeRegistration')!
+    await submit().trigger('click')
+    await flushPromises()
+    expect(completeLinuxDoOAuthRegistration).toHaveBeenCalledOnce()
+    await submit().trigger('click')
+    await flushPromises()
+    await submit().trigger('click')
+    await flushPromises()
+    expect(apiClientPost).toHaveBeenCalledTimes(2)
+    for (const request of apiClientPost.mock.calls) {
+      expect(request[1]).not.toHaveProperty('adopt_display_name')
+      expect(request[1]).not.toHaveProperty('adopt_avatar')
+    }
+    expect(setToken).toHaveBeenCalledWith('fixture-access')
+    wrapper.unmount()
   })
 
   it('shows the registration IP refusal and does not continue to pending or token login', async () => {

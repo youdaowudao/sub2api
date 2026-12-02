@@ -40,13 +40,39 @@ func (v *registrationCaptchaFixtureVerifier) VerifyToken(context.Context, string
 }
 
 func TestOAuthRegistrationCaptchaCompletion(t *testing.T) {
-	for _, provider := range []string{"linuxdo", "oidc"} {
-		t.Run(provider, func(t *testing.T) {
+	for _, entry := range []struct {
+		provider string
+		riskOnly bool
+	}{
+		{"linuxdo", false}, {"oidc", false}, {"linuxdo", true}, {"oidc", true},
+	} {
+		provider := entry.provider
+		name := provider
+		if entry.riskOnly {
+			name += "_overseas"
+		}
+		t.Run(name, func(t *testing.T) {
 			verifier := &registrationCaptchaFixtureVerifier{}
-			h, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{turnstileVerifier: verifier, settingValues: map[string]string{
+			settings := map[string]string{
 				service.SettingKeyCaptchaScenePolicy: `{"provider":"turnstile","register":true,"login":false,"forgot_password":false}`,
 				service.SettingKeyTurnstileSiteKey:   "fixture-site", service.SettingKeyTurnstileSecretKey: "fixture-secret",
-			}})
+			}
+			if entry.riskOnly {
+				settings[service.SettingKeyCaptchaScenePolicy] = `{"provider":"turnstile","register":false,"login":false,"forgot_password":false}`
+				settings[service.SettingKeyRegistrationOverseasVerifyEnabled] = "true"
+				settings[service.SettingKeyRegistrationOverseasEmailVerifyEnabled] = "false"
+				settings[service.SettingKeyRegistrationRepeatIPVerifyEnabled] = "false"
+			}
+			opts := oauthPendingFlowTestHandlerOptions{turnstileVerifier: verifier, settingValues: settings}
+			var affiliateRepo *oauthEmailAffiliateRepoStub
+			if entry.riskOnly && provider == "linuxdo" {
+				settings[service.SettingKeyAffiliateEnabled] = "true"
+				affiliateRepo = newOAuthEmailAffiliateRepoStub(map[string]int64{"AFF123": 1001})
+				opts.affiliateFactory = func(_ *dbent.Client, settingSvc *service.SettingService) *service.AffiliateService {
+					return service.NewAffiliateService(affiliateRepo, settingSvc, nil, nil)
+				}
+			}
+			h, client := newOAuthPendingFlowTestHandlerWithDependencies(t, opts)
 			ctx := context.Background()
 			const browser = "fixture-registration-browser"
 			first := httptest.NewRecorder()
@@ -104,6 +130,10 @@ func TestOAuthRegistrationCaptchaCompletion(t *testing.T) {
 			preview := request(`{}`, h.ExchangePendingOAuthCompletion)
 			require.Equal(t, http.StatusOK, preview.Code)
 			require.Contains(t, preview.Body.String(), oauthRegistrationCaptchaStep)
+			if entry.riskOnly {
+				require.Contains(t, preview.Body.String(), `"registration_verification_mode":"captcha"`)
+				require.NotContains(t, preview.Body.String(), `"registration_verification_required":true`)
+			}
 			require.NotContains(t, preview.Body.String(), `"access_token"`)
 			require.Zero(t, verifier.calls)
 			complete := h.CompleteOIDCOAuthRegistration
@@ -111,13 +141,20 @@ func TestOAuthRegistrationCaptchaCompletion(t *testing.T) {
 				complete = h.CompleteLinuxDoOAuthRegistration
 			}
 			verifier.success = true
-			finished := request(`{"turnstile_token":"fixture-proof"}`, complete)
+			body := `{"turnstile_token":"fixture-proof"}`
+			if affiliateRepo != nil {
+				body = `{"turnstile_token":"fixture-proof","aff_code":"AFF123"}`
+			}
+			finished := request(body, complete)
 			require.Equal(t, http.StatusOK, finished.Code)
 			require.Contains(t, finished.Body.String(), `"access_token"`)
 			require.Equal(t, 1, verifier.calls)
 			user, err := client.User.Query().Where(dbuser.EmailEQ(email)).Only(ctx)
 			require.NoError(t, err)
 			require.Equal(t, provider, user.SignupSource)
+			if affiliateRepo != nil {
+				require.Equal(t, []oauthEmailAffiliateBindCall{{userID: user.ID, inviterID: 1001}}, affiliateRepo.bindCalls)
+			}
 			stored, err := client.PendingAuthSession.Get(ctx, session.ID)
 			require.NoError(t, err)
 			require.NotNil(t, stored.ConsumedAt)

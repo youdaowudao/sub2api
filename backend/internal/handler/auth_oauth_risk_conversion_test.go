@@ -4,6 +4,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,12 +24,13 @@ func riskOAuthHandlerOptions(cache *oauthPendingFlowEmailCacheStub) oauthPending
 		emailCache:        cache,
 		turnstileVerifier: &registrationCaptchaFixtureVerifier{success: true},
 		settingValues: map[string]string{
-			service.SettingKeyRegistrationOverseasVerifyEnabled: "true",
-			service.SettingKeyRegistrationRepeatIPVerifyEnabled: "false",
-			service.SettingKeyCaptchaScenePolicy:                `{"provider":"turnstile","register":false,"login":false,"forgot_password":false}`,
-			service.SettingKeyTurnstileSiteKey:                  "fixture-site",
-			service.SettingKeyTurnstileSecretKey:                "fixture-secret",
-			service.SettingKeyDefaultUserRPMLimit:               "37",
+			service.SettingKeyRegistrationOverseasVerifyEnabled:      "true",
+			service.SettingKeyRegistrationOverseasEmailVerifyEnabled: "true",
+			service.SettingKeyRegistrationRepeatIPVerifyEnabled:      "false",
+			service.SettingKeyCaptchaScenePolicy:                     `{"provider":"turnstile","register":false,"login":false,"forgot_password":false}`,
+			service.SettingKeyTurnstileSiteKey:                       "fixture-site",
+			service.SettingKeyTurnstileSecretKey:                     "fixture-secret",
+			service.SettingKeyDefaultUserRPMLimit:                    "37",
 		},
 	}
 }
@@ -49,6 +51,81 @@ func riskOAuthValidCode(cache *oauthPendingFlowEmailCacheStub, email string) {
 	cache.verificationCodes[email] = &service.VerificationCodeData{
 		Code: "123456", CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(time.Minute),
 		RegistrationHumanVerified: true,
+	}
+}
+
+func TestOAuthDirectRegistrationCaptchaOnlyPreservesOriginalCompletion(t *testing.T) {
+	for _, provider := range []string{"linuxdo", "oidc", "wechat", "dingtalk"} {
+		t.Run(provider, func(t *testing.T) {
+			ctx := context.Background()
+			cache := &oauthPendingFlowEmailCacheStub{verificationCodes: map[string]*service.VerificationCodeData{}}
+			opts := riskOAuthHandlerOptions(cache)
+			opts.settingValues[service.SettingKeyRegistrationOverseasEmailVerifyEnabled] = "false"
+			adoptionWrites := 0
+			opts.queryLog = func(args ...any) {
+				query := strings.ToLower(fmt.Sprint(args...))
+				if strings.Contains(query, "insert into") && strings.Contains(query, "identity_adoption_decisions") {
+					adoptionWrites++
+				}
+			}
+			h, client := newOAuthPendingFlowTestHandlerWithDependencies(t, opts)
+			var synthetic string
+			var complete func(*gin.Context)
+			switch provider {
+			case "linuxdo":
+				synthetic, complete = "risk-subject"+service.LinuxDoConnectSyntheticEmailDomain, h.CompleteLinuxDoOAuthRegistration
+			case "oidc":
+				synthetic, complete = "risk-subject"+service.OIDCConnectSyntheticEmailDomain, h.CompleteOIDCOAuthRegistration
+			case "wechat":
+				synthetic, complete = "risk-subject"+service.WeChatConnectSyntheticEmailDomain, h.CompleteWeChatOAuthRegistration
+			case "dingtalk":
+				synthetic, complete = "risk-subject"+service.DingTalkConnectSyntheticEmailDomain, h.CompleteDingTalkOAuthRegistration
+			}
+			session, err := client.PendingAuthSession.Create().
+				SetSessionToken("captcha-original-session").
+				SetIntent(oauthIntentLogin).
+				SetProviderType(provider).
+				SetProviderKey("fixture-provider").
+				SetProviderSubject("risk-subject").
+				SetBrowserSessionKey("risk-browser").
+				SetResolvedEmail(synthetic).
+				SetRedirectTo("/dashboard").
+				SetUpstreamIdentityClaims(map[string]any{"username": "trusted-username", "email": synthetic}).
+				SetLocalFlowState(map[string]any{oauthCompletionResponseKey: map[string]any{"error": "invitation_required"}}).
+				SetExpiresAt(time.Now().UTC().Add(time.Minute)).
+				Save(ctx)
+			require.NoError(t, err)
+			adoptionWrites = 0
+			first := riskOAuthPendingRequest(session, `{"invitation_code":"fixture-invitation","adopt_display_name":true,"adopt_avatar":false}`, complete)
+			require.Equal(t, http.StatusBadRequest, first.Code, first.Body.String())
+			require.Contains(t, first.Body.String(), "REGISTRATION_CAPTCHA_REQUIRED")
+			n, err := client.User.Query().Count(ctx)
+			require.NoError(t, err)
+			require.Zero(t, n)
+			unchanged, err := client.PendingAuthSession.Get(ctx, session.ID)
+			require.NoError(t, err)
+			require.Equal(t, synthetic, unchanged.ResolvedEmail)
+			require.Nil(t, unchanged.ConsumedAt)
+			if provider != "wechat" {
+				require.Equal(t, 1, adoptionWrites)
+				again := riskOAuthPendingRequest(session, `{"invitation_code":"fixture-invitation"}`, complete)
+				require.Equal(t, http.StatusBadRequest, again.Code, again.Body.String())
+				require.Contains(t, again.Body.String(), "REGISTRATION_CAPTCHA_REQUIRED")
+				require.Equal(t, 1, adoptionWrites, "unchanged decision must not be upserted again")
+			} else {
+				require.Zero(t, adoptionWrites, "WeChat saves the choice only after account creation")
+			}
+			next := riskOAuthPendingRequest(session, `{"invitation_code":"fixture-invitation","turnstile_token":"fixture","adopt_avatar":true}`, complete)
+			require.Equal(t, http.StatusOK, next.Code, next.Body.String())
+			require.Contains(t, next.Body.String(), "access_token")
+			user, err := client.User.Query().Only(ctx)
+			require.NoError(t, err)
+			require.Equal(t, synthetic, user.Email)
+			require.Empty(t, cache.verificationCodes)
+			if provider != "wechat" {
+				require.Equal(t, 2, adoptionWrites)
+			}
+		})
 	}
 }
 
@@ -109,7 +186,7 @@ func TestOAuthDirectRegistrationRiskConversion(t *testing.T) {
 			require.Equal(t, "fixture-affiliate", pendingSessionStringValue(converted.LocalFlowState, "risk_conversion_aff_code"))
 			require.Nil(t, converted.ConsumedAt)
 			// A stale copy cannot overwrite the already-converted session.
-			_, err = convertPendingRiskEmailRegistration(ctx, client, session, provider, "", "", "stale")
+			_, err = convertPendingRiskEmailRegistration(ctx, client, session, provider, "", "", "stale", "both")
 			require.Error(t, err)
 			// Retrying the old finalizer returns the same status; the state
 			// and browser identity are not replaced by another pending session.
@@ -270,6 +347,50 @@ func TestRiskLinuxDoFastPathUsesRealEmailContinuation(t *testing.T) {
 	require.Equal(t, user.ID, identity.UserID)
 }
 
+func TestNewLinuxDoCaptchaContinuationLateRepeatConversionOnce(t *testing.T) {
+	ctx := context.Background()
+	cache := &oauthPendingFlowEmailCacheStub{verificationCodes: map[string]*service.VerificationCodeData{}}
+	opts := riskOAuthHandlerOptions(cache)
+	opts.settingValues[service.SettingKeyRegistrationOverseasEmailVerifyEnabled] = "false"
+	opts.settingValues[service.SettingKeyRegistrationRepeatIPVerifyEnabled] = "true"
+	opts.userRepoOptions.rejectRegistrationWithoutDualProof = true
+	conversionWrites := 0
+	opts.queryLog = func(args ...any) {
+		query := strings.ToLower(fmt.Sprint(args...))
+		if strings.Contains(query, "update ") && strings.Contains(query, "pending_auth_sessions") && strings.Contains(query, "local_flow_state") {
+			conversionWrites++
+		}
+	}
+	h, client := newOAuthPendingFlowTestHandlerWithDependencies(t, opts)
+	session, err := client.PendingAuthSession.Create().
+		SetSessionToken("linuxdo-new-captcha").SetIntent(oauthIntentLogin).
+		SetProviderType("linuxdo").SetProviderKey("linuxdo").SetProviderSubject("new-captcha-subject").
+		SetBrowserSessionKey("new-captcha-browser").
+		SetResolvedEmail("new-captcha-subject" + service.LinuxDoConnectSyntheticEmailDomain).
+		SetUpstreamIdentityClaims(map[string]any{"username": "trusted-new-name"}).
+		SetLocalFlowState(map[string]any{oauthCompletionResponseKey: map[string]any{
+			"step": oauthRegistrationCaptchaStep, "registration_captcha_kind": "linuxdo", "registration_verification_mode": "captcha",
+		}}).
+		SetExpiresAt(time.Now().UTC().Add(time.Minute)).Save(ctx)
+	require.NoError(t, err)
+	conversionWrites = 0
+	converted := riskOAuthPendingRequest(session, `{"turnstile_token":"fixture","aff_code":"fixture-affiliate","invitation_code":"fixture-invitation"}`, h.CompleteLinuxDoOAuthRegistration)
+	require.Equal(t, http.StatusOK, converted.Code, converted.Body.String())
+	require.Equal(t, "both", decodeJSONBody(t, converted)["registration_verification_mode"])
+	require.Equal(t, 1, conversionWrites)
+	require.NotContains(t, converted.Body.String(), "access_token")
+	stored, err := client.PendingAuthSession.Get(ctx, session.ID)
+	require.NoError(t, err)
+	require.Equal(t, "fixture-affiliate", pendingSessionStringValue(stored.LocalFlowState, "risk_conversion_aff_code"))
+	require.Empty(t, stored.ResolvedEmail)
+	again := riskOAuthPendingRequest(session, `{"invitation_code":"fixture-invitation"}`, h.CompleteLinuxDoOAuthRegistration)
+	require.Equal(t, http.StatusOK, again.Code, again.Body.String())
+	require.Equal(t, 1, conversionWrites)
+	n, err := client.User.Query().Count(ctx)
+	require.NoError(t, err)
+	require.Zero(t, n)
+}
+
 func TestRiskUpgradeOfOldLinuxDoCaptchaContinuation(t *testing.T) {
 	ctx := context.Background()
 	cache := &oauthPendingFlowEmailCacheStub{verificationCodes: map[string]*service.VerificationCodeData{}}
@@ -309,6 +430,7 @@ func TestConvertedOAuthRegistrationDoesNotKeepRiskCaptchaWhenDisabled(t *testing
 	cache := &oauthPendingFlowEmailCacheStub{verificationCodes: map[string]*service.VerificationCodeData{}}
 	opts := riskOAuthHandlerOptions(cache)
 	opts.settingValues[service.SettingKeyRegistrationOverseasVerifyEnabled] = "false"
+	opts.settingValues[service.SettingKeyRegistrationOverseasEmailVerifyEnabled] = "false"
 	opts.turnstileVerifier = nil // disabled risk must not require this service.
 	h, client := newOAuthPendingFlowTestHandlerWithDependencies(t, opts)
 	session, err := client.PendingAuthSession.Create().

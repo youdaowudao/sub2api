@@ -292,6 +292,31 @@ func newAuthService(repo *userRepoStub, settings map[string]string, emailCache E
 	)
 }
 
+// RED regression uses only the pre-existing registration API and unit fixtures.
+func TestRegistrationRiskOverseasFirstCaptchaWithoutEmail(t *testing.T) {
+	repo := &userRepoStub{nextID: 1}
+	svc := newAuthService(repo, map[string]string{
+		SettingKeyRegistrationEnabled:               "true",
+		SettingKeyEmailVerifyEnabled:                "false",
+		SettingKeyRegistrationOverseasVerifyEnabled: "true",
+		SettingKeyRegistrationRepeatIPVerifyEnabled: "true",
+		SettingKeyCaptchaScenePolicy:                `{"provider":"turnstile","register":false,"login":false,"forgot_password":false}`,
+		SettingKeyTurnstileSecretKey:                "fixture",
+		SettingKeyTurnstileSiteKey:                  "fixture-site",
+	}, nil, nil)
+	verifier := &turnstileVerifierSpy{}
+	svc.turnstileService = NewTurnstileService(svc.settingService, verifier)
+	ctx := WithRegistrationNetwork(context.Background(), RegistrationNetwork{IP: "192.0.2.10", Country: "JP"})
+	token, user, err := svc.RegisterWithVerification(ctx, "first@example.com", "password", "", "", "", "", OAuthRegistrationCaptcha{
+		Proof: CaptchaProof{TurnstileToken: "fixture"},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, token)
+	require.NotNil(t, user)
+	require.Len(t, repo.created, 1)
+	require.Equal(t, 1, verifier.called)
+}
+
 func TestAuthService_Register_Disabled(t *testing.T) {
 	repo := &userRepoStub{}
 	service := newAuthService(repo, map[string]string{

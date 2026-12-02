@@ -1,10 +1,10 @@
 <template>
   <div v-if="required" class="space-y-2">
     <p class="text-sm text-gray-600 dark:text-gray-300">
-      {{ t(riskRequired ? 'auth.errors.REGISTRATION_VERIFICATION_REQUIRED' : 'auth.registrationCaptchaRequired') }}
+      {{ t(mode ? 'auth.errors.' + registrationModeError(mode) : 'auth.registrationCaptchaRequired') }}
     </p>
     <CaptchaChallenge
-      v-if="!accountChanged && providerReady && (globalRequired || !riskRequired || !codeSent || countdown === 0)"
+      v-if="!accountChanged && humanRequired && providerReady && (globalRequired || freshHumanRequired || !riskEmail || !codeSent || countdown === 0)"
       ref="widget"
       :turnstile-enabled="flags.turnstile"
       :turnstile-site-key="settings?.turnstile_site_key || ''"
@@ -19,7 +19,7 @@
       @expire="token = ''"
       @error="token = ''; failed = true"
     />
-    <template v-if="riskRequired && verifiedEmail">
+    <template v-if="riskEmail && verifiedEmail">
       <div class="flex gap-3">
         <input
           :value="verifyCode"
@@ -45,10 +45,10 @@
       </div>
       <p v-if="codeSent" class="text-sm text-green-600 dark:text-green-400">{{ t('auth.codeSentSuccess') }}</p>
     </template>
-    <p v-if="required && !providerReady && !accountChanged && !codeSent" class="text-sm text-amber-600 dark:text-amber-400">
+    <p v-if="humanRequired && !providerReady && !accountChanged && !codeSent" class="text-sm text-amber-600 dark:text-amber-400">
       {{ t('auth.errors.REGISTRATION_VERIFICATION_UNAVAILABLE') }}
     </p>
-    <a v-if="riskRequired || accountChanged" href="/login" class="text-sm text-primary-600 dark:text-primary-400">{{ t('auth.backToLogin') }}</a>
+    <a v-if="mode || accountChanged" href="/login" class="text-sm text-primary-600 dark:text-primary-400">{{ t('auth.backToLogin') }}</a>
     <p v-if="failed || sendError" role="alert" class="text-sm text-red-600">{{ sendError || t('auth.turnstileFailed') }}</p>
   </div>
 </template>
@@ -59,31 +59,37 @@ import { useAppStore } from '@/stores'
 import CaptchaChallenge from '@/components/CaptchaChallenge.vue'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { sendPendingOAuthVerifyCode } from '@/api/auth'
-import { registrationVerificationError } from '@/utils/authError'
+import { registrationVerificationError, registrationModeFromError, registrationModeNeedsCaptcha, registrationModeNeedsEmail, registrationModeError, mergeRegistrationModes, type RegistrationVerificationMode } from '@/utils/authError'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 
 const props = defineProps<{
   force?: boolean
   riskRequired?: boolean
+  verificationMode?: RegistrationVerificationMode
   verifiedEmail?: string
   verifyCode?: string
   disabled?: boolean
 }>()
-const emit = defineEmits<{ 'update:verifyCode': [value: string] }>()
+const emit = defineEmits<{ 'update:verifyCode': [value: string]; 'update:verificationMode': [value: RegistrationVerificationMode] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const settings = computed(() => app.cachedPublicSettings)
 // Dedicated OAuth completion historically requires a fresh ticket only for
 // the explicit registration scene (or an existing forced captcha continuation).
+const mode = computed<RegistrationVerificationMode>(() => props.verificationMode || (props.riskRequired ? 'both' : ''))
+const riskHuman = computed(() => registrationModeNeedsCaptcha(mode.value))
+const riskEmail = computed(() => registrationModeNeedsEmail(mode.value))
 const globalRequired = computed(() => settings.value?.captcha_scene_policy
   ? settings.value.captcha_scene_policy.register
-  : Boolean((props.force && !props.riskRequired) || settings.value?.captcha_scene_policy_invalid))
-const required = computed(() => props.riskRequired || globalRequired.value)
-const flags = computed(() => captchaConfiguredFlags(settings.value, captchaSceneFlags(settings.value, 'register', props.riskRequired === true)))
+  : Boolean((props.force && !mode.value) || settings.value?.captcha_scene_policy_invalid))
+const required = computed(() => Boolean(mode.value) || globalRequired.value)
+const humanRequired = computed(() => riskHuman.value || globalRequired.value)
+const flags = computed(() => captchaConfiguredFlags(settings.value, captchaSceneFlags(settings.value, 'register', riskHuman.value)))
 const providerReady = computed(() => Object.values(flags.value).some(Boolean))
 const widget = ref<InstanceType<typeof CaptchaChallenge> | null>(null)
 const token = ref(''), failed = ref(false)
 const codeSent = ref(false)
+const freshHumanRequired = ref(false)
 const countdown = ref(0)
 const isSendingCode = ref(false)
 const sendError = ref('')
@@ -110,11 +116,11 @@ async function acquireProof(): Promise<Record<string, string> | null> {
   // Risk display is not server state. Allow the existing finish request if
   // risk was disabled in flight, while preserving the original global challenge.
   const code = props.verifyCode?.trim() || ''
-  if (props.riskRequired && code && !/^\d{6}$/.test(code)) {
+  if (riskEmail.value && code && !/^\d{6}$/.test(code)) {
     sendError.value = t('auth.invalidCode')
     return null
   }
-  if (globalRequired.value) return acquireHumanProof()
+  if (globalRequired.value || (riskHuman.value && (!riskEmail.value || freshHumanRequired.value))) return acquireHumanProof()
   return {}
 }
 
@@ -137,6 +143,7 @@ async function sendCode() {
       return
     }
     codeSent.value = true
+    freshHumanRequired.value = false
     emit('update:verifyCode', '')
     countdown.value = Math.max(0, data.countdown || 0)
     if (timer) clearInterval(timer)
@@ -150,6 +157,8 @@ async function sendCode() {
     }
   } catch (error: unknown) {
     const reason = registrationVerificationError(error)
+    const next = registrationModeFromError(error)
+    if (next) emit('update:verificationMode', mergeRegistrationModes(mode.value, next))
     if (extractApiErrorCode(error) === 'OAUTH_REGISTRATION_CHANGED') {
       accountChanged.value = true
       codeSent.value = false
@@ -163,11 +172,10 @@ async function sendCode() {
 }
 
 function reset() { token.value = ''; widget.value?.reset() }
-function requireNewCode() {
-  codeSent.value = false
-  emit('update:verifyCode', '')
+function requireHumanProof() {
+  freshHumanRequired.value = true
   reset()
 }
 onUnmounted(() => { if (timer) clearInterval(timer) })
-defineExpose({ acquireProof, reset, requireNewCode })
+defineExpose({ acquireProof, reset, requireHumanProof })
 </script>

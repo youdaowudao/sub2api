@@ -88,8 +88,9 @@ func TestEmailOAuthCallbackExistingEmailLogsInWhenInvitationEnabled(t *testing.T
 	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
 		invitationEnabled: true,
 		settingValues: map[string]string{
-			"registration_overseas_verify_enabled":  "true",
-			"registration_repeat_ip_verify_enabled": "true",
+			"registration_overseas_verify_enabled":       "true",
+			"registration_overseas_email_verify_enabled": "true",
+			"registration_repeat_ip_verify_enabled":      "true",
 		},
 	})
 	ctx := context.Background()

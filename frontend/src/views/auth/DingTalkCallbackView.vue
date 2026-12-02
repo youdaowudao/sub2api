@@ -87,7 +87,7 @@
                 @keyup.enter="handleSubmitInvitation"
               />
             </div>
-            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" />
+            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" :verification-mode="registrationVerificationMode" @update:verification-mode="registrationVerificationMode = $event" />
             <button
               class="btn btn-primary w-full"
               :disabled="isSubmitting || !invitationCode.trim()"
@@ -152,6 +152,7 @@
               :is-submitting="isSubmitting"
               :error-message="accountActionError"
               :registration-verification-required="registrationVerificationRequired"
+              :verification-mode="registrationVerificationMode"
               :initial-invitation-code="invitationCode"
               @submit="handleCreateAccount"
               @switch-to-bind="switchToBindLoginMode"
@@ -242,7 +243,7 @@ import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError } from '@/utils/authError'
+import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError, registrationModeFromCompletion, registrationModeFromError, type RegistrationVerificationMode } from '@/utils/authError'
 import { AuthLayout } from '@/components/layout'
 import PendingOAuthCreateAccountForm, {
   type PendingOAuthCreateAccountPayload
@@ -274,7 +275,8 @@ const appStore = useAppStore()
 
 const isProcessing = ref(true)
 const errorMessage = ref('')
-const registrationVerificationRequired = ref(false)
+const registrationVerificationMode = ref<RegistrationVerificationMode>('')
+const registrationVerificationRequired = computed(() => registrationVerificationMode.value === 'both')
 const riskConversion = ref(false)
 const previousAdoptionDecision = ref<OAuthAdoptionDecision | null>(null)
 
@@ -403,10 +405,10 @@ function currentAdoptionDecision(): OAuthAdoptionDecision {
   }
 }
 
-function createAccountAdoptionDecision(): OAuthAdoptionDecision {
+function createAccountAdoptionDecision(savedContinuation = false): OAuthAdoptionDecision {
   const current = currentAdoptionDecision()
   const previous = previousAdoptionDecision.value
-  if (!riskConversion.value || !previous) return current
+  if ((!riskConversion.value && !savedContinuation) || !previous) return current
   return {
     ...(current.adoptDisplayName !== previous.adoptDisplayName ? { adoptDisplayName: current.adoptDisplayName } : {}),
     ...(current.adoptAvatar !== previous.adoptAvatar ? { adoptAvatar: current.adoptAvatar } : {})
@@ -493,7 +495,7 @@ function resolvePendingAccountAction(
 }
 
 function applyPendingAccountAction(completion: DingTalkPendingActionResponse) {
-  registrationVerificationRequired.value = completion.registration_verification_required === true
+  registrationVerificationMode.value = registrationModeFromCompletion(completion)
   if (completion.risk_email_conversion) {
     riskConversion.value = true
     if (typeof completion.adopt_display_name === 'boolean' && typeof completion.adopt_avatar === 'boolean') {
@@ -633,7 +635,7 @@ async function finalizePendingAccountResponse(completion: DingTalkPendingActionR
 
   // step=email_completion: 用户无邮箱，需要跳到补邮箱页面
   if (completion.step === 'email_completion' || (completion as Record<string, unknown>)['requires_email_completion'] === true) {
-    await router.replace('/auth/dingtalk/email-completion?redirect=' + encodeURIComponent(redirect) + (completion.registration_verification_required ? '&registration_verification_required=1' : ''))
+    await router.replace('/auth/dingtalk/email-completion?redirect=' + encodeURIComponent(redirect) + (registrationModeFromCompletion(completion) ? '&registration_verification_mode=' + registrationModeFromCompletion(completion) : '') + (completion.registration_verification_required ? '&registration_verification_required=1' : ''))
     return
   }
 
@@ -676,11 +678,15 @@ async function handleSubmitInvitation() {
   if (!invitationCode.value.trim()) return
 
   isSubmitting.value = true
+  let selectedDecision = currentAdoptionDecision()
   try {
     const proof = registrationCaptchaRef.value?.acquireProof ? await registrationCaptchaRef.value.acquireProof() : {}
     if (!proof) return
     const affCode = loadOAuthAffiliateCode()
-    const decision = currentAdoptionDecision()
+    selectedDecision = currentAdoptionDecision()
+    const decision = registrationVerificationMode.value === 'captcha' && previousAdoptionDecision.value
+      ? createAccountAdoptionDecision(true)
+      : selectedDecision
     const { data: completion } = await apiClient.post<DingTalkPendingActionResponse>(
       '/auth/oauth/dingtalk/complete-registration',
       {
@@ -693,6 +699,12 @@ async function handleSubmitInvitation() {
     )
     await finalizePendingAccountResponse(completion)
   } catch (e: unknown) {
+    const mode = registrationModeFromError(e)
+    if (mode === 'captcha') previousAdoptionDecision.value = selectedDecision
+    else if (registrationVerificationMode.value === 'captcha' && !riskConversion.value && previousAdoptionDecision.value &&
+      (selectedDecision.adoptDisplayName !== previousAdoptionDecision.value.adoptDisplayName ||
+       selectedDecision.adoptAvatar !== previousAdoptionDecision.value.adoptAvatar)) previousAdoptionDecision.value = null
+    if (mode) registrationVerificationMode.value = mode
     invitationError.value = getRequestErrorMessage(e, t('auth.dingtalk.completeRegistrationFailed'))
   } finally {
     registrationCaptchaRef.value?.reset?.()
@@ -740,7 +752,8 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
       switchToBindLoginMode(payload.email.trim())
       return
     }
-    if (registrationVerificationError(e) === 'REGISTRATION_VERIFICATION_REQUIRED') registrationVerificationRequired.value = true
+    const mode = registrationModeFromError(e)
+    if (mode) registrationVerificationMode.value = mode
     accountActionError.value = getRequestErrorMessage(e, t('auth.loginFailed'))
   } finally {
     isSubmitting.value = false
@@ -827,6 +840,7 @@ onMounted(async () => {
     }
 
     const completion = await exchangePendingOAuthCompletion()
+    registrationVerificationMode.value = registrationModeFromCompletion(completion)
     const completionRedirect = sanitizeRedirectPath(
       completion.redirect || (route.query.redirect as string | undefined) || '/dashboard'
     )
@@ -848,7 +862,7 @@ onMounted(async () => {
         persistPendingAuthSession(completionRedirect)
         return
       }
-      await router.replace('/auth/dingtalk/email-completion?redirect=' + encodeURIComponent(completionRedirect) + (completion.registration_verification_required ? '&registration_verification_required=1' : ''))
+      await router.replace('/auth/dingtalk/email-completion?redirect=' + encodeURIComponent(completionRedirect) + (registrationModeFromCompletion(completion) ? '&registration_verification_mode=' + registrationModeFromCompletion(completion) : '') + (completion.registration_verification_required ? '&registration_verification_required=1' : ''))
       return
     }
 

@@ -237,10 +237,10 @@
         </div>
 
         <!-- Turnstile Widget -->
-        <p v-if="registrationVerificationRequired" class="text-sm text-gray-600 dark:text-gray-300">
-          {{ t('auth.errors.REGISTRATION_VERIFICATION_REQUIRED') }}
+        <p v-if="registrationVerificationMode" class="text-sm text-gray-600 dark:text-gray-300">
+          {{ t('auth.errors.' + registrationModeError(registrationVerificationMode)) }}
         </p>
-        <p v-if="registrationVerificationRequired && !captchaEnabled" class="text-sm text-amber-600 dark:text-amber-400">
+        <p v-if="registrationModeNeedsCaptcha(registrationVerificationMode) && !captchaEnabled" class="text-sm text-amber-600 dark:text-amber-400">
           {{ t('auth.errors.REGISTRATION_VERIFICATION_UNAVAILABLE') }}
         </p>
         <div v-if="captchaEnabled" data-testid="registration-turnstile">
@@ -397,7 +397,7 @@ import {
   validatePromoCode,
   validateInvitationCode
 } from '@/api/auth'
-import { buildAuthErrorMessage, isRegistrationIPBlocked, registrationVerificationError } from '@/utils/authError'
+import { buildAuthErrorMessage, isRegistrationIPBlocked, registrationVerificationError, registrationModeFromError, registrationModeNeedsCaptcha, registrationModeNeedsEmail, registrationModeError, type RegistrationVerificationMode } from '@/utils/authError'
 import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
 import {
   formatRegistrationEmailSuffixWhitelistForMessage,
@@ -488,7 +488,8 @@ const actionCaptchaEnabled = computed(
     (tencentCaptchaEnabled.value && Boolean(tencentCaptchaAppId.value)) ||
     aliyunCaptchaReady.value
 )
-const registrationVerificationRequired = ref(false)
+const registrationVerificationMode = ref<RegistrationVerificationMode>('')
+const globalCaptchaFlags = ref({ turnstile: false, tencent: false, aliyun: false })
 const forcedCaptchaFlags = ref({ turnstile: false, tencent: false, aliyun: false })
 const captchaEnabled = computed(
   () =>
@@ -585,6 +586,7 @@ onMounted(async () => {
     invitationCodeEnabled.value = settings.invitation_code_enabled
     affiliateEnabled.value = settings.affiliate_enabled
     const sceneFlags = captchaConfiguredFlags(settings, captchaSceneFlags(settings, 'register'))
+    globalCaptchaFlags.value = sceneFlags
     forcedCaptchaFlags.value = captchaConfiguredFlags(settings, captchaSceneFlags(settings, 'register', true))
     oauthFlags.value = captchaSceneFlags(settings, 'login')
     turnstileEnabled.value = sceneFlags.turnstile
@@ -1072,14 +1074,15 @@ async function handleRegister(): Promise<void> {
     }
 
     // If email verification is enabled, redirect to verification page
-    if (emailVerifyEnabled.value || (registrationVerificationRequired.value && captchaEnabled.value)) {
+    if (emailVerifyEnabled.value || registrationModeNeedsEmail(registrationVerificationMode.value)) {
       // Store registration data in sessionStorage
       sessionStorage.setItem(
         'register_data',
         JSON.stringify({
           email: formData.email,
           password: formData.password,
-          ...(registrationVerificationRequired.value ? { registration_verification_required: true } : {}),
+          ...(registrationVerificationMode.value ? { registration_verification_mode: registrationVerificationMode.value } : {}),
+          ...(registrationVerificationMode.value === 'both' ? { registration_verification_required: true } : {}),
           turnstile_token:
             turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
           tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
@@ -1116,11 +1119,13 @@ async function handleRegister(): Promise<void> {
     // Redirect to dashboard
     await router.push('/dashboard')
   } catch (error: unknown) {
-    if (registrationVerificationError(error) === 'REGISTRATION_VERIFICATION_REQUIRED') {
-      registrationVerificationRequired.value = true
-      turnstileEnabled.value = forcedCaptchaFlags.value.turnstile
-      tencentCaptchaEnabled.value = forcedCaptchaFlags.value.tencent
-      aliyunCaptchaEnabled.value = forcedCaptchaFlags.value.aliyun
+    const mode = registrationModeFromError(error)
+    if (mode) {
+      registrationVerificationMode.value = mode
+      const flags = registrationModeNeedsCaptcha(mode) ? forcedCaptchaFlags.value : globalCaptchaFlags.value
+      turnstileEnabled.value = flags.turnstile
+      tencentCaptchaEnabled.value = flags.tencent
+      aliyunCaptchaEnabled.value = flags.aliyun
     }
     // Handle registration error
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.registrationFailed'))
@@ -1128,7 +1133,7 @@ async function handleRegister(): Promise<void> {
     // Also show error toast
     appStore.showError(errorMessage.value)
   } finally {
-    if (captchaEnabled.value || registrationVerificationRequired.value) {
+    if (captchaEnabled.value || registrationModeNeedsCaptcha(registrationVerificationMode.value)) {
       resetCaptchaProof()
     }
     isLoading.value = false

@@ -181,6 +181,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	// 注册设置
 	updates[SettingKeyRegistrationEnabled] = strconv.FormatBool(settings.RegistrationEnabled)
 	updates[SettingKeyRegistrationOverseasVerifyEnabled] = strconv.FormatBool(settings.RegistrationOverseasVerifyEnabled)
+	updates[SettingKeyRegistrationOverseasEmailVerifyEnabled] = strconv.FormatBool(settings.RegistrationOverseasEmailVerifyEnabled)
 	updates[SettingKeyRegistrationRepeatIPVerifyEnabled] = strconv.FormatBool(settings.RegistrationRepeatIPVerifyEnabled)
 	updates[SettingKeyEmailVerifyEnabled] = strconv.FormatBool(settings.EmailVerifyEnabled)
 	registrationEmailSuffixWhitelistJSON, err := json.Marshal(settings.RegistrationEmailSuffixWhitelist)

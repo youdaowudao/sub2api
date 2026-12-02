@@ -58,6 +58,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/guide/__tests__/steps.spec.ts \
 	src/features/guide/__tests__/tourSession.spec.ts \
 	src/views/auth/__tests__/RegisterView.spec.ts \
+	src/components/auth/__tests__/PendingOAuthCreateAccountForm.spec.ts \
 	src/views/auth/__tests__/EmailVerifyView.spec.ts \
 	src/views/user/__tests__/CustomPageView.spec.ts \
 	src/features/canvas/__tests__/connection.spec.ts \

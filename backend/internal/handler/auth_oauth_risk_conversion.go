@@ -40,7 +40,7 @@ func isSyntheticOAuthRegistrationEmail(email string) bool {
 // account-creation service requires risk verification and has not created a
 // user. It changes the trusted pending session into the original real-email
 // completion mode without another session lookup or issuing credentials.
-func convertPendingRiskEmailRegistration(ctx context.Context, client *dbent.Client, session *dbent.PendingAuthSession, provider, invitation, affiliate, username string, decisions ...*dbent.IdentityAdoptionDecision) (*dbent.PendingAuthSession, error) {
+func convertPendingRiskEmailRegistration(ctx context.Context, client *dbent.Client, session *dbent.PendingAuthSession, provider, invitation, affiliate, username, mode string, decisions ...*dbent.IdentityAdoptionDecision) (*dbent.PendingAuthSession, error) {
 	if client == nil || session == nil || session.Intent != oauthIntentLogin || session.TargetUserID != nil ||
 		session.ProviderType != provider || strings.TrimSpace(session.ProviderKey) == "" ||
 		strings.TrimSpace(session.ProviderSubject) == "" || strings.TrimSpace(session.BrowserSessionKey) == "" {
@@ -73,20 +73,20 @@ func convertPendingRiskEmailRegistration(ctx context.Context, client *dbent.Clie
 		email = ""
 	}
 	completion := mergePendingCompletionResponse(session, map[string]any{
-		"step":                               "create_account_required",
-		"error":                              nil,
-		"registration_captcha_kind":          nil,
-		"registration_verification_required": true,
-		"risk_email_conversion":              true,
-		"adoption_required":                  true,
-		"create_account_allowed":             true,
-		"force_email_on_signup":              true,
-		"email_binding_required":             true,
-		"existing_account_bindable":          false,
-		"choice_reason":                      "force_email_on_signup",
-		"email":                              nil,
-		"resolved_email":                     nil,
+		"step":                      "create_account_required",
+		"error":                     nil,
+		"registration_captcha_kind": nil,
+		"risk_email_conversion":     true,
+		"adoption_required":         true,
+		"create_account_allowed":    true,
+		"force_email_on_signup":     true,
+		"email_binding_required":    true,
+		"existing_account_bindable": false,
+		"choice_reason":             "force_email_on_signup",
+		"email":                     nil,
+		"resolved_email":            nil,
 	})
+	setRegistrationVerificationMode(completion, mode)
 	if email != "" {
 		completion["email"] = email
 		completion["resolved_email"] = email
@@ -149,8 +149,8 @@ func convertPendingRiskEmailRegistration(ctx context.Context, client *dbent.Clie
 	return &next, nil
 }
 
-func (h *AuthHandler) respondRiskEmailConversion(c *gin.Context, session *dbent.PendingAuthSession, provider, invitation, affiliate, username string, decisions ...*dbent.IdentityAdoptionDecision) {
-	next, err := convertPendingRiskEmailRegistration(c.Request.Context(), h.entClient(), session, provider, invitation, affiliate, username, decisions...)
+func (h *AuthHandler) respondRiskEmailConversion(c *gin.Context, session *dbent.PendingAuthSession, provider, invitation, affiliate, username, mode string, decisions ...*dbent.IdentityAdoptionDecision) {
+	next, err := convertPendingRiskEmailRegistration(c.Request.Context(), h.entClient(), session, provider, invitation, affiliate, username, mode, decisions...)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

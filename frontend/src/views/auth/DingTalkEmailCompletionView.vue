@@ -16,6 +16,7 @@
         :is-submitting="isSubmitting"
         :error-message="accountActionError"
         :registration-verification-required="registrationVerificationRequired"
+        :verification-mode="registrationVerificationMode"
         @submit="handleCreateAccount"
         @switch-to-bind="handleSwitchToBind"
       />
@@ -24,10 +25,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { isRegistrationIPBlocked, registrationVerificationError } from '@/utils/authError'
+import { isRegistrationIPBlocked, registrationVerificationError, registrationModeFromCompletion, registrationModeFromError, type RegistrationVerificationMode } from '@/utils/authError'
 import { AuthLayout } from '@/components/layout'
 import PendingOAuthCreateAccountForm, {
   type PendingOAuthCreateAccountPayload
@@ -49,7 +50,8 @@ const appStore = useAppStore()
 
 const isSubmitting = ref(false)
 const accountActionError = ref('')
-const registrationVerificationRequired = ref(route.query.registration_verification_required === '1')
+const registrationVerificationMode = ref<RegistrationVerificationMode>(registrationModeFromCompletion({ registration_verification_mode: route.query.registration_verification_mode, registration_verification_required: route.query.registration_verification_required === '1' }))
+const registrationVerificationRequired = computed(() => registrationVerificationMode.value === 'both')
 
 const initialEmail = (route.query.email as string | undefined) || ''
 
@@ -125,7 +127,8 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
       navigateToBindLogin(payload.email)
       return
     }
-    if (registrationVerificationError(e) === 'REGISTRATION_VERIFICATION_REQUIRED') registrationVerificationRequired.value = true
+    const mode = registrationModeFromError(e)
+    if (mode) registrationVerificationMode.value = mode
     accountActionError.value = getRequestErrorMessage(e, t('auth.loginFailed'))
   } finally {
     isSubmitting.value = false
