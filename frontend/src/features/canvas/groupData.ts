@@ -2,7 +2,7 @@ import type { SessionRequestOptions } from '@/api/client'
 import { keysAPI } from '@/api/keys'
 import { userGroupsAPI } from '@/api/groups'
 import type { ApiKey, Group, PublicSettings } from '@/types'
-import { isLabel, isModelId, isScopeId, type CanvasGroup, type CanvasKeyChoice } from './groupMessages'
+import { isLabel, isModelId, isScopeId, type CanvasKeyChoice } from './groupMessages'
 
 export type CanvasKey = CanvasKeyChoice & {
   apiKey: string
@@ -16,7 +16,9 @@ export type CanvasKey = CanvasKeyChoice & {
   lastUsedAt: string | null
 }
 
-export type CanvasGroupData = Pick<CanvasGroup, 'groupId' | 'groupName'> & {
+export type CanvasGroupData = {
+  groupId: string
+  groupName: string
   active: boolean
   bindable: boolean
   platform: Group['platform']
@@ -28,7 +30,7 @@ export type CanvasConfig = { imageGroupId?: string; gptGroupIds: readonly string
 export interface CanvasDataSource {
   groups(accountId: string, signal: AbortSignal): Promise<CanvasSnapshot>
   keys(accountId: string, signal: AbortSignal, scope: true | string, relevantIds?: readonly string[]): Promise<CanvasKey[]>
-  key(accountId: string, groupId: string, keyId: string, signal: AbortSignal): Promise<CanvasKey | null>
+  key(accountId: string, keyId: string, signal: AbortSignal): Promise<CanvasKey | null>
   create(accountId: string, groupId: string, signal: AbortSignal, operationId: string,
     beforeDispatch: () => boolean, purpose: 'image' | 'text'): Promise<{ key: CanvasKey | null; replayed: boolean }>
 }
@@ -134,12 +136,14 @@ export function createCanvasDataSource(readLogin: () => Login | null, bridge = f
       return { groups, complete: true }
     },
     keys: readKeys,
-    async key(accountId, groupId, keyId, signal) {
+    async key(accountId, keyId, signal) {
       const opts = options(accountId, signal)
-      const detail = await keysAPI.getById(Number(keyId), opts)
+      const id = Number(keyId)
+      if (canvasGroupId(id) !== keyId) return null
+      const detail = await keysAPI.getById(id, opts)
       signal.throwIfAborted()
       if (!opts.sessionGuard?.(null) || String(detail.id) !== keyId) return null
-      return projectKey(detail, accountId, groupId)
+      return projectKey(detail, accountId)
     },
     async create(accountId, groupId, signal, operationId, beforeDispatch, purpose) {
       const opts = options(accountId, signal, beforeDispatch)

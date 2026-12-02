@@ -284,13 +284,28 @@ describe('production data adapter and ordered GPT selection', () => {
     expect(create).not.toHaveBeenCalled()
   })
 
-  it('directory loads no key; selected detail requires matching owner and group', async () => {
+  it('reads all pages of the caller-owned Key directory with actual group IDs and rechecks selected detail', async () => {
     const signal = new AbortController().signal
     expect((await data.groups('7',signal)).groups.map(g=>g.groupId)).toEqual(['47','48','49','50'])
     expect(list).not.toHaveBeenCalled()
+    keys = [
+      ...Array.from({length:100}, (_,i) => key(i+1,50)),
+      key(101,49), key(102,null), key(103,99),
+    ]
+    const directory = await data.keys('7', signal, true, ['47','48','49','50'])
+    expect(directory).toHaveLength(101)
+    expect(directory.at(-1)).toMatchObject({keyId:'101', groupId:'49'})
+    expect(list.mock.calls.map(([page])=>page)).toEqual([1,2])
+    detail.mockResolvedValueOnce(key(2,49,{user_id:8}))
+    await expect(data.key('7','2',signal)).rejects.toThrow('Invalid key scope')
+    detail.mockResolvedValueOnce(key(3,49))
+    expect(await data.key('7','2',signal)).toBeNull()
+    detail.mockResolvedValueOnce(key(2,null))
+    expect(await data.key('7','2',signal)).toBeNull()
+    detail.mockResolvedValueOnce(key(2,49,{group:group(48)}))
+    await expect(data.key('7','2',signal)).rejects.toThrow('Invalid key record')
     detail.mockResolvedValueOnce(key(2,49))
-    await expect(data.key('7','48','2',signal)).rejects.toThrow('Invalid key scope')
-    detail.mockResolvedValueOnce(key(2,48))
-    expect(await data.key('7','48','2',signal)).toMatchObject({keyId:'2'})
+    expect(await data.key('7','2',signal)).toMatchObject({keyId:'2', groupId:'49', accountId:'7'})
+    expect(create).not.toHaveBeenCalled()
   })
 })
