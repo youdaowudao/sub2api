@@ -968,7 +968,7 @@ try {
   await click('#settings-tab-backup')
   await until(()=>evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(storageCard)});return root?.getClientRects().length&&root.querySelector('input[data-testid="image-storage-public-url"]')?.value==="https://images.example.invalid"})()`),'media storage settings did not load')
   assert(await rowText(storageCard,'图片与视频对象存储'),'Chinese media storage title missing')
-  for(const label of ['保存视频成片 7 天','私有、非版本化且无保留锁','生命周期过期兜底','测试连接不能证明','重载全部实例'])assert(await rowText(storageCard,label),'media storage operating condition missing '+label)
+  for(const label of ['视频成片转存（可选）','不转存 · 用户经主站下载','转存至 S3 · 保留 7 天','单独填写 S3 连接参数不会启用转存','私有、非版本化且无保留锁','生命周期过期兜底','测试连接不能证明','重载全部实例'])assert(await rowText(storageCard,label),'media storage operating condition missing '+label)
   assert(await evaluate(`!!document.querySelector(${JSON.stringify(storageTest('video-storage-public-warning'))})`),'public image URL warning missing')
   async function requireStorageLayout(width){
     await send('Emulation.setDeviceMetricsOverride',{width,height:880,deviceScaleFactor:1,mobile:false})
@@ -978,12 +978,17 @@ try {
   }
   async function saveVideoSwitch(expected){
     const beforeReads=storageReads,beforeSaves=storageSaves
-    await pointerClick(storageTest('video-storage-enabled'))
-    assert(await evaluate(`document.querySelector(${JSON.stringify(storageTest('image-storage-enabled'))}).checked===false`),'video switch changed image setting')
+    const selected=storageTest(expected?'video-storage-archive-s3':'video-storage-no-archive')
+    const beforeSaved=await evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-saved-state'))}).textContent`)
+    await pointerClick(selected)
+    assert(await evaluate(`document.querySelector(${JSON.stringify(storageTest('image-storage-enabled'))}).checked===false`),'video choice changed image setting')
+    assert(storageSaves===beforeSaves&&storageReads===beforeReads,'video choice persisted without save')
+    assert(await evaluate(`document.querySelector(${JSON.stringify(selected)}).getAttribute("aria-pressed")==="true"&&document.querySelector(${JSON.stringify(storageTest('video-storage-saved-state'))}).textContent===${JSON.stringify(beforeSaved)}&&!!document.querySelector(${JSON.stringify(storageTest('video-storage-unsaved'))})`),'video choice failed to distinguish draft from saved state')
     await pointerClick(storageTest('media-storage-save'))
     await until(()=>storageSaves===beforeSaves+1&&storageReads===beforeReads+1,'storage save and reload did not use original API')
-    await until(()=>evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-enabled'))}).checked===${expected}&&!document.querySelector(${JSON.stringify(storageTest('media-storage-save'))}).disabled`),'storage switch persistence not displayed')
-    assert(storageConfig.video_storage_enabled===expected,'storage switch was not persisted')
+    await until(()=>evaluate(`document.querySelector(${JSON.stringify(selected)}).getAttribute("aria-pressed")==="true"&&!document.querySelector(${JSON.stringify(storageTest('video-storage-unsaved'))})&&!document.querySelector(${JSON.stringify(storageTest('media-storage-save'))}).disabled`),'storage choice persistence not displayed')
+    assert(storageConfig.video_storage_enabled===expected,'storage choice was not persisted')
+    assert(await rowText(storageTest('video-storage-saved-state'),expected?'已保存设置：转存至 S3（保留 7 天）':'已保存设置：不转存'),'saved archive status incorrect')
   }
   const referenceCard='[data-testid="reference-media-card"]'
   const referenceTest=name=>referenceCard+' [data-testid="reference-media-'+name+'"]'
@@ -1006,7 +1011,7 @@ try {
   await send('Page.reload')
   await until(()=>evaluate('!!document.querySelector("#settings-tab-backup")'),'settings route did not reopen')
   await click('#settings-tab-backup')
-  await until(()=>evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-enabled'))})?.checked===true`),'saved storage switch was not restored')
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-archive-s3'))})?.getAttribute("aria-pressed")==="true"`),'saved storage choice was not restored')
   await requireStorageLayout(320)
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest("enabled"))})?.checked===true`),"reference media saved state was not restored")
   await requireReferenceLayout(320)
