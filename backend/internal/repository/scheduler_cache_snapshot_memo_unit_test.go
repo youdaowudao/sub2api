@@ -577,9 +577,13 @@ func TestSchedulerCacheSnapshotMemoWriteAccountIDsAdvancesRevision(t *testing.T)
 		require.Len(t, first, schedulerAccountMetaRevisionBytes*2)
 		require.Len(t, memoRevision(t, cache, geminiRevisionKey), schedulerAccountMetaRevisionBytes*2)
 
+		recorder.reset()
 		_, err = cache.writeAccountIDs(ctx, accounts[:1])
 		require.NoError(t, err)
-		require.NotEqual(t, first, memoRevision(t, cache, memoAnthropicRevisionKey))
+		require.Equal(t, []string{"mget " + schedulerAccountKey("131")}, recorder.recorded(),
+			"an unchanged payload is only read back")
+		require.Equal(t, first, memoRevision(t, cache, memoAnthropicRevisionKey),
+			"an unchanged payload must not rewrite the account or advance its revision")
 	})
 
 	t.Run("account count is a multiple of the chunk size", func(t *testing.T) {
@@ -601,7 +605,8 @@ func TestSchedulerCacheSnapshotMemoWriteAccountIDsAdvancesRevision(t *testing.T)
 			"set " + schedulerAccountMetaKey("144"),
 			"set " + memoAnthropicRevisionKey,
 		}, batches[1])
-		require.Len(t, recorder.recorded(), 9, "every command travels inside the two pipelines")
+		require.Len(t, recorder.recorded(), 11, "one payload read per chunk plus every write inside the two pipelines")
+		require.Equal(t, 2, recorder.countPrefix("mget "), "each chunk reads its old payloads once")
 	})
 
 	t.Run("failure in a later chunk advances the global revision", func(t *testing.T) {
