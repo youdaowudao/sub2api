@@ -5,14 +5,32 @@ export const textRoute = (modelId: string) => ({ purpose: 'text', protocol: 'res
 export type CanvasRoute = typeof imageRoute | ReturnType<typeof textRoute>
 export type CanvasPurpose = CanvasRoute['purpose']
 export type CanvasScope = { accountId: string; sessionId: string }
-export type CanvasGroup = {
+export type CanvasDirectoryKey = {
+  keyId: string
+  name: string
   groupId: string
   groupName: string
-  state: 'qualified' | 'incompatible' | 'unknown'
-  routes: CanvasRoute[]
+  maskedKey: string
 }
 export type CanvasKeyChoice = { keyId: string; name: string; createdAt: string }
 export type CanvasGroupError = 'LOGIN_REQUIRED' | 'GROUP_UNAVAILABLE' | 'NO_VALID_KEYS' | 'HOST_UNAVAILABLE'
+
+const automaticErrorReasons = [
+  'inspectionTimeout', 'STORAGE_FAILED', 'savedConnectionMissing', 'textConnectionUnavailable',
+  'groupUnavailable', 'noUsableKeys', 'connectionFailed', 'resultTimeout', 'creationUncertain',
+  'createInKeys', 'groupForbidden', 'creationLimited', 'rateLimited', 'textGroupForbidden',
+  'textCreationLimited', 'textCreateInKeys',
+] as const
+
+export function automaticResult(stage: 'existing' | 'done' | 'error', reason?: string, retryAfterSeconds?: number) {
+  if (stage !== 'error') return { stage }
+  const safeReason = automaticErrorReasons.find(code => code === reason) ?? 'connectionFailed'
+  return {
+    stage, reason: safeReason,
+    ...(typeof retryAfterSeconds === 'number' && Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0
+      ? { retryAfterSeconds } : {}),
+  }
+}
 
 export const isRequestId = (value: unknown): value is string => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
@@ -20,22 +38,12 @@ export const isScopeId = (value: unknown): value is string => typeof value === '
 export const isLabel = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim())
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
-export const isPurpose = (value: unknown): value is CanvasPurpose => value === 'image' || value === 'text'
 const states = ['restored', 'never_connected', 'disabled', 'unavailable'] as const
 export type InspectionState = typeof states[number]
 const isState = (value: unknown): value is InspectionState => states.some(state => state === value)
 
 export function hasFields(data: Record<string, unknown>, fields: string[]) {
   return Object.keys(data).length === fields.length && fields.every(field => Object.prototype.hasOwnProperty.call(data, field))
-}
-
-export function isCanvasRoute(value: unknown): value is CanvasRoute {
-  if (!isRecord(value)) return false
-  if (value.purpose === 'image') {
-    return hasFields(value, ['purpose', 'protocol']) && value.protocol === imageRoute.protocol
-  }
-  return hasFields(value, ['purpose', 'protocol', 'modelId']) && value.purpose === 'text' &&
-    value.protocol === 'responses' && isModelId(value.modelId)
 }
 
 export function isModelId(value: unknown): value is string {
@@ -63,8 +71,7 @@ function isResult(data: Record<string, unknown>, fields: string[], identity = fa
 type ScopedMessage =
   | { kind: 'directory' }
   | { kind: 'cancel' }
-  | { kind: 'group-keys'; groupId: string; purpose: CanvasPurpose }
-  | { kind: 'confirm-group'; groupId: string; route: CanvasRoute; keyId?: string }
+  | { kind: 'confirm-group'; keyId: string }
   | { kind: 'invalid-confirm' }
   | { kind: 'inspected'; image: InspectionState; text: InspectionState; code?: string }
   | ({ kind: 'group-result' } & Result)
@@ -76,7 +83,7 @@ export type CanvasIncoming = { requestId: string } & (
 )
 
 export function parseCanvasMessage(data: Record<string, unknown>, readyId: string): CanvasIncoming | undefined {
-  const { requestId, accountId, sessionId, groupId, purpose, route, keyId, create, image, text, code } = data
+  const { requestId, accountId, sessionId, keyId, image, text, code } = data
   if (data.version !== 3 || data.readyId !== readyId || !isRequestId(requestId)) return
   if (data.type === canvasPrefix + 'capabilities-result' && data.ok === true && hasFields(data, [...envelope, 'ok'])) {
     return { kind: 'capabilities-result', requestId }
@@ -96,19 +103,9 @@ export function parseCanvasMessage(data: Record<string, unknown>, readyId: strin
     case canvasPrefix + 'cancel':
       if (hasFields(data, scope)) return { kind: 'cancel', ...base }
       break
-    case canvasPrefix + 'group-keys':
-      if (hasFields(data, [...scope, 'groupId', 'purpose']) && isScopeId(groupId) && isPurpose(purpose)) {
-        return { kind: 'group-keys', ...base, groupId, purpose }
-      }
-      break
     case canvasPrefix + 'confirm-group':
-      if (isScopeId(groupId) && hasFields(data, [...scope, 'groupId', 'route', 'keyId']) && isScopeId(keyId)) {
-        return isCanvasRoute(route) ? { kind: 'confirm-group', ...base, groupId, route, keyId } : { kind: 'invalid-confirm', ...base }
-      }
-      if (isScopeId(groupId) && hasFields(data, [...scope, 'groupId', 'route', 'create']) && create === true) {
-        return isCanvasRoute(route) ? { kind: 'confirm-group', ...base, groupId, route } : { kind: 'invalid-confirm', ...base }
-      }
-      break
+      return hasFields(data, [...scope, 'keyId']) && isScopeId(keyId) && Number.isSafeInteger(Number(keyId))
+        ? { kind: 'confirm-group', ...base, keyId } : { kind: 'invalid-confirm', ...base }
     case canvasPrefix + 'inspected':
       if (isState(image) && isState(text) &&
           (hasFields(data, [...scope, 'image', 'text']) ||

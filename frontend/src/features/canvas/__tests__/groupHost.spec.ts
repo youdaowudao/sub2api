@@ -5,6 +5,7 @@ import type { CanvasDataSource, CanvasGroupData, CanvasKey } from '../groupData'
 import { startCanvasGroupHost } from '../groupHost'
 import { startDirectCanvasBridge } from '../hostEntry'
 import { CANVAS_ORIGIN } from '../menu'
+import { automaticResult } from '../groupMessages'
 
 const prefix = 'usegoodai:canvas:'
 const image = { purpose: 'image', protocol: 'model-list' }
@@ -20,15 +21,15 @@ function mockFixtures() {
     { groupId: '47', groupName: '图像原名', active: true, bindable: true, platform: 'openai', keys: [syntheticKey] },
     { groupId: '48', groupName: '文本原名', active: true, bindable: true, platform: 'openai', keys: [syntheticTextKey] },
     { groupId: '49', groupName: '无资格', active: true, bindable: true, platform: 'openai', keys: [] },
-    { groupId: '50', groupName: '失效', active: true, bindable: true, platform: 'openai', keys: [{ ...syntheticTextKey, groupId: '50', active: false }] },
+    { groupId: '50', groupName: '失效', active: true, bindable: true, platform: 'openai', keys: [{ ...syntheticTextKey, keyId: '904', groupId: '50', active: false }] },
     { groupId: '51', groupName: '空组', active: true, bindable: true, platform: 'openai', keys: [] },
   ]
   const fixtures = {
     groups: vi.fn<CanvasDataSource['groups']>().mockResolvedValue({ groups: entries, complete: true }),
     keys: vi.fn<CanvasDataSource['keys']>().mockImplementation(async (_account, _signal, scope) =>
       entries.filter(group => scope === true || group.groupId === scope).flatMap(group => group.keys)),
-    key: vi.fn<CanvasDataSource['key']>().mockImplementation(async (_account, groupId, id) =>
-      entries.find(group => group.groupId === groupId)?.keys.find(key => key.keyId === id) ?? null),
+    key: vi.fn<CanvasDataSource['key']>().mockImplementation(async (_account, id) =>
+      entries.flatMap(group => group.keys).find(key => key.keyId === id) ?? null),
     create: vi.fn<CanvasDataSource['create']>().mockResolvedValue({ key: null, replayed: false }),
   }
   return { entries, fixtures }
@@ -236,6 +237,10 @@ describe('UseGoodAI v3 host', () => {
     for (const delivery of delivered) peer.send('group-result', { ...scopeOf(delivery), requestId: delivery.requestId, ok: true })
     await flush()
     expect(peer.notify).toHaveBeenLastCalledWith({ stage: 'done' })
+    expect(peer.last('automatic-result')).toEqual({
+      type: prefix + 'automatic-result', version: 3, readyId: peer.readyId(), requestId: inspection.requestId,
+      ...scopeOf(inspection), stage: 'done',
+    })
     expect(peer.fixtures.groups).toHaveBeenCalledOnce()
     expect(peer.fixtures.keys).toHaveBeenCalledOnce()
     expect(peer.fixtures.create).not.toHaveBeenCalled()
@@ -254,6 +259,7 @@ describe('UseGoodAI v3 host', () => {
     await flush()
     expect(peer.fixtures.groups).not.toHaveBeenCalled()
     expect(peer.notify).toHaveBeenLastCalledWith({ stage: 'existing' })
+    expect(peer.last('automatic-result')).toMatchObject({ requestId: inspection.requestId, stage: 'existing' })
 
     peer.login(7)
     peer.ack('identity')
@@ -265,9 +271,10 @@ describe('UseGoodAI v3 host', () => {
     peer.send('group-result', { ...scopeOf(delivered), requestId: delivered.requestId, ok: true, apiKey: syntheticTextKey.apiKey })
     await vi.advanceTimersByTimeAsync(30_000)
     expect(peer.notify).toHaveBeenLastCalledWith({ stage: 'error', reason: 'resultTimeout' })
+    expect(peer.last('automatic-result')).toMatchObject({ requestId: inspection.requestId, stage: 'error', reason: 'resultTimeout' })
   })
 
-  it('re-pairs a reloaded opener document and inspects only for existing connections', async () => {
+  it.each(['restored', 'never_connected'])('re-pairs a reloaded opener and connects missing GPT without restoring image (%s)', async imageState => {
     const peer = embed(true, true, '47', true)
     peer.ready()
     peer.ack('capabilities')
@@ -282,12 +289,65 @@ describe('UseGoodAI v3 host', () => {
     const current = peer.last('inspect')
     expect(current.readyId).not.toBe(original.readyId)
     expect(current.sessionId).not.toBe(original.sessionId)
-    peer.send('inspected', { ...scopeOf(current), requestId: current.requestId, image: 'restored', text: 'never_connected' })
+    peer.send('inspected', { readyId: original.readyId, ...scopeOf(original), requestId: original.requestId, image: 'restored', text: 'never_connected' })
+    expect(peer.packets('automatic-result')).toEqual([])
+    peer.send('inspected', { ...scopeOf(current), requestId: current.requestId, image: imageState, text: 'never_connected' })
     await flush()
-    expect(peer.notify).toHaveBeenLastCalledWith({ stage: 'existing' })
-    expect(peer.packets('connect-group')).toEqual([])
-    expect(peer.fixtures.groups).not.toHaveBeenCalled()
+    const delivery = peer.last('connect-group')
+    expect(peer.packets('connect-group')).toHaveLength(1)
+    expect(delivery).toMatchObject({ inspectionId: current.requestId, groupId: '48', route: text })
+    peer.send('group-result', { ...scopeOf(delivery), requestId: delivery.requestId, ok: true })
+    await flush()
+    expect(peer.packets('automatic-result')).toHaveLength(1)
+    expect(peer.last('automatic-result')).toMatchObject({ requestId: current.requestId, stage: 'done' })
+    expect(peer.notify).toHaveBeenLastCalledWith({ stage: 'done' })
+    expect(peer.fixtures.groups).toHaveBeenCalledOnce()
     expect(peer.fixtures.create).not.toHaveBeenCalled()
+  })
+
+  it('treats explicit disconnect as a normal skip and reports unavailable configured text instead of a false success', async () => {
+    const peer = embed(true, true, '47')
+    peer.ready()
+    peer.ack('capabilities')
+    peer.ack('identity')
+    await flush()
+    let inspection = peer.last('inspect')
+    peer.send('inspected', { ...scopeOf(inspection), requestId: inspection.requestId, image: 'disabled', text: 'disabled' })
+    await flush()
+    expect(peer.last('automatic-result')).toMatchObject({ requestId: inspection.requestId, stage: 'existing' })
+    expect(peer.last('automatic-result')).not.toHaveProperty('reason')
+    expect(peer.fixtures.groups).not.toHaveBeenCalled()
+
+    peer.login(7)
+    peer.ack('identity')
+    await flush()
+    inspection = peer.last('inspect')
+    peer.send('inspected', { ...scopeOf(inspection), requestId: inspection.requestId, image: 'restored', text: 'unavailable' })
+    await flush()
+    expect(peer.last('automatic-result')).toMatchObject({
+      requestId: inspection.requestId, stage: 'error', reason: 'textConnectionUnavailable',
+    })
+    expect(peer.fixtures.groups).not.toHaveBeenCalled()
+    expect(peer.packets('connect-group')).toEqual([])
+  })
+
+  it('terminates a no-delivery automatic failure using only a safe reason and existing retry interval', async () => {
+    const peer = embed(true, true, '47')
+    peer.ready()
+    peer.ack('capabilities')
+    peer.ack('identity')
+    await flush()
+    const inspection = peer.last('inspect')
+    peer.fixtures.groups.mockResolvedValueOnce({ groups: [], complete: true })
+    peer.send('inspected', { ...scopeOf(inspection), requestId: inspection.requestId, image: 'restored', text: 'never_connected' })
+    await flush()
+    expect(peer.packets('connect-group')).toEqual([])
+    expect(peer.last('automatic-result')).toEqual({
+      type: prefix + 'automatic-result', version: 3, readyId: peer.readyId(), requestId: inspection.requestId,
+      ...scopeOf(inspection), stage: 'error', reason: 'textConnectionUnavailable',
+    })
+    expect(automaticResult('error', 'synthetic raw response', 6)).toEqual({ stage: 'error', reason: 'connectionFailed', retryAfterSeconds: 6 })
+    expect(automaticResult('existing', 'synthetic raw response', 6)).toEqual({ stage: 'existing' })
   })
 
   it('ignores newer Keys in groups that the administrator did not select', async () => {
@@ -322,9 +382,7 @@ describe('UseGoodAI v3 host', () => {
     const route = { purpose: 'text', protocol: 'responses', modelId: alternate }
     expect(peer.last('connect-group')).toMatchObject({ groupId: '51', apiKey: created.apiKey, route })
     expect(peer.fixtures.create).toHaveBeenCalledWith('7', '51', expect.any(AbortSignal), expect.any(String), expect.any(Function), 'text')
-    request('directory', peer)
-    await flush()
-    expect(peer.last('directory-result').groups.find((group: CanvasGroupData) => group.groupId === '51').routes).toEqual([route])
+    expect(peer.last('connect-group').route).toEqual(route)
   })
 
   it.each([[['48'], ''], [[], text.modelId]] as [string[], string][])('only connects image if GPT groups or model is empty (%j, %s)', async (ids, model) => {
@@ -342,11 +400,30 @@ describe('UseGoodAI v3 host', () => {
     expect(peer.fixtures.create).not.toHaveBeenCalled()
     request('directory', peer)
     await flush()
-    expect(peer.last('directory-result').groups.flatMap((group: { routes: unknown[] }) => group.routes)).toEqual([image])
+    expect(peer.last('directory-result').keys.map((key: { keyId: string }) => key.keyId)).toEqual(['901', '902'])
   })
 
-  it('replies to manual directory, key selection, create and confirmation with strictly projected fields', async () => {
-    const peer = embed(false)
+  it('lists only existing usable Keys regardless of GPT settings and delivers only the confirmed Key', async () => {
+    const peer = embed(false, true, undefined, false, [], '')
+    const shortKey = { ...syntheticKey, keyId: '905', name: 'Short fixture', apiKey: 'abcd' }
+    const manualKey = { ...syntheticTextKey, keyId: '903', groupId: '49', name: 'Manual choice', apiKey: 'fixture-manual-903' }
+    peer.entries[0].keys = [syntheticKey, shortKey]
+    peer.entries[2].keys = [
+      manualKey,
+      { ...manualKey, keyId: '906', expiresAt: '2000-01-01T00:00:00Z' },
+      { ...manualKey, keyId: '907', quota: 1, quotaUsed: 1 },
+      { ...manualKey, keyId: '908', accountId: '8' },
+      { ...manualKey, keyId: '909', groupId: '99' },
+      { ...manualKey, keyId: '910', groupPlatform: 'anthropic' },
+    ]
+    peer.entries.push({
+      ...peer.entries[2], groupId: '52', active: false,
+      keys: [{ ...manualKey, keyId: '911', groupId: '52' }],
+    })
+    peer.entries.push({
+      ...peer.entries[2], groupId: '53', bindable: false,
+      keys: [{ ...manualKey, keyId: '912', groupId: '53' }],
+    })
     peer.ready()
     peer.ack('capabilities')
     peer.ack('identity')
@@ -356,50 +433,105 @@ describe('UseGoodAI v3 host', () => {
     await flush()
     expect(peer.last('directory-result')).toEqual({
       type: prefix + 'directory-result', version: 3, readyId: peer.readyId(), requestId: directory, ...scope,
-      groups: [
-        { groupId: '47', groupName: '图像原名', state: 'qualified', routes: [image] },
-        { groupId: '48', groupName: '文本原名', state: 'qualified', routes: [text] },
-        { groupId: '49', groupName: '无资格', state: 'incompatible', routes: [] },
-        { groupId: '50', groupName: '失效', state: 'qualified', routes: [text] },
-        { groupId: '51', groupName: '空组', state: 'qualified', routes: [text] },
+      keys: [
+        { keyId: '901', name: 'Test key', groupId: '47', groupName: '图像原名', maskedKey: 'fixtur...-901' },
+        { keyId: '905', name: 'Short fixture', groupId: '47', groupName: '图像原名', maskedKey: '***' },
+        { keyId: '902', name: 'Test key', groupId: '48', groupName: '文本原名', maskedKey: 'fixtur...-902' },
+        { keyId: '903', name: 'Manual choice', groupId: '49', groupName: '无资格', maskedKey: 'fixtur...-903' },
       ],
     })
-    expect(peer.fixtures.keys).not.toHaveBeenCalled()
-    const select = request('group-keys', peer, { groupId: '48', purpose: 'text' })
-    await flush()
-    expect(peer.last('key-options')).toEqual({
-      type: prefix + 'key-options', version: 3, readyId: peer.readyId(), requestId: select, ...scope, groupId: '48',
-      keys: [{ keyId: syntheticTextKey.keyId, name: syntheticTextKey.name, createdAt: syntheticTextKey.createdAt }], canCreate: false,
-    })
-    request('group-keys', peer, { groupId: '50', purpose: 'text' })
-    await flush()
-    expect(peer.last('key-options')).toMatchObject({ groupId: '50', keys: [], canCreate: false })
-    request('group-keys', peer, { groupId: '51', purpose: 'text' })
-    await flush()
-    expect(peer.last('key-options')).toMatchObject({ groupId: '51', keys: [], canCreate: true })
+    expect(peer.fixtures.groups).toHaveBeenCalledOnce()
+    expect(peer.fixtures.keys).toHaveBeenCalledWith('7', expect.any(AbortSignal), true, ['47','48','49','50','51'])
+    expect(peer.fixtures.key).not.toHaveBeenCalled()
+    expect(peer.fixtures.create).not.toHaveBeenCalled()
 
-    const confirm = request('confirm-group', peer, { groupId: '48', keyId: '902', route: text })
+    const confirm = request('confirm-group', peer, { keyId: '903' })
     await flush()
     expect(peer.last('connect-group')).toEqual({
       type: prefix + 'connect-group', version: 3, readyId: peer.readyId(), requestId: confirm, ...scope,
-      groupId: '48', groupName: '文本原名', route: text, apiKey: syntheticTextKey.apiKey,
+      keyId: '903', groupId: '49', groupName: '无资格', apiKey: manualKey.apiKey,
     })
-    request('confirm-group', peer, { groupId: '48', keyId: '902', route: { ...text, protocol: 'gemini' } })
-    await flush()
-    expect(peer.last('group-error').code).toBe('GROUP_UNAVAILABLE')
-    request('confirm-group', peer, { groupId: '50', create: true, route: text })
-    await flush()
-    expect(peer.last('group-error').code).toBe('NO_VALID_KEYS')
+    expect(peer.fixtures.groups).toHaveBeenCalledTimes(2)
+    expect(peer.fixtures.keys).toHaveBeenCalledOnce()
+    expect(peer.fixtures.key).toHaveBeenCalledOnce()
+    expect(peer.fixtures.key).toHaveBeenCalledWith('7', '903', expect.any(AbortSignal))
     expect(peer.fixtures.create).not.toHaveBeenCalled()
-    peer.fixtures.create.mockResolvedValueOnce({ key: { ...syntheticTextKey, keyId: '903', groupId: '51', apiKey: 'fixture-created-903' }, replayed: false })
-    const create = request('confirm-group', peer, { groupId: '51', create: true, route: text })
-    await flush()
-    expect(peer.fixtures.create).toHaveBeenCalledWith('7', '51', expect.any(AbortSignal), expect.any(String), expect.any(Function), 'text')
-    expect(peer.last('connect-group')).toMatchObject({ requestId: create, groupId: '51', apiKey: 'fixture-created-903' })
+
     for (const [packet] of peer.postMessage.mock.calls) {
       if (packet.type === prefix + 'connect-group') continue
-      expect(JSON.stringify(packet)).not.toMatch(/apiKey|fixture-(image|text|created)|token/)
+      const encoded = JSON.stringify(packet)
+      expect(encoded).not.toContain(syntheticKey.apiKey)
+      expect(encoded).not.toContain(syntheticTextKey.apiKey)
+      expect(encoded).not.toContain(manualKey.apiKey)
+      expect(packet).not.toHaveProperty('apiKey')
     }
+  })
+
+  it('returns an empty Key directory without creating or fetching keys when no group is available', async () => {
+    const peer = embed(false)
+    peer.fixtures.groups.mockResolvedValueOnce({ groups: [], complete: true })
+    peer.ready()
+    peer.ack('capabilities')
+    peer.ack('identity')
+    await flush()
+    const directory = request('directory', peer)
+    await flush()
+    expect(peer.last('directory-result')).toMatchObject({ requestId: directory, keys: [] })
+    expect(peer.fixtures.keys).not.toHaveBeenCalled()
+    expect(peer.fixtures.create).not.toHaveBeenCalled()
+  })
+
+  it('rechecks Key identity, availability and validity on confirmation, rejecting malformed and old create requests', async () => {
+    const peer = embed(false)
+    peer.ready()
+    peer.ack('capabilities')
+    peer.ack('identity')
+    await flush()
+    const invalid = [
+      { ...syntheticTextKey, accountId: '8' },
+      { ...syntheticTextKey, keyId: '999' },
+      { ...syntheticTextKey, groupId: '99' },
+      { ...syntheticTextKey, active: false },
+      { ...syntheticTextKey, expiresAt: '2000-01-01T00:00:00Z' },
+      { ...syntheticTextKey, quota: 1, quotaUsed: 1 },
+      { ...syntheticTextKey, groupPlatform: 'anthropic' },
+      null,
+    ]
+    for (const row of invalid) {
+      peer.fixtures.key.mockResolvedValueOnce(row)
+      const confirm = request('confirm-group', peer, { keyId: '902' })
+      await flush()
+      expect(peer.last('group-error').requestId).toBe(confirm)
+    }
+    const details = peer.fixtures.key.mock.calls.length
+    for (const fields of [{ keyId: '902', groupId: '48' }, { keyId: '902', route: text },
+      { create: true, groupId: '51', route: text }, { keyId: '9007199254740992' }]) {
+      const invalidConfirm = request('confirm-group', peer, fields)
+      await flush()
+      expect(peer.last('group-error')).toMatchObject({ requestId: invalidConfirm, code: 'GROUP_UNAVAILABLE' })
+    }
+    expect(peer.fixtures.key).toHaveBeenCalledTimes(details)
+    expect(peer.fixtures.create).not.toHaveBeenCalled()
+    expect(peer.packets('connect-group')).toEqual([])
+  })
+
+  it('does not deliver a confirmed Key after its detail request is canceled', async () => {
+    const peer = embed(false)
+    peer.ready()
+    peer.ack('capabilities')
+    peer.ack('identity')
+    await flush()
+    let resolveDetail!: (key: CanvasKey) => void
+    peer.fixtures.key.mockImplementationOnce(() => new Promise(resolve => { resolveDetail = resolve }))
+    const confirm = request('confirm-group', peer, { keyId: '902' })
+    await flush()
+    const signal = peer.fixtures.key.mock.calls[0][2]
+    peer.send('cancel', { requestId: confirm, ...scopeOf(peer.last('identity')) })
+    resolveDetail(syntheticTextKey)
+    await flush()
+    expect(signal.aborted).toBe(true)
+    expect(peer.packets('connect-group')).toEqual([])
+    expect(peer.fixtures.create).not.toHaveBeenCalled()
   })
 
   it('drops canceled work and returns an error when a manual data operation cannot finish', async () => {
@@ -419,7 +551,7 @@ describe('UseGoodAI v3 host', () => {
     expect(peer.packets('group-error')).toEqual([])
 
     peer.fixtures.groups.mockImplementationOnce(() => new Promise(() => undefined))
-    const next = request('group-keys', peer, { groupId: '48', purpose: 'text' })
+    const next = request('confirm-group', peer, { keyId: '902' })
     await vi.advanceTimersByTimeAsync(30_000)
     expect(peer.last('group-error')).toEqual({
       type: prefix + 'group-error', version: 3, readyId: peer.readyId(), requestId: next,

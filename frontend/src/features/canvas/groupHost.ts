@@ -1,9 +1,10 @@
 import { canvasFailure, handshakeTimeout, resultTimeout, type CanvasStatus } from './connection'
-import { isGPTGroup, isImageGroup, keyBelongs, resolveCanvasText, resolveCanvasImage, resolveManualCreation, usableGroupKey, withCanvasLock, type CanvasSelection } from './groupDiscovery'
+import { isGPTGroup, isImageGroup, resolveCanvasText, resolveCanvasImage, usableGroupKey, withCanvasLock, type CanvasSelection } from './groupDiscovery'
+import { maskApiKey } from '@/utils/maskApiKey'
 import type { CanvasDataSource, CanvasGroupData, CanvasKey, CanvasConfig, CanvasSnapshot } from './groupData'
 import {
-  canvasPrefix, imageRoute, isLabel, isModelId, isReady, isRecord, isRequestId, isScopeId, parseCanvasMessage, textRoute,
-  type CanvasGroup, type CanvasGroupError, type CanvasIncoming, type CanvasPurpose, type CanvasRoute, type CanvasScope,
+  automaticResult, canvasPrefix, imageRoute, isLabel, isModelId, isReady, isRecord, isRequestId, isScopeId, parseCanvasMessage, textRoute,
+  type CanvasDirectoryKey, type CanvasGroupError, type CanvasIncoming, type CanvasPurpose, type CanvasRoute, type CanvasScope,
 } from './groupMessages'
 import { CANVAS_ORIGIN } from './menu'
 import { CanvasKeyError } from './key'
@@ -18,7 +19,7 @@ type Automatic = {
 }
 type Peer = { target: Window; readyId: string; negotiated: boolean; automatic?: Automatic; inspectedFor?: Identity }
 type ScopedMessage = Extract<CanvasIncoming, CanvasScope>
-type ManualMessage = Extract<ScopedMessage, { kind: 'directory' | 'group-keys' | 'confirm-group' | 'invalid-confirm' }>
+type ManualMessage = Extract<ScopedMessage, { kind: 'directory' | 'confirm-group' | 'invalid-confirm' }>
 type Reply = Extract<CanvasIncoming, { kind: 'identity-result' | 'inspected' | 'group-result' }>
 
 export interface CanvasLoginSource {
@@ -183,13 +184,6 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
     send(to, 'capabilities', requestId)
   }
 
-  function groupInfo(group: CanvasGroupData, config: CanvasConfig): CanvasGroup {
-    const routes: CanvasRoute[] = []
-    if (isImageGroup(group, config)) routes.push(imageRoute)
-    if (isGPTGroup(group, config) && config.modelId) routes.push(textRoute(config.modelId))
-    return { groupId: group.groupId, groupName: group.groupName, state: routes.length ? 'qualified' : 'incompatible', routes }
-  }
-
   function configStillCurrent(config: CanvasConfig) {
     const now = getConfig()
     return now.imageGroupId === config.imageGroupId && now.modelId === config.modelId &&
@@ -228,10 +222,10 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
     return isRecord(error) && error.status === 401
   }
 
-  function delivery(to: Peer, requestId: string, session: Identity, group: CanvasGroupData, route: CanvasRoute, key: CanvasKey) {
+  function keyPayload(to: Peer, requestId: string, session: Identity, group: CanvasGroupData, key: CanvasKey) {
     if (!usableGroupKey(key, session.accountId, group) ||
         [to.readyId, requestId, session.sessionId].includes(key.apiKey)) return
-    return { ...scopeOf(session), groupId: group.groupId, groupName: group.groupName, route, apiKey: key.apiKey }
+    return { ...scopeOf(session), groupId: group.groupId, groupName: group.groupName, apiKey: key.apiKey }
   }
 
   function runAutomatic(to: Peer, session: Identity) {
@@ -247,18 +241,29 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
     const inspectionId = crypto.randomUUID()
     const scope = scopeOf(session)
     const fields = { ...scope, ...(config.imageGroupId ? { imageGroupId: config.imageGroupId } : {}) }
+    const finishAutomatic = (status: CanvasStatus) => {
+      if (!current() || status.stage === 'waiting') return
+      const terminal = automaticResult(status.stage, status.reason, status.retryAfterSeconds)
+      send(to, 'automatic-result', inspectionId, { ...scope, ...terminal })
+      options.notify(terminal)
+    }
 
     const run = async () => {
       const inspected = await waitForReply(to, signal, inspectionId, 'inspected', fields, scope)
       if (!current()) return
-      if (inspected?.kind !== 'inspected') return options.notify({ stage: 'error', reason: 'inspectionTimeout' })
-      if (inspected.code) return options.notify({ stage: 'error', reason: 'STORAGE_FAILED' })
+      if (inspected?.kind !== 'inspected') return finishAutomatic({ stage: 'error', reason: 'inspectionTimeout' })
+      if (inspected.code) return finishAutomatic({ stage: 'error', reason: 'STORAGE_FAILED' })
       const routes: CanvasRoute[] = []
-      if (config.imageGroupId && inspected.image === 'never_connected') routes.push(imageRoute)
+      if (!options.restoreOnly && config.imageGroupId && inspected.image === 'never_connected') routes.push(imageRoute)
       if (isModelId(config.modelId) && config.gptGroupIds.length && inspected.text === 'never_connected') routes.push(textRoute(config.modelId))
+      const textConfigured = isModelId(config.modelId) && config.gptGroupIds.length > 0
+      const textUnavailable = textConfigured && inspected.text === 'unavailable'
       const restored = inspected.image === 'restored' || inspected.text === 'restored'
-      if (!routes.length || options.restoreOnly) {
-        options.notify(restored || (!config.imageGroupId && (!config.modelId || !config.gptGroupIds.length))
+      if (!routes.length) {
+        if (textUnavailable) return finishAutomatic({ stage: 'error', reason: 'textConnectionUnavailable' })
+        const intentionallySkipped = (!config.imageGroupId || inspected.image === 'disabled') &&
+          (!textConfigured || inspected.text === 'disabled')
+        finishAutomatic(restored || intentionallySkipped
           ? { stage: 'existing' } : { stage: 'error', reason: 'savedConnectionMissing' })
         return
       }
@@ -284,7 +289,10 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
         }
         return result
       }))
-      if (!canUse()) return
+      if (!canUse()) {
+        if (current()) finishAutomatic({ stage: 'error', reason: 'connectionFailed' })
+        return
+      }
       const results = await Promise.all(routes.map(async route => {
         const selection = selections.get(route.purpose)
         if (selection instanceof CanvasKeyError) {
@@ -295,20 +303,20 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
         }
         if (!selection) return route.purpose === 'text' ? 'textConnectionUnavailable' : 'groupUnavailable'
         const requestId = crypto.randomUUID()
-        const payload = delivery(to, requestId, session, selection.group, route, selection.key)
+        const payload = keyPayload(to, requestId, session, selection.group, selection.key)
         if (!payload || !current()) return 'noUsableKeys'
-        const reply = await waitForReply(to, signal, requestId, 'group-result', { ...payload, inspectionId }, scope)
+        const reply = await waitForReply(to, signal, requestId, 'group-result', { ...payload, route, inspectionId }, scope)
         return reply?.kind === 'group-result' && reply.ok ? 'connected' : reply ? 'connectionFailed' : 'resultTimeout'
       }))
       if (!current()) return
-      const reason = results.find(result => result !== 'connected')
-      options.notify(reason instanceof CanvasKeyError ? canvasFailure(reason, 'connectionFailed') :
+      const reason = results.find(result => result !== 'connected') ?? (textUnavailable ? 'textConnectionUnavailable' : undefined)
+      finishAutomatic(reason instanceof CanvasKeyError ? canvasFailure(reason, 'connectionFailed') :
         reason ? { stage: 'error', reason } : { stage: 'done' })
     }
     void run().catch((error: unknown) => {
       if (unauthorized(error) && live(to) && identity === session && !signal.aborted) {
         void publishIdentity(true, true)
-      } else if (current()) options.notify({ stage: 'error', reason: 'connectionFailed' })
+      } else if (current()) finishAutomatic({ stage: 'error', reason: 'connectionFailed' })
     })
   }
 
@@ -325,8 +333,7 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
     const controller = new AbortController()
     manual.set(requestId, controller)
     const signal = AbortSignal.any([controller.signal, session.controller.signal])
-    const config = getConfig()
-    const current = () => live(to) && !signal.aborted && session.login.isCurrent() && configStillCurrent(config)
+    const current = () => live(to) && !signal.aborted && session.login.isCurrent() && identity === session
     const timer = window.setTimeout(() => {
       if (current()) error('HOST_UNAVAILABLE')
       controller.abort()
@@ -339,44 +346,32 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
     signal.addEventListener('abort', cleanup, { once: true })
     const reply = async () => {
       if (message.kind === 'invalid-confirm') return error('GROUP_UNAVAILABLE')
-      const work = async (mayCreate = false) => {
-        const snapshot = await groups(session, signal)
+      const snapshot = await groups(session, signal)
+      if (!current()) return
+      if (!snapshot.complete) return error('HOST_UNAVAILABLE')
+      const available = new Map(snapshot.groups.map(group => [group.groupId, group]))
+      if (message.kind === 'directory') {
+        const keys = available.size
+          ? await dataSource.keys(session.accountId, signal, true, [...available.keys()]) : []
         if (!current()) return
-        if (!snapshot.complete) return error('HOST_UNAVAILABLE')
-        if (message.kind === 'directory') {
-          return send(to, 'directory-result', requestId, { ...scope, groups: snapshot.groups.map(group => groupInfo(group, config)) })
+        const directory: CanvasDirectoryKey[] = []
+        for (const key of keys) {
+          const group = available.get(key.groupId)
+          if (group && usableGroupKey(key, session.accountId, group)) directory.push({
+            keyId: key.keyId, name: key.name, groupId: group.groupId, groupName: group.groupName,
+            maskedKey: key.apiKey.length <= 4 ? '***' : maskApiKey(key.apiKey),
+          })
         }
-        let group = snapshot.groups.find(item => item.groupId === message.groupId)
-        const purpose: CanvasPurpose = message.kind === 'group-keys' ? message.purpose : message.route.purpose
-        if (!group || !groupInfo(group, config).routes.some(route => route.purpose === purpose &&
-          (message.kind === 'group-keys' || route.purpose === 'image' ||
-            (message.route.purpose === 'text' && message.route.modelId === route.modelId)))) {
-          return error('GROUP_UNAVAILABLE')
-        }
-        if (message.kind === 'group-keys' || (message.kind === 'confirm-group' && !message.keyId)) {
-          const keys = await dataSource.keys(session.accountId, signal, group.groupId)
-          if (!current()) return
-          if (keys.some(key => key.groupPlatform !== undefined && key.groupPlatform !== group!.platform)) {
-            return error('HOST_UNAVAILABLE')
-          }
-          group = { ...group, keys: keys.filter(key => keyBelongs(key, session.accountId, group!.groupId)) }
-        }
-        if (message.kind === 'group-keys') {
-          const choices = group.keys.filter(key => usableGroupKey(key, session.accountId, group!))
-            .map(({ keyId, name, createdAt }) => ({ keyId, name, createdAt }))
-          return send(to, 'key-options', requestId, { ...scope, groupId: group.groupId, keys: choices, canCreate: group.keys.length === 0 })
-        }
-        const key = message.keyId
-          ? await dataSource.key(session.accountId, group.groupId, message.keyId, signal)
-          : (await resolveManualCreation(dataSource, session.accountId, group, purpose, signal, mayCreate, current))?.key
-        if (!current()) return
-        const payload = key && delivery(to, requestId, session, group, message.route, key)
-        if (!payload) return error('NO_VALID_KEYS')
-        send(to, 'connect-group', requestId, payload)
+        return send(to, 'directory-result', requestId, { ...scope, keys: directory })
       }
-      if (message.kind === 'confirm-group' && !message.keyId) {
-        await withCanvasLock(session.accountId, signal, work)
-      } else await work()
+      const key = await dataSource.key(session.accountId, message.keyId, signal)
+      if (!current()) return
+      if (!key || key.keyId !== message.keyId) return error('NO_VALID_KEYS')
+      const group = available.get(key.groupId)
+      if (!group) return error('GROUP_UNAVAILABLE')
+      const payload = keyPayload(to, requestId, session, group, key)
+      if (!payload) return error('NO_VALID_KEYS')
+      send(to, 'connect-group', requestId, { ...payload, keyId: key.keyId })
     }
     void reply().catch((failure: unknown) => {
       if (unauthorized(failure) && live(to) && identity === session && !signal.aborted) {
@@ -411,7 +406,7 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
       replies.get(message.requestId)?.(message)
     } else if (message.kind === 'cancel') {
       if (identity && scopeMatches(identity, message)) manual.get(message.requestId)?.abort()
-    } else if (message.kind === 'directory' || message.kind === 'group-keys' ||
+    } else if (message.kind === 'directory' ||
         message.kind === 'confirm-group' || message.kind === 'invalid-confirm') {
       manualReply(to, message)
     }
