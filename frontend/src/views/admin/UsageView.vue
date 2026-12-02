@@ -104,6 +104,11 @@
         <UsageFilters :default-group-id="initialDefaultGroup" v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :disable-cleanup="!!preciseWindow || invalidRange" :model-options="modelNameOptions" :model-ranking-available="modelRankingAvailable" :account-candidates="accountCandidates" :candidate-window="accountCandidateWindow" :candidate-previous="!!filters.account_id" @clear-preserve-time="clearFiltersKeepTime" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
             <label v-if="activeTab === 'errors'" class="flex min-h-[42px] items-center gap-2 whitespace-nowrap text-sm text-gray-600 dark:text-gray-300"><input type="checkbox" :checked="errorDisplay === 'grouped'" @change="toggleErrorDisplay" />{{ t('admin.ops.records.merge') }}</label>
+            <div v-if="activeTab === 'errors'" class="flex items-center gap-2">
+              <Select v-model="errorRecoveryState" :options="errorRecoveryOptions" :disabled="errorRecoveryOutside && !errorRecoveryState" :aria-label="t('admin.ops.records.recovery.filter')" @change="changeErrorRecovery" />
+              <span class="text-xs text-gray-500">{{ t('admin.ops.records.recovery.window') }} · {{ t('admin.ops.records.recovery.observation') }}</span>
+              <span v-if="errorRecoveryNotice" role="status" class="text-xs text-gray-500">{{ t('admin.ops.records.recovery.' + errorRecoveryNotice) }}</span>
+            </div>
             <div v-if="activeTab !== 'ranking'" class="md:relative" ref="columnDropdownRef">
               <button
                 data-testid="usage-column-settings"
@@ -192,7 +197,7 @@
             @ipGeoBatchFailed="handleIpGeoBatchFailed"
           />
           <OpsErrorRecordMembersDialog admin-layout-key="usage-error-members" :members="errorMembers" column-width-storage-key="admin-usage-error-members-column-widths" quick-filters @openErrorDetail="id => openErrorDetail(id, true)" @userClick="handleUserClick" @quick-filter="applyQuickFilter" />
-          <OpsErrorDetailModal prevent-scroll-on-focus :show="showErrorDetail" @update:show="value => { if (!value) backFromErrorDetail() }" :error-id="errorDetailId" :error-type="errorDetailType" back-to-list @back="backFromErrorDetail" />
+          <OpsErrorDetailModal prevent-scroll-on-focus :show="showErrorDetail" @update:show="value => { if (!value) backFromErrorDetail() }" :error-id="errorDetailId" :error-type="errorDetailType" :record="errorDetailRecord" back-to-list @back="backFromErrorDetail" />
         </div>
         <!-- 懒挂载：首次切到该 tab 才请求排行数据，之后随筛选自动刷新 -->
         <div v-if="rankingMounted && !invalidRange" v-show="activeTab === 'ranking'" class="overflow-hidden rounded-b-2xl">
@@ -247,6 +252,7 @@ import { getConfiguredTablePageSizeOptions } from '@/utils/tablePreferences'
 import { opsAPI, type OpsErrorLog, type OpsErrorRecord, type OpsErrorRecordsParams } from '@/api/admin/ops'
 import OpsErrorLogTable from './ops/components/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from './ops/components/OpsErrorDetailModal.vue'
+import { attachRecovery, recoveryTimezone, recoveryWindowNotice, recoveryOutsideWindow } from './ops/errorRecoveryPresentation'
 import { errorRecordRows, errorRecordMeta, readRecordPreference, saveRecordPreference } from './ops/useOpsErrorRecords'
 import { useErrorRecordMembers } from './ops/useErrorRecordMembers'
 import OpsErrorRecordMembersDialog from './ops/components/OpsErrorRecordMembersDialog.vue'
@@ -789,10 +795,12 @@ const refreshData = () => {
 }
 const clearQueryLabels = () => { usageFiltersRef.value?.setUserKeyword?.(''); usageFiltersRef.value?.setApiKeyKeyword?.(''); usageFiltersRef.value?.setAccountKeyword?.(''); usageFiltersRef.value?.setGroupLabel?.('') }
 const clearFiltersKeepTime = () => {
+  errorRecoveryState.value = ''
   clearQueryLabels()
   filters.value = { start_date: startDate.value, end_date: endDate.value, request_type: undefined, native_compaction_v2: null, billing_type: null, billing_mode: undefined }; applyFilters()
 }
 const resetFilters = () => {
+  errorRecoveryState.value = ''
   clearQueryLabels()
   invalidRange.value = false; recentMode.value = null; preciseWindow.value = null
   const range = getTodayRangeDates()
@@ -1083,6 +1091,11 @@ const errorTotalRecords = ref(0)
 const errorDisplay = ref(readRecordPreference('usage-error-', 'display', 'grouped' as 'grouped' | 'raw', (v): v is 'grouped' | 'raw' => v === 'grouped' || v === 'raw'))
 const activeErrorParams = ref<OpsErrorRecordsParams | null>(null)
 const errorMembers = useErrorRecordMembers(activeErrorParams, t)
+const errorDetailRecord = ref<OpsErrorRecord>()
+const errorRecoveryNotice = ref(''); const errorRecoveryOutside = ref(false)
+const errorRecoveryState = ref<'' | NonNullable<OpsErrorRecordsParams['recovery_state']>>('')
+const errorRecoveryOptions = computed(() => ['', 'high_risk', 'observing', 'recovered'].map(value => ({ value, label: t(value ? `admin.ops.records.recovery.option_${value}` : 'admin.ops.records.recovery.all'), disabled: !!value && errorRecoveryOutside.value })))
+function changeErrorRecovery() { errorPage.value = 1; void loadErrorRequests() }
 const errorDetailType = ref<'request' | 'upstream'>('request')
 let errorDetailFromGroup = false
 const toggleErrorDisplay = () => { errorDisplay.value = errorDisplay.value === 'grouped' ? 'raw' : 'grouped'; saveRecordPreference('usage-error-', 'display', errorDisplay.value); errorPage.value = 1; void loadErrorRequests() }
@@ -1162,7 +1175,7 @@ watch(() => route.query, (query) => {
 async function loadErrorRequests() {
   errorController?.abort()
   errorMembers.closeGroup(); showErrorDetail.value = false; activeErrorParams.value = null
-  errorRows.value = []; errorItems.value = []
+  errorRows.value = []; errorItems.value = []; errorRecoveryNotice.value = ''; errorRecoveryOutside.value = false
   errorTotal.value = 0; errorTotalRecords.value = 0
   errorListError.value = ''
 
@@ -1186,6 +1199,7 @@ async function loadErrorRequests() {
   try {
     const query: OpsErrorRecordsParams = {
       scope: 'request', view: 'all', finance: 'include', display: errorDisplay.value,
+      timezone: recoveryTimezone(), recovery_state: errorRecoveryState.value || undefined,
       ...(preciseWindow.value ?? { start_time: start.toISOString(), end_time: end.toISOString() }),
       user_id: user_id ?? undefined,
       api_key_id: api_key_id ?? undefined,
@@ -1202,7 +1216,8 @@ async function loadErrorRequests() {
     }
     const response = await opsAPI.listErrorRecords(query, { signal: controller.signal })
     if (controller.signal.aborted) return
-    errorItems.value = response.items; errorRows.value = errorRecordRows(response.items)
+    errorRecoveryNotice.value = recoveryWindowNotice(response); errorRecoveryOutside.value = recoveryOutsideWindow(response)
+    errorItems.value = attachRecovery(response); errorRows.value = errorRecordRows(errorItems.value)
     errorTotal.value = response.total; errorTotalRecords.value = response.total_records ?? response.total
     activeErrorParams.value = { ...query, start_time: response.window_start || query.start_time, end_time: response.window_end || query.end_time, time_range: undefined }
   } catch (error) {
@@ -1243,6 +1258,7 @@ function openErrorDetail(id: number, fromGroup = false) {
   if (!fromGroup && record?.representative && record.count > 1) { errorMembers.openGroup(record); return }
   errorDetailFromGroup = fromGroup
   if (fromGroup) errorMembers.showGroup.value = false
+  errorDetailRecord.value = record
   errorDetailId.value = id
   errorDetailType.value = record?.is_request_error === false ? 'upstream' : 'request'
   showErrorDetail.value = true

@@ -187,3 +187,89 @@ it('opens the unique actual user balance history with actions hidden', async () 
   expect(modal.props('hideActions')).toBe(true)
   expect(opsAPI.listErrorRecordMembers).not.toHaveBeenCalled()
 })
+
+it('renders recovery evidence in the existing message cell using the same GET and preserves the parent snapshot', async () => {
+  const asOf = '2026-11-16T01:00:00Z'
+  const scope = 'fixture-account-scope'
+  const withRecovery = {
+    ...record, record_category: 'request_failed', recovery_candidate_id: 5,
+    recovery_candidate_at: sample.created_at, recovery_scope_key: scope
+  }
+  vi.mocked(opsAPI.listErrorRecords).mockResolvedValue({
+    ...result, items: [withRecovery],
+    recovery_window_start: '2026-11-15T00:00:00Z', recovery_as_of: asOf,
+    recovery: { 5: { state: 'high_risk', latest_error_at: sample.created_at, reason: 'no_evidence', scope_key: scope } }
+  })
+  vi.mocked(opsAPI.listErrorRecordMembers).mockResolvedValue({
+    ...memberResult, items: [{ ...memberResult.items[0], recovery_candidate_id: 110, recovery_candidate_at: sample.created_at, recovery_scope_key: scope }]
+  })
+  const wrapper = mountPanel(); await flushPromises()
+  expect(opsAPI.listErrorRecords).toHaveBeenCalledTimes(1)
+  expect(wrapper.text()).toContain('admin.ops.records.recovery.observation')
+  expect(table(wrapper).get('td[data-col-key="message"]').text()).toContain('admin.ops.records.recovery.high_risk')
+  expect(table(wrapper).findAll('th[data-col-key="recovery"]')).toHaveLength(0)
+  expect(opsAPI.listErrorRecords).toHaveBeenLastCalledWith(expect.objectContaining({ timezone: expect.any(String) }), expect.anything())
+  const selector = wrapper.findAllComponents(Select).find(x => x.props('ariaLabel') === 'admin.ops.records.recovery.filter')!
+  selector.vm.$emit('update:modelValue', 'high_risk')
+  selector.vm.$emit('change', 'high_risk')
+  await flushPromises()
+  expect(opsAPI.listErrorRecords).toHaveBeenCalledTimes(2)
+  expect(opsAPI.listErrorRecords).toHaveBeenLastCalledWith(expect.objectContaining({ recovery_state: 'high_risk' }), expect.anything())
+  table(wrapper).vm.$emit('openErrorDetail', 5); await flushPromises()
+  expect(opsAPI.listErrorRecords).toHaveBeenCalledTimes(2)
+  expect(opsAPI.listErrorRecordMembers).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(opsAPI.listErrorRecordMembers).mock.lastCall?.[1]).not.toHaveProperty('recovery_state')
+  expect(table(wrapper, 1).props('recordMeta')?.[110].recovery?.state).toBe('high_risk')
+})
+
+it('preserves the error record and distinctly marks recovery timeout without a second HTTP request', async () => {
+  vi.mocked(opsAPI.listErrorRecords).mockResolvedValue({
+    ...result, items: [{ ...record, recovery_candidate_id: 5, recovery_candidate_at: sample.created_at }],
+    recovery_window_start: '2026-11-15T00:00:00Z', recovery_as_of: result.window_end,
+    recovery_error: 'timeout'
+  })
+  const wrapper = mountPanel(); await flushPromises()
+  expect(table(wrapper).text()).toContain('unavailable')
+  expect(table(wrapper).text()).toContain('admin.ops.records.recovery.unverified')
+  expect(table(wrapper).text()).not.toContain('admin.ops.records.recovery.high_risk')
+  expect(wrapper.text()).toContain('admin.ops.records.recovery.reason_timeout')
+  expect(opsAPI.listErrorRecords).toHaveBeenCalledTimes(1)
+})
+
+it('does not transfer recovery evidence across scope, across snapshot, or to unknown-age members', async () => {
+  const { attachMemberRecovery } = await import('../../errorRecoveryPresentation')
+  const parent = { ...record, recovery_scope_key: 'same', recovery_as_of: '2026-11-16T01:00:00Z',
+    recovery_window_start: '2026-11-15T00:00:00Z', recovery: { state: 'recovered' as const } }
+  const member = { ...record, representative: undefined, recovery_candidate_id: 6, recovery_scope_key: 'same', recovery_candidate_at: '2026-11-16T00:45:00Z' }
+  const [same, other, later, unknown, young, nonE, midnight] = attachMemberRecovery({ ...memberResult, recovery_window_start: '2026-11-16T00:00:00Z', recovery_as_of: '2026-11-17T00:05:00Z', items: [
+    member,
+    { ...member, recovery_scope_key: 'other' },
+    { ...member, recovery_candidate_at: '2026-11-16T01:01:00Z' },
+    { ...member, recovery_scope_key: undefined },
+    { ...member, recovery_scope_key: undefined, recovery_candidate_at: '2026-11-16T00:59:00Z' },
+    { ...member, recovery_candidate_id: undefined, recovery_candidate_at: undefined, record_category: 'business_rejected' },
+    { ...member, recovery_candidate_id: undefined, recovery_candidate_at: undefined, created_at: '2026-11-15T23:50:00Z', record_category: 'request_failed' }
+  ] }, parent)
+  expect([same, other, later, unknown, young].map(x => x.recovery?.state)).toEqual(['recovered','unverified','unverified','high_risk','observing'])
+  expect(nonE.recovery).toBeUndefined()
+  expect(midnight.recovery?.state).toBe('unverified')
+})
+
+it('keeps clear available but disables all fault values outside the two-day window', async () => {
+  route.query = { errors_recovery_state: 'high_risk' }
+  vi.mocked(opsAPI.listErrorRecords).mockResolvedValue({
+    ...result, items: [], total: 0, total_records: 0,
+    window_start: '2026-11-15T00:00:00Z', window_end: '2026-11-15T00:00:00Z',
+    recovery_window_start: '2026-11-15T00:00:00Z', recovery_as_of: '2026-11-16T01:00:00Z'
+  })
+  const wrapper = mountPanel(); await flushPromises()
+  const selector = wrapper.findAllComponents(Select).find(x => x.props('ariaLabel') === 'admin.ops.records.recovery.filter')!
+  expect(selector.props('disabled')).toBe(false)
+  expect(selector.props('options')).toEqual(expect.arrayContaining([
+    expect.objectContaining({ value: '', disabled: false }),
+    expect.objectContaining({ value: 'high_risk', disabled: true }),
+    expect.objectContaining({ value: 'observing', disabled: true }),
+    expect.objectContaining({ value: 'recovered', disabled: true })
+  ]))
+  expect(wrapper.text()).toContain('admin.ops.records.recovery.outside')
+})

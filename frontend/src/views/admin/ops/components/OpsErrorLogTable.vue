@@ -155,8 +155,10 @@
           <div :class="recordOf(row) ? ['rounded border-l-2 px-2 py-1', messageTone(row.severity)] : ''">
             <div v-if="recordOf(row)" class="mb-1 flex flex-wrap items-center gap-1 text-[11px]">
               <span class="rounded px-1.5 py-0.5 font-medium" :class="getStatusClass(row.status_code)">{{ row.status_code }}</span>
-              <span v-if="recordOf(row)?.is_request_error" class="text-rose-600 dark:text-rose-400">{{ t('admin.ops.records.request') }}</span>
+              <span v-if="recordOf(row)?.record_category" class="text-gray-600 dark:text-gray-300">{{ t('admin.ops.records.recovery.' + recordOf(row)?.record_category) }}</span>
+              <span v-else-if="recordOf(row)?.is_request_error" class="text-rose-600 dark:text-rose-400">{{ t('admin.ops.records.request') }}</span>
               <span v-if="recordOf(row)?.is_upstream_error" class="text-amber-700 dark:text-amber-400">{{ t('admin.ops.records.upstream') }}</span>
+              <span v-if="recordOf(row)?.recovery" class="max-w-full break-words rounded px-1.5 py-0.5 font-medium" :class="recoveryTone(recordOf(row)!)" :title="recoveryTitle(recordOf(row)!)">{{ recoveryLabel(recordOf(row)!.recovery!, t) }}<template v-if="recordOf(row)?.recovery?.reason === 'unattributed'"> · {{ t('admin.ops.records.recovery.unattributed') }}</template></span>
               <button v-if="(recordOf(row)?.count ?? 0) > 1" type="button" class="ml-1 rounded bg-primary-50 px-1.5 py-0.5 font-semibold text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" @click.stop="emit('openErrorDetail', row.id)">{{ t('admin.ops.records.count', { count: recordOf(row)?.count }) }}</button>
             </div>
             <span v-if="row.message" class="block text-sm text-gray-700 dark:text-gray-300" :class="recordOf(row) ? 'ops-record-message line-clamp-2 max-w-[340px] break-words' : 'max-w-[280px] truncate'" :title="row.message">{{ formatSmartMessage(row.message) || '-' }}</span>
@@ -237,6 +239,7 @@ import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
 import { useAdminLocalSort, type AdminSortValue } from '@/composables/useAdminLocalSort'
 import DataTable from '@/components/common/DataTable.vue'
 import UsageQuickFilterButton from '@/components/admin/usage/UsageQuickFilterButton.vue'
+import { recoveryLabel } from '../errorRecoveryPresentation'
 import { uniqueErrorUser, uniqueErrorKey } from '../errorRecordPresentation'
 import type { UsageQuickFilter } from '@/utils/usageQuickFilter'
 import Icon from '@/components/icons/Icon.vue'
@@ -411,6 +414,18 @@ interface Emits {
 const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
 const recordOf = (row: OpsErrorLog) => props.recordMeta?.[row.id]
+function recoveryTone(record: OpsErrorRecord) {
+  switch (record.recovery?.state) {
+    case 'high_risk': return 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-200'
+    case 'observing': return 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
+    default: return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-200'
+  }
+}
+function recoveryTitle(record: OpsErrorRecord) {
+  const reason = record.recovery?.reason
+  const message = t(`admin.ops.records.recovery.reason_${reason || 'unverified'}`)
+  return record.recovery_as_of ? `${message} · ${t('admin.ops.records.recovery.asOf')} ${formatDateTime(record.recovery_as_of)}` : message
+}
 const localSort = useAdminLocalSort()
 const localColumns = computed(() => columns.value.filter(column => !column.sortable && column.key !== 'actions'))
 const messageSortOptions = computed(() => [{ key: 'message', label: t('admin.ops.errorLog.message') }, { key: 'error_count', label: t('admin.sort.errorCount') }])

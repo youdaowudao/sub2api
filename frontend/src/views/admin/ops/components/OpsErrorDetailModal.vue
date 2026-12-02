@@ -12,6 +12,15 @@
     </div>
 
     <div v-else class="space-y-6 p-6">
+      <div v-if="record?.recovery" class="rounded-xl bg-gray-50 p-3 text-sm dark:bg-dark-900" data-testid="error-recovery-detail">
+        <div class="font-semibold">{{ recoveryLabel(record.recovery, t) }}</div>
+        <p class="text-gray-500">{{ t('admin.ops.records.recovery.reason_' + (record.recovery.reason || 'unverified')) }}</p>
+        <p v-if="record.recovery.latest_error_at">{{ t('admin.ops.records.recovery.latest') }}: {{ formatDateTime(record.recovery.latest_error_at) }}</p>
+        <p v-if="record.recovery.threshold_error_at">{{ t('admin.ops.records.recovery.threshold') }}: {{ formatDateTime(record.recovery.threshold_error_at) }}</p>
+        <p v-if="record.recovery.recovered_at">{{ t('admin.ops.records.recovery.usageTime') }}: {{ formatDateTime(record.recovery.recovered_at) }}</p>
+        <p v-if="record.recovery_as_of">{{ t('admin.ops.records.recovery.asOf') }}: {{ formatDateTime(record.recovery_as_of) }}</p>
+        <p v-if="record.recovery_window_start">{{ t('admin.ops.records.recovery.windowStart') }}: {{ formatDateTime(record.recovery_window_start) }}</p>
+      </div>
       <!-- Summary -->
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
@@ -278,14 +287,16 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
-import { opsAPI, type OpsErrorDetail } from '@/api/admin/ops'
+import { opsAPI, type OpsErrorDetail, type OpsErrorRecord } from '@/api/admin/ops'
 import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
+import { recoveryLabel } from '../errorRecoveryPresentation'
 import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
 
 interface Props {
   show: boolean
   errorId: number | null
+  record?: OpsErrorRecord
   errorType?: 'request' | 'upstream'
   backToList?: boolean
   preventScrollOnFocus?: boolean

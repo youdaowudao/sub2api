@@ -979,7 +979,26 @@ export interface OpsErrorDetail extends OpsErrorLog {
   api_key_prefix?: string | null
 }
 
+export type OpsRecoveryState = 'high_risk' | 'observing' | 'recovered'
+export interface OpsErrorRecovery {
+  state: OpsRecoveryState | 'unverified'
+  latest_error_at?: string
+  threshold_error_at?: string
+  recovered_at?: string
+  ever_high_risk?: boolean
+  reason?: string
+  scope_key?: string
+}
+
 export interface OpsErrorRecord extends Partial<OpsErrorLog> {
+  record_category?: string
+  recovery_candidate_id?: number
+  recovery_candidate_at?: string
+  recovery_scope_key?: string
+  // View-only fields populated from the original list response.
+  recovery?: OpsErrorRecovery
+  recovery_as_of?: string
+  recovery_window_start?: string
   representative?: OpsErrorLog
   representative_id: number
   client_status_code: number | null
@@ -1010,12 +1029,18 @@ export interface OpsErrorRecordsResponse {
   page_size: number
   window_start: string
   window_end: string
+  recovery?: Record<number, OpsErrorRecovery>
+  recovery_window_start?: string
+  recovery_as_of?: string
+  recovery_error?: 'timeout' | 'unavailable'
 }
 
 export type OpsErrorRecordsParams = OpsErrorListQueryParams & {
   scope?: 'all' | 'request' | 'upstream'
   display?: 'grouped' | 'raw'
   finance?: 'hide' | 'include' | 'only'
+  recovery_state?: OpsRecoveryState
+  timezone?: string
 }
 
 export async function listErrorRecords(params: OpsErrorRecordsParams, options: OpsRequestOptions = {}): Promise<OpsErrorRecordsResponse> {

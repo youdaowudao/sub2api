@@ -1,5 +1,7 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OpsErrorRecord } from '@/api/admin/ops'
+import { formatDateTime } from '@/utils/format'
 import OpsErrorDetailModal from '../OpsErrorDetailModal.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -173,4 +175,36 @@ describe('OpsErrorDetailModal', () => {
     expect(wrapper.text()).toContain('test-provider-account')
     expect(wrapper.text()).toContain('requester@example.test')
   })
+})
+
+it('shows the observed recovery and exact previous fault evidence without a recovery request', async () => {
+  mocks.getRequestErrorDetail.mockReset()
+  mocks.getRequestErrorDetail.mockResolvedValue({ id: 11, created_at: '2026-11-16T00:14:00Z', message: 'original error', status_code: 503 })
+  mocks.listRequestErrorUpstreamErrors.mockReset()
+  mocks.listRequestErrorUpstreamErrors.mockResolvedValue({ items: [] })
+  const snapshot = {
+    representative_id: 11,
+    recovery_as_of: '2026-11-16T00:45:00Z',
+    recovery_window_start: '2026-11-15T00:00:00Z',
+    recovery: { state: 'recovered', reason: 'recorded_usage', ever_high_risk: true,
+      latest_error_at: '2026-11-16T00:14:00Z',
+      threshold_error_at: '2026-11-16T00:00:00Z',
+      recovered_at: '2026-11-16T00:15:00Z'
+    }
+  } as OpsErrorRecord
+  const wrapper = shallowMount(OpsErrorDetailModal, {
+    props: { show: true, errorId: 11, errorType: 'request', record: snapshot },
+    global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+  })
+  await flushPromises()
+  const section = wrapper.get('[data-testid="error-recovery-detail"]')
+  expect(section.text()).toContain('admin.ops.records.recovery.previousFault')
+  expect(section.text()).toContain('admin.ops.records.recovery.reason_recorded_usage')
+  expect(section.text()).toContain('admin.ops.records.recovery.threshold: ' + formatDateTime(snapshot.recovery!.threshold_error_at!))
+  expect(section.text()).toContain('admin.ops.records.recovery.usageTime: ' + formatDateTime(snapshot.recovery!.recovered_at!))
+  expect(section.text()).toContain('admin.ops.records.recovery.asOf: ' + formatDateTime(snapshot.recovery_as_of!))
+  expect(section.text()).not.toContain('admin.ops.records.recovery.high_risk')
+  expect(mocks.getRequestErrorDetail).toHaveBeenCalledTimes(1)
+  expect(mocks.listRequestErrorUpstreamErrors).toHaveBeenCalledTimes(1)
+  wrapper.unmount()
 })

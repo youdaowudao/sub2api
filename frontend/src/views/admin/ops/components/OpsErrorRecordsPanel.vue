@@ -41,6 +41,7 @@
           <label class="input-label">{{ t('admin.ops.records.finance') }}</label>
           <Select v-model="filters.finance" :options="financeOptions" @change="changeFilters" />
         </div>
+        <div class="min-w-0 flex-[1_1_10rem]"><label class="input-label">{{ t('admin.ops.records.recovery.filter') }}</label><Select v-model="filters.recovery_state" :options="recoveryOptions" :disabled="recoveryOutside && !filters.recovery_state" :aria-label="t('admin.ops.records.recovery.filter')" @change="changeFilters" /></div>
         <div class="min-w-0 flex-[1_1_13rem]">
           <label class="sr-only" for="ops-error-search">{{ t('admin.ops.records.search') }}</label>
           <input id="ops-error-search" v-model="searchDraft" class="input" :placeholder="t('admin.ops.records.search')" maxlength="512" />
@@ -59,6 +60,8 @@
         <span>{{ filters.display === 'grouped' ? t('admin.ops.records.groups', { groups: total, count: totalRecords }) : t('admin.ops.records.rawCount', { count: totalRecords }) }}</span>
         <span v-if="updatedAt">{{ t('admin.ops.records.updated') }} {{ formatDateTime(updatedAt) }}</span>
         <span v-if="windowRange">{{ t('admin.ops.records.knownWindow', { start: formatDateTime(windowRange.start_time), end: formatDateTime(windowRange.end_time) }) }}</span>
+        <span>{{ t('admin.ops.records.recovery.window') }} · {{ t('admin.ops.records.recovery.observation') }}</span>
+        <span v-if="recoveryNotice" role="status">{{ t('admin.ops.records.recovery.' + recoveryNotice) }}</span>
         <span id="ops-error-group-sync">{{ t('admin.ops.records.groupSync') }}</span>
         <span class="min-w-0">{{ t('admin.ops.records.countHint') }}</span>
       </div>
@@ -71,7 +74,7 @@
     <div v-if="loading" role="status" class="px-4 pt-2 text-xs text-gray-500">{{ t('admin.ops.records.loading') }}</div>
     <OpsErrorLogTable admin-layout-key="ops-errors" v-if="!error || rows.length" :key="tableRevision" flat :rows="rows" :record-meta="meta" :sort-by="sortBy" :sort-order="sortOrder" :loading="loading" :total="total" :page="page" :page-size="pageSize" :page-size-options="[10, 20, 50]" :visible-column-keys="visibleColumns" :column-order="preferredOrder" :column-width-storage-key="prefix ? prefix + 'column-widths' : undefined" :empty-message="t('admin.ops.records.empty')" user-clickable @openErrorDetail="openRecord" @userClick="openUser" @sort="sort" @update:page="page = $event" @update:pageSize="pageSize = $event" />
     <OpsErrorRecordMembersDialog admin-layout-key="ops-error-members" :members="members" :column-width-storage-key="prefix ? prefix + 'members-column-widths' : undefined" @openErrorDetail="id => openRecord(id, true)" @userClick="openUser" />
-    <OpsErrorDetailModal prevent-scroll-on-focus v-model:show="showDetail" :error-id="detailId" :error-type="detailType" back-to-list @back="backFromDetail" />
+    <OpsErrorDetailModal prevent-scroll-on-focus v-model:show="showDetail" :error-id="detailId" :error-type="detailType" :record="detailRecord" back-to-list @back="backFromDetail" />
     <UserBalanceHistoryModal :show="!!balanceUser" :user="balanceUser" hide-actions @close="balanceUser = null" />
   </section>
 </template>
@@ -82,6 +85,7 @@ import { useAdminUserHistory } from '@/composables/useAdminUserHistory'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
+import type { OpsErrorRecord } from '@/api/admin/ops'
 import type { AdminUser } from '@/types'
 import Select from '@/components/common/Select.vue'
 import AdminGroupPicker from '@/components/admin/AdminGroupPicker.vue'
@@ -115,11 +119,12 @@ const specialGroupOptions = computed(() => (props.groupOptions ?? [])
   .map(option => ({ value: null, label: option.label })))
 const userHistory = useAdminUserHistory()
 const prefix = computed(() => auth.user?.id ? `admin-ops-error-records:${auth.user.id}:` : undefined)
-const { members, filters, page, pageSize, sortBy, sortOrder, items, total, totalRecords, loading, error, updatedAt, windowRange, changeFilters, reset, refresh, sort, group, showGroup, memberItems, openGroup } = useOpsErrorRecords(props, () => prefix.value, t)
+const { members, filters, page, pageSize, sortBy, sortOrder, items, total, totalRecords, loading, error, updatedAt, windowRange, recoveryNotice, recoveryOutside, changeFilters, reset, refresh, sort, group, showGroup, memberItems, openGroup } = useOpsErrorRecords(props, () => prefix.value, t)
 const rows = computed(() => errorRecordRows(items.value)); const meta = computed(() => errorRecordMeta(items.value))
 const memberMeta = computed(() => errorRecordMeta(memberItems.value))
 const panel = ref<HTMLElement | null>(null); const showMore = ref(false); const tableRevision = ref(0)
 const scopes = computed(() => (['all', 'request', 'upstream'] as const).map(value => ({ value, label: t(`admin.ops.records.${value}`) })))
+const recoveryOptions = computed(() => ['', 'high_risk', 'observing', 'recovered'].map(value => ({ value, label: t(value ? `admin.ops.records.recovery.option_${value}` : 'common.all'), disabled: !!value && recoveryOutside.value })))
 const financeOptions = computed(() => ['hide', 'include', 'only'].map(value => ({ value, label: t(`admin.ops.records.${value}`) })))
 const viewOptions = computed(() => [{ value: 'all', label: t('admin.ops.records.viewAll') }, { value: 'errors', label: t('admin.ops.records.viewErrors') }, { value: 'excluded', label: t('admin.ops.records.viewExcluded') }])
 const ownerOptions = computed(() => [{ value: '', label: t('admin.ops.records.ownerAll') }, ...['provider', 'client', 'platform'].map(value => ({ value, label: t(`admin.ops.records.owner${value[0].toUpperCase() + value.slice(1)}`) }))])
@@ -147,21 +152,21 @@ watch(searchDraft, value => { clearTimeout(searchTimer); if (value === filters.q
 watch(() => filters.q, value => { if (value !== searchDraft.value.trim()) { clearTimeout(searchTimer); searchDraft.value = value } })
 onUnmounted(() => clearTimeout(searchTimer))
 const chips = computed(() => {
-  const labels: Partial<Record<keyof RecordFilters, string>> = { user_id: t('admin.ops.errorLog.user'), api_key_id: t('admin.ops.errorLog.apiKey'), account_id: t('admin.ops.errorLog.account'), model: t('usage.model'), phase: t('admin.ops.errorLog.type'), category: t('usage.errors.category'), status_codes: t('admin.ops.errorLog.status'), status_codes_other: t('admin.ops.errorLog.status'), error_owner: t('admin.ops.records.owner'), error_source: t('admin.ops.records.source'), resolved: t('admin.ops.records.resolved'), view: t('admin.ops.records.view') }
+  const labels: Partial<Record<keyof RecordFilters, string>> = { recovery_state: t('admin.ops.records.recovery.filter'), user_id: t('admin.ops.errorLog.user'), api_key_id: t('admin.ops.errorLog.apiKey'), account_id: t('admin.ops.errorLog.account'), model: t('usage.model'), phase: t('admin.ops.errorLog.type'), category: t('usage.errors.category'), status_codes: t('admin.ops.errorLog.status'), status_codes_other: t('admin.ops.errorLog.status'), error_owner: t('admin.ops.records.owner'), error_source: t('admin.ops.records.source'), resolved: t('admin.ops.records.resolved'), view: t('admin.ops.records.view') }
   return (Object.keys(labels) as Array<keyof RecordFilters>).filter(key => filters[key] !== '' && filters[key] != null && !(key === 'view' && filters.view === 'all')).map(key => {
     const value = filters[key]
-    const choices = key === 'view' ? viewOptions.value : key === 'phase' ? phaseOptions.value : key === 'category' ? categoryOptions.value : key === 'error_owner' ? ownerOptions.value : []
+    const choices = key === 'recovery_state' ? recoveryOptions.value : key === 'view' ? viewOptions.value : key === 'phase' ? phaseOptions.value : key === 'category' ? categoryOptions.value : key === 'error_owner' ? ownerOptions.value : []
     return { key, label: `${labels[key]}: ${key === 'status_codes_other' ? t('admin.ops.records.otherStatus') : key === 'resolved' ? t(filters.resolved === 'true' ? 'admin.ops.records.yesResolved' : 'admin.ops.records.noResolved') : choices.find(x => x.value === value)?.label || value}` }
   })
 })
 function clearChip(key: keyof RecordFilters) { if (['user_id', 'api_key_id', 'account_id'].includes(key)) Object.assign(filters, { [key]: undefined }); else Object.assign(filters, { [key]: key === 'view' ? 'all' : '' }); changeFilters() }
-const showDetail = ref(false); const detailId = ref<number | null>(null); const detailType = ref<'request' | 'upstream'>('request'); let detailFromGroup = false
+const detailRecord = ref<OpsErrorRecord>(); const showDetail = ref(false); const detailId = ref<number | null>(null); const detailType = ref<'request' | 'upstream'>('request'); let detailFromGroup = false
 function openRecord(id: number, fromGroup = false) {
   const record = (fromGroup ? memberMeta.value : meta.value)[id]
   if (!record) return
   if (!fromGroup && record.representative && record.count > 1) { openGroup(record); return }
   detailFromGroup = fromGroup; if (fromGroup) showGroup.value = false
-  detailId.value = id; detailType.value = record.is_request_error ? 'request' : 'upstream'; showDetail.value = true
+  detailRecord.value = record; detailId.value = id; detailType.value = record.is_request_error ? 'request' : 'upstream'; showDetail.value = true
 }
 function backFromDetail() { showDetail.value = false; if (detailFromGroup && group.value) showGroup.value = true }
 const balanceUser = ref<AdminUser | null>(null)

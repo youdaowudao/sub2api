@@ -136,6 +136,15 @@ func (r *opsRepository) listErrorRecords(ctx context.Context, filter *service.Op
 	if err := json.Unmarshal(payload, &result.Items); err != nil {
 		return nil, err
 	}
+	for _, item := range result.Items {
+		if item.Recovery != nil {
+			if result.Recovery == nil {
+				result.Recovery = make(map[int64]*service.OpsErrorRecovery)
+			}
+			result.Recovery[item.RecoveryCandidateID] = item.Recovery
+			item.Recovery = nil
+		}
+	}
 	return result, nil
 }
 
@@ -163,13 +172,27 @@ func buildOpsErrorRecordsQuery(filter *service.OpsErrorRecordsFilter, memberID i
          LOWER(COALESCE(e.error_message,'') COLLATE "C") AS folded_message,
          replace(btrim(replace(COALESCE(e.error_message,''),E'\r\n',E'\n')),'<','<<') AS message_base OFFSET 0) m `
 	}
+	window := filter.HasRecoveryWindow() &&
+		(filter.EndTime == nil || filter.EndTime.After(*filter.RecoveryWindowStart)) &&
+		(filter.StartTime == nil || !filter.StartTime.After(*filter.RecoveryAsOf))
+	active := window && memberID == 0 && filter.RecoveryState != ""
+	var start, asOf string
+	if window {
+		args = append(args, *filter.RecoveryWindowStart, *filter.RecoveryAsOf)
+		start, asOf = "$"+itoa(len(args)-1), "$"+itoa(len(args))
+	}
+	scalarProjection := ""
+	if window && !active && grouped {
+		scalarProjection = recoveryPageScalarProjection(start, asOf)
+	}
+
 	// Projection deliberately omits large bodies and attempt arrays from the CTE.
 	query := `WITH filtered AS MATERIALIZED (
  SELECT e.id,e.created_at,e.user_id,e.api_key_id,host(e.client_ip) AS client_ip,NULLIF(e.user_agent,'') AS user_agent,
  COALESCE(NULLIF(btrim(e.requested_model),''),NULLIF(btrim(e.upstream_model),''),btrim(e.model),'') AS model_sort,
  COALESCE(e.upstream_status_code,e.status_code,0) AS status_sort,
  ` + opsRecordsRequestPredicate + ` AS is_request_error,` + opsRecordsUpstreamPredicate + ` AS is_upstream_error,
- ` + groupKey + ` AS grouping_key
+ ` + groupKey + ` AS grouping_key` + scalarProjection + `
  FROM ops_error_logs e ` + messageInput + where + `), matched AS NOT MATERIALIZED (`
 	exists := "true"
 	if memberID > 0 {
@@ -180,7 +203,21 @@ func buildOpsErrorRecordsQuery(filter *service.OpsErrorRecordsFilter, memberID i
 	} else {
 		query += `SELECT * FROM filtered`
 	}
-	query += `), summaries AS (`
+	query += `)`
+
+	if active {
+		key := "m.id::text"
+		if grouped {
+			key = "m.grouping_key"
+		}
+		query += `, recovery_possible AS MATERIALIZED (` + recoveryCandidatesSQL("matched m JOIN ops_error_logs e ON e.id=m.id", "", start, asOf, key, recoveryEligible("e")) +
+			`), recovery_candidates AS MATERIALIZED (` + recoveryChooseCandidatesSQL(grouped) + `)` + recoveryStatesCTEs(start, asOf, filter.RecoveryState == "high_risk")
+	}
+	if active {
+		query += `, all_summaries AS (`
+	} else {
+		query += `, summaries AS (`
+	}
 	if grouped {
 		query += `SELECT grouping_key,(array_agg(id ORDER BY created_at DESC,id DESC))[1] AS representative_id,
  COUNT(*) AS count,MIN(created_at) AS first_at,MAX(created_at) AS last_at,
@@ -193,6 +230,15 @@ func buildOpsErrorRecordsQuery(filter *service.OpsErrorRecordsFilter, memberID i
  (api_key_id IS NOT NULL)::int AS api_key_count,api_key_id AS single_api_key_id,(api_key_id IS NULL) AS has_unknown_api_key,
  (client_ip IS NOT NULL)::int AS client_ip_count,client_ip AS single_client_ip,(client_ip IS NULL) AS has_unknown_client_ip,
  (user_agent IS NOT NULL)::int AS user_agent_count,user_agent AS single_user_agent,(user_agent IS NULL) AS has_unknown_user_agent FROM matched`
+	}
+	if active {
+		query += `), summaries AS (SELECT s.* FROM all_summaries s`
+		args = append(args, filter.RecoveryState)
+		match := "rs.candidate_id=s.representative_id"
+		if grouped {
+			match = "rs.grouping_key=s.grouping_key"
+		}
+		query += " JOIN recovery_states rs ON " + match + " AND rs.state=$" + itoa(len(args))
 	}
 	column := "last_at"
 	switch filter.SortBy {
@@ -213,25 +259,42 @@ func buildOpsErrorRecordsQuery(filter *service.OpsErrorRecordsFilter, memberID i
 		// Identity cardinalities are needed only for visible groups. Joining those
 		// keys back to the full filtered CTE preserves exact counts without sorting
 		// every matched group for several DISTINCT aggregates before pagination.
-		query += `, identities AS (SELECT p.representative_id,
+		identityPrefix := `, identities AS (SELECT p.representative_id,`
+		identityFrom := `FROM matched m JOIN page_summaries p ON m.grouping_key=p.grouping_key GROUP BY p.representative_id`
+		if window && !active {
+			query += `, page_members AS (SELECT m.*,p.representative_id FROM matched m JOIN page_summaries p ON m.grouping_key=p.grouping_key)`
+			identityPrefix = `, identities AS (SELECT m.representative_id,`
+			identityFrom = `FROM page_members m GROUP BY m.representative_id`
+		}
+		query += identityPrefix + `
  COUNT(DISTINCT m.user_id) AS user_count,MIN(m.user_id) AS single_user_id,bool_or(m.user_id IS NULL) AS has_unknown_user,
  COUNT(DISTINCT m.api_key_id) AS api_key_count,MIN(m.api_key_id) AS single_api_key_id,bool_or(m.api_key_id IS NULL) AS has_unknown_api_key,
  COUNT(DISTINCT m.client_ip) AS client_ip_count,MIN(m.client_ip) AS single_client_ip,bool_or(m.client_ip IS NULL) AS has_unknown_client_ip,
  COUNT(DISTINCT m.user_agent) AS user_agent_count,MIN(m.user_agent) AS single_user_agent,bool_or(m.user_agent IS NULL) AS has_unknown_user_agent
 
- FROM matched m JOIN page_summaries p ON m.grouping_key=p.grouping_key GROUP BY p.representative_id),
+ ` + identityFrom + `),
  page_rows AS (SELECT p.*,i.user_count,i.single_user_id,i.has_unknown_user,i.api_key_count,i.single_api_key_id,i.has_unknown_api_key,
  i.client_ip_count,i.single_client_ip,i.has_unknown_client_ip,i.user_agent_count,i.single_user_agent,i.has_unknown_user_agent
  FROM page_summaries p JOIN identities i USING(representative_id))`
 	} else {
 		query += `, page_rows AS (SELECT * FROM page_summaries)`
 	}
+	if window && !active && grouped {
+		query += `, recovery_possible AS MATERIALIZED (` + recoveryCandidatesSQL("page_members e", "", start, asOf, "e.representative_id::text", recoveryPageEligible("e")) +
+			`), page_recovery_candidates AS (` + recoveryChooseCandidatesSQL(true) + `)`
+	}
 	query += `, items AS (SELECT p.*, `
 	projection := opsErrorRecordJSON()
 	if grouped {
 		query += `jsonb_build_object('representative',` + projection + `)`
 	} else {
-		query += projection + ` || jsonb_build_object('client_status_code',e.status_code)`
+		query += projection
+	}
+	query += ` || jsonb_build_object('record_category',` + opsErrorRecordCategory("e") + `,'client_status_code',e.status_code)`
+	if active {
+		query += ` || jsonb_build_object('recovery_candidate_id',rs.candidate_id,'recovery_candidate_at',rs.created_at,'recovery_scope_key',rs.recovery->>'scope_key','recovery',rs.recovery)`
+	} else if window {
+		query += ` || jsonb_build_object(` + recoveryJSONFields("rc") + `)`
 	}
 	query += ` || jsonb_build_object('representative_id',p.representative_id,'count',p.count,'first_at',p.first_at,'last_at',p.last_at,
  'is_request_error',p.is_request_error,'is_upstream_error',p.is_upstream_error,
@@ -243,8 +306,23 @@ func buildOpsErrorRecordsQuery(filter *service.OpsErrorRecordsFilter, memberID i
  ) AS item FROM page_rows p JOIN ops_error_logs e ON e.id=p.representative_id
  LEFT JOIN users u ON u.id=e.user_id LEFT JOIN users u2 ON u2.id=e.resolved_by_user_id
  LEFT JOIN api_keys ak ON ak.id=e.api_key_id LEFT JOIN accounts a ON a.id=e.account_id LEFT JOIN groups g ON g.id=e.group_id
- LEFT JOIN users su ON su.id=p.single_user_id LEFT JOIN api_keys sak ON sak.id=p.single_api_key_id
- ) SELECT total,total_records,COALESCE((SELECT jsonb_agg(item ORDER BY ` + order + `) FROM items),'[]'::jsonb),` + exists + ` FROM totals`
+ LEFT JOIN users su ON su.id=p.single_user_id LEFT JOIN api_keys sak ON sak.id=p.single_api_key_id`
+	if active {
+		match := "rs.candidate_id=p.representative_id"
+		if grouped {
+			match = "rs.grouping_key=p.grouping_key"
+		}
+		query += " JOIN recovery_states rs ON " + match
+	} else if window {
+		if grouped {
+			query += " LEFT JOIN page_recovery_candidates rc ON rc.grouping_key=p.representative_id::text"
+		} else {
+			// The original raw/member projection already joins this exact
+			// row. Reuse it rather than joining ops_error_logs again.
+			query += " LEFT JOIN LATERAL (SELECT e.id,e.created_at," + recoveryScopeKey("e") + " AS scope_key WHERE CASE WHEN e.created_at>=" + start + " AND e.created_at<=" + asOf + " THEN " + recoveryEligible("e") + " ELSE false END OFFSET 0) rc ON true"
+		}
+	}
+	query += ` ) SELECT total,total_records,COALESCE((SELECT jsonb_agg(item ORDER BY ` + order + `) FROM items),'[]'::jsonb),` + exists + ` FROM totals`
 	return query, args, page, size
 }
 
