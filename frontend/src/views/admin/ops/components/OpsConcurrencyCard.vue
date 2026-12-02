@@ -262,7 +262,7 @@ const displayRows = computed(() => {
     case 'user': return userRows.value
     case 'account': return accountRows.value
     case 'group': return groupRows.value
-    case 'platform': return platformRows.value
+    default: return platformRows.value
   }
 })
 
