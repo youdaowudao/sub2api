@@ -1,4 +1,4 @@
-//go:build unit && !red_old
+//go:build unit
 
 package handler
 

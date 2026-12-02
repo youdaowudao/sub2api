@@ -88,7 +88,14 @@ func TestResponsesConfirmedEmptySuccessStopsWithoutReplay(t *testing.T) {
 			job := <-opsErrorLogQueue
 			require.Equal(t, http.StatusBadGateway, job.entry.StatusCode)
 			require.NotContains(t, job.entry.ErrorMessage, "Recovered upstream error")
-			require.Len(t, job.entry.UpstreamErrors, 1)
+			require.NotNil(t, job.entry.UpstreamErrorsJSON)
+			queuedEvents, err := service.ParseOpsUpstreamErrors(*job.entry.UpstreamErrorsJSON)
+			require.NoError(t, err)
+			require.Len(t, queuedEvents, 1)
+			require.Equal(t, "stream_failed", queuedEvents[0].Kind)
+			require.Equal(t, "openai_responses_empty_success", queuedEvents[0].Reason)
+			require.Equal(t, http.StatusOK, queuedEvents[0].UpstreamStatusCode)
+			require.Equal(t, "empty-rid", queuedEvents[0].UpstreamRequestID)
 		})
 	}
 }
