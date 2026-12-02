@@ -183,11 +183,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	scanner := bufio.NewScanner(resp.Body)
 	scanBuf := getSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
-	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
+	var split bufio.SplitFunc
 	if stageFirstOutput {
-		scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, openAIFirstOutputDynamicScanLines(&firstOutputScanGuard)))
+		split = newBoundedSSESplit(s.cfg, maxLineSize, openAIFirstOutputDynamicScanLines(&firstOutputScanGuard))
+	} else {
+		split = newBoundedSSESplit(s.cfg, maxLineSize, nil)
 	}
-	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
+	documentScanner := newOpenAIHTTPResponseDocumentScanner(scanner, split, c, account, resp)
 
 	streamInterval := time.Duration(0)
 	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
@@ -941,7 +943,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 
 	// The wrapper is attempt-local. Normal frames pass straight through the
 	// original consumer; only a qualified error can suspend terminal handling.
-	processSSELine := func(line string, queueDrained bool) string {
+	processSSELine := func(line string, queueDrained, confirmedEmptySuccess bool) string {
+		if confirmedEmptySuccess && streamEarlyErr == nil && !sawTerminalEvent && !sawFailedEvent && !sawBareError &&
+			!responsesSemanticOutputSeen && !openAIUsageHasTokens(usage) && imageCounter.Count() == 0 && searchCounter == 0 &&
+			!openAIHTTPStreamRecoveryOutputStarted(c, account, clientOutputStarted) && !clientDisconnected &&
+			ctx.Err() == nil && c.Request.Context().Err() == nil {
+			streamEarlyErr = newOpenAIResponsesEmptySuccessError(c, account, upstreamRequestID, openAIEmptySuccessTerminalEvent(line, pendingSSEEventType), false)
+			return ""
+		}
 		if tpmRecovery == nil {
 			processLegacySSELine(line, queueDrained)
 			return ""
@@ -1009,7 +1018,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	if streamInterval <= 0 && keepaliveInterval <= 0 && firstOutputTimeout <= 0 {
 		defer putSSEScannerBuf64K(scanBuf)
 		for documentScanner.Scan() {
-			if reason := processSSELine(documentScanner.Text(), true); reason != "" {
+			if reason := processSSELine(documentScanner.Text(), true, documentScanner.ConfirmedEmptySuccess()); reason != "" {
 				return finishTPM(reason)
 			}
 			if streamEarlyErr != nil {
@@ -1040,9 +1049,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 
 	type scanEvent struct {
-		line      string
-		err       error
-		processed chan struct{}
+		line                  string
+		err                   error
+		processed             chan struct{}
+		confirmedEmptySuccess bool
 	}
 	// 独立 goroutine 读取上游，避免读取阻塞影响 keepalive/超时处理
 	// Guard mode permits one queued token plus the token being processed. With
@@ -1086,7 +1096,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		defer close(events)
 		for documentScanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: documentScanner.Text()}) {
+			if !sendEvent(scanEvent{line: documentScanner.Text(), confirmedEmptySuccess: documentScanner.ConfirmedEmptySuccess()}) {
 				return
 			}
 		}
@@ -1126,7 +1136,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					return result, err
 				}
 			}
-			reason := processSSELine(ev.line, len(events) == 0)
+			reason := processSSELine(ev.line, len(events) == 0, ev.confirmedEmptySuccess)
 			markEventProcessed(ev)
 			if reason != "" {
 				return finishTPM(reason)
@@ -1476,28 +1486,51 @@ func (s *OpenAIGatewayService) parseSSEUsageBytes(data []byte, usage *OpenAIUsag
 	s.parseSSEUsageBytesWithType(data, "", usage)
 }
 
+type openAIUsageParseObservation uint8
+
+const (
+	openAIUsageMarkerSeen openAIUsageParseObservation = 1 << iota
+	openAIUsageObjectSeen
+	openAIUsagePositiveSeen
+	openAIUsageEventDecodeFailed
+)
+
 func (s *OpenAIGatewayService) parseSSEUsageBytesWithType(data []byte, eventType string, usage *OpenAIUsage) {
+	s.parseSSEUsageBytesObserved(data, eventType, usage)
+}
+
+// parseSSEUsageBytesObserved returns only the facts from the existing usage
+// parser. An object can be recognized without its vendor-specific fields being
+// understood, so this observation does not claim the upstream reported zero.
+func (s *OpenAIGatewayService) parseSSEUsageBytesObserved(data []byte, eventType string, usage *OpenAIUsage) openAIUsageParseObservation {
 	if usage == nil || len(data) == 0 || bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
-		return
+		return 0
 	}
 	// Usage is absent from nearly every delta event. Avoid full JSON validation
 	// and four gjson path scans on that hot path while retaining progressive
 	// usage from compatible upstreams on any event type.
 	if !bytes.Contains(data, []byte(`"usage"`)) {
-		return
+		return 0
 	}
+	observation := openAIUsageMarkerSeen
 	parsedUsage, ok := extractOpenAIUsageFromJSONBytes(data)
 	if !ok {
-		return
+		return observation
+	}
+	observation |= openAIUsageObjectSeen
+	positive := openAIUsageHasTokens(&parsedUsage)
+	if positive {
+		observation |= openAIUsagePositiveSeen
 	}
 	if openAIStreamEventTypeIsTerminal(effectiveOpenAISSEEventType(data, eventType)) {
-		if !openAIUsageHasTokens(&parsedUsage) && openAIUsageHasTokens(usage) {
-			return
+		if !positive && openAIUsageHasTokens(usage) {
+			return observation
 		}
 		*usage = parsedUsage
-		return
+		return observation
 	}
 	mergeOpenAIUsageNonZero(usage, parsedUsage)
+	return observation
 }
 
 // Compatible Responses upstreams may report usage before the terminal event.
@@ -1564,7 +1597,7 @@ func (s *openAIMissingUsageLogSampler) sample(now time.Time) (logNow bool, total
 	}
 }
 
-func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, usage *OpenAIUsage, terminalEvent string, clientDisconnected bool) {
+func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, usage *OpenAIUsage, terminalEvent string, clientDisconnected bool, observations ...openAIUsageParseObservation) {
 	if resp == nil || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices || openAIUsageHasTokens(usage) {
 		return
 	}
@@ -1586,7 +1619,7 @@ func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *
 	if c != nil && c.Request != nil && c.Request.URL != nil {
 		inboundEndpoint = c.Request.URL.Path
 	}
-	logger.FromContext(ctx).With(
+	log := logger.FromContext(ctx).With(
 		zap.String("component", "service.openai_gateway"),
 		zap.Int64("account_id", accountID),
 		zap.String("account_type", accountType),
@@ -1597,7 +1630,17 @@ func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *
 		zap.Bool("client_disconnected", clientDisconnected),
 		zap.Uint64("missing_usage_total", total),
 		zap.Uint64("suppressed_since_last", suppressed),
-	).Warn("openai_usage.success_missing_usage")
+	)
+	if len(observations) != 0 {
+		observed := observations[0]
+		log = log.With(
+			zap.Bool("usage_marker_seen", observed&openAIUsageMarkerSeen != 0),
+			zap.Bool("usage_object_seen", observed&openAIUsageObjectSeen != 0),
+			zap.Bool("usage_positive_seen", observed&openAIUsagePositiveSeen != 0),
+			zap.Bool("event_decode_failed", observed&openAIUsageEventDecodeFailed != 0),
+		)
+	}
+	log.Warn("openai_usage.success_missing_usage")
 }
 
 func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
