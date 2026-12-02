@@ -82,7 +82,7 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 		}
 		value, present := entries[id]
 		n := strings.TrimSpace(*note)
-		if !matches(id) && !(present && n == "") {
+		if !matches(id) && (!present || n != "") {
 			return nil, ErrVideoPresentationInvalid
 		}
 		value.Note = n

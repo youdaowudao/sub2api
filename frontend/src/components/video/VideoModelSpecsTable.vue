@@ -472,9 +472,12 @@ async function getRepairAccounts(page:number){
   }catch(e){if(req===repairEpoch)handleSaveError(e,guard,true)}finally{if(req===repairEpoch)repairLoading.value=false}
 }
 function initSource(){target.value=source.value?.base_model?'override':'defaults';baseModel.value=source.value?.base_model||'';resetSpecDraft()}
-function selectSource(event:Event){const el=event.target as HTMLSelectElement;if(!window.confirm(t('videoSpecs.discard'))){el.value=String(sourceIndex.value);return};sourceIndex.value=Number(el.value);initSource()}
-function changeTarget(event:Event){const el=event.target as HTMLSelectElement;if(!window.confirm(t('videoSpecs.discard'))){el.value=target.value;return};target.value=el.value as 'override'|'defaults';resetSpecDraft()}
-function changeBaseModel(event:Event){const el=event.target as HTMLInputElement;if(!window.confirm(t('videoSpecs.discard'))){el.value=baseModel.value;return};baseModel.value=el.value.trim();resetSpecDraft()}
+function selectSource(event:Event){const el=event.target as HTMLSelectElement;if(!window.confirm(t('videoSpecs.discard'))){el.value=String(sourceIndex.value);return}
+  sourceIndex.value=Number(el.value);initSource()}
+function changeTarget(event:Event){const el=event.target as HTMLSelectElement;if(!window.confirm(t('videoSpecs.discard'))){el.value=target.value;return}
+  target.value=el.value as 'override'|'defaults';resetSpecDraft()}
+function changeBaseModel(event:Event){const el=event.target as HTMLInputElement;if(!window.confirm(t('videoSpecs.discard'))){el.value=baseModel.value;return}
+  baseModel.value=el.value.trim();resetSpecDraft()}
 function resetSpecDraft(){if(!source.value){specDraft.value={};return}
   if(target.value==='defaults')specDraft.value=clone({...source.value.defaults,reference_format:source.value.defaults.reference_format||'arrays'})
   else specDraft.value=clone(source.value.overrides?.[baseModel.value]||{})
