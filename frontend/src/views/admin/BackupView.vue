@@ -176,6 +176,50 @@
         </div>
       </div>
 
+
+      <!-- Independent reference media uploads -->
+      <div class="card p-6 min-w-0" data-testid="reference-media-card">
+        <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.backup.referenceMedia.title') }}</h3>
+        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.backup.referenceMedia.description') }}</p>
+        <p class="my-2 text-sm text-gray-600 dark:text-gray-300">{{ t('admin.backup.referenceMedia.hint') }}</p>
+        <p v-if="referenceMediaLoadFailed" role="alert" class="mb-2 text-sm text-red-600 dark:text-red-400">{{ t('admin.backup.referenceMedia.loadFailed') }}</p>
+        <fieldset :disabled="!referenceMediaLoaded || savingReferenceMedia || testingReferenceMedia" class="min-w-0">
+          <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input v-model="referenceMediaForm.enabled" type="checkbox" data-testid="reference-media-enabled" />
+            {{ t('admin.backup.referenceMedia.enabled') }}
+          </label>
+          <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+            <label v-for="field in referenceMediaTextFields" :key="field" class="min-w-0 text-xs font-medium text-gray-600 dark:text-gray-400">
+              {{ t('admin.backup.referenceMedia.' + field) }}
+              <input v-model="referenceMediaForm[field]" :data-testid="'reference-media-' + field" class="input mt-1 w-full min-w-0" spellcheck="false" />
+            </label>
+            <label class="min-w-0 text-xs font-medium text-gray-600 dark:text-gray-400">
+              {{ t('admin.backup.referenceMedia.secret_access_key') }}
+              <input v-model="referenceMediaForm.secret_access_key" data-testid="reference-media-secret" class="input mt-1 w-full min-w-0" type="password" autocomplete="new-password" :placeholder="referenceMediaSecretConfigured ? t('admin.backup.referenceMedia.secretConfigured') : ''" />
+            </label>
+            <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input v-model="referenceMediaForm.force_path_style" type="checkbox" />
+              {{ t('admin.backup.referenceMedia.forcePathStyle') }}
+            </label>
+            <label v-for="field in referenceMediaLimitFields" :key="field" class="min-w-0 text-xs font-medium text-gray-600 dark:text-gray-400">
+              {{ t('admin.backup.referenceMedia.' + field) }}
+              <input v-model.number="referenceMediaForm[field]" :data-testid="'reference-media-' + field" type="number" min="1" step="1" class="input mt-1 w-full min-w-0" />
+            </label>
+          </div>
+        </fieldset>
+        <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">{{ t('admin.backup.referenceMedia.fixedLimits') }}</p>
+        <div v-if="referenceMediaUsage" class="mt-3 rounded-lg bg-gray-50 p-3 text-sm text-gray-700 dark:bg-dark-800 dark:text-gray-300" data-testid="reference-media-usage">
+          {{ t('admin.backup.referenceMedia.usage', { bytes: referenceMediaUsage.site_bytes, items: referenceMediaUsage.site_items, batches: referenceMediaUsage.active_batches }) }}
+          <br />{{ t('admin.backup.referenceMedia.confirmed', { bytes: referenceMediaUsage.confirmed_bytes, items: referenceMediaUsage.confirmed_items, anomalies: referenceMediaUsage.anomaly_batches }) }}
+        </div>
+        <p v-if="referenceMediaConnection" role="status" class="mt-3 text-sm text-gray-600 dark:text-gray-300">{{ referenceMediaConnection }}</p>
+        <div class="mt-4 flex flex-wrap gap-2">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="!referenceMediaLoaded || testingReferenceMedia || savingReferenceMedia" @click="testReferenceMedia">{{ testingReferenceMedia ? t('common.loading') : t('admin.backup.s3.testConnection') }}</button>
+          <button type="button" class="btn btn-primary btn-sm" data-testid="reference-media-save" :disabled="!referenceMediaLoaded || !referenceMediaLimitsValid || savingReferenceMedia || testingReferenceMedia" @click="saveReferenceMedia">{{ savingReferenceMedia ? t('common.loading') : t('common.save') }}</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="loadingReferenceMedia || savingReferenceMedia || testingReferenceMedia" @click="loadReferenceMedia">{{ t('admin.backup.imageStorage.reload') }}</button>
+        </div>
+      </div>
+
       <!-- Schedule Config -->
       <div class="card p-6" data-testid="backup-schedule">
         <div class="mb-4">
@@ -462,7 +506,7 @@
 
 <script setup lang="ts">
 import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
 import { useAppStore } from '@/stores'
@@ -475,6 +519,8 @@ import type {
   ImageStorageConfig,
   ImageStorageConfigUpdate,
   ImageStorageSelection,
+  ReferenceMediaConfig,
+  ReferenceMediaUsage,
 } from '@/api/admin/backup'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
@@ -765,6 +811,76 @@ function suggestedImageDownloadOrigin(): string {
   return ''
 }
 
+
+const referenceMediaForm = ref<ReferenceMediaConfig>({
+  revision: 0,
+  enabled: false, endpoint: '', region: 'auto', bucket: '', prefix: 'reference-media',
+  access_key_id: '', secret_access_key: '', force_path_style: true,
+  max_video_bytes: 220000000, max_audio_bytes: 60000000, max_batch_bytes: 3000000000,
+  max_user_bytes: 4000000000, max_site_bytes: 8000000000, max_user_items: 60, max_site_items: 1000,
+})
+const referenceMediaTextFields = ['endpoint', 'region', 'bucket', 'prefix', 'access_key_id'] as const
+const referenceMediaLimitFields = ['max_video_bytes', 'max_audio_bytes', 'max_batch_bytes', 'max_user_bytes', 'max_site_bytes', 'max_user_items', 'max_site_items'] as const
+const referenceMediaUsage = ref<ReferenceMediaUsage>()
+const referenceMediaSecretConfigured = ref(false)
+const referenceMediaLoaded = ref(false)
+const referenceMediaLoadFailed = ref(false)
+const loadingReferenceMedia = ref(false)
+const savingReferenceMedia = ref(false)
+const testingReferenceMedia = ref(false)
+const referenceMediaConnection = ref('')
+watch(() => [referenceMediaForm.value.endpoint, referenceMediaForm.value.region, referenceMediaForm.value.bucket, referenceMediaForm.value.prefix, referenceMediaForm.value.access_key_id, referenceMediaForm.value.secret_access_key, referenceMediaForm.value.force_path_style], () => { referenceMediaConnection.value = '' })
+const referenceMediaLimitsValid = computed(() => referenceMediaLimitFields.every(field =>
+  Number.isSafeInteger(referenceMediaForm.value[field]) && referenceMediaForm.value[field] > 0,
+))
+async function loadReferenceMedia() {
+  loadingReferenceMedia.value = true
+  referenceMediaLoaded.value = false
+  referenceMediaLoadFailed.value = false
+  referenceMediaConnection.value = ''
+  try {
+    const view = await adminAPI.backup.getReferenceMediaConfig()
+    referenceMediaForm.value = { ...view.config, secret_access_key: '' }
+    referenceMediaSecretConfigured.value = view.secret_configured
+    referenceMediaUsage.value = view.usage
+    referenceMediaLoaded.value = true
+  } catch (error) {
+    referenceMediaLoadFailed.value = true
+    appStore.showError((error as { message?: string })?.message || t('errors.networkError'))
+  } finally {
+    loadingReferenceMedia.value = false
+  }
+}
+async function saveReferenceMedia() {
+  if (!referenceMediaLoaded.value || !referenceMediaLimitsValid.value || savingReferenceMedia.value) return
+  savingReferenceMedia.value = true
+  try {
+    const view = await backupStepUp.run(() => adminAPI.backup.updateReferenceMediaConfig(referenceMediaForm.value))
+    referenceMediaForm.value = { ...view.config, secret_access_key: '' }
+    referenceMediaSecretConfigured.value = view.secret_configured
+    referenceMediaConnection.value = ''
+    appStore.showSuccess(t('admin.backup.imageStorage.saved'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError((error as { message?: string })?.message || t('errors.networkError'))
+  } finally {
+    savingReferenceMedia.value = false
+  }
+}
+async function testReferenceMedia() {
+  if (!referenceMediaLoaded.value || testingReferenceMedia.value) return
+  testingReferenceMedia.value = true
+  referenceMediaConnection.value = ''
+  try {
+    const result = await adminAPI.backup.testReferenceMediaConnection(referenceMediaForm.value)
+    referenceMediaConnection.value = result.ok ? t('admin.backup.referenceMedia.connectionSuccess') : (result.message || t('admin.backup.s3.testFailed'))
+  } catch (error) {
+    referenceMediaConnection.value = (error as { message?: string })?.message || t('errors.networkError')
+  } finally {
+    testingReferenceMedia.value = false
+  }
+}
+
 async function loadImageStorageConfig() {
   imageStorageLoaded.value = false
   imageStorageLoadFailed.value = false
@@ -1024,7 +1140,7 @@ function formatDate(value?: string): string {
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
-  await Promise.all([loadS3Config(), loadImageStorageConfig(), loadSchedule(), loadBackups()])
+  await Promise.all([loadS3Config(), loadImageStorageConfig(), loadReferenceMedia(), loadSchedule(), loadBackups()])
 
   // 如果有正在 running 的备份，恢复轮询
   const runningBackup = backups.value.find(r => r.status === 'running')

@@ -8,6 +8,9 @@ const {
   getS3Config,
   getImageStorageConfig,
   updateImageStorageConfig,
+  getReferenceMediaConfig,
+  updateReferenceMediaConfig,
+  testReferenceMediaConnection,
   getSchedule,
   updateSchedule,
   deleteBackup,
@@ -18,6 +21,9 @@ const {
   getS3Config: vi.fn(),
   getImageStorageConfig: vi.fn(),
   updateImageStorageConfig: vi.fn(),
+  getReferenceMediaConfig: vi.fn(),
+  updateReferenceMediaConfig: vi.fn(),
+  testReferenceMediaConnection: vi.fn(),
   getSchedule: vi.fn(),
   updateSchedule: vi.fn(),
   deleteBackup: vi.fn(),
@@ -34,6 +40,9 @@ vi.mock('@/api', () => ({
       getImageStorageConfig,
       updateImageStorageConfig,
       testImageStorageConnection: vi.fn(),
+      getReferenceMediaConfig,
+      updateReferenceMediaConfig,
+      testReferenceMediaConnection,
       getSchedule,
       updateSchedule,
       createBackup: vi.fn(),
@@ -69,6 +78,18 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
+const referenceMediaConfig = {
+  revision: 0, enabled: false, endpoint: 'https://synthetic.r2.cloudflarestorage.com',
+  region: 'auto', bucket: 'synthetic-bucket', prefix: 'reference-media', access_key_id: 'synthetic',
+  force_path_style: true, max_video_bytes: 220000000, max_audio_bytes: 60000000,
+  max_batch_bytes: 3000000000, max_user_bytes: 4000000000, max_site_bytes: 8000000000,
+  max_user_items: 60, max_site_items: 1000,
+}
+const referenceMediaResponse = {
+  config: referenceMediaConfig, secret_configured: true,
+  usage: { site_bytes: 2800000000, site_items: 20, active_batches: 1, confirmed_bytes: 60000000, confirmed_items: 1, anomaly_batches: 0 },
+}
+
 const baseRecord = (id: string, parts?: unknown[]) => ({
   id,
   status: 'completed',
@@ -101,12 +122,72 @@ describe('admin BackupView', () => {
     getS3Config.mockResolvedValue({})
     getImageStorageConfig.mockReset().mockResolvedValue({ config: {}, secret_configured: false })
     updateImageStorageConfig.mockReset().mockResolvedValue({})
+    getReferenceMediaConfig.mockReset().mockResolvedValue(referenceMediaResponse)
+    updateReferenceMediaConfig.mockReset().mockResolvedValue(referenceMediaResponse)
+    testReferenceMediaConnection.mockReset().mockResolvedValue({ ok: true, message: "synthetic" })
     getSchedule.mockResolvedValue({ enabled: false, cron_expr: '', retain_days: 14, retain_count: 10 })
     updateSchedule.mockReset().mockResolvedValue({})
     deleteBackup.mockReset().mockResolvedValue(undefined)
     listBackups.mockResolvedValue({ items: [] })
     getDownloadURL.mockReset()
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+
+
+  it('reads and saves independent reference media limits without changing existing storage', async () => {
+    const wrapper = mountBackupView()
+    await flushPromises()
+    const card = wrapper.get('[data-testid="reference-media-card"]')
+    expect((card.get('[data-testid="reference-media-max_batch_bytes"]').element as HTMLInputElement).value).toBe('3000000000')
+    expect((card.get('[data-testid="reference-media-max_site_bytes"]').element as HTMLInputElement).value).toBe('8000000000')
+    expect((card.get('[data-testid="reference-media-secret"]').element as HTMLInputElement).value).toBe('')
+    await card.get('[data-testid="reference-media-max_video_bytes"]').setValue('221000000')
+    updateReferenceMediaConfig.mockResolvedValueOnce({ ...referenceMediaResponse, config: { ...referenceMediaConfig, revision: 1, max_video_bytes: 221000000 } })
+    await card.get('[data-testid="reference-media-save"]').trigger('click')
+    await flushPromises()
+    expect(updateReferenceMediaConfig).toHaveBeenCalledTimes(1)
+    expect(updateReferenceMediaConfig.mock.calls[0][0]).toMatchObject({ max_video_bytes: 221000000, max_site_bytes: 8000000000, revision: 0, secret_access_key: '' })
+    expect(updateImageStorageConfig).not.toHaveBeenCalled()
+    expect(getReferenceMediaConfig).toHaveBeenCalledTimes(1)
+    expect((card.get('[data-testid="reference-media-max_video_bytes"]').element as HTMLInputElement).value).toBe('221000000')
+  })
+  it('tests only the independent storage connection and clears a stale result after editing', async () => {
+    const wrapper = mountBackupView()
+    await flushPromises()
+    const card = wrapper.get('[data-testid="reference-media-card"]')
+    const testButton = card.findAll('button').find(button => button.text().includes('testConnection'))
+    expect(testButton).toBeDefined()
+    await testButton!.trigger('click')
+    await flushPromises()
+    expect(testReferenceMediaConnection).toHaveBeenCalledTimes(1)
+    expect(updateReferenceMediaConfig).not.toHaveBeenCalled()
+    expect(card.get('[role="status"]').text()).toContain('connectionSuccess')
+    await card.get('[data-testid="reference-media-bucket"]').setValue('other')
+    await flushPromises()
+    expect(card.find('[role="status"]').exists()).toBe(false)
+    testReferenceMediaConnection.mockResolvedValueOnce({ ok: false, message: 'synthetic connection error' })
+    await testButton!.trigger('click')
+    await flushPromises()
+    expect(card.get('[role="status"]').text()).toContain('synthetic connection error')
+    expect(updateReferenceMediaConfig).not.toHaveBeenCalled()
+  })
+
+  it('cannot save an unread or invalid reference media configuration', async () => {
+    getReferenceMediaConfig.mockRejectedValueOnce(new Error('synthetic read failure'))
+    const wrapper = mountBackupView()
+    await flushPromises()
+    const card = wrapper.get('[data-testid="reference-media-card"]')
+    expect(card.get('[data-testid="reference-media-save"]').attributes('disabled')).toBeDefined()
+    expect(card.get('[role="alert"]').text()).toContain('loadFailed')
+    await card.get('[data-testid="reference-media-save"]').trigger('click')
+    expect(updateReferenceMediaConfig).not.toHaveBeenCalled()
+    const reload = card.findAll('button').find(button => button.text().includes('reload'))
+    expect(reload).toBeDefined()
+    await reload!.trigger('click')
+    await flushPromises()
+    expect(card.get('[data-testid="reference-media-save"]').attributes('disabled')).toBeUndefined()
+    await card.get('[data-testid="reference-media-max_audio_bytes"]').setValue('0')
+    expect(card.get('[data-testid="reference-media-save"]').attributes('disabled')).toBeDefined()
   })
 
   afterEach(() => {

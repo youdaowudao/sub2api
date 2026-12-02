@@ -654,7 +654,7 @@ func TestVideoRelayStorageAdminProjectionAndExistingSettingsRoutes(t *testing.T)
 	repo := NewVideoRelayRepository(integrationDB)
 	engine := gin.New()
 	routes.RegisterAdminRoutes(engine.Group("/api/v1"), &handler.Handlers{
-		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(repo, nil, cfg), Backup: admin.NewBackupHandler(nil, nil, imageSettings)},
+		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(repo, nil, cfg), Backup: admin.NewBackupHandler(nil, nil, imageSettings), ReferenceMedia: admin.NewReferenceMediaAdminHandler(service.NewReferenceMediaService(NewReferenceMediaRepository(integrationDB), nil, nil, nil))},
 	}, middleware.NewAdminAuthMiddleware(auth, users, authSettings, nil), middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
 		middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.AbortWithStatus(http.StatusLocked) }), nil, nil)
 	request := func(method, path, token, body string) *httptest.ResponseRecorder {
@@ -672,6 +672,14 @@ func TestVideoRelayStorageAdminProjectionAndExistingSettingsRoutes(t *testing.T)
 	require.Contains(t, get.Body.String(), `"video_storage_enabled":false`)
 	require.Equal(t, http.StatusOK, request(http.MethodPost, path+"/test", adminJWT, `{}`).Code)
 	require.Equal(t, http.StatusLocked, request(http.MethodPut, path, adminJWT, `{"video_storage_enabled":true}`).Code)
+	referencePath := "/api/v1/admin/backups/reference-media"
+	require.Equal(t, http.StatusForbidden, request(http.MethodGet, referencePath, normalJWT, "").Code)
+	require.Equal(t, http.StatusForbidden, request(http.MethodPost, referencePath+"/test", normalJWT, "{}").Code)
+	ref := request(http.MethodGet, referencePath, adminJWT, "")
+	require.Equal(t, http.StatusOK, ref.Code, ref.Body.String())
+	require.Contains(t, ref.Body.String(), `"max_video_bytes":220000000`)
+	require.Equal(t, http.StatusLocked, request(http.MethodPut, referencePath, adminJWT, `{"enabled":true}`).Code)
+
 	page := request(http.MethodGet, "/api/v1/admin/video-tasks?task_id="+task.TaskID, adminJWT, "")
 	require.Equal(t, http.StatusOK, page.Code, page.Body.String())
 	require.Contains(t, page.Body.String(), `"storage_state":"stored"`)

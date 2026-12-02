@@ -152,6 +152,51 @@ export async function testImageStorageConnection(
   return data
 }
 
+
+export interface ReferenceMediaConfig {
+  revision: number
+  enabled: boolean
+  endpoint: string
+  region: string
+  bucket: string
+  prefix: string
+  access_key_id: string
+  secret_access_key?: string
+  force_path_style: boolean
+  max_video_bytes: number
+  max_audio_bytes: number
+  max_batch_bytes: number
+  max_user_bytes: number
+  max_site_bytes: number
+  max_user_items: number
+  max_site_items: number
+}
+export interface ReferenceMediaUsage {
+  site_bytes: number
+  site_items: number
+  active_batches: number
+  confirmed_bytes: number
+  confirmed_items: number
+  anomaly_batches: number
+}
+export interface ReferenceMediaConfigResponse {
+  config: ReferenceMediaConfig
+  secret_configured: boolean
+  usage: ReferenceMediaUsage
+}
+export async function getReferenceMediaConfig(): Promise<ReferenceMediaConfigResponse> {
+  const { data } = await apiClient.get<ReferenceMediaConfigResponse>('/admin/backups/reference-media')
+  return data
+}
+export async function updateReferenceMediaConfig(config: ReferenceMediaConfig): Promise<ReferenceMediaConfigResponse> {
+  const { data } = await apiClient.put<ReferenceMediaConfigResponse>('/admin/backups/reference-media', config)
+  return data
+}
+export async function testReferenceMediaConnection(config: ReferenceMediaConfig): Promise<TestS3Response> {
+  const { data } = await apiClient.post<TestS3Response>('/admin/backups/reference-media/test', config)
+  return data
+}
+
 // Schedule
 export async function getSchedule(): Promise<BackupScheduleConfig> {
   const { data } = await apiClient.get<BackupScheduleConfig>('/admin/backups/schedule')
@@ -201,6 +246,9 @@ export const backupAPI = {
   getImageStorageConfig,
   updateImageStorageConfig,
   testImageStorageConnection,
+  getReferenceMediaConfig,
+  updateReferenceMediaConfig,
+  testReferenceMediaConnection,
   getSchedule,
   updateSchedule,
   createBackup,

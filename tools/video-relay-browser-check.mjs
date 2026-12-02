@@ -74,6 +74,9 @@ const videoRows = Array.from({length:21},(_,index)=>{
 const videoListCalls=[],videoDownloadCalls=[],fixtureKeyCalls=[],fixtureMeCalls=[]
 let storageConfig={enabled:false,video_storage_enabled:false,reuse_backup_s3:false,bucket:'fixture-bucket',prefix:'media/',public_base_url:'https://images.example.invalid',presign_expiry_hours:24,max_download_bytes:33554432,endpoint:'https://objects.example.invalid',region:'auto',access_key_id:'fixture-id',force_path_style:false}
 let storageSaves=0,storageReads=0
+let referenceMediaConfig={revision:0,enabled:false,endpoint:'https://synthetic.r2.cloudflarestorage.com',region:'auto',bucket:'fixture-media',prefix:'reference-media',access_key_id:'fixture-id',force_path_style:true,max_video_bytes:220000000,max_audio_bytes:60000000,max_batch_bytes:3000000000,max_user_bytes:4000000000,max_site_bytes:8000000000,max_user_items:60,max_site_items:1000}
+const referenceMediaUsage={site_bytes:2800000000,site_items:20,active_batches:1,confirmed_bytes:60000000,confirmed_items:1,anomaly_batches:0}
+let referenceMediaSaves=0,referenceMediaReads=0
 
 let fixtureMeGate
 // Synthetic binary response only; playable media validation belongs to the
@@ -230,6 +233,15 @@ const server = createServer(async(req,res)=>{
         storageSaves++
         storageConfig={...storageConfig,video_storage_enabled:input.video_storage_enabled}
         data=storageConfig
+      }else if(path==='/api/v1/admin/backups/reference-media'&&req.method==='GET'){
+        referenceMediaReads++;data={config:referenceMediaConfig,secret_configured:true,usage:referenceMediaUsage}
+      }else if(path==='/api/v1/admin/backups/reference-media'&&req.method==='PUT'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw)
+        assert(input.revision===referenceMediaConfig.revision&&input.secret_access_key===''&&input.max_site_bytes===8000000000&&input.max_batch_bytes===3000000000,'reference media save lost exact values or old credential marker')
+        referenceMediaSaves++
+        referenceMediaConfig={...referenceMediaConfig,enabled:input.enabled,revision:input.revision+1}
+        data={config:referenceMediaConfig,secret_configured:true,usage:referenceMediaUsage}
       }else if(path==='/api/v1/admin/backups/s3-config')data={}
       else if(path==='/api/v1/admin/backups/schedule')data={enabled:false,retain_days:14,retain_count:10,cron_expr:'0 2 * * *'}
       else if(path==='/api/v1/admin/backups')data=page([])
@@ -829,14 +841,33 @@ try {
     await until(()=>evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-enabled'))}).checked===${expected}&&!document.querySelector(${JSON.stringify(storageTest('media-storage-save'))}).disabled`),'storage switch persistence not displayed')
     assert(storageConfig.video_storage_enabled===expected,'storage switch was not persisted')
   }
+  const referenceCard='[data-testid="reference-media-card"]'
+  const referenceTest=name=>referenceCard+' [data-testid="reference-media-'+name+'"]'
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest('max_site_bytes'))})?.value==="8000000000"&&!document.querySelector(${JSON.stringify(referenceTest('save'))})?.disabled`),'reference media config did not load')
+  assert(await rowText(referenceCard,'视频参考素材上传'),'reference media Chinese title missing')
+  async function requireReferenceLayout(width){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:880,deviceScaleFactor:1,mobile:false})
+    await sleep(400)
+    const layout=await evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(referenceCard)}),r=root.getBoundingClientRect();return {doc:document.documentElement.scrollWidth,outside:[...root.querySelectorAll("input,button,label,p")].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect()).filter(v=>v.width>0&&(v.left<r.left-2||v.right>r.right+2)).length}})()`)
+    assert(layout.doc<=width+2&&layout.outside===0,'reference media layout '+JSON.stringify(layout))
+  }
   await requireStorageLayout(1440)
+  await requireReferenceLayout(1440)
+  const priorImageSaves=storageSaves,priorReferenceReads=referenceMediaReads
+  await pointerClick(referenceTest('enabled'))
+  await pointerClick(referenceTest('save'))
+  await until(()=>referenceMediaSaves===1&&referenceMediaConfig.enabled===true,'independent reference media save missing')
+  assert(storageSaves===priorImageSaves&&referenceMediaReads===priorReferenceReads,'reference media save changed image storage or redundantly reloaded')
   await saveVideoSwitch(true)
   await send('Page.reload')
   await until(()=>evaluate('!!document.querySelector("#settings-tab-backup")'),'settings route did not reopen')
   await click('#settings-tab-backup')
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(storageTest('video-storage-enabled'))})?.checked===true`),'saved storage switch was not restored')
   await requireStorageLayout(320)
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest("enabled"))})?.checked===true`),"reference media saved state was not restored")
+  await requireReferenceLayout(320)
   await saveVideoSwitch(false)
+  console.log("PASS independent reference media configuration, exact byte values and desktop/narrow layout")
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   console.log('PASS image and video object storage: independent switch, private-prefix warning, original save/reopen, desktop and narrow layout')
 
