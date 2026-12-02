@@ -70,10 +70,7 @@
               <input v-model="imageStorageForm.enabled" data-testid="image-storage-enabled" type="checkbox" />
               <span>{{ t('admin.backup.imageStorage.enabled') }}</span>
             </label>
-            <label class="inline-flex min-w-0 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-              <input v-model="imageStorageForm.video_storage_enabled" data-testid="video-storage-enabled" type="checkbox" />
-              <span>{{ t('admin.backup.imageStorage.videoEnabled') }}</span>
-            </label>
+
           </div>
         </div>
         <fieldset v-if="imageStorageSelection" class="mb-4 min-w-0 space-y-2">
@@ -107,13 +104,48 @@
             </div>
           </template>
         </fieldset>
-        <p class="mb-2 text-sm text-gray-600 dark:text-gray-300">{{ t('admin.backup.imageStorage.s3Usage') }}</p>
-        <div class="mb-4 space-y-2 break-words text-sm text-gray-600 dark:text-gray-300">
-          <p data-testid="video-storage-description">{{ t('admin.backup.imageStorage.videoDescription') }}</p>
-          <p>{{ t('admin.backup.imageStorage.videoRequirements') }}</p>
-          <p>{{ t('admin.backup.imageStorage.videoReloadNotice') }}</p>
-          <p v-if="imageStorageForm.public_base_url?.trim()" class="text-amber-700 dark:text-amber-400" data-testid="video-storage-public-warning">{{ t('admin.backup.imageStorage.videoPublicWarning') }}</p>
-        </div>
+        <section class="my-5 border-y border-gray-200 py-4 dark:border-gray-700" data-testid="video-storage-section">
+          <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+            {{ t('admin.backup.imageStorage.videoTitle') }}
+          </h4>
+          <p class="mt-2 text-sm text-gray-600 dark:text-gray-300" data-testid="video-storage-description">
+            {{ t('admin.backup.imageStorage.videoDescription') }}
+          </p>
+          <p v-if="imageStorageLoaded" class="mt-2 text-sm text-gray-700 dark:text-gray-300" data-testid="video-storage-saved-state">
+            {{ t(savedImageStorageForm?.video_storage_enabled ? 'admin.backup.imageStorage.videoSavedOn' : 'admin.backup.imageStorage.videoSavedOff') }}
+          </p>
+          <p v-else class="mt-2 text-sm text-gray-500 dark:text-gray-400" data-testid="video-storage-load-state">
+            {{ t('admin.backup.imageStorage.videoNotLoaded') }}
+          </p>
+          <div class="mt-3 flex flex-wrap gap-2" role="group" :aria-label="t('admin.backup.imageStorage.videoTitle')">
+            <button type="button" data-testid="video-storage-no-archive"
+              :class="['btn btn-sm', !imageStorageForm.video_storage_enabled ? 'btn-primary' : 'btn-secondary']"
+              :aria-pressed="!imageStorageForm.video_storage_enabled" :disabled="!imageStorageLoaded || savingImageStorage"
+              @click="imageStorageForm.video_storage_enabled = false">
+              {{ t('admin.backup.imageStorage.videoNoArchive') }}
+            </button>
+            <button type="button" data-testid="video-storage-archive-s3"
+              :class="['btn btn-sm', imageStorageForm.video_storage_enabled ? 'btn-primary' : 'btn-secondary']"
+              :aria-pressed="imageStorageForm.video_storage_enabled" :disabled="!imageStorageLoaded || savingImageStorage"
+              @click="imageStorageForm.video_storage_enabled = true">
+              {{ t('admin.backup.imageStorage.videoArchiveS3') }}
+            </button>
+          </div>
+          <p class="mt-2 text-sm text-gray-600 dark:text-gray-300" data-testid="video-storage-draft">
+            {{ t('admin.backup.imageStorage.videoSaveHint') }}
+            <span v-if="imageStorageLoaded && imageStorageForm.video_storage_enabled !== savedImageStorageForm?.video_storage_enabled"
+              class="font-medium text-amber-700 dark:text-amber-400" data-testid="video-storage-unsaved">
+              {{ t('admin.backup.imageStorage.videoUnsaved') }}
+            </span>
+          </p>
+          <div class="mt-3 space-y-2 break-words text-sm text-gray-600 dark:text-gray-300">
+            <p>{{ t('admin.backup.imageStorage.videoRequirements') }}</p>
+            <p>{{ t('admin.backup.imageStorage.videoReloadNotice') }}</p>
+            <p v-if="imageStorageForm.public_base_url?.trim()" class="text-amber-700 dark:text-amber-400" data-testid="video-storage-public-warning">{{ t('admin.backup.imageStorage.videoPublicWarning') }}</p>
+          </div>
+        </section>
+        <h4 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.backup.imageStorage.s3ConnectionTitle') }}</h4>
+        <p class="mb-2 mt-2 text-sm text-gray-600 dark:text-gray-300">{{ t('admin.backup.imageStorage.s3Usage') }}</p>
 
         <label class="inline-flex min-w-0 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
           <input v-model="imageStorageForm.reuse_backup_s3" type="checkbox" />
@@ -123,7 +155,7 @@
         <div class="mt-3 grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
           <div class="min-w-0">
             <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.imageStorage.bucket') }}</label>
-            <input v-model="imageStorageForm.bucket" class="input w-full min-w-0" :placeholder="imageStorageForm.reuse_backup_s3 ? t('admin.backup.imageStorage.bucketInherited') : ''" />
+            <input v-model="imageStorageForm.bucket" data-testid="media-storage-bucket" class="input w-full min-w-0" :placeholder="imageStorageForm.reuse_backup_s3 ? t('admin.backup.imageStorage.bucketInherited') : ''" />
           </div>
           <div class="min-w-0">
             <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.backup.imageStorage.prefix') }}</label>
@@ -168,7 +200,7 @@
             {{ testingImageStorage ? t('common.loading') : t('admin.backup.imageStorage.testS3') }}
           </button>
           <button type="button" class="btn btn-primary btn-sm" data-testid="media-storage-save" :disabled="savingImageStorage || !imageStorageLoaded" @click="saveImageStorageConfig">
-            {{ savingImageStorage ? t('common.loading') : t('common.save') }}
+            {{ savingImageStorage ? t('common.loading') : t('admin.backup.imageStorage.saveMediaSettings') }}
           </button>
           <button v-if="imageStorageLoadFailed" type="button" class="btn btn-secondary btn-sm" @click="loadImageStorageConfig">
             {{ t('admin.backup.imageStorage.reload') }}
