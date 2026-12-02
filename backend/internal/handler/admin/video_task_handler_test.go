@@ -100,7 +100,8 @@ func TestVideoRelayAdminFiltersAndDates(t *testing.T) {
 	for _, tc := range []struct{ date, zone, from, to string }{
 		{"2026-12-01", "Asia%2FTokyo", "2026-11-30T15:00:00Z", "2026-12-01T15:00:00Z"},
 		{"2026-09-06", "America%2FSantiago", "2026-09-06T04:00:00Z", "2026-09-07T03:00:00Z"},
-		{"2026-11-01", "America%2FHavana", "2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z"},
+		// Use the historical repeated midnight, not a future DST forecast.
+		{"2020-11-01", "America%2FHavana", "2020-11-01T04:00:00Z", "2020-11-02T05:00:00Z"},
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks?start_date="+tc.date+"&end_date="+tc.date+"&timezone="+tc.zone, nil))

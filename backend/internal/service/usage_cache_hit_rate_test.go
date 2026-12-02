@@ -30,7 +30,8 @@ func TestResolveCacheHitRateWindow(t *testing.T) {
 		{"midnight gap yesterday", "2026-09-07", "2026-09-06", "2026-09-06", "2026-09-06", "2026-09-07", "America/Santiago", 23},
 		{"midnight gap both", "2026-09-06", "2026-09-05", "2026-09-06", "2026-09-05", "2026-09-07", "America/Santiago", 47},
 		{"next day starts after midnight gap", "2026-09-05", "2026-09-05", "2026-09-05", "2026-09-05", "2026-09-06", "America/Santiago", 24},
-		{"repeated midnight uses earliest occurrence", "2026-11-01", "2026-11-01", "2026-11-01", "2026-11-01", "2026-11-02", "America/Havana", 25},
+		// Historical midnight overlap remains stable across tzdata forecast updates.
+		{"repeated midnight uses earliest occurrence", "2020-11-01", "2020-11-01", "2020-11-01", "2020-11-01", "2020-11-02", "America/Havana", 25},
 		{"positive offset repeated midnight", "2021-10-29", "2021-10-29", "2021-10-29", "2021-10-29", "2021-10-30", "Asia/Amman", 25},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
