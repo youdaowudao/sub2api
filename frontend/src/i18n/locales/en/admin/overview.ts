@@ -1372,7 +1372,9 @@ export default {
         searchEmpty: 'No matching accounts',
         fallback: 'Fall back to the scheduler when all pinned accounts are unavailable',
         fallbackHint: 'Off: return 503 / the upstream error. On: fall back to the existing scheduler path.',
-        selectAtLeastOne: 'Select at least one account after enabling pinned accounts'
+        selectAtLeastOne: 'Select at least one account after enabling pinned accounts',
+        keepHiddenAutoModes: 'Keep upstream-hidden Codex automatic modes',
+        keepHiddenAutoModesHint: 'Keep upstream-hidden automatic modes such as codex-auto-review for Codex approvals when existing group model rules and account mappings permit them. This does not expand model permissions; an otherwise unchanged upstream manifest keeps its ETag. Off by default.'
       },
       compositeRoutes: {
         action: 'Routes',

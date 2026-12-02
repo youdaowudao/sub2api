@@ -433,11 +433,15 @@ describe('GroupsView duplicate action', () => {
       expect(wrapper.find('[data-testid="codex-manifest-search"]').exists()).toBe(false)
       await toggle.trigger('click')
       expect(wrapper.get('[data-testid="codex-manifest-selected-tags"]').text()).toContain('Manifest account')
+      const hiddenAutoModes = wrapper.get('[data-testid="codex-manifest-keep-hidden-auto-modes-toggle"]')
+      expect(hiddenAutoModes.attributes('aria-checked')).toBe('false')
+      await hiddenAutoModes.trigger('click')
+      expect(hiddenAutoModes.attributes('aria-checked')).toBe('true')
       await wrapper.get('#edit-group-form').trigger('submit')
       await flushPromises()
       expect(updateGroup).toHaveBeenCalledWith(42, expect.objectContaining({
         codex_models_manifest_config: {
-          enabled: true, account_ids: [5], fallback_to_scheduler: true
+          enabled: true, account_ids: [5], fallback_to_scheduler: true, keep_hidden_auto_modes: true
         }
       }))
 
@@ -446,6 +450,7 @@ describe('GroupsView duplicate action', () => {
       await flushPromises()
       expect(wrapper.get('[data-testid="codex-manifest-toggle"]').attributes('aria-checked')).toBe('false')
       expect(wrapper.find('[data-testid="codex-manifest-search"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="codex-manifest-keep-hidden-auto-modes-toggle"]').attributes('aria-checked')).toBe('false')
     } finally {
       wrapper.unmount()
       vi.useRealTimers()

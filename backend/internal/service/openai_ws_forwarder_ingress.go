@@ -663,6 +663,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		writeCtx, cancel := newOpenAIWSDownstreamWriteContext(ctx, hooks, s.openAIWSWriteTimeout())
 		defer cancel()
 		message = restoreCodexToolNamesFromContext(c, message)
+		message = rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), message)
 		return clientConn.Write(writeCtx, coderws.MessageText, message)
 	}
 
@@ -1295,19 +1296,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return nil, turnReadMemory.err
 		}
 		turnReadMemory.close()
-		_, releaseEncoder, encodeErr := reserveWSJSONEncodingWork(ctx, json.RawMessage(payload), true)
-		if encodeErr != nil {
-			return nil, encodeErr
-		}
 		wroteDownstream := false
-		writeErr := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(payload), s.openAIWSWriteTimeout())
-		releaseEncoder()
-		if err := writeErr; err != nil {
-			return nil, wrapOpenAIWSIngressTurnError(
-				"write_upstream",
-				fmt.Errorf("write upstream websocket request: %w", err),
-				false,
-			)
+		if err := writeOpenAIWSIngressPayload(ctx, lease, payload, account.UsesOpenAICodexProtocol(), s.openAIWSWriteTimeout()); err != nil {
+			return nil, err
 		}
 		if debugEnabled {
 			logOpenAIWSModeDebug(
