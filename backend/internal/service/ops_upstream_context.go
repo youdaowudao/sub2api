@@ -628,7 +628,10 @@ func normalizeOpsUpstreamProxyAttribution(ev *OpsUpstreamErrorEvent) {
 // request error is hidden; an intermediate recovered attempt cannot suppress a
 // later client-visible failure.
 func checkSkipMonitoringForUpstreamEvent(c *gin.Context, ev *OpsUpstreamErrorEvent) {
-	if ev.UpstreamStatusCode == 0 {
+	// Empty-success is a gateway-classified failure with a real upstream 200.
+	// Its dedicated error/SLA path does not apply upstream HTTP error rules.
+	// In particular, don't trigger a cold rule-cache refresh for this event.
+	if ev.UpstreamStatusCode == 0 || ev.Reason == string(OpenAIResponsesEmptySuccessReason) {
 		return
 	}
 

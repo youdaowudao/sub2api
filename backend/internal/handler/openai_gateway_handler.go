@@ -4089,6 +4089,10 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		service.WriteOpenAIUpstreamClientError(c, statusCode, responseBody, upstreamMsg)
 		return
 	}
+	if failoverErr.Reason == service.OpenAIResponsesEmptySuccessReason {
+		h.handleStreamingAwareErrorWithCode(c, http.StatusBadGateway, "upstream_error", service.OpenAIResponsesEmptySuccessCode, service.OpenAIResponsesEmptySuccessClientMessage, streamStarted, true)
+		return
+	}
 	if service.IsOpenAISilentRefusalErrorBody(responseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage(), streamStarted)
