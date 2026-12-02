@@ -14,7 +14,7 @@
     <div v-else class="space-y-6 p-6">
       <div v-if="record?.recovery" class="rounded-xl bg-gray-50 p-3 text-sm dark:bg-dark-900" data-testid="error-recovery-detail">
         <div class="font-semibold">{{ recoveryLabel(record.recovery, t) }}</div>
-        <p class="text-gray-500">{{ t('admin.ops.records.recovery.reason_' + (record.recovery.reason || 'unverified')) }}</p>
+        <p class="text-gray-500">{{ t(`admin.ops.records.recovery.reason_${record.recovery.reason || 'unverified'}`) }}</p>
         <p v-if="record.recovery.latest_error_at">{{ t('admin.ops.records.recovery.latest') }}: {{ formatDateTime(record.recovery.latest_error_at) }}</p>
         <p v-if="record.recovery.threshold_error_at">{{ t('admin.ops.records.recovery.threshold') }}: {{ formatDateTime(record.recovery.threshold_error_at) }}</p>
         <p v-if="record.recovery.recovered_at">{{ t('admin.ops.records.recovery.usageTime') }}: {{ formatDateTime(record.recovery.recovered_at) }}</p>
