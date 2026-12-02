@@ -125,7 +125,7 @@ func NewAccountHandler(
 
 // CreateAccountRequest represents create account request
 type CreateAccountRequest struct {
-	UpstreamNewAPIGroup     json.RawMessage `json:"upstream_newapi_group"`
+	UpstreamNewAPIGroup     json.RawMessage `json:"upstream_newapi_group,omitempty"`
 	Name                    string          `json:"name" binding:"required"`
 	Notes                   *string         `json:"notes"`
 	Platform                string          `json:"platform" binding:"required"`

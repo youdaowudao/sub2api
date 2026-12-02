@@ -186,4 +186,13 @@ func TestAccountHandlerNewAPIGroupCreateAndBatchForwarding(t *testing.T) {
 	require.False(t, *stub.createdAccounts[1].ProbeEnabled)
 	require.Nil(t, stub.createdAccounts[2].UpstreamNewAPIGroup)
 	require.Nil(t, stub.createdAccounts[2].GroupSyncEnabled)
+	// Older Go callers serialize the exported request without the optional group.
+	// An absent field must stay absent; explicit raw JSON null remains invalid above.
+	oldBody, err := json.Marshal(CreateAccountRequest{Name: "legacy", Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "synthetic"}})
+	require.NoError(t, err)
+	require.NotContains(t, string(oldBody), `"upstream_newapi_group"`)
+	rec = post("/accounts", string(oldBody))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, stub.createdAccounts, 4)
+	require.Nil(t, stub.createdAccounts[3].UpstreamNewAPIGroup)
 }

@@ -593,7 +593,9 @@ func requirePendingBillingProbe(t *testing.T, extra map[string]any) {
 	require.Equal(t, service.UpstreamBillingProbeStatusPending, snapshot["status"])
 	require.NotContains(t, snapshot, "data")
 	require.NotContains(t, snapshot, "last_attempt_at")
-	_, err := time.Parse(time.RFC3339Nano, snapshot["next_probe_at"].(string))
+	next, ok := snapshot["next_probe_at"].(string)
+	require.True(t, ok)
+	_, err := time.Parse(time.RFC3339Nano, next)
 	require.NoError(t, err)
 }
 
@@ -607,8 +609,14 @@ func TestNewAPIGroupChangeInvalidatesPriorProbeAndRejectsStaleCAS(t *testing.T) 
 		Credentials: map[string]any{"api_key": "synthetic", "base_url": "https://relay.example/v1"}, RateMultiplier: &rate,
 		Extra: map[string]any{service.UpstreamBillingNewAPIGroupExtraKey: "old", service.UpstreamBillingProbeEnabledExtraKey: true, service.UpstreamBillingRateSyncEnabledExtraKey: true, service.UpstreamBillingGroupSyncEnabledExtraKey: true, service.UpstreamBillingProbeExtraKey: map[string]any{"status": "ok"}},
 	})
+	// mustCreateAccount's generic fixture uses the DB default multiplier.
+	// Seed the intended actual cost explicitly before testing that it never changes.
+	_, err := tx.Client().Account.UpdateOneID(account.ID).SetRateMultiplier(rate).Save(ctx)
+	require.NoError(t, err)
 	stale, err := repo.GetByID(ctx, account.ID)
 	require.NoError(t, err)
+	require.NotNil(t, stale.RateMultiplier)
+	require.Equal(t, rate, *stale.RateMultiplier)
 	require.NoError(t, repo.UpdateUpstreamNewAPIGroup(ctx, stale, "renamed"))
 	got, err := repo.GetByID(ctx, account.ID)
 	require.NoError(t, err)
