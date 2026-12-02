@@ -28,6 +28,24 @@ beforeEach(() => {
   vi.mocked(opsAPI.getAdvancedSettings).mockResolvedValue({ auto_refresh_enabled: false, auto_refresh_interval_seconds: 30 } as never)
 })
 describe('dashboard and embedded errors', () => {
+  it('places concurrency above account performance and the two trends at the bottom', async () => {
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const names = [
+      'OpsConcurrencyCard',
+      'AccountPerformancePanel',
+      'OpsErrorRecordsPanel',
+      'OpsSystemLogTable',
+      'OpsSwitchRateTrendChart',
+      'OpsThroughputTrendChart',
+    ]
+    const sections = names.map(name => wrapper.getComponent({ name }).element)
+    for (let index = 1; index < sections.length; index++) {
+      expect(sections[index - 1].compareDocumentPosition(sections[index]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  })
+
   it('establishes the account range when the first overview failed and auto refresh recovers', async () => {
     vi.useFakeTimers()
     route.query={tr:'3h'}

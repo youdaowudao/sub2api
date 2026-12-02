@@ -106,10 +106,9 @@ const ProbeDataTableStub = {
 
 const AccountBulkActionsBarStub = {
   props: ['selectedIds'],
-  emits: ['edit-filtered', 'probe-upstream-billing'],
+  emits: ['probe-upstream-billing'],
   template: `
     <div>
-      <button data-test="edit-filtered" @click="$emit('edit-filtered')">edit filtered</button>
       <button data-test="probe-upstream-billing" @click="$emit('probe-upstream-billing')">probe</button>
     </div>
   `
@@ -166,10 +165,12 @@ describe('admin AccountsView bulk edit scope', () => {
     probeUpstreamBillingBatch.mockResolvedValue([])
   })
 
-  it('opens bulk edit in filtered-results mode from the bulk actions dropdown', async () => {
+  it('opens filtered-results bulk edit from the top menu without showing a selection bar', async () => {
+    listAccounts.mockResolvedValue({ items: [], total: 13, page: 1, page_size: 20, pages: 1 })
     const wrapper = mount(AccountsView, {
       global: {
         stubs: {
+          Teleport: true,
           AppLayout: { template: '<div><slot /></div>' },
           TablePageLayout: {
             template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
@@ -205,7 +206,9 @@ describe('admin AccountsView bulk edit scope', () => {
     })
 
     await flushPromises()
-    await wrapper.get('[data-test="edit-filtered"]').trigger('click')
+    expect(wrapper.findComponent(AccountBulkActionsBarStub).exists()).toBe(false)
+    await wrapper.get('[data-testid="account-tools-trigger"]').trigger('click')
+    await wrapper.get('[data-testid="account-bulk-edit-filtered"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.get('[data-test="bulk-edit-modal"]').attributes('data-show')).toBe('true')

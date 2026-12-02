@@ -13,6 +13,7 @@
       @click="openGroupSelector"
       :class="[
         'input flex h-[42px] cursor-pointer items-center justify-between gap-2 py-0 text-left hover:border-gray-300 dark:hover:border-dark-500',
+        wrapSelectedName && '!h-auto min-h-9 !px-2.5 !py-1.5',
         isOpen && 'border-primary-500 ring-2 ring-primary-500/30',
         error && 'input-error',
         disabled && 'opacity-60',
@@ -32,11 +33,14 @@
         :peak-start="selectedOption.peakStart"
         :peak-end="selectedOption.peakEnd"
         :peak-rate-multiplier="selectedOption.peakRateMultiplier"
+        :truncate="!wrapSelectedName"
       />
       <span
         v-else
-        class="truncate"
-        :class="selectedSpecialOption || selectedOption ? 'text-gray-900 dark:text-gray-100' : 'text-gray-400 dark:text-dark-400'"
+        :class="[
+          wrapSelectedName ? 'min-w-0 whitespace-normal [overflow-wrap:anywhere]' : 'truncate',
+          selectedSpecialOption || selectedOption ? 'text-gray-900 dark:text-gray-100' : 'text-gray-400 dark:text-dark-400',
+        ]"
       >{{
         selectedSpecialOption?.label ?? selectedOption?.label ?? (/^[1-9]\d*$/.test(String(modelValue)) ? t('admin.accounts.groupIdLabel', { id: modelValue }) : placeholder ?? t('keys.noGroup'))
       }}</span>
@@ -201,6 +205,7 @@ const props = defineProps<{
   disabled?: boolean
   id?: string
   ariaLabel?: string
+  wrapSelectedName?: boolean
   /** 未选中任何项时的提示文字 */
   placeholder?: string
   /** 校验失败时显示红色边框 */

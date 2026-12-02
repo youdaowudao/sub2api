@@ -34,7 +34,7 @@ type dashboardSnapshotV2Response struct {
 	TrendUnavailableReason string `json:"trend_unavailable_reason,omitempty"`
 
 	Stats             *dashboardSnapshotV2Stats        `json:"stats,omitempty"`
-	Trend             []usagestats.TrendDataPoint      `json:"trend,omitempty"`
+	Trend             any                              `json:"trend,omitempty"`
 	Models            []usagestats.ModelStat           `json:"models,omitempty"`
 	Groups            []usagestats.GroupStat           `json:"groups,omitempty"`
 	UsersTrend        []usagestats.UserUsageTrendPoint `json:"users_trend,omitempty"`
@@ -74,6 +74,7 @@ type dashboardSnapshotV2CacheKey struct {
 	IncludeStats            bool   `json:"include_stats"`
 	IncludePricingAnomalies bool   `json:"include_pricing_anomalies,omitempty"`
 	IncludeTrend            bool   `json:"include_trend"`
+	IncludeTrendBreakdown   bool   `json:"include_trend_breakdown,omitempty"`
 	IncludeModels           bool   `json:"include_models"`
 	IncludeGroups           bool   `json:"include_groups"`
 	IncludeUsersTrend       bool   `json:"include_users_trend"`
@@ -104,6 +105,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		pricingAsOf = timezone.Now()
 	}
 	includeTrend := parseBoolQueryWithDefault(c.Query("include_trend"), true)
+	includeTrendBreakdown := includeTrend && parseBoolQueryWithDefault(c.Query("include_trend_breakdown"), false)
 	includeModels := parseBoolQueryWithDefault(c.Query("include_model_stats"), true)
 	includeGroups := parseBoolQueryWithDefault(c.Query("include_group_stats"), false)
 	includeUsersTrend := parseBoolQueryWithDefault(c.Query("include_users_trend"), false)
@@ -155,6 +157,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 			scoped, forceGroup,
 			includeStats,
 			includeTrend,
+			includeTrendBreakdown,
 			includeModels,
 			includeGroups,
 			includeUsersTrend,
@@ -192,6 +195,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 			IncludeStats:            includeStats,
 			IncludePricingAnomalies: includePricingAnomalies,
 			IncludeTrend:            includeTrend,
+			IncludeTrendBreakdown:   includeTrendBreakdown,
 			IncludeModels:           includeModels,
 			IncludeGroups:           includeGroups,
 			IncludeUsersTrend:       includeUsersTrend,
@@ -275,7 +279,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	precise bool,
 	filters *dashboardSnapshotV2Filters,
 	scoped *usagestats.UsageLogFilters, forceGroup bool,
-	includeStats, includeTrend, includeModels, includeGroups, includeUsersTrend bool,
+	includeStats, includeTrend, includeTrendBreakdown, includeModels, includeGroups, includeUsersTrend bool,
 	usersTrendLimit int,
 ) (*dashboardSnapshotV2Response, error) {
 	resp := &dashboardSnapshotV2Response{
@@ -322,6 +326,20 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 		withoutBilling.BillingMode = ""
 		if scoped != nil && !precise && trendFilters.BillingMode != "" && usagestats.CanUsePreaggregatedTrend(granularity, withoutBilling) {
 			resp.TrendUnavailableReason = "billing_mode_date_scope"
+		} else if includeTrendBreakdown {
+			var trend []usagestats.AdminTrendPoint
+			var err error
+			if precise {
+				trend, err = h.dashboardService.GetAdminUsageTrend(ctx, startTime, endTime, granularity, trendFilters)
+			} else {
+				trend, err = h.getAdminUsageTrendCached(ctx, startTime, endTime, granularity, trendFilters)
+			}
+			if err != nil {
+				return nil, errors.New("failed to get usage trend")
+			}
+			if len(trend) > 0 {
+				resp.Trend = trend
+			}
 		} else {
 			var trend []usagestats.TrendDataPoint
 			var err error
@@ -333,7 +351,9 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			if err != nil {
 				return nil, errors.New("failed to get usage trend")
 			}
-			resp.Trend = trend
+			if len(trend) > 0 {
+				resp.Trend = trend
+			}
 		}
 	}
 

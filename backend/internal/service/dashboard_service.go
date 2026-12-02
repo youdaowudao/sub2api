@@ -176,6 +176,17 @@ func (s *DashboardService) GetMinuteUsageTrendWithUsageFilters(ctx context.Conte
 	return trend, nil
 }
 
+func (s *DashboardService) GetAdminUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, filters usagestats.UsageLogFilters) ([]usagestats.AdminTrendPoint, error) {
+	type adminTrendRepository interface {
+		GetAdminUsageTrend(context.Context, time.Time, time.Time, string, usagestats.UsageLogFilters) ([]usagestats.AdminTrendPoint, error)
+	}
+	repo, ok := s.usageRepo.(adminTrendRepository)
+	if !ok {
+		return nil, errors.New("repository does not support admin usage trend")
+	}
+	return repo.GetAdminUsageTrend(ctx, startTime, endTime, granularity, filters)
+}
+
 func (s *DashboardService) GetModelStatsWithFilters(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, requestType *int16, stream *bool, billingType *int8) ([]usagestats.ModelStat, error) {
 	stats, err := s.usageRepo.GetModelStatsWithFilters(ctx, startTime, endTime, userID, apiKeyID, accountID, groupID, requestType, stream, billingType)
 	if err != nil {

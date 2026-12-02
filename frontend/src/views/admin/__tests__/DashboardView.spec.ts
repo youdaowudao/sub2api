@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 import type { DashboardStats, UserSpendingRankingItem } from '@/types'
+import { buildAdminDashboardTokenBuckets, dashboardMediaTokens } from '@/components/admin/dashboard/adminDashboardTokenBuckets'
 import DashboardView from '../DashboardView.vue'
 
 const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, refreshBatchImageAccess, showError, push } = vi.hoisted(() => ({
@@ -114,7 +115,7 @@ const mountDashboard = () => mount(DashboardView, {
     DateRangePicker: true,
     Select: true,
     ModelDistributionChart: true,
-    TokenUsageTrend: true,
+    AdminDashboardTokenBars: true,
     Line: true
   } }
 })
@@ -211,19 +212,20 @@ describe('admin DashboardView', () => {
         include_stats: true,
         include_pricing_anomalies: true,
         include_trend: true,
+        include_trend_breakdown: true,
         include_model_stats: true,
         include_group_stats: true,
         include_users_trend: false
       })
       expect(params).not.toHaveProperty('start_date')
       expect(params).not.toHaveProperty('end_date')
-      expect(wrapper.getComponent({ name: 'TokenUsageTrend' }).props('showCacheHitRate')).toBe(false)
+      expect(wrapper.getComponent({ name: 'AdminDashboardTokenBars' }).props('granularity')).toBe('minute')
     } finally {
       wrapper.unmount()
     }
   })
 
-  it('V3 loads matching current and yesterday ranking windows and uses local minute labels', async () => {
+  it('V3 loads matching ranking windows and preserves the actual minute timestamps for the chart', async () => {
     const wrapper = mountDashboard()
     try {
       await flushPromises()
@@ -234,14 +236,55 @@ describe('admin DashboardView', () => {
       expect.soft(getUserSpendingRanking).toHaveBeenCalledWith(expect.objectContaining({
         start_time: '2026-11-26T00:37:00.000Z', end_time: '2026-11-26T01:37:00.000Z', limit: 50
       }))
-      const local = new Date(windowStart)
-      const label = `${String(local.getHours()).padStart(2, '0')}:${String(local.getMinutes()).padStart(2, '0')}`
-      expect(wrapper.findComponent({ name: 'TokenUsageTrend' }).props('trendData')).toEqual([
-        { ...trendPoint, date: label }
-      ])
+      expect(wrapper.findComponent({ name: 'AdminDashboardTokenBars' }).props('trendData')).toEqual([trendPoint])
     } finally {
       wrapper.unmount()
     }
+  })
+
+  it('uses the selected dates for overview totals and restores the original range after viewing a day', async () => {
+    const wrapper = mountDashboard()
+    try {
+      await flushPromises()
+      getSnapshotV2.mockResolvedValueOnce({
+        trend: [{ ...trendPoint, date: '2026-11-23', total_tokens: 9_238_503_956, actual_cost: 12, account_cost: 4 }]
+      })
+      await button(wrapper, 'dates.last7Days').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="range-tokens"]').text()).toBe('9.24B')
+      expect(wrapper.get('[data-testid="range-consumption"]').text()).toBe('¥12.00')
+      expect(getSnapshotV2.mock.lastCall?.[0]).toMatchObject({ start_date: '2026-11-21', end_date: '2026-11-27', granularity: 'day' })
+      wrapper.getComponent({ name: 'AdminDashboardTokenBars' }).vm.$emit('view-day', '2026-11-23')
+      await flushPromises()
+      expect(getSnapshotV2.mock.lastCall?.[0]).toMatchObject({ start_date: '2026-11-23', end_date: '2026-11-23', granularity: 'hour' })
+      await button(wrapper, 'admin.dashboard.returnToRange').trigger('click')
+      await flushPromises()
+      expect(getSnapshotV2.mock.lastCall?.[0]).toMatchObject({ start_date: '2026-11-21', end_date: '2026-11-27', granularity: 'day' })
+      await button(wrapper, 'admin.dashboard.lastHour').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="range-tokens"]').text()).not.toBe('9.24B')
+    } finally { wrapper.unmount() }
+  })
+
+  it('preserves column height with unrecorded media and fills a missing period with zero', () => {
+    const buckets = buildAdminDashboardTokenBuckets([
+      { ...trendPoint, date: '2026-11-25', total_tokens: 50, image_requests: 1, image_tokens: 10, video_requests: null, video_tokens: null }
+    ], { start_date: '2026-11-25', end_date: '2026-11-27' }, 'day', new Date('2026-11-28T00:00:00'))
+    expect(buckets.map(bucket => bucket.total)).toEqual([50, 0, 0])
+    expect(dashboardMediaTokens(buckets[0], 'other')).toBe(40)
+    expect(dashboardMediaTokens(buckets[0], 'image')).toBe(10)
+    expect(dashboardMediaTokens(buckets[0], 'video')).toBeNull()
+  })
+
+  it('keeps a returned hour at the snapshot clock boundary while leaving empty future positions blank', () => {
+    const buckets = buildAdminDashboardTokenBuckets(
+      [{ ...trendPoint, date: '2026-11-27 20:00', total_tokens: 100 }],
+      { start_date: '2026-11-27', end_date: '2026-11-27' },
+      'hour',
+      new Date('2026-11-27T20:00:00')
+    )
+    expect(buckets[20]).toMatchObject({ total: 100, incomplete: true, future: false })
+    expect(buckets[21]).toMatchObject({ total: null, future: true })
   })
 
   it('V5 does not issue requests automatically after five minutes', async () => {
@@ -372,8 +415,8 @@ describe('admin DashboardView', () => {
       const paragraphs = (card: number) => cards[card].findAll('p').map(p => p.text())
       expect(paragraphs(0)).toEqual(['admin.dashboard.todayRequestsCard', '12', 'common.total: 123'])
       expect(paragraphs(1)).toEqual(['admin.dashboard.todayTokens', '1.50K', 'common.total: 23.00K'])
-      expect(paragraphs(2)).toEqual(['admin.dashboard.todayConsumption', '$3.00', '$2.00 / $4.00', 'common.total: $51.00'])
-      expect(cards[2].findAll('[title]').at(-1)?.attributes('title')).toBe('admin.dashboard.actual: $51.00 / admin.dashboard.accountCost: $42.00 / admin.dashboard.standard: $63.00')
+      expect(paragraphs(2)).toEqual(['admin.dashboard.todayConsumption', '¥3.00', '$2.00 / $4.00', 'common.total: ¥51.00'])
+      expect(cards[2].findAll('[title]').at(-1)?.attributes('title')).toBe('admin.dashboard.actual: ¥51.00 / admin.dashboard.accountCost: $42.00 / admin.dashboard.standard: $63.00')
       expect(paragraphs(3)).toEqual(['admin.dashboard.users', '+3', 'admin.dashboard.activeUsers: 7', 'common.total: 23'])
       expect(paragraphs(4)).toEqual(['admin.dashboard.performance', '8', '6.00K', 'admin.dashboard.todayAvgResponse: —'])
       expect(cards[4].findAll('span').map(span => span.text())).toContain('RPM')
@@ -485,7 +528,8 @@ describe('admin DashboardView', () => {
       snapshot.reject(new Error('test snapshot failure'))
       await flushPromises()
       expect(showError).toHaveBeenCalledWith('admin.dashboard.failedToLoad')
-      expect(wrapper.findComponent({ name: 'TokenUsageTrend' }).props('trendData')).toEqual([])
+      expect(wrapper.findComponent({ name: 'AdminDashboardTokenBars' }).props('trendData')).toEqual([])
+      expect(wrapper.get('[data-testid="range-tokens"]').text()).toBe('—')
       expect(wrapper.findComponent({ name: 'ModelDistributionChart' }).props('modelStats')).toEqual([])
       expect(wrapper.findComponent({ name: 'AdminDashboardGroupCacheRate' }).props('groups')).toEqual([])
       expect(wrapper.text()).not.toContain('old-group')
@@ -542,6 +586,7 @@ describe('admin DashboardView', () => {
       expect(getSnapshotV2.mock.lastCall?.[0]).toStrictEqual({
         start_time: '2026-11-27T00:39:00.000Z', end_time: '2026-11-27T01:39:00.000Z',
         match_usage_filters: 1, granularity: 'minute', include_stats: true, include_pricing_anomalies: true, include_trend: true,
+        include_trend_breakdown: true,
         include_model_stats: true, include_group_stats: true, include_users_trend: false
       })
       expect(getUserSpendingRanking.mock.calls.slice(2)).toEqual([
@@ -586,7 +631,7 @@ describe('admin DashboardView', () => {
       await flushPromises()
       expect(showError).toHaveBeenCalledWith('admin.dashboard.failedToLoad')
       expect(wrapper.find('[data-testid="dashboard-overview"]').exists()).toBe(false)
-      expect(wrapper.findComponent({ name: 'TokenUsageTrend' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'AdminDashboardTokenBars' }).exists()).toBe(false)
     } finally { wrapper.unmount() }
   })
 
@@ -598,13 +643,14 @@ describe('admin DashboardView', () => {
       const card = wrapper.get('[data-testid="pricing-anomalies"]')
       const toggle = card.get('[data-testid="pricing-anomaly-toggle"]')
       const overview = wrapper.get('[data-testid="dashboard-overview"]')
-      expect(overview.element.nextElementSibling).toBe(card.element)
-      expect(card.element.nextElementSibling?.textContent).toContain('admin.dashboard.lastHour')
+      expect(overview.element.nextElementSibling?.textContent).toContain('admin.dashboard.lastHour')
+      expect(card.element.previousElementSibling).toBe(wrapper.getComponent({ name: 'AdminDashboardGroupCacheRate' }).element)
       expect(toggle.attributes('aria-expanded')).toBe('false')
       expect(card.find('[data-testid="pricing-anomaly-details"]').exists()).toBe(false)
       expect(card.get('[data-testid="pricing-anomaly-today-count"]').text()).toContain('3')
       expect(card.get('[data-testid="pricing-anomaly-yesterday-count"]').text()).toContain('9')
-      expect(card.text()).toContain('admin.dashboard.pricingAnomalies.scopeShort')
+      expect(card.text()).not.toContain('admin.dashboard.pricingAnomalies.scopeShort')
+      expect(card.classes()).toContain('bg-amber-50/60')
       await toggle.trigger('click')
       expect(toggle.attributes('aria-expanded')).toBe('true')
       const today = card.get('[data-testid="pricing-anomaly-today"]')

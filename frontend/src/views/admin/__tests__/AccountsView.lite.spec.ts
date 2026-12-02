@@ -85,7 +85,10 @@ vi.mock('@/stores/auth', () => ({
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
-  return { ...actual, useI18n: () => ({ t: (key: string) => key }) }
+  return { ...actual, useI18n: () => ({
+    t: (key: string, params?: { count?: number | string }) =>
+      key === 'admin.accounts.runningNow' ? `${key} ${params?.count}` : key,
+  }) }
 })
 
 const DataTableStub = defineComponent({
@@ -137,8 +140,8 @@ function mountView(stubActionMenu = true, realUsageCell = false, router?: Router
         AppLayout: { template: '<div><slot /></div>' },
         TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' },
         DataTable: DataTableStub,
-        AccountTableActions: { template: `<div><button data-test="manual-refresh" @click="$emit('refresh')">refresh</button><button data-test="open-create" @click="$emit('create')">create</button><slot name="after" /></div>` },
-        AccountTableFilters: true,
+        AccountTableActions: { template: `<div><button data-test="open-create" @click="$emit('create')">create</button><slot name="after" /></div>` },
+        AccountTableFilters: { template: '<div><slot name="group-status" /></div>' },
         AccountBulkActionsBar: true,
         Pagination: true,
         ConfirmDialog: true,
@@ -238,10 +241,16 @@ describe('admin AccountsView lite account list', () => {
       await flushPromises()
       const before = [listAccounts, listWithEtag, getBatchUsage, getBatchTodayStats].map(fn => fn.mock.calls.length)
       const data = () => (wrapper.getComponent(DataTableStub).props('data') as any[]).map(row => row.name)
-      const sort = wrapper.get('[data-test="capacity-sort-header"] select')
-      await sort.setValue('running')
+      const sort = wrapper.get('[data-test="capacity-sort-header"] button')
+      const selectMetric = async (label: string) => {
+        await sort.trigger('click')
+        const option = wrapper.findAll('[role="option"]').find(item => item.text() === label)
+        expect(option).toBeDefined()
+        await option!.trigger('click')
+      }
+      await selectMetric('admin.sort.running')
       expect(data()).toEqual(['B', 'A'])
-      await sort.setValue('capacity')
+      await selectMetric('admin.sort.capacity')
       expect(data()).toEqual(['A', 'B'])
       expect([listAccounts, listWithEtag, getBatchUsage, getBatchTodayStats].map(fn => fn.mock.calls.length)).toEqual(before)
     } finally { wrapper.unmount() }
@@ -319,6 +328,7 @@ describe('admin AccountsView lite account list', () => {
     await wrapper.get('[data-test="open-create"]').trigger('click')
     await flushPromises()
     expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-testid="account-refresh-trigger"]').trigger('click')
     await wrapper.get('[data-test="manual-refresh"]').trigger('click')
     await flushPromises()
     expect(listAccounts).toHaveBeenCalled()
@@ -557,7 +567,9 @@ describe('admin AccountsView lite account list', () => {
     await router.replace('/admin/accounts')
     await flushPromises()
     expect(listAccounts.mock.lastCall?.[2].account_id).toBeUndefined()
-    expect(wrapper.find('account-bulk-actions-bar-stub').exists()).toBe(true)
+    expect(wrapper.find('account-bulk-actions-bar-stub').exists()).toBe(false)
+    await wrapper.get('[data-testid="account-tools-trigger"]').trigger('click')
+    expect(wrapper.find('[data-testid="account-bulk-edit-filtered"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -630,11 +642,12 @@ describe('admin AccountsView lite account list', () => {
       listAccounts.mockImplementationOnce(()=>new Promise(resolve=>{finishList=resolve}))
       await router.replace('/admin/accounts');await flushPromises()
       expect(listAccounts.mock.lastCall?.[2]).toMatchObject({group:'7'})
-      expect(w.find('account-bulk-actions-bar-stub').exists()).toBe(false)
+      await w.get('[data-testid="account-tools-trigger"]').trigger('click')
+      expect(w.find('[data-testid="account-bulk-edit-filtered"]').exists()).toBe(false)
       await (w.vm as any).openBulkEditFiltered()
       expect(listAccounts).toHaveBeenCalledTimes(2)
       finishList({items:[listRow],total:1,page:1,page_size:20,pages:1});await flushPromises()
-      expect(w.find('account-bulk-actions-bar-stub').exists()).toBe(true)
+      expect(w.find('[data-testid="account-bulk-edit-filtered"]').exists()).toBe(true)
       expect(listAccounts).toHaveBeenCalledTimes(2)
     } finally {w.unmount()}
   })
@@ -718,7 +731,8 @@ describe('admin AccountsView lite account list', () => {
       await flushPromises()
       let finishPreview!: (value: unknown) => void, finishList!: (value: unknown) => void
       listAccounts.mockImplementationOnce(() => new Promise(resolve => { finishPreview = resolve }))
-      wrapper.getComponent({ name: 'AccountBulkActionsBar' }).vm.$emit('edit-filtered')
+      await wrapper.get('[data-testid="account-tools-trigger"]').trigger('click')
+      await wrapper.get('[data-testid="account-bulk-edit-filtered"]').trigger('click')
       listAccounts.mockImplementationOnce(() => new Promise(resolve => { finishList = resolve }))
       await router.push('/admin/accounts?account_id=99'); await flushPromises()
       expect(wrapper.find('[data-account-name="compact row"]').exists()).toBe(false)
@@ -800,6 +814,7 @@ describe('admin AccountsView lite account list', () => {
       await flushPromises()
       let finish!: (value: unknown) => void
       listAccounts.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      await wrapper.get('[data-testid="account-refresh-trigger"]').trigger('click')
       await wrapper.get('[data-test="manual-refresh"]').trigger('click')
       await wrapper.findAll('button').find(b => b.attributes('title') === 'admin.accounts.schedulableDisabled')!.trigger('click')
       await flushPromises()
@@ -853,6 +868,7 @@ describe('admin AccountsView lite account list', () => {
       await flushPromises()
       let finish!: (value:unknown)=>void
       listAccounts.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+      await wrapper.get('[data-testid="account-refresh-trigger"]').trigger('click')
       await wrapper.get('[data-test="manual-refresh"]').trigger('click')
       startScheduleTimer.mockResolvedValue({id:42,schedulable:false,schedule_resume_at:'2026-11-21T06:00:00Z'})
       await chooseScheduleTimer(wrapper,1)
@@ -907,6 +923,7 @@ describe('admin AccountsView lite account list', () => {
     const row = wrapper.get('[data-account-name="compact row"]').element
     let finish: (value: unknown) => void = () => {}
     listAccounts.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await wrapper.get('[data-testid="account-refresh-trigger"]').trigger('click')
     await wrapper.get('[data-test="manual-refresh"]').trigger('click')
     await flushPromises()
     expect(wrapper.getComponent(DataTableStub).props('loading')).toBe(false)
@@ -942,7 +959,7 @@ describe('admin AccountsView lite account list', () => {
     const wrapper = mountView(false)
     await flushPromises()
 
-    const trigger = wrapper.findAll('button').find(button => button.text() === 'common.more')!
+    const trigger = wrapper.get('[data-account-name="compact row"]').findAll('button').find(button => button.text() === 'common.more')!
     await trigger.trigger('click')
     const menu = new DOMWrapper(document.body.querySelector('.action-menu-content')!)
     menu.element.dispatchEvent(new Event('scroll'))

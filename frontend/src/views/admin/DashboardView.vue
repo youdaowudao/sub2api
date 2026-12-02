@@ -13,8 +13,13 @@
                 <Icon name="chart" size="md" class="text-green-600 dark:text-green-400" :stroke-width="2" />
               </div>
               <div class="min-w-0">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.todayRequestsCard') }}</p>
-                <p class="text-xl font-bold text-gray-900 dark:text-white">{{ formatNumber(stats.today_requests) }}</p>
+                <p class="flex flex-wrap items-center text-xs font-medium text-gray-500 dark:text-gray-400">
+                  {{ t(isDateScope ? 'admin.dashboard.rangeRequests' : 'admin.dashboard.todayRequestsCard') }}
+                  <LoadingSpinner v-if="chartsLoading" size="sm" class="ml-1.5" />
+                  <span v-else-if="isDateScope" :class="rangeTag">{{ selectedRangeLabel }}</span>
+                </p>
+                <p class="text-xl font-bold text-gray-900 dark:text-white" :class="{ 'opacity-50': chartsLoading }" data-testid="range-requests">{{ displayedUsage ? formatNumber(displayedUsage.requests) : '—' }}</p>
+                <p v-if="chartsFailed" class="text-xs text-red-500">{{ rangeLoadError }}</p>
                 <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('common.total') }}: {{ formatNumber(stats.total_requests) }}</p>
               </div>
             </div>
@@ -26,9 +31,14 @@
                 <Icon name="cube" size="md" class="text-amber-600 dark:text-amber-400" :stroke-width="2" />
               </div>
               <div class="min-w-0">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.todayTokens') }}</p>
-                <p class="text-xl font-bold text-gray-900 dark:text-white">{{ formatTokens(stats.today_tokens) }}</p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('common.total') }}: {{ formatTokens(stats.total_tokens) }}</p>
+                <p class="flex flex-wrap items-center text-xs font-medium text-gray-500 dark:text-gray-400">
+                  {{ t(isDateScope ? 'admin.dashboard.totalTokens' : 'admin.dashboard.todayTokens') }}
+                  <LoadingSpinner v-if="chartsLoading" size="sm" class="ml-1.5" />
+                  <span v-else-if="isDateScope" :class="rangeTag">{{ selectedRangeLabel }}</span>
+                </p>
+                <p class="text-xl font-bold text-gray-900 dark:text-white" :class="{ 'opacity-50': chartsLoading }" data-testid="range-tokens">{{ displayedUsage ? formatDashboardTokens(displayedUsage.tokens) : '—' }}</p>
+                <p v-if="chartsFailed" class="text-xs text-red-500">{{ rangeLoadError }}</p>
+                <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('common.total') }}: {{ formatDashboardTokens(stats.total_tokens ?? 0) }}</p>
               </div>
             </div>
           </div>
@@ -39,16 +49,21 @@
                 <Icon name="database" size="md" class="text-indigo-600 dark:text-indigo-400" :stroke-width="2" />
               </div>
               <div class="min-w-0">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.todayConsumption') }}</p>
-                <p class="text-xl font-bold text-green-600 dark:text-green-400" :title="t('admin.dashboard.actual')">${{ formatCost(stats.today_actual_cost) }}</p>
+                <p class="flex flex-wrap items-center text-xs font-medium text-gray-500 dark:text-gray-400">
+                  {{ t(isDateScope ? 'admin.dashboard.rangeConsumption' : 'admin.dashboard.todayConsumption') }}
+                  <LoadingSpinner v-if="chartsLoading" size="sm" class="ml-1.5" />
+                  <span v-else-if="isDateScope" :class="rangeTag">{{ selectedRangeLabel }}</span>
+                </p>
+                <p class="text-xl font-bold text-green-600 dark:text-green-400" :class="{ 'opacity-50': chartsLoading }" :title="t('admin.dashboard.actual')" data-testid="range-consumption">{{ displayedUsage ? '¥' + formatCost(displayedUsage.actual) : '—' }}</p>
+                <p v-if="chartsFailed" class="text-xs text-red-500">{{ rangeLoadError }}</p>
                 <p class="text-xs">
-                  <span class="text-orange-500 dark:text-orange-400" :title="t('admin.dashboard.accountCost')">${{ formatCost(stats.today_account_cost) }}</span>
+                  <span class="text-orange-500 dark:text-orange-400" :title="t('admin.dashboard.accountCost')">{{ displayedUsage?.account == null ? '—' : '$' + formatCost(displayedUsage.account) }}</span>
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
-                  <span class="text-gray-400 dark:text-gray-500" :title="t('admin.dashboard.standard')">${{ formatCost(stats.today_cost) }}</span>
+                  <span class="text-gray-400 dark:text-gray-500" :title="t('admin.dashboard.standard')">{{ displayedUsage ? '$' + formatCost(displayedUsage.standard) : '—' }}</span>
                 </p>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
                   {{ t('common.total') }}:
-                  <span class="text-green-600 dark:text-green-400" :title="totalCostTitle">${{ formatCost(stats.total_actual_cost) }}</span>
+                  <span class="text-green-600 dark:text-green-400" :title="totalCostTitle">¥{{ formatCost(stats.total_actual_cost) }}</span>
                 </p>
               </div>
             </div>
@@ -76,11 +91,11 @@
               <div class="min-w-0">
                 <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.performance') }}</p>
                 <div class="flex items-baseline gap-2">
-                  <p class="text-xl font-bold text-gray-900 dark:text-white">{{ formatTokens(stats.rpm) }}</p>
+                  <p class="text-xl font-bold text-gray-900 dark:text-white">{{ formatDashboardTokens(stats.rpm ?? 0) }}</p>
                   <span class="text-xs text-gray-500 dark:text-gray-400">RPM</span>
                 </div>
                 <div class="flex items-baseline gap-2">
-                  <p class="text-sm font-semibold text-violet-600 dark:text-violet-400">{{ formatTokens(stats.tpm) }}</p>
+                  <p class="text-sm font-semibold text-violet-600 dark:text-violet-400">{{ formatDashboardTokens(stats.tpm ?? 0) }}</p>
                   <span class="text-xs text-gray-500 dark:text-gray-400">TPM</span>
                 </div>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -111,31 +126,42 @@
           </div>
         </div>
 
-        <AdminDashboardPricingAnomalies :data="pricingAnomalies" />
-
         <div class="card p-4">
           <div class="flex flex-wrap items-center gap-4">
             <button v-for="minutes in recentMinutes" :key="minutes" type="button" :class="['btn', recentMode === minutes ? 'btn-primary' : 'btn-secondary']" :aria-pressed="recentMode === minutes" @click="selectRecent(minutes)">
               {{ minutes === 60 ? t('admin.dashboard.lastHour') : t('admin.usage.recentRange.' + minutes) }}
             </button>
-            <button type="button" :class="['btn', recentMode === null && isToday ? 'btn-primary' : 'btn-secondary']" @click="selectToday">{{ t('dates.today') }}</button>
-            <span v-if="preciseWindow && recentMode !== null" class="text-xs text-gray-500">{{ displayAdminWindow(preciseWindow.start_time, preciseWindow.end_time) }}</span>
+            <button v-for="preset in datePresets" :key="preset" type="button" :class="['btn', activePreset === preset ? 'btn-primary' : 'btn-secondary']" :aria-pressed="activePreset === preset" @click="selectDatePreset(preset)">
+              {{ t(dashboardDatePresetLabels[preset]) }}
+            </button>
             <div class="flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.timeRange') }}:</span>
               <DateRangePicker v-model:start-date="startDate" v-model:end-date="endDate" @change="onDateRangeChange" />
             </div>
             <div v-if="recentMode === null" class="flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
-              <div class="w-28">
+              <div :class="hourAllowed ? 'w-28' : 'w-40'">
                 <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
               </div>
             </div>
             <button type="button" class="btn btn-secondary" :disabled="chartsLoading" @click="loadDashboardStats">{{ t('common.refresh') }}</button>
+            <button v-if="returnPoint" type="button" class="btn btn-secondary" @click="returnToDateRange">
+              {{ t('admin.dashboard.returnToRange', { range: returnPoint.label }) }}
+            </button>
+            <span v-if="preciseWindow && recentMode !== null" class="text-xs text-gray-500">{{ displayAdminWindow(preciseWindow.start_time, preciseWindow.end_time) }}</span>
           </div>
         </div>
 
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" :show-cache-hit-rate="false" />
+          <AdminDashboardTokenBars
+            :trend-data="trendData"
+            :range="shownTrendRange"
+            :granularity="shownGranularity"
+            :as-of="trendAsOf"
+            :loading="chartsLoading"
+            :failed="chartsFailed"
+            @view-day="viewDay"
+          />
           <ModelDistributionChart admin-layout-key="dashboard-model"
             :key="rangeKey"
             :model-stats="modelStats"
@@ -164,7 +190,10 @@
             :error="rankingError"
             @row-click="goToUserUsage"
           />
-          <AdminDashboardGroupCacheRate :groups="groupStats" :loading="chartsLoading" :range-label="groupCacheRateWindow" :date-mode="recentMode === null" />
+          <div class="flex min-w-0 flex-col gap-6">
+            <AdminDashboardGroupCacheRate :groups="groupStats" :loading="chartsLoading" :range-label="groupCacheRateWindow" :date-mode="recentMode === null" />
+            <AdminDashboardPricingAnomalies :data="pricingAnomalies" />
+          </div>
         </div>
         <AccountPerformancePanel admin-layout-key="dashboard-account-performance" :range="performanceRange" :refresh-token="performanceRefresh" />
       </template>
@@ -179,16 +208,19 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import type { PricingAnomalyDays } from '@/api/admin/dashboard'
-import type { DashboardStats, GroupStat, ModelStat, TrendDataPoint, UserSpendingRankingItem } from '@/types'
+import type { AdminTrendPoint, DashboardStats, GroupStat, ModelStat, UserSpendingRankingItem } from '@/types'
 import { formatDateTime } from '@/utils/format'
-import { getGranularityForDateRange, getTodayRangeDates } from '@/utils/dateRange'
+import { dashboardDatePresetLabels, getDashboardDatePreset, getGranularityForDateRange, getTodayRangeDates } from '@/utils/dateRange'
+import type { DashboardDatePreset } from '@/utils/dateRange'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Select from '@/components/common/Select.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
-import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
+import AdminDashboardTokenBars from '@/components/admin/dashboard/AdminDashboardTokenBars.vue'
+import { formatDashboardTokens } from '@/components/admin/dashboard/adminDashboardTokenBuckets'
+import type { AdminDashboardGranularity } from '@/components/admin/dashboard/adminDashboardTokenBuckets'
 import AdminDashboardUserRanking from '@/components/admin/dashboard/AdminDashboardUserRanking.vue'
 import AccountPerformancePanel from '@/components/admin/usage/AccountPerformancePanel.vue'
 import { recentMinutes, makeRecentRange, makeTodayRankingWindows, displayAdminWindow, type RecentMinutes } from '@/utils/adminRecentRange'
@@ -209,9 +241,14 @@ const connectionUsage = computed(() => {
 })
 const loading = ref(false)
 const chartsLoading = ref(false)
+const chartsFailed = ref(false)
 const rankingLoading = ref(false)
 const rankingError = ref(false)
-const trendData = ref<TrendDataPoint[]>([])
+const trendData = ref<AdminTrendPoint[]>([])
+const shownTrendRange = ref<DashboardRange>(makeRecentRange(60))
+const shownGranularity = ref<AdminDashboardGranularity>('minute')
+const trendAsOf = ref(new Date().toISOString())
+const displayedUsage = ref<RangeUsage | null>(null)
 const modelStats = ref<ModelStat[]>([])
 const groupStats = ref<GroupStat[]>([])
 const groupCacheRateWindow = ref('')
@@ -239,26 +276,46 @@ const endDate = ref(defaultRange.end)
 type PreciseRange = { start_time: string; end_time: string }
 type DateRange = { start_date: string; end_date: string }
 type DashboardRange = PreciseRange | DateRange
+type DateSelection = { startDate: string; endDate: string; preset: string | null }
+type RangeUsage = { requests: number; tokens: number; actual: number; standard: number; account: number | null }
+const datePresets = Object.keys(dashboardDatePresetLabels) as DashboardDatePreset[]
+const pickerPreset = ref<string | null>(null)
+const returnPoint = ref<(DateSelection & { granularity: 'day' | 'hour'; label: string }) | null>(null)
 const preciseWindow = ref<PreciseRange | null>(null)
+const hourAllowed = computed(() => (Date.parse(endDate.value) - Date.parse(startDate.value)) / 86_400_000 < 7)
 const granularityOptions = computed(() => [
   { value: 'day', label: t('admin.dashboard.day') },
-  { value: 'hour', label: t('admin.dashboard.hour') }
+  { value: 'hour', label: t(hourAllowed.value ? 'admin.dashboard.hour' : 'admin.dashboard.hourGranularityLimit'), disabled: !hourAllowed.value }
 ])
 const modelFilters = computed(() => recentMode.value !== null ? (preciseWindow.value ?? {}) : {})
 const loadedTodayDate = ref(defaultRange.start)
 const isToday = computed(() => startDate.value === loadedTodayDate.value && endDate.value === loadedTodayDate.value)
+const isDateScope = computed(() => recentMode.value === null && !isToday.value)
+const activePreset = computed(() => recentMode.value !== null ? undefined : datePresets.find(preset => {
+  const dates = getDashboardDatePreset(preset, new Date(loadedTodayDate.value + 'T00:00:00'))
+  return dates.start === startDate.value && dates.end === endDate.value
+}))
+const otherPresetLabels: Record<string, string> = {
+  '14days': 'dates.last14Days',
+  '30days': 'dates.last30Days',
+  thisMonth: 'dates.thisMonth',
+  lastMonth: 'dates.lastMonth'
+}
+const selectedRangeLabel = computed(() => {
+  if (!isDateScope.value) return t('dates.today')
+  const preset = activePreset.value ? dashboardDatePresetLabels[activePreset.value] : otherPresetLabels[pickerPreset.value ?? '']
+  if (preset) return t(preset)
+  const start = startDate.value.slice(5)
+  const end = endDate.value.slice(5)
+  return start === end ? start : t('admin.dashboard.tokenBars.dateRange', { start, end })
+})
+const rangeTag = 'ml-1.5 rounded bg-gray-100 px-1.5 py-0.5 text-[11px] font-medium text-gray-500 dark:bg-dark-700 dark:text-gray-400'
+const rangeLoadError = computed(() => t('admin.dashboard.rangeLoadFailed', { range: selectedRangeLabel.value }))
 const performanceRange = computed(() => recentMode.value !== null ? preciseWindow.value : isToday.value ? { start_date: startDate.value, end_date: endDate.value } : null)
 const rangeKey = computed(() => recentMode.value !== null
   ? `lastHour:${preciseWindow.value?.start_time}:${preciseWindow.value?.end_time}`
   : `dates:${startDate.value}:${endDate.value}`)
 
-const formatTokens = (value: number | undefined): string => {
-  if (value == null) return '0'
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(2)}K`
-  return value.toLocaleString()
-}
 const toFiniteNumber = (value: unknown): number => {
   const numberValue = Number(value)
   return Number.isFinite(numberValue) ? numberValue : 0
@@ -266,6 +323,7 @@ const toFiniteNumber = (value: unknown): number => {
 const formatNumber = (value: number | null | undefined): string => toFiniteNumber(value).toLocaleString()
 const formatCost = (value: number | null | undefined): string => {
   const safeValue = toFiniteNumber(value)
+  if (safeValue === 0) return '0.00'
   if (safeValue >= 1000) return (safeValue / 1000).toFixed(2) + 'K'
   if (safeValue >= 1) return safeValue.toFixed(2)
   if (safeValue >= 0.01) return safeValue.toFixed(3)
@@ -273,7 +331,7 @@ const formatCost = (value: number | null | undefined): string => {
 }
 const formatDuration = (ms: number): string => ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`
 const totalCostTitle = computed(() => [
-  `${t('admin.dashboard.actual')}: $${formatCost(stats.value?.total_actual_cost)}`,
+  `${t('admin.dashboard.actual')}: ¥${formatCost(stats.value?.total_actual_cost)}`,
   `${t('admin.dashboard.accountCost')}: $${formatCost(stats.value?.total_account_cost)}`,
   `${t('admin.dashboard.standard')}: $${formatCost(stats.value?.total_cost)}`
 ].join(' / '))
@@ -289,9 +347,20 @@ const goToUserUsage = (item: UserSpendingRankingItem) => {
   })
 }
 
-const localMinuteLabel = (date: string): string => {
-  const local = new Date(date)
-  return `${String(local.getHours()).padStart(2, '0')}:${String(local.getMinutes()).padStart(2, '0')}`
+function sumRangeUsage(trend: AdminTrendPoint[]): RangeUsage {
+  let requests = 0
+  let tokens = 0
+  let actual = 0
+  let standard = 0
+  let account: number | null = 0
+  for (const point of trend) {
+    requests += point.requests
+    tokens += point.total_tokens
+    actual += point.actual_cost
+    standard += point.cost
+    account = account == null || point.account_cost == null ? null : account + point.account_cost
+  }
+  return { requests, tokens, actual, standard, account }
 }
 
 const loadDashboardSnapshot = async (range: DashboardRange, includeStats: boolean) => {
@@ -299,16 +368,19 @@ const loadDashboardSnapshot = async (range: DashboardRange, includeStats: boolea
   if (includeStats) pricingAnomalyLoadSeq = currentSeq
   if (includeStats && !stats.value) loading.value = true
   chartsLoading.value = true
+  chartsFailed.value = false
   groupCacheRateWindow.value = ''
+  const precise = 'start_time' in range
+  const requestedGranularity = precise ? 'minute' : granularity.value
   try {
-    const precise = 'start_time' in range
     const response = await adminAPI.dashboard.getSnapshotV2({
       ...range,
       match_usage_filters: 1,
-      granularity: precise ? 'minute' : granularity.value,
+      granularity: requestedGranularity,
       include_stats: includeStats,
       ...(includeStats ? { include_pricing_anomalies: true } : {}),
       include_trend: true,
+      include_trend_breakdown: true,
       include_model_stats: true,
       include_group_stats: true,
       include_users_trend: false
@@ -319,15 +391,33 @@ const loadDashboardSnapshot = async (range: DashboardRange, includeStats: boolea
     }
     if (currentSeq !== chartLoadSeq) return
     if (includeStats && response.stats) stats.value = response.stats
-    trendData.value = precise
-      ? (response.trend || []).map(point => ({ ...point, date: localMinuteLabel(point.date) }))
-      : response.trend || []
+    shownTrendRange.value = range
+    shownGranularity.value = requestedGranularity
+    trendAsOf.value = response.generated_at || new Date().toISOString()
+    trendData.value = response.trend || []
+    if (precise) {
+      const today = stats.value
+      displayedUsage.value = today ? {
+        requests: today.today_requests,
+        tokens: today.today_tokens,
+        actual: today.today_actual_cost,
+        standard: today.today_cost,
+        account: today.today_account_cost
+      } : null
+    } else {
+      displayedUsage.value = sumRangeUsage(trendData.value)
+    }
     modelStats.value = response.models || []
     groupStats.value = response.groups || []
     groupCacheRateWindow.value = 'start_time' in range ? displayAdminWindow(range.start_time, range.end_time) : [response.start_date || range.start_date, response.end_date || range.end_date].join(' – ')
   } catch (error) {
     if (includeStats && currentSeq === pricingAnomalyLoadSeq) pricingAnomalies.value = null
     if (currentSeq !== chartLoadSeq) return
+    chartsFailed.value = true
+    displayedUsage.value = null
+    shownTrendRange.value = range
+    shownGranularity.value = requestedGranularity
+    trendAsOf.value = new Date().toISOString()
     trendData.value = []
     modelStats.value = []
     groupStats.value = []
@@ -426,17 +516,37 @@ const load = async (includeStats: boolean) => {
 const loadDashboardStats = () => { performanceRefresh.value++; return load(true) }
 const loadChartData = () => load(false)
 const selectRecent = (minutes: RecentMinutes) => {
+  returnPoint.value = null
   recentMode.value = minutes
   return loadChartData()
 }
-const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
+const onDateRangeChange = (range: DateSelection, keepReturn = false, restoredGranularity?: 'day' | 'hour') => {
+  if (!keepReturn) returnPoint.value = null
   startDate.value = range.startDate
   endDate.value = range.endDate
+  pickerPreset.value = range.preset
   recentMode.value = null
-  granularity.value = getGranularityForDateRange(startDate.value, endDate.value)
+  granularity.value = restoredGranularity ?? getGranularityForDateRange(startDate.value, endDate.value)
   return loadChartData()
 }
 
-const selectToday = () => { const today = getTodayRangeDates(); return onDateRangeChange({ startDate: today.start, endDate: today.end, preset: 'today' }) }
+const selectDatePreset = (preset: DashboardDatePreset) => {
+  const range = getDashboardDatePreset(preset)
+  return onDateRangeChange({ startDate: range.start, endDate: range.end, preset })
+}
+const viewDay = (date: string) => {
+  returnPoint.value = {
+    startDate: startDate.value,
+    endDate: endDate.value,
+    preset: pickerPreset.value,
+    granularity: granularity.value,
+    label: selectedRangeLabel.value
+  }
+  return onDateRangeChange({ startDate: date, endDate: date, preset: null }, true)
+}
+const returnToDateRange = () => {
+  const range = returnPoint.value
+  if (range) return onDateRangeChange(range, false, range.granularity)
+}
 onMounted(loadDashboardStats)
 </script>

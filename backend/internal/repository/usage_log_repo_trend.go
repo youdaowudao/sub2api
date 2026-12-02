@@ -276,24 +276,43 @@ func (r *usageLogRepository) GetUserModelStats(ctx context.Context, userID int64
 	return r.getModelStatsWithFiltersBySource(ctx, startTime, endTime, userID, 0, 0, 0, "", nil, nil, nil, usagestats.ModelSourceRequested, "", nil, nil)
 }
 
-// GetUsageTrendWithFilters returns usage trend data with optional filters
-func (r *usageLogRepository) GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) (results []TrendDataPoint, err error) {
-	return r.getUsageTrendWithFilters(ctx, startTime, endTime, granularity, false, userID, apiKeyID, accountID, groupID, model, "", requestType, stream, billingType, "", nil, nil)
+// GetUsageTrendWithFilters returns usage trend data with optional filters.
+func (r *usageLogRepository) GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) ([]TrendDataPoint, error) {
+	return r.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, UsageLogFilters{
+		UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID, Model: model,
+		RequestType: requestType, Stream: stream, BillingType: billingType,
+	})
 }
 
-func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) (results []TrendDataPoint, err error) {
-	return r.getUsageTrendWithFilters(ctx, startTime, endTime, granularity, false, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.ModelFilterSource, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
+func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, error) {
+	return readUsageTrend(ctx, r.sql, startTime, endTime, granularity, false, filters, usageTrendProjection[TrendDataPoint]{scan: scanTrendRows})
 }
 
 // GetMinuteUsageTrendWithUsageFilters returns usage grouped by UTC minute for precise dashboard windows.
-func (r *usageLogRepository) GetMinuteUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) (results []TrendDataPoint, err error) {
-	return r.getUsageTrendWithFilters(ctx, startTime, endTime, "minute", true, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.ModelFilterSource, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
+func (r *usageLogRepository) GetMinuteUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) ([]TrendDataPoint, error) {
+	return readUsageTrend(ctx, r.sql, startTime, endTime, "minute", true, filters, usageTrendProjection[TrendDataPoint]{scan: scanTrendRows})
 }
 
-func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, minute bool, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) (results []TrendDataPoint, err error) {
-	if !minute && shouldUsePreaggregatedTrend(granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2) {
-		aggregated, aggregatedErr := r.getUsageTrendFromAggregates(ctx, startTime, endTime, granularity)
-		if aggregatedErr == nil && len(aggregated) > 0 {
+func (r *usageLogRepository) GetAdminUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]usagestats.AdminTrendPoint, error) {
+	return readUsageTrend(ctx, r.sql, startTime, endTime, granularity, granularity == "minute", filters, usageTrendProjection[usagestats.AdminTrendPoint]{
+		rawColumns:       `, COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) AS account_cost` + dashboardMediaAggregates,
+		rawTokenSum:      dashboardUsageTokens,
+		aggregateColumns: ", account_cost, image_requests, image_tokens, video_requests, video_tokens",
+		scan:             scanAdminTrendRows,
+	})
+}
+
+type usageTrendProjection[T any] struct {
+	rawColumns       string
+	rawTokenSum      string
+	aggregateColumns string
+	scan             func(*sql.Rows) ([]T, error)
+}
+
+func readUsageTrend[T any](ctx context.Context, db sqlExecutor, startTime, endTime time.Time, granularity string, minute bool, filters UsageLogFilters, projection usageTrendProjection[T]) ([]T, error) {
+	if !minute && usagestats.CanUsePreaggregatedTrend(granularity, filters) {
+		aggregated, err := readUsageTrendAggregates(ctx, db, startTime, endTime, granularity, projection)
+		if err == nil && len(aggregated) > 0 {
 			return aggregated, nil
 		}
 	}
@@ -304,6 +323,10 @@ func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, start
 		dateExpr = fmt.Sprintf(`TO_CHAR(%s, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`, minuteBucket)
 	}
 
+	rawTokenSum := projection.rawTokenSum
+	if rawTokenSum == "" {
+		rawTokenSum = "input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens"
+	}
 	query := fmt.Sprintf(`
 		SELECT
 			%s as date,
@@ -312,40 +335,40 @@ func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, start
 			COALESCE(SUM(output_tokens), 0) as output_tokens,
 			COALESCE(SUM(cache_creation_tokens), 0) as cache_creation_tokens,
 			COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
-			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as total_tokens,
+			COALESCE(SUM(%s), 0) as total_tokens,
 			COALESCE(SUM(total_cost), 0) as cost,
-			COALESCE(SUM(actual_cost), 0) as actual_cost
+			COALESCE(SUM(actual_cost), 0) as actual_cost%s
 		FROM usage_logs
 		WHERE created_at >= $1 AND created_at < $2
-	`, dateExpr)
+	`, dateExpr, rawTokenSum, projection.rawColumns)
 
 	args := []any{startTime, endTime}
-	if userID > 0 {
+	if filters.UserID > 0 {
 		query += fmt.Sprintf(" AND user_id = $%d", len(args)+1)
-		args = append(args, userID)
+		args = append(args, filters.UserID)
 	}
-	if apiKeyID > 0 {
+	if filters.APIKeyID > 0 {
 		query += fmt.Sprintf(" AND api_key_id = $%d", len(args)+1)
-		args = append(args, apiKeyID)
+		args = append(args, filters.APIKeyID)
 	}
-	if accountID > 0 {
+	if filters.AccountID > 0 {
 		query += fmt.Sprintf(" AND account_id = $%d", len(args)+1)
-		args = append(args, accountID)
+		args = append(args, filters.AccountID)
 	}
-	if groupID > 0 {
+	if filters.GroupID > 0 {
 		query += fmt.Sprintf(" AND group_id = $%d", len(args)+1)
-		args = append(args, groupID)
+		args = append(args, filters.GroupID)
 	}
-	query, args = appendUsageLogModelQueryFilter(query, args, model, modelSource)
-	query, args = appendRequestTypeOrStreamQueryFilter(query, args, requestType, stream)
-	query, args = appendNativeCompactionV2QueryFilter(query, args, nativeCompactionV2, "")
-	if billingType != nil {
+	query, args = appendUsageLogModelQueryFilter(query, args, filters.Model, filters.ModelFilterSource)
+	query, args = appendRequestTypeOrStreamQueryFilter(query, args, filters.RequestType, filters.Stream)
+	query, args = appendNativeCompactionV2QueryFilter(query, args, filters.NativeCompactionV2, "")
+	if filters.BillingType != nil {
 		query += fmt.Sprintf(" AND billing_type = $%d", len(args)+1)
-		args = append(args, int16(*billingType))
+		args = append(args, int16(*filters.BillingType))
 	}
-	query, args = appendUsageLogBillingModeQueryFilter(query, args, billingMode, "")
-	if upstreamModelMismatch != nil {
-		query += " AND " + upstreamModelMismatchCondition("upstream_model_mismatch", *upstreamModelMismatch)
+	query, args = appendUsageLogBillingModeQueryFilter(query, args, filters.BillingMode, "")
+	if filters.UpstreamModelMismatch != nil {
+		query += " AND " + upstreamModelMismatchCondition("upstream_model_mismatch", *filters.UpstreamModelMismatch)
 	}
 	if minute {
 		query += " GROUP BY " + minuteBucket + " ORDER BY " + minuteBucket + " ASC"
@@ -353,39 +376,12 @@ func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, start
 		query += " GROUP BY date ORDER BY date ASC"
 	}
 
-	rows, err := r.sql.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		// 保持主错误优先；仅在无错误时回传 Close 失败。
-		// 同时清空返回值，避免误用不完整结果。
-		if closeErr := rows.Close(); closeErr != nil && err == nil {
-			err = closeErr
-			results = nil
-		}
-	}()
-
-	results, err = scanTrendRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return results, nil
+	return queryTrendRows(ctx, db, query, args, projection.scan)
 }
 
-func shouldUsePreaggregatedTrend(granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) bool {
-	return usagestats.CanUsePreaggregatedTrend(granularity, UsageLogFilters{
-		UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID, Model: model,
-		RequestType: requestType, Stream: stream, BillingType: billingType, BillingMode: billingMode,
-		UpstreamModelMismatch: upstreamModelMismatch, NativeCompactionV2: nativeCompactionV2,
-	})
-
-}
-
-func (r *usageLogRepository) getUsageTrendFromAggregates(ctx context.Context, startTime, endTime time.Time, granularity string) (results []TrendDataPoint, err error) {
+func readUsageTrendAggregates[T any](ctx context.Context, db sqlExecutor, startTime, endTime time.Time, granularity string, projection usageTrendProjection[T]) ([]T, error) {
 	dateFormat := safeDateFormat(granularity)
 	query := ""
-	args := []any{startTime, endTime}
 
 	switch granularity {
 	case "hour":
@@ -399,11 +395,11 @@ func (r *usageLogRepository) getUsageTrendFromAggregates(ctx context.Context, st
 				cache_read_tokens,
 				(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) as total_tokens,
 				total_cost as cost,
-				actual_cost
+				actual_cost%s
 			FROM usage_dashboard_hourly
 			WHERE bucket_start >= $1 AND bucket_start < $2
 			ORDER BY bucket_start ASC
-		`, dateFormat)
+		`, dateFormat, projection.aggregateColumns)
 	case "day":
 		query = fmt.Sprintf(`
 			SELECT
@@ -415,31 +411,29 @@ func (r *usageLogRepository) getUsageTrendFromAggregates(ctx context.Context, st
 				cache_read_tokens,
 				(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) as total_tokens,
 				total_cost as cost,
-				actual_cost
+				actual_cost%s
 			FROM usage_dashboard_daily
 			WHERE bucket_date >= $1::date AND bucket_date < $2::date
 			ORDER BY bucket_date ASC
-		`, dateFormat)
+		`, dateFormat, projection.aggregateColumns)
 	default:
 		return nil, nil
 	}
 
-	rows, err := r.sql.QueryContext(ctx, query, args...)
+	return queryTrendRows(ctx, db, query, []any{startTime, endTime}, projection.scan)
+}
+
+func queryTrendRows[T any](ctx context.Context, db sqlExecutor, query string, args []any, scan func(*sql.Rows) ([]T, error)) (result []T, err error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
 		if closeErr := rows.Close(); closeErr != nil && err == nil {
-			err = closeErr
-			results = nil
+			result, err = nil, closeErr
 		}
 	}()
-
-	results, err = scanTrendRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return results, nil
+	return scan(rows)
 }
 
 // GetModelStatsWithFilters returns model statistics with optional filters
@@ -772,17 +766,37 @@ func scanTrendRows(rows *sql.Rows) ([]TrendDataPoint, error) {
 	results := make([]TrendDataPoint, 0)
 	for rows.Next() {
 		var row TrendDataPoint
-		if err := rows.Scan(
-			&row.Date,
-			&row.Requests,
-			&row.InputTokens,
-			&row.OutputTokens,
-			&row.CacheCreationTokens,
-			&row.CacheReadTokens,
-			&row.TotalTokens,
-			&row.Cost,
-			&row.ActualCost,
-		); err != nil {
+		if err := rows.Scan(usageTrendDest(&row)...); err != nil {
+			return nil, err
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+func usageTrendDest(row *TrendDataPoint) []any {
+	return []any{
+		&row.Date,
+		&row.Requests,
+		&row.InputTokens,
+		&row.OutputTokens,
+		&row.CacheCreationTokens,
+		&row.CacheReadTokens,
+		&row.TotalTokens,
+		&row.Cost,
+		&row.ActualCost,
+	}
+}
+
+func scanAdminTrendRows(rows *sql.Rows) ([]usagestats.AdminTrendPoint, error) {
+	results := make([]usagestats.AdminTrendPoint, 0)
+	for rows.Next() {
+		var row usagestats.AdminTrendPoint
+		dest := append(usageTrendDest(&row.TrendDataPoint), &row.AccountCost, &row.ImageRequests, &row.ImageTokens, &row.VideoRequests, &row.VideoTokens)
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		results = append(results, row)

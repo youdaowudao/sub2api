@@ -79,6 +79,8 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import { dashboardDatePresetLabels, getDashboardDatePreset } from '@/utils/dateRange'
+import type { DashboardDatePreset } from '@/utils/dateRange'
 
 interface DatePreset {
   labelKey: string
@@ -127,48 +129,11 @@ const formatDateToString = (date: Date): string => {
 }
 
 const presets: DatePreset[] = [
-  {
-    labelKey: 'dates.today',
-    value: 'today',
-    getRange: () => {
-      const t = today()
-      return { start: t, end: t }
-    }
-  },
-  {
-    labelKey: 'dates.yesterday',
-    value: 'yesterday',
-    getRange: () => {
-      const d = new Date()
-      d.setDate(d.getDate() - 1)
-      const yesterday = formatDateToString(d)
-      return { start: yesterday, end: yesterday }
-    }
-  },
-  {
-    labelKey: 'dates.yesterdayAndToday',
-    value: 'yesterdayAndToday',
-    getRange: () => {
-      const end = new Date()
-      const start = new Date(end)
-      start.setDate(start.getDate() - 1)
-      return {
-        start: formatDateToString(start),
-        end: formatDateToString(end)
-      }
-    }
-  },
-  {
-    labelKey: 'dates.last7Days',
-    value: '7days',
-    getRange: () => {
-      const end = today()
-      const d = new Date()
-      d.setDate(d.getDate() - 6)
-      const start = formatDateToString(d)
-      return { start, end }
-    }
-  },
+  ...(Object.keys(dashboardDatePresetLabels) as DashboardDatePreset[]).map(value => ({
+    labelKey: dashboardDatePresetLabels[value],
+    value,
+    getRange: () => getDashboardDatePreset(value)
+  })),
   {
     labelKey: 'dates.last14Days',
     value: '14days',

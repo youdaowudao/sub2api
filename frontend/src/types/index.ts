@@ -2127,6 +2127,14 @@ export interface TrendDataPoint {
   actual_cost: number // 实际扣除
 }
 
+export interface AdminTrendPoint extends TrendDataPoint {
+  account_cost?: number
+  image_requests?: number | null
+  image_tokens?: number | null
+  video_requests?: number | null
+  video_tokens?: number | null
+}
+
 export interface ModelStat {
   model: string
   requests: number

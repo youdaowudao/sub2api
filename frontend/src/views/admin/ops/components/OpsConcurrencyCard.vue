@@ -1,8 +1,5 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import RunningCapacityBadge from '@/components/admin/RunningCapacityBadge.vue'
-import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
-import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
 import RunningRequestsDialog from '@/components/admin/usage/RunningRequestsDialog.vue'
 import type { RunningFilter } from '@/api/admin/runningRequests'
 import { useI18n } from 'vue-i18n'
@@ -28,7 +25,7 @@ const availability = ref<OpsAccountAvailabilityStatsResponse | null>(null)
 const userConcurrency = ref<OpsUserConcurrencyStatsResponse | null>(null)
 
 // 用户视图开关
-const showByUser = ref(false)
+const showByUser = ref(true)
 
 const realtimeEnabled = computed(() => {
   if (showByUser.value) return userConcurrency.value?.enabled ?? true
@@ -105,7 +102,6 @@ interface AccountRow {
 // 用户行数据
 interface UserRow {
   runningCount: number | null
-  reportedCapacity: number | null
   observationOnly: boolean
   key: string
   user_id: number
@@ -248,7 +244,6 @@ const userRows = computed((): UserRow[] => {
       return {
         key: uid,
         runningCount: u.running_count ?? null,
-        reportedCapacity: reportedNumber(u.max_capacity),
         observationOnly: !!u.observation_only,
         user_id: safeNumber(u.user_id),
         user_email: u.user_email || `User ${uid}`,
@@ -262,45 +257,20 @@ const userRows = computed((): UserRow[] => {
     .sort((a, b) => (b.runningCount ?? 0) - (a.runningCount ?? 0) || b.load_percentage - a.load_percentage)
 })
 
-// 根据维度选择数据
-const localSort = useAdminLocalSort()
-const sortOptions = computed(() => {
-  const options = [{ key: 'running', label: t('admin.sort.running') }, { key: 'name', label: t('admin.sort.name') }]
-  if (displayDimension.value === 'platform' || displayDimension.value === 'group') {
-    options.push({ key: 'available', label: t('admin.ops.accountAvailability.available') })
-    options.push({ key: 'capacity', label: t('admin.sort.capacity') })
-  } else if (displayDimension.value === 'account' || displayDimension.value === 'user' && !scoped.value) {
-    options.push({ key: 'capacity', label: t('admin.sort.capacity') })
-  }
-  if (!scoped.value && displayDimension.value !== 'group') options.push({ key: 'load', label: t('admin.sort.load') }, { key: 'queue', label: t('admin.sort.queue') })
-  return options
-})
 const displayRows = computed(() => {
-  const rows: (UserRow | AccountRow | SummaryRow)[] = displayDimension.value === 'user' ? userRows.value : displayDimension.value === 'account' ? accountRows.value : displayDimension.value === 'group' ? groupRows.value : platformRows.value
-  return localSort.rows(rows, (row, key) => {
-    switch (key) {
-      case 'running': return row.runningCount
-      case 'name': return 'name' in row ? row.name : row.username || row.user_email
-      case 'capacity': return row.observationOnly ? null : row.reportedCapacity
-      case 'available': return 'available_accounts' in row && !row.observationOnly ? row.available_accounts : null
-      case 'load': return row.observationOnly ? null : 'concurrency_percentage' in row ? row.concurrency_percentage : row.load_percentage
-      case 'queue': return row.observationOnly ? null : row.waiting_in_queue
-      default: return null
-    }
-  })
+  switch (displayDimension.value) {
+    case 'user': return userRows.value
+    case 'account': return accountRows.value
+    case 'group': return groupRows.value
+    default: return platformRows.value
+  }
 })
 
-const displayTitle = computed(() => {
-  if (displayDimension.value === 'user') return t('admin.ops.concurrency.byUser')
-  if (displayDimension.value === 'account') return t('admin.ops.concurrency.byAccount')
-  if (displayDimension.value === 'group') return t('admin.ops.concurrency.byGroup')
-  return t('admin.ops.concurrency.byPlatform')
-})
+const detailsButtonClass = 'shrink-0 whitespace-nowrap text-xs font-medium text-primary-600 hover:underline dark:text-primary-400'
 
 const runningDialog = ref(false)
 const runningFilter = ref<RunningFilter>({})
 const scoped = computed(() => !!props.groupIdFilter || !!props.platformFilter)
-watch(sortOptions, options => { if (localSort.key.value && !options.some(option => option.key === localSort.key.value)) localSort.clear() })
 const sampledAt = ref('')
 const runningAvailable = computed(() => (showByUser.value ? userConcurrency.value?.running_available : concurrency.value?.running_available) === true)
 let sequence = 0
@@ -385,34 +355,52 @@ function formatDuration(seconds: number): string {
 </script>
 
 <template>
-  <div class="flex h-full flex-col rounded-3xl bg-white p-6 shadow-sm ring-1 ring-gray-900/5 dark:bg-dark-800 dark:ring-dark-700">
+  <div class="min-w-0 rounded-3xl bg-white p-4 shadow-sm ring-1 ring-gray-900/5 dark:bg-dark-800 dark:ring-dark-700 sm:p-5">
     <!-- 头部 -->
-    <div class="mb-4 flex shrink-0 items-center justify-between gap-3">
+    <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
       <h3 class="flex items-center gap-2 text-sm font-bold text-gray-900 dark:text-white">
         <svg class="h-4 w-4 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
         </svg>
         {{ t('admin.ops.concurrency.title') }}
       </h3>
-      <div class="flex items-center gap-2">
-        <!-- 用户视图切换按钮 -->
+      <div class="inline-flex items-center gap-1 rounded-lg bg-gray-100 p-1 dark:bg-dark-900">
         <button
-          class="flex items-center justify-center rounded-lg px-2 py-1 transition-colors"
+          type="button"
+          class="rounded-md px-2.5 py-1 text-xs font-medium"
           :class="showByUser
-            ? 'bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400'
-            : 'bg-gray-100 text-gray-500 hover:bg-gray-200 hover:text-gray-700 dark:bg-dark-700 dark:text-gray-400 dark:hover:bg-dark-600 dark:hover:text-gray-300'"
-          :title="showByUser ? t('admin.ops.concurrency.switchToPlatform') : t('admin.ops.concurrency.switchToUser')"
-          @click="showByUser = !showByUser"
+            ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-600 dark:text-primary-300'
+            : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'"
+          :aria-pressed="showByUser"
+          @click="showByUser = true"
         >
-          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-          </svg>
+          {{ t('admin.ops.concurrency.userTab') }}
         </button>
-        <!-- 刷新按钮 -->
         <button
+          type="button"
+          class="rounded-md px-2.5 py-1 text-xs font-medium"
+          :class="!showByUser
+            ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-600 dark:text-primary-300'
+            : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'"
+          :aria-pressed="!showByUser"
+          @click="showByUser = false"
+        >
+          {{ t('admin.ops.concurrency.platformTab') }}
+        </button>
+      </div>
+      <div class="ml-auto flex items-center gap-2">
+        <span v-if="displayDimension === 'group' || displayDimension === 'account'" class="text-xs text-gray-500 dark:text-gray-400">
+          {{ t(displayDimension === 'group' ? 'admin.ops.concurrency.byGroup' : 'admin.ops.concurrency.byAccount') }}
+        </span>
+        <span v-if="realtimeEnabled && sampledAt" class="whitespace-nowrap text-xs tabular-nums text-gray-500 dark:text-gray-400">
+          {{ t(showByUser ? 'admin.ops.concurrency.totalUsers' : 'admin.ops.concurrency.totalRows', { count: displayRows.length }) }} · {{ sampledAt }}
+        </span>
+        <button
+          type="button"
           class="flex items-center gap-1 rounded-lg bg-gray-100 px-2 py-1 text-[11px] font-semibold text-gray-700 transition-colors hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600"
           :disabled="loading"
           :title="t('common.refresh')"
+          :aria-label="t('common.refresh')"
           @click="loadData"
         >
           <svg class="h-3 w-3" :class="{ 'animate-spin': loading }" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -430,59 +418,46 @@ function formatDuration(seconds: number): string {
     <!-- 禁用状态 -->
     <div
       v-if="!realtimeEnabled"
-      class="flex flex-1 items-center justify-center rounded-xl border border-dashed border-gray-200 text-sm text-gray-500 dark:border-dark-700 dark:text-gray-400"
+      class="flex min-h-16 items-center justify-center rounded-xl border border-dashed border-gray-200 text-sm text-gray-500 dark:border-dark-700 dark:text-gray-400"
     >
       {{ t('admin.ops.concurrency.disabledHint') }}
     </div>
 
     <!-- 数据展示区域 -->
-    <div v-else class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 dark:border-dark-700">
-      <!-- 维度标题栏 -->
-      <div class="flex shrink-0 items-center justify-between border-b border-gray-200 bg-gray-50 px-3 py-2 dark:border-dark-700 dark:bg-dark-900">
-        <span class="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-          {{ displayTitle }}
-        </span>
-        <AdminSortHeader :label="t('admin.sort.pickMetric')" sort-key="running" :active-key="localSort.key.value" :order="localSort.order.value" :options="sortOptions" @sort="localSort.select" />
-        <span class="text-[10px] text-gray-500 dark:text-gray-400">
-          {{ t('admin.ops.concurrency.totalRows', { count: displayRows.length }) }} · {{ sampledAt }}
-        </span>
-      </div>
-
+    <div v-else class="overflow-hidden rounded-xl border border-gray-200 dark:border-dark-700">
       <!-- 空状态 -->
-      <div v-if="displayRows.length === 0" class="flex flex-1 items-center justify-center text-sm text-gray-500 dark:text-gray-400">
+      <div v-if="displayRows.length === 0" class="flex min-h-16 items-center justify-center text-sm text-gray-500 dark:text-gray-400">
         {{ t(runningAvailable ? 'admin.ops.concurrency.empty' : 'admin.running.unavailable') }}
       </div>
 
       <!-- 用户视图 -->
-      <div v-else-if="displayDimension === 'user'" class="custom-scrollbar max-h-[360px] flex-1 space-y-2 overflow-y-auto p-3">
-        <div v-for="row in (displayRows as UserRow[])" :key="row.key" class="rounded-lg bg-gray-50 p-2.5 dark:bg-dark-900">
-          <!-- 用户信息和并发 -->
-          <div class="mb-1.5 flex items-center justify-between gap-2">
-            <div class="flex min-w-0 flex-1 items-center gap-1.5">
-              <span class="truncate text-[11px] font-bold text-gray-900 dark:text-white" :title="row.username || row.user_email">
-                {{ row.username || row.user_email }}
-              </span>
-              <span v-if="row.username" class="shrink-0 truncate text-[10px] text-gray-400 dark:text-gray-500" :title="row.user_email">
-                {{ row.user_email }}
-              </span>
-            </div>
-            <div class="flex shrink-0 items-center gap-2 text-[10px]">
-              <RunningCapacityBadge :count="row.runningCount" @open="openRunning(row.key)" />
-              <span v-if="!scoped && !row.observationOnly" class="font-mono font-bold text-gray-900 dark:text-white"> {{ row.current_in_use }}/{{ row.max_capacity }} </span>
-              <span v-if="!scoped && !row.observationOnly" :class="['font-bold', getLoadTextClass(row.load_percentage)]"> {{ Math.round(row.load_percentage) }}% </span>
-            </div>
-          </div>
-
-          <!-- 进度条 -->
-          <div v-if="!scoped && !row.observationOnly" class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
-            <div class="h-full rounded-full transition-all duration-300" :class="getLoadBarClass(row.load_percentage)" :style="getLoadBarStyle(row.load_percentage)"></div>
-          </div>
-
-          <!-- 等待队列 -->
-          <div v-if="!scoped && !row.observationOnly && row.waiting_in_queue > 0" class="mt-1.5 flex justify-end">
-            <span class="rounded-full bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">
-              {{ t('admin.ops.concurrency.queued', { count: row.waiting_in_queue }) }}
+      <div
+        v-else-if="displayDimension === 'user'"
+        class="custom-scrollbar grid max-h-[7.5rem] auto-rows-[3rem] grid-cols-1 gap-2 overflow-y-auto p-2 md:grid-cols-2 xl:grid-cols-3"
+        tabindex="0"
+        role="region"
+        :aria-label="t('admin.ops.concurrency.userTab')"
+      >
+        <div v-for="row in (displayRows as UserRow[])" :key="row.key" class="flex min-w-0 flex-col justify-center gap-1 rounded-lg bg-gray-50 px-2.5 py-2 dark:bg-dark-900">
+          <div class="flex min-w-0 items-center justify-between gap-2">
+            <span class="min-w-0 truncate text-xs font-semibold text-gray-900 dark:text-white" :title="row.username ? row.username + ' · ' + row.user_email : row.user_email">
+              {{ row.username || row.user_email }}
             </span>
+            <div class="flex shrink-0 items-center gap-2 whitespace-nowrap text-xs tabular-nums">
+              <template v-if="!scoped && !row.observationOnly">
+                <span class="font-semibold text-gray-900 dark:text-white">{{ row.current_in_use }}/{{ row.max_capacity }}</span>
+                <span :class="['font-semibold', getLoadTextClass(row.load_percentage)]">{{ Math.round(row.load_percentage) }}%</span>
+                <span v-if="row.waiting_in_queue > 0" class="font-medium text-purple-700 dark:text-purple-400">
+                  {{ t('admin.ops.concurrency.queued', { count: row.waiting_in_queue }) }}
+                </span>
+              </template>
+              <button v-if="row.runningCount !== null" type="button" :class="detailsButtonClass" @click="openRunning(row.key)">
+                {{ t('admin.ops.requestDetails.details') }}
+              </button>
+            </div>
+          </div>
+          <div v-if="!scoped && !row.observationOnly" class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
+            <div class="h-full rounded-full transition-all duration-300" :class="getLoadBarClass(row.load_percentage)" :style="getLoadBarStyle(row.load_percentage)"></div>
           </div>
         </div>
       </div>
@@ -501,9 +476,16 @@ function formatDuration(seconds: number): string {
               </span>
             </div>
             <div class="flex shrink-0 items-center gap-2 text-[10px]">
-              <RunningCapacityBadge :count="row.runningCount" :max="displayDimension === 'group' && !row.observationOnly ? row.reportedCapacity ?? undefined : undefined" @open="openRunning(row.key)" />
+              <span
+                v-if="displayDimension === 'group' && !row.observationOnly && row.reportedCapacity !== null"
+                class="font-mono font-bold text-gray-900 dark:text-white"
+                :title="t('admin.ops.concurrency.sharedCapacityHint')"
+              >{{ row.runningCount ?? '—' }}/{{ row.reportedCapacity }}</span>
               <span v-if="displayDimension === 'platform' && !row.observationOnly" class="font-mono font-bold text-gray-900 dark:text-white"> {{ row.used_concurrency }}/{{ row.total_concurrency }} </span>
               <span v-if="displayDimension === 'platform' && !row.observationOnly" :class="['font-bold', getLoadTextClass(row.concurrency_percentage)]"> {{ row.concurrency_percentage }}% </span>
+              <button v-if="row.runningCount !== null" type="button" :class="detailsButtonClass" @click="openRunning(row.key)">
+                {{ t('admin.ops.requestDetails.details') }}
+              </button>
             </div>
           </div>
 
@@ -577,7 +559,14 @@ function formatDuration(seconds: number): string {
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <!-- 并发使用 -->
-              <RunningCapacityBadge :count="row.runningCount" :max="!row.observationOnly ? row.reportedCapacity ?? undefined : undefined" @open="openRunning(row.key)" />
+              <span
+                v-if="!row.observationOnly && row.reportedCapacity !== null"
+                class="font-mono text-xs font-bold text-gray-900 dark:text-white"
+                :title="t('admin.ops.concurrency.sharedCapacityHint')"
+              >{{ row.runningCount ?? '—' }}/{{ row.reportedCapacity }}</span>
+              <button v-if="row.runningCount !== null" type="button" :class="detailsButtonClass" @click="openRunning(row.key)">
+                {{ t('admin.ops.requestDetails.details') }}
+              </button>
               <!-- 状态徽章 -->
               <span
                 v-if="!row.observationOnly && row.is_available"

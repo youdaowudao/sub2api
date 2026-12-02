@@ -1,9 +1,14 @@
 <template>
-  <section class="card min-w-0" data-testid="pricing-anomalies">
+  <section
+    class="card min-w-0"
+    :class="{ 'border-amber-200 bg-amber-50/60 dark:border-amber-800/60 dark:bg-amber-900/10': hasAnomaly }"
+    data-testid="pricing-anomalies"
+  >
     <button
       type="button"
-      class="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
+      class="flex w-full items-center gap-1 rounded-xl px-2 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 2xl:gap-3 2xl:px-4"
       :aria-expanded="expanded"
+      :title="t('admin.dashboard.pricingAnomalies.title')"
       aria-controls="dashboard-pricing-anomaly-details"
       data-testid="pricing-anomaly-toggle"
       @click="expanded = !expanded"
@@ -11,24 +16,24 @@
       <Icon
         v-if="hasAnomaly || !data"
         name="exclamationTriangle"
-        size="md"
-        class="shrink-0 text-amber-600 dark:text-amber-400"
+        size="sm"
+        class="shrink-0 text-amber-600 dark:text-amber-400 2xl:h-5 2xl:w-5"
       />
-      <div class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span class="text-sm font-semibold" :class="hasAnomaly || !data ? 'text-amber-700 dark:text-amber-400' : 'text-gray-900 dark:text-white'">
-          {{ t('admin.dashboard.pricingAnomalies.title') }}
+      <div class="flex min-w-0 flex-1 items-baseline gap-x-1 2xl:gap-x-2">
+        <span class="min-w-0 truncate text-xs font-semibold 2xl:text-sm" :class="hasAnomaly || !data ? 'text-amber-700 dark:text-amber-400' : 'text-gray-900 dark:text-white'">
+          {{ t('admin.dashboard.pricingAnomalies.titleShort') }}
         </span>
-        <template v-if="data">
-          <span class="text-sm tabular-nums" :class="todayCount > 0 ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-gray-600 dark:text-gray-400'" data-testid="pricing-anomaly-today-count">
+        <span v-if="data" class="shrink-0 whitespace-nowrap text-xs tabular-nums text-gray-500 dark:text-gray-400 2xl:text-sm" data-testid="pricing-anomaly-counts">
+          <span :class="{ 'font-semibold text-amber-700 dark:text-amber-400': todayCount > 0 }" data-testid="pricing-anomaly-today-count">
             {{ t('admin.dashboard.pricingAnomalies.dayCount', { day: t('admin.dashboard.pricingAnomalies.today'), count: formatCount(todayCount) }) }}
           </span>
-          <span class="text-sm tabular-nums" :class="yesterdayCount > 0 ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-gray-600 dark:text-gray-400'" data-testid="pricing-anomaly-yesterday-count">
+          <span aria-hidden="true"> · </span>
+          <span :class="{ 'font-semibold text-amber-700 dark:text-amber-400': yesterdayCount > 0 }" data-testid="pricing-anomaly-yesterday-count">
             {{ t('admin.dashboard.pricingAnomalies.dayCount', { day: t('admin.dashboard.pricingAnomalies.yesterday'), count: formatCount(yesterdayCount) }) }}
           </span>
-          <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.pricingAnomalies.scopeShort') }}</span>
-        </template>
-        <span v-else class="text-sm text-amber-700 dark:text-amber-400" data-testid="pricing-anomaly-unavailable">
-          {{ t('admin.dashboard.pricingAnomalies.unavailable') }}
+        </span>
+        <span v-else class="shrink-0 whitespace-nowrap text-xs text-amber-700 dark:text-amber-400 2xl:text-sm" data-testid="pricing-anomaly-unavailable">
+          {{ t('admin.dashboard.pricingAnomalies.unavailableShort') }}
         </span>
       </div>
       <Icon name="chevronDown" size="sm" class="shrink-0 text-gray-500" :class="{ 'rotate-180': expanded }" />

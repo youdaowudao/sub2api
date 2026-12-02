@@ -844,18 +844,18 @@ export default {
         }
       },
       concurrency: {
+        userTab: '用户',
+        platformTab: '平台',
         title: '并发 / 排队',
-        byPlatform: '按平台',
         byGroup: '按分组',
         byAccount: '按账号',
-        byUser: '按用户',
         showByUserTooltip: '切换用户视图，显示每个用户的并发使用情况',
-        switchToUser: '切换到用户视图',
-        switchToPlatform: '切换回平台视图',
         totalRows: '共 {count} 项',
+        totalUsers: '共 {count} 位',
+        sharedCapacityHint: '运行中请求数 / 账号共享并发容量',
         disabledHint: '已在设置中关闭实时监控。',
         empty: '暂无数据',
-        queued: '队列 {count}',
+        queued: '排队 {count}',
         rateLimited: '限流 {count}',
         errorAccounts: '异常 {count}',
         loadFailed: '加载并发数据失败'

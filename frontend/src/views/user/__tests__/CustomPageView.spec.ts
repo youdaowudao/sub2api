@@ -17,7 +17,9 @@ const { appStore, guideRoute, auth, adminSettings } = vi.hoisted(() => ({
   adminSettings: { customMenuItems: [] as Array<{ id: string; url: string; visibility: string }> },
 }))
 
-vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
+vi.mock('@/components/layout/AppLayout.vue', () => ({
+  default: { template: '<div><header><slot name="headerStatus" /></header><main><slot /></main></div>' },
+}))
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
   const route = reactive(guideRoute)
@@ -25,7 +27,17 @@ vi.mock('vue-router', async () => {
 })
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key === 'canvas.error.creationUncertain' ? 'Key creation is pending.' : key,
+    t: (key: string) => {
+      const messages: Record<string, string> = {
+        'canvas.error.creationUncertain': 'Key creation is pending.',
+        'canvas.error.savedConnectionMissing': 'No saved canvas connection was found.',
+        'canvas.error.readyTimeout': 'The canvas did not report that it was ready.',
+        'canvas.error.frameLoadTimeout': 'The canvas page has not finished loading.',
+        'canvas.error.inspectionTimeout': 'The canvas did not report whether a connection is saved.',
+        'canvas.error.resultTimeout': 'The canvas did not confirm that the connection was saved.',
+      }
+      return messages[key] ?? key
+    },
     locale: { value: 'en' },
   }),
 }))
@@ -39,10 +51,23 @@ const wrappers: ReturnType<typeof mount>[] = []
 function mountPage() {
   const wrapper = mount(CustomPageView, {
     attachTo: document.body,
-    global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true, RouterLink: true } },
+    global: { stubs: { Icon: true, RouterLink: true } },
   })
   wrappers.push(wrapper)
   return wrapper
+}
+
+function canvasPeer(frame: HTMLIFrameElement) {
+  const target = frame.contentWindow!
+  const send = vi.spyOn(target, 'postMessage')
+  const readyId = crypto.randomUUID()
+  const deliver = (type: string, fields: object = {}) => window.dispatchEvent(new MessageEvent('message', {
+    source: target,
+    origin: 'https://canvas.usegoodai.com',
+    data: { type: 'usegoodai:canvas:' + type, version: 2, readyId, ...fields },
+  }))
+  const request = () => send.mock.lastCall?.[0]
+  return { target, send, deliver, request }
 }
 
 function mountEmbed() {
@@ -98,6 +123,7 @@ describe('custom page open button', () => {
     wrappers.splice(0).forEach(wrapper => wrapper.unmount())
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+    vi.useRealTimers()
     localStorage.removeItem('auth_token')
   })
 
@@ -134,7 +160,7 @@ describe('custom page open button', () => {
     },
   )
 
-  it('ends the successful iframe handshake until the user explicitly creates a new one', async () => {
+  it('ignores a late first load and restores the saved connection after the iframe reloads', async () => {
     Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
     const wrapper = mountPage()
     await nextTick()
@@ -146,23 +172,366 @@ describe('custom page open button', () => {
       source: target, origin: 'https://canvas.usegoodai.com',
       data: { type: 'usegoodai:canvas:' + type, version: 2, readyId, ...data },
     }))
+    expect(wrapper.get('header [role="status"]').text()).toBe('canvas.waiting')
+    expect(wrapper.find('main [role="status"]').exists()).toBe(false)
     deliver('ready')
     await flushPromises()
     const inspect = send.mock.lastCall?.[0]
     expect(inspect.type).toBe('usegoodai:canvas:inspect')
     deliver('inspected', { requestId: inspect.requestId, status: 'configured' })
     await nextTick()
-    expect(wrapper.get('[role="status"]').text()).toBe('canvas.existing')
+    expect(wrapper.find('header [role="status"]').exists()).toBe(false)
     const count = send.mock.calls.length
     await frame.trigger('load')
     deliver('ready')
     expect(send).toHaveBeenCalledTimes(count)
-    const retry = wrapper.findAll('button').find((item) => item.text() === 'canvas.reconnect')
-    expect(retry).toBeDefined()
-    await retry?.trigger('click')
+    expect(wrapper.find('header button').exists()).toBe(false)
+    await frame.trigger('load')
+    const nextReadyId = crypto.randomUUID()
+    deliver('ready', { readyId: nextReadyId })
+    await flushPromises()
+    const nextInspect = send.mock.lastCall?.[0]
+    expect(nextInspect).toMatchObject({ type: 'usegoodai:canvas:inspect', readyId: nextReadyId })
+    expect(nextInspect.requestId).not.toBe(inspect.requestId)
+    deliver('inspected', { readyId: nextReadyId, requestId: nextInspect.requestId, status: 'configured' })
     await nextTick()
-    expect(wrapper.get<HTMLIFrameElement>('iframe').element).not.toBe(frame.element)
-    expect(wrapper.get('[role="status"]').text()).toBe('canvas.waiting')
+    expect(wrapper.get('iframe').element).toBe(frame.element)
+    expect(wrapper.find('header [role="status"]').exists()).toBe(false)
+  })
+
+  it.each(['configured', 'waiting for ready', 'timed out waiting for ready'])('does not query or create keys on reload after %s', async (previous) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const frame = wrapper.get<HTMLIFrameElement>('iframe')
+    const target = frame.element.contentWindow!
+    const send = vi.spyOn(target, 'postMessage')
+    const readyId = crypto.randomUUID()
+    const deliver = (type: string, data: object = {}) => window.dispatchEvent(new MessageEvent('message', {
+      source: target, origin: 'https://canvas.usegoodai.com',
+      data: { type: 'usegoodai:canvas:' + type, version: 2, readyId, ...data },
+    }))
+    const original = apiClient.defaults.adapter
+    const adapter = vi.fn()
+    apiClient.defaults.adapter = adapter
+    try {
+      await frame.trigger('load')
+      if (previous === 'configured') {
+        deliver('ready')
+        await flushPromises()
+        deliver('inspected', { requestId: send.mock.lastCall?.[0].requestId, status: 'configured' })
+        await nextTick()
+      } else if (previous === 'timed out waiting for ready') {
+        vi.advanceTimersByTime(10_000)
+        await nextTick()
+        expect(wrapper.get('header [role="status"]').text()).toBe('The canvas did not report that it was ready.')
+      }
+      await frame.trigger('load')
+      deliver('ready')
+      await flushPromises()
+      deliver('inspected', { requestId: send.mock.lastCall?.[0].requestId, status: 'empty' })
+      await flushPromises()
+      expect(adapter).not.toHaveBeenCalled()
+      expect(wrapper.get('header [role="status"]').text()).toBe('No saved canvas connection was found.')
+      expect(wrapper.get('header button').text()).toBe('canvas.reconnect')
+    } finally {
+      apiClient.defaults.adapter = original
+    }
+  })
+
+  it.each(['normal', 'late ready', 'late result'])('reuses the existing key after disconnect and re-entry (%s)', async (scenario) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const url = 'https://canvas.usegoodai.com/'
+    appStore.cachedPublicSettings.custom_menu_items.push(
+      { id: 'canvas', url, visibility: 'user' } as typeof appStore.cachedPublicSettings.custom_menu_items[number],
+    )
+    const original = apiClient.defaults.adapter
+    const savedKey = {
+      id: 12, user_id: 7, group_id: 47, key: 'synthetic-drawing-key', status: 'active',
+      quota: 0, quota_used: 0, expires_at: null, group: { id: 47, status: 'active', platform: 'openai' },
+    }
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config, headers: new AxiosHeaders(), status: 200, statusText: 'OK',
+      data: { code: 0, data: { items: [savedKey], total: 1, page: 1, page_size: 100, pages: 1 } },
+    }))
+    apiClient.defaults.adapter = adapter
+    const wrapper = mountPage()
+    const navigate = async (id: string) => {
+      useRoute().params.id = id
+      await nextTick()
+    }
+    try {
+      await navigate('canvas')
+      const firstFrame = wrapper.get<HTMLIFrameElement>('iframe').element
+      const prior = canvasPeer(firstFrame)
+      prior.deliver('ready')
+      await flushPromises()
+      prior.deliver('inspected', { requestId: prior.request().requestId, status: 'configured' })
+      await nextTick()
+      expect(adapter).not.toHaveBeenCalled()
+
+      await navigate('docs')
+      expect(firstFrame.isConnected).toBe(false)
+      await navigate('canvas')
+      const frameWrapper = wrapper.get<HTMLIFrameElement>('iframe')
+      const frame = frameWrapper.element
+      const current = canvasPeer(frame)
+      expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
+      if (scenario === 'late ready') {
+        await frameWrapper.trigger('load')
+        vi.advanceTimersByTime(10_000)
+        await nextTick()
+        expect(wrapper.get('header [role="status"]').text()).toBe('The canvas did not report that it was ready.')
+        expect(adapter).not.toHaveBeenCalled()
+        const sentBeforeLateReady = current.send.mock.calls.length
+        vi.advanceTimersByTime(20_000)
+        expect(current.send).toHaveBeenCalledTimes(sentBeforeLateReady)
+      }
+      current.deliver('ready')
+      await flushPromises()
+      expect(wrapper.get('main').text()).not.toContain('canvas.loadingPage')
+      expect(current.request().type).toBe('usegoodai:canvas:inspect')
+      prior.deliver('inspected', { requestId: current.request().requestId, status: 'empty' })
+      await flushPromises()
+      expect(adapter).not.toHaveBeenCalled()
+      // Simulate the v2 peer's inspection after local storage removed the managed association.
+      current.deliver('inspected', { requestId: current.request().requestId, status: 'empty' })
+      await flushPromises()
+      expect(adapter.mock.calls.map(([request]) => request.method)).toEqual(['get'])
+      expect(current.request()).toMatchObject({ type: 'usegoodai:canvas:connect', groupId: '47', apiKey: savedKey.key })
+      const sent = current.request()
+      if (scenario === 'late result') {
+        vi.advanceTimersByTime(30_000)
+        await nextTick()
+        expect(wrapper.get('header [role="status"]').text()).toBe('The canvas did not confirm that the connection was saved.')
+        await wrapper.get('header summary').trigger('click')
+        await wrapper.get('header button').trigger('click')
+        current.deliver('ready')
+        current.deliver('result', { requestId: sent.requestId, ok: true })
+        await flushPromises()
+        expect(current.request().type).toBe('usegoodai:canvas:hello')
+
+        const nextReadyId = crypto.randomUUID()
+        current.deliver('ready', { readyId: nextReadyId })
+        await flushPromises()
+        expect(current.request()).toMatchObject({ type: 'usegoodai:canvas:inspect', readyId: nextReadyId })
+        current.deliver('inspected', { readyId: nextReadyId, requestId: current.request().requestId, status: 'configured' })
+      } else {
+        current.deliver('result', { requestId: sent.requestId, ok: true })
+      }
+      await nextTick()
+      expect(wrapper.get('iframe').element).toBe(frame)
+      expect(wrapper.find('header details').exists()).toBe(false)
+      expect(adapter).toHaveBeenCalledTimes(1)
+    } finally {
+      apiClient.defaults.adapter = original
+    }
+  })
+
+  it('reattaches after a cached parent returns and inspects without querying keys', async () => {
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const frame = wrapper.get<HTMLIFrameElement>('iframe').element
+    const peer = canvasPeer(frame)
+    const original = apiClient.defaults.adapter
+    const adapter = vi.fn()
+    apiClient.defaults.adapter = adapter
+    try {
+      peer.deliver('ready')
+      await flushPromises()
+      const interrupted = peer.request().requestId
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+      peer.deliver('inspected', { requestId: interrupted, status: 'empty' })
+      await flushPromises()
+      expect(adapter).not.toHaveBeenCalled()
+
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+      expect(peer.request().type).toBe('usegoodai:canvas:hello')
+      peer.deliver('ready')
+      await flushPromises()
+      expect(peer.request()).toMatchObject({ type: 'usegoodai:canvas:inspect' })
+      expect(peer.request().requestId).not.toBe(interrupted)
+      peer.deliver('inspected', { requestId: peer.request().requestId, status: 'configured' })
+      await nextTick()
+      expect(adapter).not.toHaveBeenCalled()
+      expect(wrapper.get('iframe').element).toBe(frame)
+      expect(wrapper.find('header details').exists()).toBe(false)
+    } finally {
+      apiClient.defaults.adapter = original
+    }
+  })
+
+  it('reopens the ready listener when the first iframe load is late', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const frame = wrapper.get<HTMLIFrameElement>('iframe')
+    const peer = canvasPeer(frame.element)
+    expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
+    vi.advanceTimersByTime(10_000)
+    await nextTick()
+    expect(wrapper.get('header [role="status"]').text()).toBe('The canvas page has not finished loading.')
+    expect(wrapper.get('main').text()).toContain('The canvas page has not finished loading.')
+    await frame.trigger('load')
+    expect(wrapper.get('main').text()).toBe('')
+    expect(peer.request().type).toBe('usegoodai:canvas:hello')
+    peer.deliver('ready')
+    await flushPromises()
+    expect(peer.request().type).toBe('usegoodai:canvas:inspect')
+    peer.deliver('inspected', { requestId: peer.request().requestId, status: 'configured' })
+    await nextTick()
+    expect(wrapper.find('header details').exists()).toBe(false)
+  })
+
+  it.each([false, true])('opens a fresh iframe only when the user chooses to reopen (load fired: %s)', async (loaded) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const stalled = wrapper.get<HTMLIFrameElement>('iframe')
+    if (loaded) await stalled.trigger('load')
+    vi.advanceTimersByTime(10_000)
+    await nextTick()
+    const reopen = wrapper.findAll(loaded ? 'header button' : 'main button')
+      .find((button) => button.text() === 'canvas.reopenPage')!
+    await reopen.trigger('click')
+    const fresh = wrapper.get<HTMLIFrameElement>('iframe')
+    expect(fresh.element).not.toBe(stalled.element)
+    expect(fresh.attributes('src')).toBe(stalled.attributes('src'))
+    expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
+  })
+
+  it.each([false, true])('keeps an explicit retry across iframe load (ready before load: %s)', async (readyBeforeLoad) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const frame = wrapper.get<HTMLIFrameElement>('iframe')
+    const peer = canvasPeer(frame.element)
+    const original = apiClient.defaults.adapter
+    const savedKey = {
+      id: 1, user_id: 7, group_id: 47, status: 'active', key: 'synthetic-drawing-key',
+      quota: 0, quota_used: 0, expires_at: null, group: { id: 47, status: 'active', platform: 'openai' },
+    }
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config, headers: new AxiosHeaders(), status: 200, statusText: 'OK',
+      data: { code: 0, data: { items: [savedKey], total: 1, page: 1, page_size: 100, pages: 1 } },
+    }))
+    apiClient.defaults.adapter = adapter
+    try {
+      await frame.trigger('load')
+      vi.advanceTimersByTime(10_000)
+      await nextTick()
+      expect(wrapper.get('main').text()).toBe('')
+      expect(wrapper.get('header [role="status"]').text()).toBe('The canvas did not report that it was ready.')
+      await wrapper.get('header button').trigger('click')
+      let priorInspection: string | undefined
+      if (readyBeforeLoad) {
+        peer.deliver('ready')
+        await flushPromises()
+        priorInspection = peer.request().requestId
+      }
+      await frame.trigger('load')
+      if (priorInspection) {
+        peer.deliver('inspected', { requestId: priorInspection, status: 'empty' })
+        await flushPromises()
+      }
+      expect(adapter).not.toHaveBeenCalled()
+      peer.deliver('ready')
+      await flushPromises()
+      peer.deliver('inspected', { requestId: peer.request().requestId, status: 'empty' })
+      await flushPromises()
+      expect(adapter.mock.calls.map(([request]) => [request.method, request.url])).toEqual([['get', '/keys']])
+      expect(peer.request().type).toBe('usegoodai:canvas:connect')
+      peer.deliver('result', { requestId: peer.request().requestId, ok: true })
+      await nextTick()
+      expect(wrapper.get('iframe').element).toBe(frame.element)
+      expect(wrapper.find('header details').exists()).toBe(false)
+    } finally {
+      apiClient.defaults.adapter = original
+    }
+  })
+
+  it('retries an inspection timeout in the existing iframe and ignores the old result', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const frame = wrapper.get<HTMLIFrameElement>('iframe').element
+    const target = frame.contentWindow!
+    const send = vi.spyOn(target, 'postMessage')
+    const readyId = crypto.randomUUID()
+    const deliver = (type: string, data: object = {}) => window.dispatchEvent(new MessageEvent('message', {
+      source: target, origin: 'https://canvas.usegoodai.com',
+      data: { type: 'usegoodai:canvas:' + type, version: 2, readyId, ...data },
+    }))
+    deliver('ready')
+    await flushPromises()
+    const first = send.mock.lastCall?.[0].requestId
+    vi.advanceTimersByTime(10_000)
+    await nextTick()
+    expect(wrapper.get('header [role="status"]').text()).toBe('The canvas did not report whether a connection is saved.')
+    await wrapper.get('header summary').trigger('click')
+    expect(wrapper.get<HTMLDetailsElement>('header details').element.open).toBe(true)
+    const button = wrapper.get('header button')
+    expect(button.text()).toBe('canvas.reconnect')
+    await button.trigger('click')
+    expect(wrapper.get('iframe').element).toBe(frame)
+    expect(frame.contentWindow).toBe(target)
+    expect(frame.src).toBe('https://canvas.usegoodai.com/')
+    expect(wrapper.get('header [role="status"]').text()).toBe('canvas.waiting')
+    deliver('ready')
+    await flushPromises()
+    const second = send.mock.lastCall?.[0].requestId
+    expect(second).not.toBe(first)
+    deliver('inspected', { requestId: first, status: 'configured' })
+    await nextTick()
+    expect(wrapper.get('header [role="status"]').text()).toBe('canvas.waiting')
+    deliver('inspected', { requestId: second, status: 'configured' })
+    await nextTick()
+    expect(wrapper.find('header [role="status"]').exists()).toBe(false)
+  })
+
+  it('keeps an earlier unresolved creation pending when an in-place retry follows a handshake timeout', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
+    const wrapper = mountPage()
+    await nextTick()
+    const frame = wrapper.get<HTMLIFrameElement>('iframe').element
+    const peer = canvasPeer(frame)
+    const operationName = 'usegoodai:canvas:create:7:47'
+    const operation = JSON.stringify({ id: crypto.randomUUID(), start: Date.now() })
+    localStorage.setItem(operationName, operation)
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true, value: { request: (_name: string, _options: LockOptions, run: LockGrantedCallback) => run(null) },
+    })
+    const original = apiClient.defaults.adapter
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config, headers: new AxiosHeaders(), status: 200, statusText: 'OK',
+      data: { code: 0, data: { items: [], total: 0, page: 1, page_size: 100, pages: 1 } },
+    }))
+    apiClient.defaults.adapter = adapter
+    try {
+      vi.advanceTimersByTime(10_000)
+      await nextTick()
+      expect(adapter).not.toHaveBeenCalled()
+      await wrapper.get('header button').trigger('click')
+      peer.deliver('ready')
+      await flushPromises()
+      expect(adapter).not.toHaveBeenCalled()
+      peer.deliver('inspected', { requestId: peer.request().requestId, status: 'empty' })
+      await flushPromises()
+      expect(adapter.mock.calls.map(([request]) => [request.method, request.url])).toEqual([['get', '/keys']])
+      expect(localStorage.getItem(operationName)).toBe(operation)
+      expect(wrapper.get('iframe').element).toBe(frame)
+    } finally {
+      apiClient.defaults.adapter = original
+      localStorage.removeItem(operationName)
+      Reflect.deleteProperty(navigator, 'locks')
+    }
   })
 
   it('does not repeat a pending creation when navigating to another canvas menu after a retry', async () => {
@@ -171,10 +540,18 @@ describe('custom page open button', () => {
     appStore.cachedPublicSettings.custom_menu_items.push({ id: 'other-canvas', url, visibility: 'user' } as typeof appStore.cachedPublicSettings.custom_menu_items[number])
     const wrapper = mountPage()
     await nextTick()
-    const retry = wrapper.findAll('button').find((button) => button.text() === 'canvas.reconnect')
-    expect(retry).toBeDefined()
-    await retry?.trigger('click')
+    const firstTarget = wrapper.get<HTMLIFrameElement>('iframe').element.contentWindow!
+    const firstSend = vi.spyOn(firstTarget, 'postMessage')
+    const firstReady = crypto.randomUUID()
+    const firstMessage = (type: string, data: object = {}) => window.dispatchEvent(new MessageEvent('message', {
+      source: firstTarget, origin: 'https://canvas.usegoodai.com',
+      data: { type: 'usegoodai:canvas:' + type, version: 2, readyId: firstReady, ...data },
+    }))
+    firstMessage('ready')
+    await flushPromises()
+    firstMessage('inspected', { requestId: firstSend.mock.lastCall?.[0].requestId, status: 'storage_failed' })
     await nextTick()
+    await wrapper.get('header button').trigger('click')
     const operationName = 'usegoodai:canvas:create:7:47'
     localStorage.setItem(operationName, JSON.stringify({ id: crypto.randomUUID(), start: Date.now() }))
     Object.defineProperty(navigator, 'locks', {
