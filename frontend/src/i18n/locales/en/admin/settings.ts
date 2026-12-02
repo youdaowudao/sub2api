@@ -598,8 +598,12 @@ export default {
         accountSchedulingThresholdsRangeHint: 'Integer 1–100 (percent). OpenAI/Anthropic/Grok only.'
       },
       upstreamBillingProbe: {
+        schedule: "Probe schedule",
+        twiceDaily: "Daily at 06:00 and 18:00 (server timezone)",
+        customInterval: "Custom interval",
+
         title: 'Upstream Rate Auto Detection',
-        description: 'Periodically retrieve rates declared by upstream Sub2API sites. Account rates change only when the separate sync switch is enabled.',
+        description: 'Periodically retrieve declared rates from upstream Sub2API sites and public rates for registered New API groups. New API is read-only; Sub2API account rates change only when the separate sync switch is enabled.',
         enabled: 'Enable global auto detection',
         enabledHint: 'When enabled, scheduled detection runs only for accounts that also enable automatic detection. Disabling stops all scheduled detection; manual detection remains available.',
         intervalMinutes: 'Detection interval (minutes)',
@@ -839,6 +843,13 @@ export default {
         quickImportImageGroupNone: 'This site has no dedicated image group',
         quickImportImageGroupLoadFailed: 'The group list could not load. The current choice was kept. Refresh to try again.',
         quickImportImageGroupUnavailable: 'The saved group is no longer eligible. Choose another one.',
+        quickImportGPTGroups: 'GPT groups',
+        quickImportGPTGroupsHint: 'Search for existing usable keys in this order. If none exist, create one in the first available group. Move selected groups up or down.',
+        quickImportGPTMoveUp: 'Move up',
+        quickImportGPTMoveDown: 'Move down',
+        quickImportGPTGroupOverlap: 'The image group cannot also be a GPT group. Adjust the selection before saving.',
+        quickImportTextModel: 'Text model',
+        quickImportTextModelHint: 'Enter the exact model ID. If either the groups or model is empty, canvas only connects the image group automatically.',
         hideCcsImportButton: 'Hide CCS Import Button',
         hideCcsImportButtonHint: 'When enabled, the "Import to CCS" button will be hidden on the API Keys page'
       },

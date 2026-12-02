@@ -233,7 +233,10 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.openaiExperimentalScheduler.previousResponseWeight": "previous_response 粘性",
     "admin.settings.openaiExperimentalScheduler.sessionStickyWeight": "session_hash 粘性",
     "admin.settings.upstreamBillingProbe.title": "上游倍率自动探测",
-    "admin.settings.upstreamBillingProbe.description": "定期获取 OpenAI API Key 所连接上游 Sub2API 站点声明的计费倍率。",
+    "admin.settings.upstreamBillingProbe.description": "定期获取上游 Sub2API 声明的计费倍率和已登记 New API 固定分组的公开倍率。New API 仅供查看；Sub2API 只有另行开启同步时才更新账号倍率。",
+    "admin.settings.upstreamBillingProbe.schedule": "探测时间",
+    "admin.settings.upstreamBillingProbe.twiceDaily": "每天 06:00、18:00（按主站时区）",
+    "admin.settings.upstreamBillingProbe.customInterval": "自定义间隔",
     "admin.settings.upstreamBillingProbe.enabled": "启用全局自动探测",
     "admin.settings.upstreamBillingProbe.enabledHint": "开启后，仅对账号自身已启用自动检测的账号执行定时探测。",
     "admin.settings.upstreamBillingProbe.intervalMinutes": "探测周期（分钟）",
@@ -582,6 +585,7 @@ function mountView() {
         BackupSettings: true,
         ForkEmailSignupFilterSettings: true,
         UserAccountBlockSettings: true,
+        AdminAccessKeysSettings: true,
         EmailTemplateEditor: true,
       },
     },
@@ -828,6 +832,74 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("quick_import_image_group_id", 34);
     expect(selector.attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("saves the ordered GPT group list, clears it, and does not change the image group", async () => {
+    const groups = [
+      { id: 47, name: "Image", platform: "openai", status: "active" },
+      { id: 48, name: "First", platform: "openai", status: "active" },
+      { id: 49, name: "Second", platform: "composite", status: "active" },
+    ];
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_gpt_group_ids: [] });
+    getGroups.mockResolvedValueOnce(groups);
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="gpt-check-47"]').attributes("disabled")).toBeDefined();
+    expect(getGroups).toHaveBeenCalledWith();
+    await wrapper.get('[data-testid="gpt-check-48"]').setValue(true);
+    await wrapper.get('[data-testid="gpt-check-49"]').setValue(true);
+    await wrapper.get('[data-testid="gpt-selected-49"]').findAll('button')[0].trigger('click');
+    updateSettings.mockImplementationOnce(async payload => ({ ...baseSettingsResponse, ...payload }));
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("quick_import_gpt_group_ids", [49,48]);
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("quick_import_image_group_id");
+    wrapper.unmount();
+
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_gpt_group_ids: [49,48] });
+    getGroups.mockResolvedValueOnce(groups);
+    const reopened = mountView();
+    await flushPromises();
+    expect(reopened.findAll('[data-testid^="gpt-selected-"]').map(row => row.attributes("data-testid"))).toEqual(["gpt-selected-49","gpt-selected-48"]);
+    await reopened.get('[data-testid="gpt-check-49"]').setValue(false);
+    await reopened.get('[data-testid="gpt-check-48"]').setValue(false);
+    updateSettings.mockImplementationOnce(async payload => ({ ...baseSettingsResponse, ...payload }));
+    await reopened.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("quick_import_gpt_group_ids", []);
+    reopened.unmount();
+  });
+
+  it("rejects a change that makes the image group overlap with GPT groups", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_gpt_group_ids: [48] });
+    getGroups.mockResolvedValueOnce([
+      { id: 47, name: "Image", platform: "openai", status: "active" },
+      { id: 48, name: "Text", platform: "openai", status: "active" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    const target = wrapper.get('[data-testid="quick-import-image-group"]');
+    wrapper.findAllComponents(SelectStub).find(c => c.element === target.element)!.vm.$emit("update:modelValue",48);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("saves the exact text model ID and supports clearing it", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_text_model_id: "" });
+    const wrapper = mountView();
+    await flushPromises();
+    const input = wrapper.get('[data-testid="quick-import-text-model"]');
+    for (const value of ["custom-text-model", ""]) {
+      await input.setValue(value);
+      updateSettings.mockImplementationOnce(async payload => ({ ...baseSettingsResponse, ...payload }));
+      await wrapper.get("form").trigger("submit");
+      await flushPromises();
+      expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("quick_import_text_model_id", value);
+      expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("quick_import_image_group_id");
+    }
     wrapper.unmount();
   });
 
@@ -1674,9 +1746,32 @@ describe("admin SettingsView payment visible method controls", () => {
 
     expect(updateUpstreamBillingProbeSettings).toHaveBeenCalledWith({
       enabled: true,
+      schedule_mode: "interval",
       interval_minutes: 60,
     });
     expect(showSuccess).toHaveBeenCalledWith("上游倍率自动探测设置已保存");
+  });
+
+  it("switches from a cleared custom interval to fixed morning/evening rounds", async () => {
+    getUpstreamBillingProbeSettings.mockResolvedValueOnce({ enabled: true, interval_minutes: 45, schedule_mode: "interval" });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const card = wrapper.get('[data-testid="upstream-billing-probe-settings"]');
+    await card.get('[data-testid="upstream-billing-probe-interval"]').setValue("");
+    await card.get("#upstream-billing-schedule").setValue("twice_daily");
+    expect(card.text()).toContain("06:00");
+    expect(card.find('[data-testid="upstream-billing-probe-interval"]').exists()).toBe(false);
+    updateUpstreamBillingProbeSettings.mockRejectedValueOnce(new Error("fixture failure"));
+    await card.get('[data-testid="upstream-billing-probe-save"]').trigger("click");
+    await flushPromises();
+    expect(showError).toHaveBeenCalled();
+    expect((card.get("#upstream-billing-schedule").element as HTMLSelectElement).value).toBe("twice_daily");
+    await card.get('[data-testid="upstream-billing-probe-save"]').trigger("click");
+    await flushPromises();
+    expect(updateUpstreamBillingProbeSettings).toHaveBeenLastCalledWith({ enabled: true, schedule_mode: "twice_daily", interval_minutes: 720 });
+    await card.get("#upstream-billing-schedule").setValue("interval");
+    expect(card.get('[data-testid="upstream-billing-probe-interval"]').isVisible()).toBe(true);
   });
 
   it("loads and saves configurable Grok cross-client model mapping", async () => {

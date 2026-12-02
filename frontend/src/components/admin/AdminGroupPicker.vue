@@ -122,7 +122,7 @@
             </CategorizedGroupList>
             <button
               v-for="option in fallbackOptions"
-              :key="option.value"
+              :key="`${typeof option.value}:${option.value}`"
               type="button"
               :disabled="option.disabled"
               :title="option.label"

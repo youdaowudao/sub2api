@@ -285,6 +285,58 @@ func TestUpdateSettingsQuickImportImageGroupOnlyAcceptsActiveOpenAI(t *testing.T
 	}
 }
 
+func TestUpdateSettingsCanvasGPTGroupOrderRoundTrip(t *testing.T) {
+	const groups = service.SettingKeyQuickImportGPTGroupIDs
+	const image = service.SettingKeyQuickImportImageGroupID
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{groups: "[49,48]", image: "47"})
+	h.settingService.SetDefaultSubscriptionGroupReader(quickImportGroupReader{
+		48: {ID: 48, Platform: service.PlatformOpenAI, Status: service.StatusActive},
+	})
+	rec := doUpdateSettings(t, h, map[string]any{image: 48}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "47", repo.values[image])
+	require.Equal(t, "[49,48]", repo.values[groups])
+
+	for _, form := range []map[string]any{{"risk_control_enabled": true}, {groups: nil}} {
+		rec := doUpdateSettings(t, h, form, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "[49,48]", repo.values[groups])
+	}
+	for _, ids := range [][]int64{{47, 49}, {48, 48}, {-1}, {0}} {
+		rec := doUpdateSettings(t, h, map[string]any{groups: ids}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, "[49,48]", repo.values[groups])
+	}
+	for _, ids := range [][]int64{{50, 49, 48}, {}} {
+		rec := doUpdateSettings(t, h, map[string]any{groups: ids}, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		stored, err := h.settingService.GetPublicSettings(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, ids, stored.QuickImportGPTGroupIDs)
+		require.Equal(t, int64(47), stored.QuickImportImageGroupID)
+	}
+}
+
+func TestUpdateSettingsCanvasTextModelRoundTrip(t *testing.T) {
+	const name = service.SettingKeyQuickImportTextModelID
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{name: "model-a"})
+	for _, form := range []map[string]any{{"risk_control_enabled": true}, {name: nil}} {
+		rec := doUpdateSettings(t, h, form, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "model-a", repo.values[name])
+	}
+	rec := doUpdateSettings(t, h, map[string]any{name: "model with spaces"}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	for _, id := range []string{"model-b", ""} {
+		rec = doUpdateSettings(t, h, map[string]any{name: id}, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, id, repo.values[name])
+		settings, err := h.settingService.GetPublicSettings(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, id, settings.QuickImportTextModelID)
+	}
+}
+
 func TestUpdateSettingsMailSwitchesIndependent(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
 		service.SettingKeyPasswordResetEnabled:            "false",

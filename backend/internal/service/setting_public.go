@@ -191,6 +191,8 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyCompactHomeEnabled,
 		SettingKeyHideCcsImportButton,
 		SettingKeyQuickImportImageGroupID,
+		SettingKeyQuickImportGPTGroupIDs,
+		SettingKeyQuickImportTextModelID,
 		SettingKeyPurchaseSubscriptionEnabled,
 		SettingKeyPurchaseSubscriptionURL,
 		SettingKeyTableDefaultPageSize,
@@ -338,7 +340,9 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		HomeContent:                         settings[SettingKeyHomeContent],
 		CompactHomeEnabled:                  settings[SettingKeyCompactHomeEnabled] == "true",
 		HideCcsImportButton:                 settings[SettingKeyHideCcsImportButton] == "true",
-		QuickImportImageGroupID:             parseQuickImportImageGroupID(settings[SettingKeyQuickImportImageGroupID]),
+		QuickImportImageGroupID:             parseQuickImportGroupID(settings[SettingKeyQuickImportImageGroupID]),
+		QuickImportGPTGroupIDs:              parseQuickImportGPTGroupIDs(settings[SettingKeyQuickImportGPTGroupIDs]),
+		QuickImportTextModelID:              strings.TrimSpace(settings[SettingKeyQuickImportTextModelID]),
 		PurchaseSubscriptionEnabled:         settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
 		PurchaseSubscriptionURL:             strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
 		TableDefaultPageSize:                tableDefaultPageSize,
@@ -604,6 +608,8 @@ type PublicSettingsInjectionPayload struct {
 	CompactHomeEnabled                  bool                     `json:"compact_home_enabled"`
 	HideCcsImportButton                 bool                     `json:"hide_ccs_import_button"`
 	QuickImportImageGroupID             int64                    `json:"quick_import_image_group_id"`
+	QuickImportGPTGroupIDs              []int64                  `json:"quick_import_gpt_group_ids"`
+	QuickImportTextModelID              string                   `json:"quick_import_text_model_id"`
 	PurchaseSubscriptionEnabled         bool                     `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL             string                   `json:"purchase_subscription_url"`
 	TableDefaultPageSize                int                      `json:"table_default_page_size"`
@@ -704,6 +710,8 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
 		HideCcsImportButton:                 settings.HideCcsImportButton,
 		QuickImportImageGroupID:             settings.QuickImportImageGroupID,
+		QuickImportGPTGroupIDs:              settings.QuickImportGPTGroupIDs,
+		QuickImportTextModelID:              settings.QuickImportTextModelID,
 		PurchaseSubscriptionEnabled:         settings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:             settings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                settings.TableDefaultPageSize,

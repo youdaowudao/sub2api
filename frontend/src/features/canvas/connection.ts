@@ -2,11 +2,12 @@ import { getAuthToken } from '@/api/auth'
 import { CANVAS_ORIGIN, CANVAS_HOST_ORIGINS } from './menu'
 import { CanvasKeyError, resolveCanvasKey, type CanvasKeyContext } from './key'
 import type { captureCanvasSession } from './session'
+import { isReady } from './groupMessages'
 
 const prefix = 'usegoodai:canvas:'
 const interval = 1_000
-const handshakeTimeout = 10_000
-const resultTimeout = 30_000
+export const handshakeTimeout = 10_000
+export const resultTimeout = 30_000
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 type Session = ReturnType<typeof captureCanvasSession>
@@ -25,6 +26,7 @@ interface CanvasConnectionOptions {
   acceptLateReady?: boolean
   onReady?: () => void
   handoff?: CanvasHandoff
+  negotiate?: (target: Window, readyId: string) => boolean
 }
 export type CanvasStatus = { stage: 'waiting' | 'existing' | 'done' | 'error'; reason?: string; retryAfterSeconds?: number }
 
@@ -56,7 +58,7 @@ function isInspectionStatus(status: unknown) {
 
 export function startCanvasConnection(
   openTarget: () => Window | null, session: Session, notify: (status: CanvasStatus) => void, retry = false,
-  { restoreOnly = false, acceptLateReady = false, onReady, handoff }: CanvasConnectionOptions = {},
+  { restoreOnly = false, acceptLateReady = false, onReady, handoff, negotiate }: CanvasConnectionOptions = {},
 ) {
   const controller = new AbortController()
   let target: Window | null = null
@@ -155,12 +157,17 @@ export function startCanvasConnection(
       return
     }
     if (state === 'ready' && data.type === prefix + 'ready' &&
-        typeof data.readyId === 'string' && uuid.test(data.readyId) && data.readyId !== handoff?.sentReadyId) {
+        typeof data.readyId === 'string' && uuid.test(data.readyId) && data.readyId !== handoff?.sentReadyId &&
+        (!negotiate || isReady(data))) {
       state = 'scope'
       readyId = data.readyId
       resume()
       onReady?.()
       try {
+        if (negotiate?.(target, readyId)) {
+          dispose()
+          return
+        }
         context = await session.resolve(controller.signal)
         if (!valid()) return
         state = 'inspect'

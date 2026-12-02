@@ -377,6 +377,8 @@ const (
 	SettingKeyGoogleOAuthFrontendRedirectURL = "google_oauth_frontend_redirect_url"
 
 	SettingKeyQuickImportImageGroupID = "quick_import_image_group_id"
+	SettingKeyQuickImportGPTGroupIDs  = "quick_import_gpt_group_ids"
+	SettingKeyQuickImportTextModelID  = "quick_import_text_model_id"
 
 	// OEM设置
 	SettingKeySiteName                    = "site_name"                     // 网站名称

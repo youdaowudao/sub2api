@@ -128,7 +128,20 @@ func SecurityHeaders(cfg config.CSPConfig, getFrameSrcOrigins func() []string) g
 		}
 
 		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("X-Frame-Options", "DENY")
+		canvasBridge := c.Request != nil && c.Request.URL != nil &&
+			strings.EqualFold(c.Request.Host, "www.usegoodai.com") &&
+			c.Request.URL.EscapedPath() == "/canvas/bridge" &&
+			(c.Request.Method == "GET" || c.Request.Method == "HEAD")
+		if canvasBridge {
+			c.Writer.Header().Del("X-Frame-Options")
+			// A bridge must remain origin-restricted even when site-wide CSP is disabled.
+			finalPolicy = canvasBridgePolicy(finalPolicy)
+			if !cfg.Enabled {
+				c.Header("Content-Security-Policy", "frame-ancestors https://canvas.usegoodai.com")
+			}
+		} else {
+			c.Header("X-Frame-Options", "DENY")
+		}
 		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
 		if isAPIRoutePath(c) {
 			c.Next()
@@ -236,4 +249,18 @@ func newCSPDirective(directive, value string) string {
 		return directive + " 'self';"
 	}
 	return directive + " 'self' " + value + ";"
+}
+
+// Replace, rather than append to, all pre-existing frame-ancestors directives.
+func canvasBridgePolicy(policy string) string {
+	parts := strings.Split(policy, ";")
+	out := make([]string, 0, len(parts)+1)
+	for _, part := range parts {
+		fields := strings.Fields(part)
+		if len(fields) > 0 && !strings.EqualFold(fields[0], "frame-ancestors") {
+			out = append(out, strings.TrimSpace(part))
+		}
+	}
+	out = append(out, "frame-ancestors https://canvas.usegoodai.com")
+	return strings.Join(out, "; ") + ";"
 }

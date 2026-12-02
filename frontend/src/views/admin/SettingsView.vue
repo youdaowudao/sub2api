@@ -4774,6 +4774,16 @@
                   v-if="upstreamBillingProbeForm.enabled"
                   class="border-t border-gray-100 pt-4 dark:border-dark-700"
                 >
+                  <label class="mb-2 block text-sm font-medium" for="upstream-billing-schedule">{{ t("admin.settings.upstreamBillingProbe.schedule") }}</label>
+                  <select id="upstream-billing-schedule" v-model="upstreamBillingProbeForm.schedule_mode" class="input w-auto">
+                    <option value="twice_daily">{{ t("admin.settings.upstreamBillingProbe.twiceDaily") }}</option>
+                    <option value="interval">{{ t("admin.settings.upstreamBillingProbe.customInterval") }}</option>
+                  </select>
+                </div>
+                <div
+                  v-if="upstreamBillingProbeForm.enabled && upstreamBillingProbeForm.schedule_mode === 'interval'"
+                  class="border-t border-gray-100 pt-4 dark:border-dark-700"
+                >
                   <label
                     class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                     for="upstream-billing-probe-interval"
@@ -6802,6 +6812,44 @@
                 <p v-else-if="quickImportImageGroupUnavailable" class="mt-1.5 text-sm text-red-600 dark:text-red-400">
                   {{ t("admin.settings.site.quickImportImageGroupUnavailable") }}
                 </p>
+              </div>
+              <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
+                <label class="mb-2 block font-medium text-gray-900 dark:text-white">
+                  {{ t("admin.settings.site.quickImportGPTGroups") }}
+                </label>
+                <div class="space-y-2" data-testid="quick-import-gpt-groups">
+                  <div v-for="(id, index) in form.quick_import_gpt_group_ids" :key="id"
+                    class="flex items-center gap-2 rounded-lg border border-gray-200 p-2 dark:border-dark-600"
+                    :data-testid="'gpt-selected-' + id">
+                    <span class="text-sm text-gray-500">{{ index + 1 }}.</span>
+                    <span class="min-w-0 flex-1 text-sm">{{ eligibleGroups.find(group => group.id === id)?.name ?? t("admin.accounts.groupIdLabel", { id }) }}</span>
+                    <button type="button" class="btn btn-ghost btn-sm" :disabled="saving || index === 0"
+                      :aria-label="t('admin.settings.site.quickImportGPTMoveUp')" @click="moveGPTGroup(index, -1)"><Icon name="arrowUp" size="xs" /></button>
+                    <button type="button" class="btn btn-ghost btn-sm" :disabled="saving || index === (form.quick_import_gpt_group_ids?.length ?? 0) - 1"
+                      :aria-label="t('admin.settings.site.quickImportGPTMoveDown')" @click="moveGPTGroup(index, 1)"><Icon name="arrowDown" size="xs" /></button>
+                    <button type="button" class="btn btn-ghost btn-sm" :disabled="saving"
+                      :aria-label="t('common.remove')" @click="toggleGPTGroup(id, false)"><Icon name="x" size="xs" /></button>
+                  </div>
+                  <label v-for="group in quickImportGPTGroups" :key="group.id"
+                    class="flex items-center gap-2 text-sm">
+                    <input type="checkbox" :checked="form.quick_import_gpt_group_ids?.includes(group.id)"
+                      :disabled="!groupListLoaded || loading || saving || group.id === form.quick_import_image_group_id"
+                      :data-testid="'gpt-check-' + group.id"
+                      @change="toggleGPTGroup(group.id, ($event.target as HTMLInputElement).checked)" />
+                    {{ group.name }}
+                  </label>
+                </div>
+                <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.site.quickImportGPTGroupsHint") }}</p>
+                <p v-if="gptGroupOverlap" class="mt-1.5 text-sm text-red-600 dark:text-red-400">{{ t("admin.settings.site.quickImportGPTGroupOverlap") }}</p>
+              </div>
+              <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
+                <label class="mb-2 block font-medium text-gray-900 dark:text-white">
+                  {{ t("admin.settings.site.quickImportTextModel") }}
+                </label>
+                <input v-model="form.quick_import_text_model_id" class="input" type="text"
+                  :disabled="loading || saving" :aria-label="t('admin.settings.site.quickImportTextModel')"
+                  data-testid="quick-import-text-model" />
+                <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.site.quickImportTextModelHint") }}</p>
               </div>
             </div>
           </div>
@@ -9342,7 +9390,8 @@ const upstreamBillingProbeLoading = ref(true);
 const upstreamBillingProbeSaving = ref(false);
 const upstreamBillingProbeForm = reactive({
   enabled: true,
-  interval_minutes: 30,
+  schedule_mode: "twice_daily" as "twice_daily" | "interval",
+  interval_minutes: 720,
 });
 
 const ollamaCloudUsageLoading = ref(true);
@@ -9975,6 +10024,8 @@ const form = reactive<SettingsForm>({
   backend_mode_enabled: false,
   hide_ccs_import_button: false,
   quick_import_image_group_id: 0,
+  quick_import_gpt_group_ids: [],
+  quick_import_text_model_id: "",
   user_account_block_duration_hours: 12,
   payment_enabled: false,
   risk_control_enabled: false,
@@ -10647,6 +10698,8 @@ async function saveWebSearchConfig(): Promise<boolean> {
 }
 
 const savedQuickImportImageGroupId = ref(0);
+const savedQuickImportGPTGroupIds = ref<number[]>([]);
+const savedQuickImportTextModelId = ref("");
 const savedUserAccountBlockDuration = ref(12);
 const quickImportImageGroups = computed(() =>
   sortGroupsForDisplay(eligibleGroups.value.filter((group) => group.platform === "openai")),
@@ -10666,6 +10719,26 @@ const quickImportImageGroupOptions = computed(() => [
     disabled: true,
   }] : []),
 ]);
+
+const quickImportGPTGroups = computed(() => sortGroupsForDisplay(eligibleGroups.value));
+const gptGroupOverlap = computed(() => (form.quick_import_gpt_group_ids ?? []).includes(form.quick_import_image_group_id ?? 0));
+
+function toggleGPTGroup(id: number, checked: boolean) {
+  const ids = form.quick_import_gpt_group_ids ?? [];
+  if (checked && id !== form.quick_import_image_group_id && !ids.includes(id)) {
+    form.quick_import_gpt_group_ids = [...ids, id];
+  } else if (!checked) {
+    form.quick_import_gpt_group_ids = ids.filter(value => value !== id);
+  }
+}
+
+function moveGPTGroup(index: number, direction: -1 | 1) {
+  const ids = [...(form.quick_import_gpt_group_ids ?? [])];
+  const next = index + direction;
+  if (next < 0 || next >= ids.length) return;
+  [ids[index], ids[next]] = [ids[next], ids[index]];
+  form.quick_import_gpt_group_ids = ids;
+}
 
 const defaultSubscriptionGroupOptions = computed(() =>
   buildAdminGroupSelectOptions(subscriptionGroups.value, (group) => ({
@@ -11262,6 +11335,10 @@ async function loadSettings() {
     form.registration_risk_settings_invalid = settings.registration_risk_settings_invalid === true;
     savedQuickImportImageGroupId.value = settings.quick_import_image_group_id ?? 0;
     form.quick_import_image_group_id = savedQuickImportImageGroupId.value;
+    savedQuickImportGPTGroupIds.value = [...(settings.quick_import_gpt_group_ids ?? [])];
+    form.quick_import_gpt_group_ids = [...savedQuickImportGPTGroupIds.value];
+    savedQuickImportTextModelId.value = settings.quick_import_text_model_id ?? "";
+    form.quick_import_text_model_id = savedQuickImportTextModelId.value;
     savedUserAccountBlockDuration.value = settings.user_account_block_duration_hours ?? 12;
     form.user_account_block_duration_hours = savedUserAccountBlockDuration.value;
     settings.payment_load_balance_strategy =
@@ -11540,6 +11617,10 @@ async function saveSettings() {
   if (loading.value || loadFailed.value || checkinToggleSaving.value) return;
   saving.value = true;
   try {
+    if (gptGroupOverlap.value) {
+      appStore.showError(t("admin.settings.site.quickImportGPTGroupOverlap"));
+      return;
+    }
     const normalizedTableDefaultPageSize = Math.floor(
       Number(form.table_default_page_size),
     );
@@ -11748,6 +11829,12 @@ async function saveSettings() {
       hide_ccs_import_button: form.hide_ccs_import_button,
       ...(form.quick_import_image_group_id !== savedQuickImportImageGroupId.value
         ? { quick_import_image_group_id: form.quick_import_image_group_id }
+        : {}),
+      ...(JSON.stringify(form.quick_import_gpt_group_ids ?? []) !== JSON.stringify(savedQuickImportGPTGroupIds.value)
+        ? { quick_import_gpt_group_ids: form.quick_import_gpt_group_ids ?? [] }
+        : {}),
+      ...((form.quick_import_text_model_id ?? "").trim() !== savedQuickImportTextModelId.value
+        ? { quick_import_text_model_id: (form.quick_import_text_model_id ?? "").trim() }
         : {}),
       ...(form.user_account_block_duration_hours !== savedUserAccountBlockDuration.value
         ? { user_account_block_duration_hours: form.user_account_block_duration_hours }
@@ -12097,6 +12184,14 @@ async function saveSettings() {
     if (updated.quick_import_image_group_id !== undefined) {
       savedQuickImportImageGroupId.value = updated.quick_import_image_group_id;
     }
+    if (updated.quick_import_gpt_group_ids !== undefined) {
+      savedQuickImportGPTGroupIds.value = [...updated.quick_import_gpt_group_ids];
+      form.quick_import_gpt_group_ids = [...updated.quick_import_gpt_group_ids];
+    }
+    if (updated.quick_import_text_model_id !== undefined) {
+      savedQuickImportTextModelId.value = updated.quick_import_text_model_id;
+      form.quick_import_text_model_id = updated.quick_import_text_model_id;
+    }
     adminSettingsStore.setCacheHitRateDefaultRangeLocal(normalizeCacheHitRateRange(updated.cache_hit_rate_default_range ?? payload.cache_hit_rate_default_range));
 
     for (const [key, value] of Object.entries(updated)) {
@@ -12344,10 +12439,8 @@ function copyNewKey() {
 async function loadUpstreamBillingProbeSettings() {
   upstreamBillingProbeLoading.value = true;
   try {
-    Object.assign(
-      upstreamBillingProbeForm,
-      await adminAPI.accounts.getUpstreamBillingProbeSettings(),
-    );
+    const settings = await adminAPI.accounts.getUpstreamBillingProbeSettings();
+    Object.assign(upstreamBillingProbeForm, settings, { schedule_mode: settings.schedule_mode ?? "interval" });
   } catch (_error: unknown) {
     // Keep defaults when this optional setting cannot be loaded.
   } finally {
@@ -12360,8 +12453,9 @@ async function saveUpstreamBillingProbeSettings() {
   try {
     const updated = await adminAPI.accounts.updateUpstreamBillingProbeSettings({
       ...upstreamBillingProbeForm,
+      interval_minutes: upstreamBillingProbeForm.schedule_mode === "twice_daily" ? 720 : upstreamBillingProbeForm.interval_minutes,
     });
-    Object.assign(upstreamBillingProbeForm, updated);
+    Object.assign(upstreamBillingProbeForm, updated, { schedule_mode: updated.schedule_mode ?? "interval" });
     appStore.showSuccess(t("admin.settings.upstreamBillingProbe.saved"));
   } catch (error: unknown) {
     appStore.showError(

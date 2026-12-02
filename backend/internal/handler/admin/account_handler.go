@@ -125,23 +125,24 @@ func NewAccountHandler(
 
 // CreateAccountRequest represents create account request
 type CreateAccountRequest struct {
-	Name                    string         `json:"name" binding:"required"`
-	Notes                   *string        `json:"notes"`
-	Platform                string         `json:"platform" binding:"required"`
-	Type                    string         `json:"type" binding:"required,oneof=oauth setup-token apikey upstream bedrock service_account"`
-	Credentials             map[string]any `json:"credentials" binding:"required"`
-	Extra                   map[string]any `json:"extra"`
-	ProxyID                 *int64         `json:"proxy_id"`
-	Concurrency             int            `json:"concurrency"`
-	Priority                int            `json:"priority"`
-	RateMultiplier          *float64       `json:"rate_multiplier"`
-	LoadFactor              *int           `json:"load_factor"`
-	GroupIDs                []int64        `json:"group_ids"`
-	ExpiresAt               *int64         `json:"expires_at"`
-	AutoPauseOnExpired      *bool          `json:"auto_pause_on_expired"`
-	ProbeEnabled            *bool          `json:"upstream_billing_probe_enabled"`
-	GroupSyncEnabled        *bool          `json:"upstream_billing_group_sync_enabled"`
-	ConfirmMixedChannelRisk *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
+	UpstreamNewAPIGroup     json.RawMessage `json:"upstream_newapi_group,omitempty"`
+	Name                    string          `json:"name" binding:"required"`
+	Notes                   *string         `json:"notes"`
+	Platform                string          `json:"platform" binding:"required"`
+	Type                    string          `json:"type" binding:"required,oneof=oauth setup-token apikey upstream bedrock service_account"`
+	Credentials             map[string]any  `json:"credentials" binding:"required"`
+	Extra                   map[string]any  `json:"extra"`
+	ProxyID                 *int64          `json:"proxy_id"`
+	Concurrency             int             `json:"concurrency"`
+	Priority                int             `json:"priority"`
+	RateMultiplier          *float64        `json:"rate_multiplier"`
+	LoadFactor              *int            `json:"load_factor"`
+	GroupIDs                []int64         `json:"group_ids"`
+	ExpiresAt               *int64          `json:"expires_at"`
+	AutoPauseOnExpired      *bool           `json:"auto_pause_on_expired"`
+	ProbeEnabled            *bool           `json:"upstream_billing_probe_enabled"`
+	GroupSyncEnabled        *bool           `json:"upstream_billing_group_sync_enabled"`
+	ConfirmMixedChannelRisk *bool           `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
 }
 
 // UpdateAccountRequest represents update account request
@@ -1244,6 +1245,11 @@ func (h *AccountHandler) Create(c *gin.Context) {
 	if !standardAccountCreateAllowed(c, req.Platform, req.Type, req.GroupIDs) {
 		return
 	}
+	newAPIGroup, err := service.ParseOptionalUpstreamNewAPIGroup(req.UpstreamNewAPIGroup)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	if err := service.ValidateOpenAILongContextBillingExtra(req.Platform, req.Extra); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -1285,6 +1291,7 @@ func (h *AccountHandler) Create(c *gin.Context) {
 			ExpiresAt:             req.ExpiresAt,
 			AutoPauseOnExpired:    req.AutoPauseOnExpired,
 			ProbeEnabled:          req.ProbeEnabled,
+			UpstreamNewAPIGroup:   newAPIGroup,
 			GroupSyncEnabled:      req.GroupSyncEnabled,
 			SkipMixedChannelCheck: skipCheck,
 		})
@@ -2456,10 +2463,25 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 				continue
 			}
 
+			newAPIGroup, err := service.ParseOptionalUpstreamNewAPIGroup(item.UpstreamNewAPIGroup)
+			if err != nil {
+				failed++
+				results = append(results, gin.H{"name": item.Name, "success": false, "error": err.Error()})
+				continue
+			}
 			skipCheck := item.ConfirmMixedChannelRisk != nil && *item.ConfirmMixedChannelRisk
+			// Batch creation historically ignores name/notes sync. Only pass
+			// this field for registered New API accounts so explicit true is rejected.
+			var newAPIGroupSync *bool
+			if newAPIGroup != nil {
+				newAPIGroupSync = item.GroupSyncEnabled
+			}
 
 			account, err := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{
 				OrdinaryVideoForm:     true,
+				UpstreamNewAPIGroup:   newAPIGroup,
+				ProbeEnabled:          item.ProbeEnabled,
+				GroupSyncEnabled:      newAPIGroupSync,
 				Name:                  item.Name,
 				Notes:                 item.Notes,
 				Platform:              item.Platform,

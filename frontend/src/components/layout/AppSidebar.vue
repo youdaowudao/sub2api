@@ -253,6 +253,9 @@ function applyFeatureFlags(items: NavItem[]): NavItem[] {
 }
 
 const { t } = useI18n()
+const props = withDefaults(defineProps<{ normalSidebarCollapsed?: boolean }>(), {
+  normalSidebarCollapsed: undefined,
+})
 
 const route = useRoute()
 const router = useRouter()
@@ -264,6 +267,7 @@ const adminSettingsStore = useAdminSettingsStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
+const normalSidebarCollapsed = computed(() => props.normalSidebarCollapsed ?? sidebarCollapsed.value)
 const mobileOpen = computed(() => appStore.mobileOpen)
 const isAdmin = computed(() => authStore.isAdmin)
 const sidebarNavRef = ref<HTMLElement | null>(null)
@@ -883,6 +887,7 @@ const adminNavItems = computed((): NavItem[] => {
 
 function toggleSidebar() {
   appStore.toggleSidebar()
+  loadPromoAfterManualExpand()
 }
 
 const promoPreference = useAffiliatePromoPreferenceStore()
@@ -902,7 +907,7 @@ watch([promoUserId, canShowAffiliatePromo], ([id]) => {
 }, { immediate: true, flush: 'sync' })
 
 async function loadPromoRate(): Promise<void> {
-  if (!canShowAffiliatePromo.value || sidebarCollapsed.value || promoPreference.collapsed || promoPending) return
+  if (!canShowAffiliatePromo.value || promoPreference.collapsed || promoPending) return
   const generation = promoGeneration
   promoPending = true
   try {
@@ -917,11 +922,16 @@ async function loadPromoRate(): Promise<void> {
   }
 }
 
-watch(() => [promoUserId.value, canShowAffiliatePromo.value && !sidebarCollapsed.value && !promoPreference.collapsed] as const,
+watch([promoUserId, () => canShowAffiliatePromo.value && !normalSidebarCollapsed.value && !promoPreference.collapsed],
   ([, open]) => { if (open && promoRate.value === null) void loadPromoRate() }, { immediate: true })
+
+function loadPromoAfterManualExpand(): void {
+  if (props.normalSidebarCollapsed && !sidebarCollapsed.value && promoRate.value === null) void loadPromoRate()
+}
 
 function toggleAffiliatePromo(): void {
   if (!promoPreference.toggleCollapsed()) appStore.showWarning(t('nav.affiliatePromo.saveFailed'))
+  loadPromoAfterManualExpand()
 }
 
 function toggleTheme() {

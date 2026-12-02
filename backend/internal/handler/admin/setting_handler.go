@@ -264,6 +264,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		CompactHomeEnabled:                                     settings.CompactHomeEnabled,
 		HideCcsImportButton:                                    settings.HideCcsImportButton,
 		QuickImportImageGroupID:                                settings.QuickImportImageGroupID,
+		QuickImportGPTGroupIDs:                                 settings.QuickImportGPTGroupIDs,
+		QuickImportTextModelID:                                 settings.QuickImportTextModelID,
 		PurchaseSubscriptionEnabled:                            settings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                settings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                                   settings.TableDefaultPageSize,

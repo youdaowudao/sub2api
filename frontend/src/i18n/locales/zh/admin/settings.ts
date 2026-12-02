@@ -591,8 +591,12 @@ export default {
         accountSchedulingThresholdsRangeHint: '整数 1–100（百分比）。仅 OpenAI / Anthropic / Grok。'
       },
       upstreamBillingProbe: {
+        schedule: "探测时间",
+        twiceDaily: "每天 06:00、18:00（按主站时区）",
+        customInterval: "自定义间隔",
+
         title: '上游倍率自动探测',
-        description: '定期获取 API Key 账号所连接上游 Sub2API 站点声明的计费倍率；只有另行开启“同步上游声明倍率”的账号才会更新账号倍率。',
+        description: '定期获取上游 Sub2API 声明的计费倍率和已登记 New API 固定分组的公开倍率。New API 仅供查看；Sub2API 只有另行开启同步时才更新账号倍率。',
         enabled: '启用全局自动探测',
         enabledHint: '开启后，仅对账号自身已启用自动检测的账号执行定时探测；关闭后停止所有定时探测，手动探测不受影响。',
         intervalMinutes: '探测周期（分钟）',
@@ -834,6 +838,13 @@ export default {
         quickImportImageGroupNone: '本站没有专用画图分组',
         quickImportImageGroupLoadFailed: '暂时无法加载分组，当前选择已保留。请刷新后重试。',
         quickImportImageGroupUnavailable: '原分组已不可选，请重新选择。',
+        quickImportGPTGroups: 'GPT 分组',
+        quickImportGPTGroupsHint: '按此顺序查找已有可用密钥；都没有时在第一个可用组创建。勾选后可上下调整顺序。',
+        quickImportGPTMoveUp: '上移',
+        quickImportGPTMoveDown: '下移',
+        quickImportGPTGroupOverlap: '画图分组不能同时设为 GPT 分组，请调整后保存。',
+        quickImportTextModel: '文本模型',
+        quickImportTextModelHint: '输入准确的模型 ID。分组或模型留空时，画布只自动连接画图分组。',
         hideCcsImportButton: '隐藏 CCS 导入按钮',
         hideCcsImportButtonHint: '启用后将在 API Keys 页面隐藏"导入 CCS"按钮'
       },

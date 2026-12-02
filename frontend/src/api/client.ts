@@ -31,6 +31,7 @@ export const apiClient: AxiosInstance = axios.create({
 export interface SessionRequestOptions extends Pick<AxiosRequestConfig, 'signal'> {
   sessionGuard?: (token: string | null) => boolean
   beforeDispatch?: () => boolean
+  passthroughUnauthorized?: boolean
 }
 
 // ==================== Request Interceptor ====================
@@ -193,6 +194,10 @@ apiClient.interceptors.response.use(
           message: apiData.message || error.message,
           metadata: apiData.metadata,
         })
+      }
+
+      if (status === 401 && originalRequest?.passthroughUnauthorized) {
+        return Promise.reject({ status: 401, code: 'UNAUTHORIZED', message: 'Authentication required' })
       }
 
       // 401: Try to refresh the token if we have a refresh token
