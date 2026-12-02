@@ -94,7 +94,9 @@ func TestLockAndMergeAccountProbeExtraUsesCurrentDatabaseSnapshot(t *testing.T) 
 			got, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, service.AccountBillingSettingsUpdate{})
 			require.NoError(t, err)
 			if !tt.identityUnchanged && tt.wantEnabled == true {
-				require.Equal(t, service.UpstreamBillingProbeStatusPending, got[service.UpstreamBillingProbeExtraKey].(map[string]any)["status"])
+				snapshot, ok := got[service.UpstreamBillingProbeExtraKey].(map[string]any)
+				require.True(t, ok)
+				require.Equal(t, service.UpstreamBillingProbeStatusPending, snapshot["status"])
 			} else if tt.wantSnapshot == nil {
 				require.NotContains(t, got, service.UpstreamBillingProbeExtraKey)
 			} else {
