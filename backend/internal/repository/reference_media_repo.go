@@ -237,7 +237,7 @@ SELECT to_jsonb(claimed),`+referenceMediaConfigSQL+` FROM claimed`)
 	if err != nil {
 		return nil, cfg, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var batches []*service.ReferenceMediaBatch
 	for rows.Next() {
 		var data []byte
