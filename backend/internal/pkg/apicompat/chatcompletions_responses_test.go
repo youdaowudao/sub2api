@@ -1708,6 +1708,44 @@ func TestChatCompletionsStreamRoundTrip(t *testing.T) {
 // BufferedResponseAccumulator tests
 // ---------------------------------------------------------------------------
 
+func TestBufferedResponseAccumulator_ToolCallStorageStable(t *testing.T) {
+	acc := NewBufferedResponseAccumulator()
+	// Verify the ownership invariant directly: record storage must not copy
+	// embedded builders as the collection grows.
+	require.IsType(t, []*bufferedFuncCall(nil), acc.funcCalls)
+}
+
+func TestBufferedResponseAccumulator_IndependentToolRecords(t *testing.T) {
+	acc := NewBufferedResponseAccumulator()
+	// Register the ordinary tool records before accumulating their content.
+	items := []ResponsesOutput{
+		{Type: "function_call", CallID: "call_first", Name: "first", Namespace: "example"},
+		{Type: "function_call", CallID: "call_second", Name: "second"},
+	}
+	for i := range items {
+		acc.ProcessEvent(&ResponsesStreamEvent{
+			Type: "response.output_item.added", OutputIndex: i, Item: &items[i],
+		})
+	}
+	require.Len(t, acc.funcCalls, len(items))
+	require.NotSame(t, &acc.funcCalls[0].Args, &acc.funcCalls[1].Args)
+	arguments := []string{`{"value":1}`, `{"value":2}`}
+	for i, value := range arguments {
+		acc.ProcessEvent(&ResponsesStreamEvent{
+			Type: "response.function_call_arguments.done", OutputIndex: i, Arguments: value,
+		})
+	}
+	output := acc.BuildOutput()
+	require.Len(t, output, len(items))
+	for i := range items {
+		assert.Equal(t, items[i].Type, output[i].Type)
+		assert.Equal(t, items[i].CallID, output[i].CallID)
+		assert.Equal(t, items[i].Name, output[i].Name)
+		assert.Equal(t, items[i].Namespace, output[i].Namespace)
+		assert.Equal(t, arguments[i], output[i].Arguments)
+	}
+}
+
 func TestBufferedResponseAccumulator_TextOnly(t *testing.T) {
 	acc := NewBufferedResponseAccumulator()
 
