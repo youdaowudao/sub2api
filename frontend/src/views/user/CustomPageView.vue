@@ -8,7 +8,7 @@
             :aria-label="t('canvas.connectionStatus')" @keydown.esc.stop="closeCanvasStatus">
             <Icon :name="canvasStatus.stage === 'error' ? 'exclamationCircle' : 'link'" size="sm" aria-hidden="true" />
             <span class="hidden xl:inline">
-              {{ t(canvasStatus.stage === 'error' ? 'canvas.connectionNeedsAttention' : 'canvas.waiting') }}
+              {{ canvasStatus.stage === 'error' ? t('canvas.connectionNeedsAttention') : canvasStatusText }}
             </span>
           </summary>
           <div class="absolute right-0 top-full z-40 mt-2 w-72 max-w-[calc(100vw-1.5rem)] space-y-2 rounded-xl border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-dark-600 dark:bg-dark-800"
@@ -23,7 +23,7 @@
               <button type="button" class="btn btn-secondary btn-sm" @click="restartCanvas">
                 {{ t('canvas.reconnect') }}
               </button>
-              <button v-if="loadedCanvasFrame && !canvasReady && canvasStatus.reason === 'readyTimeout'" type="button"
+              <button v-if="!canvasReady && canvasStatus.reason === 'readyTimeout'" type="button"
                 class="btn btn-secondary btn-sm" @click="reopenCanvas">
                 {{ t('canvas.reopenPage') }}
               </button>
@@ -117,15 +117,6 @@
         <div v-else-if="isCanvasPage" class="relative flex h-full min-h-0 flex-col">
           <iframe :key="canvasFrameRevision" ref="canvasFrame" :src="CANVAS_URL" :title="t('canvas.title')"
             class="min-h-0 w-full flex-1" allowfullscreen @load="handleCanvasLoad" />
-          <div v-if="!canvasReady && !loadedCanvasFrame" class="pointer-events-none absolute inset-x-0 top-4 flex justify-center px-4">
-            <div class="max-w-md rounded-lg border border-gray-200 bg-white/95 px-3 py-2 text-sm text-gray-700 shadow-sm dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200">
-              <p>{{ canvasStatus.reason === 'readyTimeout' ? t('canvas.error.frameLoadTimeout') : t('canvas.loadingPage') }}</p>
-              <button v-if="canvasStatus.reason === 'readyTimeout'" type="button"
-                class="pointer-events-auto btn btn-secondary btn-sm mt-2" @click="reopenCanvas">
-                {{ t('canvas.reopenPage') }}
-              </button>
-            </div>
-          </div>
         </div>
 
         <!-- URL not configured -->
@@ -309,6 +300,7 @@ let canvasRetry: { retryCreation: boolean } | undefined
 
 const canvasStatusText = computed(() => {
   const { stage, reason, retryAfterSeconds } = canvasStatus.value
+  if (stage === 'waiting' && !canvasReady.value && !loadedCanvasFrame.value) return t('canvas.loadingPage')
   if (stage !== 'error') return t('canvas.' + stage)
   const key = 'canvas.error.' + (
     reason === 'readyTimeout' && !loadedCanvasFrame.value ? 'frameLoadTimeout' : reason
