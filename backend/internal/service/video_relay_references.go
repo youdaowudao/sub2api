@@ -91,7 +91,7 @@ func validVideoRelayReferenceFormat(value any, root bool) bool {
 	return format == VideoRelayReferenceSingleVideoURL
 }
 
-var errVideoRelaySingleSourceLimits = errors.New("A single-source video model must allow exactly one video and no other materials. 单段源视频必须恰好允许一段视频且不能混用其他素材。")
+var errVideoRelaySingleSourceLimits = errors.New("a single-source video model must allow exactly one video and no other materials. 单段源视频必须恰好允许一段视频且不能混用其他素材。")
 
 func (s OpenAIVideoRelaySettings) referenceFormat() string {
 	if s.ReferenceFormat == "" {
