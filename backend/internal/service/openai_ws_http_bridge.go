@@ -1371,6 +1371,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 		}
 		if !activity.disconnected && !suppressClientMessage {
+			// Stage or write only the privacy-stripped copy, after the legacy
+			// first-output decision. Its retained size uses the existing budget.
+			clientMessage, _ = stripOpenAISafetyReviewDetailsForClientEvent(clientMessage, eventType)
 			isKeepalive := eventType == "keepalive"
 			commitStagedMessages := !stageBeforeSemanticOutput ||
 				startsClientOutput ||

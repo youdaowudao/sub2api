@@ -776,6 +776,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				data = string(stampedData)
 				line = "data: " + data
 			}
+			// Strip only the final client copy; the existing data/counters below
+			// still see the legacy sanitizer and created_at results.
+			if stripped, changed := stripOpenAISafetyReviewDetailsForClientEvent(dataBytes, eventType); changed {
+				line = "data: " + string(stripped)
+			}
 			// Replace model in response if needed.
 			if needModelReplace {
 				line = s.replaceModelInSSELine(line, mappedModel, originalModel)
@@ -2019,8 +2024,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		}
 	}
 
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Data(resp.StatusCode, contentType, body)
+	clientBody := stripOpenAISafetyReviewDetailsFromFailedResponseForClient(body)
+	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, clientBody) {
+		c.Data(resp.StatusCode, contentType, clientBody)
 	}
 
 	return &openaiNonStreamingResult{
@@ -2233,6 +2239,168 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 			`,"status":"failed","output":[],"error":{"code":"upstream_error","message":"Upstream response failed"}}}`)
 	}
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
+}
+
+// stripOpenAISafetyReviewDetailsForClient removes only the private structured
+// review body from a client-visible failure. The bool reports changed bytes,
+// including a safe summary if the edit cannot be completed reliably.
+func stripOpenAISafetyReviewDetailsForClient(payload []byte) ([]byte, bool) {
+	return stripOpenAISafetyReviewDetailsForClientEvent(payload, strings.TrimSpace(gjson.GetBytes(payload, "type").String()))
+}
+
+// Use the resolved event type: HTTP SSE data can omit "type" when the event
+// line already names the event. Successful events remain byte-identical.
+func stripOpenAISafetyReviewDetailsForClientEvent(payload []byte, eventType string) ([]byte, bool) {
+	if eventType != "response.failed" && eventType != "error" {
+		return payload, false
+	}
+	return stripOpenAISafetyReviewDetailPathsForClient(payload, eventType, "response.error.misalignment", "error.misalignment")
+}
+
+// The non-streaming counterpart receives a bare Responses object.
+func stripOpenAISafetyReviewDetailsFromFailedResponseForClient(payload []byte) []byte {
+	if gjson.GetBytes(payload, "status").String() != "failed" {
+		return payload
+	}
+	out, _ := stripOpenAISafetyReviewDetailPathsForClient(payload, "", "error.misalignment")
+	return out
+}
+
+func stripOpenAISafetyReviewDetailPathsForClient(payload []byte, eventType string, paths ...string) ([]byte, bool) {
+	updated := payload
+	changed := false
+	for _, path := range paths {
+		if !gjson.GetBytes(updated, path).Exists() {
+			continue
+		}
+		if !changed && !gjson.ValidBytes(payload) {
+			return buildOpenAISafetyReviewFailureSummary(payload, eventType), true
+		}
+		next, err := sjson.DeleteBytes(updated, path)
+		if err != nil {
+			return buildOpenAISafetyReviewFailureSummary(payload, eventType), true
+		}
+		updated = next
+		changed = true
+	}
+	if !changed {
+		return payload, false
+	}
+	if !gjson.ValidBytes(updated) {
+		return buildOpenAISafetyReviewFailureSummary(payload, eventType), true
+	}
+	for _, path := range paths {
+		if gjson.GetBytes(updated, path).Exists() {
+			return buildOpenAISafetyReviewFailureSummary(payload, eventType), true
+		}
+	}
+	return updated, true
+}
+
+// The fallback retains only standard failure fields, never an arbitrary JSON
+// object from the upstream response. It is used only for a recognized failure
+// containing review details that could not be safely removed.
+func buildOpenAISafetyReviewFailureSummary(payload []byte, eventType string) []byte {
+	source := gjson.ParseBytes(payload)
+	var summary, response gin.H
+	if eventType == "" {
+		summary = openAISafetyReviewResponseSummary(source, true)
+	} else {
+		summary = gin.H{"type": eventType}
+		copyOpenAISafetyReviewSummaryStrings(summary, source, "id", "response_id")
+		copyOpenAISafetyReviewSummaryNumbers(summary, source, "sequence_number")
+		if eventType == "error" {
+			// Responses error events can carry standard error fields directly
+			// at the top level. Do not replace the event type with an error type.
+			copyOpenAISafetyReviewErrorFields(summary, source)
+		}
+		if obj := source.Get("response"); obj.IsObject() || eventType == "response.failed" {
+			response = openAISafetyReviewResponseSummary(obj, eventType == "response.failed")
+			summary["response"] = response
+		}
+		if obj := source.Get("error"); obj.Exists() {
+			summary["error"] = openAISafetyReviewErrorSummary(obj)
+		}
+	}
+	// A malformed source may fail to yield an error object even though its
+	// private detail was detected. Keep a generic error in the expected shape.
+	if eventType == "response.failed" {
+		if response["error"] == nil && summary["error"] == nil {
+			response["error"] = openAISafetyReviewErrorSummary(gjson.Result{})
+		}
+	} else if summary["error"] == nil {
+		if response["error"] == nil {
+			if eventType == "error" {
+				if message, ok := summary["message"].(string); !ok || strings.TrimSpace(message) == "" {
+					summary["message"] = "Upstream response failed"
+				}
+			} else {
+				summary["error"] = openAISafetyReviewErrorSummary(gjson.Result{})
+			}
+		}
+	}
+
+	out, err := json.Marshal(summary)
+	if err == nil {
+		return out
+	}
+	// Values above contain only strings, valid JSON numbers and nulls.
+	// Defensively fail closed even if serialization were to fail.
+	switch eventType {
+	case "response.failed":
+		return []byte(`{"type":"response.failed","response":{"status":"failed","error":{"message":"Upstream response failed"}}}`)
+	case "error":
+		return []byte(`{"type":"error","error":{"message":"Upstream response failed"}}`)
+	default:
+		return []byte(`{"status":"failed","error":{"message":"Upstream response failed"}}`)
+	}
+}
+
+func openAISafetyReviewResponseSummary(source gjson.Result, failed bool) gin.H {
+	summary := gin.H{}
+	copyOpenAISafetyReviewSummaryStrings(summary, source, "id", "object", "model", "status")
+	copyOpenAISafetyReviewSummaryNumbers(summary, source, "created_at")
+	if failed {
+		summary["status"] = "failed"
+	}
+	if obj := source.Get("error"); obj.Exists() {
+		summary["error"] = openAISafetyReviewErrorSummary(obj)
+	}
+	return summary
+}
+
+func openAISafetyReviewErrorSummary(source gjson.Result) gin.H {
+	summary := gin.H{}
+	copyOpenAISafetyReviewSummaryStrings(summary, source, "type")
+	copyOpenAISafetyReviewErrorFields(summary, source)
+	if message, ok := summary["message"].(string); !ok || strings.TrimSpace(message) == "" {
+		summary["message"] = "Upstream response failed"
+	}
+	return summary
+}
+
+func copyOpenAISafetyReviewErrorFields(dst gin.H, source gjson.Result) {
+	copyOpenAISafetyReviewSummaryStrings(dst, source, "code", "message", "status", "status_code", "param")
+	copyOpenAISafetyReviewSummaryNumbers(dst, source, "status", "status_code")
+	if param := source.Get("param"); param.Exists() && param.Type == gjson.Null {
+		dst["param"] = nil
+	}
+}
+
+func copyOpenAISafetyReviewSummaryStrings(dst gin.H, source gjson.Result, fields ...string) {
+	for _, field := range fields {
+		if value := source.Get(field); value.Type == gjson.String {
+			dst[field] = value.String()
+		}
+	}
+}
+
+func copyOpenAISafetyReviewSummaryNumbers(dst gin.H, source gjson.Result, fields ...string) {
+	for _, field := range fields {
+		if value := source.Get(field); value.Type == gjson.Number && json.Valid([]byte(value.Raw)) {
+			dst[field] = json.Number(value.Raw)
+		}
+	}
 }
 
 func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
