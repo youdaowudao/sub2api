@@ -1195,7 +1195,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		if !clientDisconnected {
 			c.Writer.Flush()
 		}
-		logOpenAISuccessMissingUsage(c.Request.Context(), c, account, resp, &usage, terminalEventType, clientDisconnected, usageObservation)
+		logOpenAISuccessMissingUsage(c.Request.Context(), c, account, resp, &usage, terminalEventType, clientDisconnected, openAIUsageMissingUsageObservation{scope: openAIUsageMissingChatTyped, parsed: usageObservation})
 		return resultWithUsage(), nil
 	}
 

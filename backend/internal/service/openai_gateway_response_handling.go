@@ -271,6 +271,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	sawResponseFailed := false
 	terminalEventType := ""
 	responsesSemanticOutputSeen := false
+	var missingUsageObservation openAIUsageMissingUsageObservation
+	observeNativeUsage := nativeTPMAccount && c != nil && c.Request != nil && c.Request.URL != nil &&
+		(c.Request.URL.Path == "/responses" || c.Request.URL.Path == "/v1/responses") &&
+		!isExplicitOpenAICompactContext(c) && GetOpenAIClientTransport(c) != OpenAIClientTransportWS
+	if observeNativeUsage {
+		missingUsageObservation.scope = openAIUsageMissingNativeResponsesParsed
+	}
 	capacityFailoverSuppressedLogged := false
 	failedMessage := ""
 	clientOutputStarted := false
@@ -449,7 +456,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			recordPendingTPMOps()
 			return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 		}
-		logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, terminalEventType, clientDisconnected)
+		if observeNativeUsage {
+			missingUsageObservation.semanticOutputSeen = responsesSemanticOutputSeen
+			logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, terminalEventType, clientDisconnected, missingUsageObservation)
+		} else {
+			logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, terminalEventType, clientDisconnected)
+		}
 		return resultWithUsage(), nil
 	}
 	handleScanErr := func(scanErr error) (*openaiStreamingResult, error, bool) {
@@ -591,11 +603,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			observer.ObserveOpenAI(dataBytes, eventType)
 			// 初始上游 data 的 type 只解析一次：原始值保持终止事件的精确匹配，规范化值供后续分支复用。
+			doneMarker := false
 			if openAIStreamEventIsTerminalWithType(data, eventType) {
 				sawTerminalEvent = true
 				terminalEventType = eventType
 				if strings.TrimSpace(data) == "[DONE]" {
 					terminalEventType = "[DONE]"
+					doneMarker = true
 				}
 			}
 			if responseID == "" {
@@ -627,7 +641,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				// response.failed 自带上游已消耗的 usage（input token 通常已扣）；必须先解析
 				// 再打 cyber 标记，否则 mark 记到的是解析前的 0，导致流式 cyber 按 0 token 计费
 				// 而漏记真实用量。对齐 WS V2 / Chat 流式路径（均先解析 usage 再 Mark）。
-				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+				observed := s.parseSSEUsageBytesObserved(dataBytes, eventType, usage)
+				if observeNativeUsage {
+					missingUsageObservation.parsed |= observed
+				}
 				if hit, code, msg := detectOpenAICyberPolicy(dataBytes); hit {
 					cyberHit = true
 					MarkOpsCyberPolicy(c, CyberPolicyMark{
@@ -788,6 +805,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			relayReady := isOpenAIHTTPRelayReadyMetadata(account, data, eventType, pendingSSEEventType)
 			startsClientOutput := forceFlushFailedEvent || (!relayReady && openAIStreamDataStartsClientOutput(data, eventType))
 			startsVisibleOutput := openAIStreamDataStartsVisibleOutput(data, eventType)
+			if observeNativeUsage && startsVisibleOutput {
+				missingUsageObservation.visibleOutputSeen = true
+			}
 			startsTTFTOutput := !relayReady && openAIStreamDataStartsTTFT(data, eventType, forceFlushFailedEvent, ttftMode)
 			if stageFirstOutput {
 				eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
@@ -840,7 +860,16 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				firstTokenMs = &ms
 				stopFirstOutputTimer()
 			}
-			s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			observed := s.parseSSEUsageBytesObserved(dataBytes, eventType, usage)
+			if observeNativeUsage {
+				missingUsageObservation.parsed |= observed
+				// Observe the completion-class data rows actually processed.
+				// The separate [DONE] sentinel must not replace their evidence.
+				if !doneMarker && len(dataBytes) != 0 && (eventType == "response.completed" || eventType == "response.done") {
+					missingUsageObservation.completedSeen = true
+					missingUsageObservation.completed |= observed
+				}
+			}
 			return
 		}
 
@@ -1508,7 +1537,27 @@ const (
 	openAIUsageObjectSeen
 	openAIUsagePositiveSeen
 	openAIUsageEventDecodeFailed
+	openAIUsageFrameJSONInvalid
 )
+
+// The optional diagnostic describes parser inputs, not all raw upstream frames
+// or content actually delivered to the client. The Chat scope retains its
+// existing typed-event diagnostics; the native scope observes processed lines.
+type openAIUsageMissingUsageScope uint8
+
+const (
+	openAIUsageMissingChatTyped openAIUsageMissingUsageScope = iota + 1
+	openAIUsageMissingNativeResponsesParsed
+)
+
+type openAIUsageMissingUsageObservation struct {
+	scope              openAIUsageMissingUsageScope
+	parsed             openAIUsageParseObservation
+	completed          openAIUsageParseObservation
+	completedSeen      bool
+	semanticOutputSeen bool
+	visibleOutputSeen  bool
+}
 
 func (s *OpenAIGatewayService) parseSSEUsageBytesWithType(data []byte, eventType string, usage *OpenAIUsage) {
 	s.parseSSEUsageBytesObserved(data, eventType, usage)
@@ -1528,7 +1577,10 @@ func (s *OpenAIGatewayService) parseSSEUsageBytesObserved(data []byte, eventType
 		return 0
 	}
 	observation := openAIUsageMarkerSeen
-	parsedUsage, ok := extractOpenAIUsageFromJSONBytes(data)
+	if !gjson.ValidBytes(data) {
+		return observation | openAIUsageFrameJSONInvalid
+	}
+	parsedUsage, ok := extractOpenAIUsageFromValidJSONBytes(data)
 	if !ok {
 		return observation
 	}
@@ -1612,7 +1664,7 @@ func (s *openAIMissingUsageLogSampler) sample(now time.Time) (logNow bool, total
 	}
 }
 
-func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, usage *OpenAIUsage, terminalEvent string, clientDisconnected bool, observations ...openAIUsageParseObservation) {
+func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, usage *OpenAIUsage, terminalEvent string, clientDisconnected bool, observations ...openAIUsageMissingUsageObservation) {
 	if resp == nil || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices || openAIUsageHasTokens(usage) {
 		return
 	}
@@ -1648,12 +1700,28 @@ func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *
 	)
 	if len(observations) != 0 {
 		observed := observations[0]
-		log = log.With(
-			zap.Bool("usage_marker_seen", observed&openAIUsageMarkerSeen != 0),
-			zap.Bool("usage_object_seen", observed&openAIUsageObjectSeen != 0),
-			zap.Bool("usage_positive_seen", observed&openAIUsagePositiveSeen != 0),
-			zap.Bool("event_decode_failed", observed&openAIUsageEventDecodeFailed != 0),
-		)
+		switch observed.scope {
+		case openAIUsageMissingChatTyped:
+			log = log.With(
+				zap.Bool("usage_marker_seen", observed.parsed&openAIUsageMarkerSeen != 0),
+				zap.Bool("usage_object_seen", observed.parsed&openAIUsageObjectSeen != 0),
+				zap.Bool("usage_positive_seen", observed.parsed&openAIUsagePositiveSeen != 0),
+				zap.Bool("event_decode_failed", observed.parsed&openAIUsageEventDecodeFailed != 0),
+			)
+		case openAIUsageMissingNativeResponsesParsed:
+			log = log.With(
+				zap.Bool("parsed_usage_marker_seen", observed.parsed&openAIUsageMarkerSeen != 0),
+				zap.Bool("parsed_usage_object_seen", observed.parsed&openAIUsageObjectSeen != 0),
+				zap.Bool("parsed_usage_positive_seen", observed.parsed&openAIUsagePositiveSeen != 0),
+				zap.Bool("parsed_usage_frame_json_invalid", observed.parsed&openAIUsageFrameJSONInvalid != 0),
+				zap.Bool("parsed_completed_frame_seen", observed.completedSeen),
+				zap.Bool("parsed_completed_usage_marker_seen", observed.completed&openAIUsageMarkerSeen != 0),
+				zap.Bool("parsed_completed_usage_object_seen", observed.completed&openAIUsageObjectSeen != 0),
+				zap.Bool("parsed_completed_usage_frame_json_invalid", observed.completed&openAIUsageFrameJSONInvalid != 0),
+				zap.Bool("parsed_semantic_output_seen", observed.semanticOutputSeen),
+				zap.Bool("parsed_visible_output_seen", observed.visibleOutputSeen),
+			)
+		}
 	}
 	log.Warn("openai_usage.success_missing_usage")
 }
@@ -1662,6 +1730,12 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return OpenAIUsage{}, false
 	}
+	return extractOpenAIUsageFromValidJSONBytes(body)
+}
+
+// Only called with already validated JSON, so diagnostic callers reuse the
+// original validity check rather than parsing the same input twice.
+func extractOpenAIUsageFromValidJSONBytes(body []byte) (OpenAIUsage, bool) {
 	// 部分 OpenAI 兼容上游（例如 Cline API）会将标准响应包在 data 字段中：
 	// {"data":{"choices": [...], "usage": {...}}, "success":true}。
 	// 按优先级先保留原有路径，再尝试兼容层 data 包装，
