@@ -1,6 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent } from 'vue'
+import { useAccountTextBatch } from '@/composables/useAccountTextBatch'
+import type { Account } from '@/types'
 import AccountTestModal from '../AccountTestModal.vue'
+import AccountTextBatchPanel from '../AccountTextBatchPanel.vue'
 
 const { getAvailableModels, copyToClipboard } = vi.hoisted(() => ({
   getAvailableModels: vi.fn(),
@@ -62,6 +66,30 @@ function createStreamResponse(lines: string[]) {
       })
     }
   } as Response
+}
+
+function controlTextTests() {
+  const pending = new Map<string, { resolve: (response: Response) => void; reject: (error: Error) => void }>()
+  const fetchMock = vi.fn((_url: string, request: RequestInit) => new Promise<Response>((resolve, reject) => {
+    const model = JSON.parse(String(request.body)).model_id
+    expect(pending.has(model)).toBe(false)
+    pending.set(model, { resolve, reject })
+  }))
+  global.fetch = fetchMock as any
+  function respond(model: string, lines = [
+    'data: {"type":"content","text":"ok"}\n',
+    'data: {"type":"test_complete","success":true}\n'
+  ]) {
+    const request = pending.get(model)!
+    pending.delete(model)
+    request.resolve(createStreamResponse(lines))
+  }
+  function reject(model: string) {
+    const request = pending.get(model)!
+    pending.delete(model)
+    request.reject(new Error('network interrupted'))
+  }
+  return { fetchMock, pending, respond, reject }
 }
 
 function mountModal(account: Record<string, unknown> = {
@@ -170,6 +198,7 @@ describe('AccountTestModal', () => {
     const checked = () => batch.findAll<HTMLInputElement>('input[type="checkbox"][aria-label]').filter(box => box.element.checked).map(box => box.attributes('aria-label'))
     expect(checked()).toEqual(['text-a', 'text-b'])
     expect(fetchMock).not.toHaveBeenCalled()
+    await batch.get('[data-testid="account-test-concurrency"]').setValue('1')
     await batch.findAll('button').find(button => button.text() === 'admin.accounts.startTest')!.trigger('click')
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ model_id: 'text-a', prompt: '' })
@@ -200,6 +229,7 @@ describe('AccountTestModal', () => {
     await flushPromises()
     const batch = wrapper.get('[data-testid="account-text-batch"]')
     await batch.get('input[aria-label="a"]').setValue(false)
+    await batch.get('[data-testid="account-test-concurrency"]').setValue('1')
     await batch.findAll('button').find(button => button.text() === 'admin.accounts.startTest')!.trigger('click')
     expect(fetchMock).toHaveBeenCalledTimes(1)
     await batch.findAll('button').find(button => button.text() === 'admin.accounts.batchTest.stop')!.trigger('click')
@@ -211,6 +241,208 @@ describe('AccountTestModal', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(batch.text()).toContain('healthy')
     expect(batch.text()).toContain('admin.accounts.batchTest.pending')
+    wrapper.unmount()
+  })
+
+  it('starts ten of thirteen models by default and fills each freed slot without waiting for the others', async () => {
+    const ids = Array.from({ length: 13 }, (_, i) => `text-${i + 1}`)
+    getAvailableModels.mockResolvedValue(ids.map(id => ({ id, display_name: id })))
+    const { fetchMock, pending, respond, reject } = controlTextTests()
+    const wrapper = mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const batch = wrapper.get('[data-testid="account-text-batch"]')
+    const input = batch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]')
+    const status = (model: string) => batch.get(`input[aria-label="${model}"]`).element.parentElement?.textContent
+    expect(input.element.value).toBe('10')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await batch.findAll('button').find(button => button.text() === 'admin.accounts.startTest')!.trigger('click')
+    expect([...pending.keys()]).toEqual(ids.slice(0, 10))
+    expect(input.element.disabled).toBe(true)
+    for (const id of ids.slice(0, 10)) expect(status(id)).toContain('admin.accounts.batchTest.running')
+    for (const id of ids.slice(10)) expect(status(id)).toContain('admin.accounts.batchTest.pending')
+
+    respond('text-7', ['data: {"type":"error","error":"model unavailable"}\n'])
+    await flushPromises()
+    expect(status('text-7')).toContain('admin.accounts.batchTest.failure')
+    expect(fetchMock).toHaveBeenCalledTimes(11)
+    expect(pending.size).toBe(10)
+    expect(pending.has('text-11')).toBe(true)
+    reject('text-2')
+    await flushPromises()
+    expect(status('text-2')).toContain('admin.accounts.batchTest.unknown')
+    expect(fetchMock).toHaveBeenCalledTimes(12)
+    expect(pending.size).toBe(10)
+    expect(pending.has('text-12')).toBe(true)
+    respond('text-1')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(13)
+    expect(pending.size).toBe(10)
+    expect(pending.has('text-13')).toBe(true)
+    for (const model of [...pending.keys()]) {
+      if (model === 'text-13') respond(model, ['data: {"type":"error","error":"other failure"}\n'])
+      else respond(model)
+    }
+    await flushPromises()
+    expect(fetchMock.mock.calls.map(([, request]) => JSON.parse(String(request.body)).model_id)).toEqual(ids)
+    expect(input.element.disabled).toBe(false)
+    expect(status('text-1')).toContain('admin.accounts.batchTest.success')
+    expect(status('text-12')).toContain('admin.accounts.batchTest.success')
+    await input.setValue('99')
+    await batch.findAll('button').find(button => button.text() === 'admin.accounts.batchTest.retryFailed')!.trigger('click')
+    expect([...pending.keys()]).toEqual(['text-7', 'text-13'])
+    expect(fetchMock).toHaveBeenCalledTimes(15)
+    respond('text-13')
+    respond('text-7')
+    await flushPromises()
+    expect(status('text-13')).toContain('admin.accounts.batchTest.success')
+    expect(status('text-2')).toContain('admin.accounts.batchTest.unknown')
+    expect(input.element.value).toBe('99')
+    wrapper.unmount()
+  })
+
+  it('rejects invalid concurrency for both start and retry, and retains the chosen value between runs', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'text-a', display_name: 'A' }])
+    const fetchMock = vi.fn().mockResolvedValue(createStreamResponse(['data: {"type":"error","error":"failed"}\n']))
+    global.fetch = fetchMock as any
+    const wrapper = mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const batch = wrapper.get('[data-testid="account-text-batch"]')
+    const input = batch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]')
+    const start = () => batch.findAll('button').find(b => b.text() === 'admin.accounts.startTest')!
+    const retry = () => batch.findAll('button').find(b => b.text() === 'admin.accounts.batchTest.retryFailed')!
+    await input.setValue('3')
+    await start().trigger('click')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(input.element.value).toBe('3')
+    expect(retry().attributes('disabled')).toBeUndefined()
+    for (const invalid of ['', '0', '-1', '1.5', '1.0000000000000001', '9007199254740991.1', '9007199254740992']) {
+      await input.setValue(invalid)
+      expect(input.attributes('aria-invalid')).toBe('true')
+      expect(batch.get('[role="alert"]').text()).toContain('admin.accounts.batchTest.invalidConcurrency')
+      expect(start().attributes('disabled')).toBeDefined()
+      expect(retry().attributes('disabled')).toBeDefined()
+      await start().trigger('click')
+      await retry().trigger('click')
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    }
+    await input.setValue('2')
+    expect(input.attributes('aria-invalid')).toBe('false')
+    expect(batch.find('[role="alert"]').exists()).toBe(false)
+    expect(start().attributes('disabled')).toBeUndefined()
+    expect(retry().attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('stops claiming queued models but waits for all in-flight models before unlocking', async () => {
+    getAvailableModels.mockResolvedValue(['a', 'b', 'c', 'd'].map(id => ({ id, display_name: id })))
+    const { fetchMock, pending, respond } = controlTextTests()
+    const wrapper = mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const batch = wrapper.get('[data-testid="account-text-batch"]')
+    const input = batch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]')
+    await input.setValue('2')
+    await batch.findAll('button').find(b => b.text() === 'admin.accounts.startTest')!.trigger('click')
+    expect([...pending.keys()]).toEqual(['a', 'b'])
+    expect(wrapper.get('[data-testid="account-test-single-mode"]').attributes('disabled')).toBeDefined()
+    await batch.findAll('button').find(b => b.text() === 'admin.accounts.batchTest.stop')!.trigger('click')
+    respond('b')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(input.element.disabled).toBe(true)
+    expect(batch.findAll('button').some(b => b.text() === 'admin.accounts.startTest')).toBe(false)
+    respond('a')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(input.element.disabled).toBe(false)
+    expect(input.element.value).toBe('2')
+    for (const model of ['c', 'd']) {
+      expect(batch.get(`input[aria-label="${model}"]`).element.parentElement?.textContent).toContain('admin.accounts.batchTest.pending')
+    }
+    wrapper.unmount()
+  })
+
+  it.each(['close', 'switch'])('stops queued requests and ignores late results after %s', async (action) => {
+    getAvailableModels.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, display_name: id })))
+    const { fetchMock, pending, respond } = controlTextTests()
+    const wrapper = mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const batch = wrapper.get('[data-testid="account-text-batch"]')
+    await batch.get('[data-testid="account-test-concurrency"]').setValue('2')
+    await batch.findAll('button').find(b => b.text() === 'admin.accounts.startTest')!.trigger('click')
+    expect([...pending.keys()]).toEqual(['a', 'b'])
+    if (action === 'close') {
+      await wrapper.setProps({ show: false })
+      await wrapper.setProps({ show: true })
+    } else {
+      await wrapper.setProps({ account: { ...wrapper.props('account')!, id: 43 } })
+    }
+    await flushPromises()
+    const nextBatch = wrapper.get('[data-testid="account-text-batch"]')
+    expect(nextBatch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]').element.value).toBe('10')
+    respond('a', ['data: {"type":"error","error":"old failure"}\n'])
+    respond('b', ['data: {"type":"content","text":"old output"}\n', 'data: {"type":"test_complete","success":true}\n'])
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(nextBatch.text()).not.toContain('old failure')
+    expect(nextBatch.text()).not.toContain('old output')
+    for (const model of ['a', 'b', 'c']) {
+      expect(nextBatch.get(`input[aria-label="${model}"]`).element.parentElement?.textContent).toContain('admin.accounts.batchTest.pending')
+    }
+    expect(nextBatch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]').element.disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('preserves the serial exact-target batch when callers omit concurrency', async () => {
+    const { fetchMock, pending, respond } = controlTextTests()
+    let batch!: ReturnType<typeof useAccountTextBatch>
+    const wrapper = mount(defineComponent({ setup() { batch = useAccountTextBatch(); return () => null } }))
+    const run = batch.run({ id: 42, platform: 'gemini' } as Account, ['text-a', 'text-b'], true)
+    expect([...pending.keys()]).toEqual(['text-a'])
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toEqual({ model_id: 'text-a', mapping_target: 'text-a' })
+    respond('text-a')
+    await flushPromises()
+    expect([...pending.keys()]).toEqual(['text-b'])
+    respond('text-b')
+    await run
+    expect(batch.running.value).toBe(false)
+    expect(batch.results.value['text-a'].status).toBe('success')
+    expect(batch.results.value['text-b'].status).toBe('success')
+    wrapper.unmount()
+  })
+
+  it('stops the previous queue on model-list refresh without changing the setting for the same account', async () => {
+    const { fetchMock, pending, respond } = controlTextTests()
+    const wrapper = mount(AccountTextBatchPanel, { props: {
+      account: { id: 42, platform: 'gemini' } as Account,
+      models: ['a', 'b', 'c'].map(id => ({ id })),
+      skippedModels: []
+    } })
+    const input = wrapper.get<HTMLInputElement>('[data-testid="account-test-concurrency"]')
+    await input.setValue('2')
+    await wrapper.findAll('button').find(b => b.text() === 'admin.accounts.startTest')!.trigger('click')
+    expect([...pending.keys()]).toEqual(['a', 'b'])
+    await wrapper.setProps({ models: [{ id: 'a' }, { id: 'd' }] })
+    respond('a', ['data: {"type":"error","error":"stale result"}\n'])
+    await flushPromises()
+    expect(input.element.disabled).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    respond('b')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).not.toContain('stale result')
+    expect(input.element.disabled).toBe(false)
+    expect(input.element.value).toBe('2')
+    await wrapper.findAll('button').find(b => b.text() === 'admin.accounts.startTest')!.trigger('click')
+    expect([...pending.keys()]).toEqual(['a', 'd'])
+    respond('a')
+    respond('d')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(4)
     wrapper.unmount()
   })
 

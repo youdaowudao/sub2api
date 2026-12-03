@@ -5,6 +5,8 @@ export default {
         single: '单模型 / 特殊测试',
         all: '全部测试',
         selectAll: '全选',
+        concurrency: '测试并发数',
+        invalidConcurrency: '请输入大于 0 的整数',
         progress: '已选择 {selected} · 完成 {done}/{total}',
         pending: '待测试',
         running: '测试中',
