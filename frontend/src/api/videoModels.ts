@@ -39,13 +39,13 @@ export interface AdminVideoCatalogGroup extends VideoCatalogGroup {
   price_cards: ChannelModelPricing[]
   presentation: Record<string, VideoPresentation> | null
 }
-export interface VideoSettingsSave {
+export type VideoSettingsSave = {
   group_id: number
-  target: 'defaults' | 'override'
-  base_model?: string
   expected_revision: string
-  spec: Partial<OpenAIVideoSettings>
-}
+} & (
+  | { target: 'defaults'; spec: Partial<OpenAIVideoSettings>; base_model?: never }
+  | { target: 'override'; spec: VideoRelayModelOverride; base_model: string }
+)
 export const videoModelsAPI = {
   async user(options?: SessionRequestOptions) {
     return (await apiClient.get<{ groups: VideoCatalogGroup[] }>('/user/video-models', options)).data
@@ -60,6 +60,6 @@ export const videoModelsAPI = {
     return (await apiClient.patch<{ id: number; updated_at: string; video_presentation?: Record<string, VideoPresentation> | null }>('/admin/groups/' + id, fields, options)).data
   },
   async saveSpec(id: number, fields: VideoSettingsSave, options?: SessionRequestOptions) {
-    return (await apiClient.patch<{ account_id: number; updated_at: string; current_spec: Partial<OpenAIVideoSettings>; expected_revision: string }>('/admin/accounts/' + id + '/video-settings', fields, options)).data
+    return (await apiClient.patch<{ account_id: number; updated_at: string; current_spec: Partial<OpenAIVideoSettings> | VideoRelayModelOverride; expected_revision: string }>('/admin/accounts/' + id + '/video-settings', fields, options)).data
   }
 }

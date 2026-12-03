@@ -192,6 +192,73 @@ describe('real video configuration editor',()=>{
 })
 
 describe('legacy repair while other models remain available',()=>{
+  it('repairs a mapped but not offered model with explicit single source settings, preserving other models and price cards',async()=>{
+    const g=configuredGroup()
+    const a=g.models[0].source!.accounts[0]
+    a.base_models=['provider-base','future-provider']
+    a.defaults.reference_format='frame_and_references'
+    const limits={max_images:0,max_videos:1,max_audios:0,max_total:1,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:true,reference_resolutions:['720p']}
+    const savedSpec={reference_format:'single_video_url' as const,reference_limits:limits}
+    const after=structuredClone(g)
+    after.models[0].source!.accounts[0].expected_revision='revision-two'
+    after.models[0].source!.accounts[0].overrides['future-provider']=savedSpec
+    const inherited=structuredClone(after)
+    inherited.models[0].source!.accounts[0].expected_revision='revision-three'
+    delete inherited.models[0].source!.accounts[0].overrides['future-provider']
+    api.admin.mockResolvedValueOnce({groups:[group],selected:g}).mockResolvedValueOnce({groups:[group],selected:after}).mockResolvedValueOnce({groups:[group],selected:inherited})
+    const invalidMessage='单段源视频必须恰好允许一段视频且不能混用其他素材，本次未保存，请核对素材设置'
+    api.saveSpec.mockRejectedValueOnce({message:invalidMessage,status:400})
+      .mockResolvedValueOnce({account_id:42,expected_revision:'revision-two',current_spec:savedSpec})
+      .mockResolvedValueOnce({account_id:42,expected_revision:'revision-three',current_spec:{}})
+    const wrapper=renderAdmin();await flushPromises()
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    try {
+      const openMapped=async()=>{
+        await button(wrapper,'videoSpecs.repairSpec').trigger('click')
+        const form=wrapper.get('#video-spec-form')
+        const rootFormat=form.findAll<HTMLSelectElement>('select').find(s=>s.findAll('option').some(o=>o.element.value==='arrays'))!
+        expect(rootFormat.element.value).toBe('frame_and_references')
+        expect(rootFormat.findAll('option').map(o=>o.element.value)).toEqual(['arrays','frame_and_references'])
+        expect(form.find('[data-testid="video-model-reference-format"]').exists()).toBe(false)
+        await form.get('[data-testid="video-spec-target"]').setValue('override')
+        expect(form.find('datalist option[value="future-provider"]').exists()).toBe(true)
+        await form.get('[data-testid="video-spec-base"]').setValue('future-provider')
+        expect(api.repairAccounts).not.toHaveBeenCalled()
+        return form
+      }
+      const form=await openMapped()
+      const format=form.get<HTMLSelectElement>('[data-testid="video-model-reference-format"]')
+      expect(format.element.value).toBe('')
+      await format.setValue('single_video_url')
+      await form.trigger('submit');await flushPromises()
+      expect(api.saveSpec.mock.calls[0][1]).toEqual({group_id:7,target:'override',base_model:'future-provider',expected_revision:'revision-one',spec:{reference_format:'single_video_url'}})
+      expect(form.get('[role="alert"]').text()).toContain(invalidMessage)
+      expect(format.element.value).toBe('single_video_url')
+      expect(api.admin).toHaveBeenCalledTimes(1)
+      await form.get('[data-testid="video-reference-custom"]').setValue(true)
+      await form.get('[data-testid="video-reference-max_images"]').setValue(0)
+      await form.get('[data-testid="video-reference-max_videos"]').setValue(1)
+      await form.get('[data-testid="video-reference-require_image_or_video"]').setValue(true)
+      await form.trigger('submit');await flushPromises()
+      expect(api.saveSpec.mock.calls[1][1]).toEqual({group_id:7,target:'override',base_model:'future-provider',expected_revision:'revision-one',spec:savedSpec})
+      expect(api.admin).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).not.toContain('videoSpecs.savedUnconfirmed')
+      const reopened=await openMapped()
+      expect(reopened.get<HTMLSelectElement>('[data-testid="video-model-reference-format"]').element.value).toBe('single_video_url')
+      expect(reopened.get<HTMLInputElement>('[data-testid="video-reference-max_videos"]').element.value).toBe('1')
+      await reopened.get('[data-testid="video-model-reference-format"]').setValue('')
+      expect(reopened.get<HTMLInputElement>('[data-testid="video-reference-max_videos"]').element.value).toBe('1')
+      expect(reopened.get<HTMLInputElement>('[data-testid="video-reference-custom"]').element.checked).toBe(true)
+      await reopened.get('[data-testid="video-reference-custom"]').setValue(false)
+      await reopened.trigger('submit');await flushPromises()
+      expect(api.saveSpec.mock.calls[2][1]).toEqual({group_id:7,target:'override',base_model:'future-provider',expected_revision:'revision-two',spec:{}})
+      expect(api.repairAccounts).not.toHaveBeenCalled()
+      expect(api.saveGroup).not.toHaveBeenCalled()
+      expect(a.overrides).toEqual({'provider-base':{resolutions:['720p']}})
+      expect(a.defaults.reference_format).toBe('frame_and_references')
+      expect(g.price_cards).toEqual([priceFixture])
+    } finally { confirm.mockRestore() }
+  })
   it('can select another mapped model on the already loaded account without a repair GET',async()=>{
     const g=configuredGroup()
     const a=g.models[0].source!.accounts[0]

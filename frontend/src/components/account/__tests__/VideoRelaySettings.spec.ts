@@ -72,13 +72,15 @@ describe('video relay account settings',()=>{
     expect(videoRelaySettingsPayload({...defaultOpenAIVideoSettings(), status_identity: 'strict'}, true)).not.toHaveProperty('status_identity')
   })
   it('hides advanced input in simple mode without changing visible existing fields',()=>{
-    const settings=readOpenAIVideoSettings({...defaultOpenAIVideoSettings(),resolutions:['1440p'],status_identity:'path_bound'})
+    const settings=readOpenAIVideoSettings({...defaultOpenAIVideoSettings(),resolutions:['1440p'],status_identity:'path_bound',model_overrides:{base:{reference_format:'single_video_url'}}})
     const wrapper=mount(OpenAIVideoSettingsField,{props:{modelValue:settings,advanced:false},global:{plugins:[i18n()]}})
     expect(wrapper.find('[data-testid="video-price-rules"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="video-reference-limits"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="video-reference-format"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="video-model-reference-format"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
     expect(settings.status_identity).toBe('path_bound')
+    expect(settings.model_overrides?.base.reference_format).toBe('single_video_url')
     expect(videoRelaySettingsPayload(settings, false)).toEqual({
       resolutions: ['1440p'], min_seconds: 5, max_seconds: 30, default_seconds: 5
     })
@@ -192,6 +194,39 @@ describe('video relay channel restriction sources and timing readback',()=>{
 })
 
 describe('reference material settings',()=>{
+  it('selects a model-only single source, edits explicit limits and restores inheritance independently',async()=>{
+    const initial:OpenAIVideoSettings={...defaultOpenAIVideoSettings(),reference_format:'frame_and_references',model_overrides:{base:{},other:{max_seconds:10}}}
+    const settings=ref(readOpenAIVideoSettings(initial))
+    const render=()=>mount(defineComponent({components:{OpenAIVideoSettingsField},setup:()=>({settings}),template:'<OpenAIVideoSettingsField v-model="settings" />'}),{global:{plugins:[i18n()]}})
+    const wrapper=render()
+    const root=wrapper.get('[data-testid="video-reference-format"]')
+    expect(root.findAll('option').map(o=>o.element.value)).toEqual(['arrays','frame_and_references'])
+    const select=wrapper.findAll<HTMLSelectElement>('[data-testid="video-model-reference-format"]')[0]
+    expect(select.findAll('option').map(o=>o.element.value)).toEqual(['','single_video_url'])
+    await select.setValue('single_video_url')
+    // Selecting a protocol does not manufacture limits or change inherited fields.
+    expect(settings.value.model_overrides?.base).toEqual({reference_format:'single_video_url'})
+    expect(wrapper.text()).toContain('Single source video must allow exactly one video and no other materials')
+    const limits=wrapper.findAll('[data-testid="video-reference-limits"]')[1]
+    await limits.get('[data-testid="video-reference-custom"]').setValue(true)
+    await limits.get('[data-testid="video-reference-max_images"]').setValue(0)
+    await limits.get('[data-testid="video-reference-max_videos"]').setValue(1)
+    await limits.get('[data-testid="video-reference-require_image_or_video"]').setValue(true)
+    const explicit={max_images:0,max_videos:1,max_audios:0,max_total:1,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:true,reference_resolutions:['480p']}
+    const saved=JSON.parse(JSON.stringify(videoRelaySettingsPayload(settings.value,true)))
+    expect(saved).toEqual({...initial,model_overrides:{base:{reference_format:'single_video_url',reference_limits:explicit},other:initial.model_overrides!.other}})
+    expect(initial.model_overrides?.base).toEqual({})
+    wrapper.unmount()
+    settings.value=readOpenAIVideoSettings(saved)
+    const reopened=render()
+    const selected=reopened.findAll<HTMLSelectElement>('[data-testid="video-model-reference-format"]')[0]
+    expect(selected.element.value).toBe('single_video_url')
+    expect(reopened.findAll<HTMLSelectElement>('[data-testid="video-model-reference-format"]')[1].element.value).toBe('')
+    await selected.setValue('')
+    expect(settings.value.model_overrides?.base).toEqual({reference_limits:explicit})
+    await reopened.findAll('[data-testid="video-reference-limits"]')[1].get('[data-testid="video-reference-custom"]').setValue(false)
+    expect(settings.value).toEqual(initial)
+  })
   it('saves a complete inherited block, explicit frame-only override and format, then reopens without dropping metadata',async()=>{
     const settings=ref<OpenAIVideoSettings>({...defaultOpenAIVideoSettings(),model_overrides:{base:{}}})
     const wrapper=mount(defineComponent({components:{OpenAIVideoSettingsField},setup:()=>({settings}),template:'<OpenAIVideoSettingsField v-model="settings" />'}),{global:{plugins:[i18n()]}})

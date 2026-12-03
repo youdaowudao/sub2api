@@ -667,19 +667,33 @@ try {
   // The first model override follows the default block in the existing form.
   await evaluate(`(()=>{const el=document.querySelectorAll('[data-testid="video-reference-limits"]')[1]?.querySelector('[data-testid="video-reference-custom"]');if(!el)throw new Error('missing override');el.click()})()`)
   await evaluate(`(()=>{const root=document.querySelectorAll('[data-testid="video-reference-limits"]')[1];const count=root.querySelector('[data-testid="video-reference-max_images"]');count.value='0';count.dispatchEvent(new Event('input',{bubbles:true}));root.querySelector('[data-testid="video-reference-allow_first_frame"]').click()})()`)
+  // Keep the first model's frame-only override and set the second model to a
+  // single source through the very same per-model controls and save.
+  const singleFormat='[data-testid="video-model-reference-format"]'
+  await until(()=>evaluate(`document.querySelectorAll(${JSON.stringify(singleFormat)}).length===2`),'model reference format controls missing')
+  assert(await evaluate(`JSON.stringify([...document.querySelector('[data-testid="video-reference-format"]').options].map(o=>o.value))===JSON.stringify(['arrays','frame_and_references'])`),'root is unchanged: two legacy formats only')
+  await evaluate(`(()=>{const el=document.querySelectorAll(${JSON.stringify(singleFormat)})[1];el.value='single_video_url';el.dispatchEvent(new Event('change',{bubbles:true}));document.querySelectorAll('[data-testid="video-reference-limits"]')[2].querySelector('[data-testid="video-reference-custom"]').click()})()`)
+  await until(()=>evaluate(`!!document.querySelectorAll('[data-testid="video-reference-limits"]')[2]?.querySelector('[data-testid="video-reference-max_videos"]')`),'single source explicit limits missing')
+  await evaluate(`(()=>{const root=document.querySelectorAll('[data-testid="video-reference-limits"]')[2];for(const [name,value] of [['max_images','0'],['max_videos','1']]){const count=root.querySelector('[data-testid="video-reference-'+name+'"]');count.value=value;count.dispatchEvent(new Event('input',{bubbles:true}))}root.querySelector('[data-testid="video-reference-require_image_or_video"]').click()})()`)
   await pointerClick('button[form="edit-account-form"][type="submit"]')
   await until(()=>changes.filter(x=>x.kind==='account').length===3,'reference settings save missing')
   const refSaved=changes.filter(x=>x.kind==='account').at(-1).input.credentials.openai_videos
   assert(refSaved.status_identity==='path_bound'&&!Object.values(refSaved.model_overrides).some(row=>Object.hasOwn(row,'status_identity')),'account root query identifier protocol saved')
   assert(refSaved.reference_format==='frame_and_references'&&refSaved.reference_limits.max_images===1,'default format and limits saved')
   assert(Object.values(refSaved.model_overrides).some(row=>row.reference_limits?.max_images===0&&row.reference_limits?.allow_first_frame),'independent first-frame override saved')
+  const sourceSaved=refSaved.model_overrides['provider-video-alt']
+  const sourceLimits={max_images:0,max_videos:1,max_audios:0,max_total:1,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:true,reference_resolutions:['1440p']}
+  assert(sourceSaved.reference_format==='single_video_url'&&Object.keys(sourceSaved.reference_limits).length===Object.keys(sourceLimits).length&&Object.entries(sourceLimits).every(([key,value])=>JSON.stringify(sourceSaved.reference_limits[key])===JSON.stringify(value)),'single source format and exact explicit limits saved')
+  assert(!Object.hasOwn(refSaved.model_overrides['provider-video'],'reference_format')&&refSaved.model_overrides['provider-video'].reference_limits.allow_first_frame,'other model still inherits root frame format')
+  assert(sourceSaved.cost_rules[0].price===1.6&&refSaved.model_overrides['provider-video'].cost_rules[0].price===0.6,'format edit did not change existing costs')
   await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'reference settings editor did not close')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>evaluate('document.querySelector("[data-testid=video-reference-format]")?.value==="frame_and_references"'),'reference format not read back')
   assert(await evaluate(`document.querySelector(${JSON.stringify(protocolSelector)})?.value==="path_bound"`),'query identifier protocol not read back')
   assert(await evaluate('!![...document.querySelectorAll("[data-testid=video-reference-allow_first_frame]")].find(x=>x.checked)'),'frame override not read back')
+  assert(await evaluate(`(()=>{const formats=[...document.querySelectorAll(${JSON.stringify(singleFormat)})].map(e=>e.value),limits=document.querySelectorAll('[data-testid="video-reference-limits"]')[2];return JSON.stringify(formats)===JSON.stringify(['','single_video_url'])&&limits.querySelector('[data-testid="video-reference-max_videos"]').value==='1'&&limits.querySelector('[data-testid="video-reference-require_image_or_video"]').checked})()`),'single source and other inherited format not read back')
   await checkBulkLayout(defaultRef)
-  console.log('PASS video references: account format, inherited and explicit frame-only material block, original save/readback, 1440/320/256 layouts')
+  console.log('PASS video references: account format, inherited, frame-only and single-source material blocks, original save/readback, 1440/320/256 layouts')
   console.log('PASS B10 account query identifier protocol: default strict, root selection, original form save and readback')
   // Mixed edit readback and original selected-account bulk entry: no new
   // account split, no video toggle or credentials override in append payload.

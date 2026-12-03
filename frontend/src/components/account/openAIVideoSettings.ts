@@ -44,7 +44,9 @@ export interface VideoRelaySpecFields {
   reference_upstream_limits?: VideoRelayReferenceUpstreamLimits
 }
 
-export type VideoRelayModelOverride = Partial<VideoRelaySpecFields>
+export type VideoRelayModelOverride = Partial<VideoRelaySpecFields> & {
+  reference_format?: 'single_video_url'
+}
 
 export interface OpenAIVideoSettings extends VideoRelaySpecFields {
   reference_format?: VideoRelayReferenceFormat

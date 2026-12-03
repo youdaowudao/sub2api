@@ -1863,11 +1863,12 @@ describe('EditAccountModal', () => {
     account.group_ids = [7]
     account.video_pricing_comparison = [{id:7,name:'fixture',platform:'openai',rate_multiplier:1,video_rate_independent:false,video_rate_multiplier:1,model_pricing:[{models:['public-a','public-b'],billing_mode:'video',per_request_price:1,intervals:[]}],channel:null}]
     account.credentials.openai_capabilities = ['videos']
+    const singleSource = {reference_format:'single_video_url',reference_limits:{max_images:0,max_videos:1,max_audios:0,max_total:1,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:true,reference_resolutions:['720p']}}
     account.credentials.openai_videos = {
       resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10], status_identity: 'path_bound',
-      model_overrides: { 'base-a': { cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' } }
+      model_overrides: { 'base-a': { cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' }, 'base-b': singleSource }
     }
-    const candidate = { ...old, price: 1.6 }
+    const candidate = { ...old, price: 1.6, has_reference_video: true }
     const spec = { resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10] }
     vi.mocked(previewVideoPricing).mockReset().mockResolvedValue({
       upstream_groups: ['default'], upstream_group: 'default', group_ratio: '1', conversion_factor: '2', fetched_at: '2026-11-29T12:00:00Z',
@@ -1901,9 +1902,10 @@ describe('EditAccountModal', () => {
     expect(credentials.openai_videos.status_identity).toBe('path_bound')
     expect(credentials.openai_videos.model_overrides).toEqual({
       'base-a': { min_seconds: 4, cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' },
-      'base-b': { min_seconds: 4, cost_rules: [candidate] }
+      'base-b': { ...singleSource, min_seconds: 4, cost_rules: [candidate] }
     })
     expect(previewVideoPricing).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(previewVideoPricing).mock.calls[0][0].openai_videos.model_overrides?.['base-b']).not.toHaveProperty('reference_format')
     vi.mocked(previewVideoPricing).mockReset()
     wrapper.unmount()
   })
@@ -1940,18 +1942,20 @@ describe('EditAccountModal', () => {
     const account = buildAccount()
     const legacy = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10 }
     account.credentials.openai_capabilities = ['videos']
-    account.credentials.openai_videos = { ...legacy, status_identity: 'path_bound', allowed_seconds: [5, 10] }
+    const advanced = { status_identity: 'path_bound', allowed_seconds: [5, 10], model_overrides: { 'base-video': { reference_format: 'single_video_url', reference_limits: {max_images:0,max_videos:1,max_audios:0,max_total:1,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:true,reference_resolutions:['720p']} } } }
+    account.credentials.openai_videos = { ...legacy, ...advanced }
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
     expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="video-model-reference-format"]').exists()).toBe(false)
     if (!enabled) await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(false)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0][1].credentials.openai_videos).toEqual(legacy)
     // The detached simple-mode form does not erase existing account data.
-    expect(account.credentials.openai_videos).toEqual({ ...legacy, status_identity: 'path_bound', allowed_seconds: [5, 10] })
+    expect(account.credentials.openai_videos).toEqual({ ...legacy, ...advanced })
     wrapper.unmount()
   })
 
