@@ -2302,7 +2302,7 @@ func stripOpenAISafetyReviewDetailPathsForClient(payload []byte, eventType strin
 // containing review details that could not be safely removed.
 func buildOpenAISafetyReviewFailureSummary(payload []byte, eventType string) []byte {
 	source := gjson.ParseBytes(payload)
-	var summary gin.H
+	var summary, response gin.H
 	if eventType == "" {
 		summary = openAISafetyReviewResponseSummary(source, true)
 	} else {
@@ -2315,7 +2315,8 @@ func buildOpenAISafetyReviewFailureSummary(payload []byte, eventType string) []b
 			copyOpenAISafetyReviewErrorFields(summary, source)
 		}
 		if obj := source.Get("response"); obj.IsObject() || eventType == "response.failed" {
-			summary["response"] = openAISafetyReviewResponseSummary(obj, eventType == "response.failed")
+			response = openAISafetyReviewResponseSummary(obj, eventType == "response.failed")
+			summary["response"] = response
 		}
 		if obj := source.Get("error"); obj.Exists() {
 			summary["error"] = openAISafetyReviewErrorSummary(obj)
@@ -2324,12 +2325,11 @@ func buildOpenAISafetyReviewFailureSummary(payload []byte, eventType string) []b
 	// A malformed source may fail to yield an error object even though its
 	// private detail was detected. Keep a generic error in the expected shape.
 	if eventType == "response.failed" {
-		response := summary["response"].(gin.H)
 		if response["error"] == nil && summary["error"] == nil {
 			response["error"] = openAISafetyReviewErrorSummary(gjson.Result{})
 		}
 	} else if summary["error"] == nil {
-		if response, ok := summary["response"].(gin.H); !ok || response["error"] == nil {
+		if response["error"] == nil {
 			if eventType == "error" {
 				if message, ok := summary["message"].(string); !ok || strings.TrimSpace(message) == "" {
 					summary["message"] = "Upstream response failed"
