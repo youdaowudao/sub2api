@@ -47,94 +47,81 @@
 
     <!-- Teleport dropdown to body to escape stacking context -->
     <Teleport to="body">
-      <component
-        :is="expandGroups ? GroupPickerOverlay : 'div'"
-        v-if="!expandGroups || isOpen"
-        :class="!expandGroups && 'contents'"
-        v-bind="expandGroups ? { anchor: containerRef, columns: groupColumnCount } : {}"
-      >
-        <Transition name="select-dropdown">
-          <div
-            v-if="isOpen"
-            ref="dropdownRef"
-            class="select-dropdown-portal"
-            :class="[instanceId, expandGroups && 'select-dropdown-expanded']"
-            :style="expandGroups ? undefined : dropdownStyle"
-            role="listbox"
-            tabindex="-1"
-            @click.stop
-            @mousedown.stop
-            @keydown="onDropdownKeyDown"
-          >
-            <!-- Search input -->
-            <div v-if="isSearchable" class="select-search">
-              <Icon name="search" size="sm" class="text-gray-400" />
-              <input
-                ref="searchInputRef"
-                v-model="searchQuery"
-                type="text"
-                :placeholder="searchPlaceholderText"
-                :aria-label="searchPlaceholderText"
-                class="select-search-input"
-                @click.stop
-              />
+      <Transition name="select-dropdown">
+        <div
+          v-if="isOpen"
+          ref="dropdownRef"
+          class="select-dropdown-portal"
+          :class="[instanceId, expandGroups && 'group-picker-compact']"
+          :style="dropdownStyle"
+          role="listbox"
+          tabindex="-1"
+          @click.stop
+          @mousedown.stop
+          @keydown="onDropdownKeyDown"
+        >
+          <!-- Search input -->
+          <div v-if="isSearchable" class="select-search">
+            <Icon name="search" size="sm" class="text-gray-400" />
+            <input
+              ref="searchInputRef"
+              v-model="searchQuery"
+              type="text"
+              :placeholder="searchPlaceholderText"
+              :aria-label="searchPlaceholderText"
+              class="select-search-input"
+              @click.stop
+            />
+          </div>
+
+          <!-- Options list -->
+          <div class="select-options" ref="optionsListRef">
+            <div
+              v-for="(option, index) in filteredOptions"
+              :key="`${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
+              role="option"
+              :aria-selected="isSelected(option)"
+              :aria-disabled="isOptionDisabled(option)"
+              @click.stop="!isOptionDisabled(option) && selectOption(option)"
+              @mouseenter="handleOptionMouseEnter(option, index)"
+              :class="[
+                'select-option',
+                isGroupHeaderOption(option) && 'select-option-group',
+                isSelected(option) && 'select-option-selected',
+                isOptionDisabled(option) && !isGroupHeaderOption(option) && 'select-option-disabled',
+                focusedIndex === index && !isGroupHeaderOption(option) && 'select-option-focused'
+              ]"
+            >
+              <template v-if="isGroupHeaderOption(option)">
+                <slot name="group" :label="getOptionLabel(option)">
+                  <span class="select-option-label">{{ getOptionLabel(option) }}</span>
+                </slot>
+              </template>
+              <slot v-else name="option" :option="option" :selected="isSelected(option)">
+                <Icon
+                  v-if="option._creatable"
+                  name="search"
+                  size="sm"
+                  class="flex-shrink-0 text-gray-400"
+                />
+                <span :class="[option.kind === 'status' ? 'select-option-status-label' : 'select-option-label', option._creatable && 'italic text-gray-500 dark:text-dark-300']">{{ getOptionLabel(option) }}</span>
+                <Icon
+                  v-if="isSelected(option)"
+                  name="check"
+                  size="sm"
+                  class="text-primary-500"
+                  :stroke-width="2"
+                />
+              </slot>
             </div>
 
-            <!-- Options list -->
-            <div ref="optionsListRef" :class="expandGroups ? 'group-option-columns py-1' : 'select-options'">
-              <div
-                v-for="(section, sectionIndex) in optionSections"
-                :key="sectionIndex"
-                :class="expandGroups ? (section.column ? 'group-option-column' : 'w-full') : 'contents'"
-              >
-                <div
-                  v-for="{ option, index } in section.items"
-                  :data-option-index="index"
-                  :key="`${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
-                  role="option"
-                  :aria-selected="isSelected(option)"
-                  :aria-disabled="isOptionDisabled(option)"
-                  @click.stop="!isOptionDisabled(option) && selectOption(option)"
-                  @mouseenter="handleOptionMouseEnter(option, index)"
-                  :class="[
-                    'select-option',
-                    isGroupHeaderOption(option) && 'select-option-group',
-                    isSelected(option) && 'select-option-selected',
-                    isOptionDisabled(option) && !isGroupHeaderOption(option) && 'select-option-disabled',
-                    focusedIndex === index && !isGroupHeaderOption(option) && 'select-option-focused'
-                  ]"
-                >
-                  <template v-if="isGroupHeaderOption(option)">
-                    <slot name="group" :label="getOptionLabel(option)">
-                      <span class="select-option-label">{{ getOptionLabel(option) }}</span>
-                    </slot>
-                  </template>
-                  <slot v-else name="option" :option="option" :selected="isSelected(option)">
-                    <Icon
-                      v-if="option._creatable"
-                      name="search"
-                      size="sm"
-                      class="flex-shrink-0 text-gray-400"
-                    />
-                    <span :class="[option.kind === 'status' ? 'select-option-status-label' : 'select-option-label', option._creatable && 'italic text-gray-500 dark:text-dark-300']">{{ getOptionLabel(option) }}</span>
-                    <Icon
-                      v-if="isSelected(option)"
-                      name="check"
-                      size="sm"
-                      class="text-primary-500"
-                      :stroke-width="2"
-                    />
-                  </slot>
-                </div>
-              </div>
-              <!-- Empty state -->
-              <div v-if="filteredOptions.length === 0" class="select-empty w-full">
-                {{ props.loading ? t('common.loading') : emptyTextDisplay }}
-              </div>
+            <!-- Empty state -->
+            <div v-if="filteredOptions.length === 0" class="select-empty">
+              {{ props.loading ? t('common.loading') : emptyTextDisplay }}
             </div>
           </div>
-        </Transition>
-      </component>
+        </div>
+      </Transition>
     </Teleport>
   </div>
 </template>
@@ -143,7 +130,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import GroupPickerOverlay from './GroupPickerOverlay.vue'
+import { groupPickerPosition } from '@/utils/groupPickerPosition'
 
 const { t } = useI18n()
 
@@ -154,7 +141,6 @@ export interface SelectOption {
   value: string | number | boolean | null
   label: string
   disabled?: boolean
-  groupStandalone?: boolean
   [key: string]: unknown
 }
 
@@ -177,6 +163,7 @@ interface Props {
   ariaDescribedby?: string
   /** Move narrow triggers' menus left when needed to preserve the preferred width. */
   keepDropdownWidth?: boolean
+  /** Only group dropdowns use the larger, bounded single-column menu. */
   expandGroups?: boolean
   /** 远程搜索模式：输入不在本地过滤 options，而是防抖后 emit('search', query)，由父组件请求数据更新 options */
   remote?: boolean
@@ -240,6 +227,10 @@ const dropdownStyle = computed(() => {
   if (!triggerRect.value) return {}
 
   const rect = triggerRect.value
+  if (props.expandGroups) {
+    const position = groupPickerPosition(rect)
+    return { ...position, minWidth: position.width, maxWidth: position.width, position: 'fixed', zIndex: '100000020' }
+  }
   const viewportRight = Math.max(dropdownViewportPadding, window.innerWidth - dropdownViewportPadding)
   const preferredMinWidth = Math.max(dropdownMinimumWidth, rect.width)
   const maxLeft = props.keepDropdownWidth
@@ -296,9 +287,6 @@ const isGroupHeaderOption = (option: any): boolean => {
   return false
 }
 
-const isStandaloneGroupOption = (option: SelectOption): boolean =>
-  option?.groupStandalone === true || option?.kind === 'status'
-
 const selectedOption = computed(() => {
   return props.options.find((opt) => !isGroupHeaderOption(opt) && getOptionValue(opt) === props.modelValue) || null
 })
@@ -333,10 +321,7 @@ const filteredOptions = computed(() => {
         header = opt
         headerIncluded = false
       } else if (matches(opt)) {
-        if (header && !headerIncluded && !(props.expandGroups && isStandaloneGroupOption(opt))) {
-          result.push(header)
-          headerIncluded = true
-        }
+        if (header && !headerIncluded) { result.push(header); headerIncluded = true }
         result.push(opt)
       }
     }
@@ -350,25 +335,6 @@ const filteredOptions = computed(() => {
   }
   return opts
 })
-
-const optionSections = computed(() => {
-  const items = filteredOptions.value.map((option, index) => ({ option, index }))
-  if (!props.expandGroups) return [{ column: false, items }]
-
-  const sections: { column: boolean; items: typeof items }[] = []
-  let section: (typeof sections)[number] | undefined
-  for (const item of items) {
-    const column = isGroupHeaderOption(item.option)
-    const standalone = isStandaloneGroupOption(item.option)
-    if (!section || column || (section.column && standalone)) {
-      section = { column, items: [] }
-      sections.push(section)
-    }
-    section.items.push(item)
-  }
-  return sections
-})
-const groupColumnCount = computed(() => optionSections.value.filter(section => section.column).length)
 
 const isSelected = (option: any): boolean => {
   return getOptionValue(option) === props.modelValue
@@ -416,8 +382,9 @@ const updateTriggerRect = () => {
 }
 
 const calculateDropdownPosition = () => {
-  if (props.expandGroups || !containerRef.value) return
+  if (!containerRef.value) return
   updateTriggerRect()
+  if (props.expandGroups) return
 
   nextTick(() => {
     if (!dropdownRef.value || !triggerRect.value) return
@@ -463,10 +430,8 @@ watch(isOpen, (open) => {
       nextTick(() => dropdownRef.value?.focus())
     }
     // Add scroll listener to update position
-    if (!props.expandGroups) {
-      window.addEventListener('scroll', updateTriggerRect, { capture: true, passive: true })
-      window.addEventListener('resize', calculateDropdownPosition)
-    }
+    window.addEventListener('scroll', updateTriggerRect, { capture: true, passive: true })
+    window.addEventListener('resize', calculateDropdownPosition)
   } else {
     searchQuery.value = ''
     focusedIndex.value = -1
@@ -534,7 +499,6 @@ const onDropdownKeyDown = (e: KeyboardEvent) => {
       break
     case 'Escape':
       e.preventDefault()
-      if (props.expandGroups) e.stopPropagation()
       isOpen.value = false
       triggerRef.value?.focus()
       break
@@ -548,12 +512,8 @@ const scrollToFocused = () => {
   nextTick(() => {
     const list = optionsListRef.value
     if (!list) return
-    const focusedEl = list.querySelector<HTMLElement>(`[data-option-index="${focusedIndex.value}"]`)
+    const focusedEl = list.children[focusedIndex.value] as HTMLElement
     if (!focusedEl) return
-    if (props.expandGroups) {
-      focusedEl.scrollIntoView?.({ block: 'nearest' })
-      return
-    }
 
     if (focusedEl.offsetTop < list.scrollTop) {
       list.scrollTop = focusedEl.offsetTop
@@ -656,6 +616,19 @@ onUnmounted(() => {
   @apply max-h-80 overflow-y-auto py-1 outline-none;
 }
 
+/* Preserve the original row and search styles; only group menus have a larger list. */
+.select-dropdown-portal.group-picker-compact {
+  display: flex;
+  flex-direction: column;
+}
+.select-dropdown-portal.group-picker-compact .select-search {
+  flex-shrink: 0;
+}
+.select-dropdown-portal.group-picker-compact .select-options {
+  min-height: 0;
+  max-height: none;
+}
+
 .select-dropdown-portal .select-option {
   @apply flex items-center justify-between gap-2;
   @apply px-4 py-2.5 text-sm;
@@ -691,15 +664,6 @@ onUnmounted(() => {
 
 .select-dropdown-portal .select-option-label {
   @apply flex-1 min-w-0 truncate text-left;
-}
-
-.select-dropdown-portal.select-dropdown-expanded {
-  @apply w-full min-w-0;
-}
-
-.select-dropdown-expanded .select-option-label {
-  @apply overflow-visible whitespace-normal;
-  overflow-wrap: anywhere;
 }
 
 .select-dropdown-portal .select-option-status-label {

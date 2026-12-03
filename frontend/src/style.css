@@ -785,18 +785,3 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
-
-.group-option-columns {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 0.5rem;
-}
-
-.group-option-column {
-  display: flex;
-  flex: 1 1 min(13rem, 100%);
-  flex-direction: column;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}

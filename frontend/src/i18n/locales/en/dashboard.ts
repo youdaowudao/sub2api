@@ -243,6 +243,7 @@ export default {
     createNextStepHint: 'After creating the key, follow the setup guide to configure it in your software.',
     groupLabel: 'Group',
     providerLabel: 'Provider',
+    groupPickerOther: 'Other',
     providers: {
       anthropic: 'Anthropic',
       openai: 'OpenAI',

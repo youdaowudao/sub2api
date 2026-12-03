@@ -1141,11 +1141,11 @@ const getUserGroups = (user: AdminUser) => {
 
 // Group filter options: "All Groups" + active exclusive groups (value = group name for fuzzy match)
 const groupFilterOptions = computed(() => {
-  const options: SelectOption[] = [
+  const options: { value: string; label: string }[] = [
     { value: '', label: t('admin.users.allAuthorizedGroups') }
   ]
   options.push(...buildAdminGroupSelectOptions(displayAllGroups.value.filter(g => g.status === 'active' && g.is_exclusive && g.subscription_type === 'standard'), g => ({ value: g.name, label: g.name }), t))
-  if (filters.group && !options.some(option => option.value === filters.group)) options.push({ value: filters.group, label: filters.group, groupStandalone: true })
+  if (filters.group && !options.some(option => option.value === filters.group)) options.push({ value: filters.group, label: filters.group })
   return options
 })
 
@@ -1160,7 +1160,7 @@ const apiKeyGroupFilterOptions = computed(() => {
     disabled: t('admin.users.apiKeyGroupDisabled'),
     categoryLabel: t,
   }) as SelectOption[]
-  if (filters.apiKeyGroup && !allGroupsForApiKeyFilter.value.some(group => group.id === filters.apiKeyGroup)) options.push({ value: filters.apiKeyGroup, label: t('admin.accounts.groupIdLabel', { id: filters.apiKeyGroup }), groupStandalone: true })
+  if (filters.apiKeyGroup && !allGroupsForApiKeyFilter.value.some(group => group.id === filters.apiKeyGroup)) options.push({ value: filters.apiKeyGroup, label: t('admin.accounts.groupIdLabel', { id: filters.apiKeyGroup }) })
   return options
 })
 

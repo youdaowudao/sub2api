@@ -25,23 +25,6 @@ async function search(query: string) {
   return input
 }
 describe('Select platform headings', () => {
-  it('renders platform columns, keeps a retained value on its own row and selects across columns by keyboard', async () => {
-    const restore = { value: 9, label: 'Previous group', groupStandalone: true }
-    await open({ expandGroups: true, modelValue: 1, options: [...options, restore] })
-    const picker = document.querySelector('.group-picker-viewport')!
-    const columns = [...picker.querySelectorAll('.group-option-column')]
-    expect(columns.map(column => column.textContent)).toEqual(['AnthropicFirst', 'OpenAISecond'])
-    const last = [...picker.querySelectorAll('[role="option"]')].at(-1)!
-    expect(last.textContent).toBe('Previous group')
-    expect(last.closest('.group-option-column')).toBeNull()
-
-    const input = picker.querySelector('input')!
-    for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
-    }
-    expect(wrapper.emitted('update:modelValue')).toEqual([[9]])
-  })
-
   it('retains only headings with matching children and selects the filtered keyboard index', async () => {
     await open()
     const input = await search('target')
@@ -64,6 +47,18 @@ describe('Select platform headings', () => {
     expect(document.querySelectorAll('[role="option"]')).toHaveLength(0)
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
   })
+  it('uses one original options list for group menus, preserving headings and keyboard selection', async () => {
+    await open({ expandGroups: true, modelValue: 1, options: [...options, { value: 9, label: 'Previous group' }] })
+    const menu = document.querySelector<HTMLElement>('[role="listbox"]')!
+    expect(menu.style.width).toBe('600px')
+    expect(menu.querySelectorAll('.select-options')).toHaveLength(1)
+    expect(menu.querySelectorAll('.select-option-group')).toHaveLength(2)
+    const input = await search('Previous group')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
+    expect(wrapper.emitted('update:modelValue')).toEqual([[9]])
+  })
+
   it('retains remote results and prepends creatable results in local search', async () => {
     await open({ remote: true })
     await search('unmatched')

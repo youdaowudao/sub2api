@@ -14,7 +14,7 @@
               <span v-else>{{ option?.label || t('payment.admin.selectGroup') }}</span>
             </template>
             <template #option="{ option, selected }">
-              <span class="min-w-0 flex-1 text-left [overflow-wrap:anywhere]" :class="option.platform ? platformTextClass(String(option.platform)) : ''">{{ option.label }}</span>
+              <span class="flex-1 truncate text-left" :class="option.platform ? platformTextClass(String(option.platform)) : ''">{{ option.label }}</span>
               <Icon v-if="selected" name="check" size="sm" class="text-primary-500" :stroke-width="2" />
             </template>
           </Select>

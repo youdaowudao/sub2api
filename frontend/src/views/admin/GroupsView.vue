@@ -4275,7 +4275,7 @@ import BaseDialog from "@/components/common/BaseDialog.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import GroupDeletionDialog from "@/components/admin/group/GroupDeletionDialog.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
-import Select, { type SelectOption } from "@/components/common/Select.vue";
+import Select from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
@@ -5020,10 +5020,10 @@ const fallbackSelectOptions = (mode: CandidateForm, field: FallbackField) => {
   const original = initialFallback(mode, field);
   const restoring = original !== null && formForCandidates(mode)[field] !== original;
   const noFallback = t(field === "fallback_group_id" ? "admin.groups.claudeCode.noFallback" : "admin.groups.invalidRequestFallback.noFallback");
-  const options: SelectOption[] = [{ value: null, label: noFallback }, ...available.map(option => restoring && option.value === original
+  const options = [{ value: null, label: noFallback }, ...available.map(option => restoring && option.value === original
     ? { ...option, label: t("admin.groups.formCandidatesRestore", { name: candidateLabel(original) }) } : option)];
   if (restoring && !available.some(option => option.value === original)) {
-    options.push({ value: original, label: t("admin.groups.formCandidatesRestore", { name: candidateLabel(original) }), groupStandalone: true });
+    options.push({ value: original, label: t("admin.groups.formCandidatesRestore", { name: candidateLabel(original) }) });
   }
   if (!available.length) options.push(candidateStatus());
   return options;

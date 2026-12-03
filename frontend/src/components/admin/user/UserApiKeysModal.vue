@@ -53,28 +53,38 @@
 
   <!-- Group Selector Dropdown -->
   <Teleport to="body">
-    <GroupPickerOverlay v-if="selectedKeyForGroup" :anchor="groupPickerAnchor" :columns="groupColumnCount">
-      <div ref="dropdownRef" class="rounded-xl bg-white p-1.5 shadow-lg ring-1 ring-black/5 dark:bg-dark-800 dark:ring-white/10">
-        <!-- Unbind option -->
-        <button
-          @click="changeGroup(selectedKeyForGroup!, null)"
-          :class="[
-            'flex w-full items-center rounded-lg px-3 py-2 text-sm transition-colors',
-            !selectedKeyForGroup?.group_id
-              ? 'bg-primary-50 dark:bg-primary-900/20'
-              : 'hover:bg-gray-100 dark:hover:bg-dark-700'
-          ]"
-        >
-          <span class="text-gray-500 italic">{{ t('admin.users.none') }}</span>
-          <svg
-            v-if="!selectedKeyForGroup?.group_id"
-            class="ml-auto h-4 w-4 shrink-0 text-primary-600 dark:text-primary-400"
-            fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"
-          ><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-        </button>
-        <!-- Group options -->
-        <CategorizedGroupList columns :groups="displayGroups" #default="{ group }">
+    <div
+      v-if="groupSelectorKeyId !== null && dropdownPosition"
+      ref="dropdownRef"
+      class="animate-in fade-in slide-in-from-top-2 fixed z-[100000020] flex flex-col overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 duration-200 dark:bg-dark-800 dark:ring-white/10"
+      :style="dropdownPosition"
+    >
+      <div class="min-h-0 overflow-y-auto p-1.5">
+        <template v-for="section in groupSections" :key="section.category">
+          <div role="presentation" class="col-span-full w-full basis-full border-b border-gray-100 px-2 py-1 text-xs font-semibold text-gray-500 dark:border-dark-700 dark:text-gray-400">
+            {{ section.category === 'other' ? t('keys.groupPickerOther') : t('keys.providers.' + section.category) }}
+          </div>
+          <!-- Unbind option -->
           <button
+            v-if="section.category === 'other'"
+            @click="changeGroup(selectedKeyForGroup!, null)"
+            :class="[
+              'flex w-full items-center rounded-lg px-3 py-2 text-sm transition-colors',
+              !selectedKeyForGroup?.group_id
+                ? 'bg-primary-50 dark:bg-primary-900/20'
+                : 'hover:bg-gray-100 dark:hover:bg-dark-700'
+            ]"
+          >
+            <span class="text-gray-500 italic">{{ t('admin.users.none') }}</span>
+            <svg
+              v-if="!selectedKeyForGroup?.group_id"
+              class="ml-auto h-4 w-4 shrink-0 text-primary-600 dark:text-primary-400"
+              fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"
+            ><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+          </button>
+          <!-- Group options -->
+          <button
+            v-for="group in section.groups"
             :key="group.id"
             @click="changeGroup(selectedKeyForGroup!, group.id)"
             :class="[
@@ -94,21 +104,19 @@
               :peak-end="group.peak_end"
               :peak-rate-multiplier="group.peak_rate_multiplier"
               :description="group.description"
-              wrap-name
               :selected="selectedKeyForGroup?.group_id === group.id"
             />
           </button>
-        </CategorizedGroupList>
+        </template>
       </div>
-    </GroupPickerOverlay>
+    </div>
   </Teleport>
 </template>
 
 <script setup lang="ts">
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
-import GroupPickerOverlay from '@/components/common/GroupPickerOverlay.vue'
-import { groupCategory } from '@/utils/groupDisplay'
-import CategorizedGroupList from '@/components/common/CategorizedGroupList.vue'
+import { groupGroupsByCategory } from '@/utils/groupDisplay'
+import { groupPickerPosition } from '@/utils/groupPickerPosition'
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 
 import { ref, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
@@ -132,10 +140,18 @@ const groupsLoading = ref(false)
 const groupsReady = ref(false)
 const groupsFailed = ref(false)
 const displayGroups = computed(() => sortGroupsForDisplay(allGroups.value))
+const groupSections = computed(() => {
+  const sections = groupGroupsByCategory(displayGroups.value)
+  if (!sections.some(section => section.category === 'other')) {
+    sections.push({ category: 'other', groups: [] })
+  }
+  return sections
+})
 const loading = ref(false)
 let requestVersion = 0
 const updatingKeyIds = ref(new Set<number>())
 const groupSelectorKeyId = ref<number | null>(null)
+const dropdownPosition = ref<ReturnType<typeof groupPickerPosition> | null>(null)
 const dropdownRef = ref<HTMLElement | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const groupButtonRefs = ref<Map<number, HTMLElement>>(new Map())
@@ -191,16 +207,28 @@ const loadGroups = async () => {
   } finally { groupsLoading.value = false }
 }
 
-const groupPickerAnchor = computed(() => groupButtonRefs.value.get(groupSelectorKeyId.value ?? 0) ?? null)
-const groupColumnCount = computed(() => new Set(displayGroups.value.map(groupCategory)).size)
+const resizeGroupPicker = () => {
+  if (groupSelectorKeyId.value === null) return
+  const anchor = groupButtonRefs.value.get(groupSelectorKeyId.value)
+  if (anchor) dropdownPosition.value = groupPickerPosition(anchor.getBoundingClientRect())
+}
 
 const openGroupSelector = (key: ApiKey) => {
   if (!groupsReady.value) return
-  groupSelectorKeyId.value = groupSelectorKeyId.value === key.id ? null : key.id
+  if (groupSelectorKeyId.value === key.id) {
+    closeGroupSelector()
+  } else {
+    const buttonEl = groupButtonRefs.value.get(key.id)
+    if (buttonEl) {
+      dropdownPosition.value = groupPickerPosition(buttonEl.getBoundingClientRect())
+    }
+    groupSelectorKeyId.value = key.id
+  }
 }
 
 const closeGroupSelector = () => {
   groupSelectorKeyId.value = null
+  dropdownPosition.value = null
 }
 
 const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
@@ -252,11 +280,13 @@ const handleClose = () => {
 }
 
 onMounted(() => {
+  window.addEventListener('resize', resizeGroupPicker)
   document.addEventListener('click', handleClickOutside)
   document.addEventListener('keydown', handleKeyDown, true)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', resizeGroupPicker)
   document.removeEventListener('click', handleClickOutside)
   document.removeEventListener('keydown', handleKeyDown, true)
 })

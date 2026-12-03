@@ -599,7 +599,6 @@
             </template>
             <template #option="{ option, selected }">
               <GroupOptionItem
-                wrap-name
                 :name="(option as unknown as GroupOption).label"
                 :platform="(option as unknown as GroupOption).platform"
                 :subscription-type="(option as unknown as GroupOption).subscriptionType"
@@ -1116,7 +1115,7 @@ const extendForm = reactive({
 const groupOptions = computed(() => [
   { value: '', label: t('admin.subscriptions.allGroups') },
   ...buildAdminGroupSelectOptions(groups.value, (g) => ({ value: g.id.toString(), label: g.name }), t),
-  ...(filters.group_id && !groups.value.some(g => String(g.id) === filters.group_id) ? [{ value: filters.group_id, label: t('admin.accounts.groupIdLabel', { id: filters.group_id }), groupStandalone: true }] : [])
+  ...(filters.group_id && !groups.value.some(g => String(g.id) === filters.group_id) ? [{ value: filters.group_id, label: t('admin.accounts.groupIdLabel', { id: filters.group_id }) }] : [])
 ])
 
 const platformFilterOptions = computed(() => [

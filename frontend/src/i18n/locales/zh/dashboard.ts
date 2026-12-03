@@ -243,6 +243,7 @@ export default {
     createNextStepHint: '创建后，还需要按接入教程，将密钥配置到你使用的软件中。',
     groupLabel: '分组',
     providerLabel: '厂商',
+    groupPickerOther: '其他',
     providers: {
       anthropic: 'Anthropic',
       openai: 'OpenAI',

@@ -60,6 +60,7 @@ const messages: Record<string, string> = {
   'keys.providers.domestic': '国产模型',
   'keys.providers.image': '画图',
   'keys.providers.other': 'Grok',
+  'keys.groupPickerOther': 'Other',
   'keys.id': 'ID',
   'keys.currentConcurrency': 'Current Concurrency',
   'keys.lastUsedAt': 'Last Used',
@@ -301,13 +302,11 @@ const getButtonByText = (wrapper: VueWrapper, text: string) => {
 }
 
 const groupPicker = (wrapper: VueWrapper) => wrapper.get('[data-tour="key-group-dropdown"]')
-const groupPickerHeadings = (wrapper: VueWrapper) =>
-  groupPicker(wrapper).findAll('[data-group-category] > div:first-child').map(heading => heading.text())
-const groupPickerOption = (wrapper: VueWrapper, name: string) => {
-  const option = groupPicker(wrapper).findAll('[data-tour="key-group-option"]')
-    .find(item => item.getComponent({ name: 'GroupOptionItem' }).props('name') === name)
-  expect(option).toBeDefined()
-  return option!
+const groupPickerTabs = (wrapper: VueWrapper) => groupPicker(wrapper).findAll('button[aria-pressed]')
+const pickerTab = (wrapper: VueWrapper, label: string) => {
+  const tab = groupPickerTabs(wrapper).find(button => button.text().replace(/ \d+$/, '') === label)
+  expect(tab).toBeDefined()
+  return tab!
 }
 
 describe('user KeysView column settings', () => {
@@ -629,7 +628,8 @@ describe('user KeysView column settings', () => {
     listKeys.mockResolvedValueOnce(page({ ...before, group_id: 22, group: anthropic }))
     await wrapper.get('[data-tour="key-group"]').trigger('click')
     await nextTick()
-    expect(groupPickerHeadings(wrapper)).toEqual(['OpenAI', 'Anthropic'])
+    expect(pickerTab(wrapper, 'OpenAI').attributes('aria-pressed')).toBe('true')
+    await pickerTab(wrapper, 'Anthropic').trigger('click')
     expect(updateKey).not.toHaveBeenCalled()
     const option = wrapper
       .findAll('[data-tour="key-group-option"]')
@@ -889,8 +889,9 @@ describe('user KeysView column settings', () => {
       expect(optionIds(wrapper, ['Grok'])).toEqual([9, 8, 11, 12, 10])
       const tableOptions = wrapper.findAllComponents({ name: 'Select' })[0].props('options') as { kind?: string; disabled?: boolean; label: string }[]
       expect(tableOptions.filter(o => o.kind !== 'group')).toHaveLength(14)
-      expect(tableOptions.filter(o => o.kind === 'group').map(o => o.label)).toEqual(['OpenAI', 'Anthropic', 'Gemini', '国产模型', 'Grok'])
+      expect(tableOptions.filter(o => o.kind === 'group').map(o => o.label)).toEqual(['OpenAI', 'Anthropic', 'Gemini', '国产模型', 'Other'])
       expect(tableOptions.filter(o => o.kind === 'group').every(o => o.disabled)).toBe(true)
+      expect(tableOptions[tableOptions.findIndex(o => o.kind === 'group' && o.label === 'Other') + 1].label).toBe('keys.noGroup')
     })
 
     it.each([
@@ -914,14 +915,15 @@ describe('user KeysView column settings', () => {
       const filter = wrapper.findAllComponents({ name: 'Select' })[0].props('options')
       expect(filter).toEqual([
         { value: '', label: 'All Groups' },
-        { value: 0, label: 'keys.noGroup' },
         { ...options[0], value: `__group_category:${platform}` },
         options[1],
+        { value: '__group_category:other', label: 'Other', kind: 'group', disabled: true },
+        { value: 0, label: 'keys.noGroup' },
       ])
 
       await wrapper.get('[data-tour="key-group"]').trigger('click')
       const picker = groupPicker(wrapper)
-      expect(groupPickerHeadings(wrapper)).toEqual([category])
+      expect(groupPickerTabs(wrapper).map(tab => tab.text())).toEqual([`${category} 1`, '画图 0'])
       expect(picker.getComponent({ name: 'GroupOptionItem' }).props('platform')).toBe(platform)
       await picker.get('[data-tour="key-group-option"]').trigger('click')
 
@@ -951,9 +953,9 @@ describe('user KeysView column settings', () => {
         expect(optionIds(wrapper, ['OpenAI'])).toEqual([2])
         await wrapper.get('[data-test="close-dialog"]').trigger('click')
         await wrapper.get('[data-tour="key-group"]').trigger('click')
-        expect(groupPickerHeadings(wrapper)).toEqual(expected)
+        expect(groupPickerTabs(wrapper).map(tab => tab.text())).toEqual([...expected.filter(category => category !== 'Grok').map(category => `${category} 1`), '画图 0', ...expected.filter(category => category === 'Grok').map(() => 'Other 1')])
         const filter = wrapper.findAllComponents({ name: 'Select' })[0].props('options') as { kind?: string; label: string }[]
-        expect(filter.filter(option => option.kind === 'group').map(option => option.label)).toEqual(expected)
+        expect(filter.filter(option => option.kind === 'group').map(option => option.label)).toEqual([...expected.filter(category => category !== 'Grok'), 'Other'])
         await getButtonByText(wrapper, 'common.edit').trigger('click')
         expect(optionIds(wrapper, expected)).toEqual([image.id, grok.id])
         wrapper.unmount()
@@ -978,10 +980,10 @@ describe('user KeysView column settings', () => {
       const groupButton = wrapper.get('[data-tour="key-group"]')
       expect(groupButton.getComponent({ name: 'GroupBadge' }).props('platform')).toBe('openai')
       await groupButton.trigger('click')
-      expect(groupPickerHeadings(wrapper)).toEqual(['国产模型'])
+      expect(groupPickerTabs(wrapper).map(tab => tab.text())).toEqual(['国产模型 1', '画图 0'])
       expect(groupPicker(wrapper).getComponent({ name: 'GroupOptionItem' }).props('platform')).toBe('openai')
       const filter = wrapper.findAllComponents({ name: 'Select' })[0].props('options') as { kind?: string; label: string }[]
-      expect(filter.filter(option => option.kind === 'group').map(option => option.label)).toEqual(['国产模型'])
+      expect(filter.filter(option => option.kind === 'group').map(option => option.label)).toEqual(['国产模型', 'Other'])
       await getButtonByText(wrapper, 'common.edit').trigger('click')
       expect(optionIds(wrapper, ['国产模型'])).toEqual([image.id])
       expect(groupSelect(wrapper).props('options')[1].platform).toBe('openai')
@@ -1002,8 +1004,10 @@ describe('user KeysView column settings', () => {
       expect(groupSelect(wrapper).props('options')[1].platform).toBe('openai')
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await wrapper.get('[data-tour="key-group"]').trigger('click')
-      expect(groupPickerHeadings(wrapper)).toContain('画图')
-      expect(groupPickerOption(wrapper, 'Picture group').getComponent({ name: 'GroupOptionItem' }).props('selected')).toBe(true)
+      expect(pickerTab(wrapper, '画图').attributes('aria-pressed')).toBe('true')
+      await pickerTab(wrapper, 'OpenAI').trigger('click')
+      await pickerTab(wrapper, '画图').trigger('click')
+      expect(groupPicker(wrapper).findAllComponents({ name: 'GroupOptionItem' }).map(item => item.props('name'))).toEqual(['Picture group'])
       await groupPicker(wrapper).get('input').setValue('Picture')
       expect(groupPicker(wrapper).findAllComponents({ name: 'GroupOptionItem' })).toHaveLength(1)
       await groupPicker(wrapper).get('input').setValue('')
@@ -1014,7 +1018,7 @@ describe('user KeysView column settings', () => {
       const editOptions = groupSelect(wrapper).props('options')
       expect(editOptions[editOptions.findIndex((option: { label: string }) => option.label === '画图') + 1].value).toBe(100)
       const filter = wrapper.findAllComponents({ name: 'Select' })[0].props('options') as { kind?: string; label: string }[]
-      expect(filter.filter(option => option.kind === 'group').map(option => option.label)).toEqual(categories)
+      expect(filter.filter(option => option.kind === 'group').map(option => option.label)).toEqual(categories.map(category => category === 'Grok' ? 'Other' : category))
       wrapper.unmount()
     })
 
@@ -1073,19 +1077,32 @@ describe('user KeysView column settings', () => {
       expect(copyToClipboard).not.toHaveBeenCalled()
     })
 
-    it('shows all platform columns and keeps guide markers on selectable groups', async () => {
+    it('uses a row of colored category buttons and keeps guide markers on group options', async () => {
       const wrapper = await mountView()
       await wrapper.get('[data-tour="key-group"]').trigger('click')
       const popup = groupPicker(wrapper)
-      expect(groupPickerHeadings(wrapper)).toEqual(['OpenAI', 'Anthropic', 'Gemini', '国产模型', 'Grok'])
-      expect(popup.findAll('[data-tour="key-group-option"]')).toHaveLength(12)
+      const tabs = groupPickerTabs(wrapper)
+      expect(tabs.map(tab => tab.text())).toEqual(['OpenAI 1', 'Anthropic 1', 'Gemini 1', '国产模型 4', '画图 0', 'Other 5'])
+      expect(tabs.every(tab => !tab.attributes('data-tour'))).toBe(true)
+      expect(tabs.map(tab => tab.findAllComponents({ name: 'PlatformIcon' }).map(icon => icon.props('platform')))).toEqual([
+        ['openai'], ['anthropic'], ['gemini'], ['deepseek', 'kimi'], [], ['grok'],
+      ])
+      expect(tabs[0].classes()).toContain('text-green-600')
+      expect(tabs[1].classes()).toContain('text-orange-600')
+      expect(tabs[2].classes()).toContain('text-blue-600')
+      expect(tabs[4].classes()).toContain('text-purple-600')
+      expect(tabs[4].get('[data-icon="sparkles"]').attributes('aria-hidden')).toBe('true')
+
       const first = popup.get('[data-tour="key-group-option"]')
       expect(first.element.tagName).toBe('BUTTON')
       expect(first.findComponent({ name: 'GroupOptionItem' }).props('name')).toBe('Shared group 2')
-      await popup.get('input').setValue('No matching name')
+      await pickerTab(wrapper, 'Gemini').trigger('click')
+      expect(pickerTab(wrapper, 'Gemini').attributes('aria-pressed')).toBe('true')
+      expect(updateKey).not.toHaveBeenCalled()
+      await groupPicker(wrapper).get('input').setValue('Anthropic')
+      expect(groupPickerTabs(wrapper).every(tab => tab.element.hasAttribute('disabled'))).toBe(true)
       expect(groupPicker(wrapper).findAll('[data-tour="key-group-option"]')).toHaveLength(0)
       expect(groupPicker(wrapper).text()).toContain('keys.noGroupFound')
-      expect(updateKey).not.toHaveBeenCalled()
       wrapper.unmount()
     })
 
@@ -1095,17 +1112,22 @@ describe('user KeysView column settings', () => {
       updateKey.mockResolvedValue({ ...key, group_id: 2 })
       const wrapper = await mountView()
       await wrapper.get('[data-tour="key-group"]').trigger('click')
-      const selected = groupPicker(wrapper).findAll('[data-tour="key-group-option"]')
-        .find(option => option.getComponent({ name: 'GroupOptionItem' }).props('selected'))
-      expect(selected).toBeDefined()
-      await selected!.trigger('click')
+      const popup = () => wrapper.get('[data-tour="key-group-dropdown"]')
+      const options = () => popup().findAll('[data-tour="key-group-option"]')
+      expect(pickerTab(wrapper, 'Anthropic').attributes('aria-pressed')).toBe('true')
+      expect(options()[0].findComponent({ name: 'GroupOptionItem' }).props('selected')).toBe(true)
+      await pickerTab(wrapper, 'OpenAI').trigger('click')
+      expect(updateKey).not.toHaveBeenCalled()
+      await pickerTab(wrapper, 'Anthropic').trigger('click')
+      await options()[0].trigger('click')
       expect(wrapper.find('[data-tour="key-group-dropdown"]').exists()).toBe(false)
       expect(updateKey).not.toHaveBeenCalled()
       await wrapper.get('[data-tour="key-group"]').trigger('click')
-      await groupPickerOption(wrapper, 'Shared group 2').trigger('click')
+      await pickerTab(wrapper, 'OpenAI').trigger('click')
+      await options()[0].trigger('click')
       await flushPromises()
-      expect(updateKey).toHaveBeenCalledWith(key.id, { group_id: 2 })
       expect(updateKey).toHaveBeenCalledTimes(1)
+      expect(updateKey).toHaveBeenCalledWith(key.id, { group_id: 2 })
       expect(key.group_id).toBe(1)
       wrapper.unmount()
     })
@@ -1162,7 +1184,7 @@ describe('user KeysView column settings', () => {
       expect(optionIds(wrapper)).toHaveLength(12)
     })
   })
-  describe('group picker columns', () => {
+  describe('single-column group picker', () => {
     const pickerGroups = [
       { id: 1, platform: 'openai', name: 'GPT Reference', description: null, rate_multiplier: 1, subscription_type: 'standard' },
       { id: 2, platform: 'anthropic', name: 'Claude Group', description: 'Reference access', rate_multiplier: 1, subscription_type: 'standard' },
@@ -1177,6 +1199,7 @@ describe('user KeysView column settings', () => {
     }
     const items = (view: VueWrapper) => groupPicker(view).findAllComponents({ name: 'GroupOptionItem' })
     const names = (view: VueWrapper) => items(view).map(item => item.props('name'))
+    const tabs = (view: VueWrapper) => groupPickerTabs(view).map(tab => tab.text())
 
     afterEach(() => {
       wrapper?.unmount()
@@ -1184,36 +1207,51 @@ describe('user KeysView column settings', () => {
       vi.useRealTimers()
     })
 
-    it('finds groups across columns by name or description and restores all matches on clear', async () => {
+    it('searches across categories, disables the tabs, and restores the active category on clear', async () => {
       getAvailableGroups.mockResolvedValue(pickerGroups)
       const view = await openPicker()
-      expect(groupPickerHeadings(view)).toEqual(['OpenAI', 'Anthropic', 'Grok'])
+      expect(tabs(view)).toEqual(['OpenAI 1', 'Anthropic 1', '画图 0', 'Other 1'])
+      await pickerTab(view, 'Other').trigger('click')
       await groupPicker(view).get('input').setValue('  rEfErEnCe ')
       expect(names(view)).toEqual(['GPT Reference', 'Claude Group'])
-      expect(groupPickerHeadings(view)).toEqual(['OpenAI', 'Anthropic'])
+      expect(groupPickerTabs(view).every(tab => tab.element.hasAttribute('disabled'))).toBe(true)
+      await pickerTab(view, 'OpenAI').trigger('click')
       await groupPicker(view).get('input').setValue(' ')
-      expect(names(view)).toEqual(['GPT Reference', 'Claude Group', 'Grok Group'])
+      expect(pickerTab(view, 'Other').attributes('aria-pressed')).toBe('true')
+      expect(names(view)).toEqual(['Grok Group'])
       expect(updateKey).not.toHaveBeenCalled()
     })
 
-    it('shows only populated columns and never assigns a group based on the import setting', async () => {
+    it('keeps the empty image tab blank and never assigns a group based on the import setting', async () => {
       getPublicSettings.mockResolvedValue({ quick_import_image_group_id: 1 })
       getAvailableGroups.mockResolvedValue(pickerGroups)
       const view = await openPicker()
-      expect(groupPickerHeadings(view)).toEqual(['OpenAI', 'Anthropic', 'Grok'])
-      expect(names(view)).toEqual(['GPT Reference', 'Claude Group', 'Grok Group'])
+      expect(tabs(view)).toEqual(['OpenAI 1', 'Anthropic 1', '画图 0', 'Other 1'])
+      expect(names(view)).toEqual(['GPT Reference'])
+      vi.useFakeTimers()
+      await pickerTab(view, '画图').trigger('pointerenter')
+      await vi.advanceTimersByTimeAsync(150)
+      expect(pickerTab(view, '画图').attributes('aria-pressed')).toBe('true')
+      expect(names(view)).toEqual([])
+      expect(groupPicker(view).text()).not.toContain('keys.noGroupFound')
+      await groupPicker(view).get('input').setValue('Reference')
+      expect(names(view)).toEqual(['GPT Reference', 'Claude Group'])
+      await groupPicker(view).get('input').setValue('')
+      expect(names(view)).toEqual([])
+      await pickerTab(view, 'OpenAI').trigger('click')
+      expect(names(view)).toEqual(['GPT Reference'])
       expect(updateKey).not.toHaveBeenCalled()
     })
 
-    it('shows the Grok column when its groups arrive after opening', async () => {
+    it('defaults to Other instead of the empty image tab when only Grok groups arrive after opening', async () => {
       let release!: (value: typeof pickerGroups) => void
       getAvailableGroups.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
       const view = await openPicker()
-      expect(groupPickerHeadings(view)).toEqual([])
+      expect(tabs(view)).toEqual([])
       expect(names(view)).toEqual([])
       release([pickerGroups[2]])
       await flushPromises()
-      expect(groupPickerHeadings(view)).toEqual(['Grok'])
+      expect(tabs(view)).toEqual(['画图 0', 'Other 1'])
       expect(names(view)).toEqual(['Grok Group'])
     })
 
@@ -1227,7 +1265,7 @@ describe('user KeysView column settings', () => {
       getAvailableGroups.mockResolvedValueOnce(groups)
       const view = await openPicker()
       const expected = sortGroupsForDisplay(groups)
-      expect(groupPickerHeadings(view)).toEqual(['Gemini'])
+      expect(tabs(view)).toEqual(['Gemini 4', '画图 0'])
       expect(names(view)).toEqual(expected.map(group => group.name))
       expect(items(view).map(item => item.props('platform'))).toEqual(expected.map(group => group.display_icon))
       expect(items(view).every(item => item.props('wrapName') === true)).toBe(true)
@@ -1238,18 +1276,49 @@ describe('user KeysView column settings', () => {
       expect(items(view).every(item => item.props('platform') === 'gemini')).toBe(true)
     })
 
-    it('updates columns after a candidate refresh and resets search on reopening', async () => {
+    it('switches immediately on pointer hover, freezes during search, and keeps touch clicks', async () => {
       getAvailableGroups.mockResolvedValue(pickerGroups)
       const view = await openPicker()
-      await groupPicker(view).get('input').setValue('Reference')
-      getAvailableGroups.mockResolvedValueOnce([pickerGroups[1], pickerGroups[2]])
-      await (view.vm as unknown as { loadGroups: () => Promise<void> }).loadGroups()
+      const anthropic = pickerTab(view, 'Anthropic')
+      await anthropic.trigger('pointerenter', { pointerType: 'mouse' })
       expect(names(view)).toEqual(['Claude Group'])
-      await view.get('[data-tour="key-group"]').trigger('click')
-      await view.get('[data-tour="key-group"]').trigger('click')
-      expect(groupPickerHeadings(view)).toEqual(['Anthropic', 'Grok'])
-      expect(names(view)).toEqual(['Claude Group', 'Grok Group'])
+      await anthropic.trigger('pointerleave')
+      expect(names(view)).toEqual(['Claude Group'])
+      await groupPicker(view).get('input').setValue('Reference')
+      await pickerTab(view, 'Other').trigger('pointerenter', { pointerType: 'mouse' })
+      await groupPicker(view).get('input').setValue('')
+      expect(names(view)).toEqual(['Claude Group'])
+      await pickerTab(view, 'OpenAI').trigger('pointerenter', { pointerType: 'touch' })
+      expect(names(view)).toEqual(['Claude Group'])
+      await pickerTab(view, 'Other').trigger('click')
+      expect(names(view)).toEqual(['Grok Group'])
       expect(updateKey).not.toHaveBeenCalled()
+    })
+
+    it('restores a valid category after a list change or closing', async () => {
+      const setGroups = async (groups: typeof pickerGroups) => {
+        getAvailableGroups.mockResolvedValueOnce(groups)
+        await (view.vm as unknown as { loadGroups: () => Promise<void> }).loadGroups()
+      }
+      getAvailableGroups.mockResolvedValue(pickerGroups)
+      const view = await openPicker()
+      vi.useFakeTimers()
+      await pickerTab(view, 'Other').trigger('pointerenter')
+      await setGroups(pickerGroups.slice(0, 2))
+      await vi.advanceTimersByTimeAsync(150)
+      expect(names(view)).toEqual(['GPT Reference'])
+      await setGroups(pickerGroups)
+      await pickerTab(view, 'Other').trigger('click')
+      await groupPicker(view).get('input').setValue('Reference')
+      await setGroups(pickerGroups.slice(0, 2))
+      expect(names(view)).toEqual(['GPT Reference', 'Claude Group'])
+      await groupPicker(view).get('input').setValue('')
+      expect(names(view)).toEqual(['GPT Reference'])
+      await pickerTab(view, 'Anthropic').trigger('pointerenter')
+      await view.get('[data-tour="key-group"]').trigger('click')
+      await view.get('[data-tour="key-group"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(150)
+      expect(names(view)).toEqual(['GPT Reference'])
     })
   })
 
