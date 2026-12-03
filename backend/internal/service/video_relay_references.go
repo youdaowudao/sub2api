@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,12 +13,13 @@ import (
 )
 
 const (
-	VideoRelayReferenceArrays = "arrays"
-	VideoRelayReferenceFrames = "frame_and_references"
-	videoRelayMaxImages       = 30
-	videoRelayMaxVideos       = 10
-	videoRelayMaxAudios       = 10
-	videoRelayMaxMaterials    = 50
+	VideoRelayReferenceArrays         = "arrays"
+	VideoRelayReferenceFrames         = "frame_and_references"
+	VideoRelayReferenceSingleVideoURL = "single_video_url"
+	videoRelayMaxImages               = 30
+	videoRelayMaxVideos               = 10
+	videoRelayMaxAudios               = 10
+	videoRelayMaxMaterials            = 50
 	// A single image must be strictly smaller than 30 decimal MB.
 	videoRelayMaxImageBytes      = 29_999_999
 	videoRelayMaxTotalImageBytes = 48 * 1024 * 1024
@@ -76,6 +78,21 @@ type videoRelayReferenceUpstreamLimits struct {
 	AudioTotalMaxSeconds *float64 `json:"audio_total_max_seconds"`
 }
 
+// The new wire protocol is only a model-level override. Account-wide
+// defaults remain the two historical formats.
+func validVideoRelayReferenceFormat(value any, root bool) bool {
+	format, ok := value.(string)
+	if !ok {
+		return false
+	}
+	if root {
+		return format == VideoRelayReferenceArrays || format == VideoRelayReferenceFrames
+	}
+	return format == VideoRelayReferenceSingleVideoURL
+}
+
+var errVideoRelaySingleSourceLimits = errors.New("a single-source video model must allow exactly one video and no other materials. 单段源视频必须恰好允许一段视频且不能混用其他素材。")
+
 func (s OpenAIVideoRelaySettings) referenceFormat() string {
 	if s.ReferenceFormat == "" {
 		return VideoRelayReferenceArrays
@@ -125,6 +142,12 @@ func normalizeVideoRelayReferenceLimits(value any, settings OpenAIVideoRelaySett
 	var l VideoRelayReferenceLimits
 	if err := videoRelayDecodeReferenceObject(value, &l, false); err != nil {
 		return nil, err
+	}
+	if settings.referenceFormat() == VideoRelayReferenceSingleVideoURL &&
+		(l.MaxVideos != 1 || l.MaxTotal != 1 || !l.RequireImageOrVideo ||
+			l.MaxImages != 0 || l.MaxAudios != 0 || l.AllowFirstFrame || l.AllowLastFrame ||
+			l.AllowImageBase64 || l.AllowAudioOnly || l.ImageBase64MaxBytes != 0 || l.Base64TotalMaxBytes != 0) {
+		return nil, errVideoRelaySingleSourceLimits
 	}
 	if l.MaxImages < 0 || l.MaxImages > videoRelayMaxImages ||
 		l.MaxVideos < 0 || l.MaxVideos > videoRelayMaxVideos ||
@@ -417,6 +440,14 @@ func ValidateVideoRelayReferences(s VideoRelayReferenceSummary, settings OpenAIV
 	}
 	if s.InlineCount > 0 && !l.AllowImageBase64 {
 		return videoRelayImageFormatError()
+	}
+	if settings.referenceFormat() == VideoRelayReferenceSingleVideoURL {
+		if s.Videos == 0 {
+			return videoRelayReferenceError("This model requires one reference video URL. 此模型必须提供一段参考视频链接。")
+		}
+		if s.Videos != 1 || s.ImageCount() > 0 || s.Audios > 0 {
+			return videoRelayReferenceUnavailable()
+		}
 	}
 	if l.RequireImageOrVideo && s.ImageCount()+s.Videos == 0 {
 		return videoRelayReferenceError("Provide at least one image or video. 请至少提供一张图或一段视频。")

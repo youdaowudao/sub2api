@@ -51,7 +51,7 @@ var videoRelayMetadataKeys = []string{"cost_rules", "expected_minutes", "longest
 // Keep both lists above unchanged: B8 public pricing preview accepts only
 // the historical output, price and observational timing draft fields.
 // Material capability is present in the account/candidate projection only.
-var videoRelayLocalSpecKeys = append(slices.Clone(videoRelaySpecKeys), "reference_limits")
+var videoRelayLocalSpecKeys = append(slices.Clone(videoRelaySpecKeys), "reference_format", "reference_limits")
 
 // HasOpenAIVideoRelaySettings is a presence test (including JSON null).
 // Keep this protection independent of the currently enabled endpoints.
@@ -297,16 +297,29 @@ func (a *Account) VideoRelaySettingsForModel(model string) (OpenAIVideoRelaySett
 	if !ok {
 		return OpenAIVideoRelaySettings{}, false
 	}
-	settings, err := parseVideoRelaySpec(effectiveVideoRelaySpec(raw, override))
+	effective, err := effectiveVideoRelaySpec(raw, override)
+	if err != nil {
+		return OpenAIVideoRelaySettings{}, false
+	}
+	settings, err := parseVideoRelaySpec(effective)
 	return settings, err == nil
 }
 
-func effectiveVideoRelaySpec(defaults, override map[string]any) map[string]any {
-	effective := pickVideoRelaySettings(defaults, override, videoRelayLocalSpecKeys)
-	if value, exists := defaults["reference_format"]; exists {
-		effective["reference_format"] = value
+// Check each explicit format in its own scope before applying inheritance.
+// In particular a valid model override must not mask an invalid root format.
+func effectiveVideoRelaySpec(defaults, override map[string]any) (map[string]any, error) {
+	if value, exists := defaults["reference_format"]; exists && !validVideoRelayReferenceFormat(value, true) {
+		return nil, fmt.Errorf("reference_format must be arrays or frame_and_references at account level")
 	}
-	return effective
+	if value, exists := override["reference_format"]; exists {
+		if !validVideoRelayReferenceFormat(value, false) {
+			return nil, fmt.Errorf("model reference_format must be single_video_url or omitted")
+		}
+		if override["reference_limits"] == nil {
+			return nil, errVideoRelaySingleSourceLimits
+		}
+	}
+	return pickVideoRelaySettings(defaults, override, videoRelayLocalSpecKeys), nil
 }
 
 func parseVideoRelaySpec(raw map[string]any) (OpenAIVideoRelaySettings, error) {
@@ -333,13 +346,15 @@ func parseVideoRelaySpec(raw map[string]any) (OpenAIVideoRelaySettings, error) {
 	}
 	if format, present := raw["reference_format"]; present {
 		v, ok := format.(string)
-		if !ok || v != VideoRelayReferenceArrays && v != VideoRelayReferenceFrames {
-			return result, fmt.Errorf("reference_format must be arrays or frame_and_references")
+		if !ok || (v != VideoRelayReferenceArrays && v != VideoRelayReferenceFrames && v != VideoRelayReferenceSingleVideoURL) {
+			return result, fmt.Errorf("invalid effective reference_format")
 		}
 		result.ReferenceFormat = v
 	}
 	if limits, present := raw["reference_limits"]; present {
 		result.ReferenceLimits, err = normalizeVideoRelayReferenceLimits(limits, result)
+	} else if result.referenceFormat() == VideoRelayReferenceSingleVideoURL {
+		err = errVideoRelaySingleSourceLimits
 	}
 	return result, err
 }
@@ -396,7 +411,7 @@ func VideoRelaySchedulerProjection(raw any) any {
 	if !ok {
 		return raw
 	}
-	result := effectiveVideoRelaySpec(defaults, nil)
+	result := pickVideoRelaySettings(defaults, nil, videoRelayLocalSpecKeys)
 	if limits, ok := defaults["reference_upstream_limits"]; ok {
 		result["reference_upstream_limits"] = limits
 	}
@@ -451,20 +466,24 @@ func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error
 		return nil, err
 	}
 	for key := range row {
-		if (key == "reference_format" || key == "status_identity") && defaults != nil {
+		if key == "status_identity" && defaults != nil {
 			return nil, fmt.Errorf("%s is an account-level setting, not a model override", key)
 		}
 		if slices.Contains(videoRelayLocalSpecKeys, key) || slices.Contains(videoRelayMetadataKeys, key) ||
-			key == "reference_upstream_limits" || defaults == nil && (key == "reference_format" || key == "status_identity" || key == "model_overrides") {
+			key == "reference_upstream_limits" || defaults == nil && (key == "status_identity" || key == "model_overrides") {
 			continue
 		}
 		return nil, fmt.Errorf("unsupported video setting %q", key)
 	}
 	var effective map[string]any
+	var err error
 	if defaults == nil {
-		effective = effectiveVideoRelaySpec(row, nil)
+		effective, err = effectiveVideoRelaySpec(row, nil)
 	} else {
-		effective = effectiveVideoRelaySpec(defaults, row)
+		effective, err = effectiveVideoRelaySpec(defaults, row)
+	}
+	if err != nil {
+		return nil, err
 	}
 	for _, key := range videoRelayLocalSpecKeys {
 		if value, exists := row[key]; exists && value == nil {
@@ -609,7 +628,13 @@ func normalizeOpenAIVideoRelayCredentials(platform, accountType string, credenti
 			}
 			normalizedRow, err := normalizeVideoRelayRow(row, normalized)
 			if err != nil {
-				return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", fmt.Sprintf("%s: %v", name, err))
+				failure := infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", fmt.Sprintf("%s: %v", name, err))
+				if err == errVideoRelaySingleSourceLimits {
+					// The specification panel can report this fixed, safe cause
+					// without echoing the model name or raw configuration.
+					return failure.WithCause(err)
+				}
+				return failure
 			}
 			rows[name] = normalizedRow
 		}

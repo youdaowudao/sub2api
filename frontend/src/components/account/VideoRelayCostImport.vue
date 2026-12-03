@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { previewVideoPricing } from '@/api/admin/accounts'
 import type { VideoPricingPreviewRequest, VideoPricingPreviewResult, VideoPricingPreviewRow, VideoRelayPriceRule } from '@/types/videoRelay'
-import type { OpenAIVideoSettings, VideoRelayModelOverride } from './openAIVideoSettings'
+import type { OpenAIVideoSettings, VideoRelaySpecFields } from './openAIVideoSettings'
 
 const props = defineProps<{
   settings: OpenAIVideoSettings
@@ -42,7 +42,7 @@ function detach<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T 
 
 const previewFields = ['resolutions', 'min_seconds', 'max_seconds', 'default_seconds', 'allowed_seconds',
   'models_by_seconds', 'cost_rules', 'expected_minutes', 'longest_observed_minutes', 'timing_note'] as const
-function previewRow(row: VideoRelayModelOverride): VideoRelayModelOverride {
+function previewRow(row: Partial<VideoRelaySpecFields>): Partial<VideoRelaySpecFields> {
   return Object.fromEntries(previewFields.filter(field => own(row, field)).map(field => [field, row[field]]))
 }
 function buildRequest(): VideoPricingPreviewRequest {

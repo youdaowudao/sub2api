@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -53,12 +54,8 @@ var errVideoSettingsUnavailable = infraerrors.BadRequest("VIDEO_SETTINGS_UNAVAIL
 var errVideoSettingsConflict = infraerrors.Conflict("VIDEO_SETTINGS_CONFLICT", "账号配置或分组已变化，本次未保存，请刷新后重新修改")
 var errVideoSettingsInvalid = infraerrors.BadRequest("VIDEO_SETTINGS_INVALID", "视频规格无效或账号其他已保存设置异常，本次未保存，请核对规格；如仍失败请在原账号管理处理")
 
-func videoSettingsKeys(defaults bool) []string {
-	keys := append(slices.Clone(videoRelayLocalSpecKeys), "reference_upstream_limits")
-	if defaults {
-		keys = append(keys, "reference_format")
-	}
-	return keys
+func videoSettingsKeys() []string {
+	return append(slices.Clone(videoRelayLocalSpecKeys), "reference_upstream_limits")
 }
 
 // Converting individual fields into typed values prevents malformed legacy
@@ -66,7 +63,7 @@ func videoSettingsKeys(defaults bool) []string {
 func safeVideoSettingsRow(row map[string]any, defaults bool) (map[string]any, string) {
 	out := map[string]any{}
 	issue := ""
-	for _, key := range videoSettingsKeys(defaults) {
+	for _, key := range videoSettingsKeys() {
 		v, ok := row[key]
 		if !ok {
 			continue
@@ -107,6 +104,10 @@ func safeVideoSettingsRow(row map[string]any, defaults bool) (map[string]any, st
 			if json.Unmarshal(b, target) != nil {
 				continue
 			}
+		}
+		if format, ok := target.(*string); ok && key == "reference_format" && !validVideoRelayReferenceFormat(*format, defaults) {
+			issue = key
+			continue
 		}
 		if limits, ok := target.(*VideoRelayReferenceLimits); ok && limits.ReferenceResolutions == nil {
 			limits.ReferenceResolutions = []string{}
@@ -192,12 +193,12 @@ func videoSettingsSource(a *Account, cfg *config.Config) VideoSettingsSource {
 	return out
 }
 
-func replaceVideoSettingsRow(old map[string]any, submitted map[string]any, defaults bool) map[string]any {
+func replaceVideoSettingsRow(old map[string]any, submitted map[string]any) map[string]any {
 	out := maps.Clone(old)
 	if out == nil {
 		out = map[string]any{}
 	}
-	for _, key := range videoSettingsKeys(defaults) {
+	for _, key := range videoSettingsKeys() {
 		delete(out, key)
 	}
 	maps.Copy(out, submitted)
@@ -226,7 +227,7 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 	if patch.Spec == nil || (defaults && patch.BaseModel != "") || (!defaults && (patch.Target != "override" || !validVideoPresentationID(patch.BaseModel))) {
 		return nil, false, errVideoSettingsInvalid
 	}
-	keys := videoSettingsKeys(defaults)
+	keys := videoSettingsKeys()
 	for key, v := range patch.Spec {
 		if !slices.Contains(keys, key) || v == nil {
 			return nil, false, errVideoSettingsInvalid
@@ -238,7 +239,7 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 	var old map[string]any
 	if defaults {
 		old = raw
-		candidateRoot = replaceVideoSettingsRow(raw, patch.Spec, true)
+		candidateRoot = replaceVideoSettingsRow(raw, patch.Spec)
 	} else {
 		row, valid := videoRelayOverride(raw, patch.BaseModel)
 		if !valid {
@@ -249,7 +250,7 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 		if candidateRows == nil {
 			candidateRows = map[string]any{}
 		}
-		candidateRows[patch.BaseModel] = replaceVideoSettingsRow(old, patch.Spec, false)
+		candidateRows[patch.BaseModel] = replaceVideoSettingsRow(old, patch.Spec)
 		candidateRoot["model_overrides"] = candidateRows
 	}
 	// JSON deep copy: shared originals must not be mutated even when a
@@ -271,7 +272,10 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 		return nil, false, errVideoSettingsInvalid
 	}
 	candidate[OpenAIVideoRelayCredentialsKey] = candidateCopy
-	if NormalizeOpenAIVideoRelayCredentials(a.Platform, a.Type, candidate) != nil {
+	if err := NormalizeOpenAIVideoRelayCredentials(a.Platform, a.Type, candidate); err != nil {
+		if errors.Is(err, errVideoRelaySingleSourceLimits) {
+			return nil, false, infraerrors.BadRequest("VIDEO_SETTINGS_INVALID", "单段源视频必须恰好允许一段视频且不能混用其他素材，本次未保存，请核对素材设置")
+		}
 		return nil, false, errVideoSettingsInvalid
 	}
 	norm, _ := videoRelayObject(candidate[OpenAIVideoRelayCredentialsKey])
@@ -284,7 +288,7 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 			normalized[key] = v
 		}
 	}
-	updated := replaceVideoSettingsRow(old, normalized, defaults)
+	updated := replaceVideoSettingsRow(old, normalized)
 	final := maps.Clone(raw)
 	if defaults {
 		final = updated

@@ -177,12 +177,12 @@ function modelRow(settings: OpenAIVideoSettings, model: string): VideoRelayModel
   return settings.model_overrides && own(settings.model_overrides, model) ? settings.model_overrides[model] : {}
 }
 
-function hasField<K extends keyof VideoRelaySpecFields>(row: VideoRelayModelOverride, field: K): boolean {
+function hasField<K extends keyof VideoRelaySpecFields>(row: Partial<VideoRelaySpecFields>, field: K): boolean {
   // An undefined value is omitted by the existing JSON save and thus inherits.
   return own(row, field) && row[field] !== undefined
 }
 
-function fieldValue<K extends BulkField>(settings: OpenAIVideoSettings, row: VideoRelayModelOverride, field: K): VideoRelaySpecFields[K] | undefined {
+function fieldValue<K extends BulkField>(settings: VideoRelaySpecFields, row: Partial<VideoRelaySpecFields>, field: K): VideoRelaySpecFields[K] | undefined {
   return hasField(row, field) ? row[field] : settings[field]
 }
 

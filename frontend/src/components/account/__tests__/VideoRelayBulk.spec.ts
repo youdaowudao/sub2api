@@ -131,6 +131,7 @@ describe('video relay bulk specification parsing and preview', () => {
     ['[null]', 'badRow'],
     ['[{"model":"new","cost_rules":[]}]', 'unknownField'],
     ['[{"model":"new","status_identity":"path_bound"}]', 'unknownField'],
+    ['[{"model":"new","reference_format":"single_video_url"}]', 'unknownField'],
     ['[{"model":"new","resolutions":[]}]', 'badResolution'],
     ['[{"model":"new","resolutions":["bad resolution"]}]', 'badResolution'],
     ['[{"model":"new","default_seconds":"5"}]', 'badSeconds'],

@@ -531,6 +531,11 @@ func BuildVideoRelaySubmitBody(input VideoRelayRequest, task *VideoRelayTask, fo
 		if input.LastFrame != "" {
 			fields = append(fields, field{"last_frame", []string{input.LastFrame}, false})
 		}
+	case VideoRelayReferenceSingleVideoURL:
+		if len(input.Videos) != 1 || len(input.Images) != 0 || len(input.Audios) != 0 || input.FirstFrame != "" || input.LastFrame != "" {
+			return nil, errors.New("invalid video reference format")
+		}
+		fields = append(fields, field{"video_url", input.Videos, false})
 	default:
 		return nil, errors.New("unknown video reference format")
 	}
@@ -563,7 +568,7 @@ func BuildVideoRelaySubmitBody(input VideoRelayRequest, task *VideoRelayTask, fo
 			} else {
 				// Only images may be inline. All image callers validate
 				// values previously, but keep arbitrary text safely encoded.
-				if f.name == "videos" || f.name == "audios" {
+				if f.name == "videos" || f.name == "audios" || f.name == "video_url" {
 					return nil, errors.New("invalid media URL")
 				}
 				// Production passes the validated parser/worker summary.

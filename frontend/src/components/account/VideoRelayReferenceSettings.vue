@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { VideoRelayModelOverride, VideoRelaySpecFields, VideoRelayReferenceLimits, VideoRelayReferenceUpstreamLimits } from './openAIVideoSettings'
+import type { VideoRelaySpecFields, VideoRelayReferenceLimits, VideoRelayReferenceUpstreamLimits } from './openAIVideoSettings'
 
-const row = defineModel<VideoRelayModelOverride>({ required: true })
+const row = defineModel<Partial<VideoRelaySpecFields>>({ required: true })
 const props = defineProps<{ defaults?: VideoRelaySpecFields }>()
 const { t } = useI18n()
 const resolutions = computed(() => row.value.resolutions ?? props.defaults?.resolutions ?? [])

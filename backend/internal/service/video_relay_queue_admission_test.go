@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -114,4 +115,70 @@ func TestVideoRelayAdmissionReselectsOnlyProvenNoWriteAndDoesNotRepeatQueue(t *t
 			})
 		}
 	}
+}
+
+// Non-array wire formats already re-encode the selected manifest in a short
+// budget scope. Single-source URL must not bypass that existing protection.
+func TestVideoRelaySingleSourceURLAdmissionBudget(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	rule := relayRule("720p", VideoRelayPricePerItem, 5, 5, 1)
+	rule.HasReferenceVideo = true
+	group := &Group{ID: 7, Platform: PlatformOpenAI, RateMultiplier: 1, VideoRateIndependent: true, VideoRateMultiplier: 1,
+		ModelPricing: []ChannelModelPricing{{Models: []string{"public-edit"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{rule}}}}
+	first := singleSourceFixtureAccount()
+	first.Schedulable, first.Concurrency, first.Priority = true, 1, 1
+	second := singleSourceFixtureAccount()
+	second.ID, second.Schedulable, second.Concurrency, second.Priority = 43, true, 1, 2
+	second.Credentials["api_key"] = "synthetic-second-key"
+	require.NoError(t, NormalizeOpenAIVideoRelayCredentials(first.Platform, first.Type, first.Credentials))
+	require.NoError(t, NormalizeOpenAIVideoRelayCredentials(second.Platform, second.Type, second.Credentials))
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	cfg.Gateway.OpenAIWS.LBTopK = 1
+	cfg.Gateway.OpenAIWS.SchedulerScoreWeights.Priority = 1
+	billing := &BillingService{}
+	acquired := []int64{}
+	gateway := &OpenAIGatewayService{cfg: cfg, accountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{*first, *second}},
+		rateLimitService:   newOpenAIAdvancedSchedulerRateLimitService("false"),
+		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{acquiredIDs: &acquired}), billingService: billing,
+		resolver: NewModelPricingResolver(nil, billing)}
+	fixture := &videoRelayAdmissionFixture{rejected: []int64{first.ID}}
+	svc := NewVideoRelayService(fixture, gateway, nil)
+	key := &APIKey{ID: 1, UserID: 1, Group: group, GroupID: &group.ID}
+	input := VideoRelayRequest{Model: "public-edit", Prompt: "fixture", Seconds: 5, Resolution: "720p", Videos: []string{singleSourceFixtureURL}}
+	budget := httputil.NewBodyMemoryBudget(1 << 20)
+	ctx, release := httputil.WithRequestBodyMemoryBudget(context.Background(), budget)
+	defer release()
+	prepared, failure := PrepareVideoRelayAdmission(ctx, key, input, 1, nil)
+	require.Nil(t, failure)
+	baseline := budget.Snapshot().Used
+	require.Positive(t, baseline)
+	ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ginCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil).WithContext(prepared)
+	require.True(t, budget.SetLimit(baseline+videoRelayPayloadLimit-1))
+	task, failure := svc.Submit(ginCtx, key, input)
+	require.Nil(t, task)
+	require.NotNil(t, failure)
+	require.Equal(t, http.StatusServiceUnavailable, failure.Status)
+	require.Equal(t, VideoRelayBufferBusyError().Message, failure.Message)
+	require.Empty(t, fixture.attempts)
+	require.Equal(t, baseline, budget.Snapshot().Used)
+
+	// Precisely one extra manifest fits. The first account is rejected by the
+	// existing Reserve decision; the next candidate must be able to reuse that
+	// released reservation rather than accumulate the first one.
+	require.True(t, budget.SetLimit(baseline+videoRelayPayloadLimit))
+	task, failure = svc.Submit(ginCtx, key, input)
+	require.Nil(t, failure)
+	require.NotNil(t, task)
+	require.Equal(t, []int64{first.ID, second.ID}, fixture.attempts)
+	require.Equal(t, second.ID, task.AccountID)
+	require.Equal(t, 1.0, task.TotalCost)
+	require.Equal(t, 1.0, task.HoldAmount)
+	require.Equal(t, 1.0, task.RateMultiplier)
+	require.Nil(t, task.UpstreamCost)
+	require.Equal(t, baseline, budget.Snapshot().Used)
+	release()
+	require.Zero(t, budget.Snapshot().Used)
 }

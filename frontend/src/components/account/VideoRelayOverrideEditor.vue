@@ -9,6 +9,12 @@ const props = defineProps<{ defaults: VideoRelaySpecFields; specOnly?: boolean }
 const {t} = useI18n()
 const seconds=['min_seconds','default_seconds','max_seconds'] as const
 
+function changeReferenceFormat(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (value === 'single_video_url') row.value.reference_format = value
+  else delete row.value.reference_format
+}
+
 function chooseResolutions(event: Event) {
   const input=event.target as HTMLInputElement
   const values=input.value.split(/[,，\s]+/).filter(Boolean).map(normalizeVideoResolution)
@@ -44,6 +50,13 @@ function toggleSeconds(key: typeof seconds[number],event:Event) {
         <span v-else class="block text-gray-500">{{ t('admin.videoRelay.inherit') }}: {{ defaults[key] }}</span>
       </label>
     </div>
+    <label class="block min-w-0 text-sm">{{ t('admin.videoRelay.referenceFormat') }}
+      <select :value="row.reference_format ?? ''" class="input mt-1 min-w-0 max-w-full" data-testid="video-model-reference-format" @change="changeReferenceFormat">
+        <option value="">{{ t('admin.videoRelay.referenceInheritAccount') }}</option>
+        <option value="single_video_url">{{ t('admin.videoRelay.referenceSingleVideo') }}</option>
+      </select>
+      <span v-if="row.reference_format === 'single_video_url'" class="mt-1 block break-words text-xs text-gray-500">{{ t('admin.videoRelay.referenceSingleVideoHelp') }}</span>
+    </label>
     <VideoRelayReferenceSettings :model-value="row" :defaults="defaults" />
     <VideoRelayAdvancedSettings :model-value="row" :defaults="defaults" :spec-only="specOnly" />
   </div>

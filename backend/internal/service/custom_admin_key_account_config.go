@@ -120,7 +120,9 @@ func scopedVideoRowSafe(row map[string]any, root, stored bool) bool {
 			target = new(VideoRelayReferenceLimits)
 		case "reference_upstream_limits":
 			target = new(videoRelayReferenceUpstreamLimits)
-		case "reference_format", "status_identity":
+		case "reference_format":
+			target = new(string)
+		case "status_identity":
 			if !root {
 				return false
 			}
@@ -154,7 +156,7 @@ func scopedVideoRowSafe(row map[string]any, root, stored bool) bool {
 			}
 		case "reference_format":
 			v, ok := target.(*string)
-			if !ok || (*v != VideoRelayReferenceArrays && *v != VideoRelayReferenceFrames) {
+			if !ok || !validVideoRelayReferenceFormat(*v, root) {
 				return false
 			}
 		case "cost_rules":
