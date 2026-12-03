@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -35,12 +36,16 @@ func (in *ImageStorageSettings) UnmarshalJSON(data []byte) error {
 }
 
 func (s *ImageStorageSettingService) settingsValues(record *imageStorageRecord) ImageStorageSettings {
+	return imageStorageSettingsValues(record, s.fallback)
+}
+
+func imageStorageSettingsValues(record *imageStorageRecord, fallback config.ImageStorageConfig) ImageStorageSettings {
 	if record == nil {
-		return *settingsFromConfig(s.fallback)
+		return *settingsFromConfig(fallback)
 	}
 	values := ImageStorageSettings(record.imageStorageValues)
 	if record.S3FromDeployment {
-		deployment := settingsFromConfig(s.fallback)
+		deployment := settingsFromConfig(fallback)
 		deployment.Enabled = values.Enabled
 		deployment.VideoStorageEnabled = values.VideoStorageEnabled
 		deployment.MaxDownloadBytes = values.MaxDownloadBytes
@@ -264,6 +269,43 @@ func (s *ImageStorageSettingService) finishImageVideoChange(changed bool) {
 	}
 }
 
+func (s *ImageStorageSettingService) sharedConnectionChanged(old, next *imageStorageRecord) bool {
+	a, b := s.settingsValues(old), s.settingsValues(next)
+	if a.ReuseBackupS3 != b.ReuseBackupS3 {
+		return true
+	}
+	// Compare the same effective path as the video resolver. Saving unchanged
+	// deployment credentials into the encrypted DB row must not block switches.
+	ca, cb := imageStorageConfigFromSettings(&a), imageStorageConfigFromSettings(&b)
+	normalizeVideoStorageTarget(ca)
+	normalizeVideoStorageTarget(cb)
+	if ca.Bucket != cb.Bucket || normalizeVideoStoragePrefix(ca.Prefix) != normalizeVideoStoragePrefix(cb.Prefix) {
+		return true
+	}
+	if a.ReuseBackupS3 {
+		return false // inherited endpoint and credentials are guarded at their source
+	}
+	if ca.Endpoint != cb.Endpoint || ca.Region != cb.Region || ca.AccessKeyID != cb.AccessKeyID || ca.ForcePathStyle != cb.ForcePathStyle {
+		return true
+	}
+	oldStored, nextStored := old != nil && !old.S3FromDeployment, next != nil && !next.S3FromDeployment
+	if oldStored == nextStored && ca.SecretAccessKey == cb.SecretAccessKey {
+		return false
+	}
+	decode := func(secret string, stored bool) (string, error) {
+		if !stored || secret == "" {
+			return secret, nil
+		}
+		if s.encryptor == nil {
+			return "", errors.New("storage credential cannot be decoded")
+		}
+		return s.encryptor.Decrypt(secret)
+	}
+	sa, ea := decode(ca.SecretAccessKey, oldStored)
+	sb, eb := decode(cb.SecretAccessKey, nextStored)
+	return ea != nil || eb != nil || sa != sb
+}
+
 func (s *ImageStorageSettingService) saveImageStorageRecord(ctx context.Context, row *Setting, old, next *imageStorageRecord, store *LocalImageStore) error {
 	data, err := json.Marshal(next)
 	if err != nil {
@@ -285,7 +327,19 @@ func (s *ImageStorageSettingService) saveImageStorageRecord(ctx context.Context,
 	}
 	changedVideo := s.videoSettingsChanged(old, next)
 	startedVideoChange := s.beginImageVideoChange(old, changedVideo)
-	written, err := repository.CompareAndSetImageStorageConfig(ctx, expected, revision, string(data))
+	write := repository.CompareAndSetImageStorageConfig
+	if guarded, ok := s.settingRepo.(interface {
+		CompareAndSetSharedMediaStorageConfig(context.Context, *time.Time, time.Time, string) (bool, error)
+	}); ok && s.sharedConnectionChanged(old, next) {
+		write = guarded.CompareAndSetSharedMediaStorageConfig
+	}
+	written, err := write(ctx, expected, revision, string(data))
+	if errors.Is(err, ErrSharedMediaConnectionInUse) || errors.Is(err, ErrSharedMediaConnectionBusy) {
+		if startedVideoChange {
+			s.finishImageVideoChange(false)
+		}
+		return err
+	}
 	if err != nil {
 		s.pendingWrite = &pendingImageStorageWrite{previous: row, record: next, store: store, value: string(data), revision: revision}
 		return infraerrors.ServiceUnavailable("IMAGE_STORAGE_SAVE_UNCONFIRMED", "The image settings save could not be confirmed. Reload the settings to check which values were saved.").WithCause(err)

@@ -67,12 +67,21 @@ func newReferencePGService(repo service.ReferenceMediaRepository, store *referen
 func referencePGConfig() service.ReferenceMediaConfig {
 	c := service.DefaultReferenceMediaConfig()
 	c.Enabled = true
-	c.Endpoint = "https://synthetic.r2.cloudflarestorage.com"
-	c.Bucket = "fixture"
-	c.AccessKeyID = "synthetic"
-	c.SecretAccessKey = "synthetic"
 	return c
 }
+func seedReferencePGSharedStorage(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := integrationDB.ExecContext(ctx, `INSERT INTO settings(key,value,updated_at)
+VALUES('image_storage_config','{"endpoint":"https://synthetic.r2.cloudflarestorage.com","region":"auto","bucket":"fixture","prefix":"shared/","access_key_id":"synthetic","secret_access_key":"fixture:synthetic","force_path_style":true}',NOW())
+ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(ctx, `DELETE FROM settings WHERE key='image_storage_config'`)
+		require.NoError(t, err)
+	})
+}
+
 func referencePGFiles(n int, size int64, ct string) []service.ReferenceMediaFile {
 	files := make([]service.ReferenceMediaFile, n)
 	for i := range files {
@@ -233,6 +242,7 @@ FROM generate_series(1,2501) n`, tag)
 }
 
 func TestReferenceMediaRealAPIKeyChainDefaultsDisabled(t *testing.T) {
+	seedReferencePGSharedStorage(t)
 	ctx := context.Background()
 	client := testEntClient(t)
 	tag := uuid.NewString()
@@ -354,6 +364,7 @@ func TestReferenceMediaRealAPIKeyChainDefaultsDisabled(t *testing.T) {
 }
 
 func TestReferenceMediaProductionQuotaWithPG(t *testing.T) {
+	seedReferencePGSharedStorage(t)
 	ctx := context.Background()
 	repo := NewReferenceMediaRepository(integrationDB)
 	store := &referencePGStore{objects: map[string]service.ReferenceMediaObject{}}

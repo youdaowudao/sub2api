@@ -393,12 +393,29 @@ func (s *BackupService) GetS3Config(ctx context.Context) (*BackupS3Config, error
 }
 
 func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) (*BackupS3Config, error) {
-	// 如果没提供 secret，保留原有值。loadS3Config 会解密，所以这里拿到的是明文，
-	// 和调用方新填的 secret 一样，都必须走下面的加密再落库。
-	if cfg.SecretAccessKey == "" {
-		old, _ := s.loadS3Config(ctx)
-		if old != nil {
+	// A save that inherits the old secret must not restore a stale full row
+	// over an administrator's concurrent connection change.
+	inherit := cfg.SecretAccessKey == ""
+	changed, bucketOnly := true, false
+	var previous *string
+	if inherit {
+		raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupS3Config)
+		if err != nil && !errors.Is(err, ErrSettingNotFound) {
+			return nil, infraerrors.ServiceUnavailable("BACKUP_STORAGE_READ_FAILED", "未能读取原存储设置，本次没有保存，请重试。").WithCause(err)
+		}
+		if err == nil {
+			previous = &raw
+		}
+		if raw != "" {
+			old, decryptFailed, err := s.decodeS3Config(raw)
+			if err != nil {
+				return nil, err
+			}
 			cfg.SecretAccessKey = old.SecretAccessKey
+			connectionChanged := decryptFailed || cfg.Endpoint != old.Endpoint || cfg.Region != old.Region ||
+				cfg.AccessKeyID != old.AccessKeyID || cfg.ForcePathStyle != old.ForcePathStyle
+			changed = connectionChanged || cfg.Bucket != old.Bucket
+			bucketOnly = !connectionChanged && changed
 		}
 	}
 
@@ -423,7 +440,14 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 	if err != nil {
 		return nil, fmt.Errorf("marshal s3 config: %w", err)
 	}
-	if err := s.settingRepo.Set(ctx, settingKeyBackupS3Config, string(data)); err != nil {
+	if guarded, ok := s.settingRepo.(interface {
+		SaveBackupS3Config(context.Context, string, bool, *string, bool, bool) error
+	}); ok {
+		err = guarded.SaveBackupS3Config(ctx, string(data), inherit, previous, changed, bucketOnly)
+	} else {
+		err = s.settingRepo.Set(ctx, settingKeyBackupS3Config, string(data))
+	}
+	if err != nil {
 		return nil, fmt.Errorf("save s3 config: %w", err)
 	}
 
@@ -1327,9 +1351,14 @@ func (s *BackupService) loadS3Config(ctx context.Context) (*BackupS3Config, erro
 	if err != nil || raw == "" {
 		return nil, nil //nolint:nilnil // no config is a valid state
 	}
+	cfg, _, err := s.decodeS3Config(raw)
+	return cfg, err
+}
+
+func (s *BackupService) decodeS3Config(raw string) (*BackupS3Config, bool, error) {
 	var cfg BackupS3Config
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return nil, ErrBackupS3ConfigCorrupt
+		return nil, false, ErrBackupS3ConfigCorrupt
 	}
 	// 解密 SecretAccessKey
 	if cfg.SecretAccessKey != "" {
@@ -1337,11 +1366,11 @@ func (s *BackupService) loadS3Config(ctx context.Context) (*BackupS3Config, erro
 		if err != nil {
 			// 兼容未加密的旧数据：如果解密失败，保持原值
 			logger.LegacyPrintf("service.backup", "[Backup] S3 SecretAccessKey 解密失败（可能是旧的未加密数据）: %v", err)
-		} else {
-			cfg.SecretAccessKey = decrypted
+			return &cfg, true, nil
 		}
+		cfg.SecretAccessKey = decrypted
 	}
-	return &cfg, nil
+	return &cfg, false, nil
 }
 
 // setVideoStorageInvalidator binds the shared settings service to successful

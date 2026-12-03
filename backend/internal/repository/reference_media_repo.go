@@ -7,20 +7,49 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-type referenceMediaRepository struct{ db *sql.DB }
+type referenceMediaRepository struct {
+	db       *sql.DB
+	fallback config.ImageStorageConfig
+}
 
 func NewReferenceMediaRepository(db *sql.DB) service.ReferenceMediaRepository {
 	return &referenceMediaRepository{db: db}
 }
 
+func ProvideReferenceMediaRepository(db *sql.DB, cfg *config.Config) service.ReferenceMediaRepository {
+	return &referenceMediaRepository{db: db, fallback: cfg.ImageStorage}
+}
+
 const referenceMediaConfigSQL = `COALESCE((SELECT value FROM settings WHERE key='reference_media_config'),'')`
+
+// Keep one result/roundtrip. The JSON text match only decides whether to
+// fetch the backup row; actual source selection is in the Go decoder. Do not
+// cast a malformed image setting to JSON in SQL: old independent batches
+// still need to confirm and clean up.
+const referenceMediaSharedConfigSQL = `(SELECT json_build_array(` + referenceMediaConfigSQL + `,
+    img.value,
+    CASE WHEN COALESCE(img.value,'') ~* '"reuse_backup_s3"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]'
+         AND COALESCE(img.value,'') !~* '"s3_from_deployment"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]'
+    THEN COALESCE((SELECT value FROM settings WHERE key='backup_s3_config'),'') ELSE '' END)::text
+FROM (SELECT 1) seed LEFT JOIN settings img ON img.key='image_storage_config')`
+
+func (r *referenceMediaRepository) decodeConfig(raw string) (service.ReferenceMediaConfig, error) {
+	var values [3]*string
+	if err := json.Unmarshal([]byte(raw), &values); err != nil || values[0] == nil || values[2] == nil {
+		return service.ReferenceMediaConfig{}, errors.New("reference media settings could not be decoded")
+	}
+	return service.ResolveReferenceMediaConfig(*values[0], values[1], *values[2], r.fallback)
+}
+
+const referenceMediaLockSQL = `SELECT pg_try_advisory_xact_lock(hashtextextended('reference-media-admission-v1',0))`
 
 func referenceMediaLock(ctx context.Context, tx *sql.Tx) error {
 	var acquired bool
-	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('reference-media-admission-v1',0))`).Scan(&acquired); err != nil {
+	if err := tx.QueryRowContext(ctx, referenceMediaLockSQL).Scan(&acquired); err != nil {
 		return err
 	}
 	if !acquired {
@@ -49,10 +78,10 @@ func (r *referenceMediaRepository) Reserve(ctx context.Context, owner service.Re
 		return nil, cfg, err
 	}
 	var raw string
-	if err = tx.QueryRowContext(ctx, `SELECT `+referenceMediaConfigSQL).Scan(&raw); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT `+referenceMediaSharedConfigSQL).Scan(&raw); err != nil {
 		return nil, cfg, err
 	}
-	cfg, err = service.DecodeReferenceMediaConfig(raw)
+	cfg, err = r.decodeConfig(raw)
 	if err != nil {
 		return nil, cfg, err
 	}
@@ -103,11 +132,11 @@ type referenceMediaQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func referenceMediaReadBatch(ctx context.Context, q referenceMediaQueryer, owner service.ReferenceMediaOwner, id string, lock bool) (*service.ReferenceMediaBatch, service.ReferenceMediaConfig, time.Time, error) {
+func (r *referenceMediaRepository) referenceMediaReadBatch(ctx context.Context, q referenceMediaQueryer, owner service.ReferenceMediaOwner, id string, lock bool) (*service.ReferenceMediaBatch, service.ReferenceMediaConfig, time.Time, error) {
 	var raw []byte
 	var config string
 	var now time.Time
-	query := `SELECT to_jsonb(b),` + referenceMediaConfigSQL + `,clock_timestamp() FROM reference_media_batches b WHERE id=$1 AND user_id=$2 AND api_key_id=$3`
+	query := `SELECT to_jsonb(b),` + referenceMediaSharedConfigSQL + `,clock_timestamp() FROM reference_media_batches b WHERE id=$1 AND user_id=$2 AND api_key_id=$3`
 	if lock {
 		query += ` FOR UPDATE OF b`
 	}
@@ -118,7 +147,7 @@ func referenceMediaReadBatch(ctx context.Context, q referenceMediaQueryer, owner
 	if err != nil {
 		return nil, service.ReferenceMediaConfig{}, now, err
 	}
-	cfg, err := service.DecodeReferenceMediaConfig(config)
+	cfg, err := r.decodeConfig(config)
 	if err != nil {
 		return nil, cfg, now, err
 	}
@@ -126,7 +155,7 @@ func referenceMediaReadBatch(ctx context.Context, q referenceMediaQueryer, owner
 	return b, cfg, now, err
 }
 func (r *referenceMediaRepository) ReadBatch(ctx context.Context, owner service.ReferenceMediaOwner, id string) (*service.ReferenceMediaBatch, service.ReferenceMediaConfig, time.Time, error) {
-	return referenceMediaReadBatch(ctx, r.db, owner, id, false)
+	return r.referenceMediaReadBatch(ctx, r.db, owner, id, false)
 }
 func (r *referenceMediaRepository) Merge(ctx context.Context, owner service.ReferenceMediaOwner, id string, renew bool, merge func(*service.ReferenceMediaBatch, service.ReferenceMediaConfig, time.Time) (bool, error)) (*service.ReferenceMediaBatch, service.ReferenceMediaConfig, time.Time, error) {
 	var cfg service.ReferenceMediaConfig
@@ -141,7 +170,7 @@ func (r *referenceMediaRepository) Merge(ctx context.Context, owner service.Refe
 			return nil, cfg, now, err
 		}
 	}
-	b, cfg, now, err := referenceMediaReadBatch(ctx, tx, owner, id, true)
+	b, cfg, now, err := r.referenceMediaReadBatch(ctx, tx, owner, id, true)
 	if err != nil {
 		return nil, cfg, now, err
 	}
@@ -165,15 +194,15 @@ func (r *referenceMediaRepository) Merge(ctx context.Context, owner service.Refe
 }
 func (r *referenceMediaRepository) ReadConfig(ctx context.Context) (service.ReferenceMediaConfig, error) {
 	var raw string
-	if err := r.db.QueryRowContext(ctx, `SELECT `+referenceMediaConfigSQL).Scan(&raw); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT `+referenceMediaSharedConfigSQL).Scan(&raw); err != nil {
 		return service.ReferenceMediaConfig{}, err
 	}
-	return service.DecodeReferenceMediaConfig(raw)
+	return r.decodeConfig(raw)
 }
 func (r *referenceMediaRepository) AdminRead(ctx context.Context) (service.ReferenceMediaConfig, service.ReferenceMediaUsage, error) {
 	var usage service.ReferenceMediaUsage
 	var raw string
-	err := r.db.QueryRowContext(ctx, `SELECT `+referenceMediaConfigSQL+`,
+	err := r.db.QueryRowContext(ctx, `SELECT `+referenceMediaSharedConfigSQL+`,
 COALESCE(sum(total_bytes),0), COALESCE(sum(item_count),0),count(*),
 COALESCE(sum((SELECT COALESCE(sum((it->>'size_bytes')::bigint),0) FROM jsonb_array_elements(items) it WHERE it->>'confirmed_at' IS NOT NULL)),0),
 COALESCE(sum((SELECT count(*) FROM jsonb_array_elements(items) it WHERE it->>'confirmed_at' IS NOT NULL)),0),
@@ -182,7 +211,7 @@ FROM reference_media_batches WHERE cleaned_at IS NULL`).Scan(&raw, &usage.SiteBy
 	if err != nil {
 		return service.ReferenceMediaConfig{}, usage, err
 	}
-	cfg, err := service.DecodeReferenceMediaConfig(raw)
+	cfg, err := r.decodeConfig(raw)
 	return cfg, usage, err
 }
 func (r *referenceMediaRepository) SaveConfig(ctx context.Context, save func(service.ReferenceMediaConfig, bool) (service.ReferenceMediaConfig, error)) (service.ReferenceMediaConfig, error) {
@@ -196,10 +225,10 @@ func (r *referenceMediaRepository) SaveConfig(ctx context.Context, save func(ser
 		return cfg, err
 	}
 	var raw string
-	if err = tx.QueryRowContext(ctx, `SELECT `+referenceMediaConfigSQL).Scan(&raw); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT `+referenceMediaSharedConfigSQL).Scan(&raw); err != nil {
 		return cfg, err
 	}
-	old, err := service.DecodeReferenceMediaConfig(raw)
+	old, err := r.decodeConfig(raw)
 	if err != nil {
 		return cfg, err
 	}
@@ -211,7 +240,7 @@ func (r *referenceMediaRepository) SaveConfig(ctx context.Context, save func(ser
 	if err != nil {
 		return cfg, err
 	}
-	body, err := json.Marshal(cfg)
+	body, err := json.Marshal(cfg.StoredRecord())
 	if err != nil {
 		return cfg, err
 	}
@@ -232,7 +261,7 @@ AND read_until<=clock_timestamp() ORDER BY cleanup_due_at LIMIT 32 FOR UPDATE SK
 UPDATE reference_media_batches b SET cleanup_due_at = clock_timestamp()+INTERVAL '2 minutes'
 FROM due WHERE b.id=due.id RETURNING b.*
 )
-SELECT to_jsonb(claimed),`+referenceMediaConfigSQL+` FROM claimed`)
+SELECT to_jsonb(claimed),`+referenceMediaSharedConfigSQL+` FROM claimed`)
 	var cfg service.ReferenceMediaConfig
 	if err != nil {
 		return nil, cfg, err
@@ -245,7 +274,7 @@ SELECT to_jsonb(claimed),`+referenceMediaConfigSQL+` FROM claimed`)
 		if err = rows.Scan(&data, &raw); err != nil {
 			return nil, cfg, err
 		}
-		cfg, err = service.DecodeReferenceMediaConfig(raw)
+		cfg, err = r.decodeConfig(raw)
 		if err != nil {
 			return nil, cfg, err
 		}
