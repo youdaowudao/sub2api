@@ -207,6 +207,9 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	}
 	applyGrokCLIProxyHeaders(req)
 	if err := s.validateRequestHost(req); err != nil {
+		return nil, groupProbePreDispatchError(req, err, "The upstream address failed local safety validation; request not sent")
+	}
+	if err := service.ValidateWhitelistTestRequest(req, accountID, proxyURL); err != nil {
 		return nil, err
 	}
 	profile := service.HTTPUpstreamProfileDefault
@@ -220,7 +223,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	// 获取或创建对应的客户端，并标记请求占用
 	entry, err := s.acquireClientWithProfile(proxyURL, accountID, accountConcurrency, profile)
 	if err != nil {
-		return nil, err
+		return nil, groupProbePreDispatchError(req, err, "The upstream client could not be prepared locally; request not sent")
 	}
 
 	// 执行请求
@@ -228,13 +231,16 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	client = httpClientWithGrokAccessDeniedFallback(client)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
 	if err != nil {
-		s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
+		if !service.IsGroupProbeLocalGuard(err) {
+			s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
+		}
 		// 请求失败，立即减少计数
 		atomic.AddInt64(&entry.inFlight, -1)
 		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
 		return nil, err
 	}
 	s.recordOpenAIHTTP2Success(profile, entry.protocolMode, entry.proxyKey)
+	service.ObserveWhitelistTestResponse(req, resp, accountID, proxyURL)
 
 	// 包装响应体，在关闭时自动减少计数并更新时间戳
 	// 这确保了流式响应（如 SSE）在完全读取前不会被淘汰
@@ -244,6 +250,15 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	})
 
 	return resp, nil
+}
+
+// A local pre-dispatch failure must not look like an upstream account
+// failure to the management probe's shared forwarding/retry handlers.
+func groupProbePreDispatchError(req *http.Request, err error, reason string) error {
+	if req != nil {
+		return service.GroupProbePreDispatchError(req.Context(), err, reason)
+	}
+	return err
 }
 
 // SupportsVideoRelayConnectionTrace reports that Do uses the shared Go HTTP
@@ -280,13 +295,16 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	slog.Debug("tls_fingerprint_enabled", "account_id", accountID, "target", targetHost, "proxy", proxyInfo, "profile", profile.Name)
 
 	if err := s.validateRequestHost(req); err != nil {
+		return nil, groupProbePreDispatchError(req, err, "The upstream address failed local safety validation; request not sent")
+	}
+	if err := service.ValidateWhitelistTestRequest(req, accountID, proxyURL); err != nil {
 		return nil, err
 	}
 
 	entry, err := s.acquireClientWithTLS(proxyURL, accountID, accountConcurrency, profile, upstreamProfile)
 	if err != nil {
 		slog.Debug("tls_fingerprint_acquire_client_failed", "account_id", accountID, "error", err)
-		return nil, err
+		return nil, groupProbePreDispatchError(req, err, "The upstream TLS client could not be prepared locally; request not sent")
 	}
 
 	client := s.httpClientForUpstreamRequest(entry.client, req)
@@ -304,6 +322,7 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
 	})
 
+	service.ObserveWhitelistTestResponse(req, resp, accountID, proxyURL)
 	return resp, nil
 }
 
@@ -421,7 +440,20 @@ func httpClientWithGrokAccessDeniedFallback(client *http.Client) *http.Client {
 }
 
 func (t *grokAccessDeniedFallbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	var finishProbe func(*http.Response, error)
+	var firstSeq, retrySeq int
+	trace := service.GroupProbeTraceFromContext(req.Context())
+	if trace != nil {
+		var probeErr error
+		finishProbe, firstSeq, probeErr = service.BeginGroupProbeHTTPAttemptTracked(req, "")
+		if probeErr != nil {
+			return nil, probeErr
+		}
+	}
 	resp, err := t.base.RoundTrip(req)
+	if finishProbe != nil {
+		finishProbe(resp, err)
+	}
 	if err != nil || !isGrokCLIAccessDeniedFallbackCandidate(req, resp) {
 		return resp, err
 	}
@@ -431,16 +463,37 @@ func (t *grokAccessDeniedFallbackTransport) RoundTrip(req *http.Request) (*http.
 		return resp, nil
 	}
 
+	// The primary response is a real, classified compatibility denial.
+	// Successful internal fallback never reaches the normal Ops error path.
+	trace.RecordTransportAttemptReason(firstSeq, "Grok CLI compatibility endpoint denied access")
+	trace.AttributeReturnedResponse(firstSeq)
 	fallbackReq, err := newGrokOfficialAPIFallbackRequest(req)
 	if err != nil {
 		return resp, nil
 	}
+	finishProbe = nil
+	if trace != nil {
+		finishProbe, retrySeq, err = service.BeginGroupProbeHTTPAttemptTracked(fallbackReq, "transport_retry")
+		if err != nil {
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			return nil, err
+		}
+	}
 	fallbackResp, fallbackErr := t.base.RoundTrip(fallbackReq)
+	if finishProbe != nil {
+		finishProbe(fallbackResp, fallbackErr)
+	}
 	if fallbackErr != nil {
+		trace.RecordTransportAttemptReason(retrySeq, "Grok official API fallback transport could not be confirmed")
+		trace.AttributeReturnedResponse(firstSeq)
 		slog.Debug("grok_cli_access_denied_api_fallback_failed", "path", req.URL.EscapedPath(), "error", fallbackErr)
 		return resp, nil
 	}
 	if fallbackResp.StatusCode < http.StatusOK || fallbackResp.StatusCode >= http.StatusMultipleChoices {
+		trace.RecordTransportAttemptReason(retrySeq, "Grok official API fallback did not return a successful HTTP status")
+		trace.AttributeReturnedResponse(firstSeq)
 		if fallbackResp.Body != nil {
 			_ = fallbackResp.Body.Close()
 		}

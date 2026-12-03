@@ -1,0 +1,62 @@
+import { buildApiUrl } from '@/api/client'
+import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
+
+export type TextProbeStatus = 'pending' | 'running' | 'success' | 'failure' | 'unknown' | 'skipped'
+export interface TextProbeResult {
+  status: TextProbeStatus
+  actualModel?: string
+  elapsed?: number
+  error?: string
+  text?: string
+}
+
+// Text-only consumers share one SSE parser. Ordinary tests drain to EOF so
+// the existing account recovery performed after the SSE terminal isn't cut off.
+export async function probeAccountText(accountId: number, model: string, mode: string | undefined, mappingTarget: string | undefined, signal?: AbortSignal): Promise<TextProbeResult> {
+  const started = performance.now()
+  const response = await fetch(buildApiUrl('/admin/accounts/' + accountId + '/test'), {
+    method: 'POST', signal,
+    headers: { Authorization: 'Bearer ' + localStorage.getItem('auth_token'), 'Content-Type': 'application/json', [ADMIN_UI_REQUEST_HEADER]: '1' },
+    body: JSON.stringify({ model_id: model, ...(mappingTarget ? { mapping_target: mappingTarget } : { prompt: '' }), ...(mode ? { mode } : {}) })
+  })
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    return { status: 'failure', error: error?.message || 'HTTP ' + response.status, elapsed: performance.now() - started }
+  }
+  const reader = response.body?.getReader()
+  if (!reader) return { status: 'unknown', elapsed: performance.now() - started }
+  const decoder = new TextDecoder()
+  let buffer = '', actualModel = '', output = '', error = ''
+  let terminal: boolean | undefined
+  const line = (value: string) => {
+    if (!value.startsWith('data:') || terminal !== undefined) return
+    try {
+      const event = JSON.parse(value.slice(5).trim())
+      if (event.type === 'test_start' && typeof event.model === 'string') actualModel = event.model
+      if (event.type === 'content' && typeof event.text === 'string') output = (output + event.text).slice(0, 4096)
+      if (event.type === 'error' || (event.type === 'test_complete' && !event.success)) {
+        terminal = false; error = typeof event.error === 'string' ? event.error : ''
+      } else if (event.type === 'test_complete' && event.success) terminal = true
+    } catch { /* malformed event cannot establish a successful terminal */ }
+  }
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) { buffer += decoder.decode(); if (buffer.trim()) line(buffer); break }
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const text of lines) line(text.trimEnd())
+      if (mappingTarget && terminal !== undefined) break
+    }
+  } catch (cause) {
+    return { status: 'unknown', actualModel, error: cause instanceof Error ? cause.message : '', text: output, elapsed: performance.now() - started }
+  } finally {
+    if (mappingTarget) void reader.cancel().catch(() => undefined)
+    else try { reader.releaseLock?.() } catch { /* stream ended */ }
+  }
+  return {
+    status: terminal === false ? 'failure' : terminal && (mappingTarget || output.trim()) ? 'success' : 'unknown',
+    actualModel, error, text: output, elapsed: performance.now() - started
+  }
+}

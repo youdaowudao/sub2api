@@ -33,3 +33,7 @@ func (a *LegacyModerationAdapter) Check(ctx context.Context, req Request) (*Lega
 		ErrorCode: "content_policy_violation", Action: decision.Action,
 	}, nil
 }
+
+func (a *LegacyModerationAdapter) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) bool {
+	return a != nil && a.service != nil && a.service.GroupProbeAuditNotApplicable(ctx, groupID, model)
+}

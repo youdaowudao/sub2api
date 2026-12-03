@@ -93,6 +93,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/AccountQuickModelTest.spec.ts \
 	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \
 	src/components/admin/account/__tests__/AccountTestModal.spec.ts \
+	src/components/admin/account/__tests__/AccountActionMenu.spark_shadow.spec.ts \
+	src/components/admin/account/__tests__/ScheduledTestsPanel.results.spec.ts \
 	src/components/account/__tests__/credentialsBuilder.spec.ts \
 	src/components/account/__tests__/OpenCodeGoProtocolRulesEditor.spec.ts \
 	src/components/keys/__tests__/BulkEditKeysModal.spec.ts \
@@ -116,6 +118,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/__tests__/DashboardView.spec.ts \
 	src/views/admin/__tests__/GroupsView.displayOrder.spec.ts \
 	src/views/admin/__tests__/GroupsView.deletion.spec.ts \
+	src/components/admin/group/__tests__/GroupModelTestModal.spec.ts \
 	src/api/__tests__/admin.groups.displayOrder.spec.ts \
 	src/components/common/__tests__/Select.keyboard.spec.ts \
 	src/utils/__tests__/adminRecentRange.spec.ts \

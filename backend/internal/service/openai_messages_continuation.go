@@ -155,6 +155,9 @@ func isOpenAICompatPreviousResponseUnsupported(statusCode int, upstreamMsg strin
 }
 
 func openAICompatSessionResponseKey(c *gin.Context, account *Account, promptCacheKey string) string {
+	if c != nil && c.Request != nil && GroupProbeTraceFromContext(c.Request.Context()) != nil {
+		return ""
+	}
 	key := strings.TrimSpace(promptCacheKey)
 	if account == nil || key == "" {
 		return ""

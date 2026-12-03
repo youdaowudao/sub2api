@@ -983,6 +983,32 @@ export default {
 
     // Groups
     groups: {
+      modelTest: {
+        actionLabel: 'Test',
+        title: 'Test group models',
+        inactive: 'This group is disabled. No request was sent.',
+        costHint: 'This test makes real upstream calls and may incur upstream costs. It does not deduct customer balances or count toward local account usage settlement.',
+        protocol: 'Test interface',
+        protocols: { messages: 'Messages', responses: 'Responses', chat_completions: 'Chat Completions', gemini: 'Gemini generateContent' },
+        directoryHint: 'These are publicly listed models, not guaranteed capabilities. Results describe this group, interface, and moment only.',
+        loading: 'Reading group models…',
+        directoryFailed: 'Could not read the group model directory. Please retry.',
+        retry: 'Retry',
+        selectAll: 'Select all eligible text models',
+        progress: 'Selected {selected} / Completed {done} / Total {total}',
+        empty: 'This interface lists no concrete models.',
+        start: 'Start test',
+        stop: 'Stop queued tests',
+        stopping: 'Stopping after the current request',
+        retryFailed: 'Retry failed',
+        details: 'View actual attempts',
+        upstreamModel: 'Actual upstream model',
+        unknown: 'Unconfirmed',
+        status: { pending: 'Not tested', running: 'Testing', success: 'Success', retry_success: 'Succeeded after retry', switch_success: 'Succeeded after switching accounts', failure: 'Failed', incomplete: 'Incomplete / unconfirmed route', not_applicable: 'Not applicable', skipped: 'Not tested' },
+        reason: { media: 'Media model; ordinary text test not sent', protocol: 'Not applicable to this interface', non_concrete: 'Not a concrete model name' },
+        action: { first: 'First attempt', switch: 'Switched account or group', fallback_model: 'Switched upstream model', retry: 'Retry on same account', transport_retry: 'Original transport retry' },
+        attemptStatus: { dispatching: 'Dispatching request', http_accepted: 'Response received; confirming completion', forward_complete: 'Response received; validating terminal result', incomplete: 'Normal completion not confirmed', transport_unconfirmed: 'Transport unconfirmed', failed: 'Failed', success: 'Success' }
+      },
       title: 'Group Management',
       description: 'Manage API key groups and rate multipliers',
       searchGroups: 'Search groups...',

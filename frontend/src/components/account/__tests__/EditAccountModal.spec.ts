@@ -7,11 +7,13 @@ import {
   setPlatformCatalog
 } from '@/constants/platformCatalog'
 
-const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode } = vi.hoisted(() => ({
+const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, getWhitelistRun, startWhitelistRun } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
-  authIsSimpleMode: { value: true }
+  authIsSimpleMode: { value: true },
+  getWhitelistRun: vi.fn(),
+  startWhitelistRun: vi.fn()
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -42,6 +44,7 @@ vi.mock('@/api/admin', () => ({
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
       getSettings: vi.fn().mockResolvedValue({})
     },
+    scheduledTests: { getWhitelistRun, startWhitelistRun },
     tlsFingerprintProfiles: {
       list: vi.fn().mockResolvedValue([])
     }
@@ -90,6 +93,7 @@ const ModelWhitelistSelectorStub = defineComponent({
   emits: ['update:modelValue'],
   template: `
     <div>
+      <slot name="header-actions" />
       <button
         type="button"
         data-testid="rewrite-to-snapshot"
@@ -341,6 +345,90 @@ describe('EditAccountModal', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+
+  it('reopens a completed background run, requires an explicit apply, and only saves with matching run id and revision', async () => {
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 2
+    account.credentials.model_mapping = { healthy: 'healthy', failing: 'failing', 'image-model': 'image-model', 'wild-*':'wild-*', public: 'actual' }
+    const at = '2026-12-03T00:00:00Z'
+    const attempt = (status: string) => ({ status, elapsed_ms: 200, actual_model: 'failing', finished_at: at })
+    const run = {
+      plan: { id: 4, enabled: false, plan_kind: 'whitelist_manual' },
+      result: { id: 7, batch: { run_id: 'round-1', started_at: at, cancelled: false, models: [
+        { model: 'healthy', status: 'success', attempts: [attempt('success')] },
+        { model: 'failing', status: 'failure', attempts: [attempt('failure'), attempt('failure')] },
+        { model: 'image-model', status: 'skipped', attempts: [] },
+        { model: 'wild-*', status: 'skipped', attempts: [] }
+      ] } },
+      applicable: true, remove_models: ['failing'], scope_revision: 'saved-config'
+    }
+    getWhitelistRun.mockReset().mockResolvedValue(run)
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await flushPromises()
+    expect(getWhitelistRun).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toContain('failing')
+    await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
+    await flushPromises()
+    expect(getWhitelistRun).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('healthy,image-model,wild-*')
+    expect(wrapper.get('[data-testid="whitelist-filter-applied"]').exists()).toBe(true)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    // A subsequent draft change must not convert old failures into a new list.
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://different.example')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://api.openai.com')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload).toMatchObject({ run_id: 'round-1', scope_revision: 'saved-config' })
+    expect(payload.credentials.model_mapping).toEqual({ healthy: 'healthy', 'image-model': 'image-model', 'wild-*':'wild-*', public: 'actual' })
+    wrapper.unmount()
+  })
+
+  it('rejects a newer background round containing a model not present in the old editor', async () => {
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 2
+    account.credentials.model_mapping = { healthy: 'healthy', failing: 'failing' }
+    const at = '2026-12-03T00:00:00Z'
+    const run = {
+      plan: { id: 4, enabled: false, plan_kind: 'whitelist_manual' },
+      result: { id: 7, batch: { run_id: 'newer-round', started_at: at, cancelled: false, models: [
+        { model: 'healthy', status: 'success', attempts: [{ status: 'success' }] },
+        { model: 'newly-saved', status: 'success', attempts: [{ status: 'success' }] },
+        { model: 'failing', status: 'failure', attempts: [{ status: 'failure' }, { status: 'failure' }] },
+      ] } }, applicable: true, remove_models: ['failing'], scope_revision: 'new-config'
+    }
+    getWhitelistRun.mockReset().mockResolvedValue(run)
+    updateAccountMock.mockReset()
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toContain('failing')
+    expect(wrapper.find('[data-testid="whitelist-filter-applied"]').exists()).toBe(false)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('rejects stale or incomplete background filtering after a fresh GET', async () => {
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 1
+    getWhitelistRun.mockReset().mockResolvedValueOnce({ plan: null, result: null, applicable: true, remove_models: ['gpt-5.2'] })
+      .mockResolvedValueOnce({ plan: null, result: null, applicable: false, remove_models: [], apply_reason: 'stale' })
+    updateAccountMock.mockReset()
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toContain('gpt-5.2')
+    expect(wrapper.find('[data-testid="whitelist-filter-applied"]').exists()).toBe(false)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 
   it('uses the saved connection until the administrator changes the upstream', async () => {
     const account = buildAccount()

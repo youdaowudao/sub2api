@@ -188,6 +188,7 @@ func TestAccountFullAccessRouteRegistrationHasExplicitDomain(t *testing.T) {
 	}{
 		{"GET", "/accounts", true}, {"POST", "/accounts/1/test", true},
 		{"GET", "/accounts/1/scheduled-test-plans", true}, {"POST", "/scheduled-test-plans", true},
+		{"GET", "/accounts/1/whitelist-test-run", false}, {"POST", "/accounts/1/whitelist-test-run", false}, {"POST", "/accounts/1/whitelist-test-run/cancel", false},
 		{"POST", "/openai/accounts/1/referrals/invite", true}, {"GET", "/openai/accounts/1/quota", true},
 		{"POST", "/gemini/oauth/auth-url", true}, {"POST", "/antigravity/oauth/refresh-token", true},
 		{"POST", "/grok/accounts/1/refresh", true}, {"GET", "/cn-providers/accounts/1/balance", true},

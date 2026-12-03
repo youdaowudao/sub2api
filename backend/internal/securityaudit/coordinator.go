@@ -139,3 +139,19 @@ func unavailablePromptDecision(code string) *PromptDecision {
 	}
 	return &PromptDecision{Kind: kind, ErrorCode: code, AllowNextStage: false}
 }
+
+// GroupProbeAuditNotApplicable verifies both existing audit scopes without
+// creating customer moderation records or pretending to be a customer.
+func (c *Coordinator) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) bool {
+	if c == nil {
+		return false
+	}
+	legacy, ok := c.legacy.(interface {
+		GroupProbeAuditNotApplicable(context.Context, *int64, string) bool
+	})
+	if !ok || !legacy.GroupProbeAuditNotApplicable(ctx, groupID, model) {
+		return false
+	}
+	prompt, ok := c.prompt.(interface{ GroupProbeAuditNotApplicable(*int64) bool })
+	return ok && prompt.GroupProbeAuditNotApplicable(groupID)
+}

@@ -13,21 +13,22 @@ import (
 )
 
 type promptAuditOrderCase struct {
-	file       string
-	function   string
-	auditToken string
+	file           string
+	function       string
+	sharedFunction string
+	auditToken     string
 }
 
 func TestPromptAuditGatePrecedesAccountBillingAndUpstreamSideEffects(t *testing.T) {
 	tests := []promptAuditOrderCase{
-		{file: "gateway_handler.go", function: "Messages", auditToken: "checkSecurityAudit"},
-		{file: "gateway_handler_chat_completions.go", function: "ChatCompletions", auditToken: "checkSecurityAudit"},
-		{file: "gateway_handler_responses.go", function: "Responses", auditToken: "checkSecurityAudit"},
-		{file: "gemini_v1beta_handler.go", function: "GeminiV1BetaModels", auditToken: "checkSecurityAudit"},
+		{file: "gateway_handler.go", function: "Messages", sharedFunction: "messagesForActor", auditToken: "checkSecurityAudit"},
+		{file: "gateway_handler_chat_completions.go", function: "ChatCompletions", sharedFunction: "chatCompletionsForActor", auditToken: "checkSecurityAudit"},
+		{file: "gateway_handler_responses.go", function: "Responses", sharedFunction: "responsesForActor", auditToken: "checkSecurityAudit"},
+		{file: "gemini_v1beta_handler.go", function: "GeminiV1BetaModels", sharedFunction: "geminiV1BetaModelsForActor", auditToken: "checkSecurityAudit"},
 		{file: "gemini_cached_contents_handler.go", function: "GeminiCachedContentsCreate", auditToken: "checkSecurityAudit"},
-		{file: "openai_gateway_handler.go", function: "Responses", auditToken: "checkSecurityAudit"},
-		{file: "openai_gateway_handler.go", function: "Messages", auditToken: "checkSecurityAudit"},
-		{file: "openai_chat_completions.go", function: "ChatCompletions", auditToken: "checkSecurityAudit"},
+		{file: "openai_gateway_handler.go", function: "Responses", sharedFunction: "responsesForActor", auditToken: "checkSecurityAudit"},
+		{file: "openai_gateway_handler.go", function: "Messages", sharedFunction: "messagesForActor", auditToken: "checkSecurityAudit"},
+		{file: "openai_chat_completions.go", function: "ChatCompletions", sharedFunction: "chatCompletionsForActor", auditToken: "checkSecurityAudit"},
 		{file: "openai_images.go", function: "Images", auditToken: "checkSecurityAudit"},
 		{file: "grok_media.go", function: "handleGrokMedia", auditToken: "checkSecurityAudit"},
 		{file: "openai_embeddings.go", function: "Embeddings", auditToken: "checkSecurityAudit"},
@@ -43,16 +44,42 @@ func TestPromptAuditGatePrecedesAccountBillingAndUpstreamSideEffects(t *testing.
 	for _, tt := range tests {
 		t.Run(tt.file+"/"+tt.function, func(t *testing.T) {
 			functionSource := stripGoComments(goFunctionSource(t, tt.file, tt.function))
+			tokens := sideEffectTokens
+			probeAuditIndex := -1
+			if tt.sharedFunction != "" {
+				// The public endpoint must construct its customer actor after
+				// both original authentication checks and delegate to the real
+				// shared core, without moving any side effect into the wrapper.
+				dispatch := strings.Index(functionSource, "h."+tt.sharedFunction+"(c, customerTextActor(")
+				require.NotEqual(t, -1, dispatch, "customer entry must dispatch to shared core")
+				for _, token := range []string{"GetAPIKeyFromContext(", "GetAuthSubjectFromContext("} {
+					index := strings.Index(functionSource, token)
+					require.NotEqual(t, -1, index, "missing customer authentication")
+					require.Less(t, index, dispatch)
+				}
+				tokens = append(append([]string(nil), sideEffectTokens...),
+					"reserveInflightBalance(", "IncrementUserWaitCount(", "AcquireAccountSlot", "TryAcquireAccountSlot",
+					"acquireResponsesAccountSlot(", "BindStickySession")
+				for _, sideEffect := range tokens {
+					require.NotContains(t, functionSource, sideEffect, "side effects must stay inside audited shared core")
+				}
+				functionSource = stripGoComments(goFunctionSource(t, tt.file, tt.sharedFunction))
+				probeAuditIndex = strings.Index(functionSource, "actor.checkProbeAudit(")
+				require.NotEqual(t, -1, probeAuditIndex, "missing management probe audit applicability gate")
+			}
 			auditIndex := strings.Index(functionSource, tt.auditToken)
 			require.NotEqual(t, -1, auditIndex, "missing Prompt Audit gate")
 			foundSideEffect := false
-			for _, sideEffect := range sideEffectTokens {
+			for _, sideEffect := range tokens {
 				index := strings.Index(functionSource, sideEffect)
 				if index < 0 {
 					continue
 				}
 				foundSideEffect = true
 				require.Lessf(t, auditIndex, index, "%s must run before %s", tt.auditToken, sideEffect)
+				if probeAuditIndex >= 0 {
+					require.Lessf(t, probeAuditIndex, index, "checkProbeAudit must run before %s", sideEffect)
+				}
 			}
 			require.True(t, foundSideEffect, "coverage case must contain a downstream side effect")
 		})

@@ -1755,6 +1755,24 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 			filtered[key] = value
 		}
 	}
+	if raw, exists := extra[service.ScheduledWhitelistExtraKey]; exists {
+		paused := map[string]any{}
+		if entry, ok := raw.(map[string]any); ok {
+			if models, ok := entry["paused"].(map[string]any); ok {
+				for model := range models {
+					paused[model] = true
+				}
+			}
+		} else {
+			for model := range service.DecodeScheduledWhitelistState(raw).Paused {
+				paused[model] = true
+			}
+		}
+		if len(paused) > 0 {
+			filtered[service.ScheduledWhitelistExtraKey] = map[string]any{"paused": paused}
+		}
+	}
+
 	if len(filtered) == 0 {
 		return nil
 	}

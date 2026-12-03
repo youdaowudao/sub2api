@@ -14,7 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, key *service.APIKey) {
+func (h *GatewayHandler) pinnedOpenAIModelsForGroup(c *gin.Context, group *service.Group, videoCatalog func() (map[string]*service.VideoModelSpec, error)) {
 	if c.Request.Context().Err() != nil {
 		return
 	}
@@ -25,7 +25,7 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, key *service.APIKey)
 	// The final response, with locally resolved specs and effective prices,
 	// is the only representation that can be compared with client ETags.
 	response, account, err := h.openAIGatewayService.FetchPinnedOpenAIModelsList(
-		c.Request.Context(), key.Group, h.maxAccountSwitches, "",
+		c.Request.Context(), group, h.maxAccountSwitches, "",
 	)
 	if c.Request.Context().Err() != nil {
 		return
@@ -39,7 +39,7 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, key *service.APIKey)
 		return
 	}
 	observeOpsSelectedAccount(c, account)
-	h.writeVideoAwareOpenAIModels(c, key, response, true)
+	h.writeVideoAwareOpenAIModelsForGroup(c, group, videoCatalog, response, true)
 }
 
 type openAIModelCatalog struct {
@@ -48,14 +48,14 @@ type openAIModelCatalog struct {
 	VideoCatalog string            `json:"video_catalog,omitempty"`
 }
 
-func (h *GatewayHandler) writeVideoAwareOpenAIModels(c *gin.Context, key *service.APIKey, response *service.OpenAIModelsResponse, pinned bool) {
-	videos, err := h.openAIGatewayService.VideoCatalogForKey(c.Request.Context(), key)
+func (h *GatewayHandler) writeVideoAwareOpenAIModelsForGroup(c *gin.Context, group *service.Group, videoCatalog func() (map[string]*service.VideoModelSpec, error), response *service.OpenAIModelsResponse, pinned bool) {
+	videos, err := videoCatalog()
 	if c.Request.Context().Err() != nil {
 		return
 	}
 	status := ""
 	if err != nil {
-		if modelID := c.Param("model"); modelID != "" && service.HasExactVideoCatalogPrice(key.Group, modelID) {
+		if modelID := c.Param("model"); modelID != "" && service.HasExactVideoCatalogPrice(group, modelID) {
 			c.Header("Cache-Control", "no-store")
 			writeOpenAIModelsError(c, http.StatusServiceUnavailable, "api_error", "视频规格暂时无法读取，请稍后重试。")
 			return

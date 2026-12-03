@@ -1,5 +1,6 @@
 <template>
   <div>
+    <div v-if="$slots['header-actions']" class="mb-2 flex flex-wrap justify-end gap-2"><slot name="header-actions" /></div>
     <!-- Multi-select Dropdown -->
     <div class="relative mb-3">
       <div

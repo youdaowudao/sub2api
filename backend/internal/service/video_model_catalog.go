@@ -111,6 +111,29 @@ func (s *OpenAIGatewayService) VideoCatalogForKey(ctx context.Context, key *APIK
 		return nil, nil
 	}
 	group := key.Group
+	return s.videoCatalogForGroupWithRate(ctx, group, func() float64 {
+		if group.VideoRateIndependent {
+			return resolveVideoRateMultiplier(key, group.RateMultiplier)
+		}
+		return s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)
+	})
+}
+
+// VideoCatalogForGroup uses the same group-level catalogue without user rate
+// overrides. Administrative discovery consumes only model IDs and media flags.
+func (s *OpenAIGatewayService) VideoCatalogForGroup(ctx context.Context, group *Group) (map[string]*VideoModelSpec, error) {
+	if !s.VideoCatalogEnabled(group) {
+		return nil, nil
+	}
+	return s.videoCatalogForGroupWithRate(ctx, group, func() float64 {
+		if group.VideoRateIndependent {
+			return max(0, group.VideoRateMultiplier)
+		}
+		return group.RateMultiplier
+	})
+}
+
+func (s *OpenAIGatewayService) videoCatalogForGroupWithRate(ctx context.Context, group *Group, effectiveRate func() float64) (map[string]*VideoModelSpec, error) {
 	loadChannel := func() (*channelLookup, error) {
 		if s.channelService == nil {
 			return nil, nil
@@ -124,12 +147,7 @@ func (s *OpenAIGatewayService) VideoCatalogForKey(ctx context.Context, key *APIK
 		}
 		return cache.lookupGroupChannel(ctx, group.ID), nil
 	}
-	return s.videoCatalogForGroup(ctx, group, loadChannel, func() float64 {
-		if group.VideoRateIndependent {
-			return resolveVideoRateMultiplier(key, group.RateMultiplier)
-		}
-		return s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)
-	})
+	return s.videoCatalogForGroup(ctx, group, loadChannel, effectiveRate)
 }
 
 func (s *OpenAIGatewayService) videoCatalogForGroup(

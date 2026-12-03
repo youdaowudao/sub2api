@@ -332,3 +332,17 @@ func headerValuesFold(h http.Header, lowerName string) []string {
 	}
 	return values
 }
+
+// GroupProbeRequiresCustomerIdentity detects configured header templates
+// that cannot be evaluated with a management probe's independent actor.
+func (a *Account) GroupProbeRequiresCustomerIdentity() bool {
+	if a == nil {
+		return true
+	}
+	for _, value := range a.GetHeaderOverrides() {
+		if headerOverrideHasVariable(value) {
+			return true
+		}
+	}
+	return false
+}

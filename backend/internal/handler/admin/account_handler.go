@@ -148,6 +148,8 @@ type CreateAccountRequest struct {
 // UpdateAccountRequest represents update account request
 // 使用指针类型来区分"未提供"和"设置为0"
 type UpdateAccountRequest struct {
+	WhitelistRunID          string         `json:"run_id"`
+	WhitelistScopeRevision  string         `json:"scope_revision"`
 	Name                    string         `json:"name"`
 	Notes                   *string        `json:"notes"`
 	Type                    string         `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock service_account"`
@@ -207,7 +209,9 @@ type CheckMixedChannelRequest struct {
 
 // AccountWithConcurrency extends Account with real-time concurrency info
 type AccountWithConcurrency struct {
-	GeminiFallbackRuntime map[string]string `json:"gemini_fallback_runtime,omitempty"`
+	ScheduledTestEnabled        *bool             `json:"scheduled_test_enabled,omitempty"`
+	SavedWhitelistTestableCount *int              `json:"saved_whitelist_testable_count,omitempty"`
+	GeminiFallbackRuntime       map[string]string `json:"gemini_fallback_runtime,omitempty"`
 	*dto.Account
 	simpleMode             bool                           `json:"-"`
 	CurrentConcurrency     int                            `json:"current_concurrency"`
@@ -227,6 +231,8 @@ type AccountWithConcurrency struct {
 // for lite=1. It embeds dto.AccountListItem instead of the full dto.Account,
 // so groups/account_groups never appear in the list payload.
 type AccountListItemWithConcurrency struct {
+	ScheduledTestEnabled        *bool `json:"scheduled_test_enabled,omitempty"`
+	SavedWhitelistTestableCount *int  `json:"saved_whitelist_testable_count,omitempty"`
 	*dto.AccountListItem
 	CurrentConcurrency     int                            `json:"current_concurrency"`
 	VideoPricingComparison []service.VideoRelayQuoteGroup `json:"video_pricing_comparison,omitempty"`
@@ -360,6 +366,14 @@ type AccountSchedulerGroupScore struct {
 
 const accountListGroupUngroupedQueryValue = "ungrouped"
 
+func accountWhitelistResponseContext(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	if c.GetString("auth_method") != service.AuditAuthMethodJWT {
+		return service.WithSingleScheduledPlans(ctx)
+	}
+	return ctx
+}
+
 func (h *AccountHandler) accountResponseFromService(account *service.Account, ctxs ...context.Context) *dto.Account {
 	if len(ctxs) > 0 {
 		account = service.StandardAccountResponse(ctxs[0], account)
@@ -411,6 +425,10 @@ func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, ac
 	}
 	if account == nil {
 		return item
+	}
+	if !service.SingleScheduledPlansOnly(ctx) && adminaccess.RestrictedFromContext(ctx) == nil {
+		n := len(service.WhitelistTextTestModels(account))
+		item.SavedWhitelistTestableCount = &n
 	}
 
 	if h.concurrencyService != nil {
@@ -787,6 +805,20 @@ func (h *AccountHandler) List(c *gin.Context) {
 		accountIDs[i] = acc.ID
 	}
 
+	restrictedSchedule := c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil
+	var scheduleIndicators map[int64]bool
+	if len(accountIDs) > 0 {
+		if reader, ok := h.adminService.(interface {
+			ListScheduleIndicators(context.Context, []int64, bool) (map[int64]bool, error)
+		}); ok {
+			scheduleIndicators, err = reader.ListScheduleIndicators(c.Request.Context(), accountIDs, restrictedSchedule)
+			if err != nil {
+				response.ErrorFrom(c, err)
+				return
+			}
+		}
+	}
+
 	var runningList *accountRunningListProjection
 	var runningSummaries map[int64]*service.RunningAccountSummary
 	if c.Query("include_running") == "1" && c.GetString("auth_method") == "jwt" && adminaccess.RestrictedFromContext(c.Request.Context()) == nil {
@@ -895,22 +927,28 @@ func (h *AccountHandler) List(c *gin.Context) {
 	result := make([]AccountWithConcurrency, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
-		accountResponse := h.accountResponseFromService(acc, c.Request.Context())
+		accountResponse := h.accountResponseFromService(acc, accountWhitelistResponseContext(c))
 		if lite {
-			accountResponse = h.accountListResponseFromService(acc, c.Request.Context())
+			accountResponse = h.accountListResponseFromService(acc, accountWhitelistResponseContext(c))
 			if h.isSimpleMode() {
 				accountResponse.GroupIDs = filterSimpleModeGroupIDs(accountResponse.GroupIDs, simpleModeCompositeServiceGroupIDs(acc))
 			}
 		}
+		enabled := scheduleIndicators[acc.ID]
 		item := AccountWithConcurrency{
-			Account:            accountResponse,
-			simpleMode:         h.isSimpleMode(),
-			CurrentConcurrency: concurrencyCounts[acc.ID],
-			RunningSummary:     runningSummaries[acc.ID],
-			SchedulerScore:     schedulerScores[acc.ID],
-			SchedulerScores:    schedulerGroupScores[acc.ID],
+			Account:              accountResponse,
+			ScheduledTestEnabled: &enabled,
+			simpleMode:           h.isSimpleMode(),
+			CurrentConcurrency:   concurrencyCounts[acc.ID],
+			RunningSummary:       runningSummaries[acc.ID],
+			SchedulerScore:       schedulerScores[acc.ID],
+			SchedulerScores:      schedulerGroupScores[acc.ID],
 		}
 
+		if !restrictedSchedule {
+			n := len(service.WhitelistTextTestModels(acc))
+			item.SavedWhitelistTestableCount = &n
+		}
 		if state != nil {
 			item.VideoPricingComparison = state.ReadGroups(item.GroupIDs)
 		}
@@ -951,17 +989,19 @@ func (h *AccountHandler) List(c *gin.Context) {
 		for i := range result {
 			item := result[i]
 			compact[i] = AccountListItemWithConcurrency{
-				AccountListItem:        dto.AccountListItemFromAccount(item.Account),
-				VideoPricingComparison: item.VideoPricingComparison,
-				CurrentConcurrency:     item.CurrentConcurrency,
-				RunningSummary:         item.RunningSummary,
-				SchedulerScore:         item.SchedulerScore,
-				SchedulerScores:        item.SchedulerScores,
-				CurrentWindowCost:      item.CurrentWindowCost,
-				ActiveSessions:         item.ActiveSessions,
-				CurrentRPM:             item.CurrentRPM,
-				CacheHitRateStats:      item.CacheHitRateStats,
-				TodayStats:             item.TodayStats,
+				AccountListItem:             dto.AccountListItemFromAccount(item.Account),
+				ScheduledTestEnabled:        item.ScheduledTestEnabled,
+				SavedWhitelistTestableCount: item.SavedWhitelistTestableCount,
+				VideoPricingComparison:      item.VideoPricingComparison,
+				CurrentConcurrency:          item.CurrentConcurrency,
+				RunningSummary:              item.RunningSummary,
+				SchedulerScore:              item.SchedulerScore,
+				SchedulerScores:             item.SchedulerScores,
+				CurrentWindowCost:           item.CurrentWindowCost,
+				ActiveSessions:              item.ActiveSessions,
+				CurrentRPM:                  item.CurrentRPM,
+				CacheHitRateStats:           item.CacheHitRateStats,
+				TodayStats:                  item.TodayStats,
 			}
 		}
 		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true, locateID)
@@ -1143,7 +1183,7 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 		}
 	}
 
-	result := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	result := h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account)
 	if h.rateLimitService != nil {
 		result.GeminiFallbackRuntime = h.rateLimitService.GeminiFallbackRuntime(account)
 	}
@@ -1410,6 +1450,16 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	if !bindAccountWrite(c, &req) {
 		return
 	}
+	if req.WhitelistRunID != "" || req.WhitelistScopeRevision != "" {
+		if c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+			response.Error(c, http.StatusForbidden, "只有管理员登录会话可以应用测试筛选结果")
+			return
+		}
+		if req.WhitelistRunID == "" || req.WhitelistScopeRevision == "" {
+			response.ErrorFrom(c, service.ErrWhitelistTestStale)
+			return
+		}
+	}
 	if req.RateMultiplier != nil && *req.RateMultiplier < 0 {
 		response.BadRequest(c, "rate_multiplier must be >= 0")
 		return
@@ -1433,6 +1483,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	}
 	state := beginVideoComparison(c, h.isSimpleMode(), videoAccountChanges(req.Credentials, req.Extra, req.GroupIDs), false, false)
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
+		WhitelistRunID: req.WhitelistRunID, WhitelistScopeRevision: req.WhitelistScopeRevision,
 		OrdinaryVideoForm:       true,
 		GeminiMappingProvided:   geminiMappingProvided,
 		GeminiPreserveMapping:   req.PreserveModelMapping,
@@ -1479,7 +1530,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
 
-	result := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	result := h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account)
 	if h.rateLimitService != nil {
 		result.GeminiFallbackRuntime = h.rateLimitService.GeminiFallbackRuntime(account)
 	}
@@ -1640,7 +1691,7 @@ func (h *AccountHandler) RecoverState(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+	response.Success(c, h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account))
 }
 
 // SyncFromCRS handles syncing accounts from claude-relay-service (CRS)
@@ -1873,14 +1924,14 @@ func (h *AccountHandler) Refresh(c *gin.Context) {
 
 	if warning == "missing_project_id_temporary" {
 		response.Success(c, gin.H{
-			"account": h.buildAccountResponseWithRuntime(c.Request.Context(), updatedAccount),
+			"account": h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), updatedAccount),
 			"message": "Token refreshed successfully, but project_id could not be retrieved (will retry automatically)",
 			"warning": "missing_project_id_temporary",
 		})
 		return
 	}
 
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), updatedAccount))
+	response.Success(c, h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), updatedAccount))
 }
 
 // ApplyOAuthCredentialsRequest is the payload for persisting re-authorized OAuth credentials.
@@ -2060,7 +2111,7 @@ func (h *AccountHandler) ClearError(c *gin.Context) {
 		}
 	}
 
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+	response.Success(c, h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account))
 }
 
 // RevertProxyFallback handles reverting account proxy to original before fallback.
@@ -2948,7 +2999,7 @@ func (h *AccountHandler) ClearRateLimit(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+	response.Success(c, h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account))
 }
 
 // ResetQuota handles resetting account quota usage
@@ -2971,7 +3022,7 @@ func (h *AccountHandler) ResetQuota(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+	response.Success(c, h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account))
 }
 
 // GetTempUnschedulable handles getting temporary unschedulable status
@@ -3150,7 +3201,7 @@ func (h *AccountHandler) SetSchedulable(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+	response.Success(c, h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account))
 }
 
 // GetAvailableModels handles getting available models for an account
@@ -3553,10 +3604,10 @@ func (h *AccountHandler) SetPrivacy(c *gin.Context) {
 			account.Extra = make(map[string]any)
 		}
 		account.Extra["privacy_mode"] = mode
-		response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+		response.Success(c, h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account))
 		return
 	}
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), updated))
+	response.Success(c, h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), updated))
 }
 
 // RefreshTier handles refreshing Google One tier for a single account

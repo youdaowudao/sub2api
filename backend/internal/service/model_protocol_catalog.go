@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -40,10 +43,14 @@ const (
 
 type modelProtocolCatalogEntry struct {
 	// models 以小写模型 ID 为键，值为上游声明的协议（保持上游顺序）。
-	models     map[string][]string
-	fetchedAt  time.Time
-	retryAt    time.Time
-	refreshing bool
+	models map[string][]string
+	// connectionProof records the exact account-level directory request headers
+	// and proxy at load time as a digest, never their plaintext. Strict account
+	// probes must not rely on another credential/tenant's cached protocol list.
+	connectionProof string
+	fetchedAt       time.Time
+	retryAt         time.Time
+	refreshing      bool
 	// done 在进行中的刷新结束时关闭。
 	done chan struct{}
 	// firstLoadDeadline 是本轮冷启动刷新共享的等待截止时间。
@@ -108,8 +115,26 @@ func (c *modelProtocolCatalog) lookup(ctx context.Context, key, model string, no
 	return entry.models[strings.ToLower(strings.TrimSpace(model))]
 }
 
+// lookupVerifiedFresh is observational only: do not create an entry, wait for
+// an in-flight refresh, or refresh even after the ordinary TTL expires. A strict
+// background probe can use only a currently valid list from the same connection.
+func (c *modelProtocolCatalog) lookupVerifiedFresh(ctx context.Context, key, model, proof string, now time.Time) []string {
+	if ctx.Err() != nil || proof == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.entries[key]
+	if entry == nil || entry.models == nil || entry.connectionProof != proof ||
+		entry.fetchedAt.IsZero() || now.Sub(entry.fetchedAt) >= modelProtocolCatalogTTL || ctx.Err() != nil {
+		return nil
+	}
+	return entry.models[strings.ToLower(strings.TrimSpace(model))]
+}
+
 // store 写入一次刷新的结果；失败时保留旧目录并进入退避。
-func (c *modelProtocolCatalog) store(key string, models map[string][]string, err error, now time.Time) {
+// The optional connection proof is supplied by the real directory refresh.
+func (c *modelProtocolCatalog) store(key string, models map[string][]string, err error, now time.Time, connectionProof ...string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.entryLocked(key)
@@ -123,6 +148,10 @@ func (c *modelProtocolCatalog) store(key string, models map[string][]string, err
 		return
 	}
 	entry.models = models
+	entry.connectionProof = ""
+	if len(connectionProof) > 0 {
+		entry.connectionProof = connectionProof[0]
+	}
 	entry.fetchedAt = now
 	entry.retryAt = time.Time{}
 }
@@ -205,8 +234,64 @@ func (s *OpenAIGatewayService) modelCatalogProtocols(ctx context.Context, accoun
 		} else {
 			slog.Info("model_protocol_catalog_refreshed", "account_id", accountID, "url", url, "models", len(models))
 		}
-		upstreamModelProtocols.store(key, models, err, time.Now())
+		proof := ""
+		if err == nil {
+			proof = modelProtocolCatalogConnectionProof(headers, proxyURL)
+		}
+		upstreamModelProtocols.store(key, models, err, time.Now(), proof)
 	})
+}
+
+// resolveWhitelistModelProtocol resolves a saved strict background test without
+// triggering the ordinary customer/catalog refresh path. Pinned/configured
+// rules retain their original precedence. Providers without a live directory
+// keep their existing static route; for dynamic providers an unavailable or
+// unverified protocol is unknown, not a reason to probe a guessed endpoint.
+func resolveWhitelistModelProtocol(ctx context.Context, account *Account, model string) (string, bool) {
+	if ctx.Err() != nil || !account.routesByModel() || strings.TrimSpace(model) == "" {
+		return "", false
+	}
+	if proto := account.GetAPIProtocol(); isNativeUpstreamProtocol(proto) {
+		return proto, account.providerSupportsProtocol(proto)
+	}
+	if rules, configured := account.configuredProtocolRules(); configured {
+		if set, matched := matchProtocolRuleSet(model, rules); matched {
+			return set[0], account.providerSupportsProtocol(set[0])
+		}
+	}
+	if !account.providerProfile().ModelCatalog {
+		proto := account.resolveModelRoutedProtocol(model)
+		return proto, account.providerSupportsProtocol(proto)
+	}
+	base := strings.TrimSpace(account.GetCNProtocolBaseURL(APIProtocolChatCompletions))
+	if base == "" || (account.ProxyID != nil && account.Proxy == nil) {
+		return "", false
+	}
+	url := buildOpenAIModelsURL(base)
+	proxyURL := ""
+	if account.ProxyID != nil {
+		proxyURL = account.Proxy.URL()
+	}
+	proof := modelProtocolCatalogConnectionProof(modelProtocolCatalogHeaders(account, url), proxyURL)
+	catalog := upstreamModelProtocols.lookupVerifiedFresh(ctx, modelProtocolCatalogKey(account, url), model, proof, time.Now())
+	if len(account.supportedCatalogProtocols(catalog)) == 0 {
+		return "", false
+	}
+	return account.resolveModelRoutedProtocolFor(model, "", catalog), true
+}
+
+func modelProtocolCatalogConnectionProof(headers http.Header, proxyURL string) string {
+	// JSON map keys are sorted by encoding/json, keeping the digest deterministic
+	// across header-map iteration. Never return the authorization or proxy text.
+	raw, err := json.Marshal(struct {
+		Headers http.Header
+		Proxy   string
+	}{headers, proxyURL})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // modelProtocolCatalogKey 按账号和地址隔离目录及刷新退避，避免一个账号的目录或

@@ -294,9 +294,14 @@ func attachSelectionProfitGate(ctx context.Context, sel *AccountSelectionResult)
 // handler 在拿到选号结果后必须用返回的 ctx 做抢槽后终检
 // （ProfitControlVetoLatest / GatewayProfitControlVetoLatest）与准入后粘性
 // 绑定，否则这两步会因为看不到调度栈内安装的门而退化为空操作。
+type selectionWhitelistModelKey struct{}
+
 func ContextWithSelectionProfitGate(ctx context.Context, sel *AccountSelectionResult) context.Context {
 	if sel == nil || sel.profitGate == nil {
 		return ctx
+	}
+	if sel.requestedWhitelistModel != "" && ctx.Value(selectionWhitelistModelKey{}) != sel.requestedWhitelistModel {
+		ctx = context.WithValue(ctx, selectionWhitelistModelKey{}, sel.requestedWhitelistModel)
 	}
 	if existing, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && existing == sel.profitGate {
 		return ctx

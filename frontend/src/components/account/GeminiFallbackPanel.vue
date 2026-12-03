@@ -10,7 +10,7 @@
       <input v-if="index > 0" :value="target" class="input min-w-0 flex-1 text-xs" :placeholder="t('admin.accounts.actualModel')" @input="editTarget(index, ($event.target as HTMLInputElement).value)" />
       <span v-else class="min-w-0 flex-1 break-all font-medium">{{ target }}</span>
       <span class="break-words text-gray-500" :class="statusClass(target)">{{ targetStatus(target) }}</span>
-      <AccountQuickModelTest v-if="index > 0" :account="account" :mapping-key="mappingKey" :target="target" :active="active" :connection-dirty="connectionDirty" />
+      <AccountQuickModelTest v-if="index > 0" :account="account" :mapping-key="mappingKey" :target="target" :active="active" :connection-dirty="connectionDirty" :batch-busy="batchBusy" @busy="value => emit('busy', target, value)" />
       <button type="button" class="btn btn-secondary btn-sm px-2" :disabled="index===0" :aria-label="t('admin.accounts.quickTest.moveUp')" @click="move(index,-1)">↑</button>
       <button type="button" class="btn btn-secondary btn-sm px-2" :disabled="index===targets.length-1" :aria-label="t('admin.accounts.quickTest.moveDown')" @click="move(index,1)">↓</button>
       <button v-if="index>0" type="button" class="px-2 text-red-500" :aria-label="t('common.delete')" @click="remove(index)">×</button>
@@ -34,8 +34,9 @@ const props = defineProps<{
   modelValue: GeminiFallbackRow
   active: boolean
   connectionDirty: boolean
+  batchBusy?: boolean
 }>()
-const emit = defineEmits<{ 'update:modelValue': [row: GeminiFallbackRow]; 'update:primary': [target: string] }>()
+const emit = defineEmits<{ 'update:modelValue': [row: GeminiFallbackRow]; 'update:primary': [target: string]; busy: [target: string, value: boolean] }>()
 const { t } = useI18n()
 const targets = computed(() => [props.primary, ...props.modelValue.targets])
 function update(patch: Partial<GeminiFallbackRow>) { emit('update:modelValue', { ...props.modelValue, ...patch }) }

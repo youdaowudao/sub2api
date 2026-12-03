@@ -528,3 +528,19 @@ func cloneActiveConfig(cfg ActiveConfig) ActiveConfig {
 	cfg.Endpoints = append([]ActiveEndpoint(nil), cfg.Endpoints...)
 	return cfg
 }
+
+func (m *ConfigManager) GroupProbeTrustedActive() (ActiveConfig, bool) {
+	if m == nil || m.configUntrusted.Load() || m.BlockingActivationDegraded() {
+		return ActiveConfig{}, false
+	}
+	snapshot := m.snapshot.Load()
+	expected, active, loadedAt, loadError := m.RuntimeState()
+	if snapshot == nil || loadedAt == nil || active <= 0 || active != expected ||
+		active != snapshot.active.ConfigVersion || loadError != "" ||
+		m.configUntrusted.Load() || m.snapshot.Load() != snapshot {
+		return ActiveConfig{}, false
+	}
+	// Use the exact trusted immutable snapshot, not a second independently
+	// read Active/EffectiveMode configuration which may have been replaced.
+	return cloneActiveConfig(snapshot.active), true
+}
