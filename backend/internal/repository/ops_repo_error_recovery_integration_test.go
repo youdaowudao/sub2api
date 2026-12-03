@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && !red_old
 
 package repository
 
