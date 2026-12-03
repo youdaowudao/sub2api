@@ -98,10 +98,6 @@ func openAIReasoningEffortPolicyForRequestForGroup(c *gin.Context, group *servic
 	return maxEffort, mappings, group.MaxReasoningEffortOverLimit, true
 }
 
-func anthropicReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey) (string, []service.ReasoningEffortMapping, string, bool) {
-	return anthropicReasoningEffortPolicyForRequestForGroup(c, apiKeyGroupForPolicy(apiKey))
-}
-
 func anthropicReasoningEffortPolicyForRequestForGroup(c *gin.Context, group *service.Group) (string, []service.ReasoningEffortMapping, string, bool) {
 	if group == nil {
 		return "", nil, "", false

@@ -407,6 +407,15 @@ func NewOpenAIGatewayHandler(
 // Responses handles OpenAI Responses API endpoint
 // POST /openai/v1/responses
 func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
+	// Keep the original pre-authentication lifecycle: even an unauthorized
+	// Responses/compact request records transport and terminal diagnostics.
+	streamStarted := false
+	defer h.recoverResponsesPanic(c, &streamStarted)
+	compactStartedAt := time.Now()
+	defer h.logOpenAIRemoteCompactOutcome(c, compactStartedAt)
+	setOpenAIClientTransportHTTP(c)
+	requestStart := time.Now()
+
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
@@ -418,19 +427,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "User context not found")
 		return
 	}
-	h.responsesForActor(c, customerTextActor(apiKey, subject))
+	h.responsesForActor(c, customerTextActor(apiKey, subject), &streamStarted, requestStart)
 }
 
-func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActor) {
-	// 局部兜底：确保该 handler 内部任何 panic 都不会击穿到进程级。
+func (h *OpenAIGatewayHandler) responsesForGroupProbe(c *gin.Context, actor gatewayTextActor) {
 	streamStarted := false
 	defer h.recoverResponsesPanic(c, &streamStarted)
-	compactStartedAt := time.Now()
-	defer h.logOpenAIRemoteCompactOutcome(c, compactStartedAt)
 	setOpenAIClientTransportHTTP(c)
+	h.responsesForActor(c, actor, &streamStarted, time.Now())
+}
 
-	requestStart := time.Now()
-
+func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActor, streamStarted *bool, requestStart time.Time) {
 	apiKey, subject := actor.key, actor.subject
 	groupID, group := actor.groupID, actor.group
 	reqLog := requestLogger(
@@ -611,7 +618,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 	var imageReleaseFunc func()
 	if imageIntent {
 		var imageAcquired bool
-		imageReleaseFunc, imageAcquired = h.acquireImageGenerationSlot(c, streamStarted)
+		imageReleaseFunc, imageAcquired = h.acquireImageGenerationSlot(c, *streamStarted)
 		if !imageAcquired {
 			return
 		}
@@ -649,7 +656,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 	routingStart := time.Now()
 
 	if actor.probe == nil {
-		userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted, reqLog)
+		userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, reqStream, streamStarted, reqLog)
 		if !acquired {
 			return
 		}
@@ -665,7 +672,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			h.handleStreamingAwareError(c, status, code, message, streamStarted)
+			h.handleStreamingAwareError(c, status, code, message, *streamStarted)
 			return
 		}
 
@@ -677,7 +684,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			h.handleStreamingAwareError(c, status, code, message, streamStarted)
+			h.handleStreamingAwareError(c, status, code, message, *streamStarted)
 			return
 		}
 		defer inflightRelease()
@@ -772,13 +779,13 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			if len(failedAccountIDs) == 0 {
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
-					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", streamStarted)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", *streamStarted)
 					return
 				}
 				if imageSizeRouted {
 					if tier, unsupported := h.gatewayService.OpenAIImageSizeTierUnsupported(c.Request.Context(), groupID, forwardModel, imageSize, requiredCapability, ""); unsupported {
 						service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-						h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", service.OpenAIImageSizeTierUnsupportedMessage(imageSize, tier), streamStarted)
+						h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", service.OpenAIImageSizeTierUnsupportedMessage(imageSize, tier), *streamStarted)
 						return
 					}
 				}
@@ -787,14 +794,14 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
-				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
+				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, *streamStarted)
 				return
 			}
 			if lastFailoverErr != nil {
 				service.MarkOpenAINativeHTTP2StreamErrorRecoveryStopped(c, lastFailoverErr, "selection_failed")
-				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+				h.handleFailoverExhausted(c, lastFailoverErr, *streamStarted)
 			} else {
-				h.handleFailoverExhaustedSimple(c, 502, streamStarted)
+				h.handleFailoverExhaustedSimple(c, 502, *streamStarted)
 			}
 			return
 		}
@@ -803,7 +810,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
 			}
-			h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
+			h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, *streamStarted)
 			return
 		}
 		if previousResponseID != "" && selection != nil && selection.Account != nil {
@@ -853,12 +860,12 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		observeOpsSelectedAccount(c, account)
 
-		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, groupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
+		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, groupID, sessionHash, selection, reqStream, streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
 			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
-				h.handleOpenAIProfitVetoExhausted(c, streamStarted, reqLog, profitVetoCount)
+				h.handleOpenAIProfitVetoExhausted(c, *streamStarted, reqLog, profitVetoCount)
 				return
 			}
 			continue
@@ -898,7 +905,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			}()
 			return h.gatewayService.Forward(c.Request.Context(), c, account, attemptBody)
 		}()
-		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
+		if h.handleForwardRequestBodyMemoryOverload(c, err, *streamStarted) {
 			return
 		}
 		if actor.handleProbeLocalGuard(c, err) {
@@ -1021,22 +1028,22 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					// openAIForwardMayFailover 已确认写出的字节不含语义输出，
 					// 但重试耗尽时仍须按已提交的 SSE 响应返回流内错误。
 					if c.Writer.Written() {
-						streamStarted = true
+						*streamStarted = true
 					}
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 					}
 					if !failoverErr.ShouldRetryNextAccount() {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleFailoverExhausted(c, failoverErr, *streamStarted)
 						return
 					}
 					if openAIFirstOutputFailoverExhausted(failoverErr, &firstOutputTimeoutSwitchCount) {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleFailoverExhausted(c, failoverErr, *streamStarted)
 						return
 					}
 					if failoverErr.StatusCode == http.StatusBadRequest && service.IsOpenAIRouteCapabilityUnsupported400(failoverErr.ResponseBody) {
 						if previousResponseID != "" {
-							h.handleFailoverExhausted(c, failoverErr, streamStarted)
+							h.handleFailoverExhausted(c, failoverErr, *streamStarted)
 							return
 						}
 						maxAccountSwitches = min(maxAccountSwitches, switchCount+maxOpenAIRouteCapabilitySwitches)
@@ -1068,12 +1075,12 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						service.MarkOpenAINativeHTTP2StreamErrorRecoveryStopped(c, failoverErr, "limit")
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleFailoverExhausted(c, failoverErr, *streamStarted)
 						return
 					}
 					switchCount++
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleFailoverExhausted(c, failoverErr, *streamStarted)
 						return
 					}
 					failoverSwitchFields := []zap.Field{
@@ -1099,7 +1106,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {
-					wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
+					wroteFallback = h.ensureForwardErrorResponse(c, *streamStarted)
 				}
 				fields := []zap.Field{
 					zap.Int64("account_id", account.ID),

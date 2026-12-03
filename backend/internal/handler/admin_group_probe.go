@@ -121,7 +121,7 @@ func NewGroupProbeExecutor(gateway *GatewayHandler, openai *OpenAIGatewayHandler
 				}
 			case groupProbeResponses:
 				if useOpenAI {
-					openai.responsesForActor(c, actor)
+					openai.responsesForGroupProbe(c, actor)
 				} else {
 					gateway.responsesForActor(c, actor)
 				}

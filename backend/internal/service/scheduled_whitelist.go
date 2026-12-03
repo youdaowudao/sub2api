@@ -95,7 +95,7 @@ func (a *Account) IsScheduledWhitelistPaused(model string) bool {
 	if !exists {
 		return false
 	}
-	return WhitelistCanPauseModel(a, model) && !(a.IsOpenAI() && a.IsOpenAIPassthroughEnabled() && !a.IsOpenAIPassthroughModelFilterEnabled())
+	return WhitelistCanPauseModel(a, model) && (!a.IsOpenAI() || !a.IsOpenAIPassthroughEnabled() || a.IsOpenAIPassthroughModelFilterEnabled())
 }
 
 func savedWhitelistModels(a *Account) []string {

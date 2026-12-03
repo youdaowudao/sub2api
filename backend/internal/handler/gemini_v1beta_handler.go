@@ -46,7 +46,7 @@ func (h *GatewayHandler) geminiV1BetaListModelsForGroup(c *gin.Context, group *s
 	// 检查平台：优先使用强制平台（/antigravity 路由），否则要求 gemini 分组（composite 分组允许路由到 antigravity）
 	forcePlatform, hasForcePlatform := middleware.GetForcePlatformFromContext(c)
 	if !hasForcePlatform && effectivePlatform != service.PlatformGemini &&
-		!(group != nil && group.Platform == service.PlatformComposite && effectivePlatform == service.PlatformAntigravity) {
+		(group == nil || group.Platform != service.PlatformComposite || effectivePlatform != service.PlatformAntigravity) {
 		googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
 		return
 	}
@@ -349,7 +349,7 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 	effectivePlatform := effectiveAPIKeyPlatformForGroup(c, group)
 	if !middleware.HasForcePlatform(c) {
 		if effectivePlatform != service.PlatformGemini &&
-			!(group != nil && group.Platform == service.PlatformComposite && effectivePlatform == service.PlatformAntigravity) {
+			(group == nil || group.Platform != service.PlatformComposite || effectivePlatform != service.PlatformAntigravity) {
 			googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
 			return
 		}

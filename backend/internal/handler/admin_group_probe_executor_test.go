@@ -336,7 +336,10 @@ func TestGroupProbeExecutorUsesNativeGeminiAndAntigravityTextCore(t *testing.T) 
 			}}, &contentModerationHandlerTestRepo{}, nil, nil, nil, nil, nil, nil)
 			upstream := &groupProbeGeminiUpstream{t: t}
 			if platform == service.PlatformAntigravity {
-				h.antigravityGatewayService = service.NewAntigravityGatewayService(nil, nil, nil, service.NewAntigravityTokenProvider(nil, nil, nil), nil, upstream, nil, nil)
+				// The native Antigravity non-streaming path aggregates SSE
+				// through the real settings service (as production wiring does).
+				settings := service.NewSettingService(&contentModerationHandlerSettingRepo{}, &config.Config{})
+				h.antigravityGatewayService = service.NewAntigravityGatewayService(nil, nil, nil, service.NewAntigravityTokenProvider(nil, nil, nil), nil, upstream, settings, nil)
 			}
 			h.geminiCompatService = service.NewGeminiMessagesCompatService(nil, nil, nil, nil, nil, nil, upstream, h.antigravityGatewayService, &config.Config{})
 			execute := NewGroupProbeExecutor(h, &OpenAIGatewayHandler{}, func(*service.Group, bool) gin.HandlerFunc { return func(c *gin.Context) { c.Next() } })

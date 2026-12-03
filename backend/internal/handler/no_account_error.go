@@ -167,11 +167,11 @@ func classifyNoAccountErrorFromGin(
 	displayModel string,
 	platform string,
 ) noAccountErrorClassification {
-	var groupID *int64
-	if apiKey != nil {
-		groupID = apiKey.GroupID
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
 	}
-	return classifyNoAccountErrorFromGinForGroup(c, diag, groupID, routingModel, displayModel, platform)
+	return finishNoAccountErrorClassification(c, classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, platform))
 }
 
 func classifyNoAccountErrorFromGinForGroup(c *gin.Context, diag service.ModelAvailabilityDiagnoser, groupID *int64, routingModel, displayModel, platform string) noAccountErrorClassification {
@@ -179,7 +179,10 @@ func classifyNoAccountErrorFromGinForGroup(c *gin.Context, diag service.ModelAva
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	classification := classifyNoAccountErrorForGroup(ctx, diag, groupID, routingModel, displayModel, platform)
+	return finishNoAccountErrorClassification(c, classifyNoAccountErrorForGroup(ctx, diag, groupID, routingModel, displayModel, platform))
+}
+
+func finishNoAccountErrorClassification(c *gin.Context, classification noAccountErrorClassification) noAccountErrorClassification {
 	classification.applyRetryAfter(c)
 	if classification.ModelNotFound {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
