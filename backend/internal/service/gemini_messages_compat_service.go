@@ -1544,6 +1544,11 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			switch policy {
 			case ErrorPolicySkipped:
 				if failoverErr := s.skippedErrorPolicyFailoverError(c, account, resp.StatusCode, respBody, requestID); failoverErr != nil {
+					if balanceEnabled && !fallbackActive && account.Platform == PlatformGemini && failoverErr.RetryableOnSameAccount &&
+						failoverErr.ShouldRetryNextAccount() && failoverErr.Reason == "" && !failoverErr.RequestScopedTransient &&
+						isUpstreamPreConsumeRejection(account, resp.StatusCode, respBody, originalBodyComplete && complete) {
+						failoverErr.RetryableOnSameAccount = false
+					}
 					return nil, failoverErr
 				}
 				if account.IsCustomErrorCodesEnabled() {

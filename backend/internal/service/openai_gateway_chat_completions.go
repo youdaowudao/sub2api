@@ -449,6 +449,11 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			return s.forwardAsRawChatCompletionsWithStartTime(ctx, c, account, body, defaultMappedModel, startTime)
 		}
 		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, completeErrorBody); foErr != nil {
+			if account.Platform == PlatformOpenAI && foErr.RetryableOnSameAccount &&
+				foErr.ShouldRetryNextAccount() && foErr.Reason == "" && !foErr.RequestScopedTransient &&
+				isUpstreamPreConsumeRejection(account, resp.StatusCode, respBody, completeErrorBody) {
+				foErr.RetryableOnSameAccount = false
+			}
 			return nil, foErr
 		}
 		return s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
