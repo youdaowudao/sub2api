@@ -12,6 +12,14 @@ describe('group picker dimensions', () => {
     })
   })
 
+  it('positions a wider measured category panel without changing the height limit', () => {
+    vi.stubGlobal('innerWidth', 1200)
+    vi.stubGlobal('innerHeight', 900)
+    expect(groupPickerPosition({ left: 1050, top: 800, bottom: 840 }, 760)).toEqual({
+      left: '432px', top: '256px', width: '760px', maxHeight: '540px',
+    })
+  })
+
   it('clamps both dimensions on a narrow viewport with limited space', () => {
     vi.stubGlobal('innerWidth', 390)
     vi.stubGlobal('innerHeight', 640)

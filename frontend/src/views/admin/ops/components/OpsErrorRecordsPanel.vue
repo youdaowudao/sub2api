@@ -24,7 +24,7 @@
         <OpsErrorIdentityFilter class="min-w-0 flex-[1_1_10rem]" kind="user" :id="filters.user_id" :label="t('admin.ops.errorLog.user')" @update:id="changeUser" />
         <OpsErrorIdentityFilter class="min-w-0 flex-[1_1_10rem]" kind="key" v-model:id="filters.api_key_id" :user-id="filters.user_id" :label="t('admin.ops.errorLog.apiKey')" @update:id="changeFilters" />
         <OpsErrorIdentityFilter class="min-w-0 flex-[1_1_10rem]" kind="account" v-model:id="filters.account_id" :label="t('admin.ops.errorLog.account')" @update:id="changeFilters" />
-        <div class="min-w-0 flex-[1_1_10rem]">
+        <div class="min-w-0 max-w-full flex-[0_1_200px]">
           <label class="input-label" for="ops-error-group">{{ t('admin.usage.group') }}</label>
           <AdminGroupPicker
             id="ops-error-group"

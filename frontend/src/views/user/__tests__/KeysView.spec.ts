@@ -1077,6 +1077,38 @@ describe('user KeysView column settings', () => {
       expect(copyToClipboard).not.toHaveBeenCalled()
     })
 
+    it('positions the intrinsic-width panel again when switching directly to another key', async () => {
+      listKeys.mockResolvedValueOnce({
+        items: [createApiKey(), { ...createApiKey(), id: 2, name: 'Second' }],
+        total: 2, page: 1, page_size: 20, pages: 1
+      })
+      vi.stubGlobal('innerWidth', 1200)
+      vi.stubGlobal('innerHeight', 900)
+      const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(760)
+      const wrapper = await mountView()
+      const triggers = wrapper.findAll<HTMLButtonElement>('[data-tour="key-group"]')
+      const first = vi.spyOn(triggers[0].element, 'getBoundingClientRect')
+        .mockReturnValue({ left: 100, top: 100, bottom: 140 } as DOMRect)
+      const second = vi.spyOn(triggers[1].element, 'getBoundingClientRect')
+        .mockReturnValue({ left: 1050, top: 200, bottom: 240 } as DOMRect)
+      try {
+        await triggers[0].trigger('click')
+        const panel = groupPicker(wrapper)
+        expect(panel.classes()).toContain('w-max')
+        expect((panel.element as HTMLElement).style.width).toBe('')
+        expect((panel.element as HTMLElement).style.left).toBe('100px')
+        await triggers[1].trigger('click')
+        expect((groupPicker(wrapper).element as HTMLElement).style.left).toBe('432px')
+        expect(updateKey).not.toHaveBeenCalled()
+      } finally {
+        first.mockRestore()
+        second.mockRestore()
+        width.mockRestore()
+        vi.unstubAllGlobals()
+        wrapper.unmount()
+      }
+    })
+
     it('uses a row of colored category buttons and keeps guide markers on group options', async () => {
       const wrapper = await mountView()
       await wrapper.get('[data-tour="key-group"]').trigger('click')
