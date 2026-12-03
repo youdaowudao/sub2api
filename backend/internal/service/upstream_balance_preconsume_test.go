@@ -159,7 +159,9 @@ func TestUpstreamPreConsumeHTTPEntryPointBoundaries(t *testing.T) {
 					c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(preConsumeRegressionCCRequest))
 					c.Request.Header.Set("Content-Type", "application/json")
 					_, err = svc.ForwardAsChatCompletions(context.Background(), c, account, []byte(preConsumeRegressionCCRequest), "", "")
-					require.Len(t, svc.httpUpstream.(*httpUpstreamRecorder).requests, 1)
+					upstream, ok := svc.httpUpstream.(*httpUpstreamRecorder)
+					require.True(t, ok)
+					require.Len(t, upstream.requests, 1)
 				}
 				var fo *UpstreamFailoverError
 				require.ErrorAs(t, err, &fo)

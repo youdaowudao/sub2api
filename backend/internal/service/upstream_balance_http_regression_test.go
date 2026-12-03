@@ -120,7 +120,8 @@ func TestUpstreamPreConsumeOpenAICCResponsesNoSameAccountRetry(t *testing.T) {
 			var fo *UpstreamFailoverError
 			require.Nil(t, result)
 			require.ErrorAs(t, err, &fo)
-			upstream := svc.httpUpstream.(*httpUpstreamRecorder)
+			upstream, ok := svc.httpUpstream.(*httpUpstreamRecorder)
+			require.True(t, ok)
 			require.Len(t, upstream.requests, 1)
 			require.Equal(t, "/v1/responses", upstream.lastReq.URL.Path)
 			require.Equal(t, http.StatusForbidden, fo.StatusCode)
