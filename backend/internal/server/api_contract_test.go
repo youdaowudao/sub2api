@@ -724,6 +724,7 @@ func TestAPIContracts(t *testing.T) {
 				"data": {
 					"registration_enabled": true,
 					"registration_overseas_verify_enabled": true,
+					"registration_overseas_email_verify_enabled": false,
 					"registration_repeat_ip_verify_enabled": true,
 					"email_verify_enabled": false,
 					"registration_email_suffix_whitelist": [],
@@ -1119,6 +1120,7 @@ func TestAPIContracts(t *testing.T) {
 				"data": {
 					"registration_enabled": true,
 					"registration_overseas_verify_enabled": true,
+					"registration_overseas_email_verify_enabled": false,
 					"registration_repeat_ip_verify_enabled": true,
 					"email_verify_enabled": false,
 					"registration_email_suffix_whitelist": [],

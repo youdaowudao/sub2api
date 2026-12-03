@@ -2355,9 +2355,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	}
 	scanBuf := getSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
-	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
 	defer putSSEScannerBuf64K(scanBuf)
-	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
+	documentScanner := newOpenAIHTTPResponseDocumentScanner(scanner, newBoundedSSESplit(s.cfg, maxLineSize, nil), c, account, resp)
 
 	needModelReplace := strings.TrimSpace(originalModel) != "" && strings.TrimSpace(mappedModel) != "" && strings.TrimSpace(originalModel) != strings.TrimSpace(mappedModel)
 	resultWithUsage := func() *openaiStreamingResultPassthrough {
@@ -2372,6 +2371,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 
 	for documentScanner.Scan() {
 		line := documentScanner.Text()
+		if documentScanner.ConfirmedEmptySuccess() && !sawTerminalEvent && !sawDone && !sawFailedEvent && !sawBareError &&
+			!semanticOutputSeen && !openAIUsageHasTokens(usage) && imageCounter.Count() == 0 &&
+			!openAIHTTPStreamRecoveryOutputStarted(c, account, clientOutputStarted) && !clientDisconnected &&
+			ctx.Err() == nil && c.Request.Context().Err() == nil {
+			return resultWithUsage(), newOpenAIResponsesEmptySuccessError(c, account, upstreamRequestID, openAIEmptySuccessTerminalEvent(line, pendingSSEEventType), true)
+		}
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
 			eventType = strings.TrimSpace(eventType)

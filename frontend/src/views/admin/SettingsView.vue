@@ -1440,13 +1440,23 @@
               </div>
               <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
                 <div>
+                  <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.registration.overseasEmailVerify") }}</label>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.registration.overseasEmailVerifyHint") }}</p>
+                </div>
+                <Toggle v-model="form.registration_overseas_email_verify_enabled" />
+              </div>
+              <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
+                <div>
                   <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.registration.repeatIPVerify") }}</label>
                   <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.registration.repeatIPVerifyHint") }}</p>
                 </div>
                 <Toggle v-model="form.registration_repeat_ip_verify_enabled" />
               </div>
               <p v-if="form.registration_overseas_verify_enabled || form.registration_repeat_ip_verify_enabled" class="text-sm text-gray-500 dark:text-gray-400">
-                {{ t("admin.settings.registration.riskVerifyHint") }}
+                {{ t("admin.settings.registration.riskCaptchaHint") }}
+              </p>
+              <p v-if="form.registration_overseas_email_verify_enabled || form.registration_repeat_ip_verify_enabled" class="text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.registration.riskEmailHint") }}
               </p>
               <p v-if="form.registration_risk_settings_invalid" role="alert" class="text-sm text-amber-600 dark:text-amber-400">
                 {{ t("admin.settings.registration.riskVerifyInvalid") }}
@@ -9924,6 +9934,7 @@ type SettingsForm = Omit<
 > & {
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
   registration_overseas_verify_enabled: boolean;
+  registration_overseas_email_verify_enabled: boolean;
   registration_repeat_ip_verify_enabled: boolean;
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
@@ -9984,6 +9995,7 @@ function platformQuotaRows(map: DefaultPlatformQuotasMap | undefined): string[] 
 const form = reactive<SettingsForm>({
   registration_enabled: true,
   registration_overseas_verify_enabled: true,
+  registration_overseas_email_verify_enabled: false,
   registration_repeat_ip_verify_enabled: true,
   registration_risk_settings_invalid: false,
   email_verify_enabled: false,
@@ -11336,6 +11348,7 @@ async function loadSettings() {
         settings.openai_native_tpm_stream_recovery_enabled;
     }
     form.registration_overseas_verify_enabled = settings.registration_overseas_verify_enabled ?? true;
+    form.registration_overseas_email_verify_enabled = settings.registration_overseas_email_verify_enabled ?? false;
     form.registration_repeat_ip_verify_enabled = settings.registration_repeat_ip_verify_enabled ?? true;
     form.registration_risk_settings_invalid = settings.registration_risk_settings_invalid === true;
     savedQuickImportImageGroupId.value = settings.quick_import_image_group_id ?? 0;
@@ -11785,6 +11798,7 @@ async function saveSettings() {
     const payload: UpdateSettingsRequest = {
       registration_enabled: form.registration_enabled,
       registration_overseas_verify_enabled: form.registration_overseas_verify_enabled,
+      registration_overseas_email_verify_enabled: form.registration_overseas_email_verify_enabled,
       registration_repeat_ip_verify_enabled: form.registration_repeat_ip_verify_enabled,
       email_verify_enabled: form.email_verify_enabled,
       registration_email_suffix_whitelist:

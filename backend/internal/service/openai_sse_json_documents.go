@@ -52,9 +52,11 @@ func splitOpenAIConcatenatedJSONDocuments(payload []byte) ([][]byte, bool) {
 }
 
 type openAISSEJSONDocumentScanner struct {
-	scanner *bufio.Scanner
-	pending []string
-	current string
+	scanner             *bufio.Scanner
+	pending             []string
+	current             string
+	emptySuccess        *openAIEmptySuccessCandidate
+	currentEmptySuccess bool
 }
 
 func newOpenAISSEJSONDocumentScanner(scanner *bufio.Scanner) *openAISSEJSONDocumentScanner {
@@ -62,6 +64,7 @@ func newOpenAISSEJSONDocumentScanner(scanner *bufio.Scanner) *openAISSEJSONDocum
 }
 
 func (s *openAISSEJSONDocumentScanner) Scan() bool {
+	s.currentEmptySuccess = false
 	if len(s.pending) > 0 {
 		s.current = s.pending[0]
 		s.pending = s.pending[1:]
@@ -72,6 +75,9 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 	}
 
 	line := s.scanner.Text()
+	if s.emptySuccess != nil {
+		s.currentEmptySuccess = s.emptySuccess.observeRawLine(line)
+	}
 	data, ok := extractOpenAISSEDataLine(line)
 	if !ok {
 		s.current = line
@@ -87,6 +93,10 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 		return true
 	}
 
+	if s.emptySuccess != nil {
+		s.emptySuccess.reject()
+		s.currentEmptySuccess = false
+	}
 	expanded := make([]string, 0, len(documents)*3)
 	for i, document := range documents {
 		if i > 0 {
@@ -101,6 +111,10 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 	s.current = expanded[0]
 	s.pending = expanded[1:]
 	return true
+}
+
+func (s *openAISSEJSONDocumentScanner) ConfirmedEmptySuccess() bool {
+	return s.currentEmptySuccess
 }
 
 func (s *openAISSEJSONDocumentScanner) Text() string {

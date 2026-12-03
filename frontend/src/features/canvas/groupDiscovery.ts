@@ -205,12 +205,3 @@ export async function resolveCanvasImage(data: CanvasDataSource, accountId: stri
   if (!mayCreate) throw new CanvasKeyError('createInKeys')
   return createInGroup(data, accountId, [group], name, 'image', signal, retry, current)
 }
-
-// Called only after explicit confirmation and while the same account lock is held.
-export async function resolveManualCreation(data: CanvasDataSource, accountId: string, group: CanvasGroupData,
-  purpose: 'image' | 'text', signal: AbortSignal, mayCreate: boolean, current: () => boolean) {
-  const existing = purpose === 'text' ? latestKey(group, accountId) : group.keys.find(key => usableGroupKey(key, accountId, group))
-  if (existing) return { group, key: existing }
-  if (!mayCreate || group.keys.length !== 0) return
-  return createInGroup(data, accountId, [group], operationName(accountId, purpose, purpose === 'image' ? group.groupId : undefined), purpose, signal, true, current)
-}

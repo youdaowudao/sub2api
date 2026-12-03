@@ -4,6 +4,7 @@ import { opsAPI, type OpsErrorRecord, type OpsErrorLog, type OpsErrorRecordsPara
 import { makeTodayOpsRange } from '@/utils/adminRecentRange'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { useErrorRecordMembers } from './useErrorRecordMembers'
+import { attachRecovery, recoveryTimezone, recoveryWindowNotice, recoveryOutsideWindow } from './errorRecoveryPresentation'
 import { uniqueErrorUser, uniqueErrorKey } from './errorRecordPresentation'
 
 export interface OpsErrorRecordGlobals {
@@ -15,13 +16,14 @@ export interface OpsErrorRecordGlobals {
   refreshToken?: number
 }
 export type RecordFilters = Required<Pick<OpsErrorRecordsParams, 'scope' | 'finance' | 'view' | 'display'>> & {
+  recovery_state: '' | NonNullable<OpsErrorRecordsParams['recovery_state']>
   user_id?: number; api_key_id?: number; account_id?: number
   model: string; phase: string; category: string; status_codes: string; status_codes_other: string
   error_owner: string; error_source: string; resolved: string; q: string
 }
-const routeFields = { user_id: 'user_id', api_key_id: 'api_key_id', account_id: 'account_id', model: 'model', phase: 'phase', category: 'category', status_codes: 'status_codes', status_codes_other: 'status_codes_other', error_owner: 'owner', error_source: 'source', resolved: 'resolved', q: 'q' } as const
+const routeFields = { recovery_state: 'recovery_state', user_id: 'user_id', api_key_id: 'api_key_id', account_id: 'account_id', model: 'model', phase: 'phase', category: 'category', status_codes: 'status_codes', status_codes_other: 'status_codes_other', error_owner: 'owner', error_source: 'source', resolved: 'resolved', q: 'q' } as const
 const ids = ['user_id', 'api_key_id', 'account_id'] as const
-const defaultFilters = (): RecordFilters => ({ scope: 'all', finance: 'hide', view: 'all', display: 'grouped', model: '', phase: '', category: '', status_codes: '', status_codes_other: '', error_owner: '', error_source: '', resolved: '', q: '' })
+const defaultFilters = (): RecordFilters => ({ scope: 'all', recovery_state: '', finance: 'hide', view: 'all', display: 'grouped', model: '', phase: '', category: '', status_codes: '', status_codes_other: '', error_owner: '', error_source: '', resolved: '', q: '' })
 export function readRecordPreference<T>(prefix: string | undefined, key: string, fallback: T, valid: (value: unknown) => value is T): T {
   try { const value = JSON.parse(localStorage.getItem(`${prefix}${key}`) || 'null'); return prefix && valid(value) ? value : fallback } catch { return fallback }
 }
@@ -57,6 +59,7 @@ export function useOpsErrorRecords(props: OpsErrorRecordGlobals, prefix: () => s
   const windowRange = ref<{ start_time: string; end_time: string } | null>(null)
   let mainController: AbortController | undefined; let mainSequence = 0
   const activeParams = ref<OpsErrorRecordsParams | null>(null)
+  const recoveryNotice = ref(''); const recoveryOutside = ref(false)
   const members = useErrorRecordMembers(activeParams, translate)
   const { closeGroup } = members
   let disposed = false
@@ -106,6 +109,7 @@ export function useOpsErrorRecords(props: OpsErrorRecordGlobals, prefix: () => s
   function sort(key: string, order: 'asc' | 'desc') { sortBy.value = key; sortOrder.value = order }
   function valid(): boolean {
     if (invalidRoute.value || invalidGlobalGroup.value) return false
+    if (filters.recovery_state && !['high_risk', 'observing', 'recovered'].includes(filters.recovery_state)) return false
     if (filters.phase && !['request', 'auth', 'account_auth', 'routing', 'upstream', 'network', 'internal'].includes(filters.phase)) return false
     if (filters.category && !['auth', 'rate_limit', 'quota', 'invalid_request', 'service_unavailable', 'upstream', 'internal', 'cyber'].includes(filters.category)) return false
     if (filters.error_owner && !['provider', 'client', 'platform'].includes(filters.error_owner)) return false
@@ -120,7 +124,7 @@ export function useOpsErrorRecords(props: OpsErrorRecordGlobals, prefix: () => s
     const extra: Record<string, string | number> = {}
     for (const field of Object.keys(routeFields) as Array<keyof typeof routeFields>) if (filters[field] !== '' && filters[field] != null) extra[field] = filters[field]!
     const time = windowRange.value || (props.timeRange === 'custom' ? { start_time: props.customStartTime!, end_time: props.customEndTime! } : props.timeRange === 'today' ? makeTodayOpsRange() : { time_range: props.timeRange as OpsErrorRecordsParams['time_range'] })
-    return { ...time, ...extra, platform: props.platform || undefined, group_id: props.groupId ?? undefined, scope: filters.scope, finance: filters.finance, view: filters.view, display: filters.display, page: page.value, page_size: pageSize.value, sort_by: sortBy.value, sort_order: sortOrder.value }
+    return { ...time, ...extra, timezone: recoveryTimezone(), recovery_state: filters.recovery_state || undefined, platform: props.platform || undefined, group_id: props.groupId ?? undefined, scope: filters.scope, finance: filters.finance, view: filters.view, display: filters.display, page: page.value, page_size: pageSize.value, sort_by: sortBy.value, sort_order: sortOrder.value }
   }
   async function load() {
     const sequence = ++mainSequence; mainController?.abort(); mainController = new AbortController()
@@ -131,7 +135,8 @@ export function useOpsErrorRecords(props: OpsErrorRecordGlobals, prefix: () => s
     try {
       const data = await opsAPI.listErrorRecords(query, { signal: mainController.signal })
       if (sequence !== mainSequence || disposed) return
-      items.value = data.items; total.value = data.total; totalRecords.value = data.total_records
+      recoveryNotice.value = recoveryWindowNotice(data); recoveryOutside.value = recoveryOutsideWindow(data)
+      items.value = attachRecovery(data); total.value = data.total; totalRecords.value = data.total_records
       windowRange.value = { start_time: data.window_start, end_time: data.window_end }
       activeParams.value = { ...query, ...windowRange.value, time_range: undefined }
       updatedAt.value = new Date().toISOString()
@@ -139,7 +144,7 @@ export function useOpsErrorRecords(props: OpsErrorRecordGlobals, prefix: () => s
       if (sequence === mainSequence && !mainController.signal.aborted && !disposed) error.value = extractApiErrorMessage(err, translate('admin.ops.records.loadFailed'))
     } finally { if (sequence === mainSequence && !disposed) loading.value = false }
   }
-  const criteria = computed(() => JSON.stringify([props.timeRange, props.customStartTime, props.customEndTime, props.platform, props.groupId, filters.scope, filters.finance, filters.view, filters.user_id, filters.api_key_id, filters.account_id, filters.model, filters.phase, filters.category, filters.status_codes, filters.status_codes_other, filters.error_owner, filters.error_source, filters.resolved, filters.q, invalidRoute.value, invalidGlobalGroup.value]))
+  const criteria = computed(() => JSON.stringify([props.timeRange, props.customStartTime, props.customEndTime, props.platform, props.groupId, filters.scope, filters.recovery_state, filters.finance, filters.view, filters.user_id, filters.api_key_id, filters.account_id, filters.model, filters.phase, filters.category, filters.status_codes, filters.status_codes_other, filters.error_owner, filters.error_source, filters.resolved, filters.q, invalidRoute.value, invalidGlobalGroup.value]))
   watch(() => JSON.stringify([criteria.value, page.value, pageSize.value, sortBy.value, sortOrder.value, filters.display, props.refreshToken, refreshRevision.value]), (value, old) => {
     const next = JSON.parse(value); const previous = old ? JSON.parse(old) : null
     const changed = !previous || next[0] !== previous[0]
@@ -147,12 +152,12 @@ export function useOpsErrorRecords(props: OpsErrorRecordGlobals, prefix: () => s
     const pageChanged = !!previous && next[1] !== previous[1]
     const presentationChanged = !!previous && [2, 3, 4, 5].some(i => next[i] !== previous[i])
     if (changed || refreshChanged) { windowRange.value = null; closeGroup() }
-    if (changed || presentationChanged || pageChanged) { items.value = []; total.value = 0; totalRecords.value = 0; updatedAt.value = null }
+    if (changed || presentationChanged || pageChanged) { recoveryNotice.value = ''; recoveryOutside.value = false; items.value = []; total.value = 0; totalRecords.value = 0; updatedAt.value = null }
     if ((changed || presentationChanged) && page.value !== 1) { page.value = 1; return }
     saveRecordPreference(prefix(), 'page-size', pageSize.value)
     void load()
   }, { immediate: true })
 
   onUnmounted(() => { disposed = true; mainSequence++; mainController?.abort() })
-  return { filters, page, pageSize, sortBy, sortOrder, items, total, totalRecords, loading, error, updatedAt, windowRange, changeFilters, reset, refresh, sort, members, ...members }
+  return { filters, page, pageSize, sortBy, sortOrder, items, total, totalRecords, loading, error, updatedAt, windowRange, recoveryNotice, recoveryOutside, changeFilters, reset, refresh, sort, members, ...members }
 }

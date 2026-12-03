@@ -1017,25 +1017,28 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
-  it("defaults missing registration risk settings on and saves both switches independently", async () => {
+  it("defaults missing registration risk settings and saves each switch independently", async () => {
     const wrapper = mountView();
     await flushPromises();
     const overseas = toggleByLabel(wrapper, "admin.settings.registration.overseasVerify");
     const repeat = toggleByLabel(wrapper, "admin.settings.registration.repeatIPVerify");
+    const overseasEmail = toggleByLabel(wrapper, "admin.settings.registration.overseasEmailVerify");
     expect((overseas.element as HTMLInputElement).checked).toBe(true);
     expect((repeat.element as HTMLInputElement).checked).toBe(true);
+    expect((overseasEmail.element as HTMLInputElement).checked).toBe(false);
     await overseas.setValue(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
-      registration_overseas_verify_enabled: false, registration_repeat_ip_verify_enabled: true,
+      registration_overseas_verify_enabled: false, registration_overseas_email_verify_enabled: false, registration_repeat_ip_verify_enabled: true,
     }));
     await overseas.setValue(true);
+    await overseasEmail.setValue(true);
     await repeat.setValue(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
-      registration_overseas_verify_enabled: true, registration_repeat_ip_verify_enabled: false,
+      registration_overseas_verify_enabled: true, registration_overseas_email_verify_enabled: true, registration_repeat_ip_verify_enabled: false,
     }));
     wrapper.unmount();
   });

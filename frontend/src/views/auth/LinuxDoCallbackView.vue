@@ -76,7 +76,7 @@
 
           <template v-if="registrationCaptchaPending">
             <input v-if="needsInvitation" v-model="invitationCode" type="text" class="input w-full" :placeholder="t('auth.invitationCodePlaceholder')" :disabled="isSubmitting" />
-            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" force />
+            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" force :verification-mode="registrationVerificationMode" @update:verification-mode="registrationVerificationMode = $event" />
             <button type="button" class="btn btn-primary w-full" :disabled="isSubmitting || (needsInvitation && !invitationCode.trim())" @click="handleSubmitInvitation">{{ t('auth.continue') }}</button>
             <p v-if="invitationError" class="text-sm text-red-600">{{invitationError}}</p>
           </template>
@@ -94,7 +94,7 @@
                 @keyup.enter="handleSubmitInvitation"
               />
             </div>
-            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" />
+            <OAuthRegistrationCaptcha ref="registrationCaptchaRef" :verification-mode="registrationVerificationMode" @update:verification-mode="registrationVerificationMode = $event" />
             <button
               class="btn btn-primary w-full"
               :disabled="isSubmitting || !invitationCode.trim()"
@@ -159,6 +159,7 @@
               :is-submitting="isSubmitting"
               :error-message="accountActionError"
               :registration-verification-required="registrationVerificationRequired"
+              :verification-mode="registrationVerificationMode"
               :initial-invitation-code="invitationCode"
               @submit="handleCreateAccount"
               @switch-to-bind="switchToBindLoginMode"
@@ -249,7 +250,7 @@ import OAuthRegistrationCaptcha from '@/components/auth/OAuthRegistrationCaptcha
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError } from '@/utils/authError'
+import { isRegistrationIPBlocked, isRegistrationIPBlockedRedirect, registrationVerificationError, registrationVerificationRedirectError, registrationModeFromCompletion, registrationModeFromError, type RegistrationVerificationMode } from '@/utils/authError'
 import { AuthLayout } from '@/components/layout'
 import PendingOAuthCreateAccountForm, {
   type PendingOAuthCreateAccountPayload
@@ -282,7 +283,8 @@ const appStore = useAppStore()
 
 const isProcessing = ref(true)
 const errorMessage = ref('')
-const registrationVerificationRequired = ref(false)
+const registrationVerificationMode = ref<RegistrationVerificationMode>('')
+const registrationVerificationRequired = computed(() => registrationVerificationMode.value === 'both')
 const riskConversion = ref(false)
 const previousAdoptionDecision = ref<OAuthAdoptionDecision | null>(null)
 
@@ -412,10 +414,10 @@ function currentAdoptionDecision(): OAuthAdoptionDecision {
   }
 }
 
-function createAccountAdoptionDecision(): OAuthAdoptionDecision {
+function createAccountAdoptionDecision(savedContinuation = false): OAuthAdoptionDecision {
   const current = currentAdoptionDecision()
   const previous = previousAdoptionDecision.value
-  if (!riskConversion.value || !previous) return current
+  if ((!riskConversion.value && !savedContinuation) || !previous) return current
   return {
     ...(current.adoptDisplayName !== previous.adoptDisplayName ? { adoptDisplayName: current.adoptDisplayName } : {}),
     ...(current.adoptAvatar !== previous.adoptAvatar ? { adoptAvatar: current.adoptAvatar } : {})
@@ -502,7 +504,7 @@ function resolvePendingAccountAction(
 }
 
 function applyPendingAccountAction(completion: LinuxDoPendingActionResponse) {
-  registrationVerificationRequired.value = completion.registration_verification_required === true
+  registrationVerificationMode.value = registrationModeFromCompletion(completion)
   if (completion.risk_email_conversion) {
     riskConversion.value = true
     if (typeof completion.adopt_display_name === 'boolean' && typeof completion.adopt_avatar === 'boolean') {
@@ -680,11 +682,15 @@ async function handleSubmitInvitation() {
   if (needsInvitation.value && !invitationCode.value.trim()) return
 
   isSubmitting.value = true
+  let selectedDecision = currentAdoptionDecision()
   try {
     const proof = registrationCaptchaRef.value?.acquireProof ? await registrationCaptchaRef.value.acquireProof() : {}
     if (!proof) return
     const affCode = loadOAuthAffiliateCode()
-    const decision = currentAdoptionDecision()
+    selectedDecision = currentAdoptionDecision()
+    const decision = registrationVerificationMode.value === 'captcha' && previousAdoptionDecision.value
+      ? createAccountAdoptionDecision(true)
+      : selectedDecision
     const completion: LinuxDoPendingActionResponse = (legacyPendingOAuthToken.value || Object.keys(proof).length || registrationCaptchaPending.value)
       ? (
           await apiClient.post<LinuxDoPendingActionResponse>('/auth/oauth/linuxdo/complete-registration', {
@@ -700,6 +706,12 @@ async function handleSubmitInvitation() {
         : await completeLinuxDoOAuthRegistration(invitationCode.value.trim(), decision)
     await finalizePendingAccountResponse(completion)
   } catch (e: unknown) {
+    const mode = registrationModeFromError(e)
+    if (mode === 'captcha' && !registrationCaptchaPending.value) previousAdoptionDecision.value = selectedDecision
+    else if (registrationVerificationMode.value === 'captcha' && !riskConversion.value && previousAdoptionDecision.value &&
+      (selectedDecision.adoptDisplayName !== previousAdoptionDecision.value.adoptDisplayName ||
+       selectedDecision.adoptAvatar !== previousAdoptionDecision.value.adoptAvatar)) previousAdoptionDecision.value = null
+    if (mode) registrationVerificationMode.value = mode
     if (registrationCaptchaPending.value && (e as {reason?:string})?.reason === "OAUTH_INVITATION_REQUIRED") needsInvitation.value = true
     invitationError.value = getRequestErrorMessage(e, t('auth.linuxdo.completeRegistrationFailed'))
   } finally {
@@ -748,7 +760,8 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
       switchToBindLoginMode(payload.email.trim())
       return
     }
-    if (registrationVerificationError(e) === 'REGISTRATION_VERIFICATION_REQUIRED') registrationVerificationRequired.value = true
+    const mode = registrationModeFromError(e)
+    if (mode) registrationVerificationMode.value = mode
     accountActionError.value = getRequestErrorMessage(e, t('auth.loginFailed'))
   } finally {
     isSubmitting.value = false
@@ -834,6 +847,7 @@ onMounted(async () => {
     }
 
     const completion = await exchangePendingOAuthCompletion()
+    registrationVerificationMode.value = registrationModeFromCompletion(completion)
     const completionRedirect = sanitizeRedirectPath(
       completion.redirect || (route.query.redirect as string | undefined) || '/dashboard'
     )

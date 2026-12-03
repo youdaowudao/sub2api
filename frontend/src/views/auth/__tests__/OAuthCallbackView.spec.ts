@@ -207,6 +207,101 @@ describe('OAuthCallbackView', () => {
     expect(setTokenMock).toHaveBeenCalledWith('token-1')
   })
 
+  it('can finish with a valid email code and one newly-required human proof without resending', async () => {
+    routeState.path = '/auth/oauth/callback'
+    exchangePendingOAuthCompletionMock.mockResolvedValue({
+      error: 'registration_completion_required', provider: 'github', redirect: '/dashboard',
+      resolved_email: 'verified@example.com', invitation_required: false, registration_verification_mode: 'email'
+    })
+    apiPostMock.mockResolvedValueOnce({ data: { countdown: 60 } })
+      .mockRejectedValueOnce({ reason: 'REGISTRATION_CAPTCHA_REQUIRED' })
+      .mockResolvedValueOnce({ data: { access_token: 'completed-token' } })
+    const verifyAction = vi.fn().mockResolvedValue({ token: 'ticket', randstr: 'rand' })
+    const wrapper = mount(OAuthCallbackView, {
+      global: { stubs: { CaptchaChallenge: { template: '<div />', methods: { verifyAction, reset: vi.fn() } } } }
+    })
+    await flushPromises()
+    const passwords = wrapper.findAll('input[type="password"]')
+    await passwords[0].setValue('secret-456')
+    await passwords[1].setValue('secret-456')
+    await wrapper.get('[data-testid="oauth-registration-send-code"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="oauth-registration-verify-code"]').setValue('123456')
+    const complete = () => wrapper.findAll('button').find(button => button.text() === 'auth.oidc.completeRegistration')!
+    await complete().trigger('click')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="oauth-registration-verify-code"]').element as HTMLInputElement).value).toBe('123456')
+    await complete().trigger('click')
+    await flushPromises()
+    expect(apiPostMock).toHaveBeenCalledTimes(3)
+    expect(apiPostMock).toHaveBeenNthCalledWith(3, '/auth/oauth/github/complete-registration', {
+      password: 'secret-456', verify_code: '123456', tencent_captcha_ticket: 'ticket', tencent_captcha_randstr: 'rand'
+    })
+    expect(verifyAction).toHaveBeenCalledOnce()
+    expect(setTokenMock).toHaveBeenCalledWith('completed-token')
+    wrapper.unmount()
+  })
+
+  it('preserves email verification when a send request adds human verification', async () => {
+    routeState.path = '/auth/oauth/callback'
+    exchangePendingOAuthCompletionMock.mockResolvedValue({
+      error: 'registration_completion_required', provider: 'google', redirect: '/dashboard',
+      resolved_email: 'verified@example.com', invitation_required: false,
+      registration_verification_mode: 'email'
+    })
+    apiPostMock.mockRejectedValueOnce({ reason: 'REGISTRATION_VERIFICATION_REQUIRED' })
+      .mockResolvedValueOnce({ data: { countdown: 60 } })
+    const verifyAction = vi.fn().mockResolvedValue({ token: 'ticket', randstr: 'rand' })
+    const wrapper = mount(OAuthCallbackView, {
+      global: { stubs: { CaptchaChallenge: { template: '<div />', methods: { verifyAction, reset: vi.fn() } } } }
+    })
+    await flushPromises()
+    const send = () => wrapper.get('[data-testid="oauth-registration-send-code"]')
+    await send().trigger('click')
+    await flushPromises()
+    expect(apiPostMock).toHaveBeenNthCalledWith(1, '/auth/oauth/pending/send-verify-code', { email: 'verified@example.com' })
+    expect(verifyAction).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="oauth-registration-verify-code"]').exists()).toBe(true)
+    await send().trigger('click')
+    await flushPromises()
+    expect(verifyAction).toHaveBeenCalledOnce()
+    expect(apiPostMock).toHaveBeenNthCalledWith(2, '/auth/oauth/pending/send-verify-code', {
+      email: 'verified@example.com', tencent_captcha_ticket: 'ticket', tencent_captcha_randstr: 'rand'
+    })
+    wrapper.unmount()
+  })
+
+  it.each(['github', 'google'])('keeps %s captcha-only completion on the original form', async (provider) => {
+    routeState.path = '/auth/oauth/callback'
+    exchangePendingOAuthCompletionMock.mockResolvedValue({
+      error: 'registration_completion_required', provider, redirect: '/dashboard',
+      resolved_email: 'verified@example.com', invitation_required: false,
+    })
+    apiPostMock.mockRejectedValueOnce({ reason: 'REGISTRATION_CAPTCHA_REQUIRED' })
+      .mockResolvedValueOnce({ data: { access_token: 'completed-token' } })
+    const verifyAction = vi.fn().mockResolvedValue({ token: 'ticket', randstr: 'rand' })
+    const wrapper = mount(OAuthCallbackView, {
+      global: { stubs: { CaptchaChallenge: { template: '<div />', methods: { verifyAction, reset: vi.fn() } } } }
+    })
+    await flushPromises()
+    const passwords = wrapper.findAll('input[type="password"]')
+    await passwords[0].setValue('secret-456')
+    await passwords[1].setValue('secret-456')
+    const complete = () => wrapper.findAll('button').find(button => button.text() === 'auth.oidc.completeRegistration')!
+    await complete().trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('auth.errors.REGISTRATION_CAPTCHA_REQUIRED')
+    expect(wrapper.find('[data-testid="oauth-registration-send-code"]').exists()).toBe(false)
+    await complete().trigger('click')
+    await flushPromises()
+    expect(apiPostMock).toHaveBeenNthCalledWith(2, '/auth/oauth/' + provider + '/complete-registration', {
+      password: 'secret-456', tencent_captcha_ticket: 'ticket', tencent_captcha_randstr: 'rand'
+    })
+    expect(verifyAction).toHaveBeenCalledOnce()
+    expect(setTokenMock).toHaveBeenCalledWith('completed-token')
+    wrapper.unmount()
+  })
+
   it.each(['github', 'google'])('uses the original %s verified-email completion after risk rejection', async (provider) => {
     routeState.path = '/auth/oauth/callback'
     exchangePendingOAuthCompletionMock.mockResolvedValue({

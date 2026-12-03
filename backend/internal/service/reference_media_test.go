@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -293,8 +294,11 @@ func TestReferenceMediaAdminPreservesActiveTarget(t *testing.T) {
 	require.Equal(t, int64(220000000), repo.b.Items[0].SizeBytes)
 	update = saved.Config
 	update.Bucket = "other"
-	_, err = svc.AdminSave(ctx, update)
-	require.Equal(t, 409, ReferenceMediaFailure(err, "settings").Status)
+	update.SecretAccessKey = "ignored-synthetic"
+	saved, err = svc.AdminSave(ctx, update)
+	require.NoError(t, err)
+	require.Equal(t, "fixture", repo.cfg.Bucket)
+	require.Equal(t, "fixture:synthetic", repo.cfg.SecretAccessKey)
 	update = saved.Config
 	update.Revision--
 	_, err = svc.AdminSave(ctx, update)
@@ -520,15 +524,17 @@ func TestReferenceMediaMixedMismatchTakesPrecedenceAndDisableRecovery(t *testing
 		require.NotEmpty(t, out.Files[0].GetURL)
 	})
 }
-func TestReferenceMediaAdminEncryptMaskAndConnectionOnly(t *testing.T) {
+func TestReferenceMediaAdminSharedConnectionOnly(t *testing.T) {
 	ctx := context.Background()
 	svc, repo, store, _, _ := newReferenceFixture(t)
-	repo.cfg.SecretAccessKey = ""
 	in := repo.cfg
 	in.SecretAccessKey = "synthetic-replacement"
+	in.Bucket = "ignored"
 	saved, e := svc.AdminSave(ctx, in)
 	require.NoError(t, e)
-	require.Equal(t, "fixture:synthetic-replacement", repo.cfg.SecretAccessKey)
+	require.Equal(t, "fixture:synthetic", repo.cfg.SecretAccessKey)
+	require.Equal(t, "fixture", repo.cfg.Bucket)
+	require.Empty(t, saved.Config.Bucket)
 	require.Empty(t, saved.Config.SecretAccessKey)
 	require.True(t, saved.SecretConfigured)
 	view, e := svc.AdminGet(ctx)
@@ -536,6 +542,13 @@ func TestReferenceMediaAdminEncryptMaskAndConnectionOnly(t *testing.T) {
 	require.True(t, view.SecretConfigured)
 	require.Empty(t, view.Config.SecretAccessKey)
 	writes := repo.configWrites
+	svc.factory = func(_ context.Context, cfg ReferenceMediaConfig) (ReferenceMediaStore, error) {
+		require.Equal(t, "fixture", cfg.Bucket)
+		require.Equal(t, "synthetic", cfg.SecretAccessKey)
+		return store, nil
+	}
+	view.Config.Bucket = "ignored"
+	view.Config.SecretAccessKey = "ignored"
 	require.NoError(t, svc.AdminTest(ctx, view.Config))
 	require.Equal(t, 1, store.bucketHeads)
 	require.Equal(t, writes, repo.configWrites)
@@ -543,4 +556,56 @@ func TestReferenceMediaAdminEncryptMaskAndConnectionOnly(t *testing.T) {
 	require.Error(t, svc.AdminTest(ctx, view.Config))
 	require.Equal(t, 2, store.bucketHeads)
 	require.Equal(t, writes, repo.configWrites)
+}
+
+func TestReferenceMediaSharedDeploymentAndLegacySettings(t *testing.T) {
+	fallback := config.ImageStorageConfig{
+		Endpoint: "https://synthetic.r2.cloudflarestorage.com", Bucket: "deployed",
+		Region: "auto", Prefix: "common/", AccessKeyID: "fixture",
+		SecretAccessKey: "synthetic", ForcePathStyle: true,
+	}
+	deploymentRecord := `{"s3_from_deployment":true,"image_storage_mode":"local","video_storage_enabled":false}`
+	for _, raw := range []*string{nil, &deploymentRecord} {
+		cfg, err := ResolveReferenceMediaConfig(`{"enabled":true}`, raw, "", fallback)
+		require.NoError(t, err)
+		require.Equal(t, "deployed", cfg.Bucket)
+		require.Equal(t, "common/videos", cfg.Prefix)
+		require.True(t, cfg.deploymentSecret)
+		svc := &ReferenceMediaService{}
+		decoded, err := svc.decryptConfig(cfg)
+		require.NoError(t, err)
+		require.Equal(t, "synthetic", decoded.SecretAccessKey)
+		body, err := json.Marshal(cfg.StoredRecord())
+		require.NoError(t, err)
+		require.NotContains(t, string(body), "secret_access_key")
+		require.NotContains(t, string(body), "force_path_style")
+	}
+	legacy := `{"enabled":true,"endpoint":"https://legacy.r2.cloudflarestorage.com","region":"auto","bucket":"legacy","prefix":"reference-media","access_key_id":"fixture","secret_access_key":"fixture:synthetic","force_path_style":false}`
+	malformed := "{malformed"
+	cfg, err := ResolveReferenceMediaConfig(legacy, &malformed, "", fallback)
+	require.NoError(t, err)
+	require.False(t, cfg.Enabled)
+	require.True(t, cfg.legacyConnection)
+	require.False(t, cfg.ForcePathStyle)
+	body, err := json.Marshal(cfg.StoredRecord())
+	require.NoError(t, err)
+	reopened, err := ResolveReferenceMediaConfig(string(body), &malformed, "", fallback)
+	require.NoError(t, err)
+	require.Equal(t, cfg.TargetFingerprint(), reopened.TargetFingerprint())
+	require.False(t, reopened.ForcePathStyle)
+}
+
+func TestReferenceSharedConnectionComparisonKeepsUnchangedDeploymentSwitches(t *testing.T) {
+	fallback := videoYAMLFixture()
+	svc, _, _ := newImageStorageFixture(t, fallback)
+	values := settingsFromConfig(fallback)
+	values.SecretAccessKey = "enc:" + fallback.SecretAccessKey
+	values.VideoStorageEnabled = !fallback.VideoStorageEnabled
+	next := &imageStorageRecord{imageStorageValues: imageStorageValues(*values)}
+	require.False(t, svc.sharedConnectionChanged(nil, next))
+	next.Prefix = "different/"
+	require.True(t, svc.sharedConnectionChanged(nil, next))
+	next.Prefix = fallback.Prefix
+	next.SecretAccessKey = "enc:changed"
+	require.True(t, svc.sharedConnectionChanged(nil, next))
 }

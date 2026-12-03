@@ -189,6 +189,48 @@ func parseOpsErrorRecordsFilter(c *gin.Context, members bool) (*service.OpsError
 		end = time.Now().UTC()
 		start = end.Add(-duration)
 	}
+	if q.Has("recovery_state") {
+		if members || len(q["recovery_state"]) != 1 {
+			return nil, fmt.Errorf("故障状态筛选无效，请重新选择。")
+		}
+		if f.RecoveryState, err = enum("recovery_state", "", "", "high_risk", "observing", "recovered"); err != nil {
+			return nil, err
+		}
+	}
+	zone := strings.TrimSpace(q.Get("timezone"))
+	if zone != "" && zone != "Local" && len(zone) <= 64 && len(q["timezone"]) == 1 {
+		if loc, loadErr := time.LoadLocation(zone); loadErr == nil {
+			asOf := time.Now().UTC()
+			local := asOf.In(loc)
+			// Reuse the existing two-civil-day calendar calculation, including
+			// zones with missing or repeated midnight. Its end is not used.
+			today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
+			windowStart, _, dayErr := service.ResolveCacheHitRateWindow(today.AddDate(0, 0, -1).Format("2006-01-02"), today.Format("2006-01-02"), zone, asOf)
+			if dayErr == nil {
+				windowStart = windowStart.UTC()
+				f.RecoveryWindowStart = &windowStart
+				f.RecoveryAsOf = &asOf
+			}
+		}
+	}
+	if f.RecoveryState != "" {
+		if !f.HasRecoveryWindow() {
+			return nil, fmt.Errorf("请选择有效时区，故障状态仅查询今天、昨天。")
+		}
+		if start.Before(*f.RecoveryWindowStart) {
+			start = *f.RecoveryWindowStart
+		}
+		if end.After(*f.RecoveryAsOf) {
+			end = *f.RecoveryAsOf
+		}
+		if !start.Before(end) {
+			// Empty intersection; service returns an empty page without a DB read.
+			if start.After(*f.RecoveryAsOf) {
+				start = *f.RecoveryAsOf
+			}
+			end = start
+		}
+	}
 	f.StartTime = &start
 	f.EndTime = &end
 	return f, nil

@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"errors"
 	"log/slog"
 	"strings"
 
@@ -35,14 +34,29 @@ func isOAuthRegistrationCaptchaSession(session *dbent.PendingAuthSession) bool {
 func invalidOAuthRegistrationCaptchaSession() error {
 	return infraerrors.BadRequest("PENDING_AUTH_SESSION_INVALID", "请从原第三方注册验证流程继续")
 }
-func (h *AuthHandler) createOAuthRegistrationCaptchaPending(c *gin.Context, identity service.PendingAuthIdentityKey, email, redirect, browserKey, kind string, claims map[string]any, riskRequired ...bool) error {
-	payload := map[string]any{"step": oauthRegistrationCaptchaStep, "registration_captcha_kind": kind, "redirect": redirect}
-	if len(riskRequired) != 0 && riskRequired[0] {
+
+// setRegistrationVerificationMode updates display hints only. Older dual-mode
+// sessions and clients retain the original boolean.
+func setRegistrationVerificationMode(payload map[string]any, mode string) {
+	if mode == "" {
+		return
+	}
+	payload["registration_verification_mode"] = mode
+	if mode == "both" {
 		payload["registration_verification_required"] = true
+	} else {
+		delete(payload, "registration_verification_required")
+	}
+}
+
+func (h *AuthHandler) createOAuthRegistrationCaptchaPending(c *gin.Context, identity service.PendingAuthIdentityKey, email, redirect, browserKey, kind string, claims map[string]any, riskMode ...string) error {
+	payload := map[string]any{"step": oauthRegistrationCaptchaStep, "registration_captcha_kind": kind, "redirect": redirect}
+	if len(riskMode) != 0 {
+		setRegistrationVerificationMode(payload, riskMode[0])
 	}
 	return h.createOAuthPendingSession(c, oauthPendingSessionPayload{Intent: oauthIntentLogin, Identity: identity, ResolvedEmail: email, RedirectTo: redirect, BrowserSessionKey: browserKey, UpstreamIdentityClaims: claims, CompletionResponse: payload})
 }
-func (h *AuthHandler) completeOAuthRegistrationCaptchaPending(c *gin.Context, pendingSvc *service.AuthPendingIdentityService, session *dbent.PendingAuthSession, browserKey, provider, invitation string, proof OAuthRegistrationCaptchaProof) {
+func (h *AuthHandler) completeOAuthRegistrationCaptchaPending(c *gin.Context, pendingSvc *service.AuthPendingIdentityService, session *dbent.PendingAuthSession, browserKey, provider, invitation, affiliate string, proof OAuthRegistrationCaptchaProof) {
 	payload, _ := readCompletionResponse(session.LocalFlowState)
 	kind := pendingSessionStringValue(payload, "registration_captcha_kind")
 	if !isOAuthRegistrationCaptchaSession(session) || session.Intent != oauthIntentLogin || session.TargetUserID != nil || session.ProviderType != provider || strings.TrimSpace(session.ResolvedEmail) == "" || strings.TrimSpace(session.ProviderSubject) == "" || pendingSvc == nil || ((provider != "linuxdo" || kind != "linuxdo") && (provider != "oidc" || kind != "oidc_verified")) {
@@ -61,6 +75,11 @@ func (h *AuthHandler) completeOAuthRegistrationCaptchaPending(c *gin.Context, pe
 	var user *service.User
 	var err error
 	if kind == "linuxdo" {
+		// Only the newly introduced overseas captcha continuation uses the existing
+		// registration affiliate input; retain the old dedicated-flow behavior otherwise.
+		if pendingSessionStringValue(payload, "registration_verification_mode") != "captcha" {
+			affiliate = ""
+		}
 		if err = ensurePendingOAuthRegistrationIdentityAvailable(ctx, client, session); err != nil {
 			respondPendingOAuthBindingApplyError(c, err)
 			return
@@ -70,7 +89,7 @@ func (h *AuthHandler) completeOAuthRegistrationCaptchaPending(c *gin.Context, pe
 			response.ErrorFrom(c, invalidOAuthRegistrationCaptchaSession())
 			return
 		}
-		pair, user, err = h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(ctx, session.ResolvedEmail, username, invitation, "", pendingOAuthPromoCode(session), "linuxdo", input)
+		pair, user, err = h.authService.LoginOrRegisterOAuthWithTokenPairAndPromoCode(ctx, session.ResolvedEmail, username, invitation, affiliate, pendingOAuthPromoCode(session), "linuxdo", input)
 		if err == nil && user != nil {
 			err = applyPendingOAuthBinding(ctx, client, h.authService, h.userService, session, nil, &user.ID, true, false)
 			if err != nil {
@@ -89,8 +108,8 @@ func (h *AuthHandler) completeOAuthRegistrationCaptchaPending(c *gin.Context, pe
 		pair, user, err = h.authService.LoginOrRegisterVerifiedEmailOAuthWithSignupCodes(ctx, service.EmailOAuthIdentityInput{ProviderType: session.ProviderType, ProviderKey: session.ProviderKey, ProviderSubject: session.ProviderSubject, Email: session.ResolvedEmail, EmailVerified: true, Username: pendingSessionStringValue(session.UpstreamIdentityClaims, "username"), DisplayName: pendingSessionStringValue(session.UpstreamIdentityClaims, "suggested_display_name"), AvatarURL: pendingSessionStringValue(session.UpstreamIdentityClaims, "suggested_avatar_url"), UpstreamMetadata: session.UpstreamIdentityClaims}, invitation, "", pendingOAuthPromoCode(session), input)
 	}
 	if err != nil {
-		if kind == "linuxdo" && user == nil && errors.Is(err, service.ErrRegistrationVerificationRequired) {
-			h.respondRiskEmailConversion(c, session, provider, invitation, "", pendingSessionStringValue(session.UpstreamIdentityClaims, "username"))
+		if mode := service.RegistrationVerificationMode(err); kind == "linuxdo" && user == nil && (mode == "both" || mode == "email") {
+			h.respondRiskEmailConversion(c, session, provider, invitation, affiliate, pendingSessionStringValue(session.UpstreamIdentityClaims, "username"), mode)
 			return
 		}
 		if user != nil {

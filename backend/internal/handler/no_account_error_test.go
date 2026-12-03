@@ -4,9 +4,11 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -322,4 +324,69 @@ func TestClassifyNoAccountError_GPT55Retirement(t *testing.T) {
 func TestGPT55RetirementEmptyListingDoesNotUseDefaults(t *testing.T) {
 	require.Empty(t, modelListingSource(service.PlatformOpenAI, []string{}, []string{"gpt-5.5"}))
 	require.Equal(t, []string{"gpt-5.5"}, modelListingSource(service.PlatformOpenAI, nil, []string{"gpt-5.5"}))
+}
+
+// The scheduler publishes the earliest cooldown among model-capable accounts;
+// the classifier must turn it into Retry-After on both the 503 fallback and the
+// 429 rate-limit verdict.
+func TestClassifyNoAccountError_RateLimitedPoolCarriesRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{}
+	// Decode the diagnostic fixture through its public shape. The old type
+	// ignores the absent cooldown field, so its response fails the header
+	// assertion below rather than making the old package fail to compile.
+	require.NoError(t, json.Unmarshal([]byte(`{"HasAccountsInPool":true,"HasModelSupport":true,"RetryAfterSeconds":59}`), &fd.resp))
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5.6-sol", "gpt-5.6-sol", service.PlatformOpenAI)
+	require.Equal(t, http.StatusServiceUnavailable, cls.Status)
+	require.Equal(t, "59", c.Writer.Header().Get("Retry-After"))
+	require.Equal(t, 59, classificationRetryAfterForTest(cls))
+
+	cls = classifySelectionFailureError(
+		fmt.Errorf("no available OpenAI accounts supporting model: gpt-5.6-sol (pool=3, filtered: model_rate_limited=3)"),
+		cls,
+	)
+	require.Equal(t, http.StatusTooManyRequests, cls.Status)
+	require.Equal(t, "rate_limit_error", cls.ErrType)
+	require.Equal(t, 59, classificationRetryAfterForTest(cls), "the 429 upgrade must keep the recovery hint")
+	require.Equal(t, "59", c.Writer.Header().Get("Retry-After"))
+}
+
+func TestClassifyNoAccountError_UnknownRecoveryOmitsRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}}
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5", "gpt-5", service.PlatformOpenAI)
+
+	require.Equal(t, http.StatusServiceUnavailable, cls.Status)
+	require.Zero(t, classificationRetryAfterForTest(cls))
+	require.Empty(t, c.Writer.Header().Get("Retry-After"),
+		"an unknown recovery time must not be invented")
+}
+
+func TestClassifyNoAccountError_ModelNotFoundOmitsRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{}
+	require.NoError(t, json.Unmarshal([]byte(`{"HasAccountsInPool":true,"HasModelSupport":false,"RetryAfterSeconds":59}`), &fd.resp))
+	apiKey := &service.APIKey{GroupID: ptrInt64(7)}
+
+	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5.9-unknown", "gpt-5.9-unknown", service.PlatformOpenAI)
+
+	require.Equal(t, http.StatusNotFound, cls.Status)
+	require.True(t, cls.ModelNotFound)
+	require.Zero(t, classificationRetryAfterForTest(cls))
+	require.Empty(t, c.Writer.Header().Get("Retry-After"),
+		"a permanent model configuration error has no recovery time")
+}
+
+// Read the new classification member without referring to the newly added
+// symbol as a Go field. This file must still compile on the old RED side.
+func classificationRetryAfterForTest(cls noAccountErrorClassification) int {
+	field := reflect.ValueOf(cls).FieldByName("RetryAfterSeconds")
+	if field.IsValid() {
+		return int(field.Int())
+	}
+	return 0
 }

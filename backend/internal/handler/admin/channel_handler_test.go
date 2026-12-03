@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -603,6 +606,45 @@ func TestSyncPricingModels_ValidPlatform_EmptyService(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 		require.NotNil(t, body.Data.Models, "models must not be null for platform=%s", platform)
+	}
+}
+
+func TestSyncPricingModels_AntigravityIncludesMappedGemini(t *testing.T) {
+	// Initialize from a fresh local synthetic catalog: no remote URL, hash
+	// lookup or periodic scheduler. Exercise the existing HTTP entrypoint.
+	dataDir := t.TempDir()
+	const raw = `{
+        "claude-sonnet-4-6":{"litellm_provider":"anthropic","input_cost_per_token":0.000003},
+        "gemini-2.5-pro":{"litellm_provider":"vertex_ai-language-models","input_cost_per_token":0.000004},
+        "gemini-4-carbon":{"litellm_provider":"gemini","input_cost_per_token":0.000004},
+        "gemini-embedding-001":{"litellm_provider":"vertex_ai-embedding-models","input_cost_per_token":0.000001}
+    }`
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "model_pricing.json"), []byte(raw), 0600))
+	svc := service.NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: dataDir, UpdateIntervalHours: 100}}, nil)
+	require.NoError(t, svc.Initialize())
+	t.Cleanup(svc.Stop)
+	router := setupSyncPricingModelsRouter(svc)
+	for _, tc := range []struct {
+		platform string
+		want     []string
+	}{
+		{"antigravity", []string{"claude-sonnet-4-6", "gemini-2.5-pro", "gemini-4-carbon"}},
+		{"anthropic", []string{"claude-sonnet-4-6"}},
+		{"gemini", []string{"gemini-4-carbon"}},
+	} {
+		t.Run(tc.platform, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/channels/pricing/sync-models?platform="+tc.platform, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var body struct {
+				Data struct {
+					Models []string `json:"models"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, tc.want, body.Data.Models)
+		})
 	}
 }
 

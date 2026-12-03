@@ -29,6 +29,7 @@ func classifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
 		// These failures already have dedicated recovery/state handling or are not
 		// attributable to the selected account.
 		if failoverErr.Reason == UpstreamBalanceExhaustedReason ||
+			failoverErr.Reason == OpenAIResponsesEmptySuccessReason ||
 			failoverErr.IsCredentialFailure() ||
 			failoverErr.RequestScopedTransient ||
 			failoverErr.RetryableOnSameAccount ||

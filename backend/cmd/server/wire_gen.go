@@ -231,7 +231,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	imageStorageFactory := repository.ProvideImageStorageFactory()
 	imageStorageSettingService := service.ProvideImageStorageSettingService(settingRepository, secretEncryptor, backupService, imageStorageFactory, configConfig)
 	backupHandler := admin.NewBackupHandler(backupService, userService, imageStorageSettingService)
-	referenceMediaRepository := repository.NewReferenceMediaRepository(db)
+	referenceMediaRepository := repository.ProvideReferenceMediaRepository(db, configConfig)
 	referenceMediaStoreFactory := repository.ProvideReferenceMediaStoreFactory()
 	referenceMediaService := service.ProvideReferenceMediaService(referenceMediaRepository, secretEncryptor, backupService, referenceMediaStoreFactory)
 	referenceMediaAdminHandler := admin.NewReferenceMediaAdminHandler(referenceMediaService)

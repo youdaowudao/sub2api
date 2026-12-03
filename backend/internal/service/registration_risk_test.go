@@ -78,6 +78,15 @@ func (c *registrationRiskEmailCache) DeleteVerificationCode(context.Context, str
 func newRegistrationRiskTestService(t *testing.T, settings map[string]string) (*AuthService, *registrationRiskRepo, *registrationRiskEmailCache, *turnstileVerifierSpy) {
 	t.Helper()
 	settings[SettingKeyRegistrationEnabled] = "true"
+	// Older risk regressions exercise the combined setting explicitly. New
+	// independent/default tests below supply the email setting separately.
+	if _, exists := settings[SettingKeyRegistrationOverseasEmailVerifyEnabled]; !exists {
+		if settings[SettingKeyRegistrationOverseasVerifyEnabled] == "false" {
+			settings[SettingKeyRegistrationOverseasEmailVerifyEnabled] = "false"
+		} else {
+			settings[SettingKeyRegistrationOverseasEmailVerifyEnabled] = "true"
+		}
+	}
 	settings[SettingKeyCaptchaScenePolicy] = `{"provider":"turnstile","register":false,"login":false,"forgot_password":false}`
 	settings[SettingKeyTurnstileSecretKey] = "fixture"
 	settings[SettingKeyTurnstileSiteKey] = "fixture-site-key"
@@ -151,32 +160,41 @@ func TestRegistrationRiskDomesticFirstAndRepeatRequireRealDoubleProof(t *testing
 
 func TestRegistrationRiskIndependentSwitchesAndUnknownNetwork(t *testing.T) {
 	for _, tc := range []struct {
-		name              string
-		overseas, repeat  string
-		network           RegistrationNetwork
-		required, tracked bool
+		name, human, email, repeat, mode string
+		network                          RegistrationNetwork
+		tracked                          bool
 	}{
-		{"default overseas", "", "", RegistrationNetwork{IP: "192.0.2.1", Country: "JP"}, true, false},
-		{"default unknown", "", "", RegistrationNetwork{}, true, false},
-		{"repeat only unknown", "false", "true", RegistrationNetwork{}, true, false},
-		{"repeat only overseas first", "false", "true", RegistrationNetwork{IP: "192.0.2.1", Country: "JP"}, false, true},
-		{"overseas only domestic", "true", "false", RegistrationNetwork{IP: "192.0.2.1", Country: "CN"}, false, false},
-		{"invalid fail closed", "invalid", "false", RegistrationNetwork{IP: "192.0.2.1", Country: "JP"}, true, false},
-		{"both disabled", "false", "false", RegistrationNetwork{}, false, false},
+		{"default overseas", "", "", "", "captcha", RegistrationNetwork{IP: "192.0.2.1", Country: "JP"}, true},
+		{"default unknown", "", "", "", "both", RegistrationNetwork{}, false},
+		{"unknown location reliable IP", "", "", "", "captcha", RegistrationNetwork{IP: "192.0.2.1"}, true},
+		{"repeat only unknown", "false", "false", "true", "both", RegistrationNetwork{}, false},
+		{"repeat only overseas first", "false", "false", "true", "", RegistrationNetwork{IP: "192.0.2.1", Country: "JP"}, true},
+		{"email only", "false", "true", "false", "email", RegistrationNetwork{IP: "192.0.2.1", Country: "JP"}, false},
+		{"both overseas", "true", "true", "false", "both", RegistrationNetwork{IP: "192.0.2.1", Country: "JP"}, false},
+		{"overseas only domestic", "true", "true", "false", "", RegistrationNetwork{IP: "192.0.2.1", Country: "CN"}, false},
+		{"invalid human fail closed", "invalid", "false", "false", "captcha", RegistrationNetwork{IP: "192.0.2.1", Country: "JP"}, false},
+		{"invalid email fail closed", "false", "invalid", "false", "email", RegistrationNetwork{IP: "192.0.2.1", Country: "JP"}, false},
+		{"all disabled", "false", "false", "false", "", RegistrationNetwork{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			settings := map[string]string{}
-			if tc.overseas != "" {
-				settings[SettingKeyRegistrationOverseasVerifyEnabled] = tc.overseas
+			if tc.human != "" {
+				settings[SettingKeyRegistrationOverseasVerifyEnabled] = tc.human
+			}
+			if tc.email != "" {
+				settings[SettingKeyRegistrationOverseasEmailVerifyEnabled] = tc.email
 			}
 			if tc.repeat != "" {
 				settings[SettingKeyRegistrationRepeatIPVerifyEnabled] = tc.repeat
 			}
 			svc, repo, cache, verifier := newRegistrationRiskTestService(t, settings)
+			if tc.email == "" {
+				delete(settings, SettingKeyRegistrationOverseasEmailVerifyEnabled)
+			}
 			ctx := WithRegistrationNetwork(context.Background(), tc.network)
 			_, user, err := svc.Register(ctx, "signup@example.com", "password")
-			if tc.required {
-				require.ErrorIs(t, err, ErrRegistrationVerificationRequired)
+			if tc.mode != "" {
+				require.Equal(t, tc.mode, RegistrationVerificationMode(err))
 				require.Nil(t, user)
 				require.Empty(t, repo.created)
 			} else {
@@ -187,6 +205,116 @@ func TestRegistrationRiskIndependentSwitchesAndUnknownNetwork(t *testing.T) {
 			require.Zero(t, repo.historyReads)
 			require.Zero(t, cache.gets)
 			require.Zero(t, verifier.called)
+		})
+	}
+}
+
+func TestRegistrationRiskOverseasDefaultAndRepeat(t *testing.T) {
+	settings := map[string]string{SettingKeyRegistrationOverseasEmailVerifyEnabled: "false"}
+	svc, repo, cache, verifier := newRegistrationRiskTestService(t, settings)
+	ctx := WithRegistrationNetwork(context.Background(), RegistrationNetwork{IP: "192.0.2.2", Country: "JP"})
+	input := OAuthRegistrationCaptcha{Proof: CaptchaProof{TurnstileToken: "fixture"}}
+	verifier.result = &TurnstileVerifyResponse{Success: false}
+	_, rejected, err := svc.RegisterWithVerification(ctx, "first@example.com", "password", "", "", "", "", input)
+	require.ErrorIs(t, err, ErrTurnstileVerificationFailed)
+	require.Nil(t, rejected)
+	require.Empty(t, repo.created)
+	require.Zero(t, cache.gets)
+	verifier.result = nil
+	verifier.called = 0
+	_, first, err := svc.RegisterWithVerification(ctx, "first@example.com", "password", "", "", "", "", input)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	require.False(t, repo.lastDual)
+	require.Zero(t, cache.gets)
+	require.Equal(t, 1, verifier.called)
+	_, second, err := svc.RegisterWithVerification(ctx, "second@example.com", "password", "", "", "", "", OAuthRegistrationCaptcha{Proof: CaptchaProof{TurnstileToken: "second-fixture"}})
+	require.ErrorIs(t, err, ErrRegistrationVerificationRequired)
+	require.Nil(t, second)
+	require.Len(t, repo.created, 1)
+	require.Zero(t, repo.historyReads)
+	cache.data = &VerificationCodeData{Code: "123456", RegistrationHumanVerified: true}
+	_, second, err = svc.RegisterWithVerification(ctx, "second@example.com", "password", "123456", "", "", "")
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	require.True(t, repo.lastDual)
+	require.Equal(t, 2, verifier.called)
+}
+
+func TestRegistrationRiskOverseasEmailOnlyAndUnrelatedDomesticCode(t *testing.T) {
+	settings := map[string]string{SettingKeyRegistrationOverseasVerifyEnabled: "false", SettingKeyRegistrationOverseasEmailVerifyEnabled: "true", SettingKeyRegistrationRepeatIPVerifyEnabled: "false"}
+	svc, _, cache, verifier := newRegistrationRiskTestService(t, settings)
+	svc.turnstileService = nil
+	ctx := WithRegistrationNetwork(context.Background(), RegistrationNetwork{IP: "192.0.2.2", Country: "JP"})
+	cache.data = &VerificationCodeData{Code: "123456"}
+	_, first, err := svc.RegisterWithVerification(ctx, "first@example.com", "password", "123456", "", "", "")
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	require.Equal(t, 1, cache.deletes)
+	require.Zero(t, verifier.called)
+	ctx = WithRegistrationNetwork(context.Background(), RegistrationNetwork{IP: "192.0.2.3", Country: "CN"})
+	_, second, err := svc.RegisterWithVerification(ctx, "second@example.com", "password", "irrelevant", "", "", "")
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	require.Equal(t, 1, cache.gets)
+	require.Zero(t, verifier.called)
+}
+
+func TestRegistrationRiskEmailOnlyReusesExistingGlobalHumanProof(t *testing.T) {
+	settings := map[string]string{SettingKeyRegistrationOverseasVerifyEnabled: "false", SettingKeyRegistrationOverseasEmailVerifyEnabled: "true", SettingKeyRegistrationRepeatIPVerifyEnabled: "false"}
+	svc, _, cache, verifier := newRegistrationRiskTestService(t, settings)
+	settings[SettingKeyCaptchaScenePolicy] = `{"provider":"turnstile","register":true,"login":false,"forgot_password":false}`
+	ctx := WithRegistrationNetwork(context.Background(), RegistrationNetwork{IP: "192.0.2.7", Country: "JP"})
+	cache.data = &VerificationCodeData{Code: "123456", RegistrationHumanVerified: true}
+	_, user, err := svc.RegisterWithVerification(ctx, "target@example.com", "password", "123456", "", "", "")
+	require.NoError(t, err)
+	require.NotNil(t, user)
+	require.Equal(t, 1, cache.deletes)
+	require.Zero(t, verifier.called)
+}
+
+func TestRegistrationRiskEmailOnlySendPreservesRepeatProtection(t *testing.T) {
+	settings := map[string]string{SettingKeyRegistrationOverseasVerifyEnabled: "false", SettingKeyRegistrationOverseasEmailVerifyEnabled: "true", SettingKeyRegistrationRepeatIPVerifyEnabled: "true"}
+	svc, repo, _, verifier := newRegistrationRiskTestService(t, settings)
+	svc.emailQueueService = &EmailQueueService{taskChan: make(chan EmailTask, 1)}
+	ctx := WithRegistrationNetwork(context.Background(), RegistrationNetwork{IP: "192.0.2.8", Country: "JP"})
+	_, err := svc.SendRegistrationVerifyCodeAsync(ctx, "first@example.com", CaptchaProof{}, "192.0.2.8")
+	require.NoError(t, err)
+	require.Equal(t, 1, repo.historyReads)
+	require.False(t, (<-svc.emailQueueService.taskChan).RegistrationHumanVerified)
+	require.Zero(t, verifier.called)
+	repo.active["192.0.2.8"] = true
+	_, err = svc.SendRegistrationVerifyCodeAsync(ctx, "second@example.com", CaptchaProof{}, "192.0.2.8")
+	require.ErrorIs(t, err, ErrRegistrationVerificationRequired)
+	require.Equal(t, 2, repo.historyReads)
+	require.Empty(t, svc.emailQueueService.taskChan)
+	_, err = svc.SendRegistrationVerifyCodeAsync(ctx, "second@example.com", CaptchaProof{TurnstileToken: "fixture"}, "192.0.2.8")
+	require.NoError(t, err)
+	require.Equal(t, 3, repo.historyReads)
+	require.True(t, (<-svc.emailQueueService.taskChan).RegistrationHumanVerified)
+	require.Equal(t, 1, verifier.called)
+}
+
+func TestRegistrationRiskOverseasCaptchaOnlyOAuthCreation(t *testing.T) {
+	ctx := WithRegistrationNetwork(context.Background(), RegistrationNetwork{IP: "192.0.2.9", Country: "JP"})
+	for _, provider := range []string{"linuxdo", "oidc", "wechat", "dingtalk", "google", "github"} {
+		t.Run(provider, func(t *testing.T) {
+			svc, repo, cache, verifier := newRegistrationRiskTestService(t, map[string]string{SettingKeyRegistrationOverseasEmailVerifyEnabled: "false"})
+			input := OAuthRegistrationCaptcha{Proof: CaptchaProof{TurnstileToken: "fixture"}}
+			var user *User
+			var err error
+			if provider == "google" || provider == "github" {
+				_, user, err = svc.RegisterVerifiedOAuthEmailAccount(ctx, "target@example.com", "password", "", provider, input)
+			} else if provider == "oidc" {
+				user, err = svc.createEmailOAuthUser(ctx, "target@example.com", "verified", provider, "", "", input)
+			} else {
+				_, user, err = svc.LoginOrRegisterOAuthWithTokenPairAndPromoCode(ctx, "target@example.com", "new", "", "", "", provider, input)
+			}
+			require.NoError(t, err)
+			require.NotNil(t, user)
+			require.False(t, repo.lastDual)
+			require.Zero(t, cache.gets)
+			require.Equal(t, 1, verifier.called)
 		})
 	}
 }
@@ -598,6 +726,7 @@ func TestRegistrationRiskOrdinaryCaptchaOnlyCannotReuseUnverifiedCode(t *testing
 			settings[SettingKeyCaptchaScenePolicy] = `{"provider":"turnstile","register":true,"login":false,"forgot_password":false}`
 			if tc.switchesDisabled {
 				settings[SettingKeyRegistrationOverseasVerifyEnabled] = "false"
+				settings[SettingKeyRegistrationOverseasEmailVerifyEnabled] = "false"
 				settings[SettingKeyRegistrationRepeatIPVerifyEnabled] = "false"
 			}
 			if tc.unavailable {

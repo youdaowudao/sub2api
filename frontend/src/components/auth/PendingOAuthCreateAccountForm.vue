@@ -17,9 +17,9 @@
       :disabled="isSubmitting"
     />
     <p v-if="riskRequired" class="text-sm text-gray-600 dark:text-gray-300">
-      {{ t('auth.errors.REGISTRATION_VERIFICATION_REQUIRED') }}
+      {{ t('auth.errors.' + registrationModeError(mode)) }}
     </p>
-    <p v-if="riskRequired && !captchaEnabled && !sendCodeSuccess" class="text-sm text-amber-600 dark:text-amber-400">
+    <p v-if="riskHuman && !captchaEnabled && !sendCodeSuccess" class="text-sm text-amber-600 dark:text-amber-400">
       {{ t('auth.errors.REGISTRATION_VERIFICATION_UNAVAILABLE') }}
     </p>
     <div v-if="captchaEnabled && (globalCaptchaEnabled || !riskCodeSent || countdown === 0)" class="space-y-2">
@@ -109,7 +109,7 @@
 </template>
 
 <script setup lang="ts">
-import { registrationVerificationError } from '@/utils/authError'
+import { registrationVerificationError, registrationModeFromError, registrationModeNeedsCaptcha, registrationModeError, mergeRegistrationModes, type RegistrationVerificationMode } from '@/utils/authError'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -133,6 +133,7 @@ const props = defineProps<{
   isSubmitting: boolean
   errorMessage?: string
   registrationVerificationRequired?: boolean
+  verificationMode?: RegistrationVerificationMode
   initialInvitationCode?: string
 }>()
 
@@ -148,8 +149,11 @@ const email = ref('')
 const password = ref('')
 const verifyCode = ref('')
 const invitationCode = ref(props.initialInvitationCode || '')
-const riskRequired = ref(props.registrationVerificationRequired === true)
+const mode = ref<RegistrationVerificationMode>(props.verificationMode || (props.registrationVerificationRequired ? 'both' : ''))
+const riskRequired = computed(() => Boolean(mode.value))
+const riskHuman = computed(() => registrationModeNeedsCaptcha(mode.value))
 const riskCodeSent = ref(false)
+const freshHumanRequired = ref(false)
 const forcedCaptchaFlags = ref({ turnstile: false, tencent: false, aliyun: false })
 const globalCaptchaFlags = ref({ turnstile: false, tencent: false, aliyun: false })
 const globalCaptchaEnabled = computed(() => Object.values(globalCaptchaFlags.value).some(Boolean))
@@ -198,20 +202,21 @@ watch(
   { immediate: true }
 )
 
-function requireRegistrationVerification() {
-  riskRequired.value = true
+function requireRegistrationVerification(next: RegistrationVerificationMode, completing = false) {
+  mode.value = completing && next === 'email' ? next : mergeRegistrationModes(mode.value, next)
   riskCodeSent.value = false
-  const flags = globalCaptchaEnabled.value ? globalCaptchaFlags.value : forcedCaptchaFlags.value
+  if (completing && riskHuman.value && verifyCode.value.trim()) freshHumanRequired.value = true
+  if (!riskHuman.value) freshHumanRequired.value = false
+  const flags = riskHuman.value && !globalCaptchaEnabled.value ? forcedCaptchaFlags.value : globalCaptchaFlags.value
   turnstileEnabled.value = flags.turnstile
   tencentCaptchaEnabled.value = flags.tencent
   aliyunCaptchaEnabled.value = flags.aliyun
-  verifyCode.value = ''
-  sendCodeSuccess.value = false
   resetTurnstile()
 }
 watch(() => props.registrationVerificationRequired, value => {
-  if (value) requireRegistrationVerification()
+  if (value) requireRegistrationVerification('both', true)
 })
+watch(() => props.verificationMode, value => { if (value) requireRegistrationVerification(value, true) })
 watch(email, () => { riskCodeSent.value = false })
 
 watch(sendCodeError, value => {
@@ -226,7 +231,7 @@ watch(
     if (value) {
       appStore.showError(value)
       if (value === t('auth.errors.REGISTRATION_VERIFICATION_REQUIRED')) {
-        requireRegistrationVerification()
+        requireRegistrationVerification('both', true)
       } else if (captchaEnabled.value) {
         resetTurnstile()
       }
@@ -333,11 +338,13 @@ async function handleSendCode() {
       return
     }
     sendCodeSuccess.value = true
-    riskCodeSent.value = riskRequired.value && Boolean(turnstileToken.value)
+    riskCodeSent.value = riskHuman.value && Boolean(turnstileToken.value)
+    freshHumanRequired.value = false
     startCountdown(response.countdown)
   } catch (error: unknown) {
     const riskError = registrationVerificationError(error)
-    if (riskError === 'REGISTRATION_VERIFICATION_REQUIRED') requireRegistrationVerification()
+    const next = registrationModeFromError(error)
+    if (next) requireRegistrationVerification(next)
     sendCodeError.value = riskError ? t('auth.errors.' + riskError) : getRequestErrorMessage(error, t('auth.sendCodeFailed'))
   } finally {
     if (captchaEnabled.value) {
@@ -357,15 +364,16 @@ async function handleSubmit() {
   // 缺票时不能提交——create-account 端点会校验验证码，空 token 直接被判失败。
   // 表单的隐式提交（输入框回车）绕得过按钮的 disabled，所以这里必须再挡一次。
   if (riskRequired.value && !verifyCode.value.trim()) {
-    sendCodeError.value = t('auth.errors.REGISTRATION_VERIFICATION_REQUIRED')
+    sendCodeError.value = t('auth.errors.' + registrationModeError(mode.value))
     return
   }
-  if (globalCaptchaFlags.value.turnstile && !turnstileToken.value) {
+  const finalFlags = freshHumanRequired.value && !globalCaptchaEnabled.value ? forcedCaptchaFlags.value : globalCaptchaFlags.value
+  if (finalFlags.turnstile && !turnstileToken.value) {
     sendCodeError.value = t('auth.completeVerification')
     return
   }
 
-  if ((globalCaptchaFlags.value.tencent || globalCaptchaFlags.value.aliyun) && !(await acquireActionProof())) {
+  if ((finalFlags.tencent || finalFlags.aliyun) && !(await acquireActionProof())) {
     return
   }
 
@@ -373,10 +381,10 @@ async function handleSubmit() {
     email: trimmedEmail,
     password: password.value,
     verifyCode: verifyCode.value.trim(),
-    ...((globalCaptchaFlags.value.turnstile || globalCaptchaFlags.value.aliyun) && turnstileToken.value
+    ...((finalFlags.turnstile || finalFlags.aliyun) && turnstileToken.value
       ? { turnstileToken: turnstileToken.value }
       : {}),
-    ...(globalCaptchaFlags.value.tencent && turnstileToken.value
+    ...(finalFlags.tencent && turnstileToken.value
       ? {
           tencentCaptchaTicket: turnstileToken.value,
           tencentCaptchaRandstr: tencentCaptchaRandstr.value
@@ -385,7 +393,7 @@ async function handleSubmit() {
     invitationCode: invitationCode.value.trim() || undefined
   })
 
-  if (globalCaptchaEnabled.value) {
+  if (Object.values(finalFlags).some(Boolean)) {
     resetTurnstile()
   }
 }
@@ -400,7 +408,7 @@ onMounted(async () => {
     invitationCodeEnabled.value = settings.invitation_code_enabled === true
     forcedCaptchaFlags.value = captchaConfiguredFlags(settings, captchaSceneFlags(settings, 'register', true))
     globalCaptchaFlags.value = captchaConfiguredFlags(settings, captchaSceneFlags(settings, 'register'))
-    const sceneFlags = riskRequired.value && !globalCaptchaEnabled.value ? forcedCaptchaFlags.value : globalCaptchaFlags.value
+    const sceneFlags = riskHuman.value && !globalCaptchaEnabled.value ? forcedCaptchaFlags.value : globalCaptchaFlags.value
     turnstileEnabled.value = sceneFlags.turnstile
     turnstileSiteKey.value = settings.turnstile_site_key || ''
     tencentCaptchaEnabled.value = sceneFlags.tencent

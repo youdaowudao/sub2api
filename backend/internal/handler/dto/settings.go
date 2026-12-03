@@ -28,35 +28,36 @@ type CustomEndpoint struct {
 
 // SystemSettings represents the admin settings API response payload.
 type SystemSettings struct {
-	WSIngressConfig                     *service.WSIngressConfigView `json:"ws_ingress_config,omitempty"`
-	CaptchaScenePolicy                  *service.CaptchaScenePolicy  `json:"captcha_scene_policy,omitempty"`
-	CaptchaScenePolicyInvalid           bool                         `json:"captcha_scene_policy_invalid,omitempty"`
-	Checkin                             *service.CheckinConfigResult `json:"checkin,omitempty"`
-	UserAccountBlockDurationHours       *int                         `json:"user_account_block_duration_hours"`
-	RegistrationEnabled                 bool                         `json:"registration_enabled"`
-	RegistrationOverseasVerifyEnabled   bool                         `json:"registration_overseas_verify_enabled"`
-	RegistrationRepeatIPVerifyEnabled   bool                         `json:"registration_repeat_ip_verify_enabled"`
-	RegistrationRiskSettingsInvalid     bool                         `json:"registration_risk_settings_invalid,omitempty"`
-	EmailVerifyEnabled                  bool                         `json:"email_verify_enabled"`
-	RegistrationEmailSuffixWhitelist    []string                     `json:"registration_email_suffix_whitelist"`
-	RegistrationEmailDomainQuotaEnabled bool                         `json:"registration_email_domain_quota_enabled"`
-	PromoCodeEnabled                    bool                         `json:"promo_code_enabled"`
-	PasswordResetEnabled                bool                         `json:"password_reset_enabled"`
-	FrontendURL                         string                       `json:"frontend_url"`
-	InvitationCodeEnabled               bool                         `json:"invitation_code_enabled"`
-	TotpEnabled                         bool                         `json:"totp_enabled"`                   // TOTP 双因素认证
-	TotpEncryptionKeyConfigured         bool                         `json:"totp_encryption_key_configured"` // TOTP 加密密钥是否已配置
-	PasskeyEnabled                      bool                         `json:"passkey_enabled"`
-	PasskeyConfigured                   bool                         `json:"passkey_configured"`
-	PasskeyRPID                         string                       `json:"passkey_rp_id"`
-	PasskeyRPOrigins                    []string                     `json:"passkey_rp_origins"`
-	SessionBindingEnabled               bool                         `json:"session_binding_enabled"`  // 会话 IP/UA 绑定
-	StepUpEnabled                       bool                         `json:"step_up_enabled"`          // 敏感操作 step-up 2FA
-	AuditLogRetentionDays               int                          `json:"audit_log_retention_days"` // 审计日志保留天数
-	LoginAgreementEnabled               bool                         `json:"login_agreement_enabled"`
-	LoginAgreementMode                  string                       `json:"login_agreement_mode"`
-	LoginAgreementUpdatedAt             string                       `json:"login_agreement_updated_at"`
-	LoginAgreementDocuments             []LoginAgreementDocument     `json:"login_agreement_documents"`
+	WSIngressConfig                        *service.WSIngressConfigView `json:"ws_ingress_config,omitempty"`
+	CaptchaScenePolicy                     *service.CaptchaScenePolicy  `json:"captcha_scene_policy,omitempty"`
+	CaptchaScenePolicyInvalid              bool                         `json:"captcha_scene_policy_invalid,omitempty"`
+	Checkin                                *service.CheckinConfigResult `json:"checkin,omitempty"`
+	UserAccountBlockDurationHours          *int                         `json:"user_account_block_duration_hours"`
+	RegistrationEnabled                    bool                         `json:"registration_enabled"`
+	RegistrationOverseasVerifyEnabled      bool                         `json:"registration_overseas_verify_enabled"`
+	RegistrationOverseasEmailVerifyEnabled bool                         `json:"registration_overseas_email_verify_enabled"`
+	RegistrationRepeatIPVerifyEnabled      bool                         `json:"registration_repeat_ip_verify_enabled"`
+	RegistrationRiskSettingsInvalid        bool                         `json:"registration_risk_settings_invalid,omitempty"`
+	EmailVerifyEnabled                     bool                         `json:"email_verify_enabled"`
+	RegistrationEmailSuffixWhitelist       []string                     `json:"registration_email_suffix_whitelist"`
+	RegistrationEmailDomainQuotaEnabled    bool                         `json:"registration_email_domain_quota_enabled"`
+	PromoCodeEnabled                       bool                         `json:"promo_code_enabled"`
+	PasswordResetEnabled                   bool                         `json:"password_reset_enabled"`
+	FrontendURL                            string                       `json:"frontend_url"`
+	InvitationCodeEnabled                  bool                         `json:"invitation_code_enabled"`
+	TotpEnabled                            bool                         `json:"totp_enabled"`                   // TOTP 双因素认证
+	TotpEncryptionKeyConfigured            bool                         `json:"totp_encryption_key_configured"` // TOTP 加密密钥是否已配置
+	PasskeyEnabled                         bool                         `json:"passkey_enabled"`
+	PasskeyConfigured                      bool                         `json:"passkey_configured"`
+	PasskeyRPID                            string                       `json:"passkey_rp_id"`
+	PasskeyRPOrigins                       []string                     `json:"passkey_rp_origins"`
+	SessionBindingEnabled                  bool                         `json:"session_binding_enabled"`  // 会话 IP/UA 绑定
+	StepUpEnabled                          bool                         `json:"step_up_enabled"`          // 敏感操作 step-up 2FA
+	AuditLogRetentionDays                  int                          `json:"audit_log_retention_days"` // 审计日志保留天数
+	LoginAgreementEnabled                  bool                         `json:"login_agreement_enabled"`
+	LoginAgreementMode                     string                       `json:"login_agreement_mode"`
+	LoginAgreementUpdatedAt                string                       `json:"login_agreement_updated_at"`
+	LoginAgreementDocuments                []LoginAgreementDocument     `json:"login_agreement_documents"`
 
 	SMTPHost               string `json:"smtp_host"`
 	SMTPPort               int    `json:"smtp_port"`

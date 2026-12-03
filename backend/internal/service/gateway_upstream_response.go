@@ -336,6 +336,24 @@ func extractUpstreamErrorCode(body []byte) string {
 	return ""
 }
 
+// isCountTokensExplicitEndpoint404 is deliberately narrower than the legacy
+// passthrough matcher: only these unambiguous endpoint responses may bypass
+// account/model error handling on both Anthropic API Key count_tokens paths.
+func isCountTokensExplicitEndpoint404(statusCode int, message string) bool {
+	if statusCode != http.StatusNotFound {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(message)) {
+	case "invalid url (post /v1/messages/count_tokens)",
+		"count_tokens endpoint is not supported by upstream",
+		"not found: /v1/messages/count_tokens",
+		"count_tokens route not found":
+		return true
+	default:
+		return false
+	}
+}
+
 func isCountTokensUnsupported404(statusCode int, body []byte) bool {
 	if statusCode != http.StatusNotFound {
 		return false

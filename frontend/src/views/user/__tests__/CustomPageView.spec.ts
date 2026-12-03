@@ -165,25 +165,35 @@ describe('custom page open button', () => {
     expect(source).toBe('https://canvas.usegoodai.com/')
   })
 
-  it('uses the ordinary public configuration on the production v3 iframe entry', async () => {
+  it('shows the production v3 iframe on load before handshake and delayed Key lookup', async () => {
     canvasMode.production = true
     Object.assign(appStore.cachedPublicSettings, { quick_import_gpt_group_ids: [48], quick_import_text_model_id: 'configured-text' })
     Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
     const originalAdapter = apiClient.defaults.adapter
-    const adapter = vi.fn(async (req: InternalAxiosRequestConfig) => ({
-      config: req, status: 200, statusText: 'OK', headers: new AxiosHeaders(),
-      data: { code: 0, data: req.url === '/groups/available'
-        ? [{ id:47, name:'Image', status:'active', platform:'openai' }, { id:48, name:'Text', status:'active', platform:'openai' }]
-        : { page:1, page_size:100, pages:1, total:2, items:
-          [47,48].map(group_id => ({ id:group_id+100, user_id:7,group_id,key:'test-key-'+group_id, name:'Test',status:'active',
-            created_at:'2026-01-01T00:00:00Z', last_used_at:null, quota:0,quota_used:0, expires_at:null,
-            group:{ id:group_id, status:'active', platform:'openai' } })) } },
-    }))
+    let releaseGroups!: () => void
+    const delayedGroups = new Promise<void>(resolve => { releaseGroups = resolve })
+    const adapter = vi.fn(async (req: InternalAxiosRequestConfig) => {
+      if (req.url === '/groups/available') await delayedGroups
+      return {
+        config: req, status: 200, statusText: 'OK', headers: new AxiosHeaders(),
+        data: { code: 0, data: req.url === '/groups/available'
+          ? [{ id:47, name:'Image', status:'active', platform:'openai' }, { id:48, name:'Text', status:'active', platform:'openai' }]
+          : { page:1, page_size:100, pages:1, total:2, items:
+            [47,48].map(group_id => ({ id:group_id+100, user_id:7,group_id,key:'test-key-'+group_id, name:'Test',status:'active',
+              created_at:'2026-01-01T00:00:00Z', last_used_at:null, quota:0,quota_used:0, expires_at:null,
+              group:{ id:group_id, status:'active', platform:'openai' } })) } },
+      }
+    })
     apiClient.defaults.adapter = adapter
     try {
       const wrapper = mountPage()
       await nextTick()
-      const peer = canvasPeer(wrapper.get<HTMLIFrameElement>('iframe').element)
+      const frame = wrapper.get<HTMLIFrameElement>('iframe')
+      const peer = canvasPeer(frame.element)
+      expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
+      await frame.trigger('load')
+      expect(wrapper.get('main').text()).not.toContain('canvas.loadingPage')
+      expect(adapter).not.toHaveBeenCalled()
       peer.deliver('ready')
       await flushPromises()
       const cap = peer.request()
@@ -197,12 +207,19 @@ describe('custom page open button', () => {
       peer.deliver('inspected', { version:3, requestId:inspect.requestId, accountId:identity.accountId, sessionId:identity.sessionId,
         image:'never_connected',text:'never_connected' })
       await flushPromises()
+      expect(adapter).toHaveBeenCalledWith(expect.objectContaining({url:'/groups/available'}))
+      expect(wrapper.get('iframe').element).toBe(frame.element)
+      expect(wrapper.get('main').text()).not.toContain('canvas.loadingPage')
+      expect(peer.send.mock.calls.some(([packet])=>packet.type==='usegoodai:canvas:connect-group')).toBe(false)
+      releaseGroups()
+      await flushPromises()
       const deliveries = peer.send.mock.calls.map(([packet])=>packet).filter(packet=>packet.type==='usegoodai:canvas:connect-group')
       expect(deliveries.map(packet=>[packet.groupId, packet.route])).toEqual([
         ['47',{purpose:'image',protocol:'model-list'}],
         ['48',{purpose:'text',protocol:'responses',modelId:'configured-text'}],
       ])
     } finally {
+      releaseGroups()
       apiClient.defaults.adapter = originalAdapter
       Reflect.deleteProperty(appStore.cachedPublicSettings,'quick_import_gpt_group_ids')
       Reflect.deleteProperty(appStore.cachedPublicSettings,'quick_import_text_model_id')

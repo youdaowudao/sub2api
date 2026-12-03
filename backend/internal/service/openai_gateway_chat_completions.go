@@ -886,6 +886,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	state.IncludeUsage = true
 
 	var usage OpenAIUsage
+	var usageObservation openAIUsageParseObservation
 	var firstTokenMs *int
 	firstChunk := true
 	clientDisconnected := false
@@ -955,6 +956,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
 		var event apicompat.ResponsesStreamEvent
 		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			usageObservation |= openAIUsageEventDecodeFailed
 			logger.L().Warn("openai chat_completions stream: failed to parse event",
 				zap.Error(err),
 				zap.String("request_id", requestID),
@@ -963,16 +965,27 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		}
 		observer.ObserveOpenAI([]byte(payload), event.Type)
 		refusalDetector.ObservePayload([]byte(payload))
-		s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
+		usageObservation |= s.parseSSEUsageBytesObserved([]byte(payload), event.Type, &usage)
 
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(event.Type)
 		if isTerminalEvent {
 			terminalEventType = strings.TrimSpace(event.Type)
+			// Preserve the original ordering of non-zero typed snapshots, but
+			// do not erase positive metering collected by the shared parser.
 			if event.Usage != nil {
-				usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
+				candidate := copyOpenAIUsageFromResponsesUsage(event.Usage)
+				if openAIUsageHasTokens(&candidate) || !openAIUsageHasTokens(&usage) {
+					usage = candidate
+				}
 			}
 			if event.Response != nil && event.Response.Usage != nil {
-				usage = copyOpenAIUsageFromResponsesUsage(event.Response.Usage)
+				candidate := copyOpenAIUsageFromResponsesUsage(event.Response.Usage)
+				if openAIUsageHasTokens(&candidate) || !openAIUsageHasTokens(&usage) {
+					usage = candidate
+				}
+			}
+			if openAIUsageHasTokens(&usage) {
+				usageObservation |= openAIUsagePositiveSeen
 			}
 		}
 		if strings.TrimSpace(event.Type) == "response.failed" || strings.TrimSpace(event.Type) == "error" {
@@ -1183,7 +1196,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		if !clientDisconnected {
 			c.Writer.Flush()
 		}
-		logOpenAISuccessMissingUsage(c.Request.Context(), c, account, resp, &usage, terminalEventType, clientDisconnected)
+		logOpenAISuccessMissingUsage(c.Request.Context(), c, account, resp, &usage, terminalEventType, clientDisconnected, usageObservation)
 		return resultWithUsage(), nil
 	}
 

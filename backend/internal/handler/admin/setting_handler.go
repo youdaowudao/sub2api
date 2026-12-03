@@ -140,6 +140,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		UserAccountBlockDurationHours:                          settings.UserAccountBlockDurationHours,
 		RegistrationEnabled:                                    settings.RegistrationEnabled,
 		RegistrationOverseasVerifyEnabled:                      settings.RegistrationOverseasVerifyEnabled,
+		RegistrationOverseasEmailVerifyEnabled:                 settings.RegistrationOverseasEmailVerifyEnabled,
 		RegistrationRepeatIPVerifyEnabled:                      settings.RegistrationRepeatIPVerifyEnabled,
 		RegistrationRiskSettingsInvalid:                        settings.RegistrationRiskSettingsInvalid,
 		EmailVerifyEnabled:                                     settings.EmailVerifyEnabled,

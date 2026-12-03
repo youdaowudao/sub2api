@@ -43,14 +43,25 @@ func TestOpsErrorRecordMessageRedaction(t *testing.T) {
 
 type opsErrorRecordsProjectionRepo struct {
 	OpsRepository
-	result      *OpsErrorRecordsList
-	failure     error
-	sawDeadline bool
+	result            *OpsErrorRecordsList
+	failure           error
+	sawDeadline       bool
+	listCalls         int
+	recoveryCalls     int
+	recoveryIDs       []int64
+	recoveryDeadline  time.Duration
+	recoveryFailure   error
+	recoveryBlock     bool
+	listWaitForExpiry bool
 }
 
 func (r *opsErrorRecordsProjectionRepo) ListErrorRecords(ctx context.Context, _ *OpsErrorRecordsFilter) (*OpsErrorRecordsList, error) {
+	r.listCalls++
 	deadline, ok := ctx.Deadline()
 	r.sawDeadline = ok && time.Until(deadline) > 0 && time.Until(deadline) <= 5*time.Second
+	if r.listWaitForExpiry {
+		<-ctx.Done()
+	}
 	return r.result, r.failure
 }
 func (r *opsErrorRecordsProjectionRepo) ListErrorRecordMembers(ctx context.Context, f *OpsErrorRecordsFilter, _ int64) (*OpsErrorRecordsList, error) {

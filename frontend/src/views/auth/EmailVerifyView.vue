@@ -51,8 +51,8 @@
           <p class="input-hint text-center">{{ t('auth.verificationCodeHint') }}</p>
         </div>
 
-        <p v-if="registrationVerificationRequired" class="text-sm text-gray-600 dark:text-gray-300">
-          {{ t('auth.errors.REGISTRATION_VERIFICATION_REQUIRED') }}
+        <p v-if="registrationVerificationMode" class="text-sm text-gray-600 dark:text-gray-300">
+          {{ t('auth.errors.' + registrationModeError(registrationVerificationMode)) }}
         </p>
 
         <p v-if="registrationVerificationRequired && !captchaEnabled && !codeSent" class="text-sm text-amber-600 dark:text-amber-400">
@@ -98,12 +98,12 @@
           <TurnstileWidget
             ref="createAccountTurnstileRef"
             :site-key="turnstileSiteKey"
-            :turnstile-enabled="globalCaptchaFlags.turnstile"
+            :turnstile-enabled="createAccountCaptchaFlags.turnstile"
             :turnstile-site-key="turnstileSiteKey"
-            :tencent-enabled="globalCaptchaFlags.tencent"
+            :tencent-enabled="createAccountCaptchaFlags.tencent"
             :tencent-app-id="tencentCaptchaAppId"
             :tencent-region="tencentCaptchaRegion"
-            :aliyun-enabled="globalCaptchaFlags.aliyun"
+            :aliyun-enabled="createAccountCaptchaFlags.aliyun"
             :aliyun-scene-id="aliyunCaptchaSceneId"
             :aliyun-prefix="aliyunCaptchaPrefix"
             :aliyun-region="aliyunCaptchaRegion"
@@ -204,7 +204,7 @@ import {
   sendVerifyCode,
 } from '@/api/auth'
 import { apiClient } from '@/api/client'
-import { buildAuthErrorMessage, isRegistrationIPBlocked, registrationVerificationError } from '@/utils/authError'
+import { buildAuthErrorMessage, isRegistrationIPBlocked, registrationVerificationError, registrationModeFromCompletion, registrationModeFromError, registrationModeNeedsCaptcha, registrationModeError, mergeRegistrationModes, type RegistrationVerificationMode } from '@/utils/authError'
 import { extractApiErrorCode } from '@/utils/apiError'
 import {
   formatRegistrationEmailSuffixWhitelistForMessage,
@@ -269,21 +269,26 @@ const pendingAdoptionDecision = ref<{
   adoptAvatar?: boolean
 } | null>(null)
 const hasRegisterData = ref<boolean>(false)
-const registrationVerificationRequired = ref(false)
+const registrationVerificationMode = ref<RegistrationVerificationMode>('')
+const registrationVerificationRequired = computed(() => registrationModeNeedsCaptcha(registrationVerificationMode.value))
 const forcedCaptchaFlags = ref({ turnstile: false, tencent: false, aliyun: false })
 const globalCaptchaFlags = ref({ turnstile: false, tencent: false, aliyun: false })
 const ordinaryCreateCaptchaRequired = ref(false)
 const globalCaptchaEnabled = computed(() => Object.values(globalCaptchaFlags.value).some(Boolean))
 
-function requireRegistrationVerification() {
-  registrationVerificationRequired.value = true
-  const flags = globalCaptchaEnabled.value ? globalCaptchaFlags.value : forcedCaptchaFlags.value
+function requireRegistrationVerification(mode: RegistrationVerificationMode, completing = false) {
+  registrationVerificationMode.value = completing && mode === 'email' ? mode : mergeRegistrationModes(registrationVerificationMode.value, mode)
+  const human = registrationModeNeedsCaptcha(registrationVerificationMode.value)
+  const flags = human && !globalCaptchaEnabled.value ? forcedCaptchaFlags.value : globalCaptchaFlags.value
   turnstileEnabled.value = flags.turnstile
   tencentCaptchaEnabled.value = flags.tencent
   aliyunCaptchaEnabled.value = flags.aliyun
-  showResendTurnstile.value = true
-  codeSent.value = false
-  verifyCode.value = ''
+  if (!human) { ordinaryCreateCaptchaRequired.value = false; return }
+  if (completing && verifyCode.value.trim()) {
+    ordinaryCreateCaptchaRequired.value = true
+  } else {
+    showResendTurnstile.value = true
+  }
 }
 
 // Public settings
@@ -337,10 +342,15 @@ const validationToastMessage = computed(
 // Pending OAuth retains its original independent creation challenge. Ordinary
 // risk registration sends the email code first, allowing the server to reuse
 // the actual human-verification evidence attached to that code.
-const createAccountCaptchaEnabled = computed(() =>
-  globalCaptchaEnabled.value && (isPendingOAuthFlow() || ordinaryCreateCaptchaRequired.value)
+const createAccountCaptchaFlags = computed(() =>
+  ordinaryCreateCaptchaRequired.value && registrationVerificationRequired.value && !globalCaptchaEnabled.value
+    ? forcedCaptchaFlags.value
+    : globalCaptchaFlags.value
 )
-const createAccountTurnstileRequired = computed(() => createAccountCaptchaEnabled.value && globalCaptchaFlags.value.turnstile)
+const createAccountCaptchaEnabled = computed(() =>
+  Object.values(createAccountCaptchaFlags.value).some(Boolean) && (isPendingOAuthFlow() || ordinaryCreateCaptchaRequired.value)
+)
+const createAccountTurnstileRequired = computed(() => createAccountCaptchaEnabled.value && createAccountCaptchaFlags.value.turnstile)
 
 watch(validationToastMessage, (value, previousValue) => {
   if (value && value !== previousValue) {
@@ -358,7 +368,7 @@ onMounted(async () => {
   if (registerDataStr) {
     try {
       const registerData = JSON.parse(registerDataStr)
-      registrationVerificationRequired.value = registerData.registration_verification_required === true
+      registrationVerificationMode.value = registrationModeFromCompletion(registerData)
       email.value = registerData.email || ''
       password.value = registerData.password || ''
       initialTurnstileToken.value =
@@ -506,7 +516,7 @@ async function acquireResendActionProof(): Promise<boolean> {
 }
 
 async function acquireCreateAccountActionProof(): Promise<boolean> {
-  if (!createAccountCaptchaEnabled.value || !(globalCaptchaFlags.value.tencent || globalCaptchaFlags.value.aliyun)) return true
+  if (!createAccountCaptchaEnabled.value || !(createAccountCaptchaFlags.value.tencent || createAccountCaptchaFlags.value.aliyun)) return true
 
   const proof = await createAccountTurnstileRef.value?.verifyAction()
   if (!proof) return false
@@ -618,7 +628,8 @@ async function sendCode(): Promise<void> {
 
     showResendTurnstile.value = false
   } catch (error: unknown) {
-    if (registrationVerificationError(error) === 'REGISTRATION_VERIFICATION_REQUIRED') requireRegistrationVerification()
+    const mode = registrationModeFromError(error)
+    if (mode) requireRegistrationVerification(mode)
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.sendCodeFailed'))
 
     appStore.showError(errorMessage.value)
@@ -720,11 +731,11 @@ async function handleVerify(): Promise<void> {
         email: email.value,
         password: password.value,
         verify_code: verifyCode.value.trim(),
-        ...((globalCaptchaFlags.value.turnstile || globalCaptchaFlags.value.aliyun) &&
+        ...((createAccountCaptchaFlags.value.turnstile || createAccountCaptchaFlags.value.aliyun) &&
         createAccountTurnstileToken.value
           ? { turnstile_token: createAccountTurnstileToken.value }
           : {}),
-        ...(globalCaptchaFlags.value.tencent && createAccountTurnstileToken.value
+        ...(createAccountCaptchaFlags.value.tencent && createAccountTurnstileToken.value
           ? {
               tencent_captcha_ticket: createAccountTurnstileToken.value,
               tencent_captcha_randstr: createAccountTencentCaptchaRandstr.value
@@ -766,11 +777,11 @@ async function handleVerify(): Promise<void> {
         password: password.value,
         verify_code: verifyCode.value.trim(),
         turnstile_token:
-          globalCaptchaFlags.value.turnstile || globalCaptchaFlags.value.aliyun
+          createAccountCaptchaFlags.value.turnstile || createAccountCaptchaFlags.value.aliyun
             ? createAccountTurnstileToken.value || undefined
             : undefined,
-        tencent_captcha_ticket: globalCaptchaFlags.value.tencent ? createAccountTurnstileToken.value || undefined : undefined,
-        tencent_captcha_randstr: globalCaptchaFlags.value.tencent ? createAccountTencentCaptchaRandstr.value || undefined : undefined,
+        tencent_captcha_ticket: createAccountCaptchaFlags.value.tencent ? createAccountTurnstileToken.value || undefined : undefined,
+        tencent_captcha_randstr: createAccountCaptchaFlags.value.tencent ? createAccountTencentCaptchaRandstr.value || undefined : undefined,
         promo_code: promoCode.value || undefined,
         invitation_code: invitationCode.value || undefined,
         ...(affCode.value ? { aff_code: affCode.value } : {})
@@ -788,9 +799,9 @@ async function handleVerify(): Promise<void> {
     // Redirect to dashboard
     await router.push(pendingRedirect.value || '/dashboard')
   } catch (error: unknown) {
-    if (registrationVerificationError(error) === 'REGISTRATION_VERIFICATION_REQUIRED') {
-      ordinaryCreateCaptchaRequired.value = false
-      requireRegistrationVerification()
+    const mode = registrationModeFromError(error)
+    if (mode) {
+      requireRegistrationVerification(mode, true)
     } else if (!isPendingOAuthFlow() && [
       'TURNSTILE_VERIFICATION_FAILED',
       'TENCENT_CAPTCHA_VERIFICATION_FAILED',
