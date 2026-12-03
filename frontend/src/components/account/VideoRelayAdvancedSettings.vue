@@ -2,10 +2,10 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import VideoPriceRulesField from '@/components/admin/channel/VideoPriceRulesField.vue'
-import { type VideoRelayModelOverride, type VideoRelaySpecFields } from './openAIVideoSettings'
+import { type VideoRelaySpecFields } from './openAIVideoSettings'
 import type { VideoRelayPriceRule } from '@/types/videoRelay'
 
-const settings = defineModel<VideoRelayModelOverride>({required:true})
+const settings = defineModel<Partial<VideoRelaySpecFields>>({required:true})
 const props = defineProps<{ defaults?: VideoRelaySpecFields; specOnly?: boolean }>()
 const { t } = useI18n()
 

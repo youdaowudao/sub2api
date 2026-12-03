@@ -180,7 +180,8 @@ describe('video cost import in the original account settings', () => {
     settings.value.reference_upstream_limits = { video_total_le_output: true }
     settings.value.reference_limits = { max_images:1,max_videos:1,max_audios:0,max_total:2,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:false,reference_resolutions:['480p'] }
     const row = settings.value.model_overrides!['base-b']
-    row.reference_limits = { ...settings.value.reference_limits, max_images:0, max_total:1 }
+    row.reference_format = 'single_video_url'
+    row.reference_limits = { ...settings.value.reference_limits, max_images:0, max_total:1, require_image_or_video:true }
     row.reference_upstream_limits = { video_max_seconds: 8 }
     row.cost_rules = [{ ...rule, has_reference_video: true }]
     await open(wrapper)
@@ -199,6 +200,7 @@ describe('video cost import in the original account settings', () => {
     expect(payload.reference_limits).toBeUndefined()
     expect(payload.model_overrides['base-b'].reference_upstream_limits).toBeUndefined()
     expect(payload.model_overrides['base-b'].reference_limits).toBeUndefined()
+    expect(payload.model_overrides['base-b'].reference_format).toBeUndefined()
     expect(payload.model_overrides['base-b'].cost_rules[0].has_reference_video).toBe(true)
     await wrapper.findAll('[data-testid="video-relay-cost-candidate"]')[1].setValue(true)
     await wrapper.get('[data-testid="video-relay-cost-apply"]').trigger('click')
@@ -206,6 +208,7 @@ describe('video cost import in the original account settings', () => {
     expect(settings.value.reference_upstream_limits).toEqual({ video_total_le_output: true })
     expect(settings.value.reference_limits?.max_videos).toBe(1)
     expect(settings.value.model_overrides!['base-b'].reference_limits?.max_images).toBe(0)
+    expect(settings.value.model_overrides!['base-b'].reference_format).toBe('single_video_url')
     expect(settings.value.model_overrides!['base-b'].reference_upstream_limits).toEqual({video_max_seconds:8})
     expect(settings.value.model_overrides!['base-b'].cost_rules).toEqual([trueCost,rule])
     expect(settings.value.model_overrides!['base-b'].cost_rules?.[0].has_reference_video).toBe(true)

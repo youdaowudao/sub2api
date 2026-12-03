@@ -499,6 +499,9 @@ func observeOpsSelectedAccount(c *gin.Context, account *service.Account) {
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 	if c != nil && c.Request != nil {
 		service.ObserveRunningAccount(c.Request.Context(), account)
+		if trace := service.GroupProbeTraceFromContext(c.Request.Context()); trace != nil {
+			trace.SetAccount(account)
+		}
 	}
 }
 

@@ -1071,22 +1071,31 @@ func (m *PluginManager) RoundTripOpenAIOAuth(ctx context.Context, request *http.
 	if route == nil {
 		return nil, false, nil
 	}
+	// Strict whitelist automation cannot prove an actual plugin-supplied
+	// upstream credential/endpoint. A matched route is handled but not sent;
+	// never fall back to direct HTTP merely to make the test pass.
+	if _, strict := ctx.Value(whitelistProbeGuardKey{}).(*whitelistProbeGuard); strict {
+		return nil, true, errors.New("当前账号命中插件转发，无法确认实际连接，未发起白名单测试")
+	}
 	if route.runtime == nil {
-		return nil, true, fmt.Errorf("OpenAI OAuth 插件不可用: %s", route.unavailable)
+		return nil, true, GroupProbePreDispatchError(ctx, fmt.Errorf("OpenAI OAuth 插件不可用: %s", route.unavailable), "The configured forwarding plugin is unavailable; request not sent")
 	}
 	if route.runtime.client.Exited() {
 		runtimeErr := errors.New("OpenAI OAuth 插件进程已退出")
 		if stateErr := m.markRuntimeUnavailable(route, runtimeErr.Error()); stateErr != nil {
-			return nil, true, errors.Join(runtimeErr, stateErr)
+			return nil, true, GroupProbePreDispatchError(ctx, errors.Join(runtimeErr, stateErr), "The forwarding plugin process has stopped; request not sent")
 		}
-		return nil, true, runtimeErr
+		return nil, true, GroupProbePreDispatchError(ctx, runtimeErr, "The forwarding plugin process has stopped; request not sent")
 	}
 	if !route.runtime.beginRequest() {
-		return nil, true, errors.New("OpenAI OAuth 插件正在停止")
+		return nil, true, GroupProbePreDispatchError(ctx, errors.New("OpenAI OAuth 插件正在停止"), "The forwarding plugin is stopping; request not sent")
 	}
 	response, err := route.runtime.roundTrip(ctx, request, proxyURL, account)
 	if err != nil {
 		route.runtime.finishRequest()
+		if IsGroupProbeLocalGuard(err) {
+			return nil, true, err
+		}
 		if route.runtime.client.Exited() {
 			if stateErr := m.markRuntimeUnavailable(route, err.Error()); stateErr != nil {
 				err = errors.Join(err, stateErr)

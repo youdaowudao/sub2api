@@ -157,9 +157,9 @@
             {{ t('channelMonitorV2.settings.groupsAll') }}
           </button>
         </div>
-        <div class="px-3 py-2 sm:px-4">
-          <div class="min-w-0">
-            <CategorizedGroupList columns v-if="groupsLoaded" :groups="groups" #default="{ group }">
+        <div class="max-h-[min(40vh,280px)] overflow-y-auto px-3 py-2 sm:px-4">
+          <div class="grid grid-cols-1 gap-1 sm:grid-cols-2">
+            <CategorizedGroupList v-if="groupsLoaded" :groups="groups" #default="{ group }">
               <label
               :key="group.id"
               class="flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition hover:bg-gray-50 dark:hover:bg-dark-800/60"
@@ -170,7 +170,7 @@
                 :checked="draft.group_ids.includes(group.id)"
                 @change="toggleGroup(group.id)"
               />
-              <span class="min-w-0 flex-1 font-medium text-gray-800 dark:text-gray-100">{{ group.name }}</span>
+              <span class="min-w-0 flex-1 truncate font-medium text-gray-800 dark:text-gray-100">{{ group.name }}</span>
               <small class="shrink-0 text-xs text-gray-400">{{ platformLabel(group.platform) }} · #{{ group.id }}</small>
             </label>
             </CategorizedGroupList>

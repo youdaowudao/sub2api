@@ -220,26 +220,26 @@
                 <input  :value="baseModel" data-testid="video-spec-base" :readonly="!repairMode && !!source.base_model" list="video-base-model-options" class="input mt-1" maxlength="100" required @change="changeBaseModel" />
                 <datalist id="video-base-model-options"><option v-for="name in source.base_models || []" :key="name" :value="name" /></datalist>
               </label>
-              <VideoRelayOverrideEditor v-model="specDraft" :defaults="sourceDefaults" spec-only />
+              <VideoRelayOverrideEditor v-model="overrideSpecDraft" :defaults="sourceDefaults" spec-only />
             </template>
             <template v-else>
               <p class="text-xs text-gray-500">{{ t('videoSpecs.defaultHint') }}</p>
               <label class="block text-sm">{{ t('videoSpecs.resolution') }}
-                <input :value="specDraft.resolutions?.join(', ')" class="input mt-1" required @change="changeResolutions" />
+                <input :value="defaultSpecDraft.resolutions?.join(', ')" class="input mt-1" required @change="changeResolutions" />
               </label>
               <div class="grid gap-2 sm:grid-cols-3">
                 <label v-for="key in secondsKeys" :key="key" class="text-sm">{{ t('admin.videoRelay.'+key) }}
-                  <input v-model.number="specDraft[key]" class="input mt-1" type="number" min="1" :max="OPENAI_VIDEO_MAX_SECONDS" required />
+                  <input v-model.number="defaultSpecDraft[key]" class="input mt-1" type="number" min="1" :max="OPENAI_VIDEO_MAX_SECONDS" required />
                 </label>
               </div>
               <label class="block text-sm">{{ t('videoSpecs.referenceFormat') }}
-                <select v-model="specDraft.reference_format" class="input mt-1">
+                <select v-model="defaultSpecDraft.reference_format" class="input mt-1">
                   <option value="arrays">arrays</option>
                   <option value="frame_and_references">frame_and_references</option>
                 </select>
               </label>
-              <VideoRelayReferenceSettings v-model="specDraft" />
-              <VideoRelayAdvancedSettings v-model="specDraft" spec-only />
+              <VideoRelayReferenceSettings v-model="defaultSpecDraft" />
+              <VideoRelayAdvancedSettings v-model="defaultSpecDraft" spec-only />
             </template>
           </template>
         </template>
@@ -265,10 +265,10 @@ import { createDefaultTimePricingForm, toNullableNumber, type PricingFormEntry }
 import VideoRelayOverrideEditor from '@/components/account/VideoRelayOverrideEditor.vue'
 import VideoRelayReferenceSettings from '@/components/account/VideoRelayReferenceSettings.vue'
 import VideoRelayAdvancedSettings from '@/components/account/VideoRelayAdvancedSettings.vue'
-import { normalizeVideoResolution, OPENAI_VIDEO_MAX_SECONDS, type OpenAIVideoSettings, type VideoRelaySpecFields } from '@/components/account/openAIVideoSettings'
+import { normalizeVideoResolution, OPENAI_VIDEO_MAX_SECONDS, type OpenAIVideoSettings, type VideoRelayModelOverride, type VideoRelaySpecFields } from '@/components/account/openAIVideoSettings'
 import type { ChannelModelPricing, PricingInterval } from '@/api/admin/channels'
 import type { VideoModelCombination } from '@/api/modelPlaza'
-import { videoModelsAPI, type AdminVideoCatalogGroup, type VideoCatalogGroup, type VideoCatalogModel, type VideoGroupRef, type VideoSettingsSource } from '@/api/videoModels'
+import { videoModelsAPI, type AdminVideoCatalogGroup, type VideoCatalogGroup, type VideoCatalogModel, type VideoGroupRef, type VideoSettingsSource, type VideoSettingsSave } from '@/api/videoModels'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatBytes } from '@/utils/format'
 import { useAuthStore } from '@/stores/auth'
@@ -448,7 +448,8 @@ const sources=ref<VideoSettingsSource[]>([]),sourceIndex=ref(0)
 const source=computed(()=>sources.value[sourceIndex.value])
 const sourceDefaults=computed<VideoRelaySpecFields>(()=>({resolutions:[],min_seconds:0,max_seconds:0,default_seconds:0,...source.value?.defaults}))
 const target=ref<'override'|'defaults'>('override'),baseModel=ref('')
-const specDraft=ref<Partial<OpenAIVideoSettings>>({})
+const defaultSpecDraft=ref<Partial<OpenAIVideoSettings>>({})
+const overrideSpecDraft=ref<VideoRelayModelOverride>({})
 const repairMode=ref(false),repairPage=ref(1),repairMore=ref(false),repairLoading=ref(false)
 let repairEpoch=0
 const secondsKeys=['min_seconds','default_seconds','max_seconds'] as const
@@ -481,17 +482,23 @@ function changeTarget(event:Event){const el=event.target as HTMLSelectElement;if
   target.value=el.value as 'override'|'defaults';resetSpecDraft()}
 function changeBaseModel(event:Event){const el=event.target as HTMLInputElement;if(!window.confirm(t('videoSpecs.discard'))){el.value=baseModel.value;return}
   baseModel.value=el.value.trim();resetSpecDraft()}
-function resetSpecDraft(){if(!source.value){specDraft.value={};return}
-  if(target.value==='defaults')specDraft.value=clone({...source.value.defaults,reference_format:source.value.defaults.reference_format||'arrays'})
-  else specDraft.value=clone(source.value.overrides?.[baseModel.value]||{})
-  if(specDraft.value.reference_limits && !Array.isArray(specDraft.value.reference_limits.reference_resolutions)) specDraft.value.reference_limits.reference_resolutions=[]
+function resetSpecDraft(){
+  defaultSpecDraft.value={};overrideSpecDraft.value={}
+  if(!source.value)return
+  if(target.value==='defaults')defaultSpecDraft.value=clone({...source.value.defaults,reference_format:source.value.defaults.reference_format||'arrays'})
+  else overrideSpecDraft.value=clone(source.value.overrides?.[baseModel.value]||{})
+  const draft=target.value==='defaults'?defaultSpecDraft.value:overrideSpecDraft.value
+  if(draft.reference_limits && !Array.isArray(draft.reference_limits.reference_resolutions)) draft.reference_limits.reference_resolutions=[]
 }
-function changeResolutions(event:Event){const el=event.target as HTMLInputElement;const values=el.value.split(/[,，\s]+/).filter(Boolean).map(normalizeVideoResolution);el.setCustomValidity(values.length&&values.every(Boolean)?'':t('admin.videoRelay.invalidResolution'));if(values.length&&values.every(Boolean))specDraft.value.resolutions=values as string[]}
+function changeResolutions(event:Event){const el=event.target as HTMLInputElement;const values=el.value.split(/[,，\s]+/).filter(Boolean).map(normalizeVideoResolution);el.setCustomValidity(values.length&&values.every(Boolean)?'':t('admin.videoRelay.invalidResolution'));if(values.length&&values.every(Boolean))defaultSpecDraft.value.resolutions=values as string[]}
 async function saveSpec(){
   const g=selected.value,a=source.value;if(!g||!a||!canEdit.value)return
   if(!identityCurrent()){clearCatalog('videoSpecs.identityChanged');return}
   const guard=identity
-  const patch={group_id:g.id,target:target.value,...(target.value==='override'?{base_model:baseModel.value}:{}),expected_revision:a.expected_revision,spec:clone(specDraft.value)}
+  const common={group_id:g.id,expected_revision:a.expected_revision}
+  const patch:VideoSettingsSave=target.value==='override'
+    ? {...common,target:'override',base_model:baseModel.value,spec:clone(overrideSpecDraft.value)}
+    : {...common,target:'defaults',spec:clone(defaultSpecDraft.value)}
   saving.value=true;dialogError.value=''
   try{
     const result=await videoModelsAPI.saveSpec(a.account_id,patch,{sessionGuard:guard.isCurrent})

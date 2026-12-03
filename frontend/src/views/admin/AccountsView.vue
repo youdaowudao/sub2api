@@ -298,6 +298,9 @@
                   </template>
                 </HelpTooltip>
                 <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+                <button v-if="row.scheduled_test_enabled" type="button" data-testid="scheduled-test-indicator" class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/30" :title="t('admin.scheduledTests.enabledIndicator')" :aria-label="t('admin.scheduledTests.enabledIndicator')" @click.stop="handleSchedule(row)">
+                  <Icon name="clock" size="xs" />
+                </button>
                 <button
                   v-if="!hasNewAPIGroup(row.extra) && (row.type === 'apikey' || (row.platform === 'antigravity' && row.type === 'upstream'))"
                   type="button"
@@ -364,8 +367,13 @@
             />
           </template>
           <template #cell-capacity="{ row }">
-            <AccountCapacityCell :account="row" :hide-concurrency="actualGroupID(params.group) > 0" />
-            <RunningCapacityBadge data-testid="account-running-count" :count="currentRunningSample ? row.running_summary?.count : null" :max="actualGroupID(params.group) > 0 ? row.concurrency : undefined" :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)" @open="openAccountRunning(row.id)" />
+            <AccountCapacityCell
+              :account="row"
+              :hide-concurrency="actualGroupID(params.group) > 0"
+              :running-detail-disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server) || row.running_summary?.count == null"
+              @open="openAccountRunning(row.id)"
+            />
+            <RunningCapacityBadge v-if="actualGroupID(params.group) > 0" data-testid="account-running-count" :count="currentRunningSample ? row.running_summary?.count : null" :max="row.concurrency" :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)" @open="openAccountRunning(row.id)" />
             <div v-if="currentRunningSample && row.running_summary?.count" class="max-w-48 space-y-0.5 text-xs text-gray-500">
               <div v-for="item in row.running_summary.models" :key="item.model" class="truncate" :title="item.model">{{ item.model || t('admin.running.unknownModel') }} × {{ item.count }}</div>
               <div v-if="row.running_summary.other_model_count">{{ t('admin.running.otherModels', { count: row.running_summary.other_model_count }) }}</div>
@@ -551,9 +559,9 @@
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" /></svg>
                 <span class="text-xs">{{ t('common.edit') }}</span>
               </button>
-              <button @click="handleDelete(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 dark:hover:text-red-400">
-                <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" /></svg>
-                <span class="text-xs">{{ t('common.delete') }}</span>
+              <button data-testid="account-test" @click="handleTest(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400">
+                <Icon name="play" size="sm" />
+                <span class="text-xs">{{ t('admin.accounts.quickTest.test') }}</span>
               </button>
               <button @click="openMenu(row, $event)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-700 dark:hover:text-white">
                 <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0zM12.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0zM18.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0z" /></svg>
@@ -571,8 +579,8 @@
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
-    <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
+    <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" :whitelist-count="scheduleAcc?.saved_whitelist_testable_count" @close="closeSchedulePanel" @schedule-changed="handleScheduleChanged" />
+    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @delete="handleDelete" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
@@ -861,6 +869,7 @@ const isScheduleOperationPending = (id: number) => pendingScheduleTimers.has(id)
 let scheduleRevision = 0
 type ScheduleFields = Pick<Account, 'schedulable' | 'schedule_resume_at'>
 const scheduleRevisionByID = new Map<number, { revision: number; schedulable: boolean; timer?: { revision: number; value: string | null } }>()
+const scheduledTestRevisionByID = new Map<number, { revision: number; enabled: boolean }>()
 const markScheduleSaved = (ids: number[], fields: ScheduleFields) => {
   scheduleRevision++
   ids.forEach(id => scheduleRevisionByID.set(id, {
@@ -873,8 +882,15 @@ const markScheduleSaved = (ids: number[], fields: ScheduleFields) => {
 }
 const preserveSavedSchedule = <T extends AccountListItem>(row: T, revision: number): T => {
   const saved = scheduleRevisionByID.get(row.id)
-  if (!saved || saved.revision <= revision) return row
-  return { ...row, schedulable: saved.schedulable, ...(saved.timer && saved.timer.revision > revision ? { schedule_resume_at: saved.timer.value } : {}) }
+  const savedTest = scheduledTestRevisionByID.get(row.id)
+  const preserveAvailability = saved && saved.revision > revision
+  const preserveTestIndicator = savedTest && savedTest.revision > revision
+  if (!preserveAvailability && !preserveTestIndicator) return row
+  return {
+    ...row,
+    ...(preserveAvailability ? { schedulable: saved.schedulable, ...(saved.timer && saved.timer.revision > revision ? { schedule_resume_at: saved.timer.value } : {}) } : {}),
+    ...(preserveTestIndicator ? { scheduled_test_enabled: savedTest.enabled } : {})
+  }
 }
 const menu = reactive<{show:boolean, acc:Account|null, anchorRect:DOMRect|null}>({ show: false, acc: null, anchorRect: null })
 const exportingData = ref(false)
@@ -2816,7 +2832,9 @@ const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Accou
   ...updatedAccount,
   current_concurrency: updatedAccount.current_concurrency ?? oldAccount.current_concurrency,
   current_window_cost: updatedAccount.current_window_cost ?? oldAccount.current_window_cost,
-  active_sessions: updatedAccount.active_sessions ?? oldAccount.active_sessions
+  active_sessions: updatedAccount.active_sessions ?? oldAccount.active_sessions,
+  scheduled_test_enabled: updatedAccount.scheduled_test_enabled ?? oldAccount.scheduled_test_enabled,
+  saved_whitelist_testable_count: updatedAccount.saved_whitelist_testable_count ?? oldAccount.saved_whitelist_testable_count
 })
 
 const syncPaginationAfterLocalRemoval = () => {
@@ -2993,6 +3011,14 @@ const handleViewStats = async (a: AccountListItem) => {
   statsAcc.value = account
   showStats.value = true
 }
+function handleScheduleChanged(accountId: number, enabled: boolean) {
+  const current = accounts.value.find(row => row.id === accountId)
+  if (!current || current.scheduled_test_enabled === enabled) return
+  scheduledTestRevisionByID.set(accountId, { revision: ++scheduleRevision, enabled })
+  autoRefreshETag.value = null
+  accounts.value = accounts.value.map(row => row.id === accountId ? { ...row, scheduled_test_enabled: enabled } : row)
+  if (scheduleAcc.value?.id === accountId) scheduleAcc.value = { ...scheduleAcc.value, scheduled_test_enabled: enabled }
+}
 const handleSchedule = async (a: Account) => {
   if (!accountTargetAllowed(a.id)) return
   scheduleAcc.value = a
@@ -3000,9 +3026,10 @@ const handleSchedule = async (a: Account) => {
   showSchedulePanel.value = true
   try {
     const models = await adminAPI.accounts.getAvailableModels(a.id)
+    if (scheduleAcc.value?.id !== a.id || !showSchedulePanel.value) return
     scheduleModelOptions.value = models.map((m: ClaudeModel) => ({ value: m.id, label: m.display_name || m.id }))
   } catch {
-    scheduleModelOptions.value = []
+    if (scheduleAcc.value?.id === a.id) scheduleModelOptions.value = []
   }
 }
 const closeSchedulePanel = () => { showSchedulePanel.value = false; scheduleAcc.value = null; scheduleModelOptions.value = [] }

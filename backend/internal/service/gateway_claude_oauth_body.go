@@ -449,7 +449,6 @@ func (s *GatewayService) buildOAuthMetadataUserIDFromBody(
 	fp *Fingerprint,
 	body []byte,
 ) string {
-	_ = ctx
 	if account == nil {
 		return ""
 	}
@@ -470,6 +469,9 @@ func (s *GatewayService) buildOAuthMetadataUserIDFromBody(
 	var clientDiscriminator string
 	if fp != nil {
 		clientDiscriminator = fp.ClientID
+	}
+	if session := GroupProbeSessionFromContext(ctx); session != "" {
+		clientDiscriminator = "admin-group-probe:" + session
 	}
 	seed := buildStableSessionSeed(account.ID, clientDiscriminator, extractFirstUserText(body))
 	sessionID := generateSessionUUID(seed)
@@ -505,6 +507,9 @@ func buildStableSessionSeed(accountID int64, clientDiscriminator, firstUserText 
 func sessionContextDiscriminator(sc *SessionContext) string {
 	if sc == nil {
 		return ""
+	}
+	if sc.AdminProbeSession != "" {
+		return "admin-group-probe:" + sc.AdminProbeSession
 	}
 	return sc.ClientIP + ":" + NormalizeSessionUserAgent(sc.UserAgent) + ":" + strconv.FormatInt(sc.APIKeyID, 10)
 }

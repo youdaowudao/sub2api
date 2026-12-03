@@ -271,7 +271,7 @@ const server = createServer(async(req,res)=>{
       }else if(path==='/api/v1/admin/backups/reference-media'&&req.method==='PUT'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw)
-        assert(input.revision===referenceMediaConfig.revision&&!['endpoint','region','bucket','prefix','access_key_id','secret_access_key','force_path_style'].some(k=>k in input)&&input.max_site_bytes===8000000000&&input.max_batch_bytes===3000000000,'reference media save lost exact values or duplicated connection settings')
+        assert(input.revision===referenceMediaConfig.revision&&!['endpoint','region','bucket','prefix','access_key_id','secret_access_key','force_path_style'].some(k=>k in input)&&['max_video_bytes','max_audio_bytes','max_batch_bytes','max_user_bytes','max_site_bytes','max_user_items','max_site_items'].every(k=>input[k]===referenceMediaConfig[k]),'reference media save lost exact values or duplicated connection settings')
         referenceMediaSaves++
         referenceMediaConfig={...referenceMediaConfig,enabled:input.enabled,revision:input.revision+1}
         data={config:referenceMediaConfig,secret_configured:true,usage:referenceMediaUsage}
@@ -510,6 +510,13 @@ try {
   await click('[data-testid="usage-detail-tab"]')
   await until(()=>evaluate(`!document.querySelector('[data-testid="running-requests-panel"]')`),'history tab did not unmount running panel')
   await evaluate('localStorage.removeItem("account-filter-values")')
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  await navigate('/admin/accounts','[data-testid="account-running-count"]')
+  await until(()=>evaluate(`document.querySelector('[data-testid="account-running-count"]')?.textContent.replace(/\\s/g,'') === '2/8' && !document.querySelector('[data-testid="account-running-count"]').disabled`),'unscoped account must expose original slot capacity as detail button')
+  assert(await evaluate(`(()=>{const badge=document.querySelector('[data-testid="account-running-count"]');const cell=badge.closest('td');return !!cell&&cell.querySelectorAll('[data-testid="account-running-count"]').length===1&&!cell.textContent.includes('Current requests')&&cell.textContent.includes('public-running-model')&&cell.textContent.includes('Longest running')&&!!badge.querySelector('.bg-yellow-100')})()`),'unscoped account capacity duplicated the count or lost its model/time/active styling')
+  await click('[data-testid="account-running-count"]')
+  await until(()=>rowText('[data-testid="running-requests-panel"]','Other fixture user'),'unscoped account detail did not include both groups')
+  assert(runningReads.at(-1).account_id==='21'&&!runningReads.at(-1).group_id,'unscoped account detail lost account scope or inherited group')
   runningFixtureEnabled=false
   console.log('PASS administrator current requests browser: group and account scope, actual model/user, running link, desktop/narrow viewport, pause, direct platform scope and historical tab')
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
@@ -660,19 +667,33 @@ try {
   // The first model override follows the default block in the existing form.
   await evaluate(`(()=>{const el=document.querySelectorAll('[data-testid="video-reference-limits"]')[1]?.querySelector('[data-testid="video-reference-custom"]');if(!el)throw new Error('missing override');el.click()})()`)
   await evaluate(`(()=>{const root=document.querySelectorAll('[data-testid="video-reference-limits"]')[1];const count=root.querySelector('[data-testid="video-reference-max_images"]');count.value='0';count.dispatchEvent(new Event('input',{bubbles:true}));root.querySelector('[data-testid="video-reference-allow_first_frame"]').click()})()`)
+  // Keep the first model's frame-only override and set the second model to a
+  // single source through the very same per-model controls and save.
+  const singleFormat='[data-testid="video-model-reference-format"]'
+  await until(()=>evaluate(`document.querySelectorAll(${JSON.stringify(singleFormat)}).length===2`),'model reference format controls missing')
+  assert(await evaluate(`JSON.stringify([...document.querySelector('[data-testid="video-reference-format"]').options].map(o=>o.value))===JSON.stringify(['arrays','frame_and_references'])`),'root is unchanged: two legacy formats only')
+  await evaluate(`(()=>{const el=document.querySelectorAll(${JSON.stringify(singleFormat)})[1];el.value='single_video_url';el.dispatchEvent(new Event('change',{bubbles:true}));document.querySelectorAll('[data-testid="video-reference-limits"]')[2].querySelector('[data-testid="video-reference-custom"]').click()})()`)
+  await until(()=>evaluate(`!!document.querySelectorAll('[data-testid="video-reference-limits"]')[2]?.querySelector('[data-testid="video-reference-max_videos"]')`),'single source explicit limits missing')
+  await evaluate(`(()=>{const root=document.querySelectorAll('[data-testid="video-reference-limits"]')[2];for(const [name,value] of [['max_images','0'],['max_videos','1']]){const count=root.querySelector('[data-testid="video-reference-'+name+'"]');count.value=value;count.dispatchEvent(new Event('input',{bubbles:true}))}root.querySelector('[data-testid="video-reference-require_image_or_video"]').click()})()`)
   await pointerClick('button[form="edit-account-form"][type="submit"]')
   await until(()=>changes.filter(x=>x.kind==='account').length===3,'reference settings save missing')
   const refSaved=changes.filter(x=>x.kind==='account').at(-1).input.credentials.openai_videos
   assert(refSaved.status_identity==='path_bound'&&!Object.values(refSaved.model_overrides).some(row=>Object.hasOwn(row,'status_identity')),'account root query identifier protocol saved')
   assert(refSaved.reference_format==='frame_and_references'&&refSaved.reference_limits.max_images===1,'default format and limits saved')
   assert(Object.values(refSaved.model_overrides).some(row=>row.reference_limits?.max_images===0&&row.reference_limits?.allow_first_frame),'independent first-frame override saved')
+  const sourceSaved=refSaved.model_overrides['provider-video-alt']
+  const sourceLimits={max_images:0,max_videos:1,max_audios:0,max_total:1,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:true,reference_resolutions:['1440p']}
+  assert(sourceSaved.reference_format==='single_video_url'&&Object.keys(sourceSaved.reference_limits).length===Object.keys(sourceLimits).length&&Object.entries(sourceLimits).every(([key,value])=>JSON.stringify(sourceSaved.reference_limits[key])===JSON.stringify(value)),'single source format and exact explicit limits saved')
+  assert(!Object.hasOwn(refSaved.model_overrides['provider-video'],'reference_format')&&refSaved.model_overrides['provider-video'].reference_limits.allow_first_frame,'other model still inherits root frame format')
+  assert(sourceSaved.cost_rules[0].price===1.6&&refSaved.model_overrides['provider-video'].cost_rules[0].price===0.6,'format edit did not change existing costs')
   await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'reference settings editor did not close')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>evaluate('document.querySelector("[data-testid=video-reference-format]")?.value==="frame_and_references"'),'reference format not read back')
   assert(await evaluate(`document.querySelector(${JSON.stringify(protocolSelector)})?.value==="path_bound"`),'query identifier protocol not read back')
   assert(await evaluate('!![...document.querySelectorAll("[data-testid=video-reference-allow_first_frame]")].find(x=>x.checked)'),'frame override not read back')
+  assert(await evaluate(`(()=>{const formats=[...document.querySelectorAll(${JSON.stringify(singleFormat)})].map(e=>e.value),limits=document.querySelectorAll('[data-testid="video-reference-limits"]')[2];return JSON.stringify(formats)===JSON.stringify(['','single_video_url'])&&limits.querySelector('[data-testid="video-reference-max_videos"]').value==='1'&&limits.querySelector('[data-testid="video-reference-require_image_or_video"]').checked})()`),'single source and other inherited format not read back')
   await checkBulkLayout(defaultRef)
-  console.log('PASS video references: account format, inherited and explicit frame-only material block, original save/readback, 1440/320/256 layouts')
+  console.log('PASS video references: account format, inherited, frame-only and single-source material blocks, original save/readback, 1440/320/256 layouts')
   console.log('PASS B10 account query identifier protocol: default strict, root selection, original form save and readback')
   // Mixed edit readback and original selected-account bulk entry: no new
   // account split, no video toggle or credentials override in append payload.
@@ -992,7 +1013,15 @@ try {
   }
   const referenceCard='[data-testid="reference-media-card"]'
   const referenceTest=name=>referenceCard+' [data-testid="reference-media-'+name+'"]'
-  await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest('max_site_bytes'))})?.value==="8000000000"&&!document.querySelector(${JSON.stringify(referenceTest('save'))})?.disabled`),'reference media config did not load')
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest('max_site_bytes'))})?.value==="8000"&&!document.querySelector(${JSON.stringify(referenceTest('save'))})?.disabled`),'reference media config did not load in MB')
+  for(const [field,value] of Object.entries({max_video_bytes:'220',max_audio_bytes:'60',max_batch_bytes:'3000',max_user_bytes:'4000',max_site_bytes:'8000',max_user_items:'60',max_site_items:'1000'})){
+    assert(await evaluate(`document.querySelector(${JSON.stringify(referenceTest(field))})?.value===${JSON.stringify(value)}`),'reference media capacity/quantity display incorrect '+field)
+  }
+  for(const label of ['视频单文件上限（MB）','音频单文件上限（MB）','单批总大小上限（MB）','每用户未清理总大小上限（MB）','全站未清理总大小上限（MB）'])assert(await rowText(referenceCard,label),'reference media MB label missing '+label)
+  const usageSelector=referenceTest('usage')
+  assert(await rowText(usageSelector,'未清理预留 2.8 GB、20 份、1 批'),'reference media reserved usage display incorrect')
+  assert(await rowText(usageSelector,'已确认 60 MB、1 份；异常批次 0'),'reference media confirmed usage display incorrect')
+  assert(!await rowText(usageSelector,'GB B')&&!await rowText(usageSelector,'MB B'),'reference media usage displayed a duplicated unit')
   assert(await rowText(referenceCard,'视频参考素材上传'),'reference media Chinese title missing')
   assert(await evaluate(`(()=>{const card=document.querySelector(${JSON.stringify(referenceCard)}),root=document.querySelector('[data-testid="media-storage-settings"]');return !!root?.contains(card)&&!['endpoint','region','bucket','prefix','access_key_id','secret'].some(k=>card.querySelector('[data-testid="reference-media-'+k+'"]'))})()`),'reference media must be a section with no repeated connection fields')
   async function requireReferenceLayout(width){
@@ -1017,7 +1046,7 @@ try {
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest("enabled"))})?.checked===true`),"reference media saved state was not restored")
   await requireReferenceLayout(320)
   await saveVideoSwitch(false)
-  console.log("PASS shared media storage with independent reference policy, exact byte values and desktop/narrow layout")
+  console.log("PASS shared media storage with independent reference policy, MB display, readable usage, exact byte values and desktop/narrow layout")
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   console.log('PASS image and video object storage: independent switch, private-prefix warning, original save/reopen, desktop and narrow layout')
 

@@ -346,6 +346,14 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		groups.GET("/live-capability", h.Admin.Group.GetLiveCapability)
 		groups.PUT("/sort-order", h.Admin.Group.UpdateSortOrder)
 		groups.GET("/:id/model-allowlist-candidates", h.Admin.Group.GetGroupModelAllowlistCandidates)
+		groups.GET("/:id/test-models", h.Admin.Group.GroupTestModels(h.Gateway.GroupTestCatalogue))
+		groups.POST("/:id/test", h.Admin.Group.GroupTest(handler.NewGroupProbeExecutor(h.Gateway, h.OpenAIGateway, func(group *service.Group, native bool) gin.HandlerFunc {
+			resolver := h.OpenAIGateway.GroupProbeCompositeResolver()
+			if native {
+				return compositeGeminiTargetPlatformMiddlewareForGroup(resolver, group)
+			}
+			return compositeTargetPlatformMiddlewareForGroup(resolver, group)
+		})))
 		groups.GET("/:id/composite-routes", h.Admin.Group.ListCompositeRoutes)
 		groups.POST("/:id/composite-routes", h.Admin.Group.CreateCompositeRoute)
 		groups.POST("/:id/composite-routes/preview", h.Admin.Group.PreviewCompositeRoute)
@@ -373,6 +381,11 @@ func registerAccountRoutes(admin *gin.RouterGroup, accountAdmin accountRouteGrou
 	// Site-wide settings and cross-resource backup/import remain outside the
 	// account domain, even though their original URL includes /accounts.
 	independent := admin.Group("/accounts")
+
+	// Background whitelist actions are login-only and outside the account-key domain.
+	independent.GET("/:id/whitelist-test-run", h.Admin.ScheduledTest.GetManualWhitelistRun)
+	independent.POST("/:id/whitelist-test-run", h.Admin.ScheduledTest.StartManualWhitelistRun)
+	independent.POST("/:id/whitelist-test-run/cancel", h.Admin.ScheduledTest.CancelManualWhitelistRun)
 
 	independent.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 	independent.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)

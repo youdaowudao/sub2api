@@ -7,11 +7,13 @@ import {
   setPlatformCatalog
 } from '@/constants/platformCatalog'
 
-const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode } = vi.hoisted(() => ({
+const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, getWhitelistRun, startWhitelistRun } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
-  authIsSimpleMode: { value: true }
+  authIsSimpleMode: { value: true },
+  getWhitelistRun: vi.fn(),
+  startWhitelistRun: vi.fn()
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -42,6 +44,7 @@ vi.mock('@/api/admin', () => ({
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
       getSettings: vi.fn().mockResolvedValue({})
     },
+    scheduledTests: { getWhitelistRun, startWhitelistRun },
     tlsFingerprintProfiles: {
       list: vi.fn().mockResolvedValue([])
     }
@@ -90,6 +93,7 @@ const ModelWhitelistSelectorStub = defineComponent({
   emits: ['update:modelValue'],
   template: `
     <div>
+      <slot name="header-actions" />
       <button
         type="button"
         data-testid="rewrite-to-snapshot"
@@ -341,6 +345,90 @@ describe('EditAccountModal', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+
+  it('reopens a completed background run, requires an explicit apply, and only saves with matching run id and revision', async () => {
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 2
+    account.credentials.model_mapping = { healthy: 'healthy', failing: 'failing', 'image-model': 'image-model', 'wild-*':'wild-*', public: 'actual' }
+    const at = '2026-12-03T00:00:00Z'
+    const attempt = (status: string) => ({ status, elapsed_ms: 200, actual_model: 'failing', finished_at: at })
+    const run = {
+      plan: { id: 4, enabled: false, plan_kind: 'whitelist_manual' },
+      result: { id: 7, batch: { run_id: 'round-1', started_at: at, cancelled: false, models: [
+        { model: 'healthy', status: 'success', attempts: [attempt('success')] },
+        { model: 'failing', status: 'failure', attempts: [attempt('failure'), attempt('failure')] },
+        { model: 'image-model', status: 'skipped', attempts: [] },
+        { model: 'wild-*', status: 'skipped', attempts: [] }
+      ] } },
+      applicable: true, remove_models: ['failing'], scope_revision: 'saved-config'
+    }
+    getWhitelistRun.mockReset().mockResolvedValue(run)
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await flushPromises()
+    expect(getWhitelistRun).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toContain('failing')
+    await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
+    await flushPromises()
+    expect(getWhitelistRun).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('healthy,image-model,wild-*')
+    expect(wrapper.get('[data-testid="whitelist-filter-applied"]').exists()).toBe(true)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    // A subsequent draft change must not convert old failures into a new list.
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://different.example')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://api.openai.com')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload).toMatchObject({ run_id: 'round-1', scope_revision: 'saved-config' })
+    expect(payload.credentials.model_mapping).toEqual({ healthy: 'healthy', 'image-model': 'image-model', 'wild-*':'wild-*', public: 'actual' })
+    wrapper.unmount()
+  })
+
+  it('rejects a newer background round containing a model not present in the old editor', async () => {
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 2
+    account.credentials.model_mapping = { healthy: 'healthy', failing: 'failing' }
+    const at = '2026-12-03T00:00:00Z'
+    const run = {
+      plan: { id: 4, enabled: false, plan_kind: 'whitelist_manual' },
+      result: { id: 7, batch: { run_id: 'newer-round', started_at: at, cancelled: false, models: [
+        { model: 'healthy', status: 'success', attempts: [{ status: 'success' }] },
+        { model: 'newly-saved', status: 'success', attempts: [{ status: 'success' }] },
+        { model: 'failing', status: 'failure', attempts: [{ status: 'failure' }, { status: 'failure' }] },
+      ] } }, applicable: true, remove_models: ['failing'], scope_revision: 'new-config'
+    }
+    getWhitelistRun.mockReset().mockResolvedValue(run)
+    updateAccountMock.mockReset()
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toContain('failing')
+    expect(wrapper.find('[data-testid="whitelist-filter-applied"]').exists()).toBe(false)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('rejects stale or incomplete background filtering after a fresh GET', async () => {
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 1
+    getWhitelistRun.mockReset().mockResolvedValueOnce({ plan: null, result: null, applicable: true, remove_models: ['gpt-5.2'] })
+      .mockResolvedValueOnce({ plan: null, result: null, applicable: false, remove_models: [], apply_reason: 'stale' })
+    updateAccountMock.mockReset()
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toContain('gpt-5.2')
+    expect(wrapper.find('[data-testid="whitelist-filter-applied"]').exists()).toBe(false)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 
   it('uses the saved connection until the administrator changes the upstream', async () => {
     const account = buildAccount()
@@ -1775,11 +1863,12 @@ describe('EditAccountModal', () => {
     account.group_ids = [7]
     account.video_pricing_comparison = [{id:7,name:'fixture',platform:'openai',rate_multiplier:1,video_rate_independent:false,video_rate_multiplier:1,model_pricing:[{models:['public-a','public-b'],billing_mode:'video',per_request_price:1,intervals:[]}],channel:null}]
     account.credentials.openai_capabilities = ['videos']
+    const singleSource = {reference_format:'single_video_url',reference_limits:{max_images:0,max_videos:1,max_audios:0,max_total:1,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:true,reference_resolutions:['720p']}}
     account.credentials.openai_videos = {
       resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10], status_identity: 'path_bound',
-      model_overrides: { 'base-a': { cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' } }
+      model_overrides: { 'base-a': { cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' }, 'base-b': singleSource }
     }
-    const candidate = { ...old, price: 1.6 }
+    const candidate = { ...old, price: 1.6, has_reference_video: true }
     const spec = { resolutions: ['720p'], min_seconds: 5, max_seconds: 10, default_seconds: 5, allowed_seconds: [5, 10] }
     vi.mocked(previewVideoPricing).mockReset().mockResolvedValue({
       upstream_groups: ['default'], upstream_group: 'default', group_ratio: '1', conversion_factor: '2', fetched_at: '2026-11-29T12:00:00Z',
@@ -1813,9 +1902,10 @@ describe('EditAccountModal', () => {
     expect(credentials.openai_videos.status_identity).toBe('path_bound')
     expect(credentials.openai_videos.model_overrides).toEqual({
       'base-a': { min_seconds: 4, cost_rules: [old], models_by_seconds: { '10': 'final-a' }, timing_note: 'fixture timing' },
-      'base-b': { min_seconds: 4, cost_rules: [candidate] }
+      'base-b': { ...singleSource, min_seconds: 4, cost_rules: [candidate] }
     })
     expect(previewVideoPricing).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(previewVideoPricing).mock.calls[0][0].openai_videos.model_overrides?.['base-b']).not.toHaveProperty('reference_format')
     vi.mocked(previewVideoPricing).mockReset()
     wrapper.unmount()
   })
@@ -1852,18 +1942,20 @@ describe('EditAccountModal', () => {
     const account = buildAccount()
     const legacy = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10 }
     account.credentials.openai_capabilities = ['videos']
-    account.credentials.openai_videos = { ...legacy, status_identity: 'path_bound', allowed_seconds: [5, 10] }
+    const advanced = { status_identity: 'path_bound', allowed_seconds: [5, 10], model_overrides: { 'base-video': { reference_format: 'single_video_url', reference_limits: {max_images:0,max_videos:1,max_audios:0,max_total:1,allow_first_frame:false,allow_last_frame:false,allow_image_base64:false,image_base64_max_bytes:0,base64_total_max_bytes:0,allow_audio_only:false,require_image_or_video:true,reference_resolutions:['720p']} } } }
+    account.credentials.openai_videos = { ...legacy, ...advanced }
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
     expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="video-model-reference-format"]').exists()).toBe(false)
     if (!enabled) await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(false)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0][1].credentials.openai_videos).toEqual(legacy)
     // The detached simple-mode form does not erase existing account data.
-    expect(account.credentials.openai_videos).toEqual({ ...legacy, status_identity: 'path_bound', allowed_seconds: [5, 10] })
+    expect(account.credentials.openai_videos).toEqual({ ...legacy, ...advanced })
     wrapper.unmount()
   })
 

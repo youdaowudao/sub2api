@@ -604,7 +604,6 @@ const groupOptions = computed(() =>
     )
     .map((item) => ({
       value: String(item.id),
-      platform: item.platform || undefined,
       label: item.platform ? `${item.platform} / ${item.name || `#${item.id}`}` : item.name || `#${item.id}`,
     }))
 )

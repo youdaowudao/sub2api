@@ -3,15 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserApiKeysModal from '../UserApiKeysModal.vue'
 import type { AdminUser } from '@/types'
 
-const { getKeys } = vi.hoisted(() => ({ getKeys: vi.fn() }))
+const { getKeys, getGroups, updateGroup } = vi.hoisted(() => ({ getKeys: vi.fn(), getGroups: vi.fn(), updateGroup: vi.fn() }))
 vi.mock('@/api/admin', () => ({ adminAPI: {
-  users: { getUserApiKeys: getKeys }, groups: { getAllOptions: vi.fn().mockResolvedValue([]) },
+  users: { getUserApiKeys: getKeys }, groups: { getAllOptions: getGroups }, apiKeys: { updateApiKeyGroup: updateGroup },
 } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 vi.mock('@/utils/format', () => ({ formatDateTime: (value: string) => value }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
-beforeEach(() => { getKeys.mockReset(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
+beforeEach(() => { getKeys.mockReset(); getGroups.mockReset().mockResolvedValue([]); updateGroup.mockReset(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
 afterEach(() => vi.restoreAllMocks())
 function deferred() {
   let resolve!: (value: unknown) => void
@@ -38,6 +38,23 @@ async function switchUser(wrapper: Awaited<ReturnType<typeof open>>) {
 }
 
 describe('user API key loading', () => {
+  it('shows the existing unbind option under Other even with no real Other groups, and keeps the null update', async () => {
+    getKeys.mockResolvedValueOnce({ items: [{ ...keys(1, 'bound-key').items[0], group_id: 2 }] })
+    getGroups.mockResolvedValueOnce([{ id: 2, name: 'GPT group', platform: 'openai' }])
+    updateGroup.mockResolvedValueOnce({ api_key: keys(1, 'bound-key').items[0] })
+    const wrapper = await open(); await flushPromises()
+    await wrapper.get('button.cursor-pointer').trigger('click')
+    const headings = Array.from(document.querySelectorAll('[role="presentation"]'))
+    const other = headings.find(node => node.textContent?.includes('keys.groupPickerOther'))!
+    const unbind = other.nextElementSibling as HTMLButtonElement
+    expect(unbind.textContent).toContain('admin.users.none')
+    expect(other.previousElementSibling?.tagName).toBe('BUTTON')
+    unbind.click()
+    await flushPromises()
+    expect(updateGroup).toHaveBeenCalledWith(1, null)
+  })
+
+
   it('does not display the previous user keys when the next load fails', async () => {
     getKeys.mockResolvedValueOnce(keys(1, 'first-user-key')).mockRejectedValueOnce(new Error('unavailable'))
     const wrapper = await open(); await flushPromises()

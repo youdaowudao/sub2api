@@ -99,3 +99,37 @@ func TestPoolWalletBalanceHTTPErrorPausesAndStopsSameAccountRetry(t *testing.T) 
 	require.Contains(t, repo.reason, "upstream_balance_exhausted")
 	require.False(t, c.Writer.Written())
 }
+
+// The error envelope and message grammar come from saved production events;
+// both amounts and the request ID are synthetic.
+const preConsumeRegressionResponse = `{"error":{"code":"insufficient_user_quota","type":"new_api_error","message":"Not enough quota to pre-consume for this request: ＄0.000001 remaining, ＄0.000002 required (request id: req_fixture)"}}`
+const preConsumeRegressionCCRequest = `{"model":"gpt-5.4","messages":[{"role":"user","content":"hello"}],"stream":false}`
+
+func TestUpstreamPreConsumeOpenAICCResponsesNoSameAccountRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+	}{{"auto_pause_on", true}, {"auto_pause_off", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &balanceHTTPRegressionRepo{}
+			svc, c, account := newBalanceHTTPRegressionService(t, http.StatusForbidden, io.NopCloser(strings.NewReader(preConsumeRegressionResponse)), tc.enabled, repo)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(preConsumeRegressionCCRequest))
+			c.Request.Header.Set("Content-Type", "application/json")
+			account.Extra = map[string]any{"openai_responses_supported": true}
+			result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, []byte(preConsumeRegressionCCRequest), "", "")
+			var fo *UpstreamFailoverError
+			require.Nil(t, result)
+			require.ErrorAs(t, err, &fo)
+			upstream, ok := svc.httpUpstream.(*httpUpstreamRecorder)
+			require.True(t, ok)
+			require.Len(t, upstream.requests, 1)
+			require.Equal(t, "/v1/responses", upstream.lastReq.URL.Path)
+			require.Equal(t, http.StatusForbidden, fo.StatusCode)
+			require.Equal(t, preConsumeRegressionResponse, string(fo.ResponseBody))
+			require.True(t, fo.ShouldRetryNextAccount())
+			require.Zero(t, repo.pauses)
+			require.False(t, c.Writer.Written())
+			require.False(t, fo.RetryableOnSameAccount, "explicit pre-consume rejection must not replay on the same account")
+		})
+	}
+}

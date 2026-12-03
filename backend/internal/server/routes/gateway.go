@@ -690,16 +690,29 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 	}
 	return func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
+		var group *service.Group
+		if ok && apiKey != nil {
+			group = apiKey.Group
+		}
+		compositeTargetPlatformMiddlewareForGroup(resolver, group)(c)
+	}
+}
+
+func compositeTargetPlatformMiddlewareForGroup(resolver *service.CompositeRouteResolver, group *service.Group) gin.HandlerFunc {
+	if resolver == nil {
+		resolver = service.NewCompositeRouteResolver(nil)
+	}
+	return func(c *gin.Context) {
 		// Speech uses a real OpenAI group only; composite resolution must not
 		// rewrite the request or select an account on another platform.
-		if handler.IsOpenAISpeechPath(c.FullPath()) && ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform != service.PlatformOpenAI {
+		if handler.IsOpenAISpeechPath(c.FullPath()) && group != nil && group.Platform != service.PlatformOpenAI {
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
 			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": gin.H{
 				"type": "not_found_error", "message": "Speech requires an OpenAI group（语音合成仅支持 OpenAI 分组）",
 			}})
 			return
 		}
-		if !ok || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
+		if group == nil || group.Platform != service.PlatformComposite {
 			c.Next()
 			return
 		}
@@ -722,7 +735,7 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 		routePath := c.FullPath()
 		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
 		if model != "" {
-			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
+			decision, err := resolver.Resolve(c.Request.Context(), group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
 				c.Abort()
@@ -756,10 +769,23 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 	}
 	return func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
-		if ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+		var group *service.Group
+		if ok && apiKey != nil {
+			group = apiKey.Group
+		}
+		compositeGeminiTargetPlatformMiddlewareForGroup(resolver, group)(c)
+	}
+}
+
+func compositeGeminiTargetPlatformMiddlewareForGroup(resolver *service.CompositeRouteResolver, group *service.Group) gin.HandlerFunc {
+	if resolver == nil {
+		resolver = service.NewCompositeRouteResolver(nil)
+	}
+	return func(c *gin.Context) {
+		if group != nil && group.Platform == service.PlatformComposite {
 			model := compositeGeminiModelFromParams(c)
 			if model != "" {
-				decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, service.CompositeRouteEndpointGemini)
+				decision, err := resolver.Resolve(c.Request.Context(), group.ID, model, service.CompositeRouteEndpointGemini)
 				if err != nil {
 					c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
 					c.Abort()

@@ -32,5 +32,8 @@ func resolveCredentialAccount(ctx context.Context, repo AccountRepository, accou
 	if !parent.IsOpenAIOAuth() {
 		return nil, fmt.Errorf("spark shadow parent %d is not OpenAI OAuth", parent.ID)
 	}
+	if trace := GroupProbeTraceFromContext(ctx); trace != nil && parent.GroupProbeRequiresCustomerIdentity() {
+		return nil, trace.localGuard("The selected credential account requires customer identity; request not sent")
+	}
 	return parent, nil
 }

@@ -1318,6 +1318,8 @@ export interface GrokModelDiagnostics {
 }
 
 export interface Account {
+  scheduled_test_enabled?: boolean
+  saved_whitelist_testable_count?: number
   gemini_fallback_runtime?: Record<string, string>
   running_summary?: import("@/api/admin/runningRequests").RunningAccountSummary | null
   video_pricing_comparison?: import("@/types/videoRelay").VideoRelayQuoteGroup[]
@@ -1341,6 +1343,7 @@ export interface Account {
   // Extra fields including Codex usage, OpenAI compact capability, and model-level rate limits.
   extra?: (CodexUsageSnapshot & OpenAICompactState & {
     model_rate_limits?: Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
+    scheduled_whitelist_test?: { scope_revision?: string; paused?: Record<string, { plan_id: number; run_id: string; at: string; reason: string }> }
     antigravity_credits_overages?: Record<string, { activated_at: string; active_until: string }>
     upstream_billing_probe_enabled?: boolean
     upstream_billing_group_sync_enabled?: boolean
@@ -1688,6 +1691,8 @@ export interface CreateAccountRequest {
 }
 
 export interface UpdateAccountRequest {
+  run_id?: string
+  scope_revision?: string
   name?: string
   notes?: string | null
   type?: AccountType
@@ -2613,7 +2618,44 @@ export interface TotpLogin2FARequest {
 
 // ==================== Scheduled Test Types ====================
 
+export type ScheduledTestPlanKind = 'single' | 'whitelist_periodic' | 'whitelist_manual'
+
+export interface WhitelistTestAttempt {
+  status: 'success' | 'failure' | 'unknown'
+  actual_model?: string
+  error?: string
+  elapsed_ms: number
+  finished_at: string
+}
+
+export interface WhitelistTestModelResult {
+  model: string
+  status: 'pending' | 'running' | 'waiting_retry' | 'success' | 'failure' | 'unknown' | 'skipped'
+  attempts?: WhitelistTestAttempt[]
+  retry_at?: string
+  action?: 'paused' | 'restored' | 'fallback_preserved' | 'stale'
+  reason?: string
+}
+
+export interface WhitelistTestBatch {
+  run_id: string
+  started_at: string
+  models: WhitelistTestModelResult[]
+  cancelled: boolean
+}
+
+export interface ManualWhitelistTestRun {
+  plan: ScheduledTestPlan | null
+  result: ScheduledTestResult | null
+  applicable: boolean
+  remove_models: string[]
+  scope_revision?: string
+  apply_reason?: 'not_started' | 'running' | 'no_result' | 'cancelled' | 'incomplete' | 'no_success' | 'stale'
+}
+
 export interface ScheduledTestPlan {
+  plan_kind?: ScheduledTestPlanKind
+  batch?: WhitelistTestBatch
   id: number
   account_id: number
   model_id: string
@@ -2628,6 +2670,7 @@ export interface ScheduledTestPlan {
 }
 
 export interface ScheduledTestResult {
+  batch?: WhitelistTestBatch
   id: number
   plan_id: number
   status: string
@@ -2640,6 +2683,7 @@ export interface ScheduledTestResult {
 }
 
 export interface CreateScheduledTestPlanRequest {
+  plan_kind?: Exclude<ScheduledTestPlanKind, 'whitelist_manual'>
   account_id: number
   model_id: string
   cron_expression: string

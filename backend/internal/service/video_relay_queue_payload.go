@@ -254,7 +254,7 @@ func decodeVideoRelayQueuePayload(raw []byte, inlineLength int64) (videoRelayQue
 	}
 	var v videoRelayManifestV2
 	if strictVideoRelayManifestDecode(raw, &v) != nil || v.Version != 2 || v.Request.Prompt == "" || v.Policy == "" ||
-		(v.ReferenceFormat != VideoRelayReferenceArrays && v.ReferenceFormat != VideoRelayReferenceFrames) ||
+		(v.ReferenceFormat != VideoRelayReferenceArrays && v.ReferenceFormat != VideoRelayReferenceFrames && v.ReferenceFormat != VideoRelayReferenceSingleVideoURL) ||
 		int64(v.Request.Summary.InlineBytes) != inlineLength {
 		return p, errInvalidVideoRelayManifest
 	}
@@ -397,8 +397,8 @@ func videoRelayBindOnly(ctx context.Context, capability OpenAIEndpointCapability
 	return state.bindOnly && capability == OpenAIEndpointCapabilityVideos
 }
 
-func (s *OpenAIGatewayService) newVideoRelayBinding(ctx context.Context, account *Account) (*AccountSelectionResult, error) {
-	fresh, err := s.hydrateSelectedAccount(ctx, account)
+func (s *OpenAIGatewayService) newVideoRelayBinding(ctx context.Context, account *Account, requestedModel string) (*AccountSelectionResult, error) {
+	fresh, err := s.hydrateSelectedAccount(ctx, account, requestedModel)
 	if err != nil {
 		return nil, err
 	}

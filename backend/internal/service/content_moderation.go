@@ -989,9 +989,13 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"configured_models", cfg.ModelFilter.Models)
 		return allow, nil
 	}
+	var content ContentModerationInput
+	contentPrepared := false
 	if cfg.Mode == ContentModerationModePreBlock {
 		if cfg.KeywordBlockingMode != ContentModerationKeywordModeAPIOnly && len(cfg.BlockedKeywords) > 0 {
-			keywordText := extractContentModerationKeywordText(input.Protocol, input.Body)
+			var keywordText string
+			content, keywordText = extractContentModerationInputFast(input.Protocol, input.Body, true, true)
+			contentPrepared = true
 			if keyword, hit := runtimeSnapshot.matchBlockedKeyword(keywordText); hit {
 				metricAction := ContentModerationActionKeywordBlock
 				if input.riskControlLogOnly {
@@ -1034,7 +1038,9 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			return allow, nil
 		}
 	}
-	content := ExtractContentModerationInput(input.Protocol, input.Body)
+	if !contentPrepared {
+		content = ExtractContentModerationInput(input.Protocol, input.Body)
+	}
 	if content.IsEmpty() {
 		slog.Info("content_moderation.skip_empty_input",
 			"user_id", input.UserID,
@@ -3375,4 +3381,20 @@ func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, log
 	}
 	subject := fmt.Sprintf("[%s] 网络安全策略拦截 / Cyber Policy Notice", sanitizeEmailHeader(siteName))
 	return s.emailService.SendEmail(ctx, log.UserEmail, subject, buildCyberPolicyNoticeEmailBody(siteName, log))
+}
+
+// GroupProbeAuditNotApplicable confirms that the existing runtime policy
+// explicitly excludes this group/model. Unknown or stale policy is never
+// treated as off for a management probe.
+func (s *ContentModerationService) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) bool {
+	if s == nil {
+		return false
+	}
+	snapshot, err := s.loadRuntimeSnapshot(ctx)
+	if err != nil || snapshot == nil || snapshot.config == nil || time.Since(snapshot.loadedAt) >= s.runtimeSnapshotTTL() {
+		return false
+	}
+	cfg := snapshot.config
+	return !snapshot.riskControlEnabled || !cfg.Enabled || cfg.Mode == ContentModerationModeOff ||
+		!cfg.includesGroup(groupID) || !cfg.includesModel(model)
 }

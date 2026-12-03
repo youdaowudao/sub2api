@@ -25,7 +25,13 @@ type geminiFallbackHTTPStub struct {
 
 func (s *geminiFallbackHTTPStub) Do(req *http.Request, proxy string, id int64, concurrency int) (*http.Response, error) {
 	s.paths = append(s.paths, req.URL.Path)
-	return s.geminiSequenceUpstreamStub.Do(req, proxy, id, concurrency)
+	finish, err := BeginGroupProbeHTTPAttempt(req, "")
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.geminiSequenceUpstreamStub.Do(req, proxy, id, concurrency)
+	finish(resp, err)
+	return resp, err
 }
 func (s *geminiFallbackHTTPStub) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
 	return s.Do(req, proxy, id, concurrency)
@@ -260,4 +266,40 @@ func TestQuickVideoRejectsEmptyContent(t *testing.T) {
 	require.Error(t, svc.emitGrokVideoResult(c, c.Request.Context(), account, "test", "request-id", []byte(`{"status":"done"}`)))
 	require.Len(t, upstream.requests, 1)
 	require.NotContains(t, rec.Body.String(), `"success":true`)
+}
+
+// Use the production ForwardNative fallback loop rather than fabricating
+// attempt rows or manually choosing an account's alternate target.
+func TestGroupProbeTraceObservesRealGeminiSameAccountFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := &geminiFallbackHTTPStub{geminiSequenceUpstreamStub: geminiSequenceUpstreamStub{responses: []geminiSequenceUpstreamResponse{
+		{503, fallback503}, {200, fallbackOK},
+	}}}
+	repo := &errorPolicyRepoStub{}
+	cfg := &config.Config{}
+	cfg.Gateway.MaxSameAccountRetriesGemini = 4
+	svc := &GeminiMessagesCompatService{accountRepo: repo, rateLimitService: NewRateLimitService(repo, nil, cfg, nil, nil), httpUpstream: upstream, cfg: cfg}
+	account := geminiFallbackTestAccount()
+	account.Credentials["api_key"] = "test"
+	account.Credentials["pool_mode"] = true
+	trace := NewGroupProbeTrace(&Group{ID: 1, Platform: PlatformGemini}, "admin-only", nil)
+	trace.BeginForward(account)
+	ctx := WithGroupProbeTrace(WithGeminiModelFallback(context.Background(), true), trace)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/flash:generateContent", nil).WithContext(ctx)
+	result, err := svc.ForwardNative(ctx, c, account, "flash", "generateContent", false, []byte(geminiTransportTestNativeBody))
+	require.NoError(t, err)
+	require.Equal(t, "B", result.UpstreamModel)
+	trace.CompleteForward(account.ID, result.UpstreamModel, err)
+	trace.ConfirmTerminal(true, "")
+	rows, complete := trace.Snapshot()
+	require.True(t, complete)
+	require.Len(t, rows, 2)
+	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Equal(t, "failed", rows[0].Status)
+	require.Equal(t, "A", rows[0].UpstreamModel)
+	require.Equal(t, "success", rows[1].Status)
+	require.Equal(t, "B", rows[1].UpstreamModel)
+	require.Equal(t, account.ID, rows[0].AccountID)
+	require.Equal(t, account.ID, rows[1].AccountID)
 }

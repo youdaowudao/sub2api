@@ -274,7 +274,12 @@ describe('UseGoodAI v3 host', () => {
     expect(peer.last('automatic-result')).toMatchObject({ requestId: inspection.requestId, stage: 'error', reason: 'resultTimeout' })
   })
 
-  it.each(['restored', 'never_connected'])('re-pairs a reloaded opener and connects missing GPT without restoring image (%s)', async imageState => {
+  it.each([
+    { imageState: 'restored', textState: 'never_connected', routes: [text] },
+    { imageState: 'never_connected', textState: 'never_connected', routes: [image, text] },
+    { imageState: 'never_connected', textState: 'restored', routes: [image] },
+    { imageState: 'unavailable', textState: 'never_connected', routes: [text] },
+  ])('re-pairs a reloaded opener and automatically connects only never_connected purposes ($imageState, $textState)', async ({ imageState, textState, routes }) => {
     const peer = embed(true, true, '47', true)
     peer.ready()
     peer.ack('capabilities')
@@ -291,17 +296,22 @@ describe('UseGoodAI v3 host', () => {
     expect(current.sessionId).not.toBe(original.sessionId)
     peer.send('inspected', { readyId: original.readyId, ...scopeOf(original), requestId: original.requestId, image: 'restored', text: 'never_connected' })
     expect(peer.packets('automatic-result')).toEqual([])
-    peer.send('inspected', { ...scopeOf(current), requestId: current.requestId, image: imageState, text: 'never_connected' })
+    peer.send('inspected', { ...scopeOf(current), requestId: current.requestId, image: imageState, text: textState })
     await flush()
-    const delivery = peer.last('connect-group')
-    expect(peer.packets('connect-group')).toHaveLength(1)
-    expect(delivery).toMatchObject({ inspectionId: current.requestId, groupId: '48', route: text })
-    peer.send('group-result', { ...scopeOf(delivery), requestId: delivery.requestId, ok: true })
+    const deliveries = peer.packets('connect-group')
+    expect(deliveries).toHaveLength(routes.length)
+    expect(deliveries.map(packet => packet.route)).toEqual(routes)
+    for (const delivery of deliveries) {
+      const key = delivery.route.purpose === 'image' ? syntheticKey : syntheticTextKey
+      expect(delivery).toMatchObject({ inspectionId: current.requestId, groupId: key.groupId, apiKey: key.apiKey })
+      peer.send('group-result', { ...scopeOf(delivery), requestId: delivery.requestId, ok: true })
+    }
     await flush()
     expect(peer.packets('automatic-result')).toHaveLength(1)
     expect(peer.last('automatic-result')).toMatchObject({ requestId: current.requestId, stage: 'done' })
     expect(peer.notify).toHaveBeenLastCalledWith({ stage: 'done' })
     expect(peer.fixtures.groups).toHaveBeenCalledOnce()
+    expect(peer.fixtures.keys).toHaveBeenCalledOnce()
     expect(peer.fixtures.create).not.toHaveBeenCalled()
   })
 

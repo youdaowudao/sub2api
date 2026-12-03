@@ -7,11 +7,14 @@ import AccountsView from '../AccountsView.vue'
 import { adminAPI } from '@/api/admin'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 import AccountScheduleTimer from '@/components/account/AccountScheduleTimer.vue'
+import RunningRequestsDialog from '@/components/admin/usage/RunningRequestsDialog.vue'
+import QuotaBadge from '@/components/account/QuotaBadge.vue'
 
 const {
   listAccounts,
   listWithEtag,
   getById,
+  getAvailableModels,
   getBatchTodayStats,
   getBatchUsage,
   getUpstreamBillingProbeSettings,
@@ -31,6 +34,7 @@ const {
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
   getById: vi.fn(),
+  getAvailableModels: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getBatchUsage: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn(),
@@ -54,6 +58,7 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       list: listAccounts,
       getById,
+      getAvailableModels,
       listWithEtag,
       getBatchTodayStats,
       getBatchUsage,
@@ -131,7 +136,7 @@ const AccountStatsModalStub = defineComponent({
   template: '<div data-test="stats-account">{{ show ? account?.name : "" }}</div>'
 })
 
-function mountView(stubActionMenu = true, realUsageCell = false, router?: Router) {
+function mountView(stubActionMenu = true, realUsageCell = false, router?: Router, realCapacityCell = false) {
   return mount(AccountsView, {
     attachTo: document.body,
     global: {
@@ -159,7 +164,8 @@ function mountView(stubActionMenu = true, realUsageCell = false, router?: Router
         EditAccountModal: EditAccountModalStub,
         BulkEditAccountModal: true,
         PlatformTypeBadge: true,
-        AccountCapacityCell: true,
+        AccountCapacityCell: !realCapacityCell,
+        RunningRequestsDialog: realCapacityCell,
         AccountStatusIndicator: true,
         AccountTodayStatsCell: true,
         AccountGroupsCell: AccountGroupsCellStub,
@@ -208,6 +214,7 @@ describe('admin AccountsView lite account list', () => {
     listAccounts.mockReset().mockResolvedValue({ items: [listRow], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'compact-etag', data: null })
     getById.mockReset().mockResolvedValue(fullAccount)
+    getAvailableModels.mockReset().mockResolvedValue([])
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getBatchUsage.mockReset().mockResolvedValue({ usage: { '42': { five_hour: { utilization: 21 }, seven_day: { utilization: 31 } } }, errors: {} })
     getUpstreamBillingProbeSettings.mockReset().mockResolvedValue({ enabled: true })
@@ -227,6 +234,66 @@ describe('admin AccountsView lite account list', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('opens unscoped real request details from the original slot badge without a duplicate count', async () => {
+    const running = (count: number) => ({ count, models: count ? [{ model: 'public-model', count }] : [], other_model_count: 0, oldest_started_at: count ? new Date(Date.now() - 5000).toISOString() : null })
+    listAccounts.mockResolvedValue({
+      items: [
+        { ...listRow, name: 'active', type: 'apikey', concurrency: 50, current_concurrency: 1, running_summary: running(2), quota_daily_limit: 10 },
+        { ...listRow, id: 43, name: 'idle', concurrency: 50, current_concurrency: 0, running_summary: running(0) },
+        { ...listRow, id: 44, name: 'full', concurrency: 50, current_concurrency: 50, running_summary: running(3) },
+        { ...listRow, id: 45, name: 'unknown', concurrency: 50, current_concurrency: 1 },
+      ],
+      total: 4, page: 1, page_size: 20, pages: 1,
+      running_available: true, running_collected_at: new Date().toISOString(), group_running_count: null,
+    })
+    const wrapper = mountView(true, false, undefined, true)
+    try {
+      await flushPromises()
+      const selector = '[data-testid="account-running-count"]'
+      const row = (name: string) => wrapper.get(`[data-account-name="${name}"]`)
+      const badge = (name: string) => row(name).get<HTMLButtonElement>(selector)
+      const dialog = wrapper.getComponent(RunningRequestsDialog)
+      for (const name of ['active', 'idle', 'full', 'unknown']) {
+        expect(row(name).findAll(selector)).toHaveLength(1)
+        expect(row(name).text()).not.toContain('admin.running.current')
+      }
+      expect(badge('active').text().replace(/\s/g, '')).toBe('1/50')
+      expect(badge('active').find('.bg-yellow-100').exists()).toBe(true)
+      expect(row('active').text()).toContain('public-model × 2')
+      expect(row('active').text()).toContain('admin.running.longest')
+      expect(badge('idle').text().replace(/\s/g, '')).toBe('0/50')
+      expect(badge('idle').find('.bg-gray-100').exists()).toBe(true)
+      expect(badge('full').text().replace(/\s/g, '')).toBe('50/50')
+      expect(badge('full').find('.bg-red-100').exists()).toBe(true)
+      expect(badge('unknown').element.disabled).toBe(true)
+      const quota = row('active').getComponent(QuotaBadge)
+      expect(quota.element.closest('button')).toBeNull()
+      await quota.trigger('click')
+      badge('unknown').element.click()
+      expect(dialog.props('show')).toBe(false)
+      const before = listAccounts.mock.calls.length
+      await badge('active').trigger('click')
+      expect(dialog.props('show')).toBe(true)
+      expect(dialog.props('filters')).toEqual({ account_id: 42, group_id: undefined })
+      dialog.vm.$emit('close')
+      await badge('idle').trigger('click')
+      expect(dialog.props('show')).toBe(true)
+      expect(dialog.props('filters')).toEqual({ account_id: 43, group_id: undefined })
+      expect(listAccounts.mock.calls.length).toBe(before)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps the slot badge visible but disables its detail entry when the running sample is unavailable', async () => {
+    const wrapper = mountView(true, false, undefined, true)
+    try {
+      await flushPromises()
+      const badge = wrapper.get<HTMLButtonElement>('[data-testid="account-running-count"]')
+      expect(badge.text().replace(/\s/g, '')).toBe('0/2')
+      expect(badge.element.disabled).toBe(true)
+      expect(wrapper.text()).not.toContain('admin.running.current')
+    } finally { wrapper.unmount() }
   })
 
   it('orders the sampled current page by real request count and capacity without another query', async () => {
@@ -263,14 +330,22 @@ describe('admin AccountsView lite account list', () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/accounts', component: { template: '<div />' } }] })
     await router.push('/admin/accounts?group_id=7')
     listAccounts.mockResolvedValue({
-      items: [{ ...listRow, running_summary: { count: 2, models: [{ model: 'scoped-model', count: 2 }], other_model_count: 0, oldest_started_at: '2026-11-30T00:00:00Z' } }],
+      items: [{ ...listRow, current_concurrency: 1, running_summary: { count: 2, models: [{ model: 'scoped-model', count: 2 }], other_model_count: 0, oldest_started_at: '2026-11-30T00:00:00Z' } }],
       total: 1, page: 1, page_size: 20, pages: 1, group_running_count: 3,
       running_available: true, running_collected_at: '2026-11-30T00:01:00Z',
     })
-    const wrapper = mountView(true, false, router)
+    const wrapper = mountView(true, false, router, true)
     try {
       await flushPromises()
       expect(listAccounts).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ group: '7', include_running: '1' }), expect.anything())
+      const selector = '[data-testid="account-running-count"]'
+      expect(wrapper.findAll(selector)).toHaveLength(1)
+      expect(wrapper.get(selector).text().replace(/\s/g, '')).toBe('2/2')
+      await wrapper.get(selector).trigger('click')
+      const dialog = wrapper.getComponent(RunningRequestsDialog)
+      expect(dialog.props('show')).toBe(true)
+      expect(dialog.props('filters')).toEqual({ group_id: 7, account_id: 42 })
+      dialog.vm.$emit('close')
       expect(wrapper.get('[data-testid="account-group-running-count"]').text()).toContain('3')
       expect(wrapper.text()).toContain('scoped-model')
       expect(wrapper.text()).toContain('01:00')
@@ -996,6 +1071,30 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it('shows the scheduled-test indicator from the list projection and opens the original plan panel', async () => {
+    listAccounts.mockResolvedValue({ items: [{ ...listRow, scheduled_test_enabled: true, saved_whitelist_testable_count: 3 }], total: 1, pages: 1, page: 1, page_size: 20 })
+    const wrapper = mountView()
+    await flushPromises()
+    const indicator = wrapper.get('[data-testid="scheduled-test-indicator"]')
+    expect(indicator.attributes('title')).toBe('admin.scheduledTests.enabledIndicator')
+    // Account-detail/save responses deliberately omit the scheduled-plan
+    // projection; they must not clear a known list indicator.
+    wrapper.getComponent(EditAccountModalStub).vm.$emit('updated', { ...fullAccount, saved_whitelist_testable_count: 3 })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="scheduled-test-indicator"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="scheduled-test-indicator"]').trigger('click')
+    await flushPromises()
+    const panel = wrapper.findComponent({ name: 'ScheduledTestsPanel' })
+    expect(panel.props('show')).toBe(true)
+    expect(panel.props('whitelistCount')).toBe(3)
+    expect(getAvailableModels).toHaveBeenCalledTimes(1)
+    expect(getById).not.toHaveBeenCalled()
+    panel.vm.$emit('schedule-changed', listRow.id, false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="scheduled-test-indicator"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('loads the full account by id before opening edit, test, and stats actions', async () => {
     const wrapper = mountView()
     await flushPromises()
@@ -1008,7 +1107,7 @@ describe('admin AccountsView lite account list', () => {
     expect(wrapper.get('[data-test="edit-account"]').text()).toBe('compact row')
 
     const menu = wrapper.findComponent(AccountActionMenu)
-    menu.vm.$emit('test', listRow)
+    await wrapper.get('[data-testid=account-test]').trigger('click')
     await flushPromises()
     expect(getById).toHaveBeenCalledTimes(2)
     expect(getById).toHaveBeenNthCalledWith(2, 42)

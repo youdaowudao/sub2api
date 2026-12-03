@@ -8,6 +8,7 @@ import type {
   ScheduledTestPlan,
   ScheduledTestResult,
   CreateScheduledTestPlanRequest,
+  ManualWhitelistTestRun,
   UpdateScheduledTestPlanRequest
 } from '@/types'
 
@@ -74,7 +75,26 @@ export async function listResults(planId: number, limit?: number): Promise<Sched
   return data ?? []
 }
 
+// One-off backend runs survive closing the editor; the normal plan list does not include them.
+export async function getWhitelistRun(accountId: number): Promise<ManualWhitelistTestRun> {
+  const { data } = await apiClient.get<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run`)
+  return data
+}
+
+export async function startWhitelistRun(accountId: number): Promise<ManualWhitelistTestRun> {
+  const { data } = await apiClient.post<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run`)
+  return data
+}
+
+export async function cancelWhitelistRun(accountId: number, runId: string): Promise<ManualWhitelistTestRun> {
+  const { data } = await apiClient.post<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run/cancel`, { run_id: runId })
+  return data
+}
+
 export const scheduledTestsAPI = {
+  getWhitelistRun,
+  startWhitelistRun,
+  cancelWhitelistRun,
   listByAccount,
   create,
   update,

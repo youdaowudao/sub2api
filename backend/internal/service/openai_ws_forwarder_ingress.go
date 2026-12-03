@@ -841,6 +841,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			needsBridgeReplay := currentBridgePayload.previousResponseID != "" ||
 				(toolOutputCoverage.HasFunctionCallOutput && !toolOutputCoverage.ContextCoversAllCallIDs)
+			if !needsBridgeReplay {
+				historyMemory.drop()
+				bridgeReplayInput = nil
+				bridgeReplayInputExists = false
+			}
 			// 一次解析当前 input，正常 replay 和换号复用同一份完整历史。
 			var bridgeCurrentItems, turnReplayInput []json.RawMessage
 			var bridgeCurrentItemsExist, turnReplayInputExists bool
@@ -1526,6 +1531,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 						clientMessage = rewritten
 					}
+					clientMessage, _ = stripOpenAISafetyReviewDetailsForClientEvent(clientMessage, eventType)
 				}
 				if err := writeClientMessage(clientMessage); err != nil {
 					if isOpenAIWSClientDisconnectError(err) {

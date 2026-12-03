@@ -126,10 +126,100 @@ describe('AccountTestModal', () => {
     vi.restoreAllMocks()
   })
 
+  it('defaults to all concrete text models, runs them serially, and retries only failed ones', async () => {
+    getAvailableModels.mockResolvedValue([
+      { id: 'text-a', display_name: 'A' },
+      { id: 'text-b', display_name: 'B' },
+      { id: 'text-a', display_name: 'Duplicate' },
+      { id: 'gemini-2.5-flash-image', display_name: 'Image' },
+      { id: 'family-*', display_name: 'Wildcard' },
+      { id: 'whisper-1', display_name: 'Speech' },
+      { id: 'paid-alias-1', display_name: 'Mapped media alias' }
+    ])
+    let resolveFirst!: (response: Response) => void
+    let finishFirst!: () => void
+    const firstChunk = new TextEncoder().encode(
+      'data: {"type":"test_start","model":"actual-a"}\n' +
+      'data: {"type":"content","text":"ok"}\n' +
+      'data: {"type":"test_complete","success":true}\n'
+    )
+    let readCalls = 0
+    const firstResponse = { ok: true, body: { getReader: () => ({
+      read: () => readCalls++ === 0
+        ? Promise.resolve({ done: false, value: firstChunk })
+        : new Promise(resolve => { finishFirst = () => resolve({ done: true }) }),
+      releaseLock: vi.fn(), cancel: vi.fn()
+    }) } } as unknown as Response
+    const ok = () => createStreamResponse([
+      'data: {"type":"test_start","model":"text-b"}\n',
+      'data: {"type":"content","text":"ok"}\n',
+      'data: {"type":"test_complete","success":true}\n'
+    ])
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveFirst = resolve }))
+      .mockResolvedValueOnce(createStreamResponse(['data: {"type":"error","error":"Upstream rejected test"}\n']))
+      .mockImplementationOnce(async () => ok())
+    global.fetch = fetchMock as any
+    const wrapper = mountModal({
+      id: 42, name: 'Mapped text and media', platform: 'gemini', type: 'apikey', status: 'active',
+      credentials: { model_mapping: { 'paid-alias-*': 'gemini-2.5-flash-image' } }
+    })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const batch = wrapper.get('[data-testid="account-text-batch"]')
+    const checked = () => batch.findAll<HTMLInputElement>('input[type="checkbox"][aria-label]').filter(box => box.element.checked).map(box => box.attributes('aria-label'))
+    expect(checked()).toEqual(['text-a', 'text-b'])
+    expect(fetchMock).not.toHaveBeenCalled()
+    await batch.findAll('button').find(button => button.text() === 'admin.accounts.startTest')!.trigger('click')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ model_id: 'text-a', prompt: '' })
+    resolveFirst(firstResponse)
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1) // terminal seen, but ordinary response must drain
+    finishFirst()
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).model_id).toBe('text-b')
+    expect(batch.text()).toContain('actual-a')
+    expect(batch.text()).toContain('Upstream rejected test')
+    await batch.findAll('button').find(button => button.text() === 'admin.accounts.batchTest.retryFailed')!.trigger('click')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body).model_id).toBe('text-b')
+    expect(batch.text()).not.toContain('Upstream rejected test')
+    wrapper.unmount()
+  })
+
+  it('can deselect models, and stopping leaves remaining models pending without aborting current model', async () => {
+    getAvailableModels.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, display_name: id })))
+    let complete!: (response: Response) => void
+    const fetchMock = vi.fn(() => new Promise<Response>(resolve => { complete = resolve }))
+    global.fetch = fetchMock as any
+    const wrapper = mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const batch = wrapper.get('[data-testid="account-text-batch"]')
+    await batch.get('input[aria-label="a"]').setValue(false)
+    await batch.findAll('button').find(button => button.text() === 'admin.accounts.startTest')!.trigger('click')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await batch.findAll('button').find(button => button.text() === 'admin.accounts.batchTest.stop')!.trigger('click')
+    complete(createStreamResponse([
+      'data: {"type":"content","text":"healthy"}\n',
+      'data: {"type":"test_complete","success":true}\n'
+    ]))
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(batch.text()).toContain('healthy')
+    expect(batch.text()).toContain('admin.accounts.batchTest.pending')
+    wrapper.unmount()
+  })
+
   it('gemini 图片模型测试会携带提示词并渲染图片预览', async () => {
     const wrapper = mountModal()
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
 
     const promptInput = wrapper.find('textarea.textarea-stub')
     expect(promptInput.exists()).toBe(true)
@@ -193,6 +283,8 @@ describe('AccountTestModal', () => {
     })
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
 
     const buttons = wrapper.findAll('button')
     const startButton = buttons.find((button) => button.text().includes('admin.accounts.startTest'))
@@ -229,6 +321,8 @@ describe('AccountTestModal', () => {
     })
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
 
     ;(wrapper.vm as any).selectedModelId = 'gpt-5.4'
     ;(wrapper.vm as any).testMode = 'compact'
@@ -255,6 +349,8 @@ describe('AccountTestModal', () => {
     const wrapper = mountModal(alphaAccount)
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
     await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
     expect(wrapper.get<HTMLTextAreaElement>('textarea.textarea-stub').element.value).toBe('Recent public technology news')
     const start = () => wrapper.findAll('button').find(button => button.text().includes('admin.accounts.startTest'))!
@@ -295,6 +391,8 @@ describe('AccountTestModal', () => {
     const wrapper = mountModal(alphaAccount)
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
     await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
     expect(wrapper.get<HTMLInputElement>('[data-testid="alpha-search-test-model"]').element.value).toBe('catalog-search')
     await (wrapper.vm as any).startTest()
@@ -324,6 +422,8 @@ describe('AccountTestModal', () => {
     const wrapper = mountModal(alphaAccount)
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
     await (wrapper.vm as any).startTest()
     await flushPromises()
     expect((wrapper.vm as any).status).toBe('success')
@@ -366,6 +466,8 @@ describe('AccountTestModal', () => {
     const wrapper = mountModal(alphaAccount)
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
     void (wrapper.vm as any).startTest()
     await flushPromises()
     expect((wrapper.vm as any).status).toBe('success')
@@ -398,6 +500,8 @@ describe('AccountTestModal', () => {
     const wrapper = mountModal(alphaAccount)
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
     await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
     await wrapper.get('[data-testid="alpha-search-test-model"]').setValue('m')
     void (wrapper.vm as any).startTest()
@@ -423,6 +527,8 @@ describe('AccountTestModal', () => {
     const wrapper = mountModal({ ...alphaAccount, ...patch })
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
     expect(wrapper.find('option[value="alpha_search"]').exists()).toBe(false)
     wrapper.unmount()
   })

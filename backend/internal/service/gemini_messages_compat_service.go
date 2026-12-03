@@ -158,13 +158,18 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 		return nil, errors.New("no available Gemini accounts")
 	}
 
+	hydrated, err := s.hydrateSelectedAccount(ctx, selected, requestedModel)
+	if err != nil {
+		return nil, err
+	}
+
 	// 5. 设置粘性会话绑定
 	// Set sticky session binding
 	if sessionHash != "" {
 		_ = s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, selected.ID, geminiStickySessionTTL)
 	}
 
-	return s.hydrateSelectedAccount(ctx, selected)
+	return hydrated, nil
 }
 
 // resolvePlatformAndSchedulingMode 解析目标平台和调度模式。
@@ -443,9 +448,9 @@ func (s *GeminiMessagesCompatService) getSchedulableAccount(ctx context.Context,
 	return s.accountRepo.GetByID(ctx, accountID)
 }
 
-func (s *GeminiMessagesCompatService) hydrateSelectedAccount(ctx context.Context, account *Account) (*Account, error) {
+func (s *GeminiMessagesCompatService) hydrateSelectedAccount(ctx context.Context, account *Account, requestedModel string) (*Account, error) {
 	if account == nil || s.schedulerSnapshot == nil {
-		return account, nil
+		return selectedAccountForRequestedModel(account, requestedModel)
 	}
 	hydrated, err := s.schedulerSnapshot.GetAccount(ctx, account.ID)
 	if err != nil {
@@ -454,7 +459,7 @@ func (s *GeminiMessagesCompatService) hydrateSelectedAccount(ctx context.Context
 	if hydrated == nil {
 		return nil, fmt.Errorf("selected gemini account %d not found during hydration", account.ID)
 	}
-	return hydrated, nil
+	return selectedAccountForRequestedModel(hydrated, requestedModel)
 }
 
 func (s *GeminiMessagesCompatService) listSchedulableAccountsOnce(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, error) {
@@ -1539,6 +1544,11 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			switch policy {
 			case ErrorPolicySkipped:
 				if failoverErr := s.skippedErrorPolicyFailoverError(c, account, resp.StatusCode, respBody, requestID); failoverErr != nil {
+					if balanceEnabled && !fallbackActive && account.Platform == PlatformGemini && failoverErr.RetryableOnSameAccount &&
+						failoverErr.ShouldRetryNextAccount() && failoverErr.Reason == "" && !failoverErr.RequestScopedTransient &&
+						isUpstreamPreConsumeRejection(account, resp.StatusCode, respBody, originalBodyComplete && complete) {
+						failoverErr.RetryableOnSameAccount = false
+					}
 					return nil, failoverErr
 				}
 				if account.IsCustomErrorCodesEnabled() {

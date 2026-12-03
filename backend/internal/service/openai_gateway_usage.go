@@ -199,9 +199,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		// A partial bill must not enter the legacy non-deduplicated fallback.
 		return ErrBillingServiceUnavailable
 	}
-	if speechQuote == nil && !result.WSBridgeMeteredError && s.rateLimitService != nil && input.Account != nil && input.Account.Platform == PlatformOpenAI {
-		s.rateLimitService.ResetOpenAI403Counter(ctx, input.Account.ID)
-	}
+	s.resetTextResponseHealth(ctx, input.Account, result, speechQuote != nil)
 
 	apiKey := input.APIKey
 	user := input.User
@@ -1283,4 +1281,24 @@ func cloneImageSizeBreakdown(input map[string]int) map[string]int {
 		output[key] = value
 	}
 	return output
+}
+
+// resetTextResponseHealth is the original successful text response cleanup,
+// shared by customer settlement and authenticated administrative probes.
+func (s *OpenAIGatewayService) resetTextResponseHealth(ctx context.Context, account *Account, result *OpenAIForwardResult, speech bool) {
+	if !speech && result != nil && !result.WSBridgeMeteredError && s.rateLimitService != nil && account != nil && account.Platform == PlatformOpenAI {
+		s.rateLimitService.ResetOpenAI403Counter(ctx, account.ID)
+	}
+}
+
+// CompleteGroupTextProbe preserves the original health/last-used effects for
+// completed or meterable probe results without creating a customer usage log.
+func (s *OpenAIGatewayService) CompleteGroupTextProbe(ctx context.Context, account *Account, result *OpenAIForwardResult) {
+	if result == nil || account == nil {
+		return
+	}
+	s.resetTextResponseHealth(ctx, account, result, false)
+	if s.deferredService != nil {
+		s.deferredService.ScheduleLastUsedUpdate(account.ID)
+	}
 }

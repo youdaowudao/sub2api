@@ -49,6 +49,19 @@ const getBodyText = () => document.body.textContent ?? ''
 const getBodyButtons = () => Array.from(document.body.querySelectorAll('button'))
 
 describe('AccountActionMenu — spark shadow 按钮可见性', () => {
+  it('keeps deletion in More and does not duplicate the dedicated account test action', async () => {
+    const account = makeAccount({ platform: 'anthropic', type: 'apikey' })
+    const wrapper = mount(AccountActionMenu, { props: { show: true, account, anchorRect }, attachTo: document.body })
+    expect(getBodyText()).not.toContain('admin.accounts.testConnection')
+    const deletion = document.body.querySelector<HTMLButtonElement>('[data-testid="account-more-delete"]')
+    expect(deletion).not.toBeNull()
+    deletion!.click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('delete')?.[0]?.[0]).toMatchObject({ id: account.id })
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('普通账号显示「复制账号」按钮', () => {
     const account = makeAccount({ platform: 'anthropic', type: 'apikey', parent_account_id: null })
     const wrapper = mount(AccountActionMenu, {

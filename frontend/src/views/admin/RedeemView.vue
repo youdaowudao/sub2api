@@ -336,7 +336,6 @@
                   </template>
                   <template #option="{ option, selected }">
                     <GroupOptionItem
-                      wrap-name
                       :name="(option as unknown as GroupOption).label"
                       :platform="(option as unknown as GroupOption).platform"
                       :subscription-type="(option as unknown as GroupOption).subscriptionType"

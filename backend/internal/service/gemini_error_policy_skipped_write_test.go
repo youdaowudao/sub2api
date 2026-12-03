@@ -211,3 +211,34 @@ func TestWriteGeminiMappedError_400KeepsUpstreamMessage(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, geminiSkippedTestUpstreamMsg, errObj["message"], "应回传上游 message")
 }
+
+const preConsumeRegressionGeminiRequest = `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+
+func TestUpstreamPreConsumeGeminiNativeNoSameAccountRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+	}{{"auto_pause_on", true}, {"auto_pause_off", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &balanceHTTPRegressionRepo{}
+			policyService, _, _ := newBalanceHTTPRegressionService(t, http.StatusForbidden, io.NopCloser(strings.NewReader(preConsumeRegressionResponse)), tc.enabled, repo)
+			svc, upstream := newGeminiSkippedWriteService(http.StatusForbidden, preConsumeRegressionResponse)
+			svc.rateLimitService = policyService.rateLimitService
+			account := geminiPoolModeAPIKeyAccount()
+			account.Status, account.Schedulable = StatusActive, true
+			c, rec := newGeminiNativeTestContext(t)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:streamGenerateContent", strings.NewReader(preConsumeRegressionGeminiRequest))
+			result, err := svc.ForwardNative(context.Background(), c, account, "gemini-2.5-flash", "streamGenerateContent", true, []byte(preConsumeRegressionGeminiRequest))
+			var fo *UpstreamFailoverError
+			require.Nil(t, result)
+			require.ErrorAs(t, err, &fo)
+			require.Equal(t, 1, upstream.calls)
+			require.Equal(t, http.StatusForbidden, fo.StatusCode)
+			require.Equal(t, preConsumeRegressionResponse, string(fo.ResponseBody))
+			require.True(t, fo.ShouldRetryNextAccount())
+			require.Zero(t, repo.pauses)
+			require.Zero(t, rec.Body.Len())
+			require.False(t, fo.RetryableOnSameAccount, "explicit pre-consume rejection must not replay on the same account")
+		})
+	}
+}

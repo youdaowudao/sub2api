@@ -6,6 +6,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -33,6 +34,11 @@ func (g accountRouteGroup) mount(method, path string, ordinary, resolveAndExecut
 	}
 	chain = append(chain, g.common...)
 	chain = append(chain, func(c *gin.Context) {
+		// Both old full management keys and scoped keys retain the original
+		// account routes, but newly introduced batch-test state is login-only.
+		if c.GetString("auth_method") != service.AuditAuthMethodJWT {
+			c.Request = c.Request.WithContext(service.WithSingleScheduledPlans(c.Request.Context()))
+		}
 		if resolveAndExecute != nil && adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
 			resolveAndExecute(c)
 			return

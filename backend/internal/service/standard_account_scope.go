@@ -223,12 +223,23 @@ func StandardAccountBindingFromContext(ctx context.Context) (StandardAccountBind
 // group relations the rule does not grant. It does not mutate the business row.
 func StandardAccountResponse(ctx context.Context, a *Account) *Account {
 	p := adminaccess.StandardAccountPrincipal(ctx)
-	if p == nil || a == nil {
+	if a == nil || (p == nil && !SingleScheduledPlansOnly(ctx) && adminaccess.RestrictedFromContext(ctx) == nil) {
 		return a
+	}
+	result := *a
+	if _, present := a.Extra[ScheduledWhitelistExtraKey]; present {
+		result.Extra = make(map[string]any, len(a.Extra)-1)
+		for key, value := range a.Extra {
+			if key != ScheduledWhitelistExtraKey {
+				result.Extra[key] = value
+			}
+		}
+	}
+	if p == nil {
+		return &result
 	}
 	resource := scopedAccountResource(a)
 	allowed := func(id int64) bool { return p.Policy.AllowsGroup(adminaccess.AccountFullPermission, resource, id) }
-	result := *a
 	result.GroupIDs = nil
 	result.Groups = nil
 	result.AccountGroups = nil

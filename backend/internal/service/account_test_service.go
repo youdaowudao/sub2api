@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -387,7 +388,14 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		}
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
+	if guard, ok := ctx.Value(whitelistProbeGuardKey{}).(*whitelistProbeGuard); ok {
+		if account.ScheduledWhitelistState().ScopeRevision != guard.revision || WhitelistConnectionProof(account) != guard.proof || !whitelistTextModelAllowed(account, modelID) {
+			return s.sendErrorAndEnd(c, "Saved test configuration changed")
+		}
+		guard.actual = account
+	}
 	bindAccountTestPlatform(c, account)
+	c.Set("account_test_error_identity", account)
 	if alphaSearchMode {
 		if testOpts.MappingTarget != "" || testOpts.ImageDataURL != "" || testOpts.AudioDataURL != "" {
 			return s.sendErrorAndEnd(c, "独立网页搜索只需输入模型和关键词")
@@ -507,9 +515,19 @@ func (s *AccountTestService) testModelRoutedAccountConnection(c *gin.Context, ac
 		return fmt.Errorf("model %q is not supported on OpenCode standard gateway (gemini models require Google SDK endpoint, jev models require System One endpoint)", testModelID)
 	}
 	// 与网关同一判定（含上游模型目录）；测试没有入站协议，取模型的首选协议。
-	protocol := account.resolveModelRoutedProtocol(testModelID)
-	if s.openaiGatewayService != nil {
-		protocol = s.openaiGatewayService.resolveUpstreamProtocolFor(c.Request.Context(), account, "", testModelID)
+	// 严格后台白名单测试只能复用已有目录或已保存的协议，绝不主动拉取目录。
+	var protocol string
+	if _, strict := c.Request.Context().Value(whitelistProbeGuardKey{}).(*whitelistProbeGuard); strict {
+		var known bool
+		protocol, known = resolveWhitelistModelProtocol(c.Request.Context(), account, testModelID)
+		if !known {
+			return s.sendErrorAndEnd(c, "未测试：当前保存配置及已有目录无法确认模型的上游协议，未发起请求，已保留模型")
+		}
+	} else {
+		protocol = account.resolveModelRoutedProtocol(testModelID)
+		if s.openaiGatewayService != nil {
+			protocol = s.openaiGatewayService.resolveUpstreamProtocolFor(c.Request.Context(), account, "", testModelID)
+		}
 	}
 	switch protocol {
 	case APIProtocolAnthropic:
@@ -911,6 +929,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			return s.sendAccountTestCredentialError(c, err, err.Error())
 		}
 		credentialAccount = resolved
+		c.Set("account_test_error_identity", credentialAccount)
 	}
 
 	// Determine authentication method and API URL
@@ -2294,6 +2313,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 			return s.sendAccountTestCredentialError(c, err, "Failed to resolve account credentials")
 		}
 		credentialAccount = resolved
+		c.Set("account_test_error_identity", credentialAccount)
 	}
 
 	authToken := ""
@@ -2927,6 +2947,7 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 
 		// Handle errors
 		if errData, ok := data["error"].(map[string]any); ok {
+			markWhitelistUpstreamError(c.Request.Context(), data)
 			errorMsg := "Unknown error"
 			if msg, ok := errData["message"].(string); ok {
 				errorMsg = msg
@@ -3020,6 +3041,7 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 		}
 		if quickAccountTest(c) != nil {
 			if v, ok := data["error"]; ok && v != nil {
+				markWhitelistUpstreamError(c.Request.Context(), data)
 				return s.sendErrorAndEnd(c, "上游返回错误: "+extractUpstreamErrorMessage([]byte(jsonStr)))
 			}
 		}
@@ -3036,6 +3058,7 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 		case "message_stop":
 			return s.completeAccountTest(c)
 		case "error":
+			markWhitelistUpstreamError(c.Request.Context(), data)
 			errorMsg := "Unknown error"
 			if errData, ok := data["error"].(map[string]any); ok {
 				if msg, ok := errData["message"].(string); ok {
@@ -3089,6 +3112,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 		seenJSON = true
 
 		if errData, ok := data["error"].(map[string]any); ok {
+			markWhitelistUpstreamError(c.Request.Context(), data)
 			errorMsg := "Chat Completions API (/v1/chat/completions) returned an error"
 			if msg, ok := errData["message"].(string); ok && msg != "" {
 				errorMsg = msg
@@ -3165,6 +3189,7 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 		}
 		if quickAccountTest(c) != nil {
 			if v, ok := data["error"]; ok && v != nil {
+				markWhitelistUpstreamError(c.Request.Context(), data)
 				return s.sendErrorAndEnd(c, "上游返回错误: "+extractUpstreamErrorMessage([]byte(jsonStr)))
 			}
 		}
@@ -3180,6 +3205,9 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 		case "response.completed", "response.done":
 			return s.completeAccountTest(c)
 		case "response.failed", "response.incomplete":
+			if eventType == "response.failed" {
+				markWhitelistUpstreamError(c.Request.Context(), data)
+			}
 			errorMsg := "OpenAI response failed"
 			if responseData, ok := data["response"].(map[string]any); ok {
 				if errData, ok := responseData["error"].(map[string]any); ok {
@@ -3190,6 +3218,7 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 			}
 			return s.sendErrorAndEnd(c, errorMsg)
 		case "error":
+			markWhitelistUpstreamError(c.Request.Context(), data)
 			errorMsg := "Unknown error"
 			if errData, ok := data["error"].(map[string]any); ok {
 				if msg, ok := errData["message"].(string); ok {
@@ -3310,6 +3339,7 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 			return s.sendAccountTestCredentialError(c, err, "Failed to resolve account credentials")
 		}
 		credentialAccount = resolved
+		c.Set("account_test_error_identity", credentialAccount)
 	}
 	authToken := ""
 	if !credentialAccount.IsOpenAIAgentIdentity() {
@@ -3455,6 +3485,9 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 }
 
 func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
+	if event.Type == "error" {
+		event.Error = redactAccountTestError(c, event.Error)
+	}
 	if state := quickAccountTest(c); state != nil {
 		switch event.Type {
 		case "content":
@@ -3467,7 +3500,7 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 			}
 		case "error":
 			state.failed = true
-			event.Error = truncateString(sanitizeUpstreamErrorMessage(event.Error), 2048)
+			event.Error = truncateString(event.Error, 2048)
 		case "test_complete":
 			if event.Success && (!state.output || state.failed) {
 				event = TestEvent{Type: "error", Error: "上游未返回有效生成结果"}
@@ -3499,12 +3532,51 @@ func (s *AccountTestService) sendAccountTestCredentialError(c *gin.Context, err 
 	return s.sendErrorAndEnd(c, message)
 }
 
+// Redact known stored credentials and the existing general secret patterns
+// before sending or persisting test errors. Provider reason text is retained.
+func redactAccountTestError(c *gin.Context, message string) string {
+	v, _ := c.Get("account_test_error_identity")
+	a, _ := v.(*Account)
+	if a != nil {
+		var secrets []string
+		for _, key := range SensitiveCredentialKeys {
+			secrets = append(secrets, a.GetCredential(key))
+		}
+		for _, value := range a.GetHeaderOverrides() {
+			secrets = append(secrets, value)
+		}
+		if a.Proxy != nil {
+			secrets = append(secrets, a.Proxy.Username, a.Proxy.Password, a.Proxy.URL())
+		}
+		for _, value := range append([]string(nil), secrets...) {
+			if value != "" {
+				secrets = append(secrets, url.QueryEscape(value), url.PathEscape(value))
+			}
+		}
+		sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+		replacements := make([]string, 0, len(secrets)*2)
+		for _, value := range secrets {
+			if value != "" {
+				replacements = append(replacements, value, "[redacted]")
+			}
+		}
+		if len(replacements) > 0 {
+			message = strings.NewReplacer(replacements...).Replace(message)
+		}
+	}
+	message = sanitizeUpstreamErrorMessage(message)
+	if _, strict := c.Request.Context().Value(whitelistProbeGuardKey{}).(*whitelistProbeGuard); strict {
+		message = redactContentModerationSecrets(message)
+	}
+	return truncateString(message, 2048)
+}
+
 // sendErrorAndEnd sends an error event and ends the stream
 func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) error {
 	if quickAccountTest(c) != nil {
 		errorMsg = truncateString(sanitizeUpstreamErrorMessage(errorMsg), 2048)
 	}
-	logAccountTestError(c, errorMsg)
+	logAccountTestError(c, redactAccountTestError(c, errorMsg))
 	s.sendEvent(c, TestEvent{Type: "error", Error: errorMsg})
 	return fmt.Errorf("%s", errorMsg)
 }
@@ -3567,4 +3639,58 @@ func parseTestSSEOutput(body string) (responseText, errMsg string) {
 	}
 	responseText = strings.Join(texts, "")
 	return
+}
+
+// RunWhitelistBackground uses the existing strict target adapter and never
+// converts local validation, cancellation or an absent terminal into failure.
+func (s *AccountTestService) RunWhitelistBackground(ctx context.Context, accountID int64, model, revision, proof string) WhitelistAttempt {
+	started := time.Now()
+	guard := &whitelistProbeGuard{revision: revision, proof: proof, target: model}
+	ctx = context.WithValue(ctx, whitelistProbeGuardKey{}, guard)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = (&http.Request{}).WithContext(ctx)
+	c.Set(accountTestBackgroundKey, true)
+	err := s.TestAccountConnection(c, accountID, model, "", AccountTestModeDefault, AccountTestOptions{MappingTarget: model})
+	attempt := WhitelistAttempt{Status: "unknown", FinishedAt: time.Now(), ElapsedMS: time.Since(started).Milliseconds()}
+	var success bool
+	for _, line := range strings.Split(w.Body.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		var ev TestEvent
+		if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &ev) != nil {
+			continue
+		}
+		if ev.Type == "test_start" {
+			attempt.Model = ev.Model
+		}
+		if ev.Type == "error" {
+			attempt.Error = sanitizeUpstreamErrorMessage(ev.Error)
+		}
+		if ev.Type == "test_complete" && ev.Success {
+			success = true
+		}
+	}
+	attempt.WireProof = guard.actualWireProof()
+	if success && err == nil && ctx.Err() == nil && guard.actual != nil && guard.httpObserved && attempt.WireProof != "" && !guard.currentConfirmedFailure() && attempt.Model == model {
+		attempt.Status = "success"
+	}
+	if !success && guard.confirmedFailure() && attempt.WireProof != "" && guard.actual != nil && ctx.Err() == nil && attempt.Model == model {
+		attempt.Status = "failure"
+	}
+	if attempt.Status == "unknown" {
+		attempt.WireProof = ""
+	}
+	if guard.wireModel != "" {
+		attempt.Model = guard.wireModel
+	}
+	if attempt.Status == "unknown" && attempt.Error == "" {
+		attempt.Error = "未确认上游模型或完整响应，未执行筛选动作"
+	}
+	if len(attempt.Error) > 1024 {
+		attempt.Error = attempt.Error[:1024]
+	}
+	return attempt
 }

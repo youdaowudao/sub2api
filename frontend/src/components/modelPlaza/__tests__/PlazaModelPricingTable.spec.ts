@@ -117,6 +117,12 @@ describe('PlazaModelPricingTable', () => {
             seconds: { values: [5] },
             references: { max_total: 0, min_videos: 0 },
             price: { unit: 'per_item', amount: 0 }
+          },
+          {
+            resolution: '1080p',
+            seconds: { values: [5] },
+            references: { max_images: 0, max_videos: 1, max_audios: 0, min_videos: 1, max_total: 1 },
+            price: { unit: 'per_item', amount: 1.95 }
           }
         ]
       }
@@ -124,7 +130,7 @@ describe('PlazaModelPricingTable', () => {
     const wrapper = mountTable([model], 3, 2, { videoRateIndependent: true, videoRateMultiplier: 5 })
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     const tiers = wrapper.findAll('tbody li')
-    expect(tiers).toHaveLength(3)
+    expect(tiers).toHaveLength(4)
     expect(tiers[0].text()).toContain('4–15')
     expect(tiers[0].text()).toContain('images 9')
     expect(tiers[0].text()).toContain('status.not_open_for_group')
@@ -139,6 +145,9 @@ describe('PlazaModelPricingTable', () => {
     expect(tiers[1].text()).toContain('perItem')
     expect(tiers[2].text()).toContain('$0.00')
     expect(tiers[2].text()).toContain('textOnly')
+    expect(tiers[3].text()).toContain('videoCount 1 1')
+    expect(tiers[3].text()).toContain('$1.95')
+    expect(tiers[3].text()).not.toContain('textOnly')
     expect(wrapper.text()).not.toContain('$2.65')
     expect(wrapper.text()).not.toContain('$19.50')
     wrapper.unmount()

@@ -3967,7 +3967,6 @@
                         </template>
                         <template #option="{ option, selected }">
                           <GroupOptionItem
-                            wrap-name
                             :name="
                               (
                                 option as unknown as DefaultSubscriptionGroupOption
@@ -4302,7 +4301,6 @@
                             </template>
                             <template #option="{ option, selected }">
                               <GroupOptionItem
-                                wrap-name
                                 :name="
                                   (
                                     option as unknown as DefaultSubscriptionGroupOption
@@ -10730,7 +10728,6 @@ const quickImportImageGroupOptions = computed(() => [
   ...buildAdminGroupSelectOptions(quickImportImageGroups.value, (group) => ({ value: group.id, label: group.name }), t),
   ...((form.quick_import_image_group_id ?? 0) > 0 && !quickImportImageGroups.value.some(group => group.id === form.quick_import_image_group_id) ? [{
     value: form.quick_import_image_group_id ?? 0,
-    groupStandalone: true,
     label: groupListLoaded.value ? t("admin.settings.site.quickImportImageGroupUnavailable") : t("admin.accounts.groupIdLabel", { id: form.quick_import_image_group_id }),
     disabled: true,
   }] : []),
@@ -10770,7 +10767,7 @@ const defaultSubscriptionGroupOptions = computed(() =>
 const defaultSubscriptionOptionsFor = (id: number) => {
   const options = defaultSubscriptionGroupOptions.value
   if (!id || subscriptionGroups.value.some(group => group.id === id)) return options
-  return [...options, { value: id, label: t("admin.accounts.groupIdLabel", { id }), disabled: true, groupStandalone: true }]
+  return [...options, { value: id, label: t("admin.accounts.groupIdLabel", { id }), disabled: true }]
 };
 
 const registrationEmailSuffixWhitelistSeparatorKeys = new Set([

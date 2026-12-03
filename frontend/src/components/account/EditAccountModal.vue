@@ -384,13 +384,22 @@
               :account-id="account?.id"
               :show-sync-button="account.platform !== 'grok' || !account.id"
               @upstream-sync-finished="refreshGrokDiagnostics"
-            ><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty" />
+            ><template #header-actions>
+                <WhitelistBatchControls
+                  :batch-running="whitelistBatchRunning" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-apply="canApplyManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :manual-error="manualWhitelistError" :run="manualWhitelistRun" :skipped-models="savedWhitelistSkipped"
+                  :applied="appliedWhitelistRun" @test="runWhitelistTests" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
+                />
+              </template><template #model-actions="{ model }">
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="value => setWhitelistQuickBusy(model, model, value)" />
+                <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
             <template v-if="modelRestrictionMode === 'whitelist'">
               <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
-                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="(target, value) => setWhitelistQuickBusy(model, target, value)" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
               </template>
             </template>
 
@@ -992,13 +1001,22 @@
             :account-id="account?.id"
             :show-sync-button="account.platform !== 'grok' || !account.id"
             @upstream-sync-finished="refreshGrokDiagnostics"
-          ><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty" />
+          ><template #header-actions>
+                <WhitelistBatchControls
+                  :batch-running="whitelistBatchRunning" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-apply="canApplyManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :manual-error="manualWhitelistError" :run="manualWhitelistRun" :skipped-models="savedWhitelistSkipped"
+                  :applied="appliedWhitelistRun" @test="runWhitelistTests" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
+                />
+              </template><template #model-actions="{ model }">
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="value => setWhitelistQuickBusy(model, model, value)" />
+                <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
             <template v-if="modelRestrictionMode === 'whitelist'">
               <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
-                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="(target, value) => setWhitelistQuickBusy(model, target, value)" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
               </template>
             </template>
 
@@ -1269,13 +1287,22 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" ><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty" />
+            <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" ><template #header-actions>
+                <WhitelistBatchControls
+                  :batch-running="whitelistBatchRunning" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-apply="canApplyManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :manual-error="manualWhitelistError" :run="manualWhitelistRun" :skipped-models="savedWhitelistSkipped"
+                  :applied="appliedWhitelistRun" @test="runWhitelistTests" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
+                />
+              </template><template #model-actions="{ model }">
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="value => setWhitelistQuickBusy(model, model, value)" />
+                <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
             <template v-if="modelRestrictionMode === 'whitelist'">
               <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
-                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="(target, value) => setWhitelistQuickBusy(model, target, value)" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
               </template>
             </template>
             <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -1502,13 +1529,22 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" platform="anthropic" ><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty" />
+            <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" platform="anthropic" ><template #header-actions>
+                <WhitelistBatchControls
+                  :batch-running="whitelistBatchRunning" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-apply="canApplyManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :manual-error="manualWhitelistError" :run="manualWhitelistRun" :skipped-models="savedWhitelistSkipped"
+                  :applied="appliedWhitelistRun" @test="runWhitelistTests" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
+                />
+              </template><template #model-actions="{ model }">
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="value => setWhitelistQuickBusy(model, model, value)" />
+                <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
             <template v-if="modelRestrictionMode === 'whitelist'">
               <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
-                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="(target, value) => setWhitelistQuickBusy(model, target, value)" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
               </template>
             </template>
             <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -3491,7 +3527,8 @@ import type {
   GrokModelDiagnostics,
   OpenCodeGoUsageState,
   OpenCodeGoUsageWindow,
-  TempUnschedulableScope
+  TempUnschedulableScope,
+  ManualWhitelistTestRun
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -3519,6 +3556,9 @@ import GroupSelector from '@/components/common/GroupSelector.vue'
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import AccountQuickModelTest from '@/components/account/AccountQuickModelTest.vue'
+import WhitelistBatchControls from '@/components/account/WhitelistBatchControls.vue'
+import { useAccountTextBatch } from '@/composables/useAccountTextBatch'
+import { isSavedPrimaryWhitelistModel, isTextTestModel, quickTestUnavailable } from '@/utils/accountQuickModelTest'
 import GeminiFallbackPanel from '@/components/account/GeminiFallbackPanel.vue'
 import { savedGeminiFallbacks, detailedAccountTestMode, type GeminiFallbackRow } from '@/utils/accountQuickModelTest'
 import GrokModelDiagnosticsPanel from '@/components/account/GrokModelDiagnosticsPanel.vue'
@@ -4703,6 +4743,25 @@ function quickConnectionSignature() {
   return JSON.stringify([form.proxy_id, editBaseUrl.value, editApiKey.value, editApiProtocol.value, editAccountMode.value, editOpenCodeAccountMode.value, openAIResponsesMode.value, props.account?.platform === 'openai' && props.account.type === 'apikey' ? [openAIEndpointCapabilities.value, openAIVideoEnabled.value] : null, editAdaptiveBaseUrls.value, editOpenCodeGoProtocolRules.value, editZhipuOrganization.value, editZhipuProject.value, editBedrockAccessKeyId.value, editBedrockSecretAccessKey.value, editBedrockSessionToken.value, editBedrockRegion.value, editBedrockForceGlobal.value, editBedrockApiKeyValue.value, editVertexProjectId.value, editVertexClientEmail.value, editVertexLocation.value, editVertexApiKey.value, antigravityProjectId.value, grokOAuthCustomBaseUrlEnabled.value, grokOAuthBaseUrl.value, customBaseUrlEnabled.value, customBaseUrl.value, headerOverrideEnabled.value, headerOverrideRows.value, tlsFingerprintEnabled.value, tlsFingerprintProfileId.value, anthropicAPIKeyAuthScheme.value])
 }
 const quickTestConnectionDirty = computed(() => !!props.account && quickConnectionSignature() !== savedQuickTestConnection.value)
+const { results: whitelistBatchResults, running: whitelistBatchRunning, run: runWhitelistBatch, stop: stopWhitelistBatch, reset: resetWhitelistBatch } = useAccountTextBatch()
+const whitelistQuickBusy = reactive(new Set<string>())
+function setWhitelistQuickBusy(key: string, target: string, value: boolean) {
+  const id = JSON.stringify([key, target])
+  if (value) whitelistQuickBusy.add(id)
+  else whitelistQuickBusy.delete(id)
+}
+const whitelistTestable = computed(() => allowedModels.value.filter(model => isSavedPrimaryWhitelistModel(props.account, model) && isTextTestModel(props.account, model) && !quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value)))
+async function runWhitelistTests() {
+  if (!props.account || !props.show || whitelistBatchRunning.value || whitelistQuickBusy.size || manualWhitelistActive.value || !whitelistTestable.value.length) return
+  const targets = [...whitelistTestable.value]
+  for (const model of allowedModels.value) if (!targets.includes(model)) {
+    const reason = !isSavedPrimaryWhitelistModel(props.account, model) ? 'saveFirst' : quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value)
+    whitelistBatchResults.value[model] = { status: 'skipped', error: reason ? t('admin.accounts.quickTest.' + reason) : t('admin.accounts.batchTest.notEligible') }
+  }
+  await runWhitelistBatch(props.account, targets, true)
+}
+watch(() => [props.show, props.account?.id, modelRestrictionMode.value, quickTestConnectionDirty.value, JSON.stringify(allowedModels.value)], resetWhitelistBatch, { flush: 'sync' })
+
 const upstreamGroupSource = computed(() => {
   const account = props.account
   if (!account) return null
@@ -4797,6 +4856,116 @@ const applyOpenAIModelMappingCredentials = (credentials: Record<string, unknown>
   const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildModelMappingWithOrder('mapping', [], openAICompactModelMappings.value)
   credentials.compact_model_mapping = compactModelMapping ?? {}
   credentials.compact_model_mapping_order = compactModelMappingOrder
+}
+
+// The manual result is a server-owned saved round, never a new draft or an
+// instruction to change an account automatically. Only the explicit Apply
+// action below filters the local draft.
+const manualWhitelistAvailable = computed(() => typeof props.account?.saved_whitelist_testable_count === 'number')
+const manualWhitelistRun = ref<ManualWhitelistTestRun | null>(null)
+const manualWhitelistBusy = ref(false)
+const manualWhitelistError = ref('')
+onBeforeUnmount(() => { ++whitelistRunGeneration })
+const manualWhitelistActive = computed(() => !!manualWhitelistRun.value?.plan?.enabled || !!manualWhitelistRun.value?.plan?.batch)
+let whitelistRunGeneration = 0
+const savedWhitelistScopeSignature = ref('')
+const appliedWhitelistRun = ref<{
+  runId: string; revision: string; originalModels: string[]; originalFallbacks: Record<string, GeminiFallbackRow>
+  draftScope: string; removedModels: string[]; success: number; removed: number; skipped: number
+} | null>(null)
+const savedWhitelistModels = computed(() => splitModelMappingObject(
+  props.account?.credentials?.model_mapping as Record<string, unknown> | undefined, props.account?.credentials?.model_mapping_order
+).allowedModels)
+const savedWhitelistSkipped = computed(() => savedWhitelistModels.value.filter(model =>
+  !(manualWhitelistRun.value?.plan?.batch ?? manualWhitelistRun.value?.result?.batch)?.models?.some(row => row.model === model)
+))
+function whitelistScopeSignature() {
+  const fallback = normalizedFallbackRows(fallbackRows.value)
+  return JSON.stringify([mappingDraftSignature(), Object.entries(fallback).sort(([a], [b]) => a.localeCompare(b)), openaiPassthroughEnabled.value, openaiPassthroughModelFilterEnabled.value])
+}
+const whitelistDraftMatchesSaved = computed(() =>
+  !quickTestConnectionDirty.value && savedWhitelistScopeSignature.value === whitelistScopeSignature() &&
+  modelRestrictionMode.value === 'whitelist'
+)
+const canStartManualWhitelist = computed(() => manualWhitelistAvailable.value &&
+  (props.account?.saved_whitelist_testable_count || 0) > 0 && whitelistDraftMatchesSaved.value &&
+  !manualWhitelistActive.value && !appliedWhitelistRun.value)
+const canApplyManualWhitelist = computed(() => whitelistDraftMatchesSaved.value && !appliedWhitelistRun.value && !!manualWhitelistRun.value?.applicable)
+
+function clearManualWhitelist() {
+  ++whitelistRunGeneration
+  manualWhitelistRun.value = null
+  manualWhitelistBusy.value = false
+  manualWhitelistError.value = ''
+  appliedWhitelistRun.value = null
+}
+async function loadManualWhitelist(action: 'refresh' | 'start' | 'cancel' | 'apply') {
+  const accountId = props.account?.id
+  if (!accountId || !props.show || !manualWhitelistAvailable.value || manualWhitelistBusy.value) return
+  if (action === 'start' && (!canStartManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.size)) return
+  if (action === 'apply' && (!canApplyManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.size)) return
+  const generation = ++whitelistRunGeneration
+  const stale = () => generation !== whitelistRunGeneration || !props.show || accountId !== props.account?.id
+  const cancelRunId = manualWhitelistRun.value?.plan?.batch?.run_id
+  const expectedApplyRunId = manualWhitelistRun.value?.result?.batch?.run_id
+  manualWhitelistBusy.value = true
+  manualWhitelistError.value = ''
+  try {
+    const run = action === 'start'
+      ? await adminAPI.scheduledTests.startWhitelistRun(accountId)
+      : action === 'cancel' && cancelRunId
+        ? await adminAPI.scheduledTests.cancelWhitelistRun(accountId, cancelRunId)
+        : await adminAPI.scheduledTests.getWhitelistRun(accountId)
+    if (stale()) return
+    manualWhitelistRun.value = run
+    if (action === 'apply') {
+      const batch = run.result?.batch
+      if (!run.applicable || !batch || !run.scope_revision || batch.cancelled || batch.run_id !== expectedApplyRunId || !whitelistDraftMatchesSaved.value) {
+        manualWhitelistError.value = t('admin.accounts.batchTest.applyRejected')
+        return
+      }
+      const remove = new Set(run.remove_models || [])
+      const rows = batch.models || []
+      const success = rows.filter(row => row.status === 'success').length
+      const testedScope = new Set(rows.map(row => row.model))
+      const scopeMismatch = testedScope.size !== new Set(allowedModels.value).size || allowedModels.value.some(model => !testedScope.has(model))
+      const invalid = [...remove].some(model => !allowedModels.value.includes(model) || !rows.some(row =>
+        row.model === model && row.status === 'failure' && row.attempts?.length === 2 && row.attempts.every(attempt => attempt.status === 'failure')
+      ))
+      const retain = allowedModels.value.filter(model => !remove.has(model))
+      if (scopeMismatch || invalid || !success || !retain.length || !remove.size) {
+        manualWhitelistError.value = t('admin.accounts.batchTest.applyRejected')
+        return
+      }
+      const originalModels = [...allowedModels.value]
+      const originalFallbacks = { ...fallbackRows.value }
+      setAllowedModels(retain)
+      appliedWhitelistRun.value = {
+        runId: batch.run_id, revision: run.scope_revision, originalModels, originalFallbacks,
+        draftScope: whitelistScopeSignature(), removedModels: [...remove], success, removed: remove.size, skipped: originalModels.filter(model => !rows.some(row => row.model === model && row.status === 'success')).length - remove.size
+      }
+    }
+  } catch (cause: unknown) {
+    if (!stale()) manualWhitelistError.value = (cause as {message?: string})?.message || t('admin.accounts.batchTest.backgroundFailed')
+  } finally {
+    if (!stale()) manualWhitelistBusy.value = false
+  }
+}
+const refreshManualWhitelist = () => loadManualWhitelist('refresh')
+const startManualWhitelist = () => loadManualWhitelist('start')
+const cancelManualWhitelist = () => loadManualWhitelist('cancel')
+const applyManualWhitelist = () => loadManualWhitelist('apply')
+function undoManualWhitelist() {
+  if (!appliedWhitelistRun.value) return
+  // Restore only the original removals; keep subsequent additions/manual edits.
+  const applied = appliedWhitelistRun.value
+  const removed = new Set(applied.removedModels)
+  const models = new Set([...allowedModels.value, ...applied.originalModels.filter(model => removed.has(model) && !modelMappings.value.some(row => row.from === model))])
+  allowedModels.value = [...applied.originalModels.filter(model => models.delete(model)), ...models]
+  for (const model of allowedModels.value) {
+    if (removed.has(model) && applied.originalFallbacks[model] && !fallbackRows.value[model]) fallbackRows.value[model] = applied.originalFallbacks[model]
+  }
+  appliedWhitelistRun.value = null
 }
 
 const syncFormFromAccount = (newAccount: Account | null) => {
@@ -5257,6 +5426,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   savedBillingBaseUrl.value = billingBaseUrl.value
   savedQuickTestConnection.value = quickConnectionSignature()
   fallbackInitialMappingSignature.value = mappingDraftSignature()
+  savedWhitelistScopeSignature.value = whitelistScopeSignature()
 }
 
 async function loadTLSProfiles() {
@@ -5272,11 +5442,21 @@ watch(
   [() => props.show, () => props.account],
   ([show, newAccount], [wasShow, previousAccount]) => {
     if (!show || !newAccount) {
+      clearManualWhitelist()
+      whitelistQuickBusy.clear()
       return
     }
     if (!wasShow || newAccount !== previousAccount) {
+      clearManualWhitelist()
+      whitelistQuickBusy.clear()
       syncFormFromAccount(newAccount)
       loadTLSProfiles()
+      if (manualWhitelistAvailable.value && modelRestrictionMode.value === 'whitelist' &&
+          !isOpenAIModelRestrictionDisabled.value && (newAccount.type === 'bedrock' || newAccount.type === 'service_account' ||
+            (newAccount.type === 'apikey' && newAccount.platform !== 'antigravity') ||
+            (newAccount.type === 'oauth' && ['grok', 'openai'].includes(newAccount.platform)))) {
+        void refreshManualWhitelist()
+      }
     }
   },
   { immediate: true }
@@ -5796,6 +5976,7 @@ const parseDateTimeLocal = parseDateTimeLocalInput
 
 // Methods
 const handleClose = () => {
+  clearManualWhitelist()
   antigravityMixedChannelConfirmed.value = false
   clearMixedChannelDialog()
   emit('close')
@@ -5841,6 +6022,25 @@ const persistGrokMediaEligibility = async (accountID: number, updatedAccount: Ac
 const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>) => {
   submitting.value = true
   const original = props.account
+  const applied = appliedWhitelistRun.value
+  if (applied && updatePayload.run_id === applied.runId && original) {
+    // A bound filter is a deletion-only edit. Do not normalize or drop any
+    // untouched saved mapping (including an untested/legacy entry) through the
+    // ordinary form builder. The server checks this against its locked row.
+    const originalCredentials = original.credentials || {}
+    const mapping = { ...((originalCredentials.model_mapping || {}) as Record<string, unknown>) }
+    const order = orderedMappingKeys(mapping, originalCredentials.model_mapping_order)
+    for (const model of applied.removedModels) delete mapping[model]
+    const filtered: Record<string, unknown> = { ...((updatePayload.credentials as Record<string, unknown> | undefined) || {}), model_mapping: mapping,
+      model_mapping_order: order.filter(model => Object.prototype.hasOwnProperty.call(mapping, model)) }
+    if (original.platform === 'gemini' && originalCredentials.gemini_model_fallbacks) {
+      const fallbacks = { ...(originalCredentials.gemini_model_fallbacks as Record<string, unknown>) }
+      for (const model of applied.removedModels) delete fallbacks[model]
+      filtered.gemini_model_fallbacks = fallbacks
+    }
+    updatePayload.credentials = filtered
+    updatePayload.preserve_model_mapping = false
+  }
   const capture = captureBillingProjection(original?.extra)
   const credentials = updatePayload.credentials as Record<string, unknown> | undefined
   const originalCredentials = original?.credentials ?? {}
@@ -5896,6 +6096,14 @@ const handleSubmit = async () => {
 	}
 
   const updatePayload: Record<string, unknown> = { ...form }
+  if (appliedWhitelistRun.value) {
+    if (quickTestConnectionDirty.value || whitelistScopeSignature() !== appliedWhitelistRun.value.draftScope) {
+      appStore.showError(t('admin.accounts.batchTest.appliedDraftChanged'))
+      return
+    }
+    updatePayload.run_id = appliedWhitelistRun.value.runId
+    updatePayload.scope_revision = appliedWhitelistRun.value.revision
+  }
   try {
     // 后端期望 proxy_id: 0 表示清除代理，而不是 null
     if (updatePayload.proxy_id === null) {
@@ -6672,6 +6880,12 @@ const handleSubmit = async () => {
       updatePayload.extra = newExtra
     }
 
+    // This runtime state is visible for pause diagnostics, not editable.
+    if (updatePayload.extra && typeof updatePayload.extra === 'object') {
+      const extra = { ...(updatePayload.extra as Record<string, unknown>) }
+      delete extra.scheduled_whitelist_test
+      updatePayload.extra = extra
+    }
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
       await submitUpdateAccount(accountID, updatePayload)
     })

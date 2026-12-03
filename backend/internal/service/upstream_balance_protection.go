@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"regexp"
 	"strings"
@@ -25,6 +26,10 @@ var (
 	balanceRequestIDSuffix = regexp.MustCompile(`(?: \(request id: [A-Za-z0-9_-]{1,128}\)){1,2}$`)
 	balanceQuotaMessage    = regexp.MustCompile(`^(?:insufficient user quota, *remaining quota|用户额度不足, *剩余额度) *[:：] *[$＄¥￥]? *([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))$`)
 )
+
+// Match only the observed pre-consume rejection, never the general balance
+// exhaustion messages. Bound both decimal components before exact comparison.
+var upstreamPreConsumeMessage = regexp.MustCompile(`^Not enough quota to pre-consume for this request: ＄([0-9]{1,20}(?:\.[0-9]{1,20})?) remaining, ＄([0-9]{1,20}(?:\.[0-9]{1,20})?) required \(request id: [A-Za-z0-9_-]{1,128}\)$`)
 
 // balanceErrorFields contains only fields at one evidence level. A JSON null,
 // number, object or array is never interpreted as a string error category.
@@ -202,6 +207,34 @@ func classifyUpstreamBalanceExhaustion(status int, body []byte, complete bool) (
 		return "", false
 	}
 	return sanitizeUpstreamErrorMessage(message), true
+}
+
+// isUpstreamPreConsumeRejection only changes retry eligibility for this
+// request. A positive balance insufficient for this request is not evidence
+// that the account should be paused for other requests.
+func isUpstreamPreConsumeRejection(account *Account, status int, body []byte, complete bool) bool {
+	if !complete || status != http.StatusForbidden {
+		return false
+	}
+	evidence, ok := readBalanceErrorEvidence(body)
+	if !ok || !evidence.wrapped || evidence.envelopeCode != "" || evidence.envelopeType != "" ||
+		evidence.code != "insufficient_user_quota" || evidence.typ != "new_api_error" {
+		return false
+	}
+	parts := upstreamPreConsumeMessage.FindStringSubmatch(evidence.message)
+	if len(parts) != 3 {
+		return false
+	}
+	remaining, ok := new(big.Rat).SetString(parts[1])
+	if !ok || remaining.Sign() <= 0 {
+		return false
+	}
+	required, ok := new(big.Rat).SetString(parts[2])
+	if !ok || required.Cmp(remaining) <= 0 {
+		return false
+	}
+	return isUpstreamBalancePauseAccount(account) &&
+		!account.IsCustomErrorCodesEnabled() && len(matchTempUnschedulableRules(account, status, body)) == 0
 }
 
 // balanceTempUnschedRepository is separate from the unconditional/extend-only

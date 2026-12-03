@@ -410,6 +410,15 @@
               </button>
               <button
                 v-if="!authStore.isSimpleMode"
+                data-testid="group-test"
+                @click="testingGroup = row"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+              >
+                <Icon name="play" size="sm" />
+                <span class="text-xs">{{ t("admin.groups.modelTest.actionLabel") }}</span>
+              </button>
+              <button
+                v-if="!authStore.isSimpleMode"
                 data-testid="group-duplicate"
                 :title="
                   duplicatingGroupIds.has(row.id)
@@ -3748,6 +3757,8 @@
       </template>
     </BaseDialog>
 
+    <GroupModelTestModal v-if="testingGroup" :key="testingGroup.id" :group="testingGroup" @close="testingGroup = null" />
+
     <!-- Delete / migrate group -->
     <GroupDeletionDialog
       v-if="deletingGroup"
@@ -4274,8 +4285,9 @@ import HelpTooltip from "@/components/common/HelpTooltip.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import GroupDeletionDialog from "@/components/admin/group/GroupDeletionDialog.vue";
+import GroupModelTestModal from "@/components/admin/group/GroupModelTestModal.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
-import Select, { type SelectOption } from "@/components/common/Select.vue";
+import Select from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
@@ -4911,6 +4923,7 @@ const submitting = ref(false);
 const sortSubmitting = ref(false);
 const editingGroup = ref<AdminGroup | null>(null);
 const deletingGroup = ref<AdminGroup | null>(null);
+const testingGroup = ref<AdminGroup | null>(null);
 const duplicatingGroupIds = reactive(new Set<number>());
 const showRateMultipliersModal = ref(false);
 const rateMultipliersGroup = ref<AdminGroup | null>(null);
@@ -5020,10 +5033,10 @@ const fallbackSelectOptions = (mode: CandidateForm, field: FallbackField) => {
   const original = initialFallback(mode, field);
   const restoring = original !== null && formForCandidates(mode)[field] !== original;
   const noFallback = t(field === "fallback_group_id" ? "admin.groups.claudeCode.noFallback" : "admin.groups.invalidRequestFallback.noFallback");
-  const options: SelectOption[] = [{ value: null, label: noFallback }, ...available.map(option => restoring && option.value === original
+  const options = [{ value: null, label: noFallback }, ...available.map(option => restoring && option.value === original
     ? { ...option, label: t("admin.groups.formCandidatesRestore", { name: candidateLabel(original) }) } : option)];
   if (restoring && !available.some(option => option.value === original)) {
-    options.push({ value: original, label: t("admin.groups.formCandidatesRestore", { name: candidateLabel(original) }), groupStandalone: true });
+    options.push({ value: original, label: t("admin.groups.formCandidatesRestore", { name: candidateLabel(original) }) });
   }
   if (!available.length) options.push(candidateStatus());
   return options;

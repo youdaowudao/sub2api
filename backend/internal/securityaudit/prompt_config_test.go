@@ -504,3 +504,44 @@ func TestConfigLoadedIsLoggedOnlyWhenSomethingChanged(t *testing.T) {
 	require.NoError(t, manager.Reload(context.Background()))
 	require.Equal(t, 4, loadedCount(), "recovering from a failed reload must be visible")
 }
+
+func TestGroupProbeRejectsUnconfirmedPromptAuditAfterReloadFailure(t *testing.T) {
+	storage := DefaultStorageConfig()
+	storage.ConfigVersion = 4
+	raw, err := json.Marshal(storage)
+	require.NoError(t, err)
+	repository := &switchableSettingRepository{staticSettingRepository: staticSettingRepository{values: map[string]string{
+		SettingKeyPromptAuditConfig: string(raw),
+		SettingKeyRiskControl:       "false",
+	}}}
+	manager := NewConfigManager(nil, repository, nil, prefixEncryptor{}, testTotpKeyConfig())
+	probe := &PromptService{config: manager}
+	groupID := int64(42)
+	require.NoError(t, manager.Reload(context.Background()))
+	require.Equal(t, ModeOff, manager.EffectiveMode())
+	require.True(t, probe.GroupProbeAuditNotApplicable(&groupID))
+	repository.loadErr = errors.New("settings unavailable")
+	require.Error(t, manager.Reload(context.Background()))
+	require.Equal(t, ModeOff, manager.EffectiveMode(), "ordinary customer mode preserves prior snapshot")
+	require.False(t, probe.GroupProbeAuditNotApplicable(&groupID))
+	repository.loadErr = nil
+	require.NoError(t, manager.Reload(context.Background()))
+	require.True(t, probe.GroupProbeAuditNotApplicable(&groupID))
+
+	// Applicable async audit is still customer audit, and only groups
+	// explicitly outside its currently trusted scope may be tested.
+	storage.Enabled = true
+	storage.ConfigVersion++
+	storage.AllGroups = false
+	storage.GroupIDs = []int64{groupID}
+	storage.Endpoints = []StorageEndpoint{{ID: "one", Name: "One", Protocol: "openai_compatible", BaseURL: "https://audit.example.invalid", Model: DefaultGuardModel, TimeoutMS: 1000, InputLimit: 1000, Enabled: true}}
+	raw, err = json.Marshal(storage)
+	require.NoError(t, err)
+	repository.values[SettingKeyPromptAuditConfig] = string(raw)
+	repository.values[SettingKeyRiskControl] = "true"
+	require.NoError(t, manager.Reload(context.Background()))
+	require.Equal(t, ModeAsync, manager.EffectiveMode())
+	require.False(t, probe.GroupProbeAuditNotApplicable(&groupID))
+	otherGroup := int64(43)
+	require.True(t, probe.GroupProbeAuditNotApplicable(&otherGroup))
+}

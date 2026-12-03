@@ -254,7 +254,7 @@ export function startCanvasGroupHost(loginSource: CanvasLoginSource, dataSource:
       if (inspected?.kind !== 'inspected') return finishAutomatic({ stage: 'error', reason: 'inspectionTimeout' })
       if (inspected.code) return finishAutomatic({ stage: 'error', reason: 'STORAGE_FAILED' })
       const routes: CanvasRoute[] = []
-      if (!options.restoreOnly && config.imageGroupId && inspected.image === 'never_connected') routes.push(imageRoute)
+      if (config.imageGroupId && inspected.image === 'never_connected') routes.push(imageRoute)
       if (isModelId(config.modelId) && config.gptGroupIds.length && inspected.text === 'never_connected') routes.push(textRoute(config.modelId))
       const textConfigured = isModelId(config.modelId) && config.gptGroupIds.length > 0
       const textUnavailable = textConfigured && inspected.text === 'unavailable'

@@ -675,6 +675,7 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		if normalized, changed := normalizeCompletedImageGenerationStatus(payload); changed {
 			payload = normalized
 		}
+		payload, _ = stripOpenAISafetyReviewDetailsForClient(payload)
 		if c.restoreResponseModel != nil {
 			payload = c.restoreResponseModel(payload)
 		}

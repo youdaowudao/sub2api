@@ -1458,3 +1458,11 @@ func optionalSubscriptionID(subscription *UserSubscription) *int64 {
 	}
 	return nil
 }
+
+// CompleteGroupTextProbe records only the original last-used runtime effect
+// for an actual, completed or meterable administrative text request.
+func (s *GatewayService) CompleteGroupTextProbe(account *Account, result *ForwardResult) {
+	if account != nil && result != nil && s.deferredService != nil {
+		s.deferredService.ScheduleLastUsedUpdate(account.ID)
+	}
+}

@@ -41,6 +41,16 @@
         </span>
       </div>
 
+      <div v-if="!quickSelection && account && (loadingModels || modelLoadFailed)" class="rounded-lg border border-gray-200 p-3 text-sm text-gray-500 dark:border-dark-600">
+        {{ loadingModels ? t('common.loading') : t('admin.accounts.batchTest.loadFailed') }}
+        <button v-if="modelLoadFailed && !loadingModels" type="button" class="btn btn-secondary btn-sm ml-2" @click="loadAvailableModels">{{ t('admin.accounts.groupOptionsRetry') }}</button>
+      </div>
+      <div v-if="!quickSelection && account && batchModels.length" class="flex gap-2">
+        <button type="button" data-testid="account-test-batch-mode" class="btn btn-sm" :class="batchMode ? 'btn-primary' : 'btn-secondary'" :disabled="status === 'connecting'" @click="batchMode = true">{{ t('admin.accounts.batchTest.allText') }}</button>
+        <button type="button" data-testid="account-test-single-mode" class="btn btn-sm" :class="!batchMode ? 'btn-primary' : 'btn-secondary'" :disabled="Boolean(batchPanel?.running)" @click="batchMode = false">{{ t('admin.accounts.batchTest.single') }}</button>
+      </div>
+      <AccountTextBatchPanel v-if="show && account && batchActive" ref="batchPanel" :account="account" :models="batchModels" :skipped-models="skippedBatchModels" />
+      <template v-else>
       <p v-if="quickSelection" class="break-all text-xs text-gray-500">{{ t('admin.accounts.fromModel') }}: {{ quickSelection.mappingKey }} → {{ quickSelection.target }}</p>
 
       <!-- Grok: mode first, then optional model / mode params -->
@@ -336,6 +346,7 @@
           {{ testModeSummary }}
         </span>
       </div>
+      </template>
     </div>
 
     <template #footer>
@@ -347,6 +358,7 @@
           {{ t('common.close') }}
         </button>
         <button
+          v-if="!batchActive"
           @click="startTest"
           :disabled="!canStartTest"
           :class="[
@@ -396,7 +408,8 @@ import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
 import type { Account, ClaudeModel } from '@/types'
-import type { DetailedAccountTestMode } from '@/utils/accountQuickModelTest'
+import { isTextTestModel, type DetailedAccountTestMode } from '@/utils/accountQuickModelTest'
+import AccountTextBatchPanel from './AccountTextBatchPanel.vue'
 import { isOrdinaryOpenAIAlphaSearchAccount } from '@/components/account/openAIEndpointCapabilities'
 
 const { t } = useI18n()
@@ -433,6 +446,13 @@ const outputLines = ref<OutputLine[]>([])
 const streamingContent = ref('')
 const errorMessage = ref('')
 const availableModels = ref<ClaudeModel[]>([])
+const batchMode = ref(true)
+const batchPanel = ref<InstanceType<typeof AccountTextBatchPanel> | null>(null)
+const batchModels = computed(() => Array.from(new Map(availableModels.value.filter(m => isTextTestModel(props.account, m.id)).map(m => [m.id, m])).values()))
+const skippedBatchModels = computed(() => [...new Set(availableModels.value.map(m => m.id).filter(id => !batchModels.value.some(m => m.id === id)))])
+const batchActive = computed(() => !props.quickSelection && batchMode.value && batchModels.value.length > 0)
+const modelLoadFailed = ref(false)
+
 const selectedModelId = ref('')
 const testPrompt = ref('')
 const alphaSearchModelId = ref('')
@@ -823,7 +843,9 @@ const loadAvailableModels = async () => {
   const generation = ++modelLoadGeneration
   const stale = () => generation !== modelLoadGeneration || !props.show || props.account?.id !== account.id
 
+  modelLoadFailed.value = false
   loadingModels.value = true
+  availableModels.value = []
   selectedModelId.value = '' // Reset selection before loading
   try {
     const models = await adminAPI.accounts.getAvailableModels(account.id)
@@ -845,7 +867,7 @@ const loadAvailableModels = async () => {
   } catch (error) {
     if (stale()) return
     console.error('Failed to load available models:', error)
-    // Fallback to empty list
+    modelLoadFailed.value = true
     availableModels.value = []
     selectedModelId.value = ''
   } finally {
@@ -865,6 +887,7 @@ const resetState = () => {
 }
 
 const handleClose = () => {
+  batchPanel.value?.stop()
   abortStream()
   emit('close')
 }
@@ -918,8 +941,7 @@ const startTest = async () => {
   const alphaSearch = isAlphaSearchTest.value
   const accountId = props.account.id
   const stopOnTerminal = alphaSearch || !!props.quickSelection
-  const protectResult = stopOnTerminal || canTestAlphaSearch.value
-  const stale = () => protectResult && (current !== testGeneration || controller.signal.aborted || !props.show || props.account?.id !== accountId)
+  const stale = () => (current !== testGeneration || controller.signal.aborted || !props.show || props.account?.id !== accountId)
 
   try {
     const requestBody: {
@@ -1174,6 +1196,9 @@ watch(
     abortStream()
     modelLoadGeneration++
     if (newVal && props.account) {
+      modelLoadFailed.value = false
+      batchPanel.value?.reset()
+      batchMode.value = !props.quickSelection
       testPrompt.value = ''
       alphaSearchModelId.value = ''
       alphaSearchPrompt.value = ''
@@ -1192,7 +1217,7 @@ watch(
       loadingModels.value = false
     }
   },
-  { immediate: !!props.quickSelection }
+  { immediate: true }
 )
 </script>
 

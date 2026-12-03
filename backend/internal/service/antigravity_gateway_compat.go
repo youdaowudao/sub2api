@@ -238,6 +238,9 @@ func (s *AntigravityGatewayService) forwardAntigravityCompat(
 		groupID:         0,
 		sessionHash:     "",
 	})
+	if IsGroupProbeLocalGuard(err) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, s.handleAntigravityCompatTransportError(c, err)
 	}

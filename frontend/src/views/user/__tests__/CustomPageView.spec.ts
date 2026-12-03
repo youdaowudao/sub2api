@@ -165,7 +165,7 @@ describe('custom page open button', () => {
     expect(source).toBe('https://canvas.usegoodai.com/')
   })
 
-  it('shows the production v3 iframe on load before handshake and delayed Key lookup', async () => {
+  it('shows the production v3 iframe without an overlay and reports loading in the header before handshake and delayed Key lookup', async () => {
     canvasMode.production = true
     Object.assign(appStore.cachedPublicSettings, { quick_import_gpt_group_ids: [48], quick_import_text_model_id: 'configured-text' })
     Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { url: 'https://canvas.usegoodai.com/', visibility: 'user' })
@@ -190,9 +190,13 @@ describe('custom page open button', () => {
       await nextTick()
       const frame = wrapper.get<HTMLIFrameElement>('iframe')
       const peer = canvasPeer(frame.element)
-      expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
+      expect(Array.from(frame.element.parentElement!.children)).toEqual([frame.element])
+      expect(wrapper.get('main').text()).toBe('')
+      expect(wrapper.get('header summary').text()).toBe('canvas.loadingPage')
+      expect(wrapper.get('header [role="status"]').text()).toBe('canvas.loadingPage')
       await frame.trigger('load')
-      expect(wrapper.get('main').text()).not.toContain('canvas.loadingPage')
+      expect(wrapper.get('main').text()).toBe('')
+      expect(wrapper.get('header summary').text()).toBe('canvas.waiting')
       expect(adapter).not.toHaveBeenCalled()
       peer.deliver('ready')
       await flushPromises()
@@ -209,7 +213,9 @@ describe('custom page open button', () => {
       await flushPromises()
       expect(adapter).toHaveBeenCalledWith(expect.objectContaining({url:'/groups/available'}))
       expect(wrapper.get('iframe').element).toBe(frame.element)
-      expect(wrapper.get('main').text()).not.toContain('canvas.loadingPage')
+      expect(Array.from(frame.element.parentElement!.children)).toEqual([frame.element])
+      expect(wrapper.get('main').text()).toBe('')
+      expect(wrapper.get('header [role="status"]').text()).toBe('canvas.waiting')
       expect(peer.send.mock.calls.some(([packet])=>packet.type==='usegoodai:canvas:connect-group')).toBe(false)
       releaseGroups()
       await flushPromises()
@@ -258,7 +264,7 @@ describe('custom page open button', () => {
       source: target, origin: 'https://canvas.usegoodai.com',
       data: { type: 'usegoodai:canvas:' + type, version: 2, readyId, ...data },
     }))
-    expect(wrapper.get('header [role="status"]').text()).toBe('canvas.waiting')
+    expect(wrapper.get('header [role="status"]').text()).toBe('canvas.loadingPage')
     expect(wrapper.find('main [role="status"]').exists()).toBe(false)
     deliver('ready')
     await flushPromises()
@@ -363,7 +369,8 @@ describe('custom page open button', () => {
       const frameWrapper = wrapper.get<HTMLIFrameElement>('iframe')
       const frame = frameWrapper.element
       const current = canvasPeer(frame)
-      expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
+      expect(wrapper.get('main').text()).toBe('')
+      expect(wrapper.get('header [role="status"]').text()).toBe('canvas.loadingPage')
       if (scenario === 'late ready') {
         await frameWrapper.trigger('load')
         vi.advanceTimersByTime(10_000)
@@ -456,11 +463,13 @@ describe('custom page open button', () => {
     await nextTick()
     const frame = wrapper.get<HTMLIFrameElement>('iframe')
     const peer = canvasPeer(frame.element)
-    expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
+    expect(wrapper.get('main').text()).toBe('')
+    expect(wrapper.get('header [role="status"]').text()).toBe('canvas.loadingPage')
     vi.advanceTimersByTime(10_000)
     await nextTick()
     expect(wrapper.get('header [role="status"]').text()).toBe('The canvas page has not finished loading.')
-    expect(wrapper.get('main').text()).toContain('The canvas page has not finished loading.')
+    expect(wrapper.get('main').text()).toBe('')
+    expect(Array.from(frame.element.parentElement!.children)).toEqual([frame.element])
     await frame.trigger('load')
     expect(wrapper.get('main').text()).toBe('')
     expect(peer.request().type).toBe('usegoodai:canvas:hello')
@@ -481,13 +490,21 @@ describe('custom page open button', () => {
     if (loaded) await stalled.trigger('load')
     vi.advanceTimersByTime(10_000)
     await nextTick()
-    const reopen = wrapper.findAll(loaded ? 'header button' : 'main button')
-      .find((button) => button.text() === 'canvas.reopenPage')!
+    expect(Array.from(stalled.element.parentElement!.children)).toEqual([stalled.element])
+    expect(wrapper.get('header [role="status"]').text()).toBe(loaded
+      ? 'The canvas did not report that it was ready.' : 'The canvas page has not finished loading.')
+    await wrapper.get('header summary').trigger('click')
+    expect(wrapper.get<HTMLDetailsElement>('header details').element.open).toBe(true)
+    const reopen = wrapper.findAll('header button').find((button) => button.text() === 'canvas.reopenPage')!
+    expect(wrapper.get('main').text()).toBe('')
+    expect(wrapper.get('iframe').element).toBe(stalled.element)
     await reopen.trigger('click')
     const fresh = wrapper.get<HTMLIFrameElement>('iframe')
     expect(fresh.element).not.toBe(stalled.element)
     expect(fresh.attributes('src')).toBe(stalled.attributes('src'))
-    expect(wrapper.get('main').text()).toContain('canvas.loadingPage')
+    expect(Array.from(fresh.element.parentElement!.children)).toEqual([fresh.element])
+    expect(wrapper.get('main').text()).toBe('')
+    expect(wrapper.get('header [role="status"]').text()).toBe('canvas.loadingPage')
   })
 
   it.each([false, true])('keeps an explicit retry across iframe load (ready before load: %s)', async (readyBeforeLoad) => {

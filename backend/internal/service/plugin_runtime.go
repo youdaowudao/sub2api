@@ -356,15 +356,31 @@ func (r *pluginRuntime) alive() bool {
 	return r != nil && r.client != nil && !r.client.Exited() && !r.draining.Load()
 }
 
-func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, proxyURL string, account *Account) (response *http.Response, retErr error) {
 	if request == nil || request.URL == nil || account == nil {
-		return nil, errors.New("插件出站请求参数不完整")
+		return nil, GroupProbePreDispatchError(ctx, errors.New("插件出站请求参数不完整"), "The forwarding plugin request could not be prepared locally; request not sent")
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	stream, err := r.api.Forward(streamCtx)
 	if err != nil {
 		cancel()
-		return nil, normalizePluginRPCError(ctx, "创建插件转发流", err, false)
+		return nil, GroupProbePreDispatchError(ctx, normalizePluginRPCError(ctx, "创建插件转发流", err, false), "The forwarding plugin stream could not be opened; request not sent")
+	}
+	trace := GroupProbeTraceFromContext(ctx)
+	var finishProbe func(*http.Response, error)
+	var probeSequence int
+	if trace != nil {
+		var probeErr error
+		finishProbe, probeSequence, probeErr = BeginGroupProbeHTTPAttemptTracked(request, "")
+		if probeErr != nil {
+			cancel()
+			return nil, probeErr
+		}
+		defer func() {
+			if finishProbe != nil {
+				finishProbe(response, retErr)
+			}
+		}()
 	}
 	requestID := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatInt(account.ID, 36)
 	if err := stream.Send(&pluginv1.ForwardRequest{Frame: &pluginv1.ForwardRequest_Start{Start: &pluginv1.ForwardRequestStart{
@@ -408,7 +424,15 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 	}
 	if frameError := first.GetError(); frameError != nil {
 		cancel()
-		return nil, &PluginTransportError{Code: frameError.Code, Message: frameError.Message, RequestSent: frameError.RequestSent}
+		pluginErr := &PluginTransportError{Code: frameError.Code, Message: frameError.Message, RequestSent: frameError.RequestSent}
+		// Only the explicit first error frame can establish that upstream
+		// dispatch did not occur. Send/Recv RPC failures remain uncertain.
+		if trace != nil && !frameError.RequestSent {
+			finishProbe = nil
+			trace.DiscardUndispatchedAttempt(probeSequence)
+			return nil, GroupProbePreDispatchError(ctx, pluginErr, "The forwarding plugin confirmed that no upstream request was sent")
+		}
+		return nil, pluginErr
 	}
 	start := first.GetStart()
 	if start == nil || start.StatusCode < 100 || start.StatusCode > 599 {
