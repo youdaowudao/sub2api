@@ -10,7 +10,11 @@ func redCompatGatewaySelectionResult(svc *GatewayService, ctx context.Context, a
 	return svc.newSelectionResult(ctx, account, acquired, release, plan)
 }
 
-func redCompatGatewayHydrateSelectedAccount(svc *GatewayService, ctx context.Context, account *Account, _ string) (*Account, error) {
+func redCompatOpenAISelectionResult(svc *OpenAIGatewayService, ctx context.Context, account *Account, _ string, acquired bool, release func(), plan *AccountWaitPlan) (*AccountSelectionResult, error) {
+	return svc.newSelectionResult(ctx, account, acquired, release, plan)
+}
+
+func redCompatOpenAIHydrateSelectedAccount(svc *OpenAIGatewayService, ctx context.Context, account *Account, _ string) (*Account, error) {
 	return svc.hydrateSelectedAccount(ctx, account)
 }
 
