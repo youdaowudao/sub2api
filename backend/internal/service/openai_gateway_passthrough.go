@@ -2537,6 +2537,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				trimmedData = strings.TrimSpace(string(sanitizedData))
 				line = "data: " + string(sanitizedData)
 			}
+			// The legacy data remains the input to output/usage accounting.
+			if stripped, changed := stripOpenAISafetyReviewDetailsForClientEvent(dataBytes, eventType); changed {
+				line = "data: " + string(stripped)
+			}
 			relayReady = isOpenAIHTTPRelayReadyMetadata(account, trimmedData, eventType, pendingSSEEventType)
 			lineStartsClientOutput = forceFlushFailedEvent || (!relayReady && openAIStreamDataStartsClientOutput(trimmedData, eventType))
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {
@@ -2732,8 +2736,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if err != nil {
 		return nil, fmt.Errorf("restore OpenAI Responses client tools: %w", err)
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Data(resp.StatusCode, contentType, body)
+	clientBody := stripOpenAISafetyReviewDetailsFromFailedResponseForClient(body)
+	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, clientBody) {
+		c.Data(resp.StatusCode, contentType, clientBody)
 	}
 	return &openaiNonStreamingResultPassthrough{
 		OpenAIUsage:      usage,
