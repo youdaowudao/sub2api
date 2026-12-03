@@ -2262,6 +2262,9 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerBySize(
 	}
 	return selectOpenAIAccountByImageSizePasses(ctx, func(passCtx context.Context) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 		selection, decision, err := s.selectAccountWithSchedulerOnce(passCtx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+		if selection != nil && selection.profitGate != nil {
+			selection.requestedWhitelistModel = requestedModel
+		}
 		if err == nil && selection != nil && selection.Acquired && openAIImageSizeSpilloverPass(passCtx) {
 			s.bindOpenAIImageSizeSpilloverAccount(passCtx, groupID, sessionHash, initialStickyAccountID, selection)
 		}

@@ -75,6 +75,19 @@ func (s *adminServiceImpl) GetGroup(ctx context.Context, id int64) (*Group, erro
 	return group, nil
 }
 
+// GetGroupForTest loads the same persisted group policy without the account
+// count aggregation used by the management detail/read-response DTO.
+func (s *adminServiceImpl) GetGroupForTest(ctx context.Context, id int64) (*Group, error) {
+	group, err := s.groupRepo.GetByIDLite(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.validateSimpleModeGroupAccess(group); err != nil {
+		return nil, err
+	}
+	return group, nil
+}
+
 func (s *adminServiceImpl) validateSimpleModeGroupAccess(group *Group) error {
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !IsGroupBindableInSimpleMode(group) {
 		return infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups are not supported in simple mode")

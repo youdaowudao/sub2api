@@ -980,6 +980,32 @@ export default {
 
     // Groups Management
     groups: {
+      modelTest: {
+        actionLabel: '测试',
+        title: '分组模型测试',
+        inactive: '分组已停用，未发起请求。',
+        costHint: '此测试会实际调用上游，可能产生上游费用；不会扣减本站客户额度，也不计入本站账号用量结算。',
+        protocol: '测试接口',
+        protocols: { messages: 'Messages', responses: 'Responses', chat_completions: 'Chat Completions', gemini: 'Gemini generateContent' },
+        directoryHint: '目录仅表示对外列出的模型，不代表全部可用，需实际测试。结果仅代表本分组、此接口及当前时刻。',
+        loading: '正在读取分组模型…',
+        directoryFailed: '读取分组模型失败，请重试。',
+        retry: '重试',
+        selectAll: '全选可测文本模型',
+        progress: '已选 {selected} / 已完成 {done} / 共 {total} 个',
+        empty: '此接口没有列出具体模型。',
+        start: '开始测试',
+        stop: '停止后续测试',
+        stopping: '当前请求结束后停止',
+        retryFailed: '重测失败',
+        details: '查看实际尝试',
+        upstreamModel: '实际后台模型',
+        unknown: '未确认',
+        status: { pending: '未测试', running: '测试中', success: '成功', retry_success: '重试后成功', switch_success: '切换账号后成功', failure: '失败', incomplete: '未完成/路径不完整', not_applicable: '本次测试不适用', skipped: '未测试' },
+        reason: { media: '媒体模型，不执行普通文本测试', protocol: '本接口不适用', non_concrete: '不是具体模型名称' },
+        action: { first: '首次尝试', switch: '切换账号或分组', fallback_model: '切换后台模型', retry: '同账号重试', transport_retry: '原转发重试' },
+        attemptStatus: { dispatching: '正在发起请求', http_accepted: '已收到响应，等待确认完成', forward_complete: '已接收响应，正在确认最终结果', incomplete: '未确认正常完成', transport_unconfirmed: '传输未确认', failed: '失败', success: '成功' }
+      },
       title: '分组管理',
       description: '管理 API 密钥分组和费率配置',
       searchGroups: '搜索分组...',

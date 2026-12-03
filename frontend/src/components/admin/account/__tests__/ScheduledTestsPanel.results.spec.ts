@@ -15,11 +15,12 @@ function deferred<T>() {
 }
 
 import ScheduledTestsPanel from '../ScheduledTestsPanel.vue'
-const { listByAccount, listResults, showError } = vi.hoisted(() => ({
-  listByAccount: vi.fn(), listResults: vi.fn(), showError: vi.fn(),
+import Select from '@/components/common/Select.vue'
+const { listByAccount, listResults, showError, create, update, deletePlan, showSuccess } = vi.hoisted(() => ({
+  listByAccount: vi.fn(), listResults: vi.fn(), showError: vi.fn(), create: vi.fn(), update: vi.fn(), deletePlan: vi.fn(), showSuccess: vi.fn(),
 }))
-vi.mock('@/api/admin', () => ({ adminAPI: { scheduledTests: { listByAccount, listResults } } }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError }) }))
+vi.mock('@/api/admin', () => ({ adminAPI: { scheduledTests: { listByAccount, listResults, create, update, delete: deletePlan } } }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess }) }))
 
 async function openPanel() {
   const wrapper = shallowMount(ScheduledTestsPanel, {
@@ -82,5 +83,57 @@ describe('scheduled test result selection', () => {
     old.resolve([result(11)])
     await flushPromises()
     expect(wrapper.html()).toBe(current)
+  })
+})
+
+describe('scheduled whitelist plan and human-readable periods', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    listByAccount.mockResolvedValue([])
+  })
+  async function panel(count: number) {
+    const wrapper = shallowMount(ScheduledTestsPanel, {
+      props: { show: true, accountId: 1, modelOptions: [{ value: 'ordinary', label: 'Ordinary' }], whitelistCount: count },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('creates one periodic whitelist scope with a preset interval and reports an enabled schedule', async () => {
+    create.mockResolvedValue({ id: 4, enabled: true, plan_kind: 'whitelist_periodic', cron_expression: '0 * * * *', model_id: '' })
+    const wrapper = await panel(18)
+    await wrapper.findAll('button').find(b => b.text().includes('admin.scheduledTests.addPlan'))!.trigger('click')
+    wrapper.findAllComponents(Select).find(s => s.attributes('data-testid') === 'scheduled-plan-scope')!.vm.$emit('update:modelValue', 'whitelist_periodic')
+    wrapper.findAllComponents(Select).find(s => s.attributes('data-testid') === 'scheduled-plan-period')!.vm.$emit('update:modelValue', '0 * * * *')
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.scheduledTests.whitelistDescription')
+    await wrapper.get('[data-testid="scheduled-plan-create"]').trigger('click')
+    await flushPromises()
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ account_id: 1, plan_kind: 'whitelist_periodic', cron_expression: '0 * * * *', model_id: '', auto_recover: false }))
+    expect(listByAccount).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('schedule-changed')?.at(-1)).toEqual([1, true])
+    expect(wrapper.text()).toContain('admin.scheduledTests.periodHour')
+  })
+
+  it('does not create a whitelist plan when the saved whitelist has no eligible models', async () => {
+    const wrapper = await panel(0)
+    await wrapper.findAll('button').find(b => b.text().includes('admin.scheduledTests.addPlan'))!.trigger('click')
+    wrapper.findAllComponents(Select).find(s => s.attributes('data-testid') === 'scheduled-plan-scope')!.vm.$emit('update:modelValue', 'whitelist_periodic')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="scheduled-plan-create"]').attributes('disabled')).toBeDefined()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('preserves an existing custom Cron expression and does not convert a single plan', async () => {
+    const original = { id: 2, model_id: 'ordinary', enabled: true, cron_expression: '0 9 * * 1', max_results: 100, auto_recover: true }
+    listByAccount.mockResolvedValue([original])
+    update.mockResolvedValue(original)
+    const wrapper = await panel(3)
+    expect(wrapper.text()).toContain('admin.scheduledTests.periodCustom')
+    await wrapper.get('[data-testid="scheduled-plan-edit"]').trigger('click')
+    await wrapper.get('[data-testid="scheduled-plan-save"]').trigger('click')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith(2, { model_id: 'ordinary', cron_expression: '0 9 * * 1', enabled: true, max_results: 100, auto_recover: true })
   })
 })

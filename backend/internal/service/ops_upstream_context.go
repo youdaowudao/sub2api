@@ -520,6 +520,11 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	if ev.Message != "" {
 		ev.Message = sanitizeUpstreamErrorMessage(ev.Message)
 	}
+	if c.Request != nil {
+		if trace := GroupProbeTraceFromContext(c.Request.Context()); trace != nil {
+			trace.RecordOpsError(ev)
+		}
+	}
 	if ev.ReportedHeaders == nil && c.Request != nil {
 		ev.ReportedHeaders = headerOverrideReportedHeaders(c.Request.Context(), ev.AccountID)
 	}

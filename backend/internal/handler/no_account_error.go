@@ -111,6 +111,19 @@ func classifyNoAccountError(
 	displayModel string,
 	platform string,
 ) noAccountErrorClassification {
+	var groupID *int64
+	if apiKey != nil {
+		groupID = apiKey.GroupID
+	}
+	return classifyNoAccountErrorForGroup(ctx, diag, groupID, routingModel, displayModel, platform)
+}
+
+func classifyNoAccountErrorForGroup(
+	ctx context.Context,
+	diag service.ModelAvailabilityDiagnoser,
+	groupID *int64,
+	routingModel, displayModel, platform string,
+) noAccountErrorClassification {
 	fallback := noAccountErrorClassification{
 		Status:  http.StatusServiceUnavailable,
 		ErrType: "api_error",
@@ -122,11 +135,11 @@ func classifyNoAccountError(
 	if displayModel == "" {
 		displayModel = routingModel
 	}
-	if diag == nil || apiKey == nil || apiKey.GroupID == nil || routingModel == "" {
+	if diag == nil || groupID == nil || routingModel == "" {
 		return fallback
 	}
 
-	result := diag.DiagnoseModelAvailabilityForPlatform(ctx, apiKey.GroupID, routingModel, platform)
+	result := diag.DiagnoseModelAvailabilityForPlatform(ctx, groupID, routingModel, platform)
 	if result.HasAccountsInPool && !result.HasModelSupport {
 		message := fmt.Sprintf("Model %q is not supported by any configured account in this group", displayModel)
 		if result.HasRetiredSubscriptionModel {
@@ -154,11 +167,19 @@ func classifyNoAccountErrorFromGin(
 	displayModel string,
 	platform string,
 ) noAccountErrorClassification {
+	var groupID *int64
+	if apiKey != nil {
+		groupID = apiKey.GroupID
+	}
+	return classifyNoAccountErrorFromGinForGroup(c, diag, groupID, routingModel, displayModel, platform)
+}
+
+func classifyNoAccountErrorFromGinForGroup(c *gin.Context, diag service.ModelAvailabilityDiagnoser, groupID *int64, routingModel, displayModel, platform string) noAccountErrorClassification {
 	ctx := context.Background()
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	classification := classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, platform)
+	classification := classifyNoAccountErrorForGroup(ctx, diag, groupID, routingModel, displayModel, platform)
 	classification.applyRetryAfter(c)
 	if classification.ModelNotFound {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)

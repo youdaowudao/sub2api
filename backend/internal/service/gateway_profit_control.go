@@ -97,6 +97,9 @@ func profitControlVetoLatest(ctx context.Context, selected *Account, snapshot *S
 			latest = refreshed
 		}
 	}
+	if model, ok := ctx.Value(selectionWhitelistModelKey{}).(string); ok && latest.IsScheduledWhitelistPaused(model) {
+		return latest, true, "scheduled_whitelist_paused"
+	}
 	vetoed, reason := openAIProfitControlVetoReason(ctx, latest)
 	return latest, vetoed, reason
 }

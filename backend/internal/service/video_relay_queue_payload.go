@@ -397,8 +397,8 @@ func videoRelayBindOnly(ctx context.Context, capability OpenAIEndpointCapability
 	return state.bindOnly && capability == OpenAIEndpointCapabilityVideos
 }
 
-func (s *OpenAIGatewayService) newVideoRelayBinding(ctx context.Context, account *Account) (*AccountSelectionResult, error) {
-	fresh, err := s.hydrateSelectedAccount(ctx, account)
+func (s *OpenAIGatewayService) newVideoRelayBinding(ctx context.Context, account *Account, requestedModel string) (*AccountSelectionResult, error) {
+	fresh, err := s.hydrateSelectedAccount(ctx, account, requestedModel)
 	if err != nil {
 		return nil, err
 	}

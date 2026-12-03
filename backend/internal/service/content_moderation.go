@@ -3376,3 +3376,19 @@ func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, log
 	subject := fmt.Sprintf("[%s] 网络安全策略拦截 / Cyber Policy Notice", sanitizeEmailHeader(siteName))
 	return s.emailService.SendEmail(ctx, log.UserEmail, subject, buildCyberPolicyNoticeEmailBody(siteName, log))
 }
+
+// GroupProbeAuditNotApplicable confirms that the existing runtime policy
+// explicitly excludes this group/model. Unknown or stale policy is never
+// treated as off for a management probe.
+func (s *ContentModerationService) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) bool {
+	if s == nil {
+		return false
+	}
+	snapshot, err := s.loadRuntimeSnapshot(ctx)
+	if err != nil || snapshot == nil || snapshot.config == nil || time.Since(snapshot.loadedAt) >= s.runtimeSnapshotTTL() {
+		return false
+	}
+	cfg := snapshot.config
+	return !snapshot.riskControlEnabled || !cfg.Enabled || cfg.Mode == ContentModerationModeOff ||
+		!cfg.includesGroup(groupID) || !cfg.includesModel(model)
+}

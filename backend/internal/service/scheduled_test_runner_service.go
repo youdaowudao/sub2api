@@ -120,6 +120,10 @@ func (s *ScheduledTestRunnerService) runScheduled() {
 }
 
 func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *ScheduledTestPlan) {
+	if plan.IsWhitelistBatch() {
+		s.runWhitelistPlan(ctx, plan)
+		return
+	}
 	result, err := s.accountTestSvc.RunTestBackground(ctx, plan.AccountID, plan.ModelID)
 	if err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d RunTestBackground error: %v", plan.ID, err)
@@ -144,6 +148,83 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	if err := s.planRepo.UpdateAfterRun(ctx, plan.ID, time.Now(), nextRun); err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d UpdateAfterRun error: %v", plan.ID, err)
 	}
+}
+
+// runWhitelistPlan reuses the same worker/tick; waiting retries are persisted
+// by the repository, never slept through by a worker. The tick's deadline is
+// also the upstream deadline, and the lease leaves one minute for collection.
+func (s *ScheduledTestRunnerService) runWhitelistPlan(ctx context.Context, due *ScheduledTestPlan) {
+	repo, err := s.scheduledSvc.whitelistRepo()
+	if err != nil {
+		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d whitelist storage unavailable: %v", due.ID, err)
+		return
+	}
+	if err := advanceWhitelistRound(ctx, due, repo, s.accountTestSvc.RunWhitelistBackground, s.scheduledSvc.syncWhitelistSnapshot); err != nil {
+		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d whitelist round error: %v", due.ID, err)
+	}
+}
+
+type whitelistBackgroundProbe func(context.Context, int64, string, string, string) WhitelistAttempt
+
+func advanceWhitelistRound(ctx context.Context, due *ScheduledTestPlan, repo ScheduledWhitelistRepo, probe whitelistBackgroundProbe, syncSnapshot func(context.Context, int64)) error {
+	deadline, ok := ctx.Deadline()
+	if !ok || ctx.Err() != nil || time.Until(deadline) < time.Minute {
+		return nil
+	}
+	p, index, err := repo.ClaimWhitelistStep(ctx, due, time.Now(), deadline)
+	if err != nil || p == nil {
+		return err
+	}
+	// A request may consume the entire original tick. The detached context is
+	// solely for recording its terminal/unknown state, never for new upstream
+	// work. It uses the lease's bounded cleanup interval, not a new long timeout.
+	cleanupUntil := deadline.Add(time.Minute)
+	cleanup, cancel := context.WithDeadline(context.WithoutCancel(ctx), cleanupUntil)
+	defer cancel()
+	for index >= 0 {
+		b := p.BatchState
+		if b == nil || index >= len(b.Models) || b.InFlight != b.Models[index].Model {
+			return nil // invalid or lost claim: never send unclaimed work
+		}
+		var attempt WhitelistAttempt
+		if ctx.Err() != nil || time.Until(deadline) < time.Minute {
+			// Normally Claim/Finish already enforce this budget. If the budget
+			// vanished after the claim, do not send an extra request.
+			attempt = WhitelistAttempt{Status: "unstarted", FinishedAt: time.Now()}
+		} else {
+			attempt = probe(ctx, p.AccountID, b.Models[index].Model, b.ScopeRevision, b.ConnectionProof)
+		}
+		if ctx.Err() != nil && attempt.Status != "unstarted" {
+			attempt.Status = "unknown"
+		}
+		allowNext := ctx.Err() == nil && time.Until(deadline) >= time.Minute
+		var changed bool
+		p, index, changed, err = repo.FinishWhitelistStep(cleanup, p, index, attempt, allowNext)
+		// A pruning failure after commit does not undo the account action.
+		if p != nil && changed && syncSnapshot != nil {
+			syncSnapshot(cleanup, p.AccountID)
+		}
+		if err != nil || p == nil {
+			return err // a lost/superseded lease may not progress or settle
+		}
+	}
+	if p.BatchState == nil {
+		return nil
+	}
+	if !p.BatchState.Cancelled {
+		next, retry := p.BatchState.Next(time.Now())
+		if next >= 0 || retry != nil {
+			return nil // incomplete/waiting; persistence sets the next tick time
+		}
+	}
+	nextRun := time.Now()
+	if p.Kind == ScheduledTestWhitelistPeriodic && p.Enabled {
+		nextRun, err = computeNextRun(p.CronExpression, nextRun)
+		if err != nil {
+			return err
+		}
+	}
+	return repo.FinishWhitelistRound(cleanup, p, nextRun)
 }
 
 // tryRecoverAccount attempts to recover an account from recoverable runtime state.

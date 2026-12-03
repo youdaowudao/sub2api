@@ -125,6 +125,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		groupID:         0,               // Forward 方法没有 groupID，由上层处理粘性会话清除
 		sessionHash:     "",              // Forward 方法没有 sessionHash，由上层处理粘性会话清除
 	})
+	if IsGroupProbeLocalGuard(err) {
+		return nil, err
+	}
 	if err != nil {
 		// 检查是否是账号切换信号，转换为 UpstreamFailoverError 让 Handler 切换账号
 		if switchErr, ok := IsAntigravityAccountSwitchError(err); ok {
@@ -211,6 +214,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 					groupID:         0,  // Forward 方法没有 groupID，由上层处理粘性会话清除
 					sessionHash:     "", // Forward 方法没有 sessionHash，由上层处理粘性会话清除
 				})
+				if IsGroupProbeLocalGuard(retryErr) {
+					return nil, retryErr
+				}
 				if retryErr != nil {
 					// 重试命中账号级限流/配额耗尽时，循环返回切换信号：与 Gemini 路径一致转为 failover，
 					// 不能吞掉后把原始 400 返回给客户端。
@@ -344,6 +350,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 							groupID:         0,
 							sessionHash:     "",
 						})
+						if IsGroupProbeLocalGuard(retryErr) {
+							return nil, retryErr
+						}
 						if retryErr == nil {
 							retryResp := retryResult.resp
 							if retryResp.StatusCode < 400 {

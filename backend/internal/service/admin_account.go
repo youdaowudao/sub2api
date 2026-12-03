@@ -105,6 +105,7 @@ func cloneAccountJSONMap(value map[string]any) (map[string]any, error) {
 }
 
 var duplicateAccountDiscardedExtraKeys = map[string]struct{}{
+	ScheduledWhitelistExtraKey: {},
 	// A retry identity belongs to the operation that created one copy, not to later copies.
 	duplicateAccountOperationIDExtraKey: {},
 	// Keep the copy's local name until its administrator opts into group sync.
@@ -671,6 +672,12 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 }
 
 func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *UpdateAccountInput) (*Account, error) {
+	if input.WhitelistRunID != "" || input.WhitelistScopeRevision != "" {
+		if adminaccess.RestrictedFromContext(ctx) != nil || input.WhitelistRunID == "" || input.WhitelistScopeRevision == "" {
+			return nil, ErrWhitelistTestStale
+		}
+	}
+
 	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
 		return nil, err
 	}
@@ -842,6 +849,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			}
 			requestedProbeEnabledUpdate = &enabled
 		}
+		delete(normalizedExtra, ScheduledWhitelistExtraKey)
 		delete(normalizedExtra, UpstreamBillingProbeEnabledExtraKey)
 		delete(normalizedExtra, UpstreamBillingRateSyncEnabledExtraKey)
 		delete(normalizedExtra, UpstreamBillingGroupSyncEnabledExtraKey)
@@ -857,6 +865,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		delete(normalizedExtra, UpstreamModelMetadataExtraKey)
 		// 保留配额用量和专用服务受管字段，防止普通账号编辑意外覆盖。
 		for _, key := range []string{
+			ScheduledWhitelistExtraKey,
 			"quota_used",
 			"quota_daily_used",
 			"quota_daily_start",
@@ -1067,6 +1076,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if updater != nil {
 		if err := updater.UpdateWithAccountBillingSettings(
 			ctx, account, AccountBillingSettingsUpdate{
+				WhitelistRunID: input.WhitelistRunID, WhitelistScopeRevision: input.WhitelistScopeRevision,
 				ProbeEnabled: requestedProbeEnabledUpdate, RateSyncEnabled: requestedRateSyncEnabledUpdate,
 				GroupSyncEnabled: groupSyncUpdate, RateMultiplier: input.RateMultiplier,
 				SetName: input.Name != "", SetNotes: input.Notes != nil,
@@ -1078,6 +1088,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		billingSettingsAppliedAtomically = true
 	}
 	if !billingSettingsAppliedAtomically {
+		if input.WhitelistRunID != "" {
+			return nil, ErrWhitelistTestStale
+		}
 		if err := s.accountRepo.Update(ctx, account); err != nil {
 			return nil, err
 		}
@@ -1178,6 +1191,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// Managed probe/session state may only enter through dedicated typed endpoints.
 	input.Extra = sanitizedCodexFingerprintExtraUpdates(input.Extra)
 	input.Extra = stripOpenAIAutoResetCreditManagedExtra(input.Extra, true)
+	delete(input.Extra, ScheduledWhitelistExtraKey)
 	delete(input.Extra, UpstreamBillingProbeEnabledExtraKey)
 	delete(input.Extra, UpstreamBillingRateSyncEnabledExtraKey)
 	delete(input.Extra, UpstreamBillingGroupSyncEnabledExtraKey)
@@ -2209,4 +2223,15 @@ func (s *adminServiceImpl) ForceAntigravityPrivacy(ctx context.Context, account 
 	}
 	applyAntigravityPrivacyMode(account, mode)
 	return mode
+}
+
+// ListScheduleIndicators uses the already authorized current-page IDs.
+func (s *adminServiceImpl) ListScheduleIndicators(ctx context.Context, ids []int64, restricted bool) (map[int64]bool, error) {
+	reader, ok := s.accountRepo.(interface {
+		EnabledScheduleAccountIDs(context.Context, []int64, bool) (map[int64]bool, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return reader.EnabledScheduleAccountIDs(ctx, ids, restricted)
 }

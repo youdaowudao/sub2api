@@ -11,7 +11,11 @@ import (
 )
 
 func ensureCompositeTargetPlatform(c *gin.Context, apiKey *service.APIKey, model string) {
-	if c == nil || c.Request == nil || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
+	ensureCompositeTargetPlatformForGroup(c, apiKeyGroupForPolicy(apiKey), model)
+}
+
+func ensureCompositeTargetPlatformForGroup(c *gin.Context, group *service.Group, model string) {
+	if c == nil || c.Request == nil || group == nil || group.Platform != service.PlatformComposite {
 		return
 	}
 	if _, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok {
@@ -23,10 +27,14 @@ func ensureCompositeTargetPlatform(c *gin.Context, apiKey *service.APIKey, model
 }
 
 func compositeTargetPlatformAllowed(c *gin.Context, apiKey *service.APIKey, model string, allowed ...string) bool {
-	if c == nil || c.Request == nil || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
+	return compositeTargetPlatformAllowedForGroup(c, apiKeyGroupForPolicy(apiKey), model, allowed...)
+}
+
+func compositeTargetPlatformAllowedForGroup(c *gin.Context, group *service.Group, model string, allowed ...string) bool {
+	if c == nil || c.Request == nil || group == nil || group.Platform != service.PlatformComposite {
 		return true
 	}
-	ensureCompositeTargetPlatform(c, apiKey, model)
+	ensureCompositeTargetPlatformForGroup(c, group, model)
 	platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context())
 	if !ok {
 		return false
@@ -40,56 +48,72 @@ func compositeTargetPlatformAllowed(c *gin.Context, apiKey *service.APIKey, mode
 }
 
 func compositeTargetPlatformResolved(c *gin.Context, apiKey *service.APIKey, model string) bool {
-	if c == nil || c.Request == nil || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
+	return compositeTargetPlatformResolvedForGroup(c, apiKeyGroupForPolicy(apiKey), model)
+}
+
+func compositeTargetPlatformResolvedForGroup(c *gin.Context, group *service.Group, model string) bool {
+	if c == nil || c.Request == nil || group == nil || group.Platform != service.PlatformComposite {
 		return true
 	}
-	ensureCompositeTargetPlatform(c, apiKey, model)
+	ensureCompositeTargetPlatformForGroup(c, group, model)
 	_, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context())
 	return ok
 }
 
 func effectiveAPIKeyPlatform(c *gin.Context, apiKey *service.APIKey) string {
+	return effectiveAPIKeyPlatformForGroup(c, apiKeyGroupForPolicy(apiKey))
+}
+
+func effectiveAPIKeyPlatformForGroup(c *gin.Context, group *service.Group) string {
 	if c != nil && c.Request != nil {
 		if platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok {
 			return platform
 		}
 	}
-	if apiKey == nil || apiKey.Group == nil {
+	if group == nil {
 		return ""
 	}
-	return apiKey.Group.Platform
+	return group.Platform
 }
 
 func openAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey) (string, []service.ReasoningEffortMapping, string, bool) {
-	if apiKey == nil || apiKey.Group == nil {
+	return openAIReasoningEffortPolicyForRequestForGroup(c, apiKeyGroupForPolicy(apiKey))
+}
+
+func openAIReasoningEffortPolicyForRequestForGroup(c *gin.Context, group *service.Group) (string, []service.ReasoningEffortMapping, string, bool) {
+	if group == nil {
 		return "", nil, "", false
 	}
-	if apiKey.Group.Platform != service.PlatformAnthropic && apiKey.Group.Platform != service.PlatformOpenAI && apiKey.Group.Platform != service.PlatformComposite {
+	if group.Platform != service.PlatformAnthropic && group.Platform != service.PlatformOpenAI && group.Platform != service.PlatformComposite {
 		return "", nil, "", false
 	}
-	effectivePlatform := effectiveAPIKeyPlatform(c, apiKey)
+	effectivePlatform := effectiveAPIKeyPlatformForGroup(c, group)
 	if effectivePlatform != service.PlatformAnthropic && effectivePlatform != service.PlatformOpenAI {
 		return "", nil, "", false
 	}
-	maxEffort, mappings := apiKey.Group.MaxReasoningEffort, apiKey.Group.ReasoningEffortMappings
+	maxEffort, mappings := group.MaxReasoningEffort, group.ReasoningEffortMappings
 	if effectivePlatform == service.PlatformAnthropic {
 		maxEffort, mappings = anthropicCompatibleReasoningEffortPolicy(maxEffort, mappings)
 	}
-	return maxEffort, mappings, apiKey.Group.MaxReasoningEffortOverLimit, true
+	return maxEffort, mappings, group.MaxReasoningEffortOverLimit, true
 }
 
 func anthropicReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey) (string, []service.ReasoningEffortMapping, string, bool) {
-	if apiKey == nil || apiKey.Group == nil {
+	return anthropicReasoningEffortPolicyForRequestForGroup(c, apiKeyGroupForPolicy(apiKey))
+}
+
+func anthropicReasoningEffortPolicyForRequestForGroup(c *gin.Context, group *service.Group) (string, []service.ReasoningEffortMapping, string, bool) {
+	if group == nil {
 		return "", nil, "", false
 	}
-	if apiKey.Group.Platform != service.PlatformAnthropic && apiKey.Group.Platform != service.PlatformComposite {
+	if group.Platform != service.PlatformAnthropic && group.Platform != service.PlatformComposite {
 		return "", nil, "", false
 	}
-	if effectiveAPIKeyPlatform(c, apiKey) != service.PlatformAnthropic {
+	if effectiveAPIKeyPlatformForGroup(c, group) != service.PlatformAnthropic {
 		return "", nil, "", false
 	}
-	maxEffort, mappings := anthropicCompatibleReasoningEffortPolicy(apiKey.Group.MaxReasoningEffort, apiKey.Group.ReasoningEffortMappings)
-	return maxEffort, mappings, apiKey.Group.MaxReasoningEffortOverLimit, true
+	maxEffort, mappings := anthropicCompatibleReasoningEffortPolicy(group.MaxReasoningEffort, group.ReasoningEffortMappings)
+	return maxEffort, mappings, group.MaxReasoningEffortOverLimit, true
 }
 
 func anthropicCompatibleReasoningEffortPolicy(maxEffort string, mappings []service.ReasoningEffortMapping) (string, []service.ReasoningEffortMapping) {
@@ -134,8 +158,12 @@ func stampForwardRequestedReasoningEffort(result *service.ForwardResult, request
 }
 
 func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey, body []byte) ([]byte, bool, error) {
+	return applyOpenAIReasoningEffortPolicyForRequestForGroup(c, apiKeyGroupForPolicy(apiKey), body)
+}
+
+func applyOpenAIReasoningEffortPolicyForRequestForGroup(c *gin.Context, group *service.Group, body []byte) ([]byte, bool, error) {
 	bindRequestedReasoningEffort(c, body, strings.TrimSpace(gjson.GetBytes(body, "model").String()))
-	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)
+	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequestForGroup(c, group)
 	if !ok {
 		return body, false, nil
 	}
@@ -151,7 +179,11 @@ func respondOpenAIReasoningEffortPolicyError(c *gin.Context, err error, write fu
 }
 
 func applyAnthropicReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey, body []byte) ([]byte, bool, error) {
-	maxEffort, mappings, overLimit, ok := anthropicReasoningEffortPolicyForRequest(c, apiKey)
+	return applyAnthropicReasoningEffortPolicyForRequestForGroup(c, apiKeyGroupForPolicy(apiKey), body)
+}
+
+func applyAnthropicReasoningEffortPolicyForRequestForGroup(c *gin.Context, group *service.Group, body []byte) ([]byte, bool, error) {
+	maxEffort, mappings, overLimit, ok := anthropicReasoningEffortPolicyForRequestForGroup(c, group)
 	if !ok {
 		return body, false, nil
 	}
@@ -159,18 +191,22 @@ func applyAnthropicReasoningEffortPolicyForRequest(c *gin.Context, apiKey *servi
 }
 
 func bindOpenAIReasoningEffortPolicyForMessagesRequest(c *gin.Context, apiKey *service.APIKey, body []byte) {
+	bindOpenAIReasoningEffortPolicyForMessagesRequestForGroup(c, apiKeyGroupForPolicy(apiKey), body)
+}
+
+func bindOpenAIReasoningEffortPolicyForMessagesRequestForGroup(c *gin.Context, group *service.Group, body []byte) {
 	if c == nil || c.Request == nil {
 		return
 	}
 	bindRequestedReasoningEffort(c, body, strings.TrimSpace(gjson.GetBytes(body, "model").String()))
-	isCNTarget := service.IsCNProvider(effectiveAPIKeyPlatform(c, apiKey))
+	isCNTarget := service.IsCNProvider(effectiveAPIKeyPlatformForGroup(c, group))
 	if isCNTarget {
 		effort := gjson.GetBytes(body, "output_config.effort")
 		if effort.Type != gjson.String || strings.TrimSpace(effort.String()) == "" {
 			return
 		}
 	}
-	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)
+	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequestForGroup(c, group)
 	if !ok {
 		return
 	}
@@ -179,4 +215,11 @@ func bindOpenAIReasoningEffortPolicyForMessagesRequest(c *gin.Context, apiKey *s
 		return
 	}
 	c.Request = c.Request.WithContext(service.WithOpenAIReasoningEffortPolicyForMessages(c.Request.Context(), body, maxEffort, mappings, overLimit))
+}
+
+func apiKeyGroupForPolicy(key *service.APIKey) *service.Group {
+	if key == nil {
+		return nil
+	}
+	return key.Group
 }

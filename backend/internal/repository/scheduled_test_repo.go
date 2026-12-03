@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -25,14 +26,14 @@ func (r *scheduledTestPlanRepository) Create(ctx context.Context, plan *service.
 	row := r.db.QueryRowContext(ctx, `
 		INSERT INTO scheduled_test_plans (account_id, model_id, cron_expression, enabled, max_results, auto_recover, next_run_at, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
-		RETURNING id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at
+		RETURNING id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at, plan_kind, batch_state
 	`, plan.AccountID, plan.ModelID, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.NextRunAt)
 	return scanPlan(row)
 }
 
 func (r *scheduledTestPlanRepository) GetByID(ctx context.Context, id int64) (*service.ScheduledTestPlan, error) {
 	if principal := adminaccess.StandardAccountPrincipal(ctx); principal != nil {
-		row := r.db.QueryRowContext(ctx, `SELECT p.id,p.account_id,p.model_id,p.cron_expression,p.enabled,p.max_results,p.auto_recover,p.last_run_at,p.next_run_at,p.created_at,p.updated_at,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1`, id)
+		row := r.db.QueryRowContext(ctx, `SELECT p.id,p.account_id,p.model_id,p.cron_expression,p.enabled,p.max_results,p.auto_recover,p.last_run_at,p.next_run_at,p.created_at,p.updated_at,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1 AND p.plan_kind='single'`, id)
 		plan := &service.ScheduledTestPlan{}
 		var resource adminaccess.Account
 		if err := row.Scan(&plan.ID, &plan.AccountID, &plan.ModelID, &plan.CronExpression, &plan.Enabled, &plan.MaxResults, &plan.AutoRecover, &plan.LastRunAt, &plan.NextRunAt, &plan.CreatedAt, &plan.UpdatedAt, &resource.Type, &resource.Platform, pq.Array(&resource.GroupIDs)); err != nil {
@@ -49,18 +50,18 @@ func (r *scheduledTestPlanRepository) GetByID(ctx context.Context, id int64) (*s
 	}
 
 	row := r.db.QueryRowContext(ctx, `
-		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at
-		FROM scheduled_test_plans WHERE id = $1
-	`, id)
+		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at, plan_kind, batch_state
+		FROM scheduled_test_plans WHERE id = $1 AND plan_kind<>'whitelist_manual' AND ($2=false OR plan_kind='single')
+	`, id, service.SingleScheduledPlansOnly(ctx))
 	return scanPlan(row)
 }
 
 func (r *scheduledTestPlanRepository) ListByAccountID(ctx context.Context, accountID int64) ([]*service.ScheduledTestPlan, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at
-		FROM scheduled_test_plans WHERE account_id = $1
+		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at, plan_kind, batch_state
+		FROM scheduled_test_plans WHERE account_id = $1 AND plan_kind <> 'whitelist_manual' AND ($2 = false OR plan_kind='single')
 		ORDER BY created_at DESC
-	`, accountID)
+	`, accountID, service.SingleScheduledPlansOnly(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -70,9 +71,9 @@ func (r *scheduledTestPlanRepository) ListByAccountID(ctx context.Context, accou
 
 func (r *scheduledTestPlanRepository) ListDue(ctx context.Context, now time.Time) ([]*service.ScheduledTestPlan, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at
+		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at, plan_kind, batch_state
 		FROM scheduled_test_plans
-		WHERE enabled = true AND next_run_at <= $1
+		WHERE next_run_at <= $1 AND (enabled = true OR (plan_kind <> 'single' AND batch_state IS NOT NULL AND COALESCE((batch_state->>'cancelled')::boolean,false)))
 		ORDER BY next_run_at ASC
 	`, now)
 	if err != nil {
@@ -86,20 +87,39 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	row := r.db.QueryRowContext(ctx, `
 		UPDATE scheduled_test_plans
 		SET model_id = $2, cron_expression = $3, enabled = $4, max_results = $5, auto_recover = $6, next_run_at = $7, updated_at = NOW()
-		WHERE id = $1
-		RETURNING id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at
+		WHERE id = $1 AND plan_kind='single'
+		RETURNING id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at, plan_kind, batch_state
 	`, plan.ID, plan.ModelID, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.NextRunAt)
 	return scanPlan(row)
 }
 
 func (r *scheduledTestPlanRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM scheduled_test_plans WHERE id = $1`, id)
+	_, err := r.db.ExecContext(ctx, `DELETE FROM scheduled_test_plans WHERE id=$1 AND plan_kind='single'`, id)
 	return err
+}
+
+// DeleteSingleOrFindBatch retains the one-statement single-plan delete while
+// resolving the account that a batch control must lock first. Batch rows are
+// never deleted by this statement; their cancellation belongs to the account
+// transaction. An absent ordinary plan is still an idempotent success.
+func (r *scheduledTestPlanRepository) DeleteSingleOrFindBatch(ctx context.Context, id int64) (*service.ScheduledTestPlan, error) {
+	p := &service.ScheduledTestPlan{ID: id}
+	err := r.db.QueryRowContext(ctx, `WITH removed AS (
+		DELETE FROM scheduled_test_plans WHERE id=$1 AND plan_kind='single' RETURNING id
+	) SELECT account_id,plan_kind FROM scheduled_test_plans
+	WHERE id=$1 AND plan_kind<>'single' AND NOT EXISTS (SELECT 1 FROM removed)`, id).Scan(&p.AccountID, &p.Kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 func (r *scheduledTestPlanRepository) UpdateAfterRun(ctx context.Context, id int64, lastRunAt time.Time, nextRunAt time.Time) error {
 	_, err := r.db.ExecContext(ctx, `
-		UPDATE scheduled_test_plans SET last_run_at = $2, next_run_at = $3, updated_at = NOW() WHERE id = $1
+		UPDATE scheduled_test_plans SET last_run_at = $2, next_run_at = $3, updated_at = NOW() WHERE id = $1 AND plan_kind='single'
 	`, id, lastRunAt, nextRunAt)
 	return err
 }
@@ -133,12 +153,13 @@ func (r *scheduledTestResultRepository) Create(ctx context.Context, result *serv
 
 func (r *scheduledTestResultRepository) ListByPlanID(ctx context.Context, planID int64, limit int) ([]*service.ScheduledTestResult, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, plan_id, status, response_text, error_message, latency_ms, started_at, finished_at, created_at
-		FROM scheduled_test_results
-		WHERE plan_id = $1
-		ORDER BY created_at DESC
-		LIMIT $2
-	`, planID, limit)
+		SELECT id, plan_id, status, response_text, error_message, latency_ms, started_at, finished_at, created_at, batch_details
+		FROM scheduled_test_results r
+		WHERE r.plan_id = $1
+        AND (NOT $3 OR EXISTS (SELECT 1 FROM scheduled_test_plans p WHERE p.id=r.plan_id AND p.plan_kind<>'whitelist_manual' AND (NOT $4 OR p.plan_kind='single')))
+        ORDER BY r.created_at DESC,r.id DESC
+        LIMIT $2
+    `, planID, limit, service.PublicScheduledResultsOnly(ctx), service.SingleScheduledPlansOnly(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -147,11 +168,18 @@ func (r *scheduledTestResultRepository) ListByPlanID(ctx context.Context, planID
 	var results []*service.ScheduledTestResult
 	for rows.Next() {
 		r := &service.ScheduledTestResult{}
+		var details []byte
 		if err := rows.Scan(
 			&r.ID, &r.PlanID, &r.Status, &r.ResponseText, &r.ErrorMessage,
-			&r.LatencyMs, &r.StartedAt, &r.FinishedAt, &r.CreatedAt,
+			&r.LatencyMs, &r.StartedAt, &r.FinishedAt, &r.CreatedAt, &details,
 		); err != nil {
 			return nil, err
+		}
+		if len(details) > 0 {
+			if err := json.Unmarshal(details, &r.BatchDetails); err != nil {
+				return nil, err
+			}
+			r.Batch = r.BatchDetails.View()
 		}
 		results = append(results, r)
 	}
@@ -181,11 +209,18 @@ type scannable interface {
 
 func scanPlan(row scannable) (*service.ScheduledTestPlan, error) {
 	p := &service.ScheduledTestPlan{}
+	var state []byte
 	if err := row.Scan(
 		&p.ID, &p.AccountID, &p.ModelID, &p.CronExpression, &p.Enabled, &p.MaxResults, &p.AutoRecover,
-		&p.LastRunAt, &p.NextRunAt, &p.CreatedAt, &p.UpdatedAt,
+		&p.LastRunAt, &p.NextRunAt, &p.CreatedAt, &p.UpdatedAt, &p.Kind, &state,
 	); err != nil {
 		return nil, err
+	}
+	if len(state) > 0 {
+		if err := json.Unmarshal(state, &p.BatchState); err != nil {
+			return nil, err
+		}
+		p.Batch = p.BatchState.View()
 	}
 	return p, nil
 }
@@ -209,7 +244,7 @@ func (r *scheduledTestPlanRepository) AuthorizeStandardScheduledTarget(ctx conte
 	}
 	query := `SELECT a.id,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM accounts a WHERE a.id=$1 AND a.deleted_at IS NULL`
 	if plan {
-		query = `SELECT a.id,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1`
+		query = `SELECT a.id,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1 AND p.plan_kind='single'`
 	}
 	var resource adminaccess.Account
 	if err := r.db.QueryRowContext(ctx, query, id).Scan(&resource.ID, &resource.Type, &resource.Platform, pq.Array(&resource.GroupIDs)); err != nil {

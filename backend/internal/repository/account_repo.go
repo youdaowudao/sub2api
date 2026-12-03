@@ -146,6 +146,7 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		return service.ErrAccountNilInput
 	}
 
+	account.Extra = stripScheduledWhitelistExtra(account.Extra)
 	if err := service.ReconcileGeminiModelFallbacks(account.Platform, account.Type, nil, account.Credentials, true, true, true); err != nil {
 		return err
 	}
@@ -807,7 +808,13 @@ func lockAndMergeAccountProbeExtra(
             platform = $2 AND type = 'apikey' AND $3 = 'apikey'
                 AND credentials -> 'api_key' IS NOT DISTINCT FROM $4::jsonb -> 'api_key'
                 AND credentials -> 'base_url' IS NOT DISTINCT FROM $4::jsonb -> 'base_url',
-            extra -> 'upstream_newapi_group'`+geminiProjection+`
+            extra -> 'upstream_newapi_group',
+            extra -> 'scheduled_whitelist_test',
+            CASE WHEN extra ? 'scheduled_whitelist_test' THEN credentials END,
+            CASE WHEN extra ? 'scheduled_whitelist_test' THEN platform END,
+            CASE WHEN extra ? 'scheduled_whitelist_test' THEN type END,
+            CASE WHEN extra ? 'scheduled_whitelist_test' THEN proxy_id END,
+            CASE WHEN extra ? 'scheduled_whitelist_test' THEN extra END`+geminiProjection+`
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -843,6 +850,9 @@ func lockAndMergeAccountProbeExtra(
 		currentUpstreamModelMetadata   []byte
 	)
 	var currentGeminiMapping, currentGeminiOrder, currentGeminiFallbacks, currentGeminiLimits []byte
+	var whitelistRaw, whitelistCredentials, whitelistExtra []byte
+	var whitelistPlatform, whitelistType sql.NullString
+	var whitelistProxy sql.NullInt64
 	scanArgs := []any{
 		&identityUnchanged,
 		&ollamaGroupIdentityUnchanged,
@@ -861,6 +871,7 @@ func lockAndMergeAccountProbeExtra(
 		&currentGroupSyncEnabled,
 		&newAPIIdentityUnchanged,
 		&currentNewAPIGroup,
+		&whitelistRaw, &whitelistCredentials, &whitelistPlatform, &whitelistType, &whitelistProxy, &whitelistExtra,
 	}
 	if geminiProjection != "" {
 		scanArgs = append(scanArgs, &currentGeminiMapping, &currentGeminiOrder, &currentGeminiFallbacks, &currentGeminiLimits)
@@ -869,6 +880,9 @@ func lockAndMergeAccountProbeExtra(
 		return nil, err
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
 		return nil, err
 	}
 
@@ -1065,6 +1079,28 @@ func lockAndMergeAccountProbeExtra(
 			extra[key] = value
 		}
 	}
+	delete(extra, service.ScheduledWhitelistExtraKey)
+	if len(whitelistRaw) > 0 && string(whitelistRaw) != "null" {
+		old := &service.Account{ID: account.ID, Platform: whitelistPlatform.String, Type: whitelistType.String}
+		if err := json.Unmarshal(whitelistCredentials, &old.Credentials); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(whitelistExtra, &old.Extra); err != nil {
+			return nil, err
+		}
+		if whitelistProxy.Valid {
+			old.ProxyID = &whitelistProxy.Int64
+		}
+		if settings.WhitelistRunID != "" || settings.WhitelistScopeRevision != "" {
+			if err := validateWhitelistSave(ctx, client, old, account, settings); err != nil {
+				return nil, err
+			}
+		}
+		state := service.ReconcileScheduledWhitelistState(old, account)
+		extra[service.ScheduledWhitelistExtraKey] = state
+	} else if settings.WhitelistRunID != "" || settings.WhitelistScopeRevision != "" {
+		return nil, service.ErrWhitelistTestStale
+	}
 	return extra, nil
 }
 
@@ -1171,7 +1207,8 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 			END) || CASE WHEN type = 'apikey' AND credentials IS DISTINCT FROM $1::jsonb AND `+billingProbeEnabledSQL+`
             THEN `+pendingBillingProbeSQL+` ELSE '{}'::jsonb END)
             - CASE WHEN type = 'apikey' AND (credentials -> 'api_key' IS DISTINCT FROM $1::jsonb -> 'api_key' OR credentials -> 'base_url' IS DISTINCT FROM $1::jsonb -> 'base_url')
-            THEN ARRAY['upstream_newapi_group']::text[] ELSE ARRAY[]::text[] END,
+            THEN ARRAY['upstream_newapi_group']::text[] ELSE ARRAY[]::text[] END
+            || `+scheduledWhitelistPatchSQL("$1::jsonb", "FALSE", true)+`,
             updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 	`, string(payload), id)
@@ -1222,6 +1259,10 @@ func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 		txClient = r.client
 	}
 
+	// Match the account -> plan lock order used by whitelist batches.
+	if _, err := txClient.ExecContext(ctx, "SELECT id FROM accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", id); err != nil {
+		return err
+	}
 	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(id)).Exec(ctx); err != nil {
 		return err
 	}
@@ -1924,6 +1965,7 @@ func (r *accountRepository) updateOAuthCredentialsIfUnchanged(
 		WITH updated AS (
 		UPDATE accounts AS a
 		SET credentials = $1::jsonb,
+            extra = COALESCE(extra, '{}'::jsonb) || `+scheduledWhitelistPatchSQL("$1::jsonb", "FALSE", true)+`,
 			updated_at = NOW()
 		WHERE a.id = $2
 			AND a.deleted_at IS NULL
@@ -2089,6 +2131,10 @@ func (r *accountRepository) SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnc
 // when account status changes. Called when account is set to error, disabled,
 // unschedulable, or temporarily unschedulable, ensuring scheduler and sticky session
 // logic can promptly detect the latest account state and avoid using unavailable accounts.
+func (r *accountRepository) SyncScheduledWhitelistSnapshot(ctx context.Context, accountID int64) {
+	r.syncSchedulerAccountSnapshotDetached(ctx, accountID)
+}
+
 func (r *accountRepository) syncSchedulerAccountSnapshot(ctx context.Context, accountID int64) {
 	if r == nil || r.schedulerCache == nil || accountID <= 0 {
 		return
@@ -3226,7 +3272,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.UpdateExtra(ctx, id, updates)
 	}
-	updates = stripCodexFingerprintSeedFromExtraUpdate(updates)
+	updates = stripScheduledWhitelistExtra(stripCodexFingerprintSeedFromExtraUpdate(updates))
 	if len(updates) == 0 {
 		return nil
 	}
@@ -3259,6 +3305,9 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	extraExpression = applyBillingProbeEligibilitySQL(extraExpression, updates)
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
+	}
+	if changes := scheduledWhitelistExtraIdentityChanges(updates, "$1"); len(changes) > 0 {
+		extraExpression = "(" + extraExpression + ") || " + scheduledWhitelistPatchSQL("credentials", "("+strings.Join(changes, " OR ")+")", false)
 	}
 	result, err := client.ExecContext(
 		ctx,
@@ -3536,7 +3585,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	updates.Extra = stripCodexFingerprintSeedFromExtraUpdate(updates.Extra)
+	updates.Extra = stripScheduledWhitelistExtra(stripCodexFingerprintSeedFromExtraUpdate(updates.Extra))
 
 	setClauses := make([]string, 0, 8)
 	args := make([]any, 0, 8)
@@ -3680,14 +3729,16 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				" AND COALESCE(btrim("+credentialPlaceholder+"::jsonb ->> 'account_mode') <> 'zen', true) IS NOT TRUE")
 	}
 
-	if len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
+	if credentialPlaceholder != "" || capabilityUpdateSource != "" || len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
+		whitelistExtraChanges := []string{}
 		if len(updates.Extra) > 0 {
 			payload, err := json.Marshal(updates.Extra)
 			if err != nil {
 				return 0, err
 			}
 			extraExpression += " || $" + itoa(idx) + "::jsonb"
+			whitelistExtraChanges = scheduledWhitelistExtraIdentityChanges(updates.Extra, "$"+itoa(idx))
 			args = append(args, payload)
 			idx++
 			extraExpression = applyBillingProbeEligibilitySQL(extraExpression, updates.Extra)
@@ -3781,6 +3832,20 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		if _, provided := updates.Extra["model_rate_limits"]; provided {
 			extraExpression = "CASE WHEN platform = 'gemini' AND type = 'apikey' AND COALESCE(credentials -> 'gemini_model_fallbacks', '{}'::jsonb) <> '{}'::jsonb THEN ((" + extraExpression + ") - 'model_rate_limits') || CASE WHEN extra ? 'model_rate_limits' THEN jsonb_build_object('model_rate_limits', extra -> 'model_rate_limits') ELSE '{}'::jsonb END ELSE " + extraExpression + " END"
 		}
+		newCredentials := "credentials"
+		if credentialPlaceholder != "" {
+			newCredentials = "(COALESCE(credentials, '{}'::jsonb) || " + credentialPlaceholder + "::jsonb)"
+		} else if capabilityUpdateSource != "" && !overwriteCapabilities {
+			newCredentials = "jsonb_set(COALESCE(credentials, '{}'::jsonb), '{openai_capabilities}', cap_update.entry -> 'Next')"
+		}
+		proxyChanged := ollamaProxyIdentityChanged
+		if proxyChanged == "" {
+			proxyChanged = "FALSE"
+		}
+		if len(whitelistExtraChanges) > 0 {
+			proxyChanged = "(" + proxyChanged + " OR " + strings.Join(whitelistExtraChanges, " OR ") + ")"
+		}
+		extraExpression = "(" + extraExpression + ") || " + scheduledWhitelistPatchSQL(newCredentials, proxyChanged, false)
 		setClauses = append(setClauses, "extra = "+extraExpression)
 	}
 

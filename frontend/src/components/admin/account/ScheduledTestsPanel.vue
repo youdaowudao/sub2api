@@ -11,6 +11,7 @@
         <p class="text-sm text-gray-500 dark:text-gray-400">
           {{ t('admin.scheduledTests.title') }}
         </p>
+        <button v-if="plans.length || !loading" type="button" class="btn btn-secondary btn-sm ml-auto mr-2" :disabled="loading" @click="refreshPlans">{{ t('admin.accounts.batchTest.refreshResults') }}</button>
         <button
           @click="showAddForm = !showAddForm"
           class="btn btn-primary flex items-center gap-1.5 text-sm"
@@ -29,7 +30,17 @@
           {{ t('admin.scheduledTests.addPlan') }}
         </div>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
+          <div v-if="whitelistCount !== undefined" class="sm:col-span-2">
+            <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t('admin.scheduledTests.range') }}</label>
+            <Select v-model="newPlan.plan_kind" :options="scopeOptions" data-testid="scheduled-plan-scope" />
+            <p v-if="newPlan.plan_kind === 'whitelist_periodic'" class="mt-2 text-xs text-gray-600 dark:text-gray-400">
+              {{ t('admin.scheduledTests.whitelistDescription', { count: whitelistCount }) }}
+              <span class="block">{{ t('admin.scheduledTests.whitelistRecovery') }}</span>
+              <span class="block">{{ t('admin.accounts.quickTest.costHint') }}</span>
+              <span class="block">{{ t('admin.scheduledTests.singleConcurrentHint') }}</span>
+            </p>
+          </div>
+          <div v-if="newPlan.plan_kind === 'single'">
             <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
               {{ t('admin.scheduledTests.model') }}
             </label>
@@ -42,31 +53,16 @@
           </div>
           <div>
             <label class="mb-1 flex items-center gap-1 text-xs font-medium text-gray-600 dark:text-gray-400">
-              {{ t('admin.scheduledTests.cronExpression') }}
-              <HelpTooltip>
-                <template #trigger>
-                  <span class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-gray-400/70 text-[10px] font-semibold text-gray-400 transition-colors hover:border-primary-500 hover:text-primary-600 dark:border-gray-500 dark:text-gray-500 dark:hover:border-primary-400 dark:hover:text-primary-400">
-                    ?
-                  </span>
-                </template>
-                <div class="space-y-1.5">
-                  <p class="font-medium">{{ t('admin.scheduledTests.cronTooltipTitle') }}</p>
-                  <p>{{ t('admin.scheduledTests.cronTooltipMeaning') }}</p>
-                  <p>{{ t('admin.scheduledTests.cronTooltipExampleEvery30Min') }}</p>
-                  <p>{{ t('admin.scheduledTests.cronTooltipExampleHourly') }}</p>
-                  <p>{{ t('admin.scheduledTests.cronTooltipExampleDaily') }}</p>
-                  <p>{{ t('admin.scheduledTests.cronTooltipExampleWeekly') }}</p>
-                  <p>{{ t('admin.scheduledTests.cronTooltipRange') }}</p>
-                </div>
-              </HelpTooltip>
+              {{ t('admin.scheduledTests.period') }}
             </label>
-            <Input
-              v-model="newPlan.cron_expression"
-              :placeholder="'*/30 * * * *'"
-              :hint="t('admin.scheduledTests.cronHelp')"
+            <Select
+              data-testid="scheduled-plan-period"
+              :model-value="periodValue(newPlan.cron_expression)"
+              :options="periodOptions(newPlan.cron_expression)"
+              @update:model-value="value => updatePeriod(newPlan, value)"
             />
           </div>
-          <div>
+          <div v-if="newPlan.plan_kind === 'single'">
             <label class="mb-1 flex items-center gap-1 text-xs font-medium text-gray-600 dark:text-gray-400">
               {{ t('admin.scheduledTests.maxResults') }}
               <HelpTooltip>
@@ -96,7 +92,7 @@
               {{ t('admin.scheduledTests.enabled') }}
             </label>
           </div>
-          <div class="flex items-end">
+          <div v-if="newPlan.plan_kind === 'single'" class="flex items-end">
             <div>
               <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
                 <Toggle v-model="newPlan.auto_recover" />
@@ -116,8 +112,9 @@
             {{ t('common.cancel') }}
           </button>
           <button
+            data-testid="scheduled-plan-create"
             @click="handleCreate"
-            :disabled="!newPlan.model_id || !newPlan.cron_expression || creating"
+            :disabled="!canCreate || creating"
             class="flex items-center gap-1.5 rounded-lg bg-primary-500 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-primary-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Icon v-if="creating" name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
@@ -152,17 +149,19 @@
         >
           <!-- Plan Header -->
           <div
-            class="flex cursor-pointer items-center justify-between px-4 py-3"
+            class="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3"
             @click="toggleExpand(plan.id)"
           >
-            <div class="flex flex-1 items-center gap-4">
+            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
               <!-- Model -->
               <div class="min-w-0">
-                <div class="text-sm font-medium text-gray-900 dark:text-gray-100">
-                  {{ plan.model_id }}
+                <div class="break-all text-sm font-medium text-gray-900 dark:text-gray-100">
+                  {{ isWhitelist(plan) ? t('admin.scheduledTests.whitelist') : plan.model_id }}
                 </div>
                 <div class="mt-0.5 font-mono text-xs text-gray-500 dark:text-gray-400">
-                  {{ plan.cron_expression }}
+                  {{ periodLabel(plan.cron_expression) }}
+                  <p v-if="isWhitelist(plan) && plan.enabled && !whitelistCount" class="text-amber-600">{{ t('admin.scheduledTests.waitingConfiguration') }}</p>
+                  <p v-else-if="plan.batch" class="text-primary-600">{{ plan.batch.cancelled ? t('admin.accounts.batchTest.stopping') : t('admin.accounts.batchTest.backgroundActive') }}</p>
                 </div>
               </div>
 
@@ -170,6 +169,7 @@
               <div class="flex items-center gap-1.5" @click.stop>
                 <Toggle
                   :model-value="plan.enabled"
+                  :disabled="!!plan.batch?.cancelled"
                   @update:model-value="(val: boolean) => handleToggleEnabled(plan, val)"
                 />
                 <span class="text-xs text-gray-500 dark:text-gray-400">
@@ -179,7 +179,7 @@
 
               <!-- Auto Recover Badge -->
               <span
-                v-if="plan.auto_recover"
+                v-if="plan.auto_recover && !isWhitelist(plan)"
                 class="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400"
               >
                 {{ t('admin.scheduledTests.autoRecover') }}
@@ -195,14 +195,16 @@
 
               <!-- Next Run -->
               <div v-if="plan.next_run_at" class="hidden text-right text-xs text-gray-500 dark:text-gray-400 sm:block">
-                <div>{{ t('admin.scheduledTests.nextRun') }}</div>
+                <div>{{ plan.batch ? t('admin.scheduledTests.nextStep') : t('admin.scheduledTests.nextRun') }}</div>
                 <div>{{ formatDateTime(plan.next_run_at) }}</div>
               </div>
 
               <!-- Actions -->
               <div class="flex items-center gap-1" @click.stop>
                 <button
+                  data-testid="scheduled-plan-edit"
                   @click="startEdit(plan)"
+                  :disabled="!!plan.batch?.cancelled"
                   class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-blue-50 hover:text-blue-500 dark:hover:bg-blue-900/20"
                   :title="t('admin.scheduledTests.editPlan')"
                 >
@@ -210,6 +212,7 @@
                 </button>
                 <button
                   @click="confirmDeletePlan(plan)"
+                  :disabled="!!plan.batch?.cancelled"
                   class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20"
                   :title="t('admin.scheduledTests.deletePlan')"
                 >
@@ -229,6 +232,8 @@
             </div>
           </div>
 
+          <WhitelistTestBatchDetails v-if="plan.batch" :batch="plan.batch" class="border-t border-gray-100 px-4 py-3 dark:border-dark-700" />
+
           <!-- Edit Form -->
           <div
             v-if="editingPlanId === plan.id"
@@ -239,7 +244,7 @@
               {{ t('admin.scheduledTests.editPlan') }}
             </div>
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
+              <div v-if="!isWhitelist(plan)">
                 <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
                   {{ t('admin.scheduledTests.model') }}
                 </label>
@@ -252,31 +257,16 @@
               </div>
               <div>
                 <label class="mb-1 flex items-center gap-1 text-xs font-medium text-gray-600 dark:text-gray-400">
-                  {{ t('admin.scheduledTests.cronExpression') }}
-                  <HelpTooltip>
-                    <template #trigger>
-                      <span class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-gray-400/70 text-[10px] font-semibold text-gray-400 transition-colors hover:border-primary-500 hover:text-primary-600 dark:border-gray-500 dark:text-gray-500 dark:hover:border-primary-400 dark:hover:text-primary-400">
-                        ?
-                      </span>
-                    </template>
-                    <div class="space-y-1.5">
-                      <p class="font-medium">{{ t('admin.scheduledTests.cronTooltipTitle') }}</p>
-                      <p>{{ t('admin.scheduledTests.cronTooltipMeaning') }}</p>
-                      <p>{{ t('admin.scheduledTests.cronTooltipExampleEvery30Min') }}</p>
-                      <p>{{ t('admin.scheduledTests.cronTooltipExampleHourly') }}</p>
-                      <p>{{ t('admin.scheduledTests.cronTooltipExampleDaily') }}</p>
-                      <p>{{ t('admin.scheduledTests.cronTooltipExampleWeekly') }}</p>
-                      <p>{{ t('admin.scheduledTests.cronTooltipRange') }}</p>
-                    </div>
-                  </HelpTooltip>
+                  {{ t('admin.scheduledTests.period') }}
                 </label>
-                <Input
-                  v-model="editForm.cron_expression"
-                  :placeholder="'*/30 * * * *'"
-                  :hint="t('admin.scheduledTests.cronHelp')"
-                />
+                <Select
+              data-testid="scheduled-plan-edit-period"
+                  :model-value="periodValue(editForm.cron_expression)"
+              :options="periodOptions(editForm.cron_expression)"
+              @update:model-value="value => updatePeriod(editForm, value)"
+            />
               </div>
-              <div>
+              <div v-if="!isWhitelist(plan)">
                 <label class="mb-1 flex items-center gap-1 text-xs font-medium text-gray-600 dark:text-gray-400">
                   {{ t('admin.scheduledTests.maxResults') }}
                   <HelpTooltip>
@@ -306,7 +296,7 @@
                   {{ t('admin.scheduledTests.enabled') }}
                 </label>
               </div>
-              <div class="flex items-end">
+              <div v-if="!isWhitelist(plan)" class="flex items-end">
                 <div>
                   <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
                     <Toggle v-model="editForm.auto_recover" />
@@ -326,8 +316,9 @@
                 {{ t('common.cancel') }}
               </button>
               <button
-                @click="handleEdit"
-                :disabled="!editForm.model_id || !editForm.cron_expression || updating"
+                data-testid="scheduled-plan-save"
+                @click="handleEdit()"
+                :disabled="(!isWhitelist(plan) && !editForm.model_id) || !editForm.cron_expression || updating || (isWhitelist(plan) && editForm.enabled && !plan.enabled && !whitelistCount)"
                 class="flex items-center gap-1.5 rounded-lg bg-primary-500 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-primary-600 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Icon v-if="updating" name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
@@ -372,7 +363,7 @@
                     <span
                       :class="[
                         'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium',
-                        result.status === 'success'
+                        result.status === 'success' && !allSkipped(result)
                           ? 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400'
                           : result.status === 'running'
                             ? 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-400'
@@ -380,11 +371,11 @@
                       ]"
                     >
                       {{
-                        result.status === 'success'
+                        allSkipped(result) ? t('admin.scheduledTests.waitingConfiguration') : result.status === 'success'
                           ? t('admin.scheduledTests.success')
                           : result.status === 'running'
                             ? t('admin.scheduledTests.running')
-                            : t('admin.scheduledTests.failed')
+                            : result.status === 'unknown' ? t('admin.accounts.batchTest.unknown') : t('admin.scheduledTests.failed')
                       }}
                     </span>
 
@@ -400,8 +391,9 @@
                   </span>
                 </div>
 
+                <WhitelistTestBatchDetails v-if="result.batch" :batch="result.batch" class="mt-2" />
                 <!-- Response / Error (collapsible) -->
-                <div v-if="result.error_message" class="mt-2">
+                <div v-else-if="result.error_message" class="mt-2">
                   <div
                     class="cursor-pointer text-xs font-medium text-red-600 dark:text-red-400"
                     @click="toggleResultDetail(result.id)"
@@ -448,11 +440,21 @@
       </div>
     </div>
 
+    <ConfirmDialog
+      :show="!!disablingPlan"
+      :title="t('admin.scheduledTests.disableWhitelist')"
+      :message="t('admin.scheduledTests.confirmCloseWhitelist')"
+      :confirm-text="t('common.confirm')"
+      :cancel-text="t('common.cancel')"
+      @confirm="confirmDisable"
+      @cancel="disablingPlan = null"
+    />
+
     <!-- Delete Confirmation -->
     <ConfirmDialog
       :show="showDeleteConfirm"
       :title="t('admin.scheduledTests.deletePlan')"
-      :message="t('admin.scheduledTests.confirmDelete')"
+      :message="deletingPlan && isWhitelist(deletingPlan) ? t('admin.scheduledTests.confirmCloseWhitelist') : t('admin.scheduledTests.confirmDelete')"
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
       :danger="true"
@@ -463,7 +465,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch, onBeforeUnmount } from 'vue'
+import { ref, reactive, watch, onBeforeUnmount, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -476,21 +478,47 @@ import { adminAPI } from '@/api/admin'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime } from '@/utils/format'
 import type { ScheduledTestPlan, ScheduledTestResult } from '@/types'
+import WhitelistTestBatchDetails from './WhitelistTestBatchDetails.vue'
 
 const { t } = useI18n()
+const presetPeriods = [
+  { value: '*/15 * * * *', key: 'period15' },
+  { value: '*/30 * * * *', key: 'period30' },
+  { value: '0 * * * *', key: 'periodHour' },
+  { value: '0 */6 * * *', key: 'period6Hours' },
+  { value: '0 0 * * *', key: 'periodDay' }
+]
+function periodLabel(value: string) {
+  const preset = presetPeriods.find(p => p.value === value)
+  return t('admin.scheduledTests.' + (preset?.key || 'periodCustom'))
+}
+function periodValue(value: string) { return presetPeriods.some(p => p.value === value) ? value : 'custom' }
+function periodOptions(value: string) {
+  const options = presetPeriods.map(p => ({ value: p.value, label: t('admin.scheduledTests.' + p.key) }))
+  if (value && periodValue(value) === 'custom') options.unshift({ value: 'custom', label: t('admin.scheduledTests.periodCustom') })
+  return options
+}
+function updatePeriod(form: { cron_expression: string }, value: string | number | boolean | null) {
+  if (typeof value === 'string' && presetPeriods.some(p => p.value === value)) form.cron_expression = value
+}
+
 const appStore = useAppStore()
 
 const props = defineProps<{
   show: boolean
   accountId: number | null
   modelOptions: SelectOption[]
+  whitelistCount?: number
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'schedule-changed', accountId: number, enabled: boolean): void
 }>()
 
 // State
+function isWhitelist(plan: ScheduledTestPlan) { return plan.plan_kind === 'whitelist_periodic' }
+function allSkipped(result: ScheduledTestResult) { return !!result.batch && !(result.batch.models || []).some(row => row.status !== 'skipped') }
 const loading = ref(false)
 const creating = ref(false)
 const loadingResults = ref(false)
@@ -503,83 +531,89 @@ watch(expandedPlanId, () => {
   results.value = []
   loadingResults.value = false
 }, { flush: 'sync' })
-onBeforeUnmount(() => { resultsRequestId++ })
+onBeforeUnmount(() => { resultsRequestId++; planRequestId++ })
 const expandedResultIds = reactive(new Set<number>())
 const showAddForm = ref(false)
 const showDeleteConfirm = ref(false)
 const deletingPlan = ref<ScheduledTestPlan | null>(null)
+const disablingPlan = ref<{ plan: ScheduledTestPlan; edit: boolean } | null>(null)
 const editingPlanId = ref<number | null>(null)
 const updating = ref(false)
 const editForm = reactive({
   model_id: '' as string,
-  cron_expression: '' as string,
+  cron_expression: '*/30 * * * *' as string,
   max_results: '100' as string,
   enabled: true,
   auto_recover: false
 })
 
 const newPlan = reactive({
+  plan_kind: 'single' as 'single' | 'whitelist_periodic',
   model_id: '' as string,
-  cron_expression: '' as string,
+  cron_expression: '*/30 * * * *' as string,
   max_results: '100' as string,
   enabled: true,
   auto_recover: false
 })
 
+const scopeOptions = computed<SelectOption[]>(() => [
+  { value: 'single', label: t('admin.scheduledTests.single') },
+  { value: 'whitelist_periodic', label: t('admin.scheduledTests.whitelist'), disabled: plans.value.some(isWhitelist) }
+])
+const canCreate = computed(() => !!newPlan.cron_expression && (newPlan.plan_kind === 'single'
+  ? !!newPlan.model_id
+  : !!props.whitelistCount && !plans.value.some(isWhitelist)))
+function notifyChanged() {
+  if (props.accountId != null) emit('schedule-changed', props.accountId, plans.value.some(plan => plan.enabled && plan.plan_kind !== 'whitelist_manual'))
+}
+
 const resetNewPlan = () => {
+  newPlan.plan_kind = 'single'
   newPlan.model_id = ''
-  newPlan.cron_expression = ''
+  newPlan.cron_expression = '*/30 * * * *'
   newPlan.max_results = '100'
   newPlan.enabled = true
   newPlan.auto_recover = false
 }
 
-// Load plans when dialog opens
-watch(
-  () => props.show,
-  async (visible) => {
-    if (visible && props.accountId) {
-      await loadPlans()
-    } else {
-      plans.value = []
-      results.value = []
-      expandedPlanId.value = null
-      expandedResultIds.clear()
-      showAddForm.value = false
-      showDeleteConfirm.value = false
-    }
-  }
-)
-
+let planRequestId = 0
 const loadPlans = async () => {
   if (!props.accountId) return
+  const accountId = props.accountId
+  const requestId = ++planRequestId
+  const stale = () => requestId !== planRequestId || props.accountId !== accountId || !props.show
   loading.value = true
   try {
-    plans.value = await adminAPI.scheduledTests.listByAccount(props.accountId)
+    const data = await adminAPI.scheduledTests.listByAccount(accountId)
+    if (!stale()) { plans.value = data; notifyChanged() }
   } catch (error: any) {
-    appStore.showError(error?.message || 'Failed to load plans')
+    if (!stale()) appStore.showError(error?.message || 'Failed to load plans')
   } finally {
-    loading.value = false
+    if (!stale()) loading.value = false
   }
 }
 
 const handleCreate = async () => {
-  if (!props.accountId || !newPlan.model_id || !newPlan.cron_expression) return
+  if (!props.accountId || !canCreate.value) return
+  const accountId = props.accountId
   creating.value = true
   try {
     const maxResults = Number(newPlan.max_results) || 100
-    await adminAPI.scheduledTests.create({
-      account_id: props.accountId,
-      model_id: newPlan.model_id,
+    const created = await adminAPI.scheduledTests.create({
+      account_id: accountId,
+      model_id: newPlan.plan_kind === 'single' ? newPlan.model_id : '',
+      plan_kind: newPlan.plan_kind,
       cron_expression: newPlan.cron_expression,
       enabled: newPlan.enabled,
       max_results: maxResults,
-      auto_recover: newPlan.auto_recover
+      auto_recover: newPlan.plan_kind === 'single' ? newPlan.auto_recover : false
     })
+    if (!props.show || props.accountId !== accountId) return
     appStore.showSuccess(t('admin.scheduledTests.createSuccess'))
     showAddForm.value = false
     resetNewPlan()
-    await loadPlans()
+    plans.value = [...plans.value.filter(plan => plan.id !== created.id), created]
+    notifyChanged()
   } catch (error: any) {
     appStore.showError(error?.message || 'Failed to create plan')
   } finally {
@@ -587,13 +621,24 @@ const handleCreate = async () => {
   }
 }
 
-const handleToggleEnabled = async (plan: ScheduledTestPlan, enabled: boolean) => {
+const handleToggleEnabled = async (plan: ScheduledTestPlan, enabled: boolean, confirmed = false) => {
+  if (isWhitelist(plan) && enabled && !props.whitelistCount) {
+    appStore.showError(t('admin.scheduledTests.waitingConfiguration'))
+    return
+  }
+  if (isWhitelist(plan) && !enabled && !confirmed) {
+    disablingPlan.value = { plan, edit: false }
+    return
+  }
+  const accountId = props.accountId
   try {
     const updated = await adminAPI.scheduledTests.update(plan.id, { enabled })
+    if (!props.show || props.accountId !== accountId) return
     const index = plans.value.findIndex((p) => p.id === plan.id)
     if (index !== -1) {
       plans.value[index] = updated
     }
+    notifyChanged()
     appStore.showSuccess(t('admin.scheduledTests.updateSuccess'))
   } catch (error: any) {
     appStore.showError(error?.message || 'Failed to update plan')
@@ -613,21 +658,28 @@ const cancelEdit = () => {
   editingPlanId.value = null
 }
 
-const handleEdit = async () => {
-  if (!editingPlanId.value || !editForm.model_id || !editForm.cron_expression) return
+const handleEdit = async (confirmed = false) => {
+  const plan = plans.value.find(row => row.id === editingPlanId.value)
+  if (!plan || (!isWhitelist(plan) && !editForm.model_id) || !editForm.cron_expression) return
+  if (isWhitelist(plan) && editForm.enabled && !plan.enabled && !props.whitelistCount) return
+  if (isWhitelist(plan) && plan.enabled && !editForm.enabled && !confirmed) {
+    disablingPlan.value = { plan, edit: true }
+    return
+  }
+  const accountId = props.accountId
   updating.value = true
   try {
-    const updated = await adminAPI.scheduledTests.update(editingPlanId.value, {
-      model_id: editForm.model_id,
+    const updated = await adminAPI.scheduledTests.update(plan.id, {
+      ...(isWhitelist(plan) ? {} : { model_id: editForm.model_id, max_results: Number(editForm.max_results) || 100, auto_recover: editForm.auto_recover }),
       cron_expression: editForm.cron_expression,
-      max_results: Number(editForm.max_results) || 100,
-      enabled: editForm.enabled,
-      auto_recover: editForm.auto_recover
+      enabled: editForm.enabled
     })
-    const index = plans.value.findIndex((p) => p.id === editingPlanId.value)
+    if (!props.show || props.accountId !== accountId) return
+    const index = plans.value.findIndex((p) => p.id === plan.id)
     if (index !== -1) {
       plans.value[index] = updated
     }
+    notifyChanged()
     appStore.showSuccess(t('admin.scheduledTests.updateSuccess'))
     editingPlanId.value = null
   } catch (error: any) {
@@ -637,18 +689,36 @@ const handleEdit = async () => {
   }
 }
 
+function confirmDisable() {
+  const pending = disablingPlan.value
+  disablingPlan.value = null
+  if (!pending) return
+  if (pending.edit) void handleEdit(true)
+  else void handleToggleEnabled(pending.plan, false, true)
+}
 const confirmDeletePlan = (plan: ScheduledTestPlan) => {
   deletingPlan.value = plan
   showDeleteConfirm.value = true
 }
 
 const handleDelete = async () => {
-  if (!deletingPlan.value) return
+  const plan = deletingPlan.value
+  if (!plan) return
+  const accountId = props.accountId
   try {
-    await adminAPI.scheduledTests.delete(deletingPlan.value.id)
-    appStore.showSuccess(t('admin.scheduledTests.deleteSuccess'))
-    plans.value = plans.value.filter((p) => p.id !== deletingPlan.value!.id)
-    if (expandedPlanId.value === deletingPlan.value.id) {
+    await adminAPI.scheduledTests.delete(plan.id)
+    if (!props.show || props.accountId !== accountId) return
+    // An active periodic run may have an in-flight lease. Keep a disabled
+    // stopping snapshot until an explicit refresh, with no extra delete-time read.
+    if (isWhitelist(plan) && plan.batch) {
+      plans.value = plans.value.map(p => p.id === plan.id ? { ...p, enabled: false, batch: { ...plan.batch!, cancelled: true } } : p)
+      appStore.showSuccess(t('admin.accounts.batchTest.stopping'))
+    } else {
+      plans.value = plans.value.filter(p => p.id !== plan.id)
+      appStore.showSuccess(t('admin.scheduledTests.deleteSuccess'))
+    }
+    notifyChanged()
+    if (expandedPlanId.value === plan.id) {
       expandedPlanId.value = null
       results.value = []
     }
@@ -684,6 +754,37 @@ const toggleExpand = async (planId: number) => {
     if (requestId === resultsRequestId) loadingResults.value = false
   }
 }
+
+async function refreshPlans() {
+  await loadPlans()
+  if (expandedPlanId.value != null) {
+    const id = expandedPlanId.value
+    expandedPlanId.value = null
+    if (plans.value.some(plan => plan.id === id)) void toggleExpand(id)
+  }
+}
+
+// Load plans when dialog opens
+watch(
+  () => [props.show, props.accountId] as const,
+  async ([visible]) => {
+    if (visible && props.accountId) {
+      await loadPlans()
+    } else {
+      planRequestId++
+      loading.value = false
+      plans.value = []
+      results.value = []
+      expandedPlanId.value = null
+      expandedResultIds.clear()
+      showAddForm.value = false
+      showDeleteConfirm.value = false
+      disablingPlan.value = null
+      editingPlanId.value = null
+      resetNewPlan()
+    }
+  }, { immediate: true }
+)
 
 const toggleResultDetail = (resultId: number) => {
   if (expandedResultIds.has(resultId)) {

@@ -32,7 +32,7 @@ export function detailedAccountTestMode(platform: string | undefined, model: str
   if (platform === 'grok') {
     if (target.includes('video')) return 'video'
     if (target.includes('image') || target === 'grok-imagine' || target === 'grok-imagine-edit') return 'image'
-    if (target.includes('realtime')) return 'realtime'
+    if (target.includes('realtime') || target === 'grok-voice-latest') return 'realtime'
     if (target.includes('tts')) return 'tts'
     if (target.includes('stt') || target.includes('transcrib')) return 'stt'
   }
@@ -41,4 +41,38 @@ export function detailedAccountTestMode(platform: string | undefined, model: str
   if (target.includes('image') || target.includes('nano-banana') || target.includes('imagen')) return 'image'
   if (target.includes('video') || target.includes('veo-')) return 'video'
   return 'text'
+}
+
+export function quickTestUnavailable(account: Account | null, key: string, target: string, connectionDirty = false): 'unsupported' | 'saveFirst' | '' {
+  const mode = detailedAccountTestMode(account?.platform, target)
+  if (account?.platform === 'typesafe' || (account?.platform === 'grok' && target.toLowerCase() === 'grok-web-search') ||
+      (mode === 'video' && account?.platform !== 'grok') || mode === 'tts' || mode === 'realtime') return 'unsupported'
+  if (connectionDirty || !account || !isSavedTestTarget(account, key, target)) return 'saveFirst'
+  return ''
+}
+
+export function isSavedPrimaryWhitelistModel(account: Account | null, model: string): boolean {
+  const mappings = account?.credentials?.model_mapping as Record<string, unknown> | undefined
+  return !!model && model === model.trim() && !model.includes('*') && !model.includes('://') && mappings?.[model] === model
+}
+
+export function isTextTestModel(account: Account | null, model: string): boolean {
+  const mappings = account?.credentials?.model_mapping as Record<string, string> | undefined
+  const lookup = (name: string) => {
+    if (!mappings) return undefined
+    if (typeof mappings[name] === 'string') return mappings[name]
+    return Object.entries(mappings)
+      .filter(([key, target]) => typeof target === 'string' && key.endsWith('*') && name.startsWith(key.slice(0, -1)))
+      .sort(([a], [b]) => b.length - a.length)[0]?.[1]
+  }
+  // The account test applies exact mappings or the most specific wildcard.
+  // A model returned by the live catalog can still resolve to paid media.
+  const normalized = (account?.platform === 'gemini' || account?.platform === 'antigravity') && model === 'gemini-3.1-pro-preview-customtools'
+    ? 'gemini-3.1-pro-preview' : model
+  const mapped = lookup(model) ?? lookup(normalized) ?? model
+  const textModel = (name: string) => !!name && name === name.trim() && !name.includes('*') && !name.includes('://') &&
+    !/(?:^|[-_.:/])(?:audio|tts|stt|realtime|whisper|transcrib(?:e|tion)?|embedding|embeddings)(?:$|[-_.:/])/i.test(name) &&
+    !(account?.platform === 'grok' && name.toLowerCase() === 'grok-web-search') &&
+    detailedAccountTestMode(account?.platform, name) === 'text'
+  return !!account && account.platform !== 'typesafe' && textModel(model) && textModel(mapped)
 }

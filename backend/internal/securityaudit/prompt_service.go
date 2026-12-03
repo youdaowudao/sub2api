@@ -492,3 +492,18 @@ func parseTimeQuery(value string) *time.Time {
 	parsed = parsed.UTC()
 	return &parsed
 }
+
+// GroupProbeAuditNotApplicable determines applicability from the same active
+// prompt configuration used by Enqueue/Evaluate. A degraded configuration
+// cannot establish that a management probe has no customer audit obligation.
+func (s *PromptService) GroupProbeAuditNotApplicable(groupID *int64) bool {
+	if s == nil || s.config == nil || s.config.BlockingActivationDegraded() {
+		return false
+	}
+	trust, ok := s.config.(interface{ GroupProbeTrustedActive() (ActiveConfig, bool) })
+	if !ok {
+		return false
+	}
+	cfg, ok := trust.GroupProbeTrustedActive()
+	return ok && (cfg.EffectiveMode() == ModeOff || !cfg.IncludesGroup(groupID))
+}

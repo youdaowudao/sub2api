@@ -43,6 +43,7 @@ type AdminService interface {
 	// ordered by sort_order then id. Used by the API Key group filter dropdown.
 	GetAllGroupsIncludingInactive(ctx context.Context) ([]Group, error)
 	GetGroup(ctx context.Context, id int64) (*Group, error)
+	GetGroupForTest(ctx context.Context, id int64) (*Group, error)
 	GetGroupModelsListCandidates(ctx context.Context, id int64, platform string) ([]string, error)
 	CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error)
 	// DuplicateGroup creates an inactive independent copy of a group's configuration
@@ -451,12 +452,13 @@ type ShadowOptions struct {
 }
 
 type UpdateAccountInput struct {
-	scopedVideoSelection    *scopedVideoSelection // Internal scoped save selection, never decoded from HTTP.
-	GeminiMappingProvided   bool
-	GeminiPreserveMapping   bool
-	GeminiOrderProvided     bool
-	GeminiFallbacksProvided bool
-	OrdinaryVideoForm       bool
+	WhitelistRunID, WhitelistScopeRevision string
+	scopedVideoSelection                   *scopedVideoSelection // Internal scoped save selection, never decoded from HTTP.
+	GeminiMappingProvided                  bool
+	GeminiPreserveMapping                  bool
+	GeminiOrderProvided                    bool
+	GeminiFallbacksProvided                bool
+	OrdinaryVideoForm                      bool
 
 	ProxyMode             string // 受限写入在验权后选择代理。
 	Name                  string

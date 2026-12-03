@@ -12,6 +12,7 @@ const {
   listAccounts,
   listWithEtag,
   getById,
+  getAvailableModels,
   getBatchTodayStats,
   getBatchUsage,
   getUpstreamBillingProbeSettings,
@@ -31,6 +32,7 @@ const {
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
   getById: vi.fn(),
+  getAvailableModels: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getBatchUsage: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn(),
@@ -54,6 +56,7 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       list: listAccounts,
       getById,
+      getAvailableModels,
       listWithEtag,
       getBatchTodayStats,
       getBatchUsage,
@@ -208,6 +211,7 @@ describe('admin AccountsView lite account list', () => {
     listAccounts.mockReset().mockResolvedValue({ items: [listRow], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'compact-etag', data: null })
     getById.mockReset().mockResolvedValue(fullAccount)
+    getAvailableModels.mockReset().mockResolvedValue([])
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getBatchUsage.mockReset().mockResolvedValue({ usage: { '42': { five_hour: { utilization: 21 }, seven_day: { utilization: 31 } } }, errors: {} })
     getUpstreamBillingProbeSettings.mockReset().mockResolvedValue({ enabled: true })
@@ -996,6 +1000,30 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it('shows the scheduled-test indicator from the list projection and opens the original plan panel', async () => {
+    listAccounts.mockResolvedValue({ items: [{ ...listRow, scheduled_test_enabled: true, saved_whitelist_testable_count: 3 }], total: 1, pages: 1, page: 1, page_size: 20 })
+    const wrapper = mountView()
+    await flushPromises()
+    const indicator = wrapper.get('[data-testid="scheduled-test-indicator"]')
+    expect(indicator.attributes('title')).toBe('admin.scheduledTests.enabledIndicator')
+    // Account-detail/save responses deliberately omit the scheduled-plan
+    // projection; they must not clear a known list indicator.
+    wrapper.getComponent(EditAccountModalStub).vm.$emit('updated', { ...fullAccount, saved_whitelist_testable_count: 3 })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="scheduled-test-indicator"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="scheduled-test-indicator"]').trigger('click')
+    await flushPromises()
+    const panel = wrapper.findComponent({ name: 'ScheduledTestsPanel' })
+    expect(panel.props('show')).toBe(true)
+    expect(panel.props('whitelistCount')).toBe(3)
+    expect(getAvailableModels).toHaveBeenCalledTimes(1)
+    expect(getById).not.toHaveBeenCalled()
+    panel.vm.$emit('schedule-changed', listRow.id, false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="scheduled-test-indicator"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('loads the full account by id before opening edit, test, and stats actions', async () => {
     const wrapper = mountView()
     await flushPromises()
@@ -1008,7 +1036,7 @@ describe('admin AccountsView lite account list', () => {
     expect(wrapper.get('[data-test="edit-account"]').text()).toBe('compact row')
 
     const menu = wrapper.findComponent(AccountActionMenu)
-    menu.vm.$emit('test', listRow)
+    await wrapper.get('[data-testid=account-test]').trigger('click')
     await flushPromises()
     expect(getById).toHaveBeenCalledTimes(2)
     expect(getById).toHaveBeenNthCalledWith(2, 42)

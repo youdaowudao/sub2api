@@ -1783,6 +1783,11 @@ func (s *OpenAIGatewayService) BindOpenAIHTTPResponseOwner(
 }
 
 func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *gin.Context, account *Account, responseID string) {
+	// A standalone administrator probe has no customer response owner or
+	// continuation. Never bind its response to the ordinary group-zero store.
+	if GroupProbeTraceFromContext(ctx) != nil || (c != nil && c.Request != nil && GroupProbeTraceFromContext(c.Request.Context()) != nil) {
+		return
+	}
 	if s == nil || account == nil || account.ID <= 0 {
 		return
 	}
