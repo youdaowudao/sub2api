@@ -364,8 +364,13 @@
             />
           </template>
           <template #cell-capacity="{ row }">
-            <AccountCapacityCell :account="row" :hide-concurrency="actualGroupID(params.group) > 0" />
-            <RunningCapacityBadge data-testid="account-running-count" :count="currentRunningSample ? row.running_summary?.count : null" :max="actualGroupID(params.group) > 0 ? row.concurrency : undefined" :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)" @open="openAccountRunning(row.id)" />
+            <AccountCapacityCell
+              :account="row"
+              :hide-concurrency="actualGroupID(params.group) > 0"
+              :running-detail-disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server) || row.running_summary?.count == null"
+              @open="openAccountRunning(row.id)"
+            />
+            <RunningCapacityBadge v-if="actualGroupID(params.group) > 0" data-testid="account-running-count" :count="currentRunningSample ? row.running_summary?.count : null" :max="row.concurrency" :disabled="!currentRunningSample || !Number.isFinite(currentRunningSample.server)" @open="openAccountRunning(row.id)" />
             <div v-if="currentRunningSample && row.running_summary?.count" class="max-w-48 space-y-0.5 text-xs text-gray-500">
               <div v-for="item in row.running_summary.models" :key="item.model" class="truncate" :title="item.model">{{ item.model || t('admin.running.unknownModel') }} × {{ item.count }}</div>
               <div v-if="row.running_summary.other_model_count">{{ t('admin.running.otherModels', { count: row.running_summary.other_model_count }) }}</div>

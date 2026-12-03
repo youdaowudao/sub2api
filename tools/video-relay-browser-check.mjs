@@ -510,6 +510,13 @@ try {
   await click('[data-testid="usage-detail-tab"]')
   await until(()=>evaluate(`!document.querySelector('[data-testid="running-requests-panel"]')`),'history tab did not unmount running panel')
   await evaluate('localStorage.removeItem("account-filter-values")')
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  await navigate('/admin/accounts','[data-testid="account-running-count"]')
+  await until(()=>evaluate(`document.querySelector('[data-testid="account-running-count"]')?.textContent.replace(/\\s/g,'') === '2/8' && !document.querySelector('[data-testid="account-running-count"]').disabled`),'unscoped account must expose original slot capacity as detail button')
+  assert(await evaluate(`(()=>{const badge=document.querySelector('[data-testid="account-running-count"]');const cell=badge.closest('td');return !!cell&&cell.querySelectorAll('[data-testid="account-running-count"]').length===1&&!cell.textContent.includes('Current requests')&&cell.textContent.includes('public-running-model')&&cell.textContent.includes('Longest running')&&!!badge.querySelector('.bg-yellow-100')})()`),'unscoped account capacity duplicated the count or lost its model/time/active styling')
+  await click('[data-testid="account-running-count"]')
+  await until(()=>rowText('[data-testid="running-requests-panel"]','Other fixture user'),'unscoped account detail did not include both groups')
+  assert(runningReads.at(-1).account_id==='21'&&!runningReads.at(-1).group_id,'unscoped account detail lost account scope or inherited group')
   runningFixtureEnabled=false
   console.log('PASS administrator current requests browser: group and account scope, actual model/user, running link, desktop/narrow viewport, pause, direct platform scope and historical tab')
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
