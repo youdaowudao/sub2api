@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
 import BackupView from '../BackupView.vue'
+import zhOverview from '@/i18n/locales/zh/admin/overview'
+import enOverview from '@/i18n/locales/en/admin/overview'
 
 const {
   appSettings,
@@ -71,10 +73,18 @@ vi.mock('@/composables/useStepUp', () => ({
   stepUpBlockReason: () => '',
 }))
 
+vi.mock('@/i18n', () => ({ i18n: {}, getLocale: () => 'zh' }))
+
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string, params?: Record<string, unknown>) =>
-      params?.index !== undefined ? `${key}:${params.index}` : params?.day !== undefined ? `${key}:${params.day}` : key,
+    t: (key: string, params?: Record<string, unknown>) => {
+      const field = key.replace('admin.backup.referenceMedia.', '')
+      if (field.startsWith('max_') || field === 'usage' || field === 'confirmed') {
+        return zhOverview.backup.referenceMedia[field as keyof typeof zhOverview.backup.referenceMedia]
+          .replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name]))
+      }
+      return params?.index !== undefined ? `${key}:${params.index}` : params?.day !== undefined ? `${key}:${params.day}` : key
+    },
   }),
 }))
 
@@ -138,44 +148,101 @@ describe('admin BackupView', () => {
     const wrapper = mountBackupView()
     await flushPromises()
     const card = wrapper.get('[data-testid="reference-media-card"]')
-    expect((card.get('[data-testid="reference-media-max_batch_bytes"]').element as HTMLInputElement).value).toBe('3000000000')
-    expect((card.get('[data-testid="reference-media-max_site_bytes"]').element as HTMLInputElement).value).toBe('8000000000')
+    const expectedInputs = {
+      max_video_bytes: '220', max_audio_bytes: '60', max_batch_bytes: '3000',
+      max_user_bytes: '4000', max_site_bytes: '8000', max_user_items: '60', max_site_items: '1000',
+    }
+    for (const [field, expected] of Object.entries(expectedInputs)) {
+      expect(card.get<HTMLInputElement>('[data-testid="reference-media-' + field + '"]').element.value).toBe(expected)
+      if (field.endsWith('_bytes')) {
+        const key = field as keyof typeof zhOverview.backup.referenceMedia
+        expect(card.text()).toContain(zhOverview.backup.referenceMedia[key])
+        expect(zhOverview.backup.referenceMedia[key]).toMatch(/（MB）$/)
+        expect(enOverview.backup.referenceMedia[key]).toMatch(/\(MB\)$/)
+      }
+    }
+    const usage = card.get('[data-testid="reference-media-usage"]').text()
+    expect(usage).toContain('未清理预留 2.8 GB、20 份、1 批')
+    expect(usage).toContain('已确认 60 MB、1 份；异常批次 0')
+    expect(usage).not.toContain('GB B')
+    expect(usage).not.toContain('MB B')
     expect(wrapper.get('[data-testid="media-storage-settings"]').element.contains(card.element)).toBe(true)
     expect(wrapper.get('[data-testid="image-storage-section-title"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="video-storage-section"]').exists()).toBe(true)
     for (const field of ['endpoint', 'region', 'bucket', 'prefix', 'access_key_id', 'secret']) {
       expect(card.find('[data-testid="reference-media-' + field + '"]').exists()).toBe(false)
     }
-    await card.get('[data-testid="reference-media-max_video_bytes"]').setValue('221000000')
-    updateReferenceMediaConfig.mockResolvedValueOnce({ ...referenceMediaResponse, config: { ...referenceMediaConfig, revision: 1, max_video_bytes: 221000000 } })
+    await card.get('[data-testid="reference-media-max_video_bytes"]').setValue('221')
+    updateReferenceMediaConfig.mockResolvedValueOnce({ ...referenceMediaResponse, config: { ...referenceMediaConfig, revision: 1, max_video_bytes: 222000001 } })
     await card.get('[data-testid="reference-media-save"]').trigger('click')
     await flushPromises()
     expect(updateReferenceMediaConfig).toHaveBeenCalledTimes(1)
-    expect(updateReferenceMediaConfig.mock.calls[0][0]).toMatchObject({ max_video_bytes: 221000000, max_site_bytes: 8000000000, revision: 0 })
+    expect(updateReferenceMediaConfig.mock.calls[0][0]).toEqual({
+      revision: 0, enabled: false, max_video_bytes: 221000000, max_audio_bytes: 60000000,
+      max_batch_bytes: 3000000000, max_user_bytes: 4000000000, max_site_bytes: 8000000000,
+      max_user_items: 60, max_site_items: 1000,
+    })
     for (const field of ['endpoint', 'region', 'bucket', 'prefix', 'access_key_id', 'secret_access_key', 'force_path_style']) {
       expect(updateReferenceMediaConfig.mock.calls[0][0]).not.toHaveProperty(field)
     }
     expect(updateImageStorageConfig).not.toHaveBeenCalled()
     expect(getReferenceMediaConfig).toHaveBeenCalledTimes(1)
-    expect((card.get('[data-testid="reference-media-max_video_bytes"]').element as HTMLInputElement).value).toBe('221000000')
+    expect((card.get('[data-testid="reference-media-max_video_bytes"]').element as HTMLInputElement).value).toBe('222.000001')
+    await card.get('[data-testid="reference-media-save"]').trigger('click')
+    await flushPromises()
+    expect(updateReferenceMediaConfig).toHaveBeenCalledTimes(2)
+    expect(updateReferenceMediaConfig.mock.calls[1][0]).toEqual({
+      revision: 1, enabled: false, max_video_bytes: 222000001, max_audio_bytes: 60000000,
+      max_batch_bytes: 3000000000, max_user_bytes: 4000000000, max_site_bytes: 8000000000,
+      max_user_items: 60, max_site_items: 1000,
+    })
+    expect(getReferenceMediaConfig).toHaveBeenCalledTimes(1)
   })
+  it('preserves byte precision for fractional MB and the largest valid byte limit', async () => {
+    const preciseConfig = { ...referenceMediaConfig, max_video_bytes: 220000001, max_audio_bytes: 1, max_site_bytes: Number.MAX_SAFE_INTEGER }
+    getReferenceMediaConfig.mockResolvedValueOnce({ ...referenceMediaResponse, config: preciseConfig })
+    updateReferenceMediaConfig.mockResolvedValueOnce({ ...referenceMediaResponse, config: { ...preciseConfig, revision: 1, max_batch_bytes: 3000500001 } })
+    const wrapper = mountBackupView()
+    await flushPromises()
+    const card = wrapper.get('[data-testid="reference-media-card"]')
+    expect(card.get<HTMLInputElement>('[data-testid="reference-media-max_video_bytes"]').element.value).toBe('220.000001')
+    expect(card.get<HTMLInputElement>('[data-testid="reference-media-max_audio_bytes"]').element.value).toBe('0.000001')
+    expect(card.get<HTMLInputElement>('[data-testid="reference-media-max_site_bytes"]').element.value).toBe('9007199254.740991')
+    await card.get('[data-testid="reference-media-max_batch_bytes"]').setValue('3000.500001')
+    await card.get('[data-testid="reference-media-save"]').trigger('click')
+    await flushPromises()
+    expect(updateReferenceMediaConfig).toHaveBeenCalledTimes(1)
+    expect(updateReferenceMediaConfig.mock.calls[0][0]).toMatchObject({
+      max_video_bytes: 220000001, max_audio_bytes: 1, max_batch_bytes: 3000500001,
+      max_site_bytes: Number.MAX_SAFE_INTEGER, revision: 0,
+    })
+    expect(card.get<HTMLInputElement>('[data-testid="reference-media-max_batch_bytes"]').element.value).toBe('3000.500001')
+  })
+
   it('tests the saved shared connection without writing and clears a stale result after editing', async () => {
     const wrapper = mountBackupView()
     await flushPromises()
     const card = wrapper.get('[data-testid="reference-media-card"]')
     const testButton = card.findAll('button').find(button => button.text().includes('testConnection'))
     expect(testButton).toBeDefined()
+    await card.get('[data-testid="reference-media-max_video_bytes"]').setValue('220.5')
     await testButton!.trigger('click')
     await flushPromises()
     expect(testReferenceMediaConnection).toHaveBeenCalledTimes(1)
+    expect(testReferenceMediaConnection.mock.calls[0][0]).toMatchObject({ max_video_bytes: 220500000, max_site_bytes: 8000000000 })
     expect(updateReferenceMediaConfig).not.toHaveBeenCalled()
     expect(card.get('[role="status"]').text()).toContain('connectionSuccess')
     await wrapper.get('[data-testid="media-storage-bucket"]').setValue('other')
     await flushPromises()
     expect(card.find('[role="status"]').exists()).toBe(false)
     testReferenceMediaConnection.mockResolvedValueOnce({ ok: false, message: 'synthetic connection error' })
+    await card.get('[data-testid="reference-media-max_video_bytes"]').setValue('0.0000001')
+    expect(card.get('[data-testid="reference-media-save"]').attributes('disabled')).toBeDefined()
+    expect(testButton!.attributes('disabled')).toBeUndefined()
     await testButton!.trigger('click')
     await flushPromises()
+    expect(testReferenceMediaConnection).toHaveBeenCalledTimes(2)
+    expect(testReferenceMediaConnection.mock.calls[1][0]).toMatchObject({ max_video_bytes: 0, max_site_bytes: 8000000000 })
     expect(card.get('[role="status"]').text()).toContain('synthetic connection error')
     expect(updateReferenceMediaConfig).not.toHaveBeenCalled()
   })
@@ -194,7 +261,16 @@ describe('admin BackupView', () => {
     await reload!.trigger('click')
     await flushPromises()
     expect(card.get('[data-testid="reference-media-save"]').attributes('disabled')).toBeUndefined()
-    await card.get('[data-testid="reference-media-max_audio_bytes"]').setValue('0')
+    const audio = card.get('[data-testid="reference-media-max_audio_bytes"]')
+    for (const invalid of ['', '0', '-1', '0.0000001', '9007199254.740992']) {
+      await audio.setValue(invalid)
+      expect(card.get('[data-testid="reference-media-save"]').attributes('disabled')).toBeDefined()
+      await card.get('[data-testid="reference-media-save"]').trigger('click')
+      expect(updateReferenceMediaConfig).not.toHaveBeenCalled()
+    }
+    await audio.setValue('0.000001')
+    expect(card.get('[data-testid="reference-media-save"]').attributes('disabled')).toBeUndefined()
+    await card.get('[data-testid="reference-media-max_user_items"]').setValue('1.5')
     expect(card.get('[data-testid="reference-media-save"]').attributes('disabled')).toBeDefined()
   })
 

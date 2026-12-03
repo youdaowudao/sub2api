@@ -220,14 +220,15 @@
             <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
               <label v-for="field in referenceMediaLimitFields" :key="field" class="min-w-0 text-xs font-medium text-gray-600 dark:text-gray-400">
                 {{ t('admin.backup.referenceMedia.' + field) }}
-                <input v-model.number="referenceMediaForm[field]" :data-testid="'reference-media-' + field" type="number" min="1" step="1" class="input mt-1 w-full min-w-0" />
+                <input v-if="isReferenceMediaByteField(field)" :value="referenceMediaForm[field]" @input="referenceMediaForm[field] = ($event.target as HTMLInputElement).value" :data-testid="'reference-media-' + field" type="number" min="0.000001" step="0.000001" class="input mt-1 w-full min-w-0" />
+                <input v-else v-model.number="referenceMediaForm[field]" :data-testid="'reference-media-' + field" type="number" min="1" step="1" class="input mt-1 w-full min-w-0" />
               </label>
             </div>
           </fieldset>
           <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">{{ t('admin.backup.referenceMedia.fixedLimits') }}</p>
           <div v-if="referenceMediaUsage" class="mt-3 rounded-lg bg-gray-50 p-3 text-sm text-gray-700 dark:bg-dark-800 dark:text-gray-300" data-testid="reference-media-usage">
-            {{ t('admin.backup.referenceMedia.usage', { bytes: referenceMediaUsage.site_bytes, items: referenceMediaUsage.site_items, batches: referenceMediaUsage.active_batches }) }}
-            <br />{{ t('admin.backup.referenceMedia.confirmed', { bytes: referenceMediaUsage.confirmed_bytes, items: referenceMediaUsage.confirmed_items, anomalies: referenceMediaUsage.anomaly_batches }) }}
+            {{ t('admin.backup.referenceMedia.usage', { bytes: formatBytes(referenceMediaUsage.site_bytes, 2, 1000), items: referenceMediaUsage.site_items, batches: referenceMediaUsage.active_batches }) }}
+            <br />{{ t('admin.backup.referenceMedia.confirmed', { bytes: formatBytes(referenceMediaUsage.confirmed_bytes, 2, 1000), items: referenceMediaUsage.confirmed_items, anomalies: referenceMediaUsage.anomaly_batches }) }}
           </div>
           <p v-if="referenceMediaConnection" role="status" class="mt-3 text-sm text-gray-600 dark:text-gray-300">{{ referenceMediaConnection }}</p>
           <div class="mt-4 flex flex-wrap gap-2">
@@ -543,6 +544,7 @@ import type {
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import BackupArchiveSettings from '@/components/admin/BackupArchiveSettings.vue'
+import { formatBytes } from '@/utils/format'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -830,13 +832,22 @@ function suggestedImageDownloadOrigin(): string {
 }
 
 
-const referenceMediaForm = ref<ReferenceMediaConfig>({
+const referenceMediaByteFields = ['max_video_bytes', 'max_audio_bytes', 'max_batch_bytes', 'max_user_bytes', 'max_site_bytes'] as const
+const referenceMediaLimitFields = [...referenceMediaByteFields, 'max_user_items', 'max_site_items'] as const
+type ReferenceMediaByteField = typeof referenceMediaByteFields[number]
+type ReferenceMediaLimitField = typeof referenceMediaLimitFields[number]
+type ReferenceMediaForm = Omit<ReferenceMediaConfig, ReferenceMediaByteField> & Record<ReferenceMediaByteField, string>
+
+function isReferenceMediaByteField(field: ReferenceMediaLimitField): field is ReferenceMediaByteField {
+  return referenceMediaByteFields.some(byteField => byteField === field)
+}
+
+const referenceMediaForm = ref<ReferenceMediaForm>(referenceMediaPolicy({
   revision: 0,
   enabled: false,
   max_video_bytes: 220000000, max_audio_bytes: 60000000, max_batch_bytes: 3000000000,
   max_user_bytes: 4000000000, max_site_bytes: 8000000000, max_user_items: 60, max_site_items: 1000,
-})
-const referenceMediaLimitFields = ['max_video_bytes', 'max_audio_bytes', 'max_batch_bytes', 'max_user_bytes', 'max_site_bytes', 'max_user_items', 'max_site_items'] as const
+}))
 const referenceMediaUsage = ref<ReferenceMediaUsage>()
 const referenceMediaLoaded = ref(false)
 const referenceMediaLoadFailed = ref(false)
@@ -851,19 +862,45 @@ watch(() => [imageStorageForm.value.endpoint, imageStorageForm.value.region, ima
   s3Form.value.secret_access_key, s3Form.value.force_path_style,
 ], () => { referenceMediaConnection.value = '' })
 
+// Keep exact decimal MB text so even a single byte survives an edit/save round
+// trip. Converting through a floating-point MB value can lose bytes near the limit.
+function referenceMediaBytesToMB(bytes: number): string {
+  const digits = String(bytes).padStart(7, '0')
+  const fraction = digits.slice(-6).replace(/0+$/, '')
+  return digits.slice(0, -6) + (fraction ? '.' + fraction : '')
+}
+
+function referenceMediaMBToBytes(value: string): number {
+  const match = /^(\d*)(?:\.(\d{0,6}))?$/.exec(value)
+  const bytes = match ? Number(match[1] + (match[2] ?? '').padEnd(6, '0')) : 0
+  return Number.isSafeInteger(bytes) ? bytes : 0
+}
+
 // Keep only upload policy fields, including when an older server returns its
 // former connection fields. Credentials must never be copied to this form.
-function referenceMediaPolicy(config: ReferenceMediaConfig): ReferenceMediaConfig {
+function referenceMediaPolicy(config: ReferenceMediaConfig): ReferenceMediaForm {
   return {
     revision: config.revision, enabled: config.enabled,
-    max_video_bytes: config.max_video_bytes, max_audio_bytes: config.max_audio_bytes,
-    max_batch_bytes: config.max_batch_bytes, max_user_bytes: config.max_user_bytes,
-    max_site_bytes: config.max_site_bytes, max_user_items: config.max_user_items,
-    max_site_items: config.max_site_items,
+    max_video_bytes: referenceMediaBytesToMB(config.max_video_bytes),
+    max_audio_bytes: referenceMediaBytesToMB(config.max_audio_bytes),
+    max_batch_bytes: referenceMediaBytesToMB(config.max_batch_bytes),
+    max_user_bytes: referenceMediaBytesToMB(config.max_user_bytes),
+    max_site_bytes: referenceMediaBytesToMB(config.max_site_bytes),
+    max_user_items: config.max_user_items, max_site_items: config.max_site_items,
   }
 }
+
+// The API and upload enforcement still use bytes, not MB.
+const referenceMediaRequest = computed<ReferenceMediaConfig>(() => ({
+  ...referenceMediaForm.value,
+  max_video_bytes: referenceMediaMBToBytes(referenceMediaForm.value.max_video_bytes),
+  max_audio_bytes: referenceMediaMBToBytes(referenceMediaForm.value.max_audio_bytes),
+  max_batch_bytes: referenceMediaMBToBytes(referenceMediaForm.value.max_batch_bytes),
+  max_user_bytes: referenceMediaMBToBytes(referenceMediaForm.value.max_user_bytes),
+  max_site_bytes: referenceMediaMBToBytes(referenceMediaForm.value.max_site_bytes),
+}))
 const referenceMediaLimitsValid = computed(() => referenceMediaLimitFields.every(field =>
-  Number.isSafeInteger(referenceMediaForm.value[field]) && referenceMediaForm.value[field] > 0,
+  Number.isSafeInteger(referenceMediaRequest.value[field]) && referenceMediaRequest.value[field] > 0,
 ))
 async function loadReferenceMedia() {
   loadingReferenceMedia.value = true
@@ -886,7 +923,7 @@ async function saveReferenceMedia() {
   if (!referenceMediaLoaded.value || !referenceMediaLimitsValid.value || savingReferenceMedia.value) return
   savingReferenceMedia.value = true
   try {
-    const view = await backupStepUp.run(() => adminAPI.backup.updateReferenceMediaConfig(referenceMediaForm.value))
+    const view = await backupStepUp.run(() => adminAPI.backup.updateReferenceMediaConfig(referenceMediaRequest.value))
     referenceMediaForm.value = referenceMediaPolicy(view.config)
     referenceMediaConnection.value = ''
     appStore.showSuccess(t('admin.backup.referenceMedia.saved'))
@@ -902,7 +939,7 @@ async function testReferenceMedia() {
   testingReferenceMedia.value = true
   referenceMediaConnection.value = ''
   try {
-    const result = await adminAPI.backup.testReferenceMediaConnection(referenceMediaForm.value)
+    const result = await adminAPI.backup.testReferenceMediaConnection(referenceMediaRequest.value)
     referenceMediaConnection.value = result.ok ? t('admin.backup.referenceMedia.connectionSuccess') : (result.message || t('admin.backup.s3.testFailed'))
   } catch (error) {
     referenceMediaConnection.value = (error as { message?: string })?.message || t('errors.networkError')

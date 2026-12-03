@@ -78,14 +78,16 @@ export function formatCurrency(amount: number | null | undefined, currency: stri
  * 格式化字节大小
  * @param bytes 字节数
  * @param decimals 小数位数
+ * @param base 换算基数，默认沿用 1024；十进制容量使用 1000
  * @returns 格式化后的字符串，如 "1.5 MB"
  */
-export function formatBytes(bytes: number, decimals: number = 2): string {
-  if (bytes === 0) return '0 Bytes'
+export function formatBytes(bytes: number, decimals: number = 2, base: 1000 | 1024 = 1024): string {
+  const byteUnit = base === 1000 ? 'B' : 'Bytes'
+  if (bytes === 0) return '0 ' + byteUnit
 
-  const k = 1024
+  const k = base
   const dm = decimals < 0 ? 0 : decimals
-  const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
+  const sizes = [byteUnit, 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
 
   const i = Math.max(0, Math.floor(Math.log(bytes) / Math.log(k)))
 

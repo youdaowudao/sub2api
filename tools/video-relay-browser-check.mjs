@@ -271,7 +271,7 @@ const server = createServer(async(req,res)=>{
       }else if(path==='/api/v1/admin/backups/reference-media'&&req.method==='PUT'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw)
-        assert(input.revision===referenceMediaConfig.revision&&!['endpoint','region','bucket','prefix','access_key_id','secret_access_key','force_path_style'].some(k=>k in input)&&input.max_site_bytes===8000000000&&input.max_batch_bytes===3000000000,'reference media save lost exact values or duplicated connection settings')
+        assert(input.revision===referenceMediaConfig.revision&&!['endpoint','region','bucket','prefix','access_key_id','secret_access_key','force_path_style'].some(k=>k in input)&&['max_video_bytes','max_audio_bytes','max_batch_bytes','max_user_bytes','max_site_bytes','max_user_items','max_site_items'].every(k=>input[k]===referenceMediaConfig[k]),'reference media save lost exact values or duplicated connection settings')
         referenceMediaSaves++
         referenceMediaConfig={...referenceMediaConfig,enabled:input.enabled,revision:input.revision+1}
         data={config:referenceMediaConfig,secret_configured:true,usage:referenceMediaUsage}
@@ -992,7 +992,15 @@ try {
   }
   const referenceCard='[data-testid="reference-media-card"]'
   const referenceTest=name=>referenceCard+' [data-testid="reference-media-'+name+'"]'
-  await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest('max_site_bytes'))})?.value==="8000000000"&&!document.querySelector(${JSON.stringify(referenceTest('save'))})?.disabled`),'reference media config did not load')
+  await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest('max_site_bytes'))})?.value==="8000"&&!document.querySelector(${JSON.stringify(referenceTest('save'))})?.disabled`),'reference media config did not load in MB')
+  for(const [field,value] of Object.entries({max_video_bytes:'220',max_audio_bytes:'60',max_batch_bytes:'3000',max_user_bytes:'4000',max_site_bytes:'8000',max_user_items:'60',max_site_items:'1000'})){
+    assert(await evaluate(`document.querySelector(${JSON.stringify(referenceTest(field))})?.value===${JSON.stringify(value)}`),'reference media capacity/quantity display incorrect '+field)
+  }
+  for(const label of ['视频单文件上限（MB）','音频单文件上限（MB）','单批总大小上限（MB）','每用户未清理总大小上限（MB）','全站未清理总大小上限（MB）'])assert(await rowText(referenceCard,label),'reference media MB label missing '+label)
+  const usageSelector=referenceTest('usage')
+  assert(await rowText(usageSelector,'未清理预留 2.8 GB、20 份、1 批'),'reference media reserved usage display incorrect')
+  assert(await rowText(usageSelector,'已确认 60 MB、1 份；异常批次 0'),'reference media confirmed usage display incorrect')
+  assert(!await rowText(usageSelector,'GB B')&&!await rowText(usageSelector,'MB B'),'reference media usage displayed a duplicated unit')
   assert(await rowText(referenceCard,'视频参考素材上传'),'reference media Chinese title missing')
   assert(await evaluate(`(()=>{const card=document.querySelector(${JSON.stringify(referenceCard)}),root=document.querySelector('[data-testid="media-storage-settings"]');return !!root?.contains(card)&&!['endpoint','region','bucket','prefix','access_key_id','secret'].some(k=>card.querySelector('[data-testid="reference-media-'+k+'"]'))})()`),'reference media must be a section with no repeated connection fields')
   async function requireReferenceLayout(width){
@@ -1017,7 +1025,7 @@ try {
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(referenceTest("enabled"))})?.checked===true`),"reference media saved state was not restored")
   await requireReferenceLayout(320)
   await saveVideoSwitch(false)
-  console.log("PASS shared media storage with independent reference policy, exact byte values and desktop/narrow layout")
+  console.log("PASS shared media storage with independent reference policy, MB display, readable usage, exact byte values and desktop/narrow layout")
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   console.log('PASS image and video object storage: independent switch, private-prefix warning, original save/reopen, desktop and narrow layout')
 
