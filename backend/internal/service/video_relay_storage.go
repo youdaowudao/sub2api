@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -74,7 +75,7 @@ func (s *VideoRelayService) storageBinding() *VideoRelayStorageBinding {
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil
 	}
-	key := snapshot.Prefix + "videos/" + hex.EncodeToString(random[:]) + ".mp4"
+	key := videoStorageObjectPrefix(snapshot.Prefix) + hex.EncodeToString(random[:]) + ".mp4"
 	if len(key) > 1024 {
 		return nil
 	}
@@ -85,4 +86,17 @@ func videoStorageMarker(task *VideoRelayTask) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "sub2api-video-storage-v1:%d:%s:%d:%s", len(task.TaskID), task.TaskID, len(task.StorageKey), task.StorageKey)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// The configured prefix is shared by completed videos and reference media.
+func normalizeVideoStoragePrefix(prefix string) string {
+	prefix = strings.TrimSpace(prefix)
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	return prefix
+}
+
+func videoStorageObjectPrefix(prefix string) string {
+	return prefix + "videos/"
 }

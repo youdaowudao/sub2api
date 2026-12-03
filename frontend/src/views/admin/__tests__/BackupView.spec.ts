@@ -134,24 +134,32 @@ describe('admin BackupView', () => {
   })
 
 
-  it('reads and saves independent reference media limits without changing existing storage', async () => {
+  it('reads and saves reference media limits within the original media settings without changing existing storage', async () => {
     const wrapper = mountBackupView()
     await flushPromises()
     const card = wrapper.get('[data-testid="reference-media-card"]')
     expect((card.get('[data-testid="reference-media-max_batch_bytes"]').element as HTMLInputElement).value).toBe('3000000000')
     expect((card.get('[data-testid="reference-media-max_site_bytes"]').element as HTMLInputElement).value).toBe('8000000000')
-    expect((card.get('[data-testid="reference-media-secret"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.get('[data-testid="media-storage-settings"]').element.contains(card.element)).toBe(true)
+    expect(wrapper.get('[data-testid="image-storage-section-title"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="video-storage-section"]').exists()).toBe(true)
+    for (const field of ['endpoint', 'region', 'bucket', 'prefix', 'access_key_id', 'secret']) {
+      expect(card.find('[data-testid="reference-media-' + field + '"]').exists()).toBe(false)
+    }
     await card.get('[data-testid="reference-media-max_video_bytes"]').setValue('221000000')
     updateReferenceMediaConfig.mockResolvedValueOnce({ ...referenceMediaResponse, config: { ...referenceMediaConfig, revision: 1, max_video_bytes: 221000000 } })
     await card.get('[data-testid="reference-media-save"]').trigger('click')
     await flushPromises()
     expect(updateReferenceMediaConfig).toHaveBeenCalledTimes(1)
-    expect(updateReferenceMediaConfig.mock.calls[0][0]).toMatchObject({ max_video_bytes: 221000000, max_site_bytes: 8000000000, revision: 0, secret_access_key: '' })
+    expect(updateReferenceMediaConfig.mock.calls[0][0]).toMatchObject({ max_video_bytes: 221000000, max_site_bytes: 8000000000, revision: 0 })
+    for (const field of ['endpoint', 'region', 'bucket', 'prefix', 'access_key_id', 'secret_access_key', 'force_path_style']) {
+      expect(updateReferenceMediaConfig.mock.calls[0][0]).not.toHaveProperty(field)
+    }
     expect(updateImageStorageConfig).not.toHaveBeenCalled()
     expect(getReferenceMediaConfig).toHaveBeenCalledTimes(1)
     expect((card.get('[data-testid="reference-media-max_video_bytes"]').element as HTMLInputElement).value).toBe('221000000')
   })
-  it('tests only the independent storage connection and clears a stale result after editing', async () => {
+  it('tests the saved shared connection without writing and clears a stale result after editing', async () => {
     const wrapper = mountBackupView()
     await flushPromises()
     const card = wrapper.get('[data-testid="reference-media-card"]')
@@ -162,7 +170,7 @@ describe('admin BackupView', () => {
     expect(testReferenceMediaConnection).toHaveBeenCalledTimes(1)
     expect(updateReferenceMediaConfig).not.toHaveBeenCalled()
     expect(card.get('[role="status"]').text()).toContain('connectionSuccess')
-    await card.get('[data-testid="reference-media-bucket"]').setValue('other')
+    await wrapper.get('[data-testid="media-storage-bucket"]').setValue('other')
     await flushPromises()
     expect(card.find('[role="status"]').exists()).toBe(false)
     testReferenceMediaConnection.mockResolvedValueOnce({ ok: false, message: 'synthetic connection error' })

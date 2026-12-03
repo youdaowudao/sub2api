@@ -156,13 +156,6 @@ export async function testImageStorageConnection(
 export interface ReferenceMediaConfig {
   revision: number
   enabled: boolean
-  endpoint: string
-  region: string
-  bucket: string
-  prefix: string
-  access_key_id: string
-  secret_access_key?: string
-  force_path_style: boolean
   max_video_bytes: number
   max_audio_bytes: number
   max_batch_bytes: number

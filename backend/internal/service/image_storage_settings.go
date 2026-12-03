@@ -389,8 +389,8 @@ func (s *ImageStorageSettingService) TestConnection(ctx context.Context, in Imag
 	return nil
 }
 
-func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in *ImageStorageSettings, storedSecret, strictVideo bool) (*config.ImageStorageConfig, error) {
-	cfg := &config.ImageStorageConfig{
+func imageStorageConfigFromSettings(in *ImageStorageSettings) *config.ImageStorageConfig {
+	return &config.ImageStorageConfig{
 		Enabled:             in.Enabled,
 		VideoStorageEnabled: in.VideoStorageEnabled,
 		Bucket:              in.Bucket,
@@ -404,7 +404,21 @@ func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in 
 		SecretAccessKey:     in.SecretAccessKey,
 		ForcePathStyle:      in.ForcePathStyle,
 	}
+}
 
+func inheritStorageConnection(cfg *config.ImageStorageConfig, backupCfg *BackupS3Config) {
+	cfg.Endpoint = backupCfg.Endpoint
+	cfg.Region = backupCfg.Region
+	cfg.AccessKeyID = backupCfg.AccessKeyID
+	cfg.SecretAccessKey = backupCfg.SecretAccessKey
+	cfg.ForcePathStyle = backupCfg.ForcePathStyle
+	if cfg.Bucket == "" {
+		cfg.Bucket = backupCfg.Bucket
+	}
+}
+
+func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in *ImageStorageSettings, storedSecret, strictVideo bool) (*config.ImageStorageConfig, error) {
+	cfg := imageStorageConfigFromSettings(in)
 	if in.ReuseBackupS3 {
 		var backupCfg *BackupS3Config
 		var err error
@@ -422,14 +436,7 @@ func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in 
 		if backupCfg == nil {
 			return nil, errors.New("image storage is set to reuse the backup S3 configuration, but no backup S3 configuration exists")
 		}
-		cfg.Endpoint = backupCfg.Endpoint
-		cfg.Region = backupCfg.Region
-		cfg.AccessKeyID = backupCfg.AccessKeyID
-		cfg.SecretAccessKey = backupCfg.SecretAccessKey
-		cfg.ForcePathStyle = backupCfg.ForcePathStyle
-		if cfg.Bucket == "" {
-			cfg.Bucket = backupCfg.Bucket
-		}
+		inheritStorageConnection(cfg, backupCfg)
 	} else if storedSecret && cfg.SecretAccessKey != "" {
 		decrypted, err := s.encryptor.Decrypt(cfg.SecretAccessKey)
 		if err != nil {
@@ -607,10 +614,7 @@ func (s *ImageStorageSettingService) LoadVideoStorage(ctx context.Context) (*Vid
 	}
 	cfg := *resolved
 	normalizeVideoStorageTarget(&cfg)
-	prefix := strings.TrimSpace(cfg.Prefix)
-	if prefix != "" && !strings.HasSuffix(prefix, "/") {
-		prefix += "/"
-	}
+	prefix := normalizeVideoStoragePrefix(cfg.Prefix)
 	snapshot := &VideoStorageSnapshot{Prefix: prefix}
 	if cfg.IsConfigured() {
 		if !utf8.ValidString(cfg.Endpoint) || !utf8.ValidString(cfg.Region) || !utf8.ValidString(cfg.Bucket) {

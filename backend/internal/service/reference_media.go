@@ -29,13 +29,13 @@ const (
 type ReferenceMediaConfig struct {
 	Revision        int64  `json:"revision"`
 	Enabled         bool   `json:"enabled"`
-	Endpoint        string `json:"endpoint"`
-	Region          string `json:"region"`
-	Bucket          string `json:"bucket"`
-	Prefix          string `json:"prefix"`
-	AccessKeyID     string `json:"access_key_id"`
+	Endpoint        string `json:"endpoint,omitempty"`
+	Region          string `json:"region,omitempty"`
+	Bucket          string `json:"bucket,omitempty"`
+	Prefix          string `json:"prefix,omitempty"`
+	AccessKeyID     string `json:"access_key_id,omitempty"`
 	SecretAccessKey string `json:"secret_access_key,omitempty"` // Encrypted in the settings record.
-	ForcePathStyle  bool   `json:"force_path_style"`
+	ForcePathStyle  bool   `json:"force_path_style,omitempty"`
 	MaxVideoBytes   int64  `json:"max_video_bytes"`
 	MaxAudioBytes   int64  `json:"max_audio_bytes"`
 	MaxBatchBytes   int64  `json:"max_batch_bytes"`
@@ -43,6 +43,10 @@ type ReferenceMediaConfig struct {
 	MaxSiteBytes    int64  `json:"max_site_bytes"`
 	MaxUserItems    int64  `json:"max_user_items"`
 	MaxSiteItems    int64  `json:"max_site_items"`
+
+	legacyConnection bool
+	sharedConnection referenceMediaConnection
+	deploymentSecret bool
 }
 
 func DefaultReferenceMediaConfig() ReferenceMediaConfig {
@@ -292,8 +296,14 @@ func (s *ReferenceMediaService) encryptionAvailable() bool {
 	return s.encryptor != nil && s.backup.EncryptionKeyConfigured()
 }
 func (s *ReferenceMediaService) decryptConfig(cfg ReferenceMediaConfig) (ReferenceMediaConfig, error) {
-	if !cfg.storageValid() || !s.encryptionAvailable() {
+	if !cfg.storageValid() {
 		return cfg, errors.New("reference media storage not configured")
+	}
+	if cfg.deploymentSecret {
+		return cfg, nil
+	}
+	if !s.encryptionAvailable() {
+		return cfg, errors.New("reference media storage encryption unavailable")
 	}
 	secret, err := s.encryptor.Decrypt(cfg.SecretAccessKey)
 	if err != nil || secret == "" {
@@ -691,12 +701,15 @@ func (s *ReferenceMediaService) signGets(ctx context.Context, store ReferenceMed
 
 func (s *ReferenceMediaService) AdminGet(ctx context.Context) (ReferenceMediaAdminView, error) {
 	cfg, usage, err := s.repo.AdminRead(ctx)
-	secret := cfg.SecretAccessKey != ""
-	cfg.SecretAccessKey = ""
-	return ReferenceMediaAdminView{Config: cfg, SecretConfigured: secret, Usage: usage}, err
+	return referenceMediaAdminView(cfg, usage), err
 }
+
+func referenceMediaAdminView(cfg ReferenceMediaConfig, usage ReferenceMediaUsage) ReferenceMediaAdminView {
+	secret := cfg.SecretAccessKey != ""
+	return ReferenceMediaAdminView{Config: cfg.policy(), SecretConfigured: secret, Usage: usage}
+}
+
 func (s *ReferenceMediaService) AdminSave(ctx context.Context, in ReferenceMediaConfig) (ReferenceMediaAdminView, error) {
-	in.Normalize()
 	if !in.limitsValid() {
 		return ReferenceMediaAdminView{}, mediaFault(400, "invalid_metadata", "settings", "容量和数量必须是有效的正整数。", false)
 	}
@@ -704,56 +717,43 @@ func (s *ReferenceMediaService) AdminSave(ctx context.Context, in ReferenceMedia
 	defer cancel()
 	cfg, err := s.repo.SaveConfig(dbctx, func(old ReferenceMediaConfig, active bool) (ReferenceMediaConfig, error) {
 		if in.Revision != old.Revision || old.Revision < 0 || old.Revision >= ReferenceMediaMaxSafeInteger {
-			return in, mediaFault(409, "batch_conflict", "settings", "素材设置已改变，请重新读取后再保存。", false)
+			return old, mediaFault(409, "batch_conflict", "settings", "素材设置已改变，请重新读取后再保存。", false)
 		}
-		in.Revision = old.Revision + 1
-		if in.SecretAccessKey == "" && in.TargetFingerprint() == old.TargetFingerprint() {
-			in.SecretAccessKey = old.SecretAccessKey
-		} else if in.SecretAccessKey != "" {
-			if !s.encryptionAvailable() {
-				return in, mediaFault(400, "invalid_metadata", "settings", "尚未配置固定的密钥加密保护，不能保存存储凭据。", false)
+		next := old
+		if old.legacyConnection && active {
+			if in.Enabled {
+				return old, mediaFault(409, "batch_conflict", "settings", "旧连接下还有素材，清理完成后再启用新素材上传。", false)
 			}
-			secret, e := s.encryptor.Encrypt(in.SecretAccessKey)
-			if e != nil {
-				return in, errors.New("reference media secret encryption unavailable")
-			}
-			in.SecretAccessKey = secret
+		} else {
+			next = old.useSharedConnection()
 		}
-		if active && (old.TargetFingerprint() != in.TargetFingerprint() || old.SecretAccessKey != in.SecretAccessKey) {
-			return in, mediaFault(409, "batch_conflict", "settings", "请先停用新上传并等待已有素材全部清理，再更换存储目标或凭据。", false)
-		}
-		if (in.Enabled || in.SecretAccessKey != "") && !in.storageValid() {
-			return in, mediaFault(400, "invalid_metadata", "settings", "请填写有效的私有R2连接、专用前缀和凭据。", false)
-		}
-		if in.Enabled {
-			if _, e := s.decryptConfig(in); e != nil {
-				return in, mediaFault(400, "invalid_metadata", "settings", "存储凭据无法使用，暂不能开启。", false)
+		next.Revision = old.Revision + 1
+		next.Enabled = in.Enabled
+		next.MaxVideoBytes, next.MaxAudioBytes, next.MaxBatchBytes = in.MaxVideoBytes, in.MaxAudioBytes, in.MaxBatchBytes
+		next.MaxUserBytes, next.MaxSiteBytes = in.MaxUserBytes, in.MaxSiteBytes
+		next.MaxUserItems, next.MaxSiteItems = in.MaxUserItems, in.MaxSiteItems
+		if next.Enabled {
+			if _, e := s.decryptConfig(next); e != nil {
+				return old, mediaFault(400, "invalid_metadata", "settings", "请先保存可用的图片与成片 R2 存储连接，再开启素材上传。", false)
 			}
 		}
-		return in, nil
+		return next, nil
 	})
-	secret := cfg.SecretAccessKey != ""
-	cfg.SecretAccessKey = ""
-	return ReferenceMediaAdminView{Config: cfg, SecretConfigured: secret}, err
+	return referenceMediaAdminView(cfg, ReferenceMediaUsage{}), err
 }
-func (s *ReferenceMediaService) AdminTest(ctx context.Context, in ReferenceMediaConfig) error {
-	old, err := s.repo.ReadConfig(ctx)
+
+func (s *ReferenceMediaService) AdminTest(ctx context.Context, _ ReferenceMediaConfig) error {
+	cfg, err := s.repo.ReadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	in.Normalize()
-	if in.SecretAccessKey == "" && in.TargetFingerprint() == old.TargetFingerprint() {
-		in, err = s.decryptConfig(old)
-		if err != nil {
-			return mediaFault(400, "invalid_metadata", "settings", "请填写有效存储连接和凭据。", false)
-		}
-	}
-	if !in.storageValid() || s.factory == nil {
-		return mediaFault(400, "invalid_metadata", "settings", "请填写有效的私有R2连接和凭据。", false)
+	cfg, err = s.decryptConfig(cfg.useSharedConnection())
+	if err != nil || s.factory == nil {
+		return mediaFault(400, "invalid_metadata", "settings", "请先保存可用的图片与成片 R2 存储连接。", false)
 	}
 	testCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	store, err := s.factory(testCtx, in)
+	store, err := s.factory(testCtx, cfg)
 	if err != nil {
 		return errors.New("reference media connection unavailable")
 	}
