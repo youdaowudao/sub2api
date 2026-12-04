@@ -269,8 +269,15 @@ func TestVideoRelayDynamicConfigPreviewAndWarnings(t *testing.T) {
 	require.False(t, scopedVideoRowSafe(map[string]any{"cost_rules": []map[string]any{{"resolution": "720p", "min_seconds": 1, "max_seconds": 30, "unit": "per_item", "price": 1, "has_reference_video": true, "reference_billing_mode": "reference_seconds", "reference_price": 1, "reference_dynamic_cost_rules": []any{}}}}, false, false))
 	sale, cost := dynamicRule("", VideoRelayPricePerItem, 1, 0), dynamicRule("", VideoRelayPricePerItem, 2, .3)
 	card := ChannelModelPricing{Platform: PlatformOpenAI, Models: []string{"public"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{sale}}
-	_, err := normalizeGroupModelPricing(PlatformOpenAI, []ChannelModelPricing{card})
-	require.Error(t, err)
+	// P4 permits a syntactically valid draft. The runtime proof gate below
+	// remains independent; no account is activated by saving its price card.
+	normalized, err := normalizeGroupModelPricing(PlatformOpenAI, []ChannelModelPricing{card})
+	require.NoError(t, err)
+	require.Len(t, normalized, 1)
+	require.Len(t, normalized[0].VideoRules, 1)
+	require.Equal(t, VideoRelayReferenceSecondsMode, normalized[0].VideoRules[0].ReferenceBillingMode)
+	require.NotNil(t, normalized[0].VideoRules[0].ReferencePrice)
+	require.Zero(t, *normalized[0].VideoRules[0].ReferencePrice)
 	a := fixtureVideoRelayReferenceAccount(1, map[string]any{"reference_limits": map[string]any{"max_videos": 1, "max_total": 1, "reference_resolutions": []string{"720p"}}, "reference_upstream_limits": map[string]any{"video_total_le_output": true}, "cost_rules": []VideoRelayPriceRule{cost}})
 	warnings := CompareVideoRelayPrices(VideoRelayQuoteFromAccount(&a), VideoRelayQuoteGroup{ID: 10, Platform: PlatformOpenAI, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{card}})
 	base, ref, closed := false, false, false
