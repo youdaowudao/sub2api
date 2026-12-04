@@ -1,5 +1,18 @@
 export default {
   videoRelay: {
+    referenceBillingLimitHelp: 'Dynamic billing uses verified billing limits only; leave unknown limits blank.',
+    referenceMode: "Reference video pricing",
+    referenceFixed: "Fixed tier",
+    referenceSecondsMode: "Per billed reference second",
+    referencePrice: "Price per reference second",
+    referenceDisabled: "Dynamic reference billing is not available yet. Fixed tiers remain unchanged.",
+    referenceSecondsHelp: "Base output price plus reference seconds. The maximum hold uses verified limits. Total-only evidence uses this tier’s sale and cost prices.",
+    referenceCostHelp: "Unknown or zero reference costs cannot enable dynamic billing. Verify actual charges rather than relying on quotes.",
+    reference_mode_mismatch: "Reference sale and cost modes do not match",
+    reference_cost_unavailable: "Positive reference cost is not verified",
+    reference_billing_limit_unknown: "Reference billing maximum is unknown",
+    reference_billing_unavailable: "Dynamic reference billing is unavailable",
+
     "bulk": {
       "title": "Apply specifications in bulk",
       "selectedCount": "{count} models selected",
@@ -77,7 +90,7 @@ export default {
       "newCosts": "Proposed full cost rules",
       "segments": "Price evidence and unavailable ranges",
       "referencePrice": "Public upstream reference video price: {price} per reference video second (before conversion)",
-      "referencePriceNote": "This price is based on the reference video's own duration. Current cost rules do not use it.",
+      "referencePriceNote": "The upstream quote is based on reference video duration, not the actual bill. Verify it before setting reference cost; existing reference tiers are not overwritten.",
       "referencePriceUnknown": "No separate upstream price per reference video second was confirmed.",
       "referencePriceUnavailable": "This preview did not return reference video prices. Try previewing fewer models.",
       "anyResolution": "Any resolution",
@@ -151,7 +164,7 @@ export default {
     "base64_total_max_bytes": "Total decoded image bytes",
     "reference_resolutions": "Resolutions permitted with references",
     "referenceUpstream": "Duration rules checked by the upstream",
-    "referenceUpstreamHelp": "For customer documentation only. This site does not download reference material or check its real duration. Leave unknown values blank.",
+    "referenceUpstreamHelp": "This site does not download reference material or measure its duration. Fixed tiers use these values for documentation. Leave unknown values blank.",
     "referenceUnknown": "Unknown",
     "referenceYes": "Yes",
     "referenceNo": "No",

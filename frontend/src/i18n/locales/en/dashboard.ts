@@ -842,6 +842,7 @@ export default {
     video: {
       label: 'Video',
       seconds: '{duration} s',
+      referenceAdditional: 'Plus ${price} per billed reference second; maximum hold follows verified route limits',
       perOutputSecond: '/ output second',
       perItem: '/ video',
       images: 'Up to {count} reference images',

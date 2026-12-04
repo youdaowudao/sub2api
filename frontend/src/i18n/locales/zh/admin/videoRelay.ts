@@ -1,5 +1,18 @@
 export default {
   videoRelay: {
+    referenceBillingLimitHelp: '动态计费只采用已核实的计费硬上限；未知的项请留空。',
+    referenceMode: "参考视频计费方式",
+    referenceFixed: "固定价档",
+    referenceSecondsMode: "按参考计费秒",
+    referencePrice: "每参考秒价格",
+    referenceDisabled: "动态参考计费尚未开放，原固定价不变。",
+    referenceSecondsHelp: "基础输出价加参考秒费用，最高按已核实的上限冻结；只有总额时按本档售价与成本换算。",
+    referenceCostHelp: "参考成本未知或为零时不能启用动态计费。报价不是实际账单，请先核实。",
+    reference_mode_mismatch: "参考视频售价和成本计费方式不匹配",
+    reference_cost_unavailable: "参考成本未核实或不是正值",
+    reference_billing_limit_unknown: "参考计费硬上限未知",
+    reference_billing_unavailable: "动态参考计费尚未开放",
+
     "bulk": {
       "title": "批量填写规格",
       "selectedCount": "已选 {count} 个模型",
@@ -77,7 +90,7 @@ export default {
       "newCosts": "拟写入的完整成本规则",
       "segments": "价格依据和无法确定的区间",
       "referencePrice": "上游参考视频公开报价：{price}／参考视频秒（未换算）",
-      "referencePriceNote": "报价单位是参考视频自身时长，当前成本规则不使用此报价。",
+      "referencePriceNote": "上游报价按参考视频自身时长给出，并非实际账单。核实后手动填写参考成本，不会自动创建或覆盖有参价。",
       "referencePriceUnknown": "未确认上游单列的参考视频秒价。",
       "referencePriceUnavailable": "本次预览未返回参考视频报价。可以减少选中模型再预览。",
       "anyResolution": "所有分辨率",
@@ -151,7 +164,7 @@ export default {
     "base64_total_max_bytes": "全部图片解码后最大字节数",
     "reference_resolutions": "带素材允许的分辨率",
     "referenceUpstream": "由上游检查的时长规则",
-    "referenceUpstreamHelp": "仅供客户使用说明。本站不读取素材或检查真实时长，未知项留空。",
+    "referenceUpstreamHelp": "本站不读取素材或检查真实时长。原固定价仅用于客户说明，未知项留空。",
     "referenceUnknown": "未知",
     "referenceYes": "是",
     "referenceNo": "否",

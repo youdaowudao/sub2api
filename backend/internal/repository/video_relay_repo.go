@@ -16,7 +16,7 @@ const videoRelayColumns = `task_id, user_id, api_key_id, group_id, account_id,
 	model, upstream_model, seconds, resolution, total_cost::text AS total_cost, hold_amount::text AS hold_amount, rate_multiplier,
 	upstream_site_fingerprint, upstream_credential_fingerprint, upstream_route_fingerprint,
 	upstream_task_id, upstream_request_id, status, billing_state, progress, error_message, failure_reason,
-	sent_at, last_lookup_at, created_at, updated_at, settled_at, next_check_at, upstream_cost, charged_amount::text AS charged_amount`
+	sent_at, last_lookup_at, created_at, updated_at, settled_at, next_check_at, upstream_cost, charged_amount::text AS charged_amount, billing_snapshot`
 
 const videoRelayTrustedTaskIDSQL = `(upstream_task_id COLLATE "C" ~ '^[A-Za-z0-9_.-]{1,128}$' AND upstream_task_id ~ '[^.]')`
 
@@ -77,7 +77,7 @@ func scanVideoRelayTask(row interface{ Scan(...any) error }, additional ...any) 
 		&task.Model, &task.UpstreamModel, &task.Seconds, &task.Resolution, &task.TotalCostText, &task.HoldAmountText, &task.RateMultiplier,
 		&task.SiteFingerprint, &task.CredentialFingerprint, &task.RouteFingerprint,
 		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &task.Progress, &task.ErrorMessage, &task.FailureReason,
-		&task.SentAt, &task.LastLookupAt, &task.CreatedAt, &task.UpdatedAt, &task.SettledAt, &task.NextCheckAt, &task.UpstreamCost, &task.ChargedAmountText,
+		&task.SentAt, &task.LastLookupAt, &task.CreatedAt, &task.UpdatedAt, &task.SettledAt, &task.NextCheckAt, &task.UpstreamCost, &task.ChargedAmountText, &task.BillingSnapshotRaw,
 	}
 	err := row.Scan(append(fields, additional...)...)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -156,7 +156,10 @@ func (r *videoRelayRepository) Reserve(ctx context.Context, task *service.VideoR
 			return err
 		}
 	}
-	var payload, inline any
+	var payload, inline, snapshot any
+	if task.HasDynamicBilling() {
+		snapshot = string(task.BillingSnapshotRaw)
+	}
 	if task.QueuedPayload != nil {
 		payload = task.QueuedPayload
 	}
@@ -167,13 +170,13 @@ func (r *videoRelayRepository) Reserve(ctx context.Context, task *service.VideoR
 		INSERT INTO video_relay_tasks (
 			task_id, user_id, api_key_id, group_id, account_id, model, upstream_model, seconds, resolution,
 			total_cost, hold_amount, rate_multiplier, upstream_site_fingerprint,
-			upstream_credential_fingerprint, upstream_route_fingerprint, upstream_cost, queued_payload, queued_inline_payload, created_at, next_check_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
+			upstream_credential_fingerprint, upstream_route_fingerprint, upstream_cost, queued_payload, queued_inline_payload, billing_snapshot, created_at, next_check_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,
 			CASE WHEN $17::bytea IS NULL THEN now() ELSE clock_timestamp() END,
 			CASE WHEN $17::bytea IS NULL THEN now() ELSE NULL END)
 		RETURNING `+videoRelayColumns, task.TaskID, task.UserID, task.APIKeyID, task.GroupID, task.AccountID,
 		task.Model, task.UpstreamModel, task.Seconds, task.Resolution, task.TotalCost,
-		task.HoldAmount, task.RateMultiplier, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, task.UpstreamCost, payload, inline))
+		task.HoldAmount, task.RateMultiplier, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, task.UpstreamCost, payload, inline, snapshot))
 	if err != nil {
 		return err
 	}
@@ -355,7 +358,8 @@ func (r *videoRelayRepository) AcquireSend(ctx context.Context, task *service.Vi
 		UPDATE video_relay_tasks SET sent_at=clock_timestamp(), updated_at=clock_timestamp()
 		WHERE task_id=$1 AND status='submitting' AND billing_state='held' AND sent_at IS NULL AND queued_payload IS NULL
 		  AND upstream_site_fingerprint=$2 AND upstream_credential_fingerprint=$3 AND upstream_route_fingerprint=$4
-		RETURNING `+videoRelayColumns, task.TaskID, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint))
+          AND (billing_snapshot IS NULL OR $5::boolean)
+		RETURNING `+videoRelayColumns, task.TaskID, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, service.VideoRelayDynamicSendAvailable()))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return nil, service.ErrVideoRelayNoSend
 	}

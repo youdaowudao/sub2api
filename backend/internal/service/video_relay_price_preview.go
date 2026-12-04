@@ -156,7 +156,7 @@ func videoPricingAllowedRow(row map[string]any, defaults bool) bool {
 				}
 				for field := range rule {
 					switch field {
-					case "resolution", "min_seconds", "max_seconds", "unit", "price", "has_reference_video":
+					case "resolution", "min_seconds", "max_seconds", "unit", "price", "has_reference_video", "reference_billing_mode", "reference_price":
 					default:
 						return false
 					}
@@ -220,7 +220,7 @@ func PrepareVideoPricingPreview(req VideoPricingPreviewRequest) (*PreparedVideoP
 		"base_url": base, "openai_capabilities": []string{"videos"},
 		OpenAIVideoRelayCredentialsKey: req.OpenAIVideos,
 	}
-	if err := NormalizeOpenAIVideoRelayCredentials(PlatformOpenAI, AccountTypeAPIKey, creds); err != nil {
+	if err := normalizeVideoRelayCredentialsDraft(PlatformOpenAI, AccountTypeAPIKey, creds, nil, true); err != nil {
 		// Existing normalization includes the failing selected model, where
 		// known, and uses fixed validation descriptions rather than values.
 		return nil, infraerrors.BadRequest("VIDEO_PRICING_INVALID_DRAFT", infraerrors.Message(err)+" No costs were changed.")

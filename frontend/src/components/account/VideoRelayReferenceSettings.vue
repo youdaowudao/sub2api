@@ -97,7 +97,7 @@ function upstreamText(value: VideoRelayReferenceUpstreamLimits | undefined, key:
     </template>
     <div class="space-y-2 border-t pt-2 dark:border-dark-600" data-testid="video-reference-upstream">
       <p class="text-sm font-medium">{{ t('admin.videoRelay.referenceUpstream') }}</p>
-      <p class="text-xs text-gray-500">{{ t('admin.videoRelay.referenceUpstreamHelp') }}</p>
+      <p class="text-xs text-gray-500">{{ t('admin.videoRelay.referenceUpstreamHelp') }} {{ t('admin.videoRelay.referenceBillingLimitHelp') }}</p>
       <label class="flex items-center gap-2 text-xs">
         <input type="checkbox" :checked="row.reference_upstream_limits !== undefined" @change="customUpstream(($event.target as HTMLInputElement).checked)" />
         {{ t('admin.videoRelay.referenceCustom') }}

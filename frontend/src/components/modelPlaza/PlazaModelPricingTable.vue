@@ -136,6 +136,7 @@
                     <span class="font-sans text-xs font-normal">
                       {{ t(combination.price.unit === 'per_item' ? 'modelPlaza.video.perItem' : 'modelPlaza.video.perOutputSecond') }}
                     </span>
+                    <p v-if="combination.price.reference_billing_mode === 'reference_seconds'" class="text-xs">{{ t('modelPlaza.video.referenceAdditional',{price:combination.price.reference_price_per_second}) }}</p>
                   </span>
                 </div>
                 <p class="text-xs text-gray-500 dark:text-dark-400">

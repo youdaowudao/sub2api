@@ -134,7 +134,7 @@ function reasonText(reason?: string) {
   return te(key) ? t(key) : t('admin.videoRelay.costImport.reasons.unknown')
 }
 function ruleText(rule: VideoRelayPriceRule) {
-  return `${rule.resolution || t('admin.videoRelay.costImport.anyResolution')} · ${rule.min_seconds}–${rule.max_seconds}s · ${t('admin.videoRelay.' + rule.unit)} · ${rule.price ?? '—'}${rule.has_reference_video ? ' · ' + t('admin.videoRelay.referenceVideo') : ''}`
+  return `${rule.resolution || t('admin.videoRelay.costImport.anyResolution')} · ${rule.min_seconds}–${rule.max_seconds}s · ${t('admin.videoRelay.' + rule.unit)} · ${rule.price ?? '—'}${rule.has_reference_video ? ' · ' + t('admin.videoRelay.referenceVideo') : ''}${rule.reference_billing_mode === 'reference_seconds' ? ' · ' + t('admin.videoRelay.referencePrice') + ': ' + (rule.reference_price ?? '—') : ''}`
 }
 function specText(row: VideoPricingPreviewRow) {
   const spec = row.spec

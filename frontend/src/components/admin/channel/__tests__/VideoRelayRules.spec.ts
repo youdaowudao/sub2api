@@ -5,6 +5,7 @@ import PricingEntryCard from '../PricingEntryCard.vue'
 import VideoPriceWarnings from '../VideoPriceWarnings.vue'
 import VideoPriceRulesField from '../VideoPriceRulesField.vue'
 import { createDefaultTimePricingForm,type PricingFormEntry } from '../types'
+import type { VideoRelayPriceRule } from '@/types/videoRelay'
 import en from '@/i18n/locales/en/admin/videoRelay'
 import channels from '@/i18n/locales/en/admin/channels'
 
@@ -32,6 +33,19 @@ describe('video rule pricing',()=>{
     expect(old.per_request_price).toBeNull()
     await wrapper.setProps({entry:createEntry(),enableVideoRules:false})
     expect(wrapper.find('option[value="rules"]').exists()).toBe(false)
+  })
+  it('keeps the dynamic mode closed, preserves explicit zero and clears on removal of reference condition', async()=>{
+    const row:VideoRelayPriceRule={resolution:'720p',min_seconds:5,max_seconds:10,unit:'per_second',price:0.53,has_reference_video:true,reference_billing_mode:'reference_seconds',reference_price:0}
+    const wrapper=mount(VideoPriceRulesField,{props:{modelValue:[row]},global:{plugins:[i18n()]}})
+    const mode=wrapper.findAll('select').find(s=>s.find('option[value="reference_seconds"]').exists())!
+    expect(mode.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('Dynamic reference billing is not available yet')
+    await wrapper.find('input[step="any"]').setValue('0.55')
+    expect(row.reference_price).toBe(0)
+    expect(row.reference_billing_mode).toBe('reference_seconds')
+    await wrapper.get('input[type="checkbox"]').setValue(false)
+    expect(row).not.toHaveProperty('reference_price')
+    expect(row).not.toHaveProperty('reference_billing_mode')
   })
   it('retains warning details and distinguishes incomplete comparison and replay',async()=>{
     const wrapper=mount(VideoPriceWarnings,{props:{warnings:[{reason:'below_threshold',account_name:'Video A',group_name:'Group B',model:'m',resolution:'720p',min_seconds:5,max_seconds:5,selling_amount:0.7,cost_amount:0.6,selling_unit:'per_second',cost_unit:'per_item'},{reason:'comparison_unavailable'}],replayed:true},global:{plugins:[i18n()]}})

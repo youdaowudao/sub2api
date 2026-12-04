@@ -57,6 +57,7 @@ type VideoRelayPriceWarning struct {
 	MaxSeconds        int              `json:"max_seconds,omitempty"`
 	SellingUnit       string           `json:"selling_unit,omitempty"`
 	CostUnit          string           `json:"cost_unit,omitempty"`
+	Component         string           `json:"component,omitempty"`
 	SellingAmount     *float64         `json:"selling_amount,omitempty"`
 	CostAmount        *float64         `json:"cost_amount,omitempty"`
 	Reason            string           `json:"reason"`
@@ -563,6 +564,38 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 						missingSegments++
 						continue
 					}
+					if selling.ReferenceBillingMode != "" || cost.ReferenceBillingMode != "" {
+						if selling.ReferenceBillingMode != VideoRelayReferenceSecondsMode || cost.ReferenceBillingMode != VideoRelayReferenceSecondsMode {
+							missing["reference_mode_mismatch"]++
+							missingSegments++
+							continue
+						}
+						if selling.validateReferencePricing(false) != nil || cost.validateReferencePricing(true) != nil || cost.ReferencePrice == nil || *cost.ReferencePrice <= 0 {
+							missing["reference_cost_unavailable"]++
+							missingSegments++
+							continue
+						}
+						if _, err := videoRelayReferenceCap(1, segment.min, effectiveVideoRelayUpstreamLimits(account, base)); err != nil {
+							missing["reference_billing_limit_unknown"]++
+							missingSegments++
+						} else if !videoRelayDynamicBillingAvailable {
+							missing["reference_billing_unavailable"]++
+							missingSegments++
+						}
+						rp := decimal.NewFromFloat(*selling.ReferencePrice).Mul(multiplier)
+						rc := decimal.NewFromFloat(*cost.ReferencePrice)
+						if rp.LessThan(rc.Mul(decimal.NewFromFloat(1.5))) {
+							item := w
+							item.Resolution = resolution
+							item.MinSeconds, item.MaxSeconds = segment.min, segment.max
+							item.Component = "reference_video"
+							sale, _ := rp.Float64()
+							c, _ := rc.Float64()
+							item.SellingAmount, item.CostAmount = &sale, &c
+							item.Reason = "below_threshold"
+							emit(item)
+						}
+					}
 					rangeLow, low := videoRelayLowPriceRange(selling, cost, multiplier, segment)
 					if !low {
 						continue
@@ -822,7 +855,8 @@ func (specs *videoRelaySelectionSpecs) collectOptions(settings OpenAIVideoRelayS
 		}
 		for _, segment := range videoRelaySegmentsForReference(settings, specs.pricing.VideoRules, nil, withVideo) {
 			final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, segment.min)
-			if videoRelaySellingRule(specs.pricing, resolution, segment.min, withVideo) == nil ||
+			rule := videoRelaySellingRule(specs.pricing, resolution, segment.min, withVideo)
+			if rule == nil || rule.ReferenceBillingMode != "" ||
 				!videoRelayPermitted(lookup, specs.groupID, requested, mapped, base, final) {
 				continue
 			}

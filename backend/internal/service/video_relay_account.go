@@ -404,8 +404,8 @@ func decodeVideoRelayCostRules(value any) ([]VideoRelayPriceRule, error) {
 	return rules, nil
 }
 
-// VideoRelaySchedulerProjection drops data that is never used to choose a
-// route (cost and observational timing), keeping the full account unchanged.
+// VideoRelaySchedulerProjection drops observational timing and unused cost data.
+// Dynamic reference tiers keep only internal reference cost rules needed to quote.
 func VideoRelaySchedulerProjection(raw any) any {
 	defaults, ok := videoRelayObject(raw)
 	if !ok {
@@ -432,6 +432,7 @@ func VideoRelaySchedulerProjection(raw any) any {
 			result["model_overrides"] = rows
 		}
 	}
+	projectVideoRelayDynamicCosts(defaults, result)
 	return result
 }
 
@@ -461,7 +462,7 @@ func validateVideoRelayRawRow(row map[string]any) error {
 	return nil
 }
 
-func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error) {
+func normalizeVideoRelayRow(row, defaults map[string]any, preview bool) (map[string]any, error) {
 	if err := validateVideoRelayRawRow(row); err != nil {
 		return nil, err
 	}
@@ -546,7 +547,11 @@ func normalizeVideoRelayRow(row, defaults map[string]any) (map[string]any, error
 		if err = json.Unmarshal(payload, &rules); err != nil {
 			return nil, err
 		}
-		rules, err = NormalizeVideoRelayPriceRules(rules, true)
+		if preview {
+			rules, err = NormalizeVideoRelayPriceRules(rules, true)
+		} else {
+			rules, err = normalizeVideoRelayPriceRulesForSave(rules, true)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -588,6 +593,9 @@ func NormalizeOpenAIVideoRelayCredentials(platform, accountType string, credenti
 	return normalizeOpenAIVideoRelayCredentials(platform, accountType, credentials, nil)
 }
 func normalizeOpenAIVideoRelayCredentials(platform, accountType string, credentials map[string]any, selection *scopedVideoSelection) error {
+	return normalizeVideoRelayCredentialsDraft(platform, accountType, credentials, selection, false)
+}
+func normalizeVideoRelayCredentialsDraft(platform, accountType string, credentials map[string]any, selection *scopedVideoSelection, preview bool) error {
 	account := &Account{Platform: platform, Type: accountType, Credentials: credentials}
 	if err := normalizeMediaMultiEndpointCredentials(account); err != nil {
 		return err
@@ -604,7 +612,7 @@ func normalizeOpenAIVideoRelayCredentials(platform, accountType string, credenti
 	if !ok {
 		return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", "Choose at least one video resolution and keep the minimum, default, and maximum seconds in order.")
 	}
-	normalized, err := normalizeVideoRelayRow(raw, nil)
+	normalized, err := normalizeVideoRelayRow(raw, nil, preview)
 	if err != nil {
 		return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", err.Error())
 	}
@@ -626,7 +634,7 @@ func normalizeOpenAIVideoRelayCredentials(platform, accountType string, credenti
 			if _, exists := rows[name]; exists {
 				return infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", "Duplicate video model override.")
 			}
-			normalizedRow, err := normalizeVideoRelayRow(row, normalized)
+			normalizedRow, err := normalizeVideoRelayRow(row, normalized, preview)
 			if err != nil {
 				failure := infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", fmt.Sprintf("%s: %v", name, err))
 				if err == errVideoRelaySingleSourceLimits {

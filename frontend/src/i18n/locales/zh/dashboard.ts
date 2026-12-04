@@ -847,6 +847,7 @@ export default {
     video: {
       label: '视频',
       seconds: '{duration} 秒',
+      referenceAdditional: '另加参考视频每计费秒 ${price}；最高冻结按核实的线路上限计算',
       perOutputSecond: '/ 出片秒',
       perItem: '/ 条',
       images: '最多 {count} 张参考图',

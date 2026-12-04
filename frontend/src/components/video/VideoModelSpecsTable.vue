@@ -121,6 +121,7 @@
             <td class="spec-selling px-4 py-3 align-top">
               <div class="font-mono text-base font-semibold tabular-nums">${{ combination.price.amount }}</div>
               <span class="text-xs">{{ t(combination.price.unit==='per_item'?'modelPlaza.video.perItem':'modelPlaza.video.perOutputSecond') }}</span>
+              <p v-if="combination.price.reference_billing_mode === 'reference_seconds'" class="text-xs">{{ t('modelPlaza.video.referenceAdditional',{price:combination.price.reference_price_per_second}) }}</p>
               <details v-if="admin && index===0 && cardFor(model)" class="mt-2 text-xs">
                 <summary class="cursor-pointer font-medium">{{ t('videoSpecs.basePrice') }}</summary>
                 <p>{{ t('videoSpecs.multiplier', {value:selected?.rate_multiplier}) }}</p>
@@ -380,7 +381,7 @@ function cardModels(card:ChannelModelPricing){return Array.isArray(card.models)?
 function editableCard(card:ChannelModelPricing){return card.billing_mode==='video'&&Array.isArray(card.models)&&card.models.length>0&&cardModels(card).length===card.models.length}
 function rawPrice(value:number|null|undefined){return value==null?t('videoSpecs.notSet'):'$'+value}
 function cardLines(card:ChannelModelPricing){
-  if(card.video_rules?.length)return card.video_rules.map(r=>[r.resolution||t('common.all'),r.min_seconds+'–'+r.max_seconds+' s',t(r.has_reference_video?'videoSpecs.withVideo':'videoSpecs.withoutVideo'),rawPrice(r.price),t(r.unit==='per_second'?'modelPlaza.video.perOutputSecond':'modelPlaza.video.perItem')].join(' · '))
+  if(card.video_rules?.length)return card.video_rules.map(r=>[r.resolution||t('common.all'),r.min_seconds+'–'+r.max_seconds+' s',t(r.has_reference_video?'videoSpecs.withVideo':'videoSpecs.withoutVideo'),rawPrice(r.price),t(r.unit==='per_second'?'modelPlaza.video.perOutputSecond':'modelPlaza.video.perItem'),...(r.reference_billing_mode==='reference_seconds'?[t('modelPlaza.video.referenceAdditional',{price:r.reference_price??'—'})]:[])].join(' · '))
   return [t('videoSpecs.defaultPrice')+': '+rawPrice(card.per_request_price)+' · '+t('modelPlaza.video.perOutputSecond'),...(card.intervals||[]).map(r=>r.tier_label+' · '+rawPrice(r.per_request_price)+' · '+(r.per_request_price==null||r.per_request_price<=0?t('videoSpecs.fallbackPrice'):t('modelPlaza.video.perOutputSecond')))]
 }
 function editNote(id:string,note?:string){if(!canLeave())return;resetDrafts();noteId.value=id;noteDraft.value=note||''}

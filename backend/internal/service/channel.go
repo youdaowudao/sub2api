@@ -231,6 +231,10 @@ func (p ChannelModelPricing) Clone() ChannelModelPricing {
 		cp.VideoRules = make([]VideoRelayPriceRule, len(p.VideoRules))
 		copy(cp.VideoRules, p.VideoRules)
 		for i := range cp.VideoRules {
+			if p.VideoRules[i].ReferencePrice != nil {
+				value := *p.VideoRules[i].ReferencePrice
+				cp.VideoRules[i].ReferencePrice = &value
+			}
 			if p.VideoRules[i].Price != nil {
 				value := *p.VideoRules[i].Price
 				cp.VideoRules[i].Price = &value

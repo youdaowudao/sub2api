@@ -154,12 +154,14 @@ const (
 // VideoRelayPriceRule is one relay-specific price or cost interval. A pointer
 // to the configured price distinguishes a missing/null price from zero.
 type VideoRelayPriceRule struct {
-	Resolution        string   `json:"resolution"`
-	MinSeconds        int      `json:"min_seconds"`
-	MaxSeconds        int      `json:"max_seconds"`
-	Unit              string   `json:"unit"`
-	Price             *float64 `json:"price"`
-	HasReferenceVideo bool     `json:"has_reference_video"`
+	Resolution           string   `json:"resolution"`
+	MinSeconds           int      `json:"min_seconds"`
+	MaxSeconds           int      `json:"max_seconds"`
+	Unit                 string   `json:"unit"`
+	Price                *float64 `json:"price"`
+	HasReferenceVideo    bool     `json:"has_reference_video"`
+	ReferenceBillingMode string   `json:"reference_billing_mode,omitempty"`
+	ReferencePrice       *float64 `json:"reference_price,omitempty"`
 }
 
 // NormalizeVideoRelayPriceRules validates all rows for costs or selling prices,
@@ -194,11 +196,18 @@ func NormalizeVideoRelayPriceRules(raw []VideoRelayPriceRule, isCost bool) ([]Vi
 		if row.Price == nil || !isCost && *row.Price <= 0 {
 			return nil, fmt.Errorf("video price rule %d: a price is required (selling prices must be positive)", i+1)
 		}
-		if _, _, err := row.Amount(row.MaxSeconds, 1); err != nil {
+		if err := row.validateReferencePricing(isCost); err != nil {
+			return nil, fmt.Errorf("video price rule %d: %w", i+1, err)
+		}
+		if _, _, err := row.baseAmount(row.MaxSeconds, 1); err != nil {
 			return nil, fmt.Errorf("video price rule %d: %w", i+1, err)
 		}
 		price := *row.Price
 		row.Price = &price
+		if row.ReferencePrice != nil {
+			v := *row.ReferencePrice
+			row.ReferencePrice = &v
+		}
 	}
 	// Check overlap in each resolution/reference bucket, preserving the saved
 	// order of the original rows.
@@ -257,7 +266,7 @@ func MatchVideoRelayPriceRule(rules []VideoRelayPriceRule, resolution string, se
 // matched rule returns an error rather than silently treating it as unknown.
 func EstimateVideoRelayCost(rules []VideoRelayPriceRule, resolution string, seconds int, hasReferenceVideo bool) (*float64, error) {
 	rule := MatchVideoRelayPriceRule(rules, resolution, seconds, hasReferenceVideo)
-	if rule == nil {
+	if rule == nil || rule.ReferenceBillingMode != "" {
 		return nil, nil
 	}
 	_, amount, err := rule.Amount(seconds, 1)
@@ -273,6 +282,12 @@ const videoRelayUsageAmountLimit = 10000000000
 // cost with multiplier 1). Validate both the exact decimal result and the
 // float64 representation passed to the task and usage record SQL.
 func (rule VideoRelayPriceRule) Amount(seconds int, multiplier float64) (total, actual float64, err error) {
+	if rule.ReferenceBillingMode != "" || rule.ReferencePrice != nil {
+		return 0, 0, fmt.Errorf("dynamic reference pricing requires a reference budget")
+	}
+	return rule.baseAmount(seconds, multiplier)
+}
+func (rule VideoRelayPriceRule) baseAmount(seconds int, multiplier float64) (total, actual float64, err error) {
 	if rule.Price == nil || !videoRelayFiniteNonnegative(*rule.Price) ||
 		!videoRelayFiniteNonnegative(multiplier) || seconds < 1 ||
 		seconds < rule.MinSeconds || seconds > rule.MaxSeconds || seconds > math.MaxInt32 {

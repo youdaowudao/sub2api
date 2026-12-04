@@ -7,9 +7,10 @@ import (
 )
 
 var (
-	ErrVideoRelayQueuePermission = errors.New("video queue permission or route changed")
-	ErrVideoRelayQueueBusy       = errors.New("video queue source temporarily unavailable")
-	ErrVideoRelayQueueUserBusy   = errors.New("video queue user concurrency busy")
+	ErrVideoRelayQueueBillingConfig = errors.New("video queue billing configuration changed")
+	ErrVideoRelayQueuePermission    = errors.New("video queue permission or route changed")
+	ErrVideoRelayQueueBusy          = errors.New("video queue source temporarily unavailable")
+	ErrVideoRelayQueueUserBusy      = errors.New("video queue user concurrency busy")
 )
 
 // Queue operations are separate from the original tracking repository. A claim
@@ -55,9 +56,11 @@ func VideoRelayTaskFailureMessage(task *VideoRelayTask) string {
 	}
 	if task.BillingState == VideoRelayRefunded && task.FailureReason == VideoRelayNotSent && task.SentAt == nil && task.UpstreamTaskID == "" && task.UpstreamRequestID == "" {
 		switch task.ErrorMessage {
-		case videoRelayQueueTimeoutMessage, videoRelayQueuePermissionMessage, videoRelayQueueUserBusyMessage:
+		case videoRelayQueueTimeoutMessage, videoRelayQueuePermissionMessage, videoRelayQueueUserBusyMessage, videoRelayQueueBillingConfigMessage:
 			return task.ErrorMessage
 		}
 	}
 	return VideoRelayFailureMessage(task.FailureReason)
 }
+
+const videoRelayQueueBillingConfigMessage = "Reference billing configuration or limit changed. The request was not sent and the frozen amount was returned. 参考计费配置或上限变化，本次未提交、已退回冻结金额。"

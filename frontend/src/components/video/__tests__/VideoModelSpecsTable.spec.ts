@@ -49,6 +49,16 @@ describe('VideoModelSpecsTable',()=>{
     expect(api.user).toHaveBeenCalledTimes(1)
     expect(api.admin).not.toHaveBeenCalled()
   })
+  it('renders an additional reference charge without treating a zero reference price as absent',async()=>{
+    const model=fixture('dynamic-video',1)
+    model.video!.combinations[0].price.reference_billing_mode='reference_seconds'
+    model.video!.combinations[0].price.reference_price_per_second=0
+    api.user.mockResolvedValue({groups:[{...group,models:[model]}]})
+    const wrapper=mount(VideoModelSpecsTable,{global:{stubs:{Teleport:true}}})
+    await flushPromises()
+    expect(wrapper.text()).toContain('$0.53')
+    expect(wrapper.text()).toContain('modelPlaza.video.referenceAdditional')
+  })
   it('saves inline note in the same group without reloading catalog',async()=>{
     const wrapper=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true,VueDraggable:{template:'<div><slot /></div>'}}}})
     await flushPromises()

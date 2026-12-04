@@ -66,8 +66,10 @@ type videoModelDurationLimits struct {
 }
 
 type VideoModelPrice struct {
-	Unit   string  `json:"unit"`
-	Amount float64 `json:"amount"`
+	Unit                    string   `json:"unit"`
+	Amount                  float64  `json:"amount"`
+	ReferenceBillingMode    string   `json:"reference_billing_mode,omitempty"`
+	ReferencePricePerSecond *float64 `json:"reference_price_per_second,omitempty"`
 }
 
 func VideoRelayCreateBodyLimit(cfg *config.Config) int64 {
@@ -281,6 +283,12 @@ func videoCatalogCombinations(
 	groupID int64, model string, card *ChannelModelPricing, accounts []*Account, lookup *channelLookup,
 	getRate func() float64, collect func(string, *Account, string),
 ) []VideoModelCombination {
+	return videoCatalogCombinationsWithDynamic(groupID, model, card, accounts, lookup, getRate, collect, videoRelayDynamicBillingAvailable)
+}
+func videoCatalogCombinationsWithDynamic(
+	groupID int64, model string, card *ChannelModelPricing, accounts []*Account, lookup *channelLookup,
+	getRate func() float64, collect func(string, *Account, string), dynamicAvailable bool,
+) []VideoModelCombination {
 	mapped := model
 	if lookup != nil {
 		mapped = resolveMapping(lookup, groupID, model).MappedModel
@@ -299,7 +307,12 @@ func videoCatalogCombinations(
 			continue
 		}
 		start := len(segments)
-		upstream := videoCatalogUpstreamLimits(account, base)
+		limits := effectiveVideoRelayUpstreamLimits(account, base)
+		upstream := videoCatalogUpstreamLimits(limits)
+		var dynamicCosts []VideoRelayPriceRule
+		if dynamicAvailable {
+			dynamicCosts, _ = account.videoRelayDynamicCostRules(base)
+		}
 		for _, resolution := range settings.Resolutions {
 			var resolutionRules []VideoRelayPriceRule
 			for _, rule := range card.VideoRules {
@@ -315,7 +328,7 @@ func videoCatalogCombinations(
 				// Both boundaries matter for the ordinary row's reference status.
 				var ranges []videoRelaySecondsRange
 				if withVideo {
-					ranges = videoRelaySegmentsForReference(settings, resolutionRules, nil, true)
+					ranges = videoCatalogDynamicRanges(settings, resolutionRules, dynamicCosts, resolution)
 				} else {
 					ranges = videoRelaySegments(settings, resolutionRules, nil)
 				}
@@ -328,8 +341,27 @@ func videoCatalogCombinations(
 					if rule == nil {
 						continue
 					}
+					dynamic := rule.ReferenceBillingMode != ""
+					maxN := min(settings.referenceLimits().MaxVideos, settings.referenceLimits().MaxTotal)
+					if dynamic {
+						if !dynamicAvailable {
+							continue
+						}
+						if _, err := quoteVideoRelayDynamic(rule, MatchVideoRelayPriceRule(dynamicCosts, resolution, bounds.min, true), limits, bounds.min, maxN, 1); err != nil {
+							continue
+						}
+					}
 					multiplier := getRate()
-					end := videoCatalogPricedEnd(rule, bounds, multiplier, card.VideoRules != nil)
+					end := 0
+					if dynamic {
+						allows := func(sec int) bool {
+							_, err := quoteVideoRelayDynamic(rule, MatchVideoRelayPriceRule(dynamicCosts, resolution, sec, true), limits, sec, maxN, multiplier)
+							return err == nil
+						}
+						end = videoCatalogAllowedEnd(bounds, allows)
+					} else {
+						end = videoCatalogPricedEnd(rule, bounds, multiplier, card.VideoRules != nil)
+					}
 					if end < bounds.min {
 						continue
 					}
@@ -349,6 +381,14 @@ func videoCatalogCombinations(
 						bounds: videoRelaySecondsRange{bounds.min, end}, account: index,
 						discrete: len(settings.AllowedSeconds) > 0,
 					}
+					if dynamic {
+						ref, _ := decimal.NewFromFloat(*rule.ReferencePrice).Mul(decimal.NewFromFloat(multiplier)).Float64()
+						if !videoRelayFiniteNonnegative(ref) {
+							continue
+						}
+						segment.row.Price.ReferenceBillingMode = rule.ReferenceBillingMode
+						segment.row.Price.ReferencePricePerSecond = &ref
+					}
 					if !withVideo {
 						segment.row.ReferenceVideoStatus = videoCatalogReferenceVideoStatus(settings, resolution, bounds.min, card)
 					}
@@ -361,6 +401,43 @@ func videoCatalogCombinations(
 		}
 	}
 	return videoCatalogRows(segments)
+}
+
+// Fixed rows keep their original segmentation. Only a dynamic sale requires
+// extra boundaries for the matched reference cost and its exact/wildcard tier.
+func videoCatalogDynamicRanges(settings OpenAIVideoRelaySettings, sales, costs []VideoRelayPriceRule, res string) []videoRelaySecondsRange {
+	original := videoRelaySegmentsForReference(settings, sales, nil, true)
+	if len(costs) == 0 {
+		return original
+	}
+	var applicable []VideoRelayPriceRule
+	for _, r := range costs {
+		if r.HasReferenceVideo && (r.Resolution == "" || r.Resolution == res) {
+			applicable = append(applicable, r)
+		}
+	}
+	if len(applicable) == 0 {
+		return original
+	}
+	split := videoRelaySegmentsForReference(settings, sales, applicable, true)
+	var out []videoRelaySecondsRange
+	for _, r := range original {
+		sale := MatchVideoRelayPriceRule(sales, res, r.min, true)
+		if sale == nil || sale.ReferenceBillingMode == "" {
+			out = append(out, r)
+			continue
+		}
+		for _, part := range split {
+			if part.max < r.min {
+				continue
+			}
+			if part.min > r.max {
+				break
+			}
+			out = append(out, videoRelaySecondsRange{max(r.min, part.min), min(r.max, part.max)})
+		}
+	}
+	return out
 }
 
 func videoCatalogPricedEnd(rule *VideoRelayPriceRule, bounds videoRelaySecondsRange, rate float64, explicitRule bool) int {
@@ -383,6 +460,10 @@ func videoCatalogPricedEnd(rule *VideoRelayPriceRule, bounds videoRelaySecondsRa
 		_, _, actualErr := videoRelaySQLAmount(decimal.NewFromFloat(QuantizeUsageBillingAmount(actual)))
 		return totalErr == nil && actualErr == nil
 	}
+	return videoCatalogAllowedEnd(bounds, allows)
+}
+
+func videoCatalogAllowedEnd(bounds videoRelaySecondsRange, allows func(int) bool) int {
 	if !allows(bounds.min) {
 		return 0
 	}
@@ -485,7 +566,17 @@ func videoCatalogReferenceSpec(
 	return result
 }
 
-func videoCatalogUpstreamLimits(account *Account, base string) *videoModelDurationLimits {
+func videoCatalogUpstreamLimits(limits *videoRelayReferenceUpstreamLimits) *videoModelDurationLimits {
+	if limits == nil {
+		return nil
+	}
+	return &videoModelDurationLimits{
+		VideoMinSeconds: limits.VideoMinSeconds, VideoMaxSeconds: limits.VideoMaxSeconds,
+		VideoTotalMaxSeconds: limits.VideoTotalMaxSeconds, VideoTotalLEOutput: limits.VideoTotalLEOutput,
+		AudioTotalMaxSeconds: limits.AudioTotalMaxSeconds,
+	}
+}
+func effectiveVideoRelayUpstreamLimits(account *Account, base string) *videoRelayReferenceUpstreamLimits {
 	raw, ok := videoRelayObject(account.Credentials[OpenAIVideoRelayCredentialsKey])
 	if !ok {
 		return nil
@@ -505,11 +596,7 @@ func videoCatalogUpstreamLimits(account *Account, base string) *videoModelDurati
 	if err != nil {
 		return nil
 	}
-	return &videoModelDurationLimits{
-		VideoMinSeconds: limits.VideoMinSeconds, VideoMaxSeconds: limits.VideoMaxSeconds,
-		VideoTotalMaxSeconds: limits.VideoTotalMaxSeconds, VideoTotalLEOutput: limits.VideoTotalLEOutput,
-		AudioTotalMaxSeconds: limits.AudioTotalMaxSeconds,
-	}
+	return limits
 }
 
 // videoCatalogRows splits ordinary ranges wherever a published reference-video

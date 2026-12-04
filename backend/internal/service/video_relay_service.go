@@ -89,6 +89,15 @@ func (s *VideoRelayService) CheckSubmitMode(key *APIKey) *VideoRelayError {
 	return nil
 }
 
+func (s *OpenAIGatewayService) videoRelayMultiplier(ctx context.Context, key *APIKey) float64 {
+	group := key.Group
+	multiplier := resolveVideoRateMultiplier(key, group.RateMultiplier)
+	if !group.VideoRateIndependent {
+		multiplier = s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)
+	}
+	return multiplier
+}
+
 func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey, model string, seconds int, resolution string, resolved *ResolvedPricing, reference ...bool) (*CostBreakdown, float64, *VideoRelayError) {
 	missing := invalidVideoRelayRequest(VideoResolutionPriceMissingMessage)
 	hasReferenceVideo := len(reference) > 0 && reference[0]
@@ -96,10 +105,7 @@ func (s *OpenAIGatewayService) videoRelayPrice(ctx context.Context, key *APIKey,
 		return nil, 0, invalidVideoRelayRequest(relayReferenceVideoPriceMissingMessage)
 	}
 	group := key.Group
-	multiplier := resolveVideoRateMultiplier(key, group.RateMultiplier)
-	if !group.VideoRateIndependent {
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)
-	}
+	multiplier := s.videoRelayMultiplier(ctx, key)
 	if resolved.channelPricing != nil && resolved.channelPricing.VideoRules != nil {
 		rule := MatchVideoRelayPriceRule(resolved.channelPricing.VideoRules, resolution, seconds, hasReferenceVideo)
 		if rule == nil {
@@ -167,7 +173,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			mapping = resolveMapping(lookup, *key.GroupID, input.Model)
 		}
 	}
-	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution, pricing: resolved.channelPricing, resolved: resolved, groupID: key.Group.ID, references: summary}
+	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution, pricing: resolved.channelPricing, resolved: resolved, groupID: key.Group.ID, references: summary, dynamicEnabled: videoRelayDynamicBillingAvailable}
 	ctx = context.WithValue(ctx, videoRelayChannelModelKey{}, videoRelayChannelModel{
 		bindOnly:  true,
 		requested: input.Model,
@@ -185,6 +191,9 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			referenceFailure := specs.referenceFailure()
 			availabilityUncertain := specs.availabilityUncertain.Load()
 			if (err == nil || errors.Is(err, ErrNoAvailableAccounts)) && len(rejectedQueues) == 0 && !priced && !specs.dependencyError.Load() && !availabilityUncertain {
+				if specs.dynamicUnavailable.Load() {
+					return nil, nil, nil, videoRelayDynamicUnavailable()
+				}
 				if unpriced {
 					message := VideoResolutionPriceMissingMessage
 					if specs.pricing != nil && specs.pricing.VideoRules != nil {
@@ -265,22 +274,48 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		if _, rejected := rejectedQueues[queueID]; rejected {
 			continue
 		}
-		cost, multiplier, priceError := s.gateway.videoRelayPrice(ctx, key, input.Model, seconds, resolution, resolved, summary.HasReferenceVideo())
-		if priceError != nil {
-			releaseVideoRelaySlot(release)
-			return nil, nil, nil, priceError
+		var cost *CostBreakdown
+		var multiplier float64
+		var upstreamCost *float64
+		var quote *VideoRelayReservationQuote
+		var snapshot []byte
+		rule := specs.dynamicSale(seconds, resolution)
+		if rule != nil {
+			if !videoRelayDynamicBillingAvailable {
+				releaseVideoRelaySlot(release)
+				return nil, nil, nil, videoRelayDynamicUnavailable()
+			}
+			multiplier = s.gateway.videoRelayMultiplier(ctx, key)
+			dq, qerr := account.quoteDynamicVideo(rule, mapped, resolution, seconds, summary.Videos, multiplier, true)
+			if qerr != nil {
+				releaseVideoRelaySlot(release)
+				return nil, nil, nil, videoRelayDynamicConfigError()
+			}
+			snapshot, qerr = videoRelayDynamicSnapshotJSON(dq)
+			if qerr != nil {
+				releaseVideoRelaySlot(release)
+				return nil, nil, nil, videoRelayDynamicConfigError()
+			}
+			cost, upstreamCost, quote = &dq.Cost, &dq.UpstreamCost, dq.Reservation
+		} else {
+			var priceError *VideoRelayError
+			cost, multiplier, priceError = s.gateway.videoRelayPrice(ctx, key, input.Model, seconds, resolution, resolved, summary.HasReferenceVideo())
+			if priceError != nil {
+				releaseVideoRelaySlot(release)
+				return nil, nil, nil, priceError
+			}
+			var costErr error
+			upstreamCost, costErr = account.EstimateVideoRelayAccountCost(mapped, resolution, seconds, summary.HasReferenceVideo())
+			if costErr != nil {
+				releaseVideoRelaySlot(release)
+				return nil, nil, nil, videoRelayBillingUnavailable()
+			}
+			var rules []VideoRelayPriceRule
+			if resolved.channelPricing != nil {
+				rules = resolved.channelPricing.VideoRules
+			}
+			quote = videoRelayReservationQuote(cost.ActualCost, summary.HasReferenceVideo(), rules, seconds, resolution, multiplier)
 		}
-
-		upstreamCost, costErr := account.EstimateVideoRelayAccountCost(mapped, resolution, seconds, summary.HasReferenceVideo())
-		if costErr != nil {
-			releaseVideoRelaySlot(release)
-			return nil, nil, nil, videoRelayBillingUnavailable()
-		}
-		var rules []VideoRelayPriceRule
-		if resolved.channelPricing != nil {
-			rules = resolved.channelPricing.VideoRules
-		}
-		quote := videoRelayReservationQuote(cost.ActualCost, summary.HasReferenceVideo(), rules, seconds, resolution, multiplier)
 		// Use 128 random bits for the ID and encode them in the public task format.
 		var randomID [16]byte
 		if _, err := rand.Read(randomID[:]); err != nil {
@@ -290,7 +325,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		task := &VideoRelayTask{
 			TaskID: "video_" + hex.EncodeToString(randomID[:]), UserID: key.UserID, APIKeyID: key.ID, GroupID: key.Group.ID, AccountID: account.ID,
 			Model: input.Model, UpstreamModel: finalModel, Seconds: seconds, Resolution: resolution,
-			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier, UpstreamCost: upstreamCost, ReservationQuote: quote,
+			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier, UpstreamCost: upstreamCost, ReservationQuote: quote, BillingSnapshotRaw: snapshot,
 			SiteFingerprint: route.site, CredentialFingerprint: route.credential, RouteFingerprint: route.fingerprint,
 		}
 		if admit != nil {
@@ -309,6 +344,7 @@ type videoRelaySelectionSpecs struct {
 	seconds               int
 	resolution            string
 	mismatch              atomic.Bool
+	dynamicUnavailable    atomic.Bool
 	dependencyError       atomic.Bool
 	availabilityUncertain atomic.Bool
 	pricing               *ChannelModelPricing
@@ -318,6 +354,8 @@ type videoRelaySelectionSpecs struct {
 	referenceFailures     map[int64]*VideoRelayError
 	dbFreshAccounts       map[int64]*Account
 	prices                map[videoRelayPriceKey]bool
+	dynamicSales          map[videoRelayPriceKey]*VideoRelayPriceRule
+	dynamicEnabled        bool
 	groupID               int64
 	mu                    sync.Mutex
 	options               map[string][]videoRelaySecondsRange
@@ -358,6 +396,11 @@ func videoRelayCandidateRejection(ctx context.Context, account *Account) string 
 		specs.recordPrice(account.ID, false)
 		return "video_price_missing"
 	}
+	if !(videoRelayIsSameDBFresh(ctx, account) && specs.wasPriced(account.ID)) && !specs.dynamicEligible(account, base, seconds, resolution) {
+		specs.forgetPrice(account.ID)
+		specs.dynamicUnavailable.Store(true)
+		return "video_dynamic_price_unavailable"
+	}
 	specs.recordPrice(account.ID, true)
 	return ""
 }
@@ -386,7 +429,7 @@ func videoRelayRecordUnavailableCandidate(ctx context.Context, account *Account,
 		return
 	}
 	final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, seconds)
-	if videoRelayPermitted(selection.lookup, specs.groupID, selection.requested, selection.mapping.MappedModel, base, final) && specs.hasPrice(seconds, resolution) {
+	if videoRelayPermitted(selection.lookup, specs.groupID, selection.requested, selection.mapping.MappedModel, base, final) && specs.hasPrice(seconds, resolution) && specs.dynamicEligible(account, base, seconds, resolution) {
 		specs.availabilityUncertain.Store(true)
 	}
 }
@@ -514,6 +557,43 @@ func (specs *videoRelaySelectionSpecs) hasPrice(seconds int, resolution string) 
 	specs.prices[key] = result
 	return result
 }
+func (specs *videoRelaySelectionSpecs) wasPriced(id int64) bool {
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	return specs.candidatePrices[id]
+}
+func (specs *videoRelaySelectionSpecs) dynamicSale(seconds int, resolution string) *VideoRelayPriceRule {
+	if specs.pricing == nil || !specs.references.HasReferenceVideo() {
+		return nil
+	}
+	specs.mu.Lock()
+	defer specs.mu.Unlock()
+	key := videoRelayPriceKey{seconds, resolution}
+	if v, ok := specs.dynamicSales[key]; ok {
+		return v
+	}
+	rule := MatchVideoRelayPriceRule(specs.pricing.VideoRules, resolution, seconds, true)
+	if rule != nil && rule.ReferenceBillingMode == "" {
+		rule = nil
+	}
+	if specs.dynamicSales == nil {
+		specs.dynamicSales = make(map[videoRelayPriceKey]*VideoRelayPriceRule)
+	}
+	specs.dynamicSales[key] = rule
+	return rule
+}
+func (specs *videoRelaySelectionSpecs) dynamicEligible(account *Account, base string, seconds int, resolution string) bool {
+	rule := specs.dynamicSale(seconds, resolution)
+	if rule == nil {
+		return true
+	}
+	if !specs.dynamicEnabled {
+		return false
+	}
+	_, err := account.quoteDynamicVideo(rule, base, resolution, seconds, specs.references.Videos, 1, false)
+	return err == nil
+}
+
 func (specs *videoRelaySelectionSpecs) calculateBasePrice(seconds int, resolution string) bool {
 	var value float64
 	if specs.pricing != nil && specs.pricing.VideoRules != nil {

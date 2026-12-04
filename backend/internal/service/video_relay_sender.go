@@ -59,7 +59,18 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 		return nil, ErrVideoRelayQueuePermission
 	}
 	if settings.referenceFormat() != payload.Format || ValidateVideoRelayReferences(payload.Summary, settings, res) != nil {
+		if claim.HasDynamicBilling() {
+			return nil, ErrVideoRelayQueueBillingConfig
+		}
 		return nil, ErrVideoRelayQueuePermission
+	}
+	if claim.HasDynamicBilling() {
+		if !videoRelayDynamicBillingAvailable {
+			return nil, ErrVideoRelayQueueBillingConfig
+		}
+		if err := validateQueuedDynamicVideoBilling(claim, payload.Summary, g, a, base); err != nil {
+			return nil, err
+		}
 	}
 	route, err := s.gateway.videoRelayRoute(a)
 	if err != nil || !route.matches(claim) {
@@ -78,6 +89,30 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 		return nil, ErrVideoRelayQueueBusy
 	}
 	return route, nil
+}
+
+// Recheck only the current contract and billable upper bound. A price
+// change does not reprice a previously accepted job.
+func validateQueuedDynamicVideoBilling(claim *VideoRelayTask, refs VideoRelayReferenceSummary, g *Group, a *Account, base string) error {
+	snap, err := claim.DynamicBillingSnapshot()
+	if err != nil || snap.ReferenceCount != refs.Videos {
+		return ErrVideoRelayQueueBillingConfig
+	}
+	card := matchGroupModelPricingForRelay(g, claim.Model, true)
+	sale := videoRelaySellingRule(card, claim.Resolution, claim.Seconds, true)
+	costs, err := a.normalizedDynamicCostRules(base)
+	if err != nil {
+		return ErrVideoRelayQueueBillingConfig
+	}
+	cost := MatchVideoRelayPriceRule(costs, claim.Resolution, claim.Seconds, true)
+	if validateDynamicVideoPricePair(sale, cost, claim.Seconds) != nil {
+		return ErrVideoRelayQueueBillingConfig
+	}
+	cap, err := videoRelayReferenceCap(refs.Videos, claim.Seconds, effectiveVideoRelayUpstreamLimits(a, base))
+	if err != nil || !videoRelayCapWithinSnapshot(cap.String(), snap.ReferenceCap) {
+		return ErrVideoRelayQueueBillingConfig
+	}
+	return nil
 }
 
 // Use the same real user/account slot operations for ordinary authorization
@@ -308,6 +343,9 @@ func (t *VideoRelayTracker) processQueueClaim(parent context.Context, repo Video
 		case errors.Is(err, ErrVideoRelayNoSend):
 			settle(videoRelayQueueTimeoutMessage)
 			return
+		case errors.Is(err, ErrVideoRelayQueueBillingConfig):
+			settle(videoRelayQueueBillingConfigMessage)
+			return
 		case errors.Is(err, ErrVideoRelayQueuePermission):
 			settle(videoRelayQueuePermissionMessage)
 			return
@@ -493,6 +531,10 @@ func (t *VideoRelayTracker) processInlineQueueClaim(parent, ctx, cleanup context
 			switch {
 			case errors.Is(prepErr, ErrVideoRelayLeaseLost):
 				return
+			case errors.Is(prepErr, ErrVideoRelayQueueBillingConfig):
+				releaseBudget()
+				settle(videoRelayQueueBillingConfigMessage)
+				return
 			case errors.Is(prepErr, ErrVideoRelayQueuePermission):
 				releaseBudget()
 				settle(videoRelayQueuePermissionMessage)
@@ -565,6 +607,9 @@ func (t *VideoRelayTracker) processInlineQueueClaim(parent, ctx, cleanup context
 			var routeErr error
 			finalRoute, routeErr = s.queueRoute(authorizeCtx, claim, &payload, current, thresholds)
 			if routeErr != nil {
+				if errors.Is(routeErr, ErrVideoRelayQueueBillingConfig) {
+					return routeErr
+				}
 				// A change after the earlier successful preparation cannot authorize
 				// this already-built body. Let the next claim recheck without media.
 				return ErrVideoRelayQueueSourceChanged
@@ -588,6 +633,8 @@ func (t *VideoRelayTracker) processInlineQueueClaim(parent, ctx, cleanup context
 		case errors.Is(err, ErrVideoRelayLeaseLost):
 		case errors.Is(err, ErrVideoRelayNoSend):
 			settle(videoRelayQueueTimeoutMessage)
+		case errors.Is(err, ErrVideoRelayQueueBillingConfig):
+			settle(videoRelayQueueBillingConfigMessage)
 		case errors.Is(err, ErrVideoRelayQueuePermission):
 			settle(videoRelayQueuePermissionMessage)
 		case errors.Is(err, ErrVideoRelayQueueSourceChanged):
