@@ -2339,6 +2339,8 @@
         </div>
         <OpenAIVideoSettingsField v-if="openAIVideoEnabled && !protectedMediaCapabilities" :key="account?.id" v-model="openAIVideoSettings"
           :advanced="!authStore.isSimpleMode" :mappings="videoRelaySavedMappings" :bulk-enabled="show && authStore.isAdmin && !authStore.isSimpleMode" :pricing-base-url="editBaseUrl.trim()" :pricing-proxy-id="form.proxy_id" :unrestricted-models="isOpenAIModelRestrictionDisabled" :quote-groups="videoQuoteGroups" :quote-groups-complete="videoQuoteGroupsComplete" />
+        <VideoBillingEvidenceProfileField v-if="account?.type === 'apikey' && openAIVideoEnabled && authStore.isAdmin && !authStore.isSimpleMode && !protectedMediaCapabilities" :key="account.id"
+          :model-value="account.credentials?.openai_video_billing_profile" :busy="submitting" @save="saveVideoBillingEvidence" />
       </div>
 
       <!-- OpenAI APIKey images: backfill b64_json from url -->
@@ -3536,6 +3538,7 @@ import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIVideoSettingsField from '@/components/account/OpenAIVideoSettingsField.vue'
+import VideoBillingEvidenceProfileField from '@/components/account/VideoBillingEvidenceProfileField.vue'
 import { MEDIA_MULTI_ENDPOINT, MEDIA_OPENAI_ENDPOINTS, ORDINARY_OPENAI_ENDPOINTS, applyOrdinaryOpenAICapabilities, applyVideoOpenAICapabilities, hasVideoRelayCredentials, hasExplicitMediaCapabilities, readNonVideoCapabilities, readOpenAIEndpointCapabilitySet } from '@/components/account/openAIEndpointCapabilities'
 import { applyOpenAIAlphaSearchMode, isOrdinaryOpenAIAlphaSearchAccount, normalizeOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
 import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, videoRelayMappingRows, videoRelaySettingsPayload, type OpenAIVideoSettings } from '@/components/account/openAIVideoSettings'
@@ -6076,6 +6079,19 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
   } finally {
     submitting.value = false
   }
+}
+
+async function saveVideoBillingEvidence(profile: Record<string,unknown> | null) {
+  if(!props.account || !authStore.isAdmin || authStore.isSimpleMode || submitting.value)return
+  submitting.value=true
+  try {
+    const updated=await adminAPI.accounts.update(props.account.id,{credentials:{openai_video_billing_profile:profile}})
+    appStore.showSuccess(t('admin.accounts.accountUpdated'))
+    emit('updated',updated)
+    handleClose()
+  }catch(error:unknown){
+    appStore.showError(error instanceof Error?error.message:t('admin.accounts.failedToUpdate'))
+  }finally{submitting.value=false}
 }
 
 const handleSubmit = async () => {

@@ -82,9 +82,9 @@ func TestVideoRelayDynamicPriceRuleValidationAndGate(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, valid[0].ReferencePrice)
 	_, err = normalizeVideoRelayPriceRulesForSave([]VideoRelayPriceRule{r}, false)
-	require.ErrorContains(t, err, "尚未开放")
+	require.NoError(t, err)
 	_, err = normalizeVideoRelayPriceRulesForSave([]VideoRelayPriceRule{r}, true)
-	require.Error(t, err)
+	require.NoError(t, err)
 	_, _, err = r.Amount(5, 1)
 	require.Error(t, err)
 	cost, err := EstimateVideoRelayCost(valid, "720p", 5, true)
@@ -104,7 +104,7 @@ func TestVideoRelayDynamicPriceRuleValidationAndGate(t *testing.T) {
 	r = dynamicRule("720p", VideoRelayPricePerItem, 5, math.Inf(1))
 	_, err = NormalizeVideoRelayPriceRules([]VideoRelayPriceRule{r}, true)
 	require.Error(t, err)
-	require.False(t, VideoRelayDynamicSendAvailable())
+	require.True(t, VideoRelayDynamicSendAvailable())
 	for _, v := range []string{"10000000", "9999999.999999999", "-0.0001"} {
 		d, _ := decimal.NewFromString(v)
 		_, err = videoRelayDynamicAmount(d)
@@ -156,11 +156,11 @@ func TestVideoRelayDynamicCostProjectionMatchesEffectiveRules(t *testing.T) {
 	delete(cache, dynamicCostVersionKey)
 	_, err = b.quoteDynamicVideo(&sale, "inherited", "720p", 6, 1, 1, false)
 	require.Error(t, err)
-	// Real save/preview separation for any dynamic mode at the account boundary.
-	require.Error(t, NormalizeOpenAIVideoRelayCredentials(a.Platform, a.Type, a.Credentials))
+	// A legal draft is now saved; readiness still requires a verified profile.
+	require.NoError(t, NormalizeOpenAIVideoRelayCredentials(a.Platform, a.Type, a.Credentials))
 }
 
-func TestVideoRelayDynamicClosedSubmitAndFixedSharedCost(t *testing.T) {
+func TestVideoRelayDynamicUnverifiedSubmitAndFixedSharedCost(t *testing.T) {
 	for _, advanced := range []string{"false", "true"} {
 		t.Run(advanced, func(t *testing.T) {
 			resetOpenAIAdvancedSchedulerSettingCacheForTest()
@@ -189,7 +189,7 @@ func TestVideoRelayDynamicClosedSubmitAndFixedSharedCost(t *testing.T) {
 			task, err := submit()
 			require.Nil(t, task)
 			require.NotNil(t, err)
-			require.Contains(t, err.Message, "尚未开放")
+			require.Contains(t, err.Message, "当前无可用")
 			require.Empty(t, store.attempts)
 			require.Zero(t, rates.calls)
 			sale.ReferenceBillingMode = ""
@@ -215,7 +215,7 @@ func TestVideoRelayDynamicClosedCatalogAndProjectionEquivalence(t *testing.T) {
 	card := &ChannelModelPricing{Models: []string{"public"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{sale}}
 	calls := 0
 	rate := func() float64 { calls++; return 1.5 }
-	require.Empty(t, videoCatalogCombinations(8, "public", card, []*Account{&a}, nil, rate, nil))
+	require.Empty(t, videoCatalogCombinationsWithDynamic(8, "public", card, []*Account{&a}, nil, rate, nil, false))
 	require.Zero(t, calls)
 	projected := a
 	projected.Credentials = map[string]any{}
@@ -228,6 +228,7 @@ func TestVideoRelayDynamicClosedCatalogAndProjectionEquivalence(t *testing.T) {
 	full := videoCatalogCombinationsWithDynamic(8, "public", card, []*Account{&a}, nil, rate, nil, true)
 	cached := videoCatalogCombinationsWithDynamic(8, "public", card, []*Account{&projected}, nil, rate, nil, true)
 	require.Equal(t, full, cached)
+	require.Equal(t, full, videoCatalogCombinations(8, "public", card, []*Account{&a}, nil, rate, nil))
 	require.Len(t, full, 1)
 	require.Equal(t, .45, *full[0].Price.ReferencePricePerSecond)
 	require.Equal(t, 3., full[0].Price.Amount)
@@ -282,11 +283,34 @@ func TestVideoRelayDynamicConfigPreviewAndWarnings(t *testing.T) {
 				base = true
 			}
 		}
-		if w.MissingReasons["reference_billing_unavailable"] > 0 {
+		if w.MissingReasons["reference_evidence_unverified"] > 0 {
 			closed = true
 		}
 	}
 	require.True(t, base && ref && closed)
+	quoteGroup := VideoRelayQuoteGroup{ID: 10, Platform: PlatformOpenAI, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{card}}
+	hasContractWarning := func(q VideoRelayQuoteAccount) bool {
+		for _, warning := range CompareVideoRelayPrices(q, quoteGroup) {
+			if warning.MissingReasons["reference_evidence_unverified"] > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	// A group comparison comes from the old authentication-free SQL
+	// projection. It cannot claim either verified or unverified contract.
+	safe := VideoRelayQuoteFromAccount(&a)
+	wire, err := json.Marshal(safe)
+	require.NoError(t, err)
+	var projected VideoRelayQuoteAccount
+	require.NoError(t, json.Unmarshal(wire, &projected))
+	require.False(t, hasContractWarning(projected))
+	a.Credentials[VideoRelayEvidenceProfileKey] = profileMap(fixtureVideoRelayEvidenceProfile(map[string][]string{"base-video": {"720p"}}))
+	require.True(t, hasContractWarning(VideoRelayQuoteFromAccount(&a)))
+	attachVideoRelayProfileFixture(t, &a, map[string][]string{"base-video": {"720p"}})
+	require.False(t, hasContractWarning(VideoRelayQuoteFromAccount(&a)))
+	a.Credentials["api_key"] = "synthetic-rotated"
+	require.True(t, hasContractWarning(VideoRelayQuoteFromAccount(&a)))
 }
 func TestVideoRelayDynamicSnapshotLimitSources(t *testing.T) {
 	sale, cost := dynamicRule("720p", VideoRelayPricePerItem, 2, .3), dynamicRule("720p", VideoRelayPricePerItem, 1, .17)

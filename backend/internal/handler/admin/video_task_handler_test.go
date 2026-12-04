@@ -113,3 +113,36 @@ func TestVideoRelayAdminFiltersAndDates(t *testing.T) {
 		}
 	}
 }
+
+func TestVideoRelayBillingCheckFilterAndKindPermissions(t *testing.T) {
+	repo := &adminVideoTaskStore{}
+	id := "video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, mode := range []string{config.RunModeStandard, config.RunModeSimple} {
+		h := NewVideoTaskHandler(repo, nil, &config.Config{RunMode: mode})
+		router := gin.New()
+		router.GET("/video-tasks", h.List)
+		router.POST("/video-tasks/:task_id/check-upstream-charge", h.CheckUpstreamCharge)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks?billing_check=alert", nil))
+		if mode == config.RunModeStandard {
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, "alert", repo.filter.BillingCheck)
+		} else {
+			require.Equal(t, http.StatusForbidden, rec.Code)
+		}
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/video-tasks/"+id+"/check-upstream-charge?kind=unknown", nil))
+		if mode == config.RunModeStandard {
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+		} else {
+			require.Equal(t, http.StatusForbidden, rec.Code)
+		}
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/video-tasks/"+id+"/check-upstream-charge?kind=net_v1", nil))
+		if mode == config.RunModeStandard {
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		} else {
+			require.Equal(t, http.StatusForbidden, rec.Code)
+		}
+	}
+}

@@ -30,15 +30,16 @@ type VideoRelayInlineQueueRepository interface {
 }
 
 type VideoRelayQueueSources struct {
-	Now          time.Time
-	User         *User
-	Key          *APIKey
-	Group        *Group
-	Account      *Account
-	Parent       *Account
-	Channel      *Channel
-	AllowedGroup bool
-	BoundAccount bool
+	Now            time.Time
+	User           *User
+	Key            *APIKey
+	Group          *Group
+	Account        *Account
+	Parent         *Account
+	Channel        *Channel
+	AllowedGroup   bool
+	BoundAccount   bool
+	FixedAdmission *VideoRelayEvidenceContract
 }
 
 const (

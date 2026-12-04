@@ -358,8 +358,8 @@ func (r *videoRelayRepository) AcquireSend(ctx context.Context, task *service.Vi
 		UPDATE video_relay_tasks SET sent_at=clock_timestamp(), updated_at=clock_timestamp()
 		WHERE task_id=$1 AND status='submitting' AND billing_state='held' AND sent_at IS NULL AND queued_payload IS NULL
 		  AND upstream_site_fingerprint=$2 AND upstream_credential_fingerprint=$3 AND upstream_route_fingerprint=$4
-          AND (billing_snapshot IS NULL OR $5::boolean)
-		RETURNING `+videoRelayColumns, task.TaskID, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint, service.VideoRelayDynamicSendAvailable()))
+          AND billing_snapshot IS NULL
+		RETURNING `+videoRelayColumns, task.TaskID, task.SiteFingerprint, task.CredentialFingerprint, task.RouteFingerprint))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return nil, service.ErrVideoRelayNoSend
 	}
@@ -671,6 +671,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 	}
 
 	var reconciliation any
+	statsCost := current.UpstreamCost
 	if current.HasDynamicBilling() {
 		if change.Completed {
 			if change.Amounts == nil || change.BuildBilling == nil {
@@ -684,6 +685,11 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 				return current, nil, errors.New("dynamic video settlement amount changed")
 			}
 			reconciliation = string(raw)
+			var settled service.VideoRelayReconciliation
+			if err := json.Unmarshal(raw, &settled); err != nil || settled.Summary == nil {
+				return current, nil, errors.New("invalid video billing summary")
+			}
+			statsCost = settled.Summary.Costs.UsageStatsCost()
 		} else if current.BillingPending() && deleted == "" {
 			return current, nil, nil // a late failure cannot erase a proven completion
 		}
@@ -706,7 +712,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 			change.AccountType = sources.Account.Type
 			change.Billing = change.BuildBilling(current, &sources, amounts)
 		}
-		if err := r.charge(ctx, tx, current, change, amounts, result); err != nil {
+		if err := r.charge(ctx, tx, current, change, amounts, statsCost, result); err != nil {
 			return current, nil, err
 		}
 		status, billingState, progress = service.VideoRelayStatusCompleted, service.VideoRelayCharged, 100
@@ -834,7 +840,7 @@ func lockActiveVideoRelayUser(ctx context.Context, tx *sql.Tx, id int64) error {
 	return err
 }
 
-func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *service.VideoRelayTask, change service.VideoRelaySettlement, amounts service.VideoRelaySettlementAmounts, result *service.UsageBillingApplyResult) error {
+func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *service.VideoRelayTask, change service.VideoRelaySettlement, amounts service.VideoRelaySettlementAmounts, statsCost *float64, result *service.UsageBillingApplyResult) error {
 	cmd := change.Billing
 	cmd.RequestID, cmd.UserID, cmd.APIKeyID, cmd.AccountID = task.UsageRequestID(), task.UserID, task.APIKeyID, task.AccountID
 	cmd.AccountType, cmd.Model, cmd.BillingType = change.AccountType, task.Model, service.BillingTypeBalance
@@ -875,7 +881,7 @@ func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *ser
 		GroupID: &task.GroupID, Model: task.Model, RequestedModel: task.Model, UpstreamModel: &task.UpstreamModel,
 		VideoCount: 1, VideoResolution: &task.Resolution, VideoDurationSeconds: &task.Seconds,
 		TotalCost: amounts.TotalCost, ActualCost: amounts.ActualCost, RateMultiplier: task.RateMultiplier,
-		AccountStatsCost: task.UpstreamCost,
+		AccountStatsCost: statsCost,
 		BillingType:      service.BillingTypeBalance, BillingMode: &mode, RequestType: service.RequestTypeSync,
 		InboundEndpoint: &endpoint, UpstreamEndpoint: &endpoint,
 	}

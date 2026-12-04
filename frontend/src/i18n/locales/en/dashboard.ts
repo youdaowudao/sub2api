@@ -508,6 +508,7 @@ export default {
     actualCost: 'Actual',
     accountCost: 'Cost',
     userBilled: 'User billed',
+    videoCostEstimateNote: "Includes estimates; see video tasks for evidence",
     accountBilled: 'Account billed',
     resetNow: 'Now',
     resetPending: 'Pending refresh',

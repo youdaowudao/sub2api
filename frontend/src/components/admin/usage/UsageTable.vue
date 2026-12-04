@@ -555,7 +555,7 @@
               <span class="font-semibold text-blue-400">{{ formatMultiplier(tooltipData?.account_rate_multiplier ?? 1) }}x</span>
             </div>
             <div class="flex items-center justify-between gap-6">
-              <span class="text-gray-400">{{ t('usage.accountBilled') }}</span>
+              <span class="text-gray-400">{{ t('usage.accountBilled') }} · {{ t('usage.videoCostEstimateNote') }}</span>
               <span class="font-semibold text-green-400">
                 ${{ accountBilled({
                   total_cost: tooltipData?.total_cost,
@@ -687,7 +687,7 @@ const localOptions = computed<Record<string, { key: string; label: string }[]>>(
   ],
   cost: [
     { key: 'actual_cost', label: t('admin.dashboard.actual') },
-    ...(showAccountBilling ? [{ key: 'account_cost', label: t('admin.dashboard.accountCost') }] : []),
+    ...(showAccountBilling ? [{ key: 'account_cost', label: t('admin.dashboard.accountCost') + ' · ' + t('usage.videoCostEstimateNote') }] : []),
   ],
   latency: [{ key: 'first_token_ms', label: t('usage.firstToken') }, { key: 'duration_ms', label: t('usage.duration') }],
 }))

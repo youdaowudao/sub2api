@@ -3655,13 +3655,14 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	}
 	// JSONB 需要合并而非覆盖，使用 raw SQL 保持旧行为。
 	credentialPlaceholder := ""
+	credentialNext := ""
 	if len(updates.Credentials) > 0 {
 		payload, err := json.Marshal(updates.Credentials)
 		if err != nil {
 			return 0, err
 		}
 		credentialPlaceholder = "$" + itoa(idx)
-		setClauses = append(setClauses, "credentials = COALESCE(credentials, '{}'::jsonb) || "+credentialPlaceholder+"::jsonb")
+		credentialNext = "COALESCE(credentials, '{}'::jsonb) || " + credentialPlaceholder + "::jsonb"
 		args = append(args, payload)
 		idx++
 	}
@@ -3681,10 +3682,30 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		capabilityUpdateSource = " FROM jsonb_array_elements($" + itoa(idx) + "::jsonb) AS cap_update(entry)"
 		if !overwriteCapabilities {
-			setClauses = append(setClauses, "credentials = jsonb_set(COALESCE(credentials, '{}'::jsonb), '{openai_capabilities}', cap_update.entry -> 'Next')")
+			credentialNext = "jsonb_set(COALESCE(credentials, '{}'::jsonb), '{openai_capabilities}', cap_update.entry -> 'Next')"
 		}
 		args = append(args, payload)
 		idx++
+	}
+
+	// Explicit relevant bulk credential changes revoke server-issued proof
+	// in this same UPDATE. Restoring old credentials later cannot resurrect
+	// an earlier verification. Pure presentation order and no-ops stay inert.
+	if credentialNext != "" {
+		var relevant []string
+		for _, key := range []string{"api_key", "base_url", "model_mapping", "openai_capabilities", "header_override_enabled", "header_overrides"} {
+			if _, present := updates.Credentials[key]; present {
+				relevant = append(relevant, "credentials -> '"+key+"' IS DISTINCT FROM "+credentialPlaceholder+"::jsonb -> '"+key+"'")
+			}
+		}
+		if len(updates.CapabilityUpdates) > 0 && !overwriteCapabilities {
+			relevant = append(relevant, "credentials -> 'openai_capabilities' IS DISTINCT FROM cap_update.entry -> 'Next'")
+		}
+		if len(relevant) > 0 {
+			profile := "openai_video_billing_profile"
+			credentialNext = "CASE WHEN platform='openai' AND type='apikey' AND jsonb_typeof(credentials -> '" + profile + "')='object' AND (" + strings.Join(relevant, " OR ") + ") THEN jsonb_set((" + credentialNext + "), '{" + profile + "}', (credentials -> '" + profile + "') - 'verified_at' - 'verified_route_fingerprint' - 'verified_config_hash') ELSE (" + credentialNext + ") END"
+		}
+		setClauses = append(setClauses, "credentials = "+credentialNext)
 	}
 
 	ollamaGroupIdentityChanges := make([]string, 0, 2)

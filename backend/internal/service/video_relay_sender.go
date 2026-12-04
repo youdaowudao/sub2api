@@ -100,7 +100,7 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 
 func videoRelayQueuedEvidenceReady(a *Account, snap *VideoRelayBillingSnapshot, finalModel, res string) bool {
 	_, hash, ready := a.videoRelayEvidenceReady(finalModel, res, true)
-	return ready && snap.EvidenceProfile != nil && snap.EvidenceProfile.Valid(finalModel, res) && snap.EvidenceProfile.ContractHash == hash
+	return ready && snap.EvidenceProfile != nil && !snap.EvidenceProfile.FixedNetOnly && snap.EvidenceProfile.Valid(finalModel, res) && snap.EvidenceProfile.ContractHash == hash
 }
 
 // Recheck only the current contract and billable upper bound. A price
@@ -338,6 +338,9 @@ func (t *VideoRelayTracker) processQueueClaim(parent context.Context, repo Video
 				return err
 			}
 			releaseUser, releaseAccount, err = s.acquireQueueSlots(authorizeCtx, releaseContext, claim, sources, route)
+			if err == nil {
+				sources.FixedAdmission = VideoRelayFixedAdmission(sources.Account, claim)
+			}
 			return err
 		})
 		stopAuthorize()
@@ -629,6 +632,7 @@ func (t *VideoRelayTracker) processInlineQueueClaim(parent, ctx, cleanup context
 			if current.User.Concurrency != userLimit || finalRoute.account.Concurrency != accountLimit || finalRoute.account.ID != route.account.ID || finalRoute.fingerprint != route.fingerprint {
 				return ErrVideoRelayQueueSourceChanged
 			}
+			current.FixedAdmission = VideoRelayFixedAdmission(current.Account, claim)
 			return nil // Existing slots are held; no second acquisition or encoding.
 		})
 		stopAuthorize()

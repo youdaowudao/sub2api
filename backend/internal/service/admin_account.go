@@ -1565,6 +1565,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 
 		if state != nil {
 			before := targetsByID[accountID]
+			completeAccount := before != nil
 			if before == nil {
 				if q, ok := state.Accounts[accountID]; ok {
 					before = q.account()
@@ -1603,7 +1604,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 					next.Name = input.Name
 				}
 				if videoRelayAccountQuoteSignature(&original) != videoRelayAccountQuoteSignature(&next) {
-					state.RecordAccount(&next)
+					if next.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+						state.Targets[next.ID] = videoRelayQuoteFromAccount(&next, completeAccount)
+					}
 				}
 			} else {
 				// Reuse the original BindGroups membership read; an observed

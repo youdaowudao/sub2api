@@ -34,12 +34,12 @@ describe('video rule pricing',()=>{
     await wrapper.setProps({entry:createEntry(),enableVideoRules:false})
     expect(wrapper.find('option[value="rules"]').exists()).toBe(false)
   })
-  it('keeps the dynamic mode closed, preserves explicit zero and clears on removal of reference condition', async()=>{
+  it('allows dynamic drafts, preserves explicit zero and clears on removal of reference condition', async()=>{
     const row:VideoRelayPriceRule={resolution:'720p',min_seconds:5,max_seconds:10,unit:'per_second',price:0.53,has_reference_video:true,reference_billing_mode:'reference_seconds',reference_price:0}
     const wrapper=mount(VideoPriceRulesField,{props:{modelValue:[row]},global:{plugins:[i18n()]}})
     const mode=wrapper.findAll('select').find(s=>s.find('option[value="reference_seconds"]').exists())!
-    expect(mode.attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('Dynamic reference billing is not available yet')
+    expect(mode.attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).toContain('Base output price plus reference seconds')
     await wrapper.find('input[step="any"]').setValue('0.55')
     expect(row.reference_price).toBe(0)
     expect(row.reference_billing_mode).toBe('reference_seconds')

@@ -13,8 +13,9 @@ import (
 
 const (
 	VideoRelayReferenceSecondsMode = "reference_seconds"
-	// Availability remains closed until the evidence and management phases.
-	videoRelayDynamicBillingAvailable = false
+	// Actual admission still requires the verified evidence contract and
+	// positive cost/hard caps. No existing fixed card is auto-activated.
+	videoRelayDynamicBillingAvailable = true
 	videoRelayDynamicAmountLimit      = 10000000
 )
 

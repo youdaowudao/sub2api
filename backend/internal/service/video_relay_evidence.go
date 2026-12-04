@@ -294,6 +294,11 @@ func parseVideoRelayBillingFacts(body []byte, version, path string, task *VideoR
 			f.flag(reason)
 		}
 	}
+	// A verified fixed net contract does not depend on a dynamic reference
+	// pricing grammar, including has_ref_video=0 on a legitimate fixed task.
+	if c.FixedNetOnly {
+		return f
+	}
 	seconds, compatible := parseVideoRelayBillingParams(content, task)
 	f.BaselineCompatible = compatible
 	if !compatible {

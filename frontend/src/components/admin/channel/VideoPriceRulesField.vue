@@ -16,8 +16,8 @@ function remove(index: number) {
   rows.value = rows.value.filter((_, i) => i !== index)
 }
 
-// P2/P3 do not expose dynamic rules for saving. P4 enables only verified routes.
-const dynamicReferenceAvailable = false
+// Draft rules are editable; the backend independently checks verified routes.
+const dynamicReferenceAvailable = true
 function setReference(row: VideoRelayPriceRule, checked: boolean) {
   row.has_reference_video = checked
   if (!checked) clearMode(row)
@@ -87,6 +87,7 @@ function priceChange(row: VideoRelayPriceRule, event: Event) {
             <input :value="row.reference_price ?? ''" :disabled="!dynamicReferenceAvailable" type="number" min="0" step="any" class="input mt-1" :required="!cost" @input="referencePriceChange(row,$event)" />
           </label>
           <p class="col-span-full text-xs text-gray-500">{{ t(dynamicReferenceAvailable ? (cost ? 'admin.videoRelay.referenceCostHelp' : 'admin.videoRelay.referenceSecondsHelp') : 'admin.videoRelay.referenceDisabled') }}</p>
+          <p v-if="!cost && dynamicReferenceAvailable" class="col-span-full text-xs text-gray-500">{{ t('admin.videoRelay.evidenceComparisonNote') }}</p>
         </template>
       </div>
       <button type="button" class="text-xs text-red-600" @click="remove(index)">{{ t('common.delete') }}</button>

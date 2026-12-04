@@ -20,11 +20,59 @@ export interface UpstreamChargeCheck {
 export type ChargeCheckReason = 'missing_identifier' | 'account_unavailable' | 'route_changed' |
   'slot_busy' | 'slot_unavailable' | 'read_failed' | 'incomplete' | 'conflict' | 'invalid_quota' | 'no_record'
 
+export const videoBillingFlags = [
+  'cost_deviation','loss','free_group_cost','failed_provider_charge','over_budget','invalid_snapshot','configuration_invalid_critical','profile_invalid',
+  'baseline_estimated','baseline_suspect','baseline_high','baseline_incompatible','reference_zero','missing_evidence','base_fallback',
+  'version_changed','quota_ratio_changed','quota_ratio_unknown','upstream_refunded_success','changed_after_settlement','changed_since_check',
+  'review_unverified','stats_cost_unrepresentable','evidence_unreadable'
+] as const
+export const videoBillingStates = ['pending','unchecked','verified','alert','not_due'] as const
+export interface VideoBillingCheckEntry {
+  fixed_estimate?: string | null
+  estimated_at_quantity: string | null
+  maximum_estimate: string | null
+  net_cost: string | null
+  cost_difference: string | null
+  actual_profit: string | null
+  estimated_profit: string | null
+  stats_cost: string | null
+  stats_cost_source: string
+  cost_source: string
+  net_quality: string
+  flags: string[]
+  micro?: Record<string,string>
+  basis?: string
+  reference_seconds: string | null
+  checked_at: string | null
+  outcome?: string
+  reason?: string
+  quota?: string
+  expected_qpu?: string
+  observed_qpu?: string
+  unit_factor?: string
+  upstream_version?: string
+  coverage?: number
+  shape?: string
+  adjustment_count?: number
+  candidate_total?: string
+}
+export interface VideoBillingCheck {
+  state: string
+  flags: string[]
+  can_review: boolean
+  settlement: VideoBillingCheckEntry | null
+  review: {
+    last_attempt: VideoBillingCheckEntry | null
+    last_success: VideoBillingCheckEntry | null
+    last_verified_reference: {checked_at:string; reference_seconds:string} | null
+  } | null
+}
 export interface ChargeCheckResult {
   outcome: 'confirmed' | 'no_record' | 'unverified' | 'invalidated'
-  reason?: ChargeCheckReason
+  reason?: ChargeCheckReason | string
   upstream_charge_check?: UpstreamChargeCheck
   risk: boolean
+  billing_check?: VideoBillingCheck
 }
 
 export type VideoStorageState = 'pending' | 'stored' | 'failed' | 'deleted'
@@ -60,6 +108,7 @@ export interface VideoTask {
   seconds: number
   resolution: string
   billing?: VideoRelayBilling
+  billing_check?: VideoBillingCheck
   hold_amount: number
   upstream_cost?: number | null
   profit?: number | null
@@ -95,6 +144,7 @@ export interface VideoTasksQuery {
   user_id?: string
   task_id?: string
   risk_only?: true
+  billing_check?: string
   account_id?: string
   group_id?: string
   api_key_id?: string
@@ -112,8 +162,9 @@ async function list(params: VideoTasksQuery): Promise<PaginatedResponse<VideoTas
   return data
 }
 
-async function checkUpstreamCharge(taskId: string): Promise<ChargeCheckResult> {
-  const { data } = await apiClient.post<ChargeCheckResult>(`/admin/video-tasks/${encodeURIComponent(taskId)}/check-upstream-charge`)
+async function checkUpstreamCharge(taskId: string, kind?: 'net_v1'): Promise<ChargeCheckResult> {
+  const path = `/admin/video-tasks/${encodeURIComponent(taskId)}/check-upstream-charge`
+  const { data } = kind ? await apiClient.post<ChargeCheckResult>(path, undefined, { params: { kind } }) : await apiClient.post<ChargeCheckResult>(path)
   return data
 }
 

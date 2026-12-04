@@ -55,9 +55,12 @@ func scopedVideoChargeFilter(ctx context.Context, args *[]any) string {
 func (r *videoRelayRepository) GetScopedVideoTask(ctx context.Context, taskID string, hideCharge bool) (*service.ScopedVideoTaskRow, error) {
 	args := []any{taskID, hideCharge}
 	scope := scopedVideoTaskPredicate(ctx, "t", "video_tasks.read", &args)
+	chargeScope := scopedVideoTaskPredicate(ctx, "t", "video_tasks.charge_check", &args)
 	row := &service.ScopedVideoTaskRow{}
 	task := &service.VideoRelayTask{}
-	var statusIDs, evidence []byte
+	var statusIDs, evidence, reviewRaw, checkFlags []byte
+	var checkState string
+	var canNetReview bool
 	var risk bool
 	var storageError *string
 	err := r.db.QueryRowContext(ctx, `SELECT t.task_id,t.account_id,t.group_id,t.model,t.upstream_model,t.seconds,t.resolution,
@@ -65,9 +68,14 @@ func (r *videoRelayRepository) GetScopedVideoTask(ctx context.Context, taskID st
  COALESCE((SELECT a.name FROM accounts a WHERE a.id=t.account_id),''),COALESCE((SELECT g.name FROM groups g WHERE g.id=t.group_id),''),
  t.upstream_status_ids,`+videoRelayRefundRiskSQL+`,CASE WHEN NOT $2 AND `+videoRelayScopedChargeEligibleSQL+` AND `+videoRelayChargeEvidenceCompatibleSQL+` THEN upstream_charge_check ELSE NULL END,
  t.storage_state,t.storage_due_at,t.storage_size,t.storage_attempts,t.storage_error,COALESCE(t.storage_version<>'',false),
- `+videoRelayAdminRetentionSQL+`, `+videoRelayAdminExpiredSQL+`, `+videoRelayBillingListFields+`
+ `+videoRelayAdminRetentionSQL+`, `+videoRelayAdminExpiredSQL+`, `+videoRelayBillingListFields+`,
+ CASE WHEN NOT $2 AND `+videoRelaySettlementSummaryValidSQL+` THEN billing_reconciliation END,
+ CASE WHEN NOT $2 AND `+videoRelayManualReviewValidSQL+` THEN billing_review END,
+ CASE WHEN NOT $2 THEN `+videoRelayBillingCheckStateSQL+` ELSE 'not_due' END,
+ COALESCE(NOT $2 AND `+videoRelayNetEligibleSQL+` AND `+chargeScope+`,false),
+ t.upstream_cost::text, CASE WHEN NOT $2 THEN `+videoRelayBillingFlagsSQL+` ELSE '[]'::jsonb END
  FROM video_relay_tasks t WHERE t.task_id=$1 AND `+scope, args...).Scan(&row.TaskID, &row.AccountID, &row.GroupID, &row.Model, &row.UpstreamModel, &row.Seconds, &row.Resolution,
-		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &row.Status, &row.Progress, &task.HoldAmountText, &task.ChargedAmountText, &row.CreatedAt, &row.SettledAt, &task.SentAt, &task.FailureReason, &task.ErrorMessage, &row.UpstreamCost, &row.AccountName, &row.GroupName, &statusIDs, &risk, &evidence, &row.StorageState, &row.StorageDueAt, &row.StorageSize, &row.StorageAttempts, &storageError, &row.StorageVersioned, &row.RetentionExpiresAt, &row.StorageExpired, &task.BillingSnapshotPresent, &task.BillingCompletionObservedAt, &task.BillingBasis, &task.BillingReferenceSeconds)
+		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &row.Status, &row.Progress, &task.HoldAmountText, &task.ChargedAmountText, &row.CreatedAt, &row.SettledAt, &task.SentAt, &task.FailureReason, &task.ErrorMessage, &row.UpstreamCost, &row.AccountName, &row.GroupName, &statusIDs, &risk, &evidence, &row.StorageState, &row.StorageDueAt, &row.StorageSize, &row.StorageAttempts, &storageError, &row.StorageVersioned, &row.RetentionExpiresAt, &row.StorageExpired, &task.BillingSnapshotPresent, &task.BillingCompletionObservedAt, &task.BillingBasis, &task.BillingReferenceSeconds, &task.BillingReconciliationRaw, &reviewRaw, &checkState, &canNetReview, &task.UpstreamCostText, &checkFlags)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoRelayNotFound
 	}
@@ -82,6 +90,12 @@ func (r *videoRelayRepository) GetScopedVideoTask(ctx context.Context, taskID st
 	}
 	row.HoldAmount = task.HoldAmount
 	row.Billing = service.VideoRelayCustomerBilling(task)
+	if !hideCharge {
+		task.UpstreamCost = row.UpstreamCost
+		task.UpstreamModel, task.Resolution, task.Seconds, task.SettledAt = row.UpstreamModel, row.Resolution, row.Seconds, row.SettledAt
+		review := service.DecodeVideoRelayBillingReviewProjection(reviewRaw)
+		row.BillingCheck = service.BuildVideoRelayBillingCheck(task, review, checkState, checkFlags, true, canNetReview)
+	}
 	if row.Billing.ChargedAmount != nil {
 		row.ChargedAmount, _ = strconv.ParseFloat(*row.Billing.ChargedAmount, 64)
 	}

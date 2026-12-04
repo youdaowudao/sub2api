@@ -36,13 +36,15 @@ type VideoRelayQuoteGroup struct {
 }
 
 type VideoRelayQuoteAccount struct {
-	ID          int64          `json:"id"`
-	Name        string         `json:"name"`
-	Platform    string         `json:"platform"`
-	Type        string         `json:"type"`
-	Credentials map[string]any `json:"credentials"`
-	Extra       map[string]any `json:"extra"`
-	GroupIDs    []int64        `json:"group_ids"`
+	ID                 int64                         `json:"id"`
+	Name               string                        `json:"name"`
+	Platform           string                        `json:"platform"`
+	Type               string                        `json:"type"`
+	Credentials        map[string]any                `json:"credentials"`
+	Extra              map[string]any                `json:"extra"`
+	GroupIDs           []int64                       `json:"group_ids"`
+	evidence           *videoRelayEvidenceProjection // in-memory only; never serialize proof/hash
+	evidenceComparable bool                          // only a previously loaded complete account
 }
 
 type VideoRelayPriceWarning struct {
@@ -84,6 +86,10 @@ func VideoRelayAdmissionExtraProvided(extra map[string]any) bool {
 }
 
 func VideoRelayQuoteFromAccount(account *Account) VideoRelayQuoteAccount {
+	return videoRelayQuoteFromAccount(account, true)
+}
+
+func videoRelayQuoteFromAccount(account *Account, evidenceComparable bool) VideoRelayQuoteAccount {
 	credentials := make(map[string]any)
 	for _, key := range []string{"openai_videos", "openai_capabilities", "model_mapping"} {
 		if value, exists := account.Credentials[key]; exists {
@@ -100,7 +106,15 @@ func VideoRelayQuoteFromAccount(account *Account) VideoRelayQuoteAccount {
 			extra[key] = value
 		}
 	}
-	return VideoRelayQuoteAccount{ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type,
+	var evidence *videoRelayEvidenceProjection
+	if evidenceComparable {
+		// Compute only from the complete, current server-issued proof.
+		// Never accept a scheduler projection or SQL presence bit as proof here.
+		if p, ok := VideoRelayEvidenceProjection(account).(videoRelayEvidenceProjection); ok {
+			evidence = &p
+		}
+	}
+	return VideoRelayQuoteAccount{evidence: evidence, evidenceComparable: evidenceComparable, ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type,
 		Credentials: credentials, Extra: extra, GroupIDs: append([]int64(nil), account.GroupIDs...)}
 }
 
@@ -530,6 +544,12 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 			costs = nil
 		}
 
+		// Parse the account's verified projection at most once, and only
+		// if this card actually has dynamic prices.
+		var evidenceProjection *videoRelayEvidenceProjection
+		if slices.ContainsFunc(sellingRules, func(r VideoRelayPriceRule) bool { return r.ReferenceBillingMode != "" }) {
+			evidenceProjection = a.evidence
+		}
 		// Aggregate each real material-price condition separately. Do not
 		// report a missing or below-cost bucket for a combination that the
 		// model cannot accept. Bound response details with the existing collector.
@@ -580,6 +600,9 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 							missingSegments++
 						} else if !videoRelayDynamicBillingAvailable {
 							missing["reference_billing_unavailable"]++
+							missingSegments++
+						} else if a.evidenceComparable && evidenceProjection.hash(final, resolution) == "" {
+							missing["reference_evidence_unverified"]++
 							missingSegments++
 						}
 						rp := decimal.NewFromFloat(*selling.ReferencePrice).Mul(multiplier)
@@ -817,7 +840,8 @@ func videoRelayAccountQuoteSignature(account *Account) string {
 		Credentials map[string]any
 		Extra       map[string]any
 		Groups      []int64
-	}{quote.Credentials, quote.Extra, quote.GroupIDs})
+		Evidence    *videoRelayEvidenceProjection
+	}{quote.Credentials, quote.Extra, quote.GroupIDs, quote.evidence})
 	return string(data)
 }
 func videoRelayEqualBindings(a, b []int64) bool {

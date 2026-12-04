@@ -90,6 +90,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/UpstreamBillingRateCell.spec.ts \
 	src/utils/__tests__/upstreamBillingProjection.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
+	src/components/account/__tests__/VideoBillingEvidenceProfileField.spec.ts \
 	src/components/account/__tests__/AccountQuickModelTest.spec.ts \
 	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \
 	src/components/admin/account/__tests__/AccountTestModal.spec.ts \

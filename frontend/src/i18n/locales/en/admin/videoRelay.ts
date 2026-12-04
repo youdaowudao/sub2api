@@ -11,6 +11,7 @@ export default {
     reference_mode_mismatch: "Reference sale and cost modes do not match",
     reference_cost_unavailable: "Positive reference cost is not verified",
     reference_billing_limit_unknown: "Reference billing maximum is unknown",
+    reference_evidence_unverified: "This comparison could not confirm a valid billing evidence contract",
     reference_billing_unavailable: "Dynamic reference billing is unavailable",
 
     "bulk": {
@@ -177,6 +178,7 @@ export default {
     "costRules": "Estimated provider costs",
     "costHelp": "Use the same unit as the customer balance. This estimate is for cost and profit reporting. Leaving it blank does not affect routing or charges.",
     "overlapHelp": "For the same resolution and reference-video condition, duration intervals must not overlap. Leave resolution blank to match all tiers.",
+    "evidenceComparisonNote": "Group price comparison does not verify billing contracts. See the account editor and available model specifications for contract readiness.",
     "ruleGuideTitle": "How to set video pricing rules",
     "ruleGuide": "Match the resolution and duration to one rule. Per-second prices are multiplied by output seconds. Per-video prices apply once. The effective rate multiplier applies to the charge. An unmatched request is declined without charge. Set supported durations in the account’s video settings.",
     "ruleExample": "720p, 15–15 seconds, 7.20 per video, multiplier 1: one video costs 7.20.",

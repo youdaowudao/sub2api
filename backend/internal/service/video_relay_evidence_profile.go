@@ -27,6 +27,7 @@ type VideoRelayEvidenceProfile struct {
 	InitialReferenceSecondsFinal bool                `json:"initial_reference_seconds_final"`
 	Finality                     string              `json:"finality"`
 	Models                       map[string][]string `json:"models"`
+	FixedNetModels               map[string][]string `json:"fixed_net_models,omitempty"`
 	QuotaSource                  string              `json:"quota_source"`
 	ExpectedQPU                  string              `json:"expected_qpu"`
 	UnitFactor                   string              `json:"unit_factor"`
@@ -46,11 +47,22 @@ type VideoRelayEvidenceContract struct {
 	UnitFactor                   string `json:"unit_factor"`
 	Model                        string `json:"model"`
 	Resolution                   string `json:"resolution"`
+	FixedNetOnly                 bool   `json:"fixed_net_only,omitempty"`
 	ContractHash                 string `json:"contract_hash"`
 }
 
 func (p VideoRelayEvidenceProfile) Contract(model, resolution string) VideoRelayEvidenceContract {
 	c := VideoRelayEvidenceContract{ID: p.ID, ExpectedVersion: p.ExpectedVersion, InitialReferenceSecondsFinal: p.InitialReferenceSecondsFinal, Finality: p.Finality, QuotaSource: p.QuotaSource, ExpectedQPU: p.ExpectedQPU, UnitFactor: p.UnitFactor, Model: model, Resolution: resolution}
+	raw, _ := json.Marshal(c)
+	c.ContractHash = videoRelayFingerprint("video-evidence-contract-v1", string(raw))
+	return c
+}
+
+func (p VideoRelayEvidenceProfile) fixedContract(model, resolution string) VideoRelayEvidenceContract {
+	c := p.Contract(model, resolution)
+	c.InitialReferenceSecondsFinal = false
+	c.FixedNetOnly = true
+	c.ContractHash = ""
 	raw, _ := json.Marshal(c)
 	c.ContractHash = videoRelayFingerprint("video-evidence-contract-v1", string(raw))
 	return c
@@ -62,7 +74,7 @@ func validEvidenceASCII(v string, maxLen int) bool {
 
 func (p VideoRelayEvidenceProfile) normalize() (VideoRelayEvidenceProfile, error) {
 	if p.ID != videoRelayEvidenceNewAPI || p.Finality != videoRelayEvidenceFinal || !validEvidenceASCII(p.ExpectedVersion, 128) ||
-		(p.QuotaSource != "fixed" && p.QuotaSource != "status") || len(p.Models) == 0 || len(p.Models) > 500 || utf8.RuneCountInString(p.ProofNote) > 256 {
+		(p.QuotaSource != "fixed" && p.QuotaSource != "status") || len(p.Models)+len(p.FixedNetModels) == 0 || len(p.Models) > 500 || len(p.FixedNetModels) > 500 || utf8.RuneCountInString(p.ProofNote) > 256 {
 		return p, errors.New("invalid video billing evidence contract")
 	}
 	n, err := strconv.ParseInt(p.ExpectedQPU, 10, 64)
@@ -77,26 +89,47 @@ func (p VideoRelayEvidenceProfile) normalize() (VideoRelayEvidenceProfile, error
 		return p, errors.New("invalid billing unit factor")
 	}
 	p.UnitFactor = unit.String()
-	models := make(map[string][]string, len(p.Models))
-	for model, res := range p.Models {
+	models, err := normalizeVideoRelayEvidenceModels(p.Models)
+	if err != nil {
+		return p, err
+	}
+	fixed, err := normalizeVideoRelayEvidenceModels(p.FixedNetModels)
+	if err != nil {
+		return p, err
+	}
+	p.Models, p.FixedNetModels = models, fixed
+	return p, nil
+}
+
+func normalizeVideoRelayEvidenceModels(input map[string][]string) (map[string][]string, error) {
+	if len(input) == 0 {
+		return nil, nil
+	}
+	models := make(map[string][]string, len(input))
+	for model, res := range input {
 		if model == "" || strings.TrimSpace(model) != model || utf8.RuneCountInString(model) > 100 || strings.ContainsAny(model, "*?\x00\r\n") || len(res) == 0 {
-			return p, errors.New("invalid evidence model")
+			return nil, errors.New("invalid evidence model")
 		}
 		normalized, err := NormalizeVideoRelayResolutions(res)
 		if err != nil || len(normalized) != len(res) {
-			return p, errors.New("invalid evidence resolutions")
+			return nil, errors.New("invalid evidence resolutions")
 		}
 		models[model] = normalized
 	}
-	p.Models = models
-	return p, nil
+	return models, nil
 }
 func (c VideoRelayEvidenceContract) Valid(model, resolution string) bool {
 	if c.Model != model || c.Resolution != resolution {
 		return false
 	}
 	p, err := (VideoRelayEvidenceProfile{ID: c.ID, ExpectedVersion: c.ExpectedVersion, InitialReferenceSecondsFinal: c.InitialReferenceSecondsFinal, Finality: c.Finality, QuotaSource: c.QuotaSource, ExpectedQPU: c.ExpectedQPU, UnitFactor: c.UnitFactor, Models: map[string][]string{model: {resolution}}}).normalize()
-	return err == nil && p.Contract(model, resolution) == c
+	if err != nil {
+		return false
+	}
+	if c.FixedNetOnly {
+		return p.fixedContract(model, resolution) == c
+	}
+	return p.Contract(model, resolution) == c
 }
 func decodeVideoRelayEvidenceProfile(raw any) (VideoRelayEvidenceProfile, error) {
 	var p VideoRelayEvidenceProfile
@@ -235,6 +268,9 @@ func validateVideoRelayEvidenceScope(a *Account, p VideoRelayEvidenceProfile) er
 		for model := range p.Models {
 			bases[model] = true
 		}
+		for model := range p.FixedNetModels {
+			bases[model] = true
+		}
 		// Without a request mapping, an explicit base override may
 		// select a different final upstream model by requested duration.
 		root, _ := videoRelayObject(a.Credentials[OpenAIVideoRelayCredentialsKey])
@@ -246,14 +282,13 @@ func validateVideoRelayEvidenceScope(a *Account, p VideoRelayEvidenceProfile) er
 		}
 	}
 	covered := map[string]map[string]bool{}
+	fixedCovered := map[string]map[string]bool{}
 	for base := range bases {
 		settings, ok := a.VideoRelaySettingsForModel(base)
 		if !ok {
 			continue
 		}
-		if _, e := videoRelayReferenceCap(1, settings.DefaultSeconds, effectiveVideoRelayUpstreamLimits(a, base)); e != nil {
-			continue
-		}
+		_, capErr := videoRelayReferenceCap(1, settings.DefaultSeconds, effectiveVideoRelayUpstreamLimits(a, base))
 		finals := map[string]bool{}
 		for sec, final := range settings.ModelsBySeconds {
 			n, e := strconv.Atoi(sec)
@@ -272,17 +307,19 @@ func validateVideoRelayEvidenceScope(a *Account, p VideoRelayEvidenceProfile) er
 			finals[base] = true
 		}
 		for _, res := range settings.Resolutions {
-			if !videoRelayReferenceConditionPossible(settings, res, true) {
-				continue
-			}
 			for model := range finals {
-				if _, needed := p.Models[model]; !needed {
-					continue
+				if _, needed := p.FixedNetModels[model]; needed {
+					if fixedCovered[model] == nil {
+						fixedCovered[model] = map[string]bool{}
+					}
+					fixedCovered[model][res] = true
 				}
-				if covered[model] == nil {
-					covered[model] = map[string]bool{}
+				if _, needed := p.Models[model]; needed && capErr == nil && videoRelayReferenceConditionPossible(settings, res, true) {
+					if covered[model] == nil {
+						covered[model] = map[string]bool{}
+					}
+					covered[model][res] = true
 				}
-				covered[model][res] = true
 			}
 		}
 	}
@@ -290,6 +327,13 @@ func validateVideoRelayEvidenceScope(a *Account, p VideoRelayEvidenceProfile) er
 		for _, res := range resolutions {
 			if !covered[model][res] {
 				return errors.New("evidence model or resolution has no confirmed reference billing scope")
+			}
+		}
+	}
+	for model, resolutions := range p.FixedNetModels {
+		for _, res := range resolutions {
+			if !fixedCovered[model][res] {
+				return errors.New("fixed net evidence model or resolution is not served by this account")
 			}
 		}
 	}
@@ -427,7 +471,7 @@ func VideoRelayEvidenceProjection(a *Account) any {
 		return nil
 	}
 	p, ok := verifiedVideoRelayEvidenceProfile(a)
-	if !ok {
+	if !ok || len(p.Models) == 0 {
 		return nil
 	}
 	projection := videoRelayEvidenceProjection{Version: 1, Models: map[string]map[string]string{}}
@@ -498,6 +542,20 @@ func (a *Account) videoRelayEvidenceReady(model, res string, full bool) (*VideoR
 	}
 	hash := a.readVideoRelayEvidenceProjection().hash(model, res)
 	return nil, hash, hash != ""
+}
+
+// A fixed proof is frozen only at actual queue-send authorization, never
+// inferred later from the current account or a dynamic-only contract.
+func VideoRelayFixedAdmission(a *Account, task *VideoRelayTask) *VideoRelayEvidenceContract {
+	if a == nil || task == nil || task.HasDynamicBilling() {
+		return nil
+	}
+	p, ok := verifiedVideoRelayEvidenceProfile(a)
+	if !ok || !slices.Contains(p.FixedNetModels[task.UpstreamModel], task.Resolution) {
+		return nil
+	}
+	c := p.fixedContract(task.UpstreamModel, task.Resolution)
+	return &c
 }
 
 // Safe administrator draft, no route/hash or credential material.

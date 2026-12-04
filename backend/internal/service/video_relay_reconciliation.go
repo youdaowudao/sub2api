@@ -28,19 +28,21 @@ type VideoRelayReconciliation struct {
 }
 
 type VideoRelayBillingSummary struct {
-	Basis                 string                  `json:"basis"`
-	ReferenceSeconds      *string                 `json:"reference_seconds,omitempty"`
-	Facts                 *VideoRelayBillingFacts `json:"facts,omitempty"`
-	ActualUpstreamCost    *string                 `json:"actual_upstream_cost,omitempty"`
-	BelowDisplayPrecision bool                    `json:"below_display_precision,omitempty"`
-	ExpectedQPU           string                  `json:"expected_qpu,omitempty"`
-	UnitFactor            string                  `json:"unit_factor,omitempty"`
-	ProfileID             string                  `json:"profile_id,omitempty"`
-	CandidateTotal        string                  `json:"candidate_total,omitempty"`
-	CandidateOverLimit    bool                    `json:"candidate_over_limit,omitempty"`
-	Flags                 []string                `json:"flags,omitempty"`
-	Reason                string                  `json:"reason,omitempty"`
-	SettledBasisAt        time.Time               `json:"settled_basis_at"`
+	AdminState            string                        `json:"admin_state,omitempty"`
+	Costs                 *VideoRelayBillingCostSummary `json:"costs,omitempty"`
+	Basis                 string                        `json:"basis"`
+	ReferenceSeconds      *string                       `json:"reference_seconds,omitempty"`
+	Facts                 *VideoRelayBillingFacts       `json:"facts,omitempty"`
+	ActualUpstreamCost    *string                       `json:"actual_upstream_cost,omitempty"`
+	BelowDisplayPrecision bool                          `json:"below_display_precision,omitempty"`
+	ExpectedQPU           string                        `json:"expected_qpu,omitempty"`
+	UnitFactor            string                        `json:"unit_factor,omitempty"`
+	ProfileID             string                        `json:"profile_id,omitempty"`
+	CandidateTotal        string                        `json:"candidate_total,omitempty"`
+	CandidateOverLimit    bool                          `json:"candidate_over_limit,omitempty"`
+	Flags                 []string                      `json:"flags,omitempty"`
+	Reason                string                        `json:"reason,omitempty"`
+	SettledBasisAt        time.Time                     `json:"settled_basis_at"`
 }
 
 func (s *VideoRelayBillingSummary) flag(name string) {
@@ -108,7 +110,7 @@ func (t *VideoRelayTask) EvidenceContract() (*VideoRelayEvidenceContract, error)
 	if err != nil {
 		return nil, err
 	}
-	if s.EvidenceProfile == nil || !s.EvidenceProfile.Valid(t.UpstreamModel, t.Resolution) {
+	if s.EvidenceProfile == nil || s.EvidenceProfile.FixedNetOnly || !s.EvidenceProfile.Valid(t.UpstreamModel, t.Resolution) {
 		return nil, errors.New("invalid frozen video evidence contract")
 	}
 	return s.EvidenceProfile, nil
@@ -347,7 +349,7 @@ func calculateVideoRelayReconciliation(task *VideoRelayTask, f *VideoRelayBillin
 		return safe()
 	}
 	c := snap.EvidenceProfile
-	if c == nil || !c.Valid(task.UpstreamModel, task.Resolution) {
+	if c == nil || c.FixedNetOnly || !c.Valid(task.UpstreamModel, task.Resolution) {
 		out.flag("profile_invalid")
 		return safe()
 	}
@@ -463,6 +465,8 @@ func ValidateVideoRelayReconcileSettlement(current, expected *VideoRelayTask, de
 		return VideoRelaySettlementAmounts{}, nil, errors.New("video reconciliation is not ready")
 	}
 	actual, summary := CalculateVideoRelayReconcileDecision(current, decision)
+	summary.Costs = BuildVideoBillingCostSummary(current, contract, decision.Facts, videoRelayStoredMoneyRat(VideoRelayMoneyText(actual.ActualCost)), summary.Flags, summary.Basis, true)
+	summary.AdminState = videoRelayAdminCostState(summary.Costs)
 	summary.SettledBasisAt = now.UTC()
 	state.Summary = summary
 	state.Facts = nil

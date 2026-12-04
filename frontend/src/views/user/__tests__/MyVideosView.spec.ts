@@ -374,6 +374,20 @@ describe('My Videos — refresh lifecycle', () => {
     expect(value).toContain('Refunded $0.00000001')
   })
 
+  it('distinguishes verified seconds, fee estimates and a safe fallback without exposing cost', async () => {
+    const billing={state:'charged',maximum_amount:'5.00000000',charged_amount:'3.00000000',refunded_amount:'2.00000000',basis:'reference_seconds',reference_seconds:'2.5'}
+    const measured=task(23,'completed',{billing})
+    const estimated=task(24,'completed',{billing:{...billing,basis:'baseline_diff',reference_seconds:null}})
+    const fallback=task(25,'completed',{billing:{...billing,basis:'base_fallback',charged_amount:'0.00000000',refunded_amount:'5.00000000',reference_seconds:null}})
+    list.mockResolvedValue(page([measured,estimated,fallback]));await open()
+    expect(row(measured.id).get(selector('video-amount')).text()).toContain('Verified total reference duration: 2.5s')
+    const approx=row(estimated.id).get(selector('video-amount')).text()
+    expect(approx).toContain('not a measured duration')
+    expect(approx).not.toContain('Verified total reference duration')
+    expect(row(fallback.id).get(selector('video-amount')).text()).toContain('Settled at the shown amount')
+    expect(row(fallback.id).get(selector('video-amount')).text()).toContain('Actual charge $0.00000000')
+  })
+
   it('keeps the last good snapshot on refresh failure, does not stack slow requests and recovers at the next minute', async () => {
     fakeClock()
     const running = task(1, 'local_queued')

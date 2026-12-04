@@ -42,7 +42,7 @@ tasks.push({...task,task_id:'video_11111111111111111111111111111111',storage_sta
 const maximumQuota='9223372036854775807'
 const positiveEvidence={checked_at:time,quota:maximumQuota,quota_per_unit:'1',amount:maximumQuota,ratio_checked_at:time,display_type:'USD'}
 const zeroEvidence={checked_at:time,quota:'0'}
-let taskListCalls=0,positiveChecks=0,zeroChecks=0
+let taskListCalls=0,positiveChecks=0,zeroChecks=0,netChecks=0
 let lastVideoTaskQuery
 
 // Actual web-list contract, with maximum-length valid task IDs and Key names
@@ -284,11 +284,14 @@ const server = createServer(async(req,res)=>{
       else if(path==='/api/v1/admin/video-tasks'){
         taskListCalls++
         lastVideoTaskQuery=new URLSearchParams(requestURL.searchParams)
-        data=page(tasks.filter(row=>requestURL.searchParams.get('risk_only')!=='true'||row.risk))
+        const filter=requestURL.searchParams.get('billing_check')
+        data=page(tasks.filter(row=>(requestURL.searchParams.get('risk_only')!=='true'||row.risk)&&(!filter||row.billing_check?.state===filter||row.billing_check?.flags?.includes(filter))))
       }else if(req.method==='POST'&&path.startsWith('/api/v1/admin/video-tasks/')&&path.endsWith('/check-upstream-charge')){
         const id=path.split('/')[5]
         const row=tasks.find(row=>row.task_id===id)
-        if(id===chargePositiveID){
+        if(requestURL.searchParams.get('kind')==='net_v1'&&row?.billing_check){
+          netChecks++;row.billing_check={...row.billing_check,state:'alert',flags:['changed_after_settlement']};data={outcome:'confirmed',risk:row.risk,billing_check:row.billing_check}
+        }else if(id===chargePositiveID){
           positiveChecks++
           await sleep(400)
           if(positiveChecks===2)data={outcome:'no_record',reason:'no_record',risk:true}
@@ -853,6 +856,20 @@ try {
     assert(taskListCalls===before+1,'date apply must issue one GET')
   }
   await matrix('video tasks','[data-testid="video-task-data"]',true)
+  const netEntry={estimated_at_quantity:'0.80000000',maximum_estimate:'0.90000000',net_cost:'0.00000000',
+    cost_difference:'-0.80000000',actual_profit:'0.69999999',estimated_profit:'-0.10000001',stats_cost:'0.00000000',stats_cost_source:'final_net',cost_source:'final_net',net_quality:'final',flags:[],reference_seconds:null,checked_at:time}
+  tasks[0].billing_check={state:'verified',flags:[],can_review:true,settlement:netEntry,review:null}
+  await navigate('/admin/video-tasks','[data-testid="video-net-check"]')
+  assert(await rowText(originalCompletedRow+' [data-testid="video-task-cost"]','$0.00000000'),'new exact net zero not rendered')
+  assert(await rowText(originalCompletedRow+' [data-testid="video-task-profit"]','$0.69999999'),'new exact actual profit not rendered')
+  const beforeNetList=taskListCalls
+  await click(originalCompletedRow+' [data-testid="video-net-check"]')
+  await until(()=>rowText(originalCompletedRow+' [data-testid="video-billing-check"]','Verified cost or duration changed after settlement'),'new review alert not rendered')
+  assert(netChecks===1&&taskListCalls===beforeNetList,'unfiltered net review must not automatically refresh')
+  assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),'net verification page overflow')
+  console.log('PASS net billing review: actual zero/precise profit, alert and no unfiltered reload')
+  delete tasks[0].billing_check
+
   assert(matrices===114&&layoutFailures.length===0,'layout matrix '+matrices+'/114, failures '+layoutFailures.length+' (see FAIL layout results above)')
   console.log('PASS B10 admin original query ID and two-source bounded history: exact 128-character values, duplicate suppression, old records, desktop/mobile matrix')
   // Independent specification tab and one same-table presentation write.

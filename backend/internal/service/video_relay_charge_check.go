@@ -51,6 +51,7 @@ type VideoRelayChargeCheckResult struct {
 	Reason              string                   `json:"reason,omitempty"`
 	UpstreamChargeCheck *VideoRelayChargeSummary `json:"upstream_charge_check,omitempty"`
 	Risk                bool                     `json:"risk"`
+	BillingCheck        *VideoRelayBillingCheck  `json:"billing_check,omitempty"`
 }
 
 var ErrVideoRelayChargeChanged = errors.New("video task or previous verification changed")
@@ -227,6 +228,27 @@ func selectVideoRelayCharge(task *VideoRelayTask, previous *VideoRelayChargeEvid
 
 // CheckUpstreamCharge is an isolated administrator action. It never calls
 // submission, tracking, settlement, or ordinary usage/balance mutation methods.
+func (s *VideoRelayService) videoRelayChargeAccount(ctx context.Context, task *VideoRelayTask) (*Account, error) {
+	reader, ok := s.gateway.accountRepo.(videoRelayRouteReader)
+	if !ok {
+		return nil, errors.New("video charge account reader unavailable")
+	}
+	var account *Account
+	var err error
+	if adminaccess.RestrictedFromContext(ctx) != nil {
+		scopedReader, ok := s.gateway.accountRepo.(interface {
+			GetScopedVideoRelayAccount(context.Context, int64, int64) (*Account, error)
+		})
+		if !ok {
+			return nil, errors.New("scoped video charge account reader unavailable")
+		}
+		account, err = scopedReader.GetScopedVideoRelayAccount(ctx, task.AccountID, task.GroupID)
+	} else {
+		account, err = reader.GetVideoRelayAccount(ctx, task.AccountID)
+	}
+	return account, err
+}
+
 func (s *VideoRelayService) CheckUpstreamCharge(ctx context.Context, taskID string) (VideoRelayChargeCheckResult, error) {
 	snapshot, err := s.repo.GetAdminChargeCheck(ctx, taskID)
 	if err != nil {
@@ -246,22 +268,7 @@ func (s *VideoRelayService) CheckUpstreamCharge(ctx context.Context, taskID stri
 	if task.UpstreamRequestID != "" && !validVideoRelayChargeRequestID(task.UpstreamRequestID) || ids == (videoRelayChargeIDs{}) {
 		return unverified("missing_identifier")
 	}
-	reader, ok := s.gateway.accountRepo.(videoRelayRouteReader)
-	if !ok {
-		return VideoRelayChargeCheckResult{}, errors.New("video charge account reader unavailable")
-	}
-	var account *Account
-	if scoped {
-		scopedReader, ok := s.gateway.accountRepo.(interface {
-			GetScopedVideoRelayAccount(context.Context, int64, int64) (*Account, error)
-		})
-		if !ok {
-			return VideoRelayChargeCheckResult{}, errors.New("scoped video charge account reader unavailable")
-		}
-		account, err = scopedReader.GetScopedVideoRelayAccount(ctx, task.AccountID, task.GroupID)
-	} else {
-		account, err = reader.GetVideoRelayAccount(ctx, task.AccountID)
-	}
+	account, err := s.videoRelayChargeAccount(ctx, task)
 	if errors.Is(err, ErrAccountNotFound) {
 		return unverified("account_unavailable")
 	}

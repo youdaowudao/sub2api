@@ -11,6 +11,7 @@ export default {
     reference_mode_mismatch: "参考视频售价和成本计费方式不匹配",
     reference_cost_unavailable: "参考成本未核实或不是正值",
     reference_billing_limit_unknown: "参考计费硬上限未知",
+    reference_evidence_unverified: "本次比价未能确认此线路存在有效核费合同",
     reference_billing_unavailable: "动态参考计费尚未开放",
 
     "bulk": {
@@ -177,6 +178,7 @@ export default {
     "costRules": "上游估算成本",
     "costHelp": "与用户余额同单位。按配置估算成本和利润，留空也可接单。此处不影响客户扣费或选路。",
     "overlapHelp": "同一分辨率及参考视频条件的时长不能重叠，分辨率留空可匹配所有档位。",
+    "evidenceComparisonNote": "分组比价不核对线路的核费合同。合同状态以账号编辑页和实际可用规格为准。",
     "ruleGuideTitle": "按规则计价怎么填",
     "ruleGuide": "按分辨率和秒数选一行。按秒价乘输出秒数，按条价每条只算一次。客户实扣再乘有效倍率。没有匹配规则时不会提交或扣费。线路可用秒数在账号的视频设置中填写。",
     "ruleExample": "720p，15–15 秒，按条 7.20，倍率 1，一条收费 7.20。",

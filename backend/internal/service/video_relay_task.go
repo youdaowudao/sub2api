@@ -70,7 +70,8 @@ type VideoRelayTask struct {
 	RateMultiplier float64
 	// UpstreamCost is the optional submission-time estimate, not a customer charge.
 	// A nil value means unknown; an explicit zero remains a known cost.
-	UpstreamCost *float64
+	UpstreamCost     *float64
+	UpstreamCostText *string `json:"-"`
 
 	SiteFingerprint       string
 	CredentialFingerprint string
@@ -242,6 +243,7 @@ type VideoRelayAdminFilter struct {
 	Status                             string
 	RiskOnly                           bool
 	HideChargeCheck                    bool
+	BillingCheck                       string
 }
 
 type VideoRelayAdminRow struct {
@@ -266,6 +268,7 @@ type VideoRelayAdminRow struct {
 	Resolution          string                   `json:"resolution"`
 	HoldAmount          float64                  `json:"hold_amount"`
 	Billing             VideoRelayBilling        `json:"billing"`
+	BillingCheck        *VideoRelayBillingCheck  `json:"billing_check,omitempty"`
 	UpstreamCost        *float64                 `json:"upstream_cost,omitempty"`
 	Profit              *float64                 `json:"profit,omitempty"`
 	Status              string                   `json:"status"`

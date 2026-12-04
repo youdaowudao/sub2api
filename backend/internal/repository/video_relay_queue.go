@@ -128,13 +128,24 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 	if err != nil {
 		return nil, err
 	}
+	var admission any
+	if sources.FixedAdmission != nil {
+		if claim.HasDynamicBilling() || !sources.FixedAdmission.FixedNetOnly || !sources.FixedAdmission.Valid(claim.UpstreamModel, claim.Resolution) {
+			return nil, service.ErrVideoRelayQueueBillingConfig
+		}
+		raw, e := json.Marshal(service.NewVideoRelayAdmissionReview(sources.FixedAdmission))
+		if e != nil {
+			return nil, e
+		}
+		admission = string(raw)
+	}
 	var snapshot any
 	if claim.HasDynamicBilling() {
 		snapshot = string(claim.BillingSnapshotRaw)
 	}
 	sent, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
         WITH stamp AS MATERIALIZED (SELECT clock_timestamp() AS at)
-        UPDATE video_relay_tasks t SET sent_at=stamp.at,queued_payload=NULL,queued_inline_payload=NULL,next_check_at=stamp.at+interval '3 minutes',updated_at=stamp.at
+        UPDATE video_relay_tasks t SET sent_at=stamp.at,queued_payload=NULL,queued_inline_payload=NULL,next_check_at=stamp.at+interval '3 minutes',updated_at=stamp.at,billing_review=COALESCE($17::jsonb,t.billing_review)
         FROM stamp WHERE t.task_id=$1 AND t.next_check_at=$2 AND t.next_check_at>stamp.at
         AND t.created_at+interval '10 minutes'>stamp.at AND t.queued_payload IS NOT NULL
         AND COALESCE(octet_length(t.queued_inline_payload),0)=$14 AND ($14::bigint=0 OR t.queued_payload=$15)
@@ -152,7 +163,7 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
             AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id))
             AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=t.account_id AND ag.group_id=g.id))
         RETURNING `+videoRelayColumns, claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID,
-		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload, snapshot))
+		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload, snapshot, admission))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return nil, service.ErrVideoRelayQueueSourceChanged
 	}

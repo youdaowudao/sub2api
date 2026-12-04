@@ -167,6 +167,8 @@ export default {
   },
 
   myVideos: {
+    referenceSeconds: "核定参考视频总时长：{seconds}秒",
+    basis: {"reference_fee": "按已核定的参考费用和本单计价规则换算。", "baseline_diff": "参考费用按已核定费用与本单计价规则估算，并非实测参考秒数。", "base_fallback": "参考费用无法核定，本次按实际显示金额结算，余款已退回。"},
     "reconciling": "费用核对中",
     maximumFrozen: '最高冻结',
     actualCharge: '实际消费',

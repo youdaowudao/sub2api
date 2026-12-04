@@ -167,6 +167,8 @@ export default {
   },
 
   myVideos: {
+    referenceSeconds: "Verified total reference duration: {seconds}s",
+    basis: {"reference_fee": "Reference fee calculated using the verified fee and the price for this order.", "baseline_diff": "Reference fee estimated from the verified charge and the price for this order; not a measured duration.", "base_fallback": "Reference fee could not be verified. Settled at the shown amount and the remainder refunded."},
     "reconciling": "Checking final fee",
     maximumFrozen: 'Maximum frozen',
     actualCharge: 'Actual charge',
