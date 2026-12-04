@@ -476,7 +476,7 @@ func (p *videoRelayEvidenceProjection) hash(model, res string) string {
 		return ""
 	}
 	hash := p.Models[model][res]
-	if len(hash) != 64 || strings.IndexFunc(hash, func(r rune) bool { return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') }) >= 0 {
+	if len(hash) != 64 || strings.IndexFunc(hash, func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') }) >= 0 {
 		return ""
 	}
 	return hash

@@ -189,9 +189,6 @@ func TestVideoRelayReconciliationRealCompletionAndMoney(t *testing.T) {
 			if mode == "fixed" {
 				repo.snapshot = ""
 			}
-			if mode == "corrupt_hold" || mode == "corrupt_delete" || mode == "corrupt_key_delete" {
-				repo.snapshot = `{"version":1,"mode":"reference_seconds","base_sale":"bad"}`
-			}
 			countedClient := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, countedDB)))
 			h := newVideoRelayAuditRouterConfiguredClient(t, countedDB, countedClient, repo, rdb, func(cfg *config.Config) { cfg.Gateway.MaxBodySize = 512 * 1024 })
 			sample := func() [3]int32 {
@@ -365,7 +362,7 @@ func TestVideoRelayReconciliationRealCompletionAndMoney(t *testing.T) {
 				require.Equal(t, 3, state.LogAttempts)
 			}
 			if mode == "corrupt_hold" || mode == "corrupt_delete" || mode == "corrupt_key_delete" {
-				_, e = integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET hold_amount=123456789.12345677,total_cost=123456789.12345677 WHERE task_id=$1", fixture.TaskID)
+				_, e = integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET hold_amount=123456789.12345677,total_cost=123456789.12345677,billing_snapshot=$2::jsonb WHERE task_id=$1", fixture.TaskID, `{"version":1,"mode":"reference_seconds","base_sale":"bad"}`)
 				require.NoError(t, e)
 				_, e = integrationDB.ExecContext(ctx, "UPDATE users SET balance=0,frozen_balance=123456789.12345677 WHERE id=$1", fixture.UserID)
 				require.NoError(t, e)
