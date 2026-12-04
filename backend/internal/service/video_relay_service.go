@@ -291,6 +291,12 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 				releaseVideoRelaySlot(release)
 				return nil, nil, nil, videoRelayDynamicConfigError()
 			}
+			contract, _, ready := account.videoRelayEvidenceReady(finalModel, resolution, true)
+			if !ready || contract == nil {
+				releaseVideoRelaySlot(release)
+				return nil, nil, nil, videoRelayDynamicConfigError()
+			}
+			dq.Snapshot.EvidenceProfile = contract
 			snapshot, qerr = videoRelayDynamicSnapshotJSON(dq)
 			if qerr != nil {
 				releaseVideoRelaySlot(release)
@@ -396,7 +402,7 @@ func videoRelayCandidateRejection(ctx context.Context, account *Account) string 
 		specs.recordPrice(account.ID, false)
 		return "video_price_missing"
 	}
-	if (!videoRelayIsSameDBFresh(ctx, account) || !specs.wasPriced(account.ID)) && !specs.dynamicEligible(account, base, seconds, resolution) {
+	if (!videoRelayIsSameDBFresh(ctx, account) || !specs.wasPriced(account.ID)) && !specs.dynamicEligible(account, base, final, seconds, resolution) {
 		specs.forgetPrice(account.ID)
 		specs.dynamicUnavailable.Store(true)
 		return "video_dynamic_price_unavailable"
@@ -429,7 +435,7 @@ func videoRelayRecordUnavailableCandidate(ctx context.Context, account *Account,
 		return
 	}
 	final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, seconds)
-	if videoRelayPermitted(selection.lookup, specs.groupID, selection.requested, selection.mapping.MappedModel, base, final) && specs.hasPrice(seconds, resolution) && specs.dynamicEligible(account, base, seconds, resolution) {
+	if videoRelayPermitted(selection.lookup, specs.groupID, selection.requested, selection.mapping.MappedModel, base, final) && specs.hasPrice(seconds, resolution) && specs.dynamicEligible(account, base, final, seconds, resolution) {
 		specs.availabilityUncertain.Store(true)
 	}
 }
@@ -582,12 +588,17 @@ func (specs *videoRelaySelectionSpecs) dynamicSale(seconds int, resolution strin
 	specs.dynamicSales[key] = rule
 	return rule
 }
-func (specs *videoRelaySelectionSpecs) dynamicEligible(account *Account, base string, seconds int, resolution string) bool {
+func (specs *videoRelaySelectionSpecs) dynamicEligible(account *Account, base, final string, seconds int, resolution string) bool {
 	rule := specs.dynamicSale(seconds, resolution)
 	if rule == nil {
 		return true
 	}
 	if !specs.dynamicEnabled {
+		return false
+	}
+
+	_, _, ready := account.videoRelayEvidenceReady(final, resolution, false)
+	if !ready {
 		return false
 	}
 	_, err := account.quoteDynamicVideo(rule, base, resolution, seconds, specs.references.Videos, 1, false)
@@ -876,6 +887,9 @@ func (s *VideoRelayService) Lookup(c *gin.Context, key *APIKey, id string) (*Vid
 	if err != nil {
 		return nil, err
 	}
+	if task.BillingPending() {
+		return task, nil
+	}
 	if task.CanLookupSubmission() {
 		return s.lookupSubmission(ctx, c, task), nil
 	}
@@ -941,6 +955,9 @@ func (s *VideoRelayService) originalRoute(ctx context.Context, task *VideoRelayT
 }
 
 func (s *VideoRelayService) lookupStatus(ctx context.Context, c *gin.Context, task *VideoRelayTask) *VideoRelayTask {
+	if task.BillingPending() {
+		return task
+	}
 	route, release := s.originalRoute(ctx, task)
 	if route == nil {
 		return task
@@ -950,6 +967,9 @@ func (s *VideoRelayService) lookupStatus(ctx context.Context, c *gin.Context, ta
 }
 
 func (s *VideoRelayService) lookupStatusOnRoute(ctx context.Context, c *gin.Context, task *VideoRelayTask, route *videoRelayRoute) *VideoRelayTask {
+	if task.BillingPending() {
+		return task
+	}
 	req, err := route.taskRequest(ctx, task.UpstreamTaskID, false)
 	if err != nil {
 		return task
@@ -980,6 +1000,9 @@ func (s *VideoRelayService) lookupStatusOnRoute(ctx context.Context, c *gin.Cont
 func (s *VideoRelayService) applyReply(ctx context.Context, task *VideoRelayTask, reply videoRelayReply) *VideoRelayTask {
 	switch reply.Status {
 	case VideoRelayStatusCompleted:
+		if task.HasDynamicBilling() {
+			return s.observeVideoBillingCompletion(ctx, task, reply.StatusIDObservation)
+		}
 		return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{Completed: true, StatusIDObservation: reply.StatusIDObservation})
 	case VideoRelayStatusFailed:
 		return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{FailureReason: VideoRelayUpstreamFailed, ErrorMessage: videoRelayConfirmedFailure(reply.FailureDetail, VideoRelayUpstreamFailed), StatusIDObservation: reply.StatusIDObservation})

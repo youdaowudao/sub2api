@@ -310,8 +310,12 @@ func videoCatalogCombinationsWithDynamic(
 		limits := effectiveVideoRelayUpstreamLimits(account, base)
 		upstream := videoCatalogUpstreamLimits(limits)
 		var dynamicCosts []VideoRelayPriceRule
+		var evidence *videoRelayEvidenceProjection
 		if dynamicAvailable {
 			dynamicCosts, _ = account.videoRelayDynamicCostRules(base)
+			if len(dynamicCosts) > 0 {
+				evidence = account.readVideoRelayEvidenceProjection()
+			}
 		}
 		for _, resolution := range settings.Resolutions {
 			var resolutionRules []VideoRelayPriceRule
@@ -345,6 +349,9 @@ func videoCatalogCombinationsWithDynamic(
 					maxN := min(settings.referenceLimits().MaxVideos, settings.referenceLimits().MaxTotal)
 					if dynamic {
 						if !dynamicAvailable {
+							continue
+						}
+						if evidence.hash(final, resolution) == "" {
 							continue
 						}
 						if _, err := quoteVideoRelayDynamic(rule, MatchVideoRelayPriceRule(dynamicCosts, resolution, bounds.min, true), limits, bounds.min, maxN, 1); err != nil {

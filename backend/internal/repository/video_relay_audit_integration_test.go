@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -108,6 +109,10 @@ func newVideoRelayAuditRouterWithRedis(t *testing.T, db *sql.DB, repo service.Vi
 }
 func newVideoRelayAuditRouterConfigured(t *testing.T, db *sql.DB, repo service.VideoRelayRepository, rdb *redis.Client, configure func(*config.Config), upstream ...service.HTTPUpstream) *videoRelayAuditHarness {
 	t.Helper()
+	return newVideoRelayAuditRouterConfiguredClient(t, db, testEntClient(t), repo, rdb, configure, upstream...)
+}
+func newVideoRelayAuditRouterConfiguredClient(t *testing.T, db *sql.DB, client *dbent.Client, repo service.VideoRelayRepository, rdb *redis.Client, configure func(*config.Config), upstream ...service.HTTPUpstream) *videoRelayAuditHarness {
+	t.Helper()
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	cfg.Security.URLAllowlist.AllowPrivateHosts = true
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
@@ -116,7 +121,6 @@ func newVideoRelayAuditRouterConfigured(t *testing.T, db *sql.DB, repo service.V
 	if configure != nil {
 		configure(cfg)
 	}
-	client := testEntClient(t)
 	accounts := NewAccountRepository(client, db, nil)
 	users := NewUserRepository(client, db)
 	groups := NewGroupRepository(client, db)

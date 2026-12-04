@@ -1526,7 +1526,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 
 	// OpenAI APIKey: credentials 修改后重新探测上游能力（base_url/api_key 可能变更）。
 	// 异步执行，探测失败不影响账号更新响应。
-	if len(req.Credentials) > 0 {
+	if service.VideoRelayCredentialsRequireProbe(req.Credentials) {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
 

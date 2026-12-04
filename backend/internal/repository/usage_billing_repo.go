@@ -323,6 +323,12 @@ func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	if cmd.ActualAmount-cmd.HoldAmount > 0.00000001 {
 		return nil, service.ErrBatchImageSettlementCostExceedsHold
 	}
+	return captureUsageBillingHeldBalance(ctx, tx, cmd.UserID, cmd.HoldAmount, cmd.ActualAmount)
+}
+
+// Reuse the original capture statement for both legacy floating amounts and
+// the locked, validated NUMERIC text of a partial video settlement.
+func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int64, holdAmount, actualAmount any) (*service.BatchImageBalanceHoldResult, error) {
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
 		UPDATE users
@@ -333,14 +339,14 @@ func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 			updated_at = NOW()
 		WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
 		RETURNING balance, frozen_balance
-	`, cmd.HoldAmount, cmd.ActualAmount, cmd.UserID).Scan(&balance, &frozen)
+	`, holdAmount, actualAmount, userID).Scan(&balance, &frozen)
 	if err == nil {
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if exists, existsErr := userExistsForBilling(ctx, tx, cmd.UserID); existsErr != nil {
+	if exists, existsErr := userExistsForBilling(ctx, tx, userID); existsErr != nil {
 		return nil, existsErr
 	} else if !exists {
 		return nil, service.ErrUserNotFound
@@ -369,6 +375,10 @@ func releaseUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, cmd *servic
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
+	return releaseUsageBillingHeldBalanceValue(ctx, tx, cmd.UserID, cmd.HoldAmount)
+}
+
+func releaseUsageBillingHeldBalanceValue(ctx context.Context, tx *sql.Tx, userID int64, hold any) (*service.BatchImageBalanceHoldResult, error) {
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
 		UPDATE users
@@ -377,14 +387,14 @@ func releaseUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, cmd *servic
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
 		RETURNING balance, frozen_balance
-	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
+	`, hold, userID).Scan(&balance, &frozen)
 	if err == nil {
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if exists, existsErr := userExistsForBilling(ctx, tx, cmd.UserID); existsErr != nil {
+	if exists, existsErr := userExistsForBilling(ctx, tx, userID); existsErr != nil {
 		return nil, existsErr
 	} else if !exists {
 		return nil, service.ErrUserNotFound

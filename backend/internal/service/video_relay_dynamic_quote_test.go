@@ -211,6 +211,7 @@ func TestVideoRelayDynamicClosedCatalogAndProjectionEquivalence(t *testing.T) {
 		"reference_upstream_limits": map[string]any{"video_total_le_output": true},
 		"cost_rules":                []VideoRelayPriceRule{cost}}
 	a := videoCatalogTestAccount(8, []string{"public"}, root)
+	attachVideoRelayProfileFixture(t, &a, map[string][]string{"private-upstream": {"720p"}})
 	card := &ChannelModelPricing{Models: []string{"public"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{sale}}
 	calls := 0
 	rate := func() float64 { calls++; return 1.5 }
@@ -221,6 +222,8 @@ func TestVideoRelayDynamicClosedCatalogAndProjectionEquivalence(t *testing.T) {
 	for k, v := range a.Credentials {
 		projected.Credentials[k] = v
 	}
+	delete(projected.Credentials, VideoRelayEvidenceProfileKey)
+	projected.Credentials[VideoRelayEvidenceProjectionKey] = VideoRelayEvidenceProjection(&a)
 	projected.Credentials[OpenAIVideoRelayCredentialsKey] = VideoRelaySchedulerProjection(root)
 	full := videoCatalogCombinationsWithDynamic(8, "public", card, []*Account{&a}, nil, rate, nil, true)
 	cached := videoCatalogCombinationsWithDynamic(8, "public", card, []*Account{&projected}, nil, rate, nil, true)
@@ -308,6 +311,7 @@ func TestVideoRelayDynamicSnapshotLimitSources(t *testing.T) {
 func TestVideoRelayDynamicFreshRevocationUsesSelectedValidation(t *testing.T) {
 	sale, cost := dynamicRule("", VideoRelayPricePerItem, 2, .3), dynamicRule("", VideoRelayPricePerItem, 1, .17)
 	a := fixtureVideoRelayReferenceAccount(1, map[string]any{"reference_limits": map[string]any{"max_videos": 1, "max_total": 1, "reference_resolutions": []string{"720p"}}, "reference_upstream_limits": map[string]any{"video_total_le_output": true}, "cost_rules": []VideoRelayPriceRule{cost}})
+	attachVideoRelayProfileFixture(t, &a, map[string][]string{"base-video": {"720p"}})
 	specs := &videoRelaySelectionSpecs{seconds: 5, resolution: "720p", pricing: &ChannelModelPricing{VideoRules: []VideoRelayPriceRule{sale}}, references: VideoRelayReferenceSummary{Videos: 1}, dynamicEnabled: true, groupID: 10}
 	ctx := context.WithValue(context.Background(), videoRelayChannelModelKey{}, videoRelayChannelModel{requested: "public", mapping: ChannelMappingResult{MappedModel: "public"}, specs: specs})
 	require.Empty(t, videoRelayCandidateRejection(ctx, &a))
@@ -416,6 +420,7 @@ func TestVideoRelayDynamicCatalogKeepsFixedBoundaries(t *testing.T) {
 		"reference_limits":          map[string]any{"max_videos": 1, "max_total": 1, "reference_resolutions": []string{"720p"}},
 		"reference_upstream_limits": map[string]any{"video_total_le_output": true}}
 	a := videoCatalogTestAccount(8, []string{"public"}, root)
+	attachVideoRelayProfileFixture(t, &a, map[string][]string{"private-upstream": {"720p"}})
 	fixed := videoCatalogTestRule("720p", 5, 10, true, VideoRelayPricePerItem, 2)
 	c1 := videoCatalogTestRule("720p", 5, 7, true, VideoRelayPricePerItem, 1)
 	c2 := videoCatalogTestRule("720p", 8, 10, true, VideoRelayPricePerItem, 1.1)
@@ -426,6 +431,8 @@ func TestVideoRelayDynamicCatalogKeepsFixedBoundaries(t *testing.T) {
 	for k, v := range a.Credentials {
 		projected.Credentials[k] = v
 	}
+	delete(projected.Credentials, VideoRelayEvidenceProfileKey)
+	projected.Credentials[VideoRelayEvidenceProjectionKey] = VideoRelayEvidenceProjection(&a)
 	rate := func() float64 { return 1 }
 	compare := func() []VideoModelCombination {
 		projected.Credentials[OpenAIVideoRelayCredentialsKey] = VideoRelaySchedulerProjection(root)
@@ -450,4 +457,12 @@ func TestVideoRelayDynamicCatalogKeepsFixedBoundaries(t *testing.T) {
 	require.Equal(t, 5, rows[0].Seconds.Min)
 	require.Equal(t, 7, rows[0].Seconds.Max)
 	require.Equal(t, VideoRelayReferenceSecondsMode, rows[1].Price.ReferenceBillingMode)
+}
+
+func validateQueuedDynamicVideoBilling(claim *VideoRelayTask, refs VideoRelayReferenceSummary, g *Group, a *Account, base string) error {
+	snap, err := claim.DynamicBillingSnapshot()
+	if err != nil {
+		return ErrVideoRelayQueueBillingConfig
+	}
+	return validateQueuedDynamicVideoSnapshot(claim, snap, refs, g, a, base)
 }

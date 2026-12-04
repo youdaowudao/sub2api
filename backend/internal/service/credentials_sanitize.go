@@ -17,5 +17,6 @@ func SanitizeStoredCredentials(platform string, creds map[string]any) map[string
 	} {
 		delete(creds, key)
 	}
+	stripVideoRelayEvidenceProof(creds)
 	return creds
 }

@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -88,11 +89,37 @@ func (r *videoRelayRepository) FinishClaim(ctx context.Context, claim *service.V
 		return current, err
 	}
 	next := service.VideoRelayNextCheck(current, claim.TrackingStartedAt, now, finish.Retry)
+	var reconciliation any
+	if current.BillingPending() {
+		if finish.Reconciliation != nil && (!bytes.Equal(current.BillingSnapshotRaw, claim.BillingSnapshotRaw) || !bytes.Equal(current.BillingReconciliationRaw, claim.BillingReconciliationRaw)) {
+			return current, service.ErrVideoRelayLeaseLost
+		}
+		raw, e := service.MergeVideoRelayReconcileFinish(current, finish.Reconciliation)
+		if e != nil {
+			return current, e
+		}
+		if finish.Reconciliation != nil {
+			reconciliation = string(raw)
+		}
+		delay := 30 * time.Second
+		if state, e := current.ReadReconciliation(); e == nil && state.LogAttempts >= 2 {
+			delay = 60 * time.Second
+		}
+		target := now.Add(delay)
+		deadline := current.BillingCompletionObservedAt.Add(service.VideoRelayBillingWindow)
+		if deadline.Before(target) {
+			target = deadline
+		}
+		if !target.After(now) {
+			target = now
+		}
+		next = &target
+	}
 	if current.CanTrackRefund() && finish.AccountRemoved {
 		next = nil
 	}
 	var id, taskID any
-	if current.BillingState == service.VideoRelayHeld &&
+	if current.BillingState == service.VideoRelayHeld && !current.BillingPending() &&
 		current.UpstreamTaskID == claim.UpstreamTaskID && service.ValidVideoRelayUpstreamTaskID(current.UpstreamTaskID) &&
 		(finish.Status == service.VideoRelayStatusQueued || finish.Status == service.VideoRelayStatusInProgress) {
 		current.Status, current.Progress = finish.Status, finish.Progress
@@ -102,11 +129,11 @@ func (r *videoRelayRepository) FinishClaim(ctx context.Context, claim *service.V
 	// statement can't commit progress after its lease expires.
 	updated, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		UPDATE video_relay_tasks
-		SET next_check_at=$2,status=$3,progress=$4,
+		SET next_check_at=$2,status=$3,progress=$4,billing_reconciliation=COALESCE($8::jsonb,billing_reconciliation),
 			upstream_status_ids=`+videoRelayMergeStatusIDsSQL("$6", "$7")+`,
 			updated_at=CASE WHEN status<>$3 OR progress<>$4 THEN clock_timestamp() ELSE updated_at END
 		WHERE task_id=$1 AND next_check_at=$5 AND next_check_at>clock_timestamp()
-		RETURNING `+videoRelayColumns, current.TaskID, next, current.Status, current.Progress, claim.TrackingLease, id, taskID))
+		RETURNING `+videoRelayColumns, current.TaskID, next, current.Status, current.Progress, claim.TrackingLease, id, taskID, reconciliation))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return current, service.ErrVideoRelayLeaseLost
 	}
@@ -195,11 +222,15 @@ func refundDeletedVideoRelayUser(ctx context.Context, tx *sql.Tx, task *service.
 	if task.HoldAmount <= 0 {
 		return nil, nil
 	}
+	var hold any = task.HoldAmount
+	if task.HasDynamicBilling() {
+		hold = task.HoldAmountText
+	}
 	var balance float64
 	err := tx.QueryRowContext(ctx, `
 		UPDATE users SET balance=balance+$1,frozen_balance=frozen_balance-$1,updated_at=NOW()
 		WHERE id=$2 AND deleted_at IS NOT NULL AND frozen_balance >= $1
-		RETURNING balance`, task.HoldAmount, task.UserID).Scan(&balance)
+		RETURNING balance`, hold, task.UserID).Scan(&balance)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errors.New("deleted video user has insufficient frozen funds")
 	}
@@ -234,7 +265,7 @@ const videoRelayAdminExpiredSQL = `COALESCE(storage_state IS NOT NULL AND settle
 
 const videoRelayAdminProjectionSQL = `
 	WITH observed AS (
-		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,charged_amount,upstream_cost,
+		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,charged_amount,upstream_cost,` + videoRelayBillingListFields + `,
             progress,api_key_id,sent_at,updated_at,status AS generation_status,error_message,failure_reason AS raw_failure_reason,
             upstream_task_id AS raw_task_id,upstream_request_id, (queued_payload IS NOT NULL) AS queue_pending,
             (queued_payload IS NOT NULL AND created_at>now()-interval '10 minutes') AS queue_active,
@@ -298,7 +329,7 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 			COALESCE(u.email,''),COALESCE(u.username,''),COALESCE(a.name,''),
 			COALESCE(a.deleted_at IS NOT NULL,false),COALESCE(g.name,''),
 			p.storage_state,p.storage_due_at,p.storage_size,p.storage_attempts,p.storage_error,p.storage_versioned,p.retention_expires_at,p.storage_expired,p.upstream_status_ids,
-            p.progress,p.api_key_id::text,p.sent_at,p.updated_at,p.generation_status,p.error_message,p.raw_failure_reason,p.raw_task_id,p.upstream_request_id,p.queue_pending,p.queue_active
+            p.progress,p.api_key_id::text,p.sent_at,p.updated_at,p.generation_status,p.error_message,p.raw_failure_reason,p.raw_task_id,p.upstream_request_id,p.queue_pending,p.queue_active,p.dynamic_billing,p.billing_completion_observed_at,p.billing_basis,p.billing_reference_seconds
 		FROM (SELECT p.* FROM projected p`+videoRelayAdminFilterSQL+`
 			ORDER BY p.created_at DESC,p.task_id DESC`+pagination+`) p
 		LEFT JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
@@ -318,7 +349,7 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 		err := rows.Scan(&item.TaskID, &item.UserID, &item.GroupID, &item.AccountID, &item.Model, &item.UpstreamModel,
 			&item.Seconds, &item.Resolution, &task.HoldAmountText, &task.ChargedAmountText, &item.UpstreamCost, &item.Status, &item.BillingState, &item.FailureReason,
 			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &chargeCheck, &item.Profit, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName,
-			&item.StorageState, &item.StorageDueAt, &item.StorageSize, &item.StorageAttempts, &item.StorageError, &item.StorageVersioned, &item.RetentionExpiresAt, &item.StorageExpired, &statusIDs, &item.Progress, &item.APIKeyID, &item.SentAt, &item.UpdatedAt, &task.Status, &task.ErrorMessage, &task.FailureReason, &task.UpstreamTaskID, &task.UpstreamRequestID, &task.QueuePending, &queueActive)
+			&item.StorageState, &item.StorageDueAt, &item.StorageSize, &item.StorageAttempts, &item.StorageError, &item.StorageVersioned, &item.RetentionExpiresAt, &item.StorageExpired, &statusIDs, &item.Progress, &item.APIKeyID, &item.SentAt, &item.UpdatedAt, &task.Status, &task.ErrorMessage, &task.FailureReason, &task.UpstreamTaskID, &task.UpstreamRequestID, &task.QueuePending, &queueActive, &task.BillingSnapshotPresent, &task.BillingCompletionObservedAt, &task.BillingBasis, &task.BillingReferenceSeconds)
 		if err != nil {
 			return nil, 0, err
 		}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -57,6 +58,9 @@ func VideoRelayCustomerBilling(t *VideoRelayTask) VideoRelayBilling {
 		return VideoRelayBilling{State: t.BillingState}
 	}
 	b := VideoRelayBilling{State: t.BillingState, MaximumAmount: h.StringFixed(8)}
+	if t.BillingPending() {
+		b.State = "reconciling"
+	}
 	switch t.BillingState {
 	case VideoRelayCharged:
 		a := h
@@ -68,12 +72,60 @@ func VideoRelayCustomerBilling(t *VideoRelayTask) VideoRelayBilling {
 		}
 		b.ChargedAmount = videoTextPtr(a.StringFixed(8))
 		b.RefundedAmount = videoTextPtr(h.Sub(a).StringFixed(8))
-		b.Basis = videoTextPtr("fixed")
+		if !t.HasDynamicBilling() {
+			b.Basis = videoTextPtr("fixed")
+		} else {
+			basis, seconds := t.BillingBasis, t.BillingReferenceSeconds
+			if t.BillingSnapshotRaw != nil {
+				basis, seconds = videoRelayCustomerSummaryFields(t.BillingReconciliationRaw)
+			}
+			if basis != nil {
+				switch *basis {
+				case "reference_seconds", "reference_fee", "baseline_diff", "base_fallback":
+					b.Basis = basis
+					if *basis == "reference_seconds" && seconds != nil {
+						if _, err := videoRelaySnapshotDecimal(*seconds, false); err == nil && len(*seconds) <= 32 {
+							b.ReferenceSeconds = seconds
+						}
+					}
+				}
+			}
+		}
 	case VideoRelayRefunded:
 		b.ChargedAmount = videoTextPtr("0.00000000")
 		b.RefundedAmount = videoTextPtr(b.MaximumAmount)
 	}
 	return b
+}
+
+// Keep this minimal, typed customer projection in sync with
+// repository.videoRelayBillingListFields. Unrelated internal fields aren't
+// exposed or required for a customer-safe summary.
+func videoRelayCustomerSummaryFields(raw []byte) (basis, seconds *string) {
+	var obj struct {
+		Version     int  `json:"version"`
+		LogAttempts *int `json:"log_attempts"`
+		Summary     struct {
+			Basis            *string         `json:"basis"`
+			ReferenceSeconds json.RawMessage `json:"reference_seconds"`
+			Facts            json.RawMessage `json:"facts"`
+		} `json:"summary"`
+	}
+	if json.Unmarshal(raw, &obj) != nil || obj.Version != 1 || obj.LogAttempts == nil || *obj.LogAttempts < 0 || *obj.LogAttempts > 3 {
+		return nil, nil
+	}
+	basis = obj.Summary.Basis
+	var facts struct {
+		ReferenceQuality string          `json:"reference_quality"`
+		ReferenceSeconds json.RawMessage `json:"reference_seconds"`
+	}
+	var summaryT, factT string
+	if json.Unmarshal(obj.Summary.Facts, &facts) == nil && facts.ReferenceQuality == "verified" &&
+		json.Unmarshal(obj.Summary.ReferenceSeconds, &summaryT) == nil &&
+		json.Unmarshal(facts.ReferenceSeconds, &factT) == nil && summaryT != "" && summaryT == factT {
+		seconds = &summaryT
+	}
+	return basis, seconds
 }
 
 type VideoRelaySettlementAmounts struct {
@@ -104,10 +156,28 @@ func ResolveVideoRelaySettlementAmounts(t *VideoRelayTask, supplied *VideoRelayS
 		return VideoRelaySettlementAmounts{}, err
 	}
 	limit := decimal.NewFromInt(10000000)
-	if dg.GreaterThan(budget) || da.GreaterThan(h) || (t.RateMultiplier == 0 && !da.IsZero()) {
+	free := t.RateMultiplier == 0
+	if t.HasDynamicBilling() {
+		// The SQL multiplier is rounded to its historical precision; use the
+		// original immutable decimal multiplier for dynamic zero-rate checks.
+		var snap VideoRelayBillingSnapshot
+		if json.Unmarshal(t.BillingSnapshotRaw, &snap) == nil {
+			if m, e := videoRelaySnapshotDecimal(snap.RateMultiplier, false); e == nil {
+				free = m.IsZero()
+			}
+		}
+	}
+	if dg.GreaterThan(budget) || da.GreaterThan(h) || (free && !da.IsZero()) {
 		return VideoRelaySettlementAmounts{}, ErrBatchImageSettlementCostExceedsHold
 	}
-	for _, amount := range []decimal.Decimal{dg, da, h, budget} {
+	// A corrupt dynamic snapshot must not strand an already generated
+	// video. Only a zero settlement may use the legacy full-release
+	// precision for an out-of-range hold; normal partial charges stay strict.
+	precisionAmounts := []decimal.Decimal{dg, da, h, budget}
+	if t.HasDynamicBilling() && dg.IsZero() && da.IsZero() {
+		precisionAmounts = []decimal.Decimal{dg, da}
+	}
+	for _, amount := range precisionAmounts {
 		f, _ := amount.Float64()
 		if amount.IsNegative() || !amount.LessThan(limit) || !decimal.NewFromFloat(f).Equal(amount) {
 			return VideoRelaySettlementAmounts{}, errors.New("video partial settlement exceeds exact monetary precision")

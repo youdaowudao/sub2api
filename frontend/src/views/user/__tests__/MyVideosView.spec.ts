@@ -479,6 +479,14 @@ describe('My Videos — refresh lifecycle', () => {
 })
 
 describe('My Videos — stages, exact amounts and download permission', () => {
+  it.each(['en','zh'] as const)('shows pending fee check and no download (%s)',async(locale)=>{
+    const pending=task(1,'generating',{can_download:false,progress:100,billing:{state:'reconciling',maximum_amount:'0.50000000',charged_amount:null,refunded_amount:null,basis:null,reference_seconds:null}})
+    list.mockResolvedValueOnce(page([pending]))
+    await open(locale)
+    expect(row(pending.id).get(selector('video-stage')).text()).toBe(locale==='en'?'Checking final fee':'费用核对中')
+    expect(row(pending.id).get(selector('video-amount')).text()).toContain('0.50000000')
+    expect(row(pending.id).find(selector('video-download')).exists()).toBe(false)
+  })
   it.each([{ locale: 'en' as const, mobile: false }, { locale: 'zh' as const, mobile: true }])('renders every stage and only downloadable completed rows ($locale)', async ({ locale, mobile }) => {
     const stages: VideoStage[] = ['local_queued', 'local_timeout', 'not_sent_processing', 'confirming', 'accepted', 'generating', 'completed', 'refunded']
     const labels = locale === 'en'

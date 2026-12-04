@@ -51,18 +51,19 @@ func normalizeVideoRelayPriceRulesForSave(raw []VideoRelayPriceRule, cost bool) 
 // Price-only snapshot, written with the reservation. All amounts are
 // multiplier-before except the multiplier itself, and retain exact factors.
 type VideoRelayBillingSnapshot struct {
-	Version        int     `json:"version"`
-	Mode           string  `json:"mode"`
-	BaseSale       string  `json:"base_sale"`
-	BaseCost       string  `json:"base_cost"`
-	ReferenceSale  string  `json:"reference_sale_per_second"`
-	ReferenceCost  string  `json:"reference_cost_per_second"`
-	RateMultiplier string  `json:"rate_multiplier"`
-	ReferenceCap   string  `json:"reference_cap_seconds"`
-	ReferenceCount int     `json:"reference_count"`
-	LimitTotal     *string `json:"limit_total_seconds,omitempty"`
-	LimitPerVideo  *string `json:"limit_per_video_seconds,omitempty"`
-	LimitLEOutput  bool    `json:"limit_le_output"`
+	Version         int                         `json:"version"`
+	EvidenceProfile *VideoRelayEvidenceContract `json:"evidence_profile,omitempty"`
+	Mode            string                      `json:"mode"`
+	BaseSale        string                      `json:"base_sale"`
+	BaseCost        string                      `json:"base_cost"`
+	ReferenceSale   string                      `json:"reference_sale_per_second"`
+	ReferenceCost   string                      `json:"reference_cost_per_second"`
+	RateMultiplier  string                      `json:"rate_multiplier"`
+	ReferenceCap    string                      `json:"reference_cap_seconds"`
+	ReferenceCount  int                         `json:"reference_count"`
+	LimitTotal      *string                     `json:"limit_total_seconds,omitempty"`
+	LimitPerVideo   *string                     `json:"limit_per_video_seconds,omitempty"`
+	LimitLEOutput   bool                        `json:"limit_le_output"`
 }
 
 type videoRelayDynamicQuote struct {
@@ -174,7 +175,9 @@ func quoteVideoRelayDynamic(sale, cost *VideoRelayPriceRule, l *videoRelayRefere
 }
 
 // A non-NULL malformed snapshot is never mistaken for a fixed order.
-func (t *VideoRelayTask) HasDynamicBilling() bool { return t.BillingSnapshotRaw != nil }
+func (t *VideoRelayTask) HasDynamicBilling() bool {
+	return t.BillingSnapshotRaw != nil || t.BillingSnapshotPresent
+}
 func (t *VideoRelayTask) DynamicBillingSnapshot() (*VideoRelayBillingSnapshot, error) {
 	var s VideoRelayBillingSnapshot
 	if err := json.Unmarshal(t.BillingSnapshotRaw, &s); err != nil {

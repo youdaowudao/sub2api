@@ -246,6 +246,28 @@ func redactAuditValue(value any, depth int) any {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for k, item := range v {
+			switch auditNormalizeBodyKey(k) {
+			case auditNormalizeBodyKey(VideoRelayEvidenceProfileKey):
+				// Audit requests before validation: never persist a proof,
+				// note, private contract or a forged client projection.
+				safe := map[string]any{}
+				if profile, ok := item.(map[string]any); ok {
+					if profile["id"] == videoRelayEvidenceNewAPI {
+						safe["id"] = videoRelayEvidenceNewAPI
+					}
+					if version, ok := profile["expected_version"].(string); ok && validEvidenceASCII(version, 128) {
+						safe["expected_version"] = version
+					}
+					if confirm, ok := profile["confirm_verified"].(bool); ok {
+						safe["confirm_verified"] = confirm
+					}
+				}
+				out[k] = safe
+				continue
+			case auditNormalizeBodyKey(VideoRelayEvidenceProjectionKey):
+				out[k] = auditRedactedPlaceholder
+				continue
+			}
 			if isAuditSensitiveBodyKey(k) {
 				out[k] = auditRedactedPlaceholder
 				continue

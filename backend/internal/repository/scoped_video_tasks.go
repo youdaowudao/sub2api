@@ -65,9 +65,9 @@ func (r *videoRelayRepository) GetScopedVideoTask(ctx context.Context, taskID st
  COALESCE((SELECT a.name FROM accounts a WHERE a.id=t.account_id),''),COALESCE((SELECT g.name FROM groups g WHERE g.id=t.group_id),''),
  t.upstream_status_ids,`+videoRelayRefundRiskSQL+`,CASE WHEN NOT $2 AND `+videoRelayScopedChargeEligibleSQL+` AND `+videoRelayChargeEvidenceCompatibleSQL+` THEN upstream_charge_check ELSE NULL END,
  t.storage_state,t.storage_due_at,t.storage_size,t.storage_attempts,t.storage_error,COALESCE(t.storage_version<>'',false),
- `+videoRelayAdminRetentionSQL+`, `+videoRelayAdminExpiredSQL+`
+ `+videoRelayAdminRetentionSQL+`, `+videoRelayAdminExpiredSQL+`, `+videoRelayBillingListFields+`
  FROM video_relay_tasks t WHERE t.task_id=$1 AND `+scope, args...).Scan(&row.TaskID, &row.AccountID, &row.GroupID, &row.Model, &row.UpstreamModel, &row.Seconds, &row.Resolution,
-		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &row.Status, &row.Progress, &task.HoldAmountText, &task.ChargedAmountText, &row.CreatedAt, &row.SettledAt, &task.SentAt, &task.FailureReason, &task.ErrorMessage, &row.UpstreamCost, &row.AccountName, &row.GroupName, &statusIDs, &risk, &evidence, &row.StorageState, &row.StorageDueAt, &row.StorageSize, &row.StorageAttempts, &storageError, &row.StorageVersioned, &row.RetentionExpiresAt, &row.StorageExpired)
+		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &row.Status, &row.Progress, &task.HoldAmountText, &task.ChargedAmountText, &row.CreatedAt, &row.SettledAt, &task.SentAt, &task.FailureReason, &task.ErrorMessage, &row.UpstreamCost, &row.AccountName, &row.GroupName, &statusIDs, &risk, &evidence, &row.StorageState, &row.StorageDueAt, &row.StorageSize, &row.StorageAttempts, &storageError, &row.StorageVersioned, &row.RetentionExpiresAt, &row.StorageExpired, &task.BillingSnapshotPresent, &task.BillingCompletionObservedAt, &task.BillingBasis, &task.BillingReferenceSeconds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoRelayNotFound
 	}

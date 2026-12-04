@@ -688,12 +688,12 @@ func normalizeVideoRelayCredentialsDraft(platform, accountType string, credentia
 // without mutating service credentials. It is also used in idempotent
 // confirmation responses; full authorized readback remains available.
 func StripVideoRelayAdminSettings(credentials map[string]any) map[string]any {
-	raw, ok := videoRelayObject(credentials[OpenAIVideoRelayCredentialsKey])
-	if !ok {
-		return credentials
-	}
 	result := maps.Clone(credentials)
-	result[OpenAIVideoRelayCredentialsKey] = pickVideoRelaySettings(raw, nil, videoRelaySpecKeys[:4])
+	delete(result, VideoRelayEvidenceProfileKey)
+	delete(result, VideoRelayEvidenceProjectionKey)
+	if raw, ok := videoRelayObject(credentials[OpenAIVideoRelayCredentialsKey]); ok {
+		result[OpenAIVideoRelayCredentialsKey] = pickVideoRelaySettings(raw, nil, videoRelaySpecKeys[:4])
+	}
 	return result
 }
 

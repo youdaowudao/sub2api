@@ -242,6 +242,9 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		return nil
 	}
 	redactedCreds, credsStatus := RedactCredentials(a.Credentials)
+	if profile := service.VideoRelayEvidencePublic(a); profile != nil {
+		redactedCreds[service.VideoRelayEvidenceProfileKey] = profile
+	}
 	extra := redactAccountManagedExtra(a.Extra)
 	var ollamaCloudUsage *service.OllamaCloudUsageState
 	if state := service.OllamaCloudUsageStateFromAccount(a); state.Eligible {

@@ -2,10 +2,14 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -262,4 +266,47 @@ func TestBulkUpdateAcceptsDedicatedUpstreamBillingProbeSetting(t *testing.T) {
 	require.NotNil(t, adminSvc.lastBulkUpdateAccountInput)
 	require.NotNil(t, adminSvc.lastBulkUpdateAccountInput.ProbeEnabled)
 	require.False(t, *adminSvc.lastBulkUpdateAccountInput.ProbeEnabled)
+}
+
+type videoBillingProbeAdmin struct{ service.AdminService }
+
+func (a videoBillingProbeAdmin) UpdateAccount(_ context.Context, id int64, _ *service.UpdateAccountInput) (*service.Account, error) {
+	return &service.Account{ID: id, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive}, nil
+}
+
+type videoBillingProbeLoad struct {
+	service.AccountRepository
+	called chan int64
+}
+
+func (r videoBillingProbeLoad) GetByID(_ context.Context, id int64) (*service.Account, error) {
+	r.called <- id
+	return nil, service.ErrAccountNotFound // fixture stops before any upstream I/O
+}
+func TestVideoBillingProfileOnlyUpdateDoesNotScheduleProbe(t *testing.T) {
+	read := make(chan int64, 4)
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	h := &AccountHandler{adminService: videoBillingProbeAdmin{newStubAdminService()}, cfg: cfg, accountTestService: service.NewAccountTestService(videoBillingProbeLoad{called: read}, nil, nil, nil, nil, nil, cfg, nil)}
+	router := gin.New()
+	router.PUT("/api/v1/admin/accounts/:id", h.Update)
+	update := func(body string) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/accounts/42", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	update(`{"credentials":{"openai_video_billing_profile":{"id":"newapi_token_log_v1"}}}`)
+	select {
+	case <-read:
+		t.Fatal("profile-only update scheduled the old probe")
+	case <-time.After(100 * time.Millisecond):
+	}
+	update(`{"credentials":{"openai_video_billing_profile":{"id":"newapi_token_log_v1"},"base_url":"https://fixture.test"}}`)
+	select {
+	case id := <-read:
+		require.EqualValues(t, 42, id)
+	case <-time.After(time.Second):
+		t.Fatal("ordinary credential edit lost old probe")
+	}
 }

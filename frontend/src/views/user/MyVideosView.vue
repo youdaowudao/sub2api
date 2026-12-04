@@ -78,7 +78,7 @@
             <template #cell-model="{ row }"><span class="block max-w-[12rem] whitespace-normal break-all">{{ row.model }}</span><span class="text-xs text-gray-500">{{ t('myVideos.requestedSpec') }}: {{ row.seconds }}s · {{ row.resolution }}</span></template>
             <template #cell-status="{ row }">
               <div class="min-w-0 max-w-[15rem] whitespace-normal break-words">
-                <span class="inline-block max-w-full rounded-full px-2 py-1 text-xs font-medium" :class="stageColor(row)" data-testid="video-stage">{{ t('myVideos.stages.' + row.display_stage) }}</span>
+                <span class="inline-block max-w-full rounded-full px-2 py-1 text-xs font-medium" :class="stageColor(row)" data-testid="video-stage">{{ row.billing?.state === 'reconciling' ? t('myVideos.reconciling') : t('myVideos.stages.' + row.display_stage) }}</span>
                 <p class="mt-1 text-xs text-gray-500">{{ t('myVideos.progress', { value: row.progress }) }}</p>
                 <p v-if="row.queue_position !== null" class="text-xs text-gray-500" data-testid="video-queue">{{ t('myVideos.queuePosition', { position: row.queue_position }) }}</p>
                 <p v-if="row.error" class="mt-1 break-words text-xs text-red-600" data-testid="video-failure">{{ row.error.message }}</p>

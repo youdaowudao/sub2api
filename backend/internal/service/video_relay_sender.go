@@ -68,8 +68,15 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 		if !videoRelayDynamicBillingAvailable {
 			return nil, ErrVideoRelayQueueBillingConfig
 		}
-		if err := validateQueuedDynamicVideoBilling(claim, payload.Summary, g, a, base); err != nil {
+		snap, err := claim.DynamicBillingSnapshot()
+		if err != nil {
+			return nil, ErrVideoRelayQueueBillingConfig
+		}
+		if err := validateQueuedDynamicVideoSnapshot(claim, snap, payload.Summary, g, a, base); err != nil {
 			return nil, err
+		}
+		if !videoRelayQueuedEvidenceReady(a, snap, finalModel, res) {
+			return nil, ErrVideoRelayQueueBillingConfig
 		}
 	}
 	route, err := s.gateway.videoRelayRoute(a)
@@ -91,13 +98,18 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 	return route, nil
 }
 
+func videoRelayQueuedEvidenceReady(a *Account, snap *VideoRelayBillingSnapshot, finalModel, res string) bool {
+	_, hash, ready := a.videoRelayEvidenceReady(finalModel, res, true)
+	return ready && snap.EvidenceProfile != nil && snap.EvidenceProfile.Valid(finalModel, res) && snap.EvidenceProfile.ContractHash == hash
+}
+
 // Recheck only the current contract and billable upper bound. A price
 // change does not reprice a previously accepted job.
-func validateQueuedDynamicVideoBilling(claim *VideoRelayTask, refs VideoRelayReferenceSummary, g *Group, a *Account, base string) error {
-	snap, err := claim.DynamicBillingSnapshot()
-	if err != nil || snap.ReferenceCount != refs.Videos {
+func validateQueuedDynamicVideoSnapshot(claim *VideoRelayTask, snap *VideoRelayBillingSnapshot, refs VideoRelayReferenceSummary, g *Group, a *Account, base string) error {
+	if snap == nil || snap.ReferenceCount != refs.Videos {
 		return ErrVideoRelayQueueBillingConfig
 	}
+
 	card := matchGroupModelPricingForRelay(g, claim.Model, true)
 	sale := videoRelaySellingRule(card, claim.Resolution, claim.Seconds, true)
 	costs, err := a.normalizedDynamicCostRules(base)

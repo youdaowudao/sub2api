@@ -167,6 +167,7 @@ export default {
   },
 
   myVideos: {
+    "reconciling": "Checking final fee",
     maximumFrozen: 'Maximum frozen',
     actualCharge: 'Actual charge',
     actualRefund: 'Refunded',

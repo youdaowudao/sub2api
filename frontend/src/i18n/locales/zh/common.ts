@@ -167,6 +167,7 @@ export default {
   },
 
   myVideos: {
+    "reconciling": "费用核对中",
     maximumFrozen: '最高冻结',
     actualCharge: '实际消费',
     actualRefund: '已退回',

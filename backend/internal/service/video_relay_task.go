@@ -49,18 +49,25 @@ type VideoRelayTask struct {
 	GroupID   int64
 	AccountID int64
 
-	Model              string
-	UpstreamModel      string
-	Seconds            int
-	Resolution         string
-	TotalCost          float64
-	TotalCostText      string `json:"-"`
-	HoldAmount         float64
-	HoldAmountText     string                      `json:"-"`
-	ChargedAmountText  *string                     `json:"-"`
-	ReservationQuote   *VideoRelayReservationQuote `json:"-"`
-	BillingSnapshotRaw []byte                      `json:"-"`
-	RateMultiplier     float64
+	Model                       string
+	UpstreamModel               string
+	Seconds                     int
+	Resolution                  string
+	TotalCost                   float64
+	TotalCostText               string `json:"-"`
+	HoldAmount                  float64
+	HoldAmountText              string                      `json:"-"`
+	ChargedAmountText           *string                     `json:"-"`
+	ReservationQuote            *VideoRelayReservationQuote `json:"-"`
+	BillingSnapshotRaw          []byte                      `json:"-"`
+	BillingCompletionObservedAt *time.Time                  `json:"-"`
+	BillingReconciliationRaw    []byte                      `json:"-"`
+	BillingGrantedAt            time.Time                   `json:"-"`
+	BillingSnapshotPresent      bool                        `json:"-"`
+	BillingBasis                *string                     `json:"-"`
+	BillingReferenceSeconds     *string                     `json:"-"`
+
+	RateMultiplier float64
 	// UpstreamCost is the optional submission-time estimate, not a customer charge.
 	// A nil value means unknown; an explicit zero remains a known cost.
 	UpstreamCost *float64
@@ -215,6 +222,7 @@ type VideoRelaySettlement struct {
 	AccountType         string
 	Billing             UsageBillingCommand
 	Amounts             *VideoRelaySettlementAmounts
+	Reconciliation      *VideoRelayReconcileDecision
 	BuildBilling        func(*VideoRelayTask, *VideoRelayBillingSources, VideoRelaySettlementAmounts) UsageBillingCommand
 	StorageBinding      *VideoRelayStorageBinding
 }
@@ -280,6 +288,7 @@ type VideoRelayAdminRow struct {
 }
 
 type VideoRelayTrackingFinish struct {
+	Reconciliation      *VideoRelayReconcileFinish
 	StatusIDObservation *VideoRelayStatusIDObservation
 	Status              string
 	Progress            int

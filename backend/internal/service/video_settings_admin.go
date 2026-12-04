@@ -323,6 +323,7 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 	credentials := maps.Clone(a.Credentials)
 	credentials[OpenAIVideoRelayCredentialsKey] = final
 	a.Credentials = credentials
+	invalidateVideoRelayEvidenceProof(a)
 	current, _ := safeVideoSettingsRow(norm, defaults)
 	return current, true, nil
 }
