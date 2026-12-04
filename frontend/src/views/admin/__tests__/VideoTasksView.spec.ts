@@ -114,6 +114,36 @@ describe('VideoTasksView', () => {
     expect(checkUpstreamCharge).not.toHaveBeenCalled()
   })
 
+  it('sorts displayed actual and estimated costs and signed profits rather than frozen maxima', async () => {
+    const entry = (cost: string | null, profit: string | null): VideoBillingCheckEntry => ({estimated_at_quantity:null,maximum_estimate:null,net_cost:cost,cost_difference:null,actual_profit:profit,estimated_profit:null,stats_cost:null,stats_cost_source:'final_net',cost_source:'final_net',net_quality:'final',flags:[],reference_seconds:null,checked_at:null})
+    const make = (id: string, legacyCost: number, legacyProfit: number, costs: VideoBillingCheckEntry): VideoTask => ({...refund,task_id:'video_'+id.repeat(32),upstream_cost:legacyCost,profit:legacyProfit,billing_check:{state:'verified',can_review:false,flags:[],settlement:costs,review:null}})
+    const a = make('a',2,5,entry('2.00000000','-2.00000000'))
+    const b = make('b',3,-5,entry('1.00000000','1.00000000'))
+    const c = make('c',4,6,entry('0.00000001','0.00000000'))
+    c.billing_check!.settlement!.micro = {net_cost:'+',actual_profit:'-'}
+    const d = make('d',1,7,entry(null,null))
+    const fixed = make('e',6,9,{...entry(null,null),fixed_estimate:'1.50000000',estimated_profit:'-1.00000000',basis:'fixed',cost_source:'fixed_estimate',net_quality:'unknown'})
+    const f = make('f',999999999999,999999999999,entry('999999999999.12345678','999999999999.12345677'))
+    const g = make('0',999999999999,999999999999,entry('999999999999.12345677','999999999999.12345678'))
+    list.mockResolvedValue(page([a,b,c,d,fixed,f,g]))
+    const view=render();await flushPromises()
+    const order=()=>view.findAll('tbody tr').map(r=>r.attributes('data-row-id'))
+    const costs=view.get('th[data-col-key="upstream_cost"] button')
+    await costs.trigger('click')
+    expect(order()).toEqual([f.task_id,g.task_id,a.task_id,fixed.task_id,b.task_id,c.task_id,d.task_id])
+    await costs.trigger('click')
+    expect(order()).toEqual([c.task_id,b.task_id,fixed.task_id,a.task_id,g.task_id,f.task_id,d.task_id])
+    const profits=view.get('th[data-col-key="profit"] button')
+    await profits.trigger('click')
+    expect(order()).toEqual([g.task_id,f.task_id,b.task_id,c.task_id,fixed.task_id,a.task_id,d.task_id])
+    await profits.trigger('click')
+    expect(order()).toEqual([a.task_id,fixed.task_id,c.task_id,b.task_id,f.task_id,g.task_id,d.task_id])
+    const red=view.findAll('[data-testid="video-task-profit"]').filter(node=>node.classes().includes('text-red-600'))
+    expect(red).toHaveLength(3)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+  })
+
   it.each([
     { desktop: true, simple: false }, { desktop: false, simple: false },
     { desktop: true, simple: true }, { desktop: false, simple: true }

@@ -129,7 +129,7 @@
             <span v-else>${{ formatCostFixed(value) }}</span>
           </template>
           <template #cell-upstream_cost="{ value, row }"><span v-if="row.billing_check?.settlement" data-testid="video-task-cost" class="break-all"><span>{{ netDisplayCost(row.billing_check.settlement) }}</span><span class="block text-xs text-gray-500">{{ netCostSource(row.billing_check.settlement) }}</span></span><span v-else data-testid="video-task-cost" class="break-all md:break-normal">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
-          <template #cell-profit="{ value, row }"><span v-if="row.billing_check?.settlement" data-testid="video-task-profit" class="break-all"><span>{{ netDisplayProfit(row.billing_check.settlement, value) }}</span><span class="block text-xs text-gray-500">{{ netProfitSource(row.billing_check.settlement) }}</span></span><span v-else data-testid="video-task-profit" class="break-all md:break-normal" :class="value != null && value < 0 ? 'text-red-600' : ''">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
+          <template #cell-profit="{ value, row }"><span v-if="row.billing_check?.settlement" data-testid="video-task-profit" class="break-all" :class="netProfitNegative(row.billing_check.settlement, value) ? 'text-red-600' : ''"><span>{{ netDisplayProfit(row.billing_check.settlement, value) }}</span><span class="block text-xs text-gray-500">{{ netProfitSource(row.billing_check.settlement) }}</span></span><span v-else data-testid="video-task-profit" class="break-all md:break-normal" :class="value != null && value < 0 ? 'text-red-600' : ''">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
           <template #cell-status="{ row, value }">
             <span>{{ row.display_stage ? t('myVideos.stages.' + row.display_stage) : t(`admin.videoTasks.statuses.${value}`) }}</span>
             <p class="mt-1 text-xs text-gray-500" data-testid="video-task-progress">{{ typeof row.progress === 'number' ? t('myVideos.progress', { value: row.progress }) : '—' }}</p>
@@ -345,6 +345,11 @@ const sortedTasks = computed(() => localSort.rows(tasks.value, (row, key) => {
   if (key === 'account_id') return row.account_name || null
   if (key === 'storage_state') return storageDisplayState(row)
   if (key === 'created_at' || key === 'settled_at') return row[key] ? Date.parse(row[key]!) : null
+  if (key === 'upstream_cost' || key === 'profit') {
+    const entry = row.billing_check?.settlement
+    const amount = entry ? (key === 'upstream_cost' ? netCostValue(entry) : netProfitValue(entry, row.profit)) : legacyMoneyValue(row[key])
+    return moneySortKey(amount)
+  }
   const value = row[key as keyof typeof row]
   return typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean' ? value : null
 }))
@@ -526,19 +531,43 @@ async function checkCharge(row: VideoTask) {
   }
 }
 
-function netDisplayCost(entry: VideoBillingCheckEntry) {
+type DisplayMoney = { text: string | null | undefined; micro?: string }
+function legacyMoneyValue(value: number | null | undefined): DisplayMoney {
+  return { text: value == null || !Number.isFinite(value) ? null : formatCostFixed(value, 8) }
+}
+function netCostValue(entry: VideoBillingCheckEntry): DisplayMoney {
   const key=entry.net_cost!=null?'net_cost':entry.estimated_at_quantity!=null?'estimated_at_quantity':entry.maximum_estimate!=null?'maximum_estimate':'fixed_estimate'
-  return entry[key] == null ? '—' : entry.micro?.[key] ? '<0.00000001' : '$'+entry[key]
+  return { text: entry[key], micro: entry[key] == null ? undefined : entry.micro?.[key] }
+}
+function netDisplayCost(entry: VideoBillingCheckEntry) {
+  const amount = netCostValue(entry)
+  return amount.text == null ? '—' : amount.micro ? '<0.00000001' : '$' + amount.text
 }
 function netCostSource(entry: VideoBillingCheckEntry) {
   const key = 'admin.videoTasks.net.sources.' + entry.cost_source
   return t(te(key) ? key : 'admin.videoTasks.net.sources.unknown')
 }
-function netDisplayProfit(entry: VideoBillingCheckEntry, legacy: number | null | undefined) {
+function netProfitValue(entry: VideoBillingCheckEntry, legacy: number | null | undefined): DisplayMoney {
   const key=entry.actual_profit!=null?'actual_profit':'estimated_profit'
-  if(entry[key]!=null && entry.micro?.[key]) return (entry.micro[key]==='-'?'−':'+')+'<0.00000001'
-  if(entry[key]!=null) return '$'+entry[key]
-  return entry.maximum_estimate!=null && legacy!=null?'$'+formatCostFixed(legacy,8):'—'
+  return entry[key]!=null ? { text: entry[key], micro: entry.micro?.[key] } : legacyMoneyValue(entry.maximum_estimate!=null ? legacy : null)
+}
+function netDisplayProfit(entry: VideoBillingCheckEntry, legacy: number | null | undefined) {
+  const amount = netProfitValue(entry, legacy)
+  return amount.text == null ? '—' : amount.micro ? (amount.micro === '-' ? '−' : '+') + '<0.00000001' : '$' + amount.text
+}
+function netProfitNegative(entry: VideoBillingCheckEntry, legacy: number | null | undefined) {
+  const amount = netProfitValue(entry, legacy)
+  return amount.text != null && (amount.micro ? amount.micro === '-' : amount.text.startsWith('-') && amount.text !== '-0.00000000')
+}
+// Sort the precise amount that the cell displays, not the legacy Cmax.
+// Integer offset allows lexicographic ordering of signed fixed-point text;
+// a microscopic value sorts between zero and the first display unit.
+function moneySortKey(amount: DisplayMoney): string | null {
+  const parts = amount.text?.match(/^(-?)([0-9]{1,90})\.([0-9]{8})$/)
+  if (!parts) return null
+  const magnitude = BigInt(parts[2] + parts[3]) * 2n
+  const value = amount.micro === '-' ? -1n : amount.micro === '+' ? 1n : parts[1] ? -magnitude : magnitude
+  return (10n ** 100n + value).toString().padStart(101, '0')
 }
 function netProfitSource(entry: VideoBillingCheckEntry) { return t('admin.videoTasks.net.sources.'+(entry.actual_profit!=null?'final_net':entry.estimated_profit!=null?(entry.basis==='fixed'?'fixed_estimate':'seconds_estimate'):entry.maximum_estimate!=null?'maximum_estimate':'unknown')) }
 async function checkNet(row: VideoTask) {
