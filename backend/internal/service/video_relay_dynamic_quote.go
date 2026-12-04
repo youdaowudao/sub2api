@@ -43,7 +43,7 @@ func normalizeVideoRelayPriceRulesForSave(raw []VideoRelayPriceRule, cost bool) 
 		return nil, err
 	}
 	if !videoRelayDynamicBillingAvailable && slices.ContainsFunc(rules, func(r VideoRelayPriceRule) bool { return r.ReferenceBillingMode != "" }) {
-		return nil, errors.New("Dynamic reference billing is not available yet. 动态参考计费尚未开放，原固定价不变。")
+		return nil, errors.New("dynamic reference billing is not available yet. 动态参考计费尚未开放，原固定价不变。")
 	}
 	return rules, nil
 }

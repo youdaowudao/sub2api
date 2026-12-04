@@ -396,7 +396,7 @@ func videoRelayCandidateRejection(ctx context.Context, account *Account) string 
 		specs.recordPrice(account.ID, false)
 		return "video_price_missing"
 	}
-	if !(videoRelayIsSameDBFresh(ctx, account) && specs.wasPriced(account.ID)) && !specs.dynamicEligible(account, base, seconds, resolution) {
+	if (!videoRelayIsSameDBFresh(ctx, account) || !specs.wasPriced(account.ID)) && !specs.dynamicEligible(account, base, seconds, resolution) {
 		specs.forgetPrice(account.ID)
 		specs.dynamicUnavailable.Store(true)
 		return "video_dynamic_price_unavailable"
