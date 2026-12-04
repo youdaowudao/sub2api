@@ -120,7 +120,7 @@ export default {
       upstream_model: '上游模型',
       seconds: '时长',
       resolution: '清晰度',
-      hold_amount: '原冻结金额',
+      hold_amount: '最高冻结',
       upstream_cost: '估算成本',
       profit: '估算利润',
       status: '状态',

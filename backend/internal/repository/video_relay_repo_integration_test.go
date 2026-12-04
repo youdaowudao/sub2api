@@ -602,6 +602,9 @@ func TestVideoRelayRepoSettlementPersistsExactlyOneUsageRecord(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, service.VideoRelayCharged, finished.BillingState)
 		require.Equal(t, service.VideoRelayStatusCompleted, finished.Status)
+		var exact bool
+		require.NoError(t, db2.QueryRowContext(ctx, "SELECT charged_amount IS NOT NULL AND charged_amount=hold_amount FROM video_relay_tasks WHERE task_id=$1", task.TaskID).Scan(&exact))
+		require.True(t, exact)
 		assertVideoRelayFunds(t, db2, task, -2, 0, 1)
 
 		var model, requestedModel, upstreamModel, mode, resolution string

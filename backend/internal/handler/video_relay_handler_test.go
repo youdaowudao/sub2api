@@ -45,8 +45,8 @@ func TestVideoRelayHandlerResponseContainsOnlyCustomerFields(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code)
 	var body map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
-	require.Len(t, body, 10)
-	for _, key := range []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error"} {
+	require.Len(t, body, 11)
+	for _, key := range []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error", "billing"} {
 		require.Contains(t, body, key)
 	}
 	require.JSONEq(t, `"queued"`, string(body["status"]))

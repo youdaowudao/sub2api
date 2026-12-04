@@ -167,6 +167,9 @@ export default {
   },
 
   myVideos: {
+    maximumFrozen: 'Maximum frozen',
+    actualCharge: 'Actual charge',
+    actualRefund: 'Refunded',
     "activeHint": "Only unsettled tasks appear here. View completed or refunded tasks in All history. While the page has active tasks, it refreshes about every 60 seconds; you can also refresh manually. Progress is the latest saved value.",
     "requestedSpec": "Requested spec",
     "fileSize": "Video size: {size}",

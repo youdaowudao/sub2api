@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -60,13 +61,13 @@ func (r *videoRelayRepository) GetScopedVideoTask(ctx context.Context, taskID st
 	var risk bool
 	var storageError *string
 	err := r.db.QueryRowContext(ctx, `SELECT t.task_id,t.account_id,t.group_id,t.model,t.upstream_model,t.seconds,t.resolution,
- t.upstream_task_id,t.upstream_request_id,t.status,t.billing_state,`+videoRelayAdminDisplayStatusSQL+`,t.progress,t.hold_amount,t.created_at,t.settled_at,t.sent_at,t.failure_reason,t.error_message,t.upstream_cost,
+ t.upstream_task_id,t.upstream_request_id,t.status,t.billing_state,`+videoRelayAdminDisplayStatusSQL+`,t.progress,t.hold_amount::text,t.charged_amount::text,t.created_at,t.settled_at,t.sent_at,t.failure_reason,t.error_message,t.upstream_cost,
  COALESCE((SELECT a.name FROM accounts a WHERE a.id=t.account_id),''),COALESCE((SELECT g.name FROM groups g WHERE g.id=t.group_id),''),
  t.upstream_status_ids,`+videoRelayRefundRiskSQL+`,CASE WHEN NOT $2 AND `+videoRelayScopedChargeEligibleSQL+` AND `+videoRelayChargeEvidenceCompatibleSQL+` THEN upstream_charge_check ELSE NULL END,
  t.storage_state,t.storage_due_at,t.storage_size,t.storage_attempts,t.storage_error,COALESCE(t.storage_version<>'',false),
  `+videoRelayAdminRetentionSQL+`, `+videoRelayAdminExpiredSQL+`
  FROM video_relay_tasks t WHERE t.task_id=$1 AND `+scope, args...).Scan(&row.TaskID, &row.AccountID, &row.GroupID, &row.Model, &row.UpstreamModel, &row.Seconds, &row.Resolution,
-		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &row.Status, &row.Progress, &row.HoldAmount, &row.CreatedAt, &row.SettledAt, &task.SentAt, &task.FailureReason, &task.ErrorMessage, &row.UpstreamCost, &row.AccountName, &row.GroupName, &statusIDs, &risk, &evidence, &row.StorageState, &row.StorageDueAt, &row.StorageSize, &row.StorageAttempts, &storageError, &row.StorageVersioned, &row.RetentionExpiresAt, &row.StorageExpired)
+		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &row.Status, &row.Progress, &task.HoldAmountText, &task.ChargedAmountText, &row.CreatedAt, &row.SettledAt, &task.SentAt, &task.FailureReason, &task.ErrorMessage, &row.UpstreamCost, &row.AccountName, &row.GroupName, &statusIDs, &risk, &evidence, &row.StorageState, &row.StorageDueAt, &row.StorageSize, &row.StorageAttempts, &storageError, &row.StorageVersioned, &row.RetentionExpiresAt, &row.StorageExpired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoRelayNotFound
 	}
@@ -76,11 +77,18 @@ func (r *videoRelayRepository) GetScopedVideoTask(ctx context.Context, taskID st
 	row.SentAt = task.SentAt
 	row.BillingState = task.BillingState
 	row.GenerationStatus = task.Status
-	switch task.BillingState {
-	case service.VideoRelayCharged:
-		row.ChargedAmount = row.HoldAmount
-	case service.VideoRelayRefunded:
-		row.RefundedAmount = row.HoldAmount
+	if err := task.SetVideoRelayAmountTexts(); err != nil {
+		return nil, err
+	}
+	row.HoldAmount = task.HoldAmount
+	row.Billing = service.VideoRelayCustomerBilling(task)
+	if row.Billing.ChargedAmount != nil {
+		row.ChargedAmount, _ = strconv.ParseFloat(*row.Billing.ChargedAmount, 64)
+	}
+	if row.Billing.RefundedAmount != nil {
+		row.RefundedAmount, _ = strconv.ParseFloat(*row.Billing.RefundedAmount, 64)
+	}
+	if task.BillingState == service.VideoRelayRefunded {
 		row.FailureMessage = service.VideoRelayTaskFailureMessage(task)
 	}
 	switch task.FailureReason {

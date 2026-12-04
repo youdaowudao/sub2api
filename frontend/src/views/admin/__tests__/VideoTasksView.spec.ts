@@ -188,6 +188,13 @@ describe('VideoTasksView', () => {
     expect(simple.text()).not.toContain('admin.videoTasks.columns.upstream_cost')
     expect(simple.text()).not.toContain('admin.videoTasks.columns.profit')
   })
+  it('renders exact partial customer billing without re-rounding', async () => {
+    list.mockResolvedValue(page([{...refund,status:'completed',billing_state:'charged',billing:{state:'charged',maximum_amount:'999999999999.12345678',charged_amount:'999999999999.12345677',refunded_amount:'0.00000001',basis:'fixed',reference_seconds:null}}]))
+    const view=render();await flushPromises()
+    expect(view.text()).toContain('$999999999999.12345678')
+    expect(view.text()).toContain('$999999999999.12345677')
+    expect(view.text()).toContain('$0.00000001')
+  })
   it('renders the original freeze and warns about provider cost only where returned by the API', async () => {
     const completed: VideoTask = {
       ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', status: 'completed',

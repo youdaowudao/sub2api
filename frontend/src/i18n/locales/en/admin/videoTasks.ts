@@ -120,7 +120,7 @@ export default {
       upstream_model: 'Provider model',
       seconds: 'Duration',
       resolution: 'Resolution',
-      hold_amount: 'Originally frozen',
+      hold_amount: 'Maximum frozen',
       upstream_cost: 'Estimated cost',
       profit: 'Estimated profit',
       status: 'Status',

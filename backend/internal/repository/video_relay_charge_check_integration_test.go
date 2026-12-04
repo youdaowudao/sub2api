@@ -464,8 +464,8 @@ func TestVideoRelayChargeCheckRealAdminRoutes(t *testing.T) {
 	require.Equal(t, http.StatusOK, customerResult.Code)
 	var customerFields map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(customerResult.Body.Bytes(), &customerFields))
-	require.Len(t, customerFields, 10)
-	for _, key := range []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error"} {
+	require.Len(t, customerFields, 11)
+	for _, key := range []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error", "billing"} {
 		require.Contains(t, customerFields, key)
 	}
 	require.NotContains(t, customerResult.Body.String(), "upstream_charge_check")

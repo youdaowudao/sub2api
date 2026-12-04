@@ -49,13 +49,17 @@ type VideoRelayTask struct {
 	GroupID   int64
 	AccountID int64
 
-	Model          string
-	UpstreamModel  string
-	Seconds        int
-	Resolution     string
-	TotalCost      float64
-	HoldAmount     float64
-	RateMultiplier float64
+	Model             string
+	UpstreamModel     string
+	Seconds           int
+	Resolution        string
+	TotalCost         float64
+	TotalCostText     string `json:"-"`
+	HoldAmount        float64
+	HoldAmountText    string                      `json:"-"`
+	ChargedAmountText *string                     `json:"-"`
+	ReservationQuote  *VideoRelayReservationQuote `json:"-"`
+	RateMultiplier    float64
 	// UpstreamCost is the optional submission-time estimate, not a customer charge.
 	// A nil value means unknown; an explicit zero remains a known cost.
 	UpstreamCost *float64
@@ -209,7 +213,8 @@ type VideoRelaySettlement struct {
 	ErrorMessage        string
 	AccountType         string
 	Billing             UsageBillingCommand
-	BuildBilling        func(*VideoRelayBillingSources) UsageBillingCommand
+	Amounts             *VideoRelaySettlementAmounts
+	BuildBilling        func(*VideoRelayTask, *VideoRelayBillingSources, VideoRelaySettlementAmounts) UsageBillingCommand
 	StorageBinding      *VideoRelayStorageBinding
 }
 
@@ -251,6 +256,7 @@ type VideoRelayAdminRow struct {
 	Seconds             int                      `json:"seconds"`
 	Resolution          string                   `json:"resolution"`
 	HoldAmount          float64                  `json:"hold_amount"`
+	Billing             VideoRelayBilling        `json:"billing"`
 	UpstreamCost        *float64                 `json:"upstream_cost,omitempty"`
 	Profit              *float64                 `json:"profit,omitempty"`
 	Status              string                   `json:"status"`

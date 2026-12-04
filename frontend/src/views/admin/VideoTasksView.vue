@@ -119,7 +119,14 @@
           <template #cell-model="{ value }"><span class="break-all md:break-normal">{{ value }}</span><button v-if="value" type="button" class="block text-xs text-primary-600" @click="filterRow('model', value)">{{ t('admin.videoTasks.filterThis') }}</button></template>
           <template #cell-upstream_model="{ value }"><span class="break-all md:break-normal">{{ value }}</span></template>
           <template #cell-seconds="{ value }">{{ t('admin.videoTasks.duration', { seconds: value }) }}</template>
-          <template #cell-hold_amount="{ value }">${{ formatCostFixed(value) }}</template>
+          <template #cell-hold_amount="{ row, value }">
+            <div v-if="row.billing" class="whitespace-normal break-all" data-testid="video-task-billing">
+              <span class="block">${{ row.billing.maximum_amount }}</span>
+              <span class="block text-xs">{{ t('myVideos.actualCharge') }} {{ row.billing.charged_amount === null ? '—' : '$'+row.billing.charged_amount }}</span>
+              <span class="block text-xs">{{ t('myVideos.actualRefund') }} {{ row.billing.refunded_amount === null ? '—' : '$'+row.billing.refunded_amount }}</span>
+            </div>
+            <span v-else>${{ formatCostFixed(value) }}</span>
+          </template>
           <template #cell-upstream_cost="{ value }"><span data-testid="video-task-cost" class="break-all md:break-normal">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
           <template #cell-profit="{ value }"><span data-testid="video-task-profit" class="break-all md:break-normal" :class="value != null && value < 0 ? 'text-red-600' : ''">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
           <template #cell-status="{ row, value }">

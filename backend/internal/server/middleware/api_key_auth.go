@@ -206,6 +206,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			var rejected *WSGenerationAuthRejection
 			subscription, rejected = validateAPIKeyGenerationBilling(c.Request.Context(), apiKey, subscription, subscriptionService, cfg)
 			if rejected != nil {
+				if rejected.Code == "INSUFFICIENT_BALANCE" && c.Request.Method == http.MethodPost && service.IsOpenAIVideoRelayRoute(apiKey, c.Request.Method, c.FullPath()) {
+					rejected.Message += " This request was not priced, submitted, or charged. 余额已耗尽，本次尚未报价、未提交、未扣费。"
+				}
 				rejected.abortHTTP(c)
 				return
 			}

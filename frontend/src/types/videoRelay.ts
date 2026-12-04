@@ -103,3 +103,13 @@ export interface VideoPricingPreviewResult {
   rows: VideoPricingPreviewRow[] | null
   upstream_reference_video_prices?: Record<string, Record<string, string>>
 }
+
+// Amounts are decimal strings to preserve the persisted eight-place values.
+export interface VideoRelayBilling {
+  state: string
+  maximum_amount: string
+  charged_amount: string | null
+  refunded_amount: string | null
+  basis: string | null
+  reference_seconds: string | null
+}

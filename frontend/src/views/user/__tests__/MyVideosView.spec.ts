@@ -364,6 +364,16 @@ describe('My Videos — refresh lifecycle', () => {
     expect(list).toHaveBeenCalledTimes(5)
   })
 
+  it('shows exact maximum, charged and refunded amounts from the new billing object', async () => {
+    const completed = task(22, 'completed', { billing: {state:'charged',maximum_amount:'999999999999.12345678',charged_amount:'999999999999.12345677',refunded_amount:'0.00000001',basis:'fixed',reference_seconds:null} })
+    list.mockResolvedValue(page([completed]))
+    await open()
+    const value = row(completed.id).get(selector('video-amount')).text()
+    expect(value).toContain('Maximum frozen $999999999999.12345678')
+    expect(value).toContain('Actual charge $999999999999.12345677')
+    expect(value).toContain('Refunded $0.00000001')
+  })
+
   it('keeps the last good snapshot on refresh failure, does not stack slow requests and recovers at the next minute', async () => {
     fakeClock()
     const running = task(1, 'local_queued')

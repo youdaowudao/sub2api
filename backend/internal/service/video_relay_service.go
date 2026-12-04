@@ -276,6 +276,11 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			releaseVideoRelaySlot(release)
 			return nil, nil, nil, videoRelayBillingUnavailable()
 		}
+		var rules []VideoRelayPriceRule
+		if resolved.channelPricing != nil {
+			rules = resolved.channelPricing.VideoRules
+		}
+		quote := videoRelayReservationQuote(cost.ActualCost, summary.HasReferenceVideo(), rules, seconds, resolution, multiplier)
 		// Use 128 random bits for the ID and encode them in the public task format.
 		var randomID [16]byte
 		if _, err := rand.Read(randomID[:]); err != nil {
@@ -285,7 +290,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		task := &VideoRelayTask{
 			TaskID: "video_" + hex.EncodeToString(randomID[:]), UserID: key.UserID, APIKeyID: key.ID, GroupID: key.Group.ID, AccountID: account.ID,
 			Model: input.Model, UpstreamModel: finalModel, Seconds: seconds, Resolution: resolution,
-			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier, UpstreamCost: upstreamCost,
+			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier, UpstreamCost: upstreamCost, ReservationQuote: quote,
 			SiteFingerprint: route.site, CredentialFingerprint: route.credential, RouteFingerprint: route.fingerprint,
 		}
 		if admit != nil {
@@ -608,7 +613,7 @@ func (s *VideoRelayService) Submit(c *gin.Context, key *APIKey, input VideoRelay
 			return persisted, nil, false
 		}
 		if errors.Is(err, ErrBatchImageInsufficientBalance) {
-			return nil, &VideoRelayError{Status: http.StatusPaymentRequired, Code: "insufficient_balance", Message: "Your available balance is too low for this video. The request was not sent. 余额不足，本次未提交、未扣费。"}, false
+			return nil, videoRelayBalanceFailure(candidate.ReservationQuote, err), false
 		}
 		if err != nil {
 			return nil, videoRelayBillingUnavailable(), false
@@ -929,9 +934,9 @@ func (s *VideoRelayService) settleVideoRelayForCustomer(ctx context.Context, tas
 	return updated
 }
 
-func (s *VideoRelayService) videoRelayBillingParams(task *VideoRelayTask, sources *VideoRelayBillingSources) *postUsageBillingParams {
+func (s *VideoRelayService) videoRelayBillingParams(task *VideoRelayTask, sources *VideoRelayBillingSources, amounts VideoRelaySettlementAmounts) *postUsageBillingParams {
 	return &postUsageBillingParams{
-		Cost: &CostBreakdown{ActualCost: task.HoldAmount, TotalCost: task.TotalCost},
+		Cost: &CostBreakdown{ActualCost: amounts.ActualCost, TotalCost: amounts.TotalCost},
 		User: &sources.User, APIKey: &sources.Key, Account: &sources.Account, APIKeyService: s.keys,
 		AccountRateMultiplier: sources.Account.BillingRateMultiplier(), Platform: PlatformOpenAI,
 	}
@@ -944,9 +949,9 @@ func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task 
 	var params *postUsageBillingParams
 	if change.Completed {
 		change.StorageBinding = s.storageBinding()
-		change.BuildBilling = func(sources *VideoRelayBillingSources) UsageBillingCommand {
-			params = s.videoRelayBillingParams(task, sources)
-			return *buildUsageBillingCommand(task.UsageRequestID(), nil, params)
+		change.BuildBilling = func(current *VideoRelayTask, sources *VideoRelayBillingSources, amounts VideoRelaySettlementAmounts) UsageBillingCommand {
+			params = s.videoRelayBillingParams(current, sources, amounts)
+			return *buildUsageBillingCommand(current.UsageRequestID(), nil, params)
 		}
 	}
 	updated, result, err := s.repo.Settle(ctx, task, change)

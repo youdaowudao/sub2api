@@ -107,7 +107,7 @@ func TestVideoRelayRepoAdminEndpointIsReadOnly(t *testing.T) {
 	item := envelope.Data.Items[0]
 	require.ElementsMatch(t, []string{
 		"task_id", "user_id", "user_email", "user_name", "group_id", "group_name", "account_id", "account_name", "account_deleted", "model", "upstream_model", "seconds", "resolution",
-		"hold_amount", "status", "billing_state", "failure_reason", "upstream_task_id", "created_at", "settled_at", "risk",
+		"hold_amount", "billing", "status", "billing_state", "failure_reason", "upstream_task_id", "created_at", "settled_at", "risk",
 		"progress", "display_stage", "api_key_id", "sent_at", "updated_at",
 		"storage_state", "storage_due_at", "storage_size", "storage_attempts", "storage_error", "storage_versioned", "retention_expires_at", "storage_expired",
 	}, slices.Collect(maps.Keys(item)))

@@ -92,7 +92,12 @@
               </div>
             </template>
             <template #cell-amount="{ row }">
-              <span class="block whitespace-normal break-all" data-testid="video-amount">{{ t('myVideos.billing.' + row.billing_state) }} ${{ row.amount }}</span>
+              <div v-if="row.billing" class="whitespace-normal break-all" data-testid="video-amount">
+                <span class="block">{{ t('myVideos.maximumFrozen') }} ${{ row.billing.maximum_amount }}</span>
+                <span v-if="row.billing.charged_amount !== null" class="block">{{ t('myVideos.actualCharge') }} ${{ row.billing.charged_amount }}</span>
+                <span v-if="row.billing.refunded_amount !== null" class="block">{{ t('myVideos.actualRefund') }} ${{ row.billing.refunded_amount }}</span>
+              </div>
+              <span v-else class="block whitespace-normal break-all" data-testid="video-amount">{{ t('myVideos.billing.' + row.billing_state) }} ${{ row.amount }}</span>
             </template>
             <template #cell-actions="{ row }">
               <div v-if="downloading === row.id || canDownload(row) || retentionState(row) !== 'legacy'" class="min-w-0 max-w-[16rem] space-y-2 whitespace-normal">

@@ -184,7 +184,7 @@ func TestVideoRelayUserAndKeyListRealRoutes(t *testing.T) {
 	require.Greater(t, all["server_time"].(float64), float64(at.Unix()))
 	for _, raw := range all["items"].([]any) {
 		row := raw.(map[string]any)
-		require.ElementsMatch(t, []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error",
+		require.ElementsMatch(t, []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error", "billing",
 			"api_key_id", "api_key_name", "api_key_deleted", "billing_state", "amount", "display_stage", "queue_position", "can_download", "retention_state", "retention_expires_at"}, slices.Collect(maps.Keys(row)))
 		require.Equal(t, "legacy", row["retention_state"])
 		require.Nil(t, row["retention_expires_at"])
@@ -231,7 +231,7 @@ func TestVideoRelayUserAndKeyListRealRoutes(t *testing.T) {
 		require.Equal(t, first.TaskID, list["first_id"])
 		require.Equal(t, first.TaskID, list["last_id"])
 		item := list["data"].([]any)[0].(map[string]any)
-		require.ElementsMatch(t, []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error"}, slices.Collect(maps.Keys(item)))
+		require.ElementsMatch(t, []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error", "billing"}, slices.Collect(maps.Keys(item)))
 		var single map[string]any
 		lookup := apiRequest("/v1/videos/"+first.TaskID, key.Key)
 		require.Equal(t, http.StatusOK, lookup.Code, lookup.Body.String())
@@ -416,4 +416,53 @@ func TestVideoRelayUserListStoredFileSize(t *testing.T) {
 	_, err = integrationDB.ExecContext(ctx, `UPDATE video_relay_tasks SET settled_at=$2 WHERE task_id=$1`, task.TaskID, now.Add(-8*24*time.Hour))
 	require.NoError(t, err)
 	require.NotContains(t, request(), "file_size_bytes")
+}
+
+func TestVideoRelayExactBillingOnCustomerRoutes(t *testing.T) {
+	ctx := context.Background()
+	task := newVideoRelayTask(t, 10, 1)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("settled task must not call upstream")
+		w.WriteHeader(500)
+	}))
+	defer provider.Close()
+	setupVideoRelayAuditRoute(t, task, provider.URL, "fixture-only")
+	now := time.Now()
+	insertVideoListFixture(t, task, videoListFixtureState{status: "completed", billing: "charged", amount: "999999999999.12345678", created: now.Add(-time.Minute), settled: &now, sent: true, upstreamID: "completed-fixture"})
+	repo := NewVideoRelayRepository(integrationDB)
+	router := newVideoRelayAuditRouter(t, integrationDB, repo)
+	token, _, _ := registerVideoListJWT(t, router, repo)
+	key, err := NewAPIKeyRepository(testEntClient(t), integrationDB).GetByID(ctx, task.APIKeyID)
+	require.NoError(t, err)
+	for _, test := range []struct {
+		charged               any
+		state, actual, refund string
+	}{
+		{nil, "charged", "999999999999.12345678", "0.00000000"},
+		{"999999999999.12345677", "charged", "999999999999.12345677", "0.00000001"},
+		{"0", "charged", "0.00000000", "999999999999.12345678"},
+		{nil, "refunded", "0.00000000", "999999999999.12345678"},
+	} {
+		status := "completed"
+		if test.state == "refunded" {
+			status = "failed"
+		}
+		_, err := integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET billing_state=$2,status=$3,charged_amount=$4::numeric WHERE task_id=$1", task.TaskID, test.state, status, test.charged)
+		require.NoError(t, err)
+		single := decodeVideoListJSON(t, videoRelayAuditRequest(router, key.Key, http.MethodGet, "/v1/videos/"+task.TaskID, ""), false)
+		list := decodeVideoListJSON(t, videoRelayAuditRequest(router, key.Key, http.MethodGet, "/v1/videos", ""), false)
+		web := decodeVideoListJSON(t, videoRelayAuditRequest(router, token(task.UserID), http.MethodGet, "/api/v1/user/video-tasks?view=all&task_id="+task.TaskID, ""), true)
+		b := single["billing"].(map[string]any)
+		require.Equal(t, "999999999999.12345678", b["maximum_amount"])
+		require.Equal(t, test.actual, b["charged_amount"])
+		require.Equal(t, test.refund, b["refunded_amount"])
+		require.Equal(t, b, list["data"].([]any)[0].(map[string]any)["billing"])
+		require.Equal(t, b, web["items"].([]any)[0].(map[string]any)["billing"])
+	}
+	for _, invalid := range []string{"-1", "999999999999.12345679"} {
+		_, err = integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET billing_state='charged',charged_amount=$2::numeric WHERE task_id=$1", task.TaskID, invalid)
+		require.Error(t, err)
+	}
+	_, err = integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET billing_state='held',charged_amount=0 WHERE task_id=$1", task.TaskID)
+	require.Error(t, err)
 }

@@ -1,3 +1,4 @@
+import type { VideoRelayBilling } from '@/types/videoRelay'
 import { apiClient } from './client'
 
 export type VideoView = 'active' | 'all'
@@ -18,6 +19,7 @@ export interface UserVideoTask {
   api_key_name: string
   api_key_deleted: boolean
   billing_state: 'held' | 'charged' | 'refunded'
+  billing?: VideoRelayBilling
   amount: string
   display_stage: VideoStage
   queue_position: number | null

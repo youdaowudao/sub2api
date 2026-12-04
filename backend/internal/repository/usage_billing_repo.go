@@ -275,6 +275,10 @@ func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, am
 }
 
 func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	return reserveUsageBillingBalance(ctx, tx, cmd, false)
+}
+
+func reserveUsageBillingBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand, video bool) (*service.BatchImageBalanceHoldResult, error) {
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
@@ -292,6 +296,17 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if video {
+		var available string
+		err := tx.QueryRowContext(ctx, `SELECT balance::text FROM users WHERE id=$1 AND deleted_at IS NULL`, cmd.UserID).Scan(&available)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrUserNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, &service.VideoRelayInsufficientBalance{Available: available}
 	}
 	if exists, existsErr := userExistsForBilling(ctx, tx, cmd.UserID); existsErr != nil {
 		return nil, existsErr

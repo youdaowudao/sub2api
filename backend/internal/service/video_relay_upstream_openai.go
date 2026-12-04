@@ -28,6 +28,7 @@ type VideoRelayError struct {
 	Message        string
 	UpstreamStatus int
 	ContentRange   string
+	BillingDetail  *VideoRelayReservationQuote
 }
 
 func (e *VideoRelayError) Error() string { return e.Message }

@@ -239,6 +239,13 @@ func TestVideoRelayRepoConcurrentGatewayBalanceAllowsOnePost(t *testing.T) {
 	}
 	require.EqualValues(t, 1, posts.Load(), "one available balance may fund just one real upstream POST")
 	require.ElementsMatch(t, []int{http.StatusOK, http.StatusPaymentRequired}, []int{a.Code, b.Code})
+	failed := a
+	if a.Code == http.StatusOK {
+		failed = b
+	}
+	require.Contains(t, failed.Body.String(), `"required_amount":"0.50000000"`)
+	require.Contains(t, failed.Body.String(), `"available_balance":"0.00000000"`)
+	require.Contains(t, failed.Body.String(), `"shortfall":"0.50000000"`)
 	var count int
 	var balance, frozen float64
 	require.NoError(t, secondDB.QueryRowContext(ctx, "SELECT count(*) FROM video_relay_tasks WHERE user_id=$1", first.UserID).Scan(&count))
@@ -384,7 +391,7 @@ func TestVideoRelayRepoReopenedGatewayKeepsDownloadAndOwnership(t *testing.T) {
 		require.Equal(t, http.StatusOK, result.Code, result.Body.String())
 		var output map[string]any
 		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &output))
-		expected := []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error"}
+		expected := []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error", "billing"}
 		if acceptedPost {
 			expected = append(expected, "warnings")
 			warnings, ok := output["warnings"].([]any)
@@ -786,4 +793,39 @@ func TestVideoRelayRepoOriginalConfigurationControlsProviderRequests(t *testing.
 	require.EqualValues(t, 1, proxyRequests.Load())
 	require.Zero(t, gets.Load())
 	assertVideoRelayFunds(t, integrationDB, task, 9.5, 0, 1)
+}
+
+func TestVideoRelayEarlyBalanceRejectionsDoNotQuote(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		balance       float64
+		code, message string
+	}{
+		{0, "INSUFFICIENT_BALANCE", "余额已耗尽"},
+		{0.5, "billing_error", "当前余额不满足提交资格"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			task := newVideoRelayTask(t, tc.balance, 0.5)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Error("early balance rejection called upstream")
+				w.WriteHeader(500)
+			}))
+			defer provider.Close()
+			setupVideoRelayAuditRoute(t, task, provider.URL, "fixture-only")
+			key, err := NewAPIKeyRepository(testEntClient(t), integrationDB).GetByID(ctx, task.APIKeyID)
+			require.NoError(t, err)
+			router := newVideoRelayAuditRouterConfigured(t, integrationDB, NewVideoRelayRepository(integrationDB), testRedis(t), func(cfg *config.Config) { cfg.Billing.MinimumBalanceReserve = 1 })
+			for _, path := range []string{"/v1/videos", "/videos"} {
+				response := videoRelayAuditRequest(router, key.Key, http.MethodPost, path, `{"model":"video-public","prompt":"fixture","seconds":5,"resolution":"480p"}`)
+				require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), tc.code)
+				require.Contains(t, response.Body.String(), tc.message)
+				require.NotContains(t, response.Body.String(), "billing_detail")
+			}
+			var n int
+			require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM video_relay_tasks WHERE user_id=$1", task.UserID).Scan(&n))
+			require.Zero(t, n)
+			assertVideoRelayFunds(t, integrationDB, task, tc.balance, 0, 0)
+		})
+	}
 }

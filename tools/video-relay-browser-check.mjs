@@ -29,7 +29,7 @@ const storageLegacy={storage_state:null,storage_due_at:null,storage_size:null,st
 Object.assign(task,storageLegacy)
 const statusRecordFirst='record-first-'.padEnd(128,'a'),statusRecordLatest='record-latest-'.padEnd(128,'b'),statusTaskRecord='task-record-'.padEnd(128,'c')
 const tasks = [
-  {...task,upstream_status_ids:{id:{first:statusRecordFirst,latest:statusRecordLatest},task_id:{first:statusTaskRecord,latest:statusTaskRecord}},upstream_cost:0.8,profit:-0.1,storage_state:'stored',storage_due_at:time,storage_size:1048576,storage_attempts:1,retention_expires_at:retentionEnd},
+  {...task,billing:{state:"charged",maximum_amount:"0.70000000",charged_amount:"0.69999999",refunded_amount:"0.00000001",basis:"fixed",reference_seconds:null},upstream_status_ids:{id:{first:statusRecordFirst,latest:statusRecordLatest},task_id:{first:statusTaskRecord,latest:statusTaskRecord}},upstream_cost:0.8,profit:-0.1,storage_state:'stored',storage_due_at:time,storage_size:1048576,storage_attempts:1,retention_expires_at:retentionEnd},
   {...task,task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',upstream_cost:0,profit:0.7,storage_state:'failed',storage_due_at:time,storage_error:'cleanup_failed',storage_size:1048576,storage_attempts:5,retention_expires_at:retentionEnd},
   {...task,task_id:'video_cccccccccccccccccccccccccccccccc',status:'failed',billing_state:'refunded',upstream_cost:0.6,failure_reason:'upstream_failed',progress:20,display_stage:'refunded',failure_message:'Reference material count exceeds limit (maximum: 12). Reduce the number and try again.'},
 ]
@@ -56,6 +56,7 @@ const videoRows = Array.from({length:21},(_,index)=>{
   const stage = stages[index] ?? 'completed'
   const billing = stage==='completed'?'charged':stage==='refunded'?'refunded':'held'
   const created = snapshotTime-(index===0?60:600+index*60)
+  const amount=index===0?'999999999999.99999999':[3,7,8].includes(index)?'0.00000000':'0.70000000'
   return {
     id:'video_'+(999-index).toString(16).padStart(32,'a'),object:'video',model:'video-public',
     status:billing==='charged'?'completed':billing==='refunded'?'failed':stage==='generating'?'in_progress':'queued',
@@ -65,7 +66,8 @@ const videoRows = Array.from({length:21},(_,index)=>{
     api_key_id:index===0?historicKeyID:index===2?'9007199254740997':'71',
     api_key_name:index===0?longKeyName:index===2?'':'Fixture video Key',
     api_key_deleted:index===0||index===2,billing_state:billing,
-    amount:index===0?'999999999999.99999999':[3,7,8].includes(index)?'0.00000000':'0.70000000',
+    amount,
+    ...([0,6,7].includes(index)?{billing:{state:billing,maximum_amount:amount,charged_amount:index===0?null:index===6?'0.69999999':'0.00000000',refunded_amount:index===0?null:index===6?'0.00000001':'0.00000000',basis:index===6?'fixed':null,reference_seconds:null}}:{}),
     display_stage:stage,queue_position:stage==='local_queued'?7:null,can_download:billing==='charged'&&index!==10,
     retention_state:({6:'stored',8:'failed',9:'pending',10:'expired'})[index]??'legacy',
     retention_expires_at:[6,8,9].includes(index)?snapshotTime+86400:index===10?snapshotTime-60:null
@@ -420,6 +422,7 @@ try {
             const records=row?.querySelector('[data-testid="video-status-ids"]')
             if(original?.textContent.trim()!=="fixture-task")amounts.push(expected.id+": original query ID")
             if(expected.id===${JSON.stringify(task.task_id)}){
+              const billing=row?.querySelector('[data-testid="video-task-billing"]');if(!billing||!["$0.70000000","$0.69999999","$0.00000001"].every(value=>billing.textContent.includes(value)))amounts.push(expected.id+": billing precision")
               const idRecord=records?.querySelector('[data-testid="video-status-id-id"]')
               const taskRecord=records?.querySelector('[data-testid="video-status-id-task_id"]')
               if(!idRecord?.textContent.includes(${JSON.stringify(statusRecordFirst)})||!idRecord.textContent.includes(${JSON.stringify(statusRecordLatest)})||!taskRecord?.textContent.includes(${JSON.stringify(statusTaskRecord)})||taskRecord.querySelector('[data-testid="video-status-id-latest"]')||records?.querySelectorAll('[data-testid="video-status-id-first"]').length!==2)amounts.push(expected.id+": status record history")
@@ -1094,7 +1097,7 @@ try {
   }
   async function videoLayout(rows,locale,width){
     const lang=words[locale],desktop=width>=768
-    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:lang.billing[row.billing_state]+' $'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null,retention:row.retention_state==='stored'?lang.stored:row.retention_state==='expired'?lang.expired:['pending','failed'].includes(row.retention_state)?lang.unstored:row.can_download?lang.retention:null}))
+    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:row.billing?[ (locale==='zh'?'最高冻结':'Maximum frozen')+' $'+row.billing.maximum_amount,...(row.billing.charged_amount===null?[]:[(locale==='zh'?'实际消费':'Actual charge')+' $'+row.billing.charged_amount]),...(row.billing.refunded_amount===null?[]:[(locale==='zh'?'已退回':'Refunded')+' $'+row.billing.refunded_amount]) ]:lang.billing[row.billing_state]+' $'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null,retention:row.retention_state==='stored'?lang.stored:row.retention_state==='expired'?lang.expired:['pending','failed'].includes(row.retention_state)?lang.unstored:row.can_download?lang.retention:null}))
     return evaluate(`(()=>{
       const root=document.querySelector(${JSON.stringify(videoPage)})
       const data=document.querySelector(${JSON.stringify(videoData)})
@@ -1114,7 +1117,7 @@ try {
         const cell=name=>card.querySelector('[data-testid="'+name+'"]')
         for(const [name,value] of [['video-request-id',row.id],['video-stage',row.stage],['video-row-key',row.key],['video-amount',row.amount],['video-queue',row.queue],['video-failure',row.failure],['video-download',row.download]]){
           const e=cell(name)
-          if(text(e)!==value||(value!==null&&!visible(e)))failures.push(row.id+': '+name)
+          if((Array.isArray(value)?!value.every(part=>text(e)?.includes(part)):text(e)!==value)||(value!==null&&!visible(e)))failures.push(row.id+': '+name)
         }
         const elapsed=text(cell('video-elapsed'))
         if(!elapsed||(row.held?!elapsed.startsWith(row.elapsed):elapsed!==row.elapsed)||!card.textContent.includes(row.progress)||!card.textContent.includes('5s · 1440p')||!card.textContent.includes('video-public'))failures.push(row.id+': timing / progress / model')

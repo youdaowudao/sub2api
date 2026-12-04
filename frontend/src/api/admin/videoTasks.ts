@@ -1,3 +1,4 @@
+import type { VideoRelayBilling } from '@/types/videoRelay'
 import { apiClient } from '../client'
 import type { PaginatedResponse } from '@/types'
 
@@ -58,6 +59,7 @@ export interface VideoTask {
   upstream_model: string
   seconds: number
   resolution: string
+  billing?: VideoRelayBilling
   hold_amount: number
   upstream_cost?: number | null
   profit?: number | null

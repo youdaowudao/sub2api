@@ -13,10 +13,10 @@ import (
 )
 
 const videoRelayColumns = `task_id, user_id, api_key_id, group_id, account_id,
-	model, upstream_model, seconds, resolution, total_cost, hold_amount, rate_multiplier,
+	model, upstream_model, seconds, resolution, total_cost::text AS total_cost, hold_amount::text AS hold_amount, rate_multiplier,
 	upstream_site_fingerprint, upstream_credential_fingerprint, upstream_route_fingerprint,
 	upstream_task_id, upstream_request_id, status, billing_state, progress, error_message, failure_reason,
-	sent_at, last_lookup_at, created_at, updated_at, settled_at, next_check_at, upstream_cost`
+	sent_at, last_lookup_at, created_at, updated_at, settled_at, next_check_at, upstream_cost, charged_amount::text AS charged_amount`
 
 const videoRelayTrustedTaskIDSQL = `(upstream_task_id COLLATE "C" ~ '^[A-Za-z0-9_.-]{1,128}$' AND upstream_task_id ~ '[^.]')`
 
@@ -74,16 +74,19 @@ func scanVideoRelayTask(row interface{ Scan(...any) error }, additional ...any) 
 	task := &service.VideoRelayTask{}
 	fields := []any{
 		&task.TaskID, &task.UserID, &task.APIKeyID, &task.GroupID, &task.AccountID,
-		&task.Model, &task.UpstreamModel, &task.Seconds, &task.Resolution, &task.TotalCost, &task.HoldAmount, &task.RateMultiplier,
+		&task.Model, &task.UpstreamModel, &task.Seconds, &task.Resolution, &task.TotalCostText, &task.HoldAmountText, &task.RateMultiplier,
 		&task.SiteFingerprint, &task.CredentialFingerprint, &task.RouteFingerprint,
 		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &task.Progress, &task.ErrorMessage, &task.FailureReason,
-		&task.SentAt, &task.LastLookupAt, &task.CreatedAt, &task.UpdatedAt, &task.SettledAt, &task.NextCheckAt, &task.UpstreamCost,
+		&task.SentAt, &task.LastLookupAt, &task.CreatedAt, &task.UpdatedAt, &task.SettledAt, &task.NextCheckAt, &task.UpstreamCost, &task.ChargedAmountText,
 	}
 	err := row.Scan(append(fields, additional...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoRelayNotFound
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := task.SetVideoRelayAmountTexts(); err != nil {
 		return nil, err
 	}
 	return task, nil
@@ -190,7 +193,7 @@ func (r *videoRelayRepository) Reserve(ctx context.Context, task *service.VideoR
 }
 
 func reserveVideoRelayFunds(ctx context.Context, tx *sql.Tx, task *service.VideoRelayTask) error {
-	if _, err := reserveUsageBillingBatchImageBalance(ctx, tx, videoRelayAmount(task)); err != nil {
+	if _, err := reserveUsageBillingBalance(ctx, tx, videoRelayAmount(task), true); err != nil {
 		return err
 	}
 	// The reserve helper returns immediately for a zero amount. Preserve the
@@ -619,6 +622,9 @@ func (r *videoRelayRepository) UpdateProgress(ctx context.Context, task *service
 }
 
 func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRelayTask, change service.VideoRelaySettlement) (*service.VideoRelayTask, *service.UsageBillingApplyResult, error) {
+	if change.Amounts != nil && (!change.Completed || change.BuildBilling == nil) {
+		return nil, nil, errors.New("partial video settlement requires locked billing")
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -663,13 +669,21 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 	result := &service.UsageBillingApplyResult{Applied: true}
 	reason, message := change.FailureReason, change.ErrorMessage
 	status, billingState, progress := service.VideoRelayStatusFailed, service.VideoRelayRefunded, current.Progress
+	var chargedAmount any
 	switch {
 	case change.Completed:
+		amounts, err := service.ResolveVideoRelaySettlementAmounts(current, change.Amounts)
+		if err != nil {
+			return current, nil, err
+		}
+		if change.Amounts != nil {
+			chargedAmount = service.VideoRelayMoneyText(amounts.ActualCost)
+		}
 		if change.BuildBilling != nil {
 			change.AccountType = sources.Account.Type
-			change.Billing = change.BuildBilling(&sources)
+			change.Billing = change.BuildBilling(current, &sources, amounts)
 		}
-		if err := r.charge(ctx, tx, current, change, result); err != nil {
+		if err := r.charge(ctx, tx, current, change, amounts, result); err != nil {
 			return current, nil, err
 		}
 		status, billingState, progress = service.VideoRelayStatusCompleted, service.VideoRelayCharged, 100
@@ -699,7 +713,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 	finished, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		WITH settled AS MATERIALIZED (SELECT clock_timestamp() AS at)
 		UPDATE video_relay_tasks
-		SET status=$2, billing_state=$3, progress=$4, failure_reason=$5, error_message=$6, queued_payload=NULL,queued_inline_payload=NULL,
+		SET status=$2, billing_state=$3, charged_amount=CASE WHEN $3='charged' THEN COALESCE($12::numeric,hold_amount) ELSE NULL END, progress=$4, failure_reason=$5, error_message=$6, queued_payload=NULL,queued_inline_payload=NULL,
 			settled_at=(SELECT at FROM settled), updated_at=(SELECT at FROM settled),
 			storage_state=CASE WHEN $8::text IS NOT NULL THEN 'pending' END,
 			storage_key=$8, storage_target=$9,
@@ -714,7 +728,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 				ELSE NULL
 			END
 		WHERE task_id=$1 AND ($7::timestamptz IS NULL OR (next_check_at=$7 AND next_check_at>clock_timestamp()))
-		RETURNING `+videoRelayColumns, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease, storageKey, storageTarget, id, taskID))
+		RETURNING `+videoRelayColumns, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease, storageKey, storageTarget, id, taskID, chargedAmount))
 	if errors.Is(err, service.ErrVideoRelayNotFound) && task.TrackingLease != nil {
 		return current, nil, service.ErrVideoRelayLeaseLost
 	}
@@ -792,7 +806,7 @@ func lockActiveVideoRelayUser(ctx context.Context, tx *sql.Tx, id int64) error {
 	return err
 }
 
-func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *service.VideoRelayTask, change service.VideoRelaySettlement, result *service.UsageBillingApplyResult) error {
+func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *service.VideoRelayTask, change service.VideoRelaySettlement, amounts service.VideoRelaySettlementAmounts, result *service.UsageBillingApplyResult) error {
 	cmd := change.Billing
 	cmd.RequestID, cmd.UserID, cmd.APIKeyID, cmd.AccountID = task.UsageRequestID(), task.UserID, task.APIKeyID, task.AccountID
 	cmd.AccountType, cmd.Model, cmd.BillingType = change.AccountType, task.Model, service.BillingTypeBalance
@@ -806,7 +820,9 @@ func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *ser
 	if !applied {
 		return fmt.Errorf("video task %s is still held with an existing usage billing key", task.TaskID)
 	}
-	hold, err := captureUsageBillingBatchImageBalance(ctx, tx, videoRelayAmount(task))
+	capture := videoRelayAmount(task)
+	capture.ActualAmount = amounts.ActualCost
+	hold, err := captureUsageBillingBatchImageBalance(ctx, tx, capture)
 	if err != nil {
 		return err
 	}
@@ -819,7 +835,7 @@ func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *ser
 		RequestID: task.UsageRequestID(), UserID: task.UserID, APIKeyID: task.APIKeyID, AccountID: task.AccountID,
 		GroupID: &task.GroupID, Model: task.Model, RequestedModel: task.Model, UpstreamModel: &task.UpstreamModel,
 		VideoCount: 1, VideoResolution: &task.Resolution, VideoDurationSeconds: &task.Seconds,
-		TotalCost: task.TotalCost, ActualCost: task.HoldAmount, RateMultiplier: task.RateMultiplier,
+		TotalCost: amounts.TotalCost, ActualCost: amounts.ActualCost, RateMultiplier: task.RateMultiplier,
 		AccountStatsCost: task.UpstreamCost,
 		BillingType:      service.BillingTypeBalance, BillingMode: &mode, RequestType: service.RequestTypeSync,
 		InboundEndpoint: &endpoint, UpstreamEndpoint: &endpoint,

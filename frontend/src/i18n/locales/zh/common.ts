@@ -167,6 +167,9 @@ export default {
   },
 
   myVideos: {
+    maximumFrozen: '最高冻结',
+    actualCharge: '实际消费',
+    actualRefund: '已退回',
     "activeHint": "只显示尚未结算的任务。完成或退款后请到全部历史查看；当前页有进行中任务时约每60秒更新，也可点击刷新。进度为最近一次已保存值。",
     "requestedSpec": "请求规格",
     "fileSize": "成片大小：{size}",

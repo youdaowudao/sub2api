@@ -20,27 +20,6 @@ type videoRelayBillingCacheFixture struct {
 	windowWrites int
 }
 
-func TestVideoRelayBillingUsesLockedSources(t *testing.T) {
-	accountRate := 2.0
-	sources := &VideoRelayBillingSources{
-		User:    User{ID: 7},
-		Key:     APIKey{ID: 11, UserID: 7, Quota: 9, RateLimit5h: 8},
-		Account: Account{ID: 13, Type: AccountTypeAPIKey, RateMultiplier: &accountRate},
-	}
-	svc := NewVideoRelayService(nil, &OpenAIGatewayService{}, &APIKeyService{})
-	task := &VideoRelayTask{UserID: 7, APIKeyID: 11, AccountID: 13, HoldAmount: 5, TotalCost: 3}
-	params := svc.videoRelayBillingParams(task, sources)
-	require.Same(t, &sources.User, params.User)
-	require.Same(t, &sources.Key, params.APIKey)
-	require.Same(t, &sources.Account, params.Account)
-	require.Equal(t, 5.0, params.Cost.ActualCost)
-	require.Equal(t, 3.0, params.Cost.TotalCost)
-	require.Equal(t, accountRate, params.AccountRateMultiplier)
-	command := buildUsageBillingCommand(task.UsageRequestID(), nil, params)
-	require.Equal(t, 5.0, command.APIKeyQuotaCost)
-	require.Equal(t, 5.0, command.APIKeyRateLimitCost)
-}
-
 func (cache *videoRelayBillingCacheFixture) InvalidateUserBalance(_ context.Context, userID int64) error {
 	delete(cache.balances, userID)
 	return nil

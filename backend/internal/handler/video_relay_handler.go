@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -136,6 +137,9 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
+		if errors.Is(err, service.ErrInsufficientBalance) {
+			message += " This request was not priced, submitted, or charged. 当前余额不满足提交资格，本次尚未报价、未提交、未扣费。"
+		}
 		gateway.errorResponse(c, status, code, message)
 		return
 	}
@@ -231,6 +235,10 @@ func (h *VideoRelayHandler) writeError(c *gin.Context, failure *service.VideoRel
 	if failure.ContentRange != "" {
 		c.Header("Content-Range", failure.ContentRange)
 	}
+	if failure.BillingDetail != nil && status == http.StatusPaymentRequired && code == "insufficient_balance" && failure.UpstreamStatus == 0 {
+		c.JSON(status, gin.H{"error": gin.H{"type": code, "message": failure.Message, "billing_detail": failure.BillingDetail}})
+		return
+	}
 	h.gateway.errorResponse(c, status, code, failure.Message)
 }
 
@@ -260,7 +268,7 @@ func videoRelayTaskObject(task *service.VideoRelayTask) gin.H {
 	return gin.H{
 		"id": task.TaskID, "object": "video", "model": task.Model, "status": status,
 		"progress": task.Progress, "created_at": task.CreatedAt.Unix(), "completed_at": completedAt,
-		"seconds": strconv.Itoa(task.Seconds), "resolution": task.Resolution, "error": message,
+		"seconds": strconv.Itoa(task.Seconds), "resolution": task.Resolution, "error": message, "billing": service.VideoRelayCustomerBilling(task),
 	}
 }
 

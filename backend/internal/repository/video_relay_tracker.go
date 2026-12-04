@@ -234,7 +234,7 @@ const videoRelayAdminExpiredSQL = `COALESCE(storage_state IS NOT NULL AND settle
 
 const videoRelayAdminProjectionSQL = `
 	WITH observed AS (
-		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,upstream_cost,
+		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,charged_amount,upstream_cost,
             progress,api_key_id,sent_at,updated_at,status AS generation_status,error_message,failure_reason AS raw_failure_reason,
             upstream_task_id AS raw_task_id,upstream_request_id, (queued_payload IS NOT NULL) AS queue_pending,
             (queued_payload IS NOT NULL AND created_at>now()-interval '10 minutes') AS queue_active,
@@ -291,10 +291,10 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 	projection += videoRelayAdminProjectionEndSQL
 	pagination := fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	rows, err := r.db.QueryContext(ctx, projection+`
-		SELECT p.task_id,p.user_id,p.group_id,p.account_id,p.model,p.upstream_model,p.seconds,p.resolution,p.hold_amount,p.upstream_cost,
+		SELECT p.task_id,p.user_id,p.group_id,p.account_id,p.model,p.upstream_model,p.seconds,p.resolution,p.hold_amount::text,p.charged_amount::text,p.upstream_cost,
 			p.display_status,p.billing_state,p.failure_reason,p.upstream_task_id,p.created_at,p.settled_at,p.risk,p.charge_check,
 			CASE WHEN p.billing_state='charged' AND p.upstream_cost IS NOT NULL
-			THEN p.hold_amount-p.upstream_cost ELSE NULL END,
+			THEN COALESCE(p.charged_amount,p.hold_amount)-p.upstream_cost ELSE NULL END,
 			COALESCE(u.email,''),COALESCE(u.username,''),COALESCE(a.name,''),
 			COALESCE(a.deleted_at IS NOT NULL,false),COALESCE(g.name,''),
 			p.storage_state,p.storage_due_at,p.storage_size,p.storage_attempts,p.storage_error,p.storage_versioned,p.retention_expires_at,p.storage_expired,p.upstream_status_ids,
@@ -316,13 +316,18 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 		var task service.VideoRelayTask
 		var queueActive bool
 		err := rows.Scan(&item.TaskID, &item.UserID, &item.GroupID, &item.AccountID, &item.Model, &item.UpstreamModel,
-			&item.Seconds, &item.Resolution, &item.HoldAmount, &item.UpstreamCost, &item.Status, &item.BillingState, &item.FailureReason,
+			&item.Seconds, &item.Resolution, &task.HoldAmountText, &task.ChargedAmountText, &item.UpstreamCost, &item.Status, &item.BillingState, &item.FailureReason,
 			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &chargeCheck, &item.Profit, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName,
 			&item.StorageState, &item.StorageDueAt, &item.StorageSize, &item.StorageAttempts, &item.StorageError, &item.StorageVersioned, &item.RetentionExpiresAt, &item.StorageExpired, &statusIDs, &item.Progress, &item.APIKeyID, &item.SentAt, &item.UpdatedAt, &task.Status, &task.ErrorMessage, &task.FailureReason, &task.UpstreamTaskID, &task.UpstreamRequestID, &task.QueuePending, &queueActive)
 		if err != nil {
 			return nil, 0, err
 		}
 		task.BillingState, task.SentAt = item.BillingState, item.SentAt
+		if err := task.SetVideoRelayAmountTexts(); err != nil {
+			return nil, 0, err
+		}
+		item.HoldAmount = task.HoldAmount
+		item.Billing = service.VideoRelayCustomerBilling(&task)
 		item.DisplayStage = service.VideoRelayDisplayStage(&task, queueActive)
 		if item.BillingState == service.VideoRelayRefunded {
 			item.FailureMessage = service.VideoRelayTaskFailureMessage(&task)

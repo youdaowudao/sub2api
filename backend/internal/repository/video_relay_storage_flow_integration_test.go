@@ -365,10 +365,10 @@ func TestVideoRelayStorageRealMediaWorkerAndOwnerDownloads(t *testing.T) {
 	require.Equal(t, float64(ready.SettledAt.Add(service.VideoRelayRetention).Unix()), webRow["retention_expires_at"])
 	require.Equal(t, true, webRow["can_download"])
 	apiList := decodeVideoListJSON(t, request("/v1/videos", key.Key, ""), false)
-	require.Len(t, apiList["data"].([]any)[0].(map[string]any), 10)
+	require.Len(t, apiList["data"].([]any)[0].(map[string]any), 11)
 	var apiSingle map[string]any
 	require.NoError(t, json.Unmarshal(lookup.Body.Bytes(), &apiSingle))
-	require.Len(t, apiSingle, 10)
+	require.Len(t, apiSingle, 11)
 	adminRows, _, err := repo.ListAdmin(ctx, service.VideoRelayAdminFilter{TaskID: task.TaskID}, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, adminRows, 1)
