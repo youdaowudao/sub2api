@@ -72,6 +72,8 @@ func TestVideoRelayPartialCaptureIsAtomic(t *testing.T) {
 func TestVideoRelayFixedCaptureCopiesExactLegacyHold(t *testing.T) {
 	ctx := context.Background()
 	task := newVideoRelayTask(t, 1000000001, 999999999)
+	// Keep the historical fixture within usage_logs rate_multiplier precision.
+	task.TotalCost, task.RateMultiplier = task.HoldAmount, 1
 	repo := NewVideoRelayRepository(integrationDB)
 	require.NoError(t, repo.Reserve(ctx, &task))
 	// Historical precision is not exactly representable in float64. Keep the
