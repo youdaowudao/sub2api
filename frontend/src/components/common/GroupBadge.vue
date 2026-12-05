@@ -262,7 +262,6 @@ const badgeClass = computed(() => {
 .group-badge__identity { flex: 1 1 0; }
 .group-badge__name { flex: 1 1 auto; }
 .group-badge__labels { flex: 0 1 auto; }
-.group-badge--compact.group-badge--peak .group-badge__identity { flex: 0 1 auto; }
 .group-badge--compact .group-badge__rate,
 .group-badge--compact .group-badge__peak {
   overflow: hidden;
@@ -270,9 +269,20 @@ const badgeClass = computed(() => {
   white-space: nowrap;
 }
 .group-badge--compact .group-badge__rate { flex: 0 0 auto; max-width: 100%; }
-.group-badge--compact.group-badge--peak { column-gap: 0.25rem; }
-.group-badge--compact.group-badge--peak .group-badge__identity { min-width: min(100%, 1.875rem); column-gap: 0.25rem; }
-.group-badge--compact.group-badge--peak .group-badge__labels { min-width: min(5rem, max(0px, calc(100% - 2.125rem))); column-gap: 0.25rem; }
+.group-badge--compact.group-badge--peak {
+  --group-badge-label-min-width: min(5rem, max(0px, calc(100% - 2.125rem)));
+  column-gap: 0.25rem;
+}
+.group-badge--compact.group-badge--peak .group-badge__identity {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: max(0px, calc(100% - var(--group-badge-label-min-width) - 0.25rem));
+  column-gap: 0.25rem;
+}
+.group-badge--compact.group-badge--peak .group-badge__labels {
+  min-width: var(--group-badge-label-min-width);
+  column-gap: 0.25rem;
+}
 .group-badge--compact.group-badge--peak .group-badge__rate { max-width: max(0px, calc(100% - 1.625rem)); }
 .group-badge--compact .group-badge__peak { flex: 0 1 auto; }
 .group-badge--full,

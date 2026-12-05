@@ -72,7 +72,40 @@ export function assertWideBadgeGeometry({ nodes, naturalWidth, available }) {
     `Enough space must not truncate group text: ${node.text} (${node.scroll}/${node.client})`)
 }
 
-function browserMeasure(selector, text, index, { full, native, boundary, clippingBoundary, neighbors, panel, indexFirst, requiredControls = [] }) {
+async function browserActionPoint(selector, text, index, expectedWidth, validateViewport) {
+  const visible = node => {
+    if (!node?.getClientRects().length) return false
+    for (let parent = node; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent)
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
+    }
+    return true
+  }
+  if (validateViewport && (innerWidth > expectedWidth + 1 || Math.abs(visualViewport.scale - 1) > 0.01))
+    throw new Error(`Original layout enlarged the requested ${expectedWidth}px viewport to ${innerWidth}px at scale ${visualViewport.scale}`)
+  const element = [...document.querySelectorAll(selector)].filter(node => visible(node) && node.textContent.includes(text))[index]
+  if (!element || element.disabled) throw new Error('Missing/disabled action')
+  function point() {
+    const r = element.getBoundingClientRect()
+    const left = Math.max(1, r.left), right = Math.min(innerWidth - 1, r.right)
+    const top = Math.max(1, r.top), bottom = Math.min(innerHeight - 1, r.bottom)
+    for (const x of [(left + right) / 2, left + Math.min(8, (right - left) / 2), right - Math.min(8, (right - left) / 2)])
+      for (const y of [(top + bottom) / 2, top + Math.min(8, (bottom - top) / 2), bottom - Math.min(8, (bottom - top) / 2)])
+        if (right > left && bottom > top && element.contains(document.elementFromPoint(x, y))) return { x, y }
+    return null
+  }
+  const original = point()
+  if (original) return original
+  for (const block of ['nearest', 'center']) {
+    element.scrollIntoView({ block, inline: 'center', behavior: 'instant' })
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const revealed = point()
+    if (revealed) return revealed
+  }
+  throw new Error('No unoccluded point in original action')
+}
+
+async function browserMeasure(selector, text, index, { full, native, boundary, clippingBoundary, neighbors, panel, indexFirst, requiredControls = [] }) {
   const visible = node => {
     if (!node?.getClientRects().length) return false
     for (let p = node; p; p = p.parentElement) {
@@ -85,7 +118,10 @@ function browserMeasure(selector, text, index, { full, native, boundary, clippin
   const target = indexFirst ? candidates[index] : candidates.filter(node => node.textContent.includes(text))[index]
   if (target && !target.textContent.includes(text)) throw new Error('Selected trigger lost its expected value')
   if (!target) throw new Error('Missing visible measured target')
-  if (!panel) target.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' })
+  if (!panel) {
+    target.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' })
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  }
   const rect = node => {
     const r = node.getBoundingClientRect()
     return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }
@@ -157,16 +193,22 @@ function browserMeasure(selector, text, index, { full, native, boundary, clippin
       const adjacent = [...row.querySelectorAll(neighbors || 'input,button,svg,.shrink-0,.select-icon,.group-badge__rate,.group-badge__peak,small,span:not(:has(span))')]
       for (const control of adjacent) {
         if (!visible(control) || control.contains(node.parentElement)) continue
-        const r = rect(control)
-        if (r.width < 3 || r.height < 3) continue // Original sr-only radio/checkbox.
-        if (panel) for (let parent = control.parentElement; parent; parent = parent.parentElement) {
-          const style = getComputedStyle(parent), bounds = rect(parent)
-          if (/(hidden|clip|auto|scroll)/.test(style.overflowX)) { r.left = Math.max(r.left, bounds.left); r.right = Math.min(r.right, bounds.right) }
-          if (/(hidden|clip|auto|scroll)/.test(style.overflowY)) { r.top = Math.max(r.top, bounds.top); r.bottom = Math.min(r.bottom, bounds.bottom) }
-          if (parent === clipBox) break
+        // An inline span can have several painted line fragments. Its enclosing
+        // rectangle also includes blank line ends, which are not adjacent text.
+        const fragments = getComputedStyle(control).display === 'inline'
+          ? [...control.getClientRects()].map(r => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }))
+          : [rect(control)]
+        for (const r of fragments) {
+          if (r.width < 3 || r.height < 3) continue // Original sr-only radio/checkbox.
+          if (panel) for (let parent = control.parentElement; parent; parent = parent.parentElement) {
+            const style = getComputedStyle(parent), bounds = rect(parent)
+            if (/(hidden|clip|auto|scroll)/.test(style.overflowX)) { r.left = Math.max(r.left, bounds.left); r.right = Math.min(r.right, bounds.right) }
+            if (/(hidden|clip|auto|scroll)/.test(style.overflowY)) { r.top = Math.max(r.top, bounds.top); r.bottom = Math.min(r.bottom, bounds.bottom) }
+            if (parent === clipBox) break
+          }
+          if (r.right <= r.left || r.bottom <= r.top) continue
+          if ((full && !panel ? pieces : painted).some(p => Math.min(p.right, r.right) - Math.max(p.left, r.left) > 1 && Math.min(p.bottom, r.bottom) - Math.max(p.top, r.top) > 1)) issues.push('Text overlaps adjacent ' + control.tagName)
         }
-        if (r.right <= r.left || r.bottom <= r.top) continue
-        if ((full && !panel ? pieces : painted).some(p => Math.min(p.right, r.right) - Math.max(p.left, r.left) > 1 && Math.min(p.bottom, r.bottom) - Math.max(p.top, r.top) > 1)) issues.push('Text overlaps adjacent ' + control.tagName)
       }
     }
   }
@@ -201,7 +243,7 @@ function browserMeasure(selector, text, index, { full, native, boundary, clippin
       if (parent === clipBox) break
     }
   }
-  return { text: target.textContent.trim(), rect: rect(target), parent: rect(box), clippingParent: rect(clipBox), ranges, visibleRanges, issues, scrollRegions, controls,
+  return { text: target.textContent.trim(), compact: compactControl, viewport: { width: innerWidth, height: innerHeight, devicePixelRatio, visualScale: visualViewport.scale, visualWidth: visualViewport.width, visualHeight: visualViewport.height, clientWidth: document.documentElement.clientWidth }, rect: rect(target), parent: rect(box), clippingParent: rect(clipBox), ranges, visibleRanges, issues, scrollRegions, controls,
     full, native, value: target.value ?? null, title: target.title || null,
     selected: target.selectedOptions ? [...target.selectedOptions].map(option => ({ value: option.value, text: option.text })) : null }
 }
@@ -291,13 +333,13 @@ async function runBrowserSession(zoom = 1) {
     return evaluate(`(()=>{${visibleFunction};return [...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)})).length>${index}})()`)
   }
   async function actionPoint(selector, text = '', index = 0) {
-    return evaluate(`(()=>{${visibleFunction};const e=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)}))[${index}];if(!e||e.disabled)throw new Error('Missing/disabled action');function point(){const r=e.getBoundingClientRect(),left=Math.max(1,r.left),right=Math.min(innerWidth-1,r.right),top=Math.max(1,r.top),bottom=Math.min(innerHeight-1,r.bottom);for(const x of [(left+right)/2,left+Math.min(8,(right-left)/2),right-Math.min(8,(right-left)/2)])for(const y of [(top+bottom)/2,top+Math.min(8,(bottom-top)/2),bottom-Math.min(8,(bottom-top)/2)])if(right>left&&bottom>top&&e.contains(document.elementFromPoint(x,y)))return {x,y};return null}const original=point();if(original)return original;e.scrollIntoView({block:'nearest',inline:'center',behavior:'instant'});const revealed=point();if(revealed)return revealed;e.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const centered=point();if(centered)return centered;throw new Error('No unoccluded point in original action')})()`)
+    return call(browserActionPoint, selector, text, index, current.requestedViewport.width, zoom === 1)
   }
   async function click(selector, text = '', index = 0) {
     await until(() => find(selector, text, index), 'Missing action: ' + selector + ' ' + text)
     await until(() => evaluate(`(()=>{${visibleFunction};const e=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)}))[${index}];return e&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&!e.closest('[inert]')})()`), 'Action did not become enabled: ' + selector)
     const point = await actionPoint(selector, text, index)
-    if (zoom === 1 && current.viewport.width < 768) {
+    if (zoom === 1 && current.requestedViewport.width < 768) {
       await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
       await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     } else {
@@ -328,7 +370,7 @@ async function runBrowserSession(zoom = 1) {
   }
   async function navigate(path, { role = 'admin', width = 1366, height = 900, locale = 'en', theme = 'light', group = '11' } = {}) {
     fixture.role = role
-    current = { role, entry: path, viewport: { width, height }, rootFont: 16, zoom, locale, theme }
+    current = { role, entry: path, requestedViewport: { width, height }, viewport: { width, height }, rootFont: 16, zoom, locale, theme }
     if (bootstrap) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: bootstrap })
     const who = role === 'admin' ? fixture.admin : fixture.user
     const token = 'fixture.' + Buffer.from(JSON.stringify({ user_id: who.id, sid: 'group-layout' })).toString('base64url') + '.synthetic'
@@ -353,8 +395,10 @@ async function runBrowserSession(zoom = 1) {
     await pause(450)
     await evaluate('document.fonts.ready')
     current.rootFont = await evaluate('parseFloat(getComputedStyle(document.documentElement).fontSize)')
-    current.viewport = await evaluate('({width:innerWidth,height:innerHeight,devicePixelRatio,physicalWidth:Math.round(innerWidth*devicePixelRatio),physicalHeight:Math.round(innerHeight*devicePixelRatio),visualScale:visualViewport.scale})')
+    current.viewport = await evaluate('({width:innerWidth,height:innerHeight,devicePixelRatio,layoutDeviceWidth:Math.round(innerWidth*devicePixelRatio),layoutDeviceHeight:Math.round(innerHeight*devicePixelRatio),visualScale:visualViewport.scale,visualWidth:visualViewport.width,visualHeight:visualViewport.height})')
     if (zoom === 2) {
+      current.viewport.physicalWidth = current.viewport.layoutDeviceWidth
+      current.viewport.physicalHeight = current.viewport.layoutDeviceHeight
       assert(Math.abs(current.viewport.devicePixelRatio - 2) < 0.01, 'Chrome did not apply native 200% page zoom')
       assert(Math.abs(current.viewport.physicalWidth - 1366) <= 4, 'Unexpected physical window at native 200% zoom')
     }
@@ -370,7 +414,12 @@ async function runBrowserSession(zoom = 1) {
     let measurements
     try {
       measurements = await measure(selector, text, index, { full, native, boundary, clippingBoundary, neighbors, requiredControls, indexFirst, panel: rule.startsWith('V5') })
+      current.viewport = { ...measurements.viewport, layoutDeviceWidth: Math.round(measurements.viewport.width * measurements.viewport.devicePixelRatio), layoutDeviceHeight: Math.round(measurements.viewport.height * measurements.viewport.devicePixelRatio),
+        ...(zoom === 2 ? { physicalWidth: Math.round(measurements.viewport.width * measurements.viewport.devicePixelRatio), physicalHeight: Math.round(measurements.viewport.height * measurements.viewport.devicePixelRatio) } : {}) }
       verify?.(measurements)
+      if (zoom === 1) assert(current.viewport.width <= current.requestedViewport.width + 1 && Math.abs(current.viewport.visualScale - 1) < 0.01,
+        `Original layout enlarged the requested ${current.requestedViewport.width}px viewport to ${current.viewport.width}px at scale ${current.viewport.visualScale}`)
+      if (measurements.compact) assert(measurements.rect.left >= -1 && measurements.rect.right <= current.viewport.width + 1, 'Compact group trigger leaves the actual viewport')
       assert(measurements.rect.width > 0 && measurements.rect.height > 0, 'Target is not rendered')
       if (!rule.startsWith('V5')) assert(measurements.rect.left >= measurements.parent.left - 1 && measurements.rect.right <= measurements.parent.right + 1,
         'Group content leaves its container')
@@ -925,6 +974,10 @@ async function groupScenarios(c) {
     await press('Detail|View', '[data-row-id="101"] button'); await record(['T18'], dialog + ' .rounded-xl.bg-gray-50 > .mt-1.text-sm.font-medium', { text: long })
     await press('Close', dialog + ' button')
     await record(['T14'], 'div:has(> [data-testid="throughput-chart-header"]) > .custom-scrollbar button span.truncate', { text: long, full: false })
+    // T15 is the original unscoped group view; T16 below selects a group for its account view.
+    await click('button.input')
+    await click(pickerPanel + ' button:not(:has(.groupOptionItemBadge))', 'All')
+    await record(['S35'], 'button.input', { text: 'All', height: 42, full: false, rule: 'V6-original-all-scope' })
     await press('All', '.rounded-3xl:has(> .border-b) .select-trigger'); await click('[role="option"]', 'OpenAI')
     await press('Platform', 'button[aria-pressed]')
     await record(['T15'], '.rounded-3xl:has(> .mb-3 button[aria-pressed]) .custom-scrollbar div[title]', { text: long, full: false, title: long, boundary: '.mb-2.flex.items-center.justify-between', clippingBoundary: '.custom-scrollbar', requiredControls: ['span.font-mono', 'button'] })
