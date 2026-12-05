@@ -174,7 +174,7 @@ func (r *scheduledTestPlanRepository) FinishManualWhitelistProbe(ctx context.Con
 		batch_state=CASE WHEN NOT enabled OR COALESCE((batch_state->>'cancelled')::boolean,false)
 		 THEN jsonb_set(jsonb_set($4::jsonb,'{remove}',COALESCE(batch_state->'remove','false'::jsonb),true),'{stop_reason}',COALESCE(batch_state->'stop_reason','""'::jsonb),true)
 		 ELSE $3::jsonb END,
-		next_run_at=CASE WHEN NOT enabled OR COALESCE((batch_state->>'cancelled')::boolean,false) THEN $5 ELSE $6 END,
+		next_run_at=CASE WHEN NOT enabled OR COALESCE((batch_state->>'cancelled')::boolean,false) THEN $5::timestamptz ELSE $6::timestamptz END,
 		updated_at=NOW()
 		WHERE id=$1 AND plan_kind='whitelist_manual' AND batch_state->>'lease_token'=$2
 		 AND batch_state->>'run_id'=$7 AND batch_state->>'concurrency'=$8
