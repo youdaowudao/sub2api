@@ -70,8 +70,8 @@ describe('VideoTasksView', () => {
     const original={...refund,billing_check:check}
     list.mockResolvedValue(page([original]))
     const view=render();await flushPromises()
-    expect(view.get('[data-testid="video-task-cost"]').text()).toContain('$0.00000000')
-    expect(view.get('[data-testid="video-task-profit"]').text()).toContain('$2.50000000')
+    expect(view.get('[data-testid="video-task-cost"]').text()).toContain('¥0.00000000')
+    expect(view.get('[data-testid="video-task-profit"]').text()).toContain('¥2.50000000')
     const changed={...check,state:'alert',flags:['changed_after_settlement']}
     checkUpstreamCharge.mockResolvedValueOnce({outcome:'confirmed',risk:false,billing_check:changed})
     await view.get('[data-testid="video-net-check"]').trigger('click');await flushPromises()
@@ -127,6 +127,9 @@ describe('VideoTasksView', () => {
     const g = make('0',999999999999,999999999999,entry('999999999999.12345677','999999999999.12345678'))
     list.mockResolvedValue(page([a,b,c,d,fixed,f,g]))
     const view=render();await flushPromises()
+    const microRow=view.get(`[data-row-id="${c.task_id}"]`)
+    expect(microRow.get('[data-testid="video-task-cost"]').text()).toContain('¥<0.00000001')
+    expect(microRow.get('[data-testid="video-task-profit"]').text()).toContain('−¥<0.00000001')
     const order=()=>view.findAll('tbody tr').map(r=>r.attributes('data-row-id'))
     const costs=view.get('th[data-col-key="upstream_cost"] button')
     await costs.trigger('click')
@@ -244,10 +247,10 @@ describe('VideoTasksView', () => {
     ]))
     const view=render();await flushPromises()
     const rows=view.findAll('tbody tr')
-    expect(rows[0].text()).toContain('$0.00000000')
+    expect(rows[0].text()).toContain('¥0.00000000')
     expect(rows[0].text()).toContain('—')
-    expect(rows[1].text()).toContain('$-0.50000000')
-    expect(rows[2].text()).toContain('$0.00000000')
+    expect(rows[1].text()).toContain('¥-0.50000000')
+    expect(rows[2].text()).toContain('¥0.00000000')
     mode.simple=true;view.unmount()
     const simple=render();await flushPromises()
     expect(simple.text()).not.toContain('admin.videoTasks.columns.upstream_cost')
@@ -256,9 +259,9 @@ describe('VideoTasksView', () => {
   it('renders exact partial customer billing without re-rounding', async () => {
     list.mockResolvedValue(page([{...refund,status:'completed',billing_state:'charged',billing:{state:'charged',maximum_amount:'999999999999.12345678',charged_amount:'999999999999.12345677',refunded_amount:'0.00000001',basis:'fixed',reference_seconds:null}}]))
     const view=render();await flushPromises()
-    expect(view.text()).toContain('$999999999999.12345678')
-    expect(view.text()).toContain('$999999999999.12345677')
-    expect(view.text()).toContain('$0.00000001')
+    expect(view.text()).toContain('¥999999999999.12345678')
+    expect(view.text()).toContain('¥999999999999.12345677')
+    expect(view.text()).toContain('¥0.00000001')
   })
   it('renders the original freeze and warns about provider cost only where returned by the API', async () => {
     const completed: VideoTask = {

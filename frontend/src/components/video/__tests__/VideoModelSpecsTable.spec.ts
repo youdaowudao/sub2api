@@ -19,6 +19,7 @@ vi.mock('vue-i18n',async(importOriginal)=>({
   useI18n:()=>({t:(key:string,args?:Record<string,unknown>)=>{
    if(key==='videoSpecs.refCost'||key==='videoSpecs.refPlus')return key+' '+args?.amount
    if(key==='videoSpecs.profitSplit')return key+' '+args?.base+' '+args?.ref
+   if(key==='videoSpecs.orderMargin')return key+' '+args?.value
    return key
   }})
 }))
@@ -53,7 +54,7 @@ describe('VideoModelSpecsTable',()=>{
     expect(wrapper.text()).toContain('Recommended video-a')
     await wrapper.get('[aria-label="videoSpecs.details"]').trigger('click')
     expect(wrapper.text()).toContain('videoSpecs.images: 0')
-    expect(wrapper.text()).toContain('$0.53')
+    expect(wrapper.text()).toContain('¥0.53')
     expect(wrapper.text()).not.toContain('videoSpecs.editPrice')
     expect(wrapper.find('[data-test="col-reorder"]').exists()).toBe(false)
     await wrapper.get('[data-testid="video-catalog-group"]').setValue('8')
@@ -68,7 +69,7 @@ describe('VideoModelSpecsTable',()=>{
     api.user.mockResolvedValue({groups:[{...group,models:[model]}]})
     const wrapper=mount(VideoModelSpecsTable,{global:{stubs:{Teleport:true}}})
     await flushPromises()
-    expect(wrapper.text()).toContain('$0.53')
+    expect(wrapper.text()).toContain('¥0.53')
     expect(wrapper.text()).toContain('videoSpecs.refPlus')
     expect(wrapper.text()).toContain('videoSpecs.refHold')
   })
@@ -468,7 +469,7 @@ describe('legacy repair while other models remain available',()=>{
     api.repairAccounts.mockResolvedValue({accounts:[sourceFixture()],has_more:false})
     const wrapper=renderAdmin();await flushPromises()
     expect(wrapper.text()).toContain('videoSpecs.invalidCardHint')
-    expect(wrapper.text()).not.toContain('$null')
+    expect(wrapper.text()).not.toContain('¥null')
     expect(wrapper.text()).not.toContain('videoSpecs.editPrice')
     await button(wrapper,'videoSpecs.repairSpec').trigger('click');await flushPromises()
     expect(wrapper.find('#video-spec-form').exists()).toBe(true)
@@ -494,7 +495,7 @@ describe('shared administrator column layout integration', () => {
     expect(keys('thead th')).toEqual(original)
     for (const row of rows) expect(row.findAll('td').map(cell => cell.attributes('data-col-key'))).toEqual(original)
     expect(wrapper.findAll('tbody')[0].get('tr.vm-model td').attributes('colspan')).toBe('5')
-    expect(rows[1].get('[data-col-key="price"]').text()).toContain('$1.25')
+    expect(rows[1].get('[data-col-key="price"]').text()).toContain('¥1.25')
     expect(wrapper.findAll('thead [data-test="col-resizer"]')).toHaveLength(5)
     await wrapper.get('thead [data-col-key="mode"] [data-test="col-reorder"]').trigger('keydown.right')
     const rearranged = ['spec', 'price', 'mode', 'cost', 'profit']
@@ -548,8 +549,8 @@ describe('specified display and management contracts A6–A10 A13',()=>{
   const w=renderAdmin();await flushPromises()
   const row=w.get('tr.vm-row')
   expect(row.classes()).toContain('vm-warn')
-  expect(row.get('[data-col-key="cost"]').text()).toContain('$0.40')
-  expect(row.get('[data-col-key="cost"]').text()).toContain('videoSpecs.refCost $0.15')
+  expect(row.get('[data-col-key="cost"]').text()).toContain('¥0.40')
+  expect(row.get('[data-col-key="cost"]').text()).toContain('videoSpecs.refCost ¥0.15')
   expect(row.findAll('.vm-pct b').map(b=>b.text())).toEqual(['+40%'])
   expect(row.get('.vm-profit .vm-sub').text()).toBe('videoSpecs.profitSplit +300% +40%')
   expect(row.get('.vm-profit .vm-sub').classes()).toEqual(['vm-sub'])
@@ -725,8 +726,8 @@ describe('reviewed branch and interaction coverage',()=>{
   expect(w.get('.vm-profit b').text()).toBe('—')
   expect(w.find('.vm-profit .vm-sub').exists()).toBe(false)
   expect(w.find('.vm-cost-miss').exists()).toBe(false)
-  expect(w.get('tr.vm-row').text()).toContain('$0.53')
-  expect(w.get('tr.vm-row').text()).not.toContain('$0.20')
+  expect(w.get('tr.vm-row').text()).toContain('¥0.53')
+  expect(w.get('tr.vm-row').text()).not.toContain('¥0.20')
  })
  it.each([
   ['no_route','kindNoRoute','descNoRoute',['deleteCard','editPrice'],[]],
@@ -796,4 +797,41 @@ describe('reviewed branch and interaction coverage',()=>{
    expect(api.saveGroup).not.toHaveBeenCalled();expect(api.saveSpec).not.toHaveBeenCalled()
   }finally{confirm.mockRestore()}
  })
+})
+
+describe('video price presentation (RMB and reference semantics)',()=>{
+  const realID='seedance2.0(原生过真人/9图3视频3音频/5-15秒/480P、720P/按秒)'
+  it('shows fixed reference included, source video included and pause separately; does not change IDs',async()=>{
+    const real=fixture(realID,1), fixed=fixture('fixed-reference',2), source=fixture('omni-fast-v2v',3)
+    const ordinary=fixed.video.combinations[0]
+    fixed.video.combinations.push({...ordinary,references:{min_videos:1,max_videos:3}})
+    source.video.combinations=[{...source.video.combinations[0],seconds:{values:[5,10]},references:{min_videos:1,max_videos:1},price:{unit:'per_item',amount:1.95}}]
+    api.user.mockResolvedValue({groups:[{...group,models:[real,fixed,source]}]})
+    const w=mount(VideoModelSpecsTable,{global:{stubs:{Teleport:true}}});await flushPromises()
+    const groups=w.findAll('tbody')
+    expect(groups[0].text()).toContain('videoSpecs.paused480')
+    expect(groups[1].text()).toContain('videoSpecs.referenceIncluded')
+    expect(groups[1].text()).not.toContain('videoSpecs.sourceVideoIncluded')
+    expect(groups[2].text()).toContain('videoSpecs.sourceVideoIncluded')
+    expect(groups[2].text()).toContain('videoSpecs.sourceVideoRequired')
+    expect(groups[2].text()).toContain('¥1.95')
+    expect(groups[2].text()).not.toContain('videoSpecs.referenceIncluded')
+    expect(w.text()).not.toContain('$0.53')
+    expect(api.user).toHaveBeenCalledTimes(1)
+  })
+  it('labels a negative component separately from the positive bounded whole order',async()=>{
+    const model=fixture(realID,1)
+    model.video.combinations=[{resolution:'720p',seconds:{min:5,max:15},references:{min_videos:1,max_videos:3,upstream_duration_limits:{video_total_max_seconds:15}},price:{unit:'per_output_second',amount:.9,reference_billing_mode:'reference_seconds',reference_price_per_second:.095}}]
+    const selected=groupFixture()
+    selected.models=[model]
+    selected.model_costs={[realID]:{lines:[],combinations:[[{account_id:558,cost:{unit:'per_output_second',min:.5,max:.5},margin_percent:80,reference_cost_per_second:.2,reference_margin_percent:-52.5}]]}}
+    api.admin.mockResolvedValue({groups:[group],selected})
+    const w=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true,RouterLink:true}}});await flushPromises()
+    expect(w.text()).toContain('videoSpecs.componentMargin')
+    expect(w.text()).toContain('videoSpecs.orderMargin 7.7%')
+    expect(w.text()).toContain('videoSpecs.refPlus ¥0.095')
+    expect(w.text()).toContain('videoSpecs.paused480')
+    expect(w.find('tr.vm-bad').exists()).toBe(true)
+    expect(api.admin).toHaveBeenCalledTimes(1)
+  })
 })

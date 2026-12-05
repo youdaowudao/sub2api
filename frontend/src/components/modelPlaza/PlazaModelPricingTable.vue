@@ -124,6 +124,8 @@
               {{ videoModelSummary(m.video.combinations) }}
             </p>
             <p v-if="m.video?.presentation?.note" class="mt-1 whitespace-pre-wrap break-words text-xs text-gray-600 dark:text-dark-300">{{ m.video.presentation.note }}</p>
+            <p v-if="m.video && is480Paused(m.name,m.video.combinations)" class="mt-1 text-xs">{{ t('videoSpecs.paused480') }}</p>
+            <p v-if="m.video?.combinations.some(c=>hasSourceVideo(m.name,c) && !c.price.reference_billing_mode)" class="mt-1 text-xs">{{ t('videoSpecs.sourceVideoIncluded') }}</p>
           </td>
 
           <td v-if="m.video" colspan="3" class="pz-cell px-3 py-2.5 align-middle">
@@ -132,15 +134,15 @@
                 <div class="flex flex-wrap items-baseline gap-x-2">
                   <span class="text-xs text-gray-600 dark:text-dark-300">{{ videoDuration(combination) }}</span>
                   <span class="font-mono font-semibold text-gray-900 dark:text-gray-50">
-                    {{ formatScaled(combination.price.amount, 1, MIN_DECIMALS) }}
+                    {{ formatScaled(combination.price.amount, 1, MIN_DECIMALS).replace('$', '¥') }}
                     <span class="font-sans text-xs font-normal">
                       {{ t(combination.price.unit === 'per_item' ? 'modelPlaza.video.perItem' : 'modelPlaza.video.perOutputSecond') }}
                     </span>
-                    <p v-if="combination.price.reference_billing_mode === 'reference_seconds'" class="text-xs">{{ t('modelPlaza.video.referenceAdditional',{price:combination.price.reference_price_per_second}) }}</p>
+                    <p v-if="combination.price.reference_billing_mode === 'reference_seconds'" class="text-xs">{{ t('modelPlaza.video.referenceAdditional',{price:combination.price.reference_price_per_second}) }}</p><p v-else-if="includedReference(combination) && !hasSourceVideo(m.name,combination)" class="text-xs">{{ t('videoSpecs.referenceIncluded') }}</p>
                   </span>
                 </div>
                 <p class="text-xs text-gray-500 dark:text-dark-400">
-                  {{ videoReferenceSummary(combination) }}
+                  {{ videoReferenceSummary(combination, m.name) }}
                 </p>
                 <p v-if="combination.references.min_videos || combination.references.max_audios" class="text-xs text-gray-500 dark:text-dark-400">
                   {{ t('modelPlaza.video.durationRequirements', { details: videoReferenceDuration(combination) }) }}
@@ -361,6 +363,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
+import { hasSourceVideo, is480Paused, includedReference } from '@/components/video/videoSpecDisplay'
 import { platformAccentColor, platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 import {
   BILLING_MODE_TOKEN,
@@ -466,11 +469,11 @@ function videoModelSummary(combinations: VideoModelCombination[]): string {
   return [...new Set(combinations.map((combination) => combination.resolution))].join(' / ')
 }
 
-function videoReferenceSummary(combination: VideoModelCombination): string {
+function videoReferenceSummary(combination: VideoModelCombination, modelID: string): string {
   const { references: refs, reference_video_status: status } = combination
   const details: string[] = []
   if (refs.min_videos > 0) {
-    details.push(t('modelPlaza.video.videoCount', { min: refs.min_videos, max: refs.max_videos }))
+    details.push(hasSourceVideo(modelID,combination) ? t('videoSpecs.sourceVideoRequired') : t('modelPlaza.video.videoCount', { min: refs.min_videos, max: refs.max_videos }))
   }
   if (refs.max_images) details.push(t('modelPlaza.video.images', { count: refs.max_images }))
   if (refs.max_audios) details.push(t('modelPlaza.video.audios', { count: refs.max_audios }))
@@ -558,7 +561,8 @@ function requestRate(m: PlazaModel): number {
 /** 非 token 单价乘该行生效倍率，不换算为每百万 token。 */
 function paidRequestPrice(m: PlazaModel, value: number | null | undefined): string {
   if (value == null) return '-'
-  return formatScaled(value * requestRate(m), 1, MIN_DECIMALS)
+  const displayed = formatScaled(value * requestRate(m), 1, MIN_DECIMALS)
+  return billingMode(m) === BILLING_MODE_VIDEO ? displayed.replace('$', '¥') : displayed
 }
 
 /** 官方参考价不乘倍率。 */

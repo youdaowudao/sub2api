@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { VideoModelCombination as C } from '@/api/modelPlaza'
 import type { VideoCatalogLineCost, VideoCatalogModel } from '@/api/videoModels'
-import { buildUserRows, buildAdminRows, costLevel, formatUsd, materialSummary, missingPriceKey, profitWidth, splitModelName, familyIndex } from '../videoSpecDisplay'
+import { buildUserRows, buildAdminRows, costLevel, formatVideoPrice, materialSummary, missingPriceKey, profitWidth, splitModelName, familyIndex, is480Paused, hasSourceVideo, worstOrderMargin } from '../videoSpecDisplay'
 const combo=(resolution='720p',seconds:C['seconds']={min:5,max:15},ref=false,amount=1):C=>({resolution,seconds,references:{min_videos:ref?1:0,max_images:2,max_audios:0,max_videos:ref?1:0,max_total:3,allow_first_frame:false,allow_last_frame:false},price:{unit:'per_item',amount}})
 const cost=(id:number,margin:number|null,reference:number|null=null):VideoCatalogLineCost=>({account_id:id,cost:{unit:'per_item',min:1,max:1},margin_percent:margin,reference_margin_percent:reference,reference_cost_per_second:reference===null?null:1})
 describe('customer rows A6',()=>{
@@ -39,13 +39,13 @@ describe('customer rows A6',()=>{
   expect(rows.map(r=>r.seconds.values)).toEqual([[5,10],[15,20]])
   expect(rows.every(r=>!r.steps)).toBe(true)
  })
- it('only shows shared known material fields, and preserves nonzero tiny USD',()=>{
+ it('only shows shared known material fields, and preserves nonzero tiny CNY',()=>{
   const no=combo(),ref=combo('720p',undefined,true)
   ref.references.max_images=1;delete ref.references.max_audios
   const summary=materialSummary({res:['720p'],seconds:no.seconds,no,ref})
   expect(summary.images).toBeUndefined();expect(summary.audios).toBeUndefined();expect(summary.videos).toBe(1)
   expect(summary.textOnly).toBe(false)
-  expect(formatUsd(.000000005)).not.toBe('$0.00');expect(formatUsd(.53)).toBe('$0.53');expect(formatUsd(1)).toBe('$1.00')
+  expect(formatVideoPrice(.000000005)).not.toBe('¥0.00');expect(formatVideoPrice(.53)).toBe('¥0.53');expect(formatVideoPrice(1)).toBe('¥1.00')
   expect(splitModelName('m（details）')).toEqual({main:'m',sub:'details'})
   expect(familyIndex('Grok-video')).toBe(familyIndex('grok-other'))
  })
@@ -77,5 +77,36 @@ describe('admin rows and levels A7',()=>{
   expect(buildAdminRows(model,{cost:costs,onlyLow:true,line:50})).toHaveLength(1)
   costs.combinations[1]=[cost(2,60)]
   expect(buildAdminRows(model,{cost:costs})).toHaveLength(3)
+ })
+})
+
+describe('reference pricing display bounds',()=>{
+ it('does not infer a source-video product from the reference count or a model suffix',()=>{
+  const c=combo('720p',undefined,true)
+  c.references={min_videos:1,max_videos:1}
+  expect(hasSourceVideo('omni-fast-v2v',c)).toBe(true)
+  expect(hasSourceVideo('gemini-omni-1.2-flash-v2v',c)).toBe(true)
+  expect(hasSourceVideo('other-v2v',c)).toBe(false)
+  expect(hasSourceVideo('omni-fast-v2v',{...c,references:{min_videos:0,max_videos:1}})).toBe(false)
+  const id='seedance2.0(原生过真人/9图3视频3音频/5-15秒/480P、720P/按秒)'
+  expect(is480Paused(id,[c])).toBe(true)
+  expect(is480Paused(id,[c,{...c,resolution:'480p'}])).toBe(false)
+  expect(is480Paused('other',[c])).toBe(false)
+ })
+ it('calculates the lower bound only for known uniform per-second costs and caps',()=>{
+  const c=combo('720p',{min:5,max:15},true,.9)
+  c.price.unit='per_output_second';c.price.reference_billing_mode='reference_seconds';c.price.reference_price_per_second=.095
+  c.references.max_videos=3;c.references.upstream_duration_limits={video_total_max_seconds:15}
+  const line={...cost(558,80,-52.5),cost:{unit:'per_output_second' as const,min:.5,max:.5},reference_cost_per_second:.2}
+  const row={res:['720p'],seconds:c.seconds,price:c.price,costs:[line],modes:['ref' as const],combinations:[c]}
+  expect(worstOrderMargin(row)).toBeCloseTo(7.7272727)
+  expect(worstOrderMargin({...row,costs:[{...line,cost:null}]})).toBeNull()
+  expect(worstOrderMargin({...row,costs:[line,{...line,account_id:559}]})).toBeNull()
+  expect(worstOrderMargin({...row,combinations:[{...c,seconds:{values:[5,15]}}]})).toBeNull()
+  expect(worstOrderMargin({...row,costs:[{...line,cost:{...line.cost,max:.6}}]})).toBeNull()
+  c.references.upstream_duration_limits={video_total_le_output:true}
+  expect(worstOrderMargin(row)).toBeCloseTo(42.142857)
+  delete c.references.upstream_duration_limits
+  expect(worstOrderMargin(row)).toBeNull()
  })
 })

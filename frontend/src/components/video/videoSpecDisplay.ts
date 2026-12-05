@@ -13,11 +13,62 @@ export function monogram(id: string) { return (modelFamily(id)[0] || '#').toUppe
 export function resolutionClass(r: string) { const n = parseInt(r, 10); return 'vm-res-' + ([360, 480, 720, 1080, 2160].includes(n) ? n : 'other') }
 export function resolutionLabel(r: string) { return r.toUpperCase() }
 export function resolutionOrder(a: string, b: string) { return (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0) || (a < b ? -1 : a > b ? 1 : 0) }
-export function formatUsd(v: number) {
- if (v !== 0 && Math.round(v * 1e6) === 0) return '$' + v.toLocaleString('en-US', { maximumSignificantDigits: 2 })
+export function formatVideoPrice(v: number) {
+ if (v !== 0 && Math.round(v * 1e6) === 0) return '¥' + v.toLocaleString('en-US', { maximumSignificantDigits: 2 })
  let s = (Math.round(v * 1e6) / 1e6).toFixed(6).replace(/0+$/, '')
  if ((s.split('.')[1] || '').length < 2) s = v.toFixed(2)
- return '$' + s
+ return '¥' + s
+}
+// The returned amount is already in the site's billing unit; only the visible
+// symbol changes. These two exact products require a source video for editing.
+export function isSourceVideoModel(id: string) {
+ return id === 'gemini-omni-1.2-flash-v2v' || id === 'omni-fast-v2v'
+}
+export function hasSourceVideo(id: string, c: Combination) {
+ return isSourceVideoModel(id) && c.references.min_videos === 1 && c.references.max_videos === 1
+}
+export function is480Paused(id: string, combinations: Combination[]) {
+ return id === 'seedance2.0(原生过真人/9图3视频3音频/5-15秒/480P、720P/按秒)' &&
+  combinations.some(c => c.resolution === '720p') && !combinations.some(c => c.resolution === '480p')
+}
+export function includedReference(c: Combination | undefined) {
+ return !!c && c.references.min_videos > 0 && !c.price.reference_billing_mode
+}
+// Lower bound of cost profit at the declared maximum reference quantity.
+// For two per-second prices with uniform costs, the ratio is monotone in T/S;
+// the minimum allowed S gives its largest feasible value. Compare with T=0
+// as a conservative lower bound (do not claim a measured order profit).
+// With several routes the catalog does not identify each route's limits for
+// this combination; omit the whole-order estimate rather than mix limits.
+export function worstOrderMargin(row: AdminRow): number | null {
+ if (row.price.reference_billing_mode !== 'reference_seconds' || row.price.unit !== 'per_output_second' ||
+     !Number.isFinite(row.price.amount) || row.price.reference_price_per_second == null ||
+     !Number.isFinite(row.price.reference_price_per_second) || row.price.reference_price_per_second < 0 || row.costs.length !== 1) return null
+ const values: number[] = []
+ for (const c of row.combinations) {
+  // A merged discrete tier can have different reference cost rules; the
+  // aggregated reference cost is a maximum, not a per-duration cost.
+  if (c.seconds.values && c.seconds.values.length !== 1) return null
+  const sec = c.seconds.values ? c.seconds.values[0] : c.seconds.min, limits = c.references.upstream_duration_limits
+  if (!Number.isFinite(sec) || sec <= 0 || !limits) return null
+  const caps = [limits.video_total_max_seconds, limits.video_max_seconds != null && c.references.max_videos != null ? limits.video_max_seconds * c.references.max_videos : undefined, limits.video_total_le_output ? sec : undefined]
+    .filter((v): v is number => v != null && Number.isFinite(v) && v > 0)
+  if (!caps.length) return null
+  const cap = Math.min(...caps)
+  for (const line of row.costs) {
+   const cost = line.cost, ref = line.reference_cost_per_second
+   if (!cost || cost.unit !== 'per_output_second' || cost.min !== cost.max || !Number.isFinite(cost.min) || cost.min <= 0 ||
+       ref == null || !Number.isFinite(ref) || ref < 0) return null
+   for (const t of [0, cap]) {
+    const sale = row.price.amount * sec + row.price.reference_price_per_second * t
+    const purchase = cost.min * sec + ref * t
+    const margin = (sale - purchase) / purchase * 100
+    if (!Number.isFinite(margin)) return null
+    values.push(margin)
+   }
+  }
+ }
+ return values.length ? Math.min(...values) : null
 }
 export function startSecond(sec: { min?: number; values?: number[] }) { return sec.values?.length ? sec.values[0] : sec.min! }
 export type Combination = VideoModelCombination

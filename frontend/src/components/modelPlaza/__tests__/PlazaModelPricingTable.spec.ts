@@ -134,22 +134,22 @@ describe('PlazaModelPricingTable', () => {
     expect(tiers[0].text()).toContain('4–15')
     expect(tiers[0].text()).toContain('images 9')
     expect(tiers[0].text()).toContain('status.not_open_for_group')
-    expect(tiers[0].text()).toContain('$0.53')
+    expect(tiers[0].text()).toContain('¥0.53')
     expect(tiers[0].text()).toContain('perOutputSecond')
     expect(tiers[1].text()).toContain('5 / 10')
     expect(tiers[1].text()).toContain('images 4')
     expect(tiers[1].text()).toContain('videoCount 1 3')
     expect(tiers[1].text()).toContain('videoDurationUnknown')
     expect(tiers[0].text()).not.toContain('videoDurationUnknown')
-    expect(tiers[1].text()).toContain('$3.90')
+    expect(tiers[1].text()).toContain('¥3.90')
     expect(tiers[1].text()).toContain('perItem')
-    expect(tiers[2].text()).toContain('$0.00')
+    expect(tiers[2].text()).toContain('¥0.00')
     expect(tiers[2].text()).toContain('textOnly')
     expect(tiers[3].text()).toContain('videoCount 1 1')
-    expect(tiers[3].text()).toContain('$1.95')
+    expect(tiers[3].text()).toContain('¥1.95')
     expect(tiers[3].text()).not.toContain('textOnly')
-    expect(wrapper.text()).not.toContain('$2.65')
-    expect(wrapper.text()).not.toContain('$19.50')
+    expect(wrapper.text()).not.toContain('¥2.65')
+    expect(wrapper.text()).not.toContain('¥19.50')
     wrapper.unmount()
   })
 
@@ -212,7 +212,7 @@ describe('PlazaModelPricingTable', () => {
       videoRateMultiplier: tc.multiplier
     })
     try {
-      expect(wrapper.text()).toContain(`$${(2 * tc.expected).toFixed(2)}`)
+      expect(wrapper.text()).toContain(`¥${(2 * tc.expected).toFixed(2)}`)
       const rateCell = wrapper.findAll('tbody tr td').at(-1)!
       if (tc.enabled) expect(rateCell.text()).toBe(`${tc.expected}x`)
       else expect(rateCell.text()).toContain(`${tc.expected}x`)
@@ -233,7 +233,7 @@ describe('PlazaModelPricingTable', () => {
       videoRateIndependent: true, videoRateMultiplier: 0.5
     })
     expect(wrapper.text()).toContain('720p')
-    expect(wrapper.text()).toContain('$1.00')
+    expect(wrapper.text()).toContain('¥1.00')
     wrapper.unmount()
   })
 
@@ -924,5 +924,32 @@ describe('PlazaModelPricingTable 分时计价', () => {
     const wrapper = mountTable([tokenModel()], 1)
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.find('[title*="modelPlaza.table.timePricingRowHint"]').exists()).toBe(false)
+  })
+})
+
+describe('video RMB and reference notes in model plaza',()=>{
+  const realID='seedance2.0(原生过真人/9图3视频3音频/5-15秒/480P、720P/按秒)'
+  const model=(name:string,video:NonNullable<PlazaModel['video']>)=>tokenModel({name,platform:'openai',pricing:null,official_pricing:null,video})
+  const fixed={resolution:'720p',seconds:{values:[5]},references:{min_videos:1,max_videos:3},price:{unit:'per_item' as const,amount:.12345678}}
+  const spec={protocol:'openai_video_relay' as const,operations:['create' as const],max_create_body_bytes:1024,combinations:[fixed]}
+  it('preserves exact pre-existing plaza precision and notes the fixed reference fee',()=>{
+    const w=mountTable([model('fixed',spec),tokenModel()],1)
+    expect(w.text()).toContain('¥0.12345678')
+    expect(w.text()).toContain('videoSpecs.referenceIncluded')
+    expect(w.text()).not.toContain('¥0.123457')
+    expect(w.text()).toContain('$3.00') // non-video pricing unchanged
+  })
+  it('keeps source video and temporarily absent 480P distinct from ordinary references',async()=>{
+    const source=model('omni-fast-v2v',{...spec,combinations:[{...fixed,references:{min_videos:1,max_videos:1},price:{unit:'per_item',amount:1.95}}]})
+    const real=model(realID,spec)
+    const w=mountTable([source,real],1)
+    const rows=w.findAll('tbody tr')
+    expect(rows[0].text()).toContain('videoSpecs.sourceVideoIncluded')
+    expect(rows[0].text()).toContain('videoSpecs.sourceVideoRequired')
+    expect(rows[0].text()).not.toContain('videoSpecs.referenceIncluded')
+    expect(rows[1].text()).toContain('videoSpecs.paused480')
+    expect(rows[1].text()).not.toContain('videoSpecs.sourceVideoIncluded')
+    await w.setProps({models:[source,model(realID,{...spec,combinations:[fixed,{...fixed,resolution:'480p'}]})]})
+    expect(w.text()).not.toContain('videoSpecs.paused480')
   })
 })
