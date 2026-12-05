@@ -87,7 +87,7 @@ const videoBytes=Buffer.from('00000018667479706d703432000000006d70343269736f6d',
 const geminiGroup={...group,id:31,name:'Fixture Gemini group',platform:'gemini',allow_batch_image_generation:true}
 const geminiKey={id:81,key:'fixture-only-placeholder',name:'Fixture Gemini Key',group_id:geminiGroup.id,group:geminiGroup,status:'active',ip_whitelist:[],ip_blacklist:[],last_used_at:null,last_used_ip:null,quota:0,quota_used:0,expires_at:null,created_at:time,updated_at:time,current_concurrency:0,rate_limit_5h:0,rate_limit_1d:0,rate_limit_7d:0,usage_5h:0,usage_1d:0,usage_7d:0}
 
-const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cost==null?'—':'$'+row.upstream_cost.toFixed(8),profit:row.profit==null?'—':'$'+row.profit.toFixed(8),
+const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cost==null?'—':'¥'+row.upstream_cost.toFixed(8),profit:row.profit==null?'—':'¥'+row.profit.toFixed(8),
   storage:({0:'Stored',1:'Cleanup pending',3:'Expired: cleanup failed or needs attention',6:'Storage failed'})[index]??'Not managed',
   reason:({1:'Cleanup failed',3:'Storage target changed',6:'Upload failed'})[index]??null,versioned:row.storage_versioned}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
@@ -488,7 +488,7 @@ try {
             const records=row?.querySelector('[data-testid="video-status-ids"]')
             if(original?.textContent.trim()!=="fixture-task")amounts.push(expected.id+": original query ID")
             if(expected.id===${JSON.stringify(task.task_id)}){
-              const billing=row?.querySelector('[data-testid="video-task-billing"]');if(!billing||!["$0.70000000","$0.69999999","$0.00000001"].every(value=>billing.textContent.includes(value)))amounts.push(expected.id+": billing precision")
+              const billing=row?.querySelector('[data-testid="video-task-billing"]');if(!billing||!["¥0.70000000","¥0.69999999","¥0.00000001"].every(value=>billing.textContent.includes(value)))amounts.push(expected.id+": billing precision")
               const idRecord=records?.querySelector('[data-testid="video-status-id-id"]')
               const taskRecord=records?.querySelector('[data-testid="video-status-id-task_id"]')
               if(!idRecord?.textContent.includes(${JSON.stringify(statusRecordFirst)})||!idRecord.textContent.includes(${JSON.stringify(statusRecordLatest)})||!taskRecord?.textContent.includes(${JSON.stringify(statusTaskRecord)})||taskRecord.querySelector('[data-testid="video-status-id-latest"]')||records?.querySelectorAll('[data-testid="video-status-id-first"]').length!==2)amounts.push(expected.id+": status record history")
@@ -959,7 +959,7 @@ try {
   await click('[data-testid="pricing-entry-toggle"]')
   assert(await evaluate('document.querySelector(\'[data-testid="video-price-rules"] input[step="any"]\')?.value')==='0.9','group reopen price')
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
-  await until(()=>evaluate('document.body.textContent.includes("$-0.10000000")&&document.body.textContent.includes("$0.00000000")'),'task cost / profit missing')
+  await until(()=>evaluate('document.body.textContent.includes("¥-0.10000000")&&document.body.textContent.includes("¥0.00000000")'),'task cost / profit missing')
   assert(positiveChecks===0&&zeroChecks===0,'page load must not check upstream')
   const positiveRow='[data-row-id="'+chargePositiveID+'"]'
   const zeroRow='[data-row-id="'+chargeZeroID+'"]'
@@ -974,7 +974,7 @@ try {
   await until(()=>rowText(positiveRow+amountSelector,maximumQuota),'exact positive charge missing')
   assert(await rowText(positiveRow+quotaSelector,maximumQuota),'exact quota missing')
   assert(await rowText(positiveRow,'Whether upstream refunds are visible through this interface is unverified.'),'consumption gross-amount note missing')
-  assert(!(await rowText(positiveRow,'$'+maximumQuota)),'consumption incorrectly displayed as cash')
+  assert(!(await rowText(positiveRow,'$'+maximumQuota))&&!(await rowText(positiveRow,'¥'+maximumQuota)),'consumption incorrectly displayed as cash')
   await click(positiveRow+checkButton)
   await until(()=>rowText(positiveRow+messageSelector,'previous dated verification is preserved'),'unconfirmed check did not preserve evidence')
   assert(await rowText(positiveRow+amountSelector,maximumQuota),'previous amount lost')
@@ -1030,8 +1030,8 @@ try {
     cost_difference:'-0.80000000',actual_profit:'0.69999999',estimated_profit:'-0.10000001',stats_cost:'0.00000000',stats_cost_source:'final_net',cost_source:'final_net',net_quality:'final',flags:[],reference_seconds:null,checked_at:time}
   tasks[0].billing_check={state:'verified',flags:[],can_review:true,settlement:netEntry,review:null}
   await navigate('/admin/video-tasks','[data-testid="video-net-check"]')
-  assert(await rowText(originalCompletedRow+' [data-testid="video-task-cost"]','$0.00000000'),'new exact net zero not rendered')
-  assert(await rowText(originalCompletedRow+' [data-testid="video-task-profit"]','$0.69999999'),'new exact actual profit not rendered')
+  assert(await rowText(originalCompletedRow+' [data-testid="video-task-cost"]','¥0.00000000'),'new exact net zero not rendered')
+  assert(await rowText(originalCompletedRow+' [data-testid="video-task-profit"]','¥0.69999999'),'new exact actual profit not rendered')
   const beforeNetList=taskListCalls
   await click(originalCompletedRow+' [data-testid="video-net-check"]')
   await until(()=>rowText(originalCompletedRow+' [data-testid="video-billing-check"]','Verified cost or duration changed after settlement'),'new review alert not rendered')
@@ -1049,9 +1049,9 @@ try {
   await pointerClick('[data-testid="video-models-tab"]')
   await until(()=>rowText(specTable,catalogModels()[0].id),'admin video catalog was not loaded')
   assert(taskListCalls===oldTasks&&catalogReads===oldCatalogReads+1,'opening specifications must not request task list')
-  assert(await rowText(specTable,'$0.53'),'selling price missing')
+  assert(await rowText(specTable,'¥0.53'),'selling price missing')
   assert(await rowText(specTable,'Cost')&&await rowText(specTable,'Margin'),'admin catalog must show cost and margin')
-  assert(await rowText(specTable,'$0.20'),'admin cost missing')
+  assert(await rowText(specTable,'¥0.20'),'admin cost missing')
   const manageClick=async text=>evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}).click()`)
   await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Manage').click()`)
   await manageClick('Note')
@@ -1108,7 +1108,7 @@ try {
   await modalAppearance(true)
   await manageClick('Lines & costs')
   assert(await rowText('[role="dialog"]','Fixture supply'),'line costs tab missing')
-  assert(await rowText('[role="dialog"] .vm-sub-table','$0.20'),'line cost rule amount missing')
+  assert(await rowText('[role="dialog"] .vm-sub-table','¥0.20'),'line cost rule amount missing')
   assert(await evaluate(`(()=>{const t=document.querySelector('[role=dialog] .vm-sub-table');return !!t&&t.querySelectorAll('thead th').length===5&&t.querySelectorAll('tbody tr').length===1&&[...t.querySelectorAll('th,td')].every(x=>x.getBoundingClientRect().width>0&&getComputedStyle(x).visibility==='visible')})()`),'line cost table not readable')
   await modalAppearance(true)
   await evaluate("document.documentElement.classList.remove('dark')")
@@ -1397,7 +1397,7 @@ try {
   }
   async function videoLayout(rows,locale,width){
     const lang=words[locale],desktop=width>=768
-    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:row.billing?[ (locale==='zh'?'最高冻结':'Maximum frozen')+' $'+row.billing.maximum_amount,...(row.billing.charged_amount===null?[]:[(locale==='zh'?'实际消费':'Actual charge')+' $'+row.billing.charged_amount]),...(row.billing.refunded_amount===null?[]:[(locale==='zh'?'已退回':'Refunded')+' $'+row.billing.refunded_amount]) ]:lang.billing[row.billing_state]+' $'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null,retention:row.retention_state==='stored'?lang.stored:row.retention_state==='expired'?lang.expired:['pending','failed'].includes(row.retention_state)?lang.unstored:row.can_download?lang.retention:null}))
+    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:row.billing?[ (locale==='zh'?'最高冻结':'Maximum frozen')+' ¥'+row.billing.maximum_amount,...(row.billing.charged_amount===null?[]:[(locale==='zh'?'实际消费':'Actual charge')+' ¥'+row.billing.charged_amount]),...(row.billing.refunded_amount===null?[]:[(locale==='zh'?'已退回':'Refunded')+' ¥'+row.billing.refunded_amount]) ]:lang.billing[row.billing_state]+' ¥'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null,retention:row.retention_state==='stored'?lang.stored:row.retention_state==='expired'?lang.expired:['pending','failed'].includes(row.retention_state)?lang.unstored:row.can_download?lang.retention:null}))
     return evaluate(`(()=>{
       const root=document.querySelector(${JSON.stringify(videoPage)})
       const data=document.querySelector(${JSON.stringify(videoData)})
@@ -1551,7 +1551,7 @@ try {
   const userTasksBeforeSpecs=videoListCalls.length
   await pointerClick('[data-testid="video-models-tab"]')
   await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'user did not see shared saved note')
-  assert(await rowText('[data-testid="video-specs-table"]','$0.53'),'user selling price missing')
+  assert(await rowText('[data-testid="video-specs-table"]','¥0.53'),'user selling price missing')
   assert(videoListCalls.length===userTasksBeforeSpecs,'opening user specifications requested tasks')
   const assertCustomerSpecs=async label=>{
    for(const forbidden of ['Cost','Margin','Margin warning line','Manage','To review','成本','利润','预警线','管理','待处理'])assert(!(await rowText('[data-testid="video-model-specs"]',forbidden)),label+' leaked '+forbidden)
