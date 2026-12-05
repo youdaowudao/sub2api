@@ -635,6 +635,11 @@ export async function getAvailableModels(id: number): Promise<ClaudeModel[]> {
   return data
 }
 
+export async function getAvailableModelsWithTestCapability(id: number): Promise<{ models: ClaudeModel[]; testPoolAllowed: boolean }> {
+  const { data, headers } = await apiClient.get<ClaudeModel[]>(`/admin/accounts/${id}/models`)
+  return { models: data ?? [], testPoolAllowed: headers['x-admin-test-pool'] === '1' }
+}
+
 export interface SyncUpstreamModelsResult {
   models: string[]
   metadata?: Record<string, UpstreamModelMetadata>
@@ -1213,6 +1218,7 @@ export const accountsAPI = {
   setSchedulable,
   startScheduleTimer,
   getAvailableModels,
+  getAvailableModelsWithTestCapability,
   syncUpstreamModels,
   syncUpstreamModelsPreview,
   previewVideoPricing,

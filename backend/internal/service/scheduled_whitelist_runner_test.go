@@ -64,7 +64,7 @@ func TestManualWhitelistRemovalModelsRejectsIncompleteOrStaleRuns(t *testing.T) 
 		name, reason string
 		mutate       func(*Account, *WhitelistBatchState)
 	}{
-		{"unknown", "incomplete", func(_ *Account, b *WhitelistBatchState) { b.Models[2].Status = "unknown" }},
+		{"unknown is retained", "", func(_ *Account, b *WhitelistBatchState) { b.Models[2].Status = "unknown" }},
 		{"wrong actual model", "incomplete", func(_ *Account, b *WhitelistBatchState) { b.Models[2].Attempts[0].Model = "different" }},
 		{"missing wire proof on initial success", "incomplete", func(_ *Account, b *WhitelistBatchState) { b.Models[0].Attempts[0].WireProof = "" }},
 		{"missing initial failure wire proof", "incomplete", func(_ *Account, b *WhitelistBatchState) { b.Models[2].Attempts[0].WireProof = "" }},

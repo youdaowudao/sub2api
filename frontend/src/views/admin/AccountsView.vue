@@ -2996,7 +2996,7 @@ const handleExportData = async () => {
   }
 }
 const accountExportStepUp = useStepUp()
-const closeTestModal = () => { showTest.value = false; testingAcc.value = null }
+const closeTestModal = () => { showTest.value = false }
 const closeStatsModal = () => { showStats.value = false; statsAcc.value = null }
 const closeReAuthModal = () => { showReAuth.value = false; reAuthAcc.value = null }
 const handleTest = async (a: AccountListItem) => {
@@ -3032,7 +3032,7 @@ const handleSchedule = async (a: Account) => {
     if (scheduleAcc.value?.id === a.id) scheduleModelOptions.value = []
   }
 }
-const closeSchedulePanel = () => { showSchedulePanel.value = false; scheduleAcc.value = null; scheduleModelOptions.value = [] }
+const closeSchedulePanel = () => { showSchedulePanel.value = false }
 const handleReAuth = (a: Account) => { if (accountTargetAllowed(a.id)) { reAuthAcc.value = a; showReAuth.value = true } }
 const duplicatingAccountIDs = new Set<number>()
 const handleDuplicateAccount = async (a: Account) => {

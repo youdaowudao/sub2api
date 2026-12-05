@@ -2,8 +2,11 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -229,7 +232,34 @@ func (h *ScheduledTestHandler) StartManualWhitelistRun(c *gin.Context) {
 	if !ok {
 		return
 	}
-	view, err := h.scheduledTestSvc.StartManualWhitelistRun(ctx, id)
+	options := service.ManualWhitelistStartOptions{Concurrency: service.ManualWhitelistDefaultConcurrency}
+	var body map[string]json.RawMessage
+	decoder := json.NewDecoder(c.Request.Body)
+	if err := decoder.Decode(&body); err != nil && err != io.EOF {
+		response.BadRequest(c, "测试参数必须为JSON对象")
+		return
+	} else if err == nil {
+		var trailing any
+		if body == nil || decoder.Decode(&trailing) != io.EOF {
+			response.BadRequest(c, "测试参数必须为单个JSON对象")
+			return
+		}
+	}
+	if raw, exists := body["concurrency"]; exists {
+		value, err := service.ParseAccountTestConcurrency(raw)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		options.Concurrency = value
+	}
+	if raw, exists := body["retry_run_id"]; exists {
+		if json.Unmarshal(raw, &options.RetryRunID) != nil || strings.TrimSpace(options.RetryRunID) == "" {
+			response.BadRequest(c, "重测需要原测试记录，请刷新后重试")
+			return
+		}
+	}
+	view, err := h.scheduledTestSvc.StartManualWhitelistRun(ctx, id, options)
 	if response.ErrorFrom(c, err) {
 		return
 	}

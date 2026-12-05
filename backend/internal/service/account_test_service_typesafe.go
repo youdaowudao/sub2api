@@ -72,7 +72,7 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 	}
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", sanitizeUpstreamErrorMessage(err.Error())))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Request failed: %s", sanitizeUpstreamErrorMessage(err.Error())))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

@@ -390,6 +390,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	}
 	if guard, ok := ctx.Value(whitelistProbeGuardKey{}).(*whitelistProbeGuard); ok {
 		if account.ScheduledWhitelistState().ScopeRevision != guard.revision || WhitelistConnectionProof(account) != guard.proof || !whitelistTextModelAllowed(account, modelID) {
+			guard.stopReason = WhitelistConfigurationStopReason(account, &WhitelistBatchState{ScopeRevision: guard.revision, ConnectionProof: guard.proof})
 			return s.sendErrorAndEnd(c, "Saved test configuration changed")
 		}
 		guard.actual = account
@@ -682,7 +683,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -756,7 +757,7 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -851,7 +852,7 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, nil)
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1052,7 +1053,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 
 	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -1372,7 +1373,7 @@ func (s *AccountTestService) testGrokResponsesConnection(c *gin.Context, ctx con
 
 	resp, err := s.httpUpstream.Do(req, s.grokTestProxyURL(account), account.ID, account.Concurrency)
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Grok Responses API request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Grok Responses API request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -2281,7 +2282,7 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions API (/v1/chat/completions) request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Chat Completions API (/v1/chat/completions) request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -2420,7 +2421,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 			_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 			mergeAccountExtra(account, updates)
 		}
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -2578,7 +2579,7 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -3285,7 +3286,7 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -3423,7 +3424,7 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	}
 	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, false)
 	if err != nil {
-		return s.sendErrorAndEnd(c, fmt.Sprintf("Image upstream request failed: %s", err.Error()))
+		return s.sendAccountTestTransportError(c, err, fmt.Sprintf("Image upstream request failed: %s", err.Error()))
 	}
 	defer func() {
 		if resp != nil && resp.Body != nil {
@@ -3581,6 +3582,16 @@ func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) er
 	return fmt.Errorf("%s", errorMsg)
 }
 
+func (s *AccountTestService) sendAccountTestTransportError(c *gin.Context, err error, message string) error {
+	if !errors.Is(err, ErrAccountTestPoolUnavailable) {
+		return s.sendErrorAndEnd(c, message)
+	}
+	message = redactAccountTestError(c, message)
+	logAccountTestError(c, message)
+	s.sendEvent(c, TestEvent{Type: "error", Code: "local_test_pool_unavailable", Error: message})
+	return err
+}
+
 // RunTestBackground executes an account test in-memory (no real HTTP client),
 // capturing SSE output via httptest.NewRecorder, then parses the result.
 func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID int64, modelID string) (*ScheduledTestResult, error) {
@@ -3644,8 +3655,17 @@ func parseTestSSEOutput(body string) (responseText, errMsg string) {
 // RunWhitelistBackground uses the existing strict target adapter and never
 // converts local validation, cancellation or an absent terminal into failure.
 func (s *AccountTestService) RunWhitelistBackground(ctx context.Context, accountID int64, model, revision, proof string) WhitelistAttempt {
+	return s.runWhitelistBackground(ctx, accountID, model, revision, proof, true)
+}
+
+// Periodic pause/recovery retains its original classification policy.
+func (s *AccountTestService) RunPeriodicWhitelistBackground(ctx context.Context, accountID int64, model, revision, proof string) WhitelistAttempt {
+	return s.runWhitelistBackground(ctx, accountID, model, revision, proof, false)
+}
+
+func (s *AccountTestService) runWhitelistBackground(ctx context.Context, accountID int64, model, revision, proof string, manualCompatibility bool) WhitelistAttempt {
 	started := time.Now()
-	guard := &whitelistProbeGuard{revision: revision, proof: proof, target: model}
+	guard := &whitelistProbeGuard{revision: revision, proof: proof, target: model, manualCompatibility: manualCompatibility}
 	ctx = context.WithValue(ctx, whitelistProbeGuardKey{}, guard)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -3674,6 +3694,7 @@ func (s *AccountTestService) RunWhitelistBackground(ctx context.Context, account
 		}
 	}
 	attempt.WireProof = guard.actualWireProof()
+	attempt.StopReason = guard.stopReason
 	if success && err == nil && ctx.Err() == nil && guard.actual != nil && guard.httpObserved && attempt.WireProof != "" && !guard.currentConfirmedFailure() && attempt.Model == model {
 		attempt.Status = "success"
 	}

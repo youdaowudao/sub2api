@@ -4,13 +4,15 @@
       {{ t('admin.accounts.batchTest.startedAt', { time: formatDateTime(batch.started_at) }) }}
       · {{ t('admin.accounts.batchTest.completed', { done: completedCount, total: rows.length }) }}
       <span v-if="!rows.some(row => row.status !== 'skipped')"> · {{ t('admin.scheduledTests.waitingConfiguration') }}</span>
-      <span v-if="batch.cancelled"> · {{ t('admin.accounts.batchTest.cancelled') }}</span>
+      <span v-if="batch.cancelled"> · {{ t('admin.accounts.batchTest.stopReason.' + (batch.stop_reason || 'legacy')) }}</span>
     </p>
+    <p class="text-xs text-gray-500" data-testid="whitelist-outcome-counts">{{ t('admin.accounts.batchTest.roundConcurrency', { count: batch.concurrency ?? 1 }) }} · {{ t('admin.accounts.batchTest.outcomeCounts', { ...outcomeCounts, retryLabel: t(batch.cancelled ? 'admin.accounts.batchTest.notRetested' : 'admin.accounts.batchTest.waiting_retry') }) }}</p>
     <div class="max-h-64 overflow-y-auto divide-y divide-gray-200 rounded border border-gray-200 dark:divide-dark-600 dark:border-dark-600">
       <details v-for="row in rows" :key="row.model" class="px-2 py-1.5 text-xs">
         <summary class="cursor-pointer">
           <span class="break-all font-medium">{{ row.model }}</span>
           <span class="ml-2" :class="statusClass(row.status)">{{ rowLabel(row) }}</span>
+          <span v-if="draftModels && !draftModels.includes(row.model)" class="ml-2 text-gray-500">{{ t('admin.accounts.batchTest.removedFromDraft') }}</span>
           <span v-if="row.action" class="ml-2 text-gray-500">{{ t('admin.accounts.batchTest.action.' + row.action) }}</span>
           <span v-if="row.retry_at" class="ml-2 text-gray-500">{{ formatDateTime(row.retry_at) }}</span>
         </summary>
@@ -38,17 +40,23 @@ import { useI18n } from 'vue-i18n'
 import { formatDateTime } from '@/utils/format'
 import type { WhitelistTestBatch, WhitelistTestModelResult } from '@/types'
 
-const props = defineProps<{ batch: WhitelistTestBatch; skippedModels?: string[] }>()
+const props = defineProps<{ batch: WhitelistTestBatch; draftModels?: string[] }>()
 const { t } = useI18n()
-const rows = computed<WhitelistTestModelResult[]>(() => [
-  ...(props.batch.models || []),
-  ...(props.skippedModels || []).filter(model => !props.batch.models?.some(row => row.model === model)).map(model => ({ model, status: 'skipped' as const }))
-])
+const rows = computed(() => props.batch.models || [])
+const outcomeCounts = computed(() => ({
+  success: rows.value.filter(row => row.status === 'success').length,
+  failure: rows.value.filter(row => row.status === 'failure' && (row.attempts?.length || 0) >= 2).length,
+  running: rows.value.filter(row => row.status === 'running').length,
+  waiting: rows.value.filter(row => row.status === 'waiting_retry').length,
+  unknown: rows.value.filter(row => row.status === 'unknown' || (row.status === 'failure' && (row.attempts?.length || 0) < 2)).length,
+  skipped: rows.value.filter(row => row.status === 'skipped').length,
+  pending: rows.value.filter(row => row.status === 'pending').length
+}))
 const completedCount = computed(() => rows.value.filter(row => ['success', 'failure', 'unknown', 'skipped'].includes(row.status)).length)
 function rowLabel(row: WhitelistTestModelResult) {
   if (row.status === 'success' && (row.attempts?.length || 0) > 1) return t('admin.accounts.batchTest.retrySuccess')
   if (row.status === 'failure' && (row.attempts?.length || 0) >= 2) return t('admin.accounts.batchTest.twiceFailed')
-  if (props.batch.cancelled && ['pending', 'waiting_retry', 'running'].includes(row.status)) return t('admin.accounts.batchTest.cancelled')
+  if (props.batch.cancelled && ['pending', 'waiting_retry'].includes(row.status)) return t('admin.accounts.batchTest.cancelled')
   return t('admin.accounts.batchTest.' + row.status)
 }
 function statusClass(status: string) {

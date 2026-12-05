@@ -9,6 +9,7 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -94,18 +95,30 @@ func writeWhitelistState(ctx context.Context, tx *sql.Tx, accountID int64, state
 	return err
 }
 func (r *scheduledTestPlanRepository) CreateWhitelistPlan(ctx context.Context, input *service.ScheduledTestPlan) (*service.ScheduledTestPlan, error) {
+	p, _, err := r.createWhitelistPlan(ctx, input, service.ManualWhitelistStartOptions{}, time.Time{})
+	return p, err
+}
+
+func (r *scheduledTestPlanRepository) CreateAndClaimManualWhitelistRun(ctx context.Context, input *service.ScheduledTestPlan, options service.ManualWhitelistStartOptions, deadline time.Time) (*service.ScheduledTestPlan, bool, error) {
+	if input.Kind != service.ScheduledTestWhitelistManual || options.Concurrency < 1 {
+		return nil, false, infraerrors.BadRequest("INVALID_MANUAL_TEST", "无效的手动测试参数")
+	}
+	return r.createWhitelistPlan(ctx, input, options, deadline)
+}
+
+func (r *scheduledTestPlanRepository) createWhitelistPlan(ctx context.Context, input *service.ScheduledTestPlan, options service.ManualWhitelistStartOptions, deadline time.Time) (*service.ScheduledTestPlan, bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	a, err := lockWhitelistAccount(ctx, tx, input.AccountID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	plans, err := whitelistPlansLocked(ctx, tx, input.AccountID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var existing *service.ScheduledTestPlan
 	for _, p := range plans {
@@ -114,34 +127,69 @@ func (r *scheduledTestPlanRepository) CreateWhitelistPlan(ctx context.Context, i
 		}
 		if input.Kind == service.ScheduledTestWhitelistManual && p.BatchState != nil {
 			if p.Kind == input.Kind {
-				return p, nil
+				return p, false, nil
 			}
-			return nil, infraerrors.Conflict("WHITELIST_TEST_BUSY", "该账号已有批量检测，完成后可再次开始")
+			return nil, false, infraerrors.Conflict("WHITELIST_TEST_BUSY", "该账号已有批量检测，完成后可再次开始")
 		}
 	}
 	if len(service.WhitelistTextTestModels(a)) == 0 {
-		return nil, infraerrors.BadRequest("WHITELIST_TEST_NO_MODELS", "请先保存至少一个可测文本白名单模型")
+		return nil, false, infraerrors.BadRequest("WHITELIST_TEST_NO_MODELS", "请先保存至少一个可测文本白名单模型")
+	}
+	if options.Concurrency > 0 && time.Until(deadline) < time.Minute {
+		return nil, false, infraerrors.New(503, "WHITELIST_START_TIMEOUT", "启动预算已不足，本次未启动，请重试")
 	}
 	state := a.ScheduledWhitelistState()
 	if state.ScopeRevision == "" {
+		if options.RetryRunID != "" {
+			return nil, false, service.ErrWhitelistTestStale
+		}
 		state.ScopeRevision = service.NewWhitelistTestToken()
 		if err = writeWhitelistState(ctx, tx, a.ID, state, false); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	var batchRaw any
 	if input.Kind == service.ScheduledTestWhitelistManual {
 		b := &service.WhitelistBatchState{RunID: service.NewWhitelistTestToken(), ScopeRevision: state.ScopeRevision, ConnectionProof: service.WhitelistConnectionProof(a), StartedAt: time.Now(), Models: service.WhitelistBatchModels(a)}
+		if options.RetryRunID != "" {
+			if existing == nil {
+				return nil, false, service.ErrWhitelistTestStale
+			}
+			var raw []byte
+			if e := tx.QueryRowContext(ctx, `SELECT batch_details FROM scheduled_test_results WHERE plan_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, existing.ID).Scan(&raw); e != nil {
+				if errors.Is(e, sql.ErrNoRows) {
+					return nil, false, service.ErrWhitelistTestStale
+				}
+				return nil, false, e
+			}
+			var source *service.WhitelistBatchState
+			if json.Unmarshal(raw, &source) != nil || source == nil || source.RunID != options.RetryRunID {
+				return nil, false, service.ErrWhitelistTestStale
+			}
+			if e := service.ContinueManualWhitelist(a, source, b); e != nil {
+				return nil, false, e
+			}
+		}
+		if options.Concurrency > 0 {
+			b.Concurrency = options.Concurrency
+			if len(b.ClaimAvailable(time.Now(), options.Concurrency)) == 0 {
+				return nil, false, service.ErrWhitelistTestStale
+			}
+			b.LeaseToken = service.NewWhitelistTestToken()
+			lease := deadline.Add(time.Minute)
+			b.LeaseUntil = &lease
+			input.NextRunAt = &lease
+		}
 		raw, e := json.Marshal(b)
 		if e != nil {
-			return nil, e
+			return nil, false, e
 		}
 		batchRaw = string(raw)
 	}
 	var row *sql.Row
 	if existing != nil {
 		if input.Kind != service.ScheduledTestWhitelistManual {
-			return nil, infraerrors.Conflict("WHITELIST_TEST_PERIODIC_EXISTS", "该账号已有白名单定时测试计划")
+			return nil, false, infraerrors.Conflict("WHITELIST_TEST_PERIODIC_EXISTS", "该账号已有白名单定时测试计划")
 		}
 		row = tx.QueryRowContext(ctx, `UPDATE scheduled_test_plans SET enabled=true,next_run_at=$2,batch_state=$3::jsonb,updated_at=NOW() WHERE id=$1 RETURNING `+whitelistPlanColumns, existing.ID, input.NextRunAt, batchRaw)
 	} else {
@@ -149,12 +197,12 @@ func (r *scheduledTestPlanRepository) CreateWhitelistPlan(ctx context.Context, i
 	}
 	out, err := scanPlan(row)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return out, nil
+	return out, options.Concurrency > 0, nil
 }
 func (r *scheduledTestPlanRepository) GetManualWhitelistPlan(ctx context.Context, id int64) (*service.ScheduledTestPlan, error) {
 	return scanPlan(r.db.QueryRowContext(ctx, "SELECT "+whitelistPlanColumns+" FROM scheduled_test_plans WHERE account_id=$1 AND plan_kind='whitelist_manual'", id))
@@ -217,7 +265,7 @@ func (r *scheduledTestPlanRepository) ControlWhitelistPlan(ctx context.Context, 
 			}
 		}
 	}
-	if remove && (p.BatchState == nil || p.BatchState.InFlight == "") {
+	if remove && (p.BatchState == nil || (!service.HasWhitelistInFlight(p.BatchState) && !service.HasLiveWhitelistLease(p.BatchState, time.Now()))) {
 		_, err = tx.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE id=$1", p.ID)
 		if err != nil {
 			return nil, false, err
@@ -229,8 +277,29 @@ func (r *scheduledTestPlanRepository) ControlWhitelistPlan(ctx context.Context, 
 	enabled := input.Enabled && !remove
 	if p.BatchState != nil {
 		b := p.BatchState
-		b.Cancelled = true
+		if p.Kind == service.ScheduledTestWhitelistManual {
+			b.RequestStop(service.WhitelistStopUserRequested)
+		} else {
+			b.Cancelled = true
+		}
 		b.Remove = remove
+		if p.Kind == service.ScheduledTestWhitelistManual && !service.HasWhitelistInFlight(b) && !service.HasLiveWhitelistLease(b, time.Now()) {
+			prune, e := finishWhitelistRoundLocked(ctx, tx, p, b)
+			if e != nil {
+				return nil, false, e
+			}
+			models := append([]string{}, service.WhitelistTextTestModels(a)...)
+			p.CurrentWhitelistModels = &models
+			if e = tx.Commit(); e != nil {
+				return nil, false, e
+			}
+			if prune {
+				if e = r.pruneWhitelistResults(ctx, p); e != nil {
+					logger.LegacyPrintf("repository.scheduled_test", "manual stop committed; plan=%d result pruning failed: %v", p.ID, e)
+				}
+			}
+			return p, changed, nil
+		}
 		v := time.Now()
 		if b.LeaseUntil != nil && b.LeaseUntil.After(v) {
 			v = *b.LeaseUntil
@@ -276,6 +345,9 @@ func (r *scheduledTestPlanRepository) ClaimWhitelistStep(ctx context.Context, in
 	if p == nil || p.NextRunAt == nil || p.NextRunAt.After(now) {
 		return nil, -1, nil
 	}
+	if p.Kind != input.Kind || p.IsConcurrentManualWhitelist() || ((input.BatchState == nil) != (p.BatchState == nil)) || (input.BatchState != nil && p.BatchState != nil && input.BatchState.RunID != p.BatchState.RunID) {
+		return nil, -1, nil
+	}
 	b := p.BatchState
 	if b == nil && !p.Enabled {
 		return nil, -1, nil
@@ -301,7 +373,11 @@ func (r *scheduledTestPlanRepository) ClaimWhitelistStep(ctx context.Context, in
 	b.LeaseToken = ""
 	b.LeaseUntil = nil
 	if b.ScopeRevision != a.ScheduledWhitelistState().ScopeRevision || b.ConnectionProof != service.WhitelistConnectionProof(a) {
-		b.Cancelled = true
+		if p.Kind == service.ScheduledTestWhitelistManual {
+			b.RequestStop(service.WhitelistConfigurationStopReason(a, b))
+		} else {
+			b.Cancelled = true
+		}
 	}
 	index, retry := b.Next(now)
 	if b.Cancelled {
@@ -421,7 +497,7 @@ func whitelistStepUpdate(ctx context.Context, db sqlExecutor, input *service.Sch
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `UPDATE scheduled_test_plans SET
-		batch_state=CASE WHEN NOT enabled OR COALESCE((batch_state->>'cancelled')::boolean,false) THEN jsonb_set($5::jsonb,'{remove}',COALESCE(batch_state->'remove','false'::jsonb),true) ELSE $3::jsonb END,
+		batch_state=CASE WHEN NOT enabled OR COALESCE((batch_state->>'cancelled')::boolean,false) THEN jsonb_set(jsonb_set($5::jsonb,'{remove}',COALESCE(batch_state->'remove','false'::jsonb),true),'{stop_reason}',COALESCE(batch_state->'stop_reason','""'::jsonb),true) ELSE $3::jsonb END,
 		next_run_at=CASE WHEN NOT enabled OR COALESCE((batch_state->>'cancelled')::boolean,false) THEN NOW() ELSE $4 END
 		WHERE id=$1 AND batch_state->>'lease_token'=$2 AND (batch_state->>'lease_until')::timestamptz>clock_timestamp()
 		  AND batch_state->>'run_id'=$6 AND batch_state->>'in_flight'=$7
@@ -451,15 +527,19 @@ func stopWhitelistRound(b *service.WhitelistBatchState, remove bool) {
 	b.Cancelled = true
 	b.Remove = remove
 	b.InFlight = ""
+	b.InFlightModels = nil
 	b.LeaseToken = ""
 	b.LeaseUntil = nil
 }
 
 func whitelistRoundTerminal(b *service.WhitelistBatchState) bool {
+	if service.HasWhitelistInFlight(b) {
+		return false
+	}
 	if b.Cancelled {
 		return true
 	}
-	next, retry := b.Next(time.Now())
+	next, retry := b.NextAvailable(time.Now())
 	return next < 0 && retry == nil
 }
 
@@ -497,6 +577,10 @@ func (r *scheduledTestPlanRepository) FinishWhitelistStep(ctx context.Context, i
 		return nil, -1, false, nil
 	}
 	token, model, claimUntil := b.LeaseToken, b.InFlight, *b.LeaseUntil
+	if input.Kind == service.ScheduledTestWhitelistManual && attempt.StopReason != "" {
+		b.RequestStop(attempt.StopReason)
+		allowNext = false
+	}
 	next, nextRun, err := recordWhitelistStep(b, index, attempt, allowNext)
 	if err != nil {
 		return nil, -1, false, err
@@ -532,6 +616,12 @@ func (r *scheduledTestPlanRepository) FinishWhitelistStep(ctx context.Context, i
 	if err != nil {
 		return nil, -1, false, err
 	}
+	if input.Kind == service.ScheduledTestWhitelistManual {
+		if reason := service.WhitelistConfigurationStopReason(a, b); reason != "" {
+			b.RequestStop(reason)
+			terminal = true
+		}
+	}
 	var state service.ScheduledWhitelistState
 	changed := false
 	if mayAct {
@@ -565,6 +655,7 @@ func (r *scheduledTestPlanRepository) FinishWhitelistStep(ctx context.Context, i
 		}
 		if !current.Enabled || current.BatchState.Cancelled {
 			stopWhitelistRound(b, current.BatchState.Remove)
+			b.StopReason = current.BatchState.StopReason
 			b.Models[index].Action = ""
 			changed = false
 		}
@@ -633,6 +724,7 @@ func finishWhitelistRoundLocked(ctx context.Context, tx *sql.Tx, p *service.Sche
 		return false, nil
 	}
 	b.InFlight = ""
+	b.InFlightModels = nil
 	b.LeaseToken = ""
 	b.LeaseUntil = nil
 	// PausePolicy is only needed while a round can still perform actions.
@@ -669,7 +761,12 @@ func finishWhitelistRoundLocked(ctx context.Context, tx *sql.Tx, p *service.Sche
 			return false, err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,response_text,error_message,latency_ms,started_at,finished_at,batch_details) VALUES($1,$2,'','',$3,$4,$5,$6::jsonb)`, p.ID, status, finished.Sub(b.StartedAt).Milliseconds(), b.StartedAt, finished, string(raw))
+	result := &service.ScheduledTestResult{PlanID: p.ID, Status: status, LatencyMs: finished.Sub(b.StartedAt).Milliseconds(), StartedAt: b.StartedAt, FinishedAt: finished, BatchDetails: b, Batch: b.View()}
+	if p.Kind == service.ScheduledTestWhitelistManual {
+		err = tx.QueryRowContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,response_text,error_message,latency_ms,started_at,finished_at,batch_details) VALUES($1,$2,'','',$3,$4,$5,$6::jsonb) RETURNING id,created_at`, p.ID, status, result.LatencyMs, b.StartedAt, finished, string(raw)).Scan(&result.ID, &result.CreatedAt)
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,response_text,error_message,latency_ms,started_at,finished_at,batch_details) VALUES($1,$2,'','',$3,$4,$5,$6::jsonb)`, p.ID, status, result.LatencyMs, b.StartedAt, finished, string(raw))
+	}
 	if err != nil {
 		return false, err
 	}
@@ -679,6 +776,7 @@ func finishWhitelistRoundLocked(ctx context.Context, tx *sql.Tx, p *service.Sche
 	}
 	p.Enabled, p.BatchState, p.Batch = enabled, nil, nil
 	p.LastRunAt, p.NextRunAt, p.UpdatedAt = &finished, &nextRun, finished
+	p.CompletedResult = result
 	return true, nil
 }
 
@@ -717,7 +815,7 @@ func (r *scheduledTestPlanRepository) FinishWhitelistRound(ctx context.Context, 
 		return nil
 	}
 	b := p.BatchState
-	if b.InFlight != "" || b.LeaseToken != input.BatchState.LeaseToken || !whitelistRoundTerminal(b) {
+	if service.HasWhitelistInFlight(b) || service.HasLiveWhitelistLease(b, time.Now()) || b.LeaseToken != input.BatchState.LeaseToken || !whitelistRoundTerminal(b) {
 		return nil
 	}
 	prune, err := finishWhitelistRoundLocked(ctx, tx, p, b)

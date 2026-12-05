@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -136,6 +137,21 @@ type upstreamClientEntry struct {
 	inFlight     int64        // 当前进行中的请求数，>0 时不可淘汰
 }
 
+// A complete structured identity avoids profile/budget collisions without
+// changing any unmarked production cache key. The digest must never be logged.
+func accountTestClientKey(accountID int64, proxyKey string, budget int, profile service.HTTPUpstreamProfile, mode string, tlsProfile *tlsfingerprint.Profile) string {
+	identity := struct {
+		AccountID int64
+		Proxy     string
+		Budget    int
+		Profile   service.HTTPUpstreamProfile
+		Mode      string
+		TLS       *tlsfingerprint.Profile
+	}{accountID, proxyKey, budget, profile, mode, tlsProfile}
+	raw, _ := json.Marshal(identity)
+	return fmt.Sprintf("admin_test:%x", sha256.Sum256(raw))
+}
+
 type openAIHTTP2FallbackState struct {
 	mu            sync.Mutex
 	windowStart   time.Time
@@ -221,9 +237,9 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	}
 
 	// 获取或创建对应的客户端，并标记请求占用
-	entry, err := s.acquireClientWithProfile(proxyURL, accountID, accountConcurrency, profile)
+	entry, err := s.getClientEntry(proxyURL, accountID, accountConcurrency, profile, true, true, service.AccountTestPoolBudget(req.Context()))
 	if err != nil {
-		return nil, groupProbePreDispatchError(req, err, "The upstream client could not be prepared locally; request not sent")
+		return nil, groupProbePreDispatchError(req, accountTestPoolError(req, err), "The upstream client could not be prepared locally; request not sent")
 	}
 
 	// 执行请求
@@ -261,6 +277,13 @@ func groupProbePreDispatchError(req *http.Request, err error, reason string) err
 	return err
 }
 
+func accountTestPoolError(req *http.Request, err error) error {
+	if req != nil && service.AccountTestPoolBudget(req.Context()) > 0 {
+		return fmt.Errorf("%w: %v", service.ErrAccountTestPoolUnavailable, err)
+	}
+	return err
+}
+
 // SupportsVideoRelayConnectionTrace reports that Do uses the shared Go HTTP
 // transports, which notify GotConn before they can transmit the request.
 func (s *httpUpstreamService) SupportsVideoRelayConnectionTrace() bool { return true }
@@ -292,7 +315,9 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	if proxyURL != "" {
 		proxyInfo = proxyURL
 	}
-	slog.Debug("tls_fingerprint_enabled", "account_id", accountID, "target", targetHost, "proxy", proxyInfo, "profile", profile.Name)
+	if service.AccountTestPoolBudget(req.Context()) == 0 {
+		slog.Debug("tls_fingerprint_enabled", "account_id", accountID, "target", targetHost, "proxy", proxyInfo, "profile", profile.Name)
+	}
 
 	if err := s.validateRequestHost(req); err != nil {
 		return nil, groupProbePreDispatchError(req, err, "The upstream address failed local safety validation; request not sent")
@@ -301,10 +326,10 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 		return nil, err
 	}
 
-	entry, err := s.acquireClientWithTLS(proxyURL, accountID, accountConcurrency, profile, upstreamProfile)
+	entry, err := s.getClientEntryWithTLS(proxyURL, accountID, accountConcurrency, profile, upstreamProfile, true, true, service.AccountTestPoolBudget(req.Context()))
 	if err != nil {
 		slog.Debug("tls_fingerprint_acquire_client_failed", "account_id", accountID, "error", err)
-		return nil, groupProbePreDispatchError(req, err, "The upstream TLS client could not be prepared locally; request not sent")
+		return nil, groupProbePreDispatchError(req, accountTestPoolError(req, err), "The upstream TLS client could not be prepared locally; request not sent")
 	}
 
 	client := s.httpClientForUpstreamRequest(entry.client, req)
@@ -627,14 +652,9 @@ func isSupportedGrokCLIVersion(version string) bool {
 		semver.Compare(canonical, minimum) >= 0
 }
 
-// acquireClientWithTLS 获取或创建带 TLS 指纹的客户端
-func (s *httpUpstreamService) acquireClientWithTLS(proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile, upstreamProfile service.HTTPUpstreamProfile) (*upstreamClientEntry, error) {
-	return s.getClientEntryWithTLS(proxyURL, accountID, accountConcurrency, profile, upstreamProfile, true, true)
-}
-
 // getClientEntryWithTLS 获取或创建带 TLS 指纹的客户端条目
 // TLS 指纹客户端使用独立的缓存键，与普通客户端隔离
-func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile, upstreamProfile service.HTTPUpstreamProfile, markInFlight bool, enforceLimit bool) (*upstreamClientEntry, error) {
+func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile, upstreamProfile service.HTTPUpstreamProfile, markInFlight bool, enforceLimit bool, testBudget ...int) (*upstreamClientEntry, error) {
 	isolation := s.getIsolationMode()
 	proxyKey, parsedProxy, err := normalizeProxyURL(proxyURL)
 	if err != nil {
@@ -645,6 +665,12 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 	// TLS 指纹客户端使用独立的缓存键，加 "tls:" 前缀
 	cacheKey := "tls:" + buildCacheKey(isolation, proxyKey, accountID, upstreamProtocolModeDefault)
 	poolKey := buildPoolKey(settings, upstreamProtocolModeDefault) + ":tls"
+	testing := len(testBudget) > 0 && testBudget[0] > 0
+	if testing {
+		settings.maxConnsPerHost, settings.maxIdleConnsPerHost = testBudget[0], testBudget[0]
+		cacheKey = accountTestClientKey(accountID, proxyKey, testBudget[0], upstreamProfile, upstreamProtocolModeDefault, profile)
+		poolKey = buildPoolKey(settings, upstreamProtocolModeDefault) + "|" + cacheKey
+	}
 
 	now := time.Now()
 	nowUnix := now.UnixNano()
@@ -657,7 +683,9 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 			atomic.AddInt64(&entry.inFlight, 1)
 		}
 		s.mu.RUnlock()
-		slog.Debug("tls_fingerprint_reusing_client", "account_id", accountID, "cache_key", cacheKey)
+		if !testing {
+			slog.Debug("tls_fingerprint_reusing_client", "account_id", accountID, "cache_key", cacheKey)
+		}
 		return entry, nil
 	}
 	s.mu.RUnlock()
@@ -671,14 +699,18 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 				atomic.AddInt64(&entry.inFlight, 1)
 			}
 			s.mu.Unlock()
-			slog.Debug("tls_fingerprint_reusing_client", "account_id", accountID, "cache_key", cacheKey)
+			if !testing {
+				slog.Debug("tls_fingerprint_reusing_client", "account_id", accountID, "cache_key", cacheKey)
+			}
 			return entry, nil
 		}
-		slog.Debug("tls_fingerprint_evicting_stale_client",
-			"account_id", accountID,
-			"cache_key", cacheKey,
-			"proxy_changed", entry.proxyKey != proxyKey,
-			"pool_changed", entry.poolKey != poolKey)
+		if !testing {
+			slog.Debug("tls_fingerprint_evicting_stale_client",
+				"account_id", accountID,
+				"cache_key", cacheKey,
+				"proxy_changed", entry.proxyKey != proxyKey,
+				"pool_changed", entry.poolKey != poolKey)
+		}
 		s.removeClientLocked(cacheKey, entry)
 	}
 
@@ -686,7 +718,7 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 	if enforceLimit && s.maxUpstreamClients() > 0 {
 		s.evictIdleLocked(now)
 		if len(s.clients) >= s.maxUpstreamClients() {
-			if !s.evictOldestIdleLocked() {
+			if !s.evictOldestIdleLocked(testing) {
 				s.mu.Unlock()
 				return nil, errUpstreamClientLimitReached
 			}
@@ -694,7 +726,9 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 	}
 
 	// 创建带 TLS 指纹的 Transport
-	slog.Debug("tls_fingerprint_creating_new_client", "account_id", accountID, "cache_key", cacheKey, "proxy", proxyKey)
+	if !testing {
+		slog.Debug("tls_fingerprint_creating_new_client", "account_id", accountID, "cache_key", cacheKey, "proxy", proxyKey)
+	}
 	transport, err := buildUpstreamTransportWithTLSFingerprint(settings, parsedProxy, profile)
 	if err != nil {
 		s.mu.Unlock()
@@ -718,7 +752,7 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 	s.clients[cacheKey] = entry
 
 	s.evictIdleLocked(now)
-	s.evictOverLimitLocked()
+	s.evictOverLimitLocked(testing)
 	s.mu.Unlock()
 	return entry, nil
 }
@@ -793,7 +827,7 @@ func (s *httpUpstreamService) getOrCreateClient(proxyURL string, accountID int64
 // getClientEntry 获取或创建客户端条目
 // markInFlight=true 时会标记进行中请求，用于请求路径防止被淘汰
 // enforceLimit=true 时会限制客户端数量，超限且无法淘汰时返回错误
-func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, accountConcurrency int, profile service.HTTPUpstreamProfile, markInFlight bool, enforceLimit bool) (*upstreamClientEntry, error) {
+func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, accountConcurrency int, profile service.HTTPUpstreamProfile, markInFlight bool, enforceLimit bool, testBudget ...int) (*upstreamClientEntry, error) {
 	// 获取隔离模式
 	isolation := s.getIsolationMode()
 	// 标准化代理 URL 并解析
@@ -809,6 +843,12 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 	cacheKey := buildCacheKey(isolation, proxyKey, accountID, protocolMode)
 	// 构建连接池配置键（用于检测配置变更）
 	poolKey := buildPoolKey(settings, protocolMode)
+	testing := len(testBudget) > 0 && testBudget[0] > 0
+	if testing {
+		settings.maxConnsPerHost, settings.maxIdleConnsPerHost = testBudget[0], testBudget[0]
+		cacheKey = accountTestClientKey(accountID, proxyKey, testBudget[0], profile, protocolMode, nil)
+		poolKey = buildPoolKey(settings, protocolMode) + "|" + cacheKey
+	}
 
 	now := time.Now()
 	nowUnix := now.UnixNano()
@@ -843,7 +883,7 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 	if enforceLimit && s.maxUpstreamClients() > 0 {
 		s.evictIdleLocked(now)
 		if len(s.clients) >= s.maxUpstreamClients() {
-			if !s.evictOldestIdleLocked() {
+			if !s.evictOldestIdleLocked(testing) {
 				s.mu.Unlock()
 				return nil, errUpstreamClientLimitReached
 			}
@@ -874,7 +914,7 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 
 	// 执行淘汰策略：先淘汰空闲超时的，再淘汰超出数量限制的
 	s.evictIdleLocked(now)
-	s.evictOverLimitLocked()
+	s.evictOverLimitLocked(testing)
 	s.mu.Unlock()
 	return entry, nil
 }
@@ -934,7 +974,7 @@ func (s *httpUpstreamService) evictIdleLocked(now time.Time) {
 }
 
 // evictOldestIdleLocked 淘汰最久未使用且无活跃请求的客户端（需持有锁）
-func (s *httpUpstreamService) evictOldestIdleLocked() bool {
+func (s *httpUpstreamService) evictOldestIdleLocked(testOnly ...bool) bool {
 	var (
 		oldestKey   string
 		oldestEntry *upstreamClientEntry
@@ -942,6 +982,9 @@ func (s *httpUpstreamService) evictOldestIdleLocked() bool {
 	)
 	// 查找最久未使用且无活跃请求的客户端
 	for key, entry := range s.clients {
+		if len(testOnly) > 0 && testOnly[0] && !strings.HasPrefix(key, "admin_test:") {
+			continue
+		}
 		// 跳过有活跃请求的客户端
 		if atomic.LoadInt64(&entry.inFlight) != 0 {
 			continue
@@ -963,7 +1006,7 @@ func (s *httpUpstreamService) evictOldestIdleLocked() bool {
 
 // evictOverLimitLocked 淘汰超出数量限制的客户端（需持有锁）
 // 使用 LRU 策略，优先淘汰最久未使用且无活跃请求的客户端
-func (s *httpUpstreamService) evictOverLimitLocked() bool {
+func (s *httpUpstreamService) evictOverLimitLocked(testOnly ...bool) bool {
 	maxClients := s.maxUpstreamClients()
 	if maxClients <= 0 {
 		return false
@@ -971,7 +1014,7 @@ func (s *httpUpstreamService) evictOverLimitLocked() bool {
 	evicted := false
 	// 循环淘汰直到满足数量限制
 	for len(s.clients) > maxClients {
-		if !s.evictOldestIdleLocked() {
+		if !s.evictOldestIdleLocked(testOnly...) {
 			return evicted
 		}
 		evicted = true

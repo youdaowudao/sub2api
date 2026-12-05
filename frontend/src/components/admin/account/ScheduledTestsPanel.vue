@@ -1,6 +1,7 @@
 <template>
   <BaseDialog
     :show="show"
+    :keep-mounted="accountId != null"
     :title="t('admin.scheduledTests.title')"
     width="wide"
     @close="emit('close')"
@@ -129,9 +130,10 @@
         <span class="ml-2 text-sm text-gray-500">{{ t('common.loading') }}...</span>
       </div>
 
+      <p v-if="plansError" role="alert" class="text-sm text-red-600">{{ plansError }} · {{ t('admin.accounts.batchTest.historyReadFailed') }}</p>
       <!-- Empty State -->
       <div
-        v-else-if="plans.length === 0"
+        v-if="!loading && !plansError && plans.length === 0"
         class="rounded-xl border border-dashed border-gray-300 py-10 text-center dark:border-dark-600"
       >
         <Icon name="calendar" size="lg" class="mx-auto mb-2 text-gray-400" :stroke-width="1.5" />
@@ -141,7 +143,7 @@
       </div>
 
       <!-- Plans List -->
-      <div v-else class="space-y-3">
+      <div v-if="plans.length" class="space-y-3">
         <div
           v-for="plan in plans"
           :key="plan.id"
@@ -342,16 +344,17 @@
               <span class="ml-2 text-xs text-gray-500">{{ t('common.loading') }}...</span>
             </div>
 
+            <p v-if="resultsError" role="alert" class="my-2 text-xs text-amber-600">{{ t('admin.accounts.batchTest.historyReadFailed') }} · {{ resultsError }}</p>
             <!-- No Results -->
             <div
-              v-else-if="results.length === 0"
+              v-if="!loadingResults && !resultsError && results.length === 0"
               class="py-4 text-center text-xs text-gray-500 dark:text-gray-400"
             >
               {{ t('admin.scheduledTests.noResults') }}
             </div>
 
             <!-- Results List -->
-            <div v-else class="max-h-64 space-y-2 overflow-y-auto">
+            <div v-if="results.length" class="max-h-64 space-y-2 overflow-y-auto">
               <div
                 v-for="result in results"
                 :key="result.id"
@@ -522,17 +525,22 @@ function allSkipped(result: ScheduledTestResult) { return !!result.batch && !(re
 const loading = ref(false)
 const creating = ref(false)
 const loadingResults = ref(false)
+const plansError = ref('')
 const plans = ref<ScheduledTestPlan[]>([])
 const results = ref<ScheduledTestResult[]>([])
+const resultsCache = reactive<Record<number, ScheduledTestResult[]>>({})
+const resultErrors = reactive<Record<number, string>>({})
+const expandedDetails = reactive<Record<number, Set<number>>>({})
 const expandedPlanId = ref<number | null>(null)
+const expandedResultIds = computed(() => expandedPlanId.value == null ? new Set<number>() : (expandedDetails[expandedPlanId.value] ??= new Set<number>()))
+const resultsError = computed(() => expandedPlanId.value == null ? '' : resultErrors[expandedPlanId.value] || '')
 let resultsRequestId = 0
-watch(expandedPlanId, () => {
+watch(expandedPlanId, id => {
   resultsRequestId++
-  results.value = []
+  results.value = id == null ? [] : resultsCache[id] ?? []
   loadingResults.value = false
 }, { flush: 'sync' })
 onBeforeUnmount(() => { resultsRequestId++; planRequestId++ })
-const expandedResultIds = reactive(new Set<number>())
 const showAddForm = ref(false)
 const showDeleteConfirm = ref(false)
 const deletingPlan = ref<ScheduledTestPlan | null>(null)
@@ -585,9 +593,9 @@ const loadPlans = async () => {
   loading.value = true
   try {
     const data = await adminAPI.scheduledTests.listByAccount(accountId)
-    if (!stale()) { plans.value = data; notifyChanged() }
+    if (!stale()) { plans.value = data; plansError.value = ''; notifyChanged() }
   } catch (error: any) {
-    if (!stale()) appStore.showError(error?.message || 'Failed to load plans')
+    if (!stale()) { plansError.value = error?.message || t('admin.accounts.batchTest.historyReadFailed'); appStore.showError(plansError.value) }
   } finally {
     if (!stale()) loading.value = false
   }
@@ -730,67 +738,58 @@ const handleDelete = async () => {
   }
 }
 
-const toggleExpand = async (planId: number) => {
-  if (expandedPlanId.value === planId) {
-    expandedPlanId.value = null
-    results.value = []
-    expandedResultIds.clear()
-    return
-  }
-
-  expandedPlanId.value = planId
-  expandedResultIds.clear()
+async function loadResults(planId: number) {
+  if (expandedPlanId.value !== planId || !props.show) return
   loadingResults.value = true
-  const requestId = resultsRequestId
+  const requestId = ++resultsRequestId
+  const accountID = props.accountId
   try {
     const data = await adminAPI.scheduledTests.listResults(planId, 20)
-    if (requestId !== resultsRequestId) return
+    if (requestId !== resultsRequestId || accountID !== props.accountId) return
+    resultsCache[planId] = data
     results.value = data
-  } catch (error: any) {
-    if (requestId !== resultsRequestId) return
-    appStore.showError(error?.message || 'Failed to load results')
-    results.value = []
+    delete resultErrors[planId]
+  } catch (error: unknown) {
+    if (requestId !== resultsRequestId || accountID !== props.accountId) return
+    resultErrors[planId] = error instanceof Error ? error.message : t('admin.accounts.batchTest.historyReadFailed')
   } finally {
     if (requestId === resultsRequestId) loadingResults.value = false
   }
 }
-
+const toggleExpand = async (planId: number) => {
+  if (expandedPlanId.value === planId) { expandedPlanId.value = null; return }
+  expandedPlanId.value = planId
+  await loadResults(planId)
+}
 async function refreshPlans() {
   await loadPlans()
-  if (expandedPlanId.value != null) {
-    const id = expandedPlanId.value
-    expandedPlanId.value = null
-    if (plans.value.some(plan => plan.id === id)) void toggleExpand(id)
-  }
+  if (expandedPlanId.value != null && plans.value.some(plan => plan.id === expandedPlanId.value)) await loadResults(expandedPlanId.value)
 }
-
-// Load plans when dialog opens
+let displayedAccount: number | null = null
 watch(
   () => [props.show, props.accountId] as const,
-  async ([visible]) => {
-    if (visible && props.accountId) {
-      await loadPlans()
-    } else {
-      planRequestId++
-      loading.value = false
-      plans.value = []
-      results.value = []
-      expandedPlanId.value = null
-      expandedResultIds.clear()
-      showAddForm.value = false
-      showDeleteConfirm.value = false
-      disablingPlan.value = null
-      editingPlanId.value = null
+  async ([visible, id]) => {
+    if (id != null && id !== displayedAccount) {
+      displayedAccount = id
+      planRequestId++; resultsRequestId++
+      loading.value = false; loadingResults.value = false
+      plans.value = []; plansError.value = ''; results.value = []; expandedPlanId.value = null
+      for (const key of Object.keys(resultsCache)) delete resultsCache[Number(key)]
+      for (const key of Object.keys(resultErrors)) delete resultErrors[Number(key)]
+      for (const key of Object.keys(expandedDetails)) delete expandedDetails[Number(key)]
+      showAddForm.value = false; showDeleteConfirm.value = false; disablingPlan.value = null; editingPlanId.value = null
       resetNewPlan()
     }
+    if (visible && id != null) await loadPlans()
+    else { planRequestId++; resultsRequestId++; loading.value = false; loadingResults.value = false }
   }, { immediate: true }
 )
 
 const toggleResultDetail = (resultId: number) => {
-  if (expandedResultIds.has(resultId)) {
-    expandedResultIds.delete(resultId)
+  if (expandedResultIds.value.has(resultId)) {
+    expandedResultIds.value.delete(resultId)
   } else {
-    expandedResultIds.add(resultId)
+    expandedResultIds.value.add(resultId)
   }
 }
 </script>

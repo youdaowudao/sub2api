@@ -1,6 +1,11 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/utils/__tests__/accountTextProbe.pool.spec.ts \
+	src/composables/__tests__/useAccountQuickTestSession.spec.ts \
+	src/composables/__tests__/useAccountTextBatch.lifecycle.spec.ts \
+	src/composables/__tests__/useManualWhitelistRun.spec.ts \
+	src/utils/__tests__/accountTestEditPatch.spec.ts \
 	src/components/video/__tests__/videoSpecDisplay.spec.ts \
 	src/components/video/__tests__/VideoModelSpecsTable.spec.ts \
 	src/views/admin/__tests__/VideoTasksView.spec.ts \

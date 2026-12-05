@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -316,6 +317,7 @@ type WhitelistAttempt struct {
 	ElapsedMS  int64     `json:"elapsed_ms"`
 	FinishedAt time.Time `json:"finished_at"`
 	WireProof  string    `json:"wire_proof,omitempty"` // internal actual protocol proof, never projected to UI
+	StopReason string    `json:"-"`                    // observed while loading the saved account; not model evidence
 }
 type WhitelistModelResult struct {
 	Model    string             `json:"model"`
@@ -337,6 +339,102 @@ type WhitelistBatchState struct {
 	InFlight        string                 `json:"in_flight,omitempty"`
 	Cancelled       bool                   `json:"cancelled,omitempty"`
 	Remove          bool                   `json:"remove,omitempty"`
+	Concurrency     int                    `json:"concurrency,omitempty"`
+	InFlightModels  []string               `json:"in_flight_models,omitempty"`
+	StopReason      string                 `json:"stop_reason,omitempty"`
+}
+
+const (
+	WhitelistStopUserRequested        = "user_requested"
+	WhitelistStopConfigurationChanged = "configuration_changed"
+	WhitelistStopConnectionChanged    = "connection_changed"
+)
+
+// ActiveWhitelistModels accepts both stored formats during an upgrade. A new
+// manual round writes only the collection; old/periodic rounds keep the scalar.
+func ActiveWhitelistModels(b *WhitelistBatchState) []string {
+	if b == nil {
+		return nil
+	}
+	models := make([]string, 0, len(b.InFlightModels)+1)
+	seen := make(map[string]bool, cap(models))
+	for _, model := range append([]string{b.InFlight}, b.InFlightModels...) {
+		if model != "" && !seen[model] {
+			seen[model] = true
+			models = append(models, model)
+		}
+	}
+	return models
+}
+
+func HasWhitelistInFlight(b *WhitelistBatchState) bool { return len(ActiveWhitelistModels(b)) != 0 }
+
+func HasLiveWhitelistLease(b *WhitelistBatchState, now time.Time) bool {
+	return b != nil && b.LeaseUntil != nil && b.LeaseUntil.After(now)
+}
+
+func (b *WhitelistBatchState) RequestStop(reason string) {
+	if b == nil || b.Cancelled {
+		return // the first committed reason wins; do not invent a reason for old data
+	}
+	b.Cancelled = true
+	b.StopReason = reason
+}
+
+func WhitelistConfigurationStopReason(a *Account, b *WhitelistBatchState) string {
+	if a == nil || b == nil || a.ScheduledWhitelistState().ScopeRevision != b.ScopeRevision {
+		return WhitelistStopConfigurationChanged
+	}
+	if WhitelistConnectionProof(a) != b.ConnectionProof {
+		return WhitelistStopConnectionChanged
+	}
+	return ""
+}
+
+// NextAvailable never selects an already claimed item. Unknown is terminal,
+// and first failures remain due no earlier than their persisted retry_at.
+func (b *WhitelistBatchState) NextAvailable(now time.Time) (int, *time.Time) {
+	if b == nil || b.Cancelled {
+		return -1, nil
+	}
+	active := make(map[string]bool)
+	for _, model := range ActiveWhitelistModels(b) {
+		active[model] = true
+	}
+	for i := range b.Models {
+		if b.Models[i].Status == "pending" && !active[b.Models[i].Model] {
+			return i, nil
+		}
+	}
+	var earliest *time.Time
+	for i := range b.Models {
+		row := &b.Models[i]
+		if row.Status != "waiting_retry" || row.RetryAt == nil || active[row.Model] {
+			continue
+		}
+		if !row.RetryAt.After(now) {
+			return i, nil
+		}
+		if earliest == nil || row.RetryAt.Before(*earliest) {
+			at := *row.RetryAt
+			earliest = &at
+		}
+	}
+	return -1, earliest
+}
+
+// ClaimAvailable is shared by first creation and subsequent leased fragments.
+func (b *WhitelistBatchState) ClaimAvailable(now time.Time, limit int) []int {
+	var indexes []int
+	for !b.Cancelled && len(indexes) < limit {
+		i, _ := b.NextAvailable(now)
+		if i < 0 {
+			break
+		}
+		b.InFlightModels = append(b.InFlightModels, b.Models[i].Model)
+		indexes = append(indexes, i)
+	}
+	return indexes
 }
 
 // FreezePausePolicy captures the likely actions at the start of a periodic
@@ -441,22 +539,24 @@ func (b *WhitelistBatchState) Record(index int, attempt WhitelistAttempt) {
 
 type whitelistProbeGuardKey struct{}
 type whitelistProbeGuard struct {
-	revision       string
-	proof          string
-	actual         *Account
-	httpObserved   bool
-	httpStatus     int
-	errorBody      []byte
-	streamFailure  bool
-	target         string
-	wireModel      string
-	proofInvalid   bool
-	errorComplete  bool
-	errorTruncated bool
-	dispatched     int
-	observed       int
-	priorUnknown   bool
-	wireTrace      []string
+	revision            string
+	proof               string
+	actual              *Account
+	httpObserved        bool
+	httpStatus          int
+	errorBody           []byte
+	streamFailure       bool
+	target              string
+	wireModel           string
+	proofInvalid        bool
+	errorComplete       bool
+	errorTruncated      bool
+	dispatched          int
+	observed            int
+	priorUnknown        bool
+	wireTrace           []string
+	manualCompatibility bool
+	stopReason          string
 }
 
 var errWhitelistProofUnavailable = errors.New("未确认实际发送的模型、凭据或代理，未发起此生成请求")
@@ -677,6 +777,13 @@ func (g *whitelistProbeGuard) currentConfirmedFailure() bool {
 		return false
 	}
 	failure, known := classifyWhitelistProviderError(g.errorBody)
+	if !known && g.manualCompatibility && g.httpStatus == http.StatusNotFound && g.target != "" && g.wireModel == g.target && gjson.ValidBytes(g.errorBody) {
+		code := gjson.GetBytes(g.errorBody, "error.code")
+		message := gjson.GetBytes(g.errorBody, "error.message")
+		return code.Type == gjson.Number && code.Raw == "404" &&
+			gjson.GetBytes(g.errorBody, "error.type").String() == "upstream_error" &&
+			message.Type == gjson.String && message.String() == fmt.Sprintf("Model %q is not supported by any configured account in this group", g.target)
+	}
 	return known && failure
 }
 func (g *whitelistProbeGuard) confirmedFailure() bool {
@@ -702,10 +809,12 @@ func markWhitelistUpstreamError(ctx context.Context, detail any) {
 
 // WhitelistBatchView contains no lease or connection proof.
 type WhitelistBatchView struct {
-	RunID     string                 `json:"run_id"`
-	StartedAt time.Time              `json:"started_at"`
-	Models    []WhitelistModelResult `json:"models"`
-	Cancelled bool                   `json:"cancelled"`
+	RunID       string                 `json:"run_id"`
+	StartedAt   time.Time              `json:"started_at"`
+	Models      []WhitelistModelResult `json:"models"`
+	Cancelled   bool                   `json:"cancelled"`
+	Concurrency int                    `json:"concurrency,omitempty"`
+	StopReason  string                 `json:"stop_reason,omitempty"`
 }
 
 func (b *WhitelistBatchState) View() *WhitelistBatchView {
@@ -716,16 +825,24 @@ func (b *WhitelistBatchState) View() *WhitelistBatchView {
 	if rows == nil {
 		rows = []WhitelistModelResult{}
 	}
+	active := make(map[string]bool)
+	for _, model := range ActiveWhitelistModels(b) {
+		active[model] = true
+	}
 	for i := range rows {
 		rows[i].Attempts = slices.Clone(rows[i].Attempts)
+		if rows[i].RetryAt != nil {
+			at := *rows[i].RetryAt
+			rows[i].RetryAt = &at
+		}
 		for j := range rows[i].Attempts {
 			rows[i].Attempts[j].WireProof = ""
 		}
-		if b.InFlight != "" && rows[i].Model == b.InFlight {
+		if active[rows[i].Model] {
 			rows[i].Status = "running"
 		}
 	}
-	return &WhitelistBatchView{RunID: b.RunID, StartedAt: b.StartedAt, Models: rows, Cancelled: b.Cancelled}
+	return &WhitelistBatchView{RunID: b.RunID, StartedAt: b.StartedAt, Models: rows, Cancelled: b.Cancelled, Concurrency: b.Concurrency, StopReason: b.StopReason}
 }
 
 func (p *ScheduledTestPlan) IsWhitelistBatch() bool {
@@ -740,4 +857,13 @@ type ScheduledWhitelistRepo interface {
 	FinishWhitelistStep(context.Context, *ScheduledTestPlan, int, WhitelistAttempt, bool) (*ScheduledTestPlan, int, bool, error)
 	FinishWhitelistRound(context.Context, *ScheduledTestPlan, time.Time) error
 	EnabledScheduleAccountIDs(context.Context, []int64, bool) (map[int64]bool, error)
+}
+
+// Concurrent manual work has one lease owner; probes never persist on their
+// own. Keeping this port separate preserves the periodic/legacy contract.
+type ScheduledManualWhitelistRepo interface {
+	ScheduledWhitelistRepo
+	CreateAndClaimManualWhitelistRun(context.Context, *ScheduledTestPlan, ManualWhitelistStartOptions, time.Time) (*ScheduledTestPlan, bool, error)
+	ClaimManualWhitelistWork(context.Context, *ScheduledTestPlan, time.Time, time.Time) (*ScheduledTestPlan, error)
+	FinishManualWhitelistProbe(context.Context, *ScheduledTestPlan, int, WhitelistAttempt, bool) (*ScheduledTestPlan, int, error)
 }

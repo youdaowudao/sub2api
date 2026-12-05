@@ -1,6 +1,32 @@
 package service
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var ErrAccountTestPoolUnavailable = errors.New("account test client pool unavailable")
+
+type accountTestPoolContextKey struct{}
+
+// Only authenticated administrative batch execution may attach this marker.
+func WithAccountTestPool(ctx context.Context, budget int) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if budget < 1 {
+		return ctx
+	}
+	return context.WithValue(ctx, accountTestPoolContextKey{}, budget)
+}
+
+func AccountTestPoolBudget(ctx context.Context) int {
+	if ctx == nil {
+		return 0
+	}
+	budget, _ := ctx.Value(accountTestPoolContextKey{}).(int)
+	return budget
+}
 
 // HTTPUpstreamProfile marks HTTP upstream requests that need provider-specific
 // transport policy.

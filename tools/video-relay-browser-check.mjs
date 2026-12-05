@@ -121,6 +121,18 @@ let quoteReads=0
 let detailQuoteReads=0
 const pricingPreviews = []
 const geminiQuickTests = []
+let whitelistFixture = null
+let whitelistFixtureEnabled = false
+let whitelistFixtureStarts = 0
+let whitelistFixtureStops = 0
+const whitelistFixtureModels = Array.from({length:13},(_,i)=>'gemini-fixture-'+i)
+function endWhitelistFixture(cancelled=false) {
+  const old=whitelistFixture.plan.batch
+  const models=old.models.map((row,i)=>({...row,status:cancelled?(i<10?'success':'pending'):i===0?'success':i===1?'failure':'unknown',
+    attempts:cancelled||i!==1?[]:[{status:'failure',actual_model:row.model,elapsed_ms:20,finished_at:'2026-12-05T00:00:00Z'},{status:'failure',actual_model:row.model,elapsed_ms:20,finished_at:'2026-12-05T00:02:00Z'}]}))
+  whitelistFixture={...whitelistFixture,plan:{...whitelistFixture.plan,enabled:false,batch:undefined},result:{id:whitelistFixtureStarts,plan_id:71,status:cancelled?'unknown':'failed',batch:{...old,models,cancelled},started_at:old.started_at,finished_at:new Date().toISOString()},applicable:!cancelled,remove_models:cancelled?[]:[whitelistFixtureModels[1]],scope_revision:'browser-scope',apply_reason:cancelled?'cancelled':undefined}
+}
+
 const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.json':'application/json'}
 const server = createServer(async(req,res)=>{
   try {
@@ -142,6 +154,26 @@ const server = createServer(async(req,res)=>{
             segments:[{resolution:'1440p',min_seconds:5,max_seconds:10,final_model:'provider-video-alt',unit:'per_item',upstream_price:'0.8',price:1.6}],
             cost_rules:[{...rule(1.6),max_seconds:10}],removed_cost_rules:[rule(0.6)]}
         ]}
+      }else if(whitelistFixtureEnabled && path==='/api/v1/admin/accounts/21/whitelist-test-run'){
+        if(req.method==='POST'){
+          let raw='';for await(const chunk of req)raw+=chunk
+          const input=JSON.parse(raw)
+          assert(input.concurrency===10,'whitelist must freeze the configured concurrency')
+          if(!whitelistFixture?.plan?.enabled){
+            whitelistFixtureStarts++
+            const batch={run_id:'browser-run-'+whitelistFixtureStarts,started_at:new Date().toISOString(),concurrency:10,cancelled:false,models:whitelistFixtureModels.map((model,i)=>({model,status:i<10?'running':'pending'}))}
+            whitelistFixture={plan:{id:71,account_id:21,enabled:true,batch,next_run_at:new Date(Date.now()+360000).toISOString()},result:null,applicable:false,remove_models:[],apply_reason:'running',testable_models:whitelistFixtureModels}
+          }
+        }
+        data=whitelistFixture??{plan:null,result:null,applicable:false,remove_models:[],testable_models:whitelistFixtureModels}
+      }else if(whitelistFixtureEnabled && req.method==='POST' && path==='/api/v1/admin/accounts/21/whitelist-test-run/cancel'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw)
+        assert(input.run_id===whitelistFixture.plan.batch.run_id,'stop must bind the visible round')
+        whitelistFixtureStops++
+        whitelistFixture.plan.batch.cancelled=true
+        whitelistFixture.plan.batch.stop_reason='user_requested'
+        data=whitelistFixture
       }else if(req.method==='POST' && path==='/api/v1/admin/accounts/21/test' && account.platform==='gemini'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw)
@@ -591,7 +623,7 @@ try {
   assert(changes.find(x=>x.kind==='account').input.load_factor===0&&!Object.hasOwn(account,'load_factor'),'fixture readback honors the original clear load factor contract')
   assert(changes.find(x=>x.kind==='account').input.credentials.openai_videos.model_overrides['provider-video'].cost_rules[0].price===0.6,'account cost override preserved')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-warnings"]\')'),'account parent warning missing')
-  await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'original account editor did not finish closing')
+  await until(()=>evaluate('!document.querySelector("#edit-account-form")?.getClientRects().length'),'original account editor did not finish closing')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>evaluate('document.querySelector(\'[data-testid="openai-video-default-seconds"]\')?.value==="10"'),'account reopen not updated')
   const bulkTools='[data-testid="video-relay-bulk-tools"]'
@@ -652,7 +684,7 @@ try {
   assert(bulkSaved.openai_videos.model_overrides['provider-video'].models_by_seconds['10']==='provider-video-10'&&bulkSaved.openai_videos.model_overrides['provider-video'].timing_note==='Fixture sample','bulk old switch and timing retained')
   assert(bulkSaved.openai_videos.model_overrides['provider-video-alt'].cost_rules[0].price===1.6,'selected cost on original save')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-warnings"]\')'),'original warning after bulk save missing')
-  await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'bulk account editor did not finish closing')
+  await until(()=>evaluate('!document.querySelector("#edit-account-form")?.getClientRects().length'),'bulk account editor did not finish closing')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>rowText(bulkTools,'Apply specifications in bulk'),'bulk form reopen')
   await selectBulkModels()
@@ -696,7 +728,7 @@ try {
   assert(sourceSaved.reference_format==='single_video_url'&&Object.keys(sourceSaved.reference_limits).length===Object.keys(sourceLimits).length&&Object.entries(sourceLimits).every(([key,value])=>JSON.stringify(sourceSaved.reference_limits[key])===JSON.stringify(value)),'single source format and exact explicit limits saved')
   assert(!Object.hasOwn(refSaved.model_overrides['provider-video'],'reference_format')&&refSaved.model_overrides['provider-video'].reference_limits.allow_first_frame,'other model still inherits root frame format')
   assert(sourceSaved.cost_rules[0].price===1.6&&refSaved.model_overrides['provider-video'].cost_rules[0].price===0.6,'format edit did not change existing costs')
-  await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'reference settings editor did not close')
+  await until(()=>evaluate('!document.querySelector("#edit-account-form")?.getClientRects().length'),'reference settings editor did not close')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>evaluate('document.querySelector("[data-testid=video-reference-format]")?.value==="frame_and_references"'),'reference format not read back')
   assert(await evaluate(`document.querySelector(${JSON.stringify(protocolSelector)})?.value==="path_bound"`),'query identifier protocol not read back')
@@ -1027,6 +1059,66 @@ try {
   }
 
 
+
+  // Real built editor against the isolated persisted-round HTTP fixture.
+  // Physical first-send timing and connection concurrency are separately
+  // verified by TestManualWhitelistDirectStart... using the real Go stack.
+  {
+    const savedAccount=account,savedGroup=group
+    whitelistFixtureEnabled=true;whitelistFixture=null
+    try{
+      group={...group,platform:'gemini',name:'Whitelist fixture',model_pricing:[]}
+      account={...account,platform:'gemini',type:'apikey',name:'Whitelist lifecycle fixture',saved_whitelist_testable_count:13,credentials_status:{has_api_key:true},credentials:{base_url:'https://provider.example.invalid',intercept_warmup_requests:false,model_mapping:Object.fromEntries(whitelistFixtureModels.map(model=>[model,model])),model_mapping_order:whitelistFixtureModels},extra:{}}
+      await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+      await navigate('/admin/accounts','[data-testid="account-edit"]')
+      await click('[data-testid="account-edit"]')
+      const view='[data-testid="whitelist-manual-run"]'
+      const start='[data-testid="whitelist-test-all"]'
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===false'),'background start unavailable')
+      const clickedAt=Date.now()
+      await click(start)
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'no real accepted state within five seconds',5000)
+      assert(Date.now()-clickedAt<5000&&whitelistFixtureStarts===1,'click must acknowledge the actual accepted round promptly')
+      assert(whitelistFixture.plan.batch.models.filter(row=>row.status==='running').length===10,'accepted concurrency projection')
+      await click('[data-testid="model-restriction-mapping"]')
+      await click('[data-testid="model-restriction-whitelist"]')
+      assert(await evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'tab switching discarded the round')
+      await click('[data-testid="whitelist-remove-model"][data-model="gemini-fixture-0"]')
+      assert(await rowText(view,'已从草稿移除，测试记录保留'),'draft removal erased result ownership')
+      assert(await evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===true'),'draft removal exposed a second immediate batch')
+      await click('[data-testid="account-edit-cancel"]')
+      await click('[data-testid="account-edit"]')
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'reopen lost the accepted round')
+      // A saved form reload retains the same account identity and its sessions.
+      await click('[data-tour="account-form-submit"]')
+      await until(()=>evaluate('!document.querySelector("[data-tour=account-form-submit]")?.getClientRects().length'),'account save did not close')
+      await click('[data-testid="account-edit"]')
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'same-ID save/reload lost the round')
+      assert(whitelistFixtureStarts===1,'navigation or saving submitted another chargeable start')
+      await click('[data-testid="whitelist-stop-run"]')
+      await until(()=>whitelistFixtureStops===1,'stop POST missing')
+      await until(()=>rowText(view,'等待已开始的 10 项结束'),'no truthful stopping count')
+      endWhitelistFixture(true)
+      await click('[data-testid="whitelist-refresh-run"]')
+      await until(()=>rowText(view,'管理员已停止后续测试'),'explicit stop reason missing')
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===false'),'terminal round stayed falsely busy')
+      await click(start)
+      await until(()=>whitelistFixtureStarts===2,'explicit second start missing')
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-2" && document.querySelector("[data-testid=whitelist-refresh-run]")?.disabled===false'),'second start response not yet accepted')
+      endWhitelistFixture(false)
+      await click('[data-testid="whitelist-refresh-run"]')
+      await until(()=>evaluate('document.querySelector("[data-testid=whitelist-apply-filter]")?.disabled===false'),'partial filtering blocked by unknown rows')
+      await click('[data-testid="whitelist-apply-filter"]')
+      await until(()=>evaluate('!!document.querySelector("[data-testid=whitelist-filter-applied]")'),'explicit filter not applied')
+      assert(!await evaluate('!!document.querySelector("[data-testid=whitelist-remove-model][data-model=gemini-fixture-1]")'),'twice-failed row retained in draft')
+      assert(await evaluate('!!document.querySelector("[data-testid=whitelist-remove-model][data-model=gemini-fixture-2]")'),'unknown row was wrongly deleted')
+      await click('[data-tour="account-form-submit"]')
+      await until(()=>changes.some(change=>change.kind==='account'&&change.input.run_id==='browser-run-2'),'filtered update lost its run binding')
+      const input=changes.filter(change=>change.kind==='account'&&change.input.run_id==='browser-run-2').at(-1).input
+      assert(!Object.hasOwn(input.credentials.model_mapping,'gemini-fixture-1')&&Object.hasOwn(input.credentials.model_mapping,'gemini-fixture-2'),'saved partial filter did not preserve unknowns')
+      console.log('PASS whitelist click acknowledgement <5s, 10 claimed rows, tabs/delete/close/same-ID save, stop drain and partial apply/save; starts='+whitelistFixtureStarts+' stops='+whitelistFixtureStops)
+    }finally{whitelistFixtureEnabled=false;whitelistFixture=null;account=savedAccount;group=savedGroup}
+  }
 
   // The existing task table checks above also cover the managed states in
   // both desktop rows and mobile cards. Confirm original storage settings

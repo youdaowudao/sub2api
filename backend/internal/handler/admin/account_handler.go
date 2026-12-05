@@ -1582,10 +1582,11 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
-	MappingTarget json.RawMessage `json:"mapping_target"`
-	ModelID       string          `json:"model_id"`
-	Prompt        string          `json:"prompt"`
-	Mode          string          `json:"mode"`
+	MappingTarget   json.RawMessage `json:"mapping_target"`
+	TestConcurrency json.RawMessage `json:"test_concurrency"`
+	ModelID         string          `json:"model_id"`
+	Prompt          string          `json:"prompt"`
+	Mode            string          `json:"mode"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
 	ImageDataURL string `json:"image_data_url"`
@@ -1631,6 +1632,18 @@ func (h *AccountHandler) Test(c *gin.Context) {
 				return
 			}
 		}
+	}
+	if req.TestConcurrency != nil {
+		if c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+			response.Error(c, http.StatusForbidden, "仅全权管理员可设置批量测试连接并发")
+			return
+		}
+		budget, err := service.ParseAccountTestConcurrency(req.TestConcurrency)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		c.Request = c.Request.WithContext(service.WithAccountTestPool(c.Request.Context(), budget))
 	}
 	alphaSearchMode := service.IsAlphaSearchAccountTestMode(req.Mode)
 	if alphaSearchMode && (req.MappingTarget != nil || req.ImageDataURL != "" || req.AudioDataURL != "") {
@@ -3223,6 +3236,9 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 }
 
 func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service.Account) {
+	if c.GetString("auth_method") == service.AuditAuthMethodJWT && adminaccess.RestrictedFromContext(c.Request.Context()) == nil {
+		c.Header("X-Admin-Test-Pool", "1")
+	}
 	// Handle OpenAI accounts
 	if account.IsOpenAI() {
 		// Prefer the shared, account-keyed upstream catalog. If discovery fails,

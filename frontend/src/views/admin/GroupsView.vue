@@ -411,7 +411,7 @@
               <button
                 v-if="!authStore.isSimpleMode"
                 data-testid="group-test"
-                @click="testingGroup = row"
+                @click="testingGroup = row; showGroupTest = true"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
               >
                 <Icon name="play" size="sm" />
@@ -3757,7 +3757,7 @@
       </template>
     </BaseDialog>
 
-    <GroupModelTestModal v-if="testingGroup" :key="testingGroup.id" :group="testingGroup" @close="testingGroup = null" />
+    <GroupModelTestModal v-if="testingGroup" :key="testingGroup.id" :group="testingGroup" :show="showGroupTest" @close="showGroupTest = false" />
 
     <!-- Delete / migrate group -->
     <GroupDeletionDialog
@@ -4924,6 +4924,7 @@ const sortSubmitting = ref(false);
 const editingGroup = ref<AdminGroup | null>(null);
 const deletingGroup = ref<AdminGroup | null>(null);
 const testingGroup = ref<AdminGroup | null>(null);
+const showGroupTest = ref(false);
 const duplicatingGroupIds = reactive(new Set<number>());
 const showRateMultipliersModal = ref(false);
 const rateMultipliersGroup = ref<AdminGroup | null>(null);
