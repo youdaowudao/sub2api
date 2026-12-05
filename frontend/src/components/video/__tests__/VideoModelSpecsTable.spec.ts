@@ -73,7 +73,7 @@ describe('VideoModelSpecsTable',()=>{
     await button(wrapper,'videoSpecs.manage').trigger('click')
     await button(wrapper,'videoSpecs.tabNote').trigger('click')
     await wrapper.get('textarea').setValue('Updated')
-    await button(wrapper,'common.save').trigger('click')
+    await wrapper.get('[role="dialog"]').findAll('button').find(b=>b.text()==='common.save')!.trigger('click')
     await flushPromises()
     expect(api.saveGroup).toHaveBeenCalledWith(7,{expected_updated_at:'2026-12-02T04:00:00Z',video_presentation_patch:{notes:{'video-a':'Updated'}}},expect.objectContaining({sessionGuard:expect.any(Function)}))
     await button(wrapper,'videoSpecs.manage').trigger('click')
@@ -112,7 +112,7 @@ function configuredGroup(revision='revision-one'){
 }
 function renderAdmin(){
   return mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{
-    Teleport:true,BaseDialog:{props:['show'],template:'<div v-if="show"><slot /><slot name="footer" /></div>'},
+    Teleport:true,BaseDialog:{props:['show'],template:'<div v-if="show" role="dialog"><slot /><slot name="footer" /></div>'},
     VueDraggable:{template:'<div><slot /></div>'}
   }}})
 }
@@ -458,9 +458,10 @@ describe('specified display and management contracts A6–A10 A13',()=>{
   api.saveGroup.mockRejectedValueOnce({message:'Note save failed',status:409})
   const w=renderAdmin();await flushPromises();await openManagement(w)
   await w.get('textarea').setValue('Retained draft')
-  await button(w,'common.save').trigger('click');await flushPromises()
+  await w.get('[role="dialog"]').findAll('button').find(b=>b.text()==='common.save')!.trigger('click');await flushPromises()
   expect(w.get('.vm textarea').element).toHaveProperty('value','Retained draft')
-  expect(w.findAll('[role="alert"]').some(e=>e.text()==='Note save failed')).toBe(true)
+  expect(w.get('[role="dialog"] [role="alert"]').text()).toBe('Note save failed')
+  expect(api.saveGroup).toHaveBeenCalledTimes(1)
   expect(api.admin).toHaveBeenCalledTimes(1)
  })
  it('keeps unavailable maintenance distinct, preserves disabled notes and deletes with the observed version',async()=>{
