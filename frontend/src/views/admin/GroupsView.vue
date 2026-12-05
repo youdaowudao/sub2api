@@ -127,7 +127,7 @@
           @sort="handleSort"
         >
           <template #cell-name="{ value }">
-            <span class="font-medium text-gray-900 dark:text-white">{{
+            <span class="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white">{{
               value
             }}</span>
           </template>
@@ -605,12 +605,14 @@
             <span
               v-for="groupId in sortGroupIdsForDisplay(createForm.copy_accounts_from_group_ids, formCandidateGroups)"
               :key="groupId"
-              class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+              class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
             >
+              <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
               {{
                 copyAccountsGroupOptions.find((o) => o.value === groupId)
                   ?.label || `#${groupId}`
               }}
+              </span>
               <button
                 type="button"
                 @click="
@@ -619,7 +621,7 @@
                       (id) => id !== groupId,
                     )
                 "
-                class="ml-0.5 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
+                class="ml-0.5 shrink-0 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
               >
                 <Icon name="x" size="xs" />
               </button>
@@ -2226,12 +2228,14 @@
             <span
               v-for="groupId in sortGroupIdsForDisplay(editForm.copy_accounts_from_group_ids, formCandidateGroups)"
               :key="groupId"
-              class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+              class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
             >
+              <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
               {{
                 copyAccountsGroupOptionsForEdit.find((o) => o.value === groupId)
                   ?.label || `#${groupId}`
               }}
+              </span>
               <button
                 type="button"
                 @click="
@@ -2240,7 +2244,7 @@
                       (id) => id !== groupId,
                     )
                 "
-                class="ml-0.5 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
+                class="ml-0.5 shrink-0 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
               >
                 <Icon name="x" size="xs" />
               </button>

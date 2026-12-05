@@ -170,7 +170,7 @@
                 :checked="draft.group_ids.includes(group.id)"
                 @change="toggleGroup(group.id)"
               />
-              <span class="min-w-0 flex-1 truncate font-medium text-gray-800 dark:text-gray-100">{{ group.name }}</span>
+              <span class="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere] font-medium text-gray-800 dark:text-gray-100">{{ group.name }}</span>
               <small class="shrink-0 text-xs text-gray-400">{{ platformLabel(group.platform) }} · #{{ group.id }}</small>
             </label>
             </CategorizedGroupList>

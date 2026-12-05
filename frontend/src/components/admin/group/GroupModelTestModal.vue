@@ -6,7 +6,6 @@
         <p class="text-xs text-gray-500 dark:text-gray-400">{{ group.platform }}</p>
       </div>
       <p v-if="group.status !== 'active'" role="alert" class="text-amber-600">{{ t('admin.groups.modelTest.inactive') }}</p>
-      <template>
         <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.groups.modelTest.costHint') }}</p>
         <label class="block"><span class="input-label">{{ t('admin.groups.modelTest.protocol') }}</span>
           <select v-model="protocol" class="input w-full" data-testid="group-test-protocol" :disabled="running">
@@ -19,7 +18,6 @@
           <span>{{ t('admin.groups.modelTest.directoryFailed') }}</span>
           <button class="btn btn-secondary btn-sm" type="button" @click="load">{{ t('admin.groups.modelTest.retry') }}</button>
         </div>
-        <template>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <label class="flex items-center gap-2">
               <input type="checkbox" class="checkbox" :checked="allSelected" :disabled="running || !eligible.length" data-testid="group-test-select-all" @change="toggleAll">
@@ -63,8 +61,6 @@
               <button type="button" class="btn btn-primary" :disabled="!selected.length || loading || directoryFailed || group.status !== 'active'" data-testid="group-test-start" @click="run(selected)">{{ t('admin.groups.modelTest.start') }}</button>
             </template>
           </div>
-        </template>
-      </template>
     </div>
   </BaseDialog>
 </template>

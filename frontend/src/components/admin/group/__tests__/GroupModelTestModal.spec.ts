@@ -36,6 +36,22 @@ beforeEach(() => {
 })
 
 describe('GroupModelTestModal', () => {
+  it('renders the existing paid-test controls in the active DOM without starting a test', async () => {
+    const wrapper = mountModal()
+    await flushPromises()
+    for (const selector of ['[data-testid="group-test-protocol"]', '[data-testid="group-test-start"]', 'input[aria-label="text-a"]']) {
+      const element = wrapper.get(selector).element
+      expect(wrapper.element.contains(element)).toBe(true)
+      expect(element.closest('template')).toBeNull()
+    }
+    expect(wrapper.text()).toContain('admin.groups.modelTest.costHint')
+    expect(mocks.catalogue).toHaveBeenCalledTimes(1)
+    expect(mocks.probe).not.toHaveBeenCalled()
+    await wrapper.get('input[aria-label="text-b"]').setValue(false)
+    expect(mocks.catalogue).toHaveBeenCalledTimes(1)
+    expect(mocks.probe).not.toHaveBeenCalled()
+  })
+
   it('does not expand a paid selection when switching protocols or reopening', async () => {
     mocks.probe.mockImplementation(async (_g: number, _m: string, _p: string, onAttempt: (item: GroupTestAttempt) => void) => {
       onAttempt(attempts[0]); return { status: 'failure', elapsed_ms: 10, error: 'evidence' }

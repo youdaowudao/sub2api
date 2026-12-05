@@ -32,12 +32,12 @@
           </label>
           <div class="mt-3 max-h-52 overflow-y-auto rounded-lg border border-gray-200 p-2 dark:border-dark-700">
             <CategorizedGroupList :groups="filteredGroups" #default="{ group }">
-<label  :key="group.id" class="flex cursor-pointer items-center justify-between gap-3 rounded-md px-2 py-2 text-sm hover:bg-gray-50 dark:hover:bg-dark-800">
-              <span class="flex items-center gap-2 text-gray-800 dark:text-dark-100">
-                <input type="checkbox" :checked="draft.group_ids.includes(group.id)" @change="toggleGroup(group.id)" />
-                {{ group.name }}
+<label  :key="group.id" class="flex min-w-0 max-w-full flex-wrap cursor-pointer items-center justify-between gap-3 rounded-md px-2 py-2 text-sm hover:bg-gray-50 dark:hover:bg-dark-800">
+              <span class="flex min-w-0 flex-[1_1_12rem] items-center gap-2 text-gray-800 dark:text-dark-100">
+                <input type="checkbox" class="shrink-0" :checked="draft.group_ids.includes(group.id)" @change="toggleGroup(group.id)" />
+                <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{{ group.name }}</span>
               </span>
-              <span class="text-xs text-gray-500 dark:text-dark-400">{{ group.platform }} · {{ group.status }}</span>
+              <span class="shrink-0 text-xs text-gray-500 dark:text-dark-400">{{ group.platform }} · {{ group.status }}</span>
             </label>
             </CategorizedGroupList>
             <p v-if="filteredGroups.length === 0" class="px-2 py-4 text-center text-sm text-gray-500">{{ t('admin.promptAudit.policy.noGroups') }}</p>

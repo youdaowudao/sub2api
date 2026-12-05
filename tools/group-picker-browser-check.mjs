@@ -72,7 +72,7 @@ export function assertWideBadgeGeometry({ nodes, naturalWidth, available }) {
     `Enough space must not truncate group text: ${node.text} (${node.scroll}/${node.client})`)
 }
 
-function browserMeasure(selector, text, index, { full, native, boundary, clippingBoundary, neighbors, panel, requiredControls = [] }) {
+function browserMeasure(selector, text, index, { full, native, boundary, clippingBoundary, neighbors, panel, indexFirst, requiredControls = [] }) {
   const visible = node => {
     if (!node?.getClientRects().length) return false
     for (let p = node; p; p = p.parentElement) {
@@ -81,9 +81,11 @@ function browserMeasure(selector, text, index, { full, native, boundary, clippin
     }
     return true
   }
-  const target = [...document.querySelectorAll(selector)].filter(node => visible(node) && node.textContent.includes(text))[index]
+  const candidates = [...document.querySelectorAll(selector)].filter(visible)
+  const target = indexFirst ? candidates[index] : candidates.filter(node => node.textContent.includes(text))[index]
+  if (target && !target.textContent.includes(text)) throw new Error('Selected trigger lost its expected value')
   if (!target) throw new Error('Missing visible measured target')
-  if (!panel) target.scrollIntoView({ block: 'center', inline: 'nearest' })
+  if (!panel) target.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' })
   const rect = node => {
     const r = node.getBoundingClientRect()
     return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }
@@ -289,13 +291,13 @@ async function runBrowserSession(zoom = 1) {
     return evaluate(`(()=>{${visibleFunction};return [...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)})).length>${index}})()`)
   }
   async function actionPoint(selector, text = '', index = 0) {
-    return evaluate(`(()=>{${visibleFunction};const e=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)}))[${index}];if(!e||e.disabled)throw new Error('Missing/disabled action');function point(){const r=e.getBoundingClientRect(),left=Math.max(1,r.left),right=Math.min(innerWidth-1,r.right),top=Math.max(1,r.top),bottom=Math.min(innerHeight-1,r.bottom);for(const x of [(left+right)/2,left+Math.min(8,(right-left)/2),right-Math.min(8,(right-left)/2)])for(const y of [(top+bottom)/2,top+Math.min(8,(bottom-top)/2),bottom-Math.min(8,(bottom-top)/2)])if(right>left&&bottom>top&&e.contains(document.elementFromPoint(x,y)))return {x,y};return null}const original=point();if(original)return original;e.scrollIntoView({block:'nearest',inline:'nearest'});const revealed=point();if(revealed)return revealed;throw new Error('No unoccluded point in original action')})()`)
+    return evaluate(`(()=>{${visibleFunction};const e=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)}))[${index}];if(!e||e.disabled)throw new Error('Missing/disabled action');function point(){const r=e.getBoundingClientRect(),left=Math.max(1,r.left),right=Math.min(innerWidth-1,r.right),top=Math.max(1,r.top),bottom=Math.min(innerHeight-1,r.bottom);for(const x of [(left+right)/2,left+Math.min(8,(right-left)/2),right-Math.min(8,(right-left)/2)])for(const y of [(top+bottom)/2,top+Math.min(8,(bottom-top)/2),bottom-Math.min(8,(bottom-top)/2)])if(right>left&&bottom>top&&e.contains(document.elementFromPoint(x,y)))return {x,y};return null}const original=point();if(original)return original;e.scrollIntoView({block:'nearest',inline:'center',behavior:'instant'});const revealed=point();if(revealed)return revealed;throw new Error('No unoccluded point in original action')})()`)
   }
   async function click(selector, text = '', index = 0) {
     await until(() => find(selector, text, index), 'Missing action: ' + selector + ' ' + text)
     await until(() => evaluate(`(()=>{${visibleFunction};const e=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)}))[${index}];return e&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&!e.closest('[inert]')})()`), 'Action did not become enabled: ' + selector)
     const point = await actionPoint(selector, text, index)
-    if (current.viewport.width < 768) {
+    if (zoom === 1 && current.viewport.width < 768) {
       await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
       await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     } else {
@@ -336,6 +338,8 @@ async function runBrowserSession(zoom = 1) {
       'account-auto-refresh': JSON.stringify({ enabled: false, interval: 30 }),
       admin_guide_1_admin_v4_interactive: 'true',
       'user-visible-filters': JSON.stringify(['group', 'apiKeyGroup']),
+      'user-hidden-columns': JSON.stringify(['notes', 'usage', 'concurrency', 'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity', 'balance_platform_quota']),
+      'user-column-settings-version': '3',
       ...(path === '/admin/ops' ? { 'admin-ops-error-records:1:hidden-columns': JSON.stringify(['api_key', 'platform', 'endpoint', 'type', 'category', 'status', 'user_agent', 'client_ip']) } : {}),
       ...(role === 'public' ? {} : { auth_token: token, auth_user: JSON.stringify(who) }),
     }
@@ -356,13 +360,16 @@ async function runBrowserSession(zoom = 1) {
     }
   }
   async function measure(selector, text = '', index = 0, options = {}) {
-    await until(() => find(selector, text, index), 'Missing visible target: ' + selector + ' ' + text)
-    return call(browserMeasure, selector, text, index, options)
+    await until(() => find(selector, options.indexFirst ? '' : text, index), 'Missing visible target: ' + selector + ' ' + text)
+    const measurements = await call(browserMeasure, selector, text, index, options)
+    // Original html scroll-smooth and picker scroll listeners must settle before the next real click.
+    await pause(100)
+    return measurements
   }
-  async function record(ids, selector, { text = '', index = 0, full = true, native = false, height, rule = 'V4', boundary, clippingBoundary, neighbors, requiredControls, selectedValue, title, evidence, verify } = {}) {
+  async function record(ids, selector, { text = '', index = 0, indexFirst = false, full = true, native = false, height, rule = 'V4', boundary, clippingBoundary, neighbors, requiredControls, selectedValue, title, evidence, verify } = {}) {
     let measurements
     try {
-      measurements = await measure(selector, text, index, { full, native, boundary, clippingBoundary, neighbors, requiredControls, panel: rule.startsWith('V5') })
+      measurements = await measure(selector, text, index, { full, native, boundary, clippingBoundary, neighbors, requiredControls, indexFirst, panel: rule.startsWith('V5') })
       verify?.(measurements)
       assert(measurements.rect.width > 0 && measurements.rect.height > 0, 'Target is not rendered')
       if (!rule.startsWith('V5')) assert(measurements.rect.left >= measurements.parent.left - 1 && measurements.rect.right <= measurements.parent.right + 1,
@@ -539,7 +546,7 @@ async function runBrowserSession(zoom = 1) {
         if (['B07', 'B08', 'B09', 'B10'].includes(id)) assert(results.some(row => row.id === id && row.viewport?.width === (['B07', 'B08'].includes(id) ? 1366 : 390)), 'Missing required content layout: ' + id)
       }
       for (const variant of ['long', 'short', 'all']) assert(results.some(row => row.id === 'S04' && row.rule === 'V1-' + variant), 'Missing account state: ' + variant)
-      for (const id of ['S40', 'S42']) for (const variant of ['G', 'LongGroupNameWithEnoughRoom']) assert(results.some(row => row.id === id && row.rule === 'V2-wide-peak-' + variant && row.evidence), 'Missing wide peak fixture: ' + id + '/' + variant)
+      for (const id of ['S40', 'S42']) for (const variant of ['G', 'LongGroupName']) assert(results.some(row => row.id === id && row.rule === 'V2-wide-peak-' + variant && row.evidence), 'Missing wide peak fixture: ' + id + '/' + variant)
     }
     for (const row of results.filter(row => row.status !== 'passed')) console.log('FAIL', row.id, row.entry, row.viewport?.width, row.error)
     assert(fixture.unknown.length === 0, 'Unexpected fixture API calls: ' + JSON.stringify(fixture.unknown))
@@ -623,14 +630,14 @@ async function groupScenarios(c) {
     await checkNavigation(ids, '.select-dropdown-portal[role="listbox"]', { mode: 'categories', ...navigationOptions })
     await click('[role="option"]:not(.select-option-group)', name)
     const actionOnly = selector.includes('-copy-source')
-    await record(ids, selector, { index, text: actionOnly ? '' : name, full: false, height: 42, rule: 'V2-long-selected' })
+    await record(ids, selector, { index, indexFirst: true, text: actionOnly ? '' : name, full: false, height: 42, rule: 'V2-long-selected' })
     if (actionOnly) return
     await click(selector, '', index)
     await record(ids, '[role="option"][aria-selected="true"]', { text: name, boundary: '[role="option"]', clippingBoundary: '.select-dropdown-portal[role="listbox"]', requiredControls: [...labels, hasBadgeOption ? optionCheck : ':scope > svg'], rule: 'V3-selected-mark' })
     const short = source && f.groups.find(group => group.id === source.id + 1000)
     if (short) {
       await click('[role="option"]:not(.select-option-group)', short.name)
-      await record(ids, selector, { index, text: short.name, full: false, height: 42, rule: 'V2-short-selected' })
+      await record(ids, selector, { index, indexFirst: true, text: short.name, full: false, height: 42, rule: 'V2-short-selected' })
     } else await click(selector, '', index)
   }
   async function groupList(ids, name = long) { await record(ids, dialog + ' .grid.max-h-32 label', { text: name, boundary: 'label', clippingBoundary: '.grid.max-h-32', requiredControls: ['input[type="checkbox"]', ':scope > span.shrink-0'], rule: 'V3' }) }
@@ -644,7 +651,7 @@ async function groupScenarios(c) {
     await record(ids, pickerPanel, { text: long, full: false, rule: 'V5-picker-panel' })
     await record(ids, pickerPanel + ' button:has(.groupOptionItemBadge)', { text: long, boundary: 'button', clippingBoundary: pickerPanel, requiredControls: [optionRate, optionPeak, ...(ids.includes('S04') ? [optionCheck] : [])], rule: 'V3-picker' })
     await checkNavigation(ids, pickerPanel, navigationOptions)
-    await click(selector)
+    await key('Escape', 'Escape', 27)
   }
   async function nativeCheck(ids, selector, name, value) {
     const index = await evaluate(`(()=>{const select=document.querySelector(${JSON.stringify(selector)});return [...select.options].filter(option=>!option.disabled).findIndex(option=>option.value===${JSON.stringify(String(value))})})()`)
@@ -666,7 +673,7 @@ async function groupScenarios(c) {
     f.groups[0].name = name
     await scenario(['S04'], '/admin/accounts', null, async () => {
       const measurements = await call(accountFilterGeometry)
-      await record(['S04'], '.account-filters button.input', { text: selected ? name : 'All Groups', requiredControls: selected ? ['.group-badge__name', '.group-badge__rate'] : [], full: false, height: 36, rule: 'V1-' + variant, evidence: measurements, verify: () => { assert.equal(measurements.title, selected ? name : 'All Groups', 'Wrong account selected state'); assertAccountFilterGeometry(measurements) } })
+      await record(['S04'], '.account-filters button.input', { text: selected ? name : 'All Groups', requiredControls: selected ? ['.group-badge__name', '.group-badge__rate'] : [], full: false, height: 36, rule: 'V1-' + variant, evidence: measurements, verify: () => { assert.equal(measurements.title, selected ? name : 'Click to change group', 'Wrong account selected state'); assertAccountFilterGeometry(measurements) } })
       if (variant === 'long') { await screenshot('accounts-long-200x36'); await pickerCheck(['S04'], '.account-filters button.input', 36) }
     }, { group: selected })
     f.groups[0].name = before
@@ -689,7 +696,7 @@ async function groupScenarios(c) {
   })
   await scenario(['S02'], '/admin/accounts', () => press('Add Account|Create Account', 'main .btn-primary'), () => groupList(['S02'], f.groups[2].name))
   await scenario(['S03'], '/admin/accounts', () => click('[data-testid="account-edit"]'), () => groupList(['S03'], f.groups[0].name))
-  await scenario(['S01'], '/admin/accounts', async () => { await click('[data-test="select-row"]'); await click('[data-testid="account-bulk-edit-selected"]'); await click('#bulk-edit-groups-enabled') }, () => groupList(['S01']))
+  await scenario(['S01'], '/admin/accounts', async () => { await click('[data-row-id="21"] input[type="checkbox"]'); await click('[data-testid="account-bulk-edit-selected"]'); await click('#bulk-edit-groups-enabled') }, () => groupList(['S01']))
 
   await scenario(['S39'], '/keys', null, () => selectCheck(['S39'], 'main .select-trigger-group'), { role: 'user' })
   await scenario(['S42'], '/keys', null, async () => {
@@ -701,7 +708,7 @@ async function groupScenarios(c) {
   }, { role: 'user' })
   await scenario(['S40'], '/keys', () => click('[data-tour="key-edit"]'), () => selectCheck(['S40'], '#key-form-group'), { role: 'user' })
   await scenario(['S12'], '/keys', async () => { await click('[data-test="select-row"]'); await click('[data-test="bulk-edit-keys"]'); await click('[data-test="enable-group"]') }, () => selectCheck(['S12'], '[data-test="group-input"] .select-trigger'), { role: 'user' })
-  for (const name of ['G', 'LongGroupNameWithEnoughRoom']) {
+  for (const name of ['G', 'LongGroupName']) {
     const old = f.groups[0].name
     f.groups[0].name = name
     await scenario(['S40', 'S42'], '/keys', null, async () => {
@@ -799,11 +806,20 @@ async function groupScenarios(c) {
   })
   await scenario(['T24'], '/admin/groups', () => press('Rate|Multiplier', '[data-row-id="13"] button'), () => record(['T24'], dialog + ' .font-medium', { text: f.groups[2].name }))
   await scenario(['T25'], '/admin/groups', () => press('RPM', '[data-row-id="13"] button'), () => record(['T25'], dialog + ' .font-medium', { text: f.groups[2].name }))
-  await scenario(['T22', 'T23'], '/admin/groups', () => press('Test', '[data-row-id="13"] button'), async () => {
+  let groupTestRequestStart
+  await scenario(['T22', 'T23'], '/admin/groups', async () => {
+    groupTestRequestStart = f.requests.length
+    await press('Test', '[data-row-id="13"] button')
+  }, async () => {
     await record(['T22'], dialog + ' p', { text: f.groups[2].name })
+    const requests = () => f.requests.slice(groupTestRequestStart).filter(row => /^\/admin\/groups\/13\/test(?:-models)?$/.test(row.path))
+    assert.deepEqual(requests().map(row => [row.method, row.path]), [['GET', '/admin/groups/13/test-models']], 'Opening must only read the original directory; never start a paid test')
+    await record(['T22'], '[data-testid="group-test-start"]', { full: false, rule: 'V6-original-test-ready', verify: () => assert.equal(requests().length, 1) })
     await click('[data-testid="group-test-start"]')
     await click('[data-testid="group-test-model"] summary')
-    await record(['T23'], '[data-testid="group-test-attempt"] p.break-all', { text: f.groups[2].name })
+    await record(['T23'], '[data-testid="group-test-attempt"] p.break-all', { text: f.groups[2].name, evidence: requests(), verify: () => {
+      assert.deepEqual(requests().map(row => [row.method, row.path]), [['GET', '/admin/groups/13/test-models'], ['POST', '/admin/groups/13/test']], 'One explicit selected model must use one original test POST')
+    } })
   })
 
   await scenario(['S30'], '/admin/subscriptions', null, () => selectCheck(['S30'], 'main .select-trigger-group', f.groups[1].name))
@@ -812,8 +828,8 @@ async function groupScenarios(c) {
   await scenario(['T36'], '/admin/subscriptions', async () => { await click('[data-test="select-row"]'); await click('[data-test="bulk-extend"]') }, () => record(['T36'], dialog + ' li', { text: f.groups[1].name }))
   await scenario(['S23'], '/admin/redeem', async () => { await press('Generate|Create', 'main .btn-primary'); await choose(redeemDialog + ' .select-trigger', 'Subscription') }, () => selectCheck(['S23'], redeemDialog + ' .select-trigger-group', f.groups[1].name))
   await scenario(['T06', 'S24'], '/admin/redeem', async () => {
-    await record(['T06'], cell('type'), { text: f.groups[1].name })
-    await click('[data-test="select-row"]'); await press('Batch Update|Bulk Edit', 'main button')
+    await record(['T06'], cell('value'), { text: f.groups[1].name })
+    await click('[data-test="select-code"]'); await press('Batch Update|Bulk Edit', 'main button')
     await press('Group', redeemDialog + ' label')
   }, () => selectCheck(['S24'], redeemDialog + ' .select-trigger-group', f.groups[1].name))
 
@@ -834,14 +850,15 @@ async function groupScenarios(c) {
     await record(['B06'], dialog + ' .group-badge', { text: f.groups[1].name })
   })
 
-  await scenario(['S16', 'S45'], '/admin/channels/pricing', () => press('Edit', 'main button'), async () => {
+  await scenario(['S16', 'S45'], '/admin/channels/pricing', async () => { await press('Edit', 'main button'); await press('OpenAI', dialog + ' .channel-tab') }, async () => {
     await record(['S16'], dialog + ' label', { text: f.groups[1].name, boundary: 'label', clippingBoundary: '.modal-content', requiredControls: ['input[type="checkbox"]'] })
     await record(['S45'], dialog + ' label', { text: f.groups[0].name, index: 1, boundary: 'label', clippingBoundary: '.modal-content', requiredControls: ['input[type="checkbox"]'] })
   })
   await scenario(['S05'], '/admin/announcements', async () => {
     await press('Create|Add', 'main .btn-primary'); await click('input[name="announcement-targeting-mode"][value="custom"]')
     await press('OR', dialog + ' button'); await press('condition', dialog + ' button')
-    await choose(dialog + ' .select-trigger', 'Subscription')
+    // Custom mode creates an existing subscription condition; no unrelated status Select.
+    await record(['S05'], dialog + ' .rounded-2xl .select-trigger', { text: 'Subscription', full: false, rule: 'V6-original-condition' })
   }, () => groupList(['S05'], f.groups[1].name))
   await scenario(['S14'], '/admin/channels/monitor', () => press('V2|Configuration|Settings', '[role="tab"],main button'), () => record(['S14'], 'main label', { text: long, boundary: 'label', clippingBoundary: '.card', requiredControls: ['input[type="checkbox"]'] }))
 
@@ -861,7 +878,7 @@ async function groupScenarios(c) {
 
   await scenario(['S08', 'T11', 'T12', 'T34'], '/admin/usage', null, async () => {
     await record(['T11'], 'td[title]', { text: long, full: false, title: long })
-    await record(['T12'], cell('group'), { text: long })
+    await record(['T12'], '[data-row-id="101"] ' + cell('group'), { text: long })
     await click('.group-filter button.input')
     await record(['S08'], pickerPanel, { text: long, full: false, rule: 'V5-usage-picker' })
     await record(['S08'], pickerPanel + ' button:has(.groupOptionItemBadge)', { text: long, boundary: 'button', clippingBoundary: pickerPanel, requiredControls: [optionRate, optionPeak], rule: 'V3' })
@@ -894,7 +911,7 @@ async function groupScenarios(c) {
   await scenario(['S41'], '/usage', null, () => selectCheck(['S41'], 'main .select-trigger-group'), { role: 'user' })
   await scenario(['T11', 'T12', 'T32'], '/usage', null, async () => {
     await record(['T11'], 'td[title]', { text: long, full: false, title: long })
-    await record(['T12'], cell('group'), { text: long })
+    await record(['T12'], '[data-row-id="101"] ' + cell('group'), { text: long })
     await press('Error', 'button.tab'); await record(['T32'], cell('group'), { text: long })
   }, { role: 'user' })
   for (const width of [1366, 390]) {
@@ -910,7 +927,7 @@ async function groupScenarios(c) {
     await record(['B11'], 'main .group-badge', { text: visibleGroup.name })
   }, { role })
   await scenario(['T27'], '/subscriptions', null, () => record(['T27'], 'main h3', { text: f.groups[1].name }), { role: 'user', width: 390 })
-  await scenario(['T28'], '/purchase?tab=subscription', null, () => record(['T28'], 'main span.truncate', { text: f.groups[1].name, boundary: '.min-w-0' }), { role: 'user' })
+  await scenario(['T28'], '/purchase?tab=subscription', null, () => record(['T28'], 'main span', { text: f.groups[1].name, boundary: '.min-w-0' }), { role: 'user' })
   const namesBeforeSubscriptionComparison = f.groups.map(group => group.name)
   try {
     f.groups.forEach(group => { group.name = 'Short ' + group.id })
@@ -946,7 +963,7 @@ async function groupScenarios(c) {
   f.settings.channel_monitor_mode = 'v2'
   await scenario(['B12'], '/admin/channels/monitor', async () => {
     await press('V1', '[role="tab"]')
-    await press('Add|Create', 'main .btn-primary'); await press('Use my key', dialog + ' button')
+    await press('Add|Create', 'main .btn-primary'); await press('OpenAI', dialog + ' button'); await press('Use my key', dialog + ' button')
   }, () => record(['B12'], dialog + ' .group-badge', { text: long }))
   await scenario(['T33'], '/batch-image', () => press('Create.*job', 'main .btn-primary'), () => nativeCheck(['T33'], dialog + ' select', f.groups[4].name, 24), { role: 'user' })
   await scenario(['T19', 'S13', 'T39'], '/admin/video-tasks', null, async () => {

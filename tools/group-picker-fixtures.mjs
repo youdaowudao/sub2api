@@ -65,10 +65,10 @@ export function groupPickerFixtures() {
     error_message: 'Synthetic validation error', error_type: 'invalid_request',
     resolved: false, error_phase: 'upstream', retryable: false, members: [], request_body: '{}' }
   const page = items => ({ items, total: items.length, page: 1, page_size: 20, pages: items.length ? 1 : 0 })
-  const settings = { site_name: 'Group layout verification', registration_enabled: false, backend_mode_enabled: false,
+  const settings = { site_name: 'Sub2API', registration_enabled: false, backend_mode_enabled: false,
     guide_enabled: false, available_channels_enabled: true, channel_monitor_enabled: true, custom_menu_items: [], subscription_enabled: true, payment_enabled: true,
     model_plaza_enabled: true, model_plaza_require_auth: false, redeem_page_enabled: true,
-    risk_control_enabled: true, user_error_requests_enabled: true, channel_monitor_mode: 'v2',
+    risk_control_enabled: true, allow_user_view_error_requests: true, channel_monitor_mode: 'v2',
     server_utc_offset: 8, default_subscriptions: [{ group_id: 12, validity_days: 30 }],
     auth_source_default_email_grant_on_signup: true, auth_source_default_email_grant_on_first_bind: false,
     auth_source_default_email_subscriptions: [{ group_id: 12, validity_days: 30 }],
@@ -165,6 +165,15 @@ export function groupPickerFixtures() {
     else if (p === '/admin/payment/config') data = { enabled: true, min_amount: 1, max_amount: 100, daily_limit: 100, order_timeout_minutes: 15, max_pending_orders: 3, enabled_payment_types: ['alipay'], balance_disabled: false, balance_recharge_multiplier: 1, subscription_usd_to_cny_rate: 0, recharge_fee_rate: 0, load_balance_strategy: 'round_robin', product_name_prefix: '', product_name_suffix: '', help_image_url: '', help_text: '' }
     else if (p === '/auth/me') data = state.role === 'admin' ? admin : user
     else if (p === '/admin/settings') data = settings
+    else if (p === '/admin/system/check-updates') data = { current_version: '0.2.27-3', latest_version: '0.2.27-3', has_update: false, cached: true, build_type: 'source' }
+    else if (p === '/admin/settings/registration-email-blacklist') data = { emails: [], max: 1000 }
+    else if (p === '/admin/fork/email-signup-filter') data = { enabled: false, trusted_domains: [], time_window_enabled: false, window_start: '00:00', window_end: '23:59', server_timezone: 'UTC', config_invalid: false }
+    else if (p === '/admin/settings/email-templates') data = { events: [], locales: ['en', 'zh'], templates: [], placeholders: [] }
+    else if (p === '/admin/backups/s3-config') data = { endpoint: '', region: '', bucket: '', access_key_id: '', prefix: '', force_path_style: false }
+    else if (p === '/admin/backups/image-storage') data = { config: { enabled: false, video_storage_enabled: false, reuse_backup_s3: true, bucket: '', prefix: '', public_base_url: '', presign_expiry_hours: 24, max_download_bytes: 1048576, endpoint: '', region: '', access_key_id: '', force_path_style: false }, secret_configured: false, image_storage: { mode: 'local', local_dir: '', local_base_url: '' } }
+    else if (p === '/admin/backups/reference-media') data = { config: { revision: 1, enabled: false, max_video_bytes: 1048576, max_audio_bytes: 1048576, max_batch_bytes: 1048576, max_user_bytes: 1048576, max_site_bytes: 1048576, max_user_items: 10, max_site_items: 100 }, secret_configured: false, usage: { site_bytes: 0, site_items: 0, active_batches: 0, confirmed_bytes: 0, confirmed_items: 0, anomaly_batches: 0 } }
+    else if (p === '/admin/backups/schedule') data = { enabled: false, cron_expr: '0 0 * * *', retain_days: 7, retain_count: 3 }
+    else if (p === '/admin/backups') data = { items: [] }
     else if (p === '/user/profile') data = state.role === 'admin' ? admin : user
     else if (p === '/admin/accounts/upstream-billing-probe/settings') data = { enabled: false, interval_minutes: 60, schedule_mode: 'interval' }
     else if (p === '/admin/accounts/ollama-cloud-usage/settings' || p === '/admin/accounts/opencode-go-usage/settings') data = { enabled: false, interval_minutes: 60, debounce_minutes: 5 }
@@ -197,7 +206,7 @@ export function groupPickerFixtures() {
       const filter = url.searchParams.get('group')
       return !filter || (filter === 'ungrouped' ? row.group_ids.length === 0 : row.group_ids.includes(Number(filter)))
     })), running_available: true, group_running_count: 0 }
-    else if (p === '/admin/accounts/today-stats/batch') data = { stats: { 21: { total_requests: 1, total_tokens: 110, actual_cost: 0.008, total_cost: 0.01 } } }
+    else if (p === '/admin/accounts/today-stats/batch') data = { stats: { 21: { requests: 1, tokens: 110, cost: 0.005, user_cost: 0.008 } } }
     else if (p === '/admin/accounts/usage/batch') data = { usage: {}, errors: {} }
     else if (p === '/admin/accounts/upstream-billing-rates') data = { items: [], total: 0, page: 1, page_size: 20 }
     else if (p === '/admin/accounts/21') data = account
@@ -272,7 +281,7 @@ export function groupPickerFixtures() {
     else if (p === '/admin/usage/search-users') data = [user]
     else if (p === '/admin/usage/search-api-keys') data = [key]
     else if (p === '/admin/usage/cleanup-tasks') data = page([])
-    else if (p === '/usage/cache-hit-rate' || p === '/admin/usage/cache-hit-rate') data = { allowed: true, start_date: '2026-12-05', end_date: '2026-12-05', items: [{ id: 21, name: account.name, input_tokens: 100, cache_read_tokens: 80, cache_hit_rate: 0.8 }], cache_hit_rate: 0.8, input_tokens: 100, cache_read_tokens: 80, hit_rate: 0.8 }
+    else if (p === '/usage/cache-hit-rate' || p === '/admin/usage/cache-hit-rate') data = { allowed: true, start_date: '2026-12-05', end_date: '2026-12-05', items: [{ id: 21, name: account.name, account_exists: true, requests: 10, input_tokens: 100, cache_read_tokens: 80, cache_hit_rate: 0.8 }], cache_hit_rate: 0.8, input_tokens: 100, cache_read_tokens: 80, hit_rate: 0.8 }
     else if (p === '/admin/ops/error-records') data = { ...page([{ ...errorRow, representative_id: 101, is_request_error: false, is_upstream_error: true, count: 1, first_at: time, last_at: time, user_count: 1, api_key_count: 1, single_user: { id: 2, email: user.email }, single_api_key: { id: 23, name: key.name, deleted: false } }]), total_records: 1, window_start: time, window_end: time }
     else if (/^\/admin\/ops\/(?:errors|request-errors|upstream-errors)$/.test(p)) data = page([errorRow])
     else if (/^\/admin\/ops\/(?:errors|request-errors|upstream-errors)\/101$/.test(p)) data = { ...errorRow, upstream_errors: [], attempts: [] }
