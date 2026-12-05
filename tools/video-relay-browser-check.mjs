@@ -1370,7 +1370,6 @@ try {
   // Representatives only, not a second viewport matrix. These are real
   // SPA navigation checks in the isolated fixture, NOT server-side JWT or
   // ownership evidence (those belong to the PostgreSQL integration tests).
-  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   Object.assign(settings,{backend_mode_enabled:false,payment_enabled:true,subscription_enabled:true,available_channels_enabled:true,affiliate_enabled:true})
   const oldSimpleHidden=['/batch-image','/usage','/available-channels','/subscriptions','/purchase','/orders','/redeem','/affiliate']
   const navLink=path=>`aside nav > .sidebar-section > a[href="${path}"]`
@@ -1378,6 +1377,7 @@ try {
     return evaluate(`(()=>[...document.querySelectorAll('aside nav > .sidebar-section > a')].filter(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'}).map(e=>e.getAttribute('href')))()`)
   }
   for(const mode of ['standard','simple']){
+    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
     await send('Page.navigate',{url:'about:blank'})
     await until(()=>evaluate('location.href==="about:blank"'),'previous fixture document not unloaded')
     await send('Storage.clearDataForOrigin',{origin:base,storageTypes:'all'})
