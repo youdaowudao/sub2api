@@ -1,11 +1,11 @@
-//go:build unit && !red_old
+//go:build unit
 
 package service
 
 import "context"
 
-// The old RED side uses the original selection signatures. The normal test
-// side forwards the same model and all other arguments to the current methods.
+// The current main baseline and normal tests share these selection signatures.
+// Forward the model on both RED and normal unit-test sides.
 func redCompatGatewaySelectionResult(svc *GatewayService, ctx context.Context, account *Account, model string, acquired bool, release func(), plan *AccountWaitPlan) (*AccountSelectionResult, error) {
 	return svc.newSelectionResult(ctx, account, model, acquired, release, plan)
 }
