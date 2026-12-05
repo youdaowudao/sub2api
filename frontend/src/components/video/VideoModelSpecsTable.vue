@@ -187,6 +187,7 @@ import type { ChannelModelPricing, PricingInterval } from '@/api/admin/channels'
 import { videoModelsAPI, type AdminVideoCatalogGroup, type VideoCatalogGroup, type VideoCatalogModel, type VideoGroupRef, type VideoSettingsSource, type VideoSettingsSave } from '@/api/videoModels'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
 import { captureCanvasIdentity } from '@/features/canvas/session'
 import { getAuthToken } from '@/api/auth'
 
@@ -194,6 +195,7 @@ const props=defineProps<{admin?:boolean}>()
 const {t}=useI18n()
 const {copyToClipboard}=useClipboard()
 const authStore=useAuthStore()
+const appStore=useAppStore()
 let identity=captureCanvasIdentity(authStore)
 const groups=ref<VideoGroupRef[]>([])
 const userGroups=ref<VideoCatalogGroup[]>([])
@@ -242,6 +244,43 @@ function clearCatalog(key:string){
 function checkIdentity(){if(!identityCurrent())clearCatalog('videoSpecs.identityChanged')}
 function isPermissionError(e:unknown){const status=(e as {status?:number}|null)?.status;return status===401||status===403}
 function resetDrafts(){manageId.value='';removeDraft.value=null;noteId.value='';sorting.value=false;dialog.value='';dialogError.value='';sources.value=[]}
+function validGroupId(id:unknown):id is number{return typeof id==='number'&&Number.isSafeInteger(id)&&id>0}
+function groupPreferenceKey(accountId:number){return 'admin-video-model-group:'+accountId}
+async function loadAdminCatalog(group:number|undefined,req:AbortController,guard:ReturnType<typeof captureCanvasIdentity>){
+  const checkCurrent=()=>{
+    if(!mounted||req.signal.aborted||identity!==guard||!guard.isCurrent(getAuthToken()))throw new Error('stale')
+  }
+  const request=(id?:number)=>{
+    checkCurrent()
+    return videoModelsAPI.admin(id,{signal:req.signal,sessionGuard:guard.isCurrent})
+  }
+  if(group!==undefined)return request(group)
+  const key=groupPreferenceKey(guard.accountId)
+  let remembered:number|undefined
+  try{const id=Number(localStorage.getItem(key));if(validGroupId(id))remembered=id}catch{/* Browser preference storage is optional. */}
+  const preferred=async(id:number)=>{
+    try{return await request(id)}catch(e){
+      checkCurrent()
+      const error=e as {status?:number;reason?:string}|null
+      if(error?.status!==404||error?.reason!=='GROUP_NOT_FOUND')throw e
+      return null
+    }
+  }
+  if(remembered!==undefined){
+    const data=await preferred(remembered)
+    if(data)return data
+    checkCurrent()
+    try{localStorage.removeItem(key)}catch{/* Browser preference storage is optional. */}
+  }
+  checkCurrent()
+  const settings=appStore.cachedPublicSettings??await appStore.fetchPublicSettings()
+  const configured=settings?.quick_import_image_group_id
+  if(validGroupId(configured)&&configured!==remembered){
+    const data=await preferred(configured)
+    if(data)return data
+  }
+  return request()
+}
 async function load(group?:number, confirmation?:{groupTime?:string;account?:number;revision?:string}){
   if(!identityCurrent()){clearCatalog('videoSpecs.identityChanged');return false}
   const guard=identity
@@ -249,7 +288,7 @@ async function load(group?:number, confirmation?:{groupTime?:string;account?:num
   loading.value=true;error.value=''
   try{
     if(props.admin){
-      const data=await videoModelsAPI.admin(group,{signal:req.signal,sessionGuard:guard.isCurrent})
+      const data=await loadAdminCatalog(group,req,guard)
       if(!mounted||req.signal.aborted||identity!==guard)return false
       if(!guard.isCurrent(getAuthToken())){clearCatalog('videoSpecs.identityChanged');return false}
       groups.value=data.groups;selected.value=data.selected;groupId.value=data.selected?.id
@@ -280,12 +319,17 @@ async function load(group?:number, confirmation?:{groupTime?:string;account?:num
   }finally{if(controller===req){loading.value=false;controller=undefined}}
 }
 function refresh(){if(!canLeave())return;resetDrafts();notice.value='';if(!identityCurrent())identity=captureCanvasIdentity(authStore);void load(groupId.value)}
-function changeGroup(event:Event){
+async function changeGroup(event:Event){
   const el=event.target as HTMLSelectElement
   const next=Number(el.value)
   if(!canLeave()){el.value=String(groupId.value);return}
   resetDrafts();resolution.value='';material.value='';notice.value='';++resetKey.value
-  if(props.admin)void load(next);else groupId.value=next
+  if(props.admin){
+    const guard=identity
+    if(await load(next)&&mounted&&identity===guard&&guard.isCurrent(getAuthToken())&&groupId.value===next){
+      try{localStorage.setItem(groupPreferenceKey(guard.accountId),String(next))}catch{/* Browser preference storage is optional. */}
+    }
+  }else groupId.value=next
 }
 function onBeforeUnload(event:BeforeUnloadEvent){if(dirty.value||saving.value){event.preventDefault();event.returnValue=''}}
 watch(()=>[authStore.user?.id,authStore.logoutVersion,authStore.isLoggingOut,authStore.isAuthenticated,authStore.token],checkIdentity)
