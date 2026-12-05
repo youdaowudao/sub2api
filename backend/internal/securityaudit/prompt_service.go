@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 type PromptService struct {
@@ -496,14 +498,20 @@ func parseTimeQuery(value string) *time.Time {
 // GroupProbeAuditNotApplicable determines applicability from the same active
 // prompt configuration used by Enqueue/Evaluate. A degraded configuration
 // cannot establish that a management probe has no customer audit obligation.
-func (s *PromptService) GroupProbeAuditNotApplicable(groupID *int64) bool {
+func (s *PromptService) GroupProbeAuditNotApplicable(groupID *int64) (bool, string) {
 	if s == nil || s.config == nil || s.config.BlockingActivationDegraded() {
-		return false
+		return false, service.GroupProbeAuditUnavailableMessage
 	}
 	trust, ok := s.config.(interface{ GroupProbeTrustedActive() (ActiveConfig, bool) })
 	if !ok {
-		return false
+		return false, service.GroupProbeAuditUnavailableMessage
 	}
 	cfg, ok := trust.GroupProbeTrustedActive()
-	return ok && (cfg.EffectiveMode() == ModeOff || !cfg.IncludesGroup(groupID))
+	if !ok {
+		return false, service.GroupProbeAuditUnavailableMessage
+	}
+	if cfg.EffectiveMode() == ModeOff || !cfg.IncludesGroup(groupID) {
+		return true, ""
+	}
+	return false, service.GroupProbeAuditApplicableMessage
 }

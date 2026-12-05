@@ -1001,7 +1001,7 @@ export default {
         details: '查看实际尝试',
         upstreamModel: '实际后台模型',
         unknown: '未确认',
-        status: { pending: '未测试', running: '测试中', success: '成功', retry_success: '重试后成功', switch_success: '切换账号后成功', failure: '失败', incomplete: '未完成/路径不完整', not_applicable: '本次测试不适用', skipped: '未测试' },
+        status: { pending: '未测试', running: '测试中', success: '成功', retry_success: '重试后成功', switch_success: '切换账号后成功', failure: '失败', incomplete: '未完成', not_applicable: '本次测试不适用', skipped: '未测试' },
         reason: { media: '媒体模型，不执行普通文本测试', protocol: '本接口不适用', non_concrete: '不是具体模型名称' },
         action: { first: '首次尝试', switch: '切换账号或分组', fallback_model: '切换后台模型', retry: '同账号重试', transport_retry: '原转发重试' },
         attemptStatus: { dispatching: '正在发起请求', http_accepted: '已收到响应，等待确认完成', forward_complete: '已接收响应，正在确认最终结果', incomplete: '未确认正常完成', transport_unconfirmed: '传输未确认', failed: '失败', success: '成功' }

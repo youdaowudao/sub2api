@@ -516,17 +516,27 @@ func TestGroupProbeRejectsUnconfirmedPromptAuditAfterReloadFailure(t *testing.T)
 	}}}
 	manager := NewConfigManager(nil, repository, nil, prefixEncryptor{}, testTotpKeyConfig())
 	probe := &PromptService{config: manager}
+	assertProbe := func(groupID *int64, expected bool, reasonPart string) {
+		t.Helper()
+		allowed, reason := probe.GroupProbeAuditNotApplicable(groupID)
+		require.Equal(t, expected, allowed)
+		if expected {
+			require.Empty(t, reason)
+		} else {
+			require.Contains(t, reason, reasonPart)
+		}
+	}
 	groupID := int64(42)
 	require.NoError(t, manager.Reload(context.Background()))
 	require.Equal(t, ModeOff, manager.EffectiveMode())
-	require.True(t, probe.GroupProbeAuditNotApplicable(&groupID))
+	assertProbe(&groupID, true, "")
 	repository.loadErr = errors.New("settings unavailable")
 	require.Error(t, manager.Reload(context.Background()))
 	require.Equal(t, ModeOff, manager.EffectiveMode(), "ordinary customer mode preserves prior snapshot")
-	require.False(t, probe.GroupProbeAuditNotApplicable(&groupID))
+	assertProbe(&groupID, false, "无法确认")
 	repository.loadErr = nil
 	require.NoError(t, manager.Reload(context.Background()))
-	require.True(t, probe.GroupProbeAuditNotApplicable(&groupID))
+	assertProbe(&groupID, true, "")
 
 	// Applicable async audit is still customer audit, and only groups
 	// explicitly outside its currently trusted scope may be tested.
@@ -541,7 +551,7 @@ func TestGroupProbeRejectsUnconfirmedPromptAuditAfterReloadFailure(t *testing.T)
 	repository.values[SettingKeyRiskControl] = "true"
 	require.NoError(t, manager.Reload(context.Background()))
 	require.Equal(t, ModeAsync, manager.EffectiveMode())
-	require.False(t, probe.GroupProbeAuditNotApplicable(&groupID))
+	assertProbe(&groupID, false, "启用了客户安全审查")
 	otherGroup := int64(43)
-	require.True(t, probe.GroupProbeAuditNotApplicable(&otherGroup))
+	assertProbe(&otherGroup, true, "")
 }

@@ -3,14 +3,16 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import type { AdminGroup } from '@/types'
 import type { GroupTestAttempt, GroupTestComplete } from '@/api/admin/groupTest'
 import GroupModelTestModal from '../GroupModelTestModal.vue'
+import zhOverview from '@/i18n/locales/zh/admin/overview'
+import enOverview from '@/i18n/locales/en/admin/overview'
 
-const mocks = vi.hoisted(() => ({ catalogue: vi.fn(), probe: vi.fn() }))
+const mocks = vi.hoisted(() => ({ catalogue: vi.fn(), probe: vi.fn(), translate: vi.fn((key: string) => key) }))
 vi.mock('@/api/admin/groupTest', () => ({
   getGroupTestModels: mocks.catalogue,
   testGroupModel: mocks.probe,
   groupTestProtocols: () => ['chat_completions', 'messages']
 }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: mocks.translate }) }))
 enableAutoUnmount(afterEach)
 const group = { id: 7, name: 'Test group', platform: 'composite', status: 'active' } as AdminGroup
 const attempts: GroupTestAttempt[] = [
@@ -26,6 +28,7 @@ function mountModal(value = group) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.translate.mockImplementation((key: string) => key)
   mocks.catalogue.mockResolvedValue({
     protocol: 'chat_completions',
     models: [{ id: 'text-a', testable: true }, { id: 'text-b', testable: true }, { id: 'media', testable: false, reason: 'media' }]
@@ -33,6 +36,55 @@ beforeEach(() => {
 })
 
 describe('GroupModelTestModal', () => {
+  it.each([
+    { locale: 'zh', messages: zhOverview, expected: '未完成', old: '未完成/路径不完整' },
+    { locale: 'en', messages: enOverview, expected: 'Incomplete', old: 'Incomplete / unconfirmed route' }
+  ])('shows the actual $locale incomplete label and response reason', async ({ messages, expected, old }) => {
+    const translations: Record<string, string> = {
+      'admin.groups.modelTest.status.incomplete': messages.groups.modelTest.status.incomplete
+    }
+    mocks.translate.mockImplementation((key: string) => translations[key] ?? key)
+    const error = '上游报告达到输出上限，本次回答未完成。'
+    mocks.probe.mockResolvedValue({ status: 'incomplete', elapsed_ms: 100, error })
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.get('input[aria-label="text-b"]').setValue(false)
+    await wrapper.get('[data-testid="group-test-start"]').trigger('click')
+    await flushPromises()
+    const label = wrapper.findAll('[data-testid="group-test-status"]')[0].text().replace(/\s+/g, ' ').trim()
+    expect(label).toBe(`${expected} · 0.1s`)
+    expect(wrapper.text()).not.toContain(old)
+    expect(wrapper.text()).toContain(error)
+    expect(wrapper.text()).not.toContain('admin.groups.modelTest.status.success')
+    expect(mocks.probe).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries only explicit failures when results include incomplete and inapplicable models', async () => {
+    const statuses: Record<string, GroupTestComplete['status']> = {
+      bad: 'failure', partial: 'incomplete', blocked: 'not_applicable', good: 'success'
+    }
+    mocks.catalogue.mockResolvedValue({
+      protocol: 'chat_completions', models: Object.keys(statuses).map(id => ({ id, testable: true }))
+    })
+    mocks.probe.mockImplementation(async (_group: number, model: string, _protocol: string, onAttempt: (item: GroupTestAttempt) => void): Promise<GroupTestComplete> => {
+      const status = statuses[model]
+      if (status === 'success') onAttempt({ ...attempts[1], sequence: 1, action: 'first', upstream_model: model })
+      return { status, elapsed_ms: 10, error: status === 'success' ? undefined : `synthetic ${status}` }
+    })
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.get('[data-testid="group-test-start"]').trigger('click')
+    await flushPromises()
+    expect(mocks.probe).toHaveBeenCalledTimes(4)
+    mocks.probe.mockClear()
+    const retry = wrapper.findAll('button').find(button => button.text() === 'admin.groups.modelTest.retryFailed')
+    expect(retry).toBeDefined()
+    await retry?.trigger('click')
+    await flushPromises()
+    expect(mocks.probe).toHaveBeenCalledTimes(1)
+    expect(mocks.probe).toHaveBeenCalledWith(7, 'bad', 'chat_completions', expect.any(Function))
+  })
+
   it('selects concrete text variants only and keeps real failover path', async () => {
     mocks.probe.mockImplementation(async (_group: number, _model: string, _protocol: string, onAttempt: (item: GroupTestAttempt) => void): Promise<GroupTestComplete> => {
       attempts.forEach(onAttempt)

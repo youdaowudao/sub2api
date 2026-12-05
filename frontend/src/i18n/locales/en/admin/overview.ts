@@ -1004,7 +1004,7 @@ export default {
         details: 'View actual attempts',
         upstreamModel: 'Actual upstream model',
         unknown: 'Unconfirmed',
-        status: { pending: 'Not tested', running: 'Testing', success: 'Success', retry_success: 'Succeeded after retry', switch_success: 'Succeeded after switching accounts', failure: 'Failed', incomplete: 'Incomplete / unconfirmed route', not_applicable: 'Not applicable', skipped: 'Not tested' },
+        status: { pending: 'Not tested', running: 'Testing', success: 'Success', retry_success: 'Succeeded after retry', switch_success: 'Succeeded after switching accounts', failure: 'Failed', incomplete: 'Incomplete', not_applicable: 'Not applicable', skipped: 'Not tested' },
         reason: { media: 'Media model; ordinary text test not sent', protocol: 'Not applicable to this interface', non_concrete: 'Not a concrete model name' },
         action: { first: 'First attempt', switch: 'Switched account or group', fallback_model: 'Switched upstream model', retry: 'Retry on same account', transport_retry: 'Original transport retry' },
         attemptStatus: { dispatching: 'Dispatching request', http_accepted: 'Response received; confirming completion', forward_complete: 'Response received; validating terminal result', incomplete: 'Normal completion not confirmed', transport_unconfirmed: 'Transport unconfirmed', failed: 'Failed', success: 'Success' }
