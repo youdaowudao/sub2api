@@ -3967,6 +3967,7 @@
                         </template>
                         <template #option="{ option, selected }">
                           <GroupOptionItem
+                            wrap-name
                             :name="
                               (
                                 option as unknown as DefaultSubscriptionGroupOption
@@ -4301,6 +4302,7 @@
                             </template>
                             <template #option="{ option, selected }">
                               <GroupOptionItem
+                                wrap-name
                                 :name="
                                   (
                                     option as unknown as DefaultSubscriptionGroupOption

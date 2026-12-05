@@ -47,7 +47,7 @@
               <td class="px-3 py-2 font-medium text-gray-900 dark:text-white">{{ k.name }}</td>
               <td class="px-3 py-2 font-mono text-xs text-gray-500 dark:text-gray-400">{{ maskApiKey(k.key) }}</td>
               <td class="px-3 py-2">
-                <GroupBadge
+                <GroupBadge :truncate="false"
                   v-if="k.group"
                   :name="k.group.name"
                   :platform="k.group.platform"

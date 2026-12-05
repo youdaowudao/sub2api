@@ -63,13 +63,13 @@
             <span class="flex min-w-0 flex-1 items-center gap-2">
               <span
                 class="checkbox flex h-4 w-4 items-center justify-center rounded border border-gray-300 bg-white text-primary-500 dark:border-dark-600 dark:bg-dark-900"
-                :class="modelValue.includes(option.value) ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30' : ''"
+                :class="[modelValue.includes(option.value) ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30' : '', expandGroups && 'shrink-0']"
               >
                 <Icon v-if="modelValue.includes(option.value)" name="check" size="sm" class="text-primary-500" />
               </span>
-              <span class="min-w-0 flex-1 truncate">{{ option.label }}</span>
+              <span class="min-w-0 flex-1" :class="expandGroups ? 'whitespace-normal [overflow-wrap:anywhere]' : 'truncate'">{{ option.label }}</span>
             </span>
-            <small v-if="option.count != null" class="text-xs text-gray-400">{{ formatCount(option.count) }}</small>
+            <small v-if="option.count != null" class="text-xs text-gray-400" :class="expandGroups && 'shrink-0'">{{ formatCount(option.count) }}</small>
           </button>
           <p v-if="options.length === 0" class="px-4 py-3 text-center text-xs text-gray-400">{{ t('channelMonitorV2.filters.empty') }}</p>
         </div>

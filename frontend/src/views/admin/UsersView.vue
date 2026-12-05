@@ -418,7 +418,7 @@
               v-if="row.subscriptions && row.subscriptions.length > 0"
               class="flex flex-wrap gap-1.5"
             >
-              <GroupBadge
+              <GroupBadge :truncate="false"
                 v-for="sub in row.subscriptions"
                 :key="sub.id"
                 :name="sub.group?.name || ''"

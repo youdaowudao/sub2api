@@ -1,27 +1,36 @@
 <template>
   <span
     :class="[
-      'inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors',
+      'group-badge inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors',
+      truncate ? 'group-badge--compact' : 'group-badge--full',
+      hasPeakRate && 'group-badge--peak',
       badgeClass
     ]"
   >
-    <!-- Platform logo -->
-    <PlatformIcon v-if="iconSource" :platform="iconSource" size="sm" />
-    <!-- Group name -->
-    <span :class="truncate ? 'truncate' : 'min-w-0 whitespace-normal [overflow-wrap:anywhere]'">{{ name }}</span>
-    <!-- Right side label -->
-    <span v-if="showLabel" :class="labelClass">
-      <template v-if="hasCustomRate">
-        <!-- 原倍率删除线 + 专属倍率高亮 -->
-        <span class="line-through opacity-50 mr-0.5">{{ rateMultiplier }}x</span>
-        <span class="font-bold">{{ userRateMultiplier }}x</span>
-      </template>
-      <template v-else>
-        {{ labelText }}
-      </template>
+    <span class="group-badge__identity flex min-w-0 max-w-full items-center gap-1.5">
+      <PlatformIcon v-if="iconSource" :platform="iconSource" size="sm" />
+      <span
+        class="group-badge__name min-w-0"
+        :class="truncate ? 'truncate' : 'whitespace-normal [overflow-wrap:anywhere]'"
+        :title="name"
+      >{{ name }}</span>
     </span>
-    <span v-if="hasPeakRate" :class="peakRateClass" :title="peakRateTitle">
-      {{ peakRateText }}
+    <span v-if="showLabel || hasPeakRate" class="group-badge__labels flex min-w-0 max-w-full items-center gap-1.5">
+      <span
+        v-if="showLabel"
+        class="group-badge__rate min-w-0"
+        :class="labelClass"
+        :title="hasCustomRate ? `${rateMultiplier}x → ${userRateMultiplier}x` : labelText"
+      >
+        <template v-if="hasCustomRate">
+          <span class="mr-0.5 line-through opacity-50">{{ rateMultiplier }}x</span>
+          <span class="font-bold">{{ userRateMultiplier }}x</span>
+        </template>
+        <template v-else>{{ labelText }}</template>
+      </span>
+      <span v-if="hasPeakRate" class="group-badge__peak min-w-0" :class="peakRateClass" :title="peakRateTitle">
+        {{ peakRateText }}
+      </span>
     </span>
   </span>
 </template>
@@ -248,3 +257,28 @@ const badgeClass = computed(() => {
     : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
 })
 </script>
+
+<style scoped>
+.group-badge__identity { flex: 1 1 0; }
+.group-badge__name { flex: 1 1 auto; }
+.group-badge__labels { flex: 0 1 auto; }
+.group-badge--compact.group-badge--peak .group-badge__identity { flex: 0 1 auto; }
+.group-badge--compact .group-badge__rate,
+.group-badge--compact .group-badge__peak {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-badge--compact .group-badge__rate { flex: 0 0 auto; max-width: 100%; }
+.group-badge--compact.group-badge--peak .group-badge__rate { max-width: max(0px, calc(100% - 0.375rem)); }
+.group-badge--compact .group-badge__peak { flex: 0 1 auto; }
+.group-badge--full,
+.group-badge--full .group-badge__labels { flex-wrap: wrap; }
+.group-badge--full .group-badge__identity { flex: 1 1 auto; }
+.group-badge--full .group-badge__rate,
+.group-badge--full .group-badge__peak {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+</style>

@@ -13,8 +13,8 @@
         :subscription-type="subscriptionType"
         :show-rate="false"
         :truncate="!wrapName"
-        class="groupOptionItemBadge"
-        :class="wrapName && 'max-w-full text-left'"
+        class="groupOptionItemBadge min-w-0 max-w-full"
+        :class="wrapName && 'text-left'"
       />
       <!-- Row 2: description with top spacing -->
       <span

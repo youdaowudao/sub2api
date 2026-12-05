@@ -156,12 +156,12 @@
                 data-tour="key-group"
                 :ref="(el) => setGroupButtonRef(row.id, el)"
                 @click="openGroupSelector(row)"
-                class="-mx-2 -my-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 transition-all duration-200 hover:bg-gray-100 max-md:max-w-full max-md:flex-wrap max-md:justify-end dark:hover:bg-dark-700"
+                class="-mx-2 -my-1 flex min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1 transition-all duration-200 hover:bg-gray-100 max-md:flex-wrap max-md:justify-end dark:hover:bg-dark-700"
                 :title="t('keys.clickToChangeGroup')"
               >
                 <GroupBadge
                   v-if="row.group"
-                  class="max-md:max-w-full max-md:flex-wrap"
+                  class="min-w-0 max-w-full"
                   :name="row.group.name"
                   :platform="groupIconPlatform(row.group)"
                   :subscription-type="row.group.subscription_type"
@@ -579,6 +579,7 @@
             <template #option="{ option, selected }">
               <span v-if="option.kind === 'group'">{{ option.label }}</span>
               <GroupOptionItem
+                wrap-name
                 v-else
                 :name="(option as unknown as GroupOption).label"
                 :platform="(option as unknown as GroupOption).platform"

@@ -21,6 +21,14 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/TempUnschedStatusModal.spec.ts \
 	src/components/account/__tests__/longContextBilling.spec.ts \
 	src/components/admin/__tests__/AdminGroupPicker.spec.ts \
+	src/components/common/__tests__/GroupBadge.iconPlatform.spec.ts \
+	src/components/common/__tests__/GroupBadge.content.spec.ts \
+	src/components/common/__tests__/GroupOptionItem.spec.ts \
+	src/components/common/__tests__/GroupSelector.spec.ts \
+	src/components/common/__tests__/Select.spec.ts \
+	src/components/common/__tests__/Select.groupSearch.spec.ts \
+	src/components/common/__tests__/disabledSelectors.spec.ts \
+	src/features/channel-monitor-v2/__tests__/FilterMultiSelect.groupSelection.spec.ts \
 	src/components/admin/user/__tests__/UserAllowedGroupsModal.spec.ts \
 	src/components/admin/user/__tests__/UserApiKeysModal.spec.ts \
 	src/components/charts/__tests__/EndpointDistributionChart.spec.ts \

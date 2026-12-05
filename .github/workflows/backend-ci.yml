@@ -81,6 +81,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Video relay and current requests real admin browser matrix
         run: node tools/video-relay-browser-check.mjs
+      - name: Group picker real-page layout matrix
+        run: node tools/group-picker-browser-check.mjs
+      - name: Preserve group layout verification evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: group-picker-layout-${{ github.sha }}
+          path: .local/group-picker-browser/artifacts/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload dashboard layout evidence
         if: always()
         uses: actions/upload-artifact@v7
