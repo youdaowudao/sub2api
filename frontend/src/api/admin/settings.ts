@@ -3,7 +3,7 @@
  * Handles system settings management for administrators
  */
 
-import { apiClient } from "../client";
+import { apiClient, type SessionRequestOptions } from "../client";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import type {
   AccountPlatform,
@@ -1737,7 +1737,13 @@ export async function deleteUserAccountBlock(userId: number, accountId: number):
   await apiClient.delete(`${userAccountBlocksPath}/${userId}/${accountId}`);
 }
 
+export async function updateVideoPriceWarning(marginPercent: number, options?: SessionRequestOptions) {
+ const { data } = await apiClient.put<{ margin_percent: number }>("/admin/settings/video-price-warning", { margin_percent: marginPercent }, options);
+ return data;
+}
+
 export const settingsAPI = {
+  updateVideoPriceWarning,
   getSettings,
   updateWSIngressSettings,
   updateSettings,

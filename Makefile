@@ -1,6 +1,7 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/components/video/__tests__/videoSpecDisplay.spec.ts \
 	src/components/video/__tests__/VideoModelSpecsTable.spec.ts \
 	src/views/admin/__tests__/VideoTasksView.spec.ts \
 	src/components/modelPlaza/__tests__/PlazaModelPricingTable.spec.ts \

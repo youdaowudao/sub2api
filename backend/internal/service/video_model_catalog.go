@@ -158,12 +158,12 @@ func (s *OpenAIGatewayService) videoCatalogForGroup(
 	loadChannel func() (*channelLookup, error),
 	effectiveRate func() float64,
 ) (map[string]*VideoModelSpec, error) {
-	return s.videoCatalogForGroupWithSources(ctx, group, loadChannel, effectiveRate, nil)
+	return s.videoCatalogForGroupWithSources(ctx, group, loadChannel, effectiveRate, nil, nil)
 }
 
 func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 	ctx context.Context, group *Group, loadChannel func() (*channelLookup, error),
-	effectiveRate func() float64, collect func(string, *Account, string),
+	effectiveRate func() float64, collect func(string, *Account, string), diag *videoCatalogDiagnostics,
 ) (map[string]*VideoModelSpec, error) {
 	if !s.VideoCatalogEnabled(group) {
 		return nil, nil
@@ -194,6 +194,9 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 			lanes = append(lanes, account)
 		}
 	}
+	if diag != nil {
+		diag.lanes = lanes
+	}
 	if len(lanes) == 0 {
 		return nil, nil
 	}
@@ -202,6 +205,9 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 		return nil, err
 	}
 
+	if diag != nil {
+		diag.lookup = lookup
+	}
 	var result map[string]*VideoModelSpec
 	modelIDs := videoCatalogModelIDs(group, lanes, lookup)
 	getRate := sync.OnceValue(effectiveRate)
@@ -216,7 +222,7 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 		if card == nil || card.BillingMode != BillingModeVideo {
 			continue
 		}
-		combinations := videoCatalogCombinations(group.ID, model, card, lanes, lookup, getRate, collect)
+		combinations := videoCatalogCombinationsWithDiag(group.ID, model, card, lanes, lookup, getRate, collect, videoRelayDynamicBillingAvailable, diag)
 		if len(combinations) == 0 {
 			continue
 		}
@@ -289,6 +295,18 @@ func videoCatalogCombinationsWithDynamic(
 	groupID int64, model string, card *ChannelModelPricing, accounts []*Account, lookup *channelLookup,
 	getRate func() float64, collect func(string, *Account, string), dynamicAvailable bool,
 ) []VideoModelCombination {
+	return videoCatalogCombinationsWithDiag(groupID, model, card, accounts, lookup, getRate, collect, dynamicAvailable, nil)
+}
+
+func videoCatalogCombinationsWithDiag(
+	groupID int64, model string, card *ChannelModelPricing, accounts []*Account, lookup *channelLookup,
+	getRate func() float64, collect func(string, *Account, string), dynamicAvailable bool, diag *videoCatalogDiagnostics,
+) []VideoModelCombination {
+	var md videoCatalogModelDiag
+	if diag != nil {
+		md.routes = map[int]string{}
+		md.bases = map[int]string{}
+	}
 	mapped := model
 	if lookup != nil {
 		mapped = resolveMapping(lookup, groupID, model).MappedModel
@@ -305,6 +323,9 @@ func videoCatalogCombinationsWithDynamic(
 		settings, ok := account.VideoRelaySettingsForModel(base)
 		if !ok {
 			continue
+		}
+		if diag != nil {
+			md.routes[index] = base
 		}
 		start := len(segments)
 		limits := effectiveVideoRelayUpstreamLimits(account, base)
@@ -339,7 +360,13 @@ func videoCatalogCombinationsWithDynamic(
 				for _, bounds := range ranges {
 					final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, bounds.min)
 					if !videoRelayPermitted(lookup, groupID, model, mapped, base, final) {
+						if diag != nil {
+							md.blocked++
+						}
 						continue
+					}
+					if diag != nil {
+						md.passed++
 					}
 					rule := videoRelaySellingRule(card, resolution, bounds.min, withVideo)
 					if rule == nil {
@@ -403,9 +430,19 @@ func videoCatalogCombinationsWithDynamic(
 				}
 			}
 		}
+		if diag != nil && len(segments) > start {
+			md.bases[index] = base
+		}
 		if collect != nil && len(segments) > start {
 			collect(model, account, base)
 		}
+	}
+	if diag != nil {
+		md.segments = segments
+		if diag.models == nil {
+			diag.models = map[string]videoCatalogModelDiag{}
+		}
+		diag.models[model] = md
 	}
 	return videoCatalogRows(segments)
 }

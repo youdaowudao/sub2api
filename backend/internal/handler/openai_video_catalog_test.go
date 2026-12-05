@@ -53,6 +53,7 @@ func TestOpenAIModelCatalogVideoAndDegradation(t *testing.T) {
 			"model_mapping":       map[string]any{id: "private-upstream-model", textID: textID},
 			"openai_videos": map[string]any{
 				"resolutions": []string{"720p"}, "min_seconds": 4, "max_seconds": 15, "default_seconds": 5,
+				"cost_rules": []service.VideoRelayPriceRule{{MinSeconds: 4, MaxSeconds: 15, Unit: service.VideoRelayPricePerSecond, Price: &amount}},
 				"reference_limits": map[string]any{
 					"max_images": 9, "max_audios": 3, "max_videos": 3, "max_total": 12,
 					"reference_resolutions": []string{"720p"}, "allow_audio_only": true,
@@ -83,6 +84,10 @@ func TestOpenAIModelCatalogVideoAndDegradation(t *testing.T) {
 	list := request("", "")
 	require.Equal(t, http.StatusOK, list.Code, list.Body.String())
 	require.Empty(t, list.Header().Get("ETag"))
+	for _, field := range []string{`"cost":`, "model_costs", "cost_rules", "margin_percent", "reference_margin_percent", "reference_cost_per_second", "cost_reason", "cost_unavailable", "price_warning_margin_percent"} {
+		require.NotContains(t, list.Body.String(), field)
+	}
+
 	var catalog struct {
 		Data []struct {
 			ID    string          `json:"id"`

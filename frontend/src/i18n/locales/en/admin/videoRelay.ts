@@ -225,7 +225,7 @@ export default {
     "legacyPrice": "Per-second tiers (existing)",
     "rulesPrice": "Pricing rules",
     "warningTitle": "Video price and cost comparison",
-    "below_threshold": "At the group’s default rate, the price is below 1.5 times the estimated cost for this video.",
+    "below_threshold": "At the group’s default rate, the price is below the estimated cost × (1 + margin warning line) (the warning line is set on the Video model specs page).",
     "missing_price": "A comparable selling price is missing.",
     "missing_cost": "A comparable cost is missing.",
     "restricted": "The channel does not allow this model or specification.",

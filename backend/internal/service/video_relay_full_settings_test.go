@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"io"
 	"maps"
 	"math"
@@ -304,7 +305,7 @@ func TestVideoRelayPriceComparisonMergesMissingReasonsAndCapsWholeResponse(t *te
 	var collector videoRelayWarningCollector
 	for id := int64(1); id <= 201; id++ {
 		account.ID = id
-		compareVideoRelayPrices(VideoRelayQuoteFromAccount(&account), quote, collector.add)
+		compareVideoRelayPrices(VideoRelayQuoteFromAccount(&account), quote, collector.add, func() decimal.Decimal { return decimal.NewFromFloat(1.5) })
 	}
 	summary := collector.summary()
 	require.Equal(t, int64(402), summary.Total)
@@ -620,4 +621,59 @@ func TestVideoRelayAuthSnapshotVersionAndRuleRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, used)
 	require.Nil(t, materialized)
+}
+
+func TestVideoPriceWarningThresholdAndLazyRead(t *testing.T) {
+	ctx := context.Background()
+	for _, p := range []int{0, 100} {
+		repo := &panelRateLimitSettingRepo{values: map[string]string{SettingKeyVideoPriceWarningMarginPercent: strconv.Itoa(p)}}
+		admin := &adminServiceImpl{settingService: newPanelRateLimitTestService(repo)}
+		_, state := WithVideoRelayComparison(ctx, false, false)
+		a := fullRelayAccount(1)
+		a.GroupIDs = []int64{10, 11}
+		raw := a.Credentials[OpenAIVideoRelayCredentialsKey].(map[string]any)
+		raw["model_overrides"] = map[string]any{}
+		cost := relayRule("720p", VideoRelayPricePerSecond, 5, 15, 1)
+		cost.HasReferenceVideo = true
+		cost.ReferenceBillingMode = VideoRelayReferenceSecondsMode
+		cost.ReferencePrice = new(float64)
+		*cost.ReferencePrice = 1
+		raw["cost_rules"] = []VideoRelayPriceRule{relayRule("720p", VideoRelayPricePerSecond, 5, 15, 1), cost}
+		raw["reference_limits"] = map[string]any{"max_videos": 1, "max_total": 1, "reference_resolutions": []string{"720p"}}
+		sale := cost
+		sale.Price = new(float64)
+		*sale.Price = 1.5
+		sale.ReferencePrice = new(float64)
+		*sale.ReferencePrice = 1.5
+		for _, gid := range a.GroupIDs {
+			state.Groups[gid] = VideoRelayQuoteGroup{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{{Models: []string{"channel-video"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{relayRule("720p", VideoRelayPricePerSecond, 5, 15, 1.5), sale}}}}
+		}
+		state.RecordAccount(&a)
+		result := admin.FinishVideoRelayComparison(ctx, state)
+		base, reference := 0, 0
+		for _, w := range result.Warnings {
+			if w.Reason == "below_threshold" {
+				if w.Component == "reference_video" {
+					reference++
+				} else {
+					base++
+				}
+			}
+		}
+		if p == 0 {
+			require.Zero(t, base)
+			require.Zero(t, reference)
+		} else {
+			require.Positive(t, base)
+			require.Positive(t, reference)
+		}
+		require.Equal(t, 1, repo.getValueCalls, "one setting read for all pairs")
+		for gid, q := range state.Groups {
+			q.ModelPricing = nil
+			state.Groups[gid] = q
+		}
+		repo.getValueCalls = 0
+		admin.FinishVideoRelayComparison(ctx, state)
+		require.Zero(t, repo.getValueCalls, "ordinary group save has no video pair")
+	}
 }

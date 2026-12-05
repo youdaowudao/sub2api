@@ -9,10 +9,16 @@ const auth=reactive({user:{id:1},isAuthenticated:true,isLoggingOut:false,logoutV
 vi.mock('@/stores/auth',()=>({useAuthStore:()=>auth}))
 const api=vi.hoisted(()=>({user:vi.fn(),admin:vi.fn(),saveGroup:vi.fn(),saveSpec:vi.fn(),repairAccounts:vi.fn()}))
 vi.mock('@/api/videoModels',()=>({videoModelsAPI:api}))
+const settings=vi.hoisted(()=>({updateVideoPriceWarning:vi.fn()}))
+vi.mock('@/api/admin/settings',()=>settings)
 vi.mock('@/composables/useClipboard',()=>({useClipboard:()=>({copyToClipboard:vi.fn()})}))
 vi.mock('vue-i18n',async(importOriginal)=>({
   ...await importOriginal<typeof import('vue-i18n')>(),
-  useI18n:()=>({t:(key:string)=>key})
+  useI18n:()=>({t:(key:string,args?:Record<string,unknown>)=>{
+   if(key==='videoSpecs.refCost'||key==='videoSpecs.refPlus')return key+' '+args?.amount
+   if(key==='videoSpecs.profitSplit')return key+' '+args?.base+' '+args?.ref
+   return key
+  }})
 }))
 enableAutoUnmount(afterEach)
 
@@ -22,10 +28,10 @@ const fixture=(id:string,rank:number):VideoCatalogModel=>({
     presentation:{note:'Recommended '+id,rank},
     combinations:[{resolution:'720p',seconds:{min:5,max:10},references:{max_images:0,max_audios:2,min_videos:0},price:{amount:0.53,unit:'per_output_second'}}]},
 })
-const groupFixture=():AdminVideoCatalogGroup=>({...group,models:[fixture('video-a',1),fixture('video-b',2)],enabled:true,
+const groupFixture=():AdminVideoCatalogGroup=>({price_warning_margin_percent:50,model_costs:{},issues:[],...group,models:[fixture('video-a',1),fixture('video-b',2)],enabled:true,
  updated_at:'2026-12-02T04:00:00Z',rate_multiplier:1,video_rate_independent:false,price_cards:[],
  presentation:{'video-a':{note:'Recommended video-a',rank:1},'video-b':{rank:2}}})
-const button=(wrapper:ReturnType<typeof mount>,label:string)=>wrapper.findAll('button').find(b=>b.text()===label)!
+const button=(wrapper:ReturnType<typeof mount>,label:string)=>wrapper.findAll('button').find(b=>b.text()===label||b.attributes('aria-label')===label)!
 beforeEach(()=>{
   vi.clearAllMocks()
   auth.user.id=1;auth.logoutVersion=0;auth.isAuthenticated=true;auth.isLoggingOut=false
@@ -40,7 +46,8 @@ describe('VideoModelSpecsTable',()=>{
     await flushPromises()
     expect(wrapper.text()).toContain('video-a')
     expect(wrapper.text()).toContain('Recommended video-a')
-    expect(wrapper.text()).toContain('videoSpecs.images 0')
+    await wrapper.get('[aria-label="videoSpecs.details"]').trigger('click')
+    expect(wrapper.text()).toContain('videoSpecs.images: 0')
     expect(wrapper.text()).toContain('$0.53')
     expect(wrapper.text()).not.toContain('videoSpecs.editPrice')
     expect(wrapper.find('[data-test="col-reorder"]').exists()).toBe(false)
@@ -57,17 +64,21 @@ describe('VideoModelSpecsTable',()=>{
     const wrapper=mount(VideoModelSpecsTable,{global:{stubs:{Teleport:true}}})
     await flushPromises()
     expect(wrapper.text()).toContain('$0.53')
-    expect(wrapper.text()).toContain('modelPlaza.video.referenceAdditional')
+    expect(wrapper.text()).toContain('videoSpecs.refPlus')
+    expect(wrapper.text()).toContain('videoSpecs.refHold')
   })
-  it('saves inline note in the same group without reloading catalog',async()=>{
+  it('saves a management note in the same group without reloading catalog',async()=>{
     const wrapper=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true,VueDraggable:{template:'<div><slot /></div>'}}}})
     await flushPromises()
-    await button(wrapper,'videoSpecs.editNote').trigger('click')
+    await button(wrapper,'videoSpecs.manage').trigger('click')
+    await button(wrapper,'videoSpecs.tabNote').trigger('click')
     await wrapper.get('textarea').setValue('Updated')
     await button(wrapper,'common.save').trigger('click')
     await flushPromises()
     expect(api.saveGroup).toHaveBeenCalledWith(7,{expected_updated_at:'2026-12-02T04:00:00Z',video_presentation_patch:{notes:{'video-a':'Updated'}}},expect.objectContaining({sessionGuard:expect.any(Function)}))
-    expect(wrapper.text()).toContain('Updated')
+    await button(wrapper,'videoSpecs.manage').trigger('click')
+    await button(wrapper,'videoSpecs.tabNote').trigger('click')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('Updated')
     expect(api.admin).toHaveBeenCalledTimes(1)
     expect(api.saveSpec).not.toHaveBeenCalled()
   })
@@ -113,7 +124,7 @@ describe('real video configuration editor',()=>{
     api.admin.mockResolvedValueOnce({groups:[group],selected:updated})
     api.saveGroup.mockRejectedValueOnce({message:'Conflict, retry',status:409})
     const wrapper=renderAdmin();await flushPromises()
-    await button(wrapper,'videoSpecs.editPrice').trigger('click')
+    await button(wrapper,'videoSpecs.manage').trigger('click')
     const form=wrapper.get('#video-price-form')
     expect(form.find('[data-testid="reasoning-effort-multipliers"]').exists()).toBe(false)
     expect(form.text()).not.toContain('costRules')
@@ -141,7 +152,8 @@ describe('real video configuration editor',()=>{
     api.admin.mockResolvedValue({groups:[group],selected:g})
     api.saveSpec.mockResolvedValue({account_id:42,updated_at:'2026-12-02T04:01:00Z',current_spec:{resolutions:['1080p']},expected_revision:'revision-two'})
     const wrapper=renderAdmin();await flushPromises()
-    await button(wrapper,'videoSpecs.editSpec').trigger('click')
+    await button(wrapper,'videoSpecs.manage').trigger('click')
+    await button(wrapper,'videoSpecs.tabSpec').trigger('click')
     const form=wrapper.get('#video-spec-form')
     expect(form.text()).not.toContain('costRules')
     expect(form.find('[data-testid="video-timing-values"]').exists()).toBe(false)
@@ -156,7 +168,7 @@ describe('real video configuration editor',()=>{
     expect(api.saveSpec).toHaveBeenCalledWith(42,{group_id:7,target:'override',base_model:'provider-base',expected_revision:'revision-one',spec:{resolutions:['1080p']}},expect.objectContaining({sessionGuard:expect.any(Function)}))
     expect(api.admin).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('videoSpecs.savedUnconfirmed')
-    expect(button(wrapper,'videoSpecs.editSpec').attributes('disabled')).toBeDefined()
+    expect(button(wrapper,'videoSpecs.manage').attributes('disabled')).toBeDefined()
   })
   it('opens repair on existing invalid specifications without a second account read or cost widgets',async()=>{
     const invalid:VideoSettingsSource={...sourceFixture(),base_model:undefined,spec_state:'invalid',
@@ -182,12 +194,13 @@ describe('real video configuration editor',()=>{
     const g=groupFixture();g.models=[];g.video_catalog='temporarily_unavailable'
     api.admin.mockResolvedValueOnce({groups:[group],selected:g})
     const wrapper=renderAdmin();await flushPromises()
-    expect(wrapper.text()).not.toContain('videoSpecs.pendingNotes')
+    expect(wrapper.find('.vm-issue').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('videoSpecs.clearNote')
   })
   it('discards old identity data and separately reports permission failure',async()=>{
     const wrapper=renderAdmin();await flushPromises()
-    await button(wrapper,'videoSpecs.editNote').trigger('click')
+    await button(wrapper,'videoSpecs.manage').trigger('click')
+    await button(wrapper,'videoSpecs.tabNote').trigger('click')
     await wrapper.get('textarea').setValue('Old identity draft')
     auth.user.id=2;await flushPromises()
     expect(wrapper.text()).not.toContain('video-a')
@@ -316,29 +329,311 @@ describe('shared administrator column layout integration', () => {
     const wrapper = renderAdmin()
     await flushPromises()
     const keys = (selector: string) => wrapper.findAll(selector).map(cell => cell.attributes('data-col-key'))
-    const original = ['model', 'output', 'references', 'selling', 'actions']
-    const rows = wrapper.findAll('tbody')[0].findAll('tr')
+    const original = ['spec', 'mode', 'price', 'cost', 'profit']
+    const rows = wrapper.findAll('tbody')[0].findAll('tr.vm-row')
     expect(rows).toHaveLength(2)
     expect(keys('thead th')).toEqual(original)
-    for (const row of rows) {
-      expect(row.findAll('th,td').map(cell => cell.attributes('data-col-key'))).toEqual(original)
-    }
-    expect(rows[0].find('[data-col-key="model"]').text()).toContain('Recommended video-a')
-    expect(rows[1].find('[data-col-key="model"]').text()).toBe('')
-    expect(rows[1].find('[data-col-key="actions"]').text()).toBe('')
-    expect(rows[1].find('[data-col-key="selling"]').text()).toContain('$1.25')
+    for (const row of rows) expect(row.findAll('td').map(cell => cell.attributes('data-col-key'))).toEqual(original)
+    expect(wrapper.findAll('tbody')[0].get('tr.vm-model td').attributes('colspan')).toBe('5')
+    expect(rows[1].get('[data-col-key="price"]').text()).toContain('$1.25')
     expect(wrapper.findAll('thead [data-test="col-resizer"]')).toHaveLength(5)
-    await wrapper.get('thead [data-col-key="output"] [data-test="col-reorder"]').trigger('keydown.right')
-    const rearranged = ['model', 'references', 'output', 'selling', 'actions']
+    await wrapper.get('thead [data-col-key="mode"] [data-test="col-reorder"]').trigger('keydown.right')
+    const rearranged = ['spec', 'price', 'mode', 'cost', 'profit']
     expect(keys('thead th')).toEqual(rearranged)
-    for (const row of wrapper.findAll('tbody')[0].findAll('tr')) {
-      expect(row.findAll('th,td').map(cell => cell.attributes('data-col-key'))).toEqual(rearranged)
-      expect(row.find('[data-col-key="output"]').classes()).toContain('spec-output')
-      expect(row.find('[data-col-key="references"]').classes()).toContain('spec-material')
-      expect(row.find('[data-col-key="selling"]').classes()).toContain('spec-selling')
+    for (const row of wrapper.findAll('tbody')[0].findAll('tr.vm-row')) {
+      expect(row.findAll('td').map(cell => cell.attributes('data-col-key'))).toEqual(rearranged)
+      expect(row.get('[data-col-key="spec"]').classes()).toContain('vm-c-spec')
+      expect(row.get('[data-col-key="mode"]').attributes('data-label')).toBe('videoSpecs.colMode')
+      expect(row.get('[data-col-key="price"]').attributes('data-label')).toBe('videoSpecs.colPrice')
+      expect(row.get('[data-col-key="cost"]').attributes('data-label')).toBe('videoSpecs.colCost')
+      expect(row.get('[data-col-key="profit"]').attributes('data-label')).toBe('videoSpecs.colProfit')
     }
-    expect(wrapper.findAll('tbody')[0].findAll('tr')[1].find('[data-col-key="output"]').text()).toContain('1080p')
+    expect(wrapper.findAll('tbody')[0].findAll('tr.vm-row')[1].get('[data-col-key="spec"]').text()).toContain('1080P')
     expect(api.saveGroup).not.toHaveBeenCalled()
     expect(api.admin).toHaveBeenCalledTimes(1)
   })
+})
+
+const lineCost=(id:number,margin:number|null,ref:number|null=null)=>({account_id:id,cost:{unit:'per_output_second' as const,min:.2,max:.2},margin_percent:margin,reference_margin_percent:ref,reference_cost_per_second:ref===null?null:.1})
+function costedGroup(){
+ const g=configuredGroup();g.models=g.models.slice(0,1)
+ g.model_costs={'video-a':{lines:[{account_id:42,account_name:'Supply A',base_model:'provider-base',cost_rules:priceFixture.video_rules!,reference_upstream_limits:null}],combinations:[[lineCost(42,40)]]}}
+ return g
+}
+async function openManagement(wrapper:ReturnType<typeof mount>,tab='videoSpecs.tabNote'){
+ await button(wrapper,'videoSpecs.manage').trigger('click');await button(wrapper,tab).trigger('click')
+}
+describe('specified display and management contracts A6–A10 A13',()=>{
+ it('keeps differing and unknown material counts in details and explains mismatched-duration prices',async()=>{
+  const model=fixture('paired',1),no=model.video.combinations[0]
+  no.references.max_images=2
+  const ref=structuredClone(no);ref.references.min_videos=1;ref.references.max_images=1;delete ref.references.max_audios;ref.references.max_videos=1
+  model.video.combinations.push(ref)
+  api.user.mockResolvedValueOnce({groups:[{...group,models:[model]}]})
+  const w=mount(VideoModelSpecsTable);await flushPromises()
+  expect(w.find('.vm-mat-img').exists()).toBe(false);expect(w.find('.vm-mat-aud').exists()).toBe(false)
+  await w.get('[aria-label="videoSpecs.details"]').trigger('click')
+  expect(w.get('.vm-detail').text()).toContain('videoSpecs.images: 2')
+  expect(w.get('.vm-detail').text()).toContain('videoSpecs.images: 1')
+  expect(w.get('.vm-detail').text()).toContain('videoSpecs.audios: videoSpecs.unknown')
+  expect(w.get('.vm-detail').text()).toContain('videoSpecs.bodyLimit')
+  await w.get('input').setValue('no-match')
+  expect(w.find('[data-testid="video-specs-table"]').exists()).toBe(false)
+  expect(w.text()).toContain('videoSpecs.noMatch')
+ })
+ it('renders one worst-line profit and split, details titles and matching cost cells',async()=>{
+  const g=costedGroup(),c=g.models[0].video.combinations[0]
+  c.references.min_videos=1;c.price.reference_billing_mode='reference_seconds';c.price.reference_price_per_second=.2
+  g.model_costs['video-a'].combinations=[[lineCost(42,80,200),{...lineCost(43,300,40),cost:{unit:'per_output_second',min:.4,max:.4},reference_cost_per_second:.15}]]
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  const w=renderAdmin();await flushPromises()
+  const row=w.get('tr.vm-row')
+  expect(row.classes()).toContain('vm-warn')
+  expect(row.get('[data-col-key="cost"]').text()).toContain('$0.40')
+  expect(row.get('[data-col-key="cost"]').text()).toContain('videoSpecs.refCost $0.15')
+  expect(row.findAll('.vm-pct b').map(b=>b.text())).toEqual(['+40%'])
+  expect(row.get('.vm-profit .vm-sub').text()).toBe('videoSpecs.profitSplit +300% +40%')
+  expect(row.get('.vm-profit .vm-sub').classes()).toEqual(['vm-sub'])
+  expect(row.get('.vm-bar i').attributes('style')).toContain('40%')
+  await row.get('[aria-label="videoSpecs.details"]').trigger('click')
+  expect(w.get('.vm-detail h4').text()).toBe('720P · videoSpecs.withVideo')
+  await w.get('input[placeholder="videoSpecs.adminSearch"]').setValue('Supply A')
+  expect(w.find('.vm-detail').exists()).toBe(false)
+  expect(w.find('tr.vm-row').exists()).toBe(true)
+ })
+ it.each([['missing','costMissing','/admin/accounts?account_id=42'],['uncovered','costUncovered','/admin/accounts?account_id=42'],['invalid','costBad','/admin/accounts?account_id=42'],['ambiguous','costAmbiguous','/admin/channels']] as const)('shows %s with no profit number and the correct repair link',async(reason,key,path)=>{
+  const g=costedGroup()
+  g.model_costs['video-a'].combinations=[[{...lineCost(42,999),cost:null,cost_reason:reason}]]
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  const w=renderAdmin();await flushPromises()
+  expect(w.get('.vm-cost-miss').text()).toContain('videoSpecs.'+key)
+  expect(w.get('.vm-cost-miss router-link').attributes('to')).toBe(path)
+  expect(w.get('.vm-profit b').text()).toBe('—')
+  expect(w.get('.vm-profit').text()).not.toContain('999')
+  expect(w.find('tr.vm-warn').exists()).toBe(false)
+  expect(w.find('tr.vm-bad').exists()).toBe(false)
+ })
+ it.each([[40,'var(--warn)'],[50,'var(--ok)'],[null,'var(--tx2)']] as const)('colors low statistics for %s',async(margin,color)=>{
+  const g=costedGroup()
+  g.model_costs['video-a'].combinations=[[margin===null?{...lineCost(42,999),cost:null}:lineCost(42,margin)]]
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  const w=renderAdmin();await flushPromises()
+  expect(w.findAll('.vm-stat')[2].get('.vm-stat-n').attributes('style')).toContain(color)
+  expect(w.findAll('.vm-stat')[2].get('.vm-stat-n').text()).toBe(margin===40?'1':'0')
+ })
+ it('validates and saves the global line once, recolors immediately and does not reload',async()=>{
+  const g=costedGroup();api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  settings.updateVideoPriceWarning.mockResolvedValue({margin_percent:20})
+  const w=renderAdmin();await flushPromises()
+  const input=w.get('[aria-label="videoSpecs.lineTitle"]'),save=w.get('.vm-limit button')
+  expect(w.get('tr.vm-row').classes()).toContain('vm-warn')
+  for(const value of ['-1','1001','1.5','']){
+   await input.setValue(value);expect(input.attributes('aria-invalid')).toBe('true');expect(save.attributes('disabled')).toBeDefined();expect(w.text()).toContain('videoSpecs.lineInvalid')
+  }
+  await input.setValue('20');await save.trigger('click');await flushPromises()
+  expect(settings.updateVideoPriceWarning).toHaveBeenCalledWith(20,expect.objectContaining({sessionGuard:expect.any(Function)}))
+  expect(api.admin).toHaveBeenCalledTimes(1)
+  expect(w.get('tr.vm-row').classes()).not.toContain('vm-warn')
+  expect(w.text()).toContain('videoSpecs.lineSaved')
+ })
+ it('switches management tabs only after confirming actual changes; read-only close is clean',async()=>{
+  api.admin.mockResolvedValueOnce({groups:[group],selected:costedGroup()})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(false)
+  try {
+   const w=renderAdmin();await flushPromises();await openManagement(w)
+   expect(confirm).not.toHaveBeenCalled()
+   await w.get('textarea').setValue('Changed')
+   await button(w,'videoSpecs.tabLines').trigger('click')
+   expect(confirm).toHaveBeenCalledTimes(1);expect(w.find('textarea').exists()).toBe(true)
+   confirm.mockReturnValue(true)
+   await button(w,'videoSpecs.tabLines').trigger('click')
+   expect(w.text()).toContain('videoSpecs.linesHint')
+   expect(w.find('textarea').exists()).toBe(false)
+   confirm.mockClear()
+   await button(w,'common.close').trigger('click')
+   expect(confirm).not.toHaveBeenCalled();expect(w.find('.vm-tabs').exists()).toBe(false)
+  } finally { confirm.mockRestore() }
+ })
+ it('keeps a failed management note inside the dialog and retains its draft',async()=>{
+  api.saveGroup.mockRejectedValueOnce({message:'Note save failed',status:409})
+  const w=renderAdmin();await flushPromises();await openManagement(w)
+  await w.get('textarea').setValue('Retained draft')
+  await button(w,'common.save').trigger('click');await flushPromises()
+  expect(w.get('.vm textarea').element).toHaveProperty('value','Retained draft')
+  expect(w.findAll('[role="alert"]').some(e=>e.text()==='Note save failed')).toBe(true)
+  expect(api.admin).toHaveBeenCalledTimes(1)
+ })
+ it('keeps unavailable maintenance distinct, preserves disabled notes and deletes with the observed version',async()=>{
+  const g=configuredGroup();g.models=[];g.enabled=false
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  const w=renderAdmin();await flushPromises()
+  expect(w.text()).toContain('videoSpecs.kindDisabled');expect(w.text()).toContain('videoSpecs.kindStaleNote')
+  expect(w.findAll('tr.vm-issue td')).toHaveLength(w.findAll('tr.vm-issue').length*4)
+  expect(w.findAll('tr.vm-issue .vm-ops').length).toBe(w.findAll('tr.vm-issue').length)
+  await button(w,'videoSpecs.removeModel').trigger('click')
+  expect(w.text()).toContain('videoSpecs.deleteMessagePartial')
+  await button(w,'videoSpecs.deleteConfirm').trigger('click');await flushPromises()
+  expect(api.saveGroup).toHaveBeenCalledWith(7,{expected_updated_at:'2026-12-02T04:00:00Z',model_pricing_patch:{remove:[{platform:'openai',models:['video-a']}]}},expect.objectContaining({sessionGuard:expect.any(Function)}))
+  expect(w.text()).not.toContain('videoSpecs.deleteMessagePartial')
+ })
+ it('renders every enabled pending kind with its specified actions and no shadowed edit',async()=>{
+  const g=configuredGroup();g.models=[];g.presentation={stale:{note:'Old note'}}
+  g.price_cards=[{...priceFixture,models:['m']},{...priceFixture,models:['wild*']},{...priceFixture,models:[]},{...priceFixture,models:['covered']}]
+  g.issues=[
+   {kind:'no_route',model:'m',price_card_index:0,lines:[],sources:[]},
+   {kind:'missing_price',model:'missing',price_card_index:-1,lines:[{account_id:42,account_name:'Supply',base_model:'base'}],sources:[]},
+   {kind:'no_sellable',model:'no-sell',price_card_index:0,lines:[],sources:[sourceFixture()]},
+   {kind:'restricted',restriction:'allowlist',model:'limited',price_card_index:0,lines:[],sources:[]},
+   {kind:'restricted',restriction:'channel',model:'channel',price_card_index:0,lines:[],sources:[]},
+   {kind:'shadowed',model:'covered',price_card_index:3,lines:[],sources:[]},
+   {kind:'no_route',model:'invalid-filtered',price_card_index:2,lines:[],sources:[]}
+  ]
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  const w=renderAdmin();await flushPromises()
+  expect(w.findAll('tr.vm-issue')).toHaveLength(9)
+  const row=(model:string)=>w.findAll('tr.vm-issue').find(r=>r.get('.vm-issue-id').text()===model)!
+  expect(row('covered').findAll('button')).toHaveLength(0)
+  expect(row('limited').text()).toContain('videoSpecs.editPrice')
+  expect(row('channel').text()).toContain('videoSpecs.editPrice')
+  expect(w.text()).toContain('videoSpecs.hintUnverifiable');expect(w.text()).toContain('videoSpecs.invalidCardHint')
+  expect(w.text()).not.toContain('invalid-filtered')
+  await row('missing').get('button').trigger('click')
+  expect(w.get('#video-price-form input').element).toHaveProperty('value','missing')
+ })
+ it('shows only the pending tab during a failed catalog and confirms a saved account found only in issues',async()=>{
+  const g=configuredGroup();g.models=[];g.video_catalog='temporarily_unavailable';g.price_cards.push({...priceFixture,models:[]})
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  let w=renderAdmin();await flushPromises()
+  expect(w.text()).toContain('videoSpecs.kindUnchecked');expect(w.text()).toContain('videoSpecs.invalidCard')
+  expect(w.text()).not.toContain('videoSpecs.tabOnSale');expect(w.find('.vm-stats').exists()).toBe(false);w.unmount()
+  const fresh=configuredGroup();fresh.models=[];fresh.issues=[{kind:'no_sellable',model:'video-a',price_card_index:0,lines:[],sources:[sourceFixture()]}]
+  const after=structuredClone(fresh);after.issues[0].sources[0].expected_revision='revision-two'
+  api.admin.mockResolvedValueOnce({groups:[group],selected:fresh}).mockResolvedValueOnce({groups:[group],selected:after})
+  api.saveSpec.mockResolvedValueOnce({account_id:42,expected_revision:'revision-two'})
+  w=renderAdmin();await flushPromises()
+  await button(w,'videoSpecs.fixSpec').trigger('click')
+  await w.get('#video-spec-form').trigger('submit');await flushPromises()
+  expect(w.text()).not.toContain('videoSpecs.savedUnconfirmed')
+  expect(w.text()).toContain('videoSpecs.saved')
+ })
+})
+
+describe('remaining cell boundaries A6 A7',()=>{
+ it('renders the other-duration explanation only for overlapping modes',async()=>{
+  const model=fixture('tiered',1),ref=structuredClone(model.video.combinations[0])
+  ref.references.min_videos=1;ref.seconds={min:8,max:15};ref.references.max_videos=1
+  model.video.combinations.push(ref)
+  api.user.mockResolvedValueOnce({groups:[{...group,models:[model]}]})
+  const w=mount(VideoModelSpecsTable);await flushPromises()
+  expect(w.findAll('.vm-na span').map(n=>n.text())).toEqual(['videoSpecs.otherRows','videoSpecs.otherRows'])
+  w.unmount()
+  ref.seconds={min:20,max:25}
+  api.user.mockResolvedValueOnce({groups:[{...group,models:[model]}]})
+  const other=mount(VideoModelSpecsTable);await flushPromises()
+  expect(other.text()).not.toContain('videoSpecs.otherRows')
+  expect(other.text()).toContain('videoSpecs.refRequired')
+  expect(other.text()).toContain('videoSpecs.refNotInRange')
+ })
+ it('shows differences only for matching single-unit costs, including L=0 bars',async()=>{
+  const g=costedGroup();g.price_warning_margin_percent=0
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  let w=renderAdmin();await flushPromises()
+  expect(w.get('.vm-profit .vm-sub').text()).toBe('videoSpecs.diffPerSecond')
+  expect(w.get('.vm-bar i').attributes('style')).toContain('100%')
+  w.unmount()
+  g.model_costs['video-a'].combinations[0][0].cost!.max=.3
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  w=renderAdmin();await flushPromises()
+  expect(w.find('.vm-profit .vm-sub').exists()).toBe(false)
+ })
+})
+
+describe('reviewed branch and interaction coverage',()=>{
+ it('distinguishes an admin search with no matches from an empty catalog',async()=>{
+  const w=renderAdmin();await flushPromises()
+  await w.get('input[placeholder="videoSpecs.adminSearch"]').setValue('absent model')
+  expect(w.get('.vm-empty').text()).toBe('videoSpecs.noMatch')
+  expect(w.find('[data-testid="video-specs-table"]').exists()).toBe(false)
+ })
+ it('hides every cost and profit number and the low count when the cost read fails',async()=>{
+  const g=costedGroup();g.cost_unavailable=true
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  const w=renderAdmin();await flushPromises()
+  expect(w.findAll('.vm-stat')[2].get('.vm-stat-n').text()).toBe('—')
+  expect(w.findAll('.vm-stat')[2].text()).toContain('videoSpecs.costUnavailable')
+  expect(w.get('[data-col-key="cost"] .vm-na b').text()).toBe('—')
+  expect(w.get('.vm-profit b').text()).toBe('—')
+  expect(w.find('.vm-profit .vm-sub').exists()).toBe(false)
+  expect(w.find('.vm-cost-miss').exists()).toBe(false)
+  expect(w.get('tr.vm-row').text()).toContain('$0.53')
+  expect(w.get('tr.vm-row').text()).not.toContain('$0.20')
+ })
+ it.each([
+  ['no_route','kindNoRoute','descNoRoute',['deleteCard','editPrice'],[]],
+  ['missing_price','kindMissingPrice','descMissingPrice',['addPrice'],[['goAccount','/admin/accounts?account_id=42']]],
+  ['no_sellable','kindNoSellable','descNoSellable',['editPrice','fixSpec'],[]],
+  ['allowlist','kindRestricted','descAllowlist',['editPrice'],[['goGroups','/admin/groups']]],
+  ['channel','kindRestricted','descChannel',['editPrice'],[['goChannels','/admin/channels']]],
+  ['shadowed','kindShadowed','descShadowed',[],[['goGroups','/admin/groups']]],
+  ['unverifiable','kindUnverifiable','descUnverifiable',['editPrice'],[['goGroups','/admin/groups']]],
+  ['invalid','kindUnverifiable','invalidCard',['repairSpec'],[]],
+  ['stale_note','kindStaleNote','descStaleNote',['clearNote'],[]],
+  ['disabled','kindDisabled','descDisabled',['editPrice','deleteCard'],[]],
+  ['unchecked','kindUnchecked','descUnchecked',['editPrice','deleteCard'],[]],
+ ] as const)('checks every specified label, description and action for %s',async(kind,label,desc,ops,links)=>{
+  const g=groupFixture();g.models=[];g.presentation={};g.price_cards=[{...priceFixture,models:[kind==='unverifiable'?'wild*':'m']}]
+  if(kind==='disabled')g.enabled=false
+  else if(kind==='unchecked')g.video_catalog='temporarily_unavailable'
+  else if(kind==='invalid')g.price_cards[0].models=[]
+  else if(kind==='stale_note'){g.price_cards=[];g.presentation={m:{note:'Stale text'}}}
+  else if(kind!=='unverifiable')g.issues=[{kind:kind==='allowlist'||kind==='channel'?'restricted':kind,restriction:kind==='allowlist'||kind==='channel'?kind:undefined,model:'m',price_card_index:kind==='missing_price'?-1:0,lines:[{account_id:42,account_name:'Supply',base_model:'base'}],sources:[sourceFixture()]}]
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  const w=renderAdmin();await flushPromises()
+  const row=w.get('tr.vm-issue')
+  expect(row.get('.vm-kind').text()).toBe('videoSpecs.'+label)
+  expect(row.get('.vm-issue-desc').text().startsWith('videoSpecs.'+desc)).toBe(true)
+  expect(row.findAll('.vm-ops button').map(b=>b.text())).toEqual(ops.map(o=>'videoSpecs.'+o))
+  expect(row.findAll('.vm-ops router-link').map(a=>[a.text(),a.attributes('to')])).toEqual(links.map(([text,to])=>['videoSpecs.'+text,to]))
+  if(kind==='stale_note'){
+   api.saveGroup.mockResolvedValueOnce({id:7,updated_at:'2026-12-02T04:01:00Z',video_presentation:{}})
+   expect(row.get('small').text()).toBe('Stale text')
+   await row.get('button').trigger('click');await flushPromises()
+   expect(api.saveGroup).toHaveBeenCalledWith(7,{expected_updated_at:'2026-12-02T04:00:00Z',video_presentation_patch:{notes:{m:''}}},expect.objectContaining({sessionGuard:expect.any(Function)}))
+   expect(w.find('tr.vm-issue').exists()).toBe(false);expect(api.admin).toHaveBeenCalledTimes(1)
+  }
+ })
+ it('submits a standalone new price, retains leave confirmation and has no management tabs',async()=>{
+  const g=groupFixture(),after=groupFixture();after.updated_at='2026-12-02T04:01:00Z'
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g}).mockResolvedValueOnce({groups:[group],selected:after})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(false)
+  try{
+   const w=renderAdmin();await flushPromises();await button(w,'videoSpecs.addPrice').trigger('click')
+   expect(w.find('.vm-tabs').exists()).toBe(false)
+   const form=w.get('#video-price-form')
+   await form.get('input[maxlength="100"]').setValue('new-video')
+   await form.findAll('[data-testid="video-price-rules"] input[type="number"]')[2].setValue('.8')
+   await button(w,'common.cancel').trigger('click')
+   expect(confirm).toHaveBeenCalledTimes(1);expect(w.find('#video-price-form').exists()).toBe(true)
+   await form.trigger('submit');await flushPromises()
+   expect(api.saveGroup.mock.calls[0][1]).toMatchObject({expected_updated_at:g.updated_at,model_pricing_patch:{create_only:true,upsert:[{models:['new-video'],video_rules:[{price:.8}]}]}})
+   expect(w.find('#video-price-form').exists()).toBe(false)
+  }finally{confirm.mockRestore()}
+ })
+ it('guards changed price and spec snapshots on tab switches',async()=>{
+  api.admin.mockResolvedValueOnce({groups:[group],selected:costedGroup()})
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(false)
+  try{
+   const w=renderAdmin();await flushPromises();await button(w,'videoSpecs.manage').trigger('click')
+   await w.get('#video-price-form').findAll('[data-testid="video-price-rules"] input[type="number"]')[2].setValue('.9')
+   await button(w,'videoSpecs.tabSpec').trigger('click')
+   expect(confirm).toHaveBeenCalledTimes(1);expect(w.find('#video-price-form').exists()).toBe(true)
+   confirm.mockReturnValue(true);await button(w,'videoSpecs.tabSpec').trigger('click')
+   confirm.mockClear();confirm.mockReturnValue(false)
+   const field=w.get('#video-spec-form').findAll('input').find(i=>(i.element as HTMLInputElement).value==='720p')!
+   await field.setValue('1080p');await field.trigger('change')
+   await button(w,'videoSpecs.tabLines').trigger('click')
+   expect(confirm).toHaveBeenCalledTimes(1);expect(w.find('#video-spec-form').exists()).toBe(true)
+   expect(api.saveGroup).not.toHaveBeenCalled();expect(api.saveSpec).not.toHaveBeenCalled()
+  }finally{confirm.mockRestore()}
+ })
 })

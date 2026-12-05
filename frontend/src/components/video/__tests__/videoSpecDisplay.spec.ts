@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest'
+import type { VideoModelCombination as C } from '@/api/modelPlaza'
+import type { VideoCatalogLineCost, VideoCatalogModel } from '@/api/videoModels'
+import { buildUserRows, buildAdminRows, costLevel, formatUsd, materialSummary, missingPriceKey, profitWidth, splitModelName, familyIndex } from '../videoSpecDisplay'
+const combo=(resolution='720p',seconds:C['seconds']={min:5,max:15},ref=false,amount=1):C=>({resolution,seconds,references:{min_videos:ref?1:0,max_images:2,max_audios:0,max_videos:ref?1:0,max_total:3,allow_first_frame:false,allow_last_frame:false},price:{unit:'per_item',amount}})
+const cost=(id:number,margin:number|null,reference:number|null=null):VideoCatalogLineCost=>({account_id:id,cost:{unit:'per_item',min:1,max:1},margin_percent:margin,reference_margin_percent:reference,reference_cost_per_second:reference===null?null:1})
+describe('customer rows A6',()=>{
+ it('merges four resolutions after pairing, retains whole row for material filter and sorts',()=>{
+  const cs=['1080p','360p','720p','480p'].flatMap(r=>[combo(r),combo(r,undefined,true)])
+  const rows=buildUserRows(cs,{material:'videos'})
+  expect(rows).toHaveLength(1);expect(rows[0].res).toEqual(['360p','480p','720p','1080p'])
+  expect(rows[0].no).toBeDefined();expect(rows[0].ref).toBeDefined()
+  expect(buildUserRows(cs,{resolution:'720p'})[0].res).toEqual(['720p'])
+ })
+ it('merges six single durations to one ladder; dynamic prices stay separate',()=>{
+  const cs=[30,5,10,15,20,25].map(s=>combo('720p',{values:[s]},false,s/10))
+  const rows=buildUserRows(cs)
+  expect(rows).toHaveLength(1);expect(rows[0].steps?.map(s=>s.s)).toEqual([5,10,15,20,25,30])
+  expect(rows[0].steps?.[0].no?.price.amount).toBe(.5)
+  cs.forEach(c=>c.price.reference_billing_mode='reference_seconds')
+  expect(buildUserRows(cs)).toHaveLength(6)
+ })
+ it('keeps duplicate modes, and explains overlapping differently tiered modes only as other rows',()=>{
+  const no=combo(),ref=combo('720p',{min:5,max:10},true)
+  const rows=buildUserRows([no,ref])
+  expect(rows).toHaveLength(2)
+  expect(missingPriceKey(rows.find(r=>r.no)!, 'ref',[no,ref])).toBe('videoSpecs.otherRows')
+  expect(missingPriceKey(rows.find(r=>r.ref)!, 'no',[no,ref])).toBe('videoSpecs.otherRows')
+  ref.seconds={min:20,max:25}
+  expect(missingPriceKey(buildUserRows([no])[0],'ref',[no,ref])).toBe('videoSpecs.refNotInRange')
+  expect(missingPriceKey(buildUserRows([ref])[0],'no',[no,ref])).toBe('videoSpecs.refRequired')
+  expect(buildUserRows([no,{...no}])).toHaveLength(2)
+  ref.seconds=no.seconds
+  expect(buildUserRows([no,{...no},ref,{...ref}])).toHaveLength(3)
+ })
+ it('preserves every value in multiple-value duration buckets instead of turning them into a ladder',()=>{
+  const rows=buildUserRows([combo('720p',{values:[5,10]},false,1),combo('720p',{values:[15,20]},false,2)])
+  expect(rows).toHaveLength(2)
+  expect(rows.map(r=>r.seconds.values)).toEqual([[5,10],[15,20]])
+  expect(rows.every(r=>!r.steps)).toBe(true)
+ })
+ it('only shows shared known material fields, and preserves nonzero tiny USD',()=>{
+  const no=combo(),ref=combo('720p',undefined,true)
+  ref.references.max_images=1;delete ref.references.max_audios
+  const summary=materialSummary({res:['720p'],seconds:no.seconds,no,ref})
+  expect(summary.images).toBeUndefined();expect(summary.audios).toBeUndefined();expect(summary.videos).toBe(1)
+  expect(summary.textOnly).toBe(false)
+  expect(formatUsd(.000000005)).not.toBe('$0.00');expect(formatUsd(.53)).toBe('$0.53');expect(formatUsd(1)).toBe('$1.00')
+  expect(splitModelName('m（details）')).toEqual({main:'m',sub:'details'})
+  expect(familyIndex('Grok-video')).toBe(familyIndex('grok-other'))
+ })
+})
+describe('admin rows and levels A7',()=>{
+ it('refuses to display profits with any missing cost or failed read',()=>{
+  const missing={...cost(2,100),cost:null,cost_reason:'missing' as const}
+  expect(costLevel([cost(1,500),missing],combo().price,50)).toMatchObject({level:'unk',margin:null,worst:missing})
+  expect(costLevel([cost(1,500)],combo().price,50,true)).toEqual({level:'unk',margin:null,worst:null})
+ })
+ it('takes the worst entire line across base and reference, with stable ties and zero cost',()=>{
+  const a=cost(1,80,200),b=cost(2,300,40)
+  const price={...combo().price,reference_billing_mode:'reference_seconds' as const}
+  expect(costLevel([a,b],price,50)).toMatchObject({level:'lo',margin:40,worst:b})
+  expect(costLevel([cost(1,-.01)],price,0).level).toBe('neg')
+  expect(costLevel([cost(1,50)],price,50).level).toBe('ok')
+  expect(costLevel([cost(1,null)],price,50)).toMatchObject({level:'ok',margin:null})
+  expect(costLevel([a,{...a,account_id:3}],price,50).worst?.account_id).toBe(1)
+  expect(profitWidth(10,0)).toBe(100);expect(profitWidth(-1,0)).toBe(0);expect(profitWidth(50,50)).toBe(50)
+ })
+ it('filters before merging, merges modes and resolutions only with identical prices and costs',()=>{
+  const model:VideoCatalogModel={id:'m',video:{protocol:'openai_video_relay',operations:['create'],max_create_body_bytes:1024,combinations:['480p','720p'].flatMap(r=>[combo(r),combo(r,undefined,true)])}}
+  const costs={lines:[],combinations:model.video.combinations.map(()=>[cost(1,40)])}
+  const all=buildAdminRows(model,{cost:costs})
+  expect(all).toHaveLength(1);expect(all[0].modes).toEqual(['no','ref']);expect(all[0].combinations).toHaveLength(4)
+  expect(buildAdminRows(model,{cost:costs,resolution:'720p'})[0].res).toEqual(['720p'])
+  expect(buildAdminRows(model,{cost:costs,material:'videos'})[0].modes).toEqual(['ref'])
+  expect(buildAdminRows(model,{cost:costs,onlyLow:true,line:0})).toHaveLength(0)
+  expect(buildAdminRows(model,{cost:costs,onlyLow:true,line:50})).toHaveLength(1)
+  costs.combinations[1]=[cost(2,60)]
+  expect(buildAdminRows(model,{cost:costs})).toHaveLength(3)
+ })
+})

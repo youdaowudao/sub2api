@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/shopspring/decimal"
@@ -256,9 +257,9 @@ func relayRuleDecimalAmount(rule *VideoRelayPriceRule, sec int) decimal.Decimal 
 	}
 	return amount
 }
-func videoRelayLowPriceRange(selling, cost *VideoRelayPriceRule, multiplier decimal.Decimal, segment videoRelaySecondsRange) (videoRelaySecondsRange, bool) {
+func videoRelayLowPriceRange(selling, cost *VideoRelayPriceRule, multiplier decimal.Decimal, segment videoRelaySecondsRange, threshold decimal.Decimal) (videoRelaySecondsRange, bool) {
 	low := func(s int) bool {
-		return relayRuleDecimalAmount(selling, s).Mul(multiplier).LessThan(relayRuleDecimalAmount(cost, s).Mul(decimal.NewFromFloat(1.5)))
+		return relayRuleDecimalAmount(selling, s).Mul(multiplier).LessThan(relayRuleDecimalAmount(cost, s).Mul(threshold))
 	}
 	first, last := low(segment.min), low(segment.max)
 	if first == last {
@@ -326,7 +327,7 @@ func (c *videoRelayWarningCollector) summary() VideoRelayWarningSummary {
 // streams all pairs through the same collector instead of accumulating them.
 func CompareVideoRelayPrices(a VideoRelayQuoteAccount, group VideoRelayQuoteGroup) []VideoRelayPriceWarning {
 	var c videoRelayWarningCollector
-	compareVideoRelayPrices(a, group, c.add)
+	compareVideoRelayPrices(a, group, c.add, func() decimal.Decimal { return decimal.NewFromFloat(1.5) })
 	return c.summary().Warnings
 }
 
@@ -380,12 +381,13 @@ func videoRelayComparisonProbe(pattern string, exactKeys map[string]bool, prefix
 	return "", false
 }
 
-func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGroup, emit func(VideoRelayPriceWarning)) {
+func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGroup, emit func(VideoRelayPriceWarning), threshold func() decimal.Decimal) {
 	account := a.account()
 	group := quote.group()
 	if !HasVideoRelayGroupPrice(group.Platform, group.ModelPricing) || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
 		return
 	}
+	t := threshold()
 	baseWarning := VideoRelayPriceWarning{AccountID: a.ID, AccountName: a.Name, GroupID: group.ID, GroupName: group.Name}
 	lookup := quote.lookup()
 	models := make(map[string]string)
@@ -607,7 +609,7 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 						}
 						rp := decimal.NewFromFloat(*selling.ReferencePrice).Mul(multiplier)
 						rc := decimal.NewFromFloat(*cost.ReferencePrice)
-						if rp.LessThan(rc.Mul(decimal.NewFromFloat(1.5))) {
+						if rp.LessThan(rc.Mul(t)) {
 							item := w
 							item.Resolution = resolution
 							item.MinSeconds, item.MaxSeconds = segment.min, segment.max
@@ -619,7 +621,7 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 							emit(item)
 						}
 					}
-					rangeLow, low := videoRelayLowPriceRange(selling, cost, multiplier, segment)
+					rangeLow, low := videoRelayLowPriceRange(selling, cost, multiplier, segment, t)
 					if !low {
 						continue
 					}
@@ -747,6 +749,10 @@ func (s *adminServiceImpl) FinishVideoRelayComparison(ctx context.Context, state
 	if state == nil || state.Recovered || state.ForRead {
 		return c.summary()
 	}
+	threshold := sync.OnceValue(func() decimal.Decimal {
+		p := s.settingService.GetVideoPriceWarningMarginPercent(ctx)
+		return decimal.NewFromInt(1).Add(decimal.NewFromInt(int64(p)).Div(decimal.NewFromInt(100)))
+	})
 	var needGroups, needAccounts []int64
 	for _, id := range state.TargetIDs {
 		if a, ok := state.Accounts[id]; ok {
@@ -798,7 +804,7 @@ func (s *adminServiceImpl) FinishVideoRelayComparison(ctx context.Context, state
 		}
 		for _, gid := range a.GroupIDs {
 			if g, ok := state.Groups[gid]; ok {
-				compareVideoRelayPrices(a, g, c.add)
+				compareVideoRelayPrices(a, g, c.add, threshold)
 			} else {
 				c.add(VideoRelayPriceWarning{AccountID: id, AccountName: a.Name, GroupID: gid, Reason: "comparison_unavailable"})
 			}
@@ -823,7 +829,7 @@ func (s *adminServiceImpl) FinishVideoRelayComparison(ctx context.Context, state
 		slices.Sort(ids)
 		for _, id := range ids {
 			if a, ok := state.Accounts[id]; ok {
-				compareVideoRelayPrices(a, quote, c.add)
+				compareVideoRelayPrices(a, quote, c.add, threshold)
 			} else if !state.NonVideoSourceIDs[id] {
 				c.add(VideoRelayPriceWarning{GroupID: g.ID, GroupName: g.Name, AccountID: id, Reason: "comparison_unavailable"})
 			}

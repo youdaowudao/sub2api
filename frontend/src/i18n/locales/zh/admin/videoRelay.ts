@@ -225,7 +225,7 @@ export default {
     "legacyPrice": "每秒价档位（原方式）",
     "rulesPrice": "按规则",
     "warningTitle": "视频售价与成本核对",
-    "below_threshold": "按分组默认倍率计算，售价低于本单估算成本的 1.5 倍。",
+    "below_threshold": "按分组默认倍率计算，售价低于本单估算成本 ×（1 + 利润预警线）（预警线在「视频模型规格」页设置）。",
     "missing_price": "缺少可比较的售价。",
     "missing_cost": "缺少可比较的成本。",
     "restricted": "渠道不允许此模型或规格。",

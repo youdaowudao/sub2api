@@ -1,0 +1,182 @@
+import type { VideoModelCombination } from '@/api/modelPlaza'
+import type { VideoCatalogModel, VideoCatalogLineCost, VideoCatalogModelCost } from '@/api/videoModels'
+
+export function splitModelName(id: string) {
+ const i = id.search(/[(（]/)
+ if (i <= 0) return { main: id, sub: '' }
+ return { main: id.slice(0, i), sub: id.slice(i + 1).replace(/[)）]\s*$/, '') }
+}
+export function modelFamily(id: string) { const m = id.toLowerCase().match(/^[a-z]+/); return m ? m[0] : id.slice(0, 1).toLowerCase() }
+function djb2(s: string) { let h = 5381; for (const ch of s) h = ((h * 33) ^ ch.codePointAt(0)!) >>> 0; return h }
+export function familyIndex(id: string) { return djb2(modelFamily(id)) % 6 }
+export function monogram(id: string) { return (modelFamily(id)[0] || '#').toUpperCase() }
+export function resolutionClass(r: string) { const n = parseInt(r, 10); return 'vm-res-' + ([360, 480, 720, 1080, 2160].includes(n) ? n : 'other') }
+export function resolutionLabel(r: string) { return r.toUpperCase() }
+export function resolutionOrder(a: string, b: string) { return (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0) || (a < b ? -1 : a > b ? 1 : 0) }
+export function formatUsd(v: number) {
+ if (v !== 0 && Math.round(v * 1e6) === 0) return '$' + v.toLocaleString('en-US', { maximumSignificantDigits: 2 })
+ let s = (Math.round(v * 1e6) / 1e6).toFixed(6).replace(/0+$/, '')
+ if ((s.split('.')[1] || '').length < 2) s = v.toFixed(2)
+ return '$' + s
+}
+export function startSecond(sec: { min?: number; values?: number[] }) { return sec.values?.length ? sec.values[0] : sec.min! }
+export type Combination = VideoModelCombination
+export type Seconds = Combination['seconds']
+export type Translate = (key: string, args?: Record<string, unknown>) => string
+export interface DisplayFilter { resolution?: string; material?: string }
+export interface UserRow {
+ res: string[]; seconds: Seconds; no?: Combination; ref?: Combination
+ steps?: { s: number; no?: Combination; ref?: Combination }[]
+}
+export interface AdminRow {
+ res: string[]; seconds: Seconds; price: Combination['price']; costs: VideoCatalogLineCost[]
+ modes: ('no' | 'ref')[]; combinations: Combination[]
+}
+export function materialMatches(c: Combination, material?: string) {
+ return !material || (material === 'images' ? (c.references.max_images ?? 0) > 0 : material === 'videos' ? (c.references.max_videos ?? 0) > 0 : (c.references.max_audios ?? 0) > 0)
+}
+function without(c: Combination | undefined, ladder = false) {
+ if (!c) return undefined
+ const { resolution: _resolution, ...rest } = c
+ void _resolution
+ if (!ladder) return rest
+ const { seconds: _seconds, price, ...other } = rest
+ void _seconds
+ const { amount: _amount, ...priceRest } = price
+ void _amount
+ return { ...other, price: priceRest }
+}
+function compareRows(a: {res: string[];seconds: Seconds}, b: {res:string[];seconds:Seconds}) {
+ return resolutionOrder(a.res[0], b.res[0]) || startSecond(a.seconds) - startSecond(b.seconds)
+}
+export function buildUserRows(combinations: Combination[], filter: DisplayFilter = {}): UserRow[] {
+ const paired: UserRow[] = []
+ const groups = new Map<string, Combination[]>()
+ for (const c of combinations) {
+  const key = JSON.stringify([c.resolution,c.seconds])
+  const group = groups.get(key) ?? []
+  group.push(c);groups.set(key,group)
+ }
+ for (const cs of groups.values()) {
+  const no=cs.filter(c=>c.references.min_videos===0),ref=cs.filter(c=>c.references.min_videos>0)
+  paired.push({res:[cs[0].resolution],seconds:cs[0].seconds,no:no[0],ref:ref[0]})
+  for(const c of no.slice(1))paired.push({res:[c.resolution],seconds:c.seconds,no:c})
+  for(const c of ref.slice(1))paired.push({res:[c.resolution],seconds:c.seconds,ref:c})
+ }
+ const merged: UserRow[] = []
+ const key = (r:UserRow) => JSON.stringify([r.seconds, without(r.no), without(r.ref)])
+ for (const row of paired) {
+  if (filter.resolution && row.res[0] !== filter.resolution) continue
+  if (![row.no,row.ref].some(c => c && materialMatches(c, filter.material))) continue
+  const hit = merged.find(r => !r.res.includes(row.res[0]) && key(r) === key(row))
+  if (hit) hit.res = [...new Set([...hit.res,...row.res])].sort(resolutionOrder)
+  else merged.push({...row})
+ }
+ const out: UserRow[] = []
+ const candidate = (r:UserRow) => (r.seconds.values ? r.seconds.values.length === 1 : r.seconds.min === r.seconds.max) && !r.no?.price.reference_billing_mode && !r.ref?.price.reference_billing_mode
+ const ladderKey = (r:UserRow) => JSON.stringify([r.res,without(r.no,true),without(r.ref,true)])
+ const used = new Set<UserRow>()
+ for (const row of merged) {
+  if (used.has(row)) continue
+  const group = candidate(row) ? merged.filter(r => candidate(r) && ladderKey(r) === ladderKey(row)) : [row]
+  if (group.length < 2 || new Set(group.map(r => startSecond(r.seconds))).size !== group.length) { out.push(row); continue }
+  group.forEach(r => used.add(r))
+  const steps = group.map(r => ({s:startSecond(r.seconds),no:r.no,ref:r.ref})).sort((a,b) => a.s-b.s)
+  out.push({...row,seconds:{values:steps.map(s => s.s)},steps})
+ }
+ return out.sort((a,b) => compareRows(a,b) || Number(!a.no) - Number(!b.no))
+}
+export function costLevel(costs: VideoCatalogLineCost[], price: Combination['price'], L: number, costUnavailable = false) {
+ if (costUnavailable || !costs.length) return {level:'unk' as const, margin:null, worst:null}
+ const missing = costs.find(c => c.cost === null)
+ if (missing) return {level:'unk' as const, margin:null, worst:missing}
+ const marginOf = (c:VideoCatalogLineCost) => Math.min(...[c.margin_percent,price.reference_billing_mode === 'reference_seconds' ? c.reference_margin_percent : null].filter((v): v is number => v !== null), Infinity)
+ let worst = costs[0]
+ for (const c of costs) if (marginOf(c) < marginOf(worst)) worst = c
+ const margin = Number.isFinite(marginOf(worst)) ? marginOf(worst) : null
+ const level = margin === null ? 'ok' : margin < 0 ? 'neg' : margin < L ? 'lo' : 'ok'
+ return {level, margin, worst}
+}
+export function buildAdminRows(model: VideoCatalogModel, filter: DisplayFilter & { cost?: VideoCatalogModelCost; line?: number; costUnavailable?: boolean; onlyLow?: boolean } = {}): AdminRow[] {
+ const rows: AdminRow[] = []
+ model.video.combinations.forEach((c,i) => {
+  const costs = filter.cost?.combinations[i] ?? []
+  const level = costLevel(costs,c.price,filter.line ?? 50,filter.costUnavailable).level
+  if (filter.resolution && filter.resolution !== c.resolution || !materialMatches(c,filter.material) || filter.onlyLow && level !== 'lo' && level !== 'neg') return
+  const side = c.references.min_videos > 0 ? 'ref' : 'no'
+  const key = JSON.stringify([c.seconds,c.price,costs])
+  const hit = rows.find(r => r.res[0] === c.resolution && JSON.stringify([r.seconds,r.price,r.costs]) === key && !r.modes.includes(side))
+  if (hit) { hit.modes = ['no','ref']; hit.combinations.push(c) }
+  else rows.push({res:[c.resolution],seconds:c.seconds,price:c.price,costs,modes:[side],combinations:[c]})
+ })
+ const out: AdminRow[] = []
+ for (const r of rows) {
+  const key = JSON.stringify([r.seconds,r.price,r.costs,r.modes])
+  const hit = out.find(x => JSON.stringify([x.seconds,x.price,x.costs,x.modes]) === key)
+  if (hit) { hit.res = [...new Set([...hit.res,...r.res])].sort(resolutionOrder); hit.combinations.push(...r.combinations) }
+  else out.push({...r,res:[...r.res],combinations:[...r.combinations]})
+ }
+ return out.sort((a,b) => compareRows(a,b) || Number(!a.modes.includes('no')) - Number(!b.modes.includes('no')))
+}
+export function durationText(row: Pick<UserRow,'seconds'|'steps'>, t:Translate) {
+ if (row.steps) return t('videoSpecs.secondsLadder',{min:row.steps[0].s,max:row.steps[row.steps.length-1].s,count:row.steps.length})
+ const sec = row.seconds
+ return sec.values ? t('videoSpecs.secondsValues',{values:sec.values.join(' · ')}) : sec.min === sec.max ? t('videoSpecs.secondsOne',{seconds:sec.min}) : t('videoSpecs.secondsRange',{min:sec.min,max:sec.max})
+}
+export function missingPriceKey(row:UserRow, side:'no'|'ref', combinations:Combination[]) {
+ const inRange = (sec:number,s:Seconds) => s.values ? s.values.includes(sec) : sec >= s.min && sec <= s.max
+ const overlap = (a:Seconds,b:Seconds) => a.values ? a.values.some(v => inRange(v,b)) : b.values ? b.values.some(v => inRange(v,a)) : a.min <= b.max && b.min <= a.max
+ if (combinations.some(c => (c.references.min_videos>0) === (side==='ref') && row.res.includes(c.resolution) && overlap(row.seconds,c.seconds))) return 'videoSpecs.otherRows'
+ return side === 'no' ? 'videoSpecs.refRequired' : row.no?.reference_video_status ? 'modelPlaza.video.status.'+row.no.reference_video_status : 'videoSpecs.refNotInRange'
+}
+export function materialSummary(row:UserRow) {
+ const cs = [row.no,row.ref].filter((c):c is Combination => !!c)
+ const shared = <K extends keyof Combination['references']>(key:K) => cs.every(c => c.references[key] === cs[0].references[key]) ? cs[0]?.references[key] : undefined
+ return { images:shared('max_images'), videos:row.ref?.references.max_videos, audios:shared('max_audios'), first:shared('allow_first_frame'),last:shared('allow_last_frame'),total:shared('max_total'),textOnly:cs.every(c => c.references.max_images === 0 && c.references.max_audios === 0 && (c.references.max_videos === 0 || c.references.max_videos === undefined) && c.references.allow_first_frame === false && c.references.allow_last_frame === false) }
+}
+export function referenceDetails(c:Combination,t:Translate,formatBytes:(n:number)=>string) {
+ const r=c.references
+ const known=(v:number|undefined)=>v===undefined?t('videoSpecs.unknown'):String(v)
+ const yn=(v:boolean|undefined)=>v===undefined?t('videoSpecs.unknown'):t(v?'videoSpecs.yes':'videoSpecs.no')
+ const info=[t('videoSpecs.firstFrame')+': '+yn(r.allow_first_frame),t('videoSpecs.lastFrame')+': '+yn(r.allow_last_frame),t('videoSpecs.audioOnly')+': '+yn(r.allow_audio_only),t('videoSpecs.imageRequired')+': '+yn(r.require_image_or_video),'Base64: '+yn(r.allow_image_base64),t('videoSpecs.imageBytes')+': '+(r.image_base64_max_bytes===undefined?t('videoSpecs.unknown'):formatBytes(r.image_base64_max_bytes)),t('videoSpecs.totalBytes')+': '+(r.base64_total_max_bytes===undefined?t('videoSpecs.unknown'):formatBytes(r.base64_total_max_bytes))]
+ if(r.allow_first_frame||r.allow_last_frame)info.push(t('videoSpecs.framesExclusive'))
+ if(r.allow_last_frame)info.push(t('videoSpecs.lastNeedsFirst'))
+ const l=r.upstream_duration_limits
+ info.push(t('videoSpecs.videoMin')+': '+known(l?.video_min_seconds),t('videoSpecs.videoMax')+': '+known(l?.video_max_seconds),t('videoSpecs.videoTotal')+': '+known(l?.video_total_max_seconds),t('videoSpecs.withinOutput')+': '+yn(l?.video_total_le_output),t('videoSpecs.audioTotal')+': '+known(l?.audio_total_max_seconds))
+ return info
+}
+export function detailItems(c:Combination,t:Translate,formatBytes:(n:number)=>string,body:number) {
+ const r=c.references
+ const known=(v:number|undefined)=>v===undefined?t('videoSpecs.unknown'):String(v)
+ return [...[['images',r.max_images],...(r.min_videos>0?[['videos',r.max_videos]]:[]),['audios',r.max_audios],['total',r.max_total]].map(([key,v])=>t('videoSpecs.'+key)+': '+known(v as number|undefined)),...(r.min_videos>0?[t('videoSpecs.minVideos',{count:r.min_videos})]:[]),...(c.reference_video_status?[t('modelPlaza.video.status.'+c.reference_video_status)]:[]),...referenceDetails(c,t,formatBytes),t('videoSpecs.bodyLimit',{size:formatBytes(body)})]
+}
+export function referenceCaps(c:Combination,t:Translate) {
+ const l=c.references.upstream_duration_limits
+ return [...(l?.video_total_max_seconds!==undefined?[t('modelPlaza.video.videoTotalSeconds',{seconds:l.video_total_max_seconds})]:[]),...(l?.video_max_seconds!==undefined?[t('videoSpecs.refSingleMax',{seconds:l.video_max_seconds})]:[]),...(l?.video_total_le_output?[t('modelPlaza.video.videoWithinOutput')]:[])]
+}
+export function profitText(margin:number|null) { return margin===null?'—':(margin>=0?'+':'−')+Math.abs(Math.round(margin))+'%' }
+export function profitWidth(margin:number,L:number) { return L>0?Math.max(0,Math.min(100,margin/(2*L)*100)):margin>=0?100:0 }
+
+export const ICON = {
+
+ img:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>',
+ vid:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.8-.4L16 11"/></svg>',
+ aud:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+ frame:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5"/></svg>',
+ copy:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+ search:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+ refresh:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/><path d="M3 21v-5h5"/></svg>',
+ info:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
+ plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+ sort:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8 4-4 4 4M7 4v16M21 16l-4 4-4-4M17 20V4"/></svg>',
+ wrench:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0 5 5L22 14l-8 8-2.3-2.3a4 4 0 0 0-5-5L2 10l8-8z"/></svg>',
+ ext:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>'
+} as const
+
+export type PendingKind = 'no_route' | 'missing_price' | 'no_sellable' | 'restricted' | 'shadowed' | 'unverifiable' | 'invalid' | 'stale_note' | 'disabled' | 'unchecked'
+export interface PendingIssue {
+ kind: PendingKind; model: string; price_card_index: number; restriction?: 'allowlist' | 'channel'
+ lines: import('@/api/videoModels').VideoCatalogIssue['lines']
+ sources: import('@/api/videoModels').VideoSettingsSource[]
+ note?: string
+}

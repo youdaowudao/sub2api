@@ -49,7 +49,7 @@ describe('video rule pricing',()=>{
   })
   it('retains warning details and distinguishes incomplete comparison and replay',async()=>{
     const wrapper=mount(VideoPriceWarnings,{props:{warnings:[{reason:'below_threshold',account_name:'Video A',group_name:'Group B',model:'m',resolution:'720p',min_seconds:5,max_seconds:5,selling_amount:0.7,cost_amount:0.6,selling_unit:'per_second',cost_unit:'per_item'},{reason:'comparison_unavailable'}],replayed:true},global:{plugins:[i18n()]}})
-    expect(wrapper.text()).toContain('below 1.5 times')
+    expect(wrapper.text()).toContain('below the estimated cost × (1 + margin warning line)')
     expect(wrapper.text()).toContain('could not be compared')
     expect(wrapper.text()).toContain('repeated submission')
     expect(wrapper.text()).toContain('Video A')

@@ -192,7 +192,11 @@ const server = createServer(async(req,res)=>{
         data={groups:[{...catalogGroup,models:catalogModels()}]}
       }else if(path==='/api/v1/admin/video-models'&&req.method==='GET'){
         catalogReads++
-        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,price_cards:[],presentation:{}}}
+        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,
+ price_warning_margin_percent:50,cost_unavailable:false,
+ model_costs:{[catalogModels()[0].id]:{lines:[{account_id:21,account_name:'Fixture supply',base_model:'provider-video',cost_rules:[rule(.2)],reference_upstream_limits:null}],combinations:[[{account_id:21,cost:{unit:'per_output_second',min:.2,max:.2},margin_percent:165,reference_cost_per_second:null,reference_margin_percent:null,cost_reason:''}]]}},
+ issues:[{kind:'no_route',model:'old-video-price-card',price_card_index:0,lines:[],sources:[]}],
+ price_cards:[{...group.model_pricing[0],models:['old-video-price-card']}],presentation:{}}}
       }else if(path==='/api/v1/admin/groups/11'&&req.method==='PATCH'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw);catalogWrites++
@@ -877,26 +881,79 @@ try {
   const specTable='[data-testid="video-specs-table"]'
   const oldTasks=taskListCalls,oldCatalogReads=catalogReads
   await pointerClick('[data-testid="video-models-tab"]')
-  await until(()=>rowText(specTable,'Fixture recommendation'),'admin video catalog was not loaded')
+  await until(()=>rowText(specTable,catalogModels()[0].id),'admin video catalog was not loaded')
   assert(taskListCalls===oldTasks&&catalogReads===oldCatalogReads+1,'opening specifications must not request task list')
   assert(await rowText(specTable,'$0.53'),'selling price missing')
-  assert(!(await rowText(specRoot,'Upstream cost'))&&!(await rowText(specRoot,'Profit')),'admin catalog must not show cost or profit')
-  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Edit note').click()`)
-  await setInput(specTable+' textarea','Fixture edited recommendation')
-  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Save').click()`)
-  await until(()=>rowText(specTable,'Fixture edited recommendation'),'saved note missing')
+  assert(await rowText(specTable,'Cost')&&await rowText(specTable,'Margin'),'admin catalog must show cost and margin')
+  assert(await rowText(specTable,'$0.20'),'admin cost missing')
+  const manageClick=async text=>evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}).click()`)
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Manage').click()`)
+  await manageClick('Note')
+  await setInput('[role="dialog"] textarea','Fixture edited recommendation')
+  await manageClick('Save')
+  await until(()=>evaluate('!document.querySelector("[role=dialog]")'),'note dialog did not close')
   assert(catalogWrites===1&&catalogReads===oldCatalogReads+1,'note save must not re-read catalog')
-  for(const width of [390,1200]){
-    await send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false})
-    await sleep(150)
-    assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),'specification page overflow '+width)
-    assert(await evaluate(`(()=>{const a=document.querySelector('${specTable} .spec-output'),b=document.querySelector('${specTable} .spec-material'),c=document.querySelector('${specTable} .spec-selling');return new Set([a,b,c].map(x=>getComputedStyle(x).backgroundColor)).size===3})()`),'column backgrounds missing')
+  const specsAppearance=async(dark,admin)=>{
+   const result=await evaluate(`(()=>{
+    const root=document.querySelector('${specRoot}');if(!root)return false;
+    const style=getComputedStyle(root),tx=${JSON.stringify(dark?'rgb(243, 244, 246)':'rgb(23, 38, 62)')};
+    const visible=x=>!!x&&x.getBoundingClientRect().width>0&&x.getBoundingClientRect().height>0&&getComputedStyle(x).display!=='none'&&getComputedStyle(x).visibility==='visible'&&Number(getComputedStyle(x).opacity)>0&&!!x.textContent.trim();
+    const required=['.vm-title h2','.vm-table','tr.vm-row','.vm-amt b'];
+    if(!required.every(s=>visible(root.querySelector(s)))||style.color!==tx)return false;
+    if(getComputedStyle(root.querySelector('.vm-card')).backgroundColor!==${JSON.stringify(dark?'rgba(30, 41, 59, 0.5)':'rgb(255, 255, 255)')})return false;
+    if(getComputedStyle(root.querySelector('.vm-amt b')).color!==tx)return false;
+    if(${admin}){
+     const stats=[...root.querySelectorAll('.vm-stat')];if(stats.length!==4||!stats.every(visible))return false;
+     if(!visible(root.querySelector('td[data-label="Cost"]'))||!visible(root.querySelector('td[data-label="Margin"]')))return false;
+     if(root.querySelector('.vm-profit b')?.textContent.trim()!=='+165%')return false;
+     if(getComputedStyle(root.querySelector('.vm-profit b')).color!==${JSON.stringify(dark?'rgb(74, 222, 128)':'rgb(22, 163, 74)')})return false;
+    }
+    return true;
+   })()`)
+   assert(result,'A11 '+(dark?'dark':'light')+' '+(admin?'admin':'customer')+' expected CSS colors, statistics and readable table content')
   }
-  await evaluate("document.documentElement.classList.add('dark')")
-  assert(await evaluate(`(()=>{const a=document.querySelector('${specTable} .spec-output'),b=document.querySelector('${specTable} .spec-material'),c=document.querySelector('${specTable} .spec-selling');return new Set([a,b,c].map(x=>getComputedStyle(x).backgroundColor)).size===3})()`),'dark column backgrounds missing')
+  const specsLayout=async(label,fixed=false)=>{
+    for(const width of [1440,1024,768,390]){
+      await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
+      if(fixed&&width===390)await evaluate(`document.querySelector('${specRoot} .vm-stack').style.cssText='table-layout:fixed;min-width:0;width:1800px'`)
+      await sleep(150)
+      assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),label+' page overflow '+width)
+      assert(await evaluate(`(()=>{const root=document.querySelector('${specRoot}'),wraps=[...root.querySelectorAll('.vm-tablewrap')];return wraps.length===1&&!!root.querySelector('table.vm-stack')&&!!root.querySelector('tr.vm-row,tr.vm-issue')&&wraps.every(x=>x.scrollWidth<=x.clientWidth+2)})()`),label+' table missing or overflow '+width)
+      if(fixed&&width===390)assert(await evaluate(`(()=>{const x=document.querySelector('${specRoot} .vm-stack');return x.style.width==='1800px'&&x.style.tableLayout==='fixed'&&['0','0px'].includes(x.style.minWidth)&&x.getBoundingClientRect().width<=document.querySelector('${specRoot}').clientWidth+2})()`),label+' fixed inline column width did not persist through the A15 check')
+    }
+  }
+  const modalAppearance=async dark=>{
+   assert(await evaluate(`(()=>{
+    const dialog=document.querySelector('[role=dialog]');if(!dialog)return false;
+    const tx=${JSON.stringify(dark?'rgb(243, 244, 246)':'rgb(23, 38, 62)')};
+    const body=dialog.querySelector('.modal-body .vm'),footer=dialog.querySelector('.modal-footer .vm');
+    const visible=x=>!!x&&x.getBoundingClientRect().width>0&&x.getBoundingClientRect().height>0&&getComputedStyle(x).visibility==='visible'&&Number(getComputedStyle(x).opacity)>0;
+    return [body,footer,dialog.querySelector('.vm-name-main'),footer?.querySelector('button')].every(visible)&&getComputedStyle(body).color===tx&&getComputedStyle(footer).color===tx&&getComputedStyle(footer.querySelector('button')).color===tx;
+   })()`),'A11 modal body and footer must be readable in the expected '+(dark?'dark':'light')+' CSS scope')
+  }
   await evaluate("document.documentElement.classList.remove('dark')")
+  await specsAppearance(false,true)
+  await specsLayout('admin sale',true)
+  await evaluate("document.documentElement.classList.add('dark')")
+  await specsAppearance(true,true)
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Manage').click()`)
+  await manageClick('Note')
+  assert(await evaluate('document.querySelector("[role=dialog] textarea").value==="Fixture edited recommendation"'),'saved management note missing')
+  await modalAppearance(true)
+  await manageClick('Lines & costs')
+  assert(await rowText('[role="dialog"]','Fixture supply'),'line costs tab missing')
+  assert(await rowText('[role="dialog"] .vm-sub-table','$0.20'),'line cost rule amount missing')
+  assert(await evaluate(`(()=>{const t=document.querySelector('[role=dialog] .vm-sub-table');return !!t&&t.querySelectorAll('thead th').length===5&&t.querySelectorAll('tbody tr').length===1&&[...t.querySelectorAll('th,td')].every(x=>x.getBoundingClientRect().width>0&&getComputedStyle(x).visibility==='visible')})()`),'line cost table not readable')
+  await modalAppearance(true)
+  await evaluate("document.documentElement.classList.remove('dark')")
+  await modalAppearance(false)
+  await manageClick('Close')
+  await evaluate("document.documentElement.classList.remove('dark')")
+  await evaluate(`[...document.querySelectorAll('${specRoot} [role=tab]')].find(b=>b.textContent.includes('To review')).click()`)
+  await until(()=>rowText(specRoot,'old-video-price-card'),'pending price card missing')
+  await specsLayout('admin pending',true)
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
-  console.log('PASS admin independent video specifications and same-table note edit')
+  console.log('PASS A11/A15 admin specifications: sale/cost/margin, same-table management note, pending and 1440/1024/768/390 layouts including fixed column widths and dark dialog')
 
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')
   // Keep the original English matrix unchanged; additionally verify the
@@ -1270,7 +1327,22 @@ try {
   await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'user did not see shared saved note')
   assert(await rowText('[data-testid="video-specs-table"]','$0.53'),'user selling price missing')
   assert(videoListCalls.length===userTasksBeforeSpecs,'opening user specifications requested tasks')
-  assert(await evaluate('!document.querySelector("[data-testid=video-specs-table] tbody td:last-child button")'),'user must not get management controls')
+  const assertCustomerSpecs=async label=>{
+   for(const forbidden of ['Cost','Margin','Margin warning line','Manage','To review','成本','利润','预警线','管理','待处理'])assert(!(await rowText('[data-testid="video-model-specs"]',forbidden)),label+' leaked '+forbidden)
+   assert(await evaluate('!document.querySelector("[data-testid=video-model-specs] .vm-tabs,[data-testid=video-model-specs] .vm-stats,[data-testid=video-model-specs] .vm-model-side")'),label+' management controls leaked')
+   for(const width of [1440,1024,768,390]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
+    await sleep(150)
+    assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),label+' page overflow '+width)
+    assert(await evaluate('(()=>{const x=document.querySelector("[data-testid=video-model-specs] .vm-tablewrap");return x.scrollWidth<=x.clientWidth+2})()'),label+' table overflow '+width)
+   }
+  }
+  await assertCustomerSpecs('A11 customer')
+  await evaluate("document.documentElement.classList.remove('dark')")
+  await specsAppearance(false,false)
+  await evaluate("document.documentElement.classList.add('dark')")
+  await specsAppearance(true,false)
+  await evaluate("document.documentElement.classList.remove('dark')")
   console.log('PASS user independent specifications, same model and selling price')
 
 
@@ -1353,6 +1425,7 @@ try {
         await pointerClick('[data-testid="video-models-tab"]')
         await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'ordinary user cannot see the same model note')
         assert(videoListCalls.length===before,'opening ordinary user specs requested old tasks')
+        await assertCustomerSpecs('A11 ordinary customer')
       }
       console.log('PASS isolated ordinary user sidebar',mode,'actual top-level Keys -> My Videos navigation; auth/me applied; old visibility and order preserved')
     }finally{
