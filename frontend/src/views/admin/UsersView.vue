@@ -5,7 +5,7 @@
       <template #filters>
         <div class="flex flex-wrap items-center gap-3">
           <!-- Left: Search + Active Filters -->
-          <div class="flex flex-1 flex-wrap items-center gap-3">
+          <div class="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-3">
             <!-- Search Box -->
             <div class="relative w-full md:w-64">
               <Icon
@@ -49,7 +49,7 @@
             </div>
 
             <!-- Group Filter (visible when enabled) -->
-            <div v-if="visibleFilters.has('group')" class="w-full sm:w-44">
+            <div v-if="visibleFilters.has('group')" class="w-full min-w-0 max-w-full sm:w-44">
               <Select
                 v-model="filters.group" :disabled="!groupsReady"
                 expand-groups
@@ -65,7 +65,7 @@
 
             <GroupOptionsStatus v-if="!visibleFilters.has('group') && isColumnVisible('groups')" :loading="groupsLoading" :failed="groupsFailed" @retry="loadAllGroups" />
             <!-- API Key Group Filter (visible when enabled) -->
-            <div v-if="visibleFilters.has('apiKeyGroup')" class="w-full sm:w-44">
+            <div v-if="visibleFilters.has('apiKeyGroup')" class="w-full min-w-0 max-w-full sm:w-44">
               <Select
                 v-model="filters.apiKeyGroup" :disabled="!keyGroupsReady"
                 expand-groups

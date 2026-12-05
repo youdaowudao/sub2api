@@ -5,7 +5,7 @@
         <!-- Top Toolbar: Left (search + filters) / Right (actions) -->
         <div class="flex flex-wrap items-start justify-between gap-4">
           <!-- Left: Fuzzy user search + filters (wrap to multiple lines) -->
-          <div class="flex flex-1 flex-wrap items-center gap-3">
+          <div class="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-3">
             <!-- User Search -->
             <div
               class="relative w-full sm:w-64"
@@ -73,7 +73,7 @@
                 @change="applyFilters"
               />
             </div>
-            <div class="w-full sm:w-48">
+            <div class="w-full min-w-0 max-w-full sm:w-48">
               <Select
                 v-model="filters.group_id"
                 expand-groups

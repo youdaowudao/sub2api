@@ -243,7 +243,21 @@ async function browserMeasure(selector, text, index, { full, native, boundary, c
       if (parent === clipBox) break
     }
   }
-  return { text: target.textContent.trim(), compact: compactControl, viewport: { width: innerWidth, height: innerHeight, devicePixelRatio, visualScale: visualViewport.scale, visualWidth: visualViewport.width, visualHeight: visualViewport.height, clientWidth: document.documentElement.clientWidth }, rect: rect(target), parent: rect(box), clippingParent: rect(clipBox), ranges, visibleRanges, issues, scrollRegions, controls,
+  // DataTable keeps its original horizontal scrolling. A cell trigger may be
+  // wider than the viewport; its bounded scroll region must remain reachable.
+  let horizontalTable = null
+  if (compactControl && target.closest('td')) for (let parent = target.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+    if (!/(auto|scroll)/.test(getComputedStyle(parent).overflowX) || parent.scrollWidth <= parent.clientWidth + 1) continue
+    const original = parent.scrollLeft
+    parent.scrollLeft = 0
+    const reachedStart = parent.scrollLeft <= 1
+    parent.scrollLeft = parent.scrollWidth
+    const reachedEnd = parent.scrollLeft >= parent.scrollWidth - parent.clientWidth - 1
+    parent.scrollLeft = original
+    horizontalTable = { rect: rect(parent), clientWidth: parent.clientWidth, scrollWidth: parent.scrollWidth, reachedStart, reachedEnd }
+    break
+  }
+  return { text: target.textContent.trim(), compact: compactControl, horizontalTable, viewport: { width: innerWidth, height: innerHeight, devicePixelRatio, visualScale: visualViewport.scale, visualWidth: visualViewport.width, visualHeight: visualViewport.height, clientWidth: document.documentElement.clientWidth }, rect: rect(target), parent: rect(box), clippingParent: rect(clipBox), ranges, visibleRanges, issues, scrollRegions, controls,
     full, native, value: target.value ?? null, title: target.title || null,
     selected: target.selectedOptions ? [...target.selectedOptions].map(option => ({ value: option.value, text: option.text })) : null }
 }
@@ -419,7 +433,12 @@ async function runBrowserSession(zoom = 1) {
       verify?.(measurements)
       if (zoom === 1) assert(current.viewport.width <= current.requestedViewport.width + 1 && Math.abs(current.viewport.visualScale - 1) < 0.01,
         `Original layout enlarged the requested ${current.requestedViewport.width}px viewport to ${current.viewport.width}px at scale ${current.viewport.visualScale}`)
-      if (measurements.compact) assert(measurements.rect.left >= -1 && measurements.rect.right <= current.viewport.width + 1, 'Compact group trigger leaves the actual viewport')
+      if (measurements.compact) {
+        const table = measurements.horizontalTable
+        if (table) assert(table.rect.left >= -1 && table.rect.right <= current.viewport.width + 1 && table.reachedStart && table.reachedEnd,
+          'Original table horizontal scrolling must remain bounded and reachable')
+        else assert(measurements.rect.left >= -1 && measurements.rect.right <= current.viewport.width + 1, 'Compact group trigger leaves the actual viewport')
+      }
       assert(measurements.rect.width > 0 && measurements.rect.height > 0, 'Target is not rendered')
       if (!rule.startsWith('V5')) assert(measurements.rect.left >= measurements.parent.left - 1 && measurements.rect.right <= measurements.parent.right + 1,
         'Group content leaves its container')

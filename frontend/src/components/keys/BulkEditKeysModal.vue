@@ -15,7 +15,7 @@
         <p class="text-gray-500 dark:text-gray-400">{{ t('keys.bulkEdit.hint') }}</p>
       </div>
 
-      <fieldset :disabled="submitting" class="space-y-5">
+      <fieldset :disabled="submitting" class="min-w-0 max-w-full space-y-5">
         <div class="space-y-2">
           <label class="flex items-center gap-2 text-sm font-medium">
             <input v-model="enabled.group_id" type="checkbox" class="checkbox" data-test="enable-group" />

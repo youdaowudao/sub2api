@@ -8,7 +8,7 @@
     @close="close"
   >
     <div class="space-y-4 text-sm text-gray-700 dark:text-gray-300">
-      <p class="break-words font-medium text-gray-900 dark:text-white">{{ t('admin.groups.deletion.source', { name: group.name }) }}</p>
+      <p class="whitespace-normal [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white">{{ t('admin.groups.deletion.source', { name: group.name }) }}</p>
       <div v-if="loading" role="status" data-testid="deletion-loading">{{ t('admin.groups.deletion.loading') }}</div>
       <div v-else-if="previewFailed" role="alert" class="space-y-2" data-testid="deletion-preview-error">
         <p class="text-red-600 dark:text-red-400">{{ t('admin.groups.deletion.previewFailed') }}</p>
@@ -19,7 +19,7 @@
         <p v-if="!simpleMode && !preview.migration_supported" class="text-amber-700 dark:text-amber-300" data-testid="deletion-subscription-warning">
           {{ t('admin.groups.deleteConfirmSubscription', { name: group.name }) }}
         </p>
-        <fieldset v-if="preview.bound_key_count > 0" :disabled="submitting || uncertain" class="space-y-3">
+        <fieldset v-if="preview.bound_key_count > 0" :disabled="submitting || uncertain" class="min-w-0 max-w-full space-y-3">
           <label v-if="preview.migration_supported" class="flex cursor-pointer items-center gap-2">
             <input v-model="mode" name="group-deletion-mode" type="radio" value="migrate" data-testid="deletion-migrate" />
             {{ t('admin.groups.deletion.migrate') }}
