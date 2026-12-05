@@ -10,7 +10,7 @@
     <tbody v-for="{model,rows} in visible" :key="model.id" :class="'vm-fam-'+familyIndex(model.id)">
      <tr class="vm-model"><td colspan="4"><div class="vm-model-in">
       <div class="vm-name"><span :class="'vm-mono vm-mono-'+familyIndex(model.id)">{{ monogram(model.id) }}</span><div class="vm-name-text"><div class="vm-name-main"><b>{{ splitModelName(model.id).main }}</b><button type="button" class="vm-ic-sm" :title="t('videoSpecs.copyName')" :aria-label="t('videoSpecs.copyName')" @click="copyToClipboard(model.id)" v-html="ICON.copy" /></div><div v-if="splitModelName(model.id).sub" class="vm-name-sub">{{ splitModelName(model.id).sub }}</div></div></div>
-     </div><p v-if="model.video.presentation?.note" class="vm-note">{{ model.video.presentation.note }}</p></td></tr>
+     </div><p v-if="model.video.presentation?.note" class="vm-note">{{ model.video.presentation.note }}</p><p v-if="is480Paused(model.id,model.video.combinations)" class="vm-note">{{ t('videoSpecs.paused480') }}</p><p v-if="model.video.combinations.some(c=>hasSourceVideo(model.id,c) && !c.price.reference_billing_mode)" class="vm-note">{{ t('videoSpecs.sourceVideoIncluded') }}</p></td></tr>
      <template v-for="(row,index) in rows" :key="index">
       <tr class="vm-row">
        <td class="vm-c-spec"><div class="vm-spec"><span class="vm-reslist"><span v-for="res in row.res" :key="res" :class="['vm-res',resolutionClass(res)]">{{ resolutionLabel(res) }}</span></span><span class="vm-dur">{{ durationText(row,t) }}</span></div></td>
@@ -26,17 +26,18 @@
         <button type="button" class="vm-ic-sm" :title="t('videoSpecs.details')" :aria-label="t('videoSpecs.details')" :aria-expanded="open[model.id]===index" @click="toggle(model.id,index)" v-html="ICON.info" />
        </div></td>
        <td v-for="side in sides" :key="side" :data-label="t(side==='no'?'videoSpecs.withoutVideo':'videoSpecs.withVideo')">
-        <div v-if="!row[side]" class="vm-na"><b>—</b><span>{{ t(missingPriceKey(row,side,model.video.combinations)) }}</span></div>
-        <div v-else-if="row.steps" class="vm-ladder"><template v-for="step in row.steps" :key="step.s"><span>{{ t('videoSpecs.secondsOne',{seconds:step.s}) }}</span><b>{{ formatUsd(step[side]!.price.amount) }}</b></template><div class="vm-ladder-u">{{ t(row[side]!.price.unit==='per_output_second'?'videoSpecs.ladderPerSecond':'videoSpecs.ladderPerItem') }}</div></div>
+        <div v-if="!row[side]" class="vm-na"><b>—</b><span>{{ t(side==='no' && row.ref && hasSourceVideo(model.id,row.ref)?'videoSpecs.sourceVideoRequired':missingPriceKey(row,side,model.video.combinations)) }}</span></div>
+        <div v-else-if="row.steps" class="vm-ladder"><template v-for="step in row.steps" :key="step.s"><span>{{ t('videoSpecs.secondsOne',{seconds:step.s}) }}</span><b>{{ formatVideoPrice(step[side]!.price.amount) }}</b></template><div class="vm-ladder-u">{{ t(row[side]!.price.unit==='per_output_second'?'videoSpecs.ladderPerSecond':'videoSpecs.ladderPerItem') }}</div></div>
         <div v-else class="vm-price">
-         <div class="vm-amt"><b>{{ formatUsd(row[side]!.price.amount) }}</b><span>{{ t(row[side]!.price.unit==='per_output_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div>
+         <div class="vm-amt"><b>{{ formatVideoPrice(row[side]!.price.amount) }}</b><span>{{ t(row[side]!.price.unit==='per_output_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div>
          <template v-if="row[side]!.price.reference_billing_mode==='reference_seconds'">
-          <div class="vm-plus">{{ t('videoSpecs.refPlus',{amount:formatUsd(row[side]!.price.reference_price_per_second!)}) }}</div>
+          <div class="vm-plus">{{ t('videoSpecs.refPlus',{amount:formatVideoPrice(row[side]!.price.reference_price_per_second!)}) }}</div>
           <div class="vm-sub vm-wrap">{{ t('videoSpecs.refHold') }}</div>
           <div v-for="cap in referenceCaps(row[side]!,t)" :key="cap" class="vm-sub">{{ cap }}</div>
          </template>
-         <div v-else-if="row[side]!.price.unit==='per_output_second'" class="vm-sub">{{ t('videoSpecs.startFrom',{seconds:startSecond(row.seconds),amount:formatUsd(row[side]!.price.amount*startSecond(row.seconds))}) }}</div>
+         <div v-else-if="row[side]!.price.unit==='per_output_second'" class="vm-sub">{{ t('videoSpecs.startFrom',{seconds:startSecond(row.seconds),amount:formatVideoPrice(row[side]!.price.amount*startSecond(row.seconds))}) }}</div>
         </div>
+        <div v-if="side==='ref' && includedReference(row.ref) && !hasSourceVideo(model.id,row.ref!)" class="vm-sub">{{ t('videoSpecs.referenceIncluded') }}</div>
        </td>
       </tr>
       <tr v-if="open[model.id]===index" class="vm-detail"><td colspan="4"><div class="vm-detail-grid"><template v-for="side in sides" :key="side"><div v-if="row[side]"><h4>{{ t(side==='no'?'videoSpecs.withoutVideo':'videoSpecs.withVideo') }}</h4><ul><li v-for="(item,i) in detailItems(row[side]!,t,formatBytes,model.video.max_create_body_bytes)" :key="i">{{ item }}</li></ul></div></template></div></td></tr>
@@ -53,7 +54,7 @@ import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import type { VideoCatalogModel } from '@/api/videoModels'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatBytes } from '@/utils/format'
-import { ICON, buildUserRows, familyIndex, monogram, splitModelName, resolutionClass, resolutionLabel, durationText, materialSummary, missingPriceKey, formatUsd, startSecond, referenceCaps, detailItems, type DisplayFilter } from './videoSpecDisplay'
+import { ICON, buildUserRows, familyIndex, monogram, splitModelName, resolutionClass, resolutionLabel, durationText, materialSummary, missingPriceKey, formatVideoPrice, hasSourceVideo, is480Paused, includedReference, startSecond, referenceCaps, detailItems, type DisplayFilter } from './videoSpecDisplay'
 const props=defineProps<{models:VideoCatalogModel[];filter:DisplayFilter;resetKey:number}>()
 const {t}=useI18n()
 const {copyToClipboard}=useClipboard()

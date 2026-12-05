@@ -103,7 +103,7 @@ describe('video cost import in the original account settings', () => {
     await open(wrapper)
     await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="video-relay-cost-result"]').text()).toContain('Price per reference second: 0')
+    expect(wrapper.get('[data-testid="video-relay-cost-result"]').text()).toContain('Price per billed reference second (CNY): 0')
     await wrapper.get('[data-testid="video-relay-cost-candidate"]').setValue(true)
     await wrapper.get('[data-testid="video-relay-cost-apply"]').trigger('click')
     expect(settings.value.model_overrides!['base-a'].cost_rules).toEqual([rule,refRule])

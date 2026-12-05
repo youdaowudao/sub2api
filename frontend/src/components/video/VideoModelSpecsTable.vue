@@ -339,7 +339,7 @@ onUnmounted(()=>{mounted=false;controller?.abort();window.removeEventListener('b
 function cardFor(m:VideoCatalogModel){return selected.value?.price_cards[m.source?.price_card_index??-1]}
 function cardModels(card:ChannelModelPricing){return Array.isArray(card.models)?card.models.filter(m=>typeof m==='string'&&!!m.trim()):[]}
 function editableCard(card:ChannelModelPricing){return card.billing_mode==='video'&&Array.isArray(card.models)&&card.models.length>0&&cardModels(card).length===card.models.length}
-function rawPrice(value:number|null|undefined){return value==null?t('videoSpecs.notSet'):'$'+value}
+function rawPrice(value:number|null|undefined){return value==null?t('videoSpecs.notSet'):'¥'+value}
 function cardLines(card:ChannelModelPricing){
   if(card.video_rules?.length)return card.video_rules.map(r=>[r.resolution||t('common.all'),r.min_seconds+'–'+r.max_seconds+' s',t(r.has_reference_video?'videoSpecs.withVideo':'videoSpecs.withoutVideo'),rawPrice(r.price),t(r.unit==='per_second'?'modelPlaza.video.perOutputSecond':'modelPlaza.video.perItem'),...(r.reference_billing_mode==='reference_seconds'?[t('modelPlaza.video.referenceAdditional',{price:r.reference_price??'—'})]:[])].join(' · '))
   return [t('videoSpecs.defaultPrice')+': '+rawPrice(card.per_request_price)+' · '+t('modelPlaza.video.perOutputSecond'),...(card.intervals||[]).map(r=>r.tier_label+' · '+rawPrice(r.per_request_price)+' · '+(r.per_request_price==null||r.per_request_price<=0?t('videoSpecs.fallbackPrice'):t('modelPlaza.video.perOutputSecond')))]

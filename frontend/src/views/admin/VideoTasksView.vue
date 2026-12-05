@@ -122,14 +122,14 @@
           <template #cell-seconds="{ value }">{{ t('admin.videoTasks.duration', { seconds: value }) }}</template>
           <template #cell-hold_amount="{ row, value }">
             <div v-if="row.billing" class="whitespace-normal break-all" data-testid="video-task-billing">
-              <span class="block">${{ row.billing.maximum_amount }}</span>
-              <span class="block text-xs">{{ t('myVideos.actualCharge') }} {{ row.billing.charged_amount === null ? '—' : '$'+row.billing.charged_amount }}</span>
-              <span class="block text-xs">{{ t('myVideos.actualRefund') }} {{ row.billing.refunded_amount === null ? '—' : '$'+row.billing.refunded_amount }}</span>
+              <span class="block">¥{{ row.billing.maximum_amount }}</span>
+              <span class="block text-xs">{{ t('myVideos.actualCharge') }} {{ row.billing.charged_amount === null ? '—' : '¥'+row.billing.charged_amount }}</span>
+              <span class="block text-xs">{{ t('myVideos.actualRefund') }} {{ row.billing.refunded_amount === null ? '—' : '¥'+row.billing.refunded_amount }}</span>
             </div>
-            <span v-else>${{ formatCostFixed(value) }}</span>
+            <span v-else>¥{{ formatCostFixed(value) }}</span>
           </template>
-          <template #cell-upstream_cost="{ value, row }"><span v-if="row.billing_check?.settlement" data-testid="video-task-cost" class="break-all"><span>{{ netDisplayCost(row.billing_check.settlement) }}</span><span class="block text-xs text-gray-500">{{ netCostSource(row.billing_check.settlement) }}</span></span><span v-else data-testid="video-task-cost" class="break-all md:break-normal">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
-          <template #cell-profit="{ value, row }"><span v-if="row.billing_check?.settlement" data-testid="video-task-profit" class="break-all" :class="netProfitNegative(row.billing_check.settlement, value) ? 'text-red-600' : ''"><span>{{ netDisplayProfit(row.billing_check.settlement, value) }}</span><span class="block text-xs text-gray-500">{{ netProfitSource(row.billing_check.settlement) }}</span></span><span v-else data-testid="video-task-profit" class="break-all md:break-normal" :class="value != null && value < 0 ? 'text-red-600' : ''">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
+          <template #cell-upstream_cost="{ value, row }"><span v-if="row.billing_check?.settlement" data-testid="video-task-cost" class="break-all"><span>{{ netDisplayCost(row.billing_check.settlement) }}</span><span class="block text-xs text-gray-500">{{ netCostSource(row.billing_check.settlement) }}</span></span><span v-else data-testid="video-task-cost" class="break-all md:break-normal">{{ value == null ? '—' : '¥'+formatCostFixed(value,8) }}</span></template>
+          <template #cell-profit="{ value, row }"><span v-if="row.billing_check?.settlement" data-testid="video-task-profit" class="break-all" :class="netProfitNegative(row.billing_check.settlement, value) ? 'text-red-600' : ''"><span>{{ netDisplayProfit(row.billing_check.settlement, value) }}</span><span class="block text-xs text-gray-500">{{ netProfitSource(row.billing_check.settlement) }}</span></span><span v-else data-testid="video-task-profit" class="break-all md:break-normal" :class="value != null && value < 0 ? 'text-red-600' : ''">{{ value == null ? '—' : '¥'+formatCostFixed(value,8) }}</span></template>
           <template #cell-status="{ row, value }">
             <span>{{ row.display_stage ? t('myVideos.stages.' + row.display_stage) : t(`admin.videoTasks.statuses.${value}`) }}</span>
             <p class="mt-1 text-xs text-gray-500" data-testid="video-task-progress">{{ typeof row.progress === 'number' ? t('myVideos.progress', { value: row.progress }) : '—' }}</p>
@@ -541,7 +541,7 @@ function netCostValue(entry: VideoBillingCheckEntry): DisplayMoney {
 }
 function netDisplayCost(entry: VideoBillingCheckEntry) {
   const amount = netCostValue(entry)
-  return amount.text == null ? '—' : amount.micro ? '<0.00000001' : '$' + amount.text
+  return amount.text == null ? '—' : amount.micro ? '¥<0.00000001' : '¥' + amount.text
 }
 function netCostSource(entry: VideoBillingCheckEntry) {
   const key = 'admin.videoTasks.net.sources.' + entry.cost_source
@@ -553,7 +553,7 @@ function netProfitValue(entry: VideoBillingCheckEntry, legacy: number | null | u
 }
 function netDisplayProfit(entry: VideoBillingCheckEntry, legacy: number | null | undefined) {
   const amount = netProfitValue(entry, legacy)
-  return amount.text == null ? '—' : amount.micro ? (amount.micro === '-' ? '−' : '+') + '<0.00000001' : '$' + amount.text
+  return amount.text == null ? '—' : amount.micro ? (amount.micro === '-' ? '−' : '+') + '¥<0.00000001' : '¥' + amount.text
 }
 function netProfitNegative(entry: VideoBillingCheckEntry, legacy: number | null | undefined) {
   const amount = netProfitValue(entry, legacy)

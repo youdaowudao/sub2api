@@ -843,8 +843,8 @@ export default {
     video: {
       label: 'Video',
       seconds: '{duration} s',
-      referenceAdditional: 'Plus ${price} per billed reference second; maximum hold follows verified route limits',
-      perOutputSecond: '/ output second',
+      referenceAdditional: 'Plus ¥{price} per billed reference second (combined); maximum hold follows catalog limits',
+      perOutputSecond: '/ s',
       perItem: '/ video',
       images: 'Up to {count} reference images',
       audios: 'Up to {count} audio references',
