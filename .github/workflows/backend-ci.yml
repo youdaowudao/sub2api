@@ -74,14 +74,17 @@ jobs:
       - name: Frontend typecheck and critical vitest
         run: make test-frontend
       - name: Build frontend for video relay browser validation
+        id: frontend_build
         run: pnpm --dir frontend run build
       - name: Install Chinese fonts for browser validation
+        id: browser_fonts
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Video relay and current requests real admin browser matrix
         run: node tools/video-relay-browser-check.mjs
       - name: Group picker real-page layout matrix
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
         run: node tools/group-picker-browser-check.mjs
       - name: Preserve group layout verification evidence
         if: always()

@@ -666,8 +666,14 @@ try {
       return {contentWidth:root.clientWidth,pageWidth:document.documentElement.scrollWidth,viewport:innerWidth,cacheWidth:cache.clientWidth-parseFloat(getComputedStyle(cache).paddingLeft)-parseFloat(getComputedStyle(cache).paddingRight),cache:rect(cache),trend:rect(trend),ranking:rect(secondary.firstElementChild),model:rect(model),anomaly:rect(anomaly),ring:rect(model.querySelector('.model-distribution-doughnut')),table:rect(model.querySelector('.model-distribution-content > div:nth-child(2)')),ids:rows.map(e=>Number(e.dataset.groupId)),rows:rows.map(rect),overflow:rows.some(e=>e.scrollWidth>e.clientWidth+1||e.querySelector('.group-cache-name').scrollWidth>e.querySelector('.group-cache-name').clientWidth+1),overlap:rows.some(e=>{const s=e.querySelector(':scope > div').children;return s[0].getBoundingClientRect().right>s[1].getBoundingClientRect().left+1}),bodyDirection:getComputedStyle(model.querySelector('.model-distribution-content')).flexDirection};
     })()`)
     const label='dashboard '+theme+' '+width
+    dashboardEvidence.checks.push({label,...measured})
     assert(JSON.stringify(measured.ids)===JSON.stringify([1,2,3,4,5,6,7,8,9,10]),label+' must show exactly the top ten by requests')
-    assert(measured.pageWidth<=measured.viewport+1&&!measured.overflow&&!measured.overlap,label+' page, long name or request/rate overflow')
+    const fits=measured.pageWidth<=measured.viewport+1&&!measured.overflow&&!measured.overlap
+    if(!fits){
+      const shot=await send('Page.captureScreenshot',{format:'png'})
+      await writeFile(join(dashboardEvidenceDir,theme+'-'+width+'-failure.png'),Buffer.from(shot.data,'base64'))
+    }
+    assert(fits,label+' page, long name or request/rate overflow '+JSON.stringify({pageWidth:measured.pageWidth,viewport:measured.viewport,overflow:measured.overflow,overlap:measured.overlap}))
     if(measured.contentWidth>=1120){
       assert(Math.abs(measured.cache.y-measured.trend.y)<2&&measured.cache.x>=measured.trend.right+20,label+' upper cards must be side by side')
       assert(measured.ranking.width>measured.model.width*1.8&&measured.model.x>=measured.ranking.right+20,label+' lower row must keep ranking wide')
@@ -677,7 +683,6 @@ try {
     }else assert(measured.rows.every(r=>Math.abs(r.x-measured.rows[0].x)<1)&&measured.rows[5].y>=measured.rows[4].bottom,label+' narrow cache must be one readable list')
     assert(measured.bodyDirection==='column'&&Math.abs(measured.ring.width-160)<1&&Math.abs(measured.ring.height-160)<1&&measured.table.y>=measured.ring.bottom,label+' model needs compact ring above full table')
     assert(measured.anomaly.y>=measured.model.bottom+20,label+' pricing anomaly must stay below model')
-    dashboardEvidence.checks.push({label,...measured})
     if((theme==='light'&&[1920,1280].includes(width))||(theme==='dark'&&width===390)){
       const metrics=await send('Page.getLayoutMetrics')
       const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:0,width,height:Math.ceil(metrics.cssContentSize.height),scale:1}})
