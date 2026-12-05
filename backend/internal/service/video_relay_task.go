@@ -235,6 +235,7 @@ type VideoRelayBillingSources struct {
 }
 
 type VideoRelayAdminFilter struct {
+	SendState                          string
 	AccountID, GroupID, APIKeyID       int64
 	Model, BillingState, FailureReason string
 	StartAt, EndAt                     *time.Time

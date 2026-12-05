@@ -4,7 +4,7 @@ import AdminAccessKeysSettings from '../AdminAccessKeysSettings.vue'
 import zh from '@/i18n/locales/zh/adminAccessKeys'
 import en from '@/i18n/locales/en/adminAccessKeys'
 import { createI18n } from 'vue-i18n'
-const videoOpsIds = ['accounts.config.read', 'accounts.model_config.write', 'accounts.videos.write', 'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview', 'video_tasks.read', 'video_tasks.charge_check', 'accounts.create', 'accounts.credentials', 'accounts.network', 'accounts.status', 'accounts.schedule', 'groups.list.read', 'groups.models.read', 'groups.models.write']
+const videoOpsIds = ['accounts.config.read', 'accounts.model_config.write', 'accounts.videos.write', 'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview', 'video_tasks.read', 'video_tasks.charge_check', 'accounts.create', 'accounts.credentials', 'accounts.network', 'accounts.status', 'accounts.schedule', 'groups.list.read', 'groups.models.read', 'groups.models.write', 'accounts.full']
 const videoOpsPermissions = (ids: string[]) => ids.map(id => ({ id, scope: id.startsWith('groups.') ? 'group' : 'account', label: id, category: 'fixture' }))
 const wrappers: ReturnType<typeof mount>[] = []
 const mountSettings = () => {
@@ -73,14 +73,46 @@ describe('管理员受限密钥配置', () => {
     const rules = mocks.create.mock.calls[0]![0].policy.rules
     expect(rules[0].permissions.sort()).toEqual([...ids.filter(id => id !== 'accounts.schedule'), 'accounts.recover'].sort())
     expect(rules[0].group_ids).toEqual([7])
-    expect(rules[0].account_types).toEqual([])
+    expect(rules[0].account_types).toEqual(['oauth', 'setup-token', 'apikey', 'upstream', 'bedrock', 'service_account'])
     expect(rules[0].platforms).toEqual([])
     expect(rules[1].permissions).toEqual([])
     wrapper.unmount()
   })
 
-  it('disables video preset when a required permission is absent', async () => {
-    mocks.list.mockResolvedValueOnce({ items: [], permissions: videoOpsPermissions(videoOpsIds.filter(id => id !== 'video_tasks.charge_check')) })
+  it('does not apply without a resource range and accepts explicit ungrouped scope', async () => {
+    mocks.list.mockResolvedValueOnce({ items: [], permissions: videoOpsPermissions(videoOpsIds) })
+    const wrapper = mountSettings()
+    await flushPromises()
+    await wrapper.get('[data-test="create"]').trigger('click')
+    await wrapper.get('[data-test="video-ops-preset-0"]').trigger('click')
+    expect(wrapper.get('input[value="accounts.full"]').element).toHaveProperty('checked', false)
+    expect(wrapper.get('[role="alert"]').text()).toBe(zh.videoOpsPresetScopeRequired)
+    await wrapper.findAll('label').find(label => label.text() === zh.includeUngrouped)!.get('input').setValue(true)
+    await wrapper.get('[data-test="video-ops-preset-0"]').trigger('click')
+    expect(wrapper.get('input[value="accounts.full"]').element).toHaveProperty('checked', true)
+  })
+
+  it('preserves selected identity scope and does not restore explicitly revoked full account access', async () => {
+    const item = { id: 'scoped', name: 'Scoped', enabled: true, policy: { rules: [{ permissions: [...videoOpsIds], group_ids: [7], account_types: ['apikey'], platforms: ['openai'] }], global_permissions: [] } }
+    mocks.list.mockResolvedValueOnce({ items: [item], permissions: videoOpsPermissions(videoOpsIds) })
+    mocks.update.mockResolvedValue(item)
+    const wrapper = mountSettings()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === zh.editPermissions)!.trigger('click')
+    await wrapper.get('[data-test="video-ops-preset-0"]').trigger('click')
+    await wrapper.get('input[value="accounts.full"]').setValue(false)
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    const input = mocks.update.mock.calls[0]![1]
+    expect(input.policy.rules[0].permissions).not.toContain('accounts.full')
+    expect(input.policy.rules[0].account_types).toEqual(['apikey'])
+    expect(input.policy.rules[0].platforms).toEqual(['openai'])
+    expect(input.policy.rules[0].group_ids).toEqual([7])
+    expect(input.policy.full_access).toBe(false)
+  })
+
+  it.each(['video_tasks.charge_check', 'accounts.full'])('disables video preset when %s is absent', async (missing) => {
+    mocks.list.mockResolvedValueOnce({ items: [], permissions: videoOpsPermissions(videoOpsIds.filter(id => id !== missing)) })
     const wrapper = mountSettings()
     await flushPromises()
     await wrapper.get('[data-test="create"]').trigger('click')

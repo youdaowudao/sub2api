@@ -7,15 +7,22 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
 func (h *UsageHandler) accountPerformance(c *gin.Context, filters usagestats.UsageLogFilters, ids []int64, platform string, exact bool) {
 	// The opt-in returns account and provider-error information. Do not expand
 	// the restricted management-key contract of the existing usage endpoint.
-	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
 		response.Forbidden(c, "account performance requires unrestricted administrator access")
 		return
+	}
+	if filters.GroupID > 0 {
+		if err := service.StandardAccountGroupFilter(c.Request.Context(), filters.GroupID, platform, ""); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 	}
 	state := "available"
 	if h.opsService == nil || !h.opsService.IsMonitoringEnabled(c.Request.Context()) {
@@ -42,7 +49,7 @@ func (h *UsageHandler) accountPerformance(c *gin.Context, filters usagestats.Usa
 	var result usagestats.AccountPerformanceResult
 	var err error
 	ctx := c.Request.Context()
-	if exact || parseBoolQueryWithDefault(c.Query("nocache"), false) {
+	if adminaccess.StandardAccountPrincipal(ctx) != nil || exact || parseBoolQueryWithDefault(c.Query("nocache"), false) {
 		result, err = load(ctx)
 	} else {
 		key := mustMarshalDashboardCacheKey(struct {

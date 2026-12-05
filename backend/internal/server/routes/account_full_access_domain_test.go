@@ -188,7 +188,7 @@ func TestAccountFullAccessRouteRegistrationHasExplicitDomain(t *testing.T) {
 	}{
 		{"GET", "/accounts", true}, {"POST", "/accounts/1/test", true},
 		{"GET", "/accounts/1/scheduled-test-plans", true}, {"POST", "/scheduled-test-plans", true},
-		{"GET", "/accounts/1/whitelist-test-run", false}, {"POST", "/accounts/1/whitelist-test-run", false}, {"POST", "/accounts/1/whitelist-test-run/cancel", false},
+		{"GET", "/accounts/1/whitelist-test-run", true}, {"POST", "/accounts/1/whitelist-test-run", true}, {"POST", "/accounts/1/whitelist-test-run/cancel", true},
 		{"POST", "/openai/accounts/1/referrals/invite", true}, {"GET", "/openai/accounts/1/quota", true},
 		{"POST", "/gemini/oauth/auth-url", true}, {"POST", "/antigravity/oauth/refresh-token", true},
 		{"POST", "/grok/accounts/1/refresh", true}, {"GET", "/cn-providers/accounts/1/balance", true},
@@ -196,7 +196,8 @@ func TestAccountFullAccessRouteRegistrationHasExplicitDomain(t *testing.T) {
 		{"PUT", "/accounts/upstream-billing-probe/settings", false}, {"GET", "/accounts/ollama-cloud-usage/settings", false},
 		{"PUT", "/accounts/opencode-go-usage/settings", false}, {"GET", "/groups", false},
 		{"GET", "/proxies", false}, {"GET", "/settings", false}, {"GET", "/users", false},
-		{"GET", "/video-tasks", false}, {"GET", "/settings/admin-api-keys", false},
+		{"GET", "/video-tasks", true}, {"GET", "/settings/admin-api-keys", false},
+		{"PATCH", "/accounts/1/video-settings", true}, {"GET", "/usage/running", true}, {"GET", "/usage/cache-hit-rate", true},
 	} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(want.method, "/api/v1/admin"+want.path, nil))

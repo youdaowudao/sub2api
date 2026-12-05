@@ -1,6 +1,11 @@
 package service
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+)
 
 // ScopedVideoTaskRow is an explicit operational projection. It never contains
 // customer identifiers, connection credentials, raw errors or storage keys.
@@ -58,4 +63,24 @@ func ScopedChargeCheckReason(summary *VideoRelayChargeSummary) string {
 		return "ratio_unavailable"
 	}
 	return ""
+}
+
+// VideoTaskOperationRules preserves old granular grants alongside the explicit
+// ordinary account contract. Each rule must still match the whole resource.
+func VideoTaskOperationRules(ctx context.Context, permission string) []adminaccess.Rule {
+	p := adminaccess.RestrictedFromContext(ctx)
+	if p == nil {
+		return nil
+	}
+	if permission == adminaccess.AccountFullPermission {
+		if adminaccess.StandardAccountPrincipal(ctx) == nil {
+			return nil
+		}
+		return p.Policy.RulesFor(permission)
+	}
+	rules := p.Policy.RulesFor(permission)
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		rules = append(rules, p.Policy.RulesFor(adminaccess.AccountFullPermission)...)
+	}
+	return rules
 }

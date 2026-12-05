@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 const whitelistPlanColumns = "id,account_id,model_id,cron_expression,enabled,max_results,auto_recover,last_run_at,next_run_at,created_at,updated_at,plan_kind,batch_state"
@@ -22,16 +24,25 @@ func lockWhitelistAccount(ctx context.Context, tx *sql.Tx, id int64) (*service.A
 	var p service.Proxy
 	var protocol, host, username, password, pStatus sql.NullString
 	var port sql.NullInt64
+	projection := ""
+	dest := []any{&a.Platform, &a.Type, &credentials, &extra, &proxyID, &parentID, &a.Status, &pID, &protocol, &host, &port, &username, &password, &pStatus}
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		projection = ", ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id)"
+		dest = append(dest, pq.Array(&a.GroupIDs))
+	}
 	err := tx.QueryRowContext(ctx, `
 		SELECT a.platform,a.type,a.credentials,a.extra,a.proxy_id,a.parent_account_id,a.status,
-		       p.id,p.protocol,p.host,p.port,p.username,p.password,p.status
+		       p.id,p.protocol,p.host,p.port,p.username,p.password,p.status`+projection+`
 		FROM accounts a LEFT JOIN proxies p ON p.id=a.proxy_id AND p.deleted_at IS NULL
 		WHERE a.id=$1 AND a.deleted_at IS NULL FOR UPDATE OF a
-	`, id).Scan(&a.Platform, &a.Type, &credentials, &extra, &proxyID, &parentID, &a.Status, &pID, &protocol, &host, &port, &username, &password, &pStatus)
+	`, id).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrAccountNotFound
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := service.StandardAccountAccess(ctx, a); err != nil {
 		return nil, err
 	}
 	if len(credentials) > 0 {
@@ -205,6 +216,25 @@ func (r *scheduledTestPlanRepository) createWhitelistPlan(ctx context.Context, i
 	return out, options.Concurrency > 0, nil
 }
 func (r *scheduledTestPlanRepository) GetManualWhitelistPlan(ctx context.Context, id int64) (*service.ScheduledTestPlan, error) {
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		args := []any{id}
+		scope := standardAccountScopeSQL(ctx, "a", &args)
+		// Anchor on the scoped account so no plan and no access remain distinct
+		// without an extra lookup. ID zero is the absent-plan sentinel only.
+		plan, err := scanPlan(r.db.QueryRowContext(ctx, `SELECT
+ COALESCE(p.id,0),a.id,COALESCE(p.model_id,''),COALESCE(p.cron_expression,''),COALESCE(p.enabled,false),
+ COALESCE(p.max_results,0),COALESCE(p.auto_recover,false),p.last_run_at,p.next_run_at,
+ COALESCE(p.created_at,a.created_at),COALESCE(p.updated_at,a.updated_at),COALESCE(p.plan_kind,'whitelist_manual'),p.batch_state
+ FROM accounts a LEFT JOIN scheduled_test_plans p ON p.account_id=a.id AND p.plan_kind='whitelist_manual'
+ WHERE a.id=$1 AND a.deleted_at IS NULL AND `+scope, args...))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrAccountNotFound
+		}
+		if err == nil && plan.ID == 0 {
+			return nil, sql.ErrNoRows
+		}
+		return plan, err
+	}
 	return scanPlan(r.db.QueryRowContext(ctx, "SELECT "+whitelistPlanColumns+" FROM scheduled_test_plans WHERE account_id=$1 AND plan_kind='whitelist_manual'", id))
 }
 func (r *scheduledTestPlanRepository) ControlWhitelistPlan(ctx context.Context, input *service.ScheduledTestPlan, remove bool) (*service.ScheduledTestPlan, bool, error) {

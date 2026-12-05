@@ -14,6 +14,10 @@ const user = { id: 1, email: 'admin@example.invalid', username: 'Fixture adminis
 let fixtureUser = user
 let fixtureSession = 'fixture.'+Buffer.from(JSON.stringify({user_id:user.id,sid:'video-browser-fixture'})).toString('base64url')+'.synthetic'
 const settings = { site_name: 'Video validation', registration_enabled: false, backend_mode_enabled: false, custom_menu_items: [], guide_enabled: false }
+const operatorCatalog = [...(await readFile(join(root,'backend/internal/pkg/adminaccess/catalog.go'),'utf8')).matchAll(/Permission\{"([^"]+)", "([^"]+)", "([^"]+)", "([^"]+)"\}/g)].map(([,id,label,category,scope])=>({id,label,category,scope}))
+let operatorKeys=[]
+const operatorKeyWrites=[]
+
 const time = '2026-11-29T00:00:00Z'
 const rule = (price, unit = 'per_item') => ({ resolution: '1440p', min_seconds: 5, max_seconds: 15, unit, price, has_reference_video: false })
 const priceCard = { platform: 'openai', models: ['video-public','video-public-alt'], billing_mode: 'video', per_request_price: null, intervals: [], video_rules: [rule(0.7)], input_price: null, output_price: null, cache_read_price: null, cache_write_price: null, image_input_price: null, image_output_price: null, time_pricing: null }
@@ -359,6 +363,16 @@ const server = createServer(async(req,res)=>{
         if(overrides.budget_mode==='manual')effective.budget_mode='manual'
         wsConfig={...wsConfig,overrides,effective}
         data=wsConfig
+      }
+      else if(path==='/api/v1/admin/settings/admin-api-keys' || path==='/api/v1/admin/settings/admin-api-keys/browser-operator'){
+        if(req.method==='GET')data={items:operatorKeys,permissions:operatorCatalog}
+        else {
+          let raw='';for await(const chunk of req)raw+=chunk
+          const input=JSON.parse(raw);operatorKeyWrites.push(structuredClone(input))
+          const item={...input,id:'browser-operator',key_prefix:'synthetic',created_by:user.id,created_at:time,updated_at:time,allowed_ips:input.allowed_ips??[]}
+          operatorKeys=[item]
+          data=req.method==='POST'?{key:'synthetic-browser-operator-only',item}:item
+        }
       }
       else if(path==='/api/v1/admin/settings'){
         if(req.method==='PUT')wsGeneralSaves++;else wsConfigReads++
@@ -986,6 +1000,42 @@ try {
   await specsLayout('admin pending',true)
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
   console.log('PASS A11/A15 admin specifications: sale/cost/margin, same-table management note, pending and 1440/1024/768/390 layouts including fixed column widths and dark dialog')
+
+  // Real built settings page: the existing preset is an explicit draft action.
+  await navigate('/admin/settings?tab=security','[aria-label="Admin access keys"] [data-test="create"]')
+  const operatorRoot='[aria-label="Admin access keys"]'
+  const operatorControl=name=>operatorRoot+' [data-test="'+name+'"]'
+  const chooseOperatorGroup=()=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(operatorControl('groups-0'))});for(const option of e.options)option.selected=option.value==='11';e.dispatchEvent(new Event('change',{bubbles:true}));})()`)
+  const cancelOperator=()=>evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(operatorRoot)});[...root.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel').click();})()`)
+  const editOperator=async()=>{await until(()=>evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(operatorRoot)});const b=[...root.querySelectorAll('button')].find(b=>b.textContent.trim()==='Edit permissions');if(!b||b.disabled)return false;b.click();return true;})()`),'saved operator edit unavailable');await until(()=>evaluate(`!!document.querySelector(${JSON.stringify(operatorControl('name'))})`),'operator draft did not open')}
+  await until(()=>evaluate(`!document.querySelector(${JSON.stringify(operatorControl('create'))}).disabled`),'operator configuration still loading')
+  await click(operatorControl('create'))
+  await chooseOperatorGroup()
+  await click(operatorControl('video-ops-preset-0'))
+  assert(operatorKeyWrites.length===0,'applying a preset must only change the draft')
+  await cancelOperator()
+  await click(operatorControl('create'))
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'canceled preset leaked into a fresh rule')
+  await setInput(operatorControl('name'),'Scoped browser operator')
+  await chooseOperatorGroup()
+  await click(operatorControl('video-ops-preset-0'))
+  await click(operatorControl('save'))
+  await until(()=>operatorKeyWrites.length===1,'original save did not persist operator rule')
+  assert(operatorKeyWrites[0].policy.rules[0].permissions.length===17&&operatorKeyWrites[0].policy.rules[0].permissions.includes('accounts.full'),'preset must contain complete account operations and original grants')
+  assert(JSON.stringify(operatorKeyWrites[0].policy.rules[0].group_ids)==='[11]'&&operatorKeyWrites[0].policy.rules[0].account_types.length===6&&!operatorKeyWrites[0].policy.full_access,'preset changed scope or global access')
+  await navigate('/admin/settings?tab=security',operatorControl('create'))
+  await editOperator()
+  assert(await evaluate(`document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'saved complete account grant did not survive reload')
+  await click(operatorRoot+' input[value="accounts.full"]')
+  await click(operatorControl('save'))
+  await until(()=>operatorKeyWrites.length===2,'explicit revocation was not saved')
+  await navigate('/admin/settings?tab=security',operatorControl('create'))
+  await editOperator()
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'remaining old preset items restored revoked account access')
+  assert(operatorKeys[0].policy.rules[0].permissions.length===16,'revocation changed unrelated granular grants')
+  await cancelOperator()
+  console.log('PASS account operations preset browser: explicit click, cancel, one original save, scope, reload and lasting revocation')
+  await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
 
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')
   // Keep the original English matrix unchanged; additionally verify the

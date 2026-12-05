@@ -344,7 +344,7 @@ func (r *accountRepository) GetScopedVideoRelayAccount(ctx context.Context, id, 
 		return nil, service.ErrAccountNotFound
 	}
 	var allowed []dbpredicate.Account
-	for _, rule := range p.Policy.RulesFor("video_tasks.charge_check") {
+	for _, rule := range service.VideoTaskOperationRules(ctx, "video_tasks.charge_check") {
 		if len(rule.AccountTypes) == 0 || !rule.AllGroups && !slices.Contains(rule.GroupIDs, groupID) {
 			continue
 		}
@@ -757,6 +757,15 @@ func lockAndMergeAccountProbeExtra(
 	if account.Platform == service.PlatformGemini {
 		geminiProjection = ", credentials -> 'model_mapping', credentials -> 'model_mapping_order', credentials -> 'gemini_model_fallbacks', extra -> 'model_rate_limits'"
 	}
+	whitelistScopeProjection := ""
+	checkWhitelistScope := adminaccess.StandardAccountPrincipal(ctx) != nil && (settings.WhitelistRunID != "" || settings.WhitelistScopeRevision != "")
+	var whitelistGroups []int64
+	whitelistPlatformProjection := "CASE WHEN extra ? 'scheduled_whitelist_test' THEN platform END"
+	whitelistTypeProjection := "CASE WHEN extra ? 'scheduled_whitelist_test' THEN type END"
+	if checkWhitelistScope {
+		whitelistPlatformProjection, whitelistTypeProjection = "platform", "type"
+		whitelistScopeProjection = ", ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=accounts.id)"
+	}
 	rows, err := client.QueryContext(ctx, `
 		SELECT
 			platform = $2
@@ -811,10 +820,10 @@ func lockAndMergeAccountProbeExtra(
             extra -> 'upstream_newapi_group',
             extra -> 'scheduled_whitelist_test',
             CASE WHEN extra ? 'scheduled_whitelist_test' THEN credentials END,
-            CASE WHEN extra ? 'scheduled_whitelist_test' THEN platform END,
-            CASE WHEN extra ? 'scheduled_whitelist_test' THEN type END,
+            `+whitelistPlatformProjection+`,
+            `+whitelistTypeProjection+`,
             CASE WHEN extra ? 'scheduled_whitelist_test' THEN proxy_id END,
-            CASE WHEN extra ? 'scheduled_whitelist_test' THEN extra END`+geminiProjection+`
+            CASE WHEN extra ? 'scheduled_whitelist_test' THEN extra END`+geminiProjection+whitelistScopeProjection+`
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -876,6 +885,9 @@ func lockAndMergeAccountProbeExtra(
 	if geminiProjection != "" {
 		scanArgs = append(scanArgs, &currentGeminiMapping, &currentGeminiOrder, &currentGeminiFallbacks, &currentGeminiLimits)
 	}
+	if checkWhitelistScope {
+		scanArgs = append(scanArgs, pq.Array(&whitelistGroups))
+	}
 	if err := rows.Scan(scanArgs...); err != nil {
 		return nil, err
 	}
@@ -886,6 +898,12 @@ func lockAndMergeAccountProbeExtra(
 		return nil, err
 	}
 
+	if checkWhitelistScope {
+		resource := adminaccess.Account{ID: account.ID, Type: whitelistType.String, Platform: whitelistPlatform.String, GroupIDs: whitelistGroups}
+		if !adminaccess.StandardAccountPrincipal(ctx).Policy.AllowsAccount(adminaccess.AccountFullPermission, resource) {
+			return nil, service.ErrAccountNotFound
+		}
+	}
 	extra := copyJSONMap(normalizeJSONMap(account.Extra))
 	if geminiProjection != "" {
 		current := map[string]any{}

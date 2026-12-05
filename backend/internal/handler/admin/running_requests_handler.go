@@ -34,10 +34,15 @@ func runningRequestFilter(c *gin.Context) (service.RunningFilter, bool) {
 
 // ListRunningRequests serves the administrator UI's only live detail query.
 // The original admin authentication and compliance middlewares remain in use;
-// no user/Key/model/account lookup occurs in this handler.
+// scoped calls resolve current account metadata in one existing batch read.
 func (h *OpsHandler) ListRunningRequests(c *gin.Context) {
-	if c.GetString("auth_method") != "jwt" || adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	scoped := adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil
+	if !scoped && (c.GetString("auth_method") != "jwt" || adminaccess.RestrictedFromContext(c.Request.Context()) != nil) {
 		response.Error(c, http.StatusForbidden, "Only signed-in administrators can view running request details")
+		return
+	}
+	if scoped && (c.Request.URL.Query().Has("user_id") || c.Request.URL.Query().Has("api_key_id")) {
+		response.Forbidden(c, "Customer filters are not available for scoped account operations")
 		return
 	}
 	filter, ok := runningRequestFilter(c)
@@ -63,13 +68,23 @@ func (h *OpsHandler) ListRunningRequests(c *gin.Context) {
 		response.Success(c, out)
 		return
 	}
-	rows := snapshot.Filter(filter)
+	var rows []service.RunningRequestRow
+	if scoped {
+		var err error
+		rows, err = h.opsService.ScopedRunningRequests(c.Request.Context(), snapshot, filter)
+		if err != nil {
+			response.Error(c, 503, "当前账号范围暂不可核对，请刷新重试")
+			return
+		}
+	} else {
+		rows = snapshot.Filter(filter)
+	}
 	service.SortRunningRequests(rows)
 	users := make(map[int64]struct{})
 	var oldest *time.Time
 	approximate := false
 	for _, r := range rows {
-		if r.UserID > 0 {
+		if !scoped && r.UserID > 0 {
 			users[r.UserID] = struct{}{}
 		}
 	}
@@ -100,5 +115,21 @@ func (h *OpsHandler) ListRunningRequests(c *gin.Context) {
 	out["total"] = total
 	out["pages"] = pages
 	out["summary"] = gin.H{"running_count": total, "user_count": len(users), "oldest_started_at": oldest, "oldest_started_at_approximate": approximate}
+	if scoped {
+		delete(out["summary"].(gin.H), "user_count")
+		if pageRows, ok := out["items"].([]service.RunningRequestRow); ok {
+			items := make([]gin.H, 0, len(pageRows))
+			for _, r := range pageRows {
+				items = append(items, gin.H{
+					"execution_id": strconv.FormatUint(r.ExecutionID, 10), "group_id": r.GroupID, "group_name": r.GroupName,
+					"account_id": r.AccountID, "account_name": r.AccountName, "platform": r.Platform,
+					"requested_model": r.RequestedModel, "requested_model_too_long": r.RequestedModelTooLong,
+					"upstream_model": r.UpstreamModel, "upstream_model_too_long": r.UpstreamModelTooLong,
+					"started_at": r.StartedAt, "started_at_approximate": r.StartedAtApproximate, "kind": r.Kind,
+				})
+			}
+			out["items"] = items
+		}
+	}
 	response.Success(c, out)
 }

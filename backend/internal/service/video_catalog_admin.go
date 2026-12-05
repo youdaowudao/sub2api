@@ -196,7 +196,12 @@ func videoCatalogExplicitSpec(raw, overrides map[string]any, base string) bool {
 	return false
 }
 
-func (s *ModelPlazaService) videoCatalogAdminCosts(ctx context.Context, g *Group, selected *AdminVideoCatalogGroup, diag *videoCatalogDiagnostics) {
+type videoCatalogCostInputs struct {
+	groups   []VideoRelayQuoteGroup
+	accounts []VideoRelayQuoteAccount
+}
+
+func (s *ModelPlazaService) videoCatalogAdminCosts(ctx context.Context, g *Group, selected *AdminVideoCatalogGroup, diag *videoCatalogDiagnostics, preloaded ...*videoCatalogCostInputs) {
 	if len(selected.Models) == 0 {
 		return
 	}
@@ -209,7 +214,9 @@ func (s *ModelPlazaService) videoCatalogAdminCosts(ctx context.Context, g *Group
 	var groups []VideoRelayQuoteGroup
 	var accounts []VideoRelayQuoteAccount
 	repo, ok := s.groupRepo.(VideoRelayComparisonRepository)
-	if !ok {
+	if len(preloaded) > 0 && preloaded[0] != nil {
+		groups, accounts = preloaded[0].groups, preloaded[0].accounts
+	} else if !ok {
 		selected.CostUnavailable = true
 	} else {
 		var err error

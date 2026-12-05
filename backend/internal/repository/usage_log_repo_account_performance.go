@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -19,7 +20,13 @@ func positiveID(id int64) *int64 {
 // GetAccountPerformanceStats uses a single SQL statement, pre-aggregating the
 // two log tables independently to avoid multiplying rows across tables.
 func (r *usageLogRepository) GetAccountPerformanceStats(ctx context.Context, filters UsageLogFilters, accountIDs []int64, platform string, includeErrors bool) ([]usagestats.AccountPerformanceItem, error) {
-	query, args := buildAccountPerformanceQuery(filters, accountIDs, platform, includeErrors)
+	var query string
+	var args []any
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		query, args = buildScopedAccountPerformanceQuery(ctx, filters, accountIDs, platform, includeErrors)
+	} else {
+		query, args = buildAccountPerformanceQuery(filters, accountIDs, platform, includeErrors)
+	}
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -39,7 +46,14 @@ func (r *usageLogRepository) GetAccountPerformanceStats(ctx context.Context, fil
 }
 
 func buildAccountPerformanceQuery(filters UsageLogFilters, accountIDs []int64, platform string, includeErrors bool) (string, []any) {
+	return buildScopedAccountPerformanceQuery(context.Background(), filters, accountIDs, platform, includeErrors)
+}
+
+func buildScopedAccountPerformanceQuery(ctx context.Context, filters UsageLogFilters, accountIDs []int64, platform string, includeErrors bool) (string, []any) {
 	conditions, args := buildUsageLogStatsConditions(filters)
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		conditions = append(conditions, standardAccountRecordScopeSQL(ctx, "usage_logs", &args))
+	}
 	if len(accountIDs) > 0 {
 		args = append(args, pq.Array(accountIDs))
 		conditions = append(conditions, fmt.Sprintf("account_id = ANY($%d)", len(args)))
@@ -74,6 +88,9 @@ func buildAccountPerformanceQuery(filters UsageLogFilters, accountIDs []int64, p
 		var errorWhere string
 		errorWhere, args = buildOpsErrorRecordsWhereWithArgs(filter, args)
 		errorWhere += " AND e.account_id > 0"
+		if adminaccess.StandardAccountPrincipal(ctx) != nil {
+			errorWhere += " AND " + standardAccountRecordScopeSQL(ctx, "e", &args)
+		}
 		if len(accountIDs) > 0 {
 			args = append(args, pq.Array(accountIDs))
 			errorWhere += fmt.Sprintf(" AND e.account_id = ANY($%d)", len(args))
@@ -86,11 +103,15 @@ func buildAccountPerformanceQuery(filters UsageLogFilters, accountIDs []int64, p
 		idExpr, join = "COALESCE(u.id, e.id)", "u FULL OUTER JOIN errors_by_account e ON u.id=e.id"
 		errorCount, rateLimitCount = "COALESCE(e.errors,0)", "COALESCE(e.rate_limits,0)"
 	}
+	finalScope := ""
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		finalScope = " WHERE a.deleted_at IS NULL AND a.id IS NOT NULL"
+	}
 	query += fmt.Sprintf(` SELECT %s, COALESCE(a.name,''), COALESCE(a.platform,''),
 		COALESCE(u.requests,0), COALESCE(u.input_tokens,0), COALESCE(u.cache_creation_tokens,0), COALESCE(u.cache_read_tokens,0),
 		u.average_duration_ms, %s, %s,
 		CASE WHEN a.deleted_at IS NULL THEN a.schedulable ELSE NULL END,
 		(a.id IS NOT NULL AND a.deleted_at IS NULL)
-		FROM %s LEFT JOIN accounts a ON a.id=%s ORDER BY COALESCE(u.requests,0) DESC, %s ASC`, idExpr, errorCount, rateLimitCount, join, idExpr, idExpr)
+		FROM %s LEFT JOIN accounts a ON a.id=%s%s ORDER BY COALESCE(u.requests,0) DESC, %s ASC`, idExpr, errorCount, rateLimitCount, join, idExpr, finalScope, idExpr)
 	return query, args
 }

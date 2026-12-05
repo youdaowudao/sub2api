@@ -34,9 +34,9 @@ func (g accountRouteGroup) mount(method, path string, ordinary, resolveAndExecut
 	}
 	chain = append(chain, g.common...)
 	chain = append(chain, func(c *gin.Context) {
-		// Both old full management keys and scoped keys retain the original
-		// account routes, but newly introduced batch-test state is login-only.
-		if c.GetString("auth_method") != service.AuditAuthMethodJWT {
+		// Granular keys retain the legacy single-plan contract; the ordinary
+		// account contract inherits account-owned test operations.
+		if c.GetString("auth_method") != service.AuditAuthMethodJWT && adminaccess.StandardAccountPrincipal(c.Request.Context()) == nil {
 			c.Request = c.Request.WithContext(service.WithSingleScheduledPlans(c.Request.Context()))
 		}
 		if resolveAndExecute != nil && adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
@@ -68,6 +68,8 @@ func registerExistingScopedAccountRoutes(g accountRouteGroup, h *handler.Handler
 		method, path      string
 		resolveAndExecute gin.HandlerFunc
 	}{
+		{http.MethodGet, "/usage/running", h.Admin.Ops.ListRunningRequests},
+		{http.MethodGet, "/usage/cache-hit-rate", h.Admin.Usage.CacheHitRate},
 		{http.MethodGet, "/accounts", h.Admin.Account.List},
 		{http.MethodGet, "/accounts/upstream-billing-rates", h.Admin.Account.GetUpstreamBillingRates},
 		{http.MethodPost, "/accounts/upstream-billing-probe/batch", h.Admin.Account.ProbeUpstreamBillingBatch},

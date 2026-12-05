@@ -554,7 +554,7 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 }
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
-	if _, present := input.Credentials[VideoRelayEvidenceProfileKey]; present && (adminaccess.RestrictedFromContext(ctx) != nil || adminaccess.StandardAccountPrincipal(ctx) != nil || s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
+	if _, present := input.Credentials[VideoRelayEvidenceProfileKey]; present && (adminaccess.AccountRestrictedFromContext(ctx) != nil || s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
 		return nil, infraerrors.BadRequest("INVALID_VIDEO_BILLING_PROFILE", "video billing evidence requires full administrator access")
 	}
 	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
@@ -681,7 +681,7 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 
 func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *UpdateAccountInput) (*Account, error) {
 	if input.WhitelistRunID != "" || input.WhitelistScopeRevision != "" {
-		if adminaccess.RestrictedFromContext(ctx) != nil || input.WhitelistRunID == "" || input.WhitelistScopeRevision == "" {
+		if adminaccess.AccountRestrictedFromContext(ctx) != nil || input.WhitelistRunID == "" || input.WhitelistScopeRevision == "" {
 			return nil, ErrWhitelistTestStale
 		}
 	}
@@ -850,7 +850,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 				return nil, infraerrors.BadRequest("INVALID_VIDEO_BILLING_PROFILE", "confirm video billing evidence on the individual account edit form")
 			}
 		}
-		allowVerification := adminaccess.RestrictedFromContext(ctx) == nil && adminaccess.StandardAccountPrincipal(ctx) == nil && (s.cfg == nil || s.cfg.RunMode != config.RunModeSimple)
+		allowVerification := adminaccess.AccountRestrictedFromContext(ctx) == nil && (s.cfg == nil || s.cfg.RunMode != config.RunModeSimple)
 		if err := applyVideoRelayEvidenceUpdate(account, previousEvidenceCredentials, input.Credentials, allowVerification, time.Now()); err != nil {
 			return nil, infraerrors.BadRequest("INVALID_VIDEO_BILLING_PROFILE", err.Error())
 		}

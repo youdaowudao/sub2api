@@ -46,7 +46,7 @@ type updateScheduledTestPlanRequest struct {
 // scheduledTestRequestContext preserves legacy single-tests for management keys.
 func scheduledTestRequestContext(c *gin.Context) context.Context {
 	ctx := c.Request.Context()
-	if c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.StandardAccountPrincipal(ctx) == nil && (c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(ctx) != nil) {
 		return service.WithSingleScheduledPlans(ctx)
 	}
 	return ctx
@@ -211,8 +211,8 @@ func (h *ScheduledTestHandler) ListResults(c *gin.Context) {
 	c.JSON(http.StatusOK, results)
 }
 
-// These account-local endpoints require an authenticated administrator login,
-// not a management key, even one granting full administrative permissions.
+// Ordinary scoped account operators inherit these account-local operations.
+// Legacy machine identities retain their single-plan contract.
 func manualWhitelistAccount(c *gin.Context) (context.Context, int64, bool) {
 	ctx := scheduledTestRequestContext(c)
 	if service.SingleScheduledPlansOnly(ctx) {

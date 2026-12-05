@@ -164,6 +164,7 @@ func (s *OpenAIGatewayService) videoCatalogForGroup(
 func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 	ctx context.Context, group *Group, loadChannel func() (*channelLookup, error),
 	effectiveRate func() float64, collect func(string, *Account, string), diag *videoCatalogDiagnostics,
+	laneFilters ...func(context.Context, []*Account) ([]*Account, error),
 ) (map[string]*VideoModelSpec, error) {
 	if !s.VideoCatalogEnabled(group) {
 		return nil, nil
@@ -192,6 +193,12 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 		}
 		if _, _, err := s.videoRelayRouteConfig(account); err == nil {
 			lanes = append(lanes, account)
+		}
+	}
+	if len(lanes) > 0 && len(laneFilters) > 0 && laneFilters[0] != nil {
+		lanes, err = laneFilters[0](ctx, lanes)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if diag != nil {

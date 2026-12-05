@@ -24,6 +24,9 @@ func WithSingleScheduledPlans(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scheduledSingleOnlyKey{}, true)
 }
 func SingleScheduledPlansOnly(ctx context.Context) bool {
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		return false
+	}
 	v, _ := ctx.Value(scheduledSingleOnlyKey{}).(bool)
 	return v || adminaccess.FromContext(ctx) != nil
 }
@@ -82,8 +85,10 @@ func (s *ScheduledTestService) CreatePlan(ctx context.Context, plan *ScheduledTe
 		plan.ModelID = ""
 		plan.AutoRecover = false
 	}
-	if err := s.authorizeStandardTarget(ctx, plan.AccountID, false); err != nil {
-		return nil, err
+	if !plan.IsWhitelistBatch() {
+		if err := s.authorizeStandardTarget(ctx, plan.AccountID, false); err != nil {
+			return nil, err
+		}
 	}
 	nextRun, err := computeNextRun(plan.CronExpression, time.Now())
 	if err != nil {
@@ -317,6 +322,9 @@ func (s *ScheduledTestService) GetManualWhitelistRun(ctx context.Context, accoun
 	}
 	a, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
+		return nil, err
+	}
+	if err := StandardAccountAccess(ctx, a); err != nil {
 		return nil, err
 	}
 	if a == nil {

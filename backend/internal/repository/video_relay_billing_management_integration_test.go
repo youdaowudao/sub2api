@@ -301,6 +301,45 @@ func TestVideoRelayBillingManagementRealAdmissionSettlementAndReview(t *testing.
 	require.NoError(t, e)
 	require.Nil(t, simple.BillingCheck)
 	empty.Store(false)
+	// Complete-account grants and old charge grants use the same qualification,
+	// credential-read and CAS scope, even when grants live in separate rules.
+	full := accountOpsRepositoryContext(fixture.GroupID, service.PlatformOpenAI)
+	mixed := accountOpsRepositoryContext(fixture.GroupID+999999, service.PlatformOpenAI)
+	adminaccess.FromContext(mixed).Policy.Rules = append(adminaccess.FromContext(mixed).Policy.Rules,
+		adminaccess.Rule{Permissions: []string{"video_tasks.read", "video_tasks.charge_check"}, GroupIDs: []int64{fixture.GroupID}, AccountTypes: []string{"apikey"}, Platforms: []string{service.PlatformOpenAI}})
+	moneyAndState := func() string {
+		var value string
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT (to_jsonb(t)-'billing_review'-'upstream_charge_check')::text FROM video_relay_tasks t WHERE task_id=$1", dynamic.TaskID).Scan(&value))
+		return value
+	}
+	businessBefore := moneyAndState()
+	for _, actor := range []context.Context{full, mixed} {
+		visible, err := repo.(*videoRelayRepository).GetScopedVideoTask(actor, dynamic.TaskID, false)
+		require.NoError(t, err)
+		require.True(t, visible.BillingCheck.CanReview)
+		checked, err := relay.CheckUpstreamNetCharge(actor, dynamic.TaskID)
+		require.NoError(t, err)
+		require.Equal(t, "confirmed", checked.Outcome)
+		require.Equal(t, businessBefore, moneyAndState(), "net review never changes customer funds or generation/settlement state")
+	}
+	lost, err := netRepo.GetAdminNetCheck(full, dynamic.TaskID)
+	require.NoError(t, err)
+	lostContract, err := lost.Contract()
+	require.NoError(t, err)
+	deniedReview := service.NextVideoRelayBillingReview(lost, lostContract, nil, "no_record", time.Now())
+	var reviewBefore, reviewAfter string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT billing_review::text FROM video_relay_tasks WHERE task_id=$1", dynamic.TaskID).Scan(&reviewBefore))
+	require.NoError(t, accounts.BindGroups(ctx, fixture.AccountID, nil))
+	_, err = netRepo.SaveAdminNetCheck(full, lost, deniedReview, deniedReview)
+	require.ErrorIs(t, err, service.ErrVideoRelayChargeChanged)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT billing_review::text FROM video_relay_tasks WHERE task_id=$1", dynamic.TaskID).Scan(&reviewAfter))
+	require.JSONEq(t, reviewBefore, reviewAfter, "losing scope denies the evidence CAS too")
+	require.Equal(t, businessBefore, moneyAndState())
+	beforeDeniedLogs := logs.Load()
+	_, err = relay.CheckUpstreamNetCharge(full, dynamic.TaskID)
+	require.ErrorIs(t, err, service.ErrVideoRelayNotFound)
+	require.Equal(t, beforeDeniedLogs, logs.Load(), "out-of-scope review must not call upstream")
+	require.NoError(t, accounts.BindGroups(ctx, fixture.AccountID, []int64{fixture.GroupID}))
 	// The immediate POST response must share the very same display-state
 	// classification and invalid-summary handling as the subsequent list.
 	quota.Store(130000)
