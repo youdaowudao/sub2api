@@ -114,9 +114,10 @@ func (h *OpsHandler) ListRunningRequests(c *gin.Context) {
 	}
 	out["total"] = total
 	out["pages"] = pages
-	out["summary"] = gin.H{"running_count": total, "user_count": len(users), "oldest_started_at": oldest, "oldest_started_at_approximate": approximate}
+	summary := gin.H{"running_count": total, "user_count": len(users), "oldest_started_at": oldest, "oldest_started_at_approximate": approximate}
+	out["summary"] = summary
 	if scoped {
-		delete(out["summary"].(gin.H), "user_count")
+		delete(summary, "user_count")
 		if pageRows, ok := out["items"].([]service.RunningRequestRow); ok {
 			items := make([]gin.H, 0, len(pageRows))
 			for _, r := range pageRows {

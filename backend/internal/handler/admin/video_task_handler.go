@@ -150,7 +150,7 @@ func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 
 func (h *VideoTaskHandler) listScoped(c *gin.Context) {
 	ctx := c.Request.Context()
-	if adminaccess.StandardAccountPrincipal(ctx) != nil && !(len(c.Request.URL.Query()) == 1 && len(c.Request.URL.Query()["task_id"]) == 1) {
+	if adminaccess.StandardAccountPrincipal(ctx) != nil && (len(c.Request.URL.Query()) != 1 || len(c.Request.URL.Query()["task_id"]) != 1) {
 		h.listAccountTasks(c)
 		return
 	}
