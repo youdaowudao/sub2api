@@ -1555,6 +1555,12 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
+	if projection := service.VideoRelayEvidenceProjection(&account); projection != nil {
+		if metadata.Credentials == nil {
+			metadata.Credentials = map[string]any{}
+		}
+		metadata.Credentials[service.VideoRelayEvidenceProjectionKey] = projection
+	}
 	// Media admission runs on this projection before full-account hydration.
 	// Preserve the live JWT tier precedence without copying tokens to metadata.
 	if account.IsGrokOAuth() {

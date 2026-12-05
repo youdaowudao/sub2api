@@ -14,6 +14,23 @@ func (r *videoRelayRepository) GetByUser(ctx context.Context, id string, userID 
 		",clock_timestamp() FROM video_relay_tasks WHERE task_id=$1 AND user_id=$2", id, userID), false)
 }
 
+// Only the customer-safe fixed summary fields of reconciliation enter lists.
+const videoRelayBillingListFields = `
+    (billing_snapshot IS NOT NULL) AS dynamic_billing,
+    billing_completion_observed_at,
+    CASE WHEN jsonb_typeof(billing_reconciliation->'version')='number' AND billing_reconciliation->>'version'='1'
+      AND jsonb_typeof(billing_reconciliation->'log_attempts')='number' AND billing_reconciliation->>'log_attempts' IN ('0','1','2','3')
+      AND jsonb_typeof(billing_reconciliation->'summary'->'basis')='string'
+        THEN billing_reconciliation->'summary'->>'basis' END AS billing_basis,
+    CASE WHEN jsonb_typeof(billing_reconciliation->'version')='number' AND billing_reconciliation->>'version'='1'
+      AND jsonb_typeof(billing_reconciliation->'log_attempts')='number' AND billing_reconciliation->>'log_attempts' IN ('0','1','2','3')
+      AND billing_reconciliation->'summary'->'facts'->>'reference_quality'='verified'
+      AND jsonb_typeof(billing_reconciliation->'summary'->'facts'->'reference_seconds')='string'
+      AND billing_reconciliation->'summary'->'facts'->>'reference_seconds'=billing_reconciliation->'summary'->>'reference_seconds'
+      AND jsonb_typeof(billing_reconciliation->'summary'->'reference_seconds')='string'
+        THEN billing_reconciliation->'summary'->>'reference_seconds' END AS billing_reference_seconds
+`
+
 // videoRelayListSQL builds only fixed, parameterized predicates. The cursor
 // lookup uses the same owner and key scope, but deliberately not the held
 // predicate: a task settling between pages must not invalidate the cursor.
@@ -44,9 +61,9 @@ func videoRelayListSQL(f service.VideoRelayListFilter) (string, []any) {
 	extraSelect := ""
 	extraJoin := ""
 	if f.Web {
-		extra = ", t.user_id,t.api_key_id,t.hold_amount,t.upstream_site_fingerprint,t.upstream_credential_fingerprint,(t.queued_payload IS NOT NULL) AS pending,t.storage_state,t.storage_size"
+		extra = ", t.user_id,t.api_key_id,t.upstream_site_fingerprint,t.upstream_credential_fingerprint,(t.queued_payload IS NOT NULL) AS pending,t.storage_state,t.storage_size"
 		extraSelect = `, COALESCE(p.api_key_id,0),COALESCE(k.name,''),(k.id IS NULL OR k.deleted_at IS NOT NULL),
-			COALESCE(p.hold_amount::text,''),COALESCE(p.pending,false),
+			COALESCE(p.pending,false),
 			CASE WHEN p.pending AND p.billing_state='held' AND p.sent_at IS NULL AND p.created_at>now()-interval '10 minutes' THEN
 				(SELECT 1+count(*) FROM video_relay_tasks q WHERE q.upstream_site_fingerprint=p.upstream_site_fingerprint
 				 AND q.upstream_credential_fingerprint=p.upstream_credential_fingerprint
@@ -58,7 +75,7 @@ func videoRelayListSQL(f service.VideoRelayListFilter) (string, []any) {
 	limit := bind(f.Limit)
 	query := `WITH ` + anchor + `page AS MATERIALIZED (
 		SELECT t.task_id,t.model,t.status,t.billing_state,t.progress,t.created_at,t.settled_at,t.seconds,t.resolution,
-		t.failure_reason,t.error_message,t.sent_at,t.upstream_task_id,t.upstream_request_id` + extra + `
+		t.failure_reason,t.error_message,t.sent_at,t.upstream_task_id,t.upstream_request_id,t.hold_amount,t.charged_amount,` + videoRelayBillingListFields + ` ` + extra + `
 		FROM video_relay_tasks t WHERE ` + where + `
 		ORDER BY t.created_at DESC,t.task_id DESC LIMIT (` + limit + `::integer+1)
 	), shown AS MATERIALIZED (
@@ -70,7 +87,7 @@ func videoRelayListSQL(f service.VideoRelayListFilter) (string, []any) {
 	SELECT meta.valid,meta.server_time,meta.has_more,COALESCE(p.task_id,''),COALESCE(p.model,''),COALESCE(p.status,''),
 		COALESCE(p.billing_state,''),COALESCE(p.progress,0),p.created_at,p.settled_at,COALESCE(p.seconds,0),
 		COALESCE(p.resolution,''),COALESCE(p.failure_reason,''),COALESCE(p.error_message,''),p.sent_at,
-		COALESCE(p.upstream_task_id,''),COALESCE(p.upstream_request_id,'')` + extraSelect + `
+		COALESCE(p.upstream_task_id,''),COALESCE(p.upstream_request_id,''),COALESCE(p.hold_amount::text,''),p.charged_amount::text,COALESCE(p.dynamic_billing,false),p.billing_completion_observed_at,p.billing_basis,p.billing_reference_seconds` + extraSelect + `
 	FROM meta LEFT JOIN shown p ON TRUE` + extraJoin + ` ORDER BY p.created_at DESC,p.task_id DESC`
 	return query, args
 }
@@ -93,10 +110,10 @@ func (r *videoRelayRepository) ListVideoRelay(ctx context.Context, f service.Vid
 		var created sql.NullTime
 		fields := []any{
 			&valid, &page.ServerTime, &page.HasMore, &t.TaskID, &t.Model, &t.Status, &t.BillingState, &t.Progress, &created, &t.SettledAt,
-			&t.Seconds, &t.Resolution, &t.FailureReason, &t.ErrorMessage, &t.SentAt, &t.UpstreamTaskID, &t.UpstreamRequestID,
+			&t.Seconds, &t.Resolution, &t.FailureReason, &t.ErrorMessage, &t.SentAt, &t.UpstreamTaskID, &t.UpstreamRequestID, &t.HoldAmountText, &t.ChargedAmountText, &t.BillingSnapshotPresent, &t.BillingCompletionObservedAt, &t.BillingBasis, &t.BillingReferenceSeconds,
 		}
 		if f.Web {
-			fields = append(fields, &t.APIKeyID, &row.KeyName, &row.KeyDeleted, &row.Amount, &t.QueuePending, &row.QueuePosition, &t.StorageState, &t.StorageSize, &t.StorageReadAt)
+			fields = append(fields, &t.APIKeyID, &row.KeyName, &row.KeyDeleted, &t.QueuePending, &row.QueuePosition, &t.StorageState, &t.StorageSize, &t.StorageReadAt)
 		}
 		if err := rows.Scan(fields...); err != nil {
 			return service.VideoRelayListPage{}, err
@@ -105,6 +122,10 @@ func (r *videoRelayRepository) ListVideoRelay(ctx context.Context, f service.Vid
 			return service.VideoRelayListPage{}, service.ErrVideoRelayListCursor
 		}
 		if t.TaskID != "" {
+			if err := t.SetVideoRelayAmountTexts(); err != nil {
+				return service.VideoRelayListPage{}, err
+			}
+			row.Amount = t.HoldAmountText
 			t.CreatedAt = created.Time
 			page.Rows = append(page.Rows, row)
 		}

@@ -1175,9 +1175,9 @@
         v-if="groupSelectorKeyId !== null && dropdownPosition"
         ref="dropdownRef"
         data-tour="key-group-dropdown"
-        class="animate-in fade-in slide-in-from-top-2 fixed z-[100000020] flex flex-col overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 duration-200 dark:bg-dark-800 dark:ring-white/10"
+        class="animate-in fade-in slide-in-from-top-2 fixed z-[100000020] flex w-max min-w-[min(380px,calc(100vw-16px))] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 transition-[opacity,transform] duration-200 dark:bg-dark-800 dark:ring-white/10"
         style="pointer-events: auto !important;"
-        :style="dropdownPosition"
+        :style="{ left: dropdownPosition.left, top: dropdownPosition.top, maxHeight: dropdownPosition.maxHeight }"
       >
         <!-- Search box -->
         <div class="shrink-0 border-b border-gray-100 p-2 [contain:inline-size] dark:border-dark-700">
@@ -1888,8 +1888,17 @@ const editKey = (key: ApiKey) => {
 const resizeGroupPicker = () => {
   if (groupSelectorKeyId.value === null) return
   const anchor = groupButtonRefs.value.get(groupSelectorKeyId.value)
-  if (anchor) dropdownPosition.value = groupPickerPosition(anchor.getBoundingClientRect())
+  if (anchor) dropdownPosition.value = groupPickerPosition(anchor.getBoundingClientRect(), dropdownRef.value?.offsetWidth || 380)
 }
+
+// Re-clamp the actual category-row width, including when changing key rows.
+watch([dropdownRef, groupPickerCategories, groupSelectorKeyId], () => {
+  const panel = dropdownRef.value
+  const position = dropdownPosition.value
+  const anchor = groupSelectorKeyId.value === null ? undefined : groupButtonRefs.value.get(groupSelectorKeyId.value)
+  if (!panel || !position || !anchor) return
+  position.left = groupPickerPosition(anchor.getBoundingClientRect(), panel.offsetWidth || 380).left
+}, { flush: 'post' })
 
 const openGroupSelector = (key: ApiKey) => {
   if (groupSelectorKeyId.value === key.id) {
@@ -1898,7 +1907,7 @@ const openGroupSelector = (key: ApiKey) => {
   } else {
     const buttonEl = groupButtonRefs.value.get(key.id)
     if (buttonEl) {
-      dropdownPosition.value = groupPickerPosition(buttonEl.getBoundingClientRect())
+      dropdownPosition.value = groupPickerPosition(buttonEl.getBoundingClientRect(), 380)
     }
     groupSelectorKeyId.value = key.id
     groupSearchQuery.value = ''

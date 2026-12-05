@@ -123,7 +123,7 @@ func TestVideoCatalogBuildsConfiguredTenantCombinations(t *testing.T) {
 	require.Equal(t, 3, *row.References.MaxAudios)
 	require.Zero(t, *row.References.MaxVideos)
 	require.Equal(t, 12, *row.References.MaxTotal)
-	require.Equal(t, VideoModelPrice{"per_output_second", 0.53}, row.Price)
+	require.Equal(t, VideoModelPrice{Unit: "per_output_second", Amount: 0.53}, row.Price)
 	refRows := got["fast/480p"].Combinations
 	require.Len(t, refRows, 2)
 	require.Empty(t, refRows[0].ReferenceVideoStatus)
@@ -183,7 +183,7 @@ func TestVideoCatalogLegacyPriceAndUnknownLimits(t *testing.T) {
 	require.Equal(t, "unknown", row.ReferenceVideoStatus)
 	require.Nil(t, row.References.MaxVideos)
 	require.Equal(t, 1, *row.References.MaxImages)
-	require.Equal(t, VideoModelPrice{"per_output_second", 0}, row.Price)
+	require.Equal(t, VideoModelPrice{Unit: "per_output_second", Amount: 0}, row.Price)
 	raw, err := json.Marshal(row)
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "max_videos")

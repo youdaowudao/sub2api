@@ -20,6 +20,8 @@ type ScopedVideoTaskRow struct {
 	GenerationStatus          string                   `json:"generation_status"`
 	BillingState              string                   `json:"billing_state"`
 	Progress                  int                      `json:"progress"`
+	Billing                   VideoRelayBilling        `json:"billing"`
+	BillingCheck              *VideoRelayBillingCheck  `json:"billing_check,omitempty"`
 	HoldAmount                float64                  `json:"hold_amount"`
 	ChargedAmount             float64                  `json:"charged_amount"`
 	RefundedAmount            float64                  `json:"refunded_amount"`

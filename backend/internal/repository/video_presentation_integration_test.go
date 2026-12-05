@@ -174,7 +174,7 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM api_keys WHERE id=$1", key.ID)
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM auth_cache_invalidation_outbox WHERE cache_key=$1", cacheKey)
 	})
-	a := mustCreateAccount(t, client, &service.Account{Name: "video-panel-real-account", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusError, Schedulable: true, Credentials: map[string]any{"api_key": "synthetic-provider-value", "base_url": "https://example.com/v1", "openai_capabilities": []string{"videos"}, "model_mapping": map[string]any{"video-panel": "video-base"}, "openai_videos": map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 10, "default_seconds": 5, "cost_rules": []any{}}}})
+	a := mustCreateAccount(t, client, &service.Account{Name: "video-panel-real-account", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusError, Schedulable: true, Credentials: map[string]any{"api_key": "synthetic-provider-value", "base_url": "https://example.com/v1", "openai_capabilities": []string{"videos"}, "model_mapping": map[string]any{"video-panel": "video-base"}, "openai_videos": map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 10, "default_seconds": 5, "cost_rules": []any{map[string]any{"min_seconds": 5, "max_seconds": 10, "unit": "per_second", "price": 0.1, "has_reference_video": false}}}}})
 	_, err := client.AccountGroup.Create().SetAccountID(a.ID).SetGroupID(g.ID).Save(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -251,6 +251,10 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 	require.Contains(t, w.Body.String(), "recommended")
 	require.NotContains(t, w.Body.String(), "price_cards")
 	require.NotContains(t, w.Body.String(), `"source":`)
+	for _, field := range []string{`"cost":`, "model_costs", "cost_rules", "margin_percent", "reference_margin_percent", "reference_cost_per_second", "cost_reason", "cost_unavailable", "price_warning_margin_percent"} {
+		require.NotContains(t, w.Body.String(), field)
+	}
+
 	require.NotContains(t, w.Body.String(), "synthetic-provider-value")
 	w = scopedConfigHTTPRequest(r, "GET", catalogPath, "")
 	adminCatalog := scopedConfigData(t, w)
@@ -260,7 +264,8 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 	require.Equal(t, 0.8, selected.Models[0].Video.Combinations[0].Price.Amount)
 	require.Equal(t, "video-base", selected.Models[0].Source.Accounts[0].BaseModel)
 	require.NotContains(t, w.Body.String(), "synthetic-provider-value")
-	require.NotContains(t, w.Body.String(), "cost_rules")
+	require.Contains(t, w.Body.String(), "model_costs")
+	require.Equal(t, 50, selected.PriceWarningMarginPercent)
 	// A stopped/erroneous account is editable through the repair read and
 	// must remain erroneous and schedulable after the narrow write.
 	_, err = client.Account.UpdateOneID(a.ID).SetStatus(service.StatusError).Save(ctx)

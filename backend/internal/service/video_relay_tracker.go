@@ -152,6 +152,10 @@ func (t *VideoRelayTracker) ProcessClaim(parent context.Context, claim *VideoRel
 		t.finish(work, claim, VideoRelayTrackingFinish{})
 		return
 	}
+	if claim.BillingPending() {
+		t.trackBillingPending(work, upstream, cleanup, claim)
+		return
+	}
 	switch {
 	case claim.SentAt == nil:
 		if !claim.TrackingStartedAt.Before(claim.CreatedAt.Add(VideoRelayUnsentDeadline)) {
@@ -234,6 +238,10 @@ func (t *VideoRelayTracker) trackKnown(work, upstream, cleanup context.Context, 
 	if err == nil && VideoRelayTrackingCanceled(upstream) == nil {
 		switch reply.Status {
 		case VideoRelayStatusCompleted:
+			if claim.HasDynamicBilling() {
+				t.observeTrackedVideoCompletion(work, upstream, cleanup, claim, route, reply.StatusIDObservation)
+				return
+			}
 			t.settle(work, cleanup, claim, claim, VideoRelaySettlement{Completed: true, StatusIDObservation: reply.StatusIDObservation})
 			return
 		case VideoRelayStatusFailed:

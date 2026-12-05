@@ -513,6 +513,7 @@ export default {
     actualCost: '实际',
     accountCost: '成本',
     userBilled: '用户扣费',
+    videoCostEstimateNote: "含估算，视频实际依据见任务",
     accountBilled: '账号计费',
     resetNow: '现在',
     resetPending: '待刷新',
@@ -847,6 +848,7 @@ export default {
     video: {
       label: '视频',
       seconds: '{duration} 秒',
+      referenceAdditional: '另加参考视频每计费秒 ${price}；最高冻结按核实的线路上限计算',
       perOutputSecond: '/ 出片秒',
       perItem: '/ 条',
       images: '最多 {count} 张参考图',

@@ -47,6 +47,28 @@ describe('AdminGroupPicker', () => {
     expect(groupNames(wrapper)).toEqual(['Claude Group'])
   })
 
+  it('uses intrinsic category width and clamps the measured panel against the viewport', async () => {
+    vi.stubGlobal('innerWidth', 1200)
+    vi.stubGlobal('innerHeight', 900)
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(760)
+    const wrapper = mountPicker()
+    const anchor = vi.spyOn(wrapper.get('button').element, 'getBoundingClientRect')
+      .mockReturnValue({ left: 1050, top: 100, bottom: 142 } as DOMRect)
+    try {
+      await wrapper.get('button').trigger('click')
+      const panel = wrapper.get('.fixed')
+      expect(panel.classes()).toContain('w-max')
+      expect((panel.element as HTMLElement).style.width).toBe('')
+      expect((panel.element as HTMLElement).style.left).toBe('432px')
+      await category(wrapper, 'openai').trigger('pointerenter', { pointerType: 'mouse' })
+      expect((panel.element as HTMLElement).style.left).toBe('432px')
+    } finally {
+      width.mockRestore()
+      anchor.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('switches categories immediately on mouse hover and retains touch clicks', async () => {
     const wrapper = mountPicker(null)
     expect(wrapper.get('button').text()).toContain('All groups')

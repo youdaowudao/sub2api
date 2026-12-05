@@ -52,6 +52,7 @@
             <label class="w-full sm:w-56"><span class="input-label">{{ t('admin.videoTasks.columns.model') }}</span><input v-model.trim="model" class="input" type="text" data-testid="video-filter-model" /></label>
             <label class="w-full sm:w-40"><span class="input-label">{{ t('admin.videoTasks.columns.billing_state') }}</span><Select v-model="billing" :options="billingOptions" /></label>
             <label class="w-full sm:w-48"><span class="input-label">{{ t('admin.videoTasks.columns.failure_reason') }}</span><Select v-model="reason" :options="reasonOptions" /></label>
+            <label v-if="!authStore.isSimpleMode" class="w-full sm:w-52" :title="t('admin.videoTasks.net.filterHint')"><span class="input-label">{{ t('admin.videoTasks.net.filter') }}</span><Select v-model="netFilter" :options="netOptions" /></label>
             <label class="flex items-center gap-2 self-center text-sm">
               <input v-model="riskOnly" type="checkbox" class="rounded border-gray-300 text-primary-600 dark:border-dark-600" />
               {{ t(authStore.isSimpleMode ? 'admin.videoTasks.riskFilter' : 'admin.videoTasks.checkedRiskFilter') }}
@@ -119,9 +120,16 @@
           <template #cell-model="{ value }"><span class="break-all md:break-normal">{{ value }}</span><button v-if="value" type="button" class="block text-xs text-primary-600" @click="filterRow('model', value)">{{ t('admin.videoTasks.filterThis') }}</button></template>
           <template #cell-upstream_model="{ value }"><span class="break-all md:break-normal">{{ value }}</span></template>
           <template #cell-seconds="{ value }">{{ t('admin.videoTasks.duration', { seconds: value }) }}</template>
-          <template #cell-hold_amount="{ value }">${{ formatCostFixed(value) }}</template>
-          <template #cell-upstream_cost="{ value }"><span data-testid="video-task-cost" class="break-all md:break-normal">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
-          <template #cell-profit="{ value }"><span data-testid="video-task-profit" class="break-all md:break-normal" :class="value != null && value < 0 ? 'text-red-600' : ''">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
+          <template #cell-hold_amount="{ row, value }">
+            <div v-if="row.billing" class="whitespace-normal break-all" data-testid="video-task-billing">
+              <span class="block">${{ row.billing.maximum_amount }}</span>
+              <span class="block text-xs">{{ t('myVideos.actualCharge') }} {{ row.billing.charged_amount === null ? '—' : '$'+row.billing.charged_amount }}</span>
+              <span class="block text-xs">{{ t('myVideos.actualRefund') }} {{ row.billing.refunded_amount === null ? '—' : '$'+row.billing.refunded_amount }}</span>
+            </div>
+            <span v-else>${{ formatCostFixed(value) }}</span>
+          </template>
+          <template #cell-upstream_cost="{ value, row }"><span v-if="row.billing_check?.settlement" data-testid="video-task-cost" class="break-all"><span>{{ netDisplayCost(row.billing_check.settlement) }}</span><span class="block text-xs text-gray-500">{{ netCostSource(row.billing_check.settlement) }}</span></span><span v-else data-testid="video-task-cost" class="break-all md:break-normal">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
+          <template #cell-profit="{ value, row }"><span v-if="row.billing_check?.settlement" data-testid="video-task-profit" class="break-all" :class="netProfitNegative(row.billing_check.settlement, value) ? 'text-red-600' : ''"><span>{{ netDisplayProfit(row.billing_check.settlement, value) }}</span><span class="block text-xs text-gray-500">{{ netProfitSource(row.billing_check.settlement) }}</span></span><span v-else data-testid="video-task-profit" class="break-all md:break-normal" :class="value != null && value < 0 ? 'text-red-600' : ''">{{ value == null ? '—' : '$'+formatCostFixed(value,8) }}</span></template>
           <template #cell-status="{ row, value }">
             <span>{{ row.display_stage ? t('myVideos.stages.' + row.display_stage) : t(`admin.videoTasks.statuses.${value}`) }}</span>
             <p class="mt-1 text-xs text-gray-500" data-testid="video-task-progress">{{ typeof row.progress === 'number' ? t('myVideos.progress', { value: row.progress }) : '—' }}</p>
@@ -161,6 +169,7 @@
               <p v-if="checkMessages.get(row.task_id)" data-testid="upstream-charge-message" role="status"
                 class="break-words text-gray-600 dark:text-gray-300">{{ checkMessages.get(row.task_id) }}</p>
             </div>
+            <VideoBillingCheckDetails v-if="!authStore.isSimpleMode && row.billing_check" :check="row.billing_check" :checking="checking.has(row.task_id)" :message="netMessages.get(row.task_id)" @check="checkNet(row)" />
           </template>
           <template #cell-storage_state="{ row }">
             <div class="max-w-[15rem] min-w-0 space-y-1 whitespace-normal break-words text-xs" data-testid="video-task-storage">
@@ -232,6 +241,8 @@ import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
+import VideoBillingCheckDetails from '@/components/admin/VideoBillingCheckDetails.vue'
+import { videoBillingFlags, videoBillingStates, type VideoBillingCheck, type VideoBillingCheckEntry } from '@/api/admin/videoTasks'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import { getTodayRangeDates } from '@/utils/dateRange'
 import type { Column } from '@/components/common/types'
@@ -239,7 +250,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import { formatBytes, formatCostFixed, formatDateTime } from '@/utils/format'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const statusIDSources = ['id', 'task_id'] as const
 const authStore=useAuthStore()
 const route = useRoute()
@@ -266,7 +277,7 @@ function switchTab(tab:'tasks'|'models', updateURL=true) {
   }
 }
 watch(() => route?.query?.tab, value=>switchTab(value==='models'?'models':'tasks',false))
-watch(() => authStore.isSimpleMode, simple=>{if(simple)switchTab('tasks')})
+watch(() => authStore.isSimpleMode, simple=>{if(simple){switchTab('tasks');netFilter.value=''}})
 if(route)onBeforeRouteLeave(()=>!specTable.value||specTable.value.canLeave())
 
 const tasks = ref<VideoTask[]>([])
@@ -279,6 +290,11 @@ const status = ref<VideoTaskStatus | ''>('')
 const userId = ref('')
 const taskId = ref('')
 const riskOnly = ref(false)
+const validNetFilter = (v: unknown) => typeof v === 'string' && [...videoBillingFlags, ...videoBillingStates].some(x => x === v) ? v : ''
+const netFilter = ref(authStore.isSimpleMode ? '' : validNetFilter(route?.query?.billing_check))
+watch(() => route?.query?.billing_check, value => { const next=authStore.isSimpleMode?'':validNetFilter(value); if(next!==netFilter.value)netFilter.value=next })
+const netMessages = ref(new Map<string,string>())
+const netOptions = computed(() => [{label:t('common.all'), value:''}, ...videoBillingStates.map(value=>({label:t('admin.videoTasks.net.states.'+value),value})), ...videoBillingFlags.map(value=>({label:t('admin.videoTasks.net.flags.'+value),value}))])
 const checking = ref(new Set<string>())
 const checkMessages = ref(new Map<string, string>())
 const checkNotice = ref('')
@@ -302,7 +318,8 @@ let checkRevision = 0
 // the previous view, but a zero-charge-triggered refresh does not.
 type ChargeChange = { revision: number; risk: boolean; evidence?: UpstreamChargeCheck }
 const recentChargeChanges = new Map<string, ChargeChange>()
-const applied = ref<Omit<VideoTasksQuery, 'page' | 'page_size'>>({ start_date: today.start, end_date: today.end })
+const recentNetChanges = new Map<string,{revision:number; check:VideoBillingCheck}>()
+const applied = ref<Omit<VideoTasksQuery, 'page' | 'page_size'>>({ start_date: today.start, end_date: today.end, ...(netFilter.value ? {billing_check:netFilter.value} : {}) })
 const appliedRange = computed(() => applied.value.start_date ? `${applied.value.start_date} – ${applied.value.end_date}` : applied.value.start_time ? `${formatDateTime(applied.value.start_time)} – ${formatDateTime(applied.value.end_time!)}` : t('admin.videoTasks.allTime'))
 
 const statuses = computed(() => [
@@ -328,6 +345,11 @@ const sortedTasks = computed(() => localSort.rows(tasks.value, (row, key) => {
   if (key === 'account_id') return row.account_name || null
   if (key === 'storage_state') return storageDisplayState(row)
   if (key === 'created_at' || key === 'settled_at') return row[key] ? Date.parse(row[key]!) : null
+  if (key === 'upstream_cost' || key === 'profit') {
+    const entry = row.billing_check?.settlement
+    const amount = entry ? (key === 'upstream_cost' ? netCostValue(entry) : netProfitValue(entry, row.profit)) : legacyMoneyValue(row[key])
+    return moneySortKey(amount)
+  }
   const value = row[key as keyof typeof row]
   return typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean' ? value : null
 }))
@@ -416,7 +438,9 @@ async function loadPage(mode: 'replace' | 'refresh' | 'charge' = 'replace') {
     total.value = 0
     ++viewGeneration
     recentChargeChanges.clear()
+    recentNetChanges.clear()
     checkMessages.value.clear()
+    netMessages.value.clear()
     checkNotice.value = ''
   }
   if (mode === 'charge') hasSnapshot.value = false
@@ -434,8 +458,11 @@ async function loadPage(mode: 'replace' | 'refresh' | 'charge' = 'replace') {
       for (const row of result.items) {
         const change = recentChargeChanges.get(row.task_id)
         if (change && change.revision > revisionAtStart) applyChargeChange(row, change)
+        const net = recentNetChanges.get(row.task_id)
+        if(net && net.revision>revisionAtStart) row.billing_check=net.check
       }
       recentChargeChanges.clear()
+      recentNetChanges.clear()
       tasks.value = result.items
       total.value = result.total
       snapshotAt.value = Date.now()
@@ -504,6 +531,78 @@ async function checkCharge(row: VideoTask) {
   }
 }
 
+type DisplayMoney = { text: string | null | undefined; micro?: string }
+function legacyMoneyValue(value: number | null | undefined): DisplayMoney {
+  return { text: value == null || !Number.isFinite(value) ? null : formatCostFixed(value, 8) }
+}
+function netCostValue(entry: VideoBillingCheckEntry): DisplayMoney {
+  const key=entry.net_cost!=null?'net_cost':entry.estimated_at_quantity!=null?'estimated_at_quantity':entry.maximum_estimate!=null?'maximum_estimate':'fixed_estimate'
+  return { text: entry[key], micro: entry[key] == null ? undefined : entry.micro?.[key] }
+}
+function netDisplayCost(entry: VideoBillingCheckEntry) {
+  const amount = netCostValue(entry)
+  return amount.text == null ? '—' : amount.micro ? '<0.00000001' : '$' + amount.text
+}
+function netCostSource(entry: VideoBillingCheckEntry) {
+  const key = 'admin.videoTasks.net.sources.' + entry.cost_source
+  return t(te(key) ? key : 'admin.videoTasks.net.sources.unknown')
+}
+function netProfitValue(entry: VideoBillingCheckEntry, legacy: number | null | undefined): DisplayMoney {
+  const key=entry.actual_profit!=null?'actual_profit':'estimated_profit'
+  return entry[key]!=null ? { text: entry[key], micro: entry.micro?.[key] } : legacyMoneyValue(entry.maximum_estimate!=null ? legacy : null)
+}
+function netDisplayProfit(entry: VideoBillingCheckEntry, legacy: number | null | undefined) {
+  const amount = netProfitValue(entry, legacy)
+  return amount.text == null ? '—' : amount.micro ? (amount.micro === '-' ? '−' : '+') + '<0.00000001' : '$' + amount.text
+}
+function netProfitNegative(entry: VideoBillingCheckEntry, legacy: number | null | undefined) {
+  const amount = netProfitValue(entry, legacy)
+  return amount.text != null && (amount.micro ? amount.micro === '-' : amount.text.startsWith('-') && amount.text !== '-0.00000000')
+}
+// Sort the precise amount that the cell displays, not the legacy Cmax.
+// Integer offset allows lexicographic ordering of signed fixed-point text;
+// a microscopic value sorts between zero and the first display unit.
+function moneySortKey(amount: DisplayMoney): string | null {
+  const parts = amount.text?.match(/^(-?)([0-9]{1,90})\.([0-9]{8})$/)
+  if (!parts) return null
+  const magnitude = BigInt(parts[2] + parts[3]) * 2n
+  const value = amount.micro === '-' ? -1n : amount.micro === '+' ? 1n : parts[1] ? -magnitude : magnitude
+  return (10n ** 100n + value).toString().padStart(101, '0')
+}
+function netProfitSource(entry: VideoBillingCheckEntry) { return t('admin.videoTasks.net.sources.'+(entry.actual_profit!=null?'final_net':entry.estimated_profit!=null?(entry.basis==='fixed'?'fixed_estimate':'seconds_estimate'):entry.maximum_estimate!=null?'maximum_estimate':'unknown')) }
+async function checkNet(row: VideoTask) {
+  if(authStore.isSimpleMode||!row.billing_check?.can_review||checking.value.has(row.task_id))return
+  const id=row.task_id,generation=viewGeneration
+  checking.value.add(id); netMessages.value.delete(id)
+  try {
+    const result=await adminAPI.videoTasks.checkUpstreamCharge(id,'net_v1')
+    if(generation!==viewGeneration)return
+    const current=tasks.value.find(x=>x.task_id===id)
+    if(result.billing_check) {
+      const before=current?.billing_check||row.billing_check, next=result.billing_check
+      if(current)current.billing_check=next
+      if(loading.value)recentNetChanges.set(id,{revision:++checkRevision,check:next})
+      else ++checkRevision
+      const filter=applied.value.billing_check
+      if(filter){
+        const matches=(x:VideoBillingCheck)=>x.state===filter||x.flags.includes(filter)
+        if(matches(before)!==matches(next)){
+          if(matches(before)&&!matches(next))total.value=Math.max(0,total.value-1)
+          page.value=Math.min(page.value,Math.max(1,Math.ceil(total.value/pageSize.value)))
+          await loadPage('charge')
+        }
+      }
+    }else{
+      const reason = 'admin.videoTasks.chargeReasons.' + (result.reason ?? '')
+      netMessages.value.set(id, t('admin.videoTasks.net.notQueried') + (te(reason) ? ' ' + t(reason) : ''))
+    }
+  }catch(error:unknown){
+    if(generation===viewGeneration){
+      const code=typeof error==='object'&&error!==null&&'status' in error?error.status:undefined
+      netMessages.value.set(id,t(code===409||code===404?'admin.videoTasks.chargeChanged':'admin.videoTasks.chargeSaveFailed'))
+    }
+  }finally{checking.value.delete(id)}
+}
 function isValidUserId(value: string) {
   if (!/^\+?[0-9]+$/.test(value)) return false
   const id = BigInt(value)
@@ -544,8 +643,14 @@ function search() {
   appliedMode = rangeMode.value
   applied.value = {
     ...range, status: status.value || undefined, user_id: userId.value || undefined, task_id: taskId.value || undefined,
-    risk_only: riskOnly.value ? true : undefined, account_id: accountId.value || undefined, group_id: groupId.value || undefined,
+    risk_only: riskOnly.value ? true : undefined, billing_check: !authStore.isSimpleMode && netFilter.value ? netFilter.value : undefined, account_id: accountId.value || undefined, group_id: groupId.value || undefined,
     api_key_id: keyId.value || undefined, model: model.value || undefined, billing_state: billing.value || undefined, failure_reason: reason.value || undefined
+  }
+  if (router && route && (route.query.billing_check || '') !== (applied.value.billing_check || '')) {
+    const query = {...route.query}
+    if (applied.value.billing_check) query.billing_check=applied.value.billing_check
+    else delete query.billing_check
+    void router.replace({query})
   }
   page.value = 1
   void loadPage('replace')
@@ -559,7 +664,7 @@ function allTime() { rangeMode.value = 'all'; search() }
 function restoreAppliedScope() {
   const f = applied.value
   userId.value = f.user_id || ''; taskId.value = f.task_id || ''; accountId.value = f.account_id || ''; groupId.value = f.group_id || ''; keyId.value = f.api_key_id || ''; model.value = f.model || ''
-  status.value = f.status || ''; billing.value = f.billing_state || ''; reason.value = f.failure_reason || ''; riskOnly.value = !!f.risk_only
+  status.value = f.status || ''; billing.value = f.billing_state || ''; reason.value = f.failure_reason || ''; riskOnly.value = !!f.risk_only; netFilter.value = f.billing_check || ''
   rangeMode.value = appliedMode
   if (f.start_date) { startDate.value = f.start_date; endDate.value = f.end_date! }
   // Exact-range inputs are restored from instants in the browser timezone.
@@ -575,7 +680,7 @@ function quickRange(kind: 'active' | 'risk') { changeFilters(() => {
   restoreAppliedScope(); rangeMode.value = 'all'; taskId.value = ''; status.value = ''; reason.value = ''
   billing.value = kind === 'active' ? 'held' : ''; riskOnly.value = kind === 'risk'
 }) }
-function resetFilters() { changeFilters(() => { userId.value = ''; taskId.value = ''; accountId.value = ''; groupId.value = ''; keyId.value = ''; model.value = ''; status.value = ''; billing.value = ''; reason.value = ''; riskOnly.value = false; rangeMode.value = 'today' }) }
+function resetFilters() { changeFilters(() => { userId.value = ''; taskId.value = ''; accountId.value = ''; groupId.value = ''; keyId.value = ''; model.value = ''; status.value = ''; billing.value = ''; reason.value = ''; riskOnly.value = false; netFilter.value = ''; rangeMode.value = 'today' }) }
 function filterRow(kind: 'user' | 'group' | 'account' | 'key' | 'model', value: string) { changeFilters(() => {
   restoreAppliedScope()
   switch (kind) { case 'user': userId.value = value; break; case 'group': groupId.value = value; break; case 'account': accountId.value = value; break; case 'key': keyId.value = value; break; case 'model': model.value = value; break }
@@ -606,7 +711,7 @@ function changePageSize(value: number) {
   void loadPage()
 }
 
-watch([status, riskOnly], () => { if (!suppressFilterWatch) search() }, { flush: 'sync' })
+watch([status, riskOnly, netFilter], () => { if (!suppressFilterWatch) search() }, { flush: 'sync' })
 onMounted(() => {
   loadSavedColumns()
   document.addEventListener('click', handleClickOutside)

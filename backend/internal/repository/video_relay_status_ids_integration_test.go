@@ -333,8 +333,8 @@ func TestVideoRelayRepoStatusIDProtocolRealGateway(t *testing.T) {
 				var body map[string]any
 				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 				require.Equal(t, want, body["status"])
-				require.Len(t, body, 10, "customer status contract is unchanged")
-				for _, field := range []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error"} {
+				require.Len(t, body, 11, "customer status contract is unchanged")
+				for _, field := range []string{"id", "object", "model", "status", "progress", "created_at", "completed_at", "seconds", "resolution", "error", "billing"} {
 					require.Contains(t, body, field)
 				}
 				for _, forbidden := range []string{"stage-id", "terminal-record", "tracker-stage-task", "original-query-id", "upstream_status_ids"} {

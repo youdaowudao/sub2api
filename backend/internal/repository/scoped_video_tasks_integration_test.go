@@ -37,7 +37,7 @@ func TestScopedVideoTaskReadAndChargeChecks(t *testing.T) {
 			}
 			// A synthetic terminal row isolates the newly eligible states. The existing
 			// real submit/storage integration tests independently exercise settlement.
-			_, err := integrationDB.ExecContext(ctx, `UPDATE video_relay_tasks SET billing_state=$2,status=$3,failure_reason=$4,error_message='PRIVATE_FAILURE_SENTINEL' WHERE task_id=$1`, task.TaskID, billing, status, reason)
+			_, err := integrationDB.ExecContext(ctx, `UPDATE video_relay_tasks SET billing_state=$2,status=$3,failure_reason=$4,charged_amount=CASE WHEN $2='charged' THEN hold_amount/2 ELSE NULL END,error_message='PRIVATE_FAILURE_SENTINEL' WHERE task_id=$1`, task.TaskID, billing, status, reason)
 			require.NoError(t, err)
 			principal := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{GroupIDs: []int64{task.GroupID}, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"}, Permissions: []string{"video_tasks.read", "video_tasks.charge_check"}}}}}
 			scoped := adminaccess.WithPrincipal(ctx, principal)
@@ -47,6 +47,13 @@ func TestScopedVideoTaskReadAndChargeChecks(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, task.AccountID, row.AccountID)
 			require.Equal(t, task.GroupID, row.GroupID)
+			if billing == service.VideoRelayCharged {
+				require.InDelta(t, row.HoldAmount/2, row.ChargedAmount, 1e-8)
+				require.InDelta(t, row.HoldAmount/2, row.RefundedAmount, 1e-8)
+			} else {
+				require.Zero(t, row.ChargedAmount)
+				require.Equal(t, row.HoldAmount, row.RefundedAmount)
+			}
 			require.True(t, row.ChargeIdentifierAvailable)
 			require.NotNil(t, row.SentAt)
 			require.False(t, row.Risk)

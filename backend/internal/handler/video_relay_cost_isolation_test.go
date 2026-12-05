@@ -23,7 +23,7 @@ func TestVideoRelayCostSnapshotStaysOutOfCustomerResponse(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	var body map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	require.Len(t, body, 10)
+	require.Len(t, body, 11)
 	require.NotContains(t, body, "upstream_cost")
 	require.NotContains(t, body, "profit")
 	require.NotContains(t, rec.Body.String(), "0.12345678")

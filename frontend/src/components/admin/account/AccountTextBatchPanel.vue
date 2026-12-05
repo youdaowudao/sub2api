@@ -6,8 +6,13 @@
         <input type="checkbox" class="checkbox" :checked="allSelected" :disabled="running || !models.length" @change="toggleAll" />
         {{ t('admin.accounts.batchTest.selectAll') }}
       </label>
+      <label class="flex items-center gap-2 text-sm">
+        {{ t('admin.accounts.batchTest.concurrency') }}
+        <input :value="concurrencyInput" data-testid="account-test-concurrency" type="number" min="1" step="1" class="input w-24 py-1 text-sm" :disabled="running" :aria-invalid="!validConcurrency" @input="concurrencyInput = ($event.target as HTMLInputElement).value" />
+      </label>
       <span class="text-xs text-gray-500">{{ t('admin.accounts.batchTest.progress', { selected: selected.length, done: doneCount, total: models.length }) }}</span>
     </div>
+    <p v-if="!validConcurrency" class="text-xs text-red-600 dark:text-red-400" role="alert">{{ t('admin.accounts.batchTest.invalidConcurrency') }}</p>
     <div class="max-h-72 overflow-y-auto divide-y divide-gray-100 rounded-lg border border-gray-200 dark:divide-dark-600 dark:border-dark-600">
       <div v-for="model in models" :key="model.id" class="px-3 py-2 min-w-0">
         <div class="flex items-center gap-2">
@@ -31,8 +36,8 @@
     <div class="flex flex-wrap justify-end gap-2">
       <button v-if="running" type="button" class="btn btn-secondary" @click="stop">{{ t('admin.accounts.batchTest.stop') }}</button>
       <template v-else>
-        <button type="button" class="btn btn-secondary" :disabled="!failed.length" @click="run(account, failed, false)">{{ t('admin.accounts.batchTest.retryFailed') }}</button>
-        <button type="button" class="btn btn-primary" :disabled="!selected.length" @click="run(account, selected, false)">{{ t('admin.accounts.startTest') }}</button>
+        <button type="button" class="btn btn-secondary" :disabled="!failed.length || !validConcurrency" @click="start(failed)">{{ t('admin.accounts.batchTest.retryFailed') }}</button>
+        <button type="button" class="btn btn-primary" :disabled="!selected.length || !validConcurrency" @click="start(selected)">{{ t('admin.accounts.startTest') }}</button>
       </template>
     </div>
   </div>
@@ -47,10 +52,17 @@ const props = defineProps<{ account: Account; models: {id: string; display_name?
 const { t } = useI18n()
 const { results, running, run, stop, reset } = useAccountTextBatch()
 const selected = ref<string[]>([])
+const concurrencyInput = ref('10')
+const concurrency = computed(() => Number(concurrencyInput.value))
+const validConcurrency = computed(() => /^\d+$/.test(concurrencyInput.value) && Number.isSafeInteger(concurrency.value) && concurrency.value > 0)
 const allSelected = computed(() => props.models.length > 0 && selected.value.length === props.models.length)
 const failed = computed(() => props.models.filter(model => results.value[model.id]?.status === 'failure').map(model => model.id))
 const doneCount = computed(() => Object.values(results.value).filter(r => !['pending', 'running'].includes(r.status)).length)
 watch(() => [props.account.id, props.models.map(m => m.id).join('\n')], () => { reset(); selected.value = props.models.map(m => m.id) }, { immediate: true })
+watch(() => props.account.id, () => { concurrencyInput.value = '10' })
+function start(models: string[]) {
+  if (validConcurrency.value) return run(props.account, models, false, concurrency.value)
+}
 function toggleAll() { selected.value = allSelected.value ? [] : props.models.map(m => m.id) }
 function statusClass(status: TextProbeStatus) { return status === 'success' ? 'text-emerald-600' : status === 'failure' ? 'text-red-600' : status === 'unknown' ? 'text-amber-600' : 'text-gray-500' }
 defineExpose({ running, stop, reset })

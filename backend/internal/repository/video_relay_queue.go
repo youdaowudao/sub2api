@@ -114,6 +114,9 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 	if err != nil {
 		return nil, err
 	}
+	if claim.HasDynamicBilling() && !service.VideoRelayDynamicSendAvailable() {
+		return nil, service.ErrVideoRelayQueueBillingConfig
+	}
 	if err := authorize(sources); err != nil {
 		return nil, err
 	}
@@ -125,12 +128,28 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 	if err != nil {
 		return nil, err
 	}
+	var admission any
+	if sources.FixedAdmission != nil {
+		if claim.HasDynamicBilling() || !sources.FixedAdmission.FixedNetOnly || !sources.FixedAdmission.Valid(claim.UpstreamModel, claim.Resolution) {
+			return nil, service.ErrVideoRelayQueueBillingConfig
+		}
+		raw, e := json.Marshal(service.NewVideoRelayAdmissionReview(sources.FixedAdmission))
+		if e != nil {
+			return nil, e
+		}
+		admission = string(raw)
+	}
+	var snapshot any
+	if claim.HasDynamicBilling() {
+		snapshot = string(claim.BillingSnapshotRaw)
+	}
 	sent, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
         WITH stamp AS MATERIALIZED (SELECT clock_timestamp() AS at)
-        UPDATE video_relay_tasks t SET sent_at=stamp.at,queued_payload=NULL,queued_inline_payload=NULL,next_check_at=stamp.at+interval '3 minutes',updated_at=stamp.at
+        UPDATE video_relay_tasks t SET sent_at=stamp.at,queued_payload=NULL,queued_inline_payload=NULL,next_check_at=stamp.at+interval '3 minutes',updated_at=stamp.at,billing_review=COALESCE($17::jsonb,t.billing_review)
         FROM stamp WHERE t.task_id=$1 AND t.next_check_at=$2 AND t.next_check_at>stamp.at
         AND t.created_at+interval '10 minutes'>stamp.at AND t.queued_payload IS NOT NULL
         AND COALESCE(octet_length(t.queued_inline_payload),0)=$14 AND ($14::bigint=0 OR t.queued_payload=$15)
+        AND t.billing_snapshot IS NOT DISTINCT FROM $16::jsonb
         AND t.billing_state='held' AND t.status='submitting' AND t.sent_at IS NULL AND t.upstream_task_id='' AND t.upstream_request_id=''
         AND t.user_id=$3 AND t.api_key_id=$4 AND t.group_id=$5 AND t.account_id=$6
         AND t.upstream_site_fingerprint=$7 AND t.upstream_credential_fingerprint=$8 AND t.upstream_route_fingerprint=$9
@@ -144,7 +163,7 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
             AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id))
             AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=t.account_id AND ag.group_id=g.id))
         RETURNING `+videoRelayColumns, claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID,
-		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload))
+		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload, snapshot, admission))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return nil, service.ErrVideoRelayQueueSourceChanged
 	}
@@ -234,6 +253,9 @@ func readVideoRelayQueueSources(ctx context.Context, q videoRelayQueueSourceQuer
 		args = append(args, claim.QueuedInlineLength, claim.QueuedPayload)
 		fields = append(fields, &blocked)
 	}
+	if claim.HasDynamicBilling() {
+		query = strings.Replace(query, "x.require_privacy_set FROM groups", "x.require_privacy_set,x.model_pricing FROM groups", 1)
+	}
 	err := q.QueryRowContext(ctx, query, args...).Scan(fields...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoRelayLeaseLost
@@ -268,6 +290,11 @@ func readVideoRelayQueueSources(ctx context.Context, q videoRelayQueueSourceQuer
 	}
 	out.Key = &service.APIKey{ID: key.ID, UserID: key.UserID, GroupID: key.GroupID, Status: key.Status, ExpiresAt: key.ExpiresAt, IPWhitelist: key.IPWhitelist, IPBlacklist: key.IPBlacklist, User: out.User}
 	out.Group = &service.Group{ID: group.ID, Status: group.Status, Platform: group.Platform, SubscriptionType: group.SubscriptionType, IsExclusive: group.IsExclusive, AllowImageGeneration: group.AllowImageGeneration, RequirePrivacySet: group.RequirePrivacySet}
+	if claim.HasDynamicBilling() && len(group.ModelPricing) > 0 {
+		if err = json.Unmarshal(group.ModelPricing, &out.Group.ModelPricing); err != nil {
+			return nil, service.ErrVideoRelayQueueBillingConfig
+		}
+	}
 	out.Key.Group = out.Group
 	out.Account = accountEntityToService(account)
 	out.Account.Proxy = proxyEntityToService(proxy)

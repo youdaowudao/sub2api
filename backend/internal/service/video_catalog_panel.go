@@ -36,12 +36,16 @@ type VideoCatalogGroup struct {
 }
 type AdminVideoCatalogGroup struct {
 	VideoCatalogGroup
-	UpdatedAt            time.Time                         `json:"updated_at"`
-	RateMultiplier       float64                           `json:"rate_multiplier"`
-	VideoRateIndependent bool                              `json:"video_rate_independent"`
-	Enabled              bool                              `json:"enabled"`
-	PriceCards           []ChannelModelPricing             `json:"price_cards"`
-	Presentation         map[string]VideoModelPresentation `json:"presentation"`
+	UpdatedAt                 time.Time                         `json:"updated_at"`
+	RateMultiplier            float64                           `json:"rate_multiplier"`
+	VideoRateIndependent      bool                              `json:"video_rate_independent"`
+	Enabled                   bool                              `json:"enabled"`
+	PriceCards                []ChannelModelPricing             `json:"price_cards"`
+	Presentation              map[string]VideoModelPresentation `json:"presentation"`
+	PriceWarningMarginPercent int                               `json:"price_warning_margin_percent"`
+	CostUnavailable           bool                              `json:"cost_unavailable,omitempty"`
+	ModelCosts                map[string]VideoCatalogModelCost  `json:"model_costs"`
+	Issues                    []VideoCatalogIssue               `json:"issues"`
 }
 type AdminVideoCatalog struct {
 	Groups   []VideoCatalogGroupRef  `json:"groups"`
@@ -200,7 +204,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		VideoCatalogGroup: VideoCatalogGroup{VideoCatalogGroupRef: videoGroupRef(g), Models: []VideoCatalogModel{}},
 		UpdatedAt:         g.UpdatedAt, RateMultiplier: rate, VideoRateIndependent: g.VideoRateIndependent,
 		Enabled: g.IsActive() && s.videoGateway.VideoCatalogEnabled(g), Presentation: g.VideoPresentation,
-		PriceCards: []ChannelModelPricing{},
+		PriceCards: []ChannelModelPricing{}, ModelCosts: map[string]VideoCatalogModelCost{}, Issues: []VideoCatalogIssue{}, PriceWarningMarginPercent: 50,
 	}
 	out.Selected = selected
 	for _, card := range g.ModelPricing {
@@ -211,6 +215,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 	if !selected.Enabled {
 		return out, nil
 	}
+	diag := &videoCatalogDiagnostics{}
 	sources := map[string][]VideoSettingsSource{}
 	safeAccounts := map[int64]VideoSettingsSource{}
 	load := s.videoPanelChannelLoader(ctx)
@@ -222,7 +227,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		}
 		source.BaseModel = base
 		sources[model] = append(sources[model], source)
-	})
+	}, diag)
 	if err != nil {
 		selected.VideoCatalog = VideoCatalogTemporarilyUnavailable
 		return out, nil
@@ -239,6 +244,28 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 			}
 		}
 	}
+	selected.Issues = videoCatalogIssues(g, selected.PriceCards, selected.Models, diag)
+	for i := range selected.Issues {
+		issue := &selected.Issues[i]
+		if issue.Kind == "missing_price" {
+			continue
+		}
+		for _, line := range issue.Lines {
+			source, ok := safeAccounts[line.AccountID]
+			if !ok {
+				for _, a := range diag.lanes {
+					if a.ID == line.AccountID {
+						source = videoSettingsSource(a, s.videoGateway.cfg)
+						safeAccounts[a.ID] = source
+						break
+					}
+				}
+			}
+			source.BaseModel = line.BaseModel
+			issue.Sources = append(issue.Sources, source)
+		}
+	}
+	s.videoCatalogAdminCosts(ctx, g, selected, diag)
 	return out, nil
 }
 func (s *ModelPlazaService) ListVideoRepairAccounts(ctx context.Context, groupID int64, page, pageSize int) (VideoRepairAccounts, error) {

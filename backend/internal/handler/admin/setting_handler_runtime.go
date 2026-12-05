@@ -10,6 +10,22 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// UpdateVideoPriceWarning changes the global line without an additional read.
+func (h *SettingHandler) UpdateVideoPriceWarning(c *gin.Context) {
+	var req struct {
+		MarginPercent *int `json:"margin_percent"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.MarginPercent == nil || *req.MarginPercent < 0 || *req.MarginPercent > 1000 {
+		response.BadRequest(c, "利润预警线须为 0 到 1000 之间的整数")
+		return
+	}
+	if err := h.settingService.SetVideoPriceWarningMarginPercent(c.Request.Context(), *req.MarginPercent); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"margin_percent": *req.MarginPercent})
+}
+
 // GetAdminAPIKey 获取管理员 API Key 状态
 // GET /api/v1/admin/settings/admin-api-key
 func (h *SettingHandler) GetAdminAPIKey(c *gin.Context) {

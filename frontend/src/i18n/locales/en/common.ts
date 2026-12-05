@@ -167,6 +167,12 @@ export default {
   },
 
   myVideos: {
+    referenceSeconds: "Verified total reference duration: {seconds}s",
+    basis: {"reference_fee": "Reference fee calculated using the verified fee and the price for this order.", "baseline_diff": "Reference fee estimated from the verified charge and the price for this order; not a measured duration.", "base_fallback": "Reference fee could not be verified. Settled at the shown amount and the remainder refunded."},
+    "reconciling": "Checking final fee",
+    maximumFrozen: 'Maximum frozen',
+    actualCharge: 'Actual charge',
+    actualRefund: 'Refunded',
     "activeHint": "Only unsettled tasks appear here. View completed or refunded tasks in All history. While the page has active tasks, it refreshes about every 60 seconds; you can also refresh manually. Progress is the latest saved value.",
     "requestedSpec": "Requested spec",
     "fileSize": "Video size: {size}",

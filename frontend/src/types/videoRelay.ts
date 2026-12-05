@@ -8,6 +8,8 @@ export interface VideoRelayPriceRule {
   unit: 'per_second' | 'per_item'
   price: number | null
   has_reference_video: boolean
+  reference_billing_mode?: 'reference_seconds'
+  reference_price?: number | null
 }
 
 export interface VideoRelayQuoteGroup {
@@ -29,6 +31,7 @@ export interface VideoRelayQuoteGroup {
 
 export interface VideoRelayPriceWarning {
   has_reference_video?: boolean
+  component?: 'reference_video'
   account_id?: number
   account_name?: string
   group_id?: number
@@ -102,4 +105,14 @@ export interface VideoPricingPreviewResult {
   reason?: string
   rows: VideoPricingPreviewRow[] | null
   upstream_reference_video_prices?: Record<string, Record<string, string>>
+}
+
+// Amounts are decimal strings to preserve the persisted eight-place values.
+export interface VideoRelayBilling {
+  state: string
+  maximum_amount: string
+  charged_amount: string | null
+  refunded_amount: string | null
+  basis: string | null
+  reference_seconds: string | null
 }

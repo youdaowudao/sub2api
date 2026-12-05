@@ -296,6 +296,8 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	if err != nil {
 		return nil, fmt.Errorf("clone account credentials: %w", err)
 	}
+	delete(credentials, VideoRelayEvidenceProjectionKey)
+	stripVideoRelayEvidenceProof(credentials)
 	extra, err := duplicateAccountExtra(source.Extra)
 	if err != nil {
 		return nil, fmt.Errorf("clone account extra configuration: %w", err)
@@ -444,6 +446,9 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 // Grok media eligibility helpers live in account_grok_media_eligibility.go.
 
 func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]any) (*Account, error) {
+	if err := validateVideoRelayEvidenceDraft(input.Credentials, input.Platform, input.Type); err != nil {
+		return nil, infraerrors.BadRequest("INVALID_VIDEO_BILLING_PROFILE", err.Error())
+	}
 	if err := NormalizeOpenAIVideoRelayCredentials(input.Platform, input.Type, input.Credentials); err != nil {
 		return nil, err
 	}
@@ -549,6 +554,9 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 }
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
+	if _, present := input.Credentials[VideoRelayEvidenceProfileKey]; present && (adminaccess.RestrictedFromContext(ctx) != nil || adminaccess.StandardAccountPrincipal(ctx) != nil || s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
+		return nil, infraerrors.BadRequest("INVALID_VIDEO_BILLING_PROFILE", "video billing evidence requires full administrator access")
+	}
 	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
 		return nil, err
 	}
@@ -750,6 +758,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	wasOveragesEnabled := account.IsOveragesEnabled()
+	previousEvidenceCredentials := account.Credentials
 	previousVideoSettings := account.Credentials[OpenAIVideoRelayCredentialsKey]
 	previousCapabilities, _ := account.openAIEndpointCapabilitySet()
 	hadVideoExtensions := HasVideoRelayAdminExtensions(account.Credentials)
@@ -787,7 +796,15 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			}
 			PreserveVideoRelayExtensions(input.Credentials, previous)
 		}
-		account.Credentials = MergePreservingSensitiveCreds(previous, input.Credentials)
+		if value, provided := input.Credentials[VideoRelayEvidenceProfileKey]; provided && len(input.Credentials) == 1 {
+			account.Credentials = maps.Clone(previous)
+			if account.Credentials == nil {
+				account.Credentials = map[string]any{}
+			}
+			account.Credentials[VideoRelayEvidenceProfileKey] = value
+		} else {
+			account.Credentials = MergePreservingSensitiveCreds(previous, input.Credentials)
+		}
 		if previousMixed || previousSpeech {
 			if _, provided := input.Credentials[openAIEndpointCapabilitiesCredentialKey]; !provided {
 				account.Credentials[openAIEndpointCapabilitiesCredentialKey] = previous[openAIEndpointCapabilitiesCredentialKey]
@@ -826,6 +843,20 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	} else if err := normalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials, input.scopedVideoSelection); err != nil {
 		return nil, err
+	}
+	if len(input.Credentials) > 0 {
+		if !input.OrdinaryVideoForm {
+			if raw, ok := videoRelayObject(input.Credentials[VideoRelayEvidenceProfileKey]); ok && raw["confirm_verified"] != nil {
+				return nil, infraerrors.BadRequest("INVALID_VIDEO_BILLING_PROFILE", "confirm video billing evidence on the individual account edit form")
+			}
+		}
+		allowVerification := adminaccess.RestrictedFromContext(ctx) == nil && adminaccess.StandardAccountPrincipal(ctx) == nil && (s.cfg == nil || s.cfg.RunMode != config.RunModeSimple)
+		if err := applyVideoRelayEvidenceUpdate(account, previousEvidenceCredentials, input.Credentials, allowVerification, time.Now()); err != nil {
+			return nil, infraerrors.BadRequest("INVALID_VIDEO_BILLING_PROFILE", err.Error())
+		}
+	}
+	if len(input.Credentials) == 0 {
+		invalidateVideoRelayEvidenceProof(account)
 	}
 	// 放在 credentials 分支之外：只改账号类型（不带 credentials）的更新同样要拦，
 	// 否则 api_key 账号改成 OAuth 后会把带变量的覆写值留在 OAuth 账号上。
@@ -1188,6 +1219,11 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if _, provided := input.Credentials[OpenAIVideoRelayCredentialsKey]; provided {
 		return nil, infraerrors.BadRequest("BULK_OPENAI_VIDEO_SETTINGS_UNSUPPORTED", "请在单个账号的编辑页面修改视频设置")
 	}
+	for _, key := range []string{VideoRelayEvidenceProfileKey, VideoRelayEvidenceProjectionKey} {
+		if _, present := input.Credentials[key]; present {
+			return nil, infraerrors.BadRequest("INVALID_VIDEO_BILLING_PROFILE", "edit video billing evidence on an individual account")
+		}
+	}
 	// Managed probe/session state may only enter through dedicated typed endpoints.
 	input.Extra = sanitizedCodexFingerprintExtraUpdates(input.Extra)
 	input.Extra = stripOpenAIAutoResetCreditManagedExtra(input.Extra, true)
@@ -1529,6 +1565,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 
 		if state != nil {
 			before := targetsByID[accountID]
+			completeAccount := before != nil
 			if before == nil {
 				if q, ok := state.Accounts[accountID]; ok {
 					before = q.account()
@@ -1567,7 +1604,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 					next.Name = input.Name
 				}
 				if videoRelayAccountQuoteSignature(&original) != videoRelayAccountQuoteSignature(&next) {
-					state.RecordAccount(&next)
+					if next.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
+						state.Targets[next.ID] = videoRelayQuoteFromAccount(&next, completeAccount)
+					}
 				}
 			} else {
 				// Reuse the original BindGroups membership read; an observed

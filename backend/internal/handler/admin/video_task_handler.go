@@ -35,6 +35,15 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 		Status:          c.Query("status"),
 		TaskID:          c.Query("task_id"),
 		HideChargeCheck: h.cfg != nil && h.cfg.RunMode == config.RunModeSimple,
+		BillingCheck:    c.Query("billing_check"),
+	}
+	if filter.HideChargeCheck && filter.BillingCheck != "" {
+		response.Forbidden(c, "Billing verification is not available in simple mode.")
+		return
+	}
+	if !service.ValidVideoRelayBillingCheckFilter(filter.BillingCheck) {
+		response.BadRequest(c, "Invalid billing_check")
+		return
 	}
 	switch filter.Status {
 	case "", "processing", "confirmation", "completed", "failed":
@@ -75,7 +84,7 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 	}
 	if h.cfg != nil && h.cfg.RunMode == config.RunModeSimple {
 		for i := range tasks {
-			tasks[i].UpstreamCost, tasks[i].Profit, tasks[i].UpstreamChargeCheck = nil, nil, nil
+			tasks[i].UpstreamCost, tasks[i].Profit, tasks[i].UpstreamChargeCheck, tasks[i].BillingCheck = nil, nil, nil, nil
 		}
 	}
 	response.Paginated(c, tasks, total, page, pageSize)
@@ -98,20 +107,37 @@ func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 		response.BadRequest(c, "Invalid task_id")
 		return
 	}
+	kind := c.Query("kind")
+	if kind != "" && kind != "net_v1" {
+		response.BadRequest(c, "Invalid charge check kind")
+		return
+	}
 	if h.relay == nil {
 		response.Error(c, http.StatusServiceUnavailable, "Upstream charge verification is temporarily unavailable. Please retry later.")
 		return
 	}
-	result, err := h.relay.CheckUpstreamCharge(c.Request.Context(), taskID)
+	var result service.VideoRelayChargeCheckResult
+	var err error
+	action := "check"
+	if kind == "net_v1" {
+		result, err = h.relay.CheckUpstreamNetCharge(c.Request.Context(), taskID)
+		action = "net_check"
+	} else {
+		result, err = h.relay.CheckUpstreamCharge(c.Request.Context(), taskID)
+	}
 	if principal != nil && err == nil {
-		service.RecordScopedVideoOperation(c.Request.Context(), service.ScopedVideoOperationAudit{Action: "check", TaskID: taskID, Outcome: result.Outcome, Reason: result.Reason, Charge: result.UpstreamChargeCheck})
+		service.RecordScopedVideoOperation(c.Request.Context(), service.ScopedVideoOperationAudit{Action: action, TaskID: taskID, Outcome: result.Outcome, Reason: result.Reason, Charge: result.UpstreamChargeCheck})
 	}
 	switch {
 	case errors.Is(err, service.ErrVideoRelayNotFound):
 		if principal != nil {
 			response.NotFound(c, "未找到授权范围内可核查的视频任务")
 		} else {
-			response.NotFound(c, "No eligible refunded video task was found. Refresh the list.")
+			if kind == "net_v1" {
+				response.NotFound(c, "No eligible settled video task with a verified billing contract was found. Refresh the list.")
+			} else {
+				response.NotFound(c, "No eligible refunded video task was found. Refresh the list.")
+			}
 		}
 	case errors.Is(err, service.ErrVideoRelayChargeChanged):
 		response.Error(c, http.StatusConflict, "Task or verification changed while checking. Refresh before retrying.")
@@ -130,6 +156,10 @@ func (h *VideoTaskHandler) listScoped(c *gin.Context) {
 		return
 	}
 	params := c.Request.URL.Query()
+	if h.cfg != nil && h.cfg.RunMode == config.RunModeSimple && c.Query("billing_check") != "" {
+		response.Forbidden(c, "Billing verification is not available in simple mode.")
+		return
+	}
 	ids := params["task_id"]
 	if len(params) != 1 || len(ids) != 1 || !service.ValidVideoRelayTaskID(ids[0]) {
 		response.BadRequest(c, "必须提供单个有效的本站任务号 task_id")

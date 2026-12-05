@@ -1,5 +1,5 @@
 import { apiClient, type SessionRequestOptions } from './client'
-import type { VideoModelSpec } from './modelPlaza'
+import type { VideoModelSpec, VideoModelCombination } from './modelPlaza'
 import type { ChannelModelPricing } from './admin/channels'
 import type { OpenAIVideoSettings, VideoRelayModelOverride } from '@/components/account/openAIVideoSettings'
 
@@ -31,7 +31,28 @@ export interface VideoCatalogGroup extends VideoGroupRef {
   models: VideoCatalogModel[]
   video_catalog?: 'temporarily_unavailable'
 }
+export interface VideoCatalogCost { unit: 'per_output_second' | 'per_item' | 'mixed'; min: number; max: number }
+export interface VideoCatalogLineCost {
+ account_id: number; cost: VideoCatalogCost | null; margin_percent: number | null
+ reference_cost_per_second: number | null; reference_margin_percent: number | null
+ cost_reason?: 'missing' | 'uncovered' | 'invalid' | 'ambiguous'
+}
+export interface VideoCatalogLine {
+ account_id: number; account_name: string; base_model: string
+ cost_rules: NonNullable<ChannelModelPricing['video_rules']> | null
+ reference_upstream_limits: NonNullable<VideoModelCombination['references']['upstream_duration_limits']> | null
+}
+export interface VideoCatalogModelCost { lines: VideoCatalogLine[]; combinations: VideoCatalogLineCost[][] }
+export interface VideoCatalogIssue {
+ kind: 'no_route' | 'no_sellable' | 'restricted' | 'missing_price' | 'shadowed'
+ model: string; price_card_index: number; restriction?: 'allowlist' | 'channel'
+ lines: Pick<VideoCatalogLine, 'account_id' | 'account_name' | 'base_model'>[]; sources: VideoSettingsSource[]
+}
 export interface AdminVideoCatalogGroup extends VideoCatalogGroup {
+  price_warning_margin_percent: number
+  cost_unavailable?: boolean
+  model_costs: Record<string, VideoCatalogModelCost>
+  issues: VideoCatalogIssue[]
   updated_at: string
   rate_multiplier: number
   video_rate_independent: boolean
@@ -56,7 +77,7 @@ export const videoModelsAPI = {
   async repairAccounts(groupId: number, page: number, options?: SessionRequestOptions) {
     return (await apiClient.get<{ accounts: VideoSettingsSource[]; has_more: boolean }>('/admin/video-models/repair-accounts', { params: { group_id: groupId, page, page_size: 20 }, ...options })).data
   },
-  async saveGroup(id: number, fields: { expected_updated_at: string; video_presentation_patch?: { notes?: Record<string, string>; order?: string[] }; model_pricing_patch?: { create_only?: true; upsert: ChannelModelPricing[] } }, options?: SessionRequestOptions) {
+  async saveGroup(id: number, fields: { expected_updated_at: string; video_presentation_patch?: { notes?: Record<string, string>; order?: string[] }; model_pricing_patch?: { create_only?: true; upsert?: ChannelModelPricing[]; remove?: { platform: string; models: string[] }[] } }, options?: SessionRequestOptions) {
     return (await apiClient.patch<{ id: number; updated_at: string; video_presentation?: Record<string, VideoPresentation> | null }>('/admin/groups/' + id, fields, options)).data
   },
   async saveSpec(id: number, fields: VideoSettingsSave, options?: SessionRequestOptions) {

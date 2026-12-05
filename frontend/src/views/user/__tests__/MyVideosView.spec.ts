@@ -364,6 +364,30 @@ describe('My Videos — refresh lifecycle', () => {
     expect(list).toHaveBeenCalledTimes(5)
   })
 
+  it('shows exact maximum, charged and refunded amounts from the new billing object', async () => {
+    const completed = task(22, 'completed', { billing: {state:'charged',maximum_amount:'999999999999.12345678',charged_amount:'999999999999.12345677',refunded_amount:'0.00000001',basis:'fixed',reference_seconds:null} })
+    list.mockResolvedValue(page([completed]))
+    await open()
+    const value = row(completed.id).get(selector('video-amount')).text()
+    expect(value).toContain('Maximum frozen $999999999999.12345678')
+    expect(value).toContain('Actual charge $999999999999.12345677')
+    expect(value).toContain('Refunded $0.00000001')
+  })
+
+  it('distinguishes verified seconds, fee estimates and a safe fallback without exposing cost', async () => {
+    const billing={state:'charged',maximum_amount:'5.00000000',charged_amount:'3.00000000',refunded_amount:'2.00000000',basis:'reference_seconds',reference_seconds:'2.5'}
+    const measured=task(23,'completed',{billing})
+    const estimated=task(24,'completed',{billing:{...billing,basis:'baseline_diff',reference_seconds:null}})
+    const fallback=task(25,'completed',{billing:{...billing,basis:'base_fallback',charged_amount:'0.00000000',refunded_amount:'5.00000000',reference_seconds:null}})
+    list.mockResolvedValue(page([measured,estimated,fallback]));await open()
+    expect(row(measured.id).get(selector('video-amount')).text()).toContain('Verified total reference duration: 2.5s')
+    const approx=row(estimated.id).get(selector('video-amount')).text()
+    expect(approx).toContain('not a measured duration')
+    expect(approx).not.toContain('Verified total reference duration')
+    expect(row(fallback.id).get(selector('video-amount')).text()).toContain('Settled at the shown amount')
+    expect(row(fallback.id).get(selector('video-amount')).text()).toContain('Actual charge $0.00000000')
+  })
+
   it('keeps the last good snapshot on refresh failure, does not stack slow requests and recovers at the next minute', async () => {
     fakeClock()
     const running = task(1, 'local_queued')
@@ -469,6 +493,14 @@ describe('My Videos — refresh lifecycle', () => {
 })
 
 describe('My Videos — stages, exact amounts and download permission', () => {
+  it.each(['en','zh'] as const)('shows pending fee check and no download (%s)',async(locale)=>{
+    const pending=task(1,'generating',{can_download:false,progress:100,billing:{state:'reconciling',maximum_amount:'0.50000000',charged_amount:null,refunded_amount:null,basis:null,reference_seconds:null}})
+    list.mockResolvedValueOnce(page([pending]))
+    await open(locale)
+    expect(row(pending.id).get(selector('video-stage')).text()).toBe(locale==='en'?'Checking final fee':'费用核对中')
+    expect(row(pending.id).get(selector('video-amount')).text()).toContain('0.50000000')
+    expect(row(pending.id).find(selector('video-download')).exists()).toBe(false)
+  })
   it.each([{ locale: 'en' as const, mobile: false }, { locale: 'zh' as const, mobile: true }])('renders every stage and only downloadable completed rows ($locale)', async ({ locale, mobile }) => {
     const stages: VideoStage[] = ['local_queued', 'local_timeout', 'not_sent_processing', 'confirming', 'accepted', 'generating', 'completed', 'refunded']
     const labels = locale === 'en'

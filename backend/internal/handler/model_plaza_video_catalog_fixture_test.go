@@ -29,6 +29,7 @@ func newPlazaVideoFixtureService(channels plazaVideoChannelRepo, groups plazaVid
 			"openai_videos": map[string]any{
 				"resolutions": []string{"720p"}, "default_seconds": 10,
 				"allowed_seconds": []int{5, 10, 15},
+				"cost_rules":      []service.VideoRelayPriceRule{{MinSeconds: 5, MaxSeconds: 15, Unit: service.VideoRelayPricePerItem, Price: func() *float64 { v := 0.1; return &v }()}},
 			},
 		},
 	}}

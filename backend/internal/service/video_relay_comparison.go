@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/shopspring/decimal"
@@ -36,13 +37,15 @@ type VideoRelayQuoteGroup struct {
 }
 
 type VideoRelayQuoteAccount struct {
-	ID          int64          `json:"id"`
-	Name        string         `json:"name"`
-	Platform    string         `json:"platform"`
-	Type        string         `json:"type"`
-	Credentials map[string]any `json:"credentials"`
-	Extra       map[string]any `json:"extra"`
-	GroupIDs    []int64        `json:"group_ids"`
+	ID                 int64                         `json:"id"`
+	Name               string                        `json:"name"`
+	Platform           string                        `json:"platform"`
+	Type               string                        `json:"type"`
+	Credentials        map[string]any                `json:"credentials"`
+	Extra              map[string]any                `json:"extra"`
+	GroupIDs           []int64                       `json:"group_ids"`
+	evidence           *videoRelayEvidenceProjection // in-memory only; never serialize proof/hash
+	evidenceComparable bool                          // only a previously loaded complete account
 }
 
 type VideoRelayPriceWarning struct {
@@ -57,6 +60,7 @@ type VideoRelayPriceWarning struct {
 	MaxSeconds        int              `json:"max_seconds,omitempty"`
 	SellingUnit       string           `json:"selling_unit,omitempty"`
 	CostUnit          string           `json:"cost_unit,omitempty"`
+	Component         string           `json:"component,omitempty"`
 	SellingAmount     *float64         `json:"selling_amount,omitempty"`
 	CostAmount        *float64         `json:"cost_amount,omitempty"`
 	Reason            string           `json:"reason"`
@@ -83,6 +87,10 @@ func VideoRelayAdmissionExtraProvided(extra map[string]any) bool {
 }
 
 func VideoRelayQuoteFromAccount(account *Account) VideoRelayQuoteAccount {
+	return videoRelayQuoteFromAccount(account, true)
+}
+
+func videoRelayQuoteFromAccount(account *Account, evidenceComparable bool) VideoRelayQuoteAccount {
 	credentials := make(map[string]any)
 	for _, key := range []string{"openai_videos", "openai_capabilities", "model_mapping"} {
 		if value, exists := account.Credentials[key]; exists {
@@ -99,7 +107,15 @@ func VideoRelayQuoteFromAccount(account *Account) VideoRelayQuoteAccount {
 			extra[key] = value
 		}
 	}
-	return VideoRelayQuoteAccount{ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type,
+	var evidence *videoRelayEvidenceProjection
+	if evidenceComparable {
+		// Compute only from the complete, current server-issued proof.
+		// Never accept a scheduler projection or SQL presence bit as proof here.
+		if p, ok := VideoRelayEvidenceProjection(account).(videoRelayEvidenceProjection); ok {
+			evidence = &p
+		}
+	}
+	return VideoRelayQuoteAccount{evidence: evidence, evidenceComparable: evidenceComparable, ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type,
 		Credentials: credentials, Extra: extra, GroupIDs: append([]int64(nil), account.GroupIDs...)}
 }
 
@@ -241,9 +257,9 @@ func relayRuleDecimalAmount(rule *VideoRelayPriceRule, sec int) decimal.Decimal 
 	}
 	return amount
 }
-func videoRelayLowPriceRange(selling, cost *VideoRelayPriceRule, multiplier decimal.Decimal, segment videoRelaySecondsRange) (videoRelaySecondsRange, bool) {
+func videoRelayLowPriceRange(selling, cost *VideoRelayPriceRule, multiplier decimal.Decimal, segment videoRelaySecondsRange, threshold decimal.Decimal) (videoRelaySecondsRange, bool) {
 	low := func(s int) bool {
-		return relayRuleDecimalAmount(selling, s).Mul(multiplier).LessThan(relayRuleDecimalAmount(cost, s).Mul(decimal.NewFromFloat(1.5)))
+		return relayRuleDecimalAmount(selling, s).Mul(multiplier).LessThan(relayRuleDecimalAmount(cost, s).Mul(threshold))
 	}
 	first, last := low(segment.min), low(segment.max)
 	if first == last {
@@ -311,7 +327,7 @@ func (c *videoRelayWarningCollector) summary() VideoRelayWarningSummary {
 // streams all pairs through the same collector instead of accumulating them.
 func CompareVideoRelayPrices(a VideoRelayQuoteAccount, group VideoRelayQuoteGroup) []VideoRelayPriceWarning {
 	var c videoRelayWarningCollector
-	compareVideoRelayPrices(a, group, c.add)
+	compareVideoRelayPrices(a, group, c.add, func() decimal.Decimal { return decimal.NewFromFloat(1.5) })
 	return c.summary().Warnings
 }
 
@@ -365,12 +381,13 @@ func videoRelayComparisonProbe(pattern string, exactKeys map[string]bool, prefix
 	return "", false
 }
 
-func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGroup, emit func(VideoRelayPriceWarning)) {
+func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGroup, emit func(VideoRelayPriceWarning), threshold func() decimal.Decimal) {
 	account := a.account()
 	group := quote.group()
 	if !HasVideoRelayGroupPrice(group.Platform, group.ModelPricing) || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
 		return
 	}
+	t := threshold()
 	baseWarning := VideoRelayPriceWarning{AccountID: a.ID, AccountName: a.Name, GroupID: group.ID, GroupName: group.Name}
 	lookup := quote.lookup()
 	models := make(map[string]string)
@@ -529,6 +546,12 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 			costs = nil
 		}
 
+		// Parse the account's verified projection at most once, and only
+		// if this card actually has dynamic prices.
+		var evidenceProjection *videoRelayEvidenceProjection
+		if slices.ContainsFunc(sellingRules, func(r VideoRelayPriceRule) bool { return r.ReferenceBillingMode != "" }) {
+			evidenceProjection = a.evidence
+		}
 		// Aggregate each real material-price condition separately. Do not
 		// report a missing or below-cost bucket for a combination that the
 		// model cannot accept. Bound response details with the existing collector.
@@ -563,7 +586,42 @@ func compareVideoRelayPrices(a VideoRelayQuoteAccount, quote VideoRelayQuoteGrou
 						missingSegments++
 						continue
 					}
-					rangeLow, low := videoRelayLowPriceRange(selling, cost, multiplier, segment)
+					if selling.ReferenceBillingMode != "" || cost.ReferenceBillingMode != "" {
+						if selling.ReferenceBillingMode != VideoRelayReferenceSecondsMode || cost.ReferenceBillingMode != VideoRelayReferenceSecondsMode {
+							missing["reference_mode_mismatch"]++
+							missingSegments++
+							continue
+						}
+						if selling.validateReferencePricing(false) != nil || cost.validateReferencePricing(true) != nil || cost.ReferencePrice == nil || *cost.ReferencePrice <= 0 {
+							missing["reference_cost_unavailable"]++
+							missingSegments++
+							continue
+						}
+						if _, err := videoRelayReferenceCap(1, segment.min, effectiveVideoRelayUpstreamLimits(account, base)); err != nil {
+							missing["reference_billing_limit_unknown"]++
+							missingSegments++
+						} else if !videoRelayDynamicBillingAvailable {
+							missing["reference_billing_unavailable"]++
+							missingSegments++
+						} else if a.evidenceComparable && evidenceProjection.hash(final, resolution) == "" {
+							missing["reference_evidence_unverified"]++
+							missingSegments++
+						}
+						rp := decimal.NewFromFloat(*selling.ReferencePrice).Mul(multiplier)
+						rc := decimal.NewFromFloat(*cost.ReferencePrice)
+						if rp.LessThan(rc.Mul(t)) {
+							item := w
+							item.Resolution = resolution
+							item.MinSeconds, item.MaxSeconds = segment.min, segment.max
+							item.Component = "reference_video"
+							sale, _ := rp.Float64()
+							c, _ := rc.Float64()
+							item.SellingAmount, item.CostAmount = &sale, &c
+							item.Reason = "below_threshold"
+							emit(item)
+						}
+					}
+					rangeLow, low := videoRelayLowPriceRange(selling, cost, multiplier, segment, t)
 					if !low {
 						continue
 					}
@@ -691,6 +749,10 @@ func (s *adminServiceImpl) FinishVideoRelayComparison(ctx context.Context, state
 	if state == nil || state.Recovered || state.ForRead {
 		return c.summary()
 	}
+	threshold := sync.OnceValue(func() decimal.Decimal {
+		p := s.settingService.GetVideoPriceWarningMarginPercent(ctx)
+		return decimal.NewFromInt(1).Add(decimal.NewFromInt(int64(p)).Div(decimal.NewFromInt(100)))
+	})
 	var needGroups, needAccounts []int64
 	for _, id := range state.TargetIDs {
 		if a, ok := state.Accounts[id]; ok {
@@ -742,7 +804,7 @@ func (s *adminServiceImpl) FinishVideoRelayComparison(ctx context.Context, state
 		}
 		for _, gid := range a.GroupIDs {
 			if g, ok := state.Groups[gid]; ok {
-				compareVideoRelayPrices(a, g, c.add)
+				compareVideoRelayPrices(a, g, c.add, threshold)
 			} else {
 				c.add(VideoRelayPriceWarning{AccountID: id, AccountName: a.Name, GroupID: gid, Reason: "comparison_unavailable"})
 			}
@@ -767,7 +829,7 @@ func (s *adminServiceImpl) FinishVideoRelayComparison(ctx context.Context, state
 		slices.Sort(ids)
 		for _, id := range ids {
 			if a, ok := state.Accounts[id]; ok {
-				compareVideoRelayPrices(a, quote, c.add)
+				compareVideoRelayPrices(a, quote, c.add, threshold)
 			} else if !state.NonVideoSourceIDs[id] {
 				c.add(VideoRelayPriceWarning{GroupID: g.ID, GroupName: g.Name, AccountID: id, Reason: "comparison_unavailable"})
 			}
@@ -784,7 +846,8 @@ func videoRelayAccountQuoteSignature(account *Account) string {
 		Credentials map[string]any
 		Extra       map[string]any
 		Groups      []int64
-	}{quote.Credentials, quote.Extra, quote.GroupIDs})
+		Evidence    *videoRelayEvidenceProjection
+	}{quote.Credentials, quote.Extra, quote.GroupIDs, quote.evidence})
 	return string(data)
 }
 func videoRelayEqualBindings(a, b []int64) bool {
@@ -822,7 +885,8 @@ func (specs *videoRelaySelectionSpecs) collectOptions(settings OpenAIVideoRelayS
 		}
 		for _, segment := range videoRelaySegmentsForReference(settings, specs.pricing.VideoRules, nil, withVideo) {
 			final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, segment.min)
-			if videoRelaySellingRule(specs.pricing, resolution, segment.min, withVideo) == nil ||
+			rule := videoRelaySellingRule(specs.pricing, resolution, segment.min, withVideo)
+			if rule == nil || rule.ReferenceBillingMode != "" ||
 				!videoRelayPermitted(lookup, specs.groupID, requested, mapped, base, final) {
 				continue
 			}

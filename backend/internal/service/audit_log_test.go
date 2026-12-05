@@ -200,3 +200,20 @@ func TestParseAuditLogRetentionDays(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactAuditVideoBillingEvidence(t *testing.T) {
+	for _, body := range []string{
+		`{"credentials":{"openai_video_billing_profile":{"id":"newapi_token_log_v1","expected_version":"fixture-v1","confirm_verified":true,"proof_note":"private-note","verified_route_fingerprint":"private-route","verified_config_hash":"private-binding","unit_factor":"12345","models":{"private-model":["720p"]}},"openai_video_billing_profile_projection":{"secret":"private-projection"}}}`,
+		`{"accounts":[{"credentials":{"openai_video_billing_profile":{"id":"newapi_token_log_v1","expected_version":"fixture-v1","verified_config_hash":"private-binding","proof_note":"private-note","models":{"private-model":["720p"]}}}}]}`,
+	} {
+		out := RedactAuditBody([]byte(body), "application/json")
+		for _, part := range []string{"private-note", "private-route", "private-binding", "private-model", "private-projection", "12345"} {
+			if strings.Contains(out, part) {
+				t.Fatalf("private billing contract in audit output: %s", part)
+			}
+		}
+		if !strings.Contains(out, "newapi_token_log_v1") || !strings.Contains(out, "fixture-v1") {
+			t.Fatal("missing safe profile identity")
+		}
+	}
+}

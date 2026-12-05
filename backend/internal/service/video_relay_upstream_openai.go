@@ -28,6 +28,7 @@ type VideoRelayError struct {
 	Message        string
 	UpstreamStatus int
 	ContentRange   string
+	BillingDetail  *VideoRelayReservationQuote
 }
 
 func (e *VideoRelayError) Error() string { return e.Message }
@@ -352,6 +353,19 @@ func (s *OpenAIGatewayService) videoRelayRoute(account *Account) (*videoRelayRou
 	if err != nil {
 		return nil, err
 	}
+	site, credential, fingerprint := videoRelayRouteFingerprints(account, collection, bearer)
+	route := &videoRelayRoute{
+		account: account, collection: collection, bearer: bearer,
+		logURL: strings.TrimSuffix(collection.String(), videoRelayCollectionPath) + "/api/log/token",
+		site:   site, credential: credential, fingerprint: fingerprint,
+	}
+	if account.ProxyID != nil && account.Proxy != nil {
+		route.proxyURL = account.Proxy.URL()
+	}
+	return route, nil
+}
+
+func videoRelayRouteFingerprints(account *Account, collection *url.URL, bearer string) (string, string, string) {
 	headers := make(http.Header)
 	// Bind persisted tasks to configuration, never to a particular user's
 	// expanded identity. Keep the original wire casing and ordering so fixed
@@ -372,15 +386,7 @@ func (s *OpenAIGatewayService) videoRelayRoute(account *Account) (*videoRelayRou
 		routeParts = append(routeParts, strings.ToLower(name), strconv.Itoa(len(headers[name])))
 		routeParts = append(routeParts, headers[name]...)
 	}
-	route := &videoRelayRoute{
-		account: account, collection: collection, bearer: bearer,
-		logURL: strings.TrimSuffix(collection.String(), videoRelayCollectionPath) + "/api/log/token",
-		site:   site, credential: credential, fingerprint: videoRelayFingerprint(routeParts...),
-	}
-	if account.ProxyID != nil && account.Proxy != nil {
-		route.proxyURL = account.Proxy.URL()
-	}
-	return route, nil
+	return site, credential, videoRelayFingerprint(routeParts...)
 }
 
 func canonicalVideoRelayCollectionURL(base string) (*url.URL, error) {
@@ -915,19 +921,31 @@ func parseVideoRelayChargeObservations(body []byte) ([]videoRelayChargeObservati
 }
 
 func (r *videoRelayRoute) queryChargeLogBody(ctx context.Context, upstream HTTPUpstream) ([]byte, error) {
+	body, _, err := r.queryChargeLogWithVersion(ctx, upstream)
+	return body, err
+}
+func (r *videoRelayRoute) queryChargeLogWithVersion(ctx context.Context, upstream HTTPUpstream) ([]byte, string, error) {
 	req, err := r.request(ctx, http.MethodGet, r.logURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
 	}
 	resp, err := upstream.Do(req, r.proxyURL, r.account.ID, r.account.Concurrency)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("upstream video billing log returned HTTP %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("upstream video billing log returned HTTP %d", resp.StatusCode)
 	}
-	return readVideoRelayBody(resp.Body, 8*1024*1024)
+	version := ""
+	if values := resp.Header.Values("X-New-Api-Version"); len(values) == 1 {
+		version = values[0]
+	}
+	body, err := readVideoRelayBody(resp.Body, 8*1024*1024)
+	return body, version, err
 }
 
 func (r *videoRelayRoute) queryCharges(ctx context.Context, upstream HTTPUpstream) ([]VideoRelayChargeRecord, error) {
@@ -957,26 +975,37 @@ func (r *videoRelayRoute) queryChargeObservations(ctx context.Context, upstream 
 // The status endpoint is public configuration, not a user-scoped request.
 // Do not apply route overrides or attach the provider key.
 func (r *videoRelayRoute) queryChargeRatio(ctx context.Context, upstream HTTPUpstream) (string, string) {
+	value, display, _ := r.queryChargeRatioWithSubmission(ctx, upstream, false)
+	return value, display
+}
+func (r *videoRelayRoute) queryChargeRatioWithSubmission(ctx context.Context, upstream HTTPUpstream, strictDeadline bool) (string, string, bool) {
 	target := strings.TrimSuffix(r.collection.String(), videoRelayCollectionPath) + "/api/status"
 	ctx = WithHTTPUpstreamProfile(ctx, HTTPUpstreamProfileOpenAI)
 	req, err := http.NewRequestWithContext(WithHTTPUpstreamRedirectsDisabled(ctx), http.MethodGet, target, nil)
-	if err != nil {
-		return "", ""
+	if err != nil || strictDeadline && ctx.Err() != nil {
+		return "", "", false
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := upstream.Do(req, r.proxyURL, r.account.ID, r.account.Concurrency)
 	if err != nil {
-		return "", ""
+		return "", "", true
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", ""
+		return "", "", true
 	}
 	body, err := readVideoRelayBody(resp.Body, videoRelayResponseLimit)
 	if err != nil {
-		return "", ""
+		return "", "", true
 	}
-	return parseVideoRelayChargeRatio(body)
+	if strictDeadline && ctx.Err() != nil {
+		return "", "", true
+	}
+	ratio, display := parseVideoRelayChargeRatio(body)
+	if strictDeadline && ctx.Err() != nil {
+		return "", "", true
+	}
+	return ratio, display, true
 }
 
 func parseVideoRelayChargeRatio(body []byte) (string, string) {

@@ -508,6 +508,7 @@ export default {
     actualCost: 'Actual',
     accountCost: 'Cost',
     userBilled: 'User billed',
+    videoCostEstimateNote: "Includes estimates; see video tasks for evidence",
     accountBilled: 'Account billed',
     resetNow: 'Now',
     resetPending: 'Pending refresh',
@@ -842,6 +843,7 @@ export default {
     video: {
       label: 'Video',
       seconds: '{duration} s',
+      referenceAdditional: 'Plus ${price} per billed reference second; maximum hold follows verified route limits',
       perOutputSecond: '/ output second',
       perItem: '/ video',
       images: 'Up to {count} reference images',

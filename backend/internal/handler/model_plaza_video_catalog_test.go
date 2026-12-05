@@ -85,6 +85,10 @@ func TestModelPlazaVideoDiscoversAndPricesRelay(t *testing.T) {
 			require.Contains(t, string(model.Video), `"values":[5,10,15]`)
 			require.Contains(t, string(model.Video), `"price":{"unit":"per_item","amount":3.9}`)
 			require.NotContains(t, recorder.Body.String(), "private-upstream-id")
+			for _, field := range []string{`"cost":`, "model_costs", "cost_rules", "margin_percent", "reference_margin_percent", "reference_cost_per_second", "cost_reason", "cost_unavailable", "price_warning_margin_percent"} {
+				require.NotContains(t, recorder.Body.String(), field)
+			}
+
 			if name == "account_mapping_only" {
 				t.Logf("video_model_plaza_fixture=%s", recorder.Body.String())
 			}

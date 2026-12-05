@@ -29,7 +29,7 @@ const storageLegacy={storage_state:null,storage_due_at:null,storage_size:null,st
 Object.assign(task,storageLegacy)
 const statusRecordFirst='record-first-'.padEnd(128,'a'),statusRecordLatest='record-latest-'.padEnd(128,'b'),statusTaskRecord='task-record-'.padEnd(128,'c')
 const tasks = [
-  {...task,upstream_status_ids:{id:{first:statusRecordFirst,latest:statusRecordLatest},task_id:{first:statusTaskRecord,latest:statusTaskRecord}},upstream_cost:0.8,profit:-0.1,storage_state:'stored',storage_due_at:time,storage_size:1048576,storage_attempts:1,retention_expires_at:retentionEnd},
+  {...task,billing:{state:"charged",maximum_amount:"0.70000000",charged_amount:"0.69999999",refunded_amount:"0.00000001",basis:"fixed",reference_seconds:null},upstream_status_ids:{id:{first:statusRecordFirst,latest:statusRecordLatest},task_id:{first:statusTaskRecord,latest:statusTaskRecord}},upstream_cost:0.8,profit:-0.1,storage_state:'stored',storage_due_at:time,storage_size:1048576,storage_attempts:1,retention_expires_at:retentionEnd},
   {...task,task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',upstream_cost:0,profit:0.7,storage_state:'failed',storage_due_at:time,storage_error:'cleanup_failed',storage_size:1048576,storage_attempts:5,retention_expires_at:retentionEnd},
   {...task,task_id:'video_cccccccccccccccccccccccccccccccc',status:'failed',billing_state:'refunded',upstream_cost:0.6,failure_reason:'upstream_failed',progress:20,display_stage:'refunded',failure_message:'Reference material count exceeds limit (maximum: 12). Reduce the number and try again.'},
 ]
@@ -42,7 +42,7 @@ tasks.push({...task,task_id:'video_11111111111111111111111111111111',storage_sta
 const maximumQuota='9223372036854775807'
 const positiveEvidence={checked_at:time,quota:maximumQuota,quota_per_unit:'1',amount:maximumQuota,ratio_checked_at:time,display_type:'USD'}
 const zeroEvidence={checked_at:time,quota:'0'}
-let taskListCalls=0,positiveChecks=0,zeroChecks=0
+let taskListCalls=0,positiveChecks=0,zeroChecks=0,netChecks=0
 let lastVideoTaskQuery
 
 // Actual web-list contract, with maximum-length valid task IDs and Key names
@@ -56,6 +56,7 @@ const videoRows = Array.from({length:21},(_,index)=>{
   const stage = stages[index] ?? 'completed'
   const billing = stage==='completed'?'charged':stage==='refunded'?'refunded':'held'
   const created = snapshotTime-(index===0?60:600+index*60)
+  const amount=index===0?'999999999999.99999999':[3,7,8].includes(index)?'0.00000000':'0.70000000'
   return {
     id:'video_'+(999-index).toString(16).padStart(32,'a'),object:'video',model:'video-public',
     status:billing==='charged'?'completed':billing==='refunded'?'failed':stage==='generating'?'in_progress':'queued',
@@ -65,7 +66,8 @@ const videoRows = Array.from({length:21},(_,index)=>{
     api_key_id:index===0?historicKeyID:index===2?'9007199254740997':'71',
     api_key_name:index===0?longKeyName:index===2?'':'Fixture video Key',
     api_key_deleted:index===0||index===2,billing_state:billing,
-    amount:index===0?'999999999999.99999999':[3,7,8].includes(index)?'0.00000000':'0.70000000',
+    amount,
+    ...([0,6,7].includes(index)?{billing:{state:billing,maximum_amount:amount,charged_amount:index===0?null:index===6?'0.69999999':'0.00000000',refunded_amount:index===0?null:index===6?'0.00000001':'0.00000000',basis:index===6?'fixed':null,reference_seconds:null}}:{}),
     display_stage:stage,queue_position:stage==='local_queued'?7:null,can_download:billing==='charged'&&index!==10,
     retention_state:({6:'stored',8:'failed',9:'pending',10:'expired'})[index]??'legacy',
     retention_expires_at:[6,8,9].includes(index)?snapshotTime+86400:index===10?snapshotTime-60:null
@@ -190,7 +192,11 @@ const server = createServer(async(req,res)=>{
         data={groups:[{...catalogGroup,models:catalogModels()}]}
       }else if(path==='/api/v1/admin/video-models'&&req.method==='GET'){
         catalogReads++
-        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,price_cards:[],presentation:{}}}
+        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,
+ price_warning_margin_percent:50,cost_unavailable:false,
+ model_costs:{[catalogModels()[0].id]:{lines:[{account_id:21,account_name:'Fixture supply',base_model:'provider-video',cost_rules:[rule(.2)],reference_upstream_limits:null}],combinations:[[{account_id:21,cost:{unit:'per_output_second',min:.2,max:.2},margin_percent:165,reference_cost_per_second:null,reference_margin_percent:null,cost_reason:''}]]}},
+ issues:[{kind:'no_route',model:'old-video-price-card',price_card_index:0,lines:[],sources:[]}],
+ price_cards:[{...group.model_pricing[0],models:['old-video-price-card']}],presentation:{}}}
       }else if(path==='/api/v1/admin/groups/11'&&req.method==='PATCH'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw);catalogWrites++
@@ -282,11 +288,14 @@ const server = createServer(async(req,res)=>{
       else if(path==='/api/v1/admin/video-tasks'){
         taskListCalls++
         lastVideoTaskQuery=new URLSearchParams(requestURL.searchParams)
-        data=page(tasks.filter(row=>requestURL.searchParams.get('risk_only')!=='true'||row.risk))
+        const filter=requestURL.searchParams.get('billing_check')
+        data=page(tasks.filter(row=>(requestURL.searchParams.get('risk_only')!=='true'||row.risk)&&(!filter||row.billing_check?.state===filter||row.billing_check?.flags?.includes(filter))))
       }else if(req.method==='POST'&&path.startsWith('/api/v1/admin/video-tasks/')&&path.endsWith('/check-upstream-charge')){
         const id=path.split('/')[5]
         const row=tasks.find(row=>row.task_id===id)
-        if(id===chargePositiveID){
+        if(requestURL.searchParams.get('kind')==='net_v1'&&row?.billing_check){
+          netChecks++;row.billing_check={...row.billing_check,state:'alert',flags:['changed_after_settlement']};data={outcome:'confirmed',risk:row.risk,billing_check:row.billing_check}
+        }else if(id===chargePositiveID){
           positiveChecks++
           await sleep(400)
           if(positiveChecks===2)data={outcome:'no_record',reason:'no_record',risk:true}
@@ -420,6 +429,7 @@ try {
             const records=row?.querySelector('[data-testid="video-status-ids"]')
             if(original?.textContent.trim()!=="fixture-task")amounts.push(expected.id+": original query ID")
             if(expected.id===${JSON.stringify(task.task_id)}){
+              const billing=row?.querySelector('[data-testid="video-task-billing"]');if(!billing||!["$0.70000000","$0.69999999","$0.00000001"].every(value=>billing.textContent.includes(value)))amounts.push(expected.id+": billing precision")
               const idRecord=records?.querySelector('[data-testid="video-status-id-id"]')
               const taskRecord=records?.querySelector('[data-testid="video-status-id-task_id"]')
               if(!idRecord?.textContent.includes(${JSON.stringify(statusRecordFirst)})||!idRecord.textContent.includes(${JSON.stringify(statusRecordLatest)})||!taskRecord?.textContent.includes(${JSON.stringify(statusTaskRecord)})||taskRecord.querySelector('[data-testid="video-status-id-latest"]')||records?.querySelectorAll('[data-testid="video-status-id-first"]').length!==2)amounts.push(expected.id+": status record history")
@@ -850,6 +860,20 @@ try {
     assert(taskListCalls===before+1,'date apply must issue one GET')
   }
   await matrix('video tasks','[data-testid="video-task-data"]',true)
+  const netEntry={estimated_at_quantity:'0.80000000',maximum_estimate:'0.90000000',net_cost:'0.00000000',
+    cost_difference:'-0.80000000',actual_profit:'0.69999999',estimated_profit:'-0.10000001',stats_cost:'0.00000000',stats_cost_source:'final_net',cost_source:'final_net',net_quality:'final',flags:[],reference_seconds:null,checked_at:time}
+  tasks[0].billing_check={state:'verified',flags:[],can_review:true,settlement:netEntry,review:null}
+  await navigate('/admin/video-tasks','[data-testid="video-net-check"]')
+  assert(await rowText(originalCompletedRow+' [data-testid="video-task-cost"]','$0.00000000'),'new exact net zero not rendered')
+  assert(await rowText(originalCompletedRow+' [data-testid="video-task-profit"]','$0.69999999'),'new exact actual profit not rendered')
+  const beforeNetList=taskListCalls
+  await click(originalCompletedRow+' [data-testid="video-net-check"]')
+  await until(()=>rowText(originalCompletedRow+' [data-testid="video-billing-check"]','Verified cost or duration changed after settlement'),'new review alert not rendered')
+  assert(netChecks===1&&taskListCalls===beforeNetList,'unfiltered net review must not automatically refresh')
+  assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),'net verification page overflow')
+  console.log('PASS net billing review: actual zero/precise profit, alert and no unfiltered reload')
+  delete tasks[0].billing_check
+
   assert(matrices===114&&layoutFailures.length===0,'layout matrix '+matrices+'/114, failures '+layoutFailures.length+' (see FAIL layout results above)')
   console.log('PASS B10 admin original query ID and two-source bounded history: exact 128-character values, duplicate suppression, old records, desktop/mobile matrix')
   // Independent specification tab and one same-table presentation write.
@@ -857,26 +881,79 @@ try {
   const specTable='[data-testid="video-specs-table"]'
   const oldTasks=taskListCalls,oldCatalogReads=catalogReads
   await pointerClick('[data-testid="video-models-tab"]')
-  await until(()=>rowText(specTable,'Fixture recommendation'),'admin video catalog was not loaded')
+  await until(()=>rowText(specTable,catalogModels()[0].id),'admin video catalog was not loaded')
   assert(taskListCalls===oldTasks&&catalogReads===oldCatalogReads+1,'opening specifications must not request task list')
   assert(await rowText(specTable,'$0.53'),'selling price missing')
-  assert(!(await rowText(specRoot,'Upstream cost'))&&!(await rowText(specRoot,'Profit')),'admin catalog must not show cost or profit')
-  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Edit note').click()`)
-  await setInput(specTable+' textarea','Fixture edited recommendation')
-  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Save').click()`)
-  await until(()=>rowText(specTable,'Fixture edited recommendation'),'saved note missing')
+  assert(await rowText(specTable,'Cost')&&await rowText(specTable,'Margin'),'admin catalog must show cost and margin')
+  assert(await rowText(specTable,'$0.20'),'admin cost missing')
+  const manageClick=async text=>evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}).click()`)
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Manage').click()`)
+  await manageClick('Note')
+  await setInput('[role="dialog"] textarea','Fixture edited recommendation')
+  await manageClick('Save')
+  await until(()=>evaluate('!document.querySelector("[role=dialog]")'),'note dialog did not close')
   assert(catalogWrites===1&&catalogReads===oldCatalogReads+1,'note save must not re-read catalog')
-  for(const width of [390,1200]){
-    await send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false})
-    await sleep(150)
-    assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),'specification page overflow '+width)
-    assert(await evaluate(`(()=>{const a=document.querySelector('${specTable} .spec-output'),b=document.querySelector('${specTable} .spec-material'),c=document.querySelector('${specTable} .spec-selling');return new Set([a,b,c].map(x=>getComputedStyle(x).backgroundColor)).size===3})()`),'column backgrounds missing')
+  const specsAppearance=async(dark,admin)=>{
+   const result=await evaluate(`(()=>{
+    const root=document.querySelector('${specRoot}');if(!root)return false;
+    const style=getComputedStyle(root),tx=${JSON.stringify(dark?'rgb(243, 244, 246)':'rgb(23, 38, 62)')};
+    const visible=x=>!!x&&x.getBoundingClientRect().width>0&&x.getBoundingClientRect().height>0&&getComputedStyle(x).display!=='none'&&getComputedStyle(x).visibility==='visible'&&Number(getComputedStyle(x).opacity)>0&&!!x.textContent.trim();
+    const required=['.vm-title h2','.vm-table','tr.vm-row','.vm-amt b'];
+    if(!required.every(s=>visible(root.querySelector(s)))||style.color!==tx)return false;
+    if(getComputedStyle(root.querySelector('.vm-card')).backgroundColor!==${JSON.stringify(dark?'rgba(30, 41, 59, 0.5)':'rgb(255, 255, 255)')})return false;
+    if(getComputedStyle(root.querySelector('.vm-amt b')).color!==tx)return false;
+    if(${admin}){
+     const stats=[...root.querySelectorAll('.vm-stat')];if(stats.length!==4||!stats.every(visible))return false;
+     if(!visible(root.querySelector('td[data-label="Cost"]'))||!visible(root.querySelector('td[data-label="Margin"]')))return false;
+     if(root.querySelector('.vm-profit b')?.textContent.trim()!=='+165%')return false;
+     if(getComputedStyle(root.querySelector('.vm-profit b')).color!==${JSON.stringify(dark?'rgb(74, 222, 128)':'rgb(22, 163, 74)')})return false;
+    }
+    return true;
+   })()`)
+   assert(result,'A11 '+(dark?'dark':'light')+' '+(admin?'admin':'customer')+' expected CSS colors, statistics and readable table content')
   }
-  await evaluate("document.documentElement.classList.add('dark')")
-  assert(await evaluate(`(()=>{const a=document.querySelector('${specTable} .spec-output'),b=document.querySelector('${specTable} .spec-material'),c=document.querySelector('${specTable} .spec-selling');return new Set([a,b,c].map(x=>getComputedStyle(x).backgroundColor)).size===3})()`),'dark column backgrounds missing')
+  const specsLayout=async(label,fixed=false)=>{
+    for(const width of [1440,1024,768,390]){
+      await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
+      if(fixed&&width===390)await evaluate(`document.querySelector('${specRoot} .vm-stack').style.cssText='table-layout:fixed;min-width:0;width:1800px'`)
+      await sleep(150)
+      assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),label+' page overflow '+width)
+      assert(await evaluate(`(()=>{const root=document.querySelector('${specRoot}'),wraps=[...root.querySelectorAll('.vm-tablewrap')];return wraps.length===1&&!!root.querySelector('table.vm-stack')&&!!root.querySelector('tr.vm-row,tr.vm-issue')&&wraps.every(x=>x.scrollWidth<=x.clientWidth+2)})()`),label+' table missing or overflow '+width)
+      if(fixed&&width===390)assert(await evaluate(`(()=>{const x=document.querySelector('${specRoot} .vm-stack');return x.style.width==='1800px'&&x.style.tableLayout==='fixed'&&['0','0px'].includes(x.style.minWidth)&&x.getBoundingClientRect().width<=document.querySelector('${specRoot}').clientWidth+2})()`),label+' fixed inline column width did not persist through the A15 check')
+    }
+  }
+  const modalAppearance=async dark=>{
+   assert(await evaluate(`(()=>{
+    const dialog=document.querySelector('[role=dialog]');if(!dialog)return false;
+    const tx=${JSON.stringify(dark?'rgb(243, 244, 246)':'rgb(23, 38, 62)')};
+    const body=dialog.querySelector('.modal-body .vm'),footer=dialog.querySelector('.modal-footer .vm');
+    const visible=x=>!!x&&x.getBoundingClientRect().width>0&&x.getBoundingClientRect().height>0&&getComputedStyle(x).visibility==='visible'&&Number(getComputedStyle(x).opacity)>0;
+    return [body,footer,dialog.querySelector('.vm-name-main'),footer?.querySelector('button')].every(visible)&&getComputedStyle(body).color===tx&&getComputedStyle(footer).color===tx&&getComputedStyle(footer.querySelector('button')).color===tx;
+   })()`),'A11 modal body and footer must be readable in the expected '+(dark?'dark':'light')+' CSS scope')
+  }
   await evaluate("document.documentElement.classList.remove('dark')")
+  await specsAppearance(false,true)
+  await specsLayout('admin sale',true)
+  await evaluate("document.documentElement.classList.add('dark')")
+  await specsAppearance(true,true)
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Manage').click()`)
+  await manageClick('Note')
+  assert(await evaluate('document.querySelector("[role=dialog] textarea").value==="Fixture edited recommendation"'),'saved management note missing')
+  await modalAppearance(true)
+  await manageClick('Lines & costs')
+  assert(await rowText('[role="dialog"]','Fixture supply'),'line costs tab missing')
+  assert(await rowText('[role="dialog"] .vm-sub-table','$0.20'),'line cost rule amount missing')
+  assert(await evaluate(`(()=>{const t=document.querySelector('[role=dialog] .vm-sub-table');return !!t&&t.querySelectorAll('thead th').length===5&&t.querySelectorAll('tbody tr').length===1&&[...t.querySelectorAll('th,td')].every(x=>x.getBoundingClientRect().width>0&&getComputedStyle(x).visibility==='visible')})()`),'line cost table not readable')
+  await modalAppearance(true)
+  await evaluate("document.documentElement.classList.remove('dark')")
+  await modalAppearance(false)
+  await manageClick('Close')
+  await evaluate("document.documentElement.classList.remove('dark')")
+  await evaluate(`[...document.querySelectorAll('${specRoot} [role=tab]')].find(b=>b.textContent.includes('To review')).click()`)
+  await until(()=>rowText(specRoot,'old-video-price-card'),'pending price card missing')
+  await specsLayout('admin pending',true)
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
-  console.log('PASS admin independent video specifications and same-table note edit')
+  console.log('PASS A11/A15 admin specifications: sale/cost/margin, same-table management note, pending and 1440/1024/768/390 layouts including fixed column widths and dark dialog')
 
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')
   // Keep the original English matrix unchanged; additionally verify the
@@ -1094,7 +1171,7 @@ try {
   }
   async function videoLayout(rows,locale,width){
     const lang=words[locale],desktop=width>=768
-    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:lang.billing[row.billing_state]+' $'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null,retention:row.retention_state==='stored'?lang.stored:row.retention_state==='expired'?lang.expired:['pending','failed'].includes(row.retention_state)?lang.unstored:row.can_download?lang.retention:null}))
+    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:row.billing?[ (locale==='zh'?'最高冻结':'Maximum frozen')+' $'+row.billing.maximum_amount,...(row.billing.charged_amount===null?[]:[(locale==='zh'?'实际消费':'Actual charge')+' $'+row.billing.charged_amount]),...(row.billing.refunded_amount===null?[]:[(locale==='zh'?'已退回':'Refunded')+' $'+row.billing.refunded_amount]) ]:lang.billing[row.billing_state]+' $'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null,retention:row.retention_state==='stored'?lang.stored:row.retention_state==='expired'?lang.expired:['pending','failed'].includes(row.retention_state)?lang.unstored:row.can_download?lang.retention:null}))
     return evaluate(`(()=>{
       const root=document.querySelector(${JSON.stringify(videoPage)})
       const data=document.querySelector(${JSON.stringify(videoData)})
@@ -1114,7 +1191,7 @@ try {
         const cell=name=>card.querySelector('[data-testid="'+name+'"]')
         for(const [name,value] of [['video-request-id',row.id],['video-stage',row.stage],['video-row-key',row.key],['video-amount',row.amount],['video-queue',row.queue],['video-failure',row.failure],['video-download',row.download]]){
           const e=cell(name)
-          if(text(e)!==value||(value!==null&&!visible(e)))failures.push(row.id+': '+name)
+          if((Array.isArray(value)?!value.every(part=>text(e)?.includes(part)):text(e)!==value)||(value!==null&&!visible(e)))failures.push(row.id+': '+name)
         }
         const elapsed=text(cell('video-elapsed'))
         if(!elapsed||(row.held?!elapsed.startsWith(row.elapsed):elapsed!==row.elapsed)||!card.textContent.includes(row.progress)||!card.textContent.includes('5s · 1440p')||!card.textContent.includes('video-public'))failures.push(row.id+': timing / progress / model')
@@ -1250,7 +1327,22 @@ try {
   await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'user did not see shared saved note')
   assert(await rowText('[data-testid="video-specs-table"]','$0.53'),'user selling price missing')
   assert(videoListCalls.length===userTasksBeforeSpecs,'opening user specifications requested tasks')
-  assert(await evaluate('!document.querySelector("[data-testid=video-specs-table] tbody td:last-child button")'),'user must not get management controls')
+  const assertCustomerSpecs=async label=>{
+   for(const forbidden of ['Cost','Margin','Margin warning line','Manage','To review','成本','利润','预警线','管理','待处理'])assert(!(await rowText('[data-testid="video-model-specs"]',forbidden)),label+' leaked '+forbidden)
+   assert(await evaluate('!document.querySelector("[data-testid=video-model-specs] .vm-tabs,[data-testid=video-model-specs] .vm-stats,[data-testid=video-model-specs] .vm-model-side")'),label+' management controls leaked')
+   for(const width of [1440,1024,768,390]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
+    await sleep(150)
+    assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),label+' page overflow '+width)
+    assert(await evaluate('(()=>{const x=document.querySelector("[data-testid=video-model-specs] .vm-tablewrap");return x.scrollWidth<=x.clientWidth+2})()'),label+' table overflow '+width)
+   }
+  }
+  await assertCustomerSpecs('A11 customer')
+  await evaluate("document.documentElement.classList.remove('dark')")
+  await specsAppearance(false,false)
+  await evaluate("document.documentElement.classList.add('dark')")
+  await specsAppearance(true,false)
+  await evaluate("document.documentElement.classList.remove('dark')")
   console.log('PASS user independent specifications, same model and selling price')
 
 
@@ -1278,7 +1370,6 @@ try {
   // Representatives only, not a second viewport matrix. These are real
   // SPA navigation checks in the isolated fixture, NOT server-side JWT or
   // ownership evidence (those belong to the PostgreSQL integration tests).
-  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   Object.assign(settings,{backend_mode_enabled:false,payment_enabled:true,subscription_enabled:true,available_channels_enabled:true,affiliate_enabled:true})
   const oldSimpleHidden=['/batch-image','/usage','/available-channels','/subscriptions','/purchase','/orders','/redeem','/affiliate']
   const navLink=path=>`aside nav > .sidebar-section > a[href="${path}"]`
@@ -1286,6 +1377,7 @@ try {
     return evaluate(`(()=>[...document.querySelectorAll('aside nav > .sidebar-section > a')].filter(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'}).map(e=>e.getAttribute('href')))()`)
   }
   for(const mode of ['standard','simple']){
+    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
     await send('Page.navigate',{url:'about:blank'})
     await until(()=>evaluate('location.href==="about:blank"'),'previous fixture document not unloaded')
     await send('Storage.clearDataForOrigin',{origin:base,storageTypes:'all'})
@@ -1333,6 +1425,7 @@ try {
         await pointerClick('[data-testid="video-models-tab"]')
         await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'ordinary user cannot see the same model note')
         assert(videoListCalls.length===before,'opening ordinary user specs requested old tasks')
+        await assertCustomerSpecs('A11 ordinary customer')
       }
       console.log('PASS isolated ordinary user sidebar',mode,'actual top-level Keys -> My Videos navigation; auth/me applied; old visibility and order preserved')
     }finally{

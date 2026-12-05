@@ -91,7 +91,22 @@ describe('video cost import in the original account settings', () => {
     expect(wrapper.get('[data-testid="video-relay-reference-price"]').text()).toContain(
       `Public upstream reference video price: ${price} per reference video second (before conversion)`
     )
-    expect(wrapper.get('[data-testid="video-relay-reference-price-note"]').text()).toContain('Current cost rules do not use it')
+    expect(wrapper.get('[data-testid="video-relay-reference-price-note"]').text()).toContain('not the actual bill')
+  })
+
+  it('preserves a previewed reference rule including explicit zero',async()=>{
+    const { wrapper, settings }=setup()
+    const refRule:VideoRelayPriceRule={...rule,has_reference_video:true,reference_billing_mode:'reference_seconds',reference_price:0}
+    const result=fixture()
+    result.rows![0].cost_rules=[rule,refRule]
+    preview.mockResolvedValue(result)
+    await open(wrapper)
+    await wrapper.get('[data-testid="video-relay-cost-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="video-relay-cost-result"]').text()).toContain('Price per reference second: 0')
+    await wrapper.get('[data-testid="video-relay-cost-candidate"]').setValue(true)
+    await wrapper.get('[data-testid="video-relay-cost-apply"]').trigger('click')
+    expect(settings.value.model_overrides!['base-a'].cost_rules).toEqual([rule,refRule])
   })
 
   it.each([true, false])('preserves the original cost candidate when the quote map is empty: %s', async hasMap => {

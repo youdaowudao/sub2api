@@ -78,7 +78,7 @@
             <template #cell-model="{ row }"><span class="block max-w-[12rem] whitespace-normal break-all">{{ row.model }}</span><span class="text-xs text-gray-500">{{ t('myVideos.requestedSpec') }}: {{ row.seconds }}s · {{ row.resolution }}</span></template>
             <template #cell-status="{ row }">
               <div class="min-w-0 max-w-[15rem] whitespace-normal break-words">
-                <span class="inline-block max-w-full rounded-full px-2 py-1 text-xs font-medium" :class="stageColor(row)" data-testid="video-stage">{{ t('myVideos.stages.' + row.display_stage) }}</span>
+                <span class="inline-block max-w-full rounded-full px-2 py-1 text-xs font-medium" :class="stageColor(row)" data-testid="video-stage">{{ row.billing?.state === 'reconciling' ? t('myVideos.reconciling') : t('myVideos.stages.' + row.display_stage) }}</span>
                 <p class="mt-1 text-xs text-gray-500">{{ t('myVideos.progress', { value: row.progress }) }}</p>
                 <p v-if="row.queue_position !== null" class="text-xs text-gray-500" data-testid="video-queue">{{ t('myVideos.queuePosition', { position: row.queue_position }) }}</p>
                 <p v-if="row.error" class="mt-1 break-words text-xs text-red-600" data-testid="video-failure">{{ row.error.message }}</p>
@@ -92,7 +92,14 @@
               </div>
             </template>
             <template #cell-amount="{ row }">
-              <span class="block whitespace-normal break-all" data-testid="video-amount">{{ t('myVideos.billing.' + row.billing_state) }} ${{ row.amount }}</span>
+              <div v-if="row.billing" class="whitespace-normal break-all" data-testid="video-amount">
+                <span class="block">{{ t('myVideos.maximumFrozen') }} ${{ row.billing.maximum_amount }}</span>
+                <span v-if="row.billing.charged_amount !== null" class="block">{{ t('myVideos.actualCharge') }} ${{ row.billing.charged_amount }}</span>
+                <span v-if="row.billing.refunded_amount !== null" class="block">{{ t('myVideos.actualRefund') }} ${{ row.billing.refunded_amount }}</span>
+                <span v-if="row.billing.basis === 'reference_seconds' && row.billing.reference_seconds != null" class="block text-xs">{{ t('myVideos.referenceSeconds', {seconds:row.billing.reference_seconds}) }}</span>
+                <span v-else-if="row.billing.basis === 'reference_fee' || row.billing.basis === 'baseline_diff' || row.billing.basis === 'base_fallback'" class="block text-xs whitespace-normal">{{ t('myVideos.basis.'+row.billing.basis) }}</span>
+              </div>
+              <span v-else class="block whitespace-normal break-all" data-testid="video-amount">{{ t('myVideos.billing.' + row.billing_state) }} ${{ row.amount }}</span>
             </template>
             <template #cell-actions="{ row }">
               <div v-if="downloading === row.id || canDownload(row) || retentionState(row) !== 'legacy'" class="min-w-0 max-w-[16rem] space-y-2 whitespace-normal">

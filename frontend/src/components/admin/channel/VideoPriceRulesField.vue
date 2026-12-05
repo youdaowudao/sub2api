@@ -16,6 +16,27 @@ function remove(index: number) {
   rows.value = rows.value.filter((_, i) => i !== index)
 }
 
+// Draft rules are editable; the backend independently checks verified routes.
+const dynamicReferenceAvailable = true
+function setReference(row: VideoRelayPriceRule, checked: boolean) {
+  row.has_reference_video = checked
+  if (!checked) clearMode(row)
+}
+function clearMode(row: VideoRelayPriceRule) {
+  delete row.reference_billing_mode
+  delete row.reference_price
+}
+function setMode(row: VideoRelayPriceRule, event: Event) {
+  if ((event.target as HTMLSelectElement).value === 'reference_seconds') {
+    row.reference_billing_mode = 'reference_seconds'
+    row.reference_price = null
+  } else clearMode(row)
+}
+function referencePriceChange(row: VideoRelayPriceRule, event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  row.reference_price = value === '' ? null : Number(value)
+}
+
 function priceChange(row: VideoRelayPriceRule, event: Event) {
   const value = (event.target as HTMLInputElement).value
   row.price = value === '' ? null : Number(value)
@@ -52,9 +73,22 @@ function priceChange(row: VideoRelayPriceRule, event: Event) {
           <input :value="row.price ?? ''" type="number" step="any" :min="cost ? 0 : undefined" class="input mt-1" required @input="priceChange(row,$event)" />
         </label>
         <label class="min-w-0 flex items-center gap-2 text-xs">
-          <input v-model="row.has_reference_video" type="checkbox" class="rounded" />
+          <input  :checked="row.has_reference_video" type="checkbox" class="rounded" @change="setReference(row, ($event.target as HTMLInputElement).checked)" />
           {{ t('admin.videoRelay.referenceVideo') }}
         </label>
+        <template v-if="row.has_reference_video">
+          <label class="min-w-0 text-xs">{{ t('admin.videoRelay.referenceMode') }}
+            <select :value="row.reference_billing_mode ?? ''" class="input mt-1" :disabled="!dynamicReferenceAvailable" @change="setMode(row,$event)">
+              <option value="">{{ t('admin.videoRelay.referenceFixed') }}</option>
+              <option value="reference_seconds">{{ t('admin.videoRelay.referenceSecondsMode') }}</option>
+            </select>
+          </label>
+          <label v-if="row.reference_billing_mode === 'reference_seconds'" class="min-w-0 text-xs">{{ t('admin.videoRelay.referencePrice') }}
+            <input :value="row.reference_price ?? ''" :disabled="!dynamicReferenceAvailable" type="number" min="0" step="any" class="input mt-1" :required="!cost" @input="referencePriceChange(row,$event)" />
+          </label>
+          <p class="col-span-full text-xs text-gray-500">{{ t(dynamicReferenceAvailable ? (cost ? 'admin.videoRelay.referenceCostHelp' : 'admin.videoRelay.referenceSecondsHelp') : 'admin.videoRelay.referenceDisabled') }}</p>
+          <p v-if="!cost && dynamicReferenceAvailable" class="col-span-full text-xs text-gray-500">{{ t('admin.videoRelay.evidenceComparisonNote') }}</p>
+        </template>
       </div>
       <button type="button" class="text-xs text-red-600" @click="remove(index)">{{ t('common.delete') }}</button>
     </div>

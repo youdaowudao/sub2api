@@ -49,16 +49,29 @@ type VideoRelayTask struct {
 	GroupID   int64
 	AccountID int64
 
-	Model          string
-	UpstreamModel  string
-	Seconds        int
-	Resolution     string
-	TotalCost      float64
-	HoldAmount     float64
+	Model                       string
+	UpstreamModel               string
+	Seconds                     int
+	Resolution                  string
+	TotalCost                   float64
+	TotalCostText               string `json:"-"`
+	HoldAmount                  float64
+	HoldAmountText              string                      `json:"-"`
+	ChargedAmountText           *string                     `json:"-"`
+	ReservationQuote            *VideoRelayReservationQuote `json:"-"`
+	BillingSnapshotRaw          []byte                      `json:"-"`
+	BillingCompletionObservedAt *time.Time                  `json:"-"`
+	BillingReconciliationRaw    []byte                      `json:"-"`
+	BillingGrantedAt            time.Time                   `json:"-"`
+	BillingSnapshotPresent      bool                        `json:"-"`
+	BillingBasis                *string                     `json:"-"`
+	BillingReferenceSeconds     *string                     `json:"-"`
+
 	RateMultiplier float64
 	// UpstreamCost is the optional submission-time estimate, not a customer charge.
 	// A nil value means unknown; an explicit zero remains a known cost.
-	UpstreamCost *float64
+	UpstreamCost     *float64
+	UpstreamCostText *string `json:"-"`
 
 	SiteFingerprint       string
 	CredentialFingerprint string
@@ -209,7 +222,9 @@ type VideoRelaySettlement struct {
 	ErrorMessage        string
 	AccountType         string
 	Billing             UsageBillingCommand
-	BuildBilling        func(*VideoRelayBillingSources) UsageBillingCommand
+	Amounts             *VideoRelaySettlementAmounts
+	Reconciliation      *VideoRelayReconcileDecision
+	BuildBilling        func(*VideoRelayTask, *VideoRelayBillingSources, VideoRelaySettlementAmounts) UsageBillingCommand
 	StorageBinding      *VideoRelayStorageBinding
 }
 
@@ -228,6 +243,7 @@ type VideoRelayAdminFilter struct {
 	Status                             string
 	RiskOnly                           bool
 	HideChargeCheck                    bool
+	BillingCheck                       string
 }
 
 type VideoRelayAdminRow struct {
@@ -251,6 +267,8 @@ type VideoRelayAdminRow struct {
 	Seconds             int                      `json:"seconds"`
 	Resolution          string                   `json:"resolution"`
 	HoldAmount          float64                  `json:"hold_amount"`
+	Billing             VideoRelayBilling        `json:"billing"`
+	BillingCheck        *VideoRelayBillingCheck  `json:"billing_check,omitempty"`
 	UpstreamCost        *float64                 `json:"upstream_cost,omitempty"`
 	Profit              *float64                 `json:"profit,omitempty"`
 	Status              string                   `json:"status"`
@@ -273,6 +291,7 @@ type VideoRelayAdminRow struct {
 }
 
 type VideoRelayTrackingFinish struct {
+	Reconciliation      *VideoRelayReconcileFinish
 	StatusIDObservation *VideoRelayStatusIDObservation
 	Status              string
 	Progress            int

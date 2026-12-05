@@ -1,9 +1,9 @@
 // Group-only dropdown dimensions. Keep the header at the same location when
 // changing categories: use a top anchor even when opening above the trigger.
-export function groupPickerPosition(rect: Pick<DOMRect, 'left' | 'top' | 'bottom'>) {
+export function groupPickerPosition(rect: Pick<DOMRect, 'left' | 'top' | 'bottom'>, preferredWidth = 600) {
   const inset = 8
   const gap = 4
-  const width = Math.max(0, Math.min(600, window.innerWidth - inset * 2))
+  const width = Math.max(0, Math.min(preferredWidth, window.innerWidth - inset * 2))
   const heightLimit = Math.max(0, Math.min(window.innerHeight * 0.6, window.innerHeight - inset * 2))
   const below = window.innerHeight - rect.bottom - gap - inset
   const above = rect.top - gap - inset

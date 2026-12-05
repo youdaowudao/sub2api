@@ -5,6 +5,8 @@ export default {
         single: 'Single / special test',
         all: 'Test all',
         selectAll: 'Select all',
+        concurrency: 'Test concurrency',
+        invalidConcurrency: 'Enter a whole number greater than 0',
         progress: 'Selected {selected} · Completed {done}/{total}',
         pending: 'Pending',
         running: 'Testing',

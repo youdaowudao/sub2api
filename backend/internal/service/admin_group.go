@@ -1288,7 +1288,7 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 				out[i].PerRequestPrice != nil || len(out[i].Intervals) != 0 {
 				return nil, infraerrors.BadRequest("INVALID_VIDEO_RULES", "video rules require OpenAI group video pricing and cannot be combined with old prices")
 			}
-			rules, err := NormalizeVideoRelayPriceRules(out[i].VideoRules, false)
+			rules, err := normalizeVideoRelayPriceRulesForSave(out[i].VideoRules, false)
 			if err != nil {
 				return nil, infraerrors.BadRequest("INVALID_VIDEO_RULES", err.Error())
 			}

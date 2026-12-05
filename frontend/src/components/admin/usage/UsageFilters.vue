@@ -176,7 +176,7 @@
         </div>
 
         <!-- Group Filter -->
-        <div class="wide-filter w-full sm:w-56">
+        <div class="group-filter wide-filter w-full sm:w-56">
           <label class="input-label">{{ t('admin.usage.group') }}</label>
           <AdminGroupPicker :model-value="filters.group_id ?? null" :groups="fetchedGroups" :special-options="[{ value: null, label: t('admin.usage.allGroups') }]" :options="groupOptions" @update:model-value="filters.group_id = $event" @change="emitChange" />
         </div>
@@ -750,6 +750,12 @@ defineExpose({ getUserSearchRevision, setUserKeyword, setAccountKeyword, setApiK
 
 .compact-filters .filter-fields > .medium-filter {
   flex-basis: 9rem;
+}
+
+.compact-filters .filter-fields > .group-filter {
+  flex: 0 1 200px;
+  width: 200px;
+  max-width: 100%;
 }
 
 .compact-filters .filter-fields :deep(.select-trigger) {

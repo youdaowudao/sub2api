@@ -227,6 +227,14 @@ func StandardAccountResponse(ctx context.Context, a *Account) *Account {
 		return a
 	}
 	result := *a
+	if _, present := a.Credentials[VideoRelayEvidenceProfileKey]; present {
+		result.Credentials = make(map[string]any, len(a.Credentials))
+		for k, v := range a.Credentials {
+			if k != VideoRelayEvidenceProfileKey && k != VideoRelayEvidenceProjectionKey {
+				result.Credentials[k] = v
+			}
+		}
+	}
 	if _, present := a.Extra[ScheduledWhitelistExtraKey]; present {
 		result.Extra = make(map[string]any, len(a.Extra)-1)
 		for key, value := range a.Extra {

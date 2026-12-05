@@ -69,7 +69,7 @@ export interface VideoModelCombination {
     }
   }
   reference_video_status?: 'not_open_for_group' | 'unsupported' | 'unknown'
-  price: { unit: 'per_output_second' | 'per_item'; amount: number }
+  price: { unit: 'per_output_second' | 'per_item'; amount: number; reference_billing_mode?: 'reference_seconds'; reference_price_per_second?: number }
 }
 
 export interface VideoModelSpec {

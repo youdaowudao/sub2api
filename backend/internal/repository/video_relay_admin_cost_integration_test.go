@@ -144,17 +144,19 @@ func TestVideoRelayAdminProfitUsesExactStoredDecimalDifference(t *testing.T) {
 	// large inputs through float64 before writing would erase the regression.
 	for _, tc := range []struct {
 		name, hold, billing, status string
-		upstream                    any
+		upstream, charged           any
 		profit                      *float64
 	}{
-		{"near positive", "999999999.00000100", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "999999999.00000000", ptrVideoRelayProfit(0.00000100)},
-		{"near negative", "999999999.00000000", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "999999999.00000100", ptrVideoRelayProfit(-0.00000100)},
-		{"explicit zero", "999999999.00000000", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "999999999.00000000", ptrVideoRelayProfit(0)},
-		{"unknown", "999999999.00000100", service.VideoRelayCharged, service.VideoRelayStatusCompleted, nil, nil},
-		{"refunded", "999999999.00000100", service.VideoRelayRefunded, service.VideoRelayStatusFailed, "999999999.00000000", nil},
+		{"near positive", "999999999.00000100", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "999999999.00000000", nil, ptrVideoRelayProfit(0.00000100)},
+		{"near negative", "999999999.00000000", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "999999999.00000100", nil, ptrVideoRelayProfit(-0.00000100)},
+		{"explicit zero", "999999999.00000000", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "999999999.00000000", nil, ptrVideoRelayProfit(0)},
+		{"unknown", "999999999.00000100", service.VideoRelayCharged, service.VideoRelayStatusCompleted, nil, nil, nil},
+		{"refunded", "999999999.00000100", service.VideoRelayRefunded, service.VideoRelayStatusFailed, "999999999.00000000", nil, nil},
+		{"partial", "5.00000000", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "3.00000000", "2.00000000", ptrVideoRelayProfit(-1)},
+		{"zero capture", "5.00000000", service.VideoRelayCharged, service.VideoRelayStatusCompleted, "3.00000000", "0.00000000", ptrVideoRelayProfit(-3)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET hold_amount=$1::numeric,upstream_cost=$2::numeric,billing_state=$3,status=$4,settled_at=NOW() WHERE task_id=$5", tc.hold, tc.upstream, tc.billing, tc.status, task.TaskID)
+			_, err := integrationDB.ExecContext(ctx, "UPDATE video_relay_tasks SET hold_amount=$1::numeric,upstream_cost=$2::numeric,billing_state=$3,status=$4,settled_at=NOW(),charged_amount=$6::numeric WHERE task_id=$5", tc.hold, tc.upstream, tc.billing, tc.status, task.TaskID, tc.charged)
 			require.NoError(t, err)
 			rows, total, err := repo.ListAdmin(ctx, service.VideoRelayAdminFilter{TaskID: task.TaskID}, 0, 20)
 			require.NoError(t, err)

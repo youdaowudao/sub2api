@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PaginatedResponse } from '@/types'
-import type { ChargeCheckResult, VideoTask } from '@/api/admin/videoTasks'
+import type { ChargeCheckResult, VideoTask, VideoBillingCheck, VideoBillingCheckEntry } from '@/api/admin/videoTasks'
 import VideoTasksView from '../VideoTasksView.vue'
 
 const { list, checkUpstreamCharge } = vi.hoisted(() => ({ list: vi.fn(), checkUpstreamCharge: vi.fn() }))
@@ -10,7 +10,7 @@ vi.mock('@/stores/auth',()=>({useAuthStore:()=>({get isSimpleMode(){return mode.
 vi.mock('@/api/admin', () => ({ adminAPI: { videoTasks: { list, checkUpstreamCharge } } }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
-  useI18n: () => ({ locale: { value: 'en' }, t: (key: string, values?: Record<string, unknown>) => values ? `${key} ${Object.values(values).join(' ')}` : key })
+  useI18n: () => ({ te: () => true, locale: { value: 'en' }, t: (key: string, values?: Record<string, unknown>) => values ? `${key} ${Object.values(values).join(' ')}` : key })
 }))
 
 enableAutoUnmount(afterEach)
@@ -64,6 +64,41 @@ describe('VideoTasksView', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it('keeps new net evidence independent of legacy risk and refreshes only a changed filter membership', async () => {
+    const entry:VideoBillingCheckEntry={estimated_at_quantity:'0.01000000',maximum_estimate:'1.00000000',net_cost:'0.00000000',cost_difference:'-0.01000000',actual_profit:'2.50000000',estimated_profit:'2.49000000',stats_cost:'0.00000000',stats_cost_source:'final_net',cost_source:'final_net',net_quality:'final',flags:[],reference_seconds:null,checked_at:'2026-11-24T08:00:00Z'}
+    const check:VideoBillingCheck={state:'verified',flags:[],can_review:true,settlement:entry,review:null}
+    const original={...refund,billing_check:check}
+    list.mockResolvedValue(page([original]))
+    const view=render();await flushPromises()
+    expect(view.get('[data-testid="video-task-cost"]').text()).toContain('$0.00000000')
+    expect(view.get('[data-testid="video-task-profit"]').text()).toContain('$2.50000000')
+    const changed={...check,state:'alert',flags:['changed_after_settlement']}
+    checkUpstreamCharge.mockResolvedValueOnce({outcome:'confirmed',risk:false,billing_check:changed})
+    await view.get('[data-testid="video-net-check"]').trigger('click');await flushPromises()
+    expect(checkUpstreamCharge).toHaveBeenCalledWith(refund.task_id,'net_v1')
+    expect(view.get('[data-testid="video-billing-check"]').text()).toContain('changed_after_settlement')
+    expect(view.get('[data-testid="check-upstream-charge"]').exists()).toBe(true)
+    expect(list).toHaveBeenCalledTimes(1)
+    list.mockResolvedValueOnce(page([{...refund,billing_check:check}]))
+    const filter=view.findAll('select').find(x=>x.find('option[value="verified"]').exists())!
+    await filter.setValue('verified');await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({billing_check:'verified'}))
+    checkUpstreamCharge.mockResolvedValueOnce({outcome:'confirmed',risk:false,billing_check:changed})
+    list.mockResolvedValueOnce(page([],0))
+    await view.get('[data-testid="video-net-check"]').trigger('click');await flushPromises()
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(view.find('[data-testid="video-net-check"]').exists()).toBe(false)
+  })
+
+  it('does not turn a missing amount into a micro charge or profit', async () => {
+    const entry: VideoBillingCheckEntry = {estimated_at_quantity:null,maximum_estimate:null,net_cost:null,cost_difference:null,actual_profit:null,estimated_profit:null,stats_cost:null,stats_cost_source:'legacy_unknown',cost_source:'unknown',net_quality:'unknown',flags:[],reference_seconds:null,checked_at:null,micro:{net_cost:'+',estimated_profit:'-',stats_cost:'+'}}
+    list.mockResolvedValue(page([{...refund,billing_check:{state:'alert',flags:['evidence_unreadable'],can_review:false,settlement:entry,review:null}}]))
+    const view=render();await flushPromises()
+    expect(view.get('[data-testid="video-task-cost"]').text()).toContain('—')
+    expect(view.get('[data-testid="video-task-profit"]').text()).toContain('—')
+    expect(view.get('[data-testid="video-billing-check"]').text()).not.toContain('<0.00000001')
+  })
+
   it('sorts existing video costs in each direction without changing the page request', async () => {
     const second = { ...refund, task_id: 'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', hold_amount: 8 }
     list.mockResolvedValue(page([refund, second], 100))
@@ -75,6 +110,36 @@ describe('VideoTasksView', () => {
     await header.trigger('click')
     expect(view.findAll('tbody tr').map(row => row.attributes('data-row-id'))).toEqual([refund.task_id, second.task_id])
     expect(view.text()).toContain('admin.sort.currentPage')
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+  })
+
+  it('sorts displayed actual and estimated costs and signed profits rather than frozen maxima', async () => {
+    const entry = (cost: string | null, profit: string | null): VideoBillingCheckEntry => ({estimated_at_quantity:null,maximum_estimate:null,net_cost:cost,cost_difference:null,actual_profit:profit,estimated_profit:null,stats_cost:null,stats_cost_source:'final_net',cost_source:'final_net',net_quality:'final',flags:[],reference_seconds:null,checked_at:null})
+    const make = (id: string, legacyCost: number, legacyProfit: number, costs: VideoBillingCheckEntry): VideoTask => ({...refund,task_id:'video_'+id.repeat(32),upstream_cost:legacyCost,profit:legacyProfit,billing_check:{state:'verified',can_review:false,flags:[],settlement:costs,review:null}})
+    const a = make('a',2,5,entry('2.00000000','-2.00000000'))
+    const b = make('b',3,-5,entry('1.00000000','1.00000000'))
+    const c = make('c',4,6,entry('0.00000001','0.00000000'))
+    c.billing_check!.settlement!.micro = {net_cost:'+',actual_profit:'-'}
+    const d = make('d',1,7,entry(null,null))
+    const fixed = make('e',6,9,{...entry(null,null),fixed_estimate:'1.50000000',estimated_profit:'-1.00000000',basis:'fixed',cost_source:'fixed_estimate',net_quality:'unknown'})
+    const f = make('f',999999999999,999999999999,entry('999999999999.12345678','999999999999.12345677'))
+    const g = make('0',999999999999,999999999999,entry('999999999999.12345677','999999999999.12345678'))
+    list.mockResolvedValue(page([a,b,c,d,fixed,f,g]))
+    const view=render();await flushPromises()
+    const order=()=>view.findAll('tbody tr').map(r=>r.attributes('data-row-id'))
+    const costs=view.get('th[data-col-key="upstream_cost"] button')
+    await costs.trigger('click')
+    expect(order()).toEqual([f.task_id,g.task_id,a.task_id,fixed.task_id,b.task_id,c.task_id,d.task_id])
+    await costs.trigger('click')
+    expect(order()).toEqual([c.task_id,b.task_id,fixed.task_id,a.task_id,g.task_id,f.task_id,d.task_id])
+    const profits=view.get('th[data-col-key="profit"] button')
+    await profits.trigger('click')
+    expect(order()).toEqual([g.task_id,f.task_id,b.task_id,c.task_id,fixed.task_id,a.task_id,d.task_id])
+    await profits.trigger('click')
+    expect(order()).toEqual([a.task_id,fixed.task_id,c.task_id,b.task_id,f.task_id,g.task_id,d.task_id])
+    const red=view.findAll('[data-testid="video-task-profit"]').filter(node=>node.classes().includes('text-red-600'))
+    expect(red).toHaveLength(3)
     expect(list).toHaveBeenCalledTimes(1)
     expect(checkUpstreamCharge).not.toHaveBeenCalled()
   })
@@ -187,6 +252,13 @@ describe('VideoTasksView', () => {
     const simple=render();await flushPromises()
     expect(simple.text()).not.toContain('admin.videoTasks.columns.upstream_cost')
     expect(simple.text()).not.toContain('admin.videoTasks.columns.profit')
+  })
+  it('renders exact partial customer billing without re-rounding', async () => {
+    list.mockResolvedValue(page([{...refund,status:'completed',billing_state:'charged',billing:{state:'charged',maximum_amount:'999999999999.12345678',charged_amount:'999999999999.12345677',refunded_amount:'0.00000001',basis:'fixed',reference_seconds:null}}]))
+    const view=render();await flushPromises()
+    expect(view.text()).toContain('$999999999999.12345678')
+    expect(view.text()).toContain('$999999999999.12345677')
+    expect(view.text()).toContain('$0.00000001')
   })
   it('renders the original freeze and warns about provider cost only where returned by the API', async () => {
     const completed: VideoTask = {

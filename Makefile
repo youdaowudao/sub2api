@@ -1,6 +1,7 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/components/video/__tests__/videoSpecDisplay.spec.ts \
 	src/components/video/__tests__/VideoModelSpecsTable.spec.ts \
 	src/views/admin/__tests__/VideoTasksView.spec.ts \
 	src/components/modelPlaza/__tests__/PlazaModelPricingTable.spec.ts \
@@ -90,6 +91,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/UpstreamBillingRateCell.spec.ts \
 	src/utils/__tests__/upstreamBillingProjection.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
+	src/components/account/__tests__/VideoBillingEvidenceProfileField.spec.ts \
 	src/components/account/__tests__/AccountQuickModelTest.spec.ts \
 	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \
 	src/components/admin/account/__tests__/AccountTestModal.spec.ts \

@@ -62,9 +62,9 @@
       <div
         v-if="isOpen && dropdownPosition"
         ref="dropdownRef"
-        class="animate-in fade-in slide-in-from-top-2 fixed z-[100000020] flex flex-col overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 duration-200 dark:bg-dark-800 dark:ring-white/10"
+        class="animate-in fade-in slide-in-from-top-2 fixed z-[100000020] flex w-max min-w-[min(380px,calc(100vw-16px))] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 transition-[opacity,transform] duration-200 dark:bg-dark-800 dark:ring-white/10"
         style="pointer-events: auto !important;"
-        :style="dropdownPosition"
+        :style="{ left: dropdownPosition.left, top: dropdownPosition.top, maxHeight: dropdownPosition.maxHeight }"
       >
         <!-- Search box -->
         <div class="shrink-0 border-b border-gray-100 p-2 [contain:inline-size] dark:border-dark-700">
@@ -300,6 +300,15 @@ const visibleGroupPickerOptions = computed<PickerOption[]>(() => [
   ...visibleGroupOptions.value
 ])
 
+// The category row determines the panel width; re-clamp after it renders.
+watch([dropdownRef, groupPickerCategories], () => {
+  const panel = dropdownRef.value
+  const position = dropdownPosition.value
+  const anchor = triggerRef.value
+  if (!panel || !position || !anchor) return
+  position.left = groupPickerPosition(anchor.getBoundingClientRect(), panel.offsetWidth || 380).left
+}, { flush: 'post' })
+
 const openGroupSelector = () => {
   if (props.disabled) return
   if (isOpen.value) {
@@ -307,9 +316,7 @@ const openGroupSelector = () => {
     dropdownPosition.value = null
   } else {
     const buttonEl = triggerRef.value
-    if (buttonEl) {
-      dropdownPosition.value = groupPickerPosition(buttonEl.getBoundingClientRect())
-    }
+    if (buttonEl) dropdownPosition.value = groupPickerPosition(buttonEl.getBoundingClientRect(), 380)
     isOpen.value = true
     groupSearchQuery.value = ''
   }

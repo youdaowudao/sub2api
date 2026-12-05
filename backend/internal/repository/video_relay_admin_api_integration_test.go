@@ -107,10 +107,16 @@ func TestVideoRelayRepoAdminEndpointIsReadOnly(t *testing.T) {
 	item := envelope.Data.Items[0]
 	require.ElementsMatch(t, []string{
 		"task_id", "user_id", "user_email", "user_name", "group_id", "group_name", "account_id", "account_name", "account_deleted", "model", "upstream_model", "seconds", "resolution",
-		"hold_amount", "status", "billing_state", "failure_reason", "upstream_task_id", "created_at", "settled_at", "risk",
+		"hold_amount", "billing", "billing_check", "status", "billing_state", "failure_reason", "upstream_task_id", "created_at", "settled_at", "risk",
 		"progress", "display_stage", "api_key_id", "sent_at", "updated_at",
 		"storage_state", "storage_due_at", "storage_size", "storage_attempts", "storage_error", "storage_versioned", "retention_expires_at", "storage_expired",
 	}, slices.Collect(maps.Keys(item)))
+	var check map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(item["billing_check"], &check))
+	require.ElementsMatch(t, []string{"state", "flags", "can_review", "settlement", "review"}, slices.Collect(maps.Keys(check)))
+	require.JSONEq(t, `"not_due"`, string(check["state"]))
+	require.JSONEq(t, `false`, string(check["can_review"]))
+	require.JSONEq(t, `null`, string(check["review"]))
 	require.JSONEq(t, `null`, string(item["storage_state"]))
 	require.JSONEq(t, `null`, string(item["retention_expires_at"]))
 	require.JSONEq(t, `"confirmation"`, string(item["status"]))
@@ -143,6 +149,11 @@ func TestVideoRelayRepoAdminEndpointIsReadOnly(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
 		require.Equal(t, 1, result.Data.Total)
 		require.Len(t, result.Data.Items, 1)
+		if mode == config.RunModeSimple {
+			require.NotContains(t, result.Data.Items[0], "billing_check")
+		} else {
+			require.Contains(t, result.Data.Items[0], "billing_check")
+		}
 		require.JSONEq(t, `"original-query-id"`, string(result.Data.Items[0]["upstream_task_id"]))
 		require.JSONEq(t, `25`, string(result.Data.Items[0]["progress"]))
 		require.JSONEq(t, `"generating"`, string(result.Data.Items[0]["display_stage"]))

@@ -42,6 +42,9 @@ func (h *ModelPlazaHandler) GetAdminVideoCatalog(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if result.Selected != nil {
+		result.Selected.PriceWarningMarginPercent = h.settingService.GetVideoPriceWarningMarginPercent(c.Request.Context())
+	}
 	response.Success(c, result)
 }
 func (h *ModelPlazaHandler) GetVideoRepairAccounts(c *gin.Context) {

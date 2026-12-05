@@ -1,11 +1,11 @@
 <template>
   <div class="account-filters relative flex min-w-0 flex-[1_1_44rem] flex-wrap items-center gap-2">
-    <div class="flex min-w-0 max-w-[38rem] flex-[1_1_18rem] flex-wrap items-center gap-2">
+    <div class="flex min-w-0 max-w-full flex-none flex-wrap items-center gap-2">
       <AdminGroupPicker
         :disabled="disabled"
         :model-value="filters.group"
         :aria-label="t('admin.accounts.columns.groups')"
-        class="min-w-0 flex-1"
+        class="w-[200px] min-w-0 max-w-full"
         :groups="groups ?? []"
         :special-options="specialGroupOptions"
         :options="gOpts"

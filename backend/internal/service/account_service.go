@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -259,6 +260,9 @@ func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (
 	}
 
 	// 创建账号
+	if err := validateVideoRelayEvidenceDraft(req.Credentials, req.Platform, req.Type); err != nil {
+		return nil, err
+	}
 	account := &Account{
 		Name:        req.Name,
 		Notes:       normalizeAccountNotes(req.Notes),
@@ -357,7 +361,11 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 	}
 
 	if req.Credentials != nil {
-		account.Credentials = SanitizeStoredCredentials(account.Platform, *req.Credentials)
+		previous := account.Credentials
+		account.Credentials = SanitizeStoredCredentials(account.Platform, maps.Clone(*req.Credentials))
+		if err := applyVideoRelayEvidenceUpdate(account, previous, *req.Credentials, false, time.Now()); err != nil {
+			return nil, err
+		}
 	}
 
 	if req.Extra != nil {
