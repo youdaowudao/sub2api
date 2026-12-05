@@ -270,8 +270,10 @@ const badgeClass = computed(() => {
   white-space: nowrap;
 }
 .group-badge--compact .group-badge__rate { flex: 0 0 auto; max-width: 100%; }
-.group-badge--compact.group-badge--peak .group-badge__labels { min-width: min(100%, 5rem); }
-.group-badge--compact.group-badge--peak .group-badge__rate { max-width: max(0px, calc(100% - 1.75rem)); }
+.group-badge--compact.group-badge--peak { column-gap: 0.25rem; }
+.group-badge--compact.group-badge--peak .group-badge__identity { min-width: min(100%, 1.875rem); column-gap: 0.25rem; }
+.group-badge--compact.group-badge--peak .group-badge__labels { min-width: min(5rem, max(0px, calc(100% - 2.125rem))); column-gap: 0.25rem; }
+.group-badge--compact.group-badge--peak .group-badge__rate { max-width: max(0px, calc(100% - 1.625rem)); }
 .group-badge--compact .group-badge__peak { flex: 0 1 auto; }
 .group-badge--full,
 .group-badge--full .group-badge__labels { flex-wrap: wrap; }

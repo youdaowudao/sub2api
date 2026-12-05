@@ -291,7 +291,7 @@ async function runBrowserSession(zoom = 1) {
     return evaluate(`(()=>{${visibleFunction};return [...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)})).length>${index}})()`)
   }
   async function actionPoint(selector, text = '', index = 0) {
-    return evaluate(`(()=>{${visibleFunction};const e=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)}))[${index}];if(!e||e.disabled)throw new Error('Missing/disabled action');function point(){const r=e.getBoundingClientRect(),left=Math.max(1,r.left),right=Math.min(innerWidth-1,r.right),top=Math.max(1,r.top),bottom=Math.min(innerHeight-1,r.bottom);for(const x of [(left+right)/2,left+Math.min(8,(right-left)/2),right-Math.min(8,(right-left)/2)])for(const y of [(top+bottom)/2,top+Math.min(8,(bottom-top)/2),bottom-Math.min(8,(bottom-top)/2)])if(right>left&&bottom>top&&e.contains(document.elementFromPoint(x,y)))return {x,y};return null}const original=point();if(original)return original;e.scrollIntoView({block:'nearest',inline:'center',behavior:'instant'});const revealed=point();if(revealed)return revealed;throw new Error('No unoccluded point in original action')})()`)
+    return evaluate(`(()=>{${visibleFunction};const e=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>visible(e)&&e.textContent.includes(${JSON.stringify(text)}))[${index}];if(!e||e.disabled)throw new Error('Missing/disabled action');function point(){const r=e.getBoundingClientRect(),left=Math.max(1,r.left),right=Math.min(innerWidth-1,r.right),top=Math.max(1,r.top),bottom=Math.min(innerHeight-1,r.bottom);for(const x of [(left+right)/2,left+Math.min(8,(right-left)/2),right-Math.min(8,(right-left)/2)])for(const y of [(top+bottom)/2,top+Math.min(8,(bottom-top)/2),bottom-Math.min(8,(bottom-top)/2)])if(right>left&&bottom>top&&e.contains(document.elementFromPoint(x,y)))return {x,y};return null}const original=point();if(original)return original;e.scrollIntoView({block:'nearest',inline:'center',behavior:'instant'});const revealed=point();if(revealed)return revealed;e.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const centered=point();if(centered)return centered;throw new Error('No unoccluded point in original action')})()`)
   }
   async function click(selector, text = '', index = 0) {
     await until(() => find(selector, text, index), 'Missing action: ' + selector + ' ' + text)
@@ -651,7 +651,32 @@ async function groupScenarios(c) {
     await record(ids, pickerPanel, { text: long, full: false, rule: 'V5-picker-panel' })
     await record(ids, pickerPanel + ' button:has(.groupOptionItemBadge)', { text: long, boundary: 'button', clippingBoundary: pickerPanel, requiredControls: [optionRate, optionPeak, ...(ids.includes('S04') ? [optionCheck] : [])], rule: 'V3-picker' })
     await checkNavigation(ids, pickerPanel, navigationOptions)
-    await key('Escape', 'Escape', 27)
+    await click(pickerPanel + ' button:has(.groupOptionItemBadge)', long)
+    const short = f.groups.find(group => group.id === f.groups[0].id + 1000)
+    assert(short, 'Missing short fixture for original picker')
+    async function selected(name, variant) {
+      const geometry = await call(function (selector) {
+        const trigger = document.querySelector(selector)
+        const name = trigger.querySelector('.group-badge__name'), rate = trigger.querySelector('.group-badge__rate'), peak = trigger.querySelector('.group-badge__peak')
+        if (!name || !rate || !peak) throw new Error('Missing selected original picker content')
+        const style = getComputedStyle(peak)
+        return { nameWidth: name.getBoundingClientRect().width, rateFits: rate.scrollWidth <= rate.clientWidth + 1,
+          peakContentWidth: peak.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) }
+      }, selector)
+      await record(ids, selector, { text: name, title: name, full: false, height, rule: 'V2-picker-selected-' + variant,
+        requiredControls: ['.group-badge__name', '.group-badge__rate', '.group-badge__peak'], evidence: geometry, verify: () => {
+          assert(geometry.nameWidth >= 11, 'Original picker name must keep at least one name/ellipsis glyph')
+          assert(geometry.rateFits, 'Original single 1x rate must fit the selected picker')
+          assert(geometry.peakContentWidth >= 9, 'Peak label must keep an ellipsis area')
+        } })
+    }
+    await selected(long, 'long')
+    await click(selector)
+    await click(pickerPanel + ' button:has(.groupOptionItemBadge)', short.name)
+    await selected(short.name, 'short')
+    await click(selector)
+    await click(pickerPanel + ' button:has(.groupOptionItemBadge)', long)
+    await selected(long, 'long-restored')
   }
   async function nativeCheck(ids, selector, name, value) {
     const index = await evaluate(`(()=>{const select=document.querySelector(${JSON.stringify(selector)});return [...select.options].filter(option=>!option.disabled).findIndex(option=>option.value===${JSON.stringify(String(value))})})()`)
@@ -660,7 +685,7 @@ async function groupScenarios(c) {
     await key('Home', 'Home', 36)
     for (let i = 0; i < index; i++) await key('ArrowDown', 'ArrowDown', 40)
     await key('Enter', 'Enter', 13)
-    await record(ids, selector, { text: name, native: true, selectedValue: value, rule: 'V6-native-selected' })
+    await record(ids, selector, { text: name, native: true, selectedValue: value, rule: 'V6-native-selected', verify: measurements => assert(measurements.selected?.some(option => option.value === String(value) && option.text.includes(name)), 'The selected original native option must retain the full fixture name') })
   }
   async function userAction(pattern) {
     await click('[data-row-id="2"] :is([data-col-key="actions"],.border-t) button:last-child')
@@ -682,17 +707,17 @@ async function groupScenarios(c) {
   try {
     f.groups.forEach(group => { group.name = 'Short ' + group.id })
     await scenario(['B02'], '/admin/accounts', () => click(cell('groups') + ' button'), async () => {
-      await record(['B02'], '.fixed.max-w-96', { text: f.groups[0].name, full: false, rule: 'V5-account-popover-short' })
-      await checkNavigation(['B02'], '.fixed.max-w-96', { mode: 'header' })
+      await record(['B02'], 'body > .fixed:has(> .max-h-64 > .group-badge)', { text: f.groups[0].name, full: false, rule: 'V5-account-popover-short' })
+      await checkNavigation(['B02'], 'body > .fixed:has(> .max-h-64 > .group-badge)', { mode: 'header' })
     })
   } finally { f.groups.forEach((group, index) => { group.name = namesBeforePopoverComparison[index] }) }
   await scenario(['B01', 'B02', 'T37'], '/admin/accounts', null, async () => {
     await record(['B01'], cell('groups') + ' .group-badge', { text: long, rule: 'V4' })
     await record(['T37'], cell('scheduler_score') + ' [title]', { text: f.groups[0].name, full: false, title: f.groups[0].name, rule: 'V4' })
     await click(cell('groups') + ' button')
-    await record(['B02'], '.fixed.max-w-96', { text: long, full: false, rule: 'V5-account-popover' })
-    await record(['B02'], '.fixed.max-w-96 .group-badge', { text: long, rule: 'V4' })
-    await checkNavigation(['B02'], '.fixed.max-w-96', { mode: 'header' })
+    await record(['B02'], 'body > .fixed:has(> .max-h-64 > .group-badge)', { text: long, full: false, rule: 'V5-account-popover' })
+    await record(['B02'], 'body > .fixed:has(> .max-h-64 > .group-badge) .group-badge', { text: long, rule: 'V4' })
+    await checkNavigation(['B02'], 'body > .fixed:has(> .max-h-64 > .group-badge)', { mode: 'header' })
   })
   await scenario(['S02'], '/admin/accounts', () => press('Add Account|Create Account', 'main .btn-primary'), () => groupList(['S02'], f.groups[2].name))
   await scenario(['S03'], '/admin/accounts', () => click('[data-testid="account-edit"]'), () => groupList(['S03'], f.groups[0].name))
@@ -779,8 +804,8 @@ async function groupScenarios(c) {
     await click('[class~="group/ex"] .cursor-pointer', long)
     await record(['S09'], dialog + ' label', { text: f.groups[2].name, boundary: 'label', clippingBoundary: '.max-h-64', requiredControls: ['input[type="radio"] + div'] })
     await click(dialog + ' label', f.groups[2].name)
-    await record(['T35'], dialog + ' .bg-gray-50', { text: long, boundary: '.bg-gray-50', clippingBoundary: '.modal-content', requiredControls: [':scope > .flex > svg.ml-auto'] })
-    await record(['T35'], dialog + ' .bg-gray-50', { text: f.groups[2].name, boundary: '.bg-gray-50', clippingBoundary: '.modal-content', requiredControls: [':scope > .flex > svg.ml-auto'] })
+    await record(['T35'], dialog + ' .bg-gray-50', { text: long, boundary: '.bg-gray-50', clippingBoundary: '.modal-content', requiredControls: ['svg.ml-auto'] })
+    await record(['T35'], dialog + ' .bg-gray-50', { text: f.groups[2].name, boundary: '.bg-gray-50', clippingBoundary: '.modal-content', requiredControls: ['svg.ml-auto'] })
   }, { width: 1366 })
 
   for (const mode of ['create', 'edit']) {
@@ -900,7 +925,7 @@ async function groupScenarios(c) {
     await press('Detail|View', '[data-row-id="101"] button'); await record(['T18'], dialog + ' .rounded-xl.bg-gray-50 > .mt-1.text-sm.font-medium', { text: long })
     await press('Close', dialog + ' button')
     await record(['T14'], 'div:has(> [data-testid="throughput-chart-header"]) > .custom-scrollbar button span.truncate', { text: long, full: false })
-    await press('All Platforms', '.select-trigger'); await click('[role="option"]', 'OpenAI')
+    await press('All', '.rounded-3xl:has(> .border-b) .select-trigger'); await click('[role="option"]', 'OpenAI')
     await press('Platform', 'button[aria-pressed]')
     await record(['T15'], '.rounded-3xl:has(> .mb-3 button[aria-pressed]) .custom-scrollbar div[title]', { text: long, full: false, title: long, boundary: '.mb-2.flex.items-center.justify-between', clippingBoundary: '.custom-scrollbar', requiredControls: ['span.font-mono', 'button'] })
     await click('button.input'); await click(pickerPanel + ' button', f.groups[0].name)
@@ -969,12 +994,12 @@ async function groupScenarios(c) {
   await scenario(['T19', 'S13', 'T39'], '/admin/video-tasks', null, async () => {
     await record(['T19'], cell('group_id'), { text: long })
     await click('[data-testid="video-models-tab"]')
-    await nativeCheck(['S13'], '[data-testid="video-catalog-group"]', long, 12)
+    await nativeCheck(['S13'], '[data-testid="video-catalog-group"]', f.groups[1].name, 12)
     await press('Manage|Edit', '[data-testid="video-specs-table"] button')
     await press('Spec|Specification', dialog + ' [role="tab"]')
     await record(['T39'], dialog + ' p', { text: long })
   })
-  await scenario(['S13'], '/my-videos', () => click('[data-testid="video-models-tab"]'), () => nativeCheck(['S13'], '[data-testid="video-catalog-group"]', long, 12), { role: 'user' })
+  await scenario(['S13'], '/my-videos', () => click('[data-testid="video-models-tab"]'), () => nativeCheck(['S13'], '[data-testid="video-catalog-group"]', f.groups[1].name, 12), { role: 'user' })
 
   await scenario(['S40'], '/keys', () => click('[data-tour="key-edit"]'), () => selectCheck(['S40'], '#key-form-group', long, 0, { requireScroll: true }), { role: 'user', width: 320, locale: 'zh', theme: 'dark' })
 

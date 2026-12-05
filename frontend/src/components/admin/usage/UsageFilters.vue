@@ -209,7 +209,13 @@
     </div>
     <div v-if="showActions && flat && activeChips.length" class="mt-3 flex flex-wrap gap-1.5 text-xs">
       <span class="py-1 text-gray-500">{{ t('admin.ops.records.activeFilters') }}</span>
-      <button v-for="chip in activeChips" :key="chip.key" type="button" class="rounded-full bg-primary-50 px-2 py-1 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" @click="clearChip(chip.key)">{{ chip.label }} ×</button>
+      <button v-for="chip in activeChips" :key="chip.key" type="button" class="rounded-full bg-primary-50 px-2 py-1 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" :class="chip.key === 'group_id' && 'inline-flex min-w-0 max-w-full items-center gap-1 text-left'" @click="clearChip(chip.key)">
+        <template v-if="chip.key === 'group_id'">
+          <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{{ chip.label }}</span>
+          <span class="shrink-0">×</span>
+        </template>
+        <template v-else>{{ chip.label }} ×</template>
+      </button>
     </div>
   </div>
 </template>
