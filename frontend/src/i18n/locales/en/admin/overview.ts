@@ -166,7 +166,7 @@ export default {
       windowMinutes: '{minutes} min',
       newUser: 'New',
       groupCacheHitRate: 'Group cache hit rate',
-      groupCacheHitRateHint: 'Top 5 groups by requests in the selected range',
+      groupCacheHitRateHint: 'Top 10 groups by requests in the selected range',
       todayConsumption: 'Consumption today',
       todayRequestsCard: 'Requests today',
       otherUsers: 'Other users',

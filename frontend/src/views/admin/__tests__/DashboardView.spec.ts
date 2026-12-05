@@ -778,7 +778,7 @@ describe('admin DashboardView', () => {
       const toggle = card.get('[data-testid="pricing-anomaly-toggle"]')
       const overview = wrapper.get('[data-testid="dashboard-overview"]')
       expect(overview.element.nextElementSibling?.textContent).toContain('admin.dashboard.lastHour')
-      expect(card.element.previousElementSibling).toBe(wrapper.getComponent({ name: 'AdminDashboardGroupCacheRate' }).element)
+      expect(card.element.previousElementSibling).toBe(wrapper.getComponent({ name: 'ModelDistributionChart' }).element)
       expect(toggle.attributes('aria-expanded')).toBe('false')
       expect(card.find('[data-testid="pricing-anomaly-details"]').exists()).toBe(false)
       expect(card.get('[data-testid="pricing-anomaly-today-count"]').text()).toContain('3')

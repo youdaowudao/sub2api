@@ -77,6 +77,14 @@ jobs:
         run: pnpm --dir frontend run build
       - name: Video relay and current requests real admin browser matrix
         run: node tools/video-relay-browser-check.mjs
+      - name: Upload dashboard layout evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dashboard-cache-layout
+          path: .local/dashboard-cache-layout/
+          include-hidden-files: true
+          if-no-files-found: error
 
   golangci-lint:
     runs-on: ubuntu-latest

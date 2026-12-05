@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
+    <div class="dashboard-layout space-y-6">
       <div v-if="loading" class="flex items-center justify-center py-12">
         <LoadingSpinner />
       </div>
@@ -154,7 +154,7 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div class="dashboard-primary">
           <AdminDashboardTokenBars
             :trend-data="trendData"
             :range="shownTrendRange"
@@ -164,20 +164,12 @@
             :failed="chartsFailed"
             @view-day="viewDay"
           />
-          <ModelDistributionChart admin-layout-key="dashboard-model"
-            :key="rangeKey"
-            :model-stats="modelStats"
-            :enable-ranking-view="false"
-            :loading="chartsLoading"
-            :start-date="recentMode === null ? startDate : undefined"
-            :end-date="recentMode === null ? endDate : undefined"
-            :filters="modelFilters"
-          />
+          <AdminDashboardGroupCacheRate class="dashboard-cache" :groups="groupStats" :loading="chartsLoading" :range-label="groupCacheRateWindow" :date-mode="recentMode === null" />
         </div>
 
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <div class="dashboard-secondary">
           <AdminDashboardUserRanking
-            class="min-w-0 lg:col-span-2"
+            class="min-w-0"
             :items="rankingItems"
             :total-actual-cost="rankingTotalActualCost"
             :total-requests="rankingTotalRequests"
@@ -193,7 +185,16 @@
             @row-click="goToUserUsage"
           />
           <div class="flex min-w-0 flex-col gap-6">
-            <AdminDashboardGroupCacheRate :groups="groupStats" :loading="chartsLoading" :range-label="groupCacheRateWindow" :date-mode="recentMode === null" />
+            <ModelDistributionChart admin-layout-key="dashboard-model"
+              :key="rangeKey"
+              class="dashboard-model min-w-0"
+              :model-stats="modelStats"
+              :enable-ranking-view="false"
+              :loading="chartsLoading"
+              :start-date="recentMode === null ? startDate : undefined"
+              :end-date="recentMode === null ? endDate : undefined"
+              :filters="modelFilters"
+            />
             <AdminDashboardPricingAnomalies :data="pricingAnomalies" />
           </div>
         </div>
@@ -553,3 +554,44 @@ const returnToDateRange = () => {
 }
 onMounted(loadDashboardStats)
 </script>
+
+<style scoped>
+.dashboard-layout {
+  container: admin-dashboard / inline-size;
+}
+
+.dashboard-primary,
+.dashboard-secondary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.dashboard-cache {
+  order: -1;
+}
+
+.dashboard-model :deep(.model-distribution-content) {
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.dashboard-model :deep(.model-distribution-doughnut) {
+  width: 10rem;
+  height: 10rem;
+}
+
+@container admin-dashboard (min-width: 1120px) {
+  .dashboard-primary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dashboard-cache {
+    order: 0;
+  }
+
+  .dashboard-secondary {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+}
+</style>
