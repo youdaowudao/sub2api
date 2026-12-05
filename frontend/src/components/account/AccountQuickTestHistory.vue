@@ -10,7 +10,7 @@
       <button v-if="row.mode !== 'text'" type="button" class="underline" @click="session.openDetailed(row)">{{ t('admin.accounts.batchTest.details') }}</button>
     </details>
   </details>
-  <AccountTestModal v-if="session.detail.value" :show="session.detailShow.value && visible" :account="session.detail.value.account" :quick-selection="session.detail.value" :quick-history="session.records[session.detail.value.key]?.detailed" :quick-can-start="!connectionDirty && !quickTestUnavailable(session.account.value, session.detail.value.mappingKey, session.detail.value.target)" @close="session.detailShow.value = false" @quick-result="session.detailedResult" @quick-busy="session.detailedBusy" @quick-snapshot="session.recordDetailedSnapshot" />
+  <AccountTestModal v-if="session.detail.value" :show="session.detailShow.value && visible" :account="session.detail.value.account" :quick-selection="session.detail.value" :quick-history="session.records[session.detail.value.key]?.detailed" :quick-can-start="!connectionDirty && !quickTestUnavailable(session.account.value, session.detail.value.mappingKey, session.detail.value.target)" @close="session.closeDetailed" @quick-result="session.detailedResult" @quick-busy="session.detailedBusy" @quick-snapshot="session.recordDetailedSnapshot" />
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'

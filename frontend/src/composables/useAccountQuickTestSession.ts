@@ -85,6 +85,7 @@ export function createAccountQuickTestSession(account: Readonly<Ref<Account | nu
     if (record) { record.result = { status: result.success ? 'success' : 'failure', elapsed: result.elapsed, actualModel: result.model, error: result.error }; record.elapsed = result.elapsed }
   }
   function explicitCancel(key: string) { controllers.get(key)?.abort() }
+  function closeDetailed() { detailShow.value = false }
   function dispose() {
     for (const abort of controllers.values()) abort.abort()
     controllers.clear()
@@ -101,7 +102,7 @@ export function createAccountQuickTestSession(account: Readonly<Ref<Account | nu
     ownerID = id
   }, { flush: 'sync' })
   onScopeDispose(dispose)
-  return { account, records, actualInFlight, detail, detailShow, recordFor, startText, openDetailed, recordDetailedSnapshot, detailedBusy, detailedResult, explicitCancel, dispose }
+  return { account, records, actualInFlight, detail, detailShow, recordFor, startText, openDetailed, closeDetailed, recordDetailedSnapshot, detailedBusy, detailedResult, explicitCancel, dispose }
 }
 export type AccountQuickTestSession = ReturnType<typeof createAccountQuickTestSession>
 const quickSessionKey: InjectionKey<AccountQuickTestSession> = Symbol('account-quick-test-session')

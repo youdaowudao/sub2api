@@ -7,6 +7,19 @@ const mock = vi.hoisted(() => ({ probe: vi.fn() }))
 vi.mock('@/utils/accountTextProbe', () => ({ probeAccountText: mock.probe }))
 afterEach(() => vi.clearAllMocks())
 
+it('closes the detail view through its owner without cancelling the request or clearing the target', () => {
+  const scope = effectScope()
+  const session = scope.run(() => createAccountQuickTestSession(ref({ id: 1, platform: 'gemini' } as Account)))!
+  const row = session.recordFor('image', 'gemini-2.5-flash-image')!
+  session.openDetailed(row)
+  session.detailedBusy(row.session, true)
+  session.closeDetailed()
+  expect(session.detailShow.value).toBe(false)
+  expect(session.detail.value?.key).toBe(row.key)
+  expect(session.records[row.key].requestInFlight).toBe(true)
+  scope.stop()
+})
+
 it('owns pending and completed records after a row disappears, and isolates a real account change', async () => {
   let finish!: (value: { status: 'success'; text: string }) => void
   mock.probe.mockImplementation(() => new Promise(resolve => { finish = resolve }))

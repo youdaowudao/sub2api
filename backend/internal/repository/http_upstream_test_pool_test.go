@@ -18,7 +18,8 @@ import (
 )
 
 func TestAccountTestPoolSeparatesBudgetAccountAndFullTLSIdentity(t *testing.T) {
-	u := NewHTTPUpstream(nil).(*httpUpstreamService)
+	u, ok := NewHTTPUpstream(nil).(*httpUpstreamService)
+	require.True(t, ok)
 	plain, err := u.getClientEntry("", 17, 3, service.HTTPUpstreamProfileDefault, false, true)
 	require.NoError(t, err)
 	settings := u.resolvePoolSettings(u.getIsolationMode(), 3)
@@ -27,7 +28,9 @@ func TestAccountTestPoolSeparatesBudgetAccountAndFullTLSIdentity(t *testing.T) {
 	marked, err := u.getClientEntry("", 17, 3, service.HTTPUpstreamProfileDefault, false, true, 10)
 	require.NoError(t, err)
 	require.NotSame(t, plain, marked)
-	require.Equal(t, 10, marked.client.Transport.(*http.Transport).MaxConnsPerHost)
+	transport, ok := marked.client.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.Equal(t, 10, transport.MaxConnsPerHost)
 	otherBudget, err := u.getClientEntry("", 17, 3, service.HTTPUpstreamProfileDefault, false, true, 2)
 	require.NoError(t, err)
 	require.NotSame(t, marked, otherBudget)
@@ -44,7 +47,8 @@ func TestAccountTestPoolSeparatesBudgetAccountAndFullTLSIdentity(t *testing.T) {
 }
 
 func TestAccountTestPoolCannotEvictLiveNamespaceAndReportsUnsent(t *testing.T) {
-	u := NewHTTPUpstream(&config.Config{Gateway: config.GatewayConfig{MaxUpstreamClients: 1}}).(*httpUpstreamService)
+	u, ok := NewHTTPUpstream(&config.Config{Gateway: config.GatewayConfig{MaxUpstreamClients: 1}}).(*httpUpstreamService)
+	require.True(t, ok)
 	production, err := u.getClientEntry("", 17, 3, service.HTTPUpstreamProfileDefault, false, true)
 	require.NoError(t, err)
 	var requests atomic.Int32

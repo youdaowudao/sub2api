@@ -532,10 +532,11 @@ const resultsCache = reactive<Record<number, ScheduledTestResult[]>>({})
 const resultErrors = reactive<Record<number, string>>({})
 const expandedDetails = reactive<Record<number, Set<number>>>({})
 const expandedPlanId = ref<number | null>(null)
-const expandedResultIds = computed(() => expandedPlanId.value == null ? new Set<number>() : (expandedDetails[expandedPlanId.value] ??= new Set<number>()))
+const expandedResultIds = computed(() => expandedPlanId.value == null ? new Set<number>() : expandedDetails[expandedPlanId.value] ?? new Set<number>())
 const resultsError = computed(() => expandedPlanId.value == null ? '' : resultErrors[expandedPlanId.value] || '')
 let resultsRequestId = 0
 watch(expandedPlanId, id => {
+  if (id != null) expandedDetails[id] ??= new Set<number>()
   resultsRequestId++
   results.value = id == null ? [] : resultsCache[id] ?? []
   loadingResults.value = false

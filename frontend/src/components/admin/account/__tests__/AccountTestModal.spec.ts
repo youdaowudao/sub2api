@@ -634,11 +634,12 @@ describe('AccountTestModal', () => {
     const wrapper = mountModal(mode === 'alpha_search' ? alphaAccount : { id: 42, name: 'Grok', platform: 'grok', type: 'apikey', status: 'active' })
     await wrapper.setProps({ show: true })
     await flushPromises()
+    const vm = wrapper.vm as any
     if (mode === 'alpha_search') {
-      ;(wrapper.vm as any).testMode = mode
-      ;(wrapper.vm as any).alphaSearchModelId = 'manual-model'
-      ;(wrapper.vm as any).alphaSearchPrompt = 'manual question'
-    } else (wrapper.vm as any).grokTestMode = mode
+      vm.testMode = mode
+      vm.alphaSearchModelId = 'manual-model'
+      vm.alphaSearchPrompt = 'manual question'
+    } else vm.grokTestMode = mode
     await flushPromises()
     expect((wrapper.vm as any).canStartTest).toBe(true)
     void (wrapper.vm as any).startTest()
