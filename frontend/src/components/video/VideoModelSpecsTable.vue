@@ -315,7 +315,9 @@ async function savePresentation(patch:{notes?:Record<string,string>;order?:strin
     g.updated_at=result.updated_at;g.presentation=result.video_presentation??null
     for(const m of g.models)m.video.presentation=g.presentation?.[m.id]
     g.models.sort((a,b)=>(a.video.presentation?.rank||Number.MAX_SAFE_INTEGER)-(b.video.presentation?.rank||Number.MAX_SAFE_INTEGER)||(a.id<b.id?-1:a.id>b.id?1:0))
-    noteId.value='';sorting.value=false;if(modal){dialog.value='';manageId.value=''};notice.value=t('videoSpecs.saved')
+    noteId.value='';sorting.value=false
+    if(modal){dialog.value='';manageId.value=''}
+    notice.value=t('videoSpecs.saved')
   }catch(e){handleSaveError(e,guard,modal)}finally{if(identity===guard)saving.value=false}
 }
 

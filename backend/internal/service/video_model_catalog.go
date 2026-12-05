@@ -222,7 +222,12 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 		if card == nil || card.BillingMode != BillingModeVideo {
 			continue
 		}
-		combinations := videoCatalogCombinationsWithDiag(group.ID, model, card, lanes, lookup, getRate, collect, videoRelayDynamicBillingAvailable, diag)
+		var combinations []VideoModelCombination
+		if diag == nil {
+			combinations = videoCatalogCombinations(group.ID, model, card, lanes, lookup, getRate, collect)
+		} else {
+			combinations = videoCatalogCombinationsWithDiag(group.ID, model, card, lanes, lookup, getRate, collect, videoRelayDynamicBillingAvailable, diag)
+		}
 		if len(combinations) == 0 {
 			continue
 		}
