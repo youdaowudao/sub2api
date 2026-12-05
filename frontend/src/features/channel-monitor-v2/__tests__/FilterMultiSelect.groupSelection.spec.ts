@@ -2,7 +2,10 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import FilterMultiSelect from '../FilterMultiSelect.vue'
 
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...await importOriginal<typeof import('vue-i18n')>(),
+  useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }),
+}))
 let wrapper: ReturnType<typeof mount> | undefined
 afterEach(() => { wrapper?.unmount(); document.body.innerHTML = '' })
 
@@ -20,7 +23,7 @@ describe('group multi-select original values', () => {
     await flushPromises()
     const option = document.querySelector<HTMLElement>('[role="option"]')!
     expect(option.textContent).toContain(label)
-    expect(option.textContent).toContain('7')
+    expect(option.querySelector('small')?.textContent).toBe('7')
     option.click()
     await flushPromises()
     expect(wrapper.emitted('update:modelValue')).toEqual([[['group:11']]])
