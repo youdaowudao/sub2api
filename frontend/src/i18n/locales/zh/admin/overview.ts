@@ -166,7 +166,7 @@ export default {
       windowMinutes: '{minutes} 分钟',
       newUser: '新增',
       groupCacheHitRate: '分组缓存命中率',
-      groupCacheHitRateHint: '按所选时间范围内请求量最多的 5 个分组',
+      groupCacheHitRateHint: '按所选时间范围内请求量最多的 10 个分组',
       todayConsumption: '今日消耗',
       todayRequestsCard: '今日请求',
       otherUsers: '其他用户',

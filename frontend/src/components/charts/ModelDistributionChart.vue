@@ -1,5 +1,5 @@
 <template>
-  <div class="card p-4">
+  <div class="model-distribution-chart card p-4">
     <div class="mb-4 flex items-center justify-between gap-3">
       <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
         {{ !enableRankingView || activeView === 'model_distribution'
@@ -101,9 +101,9 @@
     </div>
     <div
       v-else-if="activeView === 'model_distribution' && displayModelStats.length > 0 && chartData"
-      class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6" :class="stable && 'h-[25rem] sm:h-48'"
+      class="model-distribution-content flex flex-col items-center gap-4 sm:flex-row sm:gap-6" :class="stable && 'h-[25rem] sm:h-48'"
     >
-      <div class="h-48 w-48 shrink-0">
+      <div class="model-distribution-doughnut h-48 w-48 shrink-0">
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
       <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto" :class="stable && 'h-48'">

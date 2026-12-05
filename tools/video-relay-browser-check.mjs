@@ -3,7 +3,7 @@
 // both 100% and 125% desktop zoom (CSS width = physical width / zoom).
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, stat, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, stat, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -108,6 +108,28 @@ const wsDashboardStats={
   today_output_tokens:0,today_cache_creation_tokens:0,today_cache_read_tokens:0,today_tokens:0,today_cost:0,today_actual_cost:0,
   today_account_cost:0,average_duration_ms:0,uptime:0,rpm:0,tpm:0,connection_usage:{ws_users:12,http_users:45,window_end:time}
 }
+let dashboardLayoutEnabled=false,dashboardGroupCount=12,dashboardSnapshotFailure=false
+const dashboardReads=[]
+const dashboardEvidence={candidate:process.env.GITHUB_SHA??null,passed:false,checks:[],requests:dashboardReads}
+const dashboardEvidenceDir=join(root,'.local/dashboard-cache-layout')
+await mkdir(dashboardEvidenceDir,{recursive:true})
+const dashboardGroups=Array.from({length:12},(_,i)=>({
+  group_id:i+1,
+  group_name:i===0?'GPT PRO 50X ultra fast8倍速分组 0.45':i===1?'GPT混合分组 0.145x':i===2?'连续英文GroupNameWithoutAnySpaces'.repeat(4):'缓存布局测试分组 '+(i+1),
+  requests:i===0?123456789:(12-i)*1000,total_tokens:1000000,cost:2,actual_cost:1,
+  cache_hit_rate:[95.7,0,null,100,78,97.7,95.5,82.1,90.3,96.2,50,50][i]
+})).reverse()
+const dashboardModels=['fixture-model-a','fixture-model-b','fixture-model-c'].map((model,i)=>({model,requests:30-i*10,total_tokens:3000000-i*1000000,input_tokens:1000,output_tokens:1000,cache_creation_tokens:0,cache_read_tokens:1000,actual_cost:3-i,cost:4-i,account_cost:1}))
+function dashboardRangeTag(params){
+  return '[group-window:'+(params.start_time?'recent-'+((Date.parse(params.end_time)-Date.parse(params.start_time))/60000):params.start_date+'_'+params.end_date)+']'
+}
+function dashboardSnapshot(params){
+  const start=params.get('start_time')??params.get('start_date')+'T00:00:00Z'
+  const range=Object.fromEntries(params)
+  return {stats:wsDashboardStats,generated_at:new Date().toISOString(),models:dashboardModels,groups:dashboardGroups.filter(g=>g.group_id<=dashboardGroupCount).map(g=>g.group_id===1?{...g,group_name:g.group_name+' '+dashboardRangeTag(range)}:g),
+    trend:[{date:start,requests:100,total_tokens:5000000,input_tokens:1000000,output_tokens:500000,cache_creation_tokens:0,cache_read_tokens:3500000,cost:5,actual_cost:4,account_cost:3,image_tokens:1000000,video_tokens:500000,image_requests:5,video_requests:2}],
+    pricing_anomalies:{as_of:time,timezone:'UTC',today:{date:'2026-11-29',items:[{pricing_model:'fixture-missing-price',group_id:11,group_name:'Fixture group',count:3,last_seen:time}]},yesterday:{date:'2026-11-28',items:[]}}}
+}
 const runningReads=[]
 let runningFixtureEnabled=false
 const runningRows=[
@@ -141,6 +163,7 @@ const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.sv
 const server = createServer(async(req,res)=>{
   try {
     const requestURL = new URL(req.url,'http://127.0.0.1')
+    if(dashboardLayoutEnabled&&requestURL.pathname.startsWith('/api/'))dashboardReads.push({path:requestURL.pathname,params:Object.fromEntries(requestURL.searchParams),query:[...requestURL.searchParams],method:req.method,at:Date.now()})
     const path = requestURL.pathname
     if(path.startsWith('/api/v1/')){
       let data = {}
@@ -343,7 +366,11 @@ const server = createServer(async(req,res)=>{
           data={outcome:'confirmed',risk:false,upstream_charge_check:zeroEvidence}
         }else throw new Error('unexpected charge request '+id)
       }
-      else if(path==='/api/v1/admin/dashboard/snapshot-v2')data={stats:wsDashboardStats,trend:[],models:[],groups:[],generated_at:time}
+      else if(path==='/api/v1/admin/dashboard/snapshot-v2'){
+        if(dashboardLayoutEnabled&&dashboardSnapshotFailure){res.statusCode=503;res.setHeader('content-type','application/json');res.end(JSON.stringify({code:503,message:'Fixture snapshot unavailable'}));return}
+        data=dashboardLayoutEnabled?dashboardSnapshot(requestURL.searchParams):{stats:wsDashboardStats,trend:[],models:[],groups:[],generated_at:time}
+      }
+      else if(dashboardLayoutEnabled&&path==='/api/v1/admin/dashboard/user-breakdown')data={users:[{user_id:2,email:'layout-user@example.invalid',requests:3,total_tokens:1000,actual_cost:1,cost:2,account_cost:0.5}]}
       else if(path==='/api/v1/admin/dashboard/users-ranking')data={ranking:[],total_users:0,total_requests:0,total_tokens:0,total_actual_cost:0}
       else if(path==='/api/v1/admin/dashboard/ws-ingress-runtime'){
         wsRuntimeReads++
@@ -612,6 +639,113 @@ try {
   wsRuntimeUnavailable=false
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   console.log('PASS dashboard WS runtime browser: no initial request, hover, cached reopen, narrow click and unavailable state')
+  // Homepage layout: the same built route, browser and fixture server, with
+  // no live credentials or additional application request paths.
+  dashboardLayoutEnabled=true
+  const dashboardCache='[data-testid="group-cache-rate"]'
+  const snapshots=()=>dashboardReads.filter(r=>r.path.endsWith('/dashboard/snapshot-v2'))
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await navigate('/admin/dashboard',dashboardCache+' li')
+  await sleep(500)
+  const pluginCatalogPath='/api/v1/plugins/entries'
+  await until(()=>dashboardReads.some(r=>r.path===pluginCatalogPath),'initial plugin catalog request missing')
+  const initialDashboardReads=dashboardReads.length
+  const initialPluginRead=dashboardReads.filter(r=>r.path===pluginCatalogPath).at(-1)
+  const pluginTimezone=await evaluate('Intl.DateTimeFormat().resolvedOptions().timeZone')
+  const pluginQuery=JSON.stringify([['timezone',pluginTimezone]])
+  assert(initialPluginRead.method==='GET'&&JSON.stringify(initialPluginRead.query)===pluginQuery,'initial plugin catalog query must preserve the shared timezone interceptor')
+  assert(snapshots().length===1,'homepage initial load must use one snapshot')
+  for(const theme of ['light','dark'])for(const width of [2560,1920,1440,1280,1024,768,390,320]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:1100,deviceScaleFactor:1,mobile:false})
+    await evaluate(`document.documentElement.classList.toggle('dark',${theme==='dark'})`)
+    await sleep(350)
+    const measured=await evaluate(`(()=>{
+      const root=document.querySelector('.dashboard-layout'),cache=document.querySelector(${JSON.stringify(dashboardCache)}),trend=document.querySelector('[data-testid="admin-dashboard-token-bars"]'),secondary=document.querySelector('.dashboard-secondary'),model=document.querySelector('.dashboard-model'),anomaly=document.querySelector('[data-testid="pricing-anomalies"]');
+      const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height}};
+      const rows=[...cache.querySelectorAll('li')];
+      return {contentWidth:root.clientWidth,pageWidth:document.documentElement.scrollWidth,viewport:innerWidth,cacheWidth:cache.clientWidth-parseFloat(getComputedStyle(cache).paddingLeft)-parseFloat(getComputedStyle(cache).paddingRight),cache:rect(cache),trend:rect(trend),ranking:rect(secondary.firstElementChild),model:rect(model),anomaly:rect(anomaly),ring:rect(model.querySelector('.model-distribution-doughnut')),table:rect(model.querySelector('.model-distribution-content > div:nth-child(2)')),ids:rows.map(e=>Number(e.dataset.groupId)),rows:rows.map(rect),overflow:rows.some(e=>e.scrollWidth>e.clientWidth+1||e.querySelector('.group-cache-name').scrollWidth>e.querySelector('.group-cache-name').clientWidth+1),overlap:rows.some(e=>{const s=e.querySelector(':scope > div').children;return s[0].getBoundingClientRect().right>s[1].getBoundingClientRect().left+1}),bodyDirection:getComputedStyle(model.querySelector('.model-distribution-content')).flexDirection};
+    })()`)
+    const label='dashboard '+theme+' '+width
+    assert(JSON.stringify(measured.ids)===JSON.stringify([1,2,3,4,5,6,7,8,9,10]),label+' must show exactly the top ten by requests')
+    assert(measured.pageWidth<=measured.viewport+1&&!measured.overflow&&!measured.overlap,label+' page, long name or request/rate overflow')
+    if(measured.contentWidth>=1120){
+      assert(Math.abs(measured.cache.y-measured.trend.y)<2&&measured.cache.x>=measured.trend.right+20,label+' upper cards must be side by side')
+      assert(measured.ranking.width>measured.model.width*1.8&&measured.model.x>=measured.ranking.right+20,label+' lower row must keep ranking wide')
+    }else assert(measured.cache.bottom<=measured.trend.y+1&&measured.model.y>=measured.ranking.bottom,label+' single column must prioritize cache and keep model below ranking')
+    if(measured.cacheWidth>=520){
+      assert(measured.rows.slice(0,5).every(r=>Math.abs(r.x-measured.rows[0].x)<1)&&measured.rows.slice(5).every(r=>Math.abs(r.x-measured.rows[5].x)<1)&&measured.rows[5].x>measured.rows[0].right&&Math.abs(measured.rows[5].y-measured.rows[0].y)<2,label+' cache columns must be 1-5 then 6-10')
+    }else assert(measured.rows.every(r=>Math.abs(r.x-measured.rows[0].x)<1)&&measured.rows[5].y>=measured.rows[4].bottom,label+' narrow cache must be one readable list')
+    assert(measured.bodyDirection==='column'&&Math.abs(measured.ring.width-160)<1&&Math.abs(measured.ring.height-160)<1&&measured.table.y>=measured.ring.bottom,label+' model needs compact ring above full table')
+    assert(measured.anomaly.y>=measured.model.bottom+20,label+' pricing anomaly must stay below model')
+    dashboardEvidence.checks.push({label,...measured})
+    if((theme==='light'&&[1920,1280].includes(width))||(theme==='dark'&&width===390)){
+      const metrics=await send('Page.getLayoutMetrics')
+      const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:0,width,height:Math.ceil(metrics.cssContentSize.height),scale:1}})
+      await writeFile(join(dashboardEvidenceDir,theme+'-'+width+'.png'),Buffer.from(shot.data,'base64'))
+    }
+  }
+  const resizeEndedAt=Date.now()
+  const resizeReads=dashboardReads.slice(initialDashboardReads)
+  // PluginHost already subscribes to a catalog refresh every 5s. Check that
+  // existing cadence separately; every other API must stay unchanged.
+  const pollTimes=[initialPluginRead.at,...resizeReads.map(r=>r.at)]
+  const elapsed=resizeEndedAt-initialPluginRead.at
+  const minPolls=Math.max(0,Math.floor((elapsed-1000)/5000)),maxPolls=Math.floor((elapsed+1000)/5000)
+  dashboardEvidence.resizeNetwork={initialReadCount:initialDashboardReads,initialPluginAt:initialPluginRead.at,resizeEndedAt,elapsed,minPolls,maxPolls,pluginTimezone,reads:resizeReads}
+  assert(resizeReads.every(r=>r.path===pluginCatalogPath),'CSS resizing/theme added non-catalog requests: '+JSON.stringify(resizeReads))
+  assert(resizeReads.length>=minPolls&&resizeReads.length<=maxPolls&&resizeReads.every(r=>r.method==='GET'&&JSON.stringify(r.query)===pluginQuery)&&pollTimes.slice(1).every((at,i)=>at-pollTimes[i]>=4000&&at-pollTimes[i]<=6000)&&resizeEndedAt-pollTimes.at(-1)<=6000,'plugin catalog polling count or 5s cadence changed: '+JSON.stringify(resizeReads))
+  assert(!dashboardReads.some(r=>r.path.endsWith('/dashboard/user-breakdown')),'model breakdown must remain lazy')
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  await evaluate("document.documentElement.classList.remove('dark')")
+  // Date/recent modes still use the original accepted snapshot and labels.
+  async function dashboardButton(text){
+    const lookup=`[...document.querySelectorAll('button')].find(e=>e.textContent.trim().toLowerCase()===${JSON.stringify(text.toLowerCase())})`
+    await until(()=>evaluate(`!!(${lookup})&&!(${lookup}).disabled`),'dashboard button unavailable: '+text)
+    await evaluate(`(${lookup}).click()`)
+  }
+  let previousGroupTag=dashboardRangeTag(snapshots().at(-1).params)
+  assert(await rowText(dashboardCache+' li[data-group-id="1"]',previousGroupTag),'initial groups must use the initial snapshot')
+  for(const text of ['Last 3 hours','Yesterday','Last 7 days']){
+    const expectedDates=await evaluate(`(()=>{const now=new Date(),start=new Date(now),end=new Date(now),fmt=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');if(${JSON.stringify(text)}==='Yesterday'){start.setDate(start.getDate()-1);end.setDate(end.getDate()-1)}else start.setDate(start.getDate()-6);return {start:fmt(start),end:fmt(end)}})()`)
+    const before=snapshots().length
+    await dashboardButton(text)
+    await until(()=>snapshots().length===before+1,'range change must fetch one snapshot')
+    const query=snapshots().at(-1).params
+    assert(text==='Last 3 hours'?Date.parse(query.end_time)-Date.parse(query.start_time)===180*60000:query.start_date===expectedDates.start&&query.end_date===expectedDates.end,'range query must use exact selected bounds')
+    const currentGroupTag=dashboardRangeTag(query)
+    await until(()=>rowText(dashboardCache+' li[data-group-id="1"]',currentGroupTag),'new range must render new snapshot groups')
+    assert(!(await rowText(dashboardCache,previousGroupTag)),'new range retained previous snapshot groups')
+    assert(await evaluate(`document.querySelectorAll(${JSON.stringify(dashboardCache+' li')}).length===10`),'new snapshot lost groups')
+    const exactWindow=text==='Last 3 hours'?await evaluate(`${JSON.stringify([query.start_time,query.end_time])}.map(x=>new Intl.DateTimeFormat(undefined,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(x))).join(' – ')`):query.start_date+' – '+query.end_date
+    assert(await rowText(dashboardCache,(text==='Last 3 hours'?'Statistics window: ':'Statistics dates: ')+exactWindow+' (local time)'),'group data must have the exact accepted snapshot window')
+    await sleep(150)
+    assert(snapshots().length===before+1,'range change issued an extra snapshot')
+    previousGroupTag=currentGroupTag
+  }
+  await click('.dashboard-model tbody tr')
+  await until(()=>rowText('.dashboard-model','layout-user@example.invalid'),'model user drilldown stopped working')
+  assert(dashboardReads.filter(r=>r.path.endsWith('/dashboard/user-breakdown')).length===1,'model drilldown must remain exactly one request on click')
+  await click('[data-testid="pricing-anomaly-toggle"]')
+  await until(()=>rowText('[data-testid="pricing-anomaly-details"]','fixture-missing-price'),'pricing anomaly expansion lost original details')
+  const beforeFailure=snapshots().length
+  dashboardSnapshotFailure=true
+  await dashboardButton('Refresh')
+  await until(()=>snapshots().length===beforeFailure+1,'manual refresh must use one snapshot')
+  await until(()=>rowText('[data-testid="admin-dashboard-token-bars"]','Could not load token usage'),'snapshot failure response was not applied')
+  await until(()=>evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Refresh'&&!e.disabled)"),'refresh did not settle after failure')
+  assert(await rowText(dashboardCache,'No data available')&&!(await rowText(dashboardCache,previousGroupTag))&&await evaluate(`!document.querySelector(${JSON.stringify(dashboardCache+' li')})`),'settled failure must clear stale groups and show empty state')
+  dashboardSnapshotFailure=false
+  dashboardGroupCount=0
+  await dashboardButton('Refresh')
+  await until(()=>rowText(dashboardCache,'No data'),'empty cache state missing after recovery')
+  assert(await evaluate(`document.querySelectorAll(${JSON.stringify(dashboardCache+' li')}).length===0`),'empty result must not create placeholders')
+  dashboardGroupCount=6
+  await dashboardButton('Refresh')
+  await until(()=>evaluate(`document.querySelectorAll(${JSON.stringify(dashboardCache+' li')}).length===6`),'six-group result must recover without placeholders')
+  dashboardEvidence.requests=dashboardReads
+  dashboardEvidence.passed=true
+  dashboardLayoutEnabled=false
+  console.log('PASS dashboard cache layout: top ten, column order, 16 viewport/themes, long names, unchanged resize requests, ranges, model drilldown, anomalies, failure and recovery')
   const initialPageQuoteReads=quoteReads
   const initialDetailQuoteReads=detailQuoteReads
   await navigate('/admin/accounts','[data-testid="account-edit"]')
@@ -1576,10 +1710,14 @@ try {
       await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:script.identifier})
     }
   }
+} catch(error) {
+  dashboardEvidence.error=String(error)
+  throw error
 } finally {
   ws?.close()
   chrome.kill('SIGTERM')
   server.close()
   await sleep(200)
   await rm(profile,{recursive:true,force:true})
+  await writeFile(join(dashboardEvidenceDir,'result.json'),JSON.stringify(dashboardEvidence,null,2))
 }
