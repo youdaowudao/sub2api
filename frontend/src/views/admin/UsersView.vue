@@ -5,7 +5,7 @@
       <template #filters>
         <div class="flex flex-wrap items-center gap-3">
           <!-- Left: Search + Active Filters -->
-          <div class="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-3">
+          <div class="flex min-w-0 max-w-full flex-1 basis-full flex-wrap items-center gap-3 md:basis-0">
             <!-- Search Box -->
             <div class="relative w-full md:w-64">
               <Icon
