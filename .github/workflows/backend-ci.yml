@@ -75,6 +75,10 @@ jobs:
         run: make test-frontend
       - name: Build frontend for video relay browser validation
         run: pnpm --dir frontend run build
+      - name: Install Chinese fonts for browser validation
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Video relay and current requests real admin browser matrix
         run: node tools/video-relay-browser-check.mjs
       - name: Upload dashboard layout evidence

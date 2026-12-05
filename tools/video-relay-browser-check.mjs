@@ -106,7 +106,7 @@ const wsDashboardStats={
 }
 let dashboardLayoutEnabled=false,dashboardGroupCount=12,dashboardSnapshotFailure=false
 const dashboardReads=[]
-const dashboardEvidence={candidate:process.env.GITHUB_SHA??null,passed:false,checks:[]}
+const dashboardEvidence={candidate:process.env.GITHUB_SHA??null,passed:false,checks:[],requests:dashboardReads}
 const dashboardEvidenceDir=join(root,'.local/dashboard-cache-layout')
 await mkdir(dashboardEvidenceDir,{recursive:true})
 const dashboardGroups=Array.from({length:12},(_,i)=>({
@@ -159,7 +159,7 @@ const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.sv
 const server = createServer(async(req,res)=>{
   try {
     const requestURL = new URL(req.url,'http://127.0.0.1')
-    if(dashboardLayoutEnabled&&requestURL.pathname.startsWith('/api/'))dashboardReads.push({path:requestURL.pathname,params:Object.fromEntries(requestURL.searchParams)})
+    if(dashboardLayoutEnabled&&requestURL.pathname.startsWith('/api/'))dashboardReads.push({path:requestURL.pathname,params:Object.fromEntries(requestURL.searchParams),query:[...requestURL.searchParams],method:req.method,at:Date.now()})
     const path = requestURL.pathname
     if(path.startsWith('/api/v1/')){
       let data = {}
@@ -633,7 +633,13 @@ try {
   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
   await navigate('/admin/dashboard',dashboardCache+' li')
   await sleep(500)
+  const pluginCatalogPath='/api/v1/plugins/entries'
+  await until(()=>dashboardReads.some(r=>r.path===pluginCatalogPath),'initial plugin catalog request missing')
   const initialDashboardReads=dashboardReads.length
+  const initialPluginRead=dashboardReads.filter(r=>r.path===pluginCatalogPath).at(-1)
+  const pluginTimezone=await evaluate('Intl.DateTimeFormat().resolvedOptions().timeZone')
+  const pluginQuery=JSON.stringify([['timezone',pluginTimezone]])
+  assert(initialPluginRead.method==='GET'&&JSON.stringify(initialPluginRead.query)===pluginQuery,'initial plugin catalog query must preserve the shared timezone interceptor')
   assert(snapshots().length===1,'homepage initial load must use one snapshot')
   for(const theme of ['light','dark'])for(const width of [2560,1920,1440,1280,1024,768,390,320]){
     await send('Emulation.setDeviceMetricsOverride',{width,height:1100,deviceScaleFactor:1,mobile:false})
@@ -664,7 +670,16 @@ try {
       await writeFile(join(dashboardEvidenceDir,theme+'-'+width+'.png'),Buffer.from(shot.data,'base64'))
     }
   }
-  assert(dashboardReads.length===initialDashboardReads,'CSS resizing/theme must not fetch more data')
+  const resizeEndedAt=Date.now()
+  const resizeReads=dashboardReads.slice(initialDashboardReads)
+  // PluginHost already subscribes to a catalog refresh every 5s. Check that
+  // existing cadence separately; every other API must stay unchanged.
+  const pollTimes=[initialPluginRead.at,...resizeReads.map(r=>r.at)]
+  const elapsed=resizeEndedAt-initialPluginRead.at
+  const minPolls=Math.max(0,Math.floor((elapsed-1000)/5000)),maxPolls=Math.floor((elapsed+1000)/5000)
+  dashboardEvidence.resizeNetwork={initialReadCount:initialDashboardReads,initialPluginAt:initialPluginRead.at,resizeEndedAt,elapsed,minPolls,maxPolls,pluginTimezone,reads:resizeReads}
+  assert(resizeReads.every(r=>r.path===pluginCatalogPath),'CSS resizing/theme added non-catalog requests: '+JSON.stringify(resizeReads))
+  assert(resizeReads.length>=minPolls&&resizeReads.length<=maxPolls&&resizeReads.every(r=>r.method==='GET'&&JSON.stringify(r.query)===pluginQuery)&&pollTimes.slice(1).every((at,i)=>at-pollTimes[i]>=4000&&at-pollTimes[i]<=6000)&&resizeEndedAt-pollTimes.at(-1)<=6000,'plugin catalog polling count or 5s cadence changed: '+JSON.stringify(resizeReads))
   assert(!dashboardReads.some(r=>r.path.endsWith('/dashboard/user-breakdown')),'model breakdown must remain lazy')
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   await evaluate("document.documentElement.classList.remove('dark')")
