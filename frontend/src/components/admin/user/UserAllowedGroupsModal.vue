@@ -22,6 +22,12 @@
       </div>
 
       <div v-else-if="loaded" class="space-y-6">
+        <section v-if="unlistedGroupNames.length" :aria-label="t('admin.users.otherListedGroupNames')">
+          <h4 class="mb-2 text-sm font-semibold text-gray-700 dark:text-gray-300">{{ t('admin.users.otherListedGroupNames') }}</h4>
+          <ul class="space-y-1 text-sm text-gray-700 dark:text-gray-300">
+            <li v-for="group in unlistedGroupNames" :key="group.id" class="[overflow-wrap:anywhere]">{{ group.name }}</li>
+          </ul>
+        </section>
         <!-- 专属分组区域 -->
         <div v-if="exclusiveGroups.length > 0">
           <div class="mb-3 flex items-center gap-2">
@@ -226,13 +232,22 @@ interface GroupRateConfig {
   isSelected: boolean
 }
 
-const props = defineProps<{ show: boolean; user: AdminUser | null }>()
+const props = defineProps<{
+  show: boolean
+  user: AdminUser | null
+  listedGroups?: readonly Pick<AdminGroupOption, 'id' | 'name'>[]
+}>()
 const emit = defineEmits(['close', 'success'])
 const { t } = useI18n()
 const appStore = useAppStore()
 
 const groups = ref<AdminGroupOption[]>([])
 const groupConfigs = ref<GroupRateConfig[]>([])
+const unlistedGroupNames = computed(() => {
+  if (!props.show || !props.listedGroups?.length) return []
+  const names = new Map(groupConfigs.value.map(group => [group.groupId, group.groupName]))
+  return props.listedGroups.filter(group => names.get(group.id) !== group.name)
+})
 const originalGroupRates = ref<Record<number, number>>({}) // 记录原始专属倍率，用于检测删除
 const loading = ref(false)
 const loaded = ref(false)

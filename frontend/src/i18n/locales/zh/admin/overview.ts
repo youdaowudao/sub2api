@@ -831,6 +831,8 @@ export default {
       groupConfigUpdated: '分组配置更新成功',
       replaceGroup: '替换分组',
       clickToReplace: '点击替换分组',
+      groupNamesOverflow: '此处放不下所有分组名称，请打开本行操作菜单的「分组」查看。查看后点击「取消」退出。',
+      otherListedGroupNames: '用户列表中的其他分组名称（只读）',
       replaceGroupTitle: '替换专属分组',
       replaceGroupHint: '选择新分组替换「{old}」，将自动迁移绑定的 Key 并更新分组权限',
       replaceGroupConfirm: '确认替换',

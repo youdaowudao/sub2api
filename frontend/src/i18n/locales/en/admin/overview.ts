@@ -827,6 +827,8 @@ export default {
       groupConfigUpdated: 'Group configuration updated successfully',
       replaceGroup: 'Replace Group',
       clickToReplace: 'Click to replace',
+      groupNamesOverflow: 'The group names do not all fit here. Open Groups in this row’s action menu to view them. Select Cancel when finished.',
+      otherListedGroupNames: 'Other group names shown in the user list (read-only)',
       replaceGroupTitle: 'Replace Exclusive Group',
       replaceGroupHint: 'Select a new group to replace "{old}". Keys will be migrated and permissions updated automatically.',
       replaceGroupConfirm: 'Confirm Replace',

@@ -137,6 +137,7 @@ export function groupPickerFixtures() {
       max_create_body_bytes: 1000000, combinations: [{ resolution: '720p', seconds: { values: [5] },
         references: { min_videos: 0, max_total: 0 }, price: { unit: 'per_item', amount: 1 } }] } }
   const state = { role: 'admin', allowKeyUpdate: false, requests: [], unknown: [], fail: null, groups, key, user, admin,
+    userTableRows: [user], omittedPermissionGroupId: null,
     longName, settings, page, groupStats, account, subscription, plan, channel, promptEvent }
   const readBody = async req => { let raw = ''; for await (const chunk of req) raw += chunk; return raw ? JSON.parse(raw) : {} }
   const reply = (res, data, status = 200) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ code: status === 200 ? 0 : status, message: status === 200 ? 'ok' : 'Synthetic expected failure', data })) }
@@ -187,7 +188,7 @@ export function groupPickerFixtures() {
     else if (p === '/groups/available') data = groups.filter(g => g.subscription_type !== 'subscription' || g.id === 12)
     else if (p === '/admin/groups/all') data = groups
     else if (p === '/groups/rates') data = { 11: 0.8 }
-    else if (p === '/admin/groups') data = page(groups)
+    else if (p === '/admin/groups') data = page(groups.filter(group => group.id !== state.omittedPermissionGroupId))
     else if (p === '/admin/groups/live-capability') data = { supported: false }
     else if (p === '/admin/groups/usage-summary') data = groupStats
     else if (p === '/admin/groups/capacity-summary') data = groups.map(g => ({ group_id: g.id, concurrency_used: 0, concurrency_max: 2, rpm_used: 0, rpm_max: 0 }))
@@ -220,7 +221,7 @@ export function groupPickerFixtures() {
       requestRecord.group_id = input.group_id
       data = p.startsWith('/admin') ? { api_key: key } : key
     }
-    else if (p === '/admin/users') data = page([user].filter(row => {
+    else if (p === '/admin/users') data = page(state.userTableRows.filter(row => {
       const name = url.searchParams.get('group_name')?.toLowerCase()
       const keyGroup = Number(url.searchParams.get('api_key_group_id')) || 0
       return (!name || groups.some(g => row.allowed_groups.includes(g.id) && g.name.toLowerCase().includes(name)))

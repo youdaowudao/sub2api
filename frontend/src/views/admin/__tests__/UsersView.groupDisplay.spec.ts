@@ -19,24 +19,49 @@ describe('UsersView group column and replacement menu', () => {
       { id: 4, name: 'Public', platform: 'anthropic', status: 'active', subscription_type: 'standard', is_exclusive: false, sort_order: -100 },
     ]
     getAll.mockResolvedValue(rows)
-    const w = mount(UsersView, { global: {
+    const w = mount(UsersView, { attachTo: document.body, global: {
       plugins: [createPinia()], stubs: {
         AppLayout: { template: '<div><slot /></div>' }, TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /></div>' },
         DataTable: { template: '<div><slot name="cell-groups" :row="{ id: 42, allowed_groups: [3, 2, 1] }" /></div>' },
         Select: true, Pagination: true, Icon: true, UserCreateModal: true, UserEditModal: true, BulkEditUserModal: true, UserPlatformQuotaModal: true, UserApiKeysModal: true, UserAllowedGroupsModal: true, UserBalanceModal: true, UserBalanceHistoryModal: true, UserAttributesConfigModal: true, GroupReplaceModal: true,
       },
     } })
-    await (w.vm as any).loadAllGroups(); await flushPromises()
-    const exclusive = w.get('[class~="group/ex"]')
-    expect(exclusive.findAll('div.flex-col > span').map(n => n.text())).toEqual(['OpenAI exclusive', 'First exclusive', 'Later exclusive'])
-    expect(w.get('[class~="group/pub"]').text()).toContain('Public')
-    await exclusive.trigger('click')
-    const item = exclusive.findAll('div.cursor-pointer').find(n => n.text() === 'Later exclusive')!
-    await item.trigger('click')
-    const replacement = w.findComponent({ name: 'GroupReplaceModal' })
-    expect(replacement.props('oldGroup').id).toBe(2)
-    expect(replacement.props('user').id).toBe(42)
-    expect(rows.map(g => g.id)).toEqual([3, 2, 1, 4])
-    w.unmount(); localStorage.clear()
+    const originalHitTest = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    try {
+      await (w.vm as any).loadAllGroups()
+      await flushPromises()
+      const exclusive = w.get('[class~="group/ex"]')
+      const publicGroups = w.get('[class~="group/pub"]')
+      vi.spyOn(exclusive.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(240, 160, 80, 18))
+      vi.spyOn(publicGroups.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(240, 180, 80, 18))
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true,
+        value: (_x: number, y: number) => [y < 180 ? exclusive.element : publicGroups.element],
+      })
+
+      await exclusive.trigger('pointerenter', { pointerType: 'mouse' })
+      expect([...document.body.querySelectorAll('.user-group-tooltip span')].map(node => node.textContent))
+        .toEqual(['OpenAI exclusive', 'First exclusive', 'Later exclusive'])
+      await exclusive.trigger('pointerleave', { pointerType: 'mouse' })
+      await publicGroups.trigger('pointerenter', { pointerType: 'mouse' })
+      expect(document.body.querySelector('.user-group-tooltip')?.textContent).toContain('Public')
+      await publicGroups.trigger('pointerleave', { pointerType: 'mouse' })
+
+      await exclusive.trigger('click')
+      const items = document.body.querySelectorAll<HTMLElement>('.user-group-replace-menu .cursor-pointer')
+      expect([...items].map(item => item.textContent?.trim())).toEqual(['OpenAI exclusive', 'First exclusive', 'Later exclusive'])
+      items[2].click()
+      await flushPromises()
+      const replacement = w.findComponent({ name: 'GroupReplaceModal' })
+      expect(replacement.props('oldGroup').id).toBe(2)
+      expect(replacement.props('user').id).toBe(42)
+      expect(rows.map(g => g.id)).toEqual([3, 2, 1, 4])
+    } finally {
+      w.unmount()
+      vi.restoreAllMocks()
+      if (originalHitTest) Object.defineProperty(document, 'elementsFromPoint', originalHitTest)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+      localStorage.clear()
+    }
   })
 })

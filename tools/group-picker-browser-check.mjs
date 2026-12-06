@@ -451,7 +451,9 @@ async function runBrowserSession(zoom = 1) {
       if (rule.startsWith('V5')) {
         const viewport = await evaluate('({width:innerWidth,height:innerHeight})')
         assert(measurements.rect.left >= 8 - 1 && measurements.rect.right <= viewport.width - 8 + 1, 'Group panel leaves the viewport')
-        assert(measurements.rect.top >= 0 && measurements.rect.bottom <= viewport.height + 1, 'Group panel needs its original supported scrolling')
+        const inset = selector === userGroupTooltip || selector === userGroupMenu ? 8 : 0
+        assert(measurements.rect.top >= inset - 1 && measurements.rect.bottom <= viewport.height - inset + 1,
+          'Group panel needs its original supported scrolling or viewport inset')
       }
       if (height) assert(Math.abs(measurements.rect.height - height) <= 1, 'Group trigger height differs: ' + measurements.rect.height)
       if (full && !native) for (const rect of measurements.ranges) {
@@ -588,7 +590,12 @@ async function runBrowserSession(zoom = 1) {
       }
     })
     await send('Page.enable'); await send('Runtime.enable')
-    const context = { fixture, navigate, call, evaluate, click, input, hover, choose, key, record, scenario, screenshot, checkNavigation, results, setExpectedFailure: value => { activeFailure = value && { ...value, until: Date.now() + 5000 }; fixture.fail = value } }
+    const resize = async (width, height) => {
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 768 })
+      await pause(150)
+      current.viewport = await evaluate('({width:innerWidth,height:innerHeight})')
+    }
+    const context = { fixture, navigate, call, evaluate, click, input, hover, choose, key, record, scenario, screenshot, checkNavigation, resize, results, setExpectedFailure: value => { activeFailure = value && { ...value, until: Date.now() + 5000 }; fixture.fail = value } }
     if (zoom === 1) await runPageScenarios(context)
     else {
       await scenario(['S04'], '/admin/accounts', null, async () => {
@@ -600,8 +607,13 @@ async function runBrowserSession(zoom = 1) {
         await click('#key-form-group')
         await record(['S40'], '[role="option"]', { text: fixture.groups[0].name, rule: 'V3-native-200%' })
       }, { role: 'user', locale: 'zh', theme: 'dark' })
+      await scenario(['T05'], '/admin/users', null, () => checkUserGroupPanels(context, 'native-200%', fixture.groups[0].name, fixture.groups[3].name), { locale: 'zh', theme: 'dark' })
+      for (const part of ['exclusive-hover', 'public-hover', 'replace-menu']) {
+        assert(results.some(row => row.id === 'T05' && row.rule === 'V5-' + part + '-native-200%' && row.measurements),
+          'Missing T05 native 200% geometry: ' + part)
+      }
     }
-    const expected = zoom === 2 ? ['S04', 'S40'] : [...Array.from({ length: 46 }, (_, i) => 'S' + String(i + 1).padStart(2, '0')),
+    const expected = zoom === 2 ? ['S04', 'S40', 'T05'] : [...Array.from({ length: 46 }, (_, i) => 'S' + String(i + 1).padStart(2, '0')),
       ...Array.from({ length: 12 }, (_, i) => 'B' + String(i + 1).padStart(2, '0')),
       ...Array.from({ length: 39 }, (_, i) => 'T' + String(i + 1).padStart(2, '0'))]
     for (const id of expected) if (!results.some(row => row.id === id)) results.push({ id, status: 'failed', error: 'Missing real-page coverage' })
@@ -664,6 +676,181 @@ async function runPageScenarios(context) {
       navigate: (path, options) => context.navigate(path, { width, ...options }),
       scenario: (ids, path, setup, body, options) => context.scenario(ids, path, setup, body, { width, ...options }),
     })
+  }
+}
+
+const exclusiveGroupTrigger = '[class~="group/ex"]'
+const publicGroupTrigger = '[class~="group/pub"]'
+const userGroupTooltip = '.user-group-tooltip'
+const userGroupMenu = '.user-group-replace-menu'
+
+async function checkUserGroupPanels(c, variant, exclusiveName, publicName) {
+  const { hover, click, record, call, fixture } = c
+  const requestsBefore = fixture.requests.length
+  await hover(exclusiveGroupTrigger)
+  const tooltipHit = await call(function (selector) {
+    const tooltip = document.querySelector(selector)
+    if (!tooltip) return null
+    const rect = tooltip.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    return { attachedToBody: tooltip.parentElement === document.body, interactive: tooltip.contains(hit), pointerEvents: getComputedStyle(tooltip).pointerEvents }
+  }, userGroupTooltip)
+  await record(['T05'], userGroupTooltip, {
+    text: exclusiveName, rule: 'V5-exclusive-hover-' + variant, evidence: tooltipHit,
+    verify: () => assert.deepEqual(tooltipHit, { attachedToBody: true, interactive: false, pointerEvents: 'none' }),
+  })
+  await hover(publicGroupTrigger)
+  await record(['T05'], userGroupTooltip, { text: publicName, rule: 'V5-public-hover-' + variant })
+  await click(exclusiveGroupTrigger)
+  await record(['T05'], userGroupMenu, {
+    text: exclusiveName, rule: 'V5-replace-menu-' + variant,
+    verify: () => assert.equal(fixture.requests.length, requestsBefore, 'Opening group panels must reuse loaded data'),
+  })
+}
+
+async function checkTallUserGroupPanels(c, userAction) {
+  const { fixture: f, resize, hover, click, call, evaluate, checkNavigation, record, scenario } = c
+  const originalAllowedGroups = f.user.allowed_groups
+  const originalGroupsLength = f.groups.length
+  const extraGroups = Array.from({ length: 30 }, (_, index) => ({
+    ...f.groups[2], id: 2000 + index, name: 'Long list exclusive ' + (index + 1), sort_order: 2000 + index, display_order: 2000 + index,
+  }))
+  const last = extraGroups.at(-1)
+  f.groups.push(...extraGroups)
+  f.user.allowed_groups = [...originalAllowedGroups, ...extraGroups.map(group => group.id)]
+  f.omittedPermissionGroupId = last.id
+  try {
+    await scenario(['T05'], '/admin/users', null, async () => {
+      const start = f.requests.length
+      await hover(exclusiveGroupTrigger)
+      const naturalHeight = await call(selector => Math.ceil(document.querySelector(selector).getBoundingClientRect().height), userGroupTooltip)
+      const viewportWidth = await evaluate('innerWidth')
+      await resize(viewportWidth, naturalHeight + 17)
+      await hover(exclusiveGroupTrigger)
+      await record(['T05'], userGroupTooltip, {
+        text: last.name, rule: 'V5-tooltip-fit-boundary',
+        verify: geometry => assert(geometry.viewport.height - 16 - geometry.rect.height < 3, 'Full tooltip does not exercise the fit boundary'),
+      })
+      await resize(viewportWidth, naturalHeight + 13)
+      await hover(exclusiveGroupTrigger)
+      await record(['T05'], userGroupTooltip, {
+        text: 'Select Cancel when finished.', rule: 'V5-tooltip-overflow-boundary', evidence: { naturalHeight },
+        verify: geometry => assert(naturalHeight > geometry.viewport.height - 16, 'Overflow tooltip did not cross the fit boundary'),
+      })
+      await resize(viewportWidth, naturalHeight + 17)
+      await record(['T05'], userGroupTooltip, { text: last.name, rule: 'V5-tooltip-restore-full-names' })
+
+      await click(exclusiveGroupTrigger)
+      await checkNavigation(['T05'], userGroupMenu, { mode: 'menu', requireScroll: true })
+      const lastItemHit = await call(function (selector, name) {
+        const menu = document.querySelector(selector)
+        const item = [...menu.children].find(child => child.textContent.trim() === name)
+        const rect = item.getBoundingClientRect()
+        return item.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+      }, userGroupMenu, last.name)
+      assert(lastItemHit, 'The real wheel did not make the final replacement item clickable')
+      await click(userGroupMenu + ' .cursor-pointer', last.name)
+      await record(['T05'], '[role="dialog"] .bg-gray-50', { text: last.name, rule: 'V4-replace-last-item' })
+      await click('[role="dialog"] button', 'Cancel')
+      assert.equal(f.requests.length, start, 'Hover, resize and navigating the original replacement list must issue no requests')
+
+      await userAction('^\\s*Groups\\s*$')
+      const readOnly = '[role="dialog"] section[aria-label="Other group names shown in the user list (read-only)"]'
+      await record(['T05'], readOnly + ' li', {
+        text: last.name, boundary: readOnly, clippingBoundary: '.modal-body', rule: 'V4-permission-read-only-last',
+        verify: geometry => {
+          assert(geometry.ranges.every(range => range.top >= Math.max(0, geometry.clippingParent.top) - 1
+            && range.bottom <= Math.min(geometry.viewport.height, geometry.clippingParent.bottom) + 1),
+          'The last read-only group name did not scroll fully into the dialogue viewport')
+        },
+      })
+      const readOnlyNames = await call(function (selector, name) {
+        const matches = [...document.querySelectorAll('[role="dialog"] li, [role="dialog"] span')]
+          .filter(element => element.childElementCount === 0 && element.textContent.trim() === name)
+        return matches.length === 1 && !!matches[0].closest(selector) && !document.querySelector(selector + ' input')
+      }, readOnly, last.name)
+      assert(readOnlyNames, 'The listed name must appear once, in the read-only section')
+      await click('[role="dialog"] button', 'Cancel')
+      const requests = f.requests.slice(start)
+      const timezone = await evaluate('Intl.DateTimeFormat().resolvedOptions().timeZone')
+      assert.deepEqual(requests, [{ method: 'GET', path: '/admin/groups', params: { page: '1', page_size: '1000', view: 'options', timezone } }],
+        'The existing permission view and cancel must reuse the original one read and issue no write')
+    }, { width: 1366, height: 1200 })
+
+    const shortGroups = f.groups.filter(group => f.user.allowed_groups.includes(group.id))
+    const names = shortGroups.map(group => group.name)
+    try {
+      shortGroups.forEach((group, index) => { group.name = index.toString(36) })
+      await scenario(['T05'], '/admin/users', null, async () => {
+        await hover(exclusiveGroupTrigger)
+        await record(['T05'], userGroupTooltip, {
+          text: 'Select Cancel when finished.', rule: 'V5-overflow-notice-short-names',
+          verify: geometry => assert(geometry.rect.width > 100, 'The notice inherited the tiny width of the original names'),
+        })
+      }, { width: 1366, height: 540 })
+    } finally {
+      shortGroups.forEach((group, index) => { group.name = names[index] })
+    }
+  } finally {
+    f.groups.splice(originalGroupsLength)
+    f.user.allowed_groups = originalAllowedGroups
+    f.omittedPermissionGroupId = null
+  }
+}
+
+async function checkUserGroupTableScroll(c) {
+  const { fixture: f, click, record, call, scenario } = c
+  f.userTableRows = [f.user, ...Array.from({ length: 101 }, (_, index) => ({
+    ...f.user, id: 3000 + index, username: 'Scroll fixture ' + index, email: 'scroll-' + index + '@example.invalid',
+  }))]
+  f.settings.table_default_page_size = 200
+  f.settings.table_page_size_options = [20, 100, 200]
+  try {
+    await scenario(['T05'], '/admin/users', null, async () => {
+      const trigger = '[data-row-id="2"] ' + exclusiveGroupTrigger
+      await click(trigger)
+      const start = f.requests.length
+      assert(f.requests.some(request => request.path === '/admin/users' && request.params.page_size === '200'),
+        'The Users page must use its supported large-page setting for this fixture')
+      const scroll = covered => call(async function (anchorSelector, menuSelector, covered) {
+        const anchor = document.querySelector(anchorSelector)
+        const table = anchor.closest('.table-wrapper')
+        if (!table.classList.contains('is-virtualized') || table.scrollHeight <= table.clientHeight) {
+          throw new Error('The real table must support internal vertical scrolling')
+        }
+        const head = table.querySelector('.table-header').getBoundingClientRect()
+        const rect = anchor.getBoundingClientRect()
+        const menu = document.querySelector(menuSelector)
+        const before = { anchorTop: rect.top, menuTop: menu?.getBoundingClientRect().top }
+        const target = covered ? head.top + (head.height - rect.height) / 2 : head.bottom + 5
+        table.scrollTop += rect.top - target
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        const anchorRect = anchor.getBoundingClientRect()
+        const tableRect = table.getBoundingClientRect()
+        const x = anchorRect.left + anchorRect.width / 2
+        const y = anchorRect.top + anchorRect.height / 2
+        const hit = document.elementsFromPoint(x, y).find(element => !menu?.contains(element))
+        return { ...before, currentAnchorTop: anchorRect.top, currentMenuTop: menu?.getBoundingClientRect().top,
+          inTable: anchorRect.bottom > tableRect.top && anchorRect.top < tableRect.bottom, hitAnchor: anchor.contains(hit),
+          hitHeader: !!hit?.closest('.table-header'), menuOpen: menu?.isConnected }
+      }, trigger, userGroupMenu, covered)
+      const followed = await scroll(false)
+      await record(['T05'], userGroupMenu, { rule: 'V5-table-scroll-follow', evidence: followed, verify: () => {
+        assert(followed.hitAnchor && followed.menuOpen, 'The scrolling anchor must remain visibly clickable and keep its menu')
+        const anchorDelta = followed.currentAnchorTop - followed.anchorTop
+        const menuDelta = followed.currentMenuTop - followed.menuTop
+        assert(Math.abs(anchorDelta) > 1 && Math.abs(anchorDelta - menuDelta) <= 1, 'Open menu did not follow the scrolled anchor')
+      } })
+      const hidden = await scroll(true)
+      assert(hidden.inTable && hidden.hitHeader && !hidden.hitAnchor && !hidden.menuOpen,
+        'The actual sticky header should dismiss a menu whose anchor still intersects the table')
+      await record(['T05'], trigger, { text: 'exclusive', full: false, rule: 'V5-sticky-header-closed', evidence: hidden })
+      assert.equal(f.requests.length, start, 'Table scroll must not make layout-related requests')
+    }, { width: 1366, height: 690 })
+  } finally {
+    f.userTableRows = [f.user]
+    delete f.settings.table_default_page_size
+    delete f.settings.table_page_size_options
   }
 }
 
@@ -852,29 +1039,31 @@ async function groupScenarios(c) {
   try {
     for (const group of f.groups) group.name = 'Short ' + group.id
     await scenario(['T05'], '/admin/users', null, async () => {
-      await hover('[class~="group/ex"]')
-      await record(['T05'], '[class~="group/ex"] .pointer-events-none', { text: f.groups[0].name, rule: 'V5-exclusive-hover-short' })
-      await hover('[class~="group/pub"]')
-      await record(['T05'], '[class~="group/pub"] .pointer-events-none', { text: f.groups[3].name, rule: 'V5-public-hover-short' })
-      await click('[class~="group/ex"]')
-      await record(['T05'], '[class~="group/ex"] > .absolute:not(.pointer-events-none)', { text: f.groups[0].name, rule: 'V5-replace-menu-short' })
-      await checkNavigation(['T05'], '[class~="group/ex"] > .absolute:not(.pointer-events-none)', { mode: 'menu' })
+      await checkUserGroupPanels(c, 'short', f.groups[0].name, f.groups[3].name)
+      await checkNavigation(['T05'], userGroupMenu, { mode: 'menu' })
+      const start = f.requests.length
+      await click(exclusiveGroupTrigger)
+      assert.equal(await evaluate('Boolean(document.querySelector(".user-group-replace-menu"))'), false, 'Clicking the same count did not close its menu')
+      await click(exclusiveGroupTrigger)
+      await click(userGroupMenu + ' > div:first-child')
+      assert.equal(await evaluate('Boolean(document.querySelector(".user-group-replace-menu"))'), false, 'Clicking the menu heading did not close it')
+      await click(exclusiveGroupTrigger)
+      await click('main input[placeholder="Search by email, username, notes, or API key"]')
+      assert.equal(await evaluate('Boolean(document.querySelector(".user-group-replace-menu"))'), false, 'Clicking outside did not close the menu')
+      assert.equal(f.requests.length, start, 'Closing or toggling group panels must reuse loaded data')
     }, { width: 1366 })
   } finally { f.groups.forEach((group, index) => { group.name = originalNames[index] }) }
   await scenario(['T05', 'S09', 'T35'], '/admin/users', null, async () => {
-    await hover('[class~="group/ex"]')
-    await record(['T05'], '[class~="group/ex"] .pointer-events-none', { text: long, rule: 'V5-exclusive-hover-long' })
-    await hover('[class~="group/pub"]')
-    await record(['T05'], '[class~="group/pub"] .pointer-events-none', { text: f.groups[3].name, rule: 'V5-public-hover-long' })
-    await click('[class~="group/ex"]')
-    await record(['T05'], '[class~="group/ex"] > .absolute:not(.pointer-events-none)', { text: long, rule: 'V5-replace-menu-long' })
-    await checkNavigation(['T05'], '[class~="group/ex"] > .absolute:not(.pointer-events-none)', { mode: 'menu' })
-    await click('[class~="group/ex"] .cursor-pointer', long)
+    await checkUserGroupPanels(c, 'long', long, f.groups[3].name)
+    await checkNavigation(['T05'], userGroupMenu, { mode: 'menu' })
+    await click(userGroupMenu + ' .cursor-pointer', long)
     await record(['S09'], dialog + ' label', { text: f.groups[2].name, boundary: 'label', clippingBoundary: '.max-h-64', requiredControls: ['input[type="radio"] + div'] })
     await click(dialog + ' label', f.groups[2].name)
     await record(['T35'], dialog + ' .bg-gray-50', { text: long, boundary: '.bg-gray-50', clippingBoundary: '.modal-content', requiredControls: ['svg.ml-auto'] })
     await record(['T35'], dialog + ' .bg-gray-50', { text: f.groups[2].name, boundary: '.bg-gray-50', clippingBoundary: '.modal-content', requiredControls: ['svg.ml-auto'] })
   }, { width: 1366 })
+  await checkTallUserGroupPanels(c, userAction)
+  await checkUserGroupTableScroll(c)
 
   for (const mode of ['create', 'edit']) {
     const ids = mode === 'create' ? ['S17', 'S18', 'S19', 'T03'] : ['S20', 'S21', 'S22', 'T04']
