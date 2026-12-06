@@ -692,6 +692,7 @@ func ProvideScheduledTestRunnerService(
 ) *ScheduledTestRunnerService {
 	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
 	svc.Start()
+	svc.RegisterManualWhitelistStarter()
 	return svc
 }
 

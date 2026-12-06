@@ -35,6 +35,7 @@ vi.mock('vue-i18n', async () => {
     ...actual,
     useI18n: () => ({
       t: (key: string, params?: Record<string, string | number>) => {
+        if (key === 'admin.accounts.batchTest.progress') return key + ' ' + JSON.stringify(params || {})
         if (key === 'admin.accounts.imageReceived' && params?.count) {
           return `received-${params.count}`
         }
@@ -360,7 +361,7 @@ describe('AccountTestModal', () => {
     expect(input.element.disabled).toBe(false)
     expect(input.element.value).toBe('2')
     for (const model of ['c', 'd']) {
-      expect(batch.get(`input[aria-label="${model}"]`).element.parentElement?.textContent).toContain('admin.accounts.batchTest.pending')
+      expect(batch.get(`input[aria-label="${model}"]`).element.parentElement?.textContent).toContain('admin.accounts.batchTest.not_started')
     }
     wrapper.unmount()
   })
@@ -383,14 +384,22 @@ describe('AccountTestModal', () => {
     }
     await flushPromises()
     const nextBatch = wrapper.get('[data-testid="account-text-batch"]')
-    expect(nextBatch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]').element.value).toBe('10')
+    if (action === 'switch') {
+      expect(nextBatch.text()).toContain('admin.accounts.batchTest.previousFinishing')
+      expect(nextBatch.find('details').text()).toContain('a')
+      expect(nextBatch.find('details').text()).toContain('b')
+    }
+    expect(nextBatch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]').element.value).toBe(action === 'close' ? '2' : '10')
     respond('a', ['data: {"type":"error","error":"old failure"}\n'])
     respond('b', ['data: {"type":"content","text":"old output"}\n', 'data: {"type":"test_complete","success":true}\n'])
     await flushPromises()
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(nextBatch.text()).not.toContain('old failure')
-    expect(nextBatch.text()).not.toContain('old output')
-    for (const model of ['a', 'b', 'c']) {
+    if (action === 'close') {
+      expect(nextBatch.text()).toContain('old failure'); expect(nextBatch.text()).toContain('old output')
+    } else {
+      expect(nextBatch.text()).not.toContain('old failure'); expect(nextBatch.text()).not.toContain('old output')
+    }
+    for (const model of action === 'close' ? [] : ['a', 'b', 'c']) {
       expect(nextBatch.get(`input[aria-label="${model}"]`).element.parentElement?.textContent).toContain('admin.accounts.batchTest.pending')
     }
     expect(nextBatch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]').element.disabled).toBe(false)
@@ -415,7 +424,18 @@ describe('AccountTestModal', () => {
     wrapper.unmount()
   })
 
-  it('stops the previous queue on model-list refresh without changing the setting for the same account', async () => {
+  it.each([true, false])('initializes selection only at the first ready directory, initiallyReady=%s', async (initiallyReady) => {
+    const wrapper = mount(AccountTextBatchPanel, { props: {
+      account: { id: 42, platform: 'gemini' } as Account,
+      models: [], skippedModels: [], directoryReady: initiallyReady
+    } })
+    await wrapper.setProps({ models: [{ id: 'new' }], directoryReady: true })
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="new"]').element.checked).toBe(!initiallyReady)
+    const start = wrapper.findAll('button').find(button => button.text() === 'admin.accounts.startTest')!
+    expect(start.attributes('disabled') !== undefined).toBe(initiallyReady)
+    wrapper.unmount()
+  })
+  it('retains the frozen queue and results on a same-account directory refresh', async () => {
     const { fetchMock, pending, respond } = controlTextTests()
     const wrapper = mount(AccountTextBatchPanel, { props: {
       account: { id: 42, platform: 'gemini' } as Account,
@@ -430,19 +450,71 @@ describe('AccountTestModal', () => {
     respond('a', ['data: {"type":"error","error":"stale result"}\n'])
     await flushPromises()
     expect(input.element.disabled).toBe(true)
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
     respond('b')
+    respond('c')
     await flushPromises()
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(wrapper.text()).not.toContain('stale result')
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).toContain('stale result')
+    expect(wrapper.text()).toContain('admin.accounts.batchTest.progress {"selected":1,"done":3,"total":4}')
+    expect(wrapper.text()).toContain('admin.accounts.batchTest.notInDirectory')
+    expect(wrapper.text()).not.toContain('admin.accounts.batchTest.noModels')
     expect(input.element.disabled).toBe(false)
     expect(input.element.value).toBe('2')
+    await wrapper.get('input[aria-label="d"]').setValue(true)
     await wrapper.findAll('button').find(b => b.text() === 'admin.accounts.startTest')!.trigger('click')
     expect([...pending.keys()]).toEqual(['a', 'd'])
     respond('a')
     respond('d')
     await flushPromises()
-    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    wrapper.unmount()
+  })
+  it('records a successful empty directory for the new account while the old batch drains', async () => {
+    const { respond } = controlTextTests()
+    const wrapper = mount(AccountTextBatchPanel, { props: {
+      account: { id: 42, platform: 'gemini' } as Account,
+      models: [{ id: 'old' }], skippedModels: []
+    } })
+    await wrapper.findAll('button').find(button => button.text() === 'admin.accounts.startTest')!.trigger('click')
+    await wrapper.setProps({ account: { id: 43, platform: 'gemini' } as Account, models: [] })
+    await wrapper.setProps({ models: [{ id: 'a' }, { id: 'b' }] })
+    respond('old')
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="a"]').element.checked).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="b"]').element.checked).toBe(false)
+    expect(wrapper.findAll('button').find(button => button.text() === 'admin.accounts.startTest')!.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+  it('keeps old batch evidence but blocks new requests while a directory refresh is pending or failed', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'a', display_name: 'A' }])
+    const { fetchMock, respond } = controlTextTests()
+    const wrapper = mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const start = () => wrapper.get('[data-testid="account-text-batch"]').findAll('button').find(button => button.text() === 'admin.accounts.startTest')!
+    await start().trigger('click')
+    respond('a', ['data: {"type":"error","error":"retained batch failure"}\n'])
+    await flushPromises()
+    let reject!: (reason: Error) => void
+    getAvailableModels.mockImplementationOnce(() => new Promise((_resolve, rejectRead) => { reject = rejectRead }))
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(start().attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('retained batch failure')
+    reject(new Error('directory unavailable'))
+    await flushPromises()
+    expect(start().attributes('disabled')).toBeDefined()
+    const retry = wrapper.get('[data-testid="account-text-batch"]').findAll('button').find(button => button.text().includes('admin.accounts.batchTest.retryFailed'))!
+    expect(retry.attributes('disabled')).toBeDefined()
+    await retry.trigger('click')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    getAvailableModels.mockResolvedValueOnce([{ id: 'a', display_name: 'A' }])
+    await wrapper.findAll('button').find(button => button.text().includes('admin.accounts.groupOptionsRetry'))!.trigger('click')
+    await flushPromises()
+    expect(start().attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).toContain('retained batch failure')
     wrapper.unmount()
   })
 
@@ -458,7 +530,7 @@ describe('AccountTestModal', () => {
     await promptInput.setValue('draw a tiny orange cat astronaut')
 
     const buttons = wrapper.findAll('button')
-    const startButton = buttons.find((button) => button.text().includes('admin.accounts.startTest'))
+    const startButton = buttons.find((button) => button.isVisible() && button.text().includes('admin.accounts.startTest'))
     expect(startButton).toBeTruthy()
 
     await startButton!.trigger('click')
@@ -519,7 +591,7 @@ describe('AccountTestModal', () => {
     if (single.exists()) await single.trigger('click')
 
     const buttons = wrapper.findAll('button')
-    const startButton = buttons.find((button) => button.text().includes('admin.accounts.startTest'))
+    const startButton = buttons.find((button) => button.isVisible() && button.text().includes('admin.accounts.startTest'))
     expect(startButton).toBeTruthy()
 
     await startButton!.trigger('click')
@@ -532,6 +604,95 @@ describe('AccountTestModal', () => {
       prompt: '',
       mode: 'text'
     })
+  })
+  it('selects a real text target when the Grok directory lists media first', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'grok-imagine', display_name: 'Image' }, { id: 'grok-4.5', display_name: 'Text' }])
+    global.fetch = vi.fn().mockResolvedValue(createStreamResponse(['data: {"type":"test_complete","success":true}\n'])) as any
+    const wrapper = mountModal({ id: 42, name: 'Grok', platform: 'grok', type: 'apikey', status: 'active' })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
+    void (wrapper.vm as any).startTest()
+    await flushPromises()
+    expect(JSON.parse(String((global.fetch as any).mock.calls[0][1].body))).toMatchObject({ model_id: 'grok-4.5', mode: 'text' })
+    wrapper.unmount()
+  })
+  it('initializes the original media prompt for a new pinned Grok image target', async () => {
+    global.fetch = vi.fn().mockResolvedValue(createStreamResponse(['data: {"type":"test_complete","success":true}\n'])) as any
+    const wrapper = mountModal({ id: 44, name: 'Grok', platform: 'grok', type: 'apikey', status: 'active' }, { mappingKey: 'image', target: 'grok-imagine', mode: 'image', session: 17 })
+    await flushPromises()
+    expect((wrapper.vm as any).testPrompt).toContain('cute orange cat')
+    void (wrapper.vm as any).startTest()
+    await flushPromises()
+    expect(JSON.parse(String((global.fetch as any).mock.calls[0][1].body))).toMatchObject({ mode: 'image', model_id: 'image', mapping_target: 'grok-imagine', prompt: expect.stringContaining('cute orange cat') })
+    wrapper.unmount()
+  })
+  it.each(['alpha_search', 'search', 'tts', 'stt', 'realtime'])('keeps standalone %s usable when the model directory fails', async (mode) => {
+    getAvailableModels.mockRejectedValue(new Error('directory unavailable'))
+    global.fetch = vi.fn().mockImplementation(async () => createStreamResponse(['data: {"type":"test_complete","success":true}\n'])) as any
+    const wrapper = mountModal(mode === 'alpha_search' ? alphaAccount : { id: 42, name: 'Grok', platform: 'grok', type: 'apikey', status: 'active' })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    if (mode === 'alpha_search') {
+      vm.testMode = mode
+      vm.alphaSearchModelId = 'manual-model'
+      vm.alphaSearchPrompt = 'manual question'
+    } else vm.grokTestMode = mode
+    await flushPromises()
+    expect((wrapper.vm as any).canStartTest).toBe(true)
+    void (wrapper.vm as any).startTest()
+    await flushPromises()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String((global.fetch as any).mock.calls[0][1].body)).mode).toBe(mode)
+    wrapper.unmount()
+  })
+  it('retains old mode output but recalibrates a model removed from the refreshed directory', async () => {
+    const media = { id: 'grok-imagine-video', display_name: 'Video' }
+    getAvailableModels.mockResolvedValue([{ id: 'grok-4.3', display_name: 'Old' }, media])
+    global.fetch = vi.fn().mockImplementation(async () => createStreamResponse(['data: {"type":"content","text":"old mode evidence"}\n', 'data: {"type":"test_complete","success":true}\n'])) as any
+    const wrapper = mountModal({ id: 42, name: 'Grok', platform: 'grok', type: 'apikey', status: 'active' })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+    void (wrapper.vm as any).startTest()
+    await flushPromises()
+    ;(wrapper.vm as any).grokTestMode = 'video'
+    await wrapper.setProps({ show: false })
+    getAvailableModels.mockResolvedValueOnce([{ id: 'grok-4.5', display_name: 'New' }, media])
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    ;(wrapper.vm as any).grokTestMode = 'text'
+    await flushPromises()
+    expect(wrapper.text()).toContain('old mode evidence')
+    expect((wrapper.vm as any).selectedModelId).toBe('grok-4.5')
+    void (wrapper.vm as any).startTest()
+    await flushPromises()
+    expect(JSON.parse(String((global.fetch as any).mock.calls[1][1].body)).model_id).toBe('grok-4.5')
+    wrapper.unmount()
+  })
+  it.each(['media', 'empty', 'error'])('keeps the old drain visible when the next account directory is %s', async (directory) => {
+    getAvailableModels.mockResolvedValueOnce([{ id: 'a', display_name: 'A' }])
+    const { fetchMock, respond } = controlTextTests()
+    const wrapper = mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="account-text-batch"]').findAll('button').find(button => button.text() === 'admin.accounts.startTest')!.trigger('click')
+    if (directory === 'error') getAvailableModels.mockRejectedValueOnce(new Error('unavailable'))
+    else getAvailableModels.mockResolvedValueOnce(directory === 'media' ? [{ id: 'gemini-2.5-flash-image', display_name: 'Image' }] : [])
+    await wrapper.setProps({ account: { ...wrapper.props('account')!, id: 43 } })
+    await flushPromises()
+    const panel = wrapper.get('[data-testid="account-text-batch"]')
+    expect(panel.isVisible()).toBe(true)
+    expect(panel.text()).toContain('admin.accounts.batchTest.previousFinishing')
+    expect((wrapper.vm as any).canStartTest).toBe(false)
+    void (wrapper.vm as any).startTest()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    respond('a')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="account-text-batch"]').isVisible()).toBe(false)
+    wrapper.unmount()
   })
 
   it('OpenAI Compact 探测会携带 compact 测试模式', async () => {
@@ -585,7 +746,7 @@ describe('AccountTestModal', () => {
     if (single.exists()) await single.trigger('click')
     await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
     expect(wrapper.get<HTMLTextAreaElement>('textarea.textarea-stub').element.value).toBe('Recent public technology news')
-    const start = () => wrapper.findAll('button').find(button => button.text().includes('admin.accounts.startTest'))!
+    const start = () => wrapper.findAll('button').find(button => button.isVisible() && button.text().includes('admin.accounts.startTest'))!
     expect(start().element.disabled).toBe(true)
     await wrapper.get('[data-testid="alpha-search-test-model"]').setValue(' custom-model ')
     await wrapper.get('textarea.textarea-stub').setValue(' ')
@@ -640,7 +801,7 @@ describe('AccountTestModal', () => {
     wrapper.unmount()
   })
 
-  it('does not retain results when switching into or out of standalone search', async () => {
+  it('keeps separate last results for ordinary, search and compact modes', async () => {
     getAvailableModels.mockResolvedValue([{ id: 'model', display_name: 'Model' }])
     global.fetch = vi.fn().mockResolvedValueOnce(createStreamResponse([
       'data: {"type":"test_start","model":"model"}\n',
@@ -676,7 +837,7 @@ describe('AccountTestModal', () => {
     wrapper.unmount()
   })
 
-  it.each(['error', 'event'] as const)('ignores a late %s from an ordinary test while a new search is running', async (late) => {
+  it.each(['error', 'event'] as const)('waits for an ordinary stream drain before starting search after a late %s', async (late) => {
     getAvailableModels.mockResolvedValue([{ id: 'model', display_name: 'Model' }])
     const encode = (text: string) => new TextEncoder().encode(text)
     let finishOld!: () => void
@@ -707,9 +868,12 @@ describe('AccountTestModal', () => {
     await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
     void (wrapper.vm as any).startTest()
     await flushPromises()
-    expect((wrapper.vm as any).status).toBe('connecting')
+    expect((wrapper.vm as any).canStartTest).toBe(false)
+    expect(global.fetch).toHaveBeenCalledTimes(1)
     expect(oldSignal.aborted).toBe(false)
     finishOld()
+    await flushPromises()
+    void (wrapper.vm as any).startTest()
     await flushPromises()
     expect((wrapper.vm as any).status).toBe('connecting')
     expect(wrapper.text()).not.toContain('late ordinary event')
@@ -723,6 +887,124 @@ describe('AccountTestModal', () => {
     expect((wrapper.vm as any).status).toBe('success')
     expect(wrapper.text()).toContain('本次返回可识别搜索结果')
     wrapper.unmount()
+  })
+
+  it.each([true, false])('keeps a success=%s terminal stream draining on a true account change without painting the new account', async (success) => {
+    getAvailableModels.mockResolvedValue([{ id: 'model', display_name: 'Model' }])
+    let finish!: (value: { done: boolean; value?: Uint8Array }) => void
+    const reader = { cancel: vi.fn(), read: vi.fn()
+      .mockResolvedValueOnce({ done: false, value: new TextEncoder().encode('data: ' + JSON.stringify({ type: 'test_complete', success }) + '\n') })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve })) }
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => reader } }) as any
+    const wrapper = mountModal(alphaAccount)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+    void (wrapper.vm as any).startTest()
+    await flushPromises()
+    const signal = (global.fetch as any).mock.calls[0][1].signal as AbortSignal
+    expect((wrapper.vm as any).status).toBe(success ? 'success' : 'error')
+    await wrapper.setProps({ account: { ...alphaAccount, id: 999 } })
+    await flushPromises()
+    expect(signal.aborted).toBe(false)
+    expect((wrapper.vm as any).requestInFlight).toBe(true)
+    const startBatch = () => wrapper.get('[data-testid="account-text-batch"]').findAll('button').find(button => button.text() === 'admin.accounts.startTest')!
+    expect(startBatch().attributes('disabled')).toBeDefined()
+    await startBatch().trigger('click')
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    finish({ done: true })
+    await flushPromises()
+    expect((wrapper.vm as any).requestInFlight).toBe(false)
+    expect(startBatch().attributes('disabled')).toBeUndefined()
+    expect((wrapper.vm as any).status).toBe('idle')
+    expect(reader.cancel).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it.each(['partial', 'empty'])('does not expand the new account %s selection when an old ordinary stream drains', async (selection) => {
+    getAvailableModels.mockResolvedValueOnce([{ id: 'model', display_name: 'Model' }])
+    let finish!: (value: { done: boolean }) => void
+    const reader = { cancel: vi.fn(), read: vi.fn()
+      .mockResolvedValueOnce({ done: false, value: new TextEncoder().encode('data: {"type":"test_complete","success":true}\n') })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve })) }
+    global.fetch = vi.fn().mockResolvedValueOnce({ ok: true, body: { getReader: () => reader } })
+      .mockResolvedValue(createStreamResponse(['data: {"type":"test_complete","success":true}\n'])) as any
+    const wrapper = mountModal(alphaAccount)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+    void (wrapper.vm as any).startTest()
+    await flushPromises()
+    const models = [{ id: 'text-a', display_name: 'A' }, { id: 'text-b', display_name: 'B' }]
+    getAvailableModels.mockResolvedValueOnce(selection === 'empty' ? [] : models)
+    await wrapper.setProps({ account: { ...alphaAccount, id: 999 } })
+    await flushPromises()
+    if (selection === 'empty') {
+      expect(wrapper.getComponent(AccountTextBatchPanel).props('directoryReady')).toBe(true)
+      getAvailableModels.mockResolvedValueOnce(models)
+      await wrapper.setProps({ show: false })
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+    } else await wrapper.get('input[aria-label="text-b"]').setValue(false)
+    const start = () => wrapper.get('[data-testid="account-text-batch"]').findAll('button').find(button => button.text() === 'admin.accounts.startTest')!
+    expect(start().attributes('disabled')).toBeDefined()
+    finish({ done: true })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="text-a"]').element.checked).toBe(selection === 'partial')
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="text-b"]').element.checked).toBe(false)
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    if (selection === 'partial') {
+      await start().trigger('click')
+      await flushPromises()
+      expect(global.fetch).toHaveBeenCalledTimes(2)
+      expect(JSON.parse((global.fetch as any).mock.calls[1][1].body).model_id).toBe('text-a')
+    } else expect(start().attributes('disabled')).toBeDefined()
+    expect(reader.cancel).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('does not move a previous account compact-mode history or input into the next account', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'old-model', display_name: 'Old model' }])
+    global.fetch = vi.fn().mockResolvedValue(createStreamResponse([
+      'data: {"type":"content","text":"account A compact evidence"}\n',
+      'data: {"type":"test_complete","success":true}\n'
+    ])) as any
+    const wrapper = mountModal(alphaAccount)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+    await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('compact')
+    void (wrapper.vm as any).startTest()
+    await flushPromises()
+    expect(wrapper.text()).toContain('account A compact evidence')
+    getAvailableModels.mockRejectedValueOnce(new Error('new account directory unavailable'))
+    await wrapper.setProps({ account: { ...alphaAccount, id: 999 } })
+    await flushPromises()
+    expect((wrapper.vm as any).selectedModelId).toBe('')
+    expect((wrapper.vm as any).inputSummary).toBe('')
+    expect((wrapper.vm as any).canStartTest).toBe(false)
+    await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('compact')
+    expect(wrapper.text()).not.toContain('account A compact evidence')
+    expect((wrapper.vm as any).streamingContent).toBe('')
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+  it.each(['Image', 'Audio'])('ignores a late local %s upload read after changing accounts', async (kind) => {
+    let finish!: () => void
+    vi.stubGlobal('FileReader', class {
+      result = 'data:fixture;base64,c3ludGhldGlj'
+      onload?: () => void
+      onerror?: () => void
+      readAsDataURL() { finish = () => this.onload?.() }
+    })
+    const wrapper = mountModal(alphaAccount)
+    try {
+      const pending = (wrapper.vm as any)['on' + kind + 'FileChange']({ target: { files: [new File(['synthetic'], 'old-upload')], value: '' } })
+      await wrapper.setProps({ account: { ...alphaAccount, id: 998 } })
+      finish()
+      await pending
+      await flushPromises()
+      expect((wrapper.vm as any)['upload' + kind + 'DataURL']).toBe('')
+      expect((wrapper.vm as any)['upload' + kind + 'Name']).toBe('')
+    } finally { wrapper.unmount(); vi.unstubAllGlobals() }
   })
 
   it('cancels search on account switch and ignores a late terminal event', async () => {

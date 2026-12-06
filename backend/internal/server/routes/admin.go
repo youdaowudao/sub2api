@@ -91,13 +91,13 @@ func RegisterAdminRoutes(
 
 		// 使用记录管理
 		registerUsageRoutes(admin, h)
-		admin.GET("/video-tasks", h.Admin.VideoTask.List)
+		accountAdmin.mount(http.MethodGet, "/video-tasks", h.Admin.VideoTask.List, h.Admin.VideoTask.List)
 		if h.ModelPlaza != nil {
-			admin.GET("/video-models", h.ModelPlaza.GetAdminVideoCatalog)
-			admin.GET("/video-models/repair-accounts", h.ModelPlaza.GetVideoRepairAccounts)
+			accountAdmin.mount(http.MethodGet, "/video-models", h.ModelPlaza.GetAdminVideoCatalog, h.ModelPlaza.GetAdminVideoCatalog)
+			accountAdmin.mount(http.MethodGet, "/video-models/repair-accounts", h.ModelPlaza.GetVideoRepairAccounts, h.ModelPlaza.GetVideoRepairAccounts)
 		}
-		admin.PATCH("/accounts/:id/video-settings", h.Admin.Account.PatchVideoSettings)
-		admin.POST("/video-tasks/:task_id/check-upstream-charge", h.Admin.VideoTask.CheckUpstreamCharge)
+		accountAdmin.mount(http.MethodPatch, "/accounts/:id/video-settings", h.Admin.Account.PatchVideoSettings, h.Admin.Account.PatchVideoSettings)
+		accountAdmin.mount(http.MethodPost, "/video-tasks/:task_id/check-upstream-charge", h.Admin.VideoTask.CheckUpstreamCharge, h.Admin.VideoTask.CheckUpstreamCharge)
 
 		// 用户属性管理
 		registerUserAttributeRoutes(admin, h)
@@ -382,10 +382,10 @@ func registerAccountRoutes(admin *gin.RouterGroup, accountAdmin accountRouteGrou
 	// account domain, even though their original URL includes /accounts.
 	independent := admin.Group("/accounts")
 
-	// Background whitelist actions are login-only and outside the account-key domain.
-	independent.GET("/:id/whitelist-test-run", h.Admin.ScheduledTest.GetManualWhitelistRun)
-	independent.POST("/:id/whitelist-test-run", h.Admin.ScheduledTest.StartManualWhitelistRun)
-	independent.POST("/:id/whitelist-test-run/cancel", h.Admin.ScheduledTest.CancelManualWhitelistRun)
+	// Each whitelist operation resolves its account in its existing read/lock path.
+	accounts.mount(http.MethodGet, "/:id/whitelist-test-run", h.Admin.ScheduledTest.GetManualWhitelistRun, h.Admin.ScheduledTest.GetManualWhitelistRun)
+	accounts.mount(http.MethodPost, "/:id/whitelist-test-run", h.Admin.ScheduledTest.StartManualWhitelistRun, h.Admin.ScheduledTest.StartManualWhitelistRun)
+	accounts.mount(http.MethodPost, "/:id/whitelist-test-run/cancel", h.Admin.ScheduledTest.CancelManualWhitelistRun, h.Admin.ScheduledTest.CancelManualWhitelistRun)
 
 	independent.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 	independent.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)
@@ -641,9 +641,9 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	usage := admin.Group("/usage")
 	{
 		usage.GET("", h.Admin.Usage.List)
-		usage.GET("/running", h.Admin.Ops.ListRunningRequests)
+		// Account-scoped operational routes are registered by registerExistingScopedAccountRoutes.
 		usage.GET("/stats", h.Admin.Usage.Stats)
-		usage.GET("/cache-hit-rate", h.Admin.Usage.CacheHitRate)
+
 		usage.GET("/search-users", h.Admin.Usage.SearchUsers)
 		usage.GET("/search-api-keys", h.Admin.Usage.SearchAPIKeys)
 		usage.GET("/cleanup-tasks", h.Admin.Usage.ListCleanupTasks)

@@ -4,9 +4,11 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -228,6 +230,67 @@ func TestGroupProbeExecutorRejectsApplicableAuditBeforeUpstream(t *testing.T) {
 	require.Empty(t, f.usage.created)
 	require.Empty(t, f.health.resets)
 	require.Empty(t, f.moderation.logSnapshot())
+}
+
+func TestGroupProbeExecutorCancellationOverridesBlockedReason(t *testing.T) {
+	f := newGroupProbeExecutorFixture(t, false, false)
+	t.Cleanup(f.deferred.Stop)
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	execute := NewGroupProbeExecutor(f.gateway, f.handler, func(*service.Group, bool) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			service.GroupProbeTraceFromContext(c.Request.Context()).RejectDispatch("synthetic local rejection")
+			cancel()
+			<-c.Request.Context().Done()
+			c.AbortWithStatus(http.StatusForbidden)
+		}
+	})
+	result := execute(parent, f.group, 42, "gpt-5.1", "responses", func(service.GroupProbeAttempt) {
+		t.Fatal("canceled probe dispatched an upstream attempt")
+	})
+	require.Equal(t, "incomplete", result.Status)
+	require.Contains(t, result.Error, "取消")
+	require.Empty(t, f.upstream.calls)
+	require.Empty(t, f.billing.commands)
+	require.Empty(t, f.usage.created)
+}
+
+func TestGroupProbeFallbackAuditKeepsEarlierPhysicalFailure(t *testing.T) {
+	f := newGroupProbeExecutorFixture(t, false, false)
+	t.Cleanup(f.deferred.Stop)
+	fallback := &service.Group{ID: 3142, Name: "actual fallback", Platform: service.PlatformAnthropic, Status: service.StatusActive}
+	moderation := service.NewContentModerationService(&contentModerationHandlerSettingRepo{values: map[string]string{
+		service.SettingKeyRiskControlEnabled:      "true",
+		service.SettingKeyContentModerationConfig: `{"enabled":true,"mode":"pre_block","all_groups":false,"group_ids":[3142],"keyword_blocking_mode":"keyword_only"}`,
+	}}, &contentModerationHandlerTestRepo{}, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(moderation.Stop)
+	trace := service.NewGroupProbeTrace(f.group, "synthetic-fallback-session", nil)
+	ctx := service.WithGroupProbeTrace(context.Background(), trace)
+	trace.BeginForward(&service.Account{ID: 1, Name: "original account", Platform: service.PlatformOpenAI})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.invalid/v1/responses", strings.NewReader(`{"model":"gpt-5.1","input":"hi"}`))
+	require.NoError(t, err)
+	resp, err := f.upstream.Do(req, "", 1, 1)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	trace.CompleteForward(1, "gpt-5.1", errors.New("synthetic original failure"))
+	before, _ := trace.Snapshot()
+	require.Len(t, before, 1)
+	require.Equal(t, "failed", before[0].Status)
+	trace.SetGroup(fallback)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+	actor := gatewayTextActor{group: f.group, groupID: &f.group.ID, probe: &groupProbeRun{trace: trace}}
+	// No coordinator is configured: the real legacy-only route must remain
+	// usable, and its scope must be checked against the actual fallback group.
+	require.False(t, actor.checkProbeDispatchGroup(c, nil, moderation, "gpt-5.1"))
+	require.Contains(t, trace.BlockedReason(), "已阻止本次派发")
+	require.NotContains(t, trace.BlockedReason(), "未向上游发起请求")
+	trace.ConfirmTerminal(false, trace.BlockedReason())
+	after, _ := trace.Snapshot()
+	require.Equal(t, before, after, "later local rejection must not overwrite an earlier real failed attempt")
+	require.Equal(t, []int64{1}, f.upstream.calls)
+	require.Empty(t, f.billing.commands)
+	require.Empty(t, f.usage.created)
 }
 
 func TestGroupProbeExecutorStopsLocalGuardWithoutFalseUpstreamFailure(t *testing.T) {

@@ -21,6 +21,9 @@ type ScheduledTestPlan struct {
 	Batch          *WhitelistBatchView  `json:"batch,omitempty"`
 	CreatedAt      time.Time            `json:"created_at"`
 	UpdatedAt      time.Time            `json:"updated_at"`
+	// Transaction-local response data, never persisted or directly serialized.
+	CompletedResult        *ScheduledTestResult `json:"-"`
+	CurrentWhitelistModels *[]string            `json:"-"`
 }
 
 // ScheduledTestResult represents a single test execution result.

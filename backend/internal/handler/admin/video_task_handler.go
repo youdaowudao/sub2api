@@ -98,7 +98,7 @@ func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 		return
 	}
 	principal := adminaccess.RestrictedFromContext(c.Request.Context())
-	if principal != nil && len(principal.Policy.RulesFor("video_tasks.charge_check")) == 0 {
+	if principal != nil && len(service.VideoTaskOperationRules(c.Request.Context(), "video_tasks.charge_check")) == 0 {
 		response.Forbidden(c, "未授权核查视频任务")
 		return
 	}
@@ -150,8 +150,12 @@ func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 
 func (h *VideoTaskHandler) listScoped(c *gin.Context) {
 	ctx := c.Request.Context()
+	if adminaccess.StandardAccountPrincipal(ctx) != nil && (len(c.Request.URL.Query()) != 1 || len(c.Request.URL.Query()["task_id"]) != 1) {
+		h.listAccountTasks(c)
+		return
+	}
 	p := adminaccess.RestrictedFromContext(ctx)
-	if p == nil || len(p.Policy.RulesFor("video_tasks.read")) == 0 {
+	if p == nil || len(service.VideoTaskOperationRules(ctx, "video_tasks.read")) == 0 {
 		response.Forbidden(c, "未授权读取视频任务")
 		return
 	}
@@ -183,4 +187,68 @@ func (h *VideoTaskHandler) listScoped(c *gin.Context) {
 	}
 	service.RecordScopedVideoOperation(ctx, service.ScopedVideoOperationAudit{Action: "read", TaskID: ids[0], Outcome: "read"})
 	response.Paginated(c, []service.ScopedVideoTaskRow{*row}, 1, 1, 1)
+}
+
+func (h *VideoTaskHandler) listAccountTasks(c *gin.Context) {
+	for key, values := range c.Request.URL.Query() {
+		switch key {
+		case "task_id", "group_id", "account_id", "status", "billing_state", "billing_check", "model", "failure_reason", "start_date", "end_date", "start_time", "end_time", "timezone", "page", "page_size", "risk_only", "send_state":
+		default:
+			response.BadRequest(c, "Unsupported scoped video task filter: "+key)
+			return
+		}
+		if len(values) != 1 {
+			response.BadRequest(c, "Provide one value per filter")
+			return
+		}
+	}
+	page, size := response.ParsePagination(c)
+	size = min(size, 200)
+	f := service.VideoRelayAdminFilter{TaskID: c.Query("task_id"), Status: c.Query("status"), BillingCheck: c.Query("billing_check"), SendState: c.Query("send_state"), HideChargeCheck: h.cfg != nil && h.cfg.RunMode == config.RunModeSimple}
+	if f.TaskID != "" && !service.ValidVideoRelayTaskID(f.TaskID) {
+		response.BadRequest(c, "Invalid task_id")
+		return
+	}
+	switch f.Status {
+	case "", "processing", "confirmation", "completed", "failed":
+	default:
+		response.BadRequest(c, "Invalid status; use send_state=pending for unsent tasks")
+		return
+	}
+	if f.SendState != "" && f.SendState != "pending" {
+		response.BadRequest(c, "Invalid send_state")
+		return
+	}
+	if f.HideChargeCheck && f.BillingCheck != "" {
+		response.Forbidden(c, "Billing verification is not available in simple mode.")
+		return
+	}
+	if !service.ValidVideoRelayBillingCheckFilter(f.BillingCheck) {
+		response.BadRequest(c, "Invalid billing_check")
+		return
+	}
+	if v, ok := c.GetQuery("risk_only"); ok {
+		if v != "true" && v != "false" {
+			response.BadRequest(c, "Invalid risk_only")
+			return
+		}
+		f.RiskOnly = v == "true"
+	}
+	if err := parseVideoTaskFilters(c, &f); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	repo, ok := h.repo.(interface {
+		ListScopedVideoTasks(context.Context, service.VideoRelayAdminFilter, int, int) ([]service.ScopedVideoTaskRow, int64, error)
+	})
+	if !ok {
+		response.Error(c, 503, "视频任务暂不可查询")
+		return
+	}
+	rows, total, err := repo.ListScopedVideoTasks(c.Request.Context(), f, (page-1)*size, size)
+	if err != nil {
+		response.Error(c, 503, "视频任务查询失败，请刷新重试")
+		return
+	}
+	response.Paginated(c, rows, total, page, size)
 }

@@ -151,11 +151,17 @@ const videoOpsPreset = [
   'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview',
   'video_tasks.read', 'video_tasks.charge_check', 'accounts.create', 'accounts.credentials',
   'accounts.network', 'accounts.status', 'accounts.schedule', 'groups.list.read',
-  'groups.models.read', 'groups.models.write',
+  'groups.models.read', 'groups.models.write', 'accounts.full',
 ]
 const videoPresetReady = computed(() => videoOpsPreset.every(id => permissions.value.some(p => p.id === id && (p.scope === 'account' || p.scope === 'group'))))
 function applyVideoPreset(rule: AccessRule) {
   if (!videoPresetReady.value || busy.value || draft.value?.policy.full_access) return
+  if (!rule.group_ids.length && !rule.all_groups && !rule.include_ungrouped) {
+    error.value = t('adminAccessKeys.videoOpsPresetScopeRequired')
+    return
+  }
+  error.value = ''
+  if (!rule.account_types.length) rule.account_types = [...accountTypes]
   rule.permissions = [...new Set([...rule.permissions, ...videoOpsPreset])]
 }
 const accountPermissions = computed(() => permissions.value.filter(p => p.scope === 'account').sort((a, b) => Number(b.id === 'accounts.full') - Number(a.id === 'accounts.full')))

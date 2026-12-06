@@ -7,12 +7,12 @@
      <tr class="vm-model"><td colspan="5"><div class="vm-model-in">
       <div class="vm-name"><span :class="'vm-mono vm-mono-'+familyIndex(model.id)">{{ monogram(model.id) }}</span><div class="vm-name-text"><div class="vm-name-main"><b>{{ splitModelName(model.id).main }}</b><button type="button" class="vm-ic-sm" :title="t('videoSpecs.copyName')" :aria-label="t('videoSpecs.copyName')" @click="copyToClipboard(model.id)" v-html="ICON.copy" /></div><div v-if="splitModelName(model.id).sub" class="vm-name-sub">{{ splitModelName(model.id).sub }}</div></div></div>
       <div class="vm-model-side"><span v-for="line in costs[model.id]?.lines ?? []" :key="line.account_id" class="vm-line" :title="line.account_name+' › '+line.base_model"><b>{{ line.account_name }}</b><i>›</i><span>{{ line.base_model }}</span></span><span v-if="model.video.presentation?.note" class="vm-chip vm-chip-mute">{{ t('videoSpecs.hasNote') }}</span><button type="button" class="vm-btn vm-btn-sec vm-btn-sm" :disabled="!canEdit" @click="emit('manage',model)">{{ t('videoSpecs.manage') }}</button></div>
-     </div></td></tr>
+     </div><p v-if="is480Paused(model.id,model.video.combinations)" class="vm-note">{{ t('videoSpecs.paused480') }}</p><p v-if="model.video.combinations.some(c=>hasSourceVideo(model.id,c) && !c.price.reference_billing_mode)" class="vm-note">{{ t('videoSpecs.sourceVideoIncluded') }}</p></td></tr>
      <template v-for="(row,index) in rows" :key="index">
       <tr :class="['vm-row',{'vm-warn':row.level==='lo','vm-bad':row.level==='neg'}]">
        <td class="vm-c-spec"><div class="vm-spec"><span class="vm-reslist"><span v-for="res in row.res" :key="res" :class="['vm-res',resolutionClass(res)]">{{ resolutionLabel(res) }}</span></span><span class="vm-dur">{{ durationText(row,t) }}</span></div></td>
-       <td :data-label="t('videoSpecs.colMode')"><div class="vm-modes"><span v-if="row.modes.includes('no')" class="vm-chip vm-chip-mute">{{ t('videoSpecs.modeNo') }}</span><span v-if="row.modes.includes('ref')" class="vm-chip vm-chip-ref">{{ t('videoSpecs.withVideo') }}</span><span v-if="row.price.reference_billing_mode==='reference_seconds'" class="vm-pending-tag">{{ t('videoSpecs.modeDynamic') }}</span><button type="button" class="vm-ic-sm" :title="t('videoSpecs.details')" :aria-label="t('videoSpecs.details')" :aria-expanded="open[model.id]===index" @click="toggle(model.id,index)" v-html="ICON.info" /></div></td>
-       <td :data-label="t('videoSpecs.colPrice')"><div class="vm-price"><div class="vm-amt"><b>{{ formatUsd(row.price.amount) }}</b><span>{{ t(row.price.unit==='per_output_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div><template v-if="row.price.reference_billing_mode==='reference_seconds'"><div class="vm-plus">{{ t('videoSpecs.refPlus',{amount:formatUsd(row.price.reference_price_per_second!)}) }}</div><div class="vm-sub vm-wrap">{{ t('videoSpecs.refHold') }}</div><div v-for="cap in referenceCaps(row.combinations[0],t)" :key="cap" class="vm-sub">{{ cap }}</div></template></div></td>
+       <td :data-label="t('videoSpecs.colMode')"><div class="vm-modes"><span v-if="row.modes.includes('no')" class="vm-chip vm-chip-mute">{{ t('videoSpecs.modeNo') }}</span><span v-if="row.modes.includes('ref')" class="vm-chip vm-chip-ref">{{ t(row.combinations.some(c=>hasSourceVideo(model.id,c))?'videoSpecs.sourceVideoRequired':'videoSpecs.withVideo') }}</span><span v-if="row.price.reference_billing_mode==='reference_seconds'" class="vm-pending-tag">{{ t('videoSpecs.modeDynamic') }}</span><button type="button" class="vm-ic-sm" :title="t('videoSpecs.details')" :aria-label="t('videoSpecs.details')" :aria-expanded="open[model.id]===index" @click="toggle(model.id,index)" v-html="ICON.info" /></div></td>
+       <td :data-label="t('videoSpecs.colPrice')"><div class="vm-price"><div class="vm-amt"><b>{{ formatVideoPrice(row.price.amount) }}</b><span>{{ t(row.price.unit==='per_output_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div><template v-if="row.price.reference_billing_mode==='reference_seconds'"><div class="vm-plus">{{ t('videoSpecs.refPlus',{amount:formatVideoPrice(row.price.reference_price_per_second!)}) }}</div><div class="vm-sub vm-wrap">{{ t('videoSpecs.refHold') }}</div><div v-for="cap in referenceCaps(row.combinations[0],t)" :key="cap" class="vm-sub">{{ cap }}</div></template><div v-else-if="row.modes.includes('ref') && !row.combinations.some(c=>hasSourceVideo(model.id,c))" class="vm-sub">{{ t('videoSpecs.referenceIncluded') }}</div></div></td>
        <td :data-label="t('videoSpecs.colCost')">
         <div v-if="costUnavailable" class="vm-na"><b>—</b></div>
         <template v-else-if="row.level==='unk'">
@@ -21,16 +21,16 @@
         </template>
         <div v-else-if="row.worst?.cost" class="vm-price">
          <template v-if="row.worst.cost.unit==='mixed'"><b>{{ t('videoSpecs.costTiered') }}</b><div class="vm-sub">{{ t('videoSpecs.costTieredHint') }}</div></template>
-         <div v-else class="vm-amt"><b style="font-size:14px;font-weight:600">{{ formatUsd(row.worst.cost.min) }}{{ row.worst.cost.min!==row.worst.cost.max?'–'+formatUsd(row.worst.cost.max):'' }}</b><span>{{ t(row.worst.cost.unit==='per_output_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div>
-         <div v-if="row.price.reference_billing_mode==='reference_seconds'" class="vm-plus">{{ t('videoSpecs.refCost',{amount:formatUsd(row.worst.reference_cost_per_second!)}) }}</div>
+         <div v-else class="vm-amt"><b style="font-size:14px;font-weight:600">{{ formatVideoPrice(row.worst.cost.min) }}{{ row.worst.cost.min!==row.worst.cost.max?'–'+formatVideoPrice(row.worst.cost.max):'' }}</b><span>{{ t(row.worst.cost.unit==='per_output_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div>
+         <div v-if="row.price.reference_billing_mode==='reference_seconds'" class="vm-plus">{{ t('videoSpecs.refCost',{amount:formatVideoPrice(row.worst.reference_cost_per_second!)}) }}</div>
          <div v-if="row.costs.length>1" class="vm-sub">{{ t('videoSpecs.linesWorst',{count:row.costs.length}) }}</div>
         </div>
        </td>
        <td :data-label="t('videoSpecs.colProfit')">
-        <div :class="'vm-profit vm-'+row.level"><div class="vm-pct"><b>{{ profitText(row.margin) }}</b><span v-if="row.margin!==null" class="vm-bar"><i :style="{width:profitWidth(row.margin,line)+'%'}" /></span></div>
+        <div :class="'vm-profit vm-'+row.level"><div v-if="row.price.reference_billing_mode==='reference_seconds'" class="text-xs text-gray-500">{{ t('videoSpecs.componentMargin') }}</div><div class="vm-pct"><b>{{ profitText(row.margin) }}</b><span v-if="row.margin!==null" class="vm-bar"><i :style="{width:profitWidth(row.margin,line)+'%'}" /></span></div>
          <template v-if="row.level!=='unk' && row.worst?.cost">
-          <div v-if="row.price.reference_billing_mode==='reference_seconds'" class="vm-sub">{{ t('videoSpecs.profitSplit',{base:profitText(row.worst.margin_percent),ref:profitText(row.worst.reference_margin_percent)}) }}</div>
-          <div v-else-if="row.worst.cost.unit===row.price.unit && row.worst.cost.min===row.worst.cost.max" class="vm-sub">{{ t(row.price.unit==='per_output_second'?'videoSpecs.diffPerSecond':'videoSpecs.diffPerItem',{amount:(row.price.amount-row.worst.cost.min>=0?'+':'−')+formatUsd(Math.abs(row.price.amount-row.worst.cost.min))}) }}</div>
+          <div v-if="row.price.reference_billing_mode==='reference_seconds'" class="vm-sub">{{ t('videoSpecs.profitSplit',{base:profitText(row.worst.margin_percent),ref:profitText(row.worst.reference_margin_percent)}) }}</div><div v-if="row.price.reference_billing_mode==='reference_seconds' && row.orderMargin!==null" class="vm-sub">{{ t('videoSpecs.orderMargin',{value:row.orderMargin.toFixed(1)+'%'}) }}</div>
+          <div v-if="row.price.reference_billing_mode!=='reference_seconds' && row.worst.cost.unit===row.price.unit && row.worst.cost.min===row.worst.cost.max" class="vm-sub">{{ t(row.price.unit==='per_output_second'?'videoSpecs.diffPerSecond':'videoSpecs.diffPerItem',{amount:(row.price.amount-row.worst.cost.min>=0?'+':'−')+formatVideoPrice(Math.abs(row.price.amount-row.worst.cost.min))}) }}</div>
          </template>
         </div>
        </td>
@@ -51,12 +51,12 @@ import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import type { VideoCatalogModel, VideoCatalogModelCost } from '@/api/videoModels'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatBytes } from '@/utils/format'
-import { ICON, buildAdminRows, costLevel, familyIndex, monogram, splitModelName, resolutionClass, resolutionLabel, durationText, formatUsd, referenceCaps, detailItems, profitText, profitWidth, type DisplayFilter } from './videoSpecDisplay'
+import { ICON, buildAdminRows, costLevel, familyIndex, monogram, splitModelName, resolutionClass, resolutionLabel, durationText, formatVideoPrice, hasSourceVideo, is480Paused, worstOrderMargin, referenceCaps, detailItems, profitText, profitWidth, type DisplayFilter } from './videoSpecDisplay'
 const props=defineProps<{models:VideoCatalogModel[];hasModels:boolean;costs:Record<string,VideoCatalogModelCost>;filter:DisplayFilter;line:number;costUnavailable:boolean;onlyLow:boolean;canEdit:boolean;resetKey:number}>()
 const emit=defineEmits<{manage:[model:VideoCatalogModel]}>()
 const {t}=useI18n()
 const {copyToClipboard}=useClipboard()
-const visible=computed(()=>props.models.map(model=>({model,rows:buildAdminRows(model,{...props.filter,cost:props.costs[model.id],line:props.line,costUnavailable:props.costUnavailable,onlyLow:props.onlyLow}).map(row=>({...row,...costLevel(row.costs,row.price,props.line,props.costUnavailable)}))})).filter(x=>x.rows.length))
+const visible=computed(()=>props.models.map(model=>({model,rows:buildAdminRows(model,{...props.filter,cost:props.costs[model.id],line:props.line,costUnavailable:props.costUnavailable,onlyLow:props.onlyLow}).map(row=>({...row,...costLevel(row.costs,row.price,props.line,props.costUnavailable),orderMargin:props.costUnavailable?null:worstOrderMargin(row)}))})).filter(x=>x.rows.length))
 const open=ref<Record<string,number>>({})
 function toggle(id:string,index:number){open.value[id]=open.value[id]===index?-1:index}
 watch(()=>[props.models,props.filter,props.onlyLow,props.resetKey],()=>{open.value={}}, {deep:true})

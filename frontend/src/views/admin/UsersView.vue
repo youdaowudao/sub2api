@@ -5,7 +5,7 @@
       <template #filters>
         <div class="flex flex-wrap items-center gap-3">
           <!-- Left: Search + Active Filters -->
-          <div class="flex flex-1 flex-wrap items-center gap-3">
+          <div class="flex min-w-0 max-w-full flex-1 basis-full flex-wrap items-center gap-3 md:basis-0">
             <!-- Search Box -->
             <div class="relative w-full md:w-64">
               <Icon
@@ -49,7 +49,7 @@
             </div>
 
             <!-- Group Filter (visible when enabled) -->
-            <div v-if="visibleFilters.has('group')" class="w-full sm:w-44">
+            <div v-if="visibleFilters.has('group')" class="w-full min-w-0 max-w-full sm:w-44">
               <Select
                 v-model="filters.group" :disabled="!groupsReady"
                 expand-groups
@@ -65,7 +65,7 @@
 
             <GroupOptionsStatus v-if="!visibleFilters.has('group') && isColumnVisible('groups')" :loading="groupsLoading" :failed="groupsFailed" @retry="loadAllGroups" />
             <!-- API Key Group Filter (visible when enabled) -->
-            <div v-if="visibleFilters.has('apiKeyGroup')" class="w-full sm:w-44">
+            <div v-if="visibleFilters.has('apiKeyGroup')" class="w-full min-w-0 max-w-full sm:w-44">
               <Select
                 v-model="filters.apiKeyGroup" :disabled="!keyGroupsReady"
                 expand-groups
@@ -353,56 +353,25 @@
               <!-- 专属分组行 -->
               <span
                 v-if="getUserGroups(row).exclusive.length > 0"
-                class="group/ex relative inline-flex cursor-pointer items-center gap-1 whitespace-nowrap text-xs"
-                @click.stop="toggleExpandedGroup(row.id)"
+                class="group/ex inline-flex cursor-pointer items-center gap-1 whitespace-nowrap text-xs"
+                @pointerenter="showGroupTooltip(row, 'exclusive', $event)"
+                @pointerleave="hideGroupTooltip"
+                @click.stop="toggleExpandedGroup(row, $event)"
               >
                 <Icon name="shield" size="xs" class="h-3.5 w-3.5 text-purple-500 dark:text-purple-400" />
                 <span class="font-medium text-purple-600 dark:text-purple-400">{{ getUserGroups(row).exclusive.length }}</span>
                 <span class="text-gray-500 dark:text-dark-400">{{ t('admin.users.exclusiveLabel') }}</span>
-                <!-- Hover tooltip（操作菜单未打开时显示） -->
-                <div
-                  v-if="expandedGroupUserId !== row.id"
-                  class="pointer-events-none absolute left-0 top-full z-50 mt-1.5 rounded bg-gray-900 px-2.5 py-1.5 text-xs text-white opacity-0 shadow-lg transition-opacity duration-75 group-hover/ex:opacity-100 dark:bg-dark-600"
-                >
-                  <div class="absolute left-4 bottom-full border-4 border-transparent border-b-gray-900 dark:border-b-dark-600"></div>
-                  <div class="flex flex-col gap-0.5 whitespace-nowrap">
-                    <span v-for="g in getUserGroups(row).exclusive" :key="g.id">{{ g.name }}</span>
-                  </div>
-                </div>
-                <!-- 点击展开分组操作菜单 -->
-                <div
-                  v-if="expandedGroupUserId === row.id"
-                  class="absolute left-0 top-full z-50 mt-1.5 min-w-[160px] overflow-hidden rounded-lg border border-gray-200 bg-white py-1 text-xs shadow-xl dark:border-dark-600 dark:bg-dark-700"
-                >
-                  <div class="border-b border-gray-100 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-gray-400 dark:border-dark-600 dark:text-dark-400">
-                    {{ t('admin.users.clickToReplace') }}
-                  </div>
-                  <div
-                    v-for="g in getUserGroups(row).exclusive"
-                    :key="g.id"
-                    class="flex cursor-pointer items-center gap-2 px-3 py-2 text-gray-700 transition-colors hover:bg-primary-50 hover:text-primary-600 dark:text-dark-200 dark:hover:bg-primary-900/30 dark:hover:text-primary-400"
-                    @click.stop="openGroupReplace(row, g)"
-                  >
-                    <Icon name="swap" size="xs" class="h-3.5 w-3.5 flex-shrink-0 opacity-50" />
-                    <span class="flex-1">{{ g.name }}</span>
-                  </div>
-                </div>
               </span>
               <!-- 公开分组行 -->
               <span
                 v-if="getUserGroups(row).publicGroups.length > 0"
-                class="group/pub relative inline-flex cursor-default items-center gap-1 whitespace-nowrap text-xs"
+                class="group/pub inline-flex cursor-default items-center gap-1 whitespace-nowrap text-xs"
+                @pointerenter="showGroupTooltip(row, 'publicGroups', $event)"
+                @pointerleave="hideGroupTooltip"
               >
                 <Icon name="globe" size="xs" class="h-3.5 w-3.5 text-gray-400 dark:text-dark-500" />
                 <span class="font-medium text-gray-600 dark:text-dark-300">{{ getUserGroups(row).publicGroups.length }}</span>
                 <span class="text-gray-400 dark:text-dark-500">{{ t('admin.users.publicLabel') }}</span>
-                <!-- Tooltip: 向下弹出 -->
-                <div class="pointer-events-none absolute left-0 top-full z-50 mt-1.5 rounded bg-gray-900 px-2.5 py-1.5 text-xs text-white opacity-0 shadow-lg transition-opacity duration-75 group-hover/pub:opacity-100 dark:bg-dark-600">
-                  <div class="absolute left-4 bottom-full border-4 border-transparent border-b-gray-900 dark:border-b-dark-600"></div>
-                  <div class="flex flex-col gap-0.5 whitespace-nowrap">
-                    <span v-for="g in getUserGroups(row).publicGroups" :key="g.id">{{ g.name }}</span>
-                  </div>
-                </div>
               </span>
               <!-- 都没有 -->
               <span
@@ -418,7 +387,7 @@
               v-if="row.subscriptions && row.subscriptions.length > 0"
               class="flex flex-wrap gap-1.5"
             >
-              <GroupBadge
+              <GroupBadge :truncate="false"
                 v-for="sub in row.subscriptions"
                 :key="sub.id"
                 :name="sub.group?.name || ''"
@@ -689,6 +658,55 @@
       </template>
     </TablePageLayout>
 
+    <Teleport to="body">
+      <div
+        v-if="groupReplaceMenu"
+        :key="groupReplaceMenu.user.id"
+        ref="groupMenuElement"
+        class="user-group-replace-menu fixed z-50 w-max min-w-[min(160px,calc(100vw-16px))] max-w-[min(600px,calc(100vw-16px))] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 text-xs shadow-xl dark:border-dark-600 dark:bg-dark-700"
+        :style="groupMenuStyle ?? hiddenGroupPanelStyle"
+        @click.stop="closeExpandedGroup"
+      >
+        <div class="border-b border-gray-100 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-gray-400 dark:border-dark-600">
+          {{ t('admin.users.clickToReplace') }}
+        </div>
+        <div
+          v-for="group in groupReplaceMenu.groups"
+          :key="group.id"
+          class="flex cursor-pointer items-center gap-2 px-3 py-2 text-gray-700 transition-colors hover:bg-primary-50 hover:text-primary-600 dark:text-dark-200 dark:hover:bg-primary-900/30 dark:hover:text-primary-400"
+          @click.stop="openGroupReplace(group)"
+        >
+          <Icon name="swap" size="xs" class="h-3.5 w-3.5 shrink-0 opacity-50" />
+          <span class="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{{ group.name }}</span>
+        </div>
+      </div>
+      <div
+        v-if="activeGroupTooltip"
+        ref="groupTooltipElement"
+        role="tooltip"
+        class="user-group-tooltip pointer-events-none fixed z-50 w-max max-w-[min(600px,calc(100vw-16px))] rounded bg-gray-900 px-2.5 py-1.5 text-xs text-white shadow-lg dark:bg-dark-600"
+        :style="groupTooltipLayout?.style ?? hiddenGroupPanelStyle"
+      >
+        <div
+          ref="groupTooltipNames"
+          class="flex min-w-0 flex-col gap-0.5 whitespace-normal [overflow-wrap:anywhere]"
+          :class="groupTooltipOverflow ? 'invisible fixed left-0 top-0 w-max max-w-[min(600px,calc(100vw-16px))] px-2.5 py-1.5' : 'max-w-full'"
+          :aria-hidden="groupTooltipOverflow"
+        >
+          <span v-for="group in activeGroupTooltip.groups" :key="group.id" class="shrink-0">{{ group.name }}</span>
+        </div>
+        <p v-if="groupTooltipOverflow" class="whitespace-normal [overflow-wrap:anywhere]">
+          {{ t('admin.users.groupNamesOverflow') }}
+        </p>
+        <div
+          v-if="groupTooltipLayout?.arrow"
+          class="absolute -translate-x-1/2 border-4 border-transparent"
+          :class="groupTooltipLayout.arrow.below ? 'bottom-full border-b-gray-900 dark:border-b-dark-600' : 'top-full border-t-gray-900 dark:border-t-dark-600'"
+          :style="{ left: groupTooltipLayout.arrow.left }"
+        ></div>
+      </div>
+    </Teleport>
+
     <!-- Action Menu (Teleported) -->
     <Teleport to="body">
       <div
@@ -801,7 +819,7 @@
       @success="loadUsers"
     />
     <UserApiKeysModal :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
-    <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="loadUsers" />
+    <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" :listed-groups="listedGroupsForUser" @close="closeAllowedGroupsModal" @success="loadUsers" />
     <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="loadUsers" />
     <UserBalanceHistoryModal :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
     <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="loadUsers" />
@@ -813,8 +831,9 @@
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
+import { getFloatingPanelPosition, getTooltipPosition } from '@/utils/floatingPanel'
 
-import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, shallowRef, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -1576,20 +1595,192 @@ const handleClickOutside = (event: MouseEvent) => {
     openUsageSortMenu.value = null
   }
   // Close expanded group dropdown when clicking outside
-  if (expandedGroupUserId.value !== null) {
-    expandedGroupUserId.value = null
-  }
+  closeExpandedGroup()
 }
 
 // Allowed groups modal state
 const showAllowedGroupsModal = ref(false)
 const allowedGroupsUser = ref<AdminUser | null>(null)
+const listedGroupsForUser = computed(() => {
+  if (!showAllowedGroupsModal.value || !allowedGroupsUser.value) return undefined
+  const { exclusive, publicGroups } = getUserGroups(allowedGroupsUser.value)
+  return [...exclusive, ...publicGroups]
+})
 
-// Expanded group dropdown state (click to show exclusive groups list)
-const expandedGroupUserId = ref<number | null>(null)
-const toggleExpandedGroup = (userId: number) => {
-  expandedGroupUserId.value = expandedGroupUserId.value === userId ? null : userId
+type GroupAnchor = { user: AdminUser; trigger: HTMLElement }
+type GroupKind = keyof ReturnType<typeof getUserGroups>
+
+const groupPanelInset = 8
+const hiddenGroupPanelStyle = { visibility: 'hidden' } as const
+const groupHover = shallowRef<(GroupAnchor & { kind: GroupKind }) | null>(null)
+const expandedGroup = shallowRef<GroupAnchor | null>(null)
+const groupTooltipElement = ref<HTMLElement | null>(null)
+const groupTooltipNames = ref<HTMLElement | null>(null)
+const groupMenuElement = ref<HTMLElement | null>(null)
+const groupTooltipOverflow = ref(false)
+const groupTooltipLayout = ref<{
+  style: { left: string; top: string }
+  arrow?: { left: string; below: boolean }
+} | null>(null)
+const groupMenuStyle = ref<{ left: string; top?: string; bottom?: string; maxHeight: string } | null>(null)
+let groupLayoutFrame: number | null = null
+
+const activeGroupTooltip = computed(() => {
+  const hover = groupHover.value
+  if (!hover || (hover.kind === 'exclusive' && expandedGroup.value?.user.id === hover.user.id)) return null
+  const groups = getUserGroups(hover.user)[hover.kind]
+  return groups.length ? { ...hover, groups } : null
+})
+
+const groupReplaceMenu = computed(() => {
+  const anchor = expandedGroup.value
+  if (!anchor) return null
+  const groups = getUserGroups(anchor.user).exclusive
+  return groups.length ? { ...anchor, groups } : null
+})
+
+const closeGroupTooltip = () => {
+  groupHover.value = null
+  groupTooltipLayout.value = null
+  groupTooltipOverflow.value = false
 }
+
+const showGroupTooltip = (user: AdminUser, kind: GroupKind, event: PointerEvent) => {
+  if (event.pointerType !== 'mouse' || !(event.currentTarget instanceof HTMLElement)) return
+  groupTooltipLayout.value = null
+  groupTooltipOverflow.value = false
+  groupHover.value = { user, kind, trigger: event.currentTarget }
+}
+
+const hideGroupTooltip = (event: PointerEvent) => {
+  if (groupHover.value?.trigger === event.currentTarget) closeGroupTooltip()
+}
+
+const closeExpandedGroup = () => {
+  expandedGroup.value = null
+  groupMenuStyle.value = null
+}
+
+const toggleExpandedGroup = (user: AdminUser, event: MouseEvent) => {
+  if (expandedGroup.value?.user.id === user.id) {
+    closeExpandedGroup()
+  } else if (event.currentTarget instanceof HTMLElement) {
+    groupMenuStyle.value = null
+    if (groupHover.value?.trigger === event.currentTarget) groupTooltipLayout.value = null
+    expandedGroup.value = { user, trigger: event.currentTarget }
+  }
+}
+
+// Sticky headers and pinned columns can cover an anchor that still intersects the table.
+const getVisibleGroupAnchor = (trigger: HTMLElement) => {
+  if (!trigger.isConnected) return null
+  const rect = trigger.getBoundingClientRect()
+  const table = trigger.closest('.table-wrapper')?.getBoundingClientRect()
+  const left = Math.max(0, rect.left, table?.left ?? 0)
+  const top = Math.max(0, rect.top, table?.top ?? 0)
+  const right = Math.min(window.innerWidth, rect.right, table?.right ?? window.innerWidth)
+  const bottom = Math.min(window.innerHeight, rect.bottom, table?.bottom ?? window.innerHeight)
+  if (left >= right || top >= bottom) return null
+
+  const dx = Math.min(1, (right - left) / 2)
+  const dy = Math.min(1, (bottom - top) / 2)
+  const points = [
+    [(left + right) / 2, (top + bottom) / 2],
+    [left + dx, top + dy], [right - dx, top + dy],
+    [left + dx, bottom - dy], [right - dx, bottom - dy],
+  ]
+  return points.some(([x, y]) => {
+    const hit = document.elementsFromPoint(x, y).find(element =>
+      !groupMenuElement.value?.contains(element) && !groupTooltipElement.value?.contains(element)
+    )
+    return hit && trigger.contains(hit)
+  }) ? rect : null
+}
+
+const updateGroupTooltipLayout = () => {
+  const active = activeGroupTooltip.value
+  const panel = groupTooltipElement.value
+  const names = groupTooltipNames.value
+  if (!active || !panel || !names) return
+  const anchor = getVisibleGroupAnchor(active.trigger)
+  if (!anchor) {
+    closeGroupTooltip()
+    return
+  }
+
+  const viewportHeight = window.innerHeight
+  // Keep measuring the names at their natural width while the notice uses its own width.
+  const naturalHeight = groupTooltipOverflow.value ? names.offsetHeight : panel.offsetHeight
+  const overflow = naturalHeight > viewportHeight - groupPanelInset * 2
+  if (groupTooltipOverflow.value !== overflow) {
+    groupTooltipOverflow.value = overflow
+    return
+  }
+
+  const box = panel.getBoundingClientRect()
+  const preferredTop = anchor.bottom + groupPanelInset
+  const { left, top: fallbackTop } = getTooltipPosition(anchor, box, window.innerWidth, viewportHeight, 'top', groupPanelInset)
+  const top = preferredTop + box.height <= viewportHeight - groupPanelInset ? preferredTop : fallbackTop
+  const below = top >= anchor.bottom
+  const besideAnchor = below || top + box.height <= anchor.top
+  const arrowLeft = Math.max(4, Math.min(anchor.left + anchor.width / 2 - left, box.width - 4))
+  groupTooltipLayout.value = {
+    style: { left: left + 'px', top: top + 'px' },
+    arrow: besideAnchor ? { left: arrowLeft + 'px', below } : undefined,
+  }
+}
+
+const updateGroupMenuLayout = () => {
+  const active = groupReplaceMenu.value
+  const menu = groupMenuElement.value
+  if (!active || !menu) {
+    if (expandedGroup.value && !active) closeExpandedGroup()
+    return
+  }
+  const anchor = getVisibleGroupAnchor(active.trigger)
+  if (!anchor) {
+    closeExpandedGroup()
+    return
+  }
+
+  const { width } = menu.getBoundingClientRect()
+  const viewportWidth = window.innerWidth
+  const naturalHeight = menu.scrollHeight + menu.offsetHeight - menu.clientHeight
+  const { top, bottom, maxHeight } = getFloatingPanelPosition(anchor, viewportWidth, window.innerHeight, {
+    viewportPadding: groupPanelInset,
+    gap: groupPanelInset,
+    maxWidth: width,
+    maxHeightRatio: 1,
+    minComfortableHeight: naturalHeight,
+  })
+  const left = Math.max(groupPanelInset, Math.min(anchor.left, viewportWidth - groupPanelInset - width))
+  groupMenuStyle.value = {
+    left: left + 'px',
+    top: top === null ? undefined : top + 'px',
+    bottom: bottom === null ? undefined : bottom + 'px',
+    maxHeight: maxHeight + 'px',
+  }
+}
+
+const updateGroupPanels = () => {
+  updateGroupMenuLayout()
+  updateGroupTooltipLayout()
+}
+
+const scheduleGroupPanelLayout = () => {
+  if (groupLayoutFrame !== null || (!groupHover.value && !expandedGroup.value)) return
+  groupLayoutFrame = requestAnimationFrame(() => {
+    groupLayoutFrame = null
+    updateGroupPanels()
+  })
+}
+
+watch([activeGroupTooltip, groupReplaceMenu, groupTooltipOverflow], updateGroupPanels, { flush: 'post' })
+watch([loading, hasVisibleGroupsColumn], ([isLoading, showsGroups]) => {
+  if (!isLoading && showsGroups) return
+  closeGroupTooltip()
+  closeExpandedGroup()
+})
 
 // Group replace modal state
 const showGroupReplaceModal = ref(false)
@@ -1832,8 +2023,10 @@ const closeAllowedGroupsModal = () => {
   allowedGroupsUser.value = null
 }
 
-const openGroupReplace = (user: AdminUser, group: { id: number; name: string }) => {
-  expandedGroupUserId.value = null
+const openGroupReplace = (group: { id: number; name: string }) => {
+  const user = expandedGroup.value?.user
+  if (!user) return
+  closeExpandedGroup()
   groupReplaceUser.value = user
   groupReplaceOldGroup.value = group
   showGroupReplaceModal.value = true
@@ -1930,11 +2123,14 @@ const handleWithdrawFromHistory = () => {
 }
 
 // 滚动时关闭菜单
-const handleScroll = () => {
+const handleScroll = (event: Event) => {
   closeActionMenu()
+  if (event.target instanceof Node && groupMenuElement.value?.contains(event.target)) return
+  scheduleGroupPanelLayout()
 }
 
 onMounted(async () => {
+  window.addEventListener('resize', scheduleGroupPanelLayout)
   await loadAttributeDefinitions()
   loadSavedFilters()
   loadSavedColumns()
@@ -1953,6 +2149,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', scheduleGroupPanelLayout)
+  if (groupLayoutFrame !== null) cancelAnimationFrame(groupLayoutFrame)
   document.removeEventListener('click', handleClickOutside)
   window.removeEventListener('scroll', handleScroll, true)
   clearTimeout(searchTimeout)

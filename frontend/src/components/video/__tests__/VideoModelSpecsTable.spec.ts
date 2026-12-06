@@ -7,6 +7,8 @@ import type { ChannelModelPricing } from '@/api/admin/channels'
 
 const auth=reactive({user:{id:1},isAuthenticated:true,isLoggingOut:false,logoutVersion:0,token:'synthetic'})
 vi.mock('@/stores/auth',()=>({useAuthStore:()=>auth}))
+const app=reactive({cachedPublicSettings:{quick_import_image_group_id:0} as {quick_import_image_group_id?:number}|null,fetchPublicSettings:vi.fn()})
+vi.mock('@/stores/app',()=>({useAppStore:()=>app}))
 const api=vi.hoisted(()=>({user:vi.fn(),admin:vi.fn(),saveGroup:vi.fn(),saveSpec:vi.fn(),repairAccounts:vi.fn()}))
 vi.mock('@/api/videoModels',()=>({videoModelsAPI:api}))
 const settings=vi.hoisted(()=>({updateVideoPriceWarning:vi.fn()}))
@@ -17,6 +19,7 @@ vi.mock('vue-i18n',async(importOriginal)=>({
   useI18n:()=>({t:(key:string,args?:Record<string,unknown>)=>{
    if(key==='videoSpecs.refCost'||key==='videoSpecs.refPlus')return key+' '+args?.amount
    if(key==='videoSpecs.profitSplit')return key+' '+args?.base+' '+args?.ref
+   if(key==='videoSpecs.orderMargin')return key+' '+args?.value
    return key
   }})
 }))
@@ -34,10 +37,13 @@ const groupFixture=():AdminVideoCatalogGroup=>({price_warning_margin_percent:50,
 const button=(wrapper:ReturnType<typeof mount>,label:string)=>wrapper.findAll('button').find(b=>b.text()===label||b.attributes('aria-label')===label)!
 beforeEach(()=>{
   vi.clearAllMocks()
+  localStorage.removeItem('admin-video-model-group:1');localStorage.removeItem('admin-video-model-group:2')
+  app.cachedPublicSettings={quick_import_image_group_id:0}
+  app.fetchPublicSettings.mockReset().mockResolvedValue({quick_import_image_group_id:0})
   auth.user.id=1;auth.logoutVersion=0;auth.isAuthenticated=true;auth.isLoggingOut=false
   localStorage.setItem('auth_token','fixture.'+btoa(JSON.stringify({user_id:1,sid:'fixture-session'}))+'.synthetic')
   api.user.mockResolvedValue({groups:[{...group,models:[fixture('video-a',1)]},{...group,id:8,name:'Group eight',models:[fixture('video-c',1)]}]})
-  api.admin.mockResolvedValue({groups:[group],selected:groupFixture()})
+  api.admin.mockReset().mockResolvedValue({groups:[group],selected:groupFixture()})
   api.saveGroup.mockResolvedValue({id:7,updated_at:'2026-12-02T04:01:00Z',video_presentation:{'video-a':{note:'Updated',rank:1},'video-b':{rank:2}}})
 })
 describe('VideoModelSpecsTable',()=>{
@@ -48,7 +54,7 @@ describe('VideoModelSpecsTable',()=>{
     expect(wrapper.text()).toContain('Recommended video-a')
     await wrapper.get('[aria-label="videoSpecs.details"]').trigger('click')
     expect(wrapper.text()).toContain('videoSpecs.images: 0')
-    expect(wrapper.text()).toContain('$0.53')
+    expect(wrapper.text()).toContain('¥0.53')
     expect(wrapper.text()).not.toContain('videoSpecs.editPrice')
     expect(wrapper.find('[data-test="col-reorder"]').exists()).toBe(false)
     await wrapper.get('[data-testid="video-catalog-group"]').setValue('8')
@@ -63,7 +69,7 @@ describe('VideoModelSpecsTable',()=>{
     api.user.mockResolvedValue({groups:[{...group,models:[model]}]})
     const wrapper=mount(VideoModelSpecsTable,{global:{stubs:{Teleport:true}}})
     await flushPromises()
-    expect(wrapper.text()).toContain('$0.53')
+    expect(wrapper.text()).toContain('¥0.53')
     expect(wrapper.text()).toContain('videoSpecs.refPlus')
     expect(wrapper.text()).toContain('videoSpecs.refHold')
   })
@@ -116,6 +122,160 @@ function renderAdmin(){
     VueDraggable:{template:'<div><slot /></div>'}
   }}})
 }
+describe('admin video group preference',()=>{
+  const preferenceKey='admin-video-model-group:1'
+  const groupRefs=[group,{...group,id:8,name:'Image group'},{...group,id:9,name:'Other video group'}]
+  const response=(id=7)=>({groups:groupRefs,selected:{...groupFixture(),...groupRefs.find(g=>g.id===id)!}})
+  const requestedGroups=()=>api.admin.mock.calls.map(([id])=>id)
+  const selectedGroup=(w:ReturnType<typeof mount>)=>(w.get('[data-testid="video-catalog-group"]').element as HTMLSelectElement).value
+  beforeEach(()=>{
+    app.cachedPublicSettings={quick_import_image_group_id:8}
+    api.admin.mockImplementation(async(id?:number)=>response(id))
+  })
+  it('opens the configured image group directly without loading the first group or saving an automatic choice',async()=>{
+    const w=renderAdmin();await flushPromises()
+    expect(requestedGroups()).toEqual([8]);expect(selectedGroup(w)).toBe('8')
+    expect(app.fetchPublicSettings).not.toHaveBeenCalled();expect(localStorage.getItem(preferenceKey)).toBeNull()
+  })
+  it('follows a changed site default when the administrator has not made a manual choice',async()=>{
+    const w=renderAdmin();await flushPromises();w.unmount()
+    app.cachedPublicSettings={quick_import_image_group_id:9}
+    const again=renderAdmin();await flushPromises()
+    expect(selectedGroup(again)).toBe('9');expect(requestedGroups()).toEqual([8,9])
+    expect(localStorage.getItem(preferenceKey)).toBeNull()
+  })
+  it('remembers a successful manual selection across refresh and remount',async()=>{
+    const w=renderAdmin();await flushPromises()
+    await w.get('[data-testid="video-catalog-group"]').setValue('9');await flushPromises()
+    expect(localStorage.getItem(preferenceKey)).toBe('9')
+    await button(w,'common.refresh').trigger('click');await flushPromises()
+    expect(selectedGroup(w)).toBe('9');w.unmount()
+    const again=renderAdmin();await flushPromises()
+    expect(selectedGroup(again)).toBe('9');expect(requestedGroups()).toEqual([8,9,9,9])
+  })
+  it('keeps preferences separate for each administrator',async()=>{
+    localStorage.setItem(preferenceKey,'9')
+    const w=renderAdmin();await flushPromises();expect(selectedGroup(w)).toBe('9');w.unmount()
+    auth.user.id=2
+    localStorage.setItem('auth_token','fixture.'+btoa(JSON.stringify({user_id:2,sid:'fixture-session-two'}))+'.synthetic')
+    const other=renderAdmin();await flushPromises()
+    expect(selectedGroup(other)).toBe('8');expect(requestedGroups()).toEqual([9,8])
+    expect(localStorage.getItem(preferenceKey)).toBe('9')
+  })
+  it('removes a deleted remembered group and falls back to the configured group',async()=>{
+    localStorage.setItem(preferenceKey,'9')
+    api.admin.mockRejectedValueOnce({status:404,code:404,reason:'GROUP_NOT_FOUND'})
+    const w=renderAdmin();await flushPromises()
+    expect(selectedGroup(w)).toBe('8');expect(requestedGroups()).toEqual([9,8])
+    expect(localStorage.getItem(preferenceKey)).toBeNull();expect(w.text()).not.toContain('videoSpecs.loadFailed')
+  })
+  it('bounds fallback to the original default when both preferred groups have disappeared',async()=>{
+    localStorage.setItem(preferenceKey,'9')
+    api.admin.mockRejectedValueOnce({status:404,code:404,reason:'GROUP_NOT_FOUND'}).mockRejectedValueOnce({status:404,code:404,reason:'GROUP_NOT_FOUND'})
+    const w=renderAdmin();await flushPromises()
+    expect(requestedGroups()).toEqual([9,8,undefined]);expect(selectedGroup(w)).toBe('7')
+  })
+  it('does not retry the same missing remembered and configured group twice',async()=>{
+    localStorage.setItem(preferenceKey,'8')
+    api.admin.mockRejectedValueOnce({status:404,code:404,reason:'GROUP_NOT_FOUND'})
+    const w=renderAdmin();await flushPromises()
+    expect(requestedGroups()).toEqual([8,undefined]);expect(selectedGroup(w)).toBe('7')
+  })
+  it.each([{status:0,code:'ERR_NETWORK'},{status:403,code:403,reason:'FORBIDDEN'},{status:500,code:500,reason:'SERVER_ERROR'},{status:404,code:404,reason:'OTHER_NOT_FOUND'}])('does not fall back or erase preferences on $code',async(error)=>{
+    localStorage.setItem(preferenceKey,'9');api.admin.mockRejectedValueOnce(error)
+    const w=renderAdmin();await flushPromises()
+    expect(requestedGroups()).toEqual([9]);expect(localStorage.getItem(preferenceKey)).toBe('9')
+    expect(w.text()).toContain(error.status===403?'videoSpecs.forbidden':'videoSpecs.loadFailed')
+  })
+  it('does not remember a failed manual change or silently choose a different group',async()=>{
+    localStorage.setItem(preferenceKey,'8')
+    const w=renderAdmin();await flushPromises()
+    api.admin.mockRejectedValueOnce({status:404,code:404,reason:'GROUP_NOT_FOUND'})
+    await w.get('[data-testid="video-catalog-group"]').setValue('9');await flushPromises()
+    expect(requestedGroups()).toEqual([8,9]);expect(localStorage.getItem(preferenceKey)).toBe('8')
+    expect(w.text()).toContain('videoSpecs.loadFailed')
+  })
+  it('waits for the existing public settings loader when the cache is not ready',async()=>{
+    app.cachedPublicSettings=null
+    let finish!:(value:{quick_import_image_group_id:number})=>void
+    app.fetchPublicSettings.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    const w=renderAdmin();await flushPromises();expect(api.admin).not.toHaveBeenCalled()
+    finish({quick_import_image_group_id:8});await flushPromises()
+    expect(requestedGroups()).toEqual([8]);expect(selectedGroup(w)).toBe('8')
+  })
+  it('does not start a catalog request after leaving while public settings are loading',async()=>{
+    app.cachedPublicSettings=null
+    let finish!:(value:{quick_import_image_group_id:number})=>void
+    app.fetchPublicSettings.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    const w=renderAdmin();await flushPromises();w.unmount()
+    finish({quick_import_image_group_id:8});await flushPromises()
+    expect(api.admin).not.toHaveBeenCalled();expect(localStorage.getItem(preferenceKey)).toBeNull()
+  })
+  it('stops missing-group fallback at the unmount microtask boundary',async()=>{
+    localStorage.setItem(preferenceKey,'9');app.cachedPublicSettings=null
+    let fail!:(reason:unknown)=>void
+    api.admin.mockImplementationOnce(()=>new Promise((_resolve,reject)=>{fail=reject}))
+    const w=renderAdmin();await flushPromises()
+    fail({status:404,code:404,reason:'GROUP_NOT_FOUND'})
+    queueMicrotask(()=>w.unmount());await flushPromises()
+    expect(localStorage.getItem(preferenceKey)).toBe('9')
+    expect(app.fetchPublicSettings).not.toHaveBeenCalled();expect(requestedGroups()).toEqual([9])
+  })
+  it('does not save a selection at the unmount microtask boundary',async()=>{
+    const w=mount(VideoModelSpecsTable,{props:{admin:true},attrs:{onVnodeUpdated:()=>{
+      const select=w.get('[data-testid="video-catalog-group"]').element as HTMLSelectElement
+      if(select.value==='9'&&!select.disabled)w.unmount()
+    }},global:{stubs:{Teleport:true,VueDraggable:{template:'<div><slot /></div>'}}}})
+    await flushPromises()
+    let finish!:(value:ReturnType<typeof response>)=>void
+    api.admin.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    await w.get('[data-testid="video-catalog-group"]').setValue('9')
+    finish(response(9));await flushPromises()
+    expect(localStorage.getItem(preferenceKey)).toBeNull()
+  })
+  it.each(['broken','-1','1.5','9007199254740992'])('ignores invalid saved group %s',async(value)=>{
+    localStorage.setItem(preferenceKey,value)
+    const w=renderAdmin();await flushPromises()
+    expect(requestedGroups()).toEqual([8]);expect(selectedGroup(w)).toBe('8')
+  })
+  it.each([0,-1])('retains the original default when the image group setting is %s',async(id)=>{
+    app.cachedPublicSettings={quick_import_image_group_id:id}
+    const w=renderAdmin();await flushPromises()
+    expect(requestedGroups()).toEqual([undefined]);expect(selectedGroup(w)).toBe('7')
+  })
+  it('still loads and switches when browser preference storage is unavailable',async()=>{
+    const originalGet=localStorage.getItem.bind(localStorage),originalSet=localStorage.setItem.bind(localStorage)
+    const get=vi.spyOn(localStorage,'getItem').mockImplementation(key=>{
+      if(key===preferenceKey)throw new Error('Storage unavailable')
+      return originalGet(key)
+    })
+    const set=vi.spyOn(localStorage,'setItem').mockImplementation((key,value)=>{
+      if(key===preferenceKey)throw new Error('Storage unavailable')
+      originalSet(key,value)
+    })
+    try{
+      const w=renderAdmin();await flushPromises()
+      await w.get('[data-testid="video-catalog-group"]').setValue('9');await flushPromises()
+      expect(requestedGroups()).toEqual([8,9]);expect(selectedGroup(w)).toBe('9')
+      expect(w.text()).not.toContain('videoSpecs.loadFailed')
+    }finally{get.mockRestore();set.mockRestore()}
+  })
+  it('does not persist a manual selection after the administrator changes during loading',async()=>{
+    const w=renderAdmin();await flushPromises()
+    let finish!:(value:ReturnType<typeof response>)=>void
+    api.admin.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    await w.get('[data-testid="video-catalog-group"]').setValue('9')
+    auth.user.id=2;await flushPromises();finish(response(9));await flushPromises()
+    expect(localStorage.getItem(preferenceKey)).toBeNull();expect(localStorage.getItem('admin-video-model-group:2')).toBeNull()
+    expect(w.text()).toContain('videoSpecs.identityChanged')
+  })
+  it('leaves the user catalog independent of administrator preferences and site default',async()=>{
+    localStorage.setItem(preferenceKey,'9')
+    const w=mount(VideoModelSpecsTable);await flushPromises()
+    expect(selectedGroup(w)).toBe('7');expect(api.admin).not.toHaveBeenCalled()
+    expect(app.fetchPublicSettings).not.toHaveBeenCalled()
+  })
+})
 describe('real video configuration editor',()=>{
   it('edits the selected actual price card, strips metadata, retains draft on error and refreshes once on success',async()=>{
     const g=configuredGroup()
@@ -309,7 +469,7 @@ describe('legacy repair while other models remain available',()=>{
     api.repairAccounts.mockResolvedValue({accounts:[sourceFixture()],has_more:false})
     const wrapper=renderAdmin();await flushPromises()
     expect(wrapper.text()).toContain('videoSpecs.invalidCardHint')
-    expect(wrapper.text()).not.toContain('$null')
+    expect(wrapper.text()).not.toContain('¥null')
     expect(wrapper.text()).not.toContain('videoSpecs.editPrice')
     await button(wrapper,'videoSpecs.repairSpec').trigger('click');await flushPromises()
     expect(wrapper.find('#video-spec-form').exists()).toBe(true)
@@ -335,7 +495,7 @@ describe('shared administrator column layout integration', () => {
     expect(keys('thead th')).toEqual(original)
     for (const row of rows) expect(row.findAll('td').map(cell => cell.attributes('data-col-key'))).toEqual(original)
     expect(wrapper.findAll('tbody')[0].get('tr.vm-model td').attributes('colspan')).toBe('5')
-    expect(rows[1].get('[data-col-key="price"]').text()).toContain('$1.25')
+    expect(rows[1].get('[data-col-key="price"]').text()).toContain('¥1.25')
     expect(wrapper.findAll('thead [data-test="col-resizer"]')).toHaveLength(5)
     await wrapper.get('thead [data-col-key="mode"] [data-test="col-reorder"]').trigger('keydown.right')
     const rearranged = ['spec', 'price', 'mode', 'cost', 'profit']
@@ -389,8 +549,8 @@ describe('specified display and management contracts A6–A10 A13',()=>{
   const w=renderAdmin();await flushPromises()
   const row=w.get('tr.vm-row')
   expect(row.classes()).toContain('vm-warn')
-  expect(row.get('[data-col-key="cost"]').text()).toContain('$0.40')
-  expect(row.get('[data-col-key="cost"]').text()).toContain('videoSpecs.refCost $0.15')
+  expect(row.get('[data-col-key="cost"]').text()).toContain('¥0.40')
+  expect(row.get('[data-col-key="cost"]').text()).toContain('videoSpecs.refCost ¥0.15')
   expect(row.findAll('.vm-pct b').map(b=>b.text())).toEqual(['+40%'])
   expect(row.get('.vm-profit .vm-sub').text()).toBe('videoSpecs.profitSplit +300% +40%')
   expect(row.get('.vm-profit .vm-sub').classes()).toEqual(['vm-sub'])
@@ -566,8 +726,8 @@ describe('reviewed branch and interaction coverage',()=>{
   expect(w.get('.vm-profit b').text()).toBe('—')
   expect(w.find('.vm-profit .vm-sub').exists()).toBe(false)
   expect(w.find('.vm-cost-miss').exists()).toBe(false)
-  expect(w.get('tr.vm-row').text()).toContain('$0.53')
-  expect(w.get('tr.vm-row').text()).not.toContain('$0.20')
+  expect(w.get('tr.vm-row').text()).toContain('¥0.53')
+  expect(w.get('tr.vm-row').text()).not.toContain('¥0.20')
  })
  it.each([
   ['no_route','kindNoRoute','descNoRoute',['deleteCard','editPrice'],[]],
@@ -637,4 +797,41 @@ describe('reviewed branch and interaction coverage',()=>{
    expect(api.saveGroup).not.toHaveBeenCalled();expect(api.saveSpec).not.toHaveBeenCalled()
   }finally{confirm.mockRestore()}
  })
+})
+
+describe('video price presentation (RMB and reference semantics)',()=>{
+  const realID='seedance2.0(原生过真人/9图3视频3音频/5-15秒/480P、720P/按秒)'
+  it('shows fixed reference included, source video included and pause separately; does not change IDs',async()=>{
+    const real=fixture(realID,1), fixed=fixture('fixed-reference',2), source=fixture('omni-fast-v2v',3)
+    const ordinary=fixed.video.combinations[0]
+    fixed.video.combinations.push({...ordinary,references:{min_videos:1,max_videos:3}})
+    source.video.combinations=[{...source.video.combinations[0],seconds:{values:[5,10]},references:{min_videos:1,max_videos:1},price:{unit:'per_item',amount:1.95}}]
+    api.user.mockResolvedValue({groups:[{...group,models:[real,fixed,source]}]})
+    const w=mount(VideoModelSpecsTable,{global:{stubs:{Teleport:true}}});await flushPromises()
+    const groups=w.findAll('tbody')
+    expect(groups[0].text()).toContain('videoSpecs.paused480')
+    expect(groups[1].text()).toContain('videoSpecs.referenceIncluded')
+    expect(groups[1].text()).not.toContain('videoSpecs.sourceVideoIncluded')
+    expect(groups[2].text()).toContain('videoSpecs.sourceVideoIncluded')
+    expect(groups[2].text()).toContain('videoSpecs.sourceVideoRequired')
+    expect(groups[2].text()).toContain('¥1.95')
+    expect(groups[2].text()).not.toContain('videoSpecs.referenceIncluded')
+    expect(w.text()).not.toContain('$0.53')
+    expect(api.user).toHaveBeenCalledTimes(1)
+  })
+  it('labels a negative component separately from the positive bounded whole order',async()=>{
+    const model=fixture(realID,1)
+    model.video.combinations=[{resolution:'720p',seconds:{min:5,max:15},references:{min_videos:1,max_videos:3,upstream_duration_limits:{video_total_max_seconds:15}},price:{unit:'per_output_second',amount:.9,reference_billing_mode:'reference_seconds',reference_price_per_second:.095}}]
+    const selected=groupFixture()
+    selected.models=[model]
+    selected.model_costs={[realID]:{lines:[],combinations:[[{account_id:558,cost:{unit:'per_output_second',min:.5,max:.5},margin_percent:80,reference_cost_per_second:.2,reference_margin_percent:-52.5}]]}}
+    api.admin.mockResolvedValue({groups:[group],selected})
+    const w=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true,RouterLink:true}}});await flushPromises()
+    expect(w.text()).toContain('videoSpecs.componentMargin')
+    expect(w.text()).toContain('videoSpecs.orderMargin 7.7%')
+    expect(w.text()).toContain('videoSpecs.refPlus ¥0.095')
+    expect(w.text()).toContain('videoSpecs.paused480')
+    expect(w.find('tr.vm-bad').exists()).toBe(true)
+    expect(api.admin).toHaveBeenCalledTimes(1)
+  })
 })

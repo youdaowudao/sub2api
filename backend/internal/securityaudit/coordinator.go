@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 type LegacyEngine interface {
@@ -142,16 +144,22 @@ func unavailablePromptDecision(code string) *PromptDecision {
 
 // GroupProbeAuditNotApplicable verifies both existing audit scopes without
 // creating customer moderation records or pretending to be a customer.
-func (c *Coordinator) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) bool {
+func (c *Coordinator) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) (bool, string) {
 	if c == nil {
-		return false
+		return false, service.GroupProbeAuditUnavailableMessage
 	}
 	legacy, ok := c.legacy.(interface {
-		GroupProbeAuditNotApplicable(context.Context, *int64, string) bool
+		GroupProbeAuditNotApplicable(context.Context, *int64, string) (bool, string)
 	})
-	if !ok || !legacy.GroupProbeAuditNotApplicable(ctx, groupID, model) {
-		return false
+	if !ok {
+		return false, service.GroupProbeAuditUnavailableMessage
 	}
-	prompt, ok := c.prompt.(interface{ GroupProbeAuditNotApplicable(*int64) bool })
-	return ok && prompt.GroupProbeAuditNotApplicable(groupID)
+	if allowed, reason := legacy.GroupProbeAuditNotApplicable(ctx, groupID, model); !allowed {
+		return false, reason
+	}
+	prompt, ok := c.prompt.(interface{ GroupProbeAuditNotApplicable(*int64) (bool, string) })
+	if !ok {
+		return false, service.GroupProbeAuditUnavailableMessage
+	}
+	return prompt.GroupProbeAuditNotApplicable(groupID)
 }

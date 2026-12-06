@@ -1,7 +1,7 @@
 import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 
-export type TextProbeStatus = 'pending' | 'running' | 'success' | 'failure' | 'unknown' | 'skipped'
+export type TextProbeStatus = 'pending' | 'running' | 'success' | 'failure' | 'unknown' | 'skipped' | 'not_started'
 export interface TextProbeResult {
   status: TextProbeStatus
   actualModel?: string
@@ -12,12 +12,12 @@ export interface TextProbeResult {
 
 // Text-only consumers share one SSE parser. Ordinary tests drain to EOF so
 // the existing account recovery performed after the SSE terminal isn't cut off.
-export async function probeAccountText(accountId: number, model: string, mode: string | undefined, mappingTarget: string | undefined, signal?: AbortSignal): Promise<TextProbeResult> {
+export async function probeAccountText(accountId: number, model: string, mode: string | undefined, mappingTarget: string | undefined, signal?: AbortSignal, testConcurrency?: number): Promise<TextProbeResult> {
   const started = performance.now()
   const response = await fetch(buildApiUrl('/admin/accounts/' + accountId + '/test'), {
     method: 'POST', signal,
     headers: { Authorization: 'Bearer ' + localStorage.getItem('auth_token'), 'Content-Type': 'application/json', [ADMIN_UI_REQUEST_HEADER]: '1' },
-    body: JSON.stringify({ model_id: model, ...(mappingTarget ? { mapping_target: mappingTarget } : { prompt: '' }), ...(mode ? { mode } : {}) })
+    body: JSON.stringify({ model_id: model, ...(mappingTarget ? { mapping_target: mappingTarget } : { prompt: '' }), ...(mode ? { mode } : {}), ...(testConcurrency ? { test_concurrency: testConcurrency } : {}) })
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null)
@@ -28,6 +28,7 @@ export async function probeAccountText(accountId: number, model: string, mode: s
   const decoder = new TextDecoder()
   let buffer = '', actualModel = '', output = '', error = ''
   let terminal: boolean | undefined
+  let localPoolUnavailable = false
   const line = (value: string) => {
     if (!value.startsWith('data:') || terminal !== undefined) return
     try {
@@ -36,6 +37,7 @@ export async function probeAccountText(accountId: number, model: string, mode: s
       if (event.type === 'content' && typeof event.text === 'string') output = (output + event.text).slice(0, 4096)
       if (event.type === 'error' || (event.type === 'test_complete' && !event.success)) {
         terminal = false; error = typeof event.error === 'string' ? event.error : ''
+        localPoolUnavailable = event.code === 'local_test_pool_unavailable'
       } else if (event.type === 'test_complete' && event.success) terminal = true
     } catch { /* malformed event cannot establish a successful terminal */ }
   }
@@ -56,7 +58,7 @@ export async function probeAccountText(accountId: number, model: string, mode: s
     else try { reader.releaseLock?.() } catch { /* stream ended */ }
   }
   return {
-    status: terminal === false ? 'failure' : terminal && (mappingTarget || output.trim()) ? 'success' : 'unknown',
+    status: terminal === false ? localPoolUnavailable ? 'unknown' : 'failure' : terminal && (mappingTarget || output.trim()) ? 'success' : 'unknown',
     actualModel, error, text: output, elapsed: performance.now() - started
   }
 }

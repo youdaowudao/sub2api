@@ -426,7 +426,7 @@ func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, ac
 	if account == nil {
 		return item
 	}
-	if !service.SingleScheduledPlansOnly(ctx) && adminaccess.RestrictedFromContext(ctx) == nil {
+	if !service.SingleScheduledPlansOnly(ctx) && adminaccess.AccountRestrictedFromContext(ctx) == nil {
 		n := len(service.WhitelistTextTestModels(account))
 		item.SavedWhitelistTestableCount = &n
 	}
@@ -805,7 +805,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		accountIDs[i] = acc.ID
 	}
 
-	restrictedSchedule := c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil
+	restrictedSchedule := service.SingleScheduledPlansOnly(accountWhitelistResponseContext(c))
 	var scheduleIndicators map[int64]bool
 	if len(accountIDs) > 0 {
 		if reader, ok := h.adminService.(interface {
@@ -821,12 +821,12 @@ func (h *AccountHandler) List(c *gin.Context) {
 
 	var runningList *accountRunningListProjection
 	var runningSummaries map[int64]*service.RunningAccountSummary
-	if c.Query("include_running") == "1" && c.GetString("auth_method") == "jwt" && adminaccess.RestrictedFromContext(c.Request.Context()) == nil {
+	if c.Query("include_running") == "1" && (adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil || c.GetString("auth_method") == "jwt" && adminaccess.RestrictedFromContext(c.Request.Context()) == nil) {
 		snapshot := h.concurrencyService.RunningTracker().Snapshot()
 		runningList = &accountRunningListProjection{GroupID: groupID, CollectedAt: snapshot.CollectedAt, Available: snapshot.Available}
 		if snapshot.Available {
-			runningSummaries = snapshot.AccountSummaries(accountIDs, groupID)
-			if groupID > 0 {
+			runningSummaries = service.ScopeAccountRunningSnapshot(c.Request.Context(), snapshot, accounts).AccountSummaries(accountIDs, groupID)
+			if groupID > 0 && service.StandardAccountCoversWholeGroup(c.Request.Context(), groupID) {
 				count := snapshot.GroupCounts()[groupID]
 				runningList.GroupRunningCount = &count
 			}
@@ -1451,7 +1451,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		return
 	}
 	if req.WhitelistRunID != "" || req.WhitelistScopeRevision != "" {
-		if c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		if adminaccess.StandardAccountPrincipal(c.Request.Context()) == nil && (c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil) {
 			response.Error(c, http.StatusForbidden, "只有管理员登录会话可以应用测试筛选结果")
 			return
 		}
@@ -1582,10 +1582,11 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
-	MappingTarget json.RawMessage `json:"mapping_target"`
-	ModelID       string          `json:"model_id"`
-	Prompt        string          `json:"prompt"`
-	Mode          string          `json:"mode"`
+	MappingTarget   json.RawMessage `json:"mapping_target"`
+	TestConcurrency json.RawMessage `json:"test_concurrency"`
+	ModelID         string          `json:"model_id"`
+	Prompt          string          `json:"prompt"`
+	Mode            string          `json:"mode"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
 	ImageDataURL string `json:"image_data_url"`
@@ -1631,6 +1632,18 @@ func (h *AccountHandler) Test(c *gin.Context) {
 				return
 			}
 		}
+	}
+	if req.TestConcurrency != nil {
+		if adminaccess.StandardAccountPrincipal(c.Request.Context()) == nil && (c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil) {
+			response.Error(c, http.StatusForbidden, "仅全权管理员可设置批量测试连接并发")
+			return
+		}
+		budget, err := service.ParseAccountTestConcurrency(req.TestConcurrency)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		c.Request = c.Request.WithContext(service.WithAccountTestPool(c.Request.Context(), budget))
 	}
 	alphaSearchMode := service.IsAlphaSearchAccountTestMode(req.Mode)
 	if alphaSearchMode && (req.MappingTarget != nil || req.ImageDataURL != "" || req.AudioDataURL != "") {
@@ -3223,6 +3236,9 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 }
 
 func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service.Account) {
+	if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil || (c.GetString("auth_method") == service.AuditAuthMethodJWT && adminaccess.RestrictedFromContext(c.Request.Context()) == nil) {
+		c.Header("X-Admin-Test-Pool", "1")
+	}
 	// Handle OpenAI accounts
 	if account.IsOpenAI() {
 		// Prefer the shared, account-keyed upstream catalog. If discovery fails,

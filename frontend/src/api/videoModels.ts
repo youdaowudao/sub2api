@@ -29,7 +29,7 @@ export interface VideoCatalogModel {
 }
 export interface VideoCatalogGroup extends VideoGroupRef {
   models: VideoCatalogModel[]
-  video_catalog?: 'temporarily_unavailable'
+  video_catalog?: 'temporarily_unavailable' | 'price_access_required'
 }
 export interface VideoCatalogCost { unit: 'per_output_second' | 'per_item' | 'mixed'; min: number; max: number }
 export interface VideoCatalogLineCost {

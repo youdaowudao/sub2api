@@ -19,12 +19,12 @@
             </div>
           </div>
           <div class="mt-3 flex flex-wrap gap-4 text-xs text-gray-500">
-            <div class="flex items-center gap-1">
-              <span>{{ t('admin.users.group') }}:</span>
+            <div class="flex min-w-0 max-w-full items-center gap-1">
+              <span class="shrink-0">{{ t('admin.users.group') }}:</span>
               <button
                 :ref="(el) => setGroupButtonRef(key.id, el)"
                 @click="openGroupSelector(key)"
-                class="-mx-1 -my-0.5 flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
+                class="-mx-1 -my-0.5 flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
                 :disabled="updatingKeyIds.has(key.id) || !groupsReady"
               >
                 <GroupBadge
@@ -95,6 +95,7 @@
             ]"
           >
             <GroupOptionItem
+              wrap-name
               :name="group.name"
               :platform="group.platform"
               :subscription-type="group.subscription_type"

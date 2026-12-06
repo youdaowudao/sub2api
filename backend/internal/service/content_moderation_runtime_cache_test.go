@@ -12,13 +12,14 @@ import (
 )
 
 type contentModerationRuntimeSettingRepo struct {
-	mu               sync.Mutex
-	values           map[string]string
-	getValueCalls    int
-	getMultipleCalls int
-	getMultipleErr   error
-	getMultipleStart chan<- struct{}
-	getMultipleWait  <-chan struct{}
+	mu                  sync.Mutex
+	values              map[string]string
+	getValueCalls       int
+	getMultipleCalls    int
+	getMultipleErr      error
+	getMultipleStart    chan<- struct{}
+	getMultipleWait     <-chan struct{}
+	getMultipleDeadline time.Time
 }
 
 func (r *contentModerationRuntimeSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
@@ -52,9 +53,10 @@ func (r *contentModerationRuntimeSettingRepo) Set(_ context.Context, key, value 
 	return nil
 }
 
-func (r *contentModerationRuntimeSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+func (r *contentModerationRuntimeSettingRepo) GetMultiple(ctx context.Context, keys []string) (map[string]string, error) {
 	r.mu.Lock()
 	r.getMultipleCalls++
+	r.getMultipleDeadline, _ = ctx.Deadline()
 	if err := r.getMultipleErr; err != nil {
 		r.mu.Unlock()
 		return nil, err
@@ -71,10 +73,18 @@ func (r *contentModerationRuntimeSettingRepo) GetMultiple(_ context.Context, key
 	r.getMultipleWait = nil
 	r.mu.Unlock()
 	if start != nil {
-		start <- struct{}{}
+		select {
+		case start <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	if wait != nil {
-		<-wait
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	return out, nil
 }
@@ -153,6 +163,56 @@ func runtimeCacheTestInput(text string) ContentModerationCheckInput {
 		Model:    "risk-cache-test",
 		Body:     []byte(`{"messages":[{"role":"user","content":"` + text + `"}]}`),
 	}
+}
+
+func TestGroupProbeAuditWaitsForFreshSnapshot(t *testing.T) {
+	repo := &contentModerationRuntimeSettingRepo{values: map[string]string{
+		SettingKeyRiskControlEnabled: "false",
+	}}
+	svc := runtimeCacheTestService(repo, time.Hour)
+	current, err := svc.loadRuntimeSnapshot(context.Background())
+	require.NoError(t, err)
+	expired := *current
+	expired.loadedAt = time.Now().Add(-2 * time.Hour)
+	svc.runtimeSnapshot.Store(&expired)
+	started, release, done := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	finish := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		finish()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("probe did not finish after releasing the settings read")
+		}
+		svc.waitRuntimeRefresh()
+	})
+	repo.blockNextMultiple(started, release)
+	go func() {
+		// Discarding the result keeps this RED compatible with the original
+		// boolean-only method, while proving it waits for the actual read.
+		svc.GroupProbeAuditNotApplicable(context.Background(), nil, "text-model")
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("settings refresh did not start")
+	}
+	select {
+	case <-done:
+		t.Fatal("probe returned while its required settings refresh was still blocked")
+	case <-time.After(50 * time.Millisecond):
+	}
+	finish()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe did not adopt the completed refresh")
+	}
+	require.True(t, svc.runtimeSnapshot.Load().loadedAt.After(expired.loadedAt))
+	_, calls := repo.calls()
+	require.Equal(t, 2, calls, "warmup and one shared refresh")
 }
 
 func TestContentModerationRuntimeSnapshotCachesSettings(t *testing.T) {

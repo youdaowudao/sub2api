@@ -5,11 +5,10 @@
         :disabled="disabled"
         :model-value="filters.group"
         :aria-label="t('admin.accounts.columns.groups')"
-        class="w-[200px] min-w-0 max-w-full"
+        class="account-group-picker w-[200px] min-w-0 max-w-full"
         :groups="groups ?? []"
         :special-options="specialGroupOptions"
         :options="gOpts"
-        wrap-selected-name
         @update:model-value="updateGroup"
         @change="$emit('change')"
       />
@@ -90,6 +89,10 @@ const defaultGroupLabel = computed(() => props.defaultGroup === 'ungrouped' ? t(
 </script>
 
 <style scoped>
+.account-group-picker :deep(button.input) {
+  @apply h-9 px-2.5 py-0;
+}
+
 .account-filters :deep(.select-trigger) {
   @apply min-h-9 px-2.5 py-1.5;
 }

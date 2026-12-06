@@ -24,6 +24,9 @@ func WithSingleScheduledPlans(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scheduledSingleOnlyKey{}, true)
 }
 func SingleScheduledPlansOnly(ctx context.Context) bool {
+	if adminaccess.StandardAccountPrincipal(ctx) != nil {
+		return false
+	}
 	v, _ := ctx.Value(scheduledSingleOnlyKey{}).(bool)
 	return v || adminaccess.FromContext(ctx) != nil
 }
@@ -40,6 +43,7 @@ type ScheduledTestService struct {
 	planRepo    ScheduledTestPlanRepository
 	resultRepo  ScheduledTestResultRepository
 	accountRepo AccountRepository
+	startManual manualWhitelistStarter
 }
 
 // NewScheduledTestService creates a new ScheduledTestService.
@@ -81,8 +85,10 @@ func (s *ScheduledTestService) CreatePlan(ctx context.Context, plan *ScheduledTe
 		plan.ModelID = ""
 		plan.AutoRecover = false
 	}
-	if err := s.authorizeStandardTarget(ctx, plan.AccountID, false); err != nil {
-		return nil, err
+	if !plan.IsWhitelistBatch() {
+		if err := s.authorizeStandardTarget(ctx, plan.AccountID, false); err != nil {
+			return nil, err
+		}
 	}
 	nextRun, err := computeNextRun(plan.CronExpression, time.Now())
 	if err != nil {
@@ -263,37 +269,37 @@ func (s *ScheduledTestService) syncWhitelistSnapshot(ctx context.Context, accoun
 // ManualWhitelistRunView carries only safe, actionable result data. The frozen
 // connection proof and worker lease are never serialized into the public view.
 type ManualWhitelistRunView struct {
-	Plan          *ScheduledTestPlan   `json:"plan"`
-	Result        *ScheduledTestResult `json:"result"`
-	Applicable    bool                 `json:"applicable"`
-	RemoveModels  []string             `json:"remove_models"`
-	ScopeRevision string               `json:"scope_revision,omitempty"`
-	ApplyReason   string               `json:"apply_reason,omitempty"`
+	Plan           *ScheduledTestPlan   `json:"plan"`
+	Result         *ScheduledTestResult `json:"result"`
+	Applicable     bool                 `json:"applicable"`
+	RemoveModels   []string             `json:"remove_models"`
+	ScopeRevision  string               `json:"scope_revision,omitempty"`
+	ApplyReason    string               `json:"apply_reason,omitempty"`
+	TestableModels *[]string            `json:"testable_models,omitempty"`
 }
 
 func newManualWhitelistRunView() *ManualWhitelistRunView {
 	return &ManualWhitelistRunView{RemoveModels: []string{}, ApplyReason: "not_started"}
 }
 
-// StartManualWhitelistRun queues or returns the current run. Only the runner
-// sends upstream requests; the plan row is reused rather than creating tasks
-// for each model or tying progress to the initiating browser request.
-func (s *ScheduledTestService) StartManualWhitelistRun(ctx context.Context, accountID int64) (*ManualWhitelistRunView, error) {
+// StartManualWhitelistRun starts immediately or returns the current run. The
+// registered runner owns execution after the creation transaction commits;
+// progress is independent of the initiating browser request.
+func (s *ScheduledTestService) StartManualWhitelistRun(ctx context.Context, accountID int64, requested ...ManualWhitelistStartOptions) (*ManualWhitelistRunView, error) {
 	if err := requireWhitelistManagement(ctx); err != nil {
 		return nil, err
 	}
-	repo, err := s.whitelistRepo()
-	if err != nil {
-		return nil, err
+	options := ManualWhitelistStartOptions{Concurrency: ManualWhitelistDefaultConcurrency}
+	if len(requested) > 0 {
+		options = requested[0]
 	}
-	now := time.Now()
-	p, err := repo.CreateWhitelistPlan(ctx, &ScheduledTestPlan{AccountID: accountID, Kind: ScheduledTestWhitelistManual, Enabled: true, CronExpression: "*/30 * * * *", MaxResults: 50, NextRunAt: &now})
-	if err != nil {
-		return nil, err
+	if err := validateManualWhitelistOptions(options); err != nil {
+		return nil, infraerrors.BadRequest("INVALID_TEST_CONCURRENCY", err.Error())
 	}
-	view := newManualWhitelistRunView()
-	view.Plan, view.ApplyReason = p, "running"
-	return view, nil
+	if s.startManual == nil {
+		return nil, infraerrors.New(503, "WHITELIST_RUNNER_UNAVAILABLE", "测试服务尚未就绪，本次未启动，请稍后重试")
+	}
+	return s.startManual(ctx, accountID, options)
 }
 
 // GetManualWhitelistRun returns the active or most recent complete round and
@@ -306,27 +312,28 @@ func (s *ScheduledTestService) GetManualWhitelistRun(ctx context.Context, accoun
 	if err != nil {
 		return nil, err
 	}
+	view := newManualWhitelistRunView()
+	plan, err := repo.GetManualWhitelistPlan(ctx, accountID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if plan != nil && (plan.Enabled || plan.BatchState != nil) {
+		return SafeManualWhitelistView(plan), nil
+	}
 	a, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
+		return nil, err
+	}
+	if err := StandardAccountAccess(ctx, a); err != nil {
 		return nil, err
 	}
 	if a == nil {
 		return nil, ErrAccountNotFound
 	}
-	view := newManualWhitelistRunView()
-	plan, err := repo.GetManualWhitelistPlan(ctx, accountID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return view, nil
-	}
-	if err != nil {
-		return nil, err
-	}
+	models := append([]string{}, WhitelistTextTestModels(a)...)
+	view.TestableModels = &models
 	view.Plan = plan
 	if plan == nil {
-		return view, nil
-	}
-	if plan.Enabled || plan.BatchState != nil {
-		view.ApplyReason = "running"
 		return view, nil
 	}
 	if plan.LastRunAt == nil {
@@ -355,7 +362,7 @@ func (s *ScheduledTestService) GetManualWhitelistRun(ctx context.Context, accoun
 // ManualWhitelistRemovalModels implements the same fail-closed eligibility for
 // displaying the draft filter and validating the later locked account save.
 func ManualWhitelistRemovalModels(a *Account, b *WhitelistBatchState) ([]string, string) {
-	if b == nil || b.Cancelled || b.InFlight != "" || b.LeaseToken != "" {
+	if b == nil || b.Cancelled || HasWhitelistInFlight(b) || b.LeaseToken != "" || b.LeaseUntil != nil {
 		return nil, "cancelled"
 	}
 	if a == nil || b.ScopeRevision == "" || b.ConnectionProof == "" || a.ScheduledWhitelistState().ScopeRevision != b.ScopeRevision || WhitelistConnectionProof(a) != b.ConnectionProof {
@@ -380,6 +387,8 @@ func ManualWhitelistRemovalModels(a *Account, b *WhitelistBatchState) ([]string,
 				return nil, "incomplete"
 			}
 			remove = append(remove, row.Model)
+		case "unknown":
+			continue // preserve incomplete evidence; it cannot authorize a removal
 		default:
 			return nil, "incomplete"
 		}
@@ -415,7 +424,5 @@ func (s *ScheduledTestService) CancelManualWhitelistRun(ctx context.Context, acc
 	if err != nil {
 		return nil, err
 	}
-	view := newManualWhitelistRunView()
-	view.Plan, view.ApplyReason = updated, "running"
-	return view, nil
+	return SafeManualWhitelistView(updated), nil
 }

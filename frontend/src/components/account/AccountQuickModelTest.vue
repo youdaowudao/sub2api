@@ -8,7 +8,7 @@
       <span v-if="actualModel && actualModel !== target" class="block break-all text-gray-500">{{ actualModel }}</span>
     </span>
     <details v-else-if="!usingBatch && status === 'error'" data-testid="quick-model-test-error" class="min-w-0 max-w-xs text-xs text-red-600 dark:text-red-400">
-      <summary class="cursor-pointer break-words">{{ t('admin.accounts.quickTest.failure', { seconds }) }} · {{ error.slice(0, 64) }}{{ error.length > 64 ? '…' : '' }}</summary>
+      <summary class="cursor-pointer break-words">{{ record?.result?.status === 'unknown' ? t('admin.accounts.batchTest.unknown') + ' · ' + seconds + 's' : t('admin.accounts.quickTest.failure', { seconds }) }} · {{ error.slice(0, 64) }}{{ error.length > 64 ? '…' : '' }}</summary>
       <div class="mt-1 max-h-36 overflow-auto whitespace-pre-wrap break-all">{{ error }}</div>
     </details>
     <details v-if="usingBatch && batchResult" class="min-w-0 max-w-xs text-xs" :class="batchResult.status === 'success' ? 'text-emerald-600' : batchResult.status === 'failure' ? 'text-red-600' : 'text-gray-500'">
@@ -17,113 +17,48 @@
       <p v-if="batchResult.error" class="max-h-36 overflow-auto whitespace-pre-wrap break-all">{{ batchResult.error }}</p>
       <p v-if="batchResult.text" class="max-h-36 overflow-auto whitespace-pre-wrap break-all">{{ batchResult.text }}</p>
     </details>
-    <button v-if="!usingBatch && status === 'loading'" type="button" class="text-xs text-gray-500 underline" @click="cancel(true)">{{ t('common.cancel') }}</button>
-    <span v-else-if="!usingBatch && status === 'cancelled'" class="text-xs text-gray-500">{{ t('admin.accounts.quickTest.cancelled') }}</span>
-    <AccountTestModal v-if="showDetailed" :show="showDetailed" :account="account" :quick-selection="{ mappingKey, target, mode: detailedMode, session: detailedSession }" @close="closeDetailed" @quick-result="applyDetailedResult" />
+    <button v-if="!usingBatch && status === 'loading' && record?.mode === 'text'" type="button" class="text-xs text-gray-500 underline" @click="record && session.explicitCancel(record.key)">{{ t('common.cancel') }}</button>
+    <span v-if="record?.result && connectionDirty" class="text-xs text-amber-600">{{ t('admin.accounts.batchTest.savedConnectionResult') }}</span>
+    <AccountQuickTestHistory v-if="!injectedSession && session.detail.value" :session="session" :visible="active" :connection-dirty="connectionDirty" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, watch, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account } from '@/types'
-import { probeAccountText, type TextProbeResult } from '@/utils/accountTextProbe'
-import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
-import { detailedAccountTestMode, quickTestUnavailable } from '@/utils/accountQuickModelTest'
+import type { TextProbeResult } from '@/utils/accountTextProbe'
+import { quickTestUnavailable } from '@/utils/accountQuickModelTest'
+import { createAccountQuickTestSession, injectAccountQuickTestSession, quickTestKey } from '@/composables/useAccountQuickTestSession'
+import { detailedAccountTestMode } from '@/utils/accountQuickModelTest'
+import AccountQuickTestHistory from './AccountQuickTestHistory.vue'
 
 const props = withDefaults(defineProps<{
-  account: Account | null
-  mappingKey: string
-  target: string
-  connectionDirty?: boolean
-  active?: boolean
-  batchBusy?: boolean
-  batchResult?: TextProbeResult
+  account: Account | null; mappingKey: string; target: string; connectionDirty?: boolean; active?: boolean; batchBusy?: boolean; batchResult?: TextProbeResult
 }>(), { active: true, connectionDirty: false })
-
 const emit = defineEmits<{ busy: [value: boolean] }>()
 const { t } = useI18n()
-const status = ref<'idle' | 'loading' | 'success' | 'error' | 'cancelled'>('idle')
-const error = ref('')
-const actualModel = ref('')
-const elapsed = ref(0)
-const seconds = computed(() => (elapsed.value / 1000).toFixed(1))
-const showDetailed = ref(false)
-let abort: AbortController | null = null
-let timer: ReturnType<typeof setInterval> | null = null
-let generation = 0
-const detailedSession = ref(0)
-let started = 0
-const detailedMode = computed(() => detailedAccountTestMode(props.account?.platform, props.target))
-const usingBatch = ref(false)
-watch(() => props.batchResult, value => { usingBatch.value = !!value }, { immediate: true })
+const injectedSession = injectAccountQuickTestSession()
+const session = injectedSession ?? createAccountQuickTestSession(toRef(props, 'account'), key => t(key))
+const key = computed(() => quickTestKey(props.account?.id ?? 0, props.mappingKey, props.target, detailedAccountTestMode(props.account?.platform, props.target)))
+const record = computed(() => session.records[key.value])
+const status = computed(() => record.value?.requestInFlight ? 'loading' : record.value?.result ? record.value.result.status === 'success' ? 'success' : 'error' : 'idle')
+const error = computed(() => record.value?.result?.error || '')
+const actualModel = computed(() => record.value?.result?.actualModel || '')
+const seconds = computed(() => ((record.value?.elapsed ?? 0) / 1000).toFixed(1))
+const usingBatch = computed(() => !!props.batchResult && (!record.value?.result || props.batchResult.status === 'running'))
 const disabledReason = computed(() => {
+  if (props.batchBusy) return t('admin.accounts.batchTest.running')
   const reason = quickTestUnavailable(props.account, props.mappingKey, props.target, props.connectionDirty)
   return reason ? t('admin.accounts.quickTest.' + reason) : ''
 })
 const canTest = computed(() => props.active && !disabledReason.value)
-watch(() => status.value === 'loading' || showDetailed.value, value => emit('busy', value), { flush: 'sync' })
-
-function stopClock() {
-  if (timer !== null) clearInterval(timer)
-  timer = null
-}
-function cancel(showCancelled = false) {
-  generation++
-  abort?.abort()
-  abort = null
-  stopClock()
-  showDetailed.value = false
-  if (showCancelled) { elapsed.value = performance.now() - started; status.value = 'cancelled' }
-  else { status.value = 'idle'; error.value = ''; actualModel.value = ''; elapsed.value = 0 }
-}
-watch(() => [props.account?.id, props.mappingKey, props.target, props.active, props.connectionDirty], () => cancel())
-onBeforeUnmount(() => { cancel(); emit('busy', false) })
-
-function closeDetailed() { showDetailed.value = false; generation++ }
-function applyDetailedResult(result: { success: boolean; elapsed: number; error?: string; model?: string; session?: number }) {
-  if (!showDetailed.value || !canTest.value || result.session !== generation) return
-  status.value = result.success ? 'success' : 'error'
-  elapsed.value = result.elapsed
-  actualModel.value = result.model || ''
-  error.value = result.error || ''
-}
-
-async function start() {
-  if (!canTest.value || !props.account || status.value === 'loading' || props.batchBusy) return
-  usingBatch.value = false
-  if (detailedMode.value !== 'text') {
-    cancel()
-    detailedSession.value = generation
-    showDetailed.value = true
-    return
-  }
-  cancel()
-  const current = generation
-  const controller = new AbortController()
-  abort = controller
-  status.value = 'loading'
-  started = performance.now()
-  timer = setInterval(() => { if (current === generation) elapsed.value = performance.now() - started }, 100)
-  const accountId = props.account.id
-  const mappingKey = props.mappingKey
-  const target = props.target
-  try {
-    const result = await probeAccountText(accountId, mappingKey, props.account.platform === 'grok' ? 'text' : undefined, target, controller.signal)
-    if (current !== generation) return
-    actualModel.value = result.actualModel || ''
-    if (result.status !== 'success') throw new Error(result.error || t('admin.accounts.quickTest.incomplete'))
-    status.value = 'success'
-  } catch (e) {
-    if (current !== generation) return
-    status.value = 'error'
-    error.value = e instanceof Error ? e.message : t('common.unknownError')
-  } finally {
-    if (current === generation) {
-      elapsed.value = performance.now() - started
-      stopClock()
-      abort = null
-    }
-  }
+watch(() => record.value?.requestInFlight ?? false, value => emit('busy', value), { flush: 'sync' })
+function start() {
+  if (!canTest.value || !props.account || record.value?.requestInFlight || props.batchBusy) return
+  const target = session.recordFor(props.mappingKey, props.target)
+  if (!target) return
+  if (target.mode !== 'text') session.openDetailed(target)
+  else void session.startText(target)
 }
 </script>

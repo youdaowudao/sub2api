@@ -2,8 +2,11 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -43,7 +46,7 @@ type updateScheduledTestPlanRequest struct {
 // scheduledTestRequestContext preserves legacy single-tests for management keys.
 func scheduledTestRequestContext(c *gin.Context) context.Context {
 	ctx := c.Request.Context()
-	if c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.StandardAccountPrincipal(ctx) == nil && (c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(ctx) != nil) {
 		return service.WithSingleScheduledPlans(ctx)
 	}
 	return ctx
@@ -208,8 +211,8 @@ func (h *ScheduledTestHandler) ListResults(c *gin.Context) {
 	c.JSON(http.StatusOK, results)
 }
 
-// These account-local endpoints require an authenticated administrator login,
-// not a management key, even one granting full administrative permissions.
+// Ordinary scoped account operators inherit these account-local operations.
+// Legacy machine identities retain their single-plan contract.
 func manualWhitelistAccount(c *gin.Context) (context.Context, int64, bool) {
 	ctx := scheduledTestRequestContext(c)
 	if service.SingleScheduledPlansOnly(ctx) {
@@ -229,7 +232,34 @@ func (h *ScheduledTestHandler) StartManualWhitelistRun(c *gin.Context) {
 	if !ok {
 		return
 	}
-	view, err := h.scheduledTestSvc.StartManualWhitelistRun(ctx, id)
+	options := service.ManualWhitelistStartOptions{Concurrency: service.ManualWhitelistDefaultConcurrency}
+	var body map[string]json.RawMessage
+	decoder := json.NewDecoder(c.Request.Body)
+	if err := decoder.Decode(&body); err != nil && err != io.EOF {
+		response.BadRequest(c, "测试参数必须为JSON对象")
+		return
+	} else if err == nil {
+		var trailing any
+		if body == nil || decoder.Decode(&trailing) != io.EOF {
+			response.BadRequest(c, "测试参数必须为单个JSON对象")
+			return
+		}
+	}
+	if raw, exists := body["concurrency"]; exists {
+		value, err := service.ParseAccountTestConcurrency(raw)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		options.Concurrency = value
+	}
+	if raw, exists := body["retry_run_id"]; exists {
+		if json.Unmarshal(raw, &options.RetryRunID) != nil || strings.TrimSpace(options.RetryRunID) == "" {
+			response.BadRequest(c, "重测需要原测试记录，请刷新后重试")
+			return
+		}
+	}
+	view, err := h.scheduledTestSvc.StartManualWhitelistRun(ctx, id, options)
 	if response.ErrorFrom(c, err) {
 		return
 	}

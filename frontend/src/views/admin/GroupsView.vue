@@ -127,7 +127,7 @@
           @sort="handleSort"
         >
           <template #cell-name="{ value }">
-            <span class="font-medium text-gray-900 dark:text-white">{{
+            <span class="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white">{{
               value
             }}</span>
           </template>
@@ -411,7 +411,7 @@
               <button
                 v-if="!authStore.isSimpleMode"
                 data-testid="group-test"
-                @click="testingGroup = row"
+                @click="testingGroup = row; showGroupTest = true"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
               >
                 <Icon name="play" size="sm" />
@@ -605,12 +605,14 @@
             <span
               v-for="groupId in sortGroupIdsForDisplay(createForm.copy_accounts_from_group_ids, formCandidateGroups)"
               :key="groupId"
-              class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+              class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
             >
+              <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
               {{
                 copyAccountsGroupOptions.find((o) => o.value === groupId)
                   ?.label || `#${groupId}`
               }}
+              </span>
               <button
                 type="button"
                 @click="
@@ -619,7 +621,7 @@
                       (id) => id !== groupId,
                     )
                 "
-                class="ml-0.5 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
+                class="ml-0.5 shrink-0 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
               >
                 <Icon name="x" size="xs" />
               </button>
@@ -2226,12 +2228,14 @@
             <span
               v-for="groupId in sortGroupIdsForDisplay(editForm.copy_accounts_from_group_ids, formCandidateGroups)"
               :key="groupId"
-              class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+              class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
             >
+              <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
               {{
                 copyAccountsGroupOptionsForEdit.find((o) => o.value === groupId)
                   ?.label || `#${groupId}`
               }}
+              </span>
               <button
                 type="button"
                 @click="
@@ -2240,7 +2244,7 @@
                       (id) => id !== groupId,
                     )
                 "
-                class="ml-0.5 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
+                class="ml-0.5 shrink-0 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
               >
                 <Icon name="x" size="xs" />
               </button>
@@ -3757,7 +3761,7 @@
       </template>
     </BaseDialog>
 
-    <GroupModelTestModal v-if="testingGroup" :key="testingGroup.id" :group="testingGroup" @close="testingGroup = null" />
+    <GroupModelTestModal v-if="testingGroup" :key="testingGroup.id" :group="testingGroup" :show="showGroupTest" @close="showGroupTest = false" />
 
     <!-- Delete / migrate group -->
     <GroupDeletionDialog
@@ -4924,6 +4928,7 @@ const sortSubmitting = ref(false);
 const editingGroup = ref<AdminGroup | null>(null);
 const deletingGroup = ref<AdminGroup | null>(null);
 const testingGroup = ref<AdminGroup | null>(null);
+const showGroupTest = ref(false);
 const duplicatingGroupIds = reactive(new Set<number>());
 const showRateMultipliersModal = ref(false);
 const rateMultipliersGroup = ref<AdminGroup | null>(null);

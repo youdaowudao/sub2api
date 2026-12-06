@@ -335,7 +335,7 @@ type videoSettingsRepository interface {
 }
 
 func (s *adminServiceImpl) PatchAccountVideoSettings(ctx context.Context, id int64, patch VideoSettingsPatch) (VideoSettingsResult, error) {
-	if adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.AccountRestrictedFromContext(ctx) != nil {
 		return VideoSettingsResult{}, infraerrors.Forbidden("VIDEO_SETTINGS_FORBIDDEN", "无权修改视频规格")
 	}
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationCompositeRoute); err != nil {
@@ -353,6 +353,12 @@ func (s *adminServiceImpl) PatchAccountVideoSettings(ctx context.Context, id int
 	txctx := dbent.NewTxContext(ctx, tx)
 	a, err := repo.GetVideoSettingsAccountForUpdate(txctx, id)
 	if err != nil {
+		return VideoSettingsResult{}, err
+	}
+	if err := StandardAccountAccess(txctx, a); err != nil {
+		return VideoSettingsResult{}, err
+	}
+	if err := StandardAccountGroupFilter(txctx, patch.GroupID, a.Platform, a.Type); err != nil {
 		return VideoSettingsResult{}, err
 	}
 	current, changed, err := applyVideoSettingsPatch(a, patch, s.cfg)

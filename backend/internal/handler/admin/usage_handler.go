@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -693,6 +694,12 @@ func (h *UsageHandler) CacheHitRate(c *gin.Context) {
 		return
 	}
 	performance := parseBoolQueryWithDefault(c.Query("include_performance"), false)
+	if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
+		if dimension != "account" || !performance || c.Request.URL.Query().Has("user_id") || c.Request.URL.Query().Has("api_key_id") {
+			response.Forbidden(c, "Only scoped account performance is available")
+			return
+		}
+	}
 	platform := strings.ToLower(strings.TrimSpace(c.Query("platform")))
 	if performance && dimension != "account" {
 		response.BadRequest(c, "account performance requires account dimension")

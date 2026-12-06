@@ -33,10 +33,11 @@ func (r *scheduledTestPlanRepository) Create(ctx context.Context, plan *service.
 
 func (r *scheduledTestPlanRepository) GetByID(ctx context.Context, id int64) (*service.ScheduledTestPlan, error) {
 	if principal := adminaccess.StandardAccountPrincipal(ctx); principal != nil {
-		row := r.db.QueryRowContext(ctx, `SELECT p.id,p.account_id,p.model_id,p.cron_expression,p.enabled,p.max_results,p.auto_recover,p.last_run_at,p.next_run_at,p.created_at,p.updated_at,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1 AND p.plan_kind='single'`, id)
+		row := r.db.QueryRowContext(ctx, `SELECT p.id,p.account_id,p.model_id,p.cron_expression,p.enabled,p.max_results,p.auto_recover,p.last_run_at,p.next_run_at,p.created_at,p.updated_at,p.plan_kind,p.batch_state,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1 AND p.plan_kind IN ('single','whitelist_periodic')`, id)
 		plan := &service.ScheduledTestPlan{}
 		var resource adminaccess.Account
-		if err := row.Scan(&plan.ID, &plan.AccountID, &plan.ModelID, &plan.CronExpression, &plan.Enabled, &plan.MaxResults, &plan.AutoRecover, &plan.LastRunAt, &plan.NextRunAt, &plan.CreatedAt, &plan.UpdatedAt, &resource.Type, &resource.Platform, pq.Array(&resource.GroupIDs)); err != nil {
+		var state []byte
+		if err := row.Scan(&plan.ID, &plan.AccountID, &plan.ModelID, &plan.CronExpression, &plan.Enabled, &plan.MaxResults, &plan.AutoRecover, &plan.LastRunAt, &plan.NextRunAt, &plan.CreatedAt, &plan.UpdatedAt, &plan.Kind, &state, &resource.Type, &resource.Platform, pq.Array(&resource.GroupIDs)); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, service.ErrAccountNotFound
 			}
@@ -45,6 +46,9 @@ func (r *scheduledTestPlanRepository) GetByID(ctx context.Context, id int64) (*s
 		resource.ID = plan.AccountID
 		if !principal.Policy.AllowsAccount(adminaccess.AccountFullPermission, resource) {
 			return nil, service.ErrAccountNotFound
+		}
+		if err := decodePlanBatch(plan, state); err != nil {
+			return nil, err
 		}
 		return plan, nil
 	}
@@ -216,13 +220,20 @@ func scanPlan(row scannable) (*service.ScheduledTestPlan, error) {
 	); err != nil {
 		return nil, err
 	}
+	if err := decodePlanBatch(p, state); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func decodePlanBatch(p *service.ScheduledTestPlan, state []byte) error {
 	if len(state) > 0 {
 		if err := json.Unmarshal(state, &p.BatchState); err != nil {
-			return nil, err
+			return err
 		}
 		p.Batch = p.BatchState.View()
 	}
-	return p, nil
+	return nil
 }
 
 func scanPlans(rows *sql.Rows) ([]*service.ScheduledTestPlan, error) {
@@ -244,7 +255,7 @@ func (r *scheduledTestPlanRepository) AuthorizeStandardScheduledTarget(ctx conte
 	}
 	query := `SELECT a.id,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM accounts a WHERE a.id=$1 AND a.deleted_at IS NULL`
 	if plan {
-		query = `SELECT a.id,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1 AND p.plan_kind='single'`
+		query = `SELECT a.id,a.type,a.platform,ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id) FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL WHERE p.id=$1 AND p.plan_kind IN ('single','whitelist_periodic')`
 	}
 	var resource adminaccess.Account
 	if err := r.db.QueryRowContext(ctx, query, id).Scan(&resource.ID, &resource.Type, &resource.Platform, pq.Array(&resource.GroupIDs)); err != nil {

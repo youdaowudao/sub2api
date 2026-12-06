@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from '../client'
+import type { SessionRequestOptions } from '../client'
 import type {
   ScheduledTestPlan,
   ScheduledTestResult,
@@ -76,18 +77,18 @@ export async function listResults(planId: number, limit?: number): Promise<Sched
 }
 
 // One-off backend runs survive closing the editor; the normal plan list does not include them.
-export async function getWhitelistRun(accountId: number): Promise<ManualWhitelistTestRun> {
-  const { data } = await apiClient.get<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run`)
+export async function getWhitelistRun(accountId: number, options?: SessionRequestOptions): Promise<ManualWhitelistTestRun> {
+  const { data } = await apiClient.get<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run`, options)
   return data
 }
 
-export async function startWhitelistRun(accountId: number): Promise<ManualWhitelistTestRun> {
-  const { data } = await apiClient.post<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run`)
+export async function startWhitelistRun(accountId: number, body?: { concurrency: number; retry_run_id?: string }, options?: SessionRequestOptions): Promise<ManualWhitelistTestRun> {
+  const { data } = await apiClient.post<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run`, body, options)
   return data
 }
 
-export async function cancelWhitelistRun(accountId: number, runId: string): Promise<ManualWhitelistTestRun> {
-  const { data } = await apiClient.post<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run/cancel`, { run_id: runId })
+export async function cancelWhitelistRun(accountId: number, runId: string, options?: SessionRequestOptions): Promise<ManualWhitelistTestRun> {
+  const { data } = await apiClient.post<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run/cancel`, { run_id: runId }, options)
   return data
 }
 

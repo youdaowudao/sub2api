@@ -6,6 +6,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -24,7 +25,7 @@ func (h *ModelPlazaHandler) GetUserVideoCatalog(c *gin.Context) {
 	response.Success(c, gin.H{"groups": groups})
 }
 func (h *ModelPlazaHandler) GetAdminVideoCatalog(c *gin.Context) {
-	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
 		response.Error(c, 403, "无权查看管理规格")
 		return
 	}
@@ -42,13 +43,21 @@ func (h *ModelPlazaHandler) GetAdminVideoCatalog(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if result.Selected != nil && result.Selected.VideoCatalog == service.VideoCatalogPriceAccessRequired {
+		selected := result.Selected
+		response.Success(c, gin.H{"groups": result.Groups, "selected": gin.H{
+			"id": selected.ID, "name": selected.Name, "status": selected.Status, "sort_order": selected.SortOrder,
+			"updated_at": selected.UpdatedAt, "models": []service.VideoCatalogModel{}, "video_catalog": selected.VideoCatalog,
+		}})
+		return
+	}
 	if result.Selected != nil {
 		result.Selected.PriceWarningMarginPercent = h.settingService.GetVideoPriceWarningMarginPercent(c.Request.Context())
 	}
 	response.Success(c, result)
 }
 func (h *ModelPlazaHandler) GetVideoRepairAccounts(c *gin.Context) {
-	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
 		response.Error(c, 403, "无权查看管理规格")
 		return
 	}

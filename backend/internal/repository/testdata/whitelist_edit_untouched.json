@@ -1,0 +1,26 @@
+{
+  "credentials": {
+    "base_url": "https://fixture.invalid",
+    "intercept_warmup_requests": false,
+    "pool_mode": false,
+    "custom_error_codes_enabled": false,
+    "header_override_enabled": false,
+    "header_overrides": { "x-fixture": "synthetic-header" },
+    "temp_unschedulable_enabled": false,
+    "explicit_cache_upstream": false,
+    "model_mapping": { "gemini-fixture": "gemini-fixture" }
+  },
+  "payload": {
+    "preserve_model_mapping": true,
+    "credentials": {
+      "base_url": "https://fixture.invalid",
+      "intercept_warmup_requests": false,
+      "pool_mode": false,
+      "custom_error_codes_enabled": false,
+      "header_override_enabled": false,
+      "header_overrides": { "x-fixture": "synthetic-header" },
+      "temp_unschedulable_enabled": false,
+      "explicit_cache_upstream": false
+    }
+  }
+}

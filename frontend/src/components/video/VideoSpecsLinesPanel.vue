@@ -10,8 +10,8 @@
     <td><span v-if="!rule.resolution" class="vm-chip vm-chip-mute">{{ t('common.all') }}</span><span v-else :class="['vm-res',resolutionClass(rule.resolution)]">{{ resolutionLabel(rule.resolution) }}</span></td>
     <td>{{ ruleDuration(rule) }}</td>
     <td><span :class="['vm-chip',rule.has_reference_video?'vm-chip-ref':'vm-chip-mute']">{{ t(rule.has_reference_video?'videoSpecs.withVideo':'videoSpecs.modeNo') }}</span></td>
-    <td><span v-if="rule.price==null" class="vm-sub">{{ t('videoSpecs.costMissing') }}</span><span v-else-if="!Number.isFinite(rule.price)||rule.price<0" class="vm-sub">{{ t('videoSpecs.costBad') }}</span><div v-else class="vm-amt"><b>{{ formatUsd(rule.price) }}</b><span>{{ t(rule.unit==='per_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div></td>
-    <td><template v-if="rule.has_reference_video && rule.reference_billing_mode==='reference_seconds'"><span v-if="rule.reference_price==null" class="vm-sub">{{ t('videoSpecs.costMissing') }}</span><span v-else-if="!Number.isFinite(rule.reference_price)||rule.reference_price<=0" class="vm-sub">{{ t('videoSpecs.costBad') }}</span><template v-else>{{ formatUsd(rule.reference_price) }} {{ t('videoSpecs.unitSecond') }}</template></template><template v-else>—</template></td>
+    <td><span v-if="rule.price==null" class="vm-sub">{{ t('videoSpecs.costMissing') }}</span><span v-else-if="!Number.isFinite(rule.price)||rule.price<0" class="vm-sub">{{ t('videoSpecs.costBad') }}</span><div v-else class="vm-amt"><b>{{ formatVideoPrice(rule.price) }}</b><span>{{ t(rule.unit==='per_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div></td>
+    <td><template v-if="rule.has_reference_video && rule.reference_billing_mode==='reference_seconds'"><span v-if="rule.reference_price==null" class="vm-sub">{{ t('videoSpecs.costMissing') }}</span><span v-else-if="!Number.isFinite(rule.reference_price)||rule.reference_price<=0" class="vm-sub">{{ t('videoSpecs.costBad') }}</span><template v-else>{{ formatVideoPrice(rule.reference_price) }} {{ t('videoSpecs.unitReferenceSecond') }}</template></template><template v-else>—</template></td>
    </tr></tbody>
   </AdminColumnTable>
   <p class="vm-hint">{{ line.reference_upstream_limits===null?t('videoSpecs.refLimitsNone'):t('videoSpecs.refLimits',{items:limitsText(line.reference_upstream_limits)}) }}</p>
@@ -22,7 +22,7 @@
 import { useI18n } from 'vue-i18n'
 import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import type { VideoCatalogLine } from '@/api/videoModels'
-import { ICON, resolutionClass, resolutionLabel, durationText, formatUsd } from './videoSpecDisplay'
+import { ICON, resolutionClass, resolutionLabel, durationText, formatVideoPrice } from './videoSpecDisplay'
 defineProps<{lines:VideoCatalogLine[];costUnavailable:boolean}>()
 const {t}=useI18n()
 function ruleDuration(rule:NonNullable<VideoCatalogLine['cost_rules']>[number]){return durationText({seconds:{min:rule.min_seconds,max:rule.max_seconds}},t)}

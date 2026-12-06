@@ -20,9 +20,16 @@ type ScheduledTestRunnerService struct {
 	rateLimitSvc   *RateLimitService
 	cfg            *config.Config
 
-	cron      *cron.Cron
-	startOnce sync.Once
-	stopOnce  sync.Once
+	cron          *cron.Cron
+	startOnce     sync.Once
+	stopOnce      sync.Once
+	manualMu      sync.Mutex
+	manualReady   bool
+	manualClosing bool
+	manualSlots   chan struct{}
+	manualWG      sync.WaitGroup
+	manualCtx     context.Context
+	manualCancel  context.CancelFunc
 }
 
 // NewScheduledTestRunnerService creates a new runner.
@@ -33,12 +40,16 @@ func NewScheduledTestRunnerService(
 	rateLimitSvc *RateLimitService,
 	cfg *config.Config,
 ) *ScheduledTestRunnerService {
+	root, cancel := context.WithCancel(context.Background())
 	return &ScheduledTestRunnerService{
 		planRepo:       planRepo,
 		scheduledSvc:   scheduledSvc,
 		accountTestSvc: accountTestSvc,
 		rateLimitSvc:   rateLimitSvc,
 		cfg:            cfg,
+		manualSlots:    make(chan struct{}, scheduledTestDefaultMaxWorkers),
+		manualCtx:      root,
+		manualCancel:   cancel,
 	}
 }
 
@@ -63,6 +74,9 @@ func (s *ScheduledTestRunnerService) Start() {
 		}
 		s.cron = c
 		s.cron.Start()
+		s.manualMu.Lock()
+		s.manualReady = !s.manualClosing
+		s.manualMu.Unlock()
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] started (tick=every minute)")
 	})
 }
@@ -73,20 +87,39 @@ func (s *ScheduledTestRunnerService) Stop() {
 		return
 	}
 	s.stopOnce.Do(func() {
+		s.manualMu.Lock()
+		s.manualClosing = true
+		if s.manualCancel != nil {
+			s.manualCancel()
+		}
+		s.manualMu.Unlock()
+		var cronDone <-chan struct{}
 		if s.cron != nil {
-			ctx := s.cron.Stop()
-			select {
-			case <-ctx.Done():
-			case <-time.After(3 * time.Second):
-				logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] cron stop timed out")
-			}
+			cronDone = s.cron.Stop().Done()
+		} else {
+			done := make(chan struct{})
+			close(done)
+			cronDone = done
+		}
+		done := make(chan struct{})
+		go func() { <-cronDone; s.manualWG.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] stop timed out")
 		}
 	})
 }
 
 func (s *ScheduledTestRunnerService) runScheduled() {
 	// Delay 10s so execution lands at ~:10 of each minute instead of :00.
-	time.Sleep(10 * time.Second)
+	delay := time.NewTimer(10 * time.Second)
+	defer delay.Stop()
+	select {
+	case <-delay.C:
+	case <-s.manualCtx.Done():
+		return // shutdown stops future scans without extending the original wait
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -103,11 +136,29 @@ func (s *ScheduledTestRunnerService) runScheduled() {
 
 	logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] found %d due plans", len(plans))
 
+	s.runDuePlans(ctx, plans)
+}
+
+func (s *ScheduledTestRunnerService) runDuePlans(ctx context.Context, plans []*ScheduledTestPlan) {
 	sem := make(chan struct{}, scheduledTestDefaultMaxWorkers)
 	var wg sync.WaitGroup
 
 	for _, plan := range plans {
 		sem <- struct{}{}
+		if plan.IsConcurrentManualWhitelist() {
+			if !s.acquireManualSlot() {
+				<-sem
+				continue
+			}
+			wg.Add(1)
+			go func(p *ScheduledTestPlan) {
+				defer wg.Done()
+				defer s.releaseManualSlot()
+				defer func() { <-sem }()
+				s.runManualWhitelistPlan(ctx, p)
+			}(plan)
+			continue
+		}
 		wg.Add(1)
 		go func(p *ScheduledTestPlan) {
 			defer wg.Done()
@@ -159,7 +210,11 @@ func (s *ScheduledTestRunnerService) runWhitelistPlan(ctx context.Context, due *
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d whitelist storage unavailable: %v", due.ID, err)
 		return
 	}
-	if err := advanceWhitelistRound(ctx, due, repo, s.accountTestSvc.RunWhitelistBackground, s.scheduledSvc.syncWhitelistSnapshot); err != nil {
+	probe := s.accountTestSvc.RunWhitelistBackground
+	if due.Kind == ScheduledTestWhitelistPeriodic {
+		probe = s.accountTestSvc.RunPeriodicWhitelistBackground
+	}
+	if err := advanceWhitelistRound(ctx, due, repo, probe, s.scheduledSvc.syncWhitelistSnapshot); err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d whitelist round error: %v", due.ID, err)
 	}
 }

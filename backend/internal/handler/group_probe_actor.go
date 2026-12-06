@@ -45,14 +45,18 @@ func (a gatewayTextActor) checkProbeAudit(c *gin.Context, coordinator *securitya
 	}
 	model = clientRequestedModel(c, model)
 	var allowed bool
+	reason := service.GroupProbeAuditUnavailableMessage
 	if coordinator != nil {
-		allowed = coordinator.GroupProbeAuditNotApplicable(c.Request.Context(), a.groupID, model)
-	} else {
+		allowed, reason = coordinator.GroupProbeAuditNotApplicable(c.Request.Context(), a.groupID, model)
+	} else if legacy != nil {
 		// Without the coordinator the existing route uses only Legacy moderation.
-		allowed = legacy != nil && legacy.GroupProbeAuditNotApplicable(c.Request.Context(), a.groupID, model)
+		allowed, reason = legacy.GroupProbeAuditNotApplicable(c.Request.Context(), a.groupID, model)
 	}
 	if !allowed {
-		a.probe.trace.RejectDispatch(groupProbeAuditUnavailableMessage)
+		if reason == "" {
+			reason = service.GroupProbeAuditUnavailableMessage
+		}
+		a.probe.trace.RejectDispatch(reason)
 	}
 	return allowed
 }

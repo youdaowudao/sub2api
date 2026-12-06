@@ -12,6 +12,7 @@
       :aria-describedby="ariaDescribedby"
       :class="[
         'select-trigger',
+        expandGroups && 'select-trigger-group',
         isOpen && 'select-trigger-open',
         error && 'select-trigger-error',
         disabled && 'select-trigger-disabled'
@@ -562,6 +563,14 @@ onUnmounted(() => {
   @apply cursor-pointer;
 }
 
+.select-trigger-group {
+  @apply h-[42px] py-0;
+}
+
+.select-trigger-group .select-value {
+  min-width: 0;
+}
+
 .select-trigger-open {
   @apply border-primary-500 ring-2 ring-primary-500/30;
 }
@@ -664,6 +673,13 @@ onUnmounted(() => {
 
 .select-dropdown-portal .select-option-label {
   @apply flex-1 min-w-0 truncate text-left;
+}
+
+.select-dropdown-portal.group-picker-compact .select-option:not(.select-option-group) .select-option-label {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .select-dropdown-portal .select-option-status-label {

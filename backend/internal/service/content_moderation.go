@@ -3383,18 +3383,65 @@ func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, log
 	return s.emailService.SendEmail(ctx, log.UserEmail, subject, buildCyberPolicyNoticeEmailBody(siteName, log))
 }
 
-// GroupProbeAuditNotApplicable confirms that the existing runtime policy
-// explicitly excludes this group/model. Unknown or stale policy is never
-// treated as off for a management probe.
-func (s *ContentModerationService) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) bool {
-	if s == nil {
-		return false
+// GroupProbeAuditApplicableMessage and GroupProbeAuditUnavailableMessage describe
+// a blocked dispatch without denying earlier physical attempts in the trace.
+const (
+	GroupProbeAuditApplicableMessage  = "此分组或模型启用了客户安全审查，本次免客户 Key 测试不适用，已阻止本次派发。先前实际尝试以明细为准。"
+	GroupProbeAuditUnavailableMessage = "无法确认安全审查设置，已阻止本次派发，请稍后重试。先前实际尝试以明细为准。"
+)
+
+// GroupProbeAuditNotApplicable adopts a fresh policy before deciding whether a
+// management probe has no customer audit obligation. Customer stale-cache reads
+// and their asynchronous refresh path remain unchanged.
+func (s *ContentModerationService) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) (bool, string) {
+	if s == nil || s.settingRepo == nil || s.stopped() {
+		return false, GroupProbeAuditUnavailableMessage
 	}
-	snapshot, err := s.loadRuntimeSnapshot(ctx)
-	if err != nil || snapshot == nil || snapshot.config == nil || time.Since(snapshot.loadedAt) >= s.runtimeSnapshotTTL() {
-		return false
+	if ctx.Err() != nil {
+		return false, "测试请求已取消或超时"
+	}
+	snapshot := s.runtimeSnapshot.Load()
+	if snapshot == nil || snapshot.config == nil || time.Since(snapshot.loadedAt) >= s.runtimeSnapshotTTL() {
+		// The existing refresh (if any) holds this same lock. Recheck after
+		// waiting, so the probe uses its result rather than reading twice.
+		s.runtimeRefreshMu.Lock()
+		defer s.runtimeRefreshMu.Unlock()
+		if ctx.Err() != nil {
+			return false, "测试请求已取消或超时"
+		}
+		if s.stopped() {
+			return false, GroupProbeAuditUnavailableMessage
+		}
+		snapshot = s.runtimeSnapshot.Load()
+		if snapshot == nil || snapshot.config == nil || time.Since(snapshot.loadedAt) >= s.runtimeSnapshotTTL() {
+			if s.runtimeRefreshDeferred() {
+				return false, GroupProbeAuditUnavailableMessage
+			}
+			readCtx, cancel := context.WithTimeout(ctx, contentModerationRuntimeRefreshTimeout)
+			var err error
+			snapshot, err = s.refreshRuntimeSnapshot(readCtx)
+			cancel()
+			if err != nil {
+				// A query timeout with a live parent is a refresh failure. A
+				// canceled probe must not impose backoff on the next probe.
+				if ctx.Err() != nil {
+					return false, "测试请求已取消或超时"
+				}
+				s.runtimeRefreshRetryAt.Store(time.Now().Add(s.runtimeSnapshotTTL()).UnixNano())
+				return false, GroupProbeAuditUnavailableMessage
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return false, "测试请求已取消或超时"
+	}
+	if s.stopped() || snapshot == nil || snapshot.config == nil {
+		return false, GroupProbeAuditUnavailableMessage
 	}
 	cfg := snapshot.config
-	return !snapshot.riskControlEnabled || !cfg.Enabled || cfg.Mode == ContentModerationModeOff ||
-		!cfg.includesGroup(groupID) || !cfg.includesModel(model)
+	if !snapshot.riskControlEnabled || !cfg.Enabled || cfg.Mode == ContentModerationModeOff ||
+		!cfg.includesGroup(groupID) || !cfg.includesModel(model) {
+		return true, ""
+	}
+	return false, GroupProbeAuditApplicableMessage
 }

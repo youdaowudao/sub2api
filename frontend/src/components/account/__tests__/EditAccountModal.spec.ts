@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
+import untouchedTestFixture from '../../../../../backend/internal/repository/testdata/whitelist_edit_untouched.json'
+import rawEditCases from '../../../../../backend/internal/repository/testdata/whitelist_edit_cases.json'
+import AccountQuickModelTest from '../AccountQuickModelTest.vue'
+import GeminiFallbackPanel from '../GeminiFallbackPanel.vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import {
   BUILTIN_PLATFORM_CATALOG,
   resetPlatformCatalog,
   setPlatformCatalog
 } from '@/constants/platformCatalog'
+
+type EditPayloadCase = { name: string; platform: string; type: string; credentials: Record<string, unknown>; extra: Record<string, unknown>; payload: { credentials: Record<string, unknown>; extra: Record<string, unknown>; preserve_model_mapping?: boolean }; action?: { selector?: string; value?: string; click?: boolean; text?: string } | null }
+const editCases = rawEditCases as EditPayloadCase[]
 
 const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, getWhitelistRun, startWhitelistRun } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
@@ -345,6 +352,220 @@ describe('EditAccountModal', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+  it.each(['openai', 'gemini'])('shares target busy state with %s mapping and backup rows', async (platform) => {
+    const account = buildAccount()
+    account.platform = platform
+    account.saved_whitelist_testable_count = 1
+    account.credentials.model_mapping = platform === 'gemini' ? { foo: 'foo', alias: 'bar' } : { foo: 'foo', alias: 'foo', other: 'different' }
+    if (platform === 'gemini') account.credentials.gemini_model_fallbacks = { alias: { enabled: true, targets: ['foo'] } }
+    getWhitelistRun.mockReset().mockResolvedValue({ plan: { enabled: true, batch: { run_id: 'R1', concurrency: 10, models: [{ model: 'foo', status: 'running' }] } }, result: null, applicable: false, remove_models: [] })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('[data-testid="model-restriction-mapping"]').trigger('click')
+    if (platform === 'gemini') {
+      await wrapper.get('[data-testid="gemini-fallback-toggle"][data-mapping="alias"]').trigger('click')
+      expect(wrapper.getComponent(GeminiFallbackPanel).props('busyTargets')?.has('foo')).toBe(true)
+    }
+    const busy = wrapper.findAllComponents(AccountQuickModelTest).find(row => row.props('target') === 'foo')!
+    expect(busy.get<HTMLButtonElement>('[data-testid="quick-model-test-button"]').element.disabled).toBe(true)
+    expect(busy.get('[data-testid="quick-model-test-button"]').attributes('title')).toContain('admin.accounts.batchTest.running')
+    const other = wrapper.findAllComponents(AccountQuickModelTest).find(row => row.props('target') !== 'foo')!
+    expect(other.get<HTMLButtonElement>('[data-testid="quick-model-test-button"]').element.disabled).toBe(false)
+    wrapper.unmount()
+  })
+  it.each(editCases)('builds the shared backend Update evidence for $name', async (fixture) => {
+    const account = { ...buildAccount(), platform: fixture.platform, type: fixture.type, credentials: structuredClone(fixture.credentials), extra: structuredClone(fixture.extra), credentials_status: { has_api_key: true, has_access_token: true } }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    if (fixture.action) {
+      const control = fixture.action.text ? wrapper.findAll('button').find(button => button.text().includes(fixture.action!.text!))! : wrapper.get(fixture.action.selector!)
+      if (fixture.action.click || fixture.action.text) await control.trigger('click')
+      else await control.setValue(fixture.action.value)
+    }
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0][1]
+    expect(payload.credentials).toEqual(fixture.payload.credentials)
+    expect(payload.extra || {}).toMatchObject(fixture.payload.extra)
+    expect(payload.preserve_model_mapping === true).toBe(fixture.payload.preserve_model_mapping === true)
+    wrapper.unmount()
+  })
+  it('keeps immediate results for deleted draft rows and closes only future work', async () => {
+    const account = buildAccount()
+    account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-5.3': 'gpt-5.3' }
+    let finish!: (value: Response) => void
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="whitelist-test-concurrency"]').setValue('1')
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(1)
+      wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', ['gpt-5.3'])
+      await flushPromises()
+      expect(wrapper.get('[data-testid="whitelist-immediate-history"]').text()).toContain('admin.accounts.batchTest.removedFromDraft')
+      await wrapper.setProps({ show: false })
+      finish(new Response('data: {"type":"test_start","model":"resolved-fixture-model"}\n\ndata: {"type":"content","text":"retained partial output"}\n\ndata: {"type":"error","error":"retained failure evidence"}\n\n'))
+      await flushPromises()
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const history = wrapper.get('[data-testid="whitelist-immediate-history"]')
+      expect(history.text()).toContain('gpt-5.2')
+      expect(history.text()).toContain('retained failure evidence')
+      expect(history.text()).toContain('resolved-fixture-model')
+      expect(history.text()).toContain('retained partial output')
+      expect(history.text()).toMatch(/\d+\.\ds/)
+      expect(history.text()).toContain('admin.accounts.batchTest.not_started')
+    } finally { wrapper.unmount(); fetch.mockRestore() }
+  })
+  it('does not start an immediate batch when the initial background state read fails', async () => {
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 1
+    getWhitelistRun.mockReset().mockRejectedValue(new Error('progress unavailable'))
+    startWhitelistRun.mockReset()
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('progress unavailable')
+      expect(wrapper.text()).not.toContain('admin.accounts.batchTest.noRun')
+      expect(wrapper.get('[data-testid="whitelist-test-all"]').attributes('disabled')).toBeDefined()
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      expect(startWhitelistRun).not.toHaveBeenCalled()
+      expect(fetch).not.toHaveBeenCalled()
+    } finally { wrapper.unmount(); fetch.mockRestore() }
+  })
+  it('distinguishes an unread round from confirmed absence and paints the frozen pending start targets immediately', async () => {
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 1
+    let finishRead!: (value: unknown) => void, finishStart!: (value: unknown) => void
+    getWhitelistRun.mockReset().mockImplementation(() => new Promise(resolve => { finishRead = resolve }))
+    startWhitelistRun.mockReset().mockImplementation(() => new Promise(resolve => { finishStart = resolve }))
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('admin.accounts.batchTest.noRun')
+      finishRead({ plan: null, result: null, applicable: false, remove_models: [], testable_models: ['gpt-5.2'] })
+      await flushPromises()
+      expect(wrapper.text()).toContain('admin.accounts.batchTest.noRun')
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      expect(wrapper.text()).toContain('admin.accounts.batchTest.control.starting')
+      expect(wrapper.text()).not.toContain('admin.accounts.batchTest.noRun')
+      const pending = () => wrapper.get('[data-testid="whitelist-starting-models"]')
+      expect(pending().text()).toContain('gpt-5.2')
+      expect(pending().text()).toContain('admin.accounts.batchTest.pending')
+      expect(pending().text()).toContain('admin.accounts.batchTest.control.startUnconfirmed')
+      wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
+      await flushPromises()
+      expect(pending().text()).toContain('gpt-5.2')
+      finishStart({ plan: { enabled: true, batch: { run_id: 'R2', models: [{ model: 'gpt-5.2', status: 'running' }] } }, result: null, applicable: false, remove_models: [] })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="whitelist-starting-models"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="whitelist-manual-run"]').attributes('data-run-id')).toBe('R2')
+      expect(startWhitelistRun).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+  it.each(['retry', 'restart'])('disables the %s button when draft changes invalidate its shared start eligibility', async (kind) => {
+    vi.useFakeTimers()
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 1
+    const run = { plan: null, result: { batch: { run_id: 'R1', models: [{ model: 'gpt-5.2', status: 'unknown' }] } }, applicable: false, remove_models: [], testable_models: ['gpt-5.2'] }
+    getWhitelistRun.mockReset().mockResolvedValue(run)
+    startWhitelistRun.mockReset().mockRejectedValue({ message: 'unconfirmed network result' })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    if (kind === 'restart') {
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1)
+      await flushPromises()
+    }
+    const button = () => kind === 'restart' ? wrapper.get('[data-testid="whitelist-restart"]') : wrapper.findAll('button').find(button => button.text().includes('admin.accounts.batchTest.retryIncomplete'))!
+    expect(button().attributes('disabled')).toBeUndefined()
+    wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
+    await flushPromises()
+    expect(button().attributes('disabled')).toBeDefined()
+    const before = startWhitelistRun.mock.calls.length
+    await button().trigger('click')
+    expect(startWhitelistRun).toHaveBeenCalledTimes(before)
+    wrapper.unmount()
+  })
+  it('returns to the saved immediate subset after a lost start response is calibrated directly to a new terminal round', async () => {
+    vi.useFakeTimers()
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 2
+    account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-5.3': 'gpt-5.3' }
+    const empty = { plan: null, result: null, applicable: false, remove_models: [], testable_models: ['gpt-5.2', 'gpt-5.3'] }
+    const terminal = { ...empty, result: { batch: { run_id: 'R2', cancelled: false, models: [
+      { model: 'gpt-5.2', status: 'success' }, { model: 'gpt-5.3', status: 'unknown' }
+    ] } } }
+    getWhitelistRun.mockReset().mockResolvedValueOnce(empty).mockResolvedValue(terminal)
+    startWhitelistRun.mockReset().mockImplementation(() => new Promise(() => {}))
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('data: {"type":"test_complete","success":true}\n\n'))
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(30_002)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="whitelist-manual-run"]').attributes('data-run-id')).toBe('R2')
+      wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', ['gpt-5.2'])
+      await flushPromises()
+      expect(wrapper.get('[data-testid="whitelist-test-all"]').attributes('disabled')).toBeUndefined()
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      await flushPromises()
+      expect(startWhitelistRun).toHaveBeenCalledTimes(1)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ model_id: 'gpt-5.2', mapping_target: 'gpt-5.2' })
+    } finally { wrapper.unmount(); fetch.mockRestore() }
+  })
+
+  it('keeps the real untouched Gemini edit payload stable for the backend Update regression', async () => {
+    const account = { ...buildAccount(), platform: 'gemini' }
+    account.credentials = structuredClone(untouchedTestFixture.credentials)
+    account.credentials_status = { has_api_key: true }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0][1]
+    expect(payload.credentials).toEqual(untouchedTestFixture.payload.credentials)
+    expect(payload.preserve_model_mapping).toBe(true)
+    wrapper.unmount()
+  })
+  it.each(['oauth', 'bedrock'])('preserves untouched test identity representations for %s edits', async (type) => {
+    const account = type === 'oauth' ? buildOpenAIOAuthParentAccount() : {
+      ...buildAccount(), platform: 'anthropic', type: 'bedrock', credentials: {
+        aws_region: 'us-east-1', aws_access_key_id: 'synthetic-access-id', aws_force_global: false,
+        model_mapping: { 'claude-fixture': 'claude-fixture' }
+      }
+    }
+    account.extra = { enable_tls_fingerprint: false }
+    if (type === 'oauth') { account.credentials = { model_mapping: { 'gpt-fixture': 'gpt-fixture' } }; account.credentials_status = { has_access_token: true } }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0][1]
+    expect(payload.extra.enable_tls_fingerprint).toBe(false)
+    if (type === 'bedrock') {
+      expect(payload.credentials.aws_force_global).toBe(false)
+      expect(payload.credentials.aws_region).toBe('us-east-1')
+    }
+    expect(payload.credentials).not.toHaveProperty('access_token')
+    wrapper.unmount()
+  })
 
   it('reopens a completed background run, requires an explicit apply, and only saves with matching run id and revision', async () => {
     const account = buildAccount()
@@ -365,6 +586,8 @@ describe('EditAccountModal', () => {
     getWhitelistRun.mockReset().mockResolvedValue(run)
     updateAccountMock.mockReset().mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await flushPromises()
     expect(getWhitelistRun).toHaveBeenCalledTimes(1)
     expect(updateAccountMock).not.toHaveBeenCalled()
@@ -389,6 +612,48 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it.each(['save-first', 'apply-first', 'edit-first', 'close-first'])('does not apply an obsolete filtering read across %s', async (order) => {
+    const account = buildAccount()
+    account.saved_whitelist_testable_count = 2
+    account.credentials.model_mapping = { healthy: 'healthy', failing: 'failing' }
+    const run = { plan: null, result: { batch: { run_id: 'R1', cancelled: false, models: [
+      { model: 'healthy', status: 'success', attempts: [{ status: 'success' }] },
+      { model: 'failing', status: 'failure', attempts: [{ status: 'failure' }, { status: 'failure' }] }
+    ] } }, applicable: true, remove_models: ['failing'], scope_revision: 'scope' }
+    let finishRead!: (value: unknown) => void
+    let finishSave: ((value: unknown) => void) | undefined
+    getWhitelistRun.mockReset().mockResolvedValueOnce(run).mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve }))
+    updateAccountMock.mockReset().mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve }))
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    const originalModels = wrapper.get('[data-testid="model-whitelist-value"]').text()
+    if (order === 'save-first') {
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+      await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
+      expect(getWhitelistRun).toHaveBeenCalledTimes(1)
+    } else {
+      await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
+      await flushPromises()
+      expect(getWhitelistRun).toHaveBeenCalledTimes(2)
+      if (order === 'apply-first') await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      if (order === 'edit-first') await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://changed.example')
+      if (order === 'close-first') await wrapper.setProps({ show: false })
+      finishRead(run)
+    }
+    await flushPromises()
+    if (order === 'close-first') { await wrapper.setProps({ show: true }); await flushPromises() }
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe(originalModels)
+    expect(wrapper.find('[data-testid="whitelist-filter-applied"]').exists()).toBe(false)
+    if (finishSave) {
+      expect(updateAccountMock.mock.calls[0]?.[1]?.credentials.model_mapping).toEqual({ healthy: 'healthy', failing: 'failing' })
+      finishSave(account)
+      await flushPromises()
+    }
+    wrapper.unmount()
+  })
+
   it('rejects a newer background round containing a model not present in the old editor', async () => {
     const account = buildAccount()
     account.saved_whitelist_testable_count = 2
@@ -405,6 +670,8 @@ describe('EditAccountModal', () => {
     getWhitelistRun.mockReset().mockResolvedValue(run)
     updateAccountMock.mockReset()
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await flushPromises()
     await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
     await flushPromises()
@@ -421,6 +688,8 @@ describe('EditAccountModal', () => {
       .mockResolvedValueOnce({ plan: null, result: null, applicable: false, remove_models: [], apply_reason: 'stale' })
     updateAccountMock.mockReset()
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await flushPromises()
     await wrapper.get('[data-testid="whitelist-apply-filter"]').trigger('click')
     await flushPromises()
@@ -434,6 +703,8 @@ describe('EditAccountModal', () => {
     const account = buildAccount()
     account.notes = 'local notes'
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const sync = wrapper.getComponent({ name: 'UpstreamGroupSyncButton' }).get('button')
     previewUpstreamGroup.mockResolvedValue({ name: 'Updated group' })
     await sync.trigger('click')
@@ -458,6 +729,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.setProps({ groupsReady: false, groupsFailed: true })
     expect(wrapper.get<HTMLButtonElement>('[data-tour="account-form-submit"]').element.disabled).toBe(true)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -480,6 +753,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.findComponent(ModelWhitelistSelectorStub).exists()).toBe(false)
     await wrapper.get('[data-testid="edit-openai-passthrough-model-filter"]').setValue(true)
@@ -500,6 +774,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.get<HTMLInputElement>('[data-testid="edit-openai-passthrough-model-filter"]').element.checked).toBe(true)
     expect(wrapper.findComponent(ModelWhitelistSelectorStub).exists()).toBe(true)
@@ -516,6 +791,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('modelMappings')).toEqual([
       { from: 'gpt-latest', to: 'deepseek-chat' }
     ])
@@ -536,6 +813,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const input = wrapper.get<HTMLInputElement>('input[type="datetime-local"]')
 
     for (const [label, expected] of [
@@ -559,6 +838,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const button = wrapper.findAll('button').find((candidate) => candidate.text() === 'payment.oneYear')!
     await button.trigger('click')
     const input = wrapper.get<HTMLInputElement>('input[type="datetime-local"]')
@@ -595,6 +876,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account, true)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.setProps({ groups: [activeGroup] as any })
     const selector = wrapper.get('[data-tour="account-form-groups"]')
     expect(selector.findAll('input[type="checkbox"]').map(input => input.attributes('value')))
@@ -624,6 +907,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('gpt-5.2')
 
@@ -632,6 +916,7 @@ describe('EditAccountModal', () => {
 
     await wrapper.setProps({ show: false })
     await wrapper.setProps({ show: true })
+    await flushPromises()
 
     expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('gpt-5.2')
 
@@ -668,6 +953,8 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
@@ -707,11 +994,12 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
-      account_mode: 'go',
       api_protocol: 'adaptive',
       base_url: 'https://opencode.ai/zen/go/v1'
     })
@@ -780,6 +1068,8 @@ describe('EditAccountModal', () => {
 
     it('preserves stored endpoints and rules on submit', async () => {
       const wrapper = mountModal(commandCodeAccount())
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
       await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
       expect(updateAccountMock).toHaveBeenCalledTimes(1)
@@ -798,6 +1088,8 @@ describe('EditAccountModal', () => {
 
     it('offers the provider modes and keeps customised endpoints when switching mode', async () => {
       const wrapper = mountModal(commandCodeAccount())
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
       const modeButtons = wrapper.get('[data-testid="edit-generic-account-mode"]').findAll('button')
       expect(modeButtons.map(button => button.text())).toEqual(['standard', 'team'])
       await modeButtons[1].trigger('click')
@@ -833,6 +1125,8 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
@@ -865,6 +1159,8 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
@@ -897,15 +1193,17 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     const submittedCredentials = updateAccountMock.mock.calls[0]?.[1]?.credentials
     expect(submittedCredentials).toMatchObject({
       account_mode: 'payg',
-      api_protocol: 'chat_completions',
       base_url: 'https://relay.example.com/v1'
     })
+    expect(submittedCredentials.api_protocol).toBe(storedProtocol)
     expect(submittedCredentials).not.toHaveProperty('api_base_urls')
   })
 
@@ -925,16 +1223,15 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
       api_protocol: 'adaptive',
       base_url: 'https://relay.example.com/v1',
-      api_base_urls: {
-        chat_completions: 'https://relay.example.com/v1',
-        anthropic: 'https://open.bigmodel.cn/api/anthropic'
-      }
+      api_base_urls: account.credentials.api_base_urls
     })
   })
 
@@ -951,6 +1248,8 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const adaptiveButton = wrapper
       .findAll('button')
       .find(button => button.text().includes('admin.accounts.cnProviders.apiProtocol.adaptive'))
@@ -1005,6 +1304,8 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const adaptiveButton = wrapper
       .findAll('button')
       .find(button => button.text().includes('admin.accounts.cnProviders.apiProtocol.adaptive'))
@@ -1032,6 +1333,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('gpt-5.2')
 
@@ -1059,6 +1361,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
     for (let i = 0; i < 3; i++) {
       const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
       expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe(i === 0 ? 'z,a' : 'zz,a')
       expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('modelMappings')).toEqual([
         { from: 'y', to: 'target-y' }, { from: 'b', to: 'target-b' },
@@ -1089,6 +1393,8 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
     const compact = wrapper.get('input[placeholder="admin.accounts.fromModel"]')
     await compact.element.parentElement!.querySelector('button')!.click()
@@ -1119,6 +1425,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -1127,7 +1434,7 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.compact_model_mapping).toEqual({
       'gpt-5.4': 'gpt-5.4-openai-compact'
     })
-    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.compact_model_mapping_order).toEqual(['gpt-5.4'])
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials.compact_model_mapping_order).toEqual(['gpt-5.4'])
   })
 
   it('loads and submits the per-account OpenAI long-context billing toggle', async () => {
@@ -1141,6 +1448,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const toggle = wrapper.get('[data-testid="openai-long-context-billing-toggle"]')
     expect(toggle.attributes('aria-checked')).toBe('true')
 
@@ -1163,6 +1472,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const toggle = wrapper.get('[data-testid="edit-openai-flatten-namespaces-toggle"]')
 
     // 关闭后应从 extra 中删除该键，而不是写入 false
@@ -1184,6 +1495,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('[data-testid="edit-openai-flatten-namespaces-toggle"]').trigger('click')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -1202,12 +1515,16 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const untouched = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await untouched.get('form#edit-account-form').trigger('submit.prevent')
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.upstream_request_id_header).toBeUndefined()
 
     updateAccountMock.mockClear()
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('[data-testid="upstream-request-id-header"]').setValue(' X-Oneapi-Request-Id ')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -1227,6 +1544,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect((wrapper.get('[data-testid="upstream-request-id-header"]').element as HTMLInputElement).value).toBe('X-Request-ID')
     await wrapper.get('[data-testid="upstream-request-id-header"]').setValue('')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -1244,6 +1563,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const toggle = wrapper.get('[data-testid="openai-images-url-to-b64-json-toggle"]')
     expect(toggle.attributes('aria-checked')).toBe('false')
     await toggle.trigger('click')
@@ -1262,6 +1583,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const toggle = wrapper.get('[data-testid="openai-images-url-to-b64-json-toggle"]')
     expect(toggle.attributes('aria-checked')).toBe('true')
     await toggle.trigger('click')
@@ -1280,6 +1603,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('[data-testid="openai-image-size-tier-1K"]').setValue(false)
     await wrapper.get('[data-testid="openai-image-size-tier-2K"]').setValue(false)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -1297,6 +1622,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const tier4K = wrapper.get('[data-testid="openai-image-size-tier-4K"]')
     expect((tier4K.element as HTMLInputElement).checked).toBe(false)
     await tier4K.setValue(true)
@@ -1310,6 +1637,7 @@ describe('EditAccountModal', () => {
   it('hides the Codex namespace flatten toggle for non-OAuth OpenAI accounts', async () => {
     const account = buildAccount()
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.find('[data-testid="edit-openai-flatten-namespaces-toggle"]').exists()).toBe(
       false
@@ -1324,6 +1652,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const toggle = wrapper.get('[data-testid="openai-long-context-billing-toggle"]')
     expect(toggle.attributes('aria-checked')).toBe('false')
 
@@ -1343,6 +1673,7 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.find('[data-testid="openai-long-context-billing-toggle"]').exists()).toBe(false)
 
@@ -1365,6 +1696,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const toggle = wrapper.get('[data-testid="openai-long-context-billing-toggle"]')
     expect(toggle.attributes('aria-checked')).toBe('false')
 
@@ -1385,6 +1718,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.get('[data-testid="openai-long-context-billing-toggle"]').attributes('aria-checked')).toBe('false')
 
@@ -1402,6 +1736,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.text()).toContain('Imagine Image')
     expect(wrapper.text()).toContain('Imagine Video')
 
@@ -1431,6 +1767,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect((wrapper.get('input[placeholder="https://api.x.ai/v1"]').element as HTMLInputElement).value)
       .toBe('https://api.x.ai/v1')
@@ -1438,7 +1775,7 @@ describe('EditAccountModal', () => {
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.base_url).toBe('https://api.x.ai/v1')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).not.toHaveProperty('base_url') // retain the saved default representation
   })
 
   it('only submits model mapping credentials when saving an OpenAI spark shadow account', async () => {
@@ -1450,6 +1787,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('[data-testid="set-shadow-group"]').trigger('click')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -1477,6 +1815,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const select = wrapper.get<HTMLSelectElement>('[data-testid="openai-alpha-search-mode-select"]')
     expect(select.element.value).toBe('only')
     expect(wrapper.text()).toContain('admin.accounts.openai.alphaSearchModeOnlyHint')
@@ -1492,6 +1832,8 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
 
     const reopened = mountModal({ ...account, extra: payload.extra, credentials: payload.credentials })
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(reopened.get<HTMLSelectElement>('[data-testid="openai-alpha-search-mode-select"]').element.value).toBe('disabled')
     await reopened.get('[data-testid="openai-alpha-search-mode-select"]').setValue('default')
     await reopened.get('form#edit-account-form').trigger('submit.prevent')
@@ -1509,6 +1851,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockRejectedValue(new Error('fixture save rejected'))
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('[data-testid="openai-alpha-search-mode-select"]').setValue('only')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
@@ -1516,18 +1860,24 @@ describe('EditAccountModal', () => {
     expect(wrapper.emitted('updated')).toBeUndefined()
     wrapper.unmount()
     const reopened = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(reopened.get<HTMLSelectElement>('[data-testid="openai-alpha-search-mode-select"]').element.value).toBe('disabled')
     reopened.unmount()
   })
 
-  it('does not expose standalone search routing on OAuth or a video-configured account', () => {
+  it('does not expose standalone search routing on OAuth or a video-configured account', async () => {
     const oauth = mountModal(buildOpenAIOAuthParentAccount())
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(oauth.find('[data-testid="openai-alpha-search-mode-select"]').exists()).toBe(false)
     oauth.unmount()
     const account = buildAccount()
     account.credentials.openai_videos = null
     account.extra = { openai_alpha_search_mode: 'only' }
     const video = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(video.find('[data-testid="openai-alpha-search-mode-select"]').exists()).toBe(false)
     video.unmount()
   })
@@ -1544,6 +1894,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('[data-testid="openai-responses-mode-select"]').setValue('force_responses')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -1561,6 +1912,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const toggle = wrapper.get('[data-testid="upstream-billing-auto-probe"]')
     expect(toggle.attributes('aria-checked')).toBe('false')
 
@@ -1582,6 +1935,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue({ ...account, extra: { upstream_newapi_group: 'fixed', upstream_billing_probe_enabled: false } })
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.findComponent({ name: 'UpstreamGroupSyncButton' }).exists()).toBe(false)
     expect(wrapper.find('[data-testid="upstream-billing-rate-sync"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="account-rate-multiplier"]').attributes('disabled')).toBeUndefined()
@@ -1607,6 +1962,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const toggle = wrapper.get('[data-testid="upstream-billing-auto-probe"]')
     expect(toggle.attributes('aria-checked')).toBe('false')
 
@@ -1621,6 +1978,8 @@ describe('EditAccountModal', () => {
     const account = buildAccount()
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const group = wrapper.get('[data-testid="upstream-billing-group-sync"]')
     const probe = wrapper.get('[data-testid="upstream-billing-auto-probe"]')
     const rate = wrapper.get('[data-testid="upstream-billing-rate-sync"]')
@@ -1645,6 +2004,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const syncToggle = wrapper.get('[data-testid="upstream-billing-rate-sync"]')
     const probeToggle = wrapper.get('[data-testid="upstream-billing-auto-probe"]')
     const rateInput = wrapper.get<HTMLInputElement>('[data-testid="account-rate-multiplier"]')
@@ -1680,6 +2041,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const syncToggle = wrapper.get('[data-testid="upstream-billing-rate-sync"]')
     const probeToggle = wrapper.get('[data-testid="upstream-billing-auto-probe"]')
     const rateInput = wrapper.get<HTMLInputElement>('[data-testid="account-rate-multiplier"]')
@@ -1710,6 +2073,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('[data-testid="upstream-billing-rate-sync"]').trigger('click')
     expect(wrapper.get('[data-testid="upstream-billing-auto-probe"]').attributes('aria-checked')).toBe(
       'true'
@@ -1734,6 +2099,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('[data-testid="openai-responses-mode-select"]').setValue('auto')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -1752,6 +2118,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.findAll('input[type="checkbox"]').some((input) => (input.element as HTMLInputElement).checked)).toBe(true)
 
@@ -1775,6 +2142,7 @@ describe('EditAccountModal', () => {
 	  updateAccountMock.mockResolvedValue(account)
 
 	  const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
 	  await wrapper.get('[data-testid="auto-pause-5h-threshold"]').setValue('95')
 	  await wrapper.get('[data-testid="auto-pause-7d-threshold"]').setValue('96')
@@ -1797,6 +2165,7 @@ describe('EditAccountModal', () => {
 	  updateAccountMock.mockResolvedValue(account)
 
 	  const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
 	  await wrapper.get('[data-testid="auto-pause-5h-disabled"]').trigger('click')
 	  await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -1822,6 +2191,8 @@ describe('EditAccountModal', () => {
       model_pricing: [{ ...quote.model_pricing[0], models: ['public-next'] }] }
     account.video_pricing_comparison = [quote]
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const options = [{ id: 7, name: 'bound', platform: 'openai' }, { id: 8, name: 'next', platform: 'openai' }]
     await wrapper.setProps({ groups: options as any })
     const field = () => wrapper.getComponent(OpenAIVideoSettingsField)
@@ -1877,6 +2248,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('[data-testid="video-relay-select-all"]').trigger('click')
     await wrapper.get('[data-testid="video-relay-open-bulk"]').trigger('click')
     await wrapper.get('[data-testid="video-relay-bulk-mode-paste"]').trigger('click')
@@ -1919,6 +2292,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.get<HTMLSelectElement>('[data-testid="video-status-identity"]').element.value).toBe('path_bound')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
@@ -1927,6 +2302,8 @@ describe('EditAccountModal', () => {
     expect(saved).toEqual(account.credentials.openai_videos)
     wrapper.unmount()
     const reopened = mountModal({ ...account, credentials: { ...account.credentials, openai_videos: saved } })
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const select = reopened.get<HTMLSelectElement>('[data-testid="video-status-identity"]')
     expect(select.element.value).toBe('path_bound')
     await select.setValue('strict')
@@ -1947,6 +2324,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.find('[data-testid="video-status-identity"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="video-model-reference-format"]').exists()).toBe(false)
     if (!enabled) await wrapper.get('[data-testid="openai-endpoint-capability-videos"]').setValue(false)
@@ -1968,6 +2347,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
     const wrapper=mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const chat=wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]')
     const images=wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-images"]')
     expect(chat.element.checked).toBe(false)
@@ -1981,6 +2362,8 @@ describe('EditAccountModal', () => {
     expect(saved.openai_capabilities).toEqual(['chat_completions','images','videos','media_multi_endpoint'])
     wrapper.unmount()
     const reopened=mountModal({...account,credentials:saved})
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(reopened.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(true)
     await reopened.get('[data-testid="openai-endpoint-capability-chat_completions"]').setValue(false)
     await reopened.get('[data-testid="openai-endpoint-capability-images"]').setValue(false)
@@ -1999,6 +2382,8 @@ describe('EditAccountModal', () => {
     account.credentials.openai_videos = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10 }
     account.credentials.openai_capabilities = ['media_multi_endpoint', 'videos', 'chat_completions', 'images']
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const quick = wrapper.get('[data-target="gpt-image-2"] [data-testid="quick-model-test-button"]')
     expect(quick.attributes('disabled')).toBeUndefined()
     await wrapper.get('[data-testid="openai-endpoint-capability-images"]').setValue(false)
@@ -2014,12 +2399,14 @@ describe('EditAccountModal', () => {
       wrapper.unmount()
     }
   })
-  it('does not treat an internal marker on a null video root as an enabled interface', () => {
+  it('does not treat an internal marker on a null video root as an enabled interface', async () => {
     authIsSimpleMode.value=false
     const account=buildAccount()
     account.credentials.openai_videos=null
     account.credentials.openai_capabilities=['chat_completions','images','media_multi_endpoint']
     const wrapper=mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(false)
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-images"]').element.checked).toBe(false)
     wrapper.unmount()
@@ -2030,6 +2417,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
     const wrapper=mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('[data-testid="openai-endpoint-capability-embeddings"]').setValue(false)
     await wrapper.get('[data-testid="openai-endpoint-capability-audio_speech"]').setValue(true)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -2039,6 +2428,8 @@ describe('EditAccountModal', () => {
     expect(saved).not.toHaveProperty('openai_videos')
     wrapper.unmount()
     const reopened=mountModal({...account,credentials:saved})
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(reopened.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]').element.checked).toBe(true)
     await reopened.get('[data-testid="openai-endpoint-capability-embeddings"]').setValue(true)
     await reopened.get('[data-testid="openai-endpoint-capability-audio_speech"]').setValue(false)
@@ -2056,6 +2447,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
     const wrapper=mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]').element.checked).toBe(true)
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-audio_speech"]').element.disabled).toBe(true)
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(false)
@@ -2073,6 +2466,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({has_risk:false})
     const wrapper=mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(true)
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-videos"]').element.disabled).toBe(true)
     expect(wrapper.find('[data-testid="video-settings-specification"]').exists()).toBe(false)
@@ -2091,6 +2486,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const video = wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-videos"]')
     expect(video.element.checked).toBe(true)
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-video-resolution-720p"]').element.checked).toBe(true)
@@ -2115,6 +2512,8 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-seedance"]').element.checked).toBe(true)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.openai_capabilities).toEqual(['chat_completions', 'seedance'])
@@ -2128,6 +2527,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     const chatCheckbox = wrapper.get<HTMLInputElement>(
       '[data-testid="openai-endpoint-capability-chat_completions"]'
@@ -2170,6 +2570,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     const responsesModeSelect = wrapper.get<HTMLSelectElement>(
       '[data-testid="openai-responses-mode-select"]'
@@ -2184,7 +2585,7 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.openai_capabilities).toEqual([
       'embeddings'
     ])
-    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('openai_responses_mode')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_responses_mode).toBe('force_responses') // disabled, untouched legacy representation
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_responses_supported).toBe(true)
   })
 
@@ -2200,6 +2601,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.text()).toContain('admin.accounts.openai.codexImageTool')
     expect(wrapper.text()).toContain('admin.accounts.openai.codexImageToolDesc')
@@ -2222,6 +2624,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('button[data-testid="codex-image-tool-disabled"]').trigger('click')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -2242,6 +2645,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.text()).toContain('admin.accounts.openai.codexImageToolBlock')
     expect(wrapper.text()).toContain('admin.accounts.openai.codexImageToolBlockDesc')
@@ -2265,6 +2669,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('button[data-testid="codex-image-tool-inherit"]').trigger('click')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -2282,6 +2687,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('[data-testid="edit-openai-ws-mode-select"]').setValue('http_bridge')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -2305,6 +2711,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -2324,6 +2731,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -2343,6 +2751,7 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -2365,6 +2774,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -2383,6 +2793,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -2398,6 +2809,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.findComponent({ name: 'QuotaLimitCard' }).exists()).toBe(true)
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -2423,6 +2836,7 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -2444,6 +2858,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.find('[data-testid="edit-vertex-api-key-input"]').exists()).toBe(true)
     await wrapper.get('[data-testid="edit-vertex-api-key-project-id-input"]').setValue('')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -2465,6 +2881,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('[data-testid="edit-vertex-api-key-input"]').setValue(' rotated-key ')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -2480,6 +2898,8 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).not.toHaveBeenCalled()
@@ -2496,6 +2916,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
     for (let i = 0; i < 3; i++) {
       const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
       const from = wrapper.findAll<HTMLInputElement>('input[placeholder="admin.accounts.requestModel"]')
       const to = wrapper.findAll<HTMLInputElement>('input[placeholder="admin.accounts.actualModel"]')
       expect(from.map(input => input.element.value)).toEqual(['z', 'm', 'a'])
@@ -2519,6 +2941,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const input = wrapper.get<HTMLInputElement>('[data-testid="antigravity-project-id-input"]')
     expect(input.element.value).toBe('configured-project')
 
@@ -2539,6 +2963,8 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     const input = wrapper.get<HTMLInputElement>('[data-testid="antigravity-project-id-input"]')
 
     await input.setValue('')
@@ -2558,8 +2984,10 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
   })
 
-  it('仅对 OpenAI OAuth 母账号显示，默认关闭且阈值为 100/100', () => {
+  it('仅对 OpenAI OAuth 母账号显示，默认关闭且阈值为 100/100', async () => {
     const parent = mountModal(buildOpenAIOAuthParentAccount())
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(parent.find('[data-testid="auto-reset-credit-settings"]').exists()).toBe(true)
     expect((parent.get('[data-testid="auto-reset-credit-5h-threshold"]').element as HTMLInputElement).value).toBe('100')
     expect((parent.get('[data-testid="auto-reset-credit-7d-threshold"]').element as HTMLInputElement).value).toBe('100')
@@ -2568,6 +2996,8 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
 
     for (const account of [buildAccount(), buildOpenAISetupTokenAccount(), buildOpenAISparkShadowAccount()]) {
       const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
       expect(wrapper.find('[data-testid="auto-reset-credit-settings"]').exists()).toBe(false)
       wrapper.unmount()
     }
@@ -2584,6 +3014,7 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
     }
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('[data-testid="auto-reset-credit-enabled"]').trigger('click')
     await wrapper.get('[data-testid="auto-reset-credit-5h-threshold"]').setValue('75.5')
@@ -2603,6 +3034,8 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
 
   it('开启后拒绝超出 0.1–100 范围的任一阈值', async () => {
     const wrapper = mountModal(buildOpenAIOAuthParentAccount())
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('[data-testid="auto-reset-credit-enabled"]').trigger('click')
     await wrapper.get('[data-testid="auto-reset-credit-5h-threshold"]').setValue('0')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -2643,6 +3076,8 @@ describe('EditAccountModal gemini explicit cache upstream switch', () => {
     const account = buildGeminiApiKeyAccount({ model_mapping: { flash: 'channel-A' }, model_mapping_order: ['flash'] })
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     const payload = updateAccountMock.mock.calls[0]?.[1]
     expect(payload.preserve_model_mapping).toBe(true)
@@ -2650,8 +3085,10 @@ describe('EditAccountModal gemini explicit cache upstream switch', () => {
     expect(payload.credentials).not.toHaveProperty('model_mapping_order')
   })
 
-  it('hides the switch for the official AI Studio address', () => {
+  it('hides the switch for the official AI Studio address', async () => {
     const wrapper = mountModal(buildGeminiApiKeyAccount({ base_url: 'https://generativelanguage.googleapis.com' }))
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
     expect(wrapper.find('[data-testid="explicit-cache-upstream-section"]').exists()).toBe(false)
   })
 
@@ -2663,6 +3100,7 @@ describe('EditAccountModal gemini explicit cache upstream switch', () => {
     })
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.find('[data-testid="explicit-cache-upstream-section"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="explicit-cache-upstream-toggle"]').attributes('aria-checked')).toBe('true')
@@ -2685,6 +3123,7 @@ describe('EditAccountModal gemini explicit cache upstream switch', () => {
     })
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     await wrapper.get('[data-testid="explicit-cache-upstream-toggle"]').trigger('click')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
@@ -2728,13 +3167,14 @@ describe('EditAccountModal temp-unschedulable rule scope', () => {
     ])
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(checkedScopes(wrapper)).toEqual(['temp-unsched-scope-account', 'temp-unsched-scope-model'])
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
-    expect(savedRules().map((rule: { scope: string }) => rule.scope)).toEqual(['account', 'model'])
+    expect(savedRules()).toEqual(account.credentials.temp_unschedulable_rules) // unchanged missing scopes retain their backend defaults
     wrapper.unmount()
   })
 
@@ -2745,6 +3185,7 @@ describe('EditAccountModal temp-unschedulable rule scope', () => {
     ])
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(checkedScopes(wrapper)).toEqual(['temp-unsched-scope-model', 'temp-unsched-scope-account'])
 
@@ -2759,6 +3200,7 @@ describe('EditAccountModal temp-unschedulable rule scope', () => {
 
   it('defaults a newly added rule to model scope', async () => {
     const wrapper = mountModal(buildAccountWithTempUnschedRules([]))
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     const addRule = wrapper
       .findAll('button')

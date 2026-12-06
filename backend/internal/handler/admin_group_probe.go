@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +26,10 @@ import (
 // GroupProbeRoutePolicy supplies the existing composite route resolver. The
 // group is obtained by the admin handler; no customer route/auth is mounted.
 type GroupProbeRoutePolicy func(*service.Group, bool) gin.HandlerFunc
+
+const groupProbeMaxOutputTokens = 4096
+
+var groupProbeDiagnosticReasonCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
 func (h *OpenAIGatewayHandler) GroupProbeCompositeResolver() *service.CompositeRouteResolver {
 	return h.compositeResolver
@@ -137,7 +143,13 @@ func NewGroupProbeExecutor(gateway *GatewayHandler, openai *OpenAIGatewayHandler
 		writer := newGroupProbeWriter(ctx)
 		engine.ServeHTTP(writer, req)
 		rows, pathComplete := trace.Snapshot()
-		if reason := trace.BlockedReason(); reason != "" {
+		if err := ctx.Err(); err != nil {
+			message := "测试请求已取消"
+			if errors.Is(err, context.DeadlineExceeded) {
+				message = "测试请求已超时"
+			}
+			result = admin.GroupTestComplete{Status: "incomplete", Error: message}
+		} else if reason := trace.BlockedReason(); reason != "" {
 			result = admin.GroupTestComplete{Status: "not_applicable", Error: reason}
 		} else {
 			result = groupProbeOutcome(writer, rows, pathComplete && ctx.Err() == nil, protocol)
@@ -155,20 +167,20 @@ func fixedGroupProbeRequest(group *service.Group, model, protocol, session strin
 	switch protocol {
 	case groupProbeMessages:
 		path = EndpointMessages
-		payload = map[string]any{"model": model, "max_tokens": 32, "stream": false, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
+		payload = map[string]any{"model": model, "max_tokens": groupProbeMaxOutputTokens, "stream": false, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
 	case groupProbeResponses:
 		path = EndpointResponses
-		payload = map[string]any{"model": model, "input": "hi", "max_output_tokens": 32, "stream": false, "prompt_cache_key": session}
+		payload = map[string]any{"model": model, "input": "hi", "max_output_tokens": groupProbeMaxOutputTokens, "stream": false, "prompt_cache_key": session}
 	case groupProbeChat:
 		path = EndpointChatCompletions
-		payload = map[string]any{"model": model, "max_tokens": 32, "stream": false, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
+		payload = map[string]any{"model": model, "max_tokens": groupProbeMaxOutputTokens, "stream": false, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
 	case groupProbeGemini:
 		if !service.IsSafeGeminiModelPathSegment(model) {
 			return "", "", nil, errors.New("invalid model")
 		}
 		path = EndpointGeminiModels + "/" + url.PathEscape(model) + ":generateContent"
 		template = EndpointGeminiModels + "/*modelAction"
-		payload = map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]string{"text": "hi"}}}}, "generationConfig": map[string]any{"maxOutputTokens": 32}}
+		payload = map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]string{"text": "hi"}}}}, "generationConfig": map[string]any{"maxOutputTokens": groupProbeMaxOutputTokens}}
 	default:
 		return "", "", nil, errors.New("invalid protocol")
 	}
@@ -247,9 +259,19 @@ func groupProbeOutcome(writer *groupProbeWriter, rows []service.GroupProbeAttemp
 		}
 		return result
 	}
-	if writer.status < 200 || writer.status >= 300 || writer.capture.Len() != writer.size || !groupProbeCompleteText(writer.capture.Bytes(), protocol) {
+	if writer.status < 200 || writer.status >= 300 {
 		result.Status = "incomplete"
-		result.Error = "No complete text response was confirmed"
+		result.Error = fmt.Sprintf("测试响应状态未确认成功（HTTP %d），本次未确认完整回答。", writer.status)
+		return result
+	}
+	if writer.capture.Len() != writer.size {
+		result.Status = "incomplete"
+		result.Error = "响应超过本次测试可核对的大小，未确认完整结果。"
+		return result
+	}
+	if complete, reason := groupProbeCompleteTextReason(writer.capture.Bytes(), protocol); !complete {
+		result.Status = "incomplete"
+		result.Error = service.SanitizeGroupProbeError(reason)
 		return result
 	}
 	result.Status = "success"
@@ -269,24 +291,55 @@ func groupProbeOutcome(writer *groupProbeWriter, rows []service.GroupProbeAttemp
 // inference. Evaluate the response schema of the actual customer-facing
 // protocol: normal text termination and a real text block are both required.
 func groupProbeCompleteText(body []byte, protocol string) bool {
+	complete, _ := groupProbeCompleteTextReason(body, protocol)
+	return complete
+}
+
+func groupProbeCompleteTextReason(body []byte, protocol string) (bool, string) {
 	if !gjson.ValidBytes(body) {
-		return false
+		return false, "上游响应格式无法解析，本次未确认完整回答。可勾选此模型重试。"
 	}
 	root := gjson.ParseBytes(body)
-	if errorValue := root.Get("error"); errorValue.Exists() && errorValue.Type != gjson.Null {
-		return false
+	// Only bounded protocol reason codes are displayable. Arbitrary error
+	// strings can contain serialized bodies, headers or other private data.
+	diagnosticReason := func(value gjson.Result) string {
+		if value.Type != gjson.String || !groupProbeDiagnosticReasonCode.MatchString(value.String()) {
+			return ""
+		}
+		return value.String()
 	}
+	if errorValue := root.Get("error"); errorValue.Exists() && errorValue.Type != gjson.Null {
+		return false, "上游响应包含错误信息，本次未确认完整回答。"
+	}
+	stopReason := func(reason string) string {
+		switch reason {
+		case "MAX_TOKENS", "max_tokens", "max_output_tokens", "length":
+			return fmt.Sprintf("上游报告达到输出上限，本次回答未完成。测试请求的默认预算为 %d token；可勾选此模型重新测试。", groupProbeMaxOutputTokens)
+		case "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY", "content_filter", "refusal":
+			return "上游因内容策略未提供完整回答（" + reason + "），本次未确认成功。"
+		default:
+			if reason == "" {
+				reason = "未提供结束原因"
+			}
+			return "上游未正常结束回答（" + service.SanitizeGroupProbeError(reason) + "），本次未确认成功。"
+		}
+	}
+	noText := "上游没有返回可用的文本回答，本次未确认成功。可勾选此模型重试。"
 	text := false
+	thought := false
+	refusal := false
 	switch protocol {
 	case groupProbeChat:
 		choices := root.Get("choices").Array()
 		if len(choices) == 0 {
-			return false
+			return false, noText
 		}
 		for _, choice := range choices {
 			if choice.Get("finish_reason").String() != "stop" {
-				return false
+				return false, stopReason(diagnosticReason(choice.Get("finish_reason")))
 			}
+			refusal = refusal || choice.Get("message.refusal").String() != ""
+			thought = thought || choice.Get("message.reasoning_content").String() != "" || choice.Get("message.reasoning").String() != ""
 			content := choice.Get("message.content")
 			if content.Type == gjson.String && strings.TrimSpace(content.String()) != "" {
 				text = true
@@ -295,25 +348,33 @@ func groupProbeCompleteText(body []byte, protocol string) bool {
 	case groupProbeMessages:
 		reason := root.Get("stop_reason").String()
 		if reason != "end_turn" && reason != "stop_sequence" {
-			return false
+			return false, stopReason(diagnosticReason(root.Get("stop_reason")))
 		}
 		for _, content := range root.Get("content").Array() {
+			thought = thought || content.Get("type").String() == "thinking" || content.Get("type").String() == "redacted_thinking"
+			refusal = refusal || content.Get("type").String() == "refusal"
 			if content.Get("type").String() == "text" && strings.TrimSpace(content.Get("text").String()) != "" {
 				text = true
 			}
 		}
 	case groupProbeResponses:
 		if root.Get("status").String() != "completed" {
-			return false
+			reason := diagnosticReason(root.Get("incomplete_details.reason"))
+			if reason == "" {
+				reason = diagnosticReason(root.Get("status"))
+			}
+			return false, stopReason(reason)
 		}
 		if details := root.Get("incomplete_details"); details.Exists() && details.Type != gjson.Null {
-			return false
+			return false, stopReason(diagnosticReason(details.Get("reason")))
 		}
 		for _, output := range root.Get("output").Array() {
 			if status := output.Get("status").String(); status != "" && status != "completed" {
-				return false
+				return false, stopReason(diagnosticReason(output.Get("status")))
 			}
+			thought = thought || output.Get("type").String() == "reasoning"
 			for _, content := range output.Get("content").Array() {
+				refusal = refusal || content.Get("type").String() == "refusal"
 				if content.Get("type").String() == "output_text" && strings.TrimSpace(content.Get("text").String()) != "" {
 					text = true
 				}
@@ -324,24 +385,38 @@ func groupProbeCompleteText(body []byte, protocol string) bool {
 		}
 	case groupProbeGemini:
 		if reason := root.Get("promptFeedback.blockReason").String(); reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" {
-			return false
+			detail := diagnosticReason(root.Get("promptFeedback.blockReason"))
+			if detail == "" {
+				return false, "上游因内容策略未提供完整回答，本次未确认成功。"
+			}
+			return false, "上游因内容策略未提供完整回答（" + service.SanitizeGroupProbeError(detail) + "），本次未确认成功。"
 		}
 		candidates := root.Get("candidates").Array()
 		if len(candidates) == 0 {
-			return false
+			return false, noText
 		}
 		for _, candidate := range candidates {
 			if candidate.Get("finishReason").String() != "STOP" {
-				return false
+				return false, stopReason(diagnosticReason(candidate.Get("finishReason")))
 			}
 			for _, part := range candidate.Get("content.parts").Array() {
+				thought = thought || part.Get("thought").Bool()
 				if !part.Get("thought").Bool() && strings.TrimSpace(part.Get("text").String()) != "" {
 					text = true
 				}
 			}
 		}
 	default:
-		return false
+		return false, "无法按本次测试接口核对响应格式，本次未确认成功。"
 	}
-	return text
+	if text {
+		return true, ""
+	}
+	if refusal {
+		return false, stopReason("refusal")
+	}
+	if thought {
+		return false, "上游仅返回思考内容，没有可用的文本回答，本次未确认成功。可勾选此模型重试。"
+	}
+	return false, noText
 }

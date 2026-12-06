@@ -3920,7 +3920,7 @@
                   <div
                     v-for="(item, index) in form.default_subscriptions"
                     :key="`default-sub-${index}`"
-                    class="grid grid-cols-1 gap-3 rounded border border-gray-200 p-3 md:grid-cols-[1fr_160px_auto] dark:border-dark-600"
+                    class="grid grid-cols-1 gap-3 rounded border border-gray-200 p-3 md:grid-cols-[minmax(0,1fr)_160px_auto] dark:border-dark-600"
                   >
                     <div>
                       <label
@@ -3967,6 +3967,7 @@
                         </template>
                         <template #option="{ option, selected }">
                           <GroupOptionItem
+                            wrap-name
                             :name="
                               (
                                 option as unknown as DefaultSubscriptionGroupOption
@@ -4252,7 +4253,7 @@
                           authSource.source
                         ].subscriptions"
                         :key="`${authSource.source}-sub-${index}`"
-                        class="grid grid-cols-1 gap-3 rounded border border-gray-200 p-3 md:grid-cols-[1fr_160px_auto] dark:border-dark-600"
+                        class="grid grid-cols-1 gap-3 rounded border border-gray-200 p-3 md:grid-cols-[minmax(0,1fr)_160px_auto] dark:border-dark-600"
                       >
                         <div>
                           <label
@@ -4301,6 +4302,7 @@
                             </template>
                             <template #option="{ option, selected }">
                               <GroupOptionItem
+                                wrap-name
                                 :name="
                                   (
                                     option as unknown as DefaultSubscriptionGroupOption
@@ -6830,22 +6832,22 @@
                   <div v-for="(id, index) in form.quick_import_gpt_group_ids" :key="id"
                     class="flex items-center gap-2 rounded-lg border border-gray-200 p-2 dark:border-dark-600"
                     :data-testid="'gpt-selected-' + id">
-                    <span class="text-sm text-gray-500">{{ index + 1 }}.</span>
-                    <span class="min-w-0 flex-1 text-sm">{{ eligibleGroups.find(group => group.id === id)?.name ?? t("admin.accounts.groupIdLabel", { id }) }}</span>
-                    <button type="button" class="btn btn-ghost btn-sm" :disabled="saving || index === 0"
+                    <span class="shrink-0 text-sm text-gray-500">{{ index + 1 }}.</span>
+                    <span class="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere] text-sm">{{ eligibleGroups.find(group => group.id === id)?.name ?? t("admin.accounts.groupIdLabel", { id }) }}</span>
+                    <button type="button" class="btn btn-ghost btn-sm shrink-0" :disabled="saving || index === 0"
                       :aria-label="t('admin.settings.site.quickImportGPTMoveUp')" @click="moveGPTGroup(index, -1)"><Icon name="arrowUp" size="xs" /></button>
-                    <button type="button" class="btn btn-ghost btn-sm" :disabled="saving || index === (form.quick_import_gpt_group_ids?.length ?? 0) - 1"
+                    <button type="button" class="btn btn-ghost btn-sm shrink-0" :disabled="saving || index === (form.quick_import_gpt_group_ids?.length ?? 0) - 1"
                       :aria-label="t('admin.settings.site.quickImportGPTMoveDown')" @click="moveGPTGroup(index, 1)"><Icon name="arrowDown" size="xs" /></button>
-                    <button type="button" class="btn btn-ghost btn-sm" :disabled="saving"
+                    <button type="button" class="btn btn-ghost btn-sm shrink-0" :disabled="saving"
                       :aria-label="t('common.remove')" @click="toggleGPTGroup(id, false)"><Icon name="x" size="xs" /></button>
                   </div>
                   <label v-for="group in quickImportGPTGroups" :key="group.id"
-                    class="flex items-center gap-2 text-sm">
-                    <input type="checkbox" :checked="form.quick_import_gpt_group_ids?.includes(group.id)"
+                    class="flex min-w-0 max-w-full items-center gap-2 text-sm">
+                    <input type="checkbox" class="shrink-0" :checked="form.quick_import_gpt_group_ids?.includes(group.id)"
                       :disabled="!groupListLoaded || loading || saving || group.id === form.quick_import_image_group_id"
                       :data-testid="'gpt-check-' + group.id"
                       @change="toggleGPTGroup(group.id, ($event.target as HTMLInputElement).checked)" />
-                    {{ group.name }}
+                    <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{{ group.name }}</span>
                   </label>
                 </div>
                 <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.site.quickImportGPTGroupsHint") }}</p>

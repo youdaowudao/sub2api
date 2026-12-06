@@ -369,9 +369,9 @@ describe('My Videos — refresh lifecycle', () => {
     list.mockResolvedValue(page([completed]))
     await open()
     const value = row(completed.id).get(selector('video-amount')).text()
-    expect(value).toContain('Maximum frozen $999999999999.12345678')
-    expect(value).toContain('Actual charge $999999999999.12345677')
-    expect(value).toContain('Refunded $0.00000001')
+    expect(value).toContain('Maximum frozen ¥999999999999.12345678')
+    expect(value).toContain('Actual charge ¥999999999999.12345677')
+    expect(value).toContain('Refunded ¥0.00000001')
   })
 
   it('distinguishes verified seconds, fee estimates and a safe fallback without exposing cost', async () => {
@@ -385,7 +385,7 @@ describe('My Videos — refresh lifecycle', () => {
     expect(approx).toContain('not a measured duration')
     expect(approx).not.toContain('Verified total reference duration')
     expect(row(fallback.id).get(selector('video-amount')).text()).toContain('Settled at the shown amount')
-    expect(row(fallback.id).get(selector('video-amount')).text()).toContain('Actual charge $0.00000000')
+    expect(row(fallback.id).get(selector('video-amount')).text()).toContain('Actual charge ¥0.00000000')
   })
 
   it('keeps the last good snapshot on refresh failure, does not stack slow requests and recovers at the next minute', async () => {
@@ -406,7 +406,7 @@ describe('My Videos — refresh lifecycle', () => {
     expect(wrapper!.get(selector('videos-stale')).text()).toBe('Data has not been updated. Refresh to try again.')
     expect(wrapper!.get(selector('videos-updated')).text()).toBe(updated)
     expect(row(running.id).get(selector('video-queue')).text()).toBe('Local queue position: 7')
-    expect(row(running.id).get(selector('video-amount')).text()).toBe('Frozen $0.12345678')
+    expect(row(running.id).get(selector('video-amount')).text()).toBe('Frozen ¥0.12345678')
     expect(wrapper!.find(selector('videos-empty')).exists()).toBe(false)
     expect(button('videos-refresh').element.disabled).toBe(false)
     list.mockResolvedValueOnce(page([]))
@@ -526,9 +526,9 @@ describe('My Videos — stages, exact amounts and download permission', () => {
       expect(current.text()).toContain('5s · 1440p')
     }
     const billing = locale === 'en' ? ['Frozen', 'Charged', 'Refunded'] : ['冻结', '实扣', '已退回']
-    expect(row(tasks[1].id).get(selector('video-amount')).text()).toBe(`${billing[0]} $0.00000000`)
-    expect(row(tasks[6].id).get(selector('video-amount')).text()).toBe(`${billing[1]} $9007199254740992.12345678`)
-    expect(row(tasks[7].id).get(selector('video-amount')).text()).toBe(`${billing[2]} $0.00000001`)
+    expect(row(tasks[1].id).get(selector('video-amount')).text()).toBe(`${billing[0]} ¥0.00000000`)
+    expect(row(tasks[6].id).get(selector('video-amount')).text()).toBe(`${billing[1]} ¥9007199254740992.12345678`)
+    expect(row(tasks[7].id).get(selector('video-amount')).text()).toBe(`${billing[2]} ¥0.00000001`)
     expect(row(tasks[7].id).get(selector('video-failure')).text()).toBe(failureMessage)
     expect(row(tasks[0].id).get(selector('video-queue')).text()).toBe(locale === 'en' ? 'Local queue position: 7' : '本站等待第 7 位')
     expect(row(tasks[5].id).text()).toContain(locale === 'en' ? 'Progress: 38%' : '进度：38%')

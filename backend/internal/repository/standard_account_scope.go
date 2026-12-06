@@ -142,3 +142,42 @@ func standardAccountScopeSQL(ctx context.Context, alias string, args *[]any) str
 	}
 	return "(" + strings.Join(ors, " OR ") + ")"
 }
+
+// Called inside each log source before aggregation, using fixed repository
+// aliases. The record group and current membership must match the same rule.
+func standardAccountRecordScopeSQL(ctx context.Context, record string, args *[]any) string {
+	p := adminaccess.StandardAccountPrincipal(ctx)
+	if p == nil {
+		return "TRUE"
+	}
+	bind := func(v any) string { *args = append(*args, v); return fmt.Sprintf("$%d", len(*args)) }
+	var ors []string
+	for _, r := range p.Policy.RulesFor(adminaccess.AccountFullPermission) {
+		if len(r.AccountTypes) == 0 || (!r.AllGroups && !r.IncludeUngrouped && len(r.GroupIDs) == 0) {
+			continue
+		}
+		terms := []string{"scope_account.type=ANY(" + bind(pq.Array(r.AccountTypes)) + ")"}
+		if len(r.Platforms) > 0 {
+			terms = append(terms, "scope_account.platform=ANY("+bind(pq.Array(r.Platforms))+")")
+		}
+		membership := "EXISTS (SELECT 1 FROM account_groups scope_groups WHERE scope_groups.account_id=scope_account.id AND scope_groups.group_id=" + record + ".group_id)"
+		var groups []string
+		if r.AllGroups {
+			groups = append(groups, membership)
+		} else if len(r.GroupIDs) > 0 {
+			groups = append(groups, "("+record+".group_id=ANY("+bind(pq.Array(r.GroupIDs))+") AND "+membership+")")
+		}
+		if r.IncludeUngrouped {
+			groups = append(groups, "("+record+".group_id IS NULL AND NOT EXISTS (SELECT 1 FROM account_groups scope_groups WHERE scope_groups.account_id=scope_account.id))")
+		}
+		if len(groups) == 0 {
+			continue
+		}
+		terms = append(terms, "("+strings.Join(groups, " OR ")+")")
+		ors = append(ors, "("+strings.Join(terms, " AND ")+")")
+	}
+	if len(ors) == 0 {
+		return "FALSE"
+	}
+	return "EXISTS (SELECT 1 FROM accounts scope_account WHERE scope_account.id=" + record + ".account_id AND scope_account.deleted_at IS NULL AND (" + strings.Join(ors, " OR ") + "))"
+}

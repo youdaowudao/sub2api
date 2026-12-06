@@ -467,11 +467,11 @@ function formatDuration(seconds: number): string {
         <div v-for="row in (displayRows as SummaryRow[])" :key="row.key" class="rounded-lg bg-gray-50 p-3 dark:bg-dark-900">
           <!-- 标题行 -->
           <div class="mb-2 flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-2" :class="displayDimension === 'group' && 'min-w-0 max-w-full flex-1'">
               <div class="truncate text-[11px] font-bold text-gray-900 dark:text-white" :title="row.name">
                 {{ row.name }}
               </div>
-              <span v-if="displayDimension === 'group' && row.platform" class="text-[10px] text-gray-400 dark:text-gray-500">
+              <span v-if="displayDimension === 'group' && row.platform" class="shrink-0 text-[10px] text-gray-400 dark:text-gray-500">
                 {{ row.platform.toUpperCase() }}
               </span>
             </div>
@@ -553,7 +553,7 @@ function formatDuration(seconds: number): string {
               <div class="truncate text-[11px] font-bold text-gray-900 dark:text-white" :title="row.name">
                 {{ row.name }}
               </div>
-              <div class="mt-0.5 text-[9px] text-gray-400 dark:text-gray-500">
+              <div class="mt-0.5 min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] text-[9px] text-gray-400 dark:text-gray-500">
                 {{ row.group_name }}
               </div>
             </div>

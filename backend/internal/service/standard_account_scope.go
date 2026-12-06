@@ -227,7 +227,7 @@ func StandardAccountResponse(ctx context.Context, a *Account) *Account {
 		return a
 	}
 	result := *a
-	if _, present := a.Credentials[VideoRelayEvidenceProfileKey]; present {
+	if _, present := a.Credentials[VideoRelayEvidenceProfileKey]; present && p == nil {
 		result.Credentials = make(map[string]any, len(a.Credentials))
 		for k, v := range a.Credentials {
 			if k != VideoRelayEvidenceProfileKey && k != VideoRelayEvidenceProjectionKey {
@@ -337,4 +337,48 @@ func (s *adminServiceImpl) GetStandardAccountParents(ctx context.Context, ids []
 
 func (s *adminServiceImpl) StandardAccountReplayResources(ctx context.Context, ids []int64) (map[int64]adminaccess.Account, error) {
 	return standardAccountResources(ctx, s.accountRepo, ids)
+}
+
+// StandardAccountRecordAllowed binds a record's original group to the current
+// account and one complete rule. Null-group records require current ungrouping.
+func StandardAccountRecordAllowed(ctx context.Context, a adminaccess.Account, groupID *int64) bool {
+	p := adminaccess.StandardAccountPrincipal(ctx)
+	if p == nil {
+		return true
+	}
+	if groupID != nil {
+		return slices.Contains(a.GroupIDs, *groupID) && p.Policy.AllowsGroup(adminaccess.AccountFullPermission, a, *groupID)
+	}
+	if len(a.GroupIDs) != 0 {
+		return false
+	}
+	for _, rule := range p.Policy.RulesFor(adminaccess.AccountFullPermission) {
+		if rule.IncludeUngrouped && rule.Matches(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func StandardAccountCoversWholeGroup(ctx context.Context, groupID int64) bool {
+	p := adminaccess.StandardAccountPrincipal(ctx)
+	if p == nil {
+		return true
+	}
+	for _, r := range p.Policy.RulesFor(adminaccess.AccountFullPermission) {
+		if len(r.Platforms) > 0 || (!r.AllGroups && !slices.Contains(r.GroupIDs, groupID)) {
+			continue
+		}
+		all := true
+		for _, kind := range []string{"oauth", "setup-token", "apikey", "upstream", "bedrock", "service_account"} {
+			if !slices.Contains(r.AccountTypes, kind) {
+				all = false
+				break
+			}
+		}
+		if all {
+			return true
+		}
+	}
+	return false
 }

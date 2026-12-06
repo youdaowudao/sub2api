@@ -139,23 +139,36 @@ type videoAdminCatalogRepo struct {
 	omitGroup bool
 	lastIDs   []int64
 	GroupRepository
-	group  Group
-	quotes []VideoRelayQuoteAccount
-	err    error
-	calls  int
+	group       Group
+	extraGroups []Group
+	quotes      []VideoRelayQuoteAccount
+	err         error
+	calls       int
 }
 
 func (r *videoAdminCatalogRepo) ListVideoCatalogGroups(context.Context, bool) ([]Group, error) {
-	return []Group{r.group}, nil
+	return append([]Group{r.group}, r.extraGroups...), nil
 }
 func (r *videoAdminCatalogRepo) LoadVideoRelayComparison(_ context.Context, gids, ids []int64) ([]VideoRelayQuoteGroup, []VideoRelayQuoteAccount, error) {
 	r.calls++
 	r.lastIDs = ids
 	groups := []VideoRelayQuoteGroup{VideoRelayQuoteFromGroup(&r.group, r.channel)}
+	for i := range r.extraGroups {
+		groups = append(groups, VideoRelayQuoteFromGroup(&r.extraGroups[i], nil))
+	}
 	if r.omitGroup {
 		groups = nil
 	}
-	return groups, r.quotes, r.err
+	quotes := make([]VideoRelayQuoteAccount, 0, len(ids))
+	for _, a := range r.quotes {
+		for _, id := range ids {
+			if a.ID == id {
+				quotes = append(quotes, a)
+				break
+			}
+		}
+	}
+	return groups, quotes, r.err
 }
 func TestVideoCatalogAdminCostsReadAndPartialLines(t *testing.T) {
 	row, card, _ := adminCostFixture()

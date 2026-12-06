@@ -2642,6 +2642,8 @@ export interface WhitelistTestBatch {
   started_at: string
   models: WhitelistTestModelResult[]
   cancelled: boolean
+  concurrency?: number
+  stop_reason?: 'user_requested' | 'configuration_changed' | 'connection_changed'
 }
 
 export interface ManualWhitelistTestRun {
@@ -2649,6 +2651,7 @@ export interface ManualWhitelistTestRun {
   result: ScheduledTestResult | null
   applicable: boolean
   remove_models: string[]
+  testable_models?: string[]
   scope_revision?: string
   apply_reason?: 'not_started' | 'running' | 'no_result' | 'cancelled' | 'incomplete' | 'no_success' | 'stale'
 }

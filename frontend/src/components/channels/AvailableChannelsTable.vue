@@ -95,7 +95,7 @@
                   :key="`ex-${g.id}`"
                   class="inline-flex flex-wrap items-center gap-1"
                 >
-                  <GroupBadge
+                  <GroupBadge :truncate="false"
                     :name="g.name"
                     :platform="g.platform as GroupPlatform"
                     :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
@@ -129,7 +129,7 @@
                   :key="`pub-${g.id}`"
                   class="inline-flex flex-wrap items-center gap-1"
                 >
-                  <GroupBadge
+                  <GroupBadge :truncate="false"
                     :name="g.name"
                     :platform="g.platform as GroupPlatform"
                     :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
@@ -233,7 +233,7 @@
                       :key="`mobile-ex-${g.id}`"
                       class="inline-flex max-w-full min-w-0 flex-wrap items-center gap-1"
                     >
-                      <GroupBadge
+                      <GroupBadge :truncate="false"
                         class="max-w-full"
                         :name="g.name"
                         :platform="g.platform as GroupPlatform"
@@ -268,7 +268,7 @@
                       :key="`mobile-pub-${g.id}`"
                       class="inline-flex max-w-full min-w-0 flex-wrap items-center gap-1"
                     >
-                      <GroupBadge
+                      <GroupBadge :truncate="false"
                         class="max-w-full"
                         :name="g.name"
                         :platform="g.platform as GroupPlatform"

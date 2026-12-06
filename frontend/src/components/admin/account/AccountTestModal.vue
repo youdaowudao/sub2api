@@ -1,11 +1,14 @@
 <template>
   <BaseDialog
     :show="show"
+    :keep-mounted="!!account"
     :title="t('admin.accounts.testAccountConnection')"
     width="normal"
     @close="handleClose"
   >
     <div class="space-y-4">
+      <p v-if="requestInFlight && status !== 'connecting'" class="text-xs text-gray-500" role="status">{{ t('admin.accounts.batchTest.finishingRequest') }}</p>
+      <p v-if="inputSummary && status !== 'idle'" class="break-all text-xs text-gray-500">{{ t('admin.accounts.batchTest.lastResult') }} · {{ inputSummary }}</p>
       <!-- Account Info Card -->
       <div
         v-if="account"
@@ -45,13 +48,14 @@
         {{ loadingModels ? t('common.loading') : t('admin.accounts.batchTest.loadFailed') }}
         <button v-if="modelLoadFailed && !loadingModels" type="button" class="btn btn-secondary btn-sm ml-2" @click="loadAvailableModels">{{ t('admin.accounts.groupOptionsRetry') }}</button>
       </div>
-      <div v-if="!quickSelection && account && batchModels.length" class="flex gap-2">
-        <button type="button" data-testid="account-test-batch-mode" class="btn btn-sm" :class="batchMode ? 'btn-primary' : 'btn-secondary'" :disabled="status === 'connecting'" @click="batchMode = true">{{ t('admin.accounts.batchTest.allText') }}</button>
+      <div v-if="!quickSelection && account && (batchWasAvailable || batchModels.length || batchPanel?.running)" class="flex gap-2">
+        <button type="button" data-testid="account-test-batch-mode" class="btn btn-sm" :class="batchMode ? 'btn-primary' : 'btn-secondary'" :disabled="requestInFlight" @click="batchMode = true">{{ t('admin.accounts.batchTest.allText') }}</button>
         <button type="button" data-testid="account-test-single-mode" class="btn btn-sm" :class="!batchMode ? 'btn-primary' : 'btn-secondary'" :disabled="Boolean(batchPanel?.running)" @click="batchMode = false">{{ t('admin.accounts.batchTest.single') }}</button>
       </div>
-      <AccountTextBatchPanel v-if="show && account && batchActive" ref="batchPanel" :account="account" :models="batchModels" :skipped-models="skippedBatchModels" />
-      <template v-else>
+      <AccountTextBatchPanel v-if="account && !quickSelection" v-show="batchActive" ref="batchPanel" :account="account" :models="batchModels" :skipped-models="skippedBatchModels" :test-pool-allowed="testPoolAllowed" :directory-ready="show && !loadingModels && !modelLoadFailed" :can-start="show && !loadingModels && !modelLoadFailed && !requestInFlight" />
+      <template v-if="!batchActive">
       <p v-if="quickSelection" class="break-all text-xs text-gray-500">{{ t('admin.accounts.fromModel') }}: {{ quickSelection.mappingKey }} → {{ quickSelection.target }}</p>
+      <p v-if="quickSelection && quickCanStart === false" class="text-xs text-amber-600">{{ t('admin.accounts.quickTest.saveFirst') }}</p>
 
       <!-- Grok: mode first, then optional model / mode params -->
       <div v-if="isGrokAccount" class="space-y-1.5">
@@ -61,7 +65,7 @@
         <Select
           v-model="grokTestMode"
           :options="grokTestModeOptions"
-          :disabled="status === 'connecting' || !!quickSelection"
+          :disabled="requestInFlight || !!quickSelection"
         />
         <p class="text-xs text-gray-500 dark:text-gray-400">
           {{ t('admin.accounts.grok.testModeHint') }}
@@ -75,7 +79,7 @@
         <Select
           v-model="selectedModelForMode"
           :options="modelOptionsForMode"
-          :disabled="loadingModels || status === 'connecting' || !!quickSelection"
+          :disabled="loadingModels || requestInFlight || !!quickSelection"
           value-key="id"
           label-key="display_name"
           :placeholder="loadingModels ? t('common.loading') + '...' : t('admin.accounts.selectTestModel')"
@@ -90,7 +94,7 @@
           v-model="testMode"
           data-testid="openai-account-test-mode"
           :options="openAITestModeOptions"
-          :disabled="status === 'connecting' || !!quickSelection"
+          :disabled="requestInFlight || !!quickSelection"
         />
       </div>
 
@@ -104,7 +108,7 @@
           class="input"
           type="text"
           :placeholder="t('admin.accounts.openai.alphaSearchTestModelPlaceholder')"
-          :disabled="status === 'connecting'"
+          :disabled="requestInFlight"
           data-testid="alpha-search-test-model"
         />
         <p class="input-hint">{{ t('admin.accounts.openai.alphaSearchTestModelHint') }}</p>
@@ -117,7 +121,7 @@
           :label="promptInputLabel"
           :placeholder="promptInputPlaceholder"
           :hint="promptInputHint"
-          :disabled="status === 'connecting'"
+          :disabled="requestInFlight"
           rows="3"
         />
       </div>
@@ -137,7 +141,7 @@
           <button
             type="button"
             class="btn btn-secondary btn-sm shrink-0"
-            :disabled="status === 'connecting'"
+            :disabled="requestInFlight"
             @click="imageFileInput?.click()"
           >
             {{ t('admin.accounts.grok.chooseImageFile') }}
@@ -154,7 +158,7 @@
             type="file"
             accept="image/png,image/jpeg,image/webp,image/gif"
             class="hidden"
-            :disabled="status === 'connecting'"
+            :disabled="requestInFlight"
             @change="onImageFileChange"
           />
         </div>
@@ -176,7 +180,7 @@
           <button
             type="button"
             class="btn btn-secondary btn-sm shrink-0"
-            :disabled="status === 'connecting'"
+            :disabled="requestInFlight"
             @click="audioFileInput?.click()"
           >
             {{ t('admin.accounts.grok.chooseAudioFile') }}
@@ -193,7 +197,7 @@
             type="file"
             accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm"
             class="hidden"
-            :disabled="status === 'connecting'"
+            :disabled="requestInFlight"
             @change="onAudioFileChange"
           />
         </div>
@@ -410,6 +414,7 @@ import { adminAPI } from '@/api/admin'
 import type { Account, ClaudeModel } from '@/types'
 import { isTextTestModel, type DetailedAccountTestMode } from '@/utils/accountQuickModelTest'
 import AccountTextBatchPanel from './AccountTextBatchPanel.vue'
+import type { QuickDetailedSnapshot } from '@/composables/useAccountQuickTestSession'
 import { isOrdinaryOpenAIAlphaSearchAccount } from '@/components/account/openAIEndpointCapabilities'
 
 const { t } = useI18n()
@@ -425,14 +430,18 @@ interface PreviewMedia {
   mimeType?: string
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   show: boolean
   account: Account | null
+  quickHistory?: QuickDetailedSnapshot
+  quickCanStart?: boolean
   quickSelection?: { mappingKey: string; target: string; mode: DetailedAccountTestMode; session?: number }
-}>()
+}>(), { quickCanStart: true })
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'quick-busy', session: number, value: boolean): void
+  (e: 'quick-snapshot', session: number, value: QuickDetailedSnapshot): void
   (e: 'quick-result', result: { success: boolean; elapsed: number; error?: string; model?: string; session?: number }): void
 }>()
 
@@ -441,16 +450,20 @@ let testGeneration = 0
 let modelLoadGeneration = 0
 const quickActualModel = ref('')
 const terminalRef = ref<HTMLElement | null>(null)
+const requestInFlight = ref(false)
+const testPoolAllowed = ref(false)
 const status = ref<'idle' | 'connecting' | 'success' | 'error'>('idle')
 const outputLines = ref<OutputLine[]>([])
 const streamingContent = ref('')
 const errorMessage = ref('')
 const availableModels = ref<ClaudeModel[]>([])
 const batchMode = ref(true)
+const batchWasAvailable = ref(false)
 const batchPanel = ref<InstanceType<typeof AccountTextBatchPanel> | null>(null)
 const batchModels = computed(() => Array.from(new Map(availableModels.value.filter(m => isTextTestModel(props.account, m.id)).map(m => [m.id, m])).values()))
 const skippedBatchModels = computed(() => [...new Set(availableModels.value.map(m => m.id).filter(id => !batchModels.value.some(m => m.id === id)))])
-const batchActive = computed(() => !props.quickSelection && batchMode.value && batchModels.value.length > 0)
+const batchActive = computed(() => !props.quickSelection && batchMode.value && (batchWasAvailable.value || batchModels.value.length > 0 || !!batchPanel.value?.running))
+watch(batchModels, models => { if (models.length) batchWasAvailable.value = true })
 const modelLoadFailed = ref(false)
 
 const selectedModelId = ref('')
@@ -604,6 +617,7 @@ const readFileAsDataURL = (file: File): Promise<string> =>
   })
 
 const onImageFileChange = async (event: Event) => {
+  const generation = testGeneration
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) {
@@ -620,10 +634,12 @@ const onImageFileChange = async (event: Event) => {
   }
   try {
     const dataURL = await readFileAsDataURL(file)
+    if (generation !== testGeneration || input.files?.[0] !== file) return
     uploadImageDataURL.value = dataURL
     uploadImagePreview.value = dataURL
     uploadImageName.value = file.name
   } catch {
+    if (generation !== testGeneration || input.files?.[0] !== file) return
     uploadImageDataURL.value = ''
     uploadImagePreview.value = ''
     uploadImageName.value = ''
@@ -633,6 +649,7 @@ const onImageFileChange = async (event: Event) => {
 }
 
 const onAudioFileChange = async (event: Event) => {
+  const generation = testGeneration
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) {
@@ -647,9 +664,12 @@ const onAudioFileChange = async (event: Event) => {
     return
   }
   try {
-    uploadAudioDataURL.value = await readFileAsDataURL(file)
+    const dataURL = await readFileAsDataURL(file)
+    if (generation !== testGeneration || input.files?.[0] !== file) return
+    uploadAudioDataURL.value = dataURL
     uploadAudioName.value = file.name
   } catch {
+    if (generation !== testGeneration || input.files?.[0] !== file) return
     uploadAudioDataURL.value = ''
     uploadAudioName.value = ''
     errorMessage.value = t('admin.accounts.grok.fileReadFailed')
@@ -749,7 +769,8 @@ const testModeSummary = computed(() => {
 })
 
 const canStartTest = computed(() => {
-  if (status.value === 'connecting') return false
+  if (props.quickSelection && props.quickCanStart === false) return false
+  if (requestInFlight.value || status.value === 'connecting' || batchPanel.value?.running) return false
   if (testMode.value === 'alpha_search') return isAlphaSearchTest.value && !!alphaSearchModelId.value.trim() && !!alphaSearchPrompt.value.trim()
   if (props.quickSelection?.mode === 'stt') return !!uploadAudioDataURL.value
   if (isGrokAccount.value) {
@@ -761,8 +782,10 @@ const canStartTest = computed(() => {
     ) {
       return true // standalone modes (prompt/model optional)
     }
+    if (!props.quickSelection && (loadingModels.value || modelLoadFailed.value)) return false
     return Boolean(selectedModelId.value)
   }
+  if (!props.quickSelection && (loadingModels.value || modelLoadFailed.value)) return false
   return Boolean(selectedModelId.value)
 })
 
@@ -811,31 +834,45 @@ const pickDefaultModelForMode = () => {
   selectedModelId.value = opts[0].id
 }
 
-watch(grokTestMode, () => {
-  if (!isGrokAccount.value) return
-  testPrompt.value = ''
-  clearMediaUploads()
-  pickDefaultModelForMode()
+type ModeSnapshot = QuickDetailedSnapshot & { model: string; prompt: string; inputSummary: string }
+const modeSnapshots = new Map<string, ModeSnapshot>()
+let initializingIdentity = false
+const modeKey = computed(() => isGrokAccount.value ? 'grok:' + grokTestMode.value : testMode.value)
+const inputSummary = ref('')
+function takeSnapshot(): QuickDetailedSnapshot {
+  return { status: status.value, output: outputLines.value.map(line => ({ ...line })), streaming: streamingContent.value,
+    error: errorMessage.value, images: [...generatedImages.value], audios: [...generatedAudios.value], videos: [...generatedVideos.value] }
+}
+function restoreSnapshot(value?: QuickDetailedSnapshot) {
+  resetState()
+  if (!value) return
+  status.value = value.status
+  outputLines.value = value.output.map(line => ({ ...line }))
+  streamingContent.value = value.streaming
+  errorMessage.value = value.error
+  generatedImages.value = [...value.images]
+  generatedAudios.value = [...value.audios]
+  generatedVideos.value = [...value.videos]
+}
+function publishQuickSnapshot() {
+  if (props.quickSelection?.session !== undefined) emit('quick-snapshot', props.quickSelection.session, takeSnapshot())
+}
+watch(modeKey, (key, previous) => {
+  if (initializingIdentity || key === previous || props.quickSelection) return
+  testGeneration++ // isolate mode history and pending local media reads
+  modeSnapshots.set(previous, { ...takeSnapshot(), model: previous === 'alpha_search' ? alphaSearchModelId.value : selectedModelId.value, prompt: previous === 'alpha_search' ? alphaSearchPrompt.value : testPrompt.value, inputSummary: inputSummary.value })
+  const old = modeSnapshots.get(key)
+  restoreSnapshot(old)
+  inputSummary.value = old?.inputSummary || ''
+  if (old) { selectedModelForMode.value = old.model; promptForMode.value = old.prompt }
+  else { testPrompt.value = ''; clearMediaUploads(); pickDefaultModelForMode(); applyDefaultPromptForMode() }
+  if (!isAlphaSearchTest.value && !(isGrokAccount.value && ['search', 'tts', 'stt', 'realtime'].includes(grokTestMode.value))) pickDefaultModelForMode()
   applyDefaultPromptForMode()
-})
-
-watch(testMode, (mode, previousMode) => {
-  // A successful ordinary test is not evidence that standalone search works.
-  if (mode !== previousMode && (mode === 'alpha_search' || previousMode === 'alpha_search')) {
-    testGeneration++
-    // The ordinary test may have flushed its terminal event but still be
-    // performing its original success-recovery operation. Let that stream
-    // finish without writing into this mode's results or being aborted by
-    // the next search test.
-    if (previousMode !== 'alpha_search' && (status.value === 'success' || status.value === 'error')) {
-      abortController = null
-    }
-    resetState()
+  if (key === 'alpha_search' && !old) {
+    alphaSearchModelId.value ||= selectedModelId.value
+    alphaSearchPrompt.value ||= t('admin.accounts.openai.alphaSearchTestQueryDefault')
   }
-  if (mode !== 'alpha_search' || !canTestAlphaSearch.value) return
-  alphaSearchModelId.value = alphaSearchModelId.value || selectedModelId.value
-  alphaSearchPrompt.value = alphaSearchPrompt.value || t('admin.accounts.openai.alphaSearchTestQueryDefault')
-})
+}, { flush: 'sync' })
 
 const loadAvailableModels = async () => {
   const account = props.account
@@ -845,16 +882,18 @@ const loadAvailableModels = async () => {
 
   modelLoadFailed.value = false
   loadingModels.value = true
-  availableModels.value = []
-  selectedModelId.value = '' // Reset selection before loading
   try {
-    const models = await adminAPI.accounts.getAvailableModels(account.id)
+    const directory = typeof adminAPI.accounts.getAvailableModelsWithTestCapability === 'function'
+      ? await adminAPI.accounts.getAvailableModelsWithTestCapability(account.id)
+      : { models: await adminAPI.accounts.getAvailableModels(account.id), testPoolAllowed: false }
+    const models = directory.models
     if (stale()) return
+    testPoolAllowed.value = directory.testPoolAllowed
     availableModels.value = account.platform === 'gemini' || account.platform === 'antigravity'
       ? sortTestModels(models)
       : models
     // Default selection by platform
-    if (availableModels.value.length > 0) {
+    if (availableModels.value.length > 0 && !availableModels.value.some(model => model.id === selectedModelId.value)) {
       if (account.platform === 'gemini') {
         selectedModelId.value = availableModels.value[0].id
       } else {
@@ -864,12 +903,12 @@ const loadAvailableModels = async () => {
       }
       if (isAlphaSearchTest.value && !alphaSearchModelId.value.trim()) alphaSearchModelId.value = selectedModelId.value
     }
+    pickDefaultModelForMode()
+    applyDefaultPromptForMode()
   } catch (error) {
     if (stale()) return
     console.error('Failed to load available models:', error)
     modelLoadFailed.value = true
-    availableModels.value = []
-    selectedModelId.value = ''
   } finally {
     if (!stale()) loadingModels.value = false
   }
@@ -888,7 +927,12 @@ const resetState = () => {
 
 const handleClose = () => {
   batchPanel.value?.stop()
-  abortStream()
+  if (!props.quickSelection && status.value === 'connecting') {
+    status.value = 'error'
+    errorMessage.value = t('admin.accounts.batchTest.stoppedContentRetained')
+    abortStream()
+  }
+  publishQuickSnapshot()
   emit('close')
 }
 
@@ -941,7 +985,10 @@ const startTest = async () => {
   const alphaSearch = isAlphaSearchTest.value
   const accountId = props.account.id
   const stopOnTerminal = alphaSearch || !!props.quickSelection
-  const stale = () => (current !== testGeneration || controller.signal.aborted || !props.show || props.account?.id !== accountId)
+  const requestSession = props.quickSelection?.session
+  requestInFlight.value = true
+  if (requestSession !== undefined) emit('quick-busy', requestSession, true)
+  const stale = () => (current !== testGeneration || controller.signal.aborted || props.account?.id !== accountId)
 
   try {
     const requestBody: {
@@ -983,6 +1030,7 @@ const startTest = async () => {
       requestBody.mapping_target = props.quickSelection.target
     }
 
+    inputSummary.value = [requestBody.model_id, requestBody.mode, requestBody.prompt].filter(Boolean).join(' · ')
     // Use the configured API base; EventSource does not support POST.
     const url = buildApiUrl(`/admin/accounts/${props.account.id}/test`)
 
@@ -1045,7 +1093,7 @@ const startTest = async () => {
       if (stopOnTerminal && status.value !== 'connecting') { void reader.cancel().catch(() => undefined); break }
     }
     if (stale()) return
-    if (stopOnTerminal && status.value === 'connecting') {
+    if (status.value === 'connecting') {
       status.value = 'error'
       errorMessage.value = t(alphaSearch ? 'admin.accounts.openai.alphaSearchTestIncomplete' : 'admin.accounts.quickTest.incomplete')
       if (props.quickSelection) emit('quick-result', { success: false, elapsed: performance.now() - quickStarted, error: errorMessage.value, model: quickActualModel.value, session: props.quickSelection.session })
@@ -1053,7 +1101,8 @@ const startTest = async () => {
   } catch (error: unknown) {
     if (stale()) return
     if (error instanceof DOMException && error.name === 'AbortError') {
-      status.value = 'idle'
+      status.value = 'error'
+      errorMessage.value = t('admin.accounts.batchTest.stoppedContentRetained')
       return
     }
     status.value = 'error'
@@ -1061,6 +1110,11 @@ const startTest = async () => {
     errorMessage.value = msg
     if (props.quickSelection) emit('quick-result', { success: false, elapsed: performance.now() - quickStarted, error: msg, model: quickActualModel.value, session: props.quickSelection.session })
     addLine(t('admin.accounts.errorPrefix', { message: msg }), 'text-red-400')
+  } finally {
+    requestInFlight.value = false
+    if (requestSession !== undefined) emit('quick-busy', requestSession, false)
+    if (abortController === controller) abortController = null
+    if (current === testGeneration) publishQuickSnapshot()
   }
 }
 
@@ -1191,34 +1245,39 @@ const copyOutput = () => {
 }
 
 watch(
-  () => [props.show, props.account?.id] as const,
-  async ([newVal]) => {
-    abortStream()
-    modelLoadGeneration++
-    if (newVal && props.account) {
-      modelLoadFailed.value = false
-      batchPanel.value?.reset()
+  () => [props.show, props.account?.id, props.quickSelection?.session] as const,
+  async ([show, id, session], previous) => {
+    const changed = id !== previous?.[1] || session !== previous?.[2]
+    if (changed) {
+      initializingIdentity = true
+      if (status.value === 'connecting') { status.value = 'error'; errorMessage.value = t('admin.accounts.batchTest.stoppedContentRetained'); abortStream() }
+      else testGeneration++ // terminal streams keep draining without painting the new account
+      modelLoadGeneration++
+      modeSnapshots.clear()
+      selectedModelId.value = ''; inputSummary.value = ''; clearMediaUploads()
+      testPoolAllowed.value = false
       batchMode.value = !props.quickSelection
-      testPrompt.value = ''
-      alphaSearchModelId.value = ''
-      alphaSearchPrompt.value = ''
+      batchWasAvailable.value = false
+      testPrompt.value = ''; alphaSearchModelId.value = ''; alphaSearchPrompt.value = ''
       testMode.value = 'default'
       grokTestMode.value = props.quickSelection?.mode || 'text'
-      resetState()
+      restoreSnapshot(props.quickHistory)
       if (props.quickSelection) {
         selectedModelId.value = props.quickSelection.target
         availableModels.value = [{ id: props.quickSelection.target, display_name: props.quickSelection.target, type: 'model', created_at: '' } as ClaudeModel]
-      } else await loadAvailableModels()
-      if (isGrokAccount.value) {
-        pickDefaultModelForMode()
-        applyDefaultPromptForMode()
-      }
-    } else {
-      loadingModels.value = false
+      } else availableModels.value = []
+      initializingIdentity = false
+      applyDefaultPromptForMode()
     }
-  },
-  { immediate: true }
+    if (!show) {
+      batchPanel.value?.stop()
+      if (!props.quickSelection && status.value === 'connecting') { status.value = 'error'; errorMessage.value = t('admin.accounts.batchTest.stoppedContentRetained'); abortStream() }
+      return
+    }
+    if (props.account && !props.quickSelection) await loadAvailableModels()
+  }, { immediate: true }
 )
+
 </script>
 
 <style>

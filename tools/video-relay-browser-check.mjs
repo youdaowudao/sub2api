@@ -3,7 +3,7 @@
 // both 100% and 125% desktop zoom (CSS width = physical width / zoom).
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, stat, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, stat, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,6 +14,10 @@ const user = { id: 1, email: 'admin@example.invalid', username: 'Fixture adminis
 let fixtureUser = user
 let fixtureSession = 'fixture.'+Buffer.from(JSON.stringify({user_id:user.id,sid:'video-browser-fixture'})).toString('base64url')+'.synthetic'
 const settings = { site_name: 'Video validation', registration_enabled: false, backend_mode_enabled: false, custom_menu_items: [], guide_enabled: false }
+const operatorCatalog = [...(await readFile(join(root,'backend/internal/pkg/adminaccess/catalog.go'),'utf8')).matchAll(/Permission\{"([^"]+)", "([^"]+)", "([^"]+)", "([^"]+)"\}/g)].map(([,id,label,category,scope])=>({id,label,category,scope}))
+let operatorKeys=[]
+const operatorKeyWrites=[]
+
 const time = '2026-11-29T00:00:00Z'
 const rule = (price, unit = 'per_item') => ({ resolution: '1440p', min_seconds: 5, max_seconds: 15, unit, price, has_reference_video: false })
 const priceCard = { platform: 'openai', models: ['video-public','video-public-alt'], billing_mode: 'video', per_request_price: null, intervals: [], video_rules: [rule(0.7)], input_price: null, output_price: null, cache_read_price: null, cache_write_price: null, image_input_price: null, image_output_price: null, time_pricing: null }
@@ -87,7 +91,7 @@ const videoBytes=Buffer.from('00000018667479706d703432000000006d70343269736f6d',
 const geminiGroup={...group,id:31,name:'Fixture Gemini group',platform:'gemini',allow_batch_image_generation:true}
 const geminiKey={id:81,key:'fixture-only-placeholder',name:'Fixture Gemini Key',group_id:geminiGroup.id,group:geminiGroup,status:'active',ip_whitelist:[],ip_blacklist:[],last_used_at:null,last_used_ip:null,quota:0,quota_used:0,expires_at:null,created_at:time,updated_at:time,current_concurrency:0,rate_limit_5h:0,rate_limit_1d:0,rate_limit_7d:0,usage_5h:0,usage_1d:0,usage_7d:0}
 
-const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cost==null?'—':'$'+row.upstream_cost.toFixed(8),profit:row.profit==null?'—':'$'+row.profit.toFixed(8),
+const taskExpected=tasks.map((row,index)=>({id:row.task_id,cost:row.upstream_cost==null?'—':'¥'+row.upstream_cost.toFixed(8),profit:row.profit==null?'—':'¥'+row.profit.toFixed(8),
   storage:({0:'Stored',1:'Cleanup pending',3:'Expired: cleanup failed or needs attention',6:'Storage failed'})[index]??'Not managed',
   reason:({1:'Cleanup failed',3:'Storage target changed',6:'Upload failed'})[index]??null,versioned:row.storage_versioned}))
 const page = items => ({ items, total:items.length, page:1, page_size:20, pages:1 })
@@ -103,6 +107,28 @@ const wsDashboardStats={
   total_tokens:0,total_cost:0,total_actual_cost:0,total_account_cost:0,today_requests:0,today_input_tokens:0,
   today_output_tokens:0,today_cache_creation_tokens:0,today_cache_read_tokens:0,today_tokens:0,today_cost:0,today_actual_cost:0,
   today_account_cost:0,average_duration_ms:0,uptime:0,rpm:0,tpm:0,connection_usage:{ws_users:12,http_users:45,window_end:time}
+}
+let dashboardLayoutEnabled=false,dashboardGroupCount=12,dashboardSnapshotFailure=false
+const dashboardReads=[]
+const dashboardEvidence={candidate:process.env.GITHUB_SHA??null,passed:false,checks:[],requests:dashboardReads}
+const dashboardEvidenceDir=join(root,'.local/dashboard-cache-layout')
+await mkdir(dashboardEvidenceDir,{recursive:true})
+const dashboardGroups=Array.from({length:12},(_,i)=>({
+  group_id:i+1,
+  group_name:i===0?'GPT PRO 50X ultra fast8倍速分组 0.45':i===1?'GPT混合分组 0.145x':i===2?'连续英文GroupNameWithoutAnySpaces'.repeat(4):'缓存布局测试分组 '+(i+1),
+  requests:i===0?123456789:(12-i)*1000,total_tokens:1000000,cost:2,actual_cost:1,
+  cache_hit_rate:[95.7,0,null,100,78,97.7,95.5,82.1,90.3,96.2,50,50][i]
+})).reverse()
+const dashboardModels=['fixture-model-a','fixture-model-b','fixture-model-c'].map((model,i)=>({model,requests:30-i*10,total_tokens:3000000-i*1000000,input_tokens:1000,output_tokens:1000,cache_creation_tokens:0,cache_read_tokens:1000,actual_cost:3-i,cost:4-i,account_cost:1}))
+function dashboardRangeTag(params){
+  return '[group-window:'+(params.start_time?'recent-'+((Date.parse(params.end_time)-Date.parse(params.start_time))/60000):params.start_date+'_'+params.end_date)+']'
+}
+function dashboardSnapshot(params){
+  const start=params.get('start_time')??params.get('start_date')+'T00:00:00Z'
+  const range=Object.fromEntries(params)
+  return {stats:wsDashboardStats,generated_at:new Date().toISOString(),models:dashboardModels,groups:dashboardGroups.filter(g=>g.group_id<=dashboardGroupCount).map(g=>g.group_id===1?{...g,group_name:g.group_name+' '+dashboardRangeTag(range)}:g),
+    trend:[{date:start,requests:100,total_tokens:5000000,input_tokens:1000000,output_tokens:500000,cache_creation_tokens:0,cache_read_tokens:3500000,cost:5,actual_cost:4,account_cost:3,image_tokens:1000000,video_tokens:500000,image_requests:5,video_requests:2}],
+    pricing_anomalies:{as_of:time,timezone:'UTC',today:{date:'2026-11-29',items:[{pricing_model:'fixture-missing-price',group_id:11,group_name:'Fixture group',count:3,last_seen:time}]},yesterday:{date:'2026-11-28',items:[]}}}
 }
 const runningReads=[]
 let runningFixtureEnabled=false
@@ -121,10 +147,23 @@ let quoteReads=0
 let detailQuoteReads=0
 const pricingPreviews = []
 const geminiQuickTests = []
+let whitelistFixture = null
+let whitelistFixtureEnabled = false
+let whitelistFixtureStarts = 0
+let whitelistFixtureStops = 0
+const whitelistFixtureModels = Array.from({length:13},(_,i)=>'gemini-fixture-'+i)
+function endWhitelistFixture(cancelled=false) {
+  const old=whitelistFixture.plan.batch
+  const models=old.models.map((row,i)=>({...row,status:cancelled?(i<10?'success':'pending'):i===0?'success':i===1?'failure':'unknown',
+    attempts:cancelled||i!==1?[]:[{status:'failure',actual_model:row.model,elapsed_ms:20,finished_at:'2026-12-05T00:00:00Z'},{status:'failure',actual_model:row.model,elapsed_ms:20,finished_at:'2026-12-05T00:02:00Z'}]}))
+  whitelistFixture={...whitelistFixture,plan:{...whitelistFixture.plan,enabled:false,batch:undefined},result:{id:whitelistFixtureStarts,plan_id:71,status:cancelled?'unknown':'failed',batch:{...old,models,cancelled},started_at:old.started_at,finished_at:new Date().toISOString()},applicable:!cancelled,remove_models:cancelled?[]:[whitelistFixtureModels[1]],scope_revision:'browser-scope',apply_reason:cancelled?'cancelled':undefined}
+}
+
 const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.json':'application/json'}
 const server = createServer(async(req,res)=>{
   try {
     const requestURL = new URL(req.url,'http://127.0.0.1')
+    if(dashboardLayoutEnabled&&requestURL.pathname.startsWith('/api/'))dashboardReads.push({path:requestURL.pathname,params:Object.fromEntries(requestURL.searchParams),query:[...requestURL.searchParams],method:req.method,at:Date.now()})
     const path = requestURL.pathname
     if(path.startsWith('/api/v1/')){
       let data = {}
@@ -142,6 +181,26 @@ const server = createServer(async(req,res)=>{
             segments:[{resolution:'1440p',min_seconds:5,max_seconds:10,final_model:'provider-video-alt',unit:'per_item',upstream_price:'0.8',price:1.6}],
             cost_rules:[{...rule(1.6),max_seconds:10}],removed_cost_rules:[rule(0.6)]}
         ]}
+      }else if(whitelistFixtureEnabled && path==='/api/v1/admin/accounts/21/whitelist-test-run'){
+        if(req.method==='POST'){
+          let raw='';for await(const chunk of req)raw+=chunk
+          const input=JSON.parse(raw)
+          assert(input.concurrency===10,'whitelist must freeze the configured concurrency')
+          if(!whitelistFixture?.plan?.enabled){
+            whitelistFixtureStarts++
+            const batch={run_id:'browser-run-'+whitelistFixtureStarts,started_at:new Date().toISOString(),concurrency:10,cancelled:false,models:whitelistFixtureModels.map((model,i)=>({model,status:i<10?'running':'pending'}))}
+            whitelistFixture={plan:{id:71,account_id:21,enabled:true,batch,next_run_at:new Date(Date.now()+360000).toISOString()},result:null,applicable:false,remove_models:[],apply_reason:'running',testable_models:whitelistFixtureModels}
+          }
+        }
+        data=whitelistFixture??{plan:null,result:null,applicable:false,remove_models:[],testable_models:whitelistFixtureModels}
+      }else if(whitelistFixtureEnabled && req.method==='POST' && path==='/api/v1/admin/accounts/21/whitelist-test-run/cancel'){
+        let raw='';for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw)
+        assert(input.run_id===whitelistFixture.plan.batch.run_id,'stop must bind the visible round')
+        whitelistFixtureStops++
+        whitelistFixture.plan.batch.cancelled=true
+        whitelistFixture.plan.batch.stop_reason='user_requested'
+        data=whitelistFixture
       }else if(req.method==='POST' && path==='/api/v1/admin/accounts/21/test' && account.platform==='gemini'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw)
@@ -307,7 +366,11 @@ const server = createServer(async(req,res)=>{
           data={outcome:'confirmed',risk:false,upstream_charge_check:zeroEvidence}
         }else throw new Error('unexpected charge request '+id)
       }
-      else if(path==='/api/v1/admin/dashboard/snapshot-v2')data={stats:wsDashboardStats,trend:[],models:[],groups:[],generated_at:time}
+      else if(path==='/api/v1/admin/dashboard/snapshot-v2'){
+        if(dashboardLayoutEnabled&&dashboardSnapshotFailure){res.statusCode=503;res.setHeader('content-type','application/json');res.end(JSON.stringify({code:503,message:'Fixture snapshot unavailable'}));return}
+        data=dashboardLayoutEnabled?dashboardSnapshot(requestURL.searchParams):{stats:wsDashboardStats,trend:[],models:[],groups:[],generated_at:time}
+      }
+      else if(dashboardLayoutEnabled&&path==='/api/v1/admin/dashboard/user-breakdown')data={users:[{user_id:2,email:'layout-user@example.invalid',requests:3,total_tokens:1000,actual_cost:1,cost:2,account_cost:0.5}]}
       else if(path==='/api/v1/admin/dashboard/users-ranking')data={ranking:[],total_users:0,total_requests:0,total_tokens:0,total_actual_cost:0}
       else if(path==='/api/v1/admin/dashboard/ws-ingress-runtime'){
         wsRuntimeReads++
@@ -327,6 +390,16 @@ const server = createServer(async(req,res)=>{
         if(overrides.budget_mode==='manual')effective.budget_mode='manual'
         wsConfig={...wsConfig,overrides,effective}
         data=wsConfig
+      }
+      else if(path==='/api/v1/admin/settings/admin-api-keys' || path==='/api/v1/admin/settings/admin-api-keys/browser-operator'){
+        if(req.method==='GET')data={items:operatorKeys,permissions:operatorCatalog}
+        else {
+          let raw='';for await(const chunk of req)raw+=chunk
+          const input=JSON.parse(raw);operatorKeyWrites.push(structuredClone(input))
+          const item={...input,id:'browser-operator',key_prefix:'synthetic',created_by:user.id,created_at:time,updated_at:time,allowed_ips:input.allowed_ips??[]}
+          operatorKeys=[item]
+          data=req.method==='POST'?{key:'synthetic-browser-operator-only',item}:item
+        }
       }
       else if(path==='/api/v1/admin/settings'){
         if(req.method==='PUT')wsGeneralSaves++;else wsConfigReads++
@@ -429,7 +502,7 @@ try {
             const records=row?.querySelector('[data-testid="video-status-ids"]')
             if(original?.textContent.trim()!=="fixture-task")amounts.push(expected.id+": original query ID")
             if(expected.id===${JSON.stringify(task.task_id)}){
-              const billing=row?.querySelector('[data-testid="video-task-billing"]');if(!billing||!["$0.70000000","$0.69999999","$0.00000001"].every(value=>billing.textContent.includes(value)))amounts.push(expected.id+": billing precision")
+              const billing=row?.querySelector('[data-testid="video-task-billing"]');if(!billing||!["¥0.70000000","¥0.69999999","¥0.00000001"].every(value=>billing.textContent.includes(value)))amounts.push(expected.id+": billing precision")
               const idRecord=records?.querySelector('[data-testid="video-status-id-id"]')
               const taskRecord=records?.querySelector('[data-testid="video-status-id-task_id"]')
               if(!idRecord?.textContent.includes(${JSON.stringify(statusRecordFirst)})||!idRecord.textContent.includes(${JSON.stringify(statusRecordLatest)})||!taskRecord?.textContent.includes(${JSON.stringify(statusTaskRecord)})||taskRecord.querySelector('[data-testid="video-status-id-latest"]')||records?.querySelectorAll('[data-testid="video-status-id-first"]').length!==2)amounts.push(expected.id+": status record history")
@@ -566,6 +639,118 @@ try {
   wsRuntimeUnavailable=false
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   console.log('PASS dashboard WS runtime browser: no initial request, hover, cached reopen, narrow click and unavailable state')
+  // Homepage layout: the same built route, browser and fixture server, with
+  // no live credentials or additional application request paths.
+  dashboardLayoutEnabled=true
+  const dashboardCache='[data-testid="group-cache-rate"]'
+  const snapshots=()=>dashboardReads.filter(r=>r.path.endsWith('/dashboard/snapshot-v2'))
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2})
+  await navigate('/admin/dashboard',dashboardCache+' li')
+  await sleep(500)
+  const pluginCatalogPath='/api/v1/plugins/entries'
+  await until(()=>dashboardReads.some(r=>r.path===pluginCatalogPath),'initial plugin catalog request missing')
+  const initialDashboardReads=dashboardReads.length
+  const initialPluginRead=dashboardReads.filter(r=>r.path===pluginCatalogPath).at(-1)
+  const pluginTimezone=await evaluate('Intl.DateTimeFormat().resolvedOptions().timeZone')
+  const pluginQuery=JSON.stringify([['timezone',pluginTimezone]])
+  assert(initialPluginRead.method==='GET'&&JSON.stringify(initialPluginRead.query)===pluginQuery,'initial plugin catalog query must preserve the shared timezone interceptor')
+  assert(snapshots().length===1,'homepage initial load must use one snapshot')
+  for(const theme of ['light','dark'])for(const width of [2560,1920,1440,1280,1024,768,390,320]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:1100,deviceScaleFactor:1,mobile:false})
+    await evaluate(`document.documentElement.classList.toggle('dark',${theme==='dark'})`)
+    await sleep(350)
+    const measured=await evaluate(`(()=>{
+      const root=document.querySelector('.dashboard-layout'),cache=document.querySelector(${JSON.stringify(dashboardCache)}),trend=document.querySelector('[data-testid="admin-dashboard-token-bars"]'),secondary=document.querySelector('.dashboard-secondary'),model=document.querySelector('.dashboard-model'),anomaly=document.querySelector('[data-testid="pricing-anomalies"]');
+      const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height}};
+      const rows=[...cache.querySelectorAll('li')];
+      return {contentWidth:root.clientWidth,pageWidth:document.documentElement.scrollWidth,viewport:innerWidth,cacheWidth:cache.clientWidth-parseFloat(getComputedStyle(cache).paddingLeft)-parseFloat(getComputedStyle(cache).paddingRight),cache:rect(cache),trend:rect(trend),ranking:rect(secondary.firstElementChild),model:rect(model),anomaly:rect(anomaly),ring:rect(model.querySelector('.model-distribution-doughnut')),table:rect(model.querySelector('.model-distribution-content > div:nth-child(2)')),ids:rows.map(e=>Number(e.dataset.groupId)),rows:rows.map(rect),overflow:rows.some(e=>e.scrollWidth>e.clientWidth+1||e.querySelector('.group-cache-name').scrollWidth>e.querySelector('.group-cache-name').clientWidth+1),overlap:rows.some(e=>{const s=e.querySelector(':scope > div').children;return s[0].getBoundingClientRect().right>s[1].getBoundingClientRect().left+1}),bodyDirection:getComputedStyle(model.querySelector('.model-distribution-content')).flexDirection};
+    })()`)
+    const label='dashboard '+theme+' '+width
+    dashboardEvidence.checks.push({label,...measured})
+    assert(JSON.stringify(measured.ids)===JSON.stringify([1,2,3,4,5,6,7,8,9,10]),label+' must show exactly the top ten by requests')
+    const fits=measured.pageWidth<=measured.viewport+1&&!measured.overflow&&!measured.overlap
+    if(!fits){
+      const shot=await send('Page.captureScreenshot',{format:'png'})
+      await writeFile(join(dashboardEvidenceDir,theme+'-'+width+'-failure.png'),Buffer.from(shot.data,'base64'))
+    }
+    assert(fits,label+' page, long name or request/rate overflow '+JSON.stringify({pageWidth:measured.pageWidth,viewport:measured.viewport,overflow:measured.overflow,overlap:measured.overlap}))
+    if(measured.contentWidth>=1120){
+      assert(Math.abs(measured.cache.y-measured.trend.y)<2&&measured.cache.x>=measured.trend.right+20,label+' upper cards must be side by side')
+      assert(measured.ranking.width>measured.model.width*1.8&&measured.model.x>=measured.ranking.right+20,label+' lower row must keep ranking wide')
+    }else assert(measured.cache.bottom<=measured.trend.y+1&&measured.model.y>=measured.ranking.bottom,label+' single column must prioritize cache and keep model below ranking')
+    if(measured.cacheWidth>=520){
+      assert(measured.rows.slice(0,5).every(r=>Math.abs(r.x-measured.rows[0].x)<1)&&measured.rows.slice(5).every(r=>Math.abs(r.x-measured.rows[5].x)<1)&&measured.rows[5].x>measured.rows[0].right&&Math.abs(measured.rows[5].y-measured.rows[0].y)<2,label+' cache columns must be 1-5 then 6-10')
+    }else assert(measured.rows.every(r=>Math.abs(r.x-measured.rows[0].x)<1)&&measured.rows[5].y>=measured.rows[4].bottom,label+' narrow cache must be one readable list')
+    assert(measured.bodyDirection==='column'&&Math.abs(measured.ring.width-160)<1&&Math.abs(measured.ring.height-160)<1&&measured.table.y>=measured.ring.bottom,label+' model needs compact ring above full table')
+    assert(measured.anomaly.y>=measured.model.bottom+20,label+' pricing anomaly must stay below model')
+    if((theme==='light'&&[1920,1280].includes(width))||(theme==='dark'&&width===390)){
+      const metrics=await send('Page.getLayoutMetrics')
+      const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:0,width,height:Math.ceil(metrics.cssContentSize.height),scale:1}})
+      await writeFile(join(dashboardEvidenceDir,theme+'-'+width+'.png'),Buffer.from(shot.data,'base64'))
+    }
+  }
+  const resizeEndedAt=Date.now()
+  const resizeReads=dashboardReads.slice(initialDashboardReads)
+  // PluginHost already subscribes to a catalog refresh every 5s. Check that
+  // existing cadence separately; every other API must stay unchanged.
+  const pollTimes=[initialPluginRead.at,...resizeReads.map(r=>r.at)]
+  const elapsed=resizeEndedAt-initialPluginRead.at
+  const minPolls=Math.max(0,Math.floor((elapsed-1000)/5000)),maxPolls=Math.floor((elapsed+1000)/5000)
+  dashboardEvidence.resizeNetwork={initialReadCount:initialDashboardReads,initialPluginAt:initialPluginRead.at,resizeEndedAt,elapsed,minPolls,maxPolls,pluginTimezone,reads:resizeReads}
+  assert(resizeReads.every(r=>r.path===pluginCatalogPath),'CSS resizing/theme added non-catalog requests: '+JSON.stringify(resizeReads))
+  assert(resizeReads.length>=minPolls&&resizeReads.length<=maxPolls&&resizeReads.every(r=>r.method==='GET'&&JSON.stringify(r.query)===pluginQuery)&&pollTimes.slice(1).every((at,i)=>at-pollTimes[i]>=4000&&at-pollTimes[i]<=6000)&&resizeEndedAt-pollTimes.at(-1)<=6000,'plugin catalog polling count or 5s cadence changed: '+JSON.stringify(resizeReads))
+  assert(!dashboardReads.some(r=>r.path.endsWith('/dashboard/user-breakdown')),'model breakdown must remain lazy')
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+  await evaluate("document.documentElement.classList.remove('dark')")
+  // Date/recent modes still use the original accepted snapshot and labels.
+  async function dashboardButton(text){
+    const lookup=`[...document.querySelectorAll('button')].find(e=>e.textContent.trim().toLowerCase()===${JSON.stringify(text.toLowerCase())})`
+    await until(()=>evaluate(`!!(${lookup})&&!(${lookup}).disabled`),'dashboard button unavailable: '+text)
+    await evaluate(`(${lookup}).click()`)
+  }
+  let previousGroupTag=dashboardRangeTag(snapshots().at(-1).params)
+  assert(await rowText(dashboardCache+' li[data-group-id="1"]',previousGroupTag),'initial groups must use the initial snapshot')
+  for(const text of ['Last 3 hours','Yesterday','Last 7 days']){
+    const expectedDates=await evaluate(`(()=>{const now=new Date(),start=new Date(now),end=new Date(now),fmt=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');if(${JSON.stringify(text)}==='Yesterday'){start.setDate(start.getDate()-1);end.setDate(end.getDate()-1)}else start.setDate(start.getDate()-6);return {start:fmt(start),end:fmt(end)}})()`)
+    const before=snapshots().length
+    await dashboardButton(text)
+    await until(()=>snapshots().length===before+1,'range change must fetch one snapshot')
+    const query=snapshots().at(-1).params
+    assert(text==='Last 3 hours'?Date.parse(query.end_time)-Date.parse(query.start_time)===180*60000:query.start_date===expectedDates.start&&query.end_date===expectedDates.end,'range query must use exact selected bounds')
+    const currentGroupTag=dashboardRangeTag(query)
+    await until(()=>rowText(dashboardCache+' li[data-group-id="1"]',currentGroupTag),'new range must render new snapshot groups')
+    assert(!(await rowText(dashboardCache,previousGroupTag)),'new range retained previous snapshot groups')
+    assert(await evaluate(`document.querySelectorAll(${JSON.stringify(dashboardCache+' li')}).length===10`),'new snapshot lost groups')
+    const exactWindow=text==='Last 3 hours'?await evaluate(`${JSON.stringify([query.start_time,query.end_time])}.map(x=>new Intl.DateTimeFormat(undefined,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(x))).join(' – ')`):query.start_date+' – '+query.end_date
+    assert(await rowText(dashboardCache,(text==='Last 3 hours'?'Statistics window: ':'Statistics dates: ')+exactWindow+' (local time)'),'group data must have the exact accepted snapshot window')
+    await sleep(150)
+    assert(snapshots().length===before+1,'range change issued an extra snapshot')
+    previousGroupTag=currentGroupTag
+  }
+  await click('.dashboard-model tbody tr')
+  await until(()=>rowText('.dashboard-model','layout-user@example.invalid'),'model user drilldown stopped working')
+  assert(dashboardReads.filter(r=>r.path.endsWith('/dashboard/user-breakdown')).length===1,'model drilldown must remain exactly one request on click')
+  await click('[data-testid="pricing-anomaly-toggle"]')
+  await until(()=>rowText('[data-testid="pricing-anomaly-details"]','fixture-missing-price'),'pricing anomaly expansion lost original details')
+  const beforeFailure=snapshots().length
+  dashboardSnapshotFailure=true
+  await dashboardButton('Refresh')
+  await until(()=>snapshots().length===beforeFailure+1,'manual refresh must use one snapshot')
+  await until(()=>rowText('[data-testid="admin-dashboard-token-bars"]','Could not load token usage'),'snapshot failure response was not applied')
+  await until(()=>evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Refresh'&&!e.disabled)"),'refresh did not settle after failure')
+  assert(await rowText(dashboardCache,'No data available')&&!(await rowText(dashboardCache,previousGroupTag))&&await evaluate(`!document.querySelector(${JSON.stringify(dashboardCache+' li')})`),'settled failure must clear stale groups and show empty state')
+  dashboardSnapshotFailure=false
+  dashboardGroupCount=0
+  await dashboardButton('Refresh')
+  await until(()=>rowText(dashboardCache,'No data'),'empty cache state missing after recovery')
+  assert(await evaluate(`document.querySelectorAll(${JSON.stringify(dashboardCache+' li')}).length===0`),'empty result must not create placeholders')
+  dashboardGroupCount=6
+  await dashboardButton('Refresh')
+  await until(()=>evaluate(`document.querySelectorAll(${JSON.stringify(dashboardCache+' li')}).length===6`),'six-group result must recover without placeholders')
+  dashboardEvidence.requests=dashboardReads
+  dashboardEvidence.passed=true
+  dashboardLayoutEnabled=false
+  console.log('PASS dashboard cache layout: top ten, column order, 16 viewport/themes, long names, unchanged resize requests, ranges, model drilldown, anomalies, failure and recovery')
   const initialPageQuoteReads=quoteReads
   const initialDetailQuoteReads=detailQuoteReads
   await navigate('/admin/accounts','[data-testid="account-edit"]')
@@ -591,7 +776,7 @@ try {
   assert(changes.find(x=>x.kind==='account').input.load_factor===0&&!Object.hasOwn(account,'load_factor'),'fixture readback honors the original clear load factor contract')
   assert(changes.find(x=>x.kind==='account').input.credentials.openai_videos.model_overrides['provider-video'].cost_rules[0].price===0.6,'account cost override preserved')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-warnings"]\')'),'account parent warning missing')
-  await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'original account editor did not finish closing')
+  await until(()=>evaluate('!document.querySelector("#edit-account-form")?.getClientRects().length'),'original account editor did not finish closing')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>evaluate('document.querySelector(\'[data-testid="openai-video-default-seconds"]\')?.value==="10"'),'account reopen not updated')
   const bulkTools='[data-testid="video-relay-bulk-tools"]'
@@ -652,7 +837,7 @@ try {
   assert(bulkSaved.openai_videos.model_overrides['provider-video'].models_by_seconds['10']==='provider-video-10'&&bulkSaved.openai_videos.model_overrides['provider-video'].timing_note==='Fixture sample','bulk old switch and timing retained')
   assert(bulkSaved.openai_videos.model_overrides['provider-video-alt'].cost_rules[0].price===1.6,'selected cost on original save')
   await until(()=>evaluate('!!document.querySelector(\'[data-testid="video-price-warnings"]\')'),'original warning after bulk save missing')
-  await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'bulk account editor did not finish closing')
+  await until(()=>evaluate('!document.querySelector("#edit-account-form")?.getClientRects().length'),'bulk account editor did not finish closing')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>rowText(bulkTools,'Apply specifications in bulk'),'bulk form reopen')
   await selectBulkModels()
@@ -696,7 +881,7 @@ try {
   assert(sourceSaved.reference_format==='single_video_url'&&Object.keys(sourceSaved.reference_limits).length===Object.keys(sourceLimits).length&&Object.entries(sourceLimits).every(([key,value])=>JSON.stringify(sourceSaved.reference_limits[key])===JSON.stringify(value)),'single source format and exact explicit limits saved')
   assert(!Object.hasOwn(refSaved.model_overrides['provider-video'],'reference_format')&&refSaved.model_overrides['provider-video'].reference_limits.allow_first_frame,'other model still inherits root frame format')
   assert(sourceSaved.cost_rules[0].price===1.6&&refSaved.model_overrides['provider-video'].cost_rules[0].price===0.6,'format edit did not change existing costs')
-  await until(()=>evaluate('!document.querySelector("#edit-account-form")'),'reference settings editor did not close')
+  await until(()=>evaluate('!document.querySelector("#edit-account-form")?.getClientRects().length'),'reference settings editor did not close')
   await pointerClick('[data-testid="account-edit"]')
   await until(()=>evaluate('document.querySelector("[data-testid=video-reference-format]")?.value==="frame_and_references"'),'reference format not read back')
   assert(await evaluate(`document.querySelector(${JSON.stringify(protocolSelector)})?.value==="path_bound"`),'query identifier protocol not read back')
@@ -793,7 +978,7 @@ try {
   await click('[data-testid="pricing-entry-toggle"]')
   assert(await evaluate('document.querySelector(\'[data-testid="video-price-rules"] input[step="any"]\')?.value')==='0.9','group reopen price')
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
-  await until(()=>evaluate('document.body.textContent.includes("$-0.10000000")&&document.body.textContent.includes("$0.00000000")'),'task cost / profit missing')
+  await until(()=>evaluate('document.body.textContent.includes("¥-0.10000000")&&document.body.textContent.includes("¥0.00000000")'),'task cost / profit missing')
   assert(positiveChecks===0&&zeroChecks===0,'page load must not check upstream')
   const positiveRow='[data-row-id="'+chargePositiveID+'"]'
   const zeroRow='[data-row-id="'+chargeZeroID+'"]'
@@ -808,7 +993,7 @@ try {
   await until(()=>rowText(positiveRow+amountSelector,maximumQuota),'exact positive charge missing')
   assert(await rowText(positiveRow+quotaSelector,maximumQuota),'exact quota missing')
   assert(await rowText(positiveRow,'Whether upstream refunds are visible through this interface is unverified.'),'consumption gross-amount note missing')
-  assert(!(await rowText(positiveRow,'$'+maximumQuota)),'consumption incorrectly displayed as cash')
+  assert(!(await rowText(positiveRow,'$'+maximumQuota))&&!(await rowText(positiveRow,'¥'+maximumQuota)),'consumption incorrectly displayed as cash')
   await click(positiveRow+checkButton)
   await until(()=>rowText(positiveRow+messageSelector,'previous dated verification is preserved'),'unconfirmed check did not preserve evidence')
   assert(await rowText(positiveRow+amountSelector,maximumQuota),'previous amount lost')
@@ -864,8 +1049,8 @@ try {
     cost_difference:'-0.80000000',actual_profit:'0.69999999',estimated_profit:'-0.10000001',stats_cost:'0.00000000',stats_cost_source:'final_net',cost_source:'final_net',net_quality:'final',flags:[],reference_seconds:null,checked_at:time}
   tasks[0].billing_check={state:'verified',flags:[],can_review:true,settlement:netEntry,review:null}
   await navigate('/admin/video-tasks','[data-testid="video-net-check"]')
-  assert(await rowText(originalCompletedRow+' [data-testid="video-task-cost"]','$0.00000000'),'new exact net zero not rendered')
-  assert(await rowText(originalCompletedRow+' [data-testid="video-task-profit"]','$0.69999999'),'new exact actual profit not rendered')
+  assert(await rowText(originalCompletedRow+' [data-testid="video-task-cost"]','¥0.00000000'),'new exact net zero not rendered')
+  assert(await rowText(originalCompletedRow+' [data-testid="video-task-profit"]','¥0.69999999'),'new exact actual profit not rendered')
   const beforeNetList=taskListCalls
   await click(originalCompletedRow+' [data-testid="video-net-check"]')
   await until(()=>rowText(originalCompletedRow+' [data-testid="video-billing-check"]','Verified cost or duration changed after settlement'),'new review alert not rendered')
@@ -883,9 +1068,9 @@ try {
   await pointerClick('[data-testid="video-models-tab"]')
   await until(()=>rowText(specTable,catalogModels()[0].id),'admin video catalog was not loaded')
   assert(taskListCalls===oldTasks&&catalogReads===oldCatalogReads+1,'opening specifications must not request task list')
-  assert(await rowText(specTable,'$0.53'),'selling price missing')
+  assert(await rowText(specTable,'¥0.53'),'selling price missing')
   assert(await rowText(specTable,'Cost')&&await rowText(specTable,'Margin'),'admin catalog must show cost and margin')
-  assert(await rowText(specTable,'$0.20'),'admin cost missing')
+  assert(await rowText(specTable,'¥0.20'),'admin cost missing')
   const manageClick=async text=>evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}).click()`)
   await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Manage').click()`)
   await manageClick('Note')
@@ -942,7 +1127,7 @@ try {
   await modalAppearance(true)
   await manageClick('Lines & costs')
   assert(await rowText('[role="dialog"]','Fixture supply'),'line costs tab missing')
-  assert(await rowText('[role="dialog"] .vm-sub-table','$0.20'),'line cost rule amount missing')
+  assert(await rowText('[role="dialog"] .vm-sub-table','¥0.20'),'line cost rule amount missing')
   assert(await evaluate(`(()=>{const t=document.querySelector('[role=dialog] .vm-sub-table');return !!t&&t.querySelectorAll('thead th').length===5&&t.querySelectorAll('tbody tr').length===1&&[...t.querySelectorAll('th,td')].every(x=>x.getBoundingClientRect().width>0&&getComputedStyle(x).visibility==='visible')})()`),'line cost table not readable')
   await modalAppearance(true)
   await evaluate("document.documentElement.classList.remove('dark')")
@@ -954,6 +1139,42 @@ try {
   await specsLayout('admin pending',true)
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
   console.log('PASS A11/A15 admin specifications: sale/cost/margin, same-table management note, pending and 1440/1024/768/390 layouts including fixed column widths and dark dialog')
+
+  // Real built settings page: the existing preset is an explicit draft action.
+  await navigate('/admin/settings?tab=security','[aria-label="Admin access keys"] [data-test="create"]')
+  const operatorRoot='[aria-label="Admin access keys"]'
+  const operatorControl=name=>operatorRoot+' [data-test="'+name+'"]'
+  const chooseOperatorGroup=()=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(operatorControl('groups-0'))});for(const option of e.options)option.selected=option.value==='11';e.dispatchEvent(new Event('change',{bubbles:true}));})()`)
+  const cancelOperator=()=>evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(operatorRoot)});[...root.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel').click();})()`)
+  const editOperator=async()=>{await until(()=>evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(operatorRoot)});const b=[...root.querySelectorAll('button')].find(b=>b.textContent.trim()==='Edit permissions');if(!b||b.disabled)return false;b.click();return true;})()`),'saved operator edit unavailable');await until(()=>evaluate(`!!document.querySelector(${JSON.stringify(operatorControl('name'))})`),'operator draft did not open')}
+  await until(()=>evaluate(`!document.querySelector(${JSON.stringify(operatorControl('create'))}).disabled`),'operator configuration still loading')
+  await click(operatorControl('create'))
+  await chooseOperatorGroup()
+  await click(operatorControl('video-ops-preset-0'))
+  assert(operatorKeyWrites.length===0,'applying a preset must only change the draft')
+  await cancelOperator()
+  await click(operatorControl('create'))
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'canceled preset leaked into a fresh rule')
+  await setInput(operatorControl('name'),'Scoped browser operator')
+  await chooseOperatorGroup()
+  await click(operatorControl('video-ops-preset-0'))
+  await click(operatorControl('save'))
+  await until(()=>operatorKeyWrites.length===1,'original save did not persist operator rule')
+  assert(operatorKeyWrites[0].policy.rules[0].permissions.length===17&&operatorKeyWrites[0].policy.rules[0].permissions.includes('accounts.full'),'preset must contain complete account operations and original grants')
+  assert(JSON.stringify(operatorKeyWrites[0].policy.rules[0].group_ids)==='[11]'&&operatorKeyWrites[0].policy.rules[0].account_types.length===6&&!operatorKeyWrites[0].policy.full_access,'preset changed scope or global access')
+  await navigate('/admin/settings?tab=security',operatorControl('create'))
+  await editOperator()
+  assert(await evaluate(`document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'saved complete account grant did not survive reload')
+  await click(operatorRoot+' input[value="accounts.full"]')
+  await click(operatorControl('save'))
+  await until(()=>operatorKeyWrites.length===2,'explicit revocation was not saved')
+  await navigate('/admin/settings?tab=security',operatorControl('create'))
+  await editOperator()
+  assert(await evaluate(`!document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'remaining old preset items restored revoked account access')
+  assert(operatorKeys[0].policy.rules[0].permissions.length===16,'revocation changed unrelated granular grants')
+  await cancelOperator()
+  console.log('PASS account operations preset browser: explicit click, cancel, one original save, scope, reload and lasting revocation')
+  await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
 
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')
   // Keep the original English matrix unchanged; additionally verify the
@@ -1027,6 +1248,66 @@ try {
   }
 
 
+
+  // Real built editor against the isolated persisted-round HTTP fixture.
+  // Physical first-send timing and connection concurrency are separately
+  // verified by TestManualWhitelistDirectStart... using the real Go stack.
+  {
+    const savedAccount=account,savedGroup=group
+    whitelistFixtureEnabled=true;whitelistFixture=null
+    try{
+      group={...group,platform:'gemini',name:'Whitelist fixture',model_pricing:[]}
+      account={...account,platform:'gemini',type:'apikey',name:'Whitelist lifecycle fixture',saved_whitelist_testable_count:13,credentials_status:{has_api_key:true},credentials:{base_url:'https://provider.example.invalid',intercept_warmup_requests:false,model_mapping:Object.fromEntries(whitelistFixtureModels.map(model=>[model,model])),model_mapping_order:whitelistFixtureModels},extra:{}}
+      await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
+      await navigate('/admin/accounts','[data-testid="account-edit"]')
+      await click('[data-testid="account-edit"]')
+      const view='[data-testid="whitelist-manual-run"]'
+      const start='[data-testid="whitelist-test-all"]'
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===false'),'background start unavailable')
+      const clickedAt=Date.now()
+      await click(start)
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'no real accepted state within five seconds',5000)
+      assert(Date.now()-clickedAt<5000&&whitelistFixtureStarts===1,'click must acknowledge the actual accepted round promptly')
+      assert(whitelistFixture.plan.batch.models.filter(row=>row.status==='running').length===10,'accepted concurrency projection')
+      await click('[data-testid="model-restriction-mapping"]')
+      await click('[data-testid="model-restriction-whitelist"]')
+      assert(await evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'tab switching discarded the round')
+      await click('[data-testid="whitelist-remove-model"][data-model="gemini-fixture-0"]')
+      assert(await rowText(view,'已从草稿移除，测试记录保留'),'draft removal erased result ownership')
+      assert(await evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===true'),'draft removal exposed a second immediate batch')
+      await click('[data-testid="account-edit-cancel"]')
+      await click('[data-testid="account-edit"]')
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'reopen lost the accepted round')
+      // A saved form reload retains the same account identity and its sessions.
+      await click('[data-tour="account-form-submit"]')
+      await until(()=>evaluate('!document.querySelector("[data-tour=account-form-submit]")?.getClientRects().length'),'account save did not close')
+      await click('[data-testid="account-edit"]')
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'same-ID save/reload lost the round')
+      assert(whitelistFixtureStarts===1,'navigation or saving submitted another chargeable start')
+      await click('[data-testid="whitelist-stop-run"]')
+      await until(()=>whitelistFixtureStops===1,'stop POST missing')
+      await until(()=>rowText(view,'等待已开始的 10 项结束'),'no truthful stopping count')
+      endWhitelistFixture(true)
+      await click('[data-testid="whitelist-refresh-run"]')
+      await until(()=>rowText(view,'管理员已停止后续测试'),'explicit stop reason missing')
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===false'),'terminal round stayed falsely busy')
+      await click(start)
+      await until(()=>whitelistFixtureStarts===2,'explicit second start missing')
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-2" && document.querySelector("[data-testid=whitelist-refresh-run]")?.disabled===false'),'second start response not yet accepted')
+      endWhitelistFixture(false)
+      await click('[data-testid="whitelist-refresh-run"]')
+      await until(()=>evaluate('document.querySelector("[data-testid=whitelist-apply-filter]")?.disabled===false'),'partial filtering blocked by unknown rows')
+      await click('[data-testid="whitelist-apply-filter"]')
+      await until(()=>evaluate('!!document.querySelector("[data-testid=whitelist-filter-applied]")'),'explicit filter not applied')
+      assert(!await evaluate('!!document.querySelector("[data-testid=whitelist-remove-model][data-model=gemini-fixture-1]")'),'twice-failed row retained in draft')
+      assert(await evaluate('!!document.querySelector("[data-testid=whitelist-remove-model][data-model=gemini-fixture-2]")'),'unknown row was wrongly deleted')
+      await click('[data-tour="account-form-submit"]')
+      await until(()=>changes.some(change=>change.kind==='account'&&change.input.run_id==='browser-run-2'),'filtered update lost its run binding')
+      const input=changes.filter(change=>change.kind==='account'&&change.input.run_id==='browser-run-2').at(-1).input
+      assert(!Object.hasOwn(input.credentials.model_mapping,'gemini-fixture-1')&&Object.hasOwn(input.credentials.model_mapping,'gemini-fixture-2'),'saved partial filter did not preserve unknowns')
+      console.log('PASS whitelist click acknowledgement <5s, 10 claimed rows, tabs/delete/close/same-ID save, stop drain and partial apply/save; starts='+whitelistFixtureStarts+' stops='+whitelistFixtureStops)
+    }finally{whitelistFixtureEnabled=false;whitelistFixture=null;account=savedAccount;group=savedGroup}
+  }
 
   // The existing task table checks above also cover the managed states in
   // both desktop rows and mobile cards. Confirm original storage settings
@@ -1171,7 +1452,7 @@ try {
   }
   async function videoLayout(rows,locale,width){
     const lang=words[locale],desktop=width>=768
-    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:row.billing?[ (locale==='zh'?'最高冻结':'Maximum frozen')+' $'+row.billing.maximum_amount,...(row.billing.charged_amount===null?[]:[(locale==='zh'?'实际消费':'Actual charge')+' $'+row.billing.charged_amount]),...(row.billing.refunded_amount===null?[]:[(locale==='zh'?'已退回':'Refunded')+' $'+row.billing.refunded_amount]) ]:lang.billing[row.billing_state]+' $'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null,retention:row.retention_state==='stored'?lang.stored:row.retention_state==='expired'?lang.expired:['pending','failed'].includes(row.retention_state)?lang.unstored:row.can_download?lang.retention:null}))
+    const expected=rows.map(row=>({id:row.id,stage:lang.stage[stages.indexOf(row.display_stage)],key:row.api_key_name?row.api_key_name+(row.api_key_deleted?lang.deleted:''):lang.missing(row.api_key_id),amount:row.billing?[ (locale==='zh'?'最高冻结':'Maximum frozen')+' ¥'+row.billing.maximum_amount,...(row.billing.charged_amount===null?[]:[(locale==='zh'?'实际消费':'Actual charge')+' ¥'+row.billing.charged_amount]),...(row.billing.refunded_amount===null?[]:[(locale==='zh'?'已退回':'Refunded')+' ¥'+row.billing.refunded_amount]) ]:lang.billing[row.billing_state]+' ¥'+row.amount,queue:row.queue_position===null?null:lang.queue,elapsed:row.billing_state==='held'?lang.elapsed:lang.duration,held:row.billing_state==='held',progress:lang.progress(row.progress),failure:row.error?.message??null,download:row.can_download?lang.download:null,retention:row.retention_state==='stored'?lang.stored:row.retention_state==='expired'?lang.expired:['pending','failed'].includes(row.retention_state)?lang.unstored:row.can_download?lang.retention:null}))
     return evaluate(`(()=>{
       const root=document.querySelector(${JSON.stringify(videoPage)})
       const data=document.querySelector(${JSON.stringify(videoData)})
@@ -1325,7 +1606,7 @@ try {
   const userTasksBeforeSpecs=videoListCalls.length
   await pointerClick('[data-testid="video-models-tab"]')
   await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'user did not see shared saved note')
-  assert(await rowText('[data-testid="video-specs-table"]','$0.53'),'user selling price missing')
+  assert(await rowText('[data-testid="video-specs-table"]','¥0.53'),'user selling price missing')
   assert(videoListCalls.length===userTasksBeforeSpecs,'opening user specifications requested tasks')
   const assertCustomerSpecs=async label=>{
    for(const forbidden of ['Cost','Margin','Margin warning line','Manage','To review','成本','利润','预警线','管理','待处理'])assert(!(await rowText('[data-testid="video-model-specs"]',forbidden)),label+' leaked '+forbidden)
@@ -1434,10 +1715,14 @@ try {
       await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:script.identifier})
     }
   }
+} catch(error) {
+  dashboardEvidence.error=String(error)
+  throw error
 } finally {
   ws?.close()
   chrome.kill('SIGTERM')
   server.close()
   await sleep(200)
   await rm(profile,{recursive:true,force:true})
+  await writeFile(join(dashboardEvidenceDir,'result.json'),JSON.stringify(dashboardEvidence,null,2))
 }

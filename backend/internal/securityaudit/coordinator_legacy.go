@@ -34,6 +34,9 @@ func (a *LegacyModerationAdapter) Check(ctx context.Context, req Request) (*Lega
 	}, nil
 }
 
-func (a *LegacyModerationAdapter) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) bool {
-	return a != nil && a.service != nil && a.service.GroupProbeAuditNotApplicable(ctx, groupID, model)
+func (a *LegacyModerationAdapter) GroupProbeAuditNotApplicable(ctx context.Context, groupID *int64, model string) (bool, string) {
+	if a == nil || a.service == nil {
+		return false, service.GroupProbeAuditUnavailableMessage
+	}
+	return a.service.GroupProbeAuditNotApplicable(ctx, groupID, model)
 }

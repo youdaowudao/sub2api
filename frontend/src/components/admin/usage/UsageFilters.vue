@@ -2,7 +2,7 @@
   <div :class="flat ? 'compact-filters p-3 sm:p-4' : 'card p-6'">
     <!-- The embedded toolbar shares its full width between filters and actions. -->
     <div class="filter-toolbar flex flex-wrap items-end justify-between gap-4">
-      <div class="filter-fields flex flex-1 flex-wrap items-end gap-4">
+      <div class="filter-fields flex min-w-0 max-w-full flex-1 flex-wrap items-end gap-4">
         <!-- User Search -->
         <div ref="userSearchRef" @focusout="onChoiceFocusOut($event, userSearchRef, closeUserChoices)" class="usage-filter-dropdown relative w-full sm:w-auto sm:min-w-[240px]">
           <label class="input-label">{{ t('admin.usage.userFilter') }}</label>
@@ -176,7 +176,7 @@
         </div>
 
         <!-- Group Filter -->
-        <div class="group-filter wide-filter w-full sm:w-56">
+        <div class="group-filter wide-filter w-full min-w-0 max-w-full sm:w-56">
           <label class="input-label">{{ t('admin.usage.group') }}</label>
           <AdminGroupPicker :model-value="filters.group_id ?? null" :groups="fetchedGroups" :special-options="[{ value: null, label: t('admin.usage.allGroups') }]" :options="groupOptions" @update:model-value="filters.group_id = $event" @change="emitChange" />
         </div>
@@ -209,7 +209,13 @@
     </div>
     <div v-if="showActions && flat && activeChips.length" class="mt-3 flex flex-wrap gap-1.5 text-xs">
       <span class="py-1 text-gray-500">{{ t('admin.ops.records.activeFilters') }}</span>
-      <button v-for="chip in activeChips" :key="chip.key" type="button" class="rounded-full bg-primary-50 px-2 py-1 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" @click="clearChip(chip.key)">{{ chip.label }} ×</button>
+      <button v-for="chip in activeChips" :key="chip.key" type="button" class="rounded-full bg-primary-50 px-2 py-1 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" :class="chip.key === 'group_id' && 'inline-flex min-w-0 max-w-full items-center gap-1 text-left'" @click="clearChip(chip.key)">
+        <template v-if="chip.key === 'group_id'">
+          <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{{ chip.label }}</span>
+          <span class="shrink-0">×</span>
+        </template>
+        <template v-else>{{ chip.label }} ×</template>
+      </button>
     </div>
   </div>
 </template>

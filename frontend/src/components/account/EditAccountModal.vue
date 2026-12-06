@@ -1,6 +1,7 @@
 <template>
   <BaseDialog
     :show="show"
+    :keep-mounted="!!account || !!quickTestSession.detail.value"
     :title="t('admin.accounts.editAccount')"
     width="wide"
     @close="handleClose"
@@ -87,7 +88,7 @@
               <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
                 {{ t(`admin.accounts.cnProviders.apiProtocol.${item.labelKey}`) }}
               </label>
-              <input v-model="editAdaptiveBaseUrls[item.value]" type="text" class="input" />
+              <input :data-testid="'account-adaptive-url-' + item.value" v-model="editAdaptiveBaseUrls[item.value]" type="text" class="input" />
             </div>
           </div>
           <p v-if="!cnSupportsNativeResponses(account.platform, currentOpenCodeOrCNMode())" class="input-hint">
@@ -295,7 +296,7 @@
             >
               <button
                 type="button"
-                @click="modelRestrictionMode = 'whitelist'"
+                @click="modelRestrictionMode = 'whitelist'" data-testid="model-restriction-whitelist"
                 :aria-pressed="account.platform === 'grok' ? modelRestrictionMode === 'whitelist' : undefined"
                 :class="account.platform === 'grok'
                   ? [
@@ -329,7 +330,7 @@
               </button>
               <button
                 type="button"
-                @click="modelRestrictionMode = 'mapping'"
+                @click="modelRestrictionMode = 'mapping'" data-testid="model-restriction-mapping"
                 :aria-pressed="account.platform === 'grok' ? modelRestrictionMode === 'mapping' : undefined"
                 :class="account.platform === 'grok'
                   ? [
@@ -386,20 +387,20 @@
               @upstream-sync-finished="refreshGrokDiagnostics"
             ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
-                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-apply="canApplyManualWhitelist"
-                  :manual-busy="manualWhitelistBusy" :manual-error="manualWhitelistError" :run="manualWhitelistRun" :skipped-models="savedWhitelistSkipped"
-                  :applied="appliedWhitelistRun" @test="runWhitelistTests" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
+                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
                   @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
                 />
               </template><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="value => setWhitelistQuickBusy(model, model, value)" />
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="!!whitelistTargetInFlight(model)" />
                 <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
             <template v-if="modelRestrictionMode === 'whitelist'">
               <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
-                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="(target, value) => setWhitelistQuickBusy(model, target, value)" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :busy-targets="whitelistInFlightModels" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
               </template>
             </template>
 
@@ -489,7 +490,7 @@
                   :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input min-w-0 flex-1'"
                   :placeholder="t('admin.accounts.actualModel')"
                 />
-                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
+                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :batch-busy="whitelistTargetInFlight(mapping.to)" :active="show" :connection-dirty="quickTestConnectionDirty" />
                 <button v-if="supportsFallback(mapping.from, mapping.to)" type="button" class="btn btn-secondary btn-sm shrink-0 text-xs" data-testid="gemini-fallback-toggle" :data-mapping="mapping.from" @click="toggleFallback(mapping.from)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(mapping.from) ? '▾' : '▸' }}</button>
                 <button
                   type="button"
@@ -509,7 +510,7 @@
                     />
                   </svg>
                 </button>
-                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
+                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :busy-targets="whitelistInFlightModels" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
               </div>
             </div>
 
@@ -940,7 +941,7 @@
           >
             <button
               type="button"
-              @click="modelRestrictionMode = 'whitelist'"
+              @click="modelRestrictionMode = 'whitelist'" data-testid="model-restriction-whitelist"
               :aria-pressed="account.platform === 'grok' ? modelRestrictionMode === 'whitelist' : undefined"
               :class="account.platform === 'grok'
                 ? [
@@ -960,7 +961,7 @@
             </button>
             <button
               type="button"
-              @click="modelRestrictionMode = 'mapping'"
+              @click="modelRestrictionMode = 'mapping'" data-testid="model-restriction-mapping"
               :aria-pressed="account.platform === 'grok' ? modelRestrictionMode === 'mapping' : undefined"
               :class="account.platform === 'grok'
                 ? [
@@ -1003,20 +1004,20 @@
             @upstream-sync-finished="refreshGrokDiagnostics"
           ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
-                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-apply="canApplyManualWhitelist"
-                  :manual-busy="manualWhitelistBusy" :manual-error="manualWhitelistError" :run="manualWhitelistRun" :skipped-models="savedWhitelistSkipped"
-                  :applied="appliedWhitelistRun" @test="runWhitelistTests" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
+                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
                   @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
                 />
               </template><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="value => setWhitelistQuickBusy(model, model, value)" />
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="!!whitelistTargetInFlight(model)" />
                 <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
             <template v-if="modelRestrictionMode === 'whitelist'">
               <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
-                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="(target, value) => setWhitelistQuickBusy(model, target, value)" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :busy-targets="whitelistInFlightModels" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
               </template>
             </template>
 
@@ -1091,7 +1092,7 @@
                   :class="account.platform === 'grok' ? 'input min-w-0 w-full font-mono text-xs' : 'input min-w-0 flex-1'"
                   :placeholder="t('admin.accounts.actualModel')"
                 />
-                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
+                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :batch-busy="whitelistTargetInFlight(mapping.to)" :active="show" :connection-dirty="quickTestConnectionDirty" />
                 <button v-if="supportsFallback(mapping.from, mapping.to)" type="button" class="btn btn-secondary btn-sm shrink-0 text-xs" data-testid="gemini-fallback-toggle" :data-mapping="mapping.from" @click="toggleFallback(mapping.from)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(mapping.from) ? '▾' : '▸' }}</button>
                 <button
                   type="button"
@@ -1111,7 +1112,7 @@
                     />
                   </svg>
                 </button>
-                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
+                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :busy-targets="whitelistInFlightModels" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
               </div>
             </div>
 
@@ -1235,7 +1236,7 @@
           <div class="mb-4 flex gap-2">
             <button
               type="button"
-              @click="modelRestrictionMode = 'whitelist'"
+              @click="modelRestrictionMode = 'whitelist'" data-testid="model-restriction-whitelist"
               :class="[
                 'flex-1 rounded-lg px-4 py-2 text-sm font-medium transition-all',
                 modelRestrictionMode === 'whitelist'
@@ -1260,7 +1261,7 @@
             </button>
             <button
               type="button"
-              @click="modelRestrictionMode = 'mapping'"
+              @click="modelRestrictionMode = 'mapping'" data-testid="model-restriction-mapping"
               :class="[
                 'flex-1 rounded-lg px-4 py-2 text-sm font-medium transition-all',
                 modelRestrictionMode === 'mapping'
@@ -1289,20 +1290,20 @@
           <div v-if="modelRestrictionMode === 'whitelist'">
             <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
-                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-apply="canApplyManualWhitelist"
-                  :manual-busy="manualWhitelistBusy" :manual-error="manualWhitelistError" :run="manualWhitelistRun" :skipped-models="savedWhitelistSkipped"
-                  :applied="appliedWhitelistRun" @test="runWhitelistTests" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
+                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
                   @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
                 />
               </template><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="value => setWhitelistQuickBusy(model, model, value)" />
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="!!whitelistTargetInFlight(model)" />
                 <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
             <template v-if="modelRestrictionMode === 'whitelist'">
               <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
-                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="(target, value) => setWhitelistQuickBusy(model, target, value)" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :busy-targets="whitelistInFlightModels" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
               </template>
             </template>
             <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -1366,7 +1367,7 @@
                   class="input min-w-0 flex-1"
                   :placeholder="t('admin.accounts.actualModel')"
                 />
-                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
+                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :batch-busy="whitelistTargetInFlight(mapping.to)" :active="show" :connection-dirty="quickTestConnectionDirty" />
                 <button v-if="supportsFallback(mapping.from, mapping.to)" type="button" class="btn btn-secondary btn-sm shrink-0 text-xs" data-testid="gemini-fallback-toggle" :data-mapping="mapping.from" @click="toggleFallback(mapping.from)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(mapping.from) ? '▾' : '▸' }}</button>
                 <button
                   type="button"
@@ -1382,7 +1383,7 @@
                     />
                   </svg>
                 </button>
-                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
+                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :busy-targets="whitelistInFlightModels" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
               </div>
             </div>
 
@@ -1503,7 +1504,7 @@
           <div class="mb-4 flex gap-2">
             <button
               type="button"
-              @click="modelRestrictionMode = 'whitelist'"
+              @click="modelRestrictionMode = 'whitelist'" data-testid="model-restriction-whitelist"
               :class="[
                 'flex-1 rounded-lg px-4 py-2 text-sm font-medium transition-all',
                 modelRestrictionMode === 'whitelist'
@@ -1515,7 +1516,7 @@
             </button>
             <button
               type="button"
-              @click="modelRestrictionMode = 'mapping'"
+              @click="modelRestrictionMode = 'mapping'" data-testid="model-restriction-mapping"
               :class="[
                 'flex-1 rounded-lg px-4 py-2 text-sm font-medium transition-all',
                 modelRestrictionMode === 'mapping'
@@ -1531,20 +1532,20 @@
           <div v-if="modelRestrictionMode === 'whitelist'">
             <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" platform="anthropic" ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
-                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-apply="canApplyManualWhitelist"
-                  :manual-busy="manualWhitelistBusy" :manual-error="manualWhitelistError" :run="manualWhitelistRun" :skipped-models="savedWhitelistSkipped"
-                  :applied="appliedWhitelistRun" @test="runWhitelistTests" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
+                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
                   @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
                 />
               </template><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="value => setWhitelistQuickBusy(model, model, value)" />
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="!!whitelistTargetInFlight(model)" />
                 <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
             <template v-if="modelRestrictionMode === 'whitelist'">
               <template v-for="model in allowedModels" :key="'fallback-identity-' + model">
-                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :batch-busy="whitelistBatchRunning || manualWhitelistActive" @busy="(target, value) => setWhitelistQuickBusy(model, target, value)" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
+                <GeminiFallbackPanel v-if="supportsFallback(model, model) && expandedFallbackKeys.includes(model)" :account="account" :mapping-key="model" :primary="model" :model-value="fallbackRows[model] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" :busy-targets="whitelistInFlightModels" @update:model-value="setFallbackRow(model, $event)" @update:primary="setIdentityFallbackPrimary(model, $event)" />
               </template>
             </template>
             <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -1559,12 +1560,12 @@
               <input :value="mapping.from" @input="setMappingFrom(mapping, ($event.target as HTMLInputElement).value)" type="text" class="input flex-1" :placeholder="t('admin.accounts.fromModel')" />
               <span class="text-gray-400">→</span>
               <input v-model="mapping.to" type="text" class="input flex-1" :placeholder="t('admin.accounts.toModel')" />
-              <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
+              <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :batch-busy="whitelistTargetInFlight(mapping.to)" :active="show" :connection-dirty="quickTestConnectionDirty" />
                 <button v-if="supportsFallback(mapping.from, mapping.to)" type="button" class="btn btn-secondary btn-sm shrink-0 text-xs" data-testid="gemini-fallback-toggle" :data-mapping="mapping.from" @click="toggleFallback(mapping.from)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(mapping.from) ? '▾' : '▸' }}</button>
                 <button type="button" @click="modelMappings.splice(index, 1)" class="text-red-500 hover:text-red-700">
                 <Icon name="trash" size="sm" />
               </button>
-                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
+                <GeminiFallbackPanel v-if="supportsFallback(mapping.from, mapping.to) && expandedFallbackKeys.includes(mapping.from)" class="basis-full col-span-full" :account="account" :mapping-key="mapping.from" :primary="mapping.to" :busy-targets="whitelistInFlightModels" :model-value="fallbackRows[mapping.from] || emptyFallbackRow" :active="show" :connection-dirty="quickTestConnectionDirty" @update:model-value="setFallbackRow(mapping.from, $event)" @update:primary="mapping.to = $event" />
             </div>
             <button type="button" @click="modelMappings.push({ from: '', to: '' })" class="btn btn-secondary text-sm">
               + {{ t('admin.accounts.addMapping') }}
@@ -1715,7 +1716,7 @@
                   ]"
                   :placeholder="t('admin.accounts.actualModel')"
                 />
-                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :active="show" :connection-dirty="quickTestConnectionDirty" />
+                <AccountQuickModelTest :account="account" :mapping-key="mapping.from" :target="mapping.to" :batch-busy="whitelistTargetInFlight(mapping.to)" :active="show" :connection-dirty="quickTestConnectionDirty" />
                 <button
                   type="button"
                   @click="removeAntigravityModelMapping(index)"
@@ -3263,7 +3264,7 @@
             </div>
             <button
               type="button"
-              @click="tlsFingerprintEnabled = !tlsFingerprintEnabled"
+              data-testid="account-tls-fingerprint" @click="tlsFingerprintEnabled = !tlsFingerprintEnabled"
               :class="[
                 'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
                 tlsFingerprintEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
@@ -3454,15 +3455,16 @@
 
     </form>
 
+    <AccountQuickTestHistory :session="quickTestSession" :visible="show" :connection-dirty="quickTestConnectionDirty" />
     <template #footer>
       <div v-if="account" class="flex justify-end gap-3">
-        <button @click="handleClose" type="button" class="btn btn-secondary">
+        <button @click="handleClose" data-testid="account-edit-cancel" type="button" class="btn btn-secondary">
           {{ t('common.cancel') }}
         </button>
         <button
           type="submit"
           form="edit-account-form"
-          :disabled="submitting || groupsReady === false"
+          :disabled="submitting || groupsReady === false || (!testRelevantBaseline && !testRelevantBaselineError)"
           class="btn btn-primary"
           data-tour="account-form-submit"
         >
@@ -3506,7 +3508,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
+import { ref, shallowRef, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -3529,8 +3531,7 @@ import type {
   GrokModelDiagnostics,
   OpenCodeGoUsageState,
   OpenCodeGoUsageWindow,
-  TempUnschedulableScope,
-  ManualWhitelistTestRun
+  TempUnschedulableScope
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -3559,8 +3560,13 @@ import GroupSelector from '@/components/common/GroupSelector.vue'
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import AccountQuickModelTest from '@/components/account/AccountQuickModelTest.vue'
+import AccountQuickTestHistory from '@/components/account/AccountQuickTestHistory.vue'
+import { provideAccountQuickTestSession } from '@/composables/useAccountQuickTestSession'
 import WhitelistBatchControls from '@/components/account/WhitelistBatchControls.vue'
+import { preserveUntouchedTestEdit } from '@/utils/accountTestEditPatch'
 import { useAccountTextBatch } from '@/composables/useAccountTextBatch'
+import { useManualWhitelistRun, whitelistBatch, whitelistRunActive } from '@/composables/useManualWhitelistRun'
+import { useDocumentVisibility } from '@vueuse/core'
 import { isSavedPrimaryWhitelistModel, isTextTestModel, quickTestUnavailable } from '@/utils/accountQuickModelTest'
 import GeminiFallbackPanel from '@/components/account/GeminiFallbackPanel.vue'
 import { savedGeminiFallbacks, detailedAccountTestMode, type GeminiFallbackRow } from '@/utils/accountQuickModelTest'
@@ -4581,32 +4587,6 @@ const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, ev
   if (!openAITextGenerationCapabilityEnabled.value) openAIResponsesMode.value = 'auto'
 }
 
-const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
-  if (authStore.isSimpleMode && (rawMediaMarker.value || rawSpeechCapability.value)) {
-    // Omit protected endpoint capabilities and any projected video settings
-    // instead of sending the incomplete simple-mode copy back.
-    delete credentials.openai_capabilities
-    delete credentials.openai_videos
-    return
-  }
-  if (isSparkShadow.value) return
-  if (openAIVideoOnly.value) {
-    const values = authStore.isSimpleMode ? [] : openAIEndpointCapabilities.value
-    applyVideoOpenAICapabilities(credentials, values, openAIVideoEnabled.value,
-      !authStore.isSimpleMode && explicitMediaCapabilities.value)
-    if (openAIVideoEnabled.value) {
-      credentials.openai_videos = videoRelaySettingsPayload(openAIVideoSettings.value, !authStore.isSimpleMode)
-    } else {
-      const saved = credentials.openai_videos
-      if (authStore.isSimpleMode && saved && typeof saved === 'object' && !Array.isArray(saved)) {
-        credentials.openai_videos = videoRelaySettingsPayload(saved as OpenAIVideoSettings, false)
-      }
-    }
-    return
-  }
-  applyOrdinaryOpenAICapabilities(credentials, openAIEndpointCapabilities.value)
-}
-
 const normalizeOpenAIResponsesMode = (mode: unknown): OpenAIResponsesMode => {
   if (mode === 'force_responses' || mode === 'force_chat_completions') {
     return mode
@@ -4746,24 +4726,26 @@ function quickConnectionSignature() {
   return JSON.stringify([form.proxy_id, editBaseUrl.value, editApiKey.value, editApiProtocol.value, editAccountMode.value, editOpenCodeAccountMode.value, openAIResponsesMode.value, props.account?.platform === 'openai' && props.account.type === 'apikey' ? [openAIEndpointCapabilities.value, openAIVideoEnabled.value] : null, editAdaptiveBaseUrls.value, editOpenCodeGoProtocolRules.value, editZhipuOrganization.value, editZhipuProject.value, editBedrockAccessKeyId.value, editBedrockSecretAccessKey.value, editBedrockSessionToken.value, editBedrockRegion.value, editBedrockForceGlobal.value, editBedrockApiKeyValue.value, editVertexProjectId.value, editVertexClientEmail.value, editVertexLocation.value, editVertexApiKey.value, antigravityProjectId.value, grokOAuthCustomBaseUrlEnabled.value, grokOAuthBaseUrl.value, customBaseUrlEnabled.value, customBaseUrl.value, headerOverrideEnabled.value, headerOverrideRows.value, tlsFingerprintEnabled.value, tlsFingerprintProfileId.value, anthropicAPIKeyAuthScheme.value])
 }
 const quickTestConnectionDirty = computed(() => !!props.account && quickConnectionSignature() !== savedQuickTestConnection.value)
-const { results: whitelistBatchResults, running: whitelistBatchRunning, run: runWhitelistBatch, stop: stopWhitelistBatch, reset: resetWhitelistBatch } = useAccountTextBatch()
-const whitelistQuickBusy = reactive(new Set<string>())
-function setWhitelistQuickBusy(key: string, target: string, value: boolean) {
-  const id = JSON.stringify([key, target])
-  if (value) whitelistQuickBusy.add(id)
-  else whitelistQuickBusy.delete(id)
-}
+const { results: whitelistBatchResults, running: whitelistBatchRunning, stopping: whitelistBatchStopping, finishingPrevious: whitelistBatchFinishingPrevious, drainingResults: whitelistDrainingResults, run: runWhitelistBatch, stop: stopWhitelistBatch, reset: resetWhitelistBatch } = useAccountTextBatch()
+const quickTestSession = provideAccountQuickTestSession(computed(() => props.account), key => t(key))
+const whitelistQuickBusy = computed(() => new Set(quickTestSession.actualInFlight.value.map(row => row.key)))
 const whitelistTestable = computed(() => allowedModels.value.filter(model => isSavedPrimaryWhitelistModel(props.account, model) && isTextTestModel(props.account, model) && !quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value)))
 async function runWhitelistTests() {
-  if (!props.account || !props.show || whitelistBatchRunning.value || whitelistQuickBusy.size || manualWhitelistActive.value || !whitelistTestable.value.length) return
+  if (!props.account || !props.show || whitelistBatchRunning.value || whitelistQuickBusy.value.size || manualWhitelistActive.value || whitelistController.pending.value || whitelistController.applying.value || whitelistController.unknownStart.value || (manualWhitelistAvailable.value && !whitelistController.known.value) || !validWhitelistConcurrency.value || !whitelistTestable.value.length) return
   const targets = [...whitelistTestable.value]
+  whitelistBatchResults.value = {}
   for (const model of allowedModels.value) if (!targets.includes(model)) {
     const reason = !isSavedPrimaryWhitelistModel(props.account, model) ? 'saveFirst' : quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value)
     whitelistBatchResults.value[model] = { status: 'skipped', error: reason ? t('admin.accounts.quickTest.' + reason) : t('admin.accounts.batchTest.notEligible') }
   }
-  await runWhitelistBatch(props.account, targets, true)
+  await runWhitelistBatch(props.account, targets, true, whitelistConcurrency.value)
 }
-watch(() => [props.show, props.account?.id, modelRestrictionMode.value, quickTestConnectionDirty.value, JSON.stringify(allowedModels.value)], resetWhitelistBatch, { flush: 'sync' })
+let whitelistBatchAccountID = props.account?.id
+watch(() => props.account?.id, id => {
+  if (id === undefined) return
+  if (whitelistBatchAccountID !== undefined && id !== whitelistBatchAccountID) resetWhitelistBatch()
+  whitelistBatchAccountID = id
+}, { flush: 'sync' })
 
 const upstreamGroupSource = computed(() => {
   const account = props.account
@@ -4844,44 +4826,23 @@ const videoRelaySavedMappings = computed(() => videoRelayMappingRows(
 ))
 
 
-const applyOpenAIModelMappingCredentials = (credentials: Record<string, unknown>) => {
-  const shouldApplyModelMapping = !isOpenAIModelRestrictionDisabled.value
-
-  if (shouldApplyModelMapping) {
-    const { mapping: modelMapping, order: modelMappingOrder } = buildModelRestrictionMapping()
-    credentials.model_mapping = modelMapping ?? {}
-    credentials.model_mapping_order = modelMappingOrder
-  } else if (!credentials.model_mapping) {
-    delete credentials.model_mapping
-    delete credentials.model_mapping_order
-  }
-
-  const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildModelMappingWithOrder('mapping', [], openAICompactModelMappings.value)
-  credentials.compact_model_mapping = compactModelMapping ?? {}
-  credentials.compact_model_mapping_order = compactModelMappingOrder
-}
-
 // The manual result is a server-owned saved round, never a new draft or an
 // instruction to change an account automatically. Only the explicit Apply
 // action below filters the local draft.
 const manualWhitelistAvailable = computed(() => typeof props.account?.saved_whitelist_testable_count === 'number')
-const manualWhitelistRun = ref<ManualWhitelistTestRun | null>(null)
-const manualWhitelistBusy = ref(false)
-const manualWhitelistError = ref('')
-onBeforeUnmount(() => { ++whitelistRunGeneration })
-const manualWhitelistActive = computed(() => !!manualWhitelistRun.value?.plan?.enabled || !!manualWhitelistRun.value?.plan?.batch)
-let whitelistRunGeneration = 0
+const documentVisibility = useDocumentVisibility()
+const whitelistController = useManualWhitelistRun(computed(() => props.account?.id), computed(() => props.show && modelRestrictionMode.value === 'whitelist' && manualWhitelistAvailable.value && documentVisibility.value === 'visible'), adminAPI.scheduledTests, key => t(key))
+const { snapshot: manualWhitelistRun, error: manualWhitelistError } = whitelistController
+const manualWhitelistBusy = computed(() => whitelistController.reading.value || whitelistController.pending.value)
+const manualWhitelistActive = computed(() => whitelistRunActive(manualWhitelistRun.value))
+const whitelistConcurrencyInput = ref('10')
+const whitelistConcurrency = computed(() => Number(whitelistConcurrencyInput.value))
+const validWhitelistConcurrency = computed(() => /^\d+$/.test(whitelistConcurrencyInput.value) && Number.isSafeInteger(whitelistConcurrency.value) && whitelistConcurrency.value > 0)
 const savedWhitelistScopeSignature = ref('')
 const appliedWhitelistRun = ref<{
   runId: string; revision: string; originalModels: string[]; originalFallbacks: Record<string, GeminiFallbackRow>
   draftScope: string; removedModels: string[]; success: number; removed: number; skipped: number
 } | null>(null)
-const savedWhitelistModels = computed(() => splitModelMappingObject(
-  props.account?.credentials?.model_mapping as Record<string, unknown> | undefined, props.account?.credentials?.model_mapping_order
-).allowedModels)
-const savedWhitelistSkipped = computed(() => savedWhitelistModels.value.filter(model =>
-  !(manualWhitelistRun.value?.plan?.batch ?? manualWhitelistRun.value?.result?.batch)?.models?.some(row => row.model === model)
-))
 function whitelistScopeSignature() {
   const fallback = normalizedFallbackRows(fallbackRows.value)
   return JSON.stringify([mappingDraftSignature(), Object.entries(fallback).sort(([a], [b]) => a.localeCompare(b)), openaiPassthroughEnabled.value, openaiPassthroughModelFilterEnabled.value])
@@ -4890,38 +4851,57 @@ const whitelistDraftMatchesSaved = computed(() =>
   !quickTestConnectionDirty.value && savedWhitelistScopeSignature.value === whitelistScopeSignature() &&
   modelRestrictionMode.value === 'whitelist'
 )
-const canStartManualWhitelist = computed(() => manualWhitelistAvailable.value &&
-  (props.account?.saved_whitelist_testable_count || 0) > 0 && whitelistDraftMatchesSaved.value &&
-  !manualWhitelistActive.value && !appliedWhitelistRun.value)
-const canApplyManualWhitelist = computed(() => whitelistDraftMatchesSaved.value && !appliedWhitelistRun.value && !!manualWhitelistRun.value?.applicable)
-
+const backgroundCoversImmediate = computed(() => {
+  const batch = manualWhitelistRun.value?.plan?.batch
+  const eligible = manualWhitelistRun.value?.testable_models ?? batch?.models.filter(row => row.status !== 'skipped').map(row => row.model)
+  return !!eligible?.length && whitelistTestable.value.every(model => eligible.includes(model)) && whitelistDraftMatchesSaved.value
+})
+const useBackgroundWhitelist = computed(() => !whitelistBatchRunning.value && (
+  manualWhitelistActive.value || whitelistController.pending.value || !!whitelistController.unknownStart.value ||
+  (manualWhitelistAvailable.value && !whitelistController.known.value) || backgroundCoversImmediate.value
+))
+const saveInProgress = computed(() => submitting.value || showMixedChannelWarning.value || !!mixedChannelWarningAction.value)
+const manualStartReady = computed(() => manualWhitelistAvailable.value && whitelistController.known.value && backgroundCoversImmediate.value && validWhitelistConcurrency.value &&
+  !manualWhitelistActive.value && !appliedWhitelistRun.value && !whitelistController.pending.value && !whitelistController.applying.value)
+const canStartManualWhitelist = computed(() => manualStartReady.value && !whitelistController.unknownStart.value)
+const canApplyManualWhitelist = computed(() => whitelistDraftMatchesSaved.value && !saveInProgress.value && !whitelistController.reading.value && !whitelistController.pending.value && !whitelistController.unknownStart.value && !appliedWhitelistRun.value && !!manualWhitelistRun.value?.applicable)
+watch(saveInProgress, value => { if (value) whitelistController.cancelApply() }, { flush: 'sync' })
+watch(() => whitelistScopeSignature(), () => whitelistController.cancelApply(), { flush: 'sync' })
 function clearManualWhitelist() {
-  ++whitelistRunGeneration
-  manualWhitelistRun.value = null
-  manualWhitelistBusy.value = false
-  manualWhitelistError.value = ''
+  whitelistController.pauseReads()
   appliedWhitelistRun.value = null
 }
-async function loadManualWhitelist(action: 'refresh' | 'start' | 'cancel' | 'apply') {
-  const accountId = props.account?.id
-  if (!accountId || !props.show || !manualWhitelistAvailable.value || manualWhitelistBusy.value) return
-  if (action === 'start' && (!canStartManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.size)) return
-  if (action === 'apply' && (!canApplyManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.size)) return
-  const generation = ++whitelistRunGeneration
-  const stale = () => generation !== whitelistRunGeneration || !props.show || accountId !== props.account?.id
-  const cancelRunId = manualWhitelistRun.value?.plan?.batch?.run_id
+async function refreshManualWhitelist() { return whitelistController.read() }
+async function startManualWhitelist() {
+  if (!canStartManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.value.size) return
+  await whitelistController.control('start', { concurrency: whitelistConcurrency.value })
+}
+async function startWhitelistPrimary() {
+  if (whitelistController.applying.value || !validWhitelistConcurrency.value) return
+  if (useBackgroundWhitelist.value) return startManualWhitelist()
+  return runWhitelistTests()
+}
+async function restartManualWhitelist() {
+  if (!manualStartReady.value || !whitelistController.explicitRestart.value || whitelistBatchRunning.value || whitelistQuickBusy.value.size) return
+  return whitelistController.control('start', { concurrency: whitelistConcurrency.value, explicit: true })
+}
+async function retryManualWhitelist() {
+  const runId = manualWhitelistRun.value?.result?.batch?.run_id
+  if (!runId || !canStartManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.value.size) return
+  return whitelistController.control('retry', { concurrency: whitelistConcurrency.value, runId })
+}
+async function cancelManualWhitelist() {
+  const runId = manualWhitelistRun.value?.plan?.batch?.run_id
+  if (runId) return whitelistController.control('stop', { runId })
+}
+async function applyManualWhitelist() {
+  if (!canApplyManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.value.size) return
+  const account = props.account
+  const signature = whitelistScopeSignature()
+  const readSeq = whitelistController.writeSeq.value
   const expectedApplyRunId = manualWhitelistRun.value?.result?.batch?.run_id
-  manualWhitelistBusy.value = true
-  manualWhitelistError.value = ''
-  try {
-    const run = action === 'start'
-      ? await adminAPI.scheduledTests.startWhitelistRun(accountId)
-      : action === 'cancel' && cancelRunId
-        ? await adminAPI.scheduledTests.cancelWhitelistRun(accountId, cancelRunId)
-        : await adminAPI.scheduledTests.getWhitelistRun(accountId)
-    if (stale()) return
-    manualWhitelistRun.value = run
-    if (action === 'apply') {
+  const run = await whitelistController.read('apply')
+  if (!run || props.account !== account || !props.show || saveInProgress.value || signature !== whitelistScopeSignature() || whitelistController.writeSeq.value !== readSeq + 1 || whitelistController.pending.value) return
       const batch = run.result?.batch
       if (!run.applicable || !batch || !run.scope_revision || batch.cancelled || batch.run_id !== expectedApplyRunId || !whitelistDraftMatchesSaved.value) {
         manualWhitelistError.value = t('admin.accounts.batchTest.applyRejected')
@@ -4947,17 +4927,15 @@ async function loadManualWhitelist(action: 'refresh' | 'start' | 'cancel' | 'app
         runId: batch.run_id, revision: run.scope_revision, originalModels, originalFallbacks,
         draftScope: whitelistScopeSignature(), removedModels: [...remove], success, removed: remove.size, skipped: originalModels.filter(model => !rows.some(row => row.model === model && row.status === 'success')).length - remove.size
       }
-    }
-  } catch (cause: unknown) {
-    if (!stale()) manualWhitelistError.value = (cause as {message?: string})?.message || t('admin.accounts.batchTest.backgroundFailed')
-  } finally {
-    if (!stale()) manualWhitelistBusy.value = false
-  }
 }
-const refreshManualWhitelist = () => loadManualWhitelist('refresh')
-const startManualWhitelist = () => loadManualWhitelist('start')
-const cancelManualWhitelist = () => loadManualWhitelist('cancel')
-const applyManualWhitelist = () => loadManualWhitelist('apply')
+const whitelistInFlightModels = computed(() => new Set([
+  ...quickTestSession.actualInFlight.value.map(row => row.target),
+  ...(whitelistBatch(manualWhitelistRun.value)?.models.filter(row => row.status === 'running').map(row => row.model) ?? []),
+  ...Object.entries(whitelistBatchResults.value).filter(([, result]) => result.status === 'running').map(([model]) => model)
+]))
+function whitelistTargetInFlight(model: string) {
+  return whitelistInFlightModels.value.has(model)
+}
 function undoManualWhitelist() {
   if (!appliedWhitelistRun.value) return
   // Restore only the original removals; keep subsequent additions/manual edits.
@@ -4971,10 +4949,15 @@ function undoManualWhitelist() {
   appliedWhitelistRun.value = null
 }
 
+const testRelevantBaseline = shallowRef<{ accountID: number; original: Account; patch: Record<string, unknown> } | null>(null)
+const testRelevantBaselineError = ref('')
+let editLoadGeneration = 0
+
 const syncFormFromAccount = (newAccount: Account | null) => {
   if (!newAccount) {
     return
   }
+  appliedWhitelistRun.value = null // reloading a saved form replaces the draft, never its test history
   // 进入回填窗口：抑制 CN 模式/协议 watcher 联动重置 base_url（见 syncingForm 注释）。
   syncingForm.value = true
   void nextTick(() => {
@@ -5430,6 +5413,18 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   savedQuickTestConnection.value = quickConnectionSignature()
   fallbackInitialMappingSignature.value = mappingDraftSignature()
   savedWhitelistScopeSignature.value = whitelistScopeSignature()
+  const generation = ++editLoadGeneration
+  testRelevantBaseline.value = null
+  testRelevantBaselineError.value = ''
+  void nextTick(() => {
+    if (generation !== editLoadGeneration || props.account !== newAccount) return
+    try {
+      const input = captureTestRelevantEditInputs(newAccount)
+      testRelevantBaseline.value = { accountID: newAccount.id, original: input.account, patch: buildTestRelevantEditPatch(input) }
+    } catch (cause) {
+      testRelevantBaselineError.value = cause instanceof Error ? cause.message : 'admin.accounts.failedToUpdate'
+    }
+  })
 }
 
 async function loadTLSProfiles() {
@@ -5444,14 +5439,14 @@ async function loadTLSProfiles() {
 watch(
   [() => props.show, () => props.account],
   ([show, newAccount], [wasShow, previousAccount]) => {
-    if (!show || !newAccount) {
+    if (newAccount?.id !== previousAccount?.id) {
       clearManualWhitelist()
-      whitelistQuickBusy.clear()
-      return
+      whitelistConcurrencyInput.value = '10'
     }
+    if (!show) { stopWhitelistBatch(); return }
+    if (!newAccount) return
     if (!wasShow || newAccount !== previousAccount) {
-      clearManualWhitelist()
-      whitelistQuickBusy.clear()
+      whitelistController.cancelApply()
       syncFormFromAccount(newAccount)
       loadTLSProfiles()
       if (manualWhitelistAvailable.value && modelRestrictionMode.value === 'whitelist' &&
@@ -5671,25 +5666,6 @@ const buildTempUnschedRules = (rules: TempUnschedRuleForm[]) => {
   return out
 }
 
-const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
-  if (!tempUnschedEnabled.value) {
-    delete credentials.temp_unschedulable_enabled
-    delete credentials.temp_unschedulable_rules
-    return true
-  }
-
-  const rules = buildTempUnschedRules(tempUnschedRules.value)
-  if (rules.length === 0) {
-    appStore.showError(t('admin.accounts.tempUnschedulable.rulesInvalid'))
-    return false
-  }
-
-  credentials.temp_unschedulable_enabled = true
-  credentials.temp_unschedulable_rules = rules
-  return true
-}
-
-
 function supportsAccountSchedulingThresholdOverridePlatform(platform: Account['platform'] | undefined) {
   // 与后端 AllowedSchedulingThresholdPlatforms 共用同一清单（系统设置页也用这份），
   // 避免前端入口与后端白名单再次漂移。
@@ -5730,29 +5706,6 @@ function loadAccountSchedulingThresholdOverride(
   )
   accountSchedulingThresholdOverrideEnabled.value = value !== null
   accountSchedulingThresholdOverrideValue.value = value ?? 100
-}
-
-const applyAccountSchedulingThresholdOverridePatch = (
-  credentials: Record<string, unknown>,
-  currentCredentials: Record<string, unknown>,
-  platform: Account['platform'] | undefined = props.account?.platform
-) => {
-  if (!supportsAccountSchedulingThresholdOverridePlatform(platform)) {
-    return
-  }
-  const current = normalizeAccountSchedulingThresholdOverride(
-    currentCredentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY]
-  )
-  if (!accountSchedulingThresholdOverrideEnabled.value) {
-    if (current !== null) {
-      credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = null
-    }
-    return
-  }
-  const next = clampAccountSchedulingThresholdOverride(accountSchedulingThresholdOverrideValue.value)
-  if (current !== next) {
-    credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = next
-  }
 }
 
 function loadTempUnschedRules(credentials?: Record<string, unknown>) {
@@ -5979,7 +5932,8 @@ const parseDateTimeLocal = parseDateTimeLocalInput
 
 // Methods
 const handleClose = () => {
-  clearManualWhitelist()
+  stopWhitelistBatch()
+  whitelistController.pauseReads()
   antigravityMixedChannelConfirmed.value = false
   clearMixedChannelDialog()
   emit('close')
@@ -6094,7 +6048,870 @@ async function saveVideoBillingEvidence(profile: Record<string,unknown> | null) 
   }finally{submitting.value=false}
 }
 
+function captureTestRelevantEditInputs(account: Account) {
+  const values = {
+    account, simpleMode: authStore.isSimpleMode,
+    mapping: buildModelRestrictionMapping(), mappingSignature: mappingDraftSignature(), currentMode: currentOpenCodeOrCNMode(),
+    adaptiveDefaults: defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, currentOpenCodeOrCNMode()),
+    routesByModel: providerRoutesByModel(account.platform),
+    accountSchedulingThresholdOverrideEnabled: accountSchedulingThresholdOverrideEnabled.value,
+    accountSchedulingThresholdOverrideValue: accountSchedulingThresholdOverrideValue.value,
+    allowOverages: allowOverages.value,
+    anthropicAPIKeyAuthScheme: anthropicAPIKeyAuthScheme.value,
+    anthropicPassthroughEnabled: anthropicPassthroughEnabled.value,
+    antigravityModelMappings: antigravityModelMappings.value,
+    antigravityProjectId: antigravityProjectId.value,
+    autoPause5hDisabled: autoPause5hDisabled.value,
+    autoPause5hThreshold: autoPause5hThreshold.value,
+    autoPause7dDisabled: autoPause7dDisabled.value,
+    autoPause7dThreshold: autoPause7dThreshold.value,
+    autoResetCredit5hThreshold: autoResetCredit5hThreshold.value,
+    autoResetCredit7dThreshold: autoResetCredit7dThreshold.value,
+    autoResetCreditEnabled: autoResetCreditEnabled.value,
+    baseRpm: baseRpm.value,
+    cacheTTLOverrideEnabled: cacheTTLOverrideEnabled.value,
+    cacheTTLOverrideTarget: cacheTTLOverrideTarget.value,
+    codexCLIOnlyAppServerEnabled: codexCLIOnlyAppServerEnabled.value,
+    codexCLIOnlyEnabled: codexCLIOnlyEnabled.value,
+    codexFingerprintMode: codexFingerprintMode.value,
+    codexImageToolMode: codexImageToolMode.value,
+    customBaseUrl: customBaseUrl.value,
+    customBaseUrlEnabled: customBaseUrlEnabled.value,
+    customErrorCodesEnabled: customErrorCodesEnabled.value,
+    defaultBaseUrl: defaultBaseUrl.value,
+    editAdaptiveBaseUrls: editAdaptiveBaseUrls.value,
+    editAdaptiveProtocolOptions: editAdaptiveProtocolOptions.value,
+    editApiKey: editApiKey.value,
+    editApiProtocol: editApiProtocol.value,
+    editBaseUrl: editBaseUrl.value,
+    editBedrockAccessKeyId: editBedrockAccessKeyId.value,
+    editBedrockApiKeyValue: editBedrockApiKeyValue.value,
+    editBedrockForceGlobal: editBedrockForceGlobal.value,
+    editBedrockRegion: editBedrockRegion.value,
+    editBedrockSecretAccessKey: editBedrockSecretAccessKey.value,
+    editBedrockSessionToken: editBedrockSessionToken.value,
+    editOpenCodeGoProtocolRules: editOpenCodeGoProtocolRules.value,
+    editPlanType: editPlanType.value,
+    editVertexApiKey: editVertexApiKey.value,
+    editVertexClientEmail: editVertexClientEmail.value,
+    editVertexLocation: editVertexLocation.value,
+    editVertexProjectId: editVertexProjectId.value,
+    editZhipuOrganization: editZhipuOrganization.value,
+    editZhipuProject: editZhipuProject.value,
+    explicitCacheUpstreamEnabled: explicitCacheUpstreamEnabled.value,
+    explicitCacheUpstreamMaxTTL: explicitCacheUpstreamMaxTTL.value,
+    explicitMediaCapabilities: explicitMediaCapabilities.value,
+    fallbackInitialMappingSignature: fallbackInitialMappingSignature.value,
+    fallbackRows: fallbackRows.value,
+    grokClientToolCacheEnabled: grokClientToolCacheEnabled.value,
+    grokOAuthBaseUrl: grokOAuthBaseUrl.value,
+    grokOAuthCustomBaseUrlEnabled: grokOAuthCustomBaseUrlEnabled.value,
+    headerOverrideAllowVariables: headerOverrideAllowVariables.value,
+    headerOverrideEnabled: headerOverrideEnabled.value,
+    headerOverrideRows: headerOverrideRows.value,
+    interceptWarmupRequests: interceptWarmupRequests.value,
+    isBedrockAPIKeyMode: isBedrockAPIKeyMode.value,
+    isCNApiKeyAccount: isCNApiKeyAccount.value,
+    isOpenAIModelRestrictionDisabled: isOpenAIModelRestrictionDisabled.value,
+    isSparkShadow: isSparkShadow.value,
+    isVertexAPIKeyMode: isVertexAPIKeyMode.value,
+    maxSessions: maxSessions.value,
+    mixedScheduling: mixedScheduling.value,
+    openAIAlphaSearchMode: openAIAlphaSearchMode.value,
+    openAIAlphaSearchModeApplicable: openAIAlphaSearchModeApplicable.value,
+    openAICompactMode: openAICompactMode.value,
+    openAICompactModelMappings: openAICompactModelMappings.value,
+    openAIEndpointCapabilities: openAIEndpointCapabilities.value,
+    openAIImageSizeTiers: openAIImageSizeTiers.value,
+    openAIImagesUrlToB64JsonEnabled: openAIImagesUrlToB64JsonEnabled.value,
+    openAILongContextBillingEnabled: openAILongContextBillingEnabled.value,
+    openAIResponsesMode: openAIResponsesMode.value,
+    openAITextGenerationCapabilityEnabled: openAITextGenerationCapabilityEnabled.value,
+    openAIVideoEnabled: openAIVideoEnabled.value,
+    openAIVideoOnly: openAIVideoOnly.value,
+    openAIVideoSettings: openAIVideoSettings.value,
+    openaiAPIKeyResponsesWebSocketV2Mode: openaiAPIKeyResponsesWebSocketV2Mode.value,
+    openaiFlattenNamespacesEnabled: openaiFlattenNamespacesEnabled.value,
+    openaiOAuthResponsesWebSocketV2Mode: openaiOAuthResponsesWebSocketV2Mode.value,
+    openaiPassthroughEnabled: openaiPassthroughEnabled.value,
+    openaiPassthroughModelFilterEnabled: openaiPassthroughModelFilterEnabled.value,
+    poolModeEnabled: poolModeEnabled.value,
+    poolModeRetryCount: poolModeRetryCount.value,
+    poolModeRetryStatusCodesInput: poolModeRetryStatusCodesInput.value,
+    protectedMediaCapabilities: protectedMediaCapabilities.value,
+    rawMediaMarker: rawMediaMarker.value,
+    rawSpeechCapability: rawSpeechCapability.value,
+    rpmLimitEnabled: rpmLimitEnabled.value,
+    rpmStickyBuffer: rpmStickyBuffer.value,
+    rpmStrategy: rpmStrategy.value,
+    selectedErrorCodes: selectedErrorCodes.value,
+    sessionIdMaskingEnabled: sessionIdMaskingEnabled.value,
+    sessionIdleTimeout: sessionIdleTimeout.value,
+    sessionLimitEnabled: sessionLimitEnabled.value,
+    tempUnschedEnabled: tempUnschedEnabled.value,
+    tempUnschedRules: tempUnschedRules.value,
+    tlsFingerprintEnabled: tlsFingerprintEnabled.value,
+    tlsFingerprintProfileId: tlsFingerprintProfileId.value,
+    userMsgQueueMode: userMsgQueueMode.value,
+    webSearchEmulationMode: webSearchEmulationMode.value,
+    windowCostEnabled: windowCostEnabled.value,
+    windowCostLimit: windowCostLimit.value,
+    windowCostStickyReserve: windowCostStickyReserve.value,
+  }
+  return JSON.parse(JSON.stringify(values)) as typeof values
+}
+
+function buildTestRelevantEditPatch(input: ReturnType<typeof captureTestRelevantEditInputs>): Record<string, unknown> {
+  const updatePayload: Record<string, unknown> = {}
+const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
+  if (input.simpleMode && (input.rawMediaMarker || input.rawSpeechCapability)) {
+    // Omit protected endpoint capabilities and any projected video settings
+    // instead of sending the incomplete simple-mode copy back.
+    delete credentials.openai_capabilities
+    delete credentials.openai_videos
+    return
+  }
+  if (input.isSparkShadow) return
+  if (input.openAIVideoOnly) {
+    const values = input.simpleMode ? [] : input.openAIEndpointCapabilities
+    applyVideoOpenAICapabilities(credentials, values, input.openAIVideoEnabled,
+      !input.simpleMode && input.explicitMediaCapabilities)
+    if (input.openAIVideoEnabled) {
+      credentials.openai_videos = videoRelaySettingsPayload(input.openAIVideoSettings, !input.simpleMode)
+    } else {
+      const saved = credentials.openai_videos
+      if (input.simpleMode && saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        credentials.openai_videos = videoRelaySettingsPayload(saved as OpenAIVideoSettings, false)
+      }
+    }
+    return
+  }
+  applyOrdinaryOpenAICapabilities(credentials, input.openAIEndpointCapabilities)
+}
+
+
+const applyOpenAIModelMappingCredentials = (credentials: Record<string, unknown>) => {
+  const shouldApplyModelMapping = !input.isOpenAIModelRestrictionDisabled
+
+  if (shouldApplyModelMapping) {
+    const { mapping: modelMapping, order: modelMappingOrder } = input.mapping
+    credentials.model_mapping = modelMapping ?? {}
+    credentials.model_mapping_order = modelMappingOrder
+  } else if (!credentials.model_mapping) {
+    delete credentials.model_mapping
+    delete credentials.model_mapping_order
+  }
+
+  const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildModelMappingWithOrder('mapping', [], input.openAICompactModelMappings)
+  credentials.compact_model_mapping = compactModelMapping ?? {}
+  credentials.compact_model_mapping_order = compactModelMappingOrder
+}
+
+
+const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
+  if (!input.tempUnschedEnabled) {
+    delete credentials.temp_unschedulable_enabled
+    delete credentials.temp_unschedulable_rules
+    return true
+  }
+
+  const rules = buildTempUnschedRules(input.tempUnschedRules)
+  if (rules.length === 0) {
+    throw new Error('admin.accounts.tempUnschedulable.rulesInvalid')
+  }
+
+  credentials.temp_unschedulable_enabled = true
+  credentials.temp_unschedulable_rules = rules
+  return true
+}
+
+
+
+const applyAccountSchedulingThresholdOverridePatch = (
+  credentials: Record<string, unknown>,
+  currentCredentials: Record<string, unknown>,
+  platform: Account['platform'] | undefined = input.account.platform
+) => {
+  if (!supportsAccountSchedulingThresholdOverridePlatform(platform)) {
+    return
+  }
+  const current = normalizeAccountSchedulingThresholdOverride(
+    currentCredentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY]
+  )
+  if (!input.accountSchedulingThresholdOverrideEnabled) {
+    if (current !== null) {
+      credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = null
+    }
+    return
+  }
+  const next = clampAccountSchedulingThresholdOverride(input.accountSchedulingThresholdOverrideValue)
+  if (current !== next) {
+    credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = next
+  }
+}
+
+
+    // For apikey type, handle credentials update
+    if (input.account.type === 'apikey') {
+      const currentCredentials = (input.account.credentials as Record<string, unknown>) || {}
+      const newBaseUrl = input.editBaseUrl.trim() || input.defaultBaseUrl
+      const shouldApplyModelMapping = !input.isOpenAIModelRestrictionDisabled
+
+      // Always update credentials for apikey type to handle model mapping changes
+      const newCredentials: Record<string, unknown> = {
+        ...currentCredentials,
+        base_url: newBaseUrl
+      }
+
+      // 国产供应商：模式与协议写入凭据（决定额度/余额探测与转发端点/格式）。
+      if (input.isCNApiKeyAccount) {
+        newCredentials.account_mode = input.currentMode
+        newCredentials.api_protocol = input.editApiProtocol
+        if (input.editApiProtocol === 'adaptive') {
+          const defaults = input.adaptiveDefaults
+          const protocolBaseUrls: Record<string, string> = {}
+          for (const item of input.editAdaptiveProtocolOptions) {
+            protocolBaseUrls[item.value] = (input.editAdaptiveBaseUrls[item.value] || defaults[item.value]).trim()
+          }
+          newCredentials.api_base_urls = protocolBaseUrls
+          newCredentials.base_url = protocolBaseUrls.chat_completions
+        } else {
+          delete newCredentials.api_base_urls
+        }
+        if (input.routesByModel) {
+          applyOpenCodeGoProtocolRules(newCredentials, input.editOpenCodeGoProtocolRules, 'edit')
+        }
+        // 智谱团队版 Coding Plan：组织/项目 ID 写入凭据（非空才写，清空即移除回落个人版路径）
+        if (input.account.platform === 'zhipu') {
+          const org = input.editZhipuOrganization.trim()
+          const project = input.editZhipuProject.trim()
+          if (org) {
+            newCredentials.zhipu_organization = org
+            if (project) newCredentials.zhipu_project = project
+            else delete newCredentials.zhipu_project
+          } else {
+            delete newCredentials.zhipu_organization
+            delete newCredentials.zhipu_project
+          }
+        }
+      }
+
+      // Handle API key
+      // 后端响应已脱敏：currentCredentials 不会再包含 api_key 原文。
+      // 用户填入新值则覆盖；留空时优先看 credentials_status.has_api_key；
+      // 若后端尚未升级（无 credentials_status），回退读旧结构 currentCredentials.api_key。
+      // 两者都无才报错。
+      const hasExistingApiKey =
+        input.account.credentials_status?.has_api_key ?? Boolean(currentCredentials.api_key)
+      if (input.editApiKey.trim()) {
+        newCredentials.api_key = input.editApiKey.trim()
+      } else if (!hasExistingApiKey) {
+        throw new Error('admin.accounts.apiKeyIsRequired')
+      }
+
+      // Add model mapping if configured（OpenAI 开启自动透传时保留现有映射，不再编辑）
+      if (shouldApplyModelMapping) {
+        const { mapping: modelMapping, order: modelMappingOrder } = input.mapping
+        newCredentials.model_mapping = modelMapping ?? {}
+        newCredentials.model_mapping_order = modelMappingOrder
+        if (input.account.platform === 'gemini') {
+          const originalFallback = normalizedFallbackRows(savedGeminiFallbacks(input.account))
+          const plannedFallback = normalizedFallbackRows(input.fallbackRows)
+          const newMappings = (modelMapping ?? {}) as Record<string,string>
+          for (const key of Object.keys(plannedFallback)) {
+            if (!newMappings[key]) delete plannedFallback[key]
+            else {
+              const row = plannedFallback[key]
+              const targets = [newMappings[key], ...row.targets]
+              if (key.includes('*') || (row.enabled && row.targets.length === 0) || targets.some(v => !v || v.includes('*') || detailedAccountTestMode('gemini',v) !== 'text') || new Set(targets).size !== targets.length) {
+                throw new Error('admin.accounts.quickTest.invalidFallback')
+              }
+            }
+          }
+          if (input.fallbackInitialMappingSignature === input.mappingSignature) {
+            updatePayload.preserve_model_mapping = true
+            delete newCredentials.model_mapping
+            delete newCredentials.model_mapping_order
+          }
+          if (JSON.stringify(originalFallback) !== JSON.stringify(plannedFallback)) newCredentials.gemini_model_fallbacks = plannedFallback
+          else delete newCredentials.gemini_model_fallbacks
+        }
+      } else if (currentCredentials.model_mapping) {
+        newCredentials.model_mapping = currentCredentials.model_mapping
+      }
+      if (input.account.platform === 'openai') {
+        applyOpenAIEndpointCapabilities(newCredentials)
+        const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildModelMappingWithOrder('mapping', [], input.openAICompactModelMappings)
+        newCredentials.compact_model_mapping = compactModelMapping ?? {}
+        newCredentials.compact_model_mapping_order = compactModelMappingOrder
+      }
+
+      // Add pool mode if enabled
+      if (input.poolModeEnabled) {
+        newCredentials.pool_mode = true
+        newCredentials.pool_mode_retry_count = normalizePoolModeRetryCount(input.poolModeRetryCount)
+        const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(input.poolModeRetryStatusCodesInput)
+        if (parsedRetryStatusCodes.length > 0) {
+          newCredentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
+        } else {
+          delete newCredentials.pool_mode_retry_status_codes
+        }
+      } else {
+        delete newCredentials.pool_mode
+        delete newCredentials.pool_mode_retry_count
+        delete newCredentials.pool_mode_retry_status_codes
+      }
+
+      applyExplicitCacheUpstreamCredentials(
+        newCredentials,
+        input.account.platform === 'gemini' && !isOfficialGeminiBaseUrl(input.editBaseUrl) && input.explicitCacheUpstreamEnabled,
+        input.explicitCacheUpstreamMaxTTL
+      )
+
+      // Add custom error codes if enabled
+      if (input.customErrorCodesEnabled) {
+        newCredentials.custom_error_codes_enabled = true
+        newCredentials.custom_error_codes = [...input.selectedErrorCodes]
+      } else {
+        delete newCredentials.custom_error_codes_enabled
+        delete newCredentials.custom_error_codes
+      }
+
+      // Add header override if enabled for this API-key platform
+      if (isHeaderOverrideCapable(input.account.platform, 'apikey')) {
+        if (input.headerOverrideEnabled) {
+          const headerError = validateHeaderOverrideRows(input.headerOverrideRows, {
+            allowVariables: input.headerOverrideAllowVariables
+          })
+          if (headerError) {
+            throw new Error(`admin.accounts.headerOverride.${headerError}`)
+          }
+        }
+        applyHeaderOverride(newCredentials, input.headerOverrideEnabled, input.headerOverrideRows, 'edit')
+      }
+
+      // Add intercept warmup requests setting
+      applyInterceptWarmup(newCredentials, input.interceptWarmupRequests, 'edit')
+      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
+      applyTempUnschedConfig(newCredentials)
+
+      updatePayload.credentials = newCredentials
+    } else if (input.account.type === 'upstream') {
+      const currentCredentials = (input.account.credentials as Record<string, unknown>) || {}
+      const newCredentials: Record<string, unknown> = { ...currentCredentials }
+
+      newCredentials.base_url = input.editBaseUrl.trim()
+
+      if (input.editApiKey.trim()) {
+        newCredentials.api_key = input.editApiKey.trim()
+      }
+
+      // Add intercept warmup requests setting
+      applyInterceptWarmup(newCredentials, input.interceptWarmupRequests, 'edit')
+
+      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
+      applyTempUnschedConfig(newCredentials)
+
+      updatePayload.credentials = newCredentials
+    } else if ((input.account.platform === 'gemini' || input.account.platform === 'anthropic') && input.account.type === 'service_account') {
+      const currentCredentials = (input.account.credentials as Record<string, unknown>) || {}
+      const newCredentials: Record<string, unknown> = { ...currentCredentials }
+      const credentialsStatus = input.account.credentials_status
+
+      if (input.isVertexAPIKeyMode) {
+        // API Key 已脱敏不再随 credentials 返回，存在性读 credentials_status；留空表示保留原 Key。
+        const newApiKey = input.editVertexApiKey.trim()
+        const hasExistingApiKey = credentialsStatus
+          ? Boolean(credentialsStatus.has_api_key)
+          : Boolean(currentCredentials.api_key)
+        if (!newApiKey && !hasExistingApiKey) {
+          throw new Error('admin.accounts.vertexApiKeyRequired')
+        }
+        const projectId = input.editVertexProjectId.trim()
+        if (projectId && !input.editVertexLocation.trim()) {
+          throw new Error('admin.accounts.vertexLocationRequired')
+        }
+        if (newApiKey) {
+          newCredentials.api_key = newApiKey
+        }
+        if (projectId) {
+          newCredentials.project_id = projectId
+        } else {
+          delete newCredentials.project_id
+        }
+        newCredentials.location = input.editVertexLocation.trim() || 'global'
+      } else {
+        if (!input.editVertexProjectId.trim()) {
+          throw new Error('admin.accounts.vertexSaJsonMissingProjectId')
+        }
+        if (!input.editVertexClientEmail.trim()) {
+          throw new Error('admin.accounts.vertexSaJsonMissingClientEmail')
+        }
+        if (!input.editVertexLocation.trim()) {
+          throw new Error('admin.accounts.vertexLocationRequired')
+        }
+
+        // SA JSON 已脱敏不再随 credentials 返回，存在性优先读 credentials_status。
+        // 若后端尚未升级（无 credentials_status），回退读旧结构 service_account_json / service_account。
+        const hasExistingServiceAccountJson = credentialsStatus
+          ? Boolean(
+              credentialsStatus.has_service_account_json || credentialsStatus.has_service_account
+            )
+          : Boolean(currentCredentials.service_account_json || currentCredentials.service_account)
+        if (!hasExistingServiceAccountJson) {
+          throw new Error('admin.accounts.vertexSaJsonRequired')
+        }
+        newCredentials.project_id = input.editVertexProjectId.trim()
+        newCredentials.client_email = input.editVertexClientEmail.trim()
+        newCredentials.location = input.editVertexLocation.trim()
+      }
+      newCredentials.tier_id = 'vertex'
+
+      // Add model mapping if configured
+      const { mapping: modelMapping, order: modelMappingOrder } = input.mapping
+      newCredentials.model_mapping = modelMapping ?? {}
+      newCredentials.model_mapping_order = modelMappingOrder
+
+      applyInterceptWarmup(newCredentials, input.interceptWarmupRequests, 'edit')
+      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
+      applyTempUnschedConfig(newCredentials)
+
+      updatePayload.credentials = newCredentials
+    } else if (input.account.type === 'bedrock') {
+      const currentCredentials = (input.account.credentials as Record<string, unknown>) || {}
+      const newCredentials: Record<string, unknown> = { ...currentCredentials }
+
+      newCredentials.aws_region = input.editBedrockRegion.trim()
+      if (input.editBedrockForceGlobal) {
+        newCredentials.aws_force_global = 'true'
+      } else {
+        delete newCredentials.aws_force_global
+      }
+
+      if (input.isBedrockAPIKeyMode) {
+        // API Key mode: only update api_key if user provided new value
+        if (input.editBedrockApiKeyValue.trim()) {
+          newCredentials.api_key = input.editBedrockApiKeyValue.trim()
+        }
+      } else {
+        // SigV4 mode
+        newCredentials.aws_access_key_id = input.editBedrockAccessKeyId.trim()
+        if (input.editBedrockSecretAccessKey.trim()) {
+          newCredentials.aws_secret_access_key = input.editBedrockSecretAccessKey.trim()
+        }
+        if (input.editBedrockSessionToken.trim()) {
+          newCredentials.aws_session_token = input.editBedrockSessionToken.trim()
+        }
+      }
+
+      // Pool mode
+      if (input.poolModeEnabled) {
+        newCredentials.pool_mode = true
+        newCredentials.pool_mode_retry_count = normalizePoolModeRetryCount(input.poolModeRetryCount)
+        const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(input.poolModeRetryStatusCodesInput)
+        if (parsedRetryStatusCodes.length > 0) {
+          newCredentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
+        } else {
+          delete newCredentials.pool_mode_retry_status_codes
+        }
+      } else {
+        delete newCredentials.pool_mode
+        delete newCredentials.pool_mode_retry_count
+        delete newCredentials.pool_mode_retry_status_codes
+      }
+
+      // Model mapping
+      const { mapping: modelMapping, order: modelMappingOrder } = input.mapping
+      newCredentials.model_mapping = modelMapping ?? {}
+      newCredentials.model_mapping_order = modelMappingOrder
+
+      applyInterceptWarmup(newCredentials, input.interceptWarmupRequests, 'edit')
+      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
+      applyTempUnschedConfig(newCredentials)
+
+      updatePayload.credentials = newCredentials
+    } else {
+      // For oauth/setup-token types, only update intercept_warmup_requests if changed
+      const currentCredentials = (input.account.credentials as Record<string, unknown>) || {}
+      const newCredentials: Record<string, unknown> = { ...currentCredentials }
+
+      applyInterceptWarmup(newCredentials, input.interceptWarmupRequests, 'edit')
+      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
+      applyTempUnschedConfig(newCredentials)
+
+      updatePayload.credentials = newCredentials
+    }
+
+    // OpenAI/Grok OAuth: persist model mapping to credentials
+    if ((input.account.platform === 'openai' || input.account.platform === 'grok') && input.account.type === 'oauth') {
+      const currentCredentials = input.isSparkShadow
+        ? {}
+        : (updatePayload.credentials as Record<string, unknown>) ||
+          ((input.account.credentials as Record<string, unknown>) || {})
+      const newCredentials: Record<string, unknown> = { ...currentCredentials }
+      if (input.account.platform === 'openai') {
+        applyOpenAIModelMappingCredentials(newCredentials)
+      } else {
+        const { mapping: modelMapping, order: modelMappingOrder } = input.mapping
+        newCredentials.model_mapping = modelMapping ?? {}
+        newCredentials.model_mapping_order = modelMappingOrder
+      }
+
+      updatePayload.credentials = newCredentials
+    }
+
+    // Grok OAuth: 自定义上游地址 + 请求头覆写。base_url 仅改写转发端点，
+    // OAuth 授权与令牌刷新链路不读取该值；关闭开关即恢复默认官方网关。
+    if (input.account.platform === 'grok' && input.account.type === 'oauth') {
+      const currentCredentials =
+        (updatePayload.credentials as Record<string, unknown>) ||
+        ((input.account.credentials as Record<string, unknown>) || {})
+      const newCredentials: Record<string, unknown> = { ...currentCredentials }
+
+      if (input.grokOAuthCustomBaseUrlEnabled) {
+        const trimmedBaseUrl = input.grokOAuthBaseUrl.trim()
+        if (!trimmedBaseUrl) {
+          throw new Error('admin.accounts.grokCustomBaseUrl.required')
+        }
+        if (!/^https?:\/\//i.test(trimmedBaseUrl)) {
+          throw new Error('admin.accounts.grokCustomBaseUrl.invalid')
+        }
+        newCredentials.base_url = trimmedBaseUrl
+      } else {
+        delete newCredentials.base_url
+      }
+
+      if (input.headerOverrideEnabled) {
+        const headerError = validateHeaderOverrideRows(input.headerOverrideRows, {
+            allowVariables: input.headerOverrideAllowVariables
+          })
+        if (headerError) {
+          throw new Error(`admin.accounts.headerOverride.${headerError}`)
+        }
+      }
+      applyHeaderOverride(newCredentials, input.headerOverrideEnabled, input.headerOverrideRows, 'edit')
+
+      updatePayload.credentials = newCredentials
+
+      const newExtra: Record<string, unknown> = {
+        ...((input.account.extra as Record<string, unknown>) || {})
+      }
+      // Persist both states so a disabled account remains opted out when the
+      // backend applies the default-enabled policy to missing values.
+      newExtra[GROK_CLIENT_TOOL_CACHE_EXTRA_KEY] = input.grokClientToolCacheEnabled
+      updatePayload.extra = newExtra
+    }
+
+    // OpenAI: 手动覆盖订阅档位 plan_type（Plus / Pro 20x / Pro 5x / Business Standard / Business Premium / Free）。
+    // 仅 OAuth 非影子账号：
+    // 影子账号凭据由母账号管理(且后端会 sanitize),setup-token 无订阅调度语义。
+    if (input.account.platform === 'openai' && input.account.type === 'oauth' && !input.isSparkShadow) {
+      const currentCredentials = (updatePayload.credentials as Record<string, unknown>) ||
+        ((input.account.credentials as Record<string, unknown>) || {})
+      updatePayload.credentials = applyPlanType({ ...currentCredentials }, input.editPlanType)
+    }
+
+    // Antigravity: persist model mapping to credentials (applies to all antigravity types)
+    // Antigravity 只支持映射模式
+    if (input.account.platform === 'antigravity') {
+      const currentCredentials = (updatePayload.credentials as Record<string, unknown>) ||
+        ((input.account.credentials as Record<string, unknown>) || {})
+      const newCredentials: Record<string, unknown> = { ...currentCredentials }
+      if (input.account.type === 'oauth') {
+        applyAntigravityProjectID(newCredentials, input.antigravityProjectId, 'edit')
+      }
+
+      // 移除旧字段
+      delete newCredentials.model_whitelist
+      delete newCredentials.model_mapping
+      delete newCredentials.model_mapping_order
+
+      // 只使用映射模式
+      const { mapping: antigravityModelMapping, order: antigravityModelMappingOrder } = buildModelMappingWithOrder(
+        'mapping',
+        [],
+        input.antigravityModelMappings
+      )
+      newCredentials.model_mapping = antigravityModelMapping ?? {}
+      newCredentials.model_mapping_order = antigravityModelMappingOrder
+
+      updatePayload.credentials = newCredentials
+    }
+
+    // For antigravity accounts, handle mixed_scheduling and allow_overages in extra
+    if (input.account.platform === 'antigravity') {
+      const currentExtra = (input.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      if (input.mixedScheduling) {
+        newExtra.mixed_scheduling = true
+      } else {
+        delete newExtra.mixed_scheduling
+      }
+      if (input.allowOverages) {
+        newExtra.allow_overages = true
+      } else {
+        delete newExtra.allow_overages
+      }
+      updatePayload.extra = newExtra
+    }
+
+    // For Anthropic OAuth/SetupToken accounts, handle quota control settings in extra
+    if (input.account.platform === 'anthropic' && (input.account.type === 'oauth' || input.account.type === 'setup-token')) {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (input.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+
+      // Window cost limit settings
+      if (input.windowCostEnabled && input.windowCostLimit != null && input.windowCostLimit > 0) {
+        newExtra.window_cost_limit = input.windowCostLimit
+        newExtra.window_cost_sticky_reserve = input.windowCostStickyReserve ?? 10
+      } else {
+        delete newExtra.window_cost_limit
+        delete newExtra.window_cost_sticky_reserve
+      }
+
+      // Session limit settings
+      if (input.sessionLimitEnabled && input.maxSessions != null && input.maxSessions > 0) {
+        newExtra.max_sessions = input.maxSessions
+        newExtra.session_idle_timeout_minutes = input.sessionIdleTimeout ?? 5
+      } else {
+        delete newExtra.max_sessions
+        delete newExtra.session_idle_timeout_minutes
+      }
+
+      // RPM limit settings
+      if (input.rpmLimitEnabled) {
+        const DEFAULT_BASE_RPM = 15
+        newExtra.base_rpm = (input.baseRpm != null && input.baseRpm > 0)
+          ? input.baseRpm
+          : DEFAULT_BASE_RPM
+        newExtra.rpm_strategy = input.rpmStrategy
+        if (input.rpmStickyBuffer != null && input.rpmStickyBuffer > 0) {
+          newExtra.rpm_sticky_buffer = input.rpmStickyBuffer
+        } else {
+          delete newExtra.rpm_sticky_buffer
+        }
+      } else {
+        delete newExtra.base_rpm
+        delete newExtra.rpm_strategy
+        delete newExtra.rpm_sticky_buffer
+      }
+
+      // UMQ mode（独立于 RPM 保存）
+      if (input.userMsgQueueMode) {
+        newExtra.user_msg_queue_mode = input.userMsgQueueMode
+      } else {
+        delete newExtra.user_msg_queue_mode
+      }
+      delete newExtra.user_msg_queue_enabled  // 清理旧字段
+
+      // TLS fingerprint setting
+      if (input.tlsFingerprintEnabled) {
+        newExtra.enable_tls_fingerprint = true
+        if (input.tlsFingerprintProfileId) {
+          newExtra.tls_fingerprint_profile_id = input.tlsFingerprintProfileId
+        } else {
+          delete newExtra.tls_fingerprint_profile_id
+        }
+      } else {
+        delete newExtra.enable_tls_fingerprint
+        delete newExtra.tls_fingerprint_profile_id
+      }
+
+      // Session ID masking setting
+      if (input.sessionIdMaskingEnabled) {
+        newExtra.session_id_masking_enabled = true
+      } else {
+        delete newExtra.session_id_masking_enabled
+      }
+
+      // Cache TTL override setting
+      if (input.cacheTTLOverrideEnabled) {
+        newExtra.cache_ttl_override_enabled = true
+        newExtra.cache_ttl_override_target = input.cacheTTLOverrideTarget
+      } else {
+        delete newExtra.cache_ttl_override_enabled
+        delete newExtra.cache_ttl_override_target
+      }
+
+      // Custom base URL relay setting
+      if (input.customBaseUrlEnabled && input.customBaseUrl.trim()) {
+        newExtra.custom_base_url_enabled = true
+        newExtra.custom_base_url = input.customBaseUrl.trim()
+      } else {
+        delete newExtra.custom_base_url_enabled
+        delete newExtra.custom_base_url
+      }
+
+      updatePayload.extra = newExtra
+    }
+
+    // For Anthropic API Key accounts, handle passthrough mode + web search emulation in extra
+    if (input.account.platform === 'anthropic' && input.account.type === 'apikey') {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (input.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      if (input.anthropicPassthroughEnabled) {
+        newExtra.anthropic_passthrough = true
+      } else {
+        delete newExtra.anthropic_passthrough
+      }
+      if (input.anthropicAPIKeyAuthScheme === 'authorization_bearer') {
+        newExtra.anthropic_apikey_auth_scheme = 'authorization_bearer'
+      } else {
+        delete newExtra.anthropic_apikey_auth_scheme
+      }
+      if (input.webSearchEmulationMode === 'default') {
+        delete newExtra.web_search_emulation
+      } else {
+        newExtra.web_search_emulation = input.webSearchEmulationMode
+      }
+      updatePayload.extra = newExtra
+    }
+
+    // For OpenAI OAuth/SetupToken/API Key accounts, handle passthrough mode in extra
+    if (input.account.platform === 'openai' && (input.account.type === 'oauth' || input.account.type === 'setup-token' || input.account.type === 'apikey')) {
+      const currentExtra = (input.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      const hadCodexCLIOnlyEnabled = currentExtra.codex_cli_only === true
+      if (input.account.type === 'oauth' || input.account.type === 'setup-token') {
+        newExtra.openai_oauth_responses_websockets_v2_mode = input.openaiOAuthResponsesWebSocketV2Mode
+        newExtra.openai_oauth_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(input.openaiOAuthResponsesWebSocketV2Mode)
+      } else if (input.account.type === 'apikey') {
+        newExtra.openai_apikey_responses_websockets_v2_mode = input.openaiAPIKeyResponsesWebSocketV2Mode
+        newExtra.openai_apikey_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(input.openaiAPIKeyResponsesWebSocketV2Mode)
+      }
+      delete newExtra.responses_websockets_v2_enabled
+      delete newExtra.openai_ws_enabled
+      if (input.openaiPassthroughEnabled) {
+        newExtra.openai_passthrough = true
+      } else {
+        delete newExtra.openai_passthrough
+        delete newExtra.openai_oauth_passthrough
+      }
+      if (input.openaiPassthroughEnabled && input.openaiPassthroughModelFilterEnabled) {
+        newExtra.openai_passthrough_model_filter = true
+      } else {
+        delete newExtra.openai_passthrough_model_filter
+      }
+      // 缺省即保留 namespace，不写空值，避免 extra 里堆积默认项
+      if (input.account.type === 'oauth' && input.openaiFlattenNamespacesEnabled) {
+        newExtra.openai_responses_flatten_namespaces = true
+      } else {
+        delete newExtra.openai_responses_flatten_namespaces
+      }
+      if (input.isSparkShadow) {
+        delete newExtra.openai_long_context_billing_enabled
+      } else {
+        newExtra.openai_long_context_billing_enabled = input.openAILongContextBillingEnabled
+      }
+      if (input.openAICompactMode === 'auto') {
+        delete newExtra.openai_compact_mode
+      } else {
+        newExtra.openai_compact_mode = input.openAICompactMode
+      }
+		if (input.account.type === 'apikey') {
+        if (!input.protectedMediaCapabilities) {
+          if (!input.openAITextGenerationCapabilityEnabled || input.openAIResponsesMode === 'auto') {
+            delete newExtra.openai_responses_mode
+          } else {
+            newExtra.openai_responses_mode = input.openAIResponsesMode
+          }
+        }
+        if (isOrdinaryOpenAIAlphaSearchAccount(input.account)) {
+          applyOpenAIAlphaSearchMode(newExtra, input.openAIAlphaSearchModeApplicable ? input.openAIAlphaSearchMode : 'default')
+        }
+        if (input.openAIImagesUrlToB64JsonEnabled) {
+          newExtra.images_url_to_b64_json = true
+        } else {
+          delete newExtra.images_url_to_b64_json
+        }
+        if (input.webSearchEmulationMode === 'default') {
+          delete newExtra.web_search_emulation
+        } else {
+          newExtra.web_search_emulation = input.webSearchEmulationMode
+        }
+		}
+		applyOpenAIImageSizeTiersToExtra(newExtra, input.openAIImageSizeTiers)
+		if (input.autoPause5hThreshold != null && input.autoPause5hThreshold > 0) {
+			newExtra.auto_pause_5h_threshold = input.autoPause5hThreshold / 100
+		} else {
+			delete newExtra.auto_pause_5h_threshold
+		}
+		if (input.autoPause7dThreshold != null && input.autoPause7dThreshold > 0) {
+			newExtra.auto_pause_7d_threshold = input.autoPause7dThreshold / 100
+		} else {
+			delete newExtra.auto_pause_7d_threshold
+		}
+		if (input.autoPause5hDisabled) {
+			newExtra.auto_pause_5h_disabled = true
+		} else {
+			delete newExtra.auto_pause_5h_disabled
+		}
+		if (input.autoPause7dDisabled) {
+			newExtra.auto_pause_7d_disabled = true
+		} else {
+			delete newExtra.auto_pause_7d_disabled
+		}
+		if (input.account.type === 'oauth' && !input.isSparkShadow) {
+			newExtra.auto_reset_credit_enabled = input.autoResetCreditEnabled
+			newExtra.auto_reset_credit_5h_threshold = input.autoResetCredit5hThreshold / 100
+			newExtra.auto_reset_credit_7d_threshold = input.autoResetCredit7dThreshold / 100
+		}
+		// 运行态只允许后端服务更新，账号编辑不得回写旧状态。
+		delete newExtra.codex_auto_reset_credit_state
+
+		delete newExtra.codex_image_generation_bridge_enabled
+      switch (input.codexImageToolMode) {
+        case 'enabled':
+        case 'disabled':
+          newExtra.codex_image_generation_bridge = input.codexImageToolMode === 'enabled'
+          delete newExtra.codex_image_generation_explicit_tool_policy
+          break
+        case 'block':
+          newExtra.codex_image_generation_explicit_tool_policy = 'strip'
+          delete newExtra.codex_image_generation_bridge
+          break
+        default:
+          delete newExtra.codex_image_generation_bridge
+          delete newExtra.codex_image_generation_explicit_tool_policy
+      }
+
+      if (input.account.type === 'oauth' || input.account.type === 'setup-token') {
+        if (input.codexCLIOnlyEnabled) {
+          newExtra.codex_cli_only = true
+        } else if (hadCodexCLIOnlyEnabled) {
+          // 关闭时显式写 false，避免 extra 为空被后端忽略导致旧值无法清除
+          newExtra.codex_cli_only = false
+        } else {
+          delete newExtra.codex_cli_only
+        }
+        // Claude Code 插件放行已迁移到全局 codex_cli_only_whitelist，编辑时清理废弃账号级快捷字段。
+        delete newExtra.codex_cli_only_allowed_clients
+        if (input.codexCLIOnlyEnabled && input.codexCLIOnlyAppServerEnabled) {
+          newExtra.codex_cli_only_allow_app_server = true
+        } else {
+          delete newExtra.codex_cli_only_allow_app_server
+        }
+      }
+
+      // 指纹收敛模式：默认 off（不写入）；device/session/full 是显式 opt-in，
+      // 必须落键，否则管理员的选择会被后端当作"未设置"而回落到 off（#5610）。
+      if (input.account.type === 'oauth') {
+        if (input.codexFingerprintMode !== 'off') {
+          newExtra.codex_fingerprint_mode = input.codexFingerprintMode
+        } else {
+          delete newExtra.codex_fingerprint_mode
+        }
+      }
+
+      updatePayload.extra = newExtra
+    }
+
+
+  return updatePayload
+}
+
 const handleSubmit = async () => {
+  if (submitting.value || showMixedChannelWarning.value || mixedChannelWarningAction.value || syncingForm.value || (!testRelevantBaseline.value && !testRelevantBaselineError.value)) return
   if (props.groupsReady === false) return
   if (!props.account) return
   const accountID = props.account.id
@@ -6111,6 +6928,8 @@ const handleSubmit = async () => {
 		}
 	}
 
+  submitting.value = true
+  try {
   const updatePayload: Record<string, unknown> = { ...form }
   if (appliedWhitelistRun.value) {
     if (quickTestConnectionDirty.value || whitelistScopeSignature() !== appliedWhitelistRun.value.draftScope) {
@@ -6145,682 +6964,14 @@ const handleSubmit = async () => {
       }
     }
 
-    // For apikey type, handle credentials update
-    if (props.account.type === 'apikey') {
-      const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
-      const newBaseUrl = editBaseUrl.value.trim() || defaultBaseUrl.value
-      const shouldApplyModelMapping = !isOpenAIModelRestrictionDisabled.value
-
-      // Always update credentials for apikey type to handle model mapping changes
-      const newCredentials: Record<string, unknown> = {
-        ...currentCredentials,
-        base_url: newBaseUrl
-      }
-
-      // 国产供应商：模式与协议写入凭据（决定额度/余额探测与转发端点/格式）。
-      if (isCNApiKeyAccount.value) {
-        newCredentials.account_mode = currentOpenCodeOrCNMode()
-        newCredentials.api_protocol = editApiProtocol.value
-        if (editApiProtocol.value === 'adaptive') {
-          const defaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, currentOpenCodeOrCNMode())
-          const protocolBaseUrls: Record<string, string> = {}
-          for (const item of editAdaptiveProtocolOptions.value) {
-            protocolBaseUrls[item.value] = (editAdaptiveBaseUrls.value[item.value] || defaults[item.value]).trim()
-          }
-          newCredentials.api_base_urls = protocolBaseUrls
-          newCredentials.base_url = protocolBaseUrls.chat_completions
-        } else {
-          delete newCredentials.api_base_urls
-        }
-        if (providerRoutesByModel(props.account.platform)) {
-          applyOpenCodeGoProtocolRules(newCredentials, editOpenCodeGoProtocolRules.value, 'edit')
-        }
-        // 智谱团队版 Coding Plan：组织/项目 ID 写入凭据（非空才写，清空即移除回落个人版路径）
-        if (props.account.platform === 'zhipu') {
-          const org = editZhipuOrganization.value.trim()
-          const project = editZhipuProject.value.trim()
-          if (org) {
-            newCredentials.zhipu_organization = org
-            if (project) newCredentials.zhipu_project = project
-            else delete newCredentials.zhipu_project
-          } else {
-            delete newCredentials.zhipu_organization
-            delete newCredentials.zhipu_project
-          }
-        }
-      }
-
-      // Handle API key
-      // 后端响应已脱敏：currentCredentials 不会再包含 api_key 原文。
-      // 用户填入新值则覆盖；留空时优先看 credentials_status.has_api_key；
-      // 若后端尚未升级（无 credentials_status），回退读旧结构 currentCredentials.api_key。
-      // 两者都无才报错。
-      const hasExistingApiKey =
-        props.account.credentials_status?.has_api_key ?? Boolean(currentCredentials.api_key)
-      if (editApiKey.value.trim()) {
-        newCredentials.api_key = editApiKey.value.trim()
-      } else if (!hasExistingApiKey) {
-        appStore.showError(t('admin.accounts.apiKeyIsRequired'))
-        return
-      }
-
-      // Add model mapping if configured（OpenAI 开启自动透传时保留现有映射，不再编辑）
-      if (shouldApplyModelMapping) {
-        const { mapping: modelMapping, order: modelMappingOrder } = buildModelRestrictionMapping()
-        newCredentials.model_mapping = modelMapping ?? {}
-        newCredentials.model_mapping_order = modelMappingOrder
-        if (props.account.platform === 'gemini') {
-          const originalFallback = normalizedFallbackRows(savedGeminiFallbacks(props.account))
-          const plannedFallback = normalizedFallbackRows(fallbackRows.value)
-          const newMappings = (modelMapping ?? {}) as Record<string,string>
-          for (const key of Object.keys(plannedFallback)) {
-            if (!newMappings[key]) delete plannedFallback[key]
-            else {
-              const row = plannedFallback[key]
-              const targets = [newMappings[key], ...row.targets]
-              if (key.includes('*') || (row.enabled && row.targets.length === 0) || targets.some(v => !v || v.includes('*') || detailedAccountTestMode('gemini',v) !== 'text') || new Set(targets).size !== targets.length) {
-                appStore.showError(t('admin.accounts.quickTest.invalidFallback'))
-                return
-              }
-            }
-          }
-          if (fallbackInitialMappingSignature.value === mappingDraftSignature()) {
-            updatePayload.preserve_model_mapping = true
-            delete newCredentials.model_mapping
-            delete newCredentials.model_mapping_order
-          }
-          if (JSON.stringify(originalFallback) !== JSON.stringify(plannedFallback)) newCredentials.gemini_model_fallbacks = plannedFallback
-          else delete newCredentials.gemini_model_fallbacks
-        }
-      } else if (currentCredentials.model_mapping) {
-        newCredentials.model_mapping = currentCredentials.model_mapping
-      }
-      if (props.account.platform === 'openai') {
-        applyOpenAIEndpointCapabilities(newCredentials)
-        const { mapping: compactModelMapping, order: compactModelMappingOrder } = buildModelMappingWithOrder('mapping', [], openAICompactModelMappings.value)
-        newCredentials.compact_model_mapping = compactModelMapping ?? {}
-        newCredentials.compact_model_mapping_order = compactModelMappingOrder
-      }
-
-      // Add pool mode if enabled
-      if (poolModeEnabled.value) {
-        newCredentials.pool_mode = true
-        newCredentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
-        const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(poolModeRetryStatusCodesInput.value)
-        if (parsedRetryStatusCodes.length > 0) {
-          newCredentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
-        } else {
-          delete newCredentials.pool_mode_retry_status_codes
-        }
-      } else {
-        delete newCredentials.pool_mode
-        delete newCredentials.pool_mode_retry_count
-        delete newCredentials.pool_mode_retry_status_codes
-      }
-
-      applyExplicitCacheUpstreamCredentials(
-        newCredentials,
-        props.account.platform === 'gemini' && !isOfficialGeminiBaseUrl(editBaseUrl.value) && explicitCacheUpstreamEnabled.value,
-        explicitCacheUpstreamMaxTTL.value
-      )
-
-      // Add custom error codes if enabled
-      if (customErrorCodesEnabled.value) {
-        newCredentials.custom_error_codes_enabled = true
-        newCredentials.custom_error_codes = [...selectedErrorCodes.value]
-      } else {
-        delete newCredentials.custom_error_codes_enabled
-        delete newCredentials.custom_error_codes
-      }
-
-      // Add header override if enabled for this API-key platform
-      if (isHeaderOverrideCapable(props.account.platform, 'apikey')) {
-        if (headerOverrideEnabled.value) {
-          const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
-            allowVariables: headerOverrideAllowVariables.value
-          })
-          if (headerError) {
-            appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
-            return
-          }
-        }
-        applyHeaderOverride(newCredentials, headerOverrideEnabled.value, headerOverrideRows.value, 'edit')
-      }
-
-      // Add intercept warmup requests setting
-      applyInterceptWarmup(newCredentials, interceptWarmupRequests.value, 'edit')
-      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
-      if (!applyTempUnschedConfig(newCredentials)) {
-        return
-      }
-
-      updatePayload.credentials = newCredentials
-    } else if (props.account.type === 'upstream') {
-      const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
-      const newCredentials: Record<string, unknown> = { ...currentCredentials }
-
-      newCredentials.base_url = editBaseUrl.value.trim()
-
-      if (editApiKey.value.trim()) {
-        newCredentials.api_key = editApiKey.value.trim()
-      }
-
-      // Add intercept warmup requests setting
-      applyInterceptWarmup(newCredentials, interceptWarmupRequests.value, 'edit')
-
-      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
-      if (!applyTempUnschedConfig(newCredentials)) {
-        return
-      }
-
-      updatePayload.credentials = newCredentials
-    } else if ((props.account.platform === 'gemini' || props.account.platform === 'anthropic') && props.account.type === 'service_account') {
-      const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
-      const newCredentials: Record<string, unknown> = { ...currentCredentials }
-      const credentialsStatus = props.account.credentials_status
-
-      if (isVertexAPIKeyMode.value) {
-        // API Key 已脱敏不再随 credentials 返回，存在性读 credentials_status；留空表示保留原 Key。
-        const newApiKey = editVertexApiKey.value.trim()
-        const hasExistingApiKey = credentialsStatus
-          ? Boolean(credentialsStatus.has_api_key)
-          : Boolean(currentCredentials.api_key)
-        if (!newApiKey && !hasExistingApiKey) {
-          appStore.showError(t('admin.accounts.vertexApiKeyRequired'))
-          return
-        }
-        const projectId = editVertexProjectId.value.trim()
-        if (projectId && !editVertexLocation.value.trim()) {
-          appStore.showError(t('admin.accounts.vertexLocationRequired'))
-          return
-        }
-        if (newApiKey) {
-          newCredentials.api_key = newApiKey
-        }
-        if (projectId) {
-          newCredentials.project_id = projectId
-        } else {
-          delete newCredentials.project_id
-        }
-        newCredentials.location = editVertexLocation.value.trim() || 'global'
-      } else {
-        if (!editVertexProjectId.value.trim()) {
-          appStore.showError(t('admin.accounts.vertexSaJsonMissingProjectId'))
-          return
-        }
-        if (!editVertexClientEmail.value.trim()) {
-          appStore.showError(t('admin.accounts.vertexSaJsonMissingClientEmail'))
-          return
-        }
-        if (!editVertexLocation.value.trim()) {
-          appStore.showError(t('admin.accounts.vertexLocationRequired'))
-          return
-        }
-
-        // SA JSON 已脱敏不再随 credentials 返回，存在性优先读 credentials_status。
-        // 若后端尚未升级（无 credentials_status），回退读旧结构 service_account_json / service_account。
-        const hasExistingServiceAccountJson = credentialsStatus
-          ? Boolean(
-              credentialsStatus.has_service_account_json || credentialsStatus.has_service_account
-            )
-          : Boolean(currentCredentials.service_account_json || currentCredentials.service_account)
-        if (!hasExistingServiceAccountJson) {
-          appStore.showError(t('admin.accounts.vertexSaJsonRequired'))
-          return
-        }
-        newCredentials.project_id = editVertexProjectId.value.trim()
-        newCredentials.client_email = editVertexClientEmail.value.trim()
-        newCredentials.location = editVertexLocation.value.trim()
-      }
-      newCredentials.tier_id = 'vertex'
-
-      // Add model mapping if configured
-      const { mapping: modelMapping, order: modelMappingOrder } = buildModelRestrictionMapping()
-      newCredentials.model_mapping = modelMapping ?? {}
-      newCredentials.model_mapping_order = modelMappingOrder
-
-      applyInterceptWarmup(newCredentials, interceptWarmupRequests.value, 'edit')
-      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
-      if (!applyTempUnschedConfig(newCredentials)) {
-        return
-      }
-
-      updatePayload.credentials = newCredentials
-    } else if (props.account.type === 'bedrock') {
-      const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
-      const newCredentials: Record<string, unknown> = { ...currentCredentials }
-
-      newCredentials.aws_region = editBedrockRegion.value.trim()
-      if (editBedrockForceGlobal.value) {
-        newCredentials.aws_force_global = 'true'
-      } else {
-        delete newCredentials.aws_force_global
-      }
-
-      if (isBedrockAPIKeyMode.value) {
-        // API Key mode: only update api_key if user provided new value
-        if (editBedrockApiKeyValue.value.trim()) {
-          newCredentials.api_key = editBedrockApiKeyValue.value.trim()
-        }
-      } else {
-        // SigV4 mode
-        newCredentials.aws_access_key_id = editBedrockAccessKeyId.value.trim()
-        if (editBedrockSecretAccessKey.value.trim()) {
-          newCredentials.aws_secret_access_key = editBedrockSecretAccessKey.value.trim()
-        }
-        if (editBedrockSessionToken.value.trim()) {
-          newCredentials.aws_session_token = editBedrockSessionToken.value.trim()
-        }
-      }
-
-      // Pool mode
-      if (poolModeEnabled.value) {
-        newCredentials.pool_mode = true
-        newCredentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
-        const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(poolModeRetryStatusCodesInput.value)
-        if (parsedRetryStatusCodes.length > 0) {
-          newCredentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
-        } else {
-          delete newCredentials.pool_mode_retry_status_codes
-        }
-      } else {
-        delete newCredentials.pool_mode
-        delete newCredentials.pool_mode_retry_count
-        delete newCredentials.pool_mode_retry_status_codes
-      }
-
-      // Model mapping
-      const { mapping: modelMapping, order: modelMappingOrder } = buildModelRestrictionMapping()
-      newCredentials.model_mapping = modelMapping ?? {}
-      newCredentials.model_mapping_order = modelMappingOrder
-
-      applyInterceptWarmup(newCredentials, interceptWarmupRequests.value, 'edit')
-      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
-      if (!applyTempUnschedConfig(newCredentials)) {
-        return
-      }
-
-      updatePayload.credentials = newCredentials
-    } else {
-      // For oauth/setup-token types, only update intercept_warmup_requests if changed
-      const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
-      const newCredentials: Record<string, unknown> = { ...currentCredentials }
-
-      applyInterceptWarmup(newCredentials, interceptWarmupRequests.value, 'edit')
-      applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
-      if (!applyTempUnschedConfig(newCredentials)) {
-        return
-      }
-
-      updatePayload.credentials = newCredentials
-    }
-
-    // OpenAI/Grok OAuth: persist model mapping to credentials
-    if ((props.account.platform === 'openai' || props.account.platform === 'grok') && props.account.type === 'oauth') {
-      const currentCredentials = isSparkShadow.value
-        ? {}
-        : (updatePayload.credentials as Record<string, unknown>) ||
-          ((props.account.credentials as Record<string, unknown>) || {})
-      const newCredentials: Record<string, unknown> = { ...currentCredentials }
-      if (props.account.platform === 'openai') {
-        applyOpenAIModelMappingCredentials(newCredentials)
-      } else {
-        const { mapping: modelMapping, order: modelMappingOrder } = buildModelRestrictionMapping()
-        newCredentials.model_mapping = modelMapping ?? {}
-        newCredentials.model_mapping_order = modelMappingOrder
-      }
-
-      updatePayload.credentials = newCredentials
-    }
-
-    // Grok OAuth: 自定义上游地址 + 请求头覆写。base_url 仅改写转发端点，
-    // OAuth 授权与令牌刷新链路不读取该值；关闭开关即恢复默认官方网关。
-    if (props.account.platform === 'grok' && props.account.type === 'oauth') {
-      const currentCredentials =
-        (updatePayload.credentials as Record<string, unknown>) ||
-        ((props.account.credentials as Record<string, unknown>) || {})
-      const newCredentials: Record<string, unknown> = { ...currentCredentials }
-
-      if (grokOAuthCustomBaseUrlEnabled.value) {
-        const trimmedBaseUrl = grokOAuthBaseUrl.value.trim()
-        if (!trimmedBaseUrl) {
-          appStore.showError(t('admin.accounts.grokCustomBaseUrl.required'))
-          return
-        }
-        if (!/^https?:\/\//i.test(trimmedBaseUrl)) {
-          appStore.showError(t('admin.accounts.grokCustomBaseUrl.invalid'))
-          return
-        }
-        newCredentials.base_url = trimmedBaseUrl
-      } else {
-        delete newCredentials.base_url
-      }
-
-      if (headerOverrideEnabled.value) {
-        const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
-            allowVariables: headerOverrideAllowVariables.value
-          })
-        if (headerError) {
-          appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
-          return
-        }
-      }
-      applyHeaderOverride(newCredentials, headerOverrideEnabled.value, headerOverrideRows.value, 'edit')
-
-      updatePayload.credentials = newCredentials
-
-      const newExtra: Record<string, unknown> = {
-        ...((props.account.extra as Record<string, unknown>) || {})
-      }
-      // Persist both states so a disabled account remains opted out when the
-      // backend applies the default-enabled policy to missing values.
-      newExtra[GROK_CLIENT_TOOL_CACHE_EXTRA_KEY] = grokClientToolCacheEnabled.value
-      updatePayload.extra = newExtra
-    }
-
-    // OpenAI: 手动覆盖订阅档位 plan_type（Plus / Pro 20x / Pro 5x / Business Standard / Business Premium / Free）。
-    // 仅 OAuth 非影子账号：
-    // 影子账号凭据由母账号管理(且后端会 sanitize),setup-token 无订阅调度语义。
-    if (props.account.platform === 'openai' && props.account.type === 'oauth' && !isSparkShadow.value) {
-      const currentCredentials = (updatePayload.credentials as Record<string, unknown>) ||
-        ((props.account.credentials as Record<string, unknown>) || {})
-      updatePayload.credentials = applyPlanType({ ...currentCredentials }, editPlanType.value)
-    }
-
-    // Antigravity: persist model mapping to credentials (applies to all antigravity types)
-    // Antigravity 只支持映射模式
-    if (props.account.platform === 'antigravity') {
-      const currentCredentials = (updatePayload.credentials as Record<string, unknown>) ||
-        ((props.account.credentials as Record<string, unknown>) || {})
-      const newCredentials: Record<string, unknown> = { ...currentCredentials }
-      if (props.account.type === 'oauth') {
-        applyAntigravityProjectID(newCredentials, antigravityProjectId.value, 'edit')
-      }
-
-      // 移除旧字段
-      delete newCredentials.model_whitelist
-      delete newCredentials.model_mapping
-      delete newCredentials.model_mapping_order
-
-      // 只使用映射模式
-      const { mapping: antigravityModelMapping, order: antigravityModelMappingOrder } = buildModelMappingWithOrder(
-        'mapping',
-        [],
-        antigravityModelMappings.value
-      )
-      newCredentials.model_mapping = antigravityModelMapping ?? {}
-      newCredentials.model_mapping_order = antigravityModelMappingOrder
-
-      updatePayload.credentials = newCredentials
-    }
-
-    // For antigravity accounts, handle mixed_scheduling and allow_overages in extra
-    if (props.account.platform === 'antigravity') {
-      const currentExtra = (props.account.extra as Record<string, unknown>) || {}
-      const newExtra: Record<string, unknown> = { ...currentExtra }
-      if (mixedScheduling.value) {
-        newExtra.mixed_scheduling = true
-      } else {
-        delete newExtra.mixed_scheduling
-      }
-      if (allowOverages.value) {
-        newExtra.allow_overages = true
-      } else {
-        delete newExtra.allow_overages
-      }
-      updatePayload.extra = newExtra
-    }
-
-    // For Anthropic OAuth/SetupToken accounts, handle quota control settings in extra
-    if (props.account.platform === 'anthropic' && (props.account.type === 'oauth' || props.account.type === 'setup-token')) {
-      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
-      const newExtra: Record<string, unknown> = { ...currentExtra }
-
-      // Window cost limit settings
-      if (windowCostEnabled.value && windowCostLimit.value != null && windowCostLimit.value > 0) {
-        newExtra.window_cost_limit = windowCostLimit.value
-        newExtra.window_cost_sticky_reserve = windowCostStickyReserve.value ?? 10
-      } else {
-        delete newExtra.window_cost_limit
-        delete newExtra.window_cost_sticky_reserve
-      }
-
-      // Session limit settings
-      if (sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {
-        newExtra.max_sessions = maxSessions.value
-        newExtra.session_idle_timeout_minutes = sessionIdleTimeout.value ?? 5
-      } else {
-        delete newExtra.max_sessions
-        delete newExtra.session_idle_timeout_minutes
-      }
-
-      // RPM limit settings
-      if (rpmLimitEnabled.value) {
-        const DEFAULT_BASE_RPM = 15
-        newExtra.base_rpm = (baseRpm.value != null && baseRpm.value > 0)
-          ? baseRpm.value
-          : DEFAULT_BASE_RPM
-        newExtra.rpm_strategy = rpmStrategy.value
-        if (rpmStickyBuffer.value != null && rpmStickyBuffer.value > 0) {
-          newExtra.rpm_sticky_buffer = rpmStickyBuffer.value
-        } else {
-          delete newExtra.rpm_sticky_buffer
-        }
-      } else {
-        delete newExtra.base_rpm
-        delete newExtra.rpm_strategy
-        delete newExtra.rpm_sticky_buffer
-      }
-
-      // UMQ mode（独立于 RPM 保存）
-      if (userMsgQueueMode.value) {
-        newExtra.user_msg_queue_mode = userMsgQueueMode.value
-      } else {
-        delete newExtra.user_msg_queue_mode
-      }
-      delete newExtra.user_msg_queue_enabled  // 清理旧字段
-
-      // TLS fingerprint setting
-      if (tlsFingerprintEnabled.value) {
-        newExtra.enable_tls_fingerprint = true
-        if (tlsFingerprintProfileId.value) {
-          newExtra.tls_fingerprint_profile_id = tlsFingerprintProfileId.value
-        } else {
-          delete newExtra.tls_fingerprint_profile_id
-        }
-      } else {
-        delete newExtra.enable_tls_fingerprint
-        delete newExtra.tls_fingerprint_profile_id
-      }
-
-      // Session ID masking setting
-      if (sessionIdMaskingEnabled.value) {
-        newExtra.session_id_masking_enabled = true
-      } else {
-        delete newExtra.session_id_masking_enabled
-      }
-
-      // Cache TTL override setting
-      if (cacheTTLOverrideEnabled.value) {
-        newExtra.cache_ttl_override_enabled = true
-        newExtra.cache_ttl_override_target = cacheTTLOverrideTarget.value
-      } else {
-        delete newExtra.cache_ttl_override_enabled
-        delete newExtra.cache_ttl_override_target
-      }
-
-      // Custom base URL relay setting
-      if (customBaseUrlEnabled.value && customBaseUrl.value.trim()) {
-        newExtra.custom_base_url_enabled = true
-        newExtra.custom_base_url = customBaseUrl.value.trim()
-      } else {
-        delete newExtra.custom_base_url_enabled
-        delete newExtra.custom_base_url
-      }
-
-      updatePayload.extra = newExtra
-    }
-
-    // For Anthropic API Key accounts, handle passthrough mode + web search emulation in extra
-    if (props.account.platform === 'anthropic' && props.account.type === 'apikey') {
-      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
-      const newExtra: Record<string, unknown> = { ...currentExtra }
-      if (anthropicPassthroughEnabled.value) {
-        newExtra.anthropic_passthrough = true
-      } else {
-        delete newExtra.anthropic_passthrough
-      }
-      if (anthropicAPIKeyAuthScheme.value === 'authorization_bearer') {
-        newExtra.anthropic_apikey_auth_scheme = 'authorization_bearer'
-      } else {
-        delete newExtra.anthropic_apikey_auth_scheme
-      }
-      if (webSearchEmulationMode.value === 'default') {
-        delete newExtra.web_search_emulation
-      } else {
-        newExtra.web_search_emulation = webSearchEmulationMode.value
-      }
-      updatePayload.extra = newExtra
-    }
-
-    // For OpenAI OAuth/SetupToken/API Key accounts, handle passthrough mode in extra
-    if (props.account.platform === 'openai' && (props.account.type === 'oauth' || props.account.type === 'setup-token' || props.account.type === 'apikey')) {
-      const currentExtra = (props.account.extra as Record<string, unknown>) || {}
-      const newExtra: Record<string, unknown> = { ...currentExtra }
-      const hadCodexCLIOnlyEnabled = currentExtra.codex_cli_only === true
-      if (props.account.type === 'oauth' || props.account.type === 'setup-token') {
-        newExtra.openai_oauth_responses_websockets_v2_mode = openaiOAuthResponsesWebSocketV2Mode.value
-        newExtra.openai_oauth_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(openaiOAuthResponsesWebSocketV2Mode.value)
-      } else if (props.account.type === 'apikey') {
-        newExtra.openai_apikey_responses_websockets_v2_mode = openaiAPIKeyResponsesWebSocketV2Mode.value
-        newExtra.openai_apikey_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(openaiAPIKeyResponsesWebSocketV2Mode.value)
-      }
-      delete newExtra.responses_websockets_v2_enabled
-      delete newExtra.openai_ws_enabled
-      if (openaiPassthroughEnabled.value) {
-        newExtra.openai_passthrough = true
-      } else {
-        delete newExtra.openai_passthrough
-        delete newExtra.openai_oauth_passthrough
-      }
-      if (openaiPassthroughEnabled.value && openaiPassthroughModelFilterEnabled.value) {
-        newExtra.openai_passthrough_model_filter = true
-      } else {
-        delete newExtra.openai_passthrough_model_filter
-      }
-      // 缺省即保留 namespace，不写空值，避免 extra 里堆积默认项
-      if (props.account.type === 'oauth' && openaiFlattenNamespacesEnabled.value) {
-        newExtra.openai_responses_flatten_namespaces = true
-      } else {
-        delete newExtra.openai_responses_flatten_namespaces
-      }
-      if (isSparkShadow.value) {
-        delete newExtra.openai_long_context_billing_enabled
-      } else {
-        newExtra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
-      }
-      if (openAICompactMode.value === 'auto') {
-        delete newExtra.openai_compact_mode
-      } else {
-        newExtra.openai_compact_mode = openAICompactMode.value
-      }
-		if (props.account.type === 'apikey') {
-        if (!protectedMediaCapabilities.value) {
-          if (!openAITextGenerationCapabilityEnabled.value || openAIResponsesMode.value === 'auto') {
-            delete newExtra.openai_responses_mode
-          } else {
-            newExtra.openai_responses_mode = openAIResponsesMode.value
-          }
-        }
-        if (isOrdinaryOpenAIAlphaSearchAccount(props.account)) {
-          applyOpenAIAlphaSearchMode(newExtra, openAIAlphaSearchModeApplicable.value ? openAIAlphaSearchMode.value : 'default')
-        }
-        if (openAIImagesUrlToB64JsonEnabled.value) {
-          newExtra.images_url_to_b64_json = true
-        } else {
-          delete newExtra.images_url_to_b64_json
-        }
-        if (webSearchEmulationMode.value === 'default') {
-          delete newExtra.web_search_emulation
-        } else {
-          newExtra.web_search_emulation = webSearchEmulationMode.value
-        }
-		}
-		applyOpenAIImageSizeTiersToExtra(newExtra, openAIImageSizeTiers.value)
-		if (autoPause5hThreshold.value != null && autoPause5hThreshold.value > 0) {
-			newExtra.auto_pause_5h_threshold = autoPause5hThreshold.value / 100
-		} else {
-			delete newExtra.auto_pause_5h_threshold
-		}
-		if (autoPause7dThreshold.value != null && autoPause7dThreshold.value > 0) {
-			newExtra.auto_pause_7d_threshold = autoPause7dThreshold.value / 100
-		} else {
-			delete newExtra.auto_pause_7d_threshold
-		}
-		if (autoPause5hDisabled.value) {
-			newExtra.auto_pause_5h_disabled = true
-		} else {
-			delete newExtra.auto_pause_5h_disabled
-		}
-		if (autoPause7dDisabled.value) {
-			newExtra.auto_pause_7d_disabled = true
-		} else {
-			delete newExtra.auto_pause_7d_disabled
-		}
-		if (props.account.type === 'oauth' && !isSparkShadow.value) {
-			newExtra.auto_reset_credit_enabled = autoResetCreditEnabled.value
-			newExtra.auto_reset_credit_5h_threshold = autoResetCredit5hThreshold.value / 100
-			newExtra.auto_reset_credit_7d_threshold = autoResetCredit7dThreshold.value / 100
-		}
-		// 运行态只允许后端服务更新，账号编辑不得回写旧状态。
-		delete newExtra.codex_auto_reset_credit_state
-
-		delete newExtra.codex_image_generation_bridge_enabled
-      switch (codexImageToolMode.value) {
-        case 'enabled':
-        case 'disabled':
-          newExtra.codex_image_generation_bridge = codexImageToolMode.value === 'enabled'
-          delete newExtra.codex_image_generation_explicit_tool_policy
-          break
-        case 'block':
-          newExtra.codex_image_generation_explicit_tool_policy = 'strip'
-          delete newExtra.codex_image_generation_bridge
-          break
-        default:
-          delete newExtra.codex_image_generation_bridge
-          delete newExtra.codex_image_generation_explicit_tool_policy
-      }
-
-      if (props.account.type === 'oauth' || props.account.type === 'setup-token') {
-        if (codexCLIOnlyEnabled.value) {
-          newExtra.codex_cli_only = true
-        } else if (hadCodexCLIOnlyEnabled) {
-          // 关闭时显式写 false，避免 extra 为空被后端忽略导致旧值无法清除
-          newExtra.codex_cli_only = false
-        } else {
-          delete newExtra.codex_cli_only
-        }
-        // Claude Code 插件放行已迁移到全局 codex_cli_only_whitelist，编辑时清理废弃账号级快捷字段。
-        delete newExtra.codex_cli_only_allowed_clients
-        if (codexCLIOnlyEnabled.value && codexCLIOnlyAppServerEnabled.value) {
-          newExtra.codex_cli_only_allow_app_server = true
-        } else {
-          delete newExtra.codex_cli_only_allow_app_server
-        }
-      }
-
-      // 指纹收敛模式：默认 off（不写入）；device/session/full 是显式 opt-in，
-      // 必须落键，否则管理员的选择会被后端当作"未设置"而回落到 off（#5610）。
-      if (props.account.type === 'oauth') {
-        if (codexFingerprintMode.value !== 'off') {
-          newExtra.codex_fingerprint_mode = codexFingerprintMode.value
-        } else {
-          delete newExtra.codex_fingerprint_mode
-        }
-      }
-
-      updatePayload.extra = newExtra
-    }
+    const built = buildTestRelevantEditPatch(captureTestRelevantEditInputs(props.account))
+    const protectedCredentials = isSparkShadow.value
+      ? Object.keys({ ...props.account.credentials, ...(built.credentials as Record<string, unknown> | undefined) })
+      : authStore.isSimpleMode ? ['openai_capabilities', 'openai_videos'] : []
+    const preserved = testRelevantBaseline.value?.accountID === props.account.id
+      ? preserveUntouchedTestEdit(testRelevantBaseline.value.original, testRelevantBaseline.value.patch, built, protectedCredentials)
+      : built
+    Object.assign(updatePayload, preserved)
 
     // For apikey/bedrock/service_account accounts, handle quota_limit in extra
     if (supportsAccountQuota(props.account.type)) {
@@ -6911,7 +7062,10 @@ const handleSubmit = async () => {
 
     await submitUpdateAccount(accountID, updatePayload)
   } catch (error: any) {
-    appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
+    appStore.showError(typeof error.message === 'string' && error.message.startsWith('admin.') ? t(error.message) : error.message || t('admin.accounts.failedToUpdate'))
+  }
+  } finally {
+    submitting.value = false
   }
 }
 

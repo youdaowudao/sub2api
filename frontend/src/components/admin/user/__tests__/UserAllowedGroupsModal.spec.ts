@@ -16,9 +16,9 @@ beforeEach(() => {
   mocks.list.mockResolvedValue(response)
   mocks.update.mockResolvedValue(undefined)
 })
-async function openDialog() {
+async function openDialog(allowedGroups = [7]) {
   const wrapper = mount(UserAllowedGroupsModal, {
-    props: { show: false, user: { id: 1, email: 'user@example.com', allowed_groups: [7], group_rates: { 7: 0.5 } } as AdminUser },
+    props: { show: false, user: { id: 1, email: 'user@example.com', allowed_groups: allowedGroups, group_rates: { 7: 0.5 } } as AdminUser },
     global: { stubs: { BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' }, PlatformIcon: true } }
   })
   await wrapper.setProps({ show: true })
@@ -75,5 +75,25 @@ describe('UserAllowedGroupsModal load readiness', () => {
     await flushPromises()
     expect(mocks.update).toHaveBeenCalledWith(1, { allowed_groups: [7], restrict_public_groups: false, group_rates: { 7: 0.5 } })
     expect(wrapper.emitted('success')).toHaveLength(1)
+  })
+
+  it('displays names missing from the permission response without changing the saved values', async () => {
+    const wrapper = await openDialog([7, 99])
+    await flushPromises()
+    await wrapper.get('button.btn-primary').trigger('click')
+    await flushPromises()
+    const originalSave = mocks.update.mock.calls[0]
+
+    await wrapper.setProps({
+      listedGroups: [{ id: 7, name: 'Exclusive' }, { id: 99, name: 'Only in the user list' }],
+    })
+    const list = wrapper.get('section[aria-label="admin.users.otherListedGroupNames"]')
+    expect(list.findAll('li').map(item => item.text())).toEqual(['Only in the user list'])
+    expect(list.find('input').exists()).toBe(false)
+    expect(wrapper.text().split('Only in the user list')).toHaveLength(2)
+    await wrapper.get('button.btn-primary').trigger('click')
+    await flushPromises()
+    expect(mocks.update.mock.calls[1]).toEqual(originalSave)
+    expect(mocks.list.mock.calls).toEqual([[1, 1000]])
   })
 })

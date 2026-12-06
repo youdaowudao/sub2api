@@ -41,10 +41,10 @@
         <div
           v-if="showPopover"
           ref="popoverRef"
-          class="fixed z-50 min-w-48 max-w-96 rounded-lg border border-gray-200 bg-white p-3 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+          class="fixed z-50 flex max-h-[calc(100vh-1rem)] min-w-48 max-w-[min(24rem,calc(100vw-1rem))] flex-col rounded-lg border border-gray-200 bg-white p-3 shadow-lg dark:border-dark-600 dark:bg-dark-800"
           :style="popoverStyle"
         >
-          <div class="mb-2 flex items-center justify-between">
+          <div class="mb-2 flex shrink-0 items-center justify-between">
             <span class="text-xs font-medium text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.groupCountTotal', { count: groups.length }) }}
             </span>
@@ -57,7 +57,7 @@
               </svg>
             </button>
           </div>
-          <div class="flex flex-wrap gap-1.5 max-h-64 overflow-y-auto">
+          <div class="flex min-h-0 flex-wrap gap-1.5 max-h-64 overflow-y-auto">
             <GroupBadge
               v-for="group in orderedGroups"
               :key="group.id"

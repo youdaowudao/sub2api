@@ -1,0 +1,451 @@
+[
+  {
+    "name": "openai_untouched",
+    "platform": "openai",
+    "type": "apikey",
+    "credentials": {
+      "base_url": "https://fixture.invalid",
+      "intercept_warmup_requests": false,
+      "model_mapping": {
+        "gpt-5.2": "gpt-5.2"
+      }
+    },
+    "extra": {
+      "enable_tls_fingerprint": false,
+      "openai_responses_mode": "auto"
+    },
+    "server_credentials": {
+      "api_key": "synthetic-old-key"
+    },
+    "payload": {
+      "credentials": {
+        "base_url": "https://fixture.invalid",
+        "intercept_warmup_requests": false,
+        "model_mapping": {
+          "gpt-5.2": "gpt-5.2"
+        },
+        "compact_model_mapping": {},
+        "compact_model_mapping_order": []
+      },
+      "extra": {
+        "enable_tls_fingerprint": false,
+        "openai_responses_mode": "auto"
+      }
+    },
+    "action": null,
+    "changed": false,
+    "strict": true
+  },
+  {
+    "name": "oauth_untouched",
+    "platform": "openai",
+    "type": "oauth",
+    "credentials": {
+      "model_mapping": {
+        "gpt-5.2": "gpt-5.2"
+      }
+    },
+    "extra": {
+      "enable_tls_fingerprint": false
+    },
+    "server_credentials": {
+      "access_token": "synthetic-access",
+      "refresh_token": "synthetic-refresh"
+    },
+    "payload": {
+      "credentials": {
+        "model_mapping": {
+          "gpt-5.2": "gpt-5.2"
+        },
+        "compact_model_mapping": {},
+        "compact_model_mapping_order": []
+      },
+      "extra": {
+        "enable_tls_fingerprint": false
+      }
+    },
+    "action": null,
+    "changed": false,
+    "strict": true
+  },
+  {
+    "name": "bedrock_apikey_untouched",
+    "platform": "anthropic",
+    "type": "bedrock",
+    "credentials": {
+      "auth_mode": "apikey",
+      "aws_region": "us-east-1",
+      "aws_force_global": false,
+      "model_mapping": {
+        "claude-fixture": "claude-fixture"
+      }
+    },
+    "extra": {
+      "enable_tls_fingerprint": false
+    },
+    "server_credentials": {
+      "api_key": "synthetic-old-key"
+    },
+    "payload": {
+      "credentials": {
+        "auth_mode": "apikey",
+        "aws_region": "us-east-1",
+        "aws_force_global": false,
+        "model_mapping": {
+          "claude-fixture": "claude-fixture"
+        }
+      },
+      "extra": {
+        "enable_tls_fingerprint": false
+      }
+    },
+    "action": null,
+    "changed": false,
+    "strict": true
+  },
+  {
+    "name": "bedrock_sigv4_untouched",
+    "platform": "anthropic",
+    "type": "bedrock",
+    "credentials": {
+      "aws_region": "us-east-1",
+      "aws_force_global": false,
+      "aws_access_key_id": "synthetic-id",
+      "model_mapping": {
+        "claude-fixture": "claude-fixture"
+      }
+    },
+    "extra": {
+      "enable_tls_fingerprint": false
+    },
+    "server_credentials": {
+      "aws_secret_access_key": "synthetic-secret"
+    },
+    "payload": {
+      "credentials": {
+        "aws_region": "us-east-1",
+        "aws_force_global": false,
+        "aws_access_key_id": "synthetic-id",
+        "model_mapping": {
+          "claude-fixture": "claude-fixture"
+        }
+      },
+      "extra": {
+        "enable_tls_fingerprint": false
+      }
+    },
+    "action": null,
+    "changed": false,
+    "strict": false
+  },
+  {
+    "name": "address_changed",
+    "platform": "openai",
+    "type": "apikey",
+    "credentials": {
+      "base_url": "https://fixture.invalid",
+      "intercept_warmup_requests": false,
+      "model_mapping": {
+        "gpt-5.2": "gpt-5.2"
+      }
+    },
+    "extra": {},
+    "server_credentials": {
+      "api_key": "synthetic-old-key"
+    },
+    "payload": {
+      "credentials": {
+        "base_url": "https://changed.fixture.invalid",
+        "intercept_warmup_requests": false,
+        "model_mapping": {
+          "gpt-5.2": "gpt-5.2"
+        },
+        "compact_model_mapping": {},
+        "compact_model_mapping_order": []
+      },
+      "extra": {}
+    },
+    "action": {
+      "selector": "[data-testid=\"account-base-url\"]",
+      "value": "https://changed.fixture.invalid"
+    },
+    "changed": true,
+    "strict": true
+  },
+  {
+    "name": "key_changed",
+    "platform": "gemini",
+    "type": "apikey",
+    "credentials": {
+      "base_url": "https://fixture.invalid",
+      "intercept_warmup_requests": false,
+      "model_mapping": {
+        "gemini-fixture": "gemini-fixture"
+      }
+    },
+    "extra": {},
+    "server_credentials": {
+      "api_key": "synthetic-old-key"
+    },
+    "payload": {
+      "credentials": {
+        "base_url": "https://fixture.invalid",
+        "intercept_warmup_requests": false,
+        "api_key": "synthetic-new-key"
+      },
+      "extra": {},
+      "preserve_model_mapping": true
+    },
+    "action": {
+      "selector": "input[type=\"password\"]",
+      "value": "synthetic-new-key"
+    },
+    "changed": true,
+    "strict": true
+  },
+  {
+    "name": "cache_untouched",
+    "platform": "gemini",
+    "type": "apikey",
+    "credentials": {
+      "base_url": "https://fixture.invalid",
+      "intercept_warmup_requests": false,
+      "model_mapping": {
+        "gemini-fixture": "gemini-fixture"
+      },
+      "explicit_cache_upstream": false,
+      "explicit_cache_upstream_max_ttl_seconds": 300
+    },
+    "extra": {},
+    "server_credentials": {
+      "api_key": "synthetic-old-key"
+    },
+    "payload": {
+      "credentials": {
+        "base_url": "https://fixture.invalid",
+        "intercept_warmup_requests": false,
+        "explicit_cache_upstream": false,
+        "explicit_cache_upstream_max_ttl_seconds": 300
+      },
+      "extra": {},
+      "preserve_model_mapping": true
+    },
+    "action": null,
+    "changed": false,
+    "strict": true
+  },
+  {
+    "name": "cache_changed",
+    "platform": "gemini",
+    "type": "apikey",
+    "credentials": {
+      "base_url": "https://fixture.invalid",
+      "intercept_warmup_requests": false,
+      "model_mapping": {
+        "gemini-fixture": "gemini-fixture"
+      },
+      "explicit_cache_upstream": false,
+      "explicit_cache_upstream_max_ttl_seconds": 300
+    },
+    "extra": {},
+    "server_credentials": {
+      "api_key": "synthetic-old-key"
+    },
+    "payload": {
+      "credentials": {
+        "base_url": "https://fixture.invalid",
+        "intercept_warmup_requests": false,
+        "explicit_cache_upstream": true,
+        "explicit_cache_upstream_max_ttl_seconds": 300
+      },
+      "extra": {},
+      "preserve_model_mapping": true
+    },
+    "action": {
+      "selector": "[data-testid=\"explicit-cache-upstream-toggle\"]",
+      "click": true
+    },
+    "changed": true,
+    "strict": true
+  },
+  {
+    "name": "adaptive_address_changed",
+    "platform": "deepseek",
+    "type": "apikey",
+    "credentials": {
+      "account_mode": "payg",
+      "api_protocol": "adaptive",
+      "base_url": "https://fixture.invalid/chat",
+      "api_base_urls": {
+        "chat_completions": "https://fixture.invalid/chat",
+        "anthropic": "https://fixture.invalid/anthropic",
+        "responses": "https://fixture.invalid/responses"
+      },
+      "model_mapping": {
+        "deepseek-chat": "deepseek-chat"
+      }
+    },
+    "extra": {},
+    "server_credentials": {
+      "api_key": "synthetic-old-key"
+    },
+    "payload": {
+      "credentials": {
+        "account_mode": "payg",
+        "api_protocol": "adaptive",
+        "base_url": "https://changed.fixture.invalid/chat",
+        "api_base_urls": {
+          "chat_completions": "https://changed.fixture.invalid/chat",
+          "anthropic": "https://fixture.invalid/anthropic",
+          "responses": "https://fixture.invalid/responses"
+        },
+        "model_mapping": {
+          "deepseek-chat": "deepseek-chat"
+        }
+      },
+      "extra": {}
+    },
+    "action": {
+      "selector": "[data-testid=\"account-adaptive-url-chat_completions\"]",
+      "value": "https://changed.fixture.invalid/chat"
+    },
+    "changed": true,
+    "strict": true
+  },
+  {
+    "name": "extra_changed",
+    "platform": "anthropic",
+    "type": "oauth",
+    "credentials": {
+      "model_mapping": {
+        "claude-fixture": "claude-fixture"
+      }
+    },
+    "extra": {
+      "enable_tls_fingerprint": false
+    },
+    "server_credentials": {
+      "access_token": "synthetic-access",
+      "refresh_token": "synthetic-refresh"
+    },
+    "payload": {
+      "credentials": {
+        "model_mapping": {
+          "claude-fixture": "claude-fixture"
+        }
+      },
+      "extra": {
+        "enable_tls_fingerprint": true
+      }
+    },
+    "action": {
+      "selector": "[data-testid=\"account-tls-fingerprint\"]",
+      "click": true
+    },
+    "changed": true,
+    "strict": true
+  },
+  {
+    "name": "mode_changed",
+    "platform": "opencode_go",
+    "type": "apikey",
+    "credentials": {
+      "account_mode": "zen",
+      "api_protocol": "adaptive",
+      "base_url": "https://opencode.ai/zen/v1",
+      "api_base_urls": {
+        "chat_completions": "https://opencode.ai/zen/v1",
+        "anthropic": "https://opencode.ai/zen",
+        "responses": "https://opencode.ai/zen/v1"
+      },
+      "model_mapping": {
+        "gpt-5.2": "gpt-5.2"
+      }
+    },
+    "extra": {},
+    "server_credentials": {
+      "api_key": "synthetic-old-key"
+    },
+    "changed": true,
+    "strict": true,
+    "action": {
+      "text": "admin.accounts.opencodeGo.accountMode.go"
+    },
+    "payload": {
+      "credentials": {
+        "account_mode": "go",
+        "api_protocol": "adaptive",
+        "base_url": "https://opencode.ai/zen/go/v1",
+        "api_base_urls": {
+          "chat_completions": "https://opencode.ai/zen/go/v1",
+          "anthropic": "https://opencode.ai/zen/go",
+          "responses": "https://opencode.ai/zen/go/v1"
+        },
+        "model_mapping": {
+          "gpt-5.2": "gpt-5.2"
+        },
+        "protocol_rules": [
+          {
+            "pattern": "grok-*",
+            "protocol": "responses"
+          },
+          {
+            "pattern": "gpt-*",
+            "protocol": "responses"
+          },
+          {
+            "pattern": "muse-spark-*",
+            "protocol": "responses"
+          },
+          {
+            "pattern": "minimax-*",
+            "protocol": "anthropic"
+          },
+          {
+            "pattern": "qwen*",
+            "protocol": "anthropic"
+          }
+        ]
+      },
+      "extra": {}
+    }
+  },
+  {
+    "name": "protocol_changed",
+    "platform": "deepseek",
+    "type": "apikey",
+    "credentials": {
+      "account_mode": "payg",
+      "api_protocol": "adaptive",
+      "base_url": "https://fixture.invalid/chat",
+      "api_base_urls": {
+        "chat_completions": "https://fixture.invalid/chat",
+        "anthropic": "https://fixture.invalid/anthropic",
+        "responses": "https://fixture.invalid/responses"
+      },
+      "model_mapping": {
+        "deepseek-chat": "deepseek-chat"
+      }
+    },
+    "extra": {},
+    "server_credentials": {
+      "api_key": "synthetic-old-key"
+    },
+    "payload": {
+      "credentials": {
+        "account_mode": "payg",
+        "api_protocol": "responses",
+        "base_url": "https://fixture.invalid/responses",
+        "model_mapping": {
+          "deepseek-chat": "deepseek-chat"
+        }
+      },
+      "extra": {}
+    },
+    "action": {
+      "text": "admin.accounts.cnProviders.apiProtocol.responses"
+    },
+    "changed": true,
+    "strict": true
+  }
+]

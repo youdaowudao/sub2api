@@ -1,5 +1,5 @@
 <template>
-  <div class="card min-w-0 p-4">
+  <div class="group-cache-card card min-w-0 p-4" data-testid="group-cache-rate">
     <h3 class="mb-1 text-sm font-semibold text-gray-900 dark:text-white">
       {{ t('admin.dashboard.groupCacheHitRate') }}
     </h3>
@@ -10,16 +10,16 @@
     <div v-if="loading" class="flex h-48 items-center justify-center">
       <LoadingSpinner />
     </div>
-    <ul v-else-if="topGroups.length > 0" class="space-y-3">
-      <li v-for="group in topGroups" :key="group.group_id" class="space-y-1">
+    <ul v-else-if="topGroups.length > 0" class="group-cache-list" :class="{ 'group-cache-list-columns': topGroups.length > 5 }">
+      <li v-for="group in topGroups" :key="group.group_id" :data-group-id="group.group_id" class="min-w-0 space-y-1">
+        <span
+          class="group-cache-name block min-w-0 text-xs font-medium text-gray-900 dark:text-white"
+          :title="group.group_name || t('admin.dashboard.noGroup')"
+        >
+          {{ group.group_name || t('admin.dashboard.noGroup') }}
+        </span>
         <div class="flex items-center justify-between gap-2 text-xs">
-          <span
-            class="min-w-0 flex-1 truncate font-medium text-gray-900 dark:text-white"
-            :title="group.group_name || t('admin.dashboard.noGroup')"
-          >
-            {{ group.group_name || t('admin.dashboard.noGroup') }}
-          </span>
-          <span class="shrink-0 text-gray-500 dark:text-gray-400">
+          <span class="min-w-0 break-words tabular-nums text-gray-500 dark:text-gray-400">
             {{ t('admin.dashboard.requests') }} {{ group.requests.toLocaleString() }}
           </span>
           <span
@@ -62,5 +62,31 @@ const props = defineProps<{
   dateMode?: boolean
 }>()
 
-const topGroups = computed(() => [...props.groups].sort((a, b) => b.requests - a.requests).slice(0, 5))
+const topGroups = computed(() => [...props.groups].sort((a, b) => b.requests - a.requests).slice(0, 10))
 </script>
+
+<style scoped>
+.group-cache-card {
+  container: group-cache / inline-size;
+}
+
+.group-cache-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.group-cache-name {
+  overflow-wrap: anywhere;
+}
+
+@container group-cache (min-width: 520px) {
+  .group-cache-list-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(5, auto);
+    grid-auto-flow: column;
+    column-gap: 1.5rem;
+    align-items: start;
+  }
+}
+</style>
