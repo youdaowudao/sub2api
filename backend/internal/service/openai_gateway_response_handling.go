@@ -35,6 +35,8 @@ type openaiStreamingResult struct {
 	searchCount      int
 }
 
+var errOpenAISSEPanic = errors.New("openai SSE reader panicked")
+
 type openaiNonStreamingResult struct {
 	*OpenAIUsage
 	usage            *OpenAIUsage
@@ -502,6 +504,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			result, err := finalizeStream()
 			return result, err, true
+		}
+		if errors.Is(scanErr, errOpenAISSEPanic) {
+			return resultWithUsage(), errOpenAISSEPanic, true
 		}
 		// 客户端断开/取消请求时，上游读取往往会返回 context canceled。
 		// /v1/responses 的 SSE 事件必须符合 OpenAI 协议；这里不注入自定义 error event，避免下游 SDK 解析失败。
@@ -1138,6 +1143,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	go func(scanBuf *sseScannerBuf64K) {
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
+		defer func() {
+			if recover() != nil {
+				// Deliver the error while the scan event channel is still open.
+				logger.LegacyPrintf("service.openai_gateway", "OpenAI SSE reader panic: account=%d", account.ID)
+				_ = sendEvent(scanEvent{err: errOpenAISSEPanic})
+			}
+		}()
 		for documentScanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			if !sendEvent(scanEvent{line: documentScanner.Text(), confirmedEmptySuccess: documentScanner.ConfirmedEmptySuccess()}) {
