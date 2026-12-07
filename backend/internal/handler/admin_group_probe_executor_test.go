@@ -161,6 +161,83 @@ func (f *groupProbeExecutorFixture) execute(ctx context.Context, emit func(servi
 	return execute(ctx, f.group, 42, "gpt-5.1", groupProbeResponses, emit).Status
 }
 
+func TestGroupProbeExecutorAdmitsDifferentTargetsInParallel(t *testing.T) {
+	for _, scenario := range []struct {
+		name string
+	}{
+		{name: "different_group"},
+		{name: "different_protocol"},
+		{name: "same_target_rejected"},
+		{name: "different_admin"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newGroupProbeExecutorFixture(t, false, false)
+			firstGroup, secondGroup := *f.group, *f.group
+			firstProtocol, secondProtocol := groupProbeResponses, groupProbeResponses
+			secondAdminID := int64(42)
+			secondModel := "gpt-5.1"
+			switch scenario.name {
+			case "different_group":
+				secondGroup.ID++
+			case "different_protocol":
+				firstGroup.Platform = service.PlatformComposite
+				secondGroup.Platform = service.PlatformComposite
+				secondProtocol = groupProbeChat
+			case "same_target_rejected":
+				firstProtocol = ""
+				secondModel = "gpt-5.2"
+			case "different_admin":
+				secondAdminID++
+			}
+
+			firstEntered := make(chan struct{})
+			releaseFirst := make(chan struct{})
+			firstDone := make(chan struct{})
+			policyCalls := 0
+			execute := NewGroupProbeExecutor(f.gateway, f.handler, func(*service.Group, bool) gin.HandlerFunc {
+				policyCalls++
+				if policyCalls == 1 {
+					close(firstEntered)
+					<-releaseFirst
+				}
+				return func(c *gin.Context) { c.AbortWithStatus(http.StatusBadRequest) }
+			})
+			emit := func(service.GroupProbeAttempt) {}
+			go func() {
+				defer close(firstDone)
+				execute(context.Background(), &firstGroup, 42, "gpt-5.1", firstProtocol, emit)
+			}()
+			released := false
+			finishFirst := func() {
+				if !released {
+					close(releaseFirst)
+					released = true
+				}
+				<-firstDone
+			}
+			defer finishFirst()
+			select {
+			case <-firstEntered:
+			case <-firstDone:
+				t.Fatal("first probe returned before entering the route policy")
+			case <-time.After(5 * time.Second):
+				t.Fatal("first probe did not enter the route policy")
+			}
+
+			second := execute(context.Background(), &secondGroup, secondAdminID, secondModel, secondProtocol, emit)
+			if scenario.name == "same_target_rejected" {
+				require.Equal(t, "not_applicable", second.Status)
+				require.Equal(t, 1, policyCalls, "the duplicate probe entered the route policy")
+				finishFirst()
+				execute(context.Background(), &secondGroup, secondAdminID, secondModel, secondProtocol, emit)
+				require.Equal(t, 2, policyCalls, "the same target was not admitted after the first probe finished")
+				return
+			}
+			require.Equal(t, 2, policyCalls, "the second probe did not enter the route policy while the first was active")
+		})
+	}
+}
+
 func TestGroupProbeExecutorUsesRealGatewaySwitchAndLeavesBillingUntouched(t *testing.T) {
 	for _, retrySame := range []bool{false, true} {
 		t.Run(fmt.Sprintf("same_account_retry=%t", retrySame), func(t *testing.T) {

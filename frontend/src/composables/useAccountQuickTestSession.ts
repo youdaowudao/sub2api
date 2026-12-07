@@ -87,7 +87,6 @@ export function createAccountQuickTestSession(account: Readonly<Ref<Account | nu
   function explicitCancel(key: string) { controllers.get(key)?.abort() }
   function closeDetailed() { detailShow.value = false }
   function dispose() {
-    for (const abort of controllers.values()) abort.abort()
     controllers.clear()
     if (clock) clearInterval(clock)
     clock = undefined

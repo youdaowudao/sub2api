@@ -48,7 +48,7 @@
         {{ loadingModels ? t('common.loading') : t('admin.accounts.batchTest.loadFailed') }}
         <button v-if="modelLoadFailed && !loadingModels" type="button" class="btn btn-secondary btn-sm ml-2" @click="loadAvailableModels">{{ t('admin.accounts.groupOptionsRetry') }}</button>
       </div>
-      <div v-if="!quickSelection && account && (batchWasAvailable || batchModels.length || batchPanel?.running)" class="flex gap-2">
+      <div v-if="!quickSelection && account && (batchWasAvailable || batchModels.length || batchPanel?.running || batchPanel?.hasResults)" class="flex gap-2">
         <button type="button" data-testid="account-test-batch-mode" class="btn btn-sm" :class="batchMode ? 'btn-primary' : 'btn-secondary'" :disabled="requestInFlight" @click="batchMode = true">{{ t('admin.accounts.batchTest.allText') }}</button>
         <button type="button" data-testid="account-test-single-mode" class="btn btn-sm" :class="!batchMode ? 'btn-primary' : 'btn-secondary'" :disabled="Boolean(batchPanel?.running)" @click="batchMode = false">{{ t('admin.accounts.batchTest.single') }}</button>
       </div>
@@ -401,7 +401,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
+import { computed, reactive, ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -450,7 +450,8 @@ let testGeneration = 0
 let modelLoadGeneration = 0
 const quickActualModel = ref('')
 const terminalRef = ref<HTMLElement | null>(null)
-const requestInFlight = ref(false)
+const inFlightAccounts = reactive(new Set<number>())
+const requestInFlight = computed(() => !!props.account && inFlightAccounts.has(props.account.id))
 const testPoolAllowed = ref(false)
 const status = ref<'idle' | 'connecting' | 'success' | 'error'>('idle')
 const outputLines = ref<OutputLine[]>([])
@@ -462,7 +463,7 @@ const batchWasAvailable = ref(false)
 const batchPanel = ref<InstanceType<typeof AccountTextBatchPanel> | null>(null)
 const batchModels = computed(() => Array.from(new Map(availableModels.value.filter(m => isTextTestModel(props.account, m.id)).map(m => [m.id, m])).values()))
 const skippedBatchModels = computed(() => [...new Set(availableModels.value.map(m => m.id).filter(id => !batchModels.value.some(m => m.id === id)))])
-const batchActive = computed(() => !props.quickSelection && batchMode.value && (batchWasAvailable.value || batchModels.value.length > 0 || !!batchPanel.value?.running))
+const batchActive = computed(() => !props.quickSelection && batchMode.value && (batchWasAvailable.value || batchModels.value.length > 0 || !!batchPanel.value?.running || !!batchPanel.value?.hasResults))
 watch(batchModels, models => { if (models.length) batchWasAvailable.value = true })
 const modelLoadFailed = ref(false)
 
@@ -471,7 +472,6 @@ const testPrompt = ref('')
 const alphaSearchModelId = ref('')
 const alphaSearchPrompt = ref('')
 const loadingModels = ref(false)
-let abortController: AbortController | null = null
 const generatedImages = ref<PreviewMedia[]>([])
 const generatedAudios = ref<PreviewMedia[]>([])
 const generatedVideos = ref<PreviewMedia[]>([])
@@ -927,21 +927,8 @@ const resetState = () => {
 
 const handleClose = () => {
   batchPanel.value?.stop()
-  if (!props.quickSelection && status.value === 'connecting') {
-    status.value = 'error'
-    errorMessage.value = t('admin.accounts.batchTest.stoppedContentRetained')
-    abortStream()
-  }
   publishQuickSnapshot()
   emit('close')
-}
-
-const abortStream = () => {
-  testGeneration++
-  if (abortController) {
-    abortController.abort()
-    abortController = null
-  }
 }
 
 const addLine = (text: string, className: string = 'text-gray-300') => {
@@ -958,7 +945,7 @@ const scrollToBottom = async () => {
 
 onBeforeUnmount(() => {
   modelLoadGeneration++
-  if (props.quickSelection || isAlphaSearchTest.value) abortStream()
+  testGeneration++
 })
 
 const startTest = async () => {
@@ -977,18 +964,15 @@ const startTest = async () => {
   }
   addLine('', 'text-gray-300')
 
-  abortStream()
-
-  abortController = new AbortController()
+  testGeneration++
   const current = testGeneration
-  const controller = abortController
   const alphaSearch = isAlphaSearchTest.value
   const accountId = props.account.id
   const stopOnTerminal = alphaSearch || !!props.quickSelection
   const requestSession = props.quickSelection?.session
-  requestInFlight.value = true
+  inFlightAccounts.add(accountId)
   if (requestSession !== undefined) emit('quick-busy', requestSession, true)
-  const stale = () => (current !== testGeneration || controller.signal.aborted || props.account?.id !== accountId)
+  const stale = () => current !== testGeneration || props.account?.id !== accountId
 
   try {
     const requestBody: {
@@ -1042,12 +1026,11 @@ const startTest = async () => {
         'Content-Type': 'application/json',
         [ADMIN_UI_REQUEST_HEADER]: '1'
       },
-      body: JSON.stringify(requestBody),
-      signal: controller.signal
+      body: JSON.stringify(requestBody)
     })
 
-    if (stale()) return
     if (!response.ok) {
+      await response.text().catch(() => undefined)
       throw new Error(`HTTP error! status: ${response.status}`)
     }
 
@@ -1058,20 +1041,19 @@ const startTest = async () => {
 
     const decoder = new TextDecoder()
     let buffer = ''
+    let terminalSeen = false
 
     while (true) {
       const { done, value } = await reader.read()
-      if (stale()) {
-        if (!stopOnTerminal && !controller.signal.aborted) {
-          // A detached ordinary test must drain its original response so its
-          // server-side completion/recovery is not interrupted.
-          if (done) return
-          continue
-        }
-        void reader.cancel().catch(() => undefined)
-        return
+      if (stale() && !stopOnTerminal) {
+        // Drain detached ordinary tests so account recovery can finish.
+        if (done) return
+        continue
       }
-      if (done) break
+      if (done) {
+        if (stale()) return
+        break
+      }
 
       buffer += decoder.decode(value, { stream: true })
       const lines = buffer.split('\n')
@@ -1083,14 +1065,19 @@ const startTest = async () => {
           if (jsonStr) {
             try {
               const event = JSON.parse(jsonStr)
-              if (!stopOnTerminal || status.value === 'connecting') handleEvent(event)
+              if (event.type === 'test_complete' || event.type === 'error') terminalSeen = true
+              if (!stale() && (!stopOnTerminal || status.value === 'connecting')) handleEvent(event)
             } catch (e) {
               console.error('Failed to parse SSE event:', e)
             }
           }
         }
       }
-      if (stopOnTerminal && status.value !== 'connecting') { void reader.cancel().catch(() => undefined); break }
+      if (stopOnTerminal && (stale() ? terminalSeen : status.value !== 'connecting')) {
+        void reader.cancel().catch(() => undefined)
+        if (stale()) return
+        break
+      }
     }
     if (stale()) return
     if (status.value === 'connecting') {
@@ -1100,20 +1087,14 @@ const startTest = async () => {
     }
   } catch (error: unknown) {
     if (stale()) return
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      status.value = 'error'
-      errorMessage.value = t('admin.accounts.batchTest.stoppedContentRetained')
-      return
-    }
     status.value = 'error'
     const msg = error instanceof Error ? error.message : t('common.unknownError')
     errorMessage.value = msg
     if (props.quickSelection) emit('quick-result', { success: false, elapsed: performance.now() - quickStarted, error: msg, model: quickActualModel.value, session: props.quickSelection.session })
     addLine(t('admin.accounts.errorPrefix', { message: msg }), 'text-red-400')
   } finally {
-    requestInFlight.value = false
+    inFlightAccounts.delete(accountId)
     if (requestSession !== undefined) emit('quick-busy', requestSession, false)
-    if (abortController === controller) abortController = null
     if (current === testGeneration) publishQuickSnapshot()
   }
 }
@@ -1250,8 +1231,7 @@ watch(
     const changed = id !== previous?.[1] || session !== previous?.[2]
     if (changed) {
       initializingIdentity = true
-      if (status.value === 'connecting') { status.value = 'error'; errorMessage.value = t('admin.accounts.batchTest.stoppedContentRetained'); abortStream() }
-      else testGeneration++ // terminal streams keep draining without painting the new account
+      testGeneration++
       modelLoadGeneration++
       modeSnapshots.clear()
       selectedModelId.value = ''; inputSummary.value = ''; clearMediaUploads()
@@ -1271,7 +1251,6 @@ watch(
     }
     if (!show) {
       batchPanel.value?.stop()
-      if (!props.quickSelection && status.value === 'connecting') { status.value = 'error'; errorMessage.value = t('admin.accounts.batchTest.stoppedContentRetained'); abortStream() }
       return
     }
     if (props.account && !props.quickSelection) await loadAvailableModels()

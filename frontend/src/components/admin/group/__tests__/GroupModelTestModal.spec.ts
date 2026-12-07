@@ -36,6 +36,68 @@ beforeEach(() => {
 })
 
 describe('GroupModelTestModal', () => {
+  async function startTwoProtocols() {
+    mocks.catalogue.mockImplementation(async (_group: number, protocol: string) => ({
+      protocol, models: ['text-a', 'text-b'].map(id => ({ id, testable: true }))
+    }))
+    const pending = new Map<string, (result: GroupTestComplete) => void>()
+    mocks.probe.mockImplementation((_group: number, model: string, protocol: string) =>
+      new Promise<GroupTestComplete>(resolve => { pending.set(`${protocol}:${model}`, resolve) })
+    )
+    const wrapper = mountModal()
+    const started = () => mocks.probe.mock.calls.map(call => [call[2], call[1]])
+    function finish(protocol: string, model: string, error?: string) {
+      const key = `${protocol}:${model}`
+      pending.get(key)?.({ status: 'failure', elapsed_ms: 50, error })
+      pending.delete(key)
+    }
+    await flushPromises()
+    await wrapper.get('[data-testid="group-test-start"]').trigger('click')
+    const select = wrapper.get('[data-testid="group-test-protocol"]')
+    expect(select.attributes('disabled')).toBeUndefined()
+    await select.setValue('messages')
+    await flushPromises()
+    await wrapper.get('[data-testid="group-test-start"]').trigger('click')
+    expect(started()).toEqual([['chat_completions', 'text-a'], ['messages', 'text-a']])
+    return { wrapper, select, started, finish }
+  }
+
+  it('stops only the selected protocol and keeps late results with their protocol', async () => {
+    const { wrapper, select, started, finish } = await startTwoProtocols()
+    await wrapper.get('[data-testid="group-test-stop"]').trigger('click')
+    finish('chat_completions', 'text-a', 'p1-late-evidence')
+    await flushPromises()
+    expect(started()).toEqual([['chat_completions', 'text-a'], ['messages', 'text-a'], ['chat_completions', 'text-b']])
+    expect(wrapper.text()).not.toContain('p1-late-evidence')
+    finish('messages', 'text-a')
+    await flushPromises()
+    expect(started()).toHaveLength(3)
+    const secondModel = wrapper.get('input[aria-label="text-b"]').element.closest('[data-testid="group-test-model"]')
+    expect(secondModel?.textContent).toContain('admin.groups.modelTest.status.pending')
+    await select.setValue('chat_completions')
+    await flushPromises()
+    expect(wrapper.text()).toContain('p1-late-evidence')
+    expect(wrapper.find('[data-testid="group-test-stop"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="group-test-start"]').exists()).toBe(false)
+    finish('chat_completions', 'text-b')
+    await flushPromises()
+  })
+
+  it('stops all protocol queues on close and keeps the visible protocol locked after reopening', async () => {
+    const { wrapper, started, finish } = await startTwoProtocols()
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const stop = wrapper.get('[data-testid="group-test-stop"]')
+    expect(stop.attributes('disabled')).toBeDefined()
+    expect(stop.text()).toBe('admin.groups.modelTest.stopping')
+    expect(wrapper.find('[data-testid="group-test-start"]').exists()).toBe(false)
+    finish('chat_completions', 'text-a')
+    finish('messages', 'text-a')
+    await flushPromises()
+    expect(started()).toEqual([['chat_completions', 'text-a'], ['messages', 'text-a']])
+  })
+
   it('renders the existing paid-test controls in the active DOM without starting a test', async () => {
     const wrapper = mountModal()
     await flushPromises()

@@ -387,7 +387,7 @@
               @upstream-sync-finished="refreshGrokDiagnostics"
             ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
                   :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
                   :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
@@ -1004,7 +1004,7 @@
             @upstream-sync-finished="refreshGrokDiagnostics"
           ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
                   :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
                   :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
@@ -1290,7 +1290,7 @@
           <div v-if="modelRestrictionMode === 'whitelist'">
             <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
                   :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
                   :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
@@ -1532,7 +1532,7 @@
           <div v-if="modelRestrictionMode === 'whitelist'">
             <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" platform="anthropic" ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
                   :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
                   :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
@@ -4726,7 +4726,7 @@ function quickConnectionSignature() {
   return JSON.stringify([form.proxy_id, editBaseUrl.value, editApiKey.value, editApiProtocol.value, editAccountMode.value, editOpenCodeAccountMode.value, openAIResponsesMode.value, props.account?.platform === 'openai' && props.account.type === 'apikey' ? [openAIEndpointCapabilities.value, openAIVideoEnabled.value] : null, editAdaptiveBaseUrls.value, editOpenCodeGoProtocolRules.value, editZhipuOrganization.value, editZhipuProject.value, editBedrockAccessKeyId.value, editBedrockSecretAccessKey.value, editBedrockSessionToken.value, editBedrockRegion.value, editBedrockForceGlobal.value, editBedrockApiKeyValue.value, editVertexProjectId.value, editVertexClientEmail.value, editVertexLocation.value, editVertexApiKey.value, antigravityProjectId.value, grokOAuthCustomBaseUrlEnabled.value, grokOAuthBaseUrl.value, customBaseUrlEnabled.value, customBaseUrl.value, headerOverrideEnabled.value, headerOverrideRows.value, tlsFingerprintEnabled.value, tlsFingerprintProfileId.value, anthropicAPIKeyAuthScheme.value])
 }
 const quickTestConnectionDirty = computed(() => !!props.account && quickConnectionSignature() !== savedQuickTestConnection.value)
-const { results: whitelistBatchResults, running: whitelistBatchRunning, stopping: whitelistBatchStopping, finishingPrevious: whitelistBatchFinishingPrevious, drainingResults: whitelistDrainingResults, run: runWhitelistBatch, stop: stopWhitelistBatch, reset: resetWhitelistBatch } = useAccountTextBatch()
+const { results: whitelistBatchResults, running: whitelistBatchRunning, stopping: whitelistBatchStopping, run: runWhitelistBatch, stop: stopWhitelistBatch } = useAccountTextBatch(() => props.account?.id)
 const quickTestSession = provideAccountQuickTestSession(computed(() => props.account), key => t(key))
 const whitelistQuickBusy = computed(() => new Set(quickTestSession.actualInFlight.value.map(row => row.key)))
 const whitelistTestable = computed(() => allowedModels.value.filter(model => isSavedPrimaryWhitelistModel(props.account, model) && isTextTestModel(props.account, model) && !quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value)))
@@ -4740,12 +4740,6 @@ async function runWhitelistTests() {
   }
   await runWhitelistBatch(props.account, targets, true, whitelistConcurrency.value)
 }
-let whitelistBatchAccountID = props.account?.id
-watch(() => props.account?.id, id => {
-  if (id === undefined) return
-  if (whitelistBatchAccountID !== undefined && id !== whitelistBatchAccountID) resetWhitelistBatch()
-  whitelistBatchAccountID = id
-}, { flush: 'sync' })
 
 const upstreamGroupSource = computed(() => {
   const account = props.account

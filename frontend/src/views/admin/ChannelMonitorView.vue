@@ -103,7 +103,7 @@
           <template #cell-actions="{ row }">
             <MonitorActionsCell
               :row="row"
-              :running="runningId === row.id"
+              :running="runningIds.has(row.id)"
               :duplicating="duplicatingIds.has(row.id)"
               @run="handleRunNow"
               @duplicate="handleDuplicate"
@@ -151,6 +151,7 @@
 
     <MonitorRunResultDialog
       :show="showRunResult"
+      :name="runResultName"
       :results="runResults"
       @close="showRunResult = false"
     />
@@ -216,7 +217,7 @@ const {
 
 const monitors = ref<ChannelMonitor[]>([])
 const loading = ref(false)
-const runningId = ref<number | null>(null)
+const runningIds = reactive(new Set<number>())
 const searchQuery = ref('')
 const providerFilter = ref<Provider | ''>('')
 const enabledFilter = ref<'' | 'true' | 'false'>('')
@@ -228,6 +229,7 @@ const editing = ref<ChannelMonitor | null>(null)
 const showDeleteDialog = ref(false)
 const deleting = ref<ChannelMonitor | null>(null)
 const showRunResult = ref(false)
+const runResultName = ref('')
 const runResults = ref<CheckResult[]>([])
 const duplicatingIds = reactive(new Set<number>())
 
@@ -329,10 +331,11 @@ async function handleRunNow(row: ChannelMonitor) {
     appStore.showError(t('admin.channelMonitor.runFailed'))
     return
   }
-  if (runningId.value != null) return
-  runningId.value = row.id
+  if (runningIds.has(row.id)) return
+  runningIds.add(row.id)
   try {
     const res = await adminAPI.channelMonitor.runNow(row.id)
+    runResultName.value = row.name
     runResults.value = res.results || []
     showRunResult.value = true
     appStore.showSuccess(t('admin.channelMonitor.runSuccess'))
@@ -341,7 +344,7 @@ async function handleRunNow(row: ChannelMonitor) {
   } catch (err: unknown) {
     appStore.showError(extractApiErrorMessage(err, t('admin.channelMonitor.runFailed')))
   } finally {
-    runningId.value = null
+    runningIds.delete(row.id)
   }
 }
 
