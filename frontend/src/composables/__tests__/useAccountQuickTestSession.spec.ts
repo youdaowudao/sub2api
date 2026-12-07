@@ -108,7 +108,7 @@ it('lets another account test the same target without aborting the original requ
     const signal: AbortSignal = mock.probe.mock.calls[0][4]
     expect(signal.aborted).toBe(false)
     second = session.startText(session.recordFor('a', 'target')!)
-    expect(mock.probe.mock.calls.map(call => [call[0], call[1]])).toEqual([[1, 'target'], [2, 'target']])
+    expect(mock.probe.mock.calls.map(call => [call[0], call[1], call[3]])).toEqual([[1, 'a', 'target'], [2, 'a', 'target']])
   } finally {
     finishes.forEach(finish => finish({ status: 'success' }))
     await Promise.all([first, second])

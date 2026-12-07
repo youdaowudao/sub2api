@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: pnpm/action-setup@v6
         with:
           version: 9
@@ -29,6 +30,27 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: pnpm install --frozen-lockfile
+      - name: Recheck updated quick-test assertion against the old implementation
+        working-directory: frontend
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/test-state"
+          mkdir -p "$evidence"
+          source=src/composables/useAccountQuickTestSession.ts
+          new_source=$(mktemp)
+          cp "$source" "$new_source"
+          trap 'mv "$new_source" "$source"' EXIT
+          git show 32d5916658a7bbda275f513d04755c6ebc6a5607:frontend/"$source" > "$source"
+          status=0
+          if pnpm exec vitest run src/composables/__tests__/useAccountQuickTestSession.spec.ts \
+            --maxWorkers=1 --minWorkers=1 --reporter=verbose --reporter=json \
+            --outputFile.json="$evidence/quick-old.json" 2>&1 | tee "$evidence/quick-old.log"; then
+            status=0
+          else
+            status=${PIPESTATUS[0]}
+          fi
+          test "$status" -eq 1
+          node -e 'const r = require(process.argv[1]); process.exit(r.numPassedTests === 5 && r.numFailedTests === 2 ? 0 : 1)' "$evidence/quick-old.json"
       - name: Run each regression file
         working-directory: frontend
         shell: bash
