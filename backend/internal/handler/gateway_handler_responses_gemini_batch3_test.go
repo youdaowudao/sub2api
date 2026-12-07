@@ -353,7 +353,11 @@ func TestGatewayResponses_GeminiCancelledUserWaitDoesNotReadHistory(t *testing.T
 	require.Zero(t, f.cache.gets, "waiting for admission must not load conversation history")
 	require.Zero(t, f.cache.sets)
 	require.Empty(t, f.upstream.urls)
-	require.Zero(t, rec.Body.Len())
+	// The pre-existing concurrency handler reports a cancelled wait as 499.
+	// Preserve that response while ensuring no Gemini history or generation ran.
+	require.Equal(t, statusClientClosedRequest, rec.Code)
+	require.Equal(t, "context canceled", gjson.Get(rec.Body.String(), "error.message").String())
+	require.Equal(t, "api_error", gjson.Get(rec.Body.String(), "error.type").String())
 	require.Zero(t, f.slots.held.Load())
 }
 
@@ -380,8 +384,9 @@ func TestGatewayResponses_GeminiReservesReplayedHistory(t *testing.T) {
 
 func testGatewayResponsesReservesReplayedHistory(t *testing.T, fallback bool) {
 	t.Helper()
+	// Use a model with built-in pricing so the test reaches balance reservation.
 	f := newBatch3ResponsesFixture(t)
-	firstBody, err := json.Marshal(map[string]any{"model": "gemini-2.5-flash", "input": strings.Repeat("long history ", 2000)})
+	firstBody, err := json.Marshal(map[string]any{"model": "gemini-4-carbon", "input": strings.Repeat("long history ", 2000)})
 	require.NoError(t, err)
 	first := f.request(t, context.Background(), 9382, 9383, f.group.ID, string(firstBody))
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
@@ -401,7 +406,7 @@ func testGatewayResponsesReservesReplayedHistory(t *testing.T, fallback bool) {
 	}
 	require.NotEmpty(t, stored.Items)
 	current := json.RawMessage(`{"type":"message","role":"user","content":"next"}`)
-	body, err := json.Marshal(map[string]any{"model": "gemini-2.5-flash", "previous_response_id": id, "input": []json.RawMessage{current}, "store": false})
+	body, err := json.Marshal(map[string]any{"model": "gemini-4-carbon", "previous_response_id": id, "input": []json.RawMessage{current}, "store": false})
 	require.NoError(t, err)
 	combined := append(append([]json.RawMessage(nil), stored.Items...), current)
 	input, err := json.Marshal(combined)
@@ -422,9 +427,9 @@ func testGatewayResponsesReservesReplayedHistory(t *testing.T, fallback bool) {
 	t.Cleanup(billing.Stop)
 	f.h.billingCacheService = billing
 	key := &service.APIKey{ID: 9383, UserID: 9382, GroupID: &f.group.ID, Group: f.group, User: &service.User{ID: 9382, Balance: 100}}
-	expected, priced := f.h.gatewayService.EstimateInflightReservation(context.Background(), key, tokenInflightEstimate("gemini-2.5-flash", expectedBody))
+	expected, priced := f.h.gatewayService.EstimateInflightReservation(context.Background(), key, tokenInflightEstimate("gemini-4-carbon", expectedBody))
 	require.True(t, priced)
-	shortEstimate, shortPriced := f.h.gatewayService.EstimateInflightReservation(context.Background(), key, tokenInflightEstimate("gemini-2.5-flash", body))
+	shortEstimate, shortPriced := f.h.gatewayService.EstimateInflightReservation(context.Background(), key, tokenInflightEstimate("gemini-4-carbon", body))
 	require.True(t, shortPriced)
 	require.Greater(t, expected, shortEstimate, "the fixture must distinguish replayed history from the short continuation")
 	rec := f.request(t, context.Background(), 9382, 9383, f.group.ID, string(body))
@@ -545,6 +550,7 @@ func TestGatewayResponses_AntigravityCompleteInputDoesNotReadGeminiHistory(t *te
 }
 
 func TestGatewayResponses_AntigravityRetryToGeminiReservesFullHistory(t *testing.T) {
+	// Built-in Gemini pricing keeps the short/full reservation comparison offline.
 	for _, insufficient := range []bool{false, true} {
 		name := "allowed"
 		if insufficient {
@@ -552,7 +558,7 @@ func TestGatewayResponses_AntigravityRetryToGeminiReservesFullHistory(t *testing
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newBatch3ResponsesFixture(t)
-			firstBody, _ := json.Marshal(map[string]any{"model": "gemini-2.5-flash", "input": strings.Repeat("long history ", 2000)})
+			firstBody, _ := json.Marshal(map[string]any{"model": "gemini-4-carbon", "input": strings.Repeat("long history ", 2000)})
 			first := f.request(t, context.Background(), 9382, 9383, f.group.ID, string(firstBody))
 			require.Equal(t, 200, first.Code, first.Body.String())
 			id := gjson.Get(first.Body.String(), "id").String()
@@ -567,7 +573,7 @@ func TestGatewayResponses_AntigravityRetryToGeminiReservesFullHistory(t *testing
 			ag.ID, ag.Priority, ag.Platform, ag.Type = 9399, 0, service.PlatformAntigravity, service.AccountTypeOAuth
 			ag.Extra = map[string]any{"mixed_scheduling": true}
 			// Missing access token makes the first AG attempt fail before response bytes.
-			ag.Credentials = map[string]any{"model_mapping": map[string]any{"gemini-2.5-flash": "gemini-2.5-flash"}}
+			ag.Credentials = map[string]any{"model_mapping": map[string]any{"gemini-4-carbon": "gemini-4-carbon"}}
 			f.scheduler.accounts = []*service.Account{&ag, native}
 			f.h.antigravityGatewayService = service.NewAntigravityGatewayService(nil, nil, nil, service.NewAntigravityTokenProvider(nil, nil, nil), nil, f.upstream, nil, nil)
 			f.h.cfg.RunMode = "standard"
@@ -576,9 +582,9 @@ func TestGatewayResponses_AntigravityRetryToGeminiReservesFullHistory(t *testing
 			billing := service.NewBillingCacheService(reservation, nil, nil, nil, nil, nil, f.h.cfg, nil)
 			t.Cleanup(billing.Stop)
 			f.h.billingCacheService = billing
-			body, _ := json.Marshal(map[string]any{"model": "gemini-2.5-flash", "previous_response_id": id, "input": "next", "store": false})
+			body, _ := json.Marshal(map[string]any{"model": "gemini-4-carbon", "previous_response_id": id, "input": "next", "store": false})
 			key := &service.APIKey{ID: 9383, UserID: 9382, GroupID: &f.group.ID, Group: f.group, User: &service.User{ID: 9382, Balance: 100}}
-			shortAmount, priced := f.h.gatewayService.EstimateInflightReservation(context.Background(), key, tokenInflightEstimate("gemini-2.5-flash", body))
+			shortAmount, priced := f.h.gatewayService.EstimateInflightReservation(context.Background(), key, tokenInflightEstimate("gemini-4-carbon", body))
 			require.True(t, priced)
 			var state struct {
 				Items []json.RawMessage `json:"items"`
@@ -594,7 +600,7 @@ func TestGatewayResponses_AntigravityRetryToGeminiReservesFullHistory(t *testing
 			require.NoError(t, err)
 			fullBody, err = sjson.DeleteBytes(fullBody, "previous_response_id")
 			require.NoError(t, err)
-			fullAmount, fullPriced := f.h.gatewayService.EstimateInflightReservation(context.Background(), key, tokenInflightEstimate("gemini-2.5-flash", fullBody))
+			fullAmount, fullPriced := f.h.gatewayService.EstimateInflightReservation(context.Background(), key, tokenInflightEstimate("gemini-4-carbon", fullBody))
 			require.True(t, fullPriced)
 			require.Greater(t, fullAmount, shortAmount)
 			if insufficient {
