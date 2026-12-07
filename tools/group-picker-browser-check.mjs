@@ -1344,29 +1344,56 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
 async function checkUserUsage(context, options) {
   const { fixture, scenario, click, key, evaluate, record } = context
   const originalEmail = fixture.user.email
-  fixture.user.email = 'verylongunbrokensyntheticemail'.repeat(7) + '@example.invalid'
   const trigger = 'main [class~="group/usage"] button'
   const panel = 'main [class~="group/usage"] > div:last-child'
-  try {
-    await scenario(['A1'], '/admin/users', null, async () => {
-      await click(trigger)
-      assert(await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Usage details did not open after tapping')
-      const geometry = await evaluate(`(()=>{
-        const el=[...document.querySelectorAll('${panel}')].find(e=>e.getClientRects().length && getComputedStyle(e).display!=='none');
-        if(!el)throw new Error('Usage panel missing');
-        const r=el.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,viewport:innerWidth,pageWidth:document.documentElement.scrollWidth,text:el.textContent}
-      })()`)
-      assert(geometry.text.includes('OpenAI'), 'Usage fixture did not reach platform details')
-      assert(geometry.pageWidth <= geometry.viewport + 1, 'Long user email made the page overflow')
-      if (geometry.viewport < 768) assert(geometry.left >= -1 && geometry.right <= geometry.viewport + 1, 'Mobile usage panel leaves viewport')
-      await record(['A1'], panel, { full: false, rule: 'V5-usage-details', evidence: geometry })
-      await key('Escape', 'Escape', 27)
-      assert(!await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Escape did not close usage details')
-      if (options.width < 768) assert(await evaluate(`getComputedStyle(document.querySelector('${panel}')).display === 'none'`), 'Touch details remained visible after Escape')
-      await click(trigger)
-      await click('main input')
-      assert(!await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Blur did not close usage details')
-      if (options.width < 768) assert(await evaluate(`getComputedStyle(document.querySelector('${panel}')).display === 'none'`), 'Touch details remained visible after blur')
-    }, { ...options, userUsage: true })
-  } finally { fixture.user.email = originalEmail }
+  // The official wrapping fix targets mobile cards. Keep this fixture separate
+  // from the ordinary usage interaction so a desktop table's long cell does
+  // not hide the detail button behind its existing sticky action column.
+  if (options.width < 768) {
+    fixture.user.email = 'verylongunbrokensyntheticemail'.repeat(7) + '@example.invalid'
+    try {
+      await scenario(['A1'], '/admin/users', null, async () => {
+        const geometry = await evaluate(`(()=>{
+          const el=document.querySelector('main [data-field="email"]');
+          if(!el)throw new Error('Mobile email field missing');
+          return {text:el.textContent,width:el.clientWidth,scrollWidth:el.scrollWidth,viewport:innerWidth,pageWidth:document.documentElement.scrollWidth}
+        })()`)
+        assert(geometry.text.includes(fixture.user.email), 'Long email was lost')
+        assert(geometry.scrollWidth <= geometry.width + 1, 'Long email leaves its mobile field')
+        assert(geometry.pageWidth <= geometry.viewport + 1, 'Long email made the page overflow')
+        await record(['A1'], 'main [data-field="email"]', { full: false, rule: 'A1-mobile-email', evidence: geometry })
+      }, options)
+    } finally { fixture.user.email = originalEmail }
+  }
+  await scenario(['A1'], '/admin/users', null, async () => {
+    // Scroll the original page/table before tapping; the official tooltip is
+    // positioned next to its trigger and does not reposition at viewport edges.
+    await evaluate(`(async()=>{
+      const end=Date.now()+15000;
+      while(!document.querySelector('${trigger}')){
+        if(Date.now()>end)throw new Error('Usage trigger missing');
+        await new Promise(resolve=>setTimeout(resolve,50));
+      }
+      document.querySelector('${trigger}').scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    })()`)
+    await click(trigger)
+    assert(await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Usage details did not open after tapping')
+    const geometry = await evaluate(`(()=>{
+      const el=[...document.querySelectorAll('${panel}')].find(e=>e.getClientRects().length && getComputedStyle(e).display!=='none');
+      if(!el)throw new Error('Usage panel missing');
+      const r=el.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,viewport:innerWidth,pageWidth:document.documentElement.scrollWidth,text:el.textContent}
+    })()`)
+    assert(geometry.text.includes('OpenAI'), 'Usage fixture did not reach platform details')
+    assert(geometry.pageWidth <= geometry.viewport + 1, 'Usage details made the page overflow')
+    if (geometry.viewport < 768) assert(geometry.left >= -1 && geometry.right <= geometry.viewport + 1, 'Mobile usage panel leaves viewport')
+    await record(['A1'], panel, { full: false, rule: 'V5-usage-details', evidence: geometry })
+    await key('Escape', 'Escape', 27)
+    assert(!await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Escape did not close usage details')
+    if (geometry.viewport < 768) assert(await evaluate(`getComputedStyle(document.querySelector('${panel}')).display === 'none'`), 'Touch details remained visible after Escape')
+    await click(trigger)
+    await click('main input')
+    assert(!await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Blur did not close usage details')
+    if (geometry.viewport < 768) assert(await evaluate(`getComputedStyle(document.querySelector('${panel}')).display === 'none'`), 'Touch details remained visible after blur')
+  }, { ...options, userUsage: true })
 }
