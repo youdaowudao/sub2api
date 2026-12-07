@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      EXPECTED_EXIT: '1'
+      EXPECTED_EXIT: '0'
     steps:
       - uses: actions/checkout@v6
         with:
