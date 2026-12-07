@@ -67,6 +67,7 @@ type GeminiMessagesCompatService struct {
 	antigravityGatewayService *AntigravityGatewayService
 	cfg                       *config.Config
 	responseHeaderFilter      *responseheaders.CompiledHeaderFilter
+	localResponsesState       geminiResponsesLocalStateStore
 }
 
 // Return completeness from this original, bounded read. A reconstructed body
@@ -2332,6 +2333,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	openToolName := ""
 	var toolBoundary geminiToolCallBoundary
 	var seenToolJSON geminiTextDelta
+	var grounding geminiGroundingAccumulator
 
 	reader := newBoundedSSELineReader(resp.Body, s.cfg)
 	for {
@@ -2382,6 +2384,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		if fr := extractGeminiFinishReason(geminiResp); fr != "" {
 			finishReason = fr
 		}
+		grounding.Observe(geminiResp)
 
 		parts := extractGeminiParts(geminiResp)
 		for _, part := range parts {
@@ -2568,6 +2571,20 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		}
 	}
 
+	groundingInfo := grounding.Build()
+	if groundingInfo != nil && openBlockType == "text" && openBlockIndex >= 0 {
+		for _, citation := range geminiGroundingToAnthropicCitations(groundingInfo) {
+			writeSSE(c.Writer, "content_block_delta", map[string]any{
+				"type":  "content_block_delta",
+				"index": openBlockIndex,
+				"delta": map[string]any{
+					"type":     "citations_delta",
+					"citation": citation,
+				},
+			})
+		}
+	}
+
 	if openBlockIndex >= 0 {
 		writeSSE(c.Writer, "content_block_stop", map[string]any{
 			"type":  "content_block_stop",
@@ -2580,6 +2597,21 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			"index": openToolIndex,
 		})
 	}
+	if groundingInfo != nil {
+		for _, block := range geminiGroundingToAnthropicBlocks(groundingInfo) {
+			idx := nextBlockIndex
+			nextBlockIndex++
+			writeSSE(c.Writer, "content_block_start", map[string]any{
+				"type":          "content_block_start",
+				"index":         idx,
+				"content_block": block,
+			})
+			writeSSE(c.Writer, "content_block_stop", map[string]any{
+				"type":  "content_block_stop",
+				"index": idx,
+			})
+		}
+	}
 
 	stopReason := mapGeminiFinishReasonToClaudeStopReason(finishReason)
 	if sawToolUse {
@@ -2589,8 +2621,11 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	usageObj := map[string]any{
 		"output_tokens": usage.OutputTokens,
 	}
-	if usage.InputTokens > 0 {
+	if usage.InputTokens > 0 || usage.CacheReadInputTokens > 0 {
 		usageObj["input_tokens"] = usage.InputTokens
+	}
+	if usage.CacheReadInputTokens > 0 {
+		usageObj["cache_read_input_tokens"] = usage.CacheReadInputTokens
 	}
 	writeSSE(c.Writer, "message_delta", map[string]any{
 		"type": "message_delta",
@@ -2687,6 +2722,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 	var last map[string]any
 	var lastWithParts map[string]any
 	var collectedTextParts []string // Collect all text parts for aggregation
+	var grounding geminiGroundingAccumulator
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
 
@@ -2703,7 +2739,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 				switch payload {
 				case "", "[DONE]":
 					if payload == "[DONE]" {
-						return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, nil
+						return attachGeminiGroundingMetadata(mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), grounding.Raw()), usage, stats, nil
 					}
 				default:
 					var parsed map[string]any
@@ -2726,6 +2762,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 					}
 					if parsed != nil {
 						last = parsed
+						grounding.Observe(parsed)
 						if u := extractGeminiUsage(rawBytes); u != nil {
 							usage = u
 						}
@@ -2751,7 +2788,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 		}
 	}
 
-	return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, nil
+	return attachGeminiGroundingMetadata(mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), grounding.Raw()), usage, stats, nil
 }
 
 func pickGeminiCollectResult(last map[string]any, lastWithParts map[string]any) map[string]any {
@@ -3176,9 +3213,41 @@ func convertGeminiToClaudeMessage(geminiResp map[string]any, originalModel strin
 		}
 	}
 
+	if groundingInfo := extractGeminiGroundingMetadata(geminiResp); groundingInfo != nil {
+		if citations := geminiGroundingToAnthropicCitations(groundingInfo); len(citations) > 0 {
+			for _, block := range contentBlocks {
+				bm, ok := block.(map[string]any)
+				if !ok || bm["type"] != "text" {
+					continue
+				}
+				if text, _ := bm["text"].(string); strings.HasPrefix(text, "![image](data:") {
+					continue
+				}
+				bm["citations"] = citations
+				break
+			}
+		}
+		if searchBlocks := geminiGroundingToAnthropicBlocks(groundingInfo); len(searchBlocks) > 0 {
+			prefixed := make([]any, 0, len(searchBlocks)+len(contentBlocks))
+			for _, sb := range searchBlocks {
+				prefixed = append(prefixed, sb)
+			}
+			prefixed = append(prefixed, contentBlocks...)
+			contentBlocks = prefixed
+		}
+	}
+
 	stopReason := mapGeminiFinishReasonToClaudeStopReason(extractGeminiFinishReason(geminiResp))
 	if sawToolUse {
 		stopReason = "tool_use"
+	}
+
+	usageMap := map[string]any{
+		"input_tokens":  usage.InputTokens,
+		"output_tokens": usage.OutputTokens,
+	}
+	if usage.CacheReadInputTokens > 0 {
+		usageMap["cache_read_input_tokens"] = usage.CacheReadInputTokens
 	}
 
 	resp := map[string]any{
@@ -3189,10 +3258,7 @@ func convertGeminiToClaudeMessage(geminiResp map[string]any, originalModel strin
 		"content":       contentBlocks,
 		"stop_reason":   stopReason,
 		"stop_sequence": nil,
-		"usage": map[string]any{
-			"input_tokens":  usage.InputTokens,
-			"output_tokens": usage.OutputTokens,
-		},
+		"usage":         usageMap,
 	}
 
 	return resp, usage
@@ -3686,6 +3752,8 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 	}
 
 	out := make([]any, 0, len(arr))
+	// prevCallIDs 是最近一条 assistant 消息里 tool_use 的 id，按调用顺序。
+	var prevCallIDs []string
 	for _, m := range arr {
 		mm, ok := m.(map[string]any)
 		if !ok {
@@ -3700,6 +3768,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 
 		parts := make([]any, 0)
 		droppedThinking := false
+		var callIDs []string
 		switch content := mm["content"].(type) {
 		case string:
 			// 字符串形式的 content，保留所有内容（包括空白）
@@ -3708,6 +3777,8 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 			// 如果只有一个 block，不过滤空白（让上游 API 报错）
 			singleBlock := len(content) == 1
 			var toolImageParts []any
+			var resultPositions []int
+			var resultIDs []string
 
 			for _, block := range content {
 				bm, ok := block.(map[string]any)
@@ -3717,6 +3788,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 				// 历史思考块不回传给 Gemini：Gemini 的思考连续性由 thoughtSignature 承载。
 				if bt, _ := bm["type"].(string); bt == "thinking" || bt == "redacted_thinking" {
 					droppedThinking = true
+
 					continue
 				}
 				bt, _ := bm["type"].(string)
@@ -3735,6 +3807,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					if strings.TrimSpace(id) != "" && strings.TrimSpace(name) != "" {
 						toolUseIDToName[id] = name
 					}
+					callIDs = append(callIDs, id)
 					signature, _ := bm["signature"].(string)
 					signature = strings.TrimSpace(signature)
 					if signature == "" {
@@ -3754,19 +3827,45 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 						name = "tool"
 					}
 					text := extractClaudeContentText(bm["content"])
-					images := extractClaudeToolResultImageParts(bm["content"])
-					if text == "" && len(images) > 0 && !multimodalToolResults {
-						text = "[image attached below]"
+					media := extractClaudeToolResultMediaParts(bm["content"])
+					var inlineResponseParts []any
+					var trailingMediaParts []any
+					hasNonImageTrailing := false
+					for _, mediaPart := range media {
+						// Google /v1beta functionResponse.parts[] only permits image/*;
+						// non-image documents (e.g. application/pdf) must be sent as sibling
+						// inlineData parts in the user turn so both official /v1beta and
+						// compatible upstreams accept them without 400 Unsupported MIME type.
+						if multimodalToolResults && isGeminiFunctionResponseInlineMediaPart(mediaPart) {
+							inlineResponseParts = append(inlineResponseParts, mediaPart)
+						} else {
+							trailingMediaParts = append(trailingMediaParts, mediaPart)
+							if !isGeminiFunctionResponseInlineMediaPart(mediaPart) {
+								hasNonImageTrailing = true
+							}
+						}
+					}
+					if text == "" && len(trailingMediaParts) > 0 {
+						if hasNonImageTrailing {
+							text = "[document attached below]"
+						} else {
+							text = "[image attached below]"
+						}
+					}
+					result := map[string]any{"content": text}
+					if isError, _ := bm["is_error"].(bool); isError {
+						result = map[string]any{"error": text}
 					}
 					response := map[string]any{
 						"name":     name,
-						"response": map[string]any{"content": text},
+						"response": result,
 					}
-					if multimodalToolResults && len(images) > 0 {
-						response["parts"] = images
-					} else {
-						toolImageParts = append(toolImageParts, images...)
+					if len(inlineResponseParts) > 0 {
+						response["parts"] = inlineResponseParts
 					}
+					toolImageParts = append(toolImageParts, trailingMediaParts...)
+					resultPositions = append(resultPositions, len(parts))
+					resultIDs = append(resultIDs, toolUseID)
 					parts = append(parts, map[string]any{"functionResponse": response})
 				case "image":
 					if src, ok := bm["source"].(map[string]any); ok {
@@ -3783,6 +3882,12 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 							}
 						}
 					}
+				case "document":
+					if part := claudeDocumentToGeminiPart(bm); part != nil {
+						parts = append(parts, part)
+					} else if b, err := json.Marshal(bm); err == nil {
+						parts = append(parts, map[string]any{"text": string(b)})
+					}
 				default:
 					// best-effort: preserve unknown blocks as text
 					if b, err := json.Marshal(bm); err == nil {
@@ -3790,6 +3895,7 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					}
 				}
 			}
+			orderGeminiFunctionResponsesByCalls(parts, resultPositions, resultIDs, prevCallIDs)
 			parts = append(parts, toolImageParts...)
 		default:
 			// ignore
@@ -3797,6 +3903,9 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 		// 只含思考块的消息去掉思考后为空，整条跳过（Gemini 拒收空 parts）。
 		if droppedThinking && len(parts) == 0 {
 			continue
+		}
+		if gRole == "model" {
+			prevCallIDs = callIDs
 		}
 
 		out = append(out, map[string]any{
@@ -3846,9 +3955,21 @@ func extractClaudeContentText(v any) string {
 			if !ok {
 				continue
 			}
-			if pm["type"] == "text" {
+			switch pm["type"] {
+			case "text":
 				if text, ok := pm["text"].(string); ok {
 					_, _ = sb.WriteString(text)
+				}
+			case "document":
+				if source, ok := pm["source"].(map[string]any); ok {
+					if sourceType, _ := source["type"].(string); sourceType == "text" {
+						if data, ok := source["data"].(string); ok && data != "" {
+							if sb.Len() > 0 {
+								_, _ = sb.WriteString("\n")
+							}
+							_, _ = sb.WriteString(data)
+						}
+					}
 				}
 			}
 		}
@@ -3859,7 +3980,82 @@ func extractClaudeContentText(v any) string {
 	}
 }
 
-func extractClaudeToolResultImageParts(v any) []any {
+// orderGeminiFunctionResponsesByCalls matches results to the preceding model call order
+// while leaving non-result parts at their original positions.
+func orderGeminiFunctionResponsesByCalls(parts []any, positions []int, resultIDs []string, callIDs []string) {
+	if len(positions) < 2 || len(callIDs) == 0 {
+		return
+	}
+	callOrder := make(map[string]int, len(callIDs))
+	for i, id := range callIDs {
+		if _, seen := callOrder[id]; !seen && id != "" {
+			callOrder[id] = i
+		}
+	}
+	order := make([]int, len(positions))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		rankA, knownA := callOrder[resultIDs[order[a]]]
+		rankB, knownB := callOrder[resultIDs[order[b]]]
+		if knownA != knownB {
+			return knownA
+		}
+		return knownA && rankA < rankB
+	})
+	results := make([]any, len(positions))
+	for i, pos := range positions {
+		results[i] = parts[pos]
+	}
+	for i, pos := range positions {
+		parts[pos] = results[order[i]]
+	}
+}
+
+// claudeDocumentToGeminiPart 转换 document 块：base64 来源转为 inlineData，纯文本来源转为 text part；
+// 其它来源返回 nil。
+func claudeDocumentToGeminiPart(block map[string]any) map[string]any {
+	source, ok := block["source"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	data, _ := source["data"].(string)
+	switch sourceType, _ := source["type"].(string); sourceType {
+	case "base64":
+		mediaType, _ := source["media_type"].(string)
+		if mediaType == "" || data == "" {
+			return nil
+		}
+		return map[string]any{"inlineData": map[string]any{"mimeType": mediaType, "data": data}}
+	case "text":
+		if data == "" {
+			return nil
+		}
+		return map[string]any{"text": data}
+	default:
+		return nil
+	}
+}
+
+// isGeminiFunctionResponseInlineMediaPart 报告 media part 是否适合放入 functionResponse.parts[]。
+// Google 官方 /v1beta 的 functionResponse.parts[] 仅支持 image/*；application/pdf 等非图片文档
+// 放进去会被官方报 400 Unsupported MIME type，必须作为 user turn 同级 inlineData part 传递。
+func isGeminiFunctionResponseInlineMediaPart(part any) bool {
+	pm, ok := part.(map[string]any)
+	if !ok {
+		return false
+	}
+	inlineData, ok := pm["inlineData"].(map[string]any)
+	if !ok {
+		return false
+	}
+	mimeType, _ := inlineData["mimeType"].(string)
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(mimeType)), "image/")
+}
+
+// extractClaudeToolResultMediaParts 取出 tool_result 里的图片与 base64 文档，按出现顺序。
+func extractClaudeToolResultMediaParts(v any) []any {
 	arr, ok := v.([]any)
 	if !ok {
 		return nil
@@ -3868,7 +4064,18 @@ func extractClaudeToolResultImageParts(v any) []any {
 	parts := make([]any, 0)
 	for _, part := range arr {
 		pm, ok := part.(map[string]any)
-		if !ok || pm["type"] != "image" {
+		if !ok {
+			continue
+		}
+		if pm["type"] == "document" {
+			if source, _ := pm["source"].(map[string]any); source["type"] == "base64" {
+				if documentPart := claudeDocumentToGeminiPart(pm); documentPart != nil {
+					parts = append(parts, documentPart)
+				}
+			}
+			continue
+		}
+		if pm["type"] != "image" {
 			continue
 		}
 		source, ok := pm["source"].(map[string]any)

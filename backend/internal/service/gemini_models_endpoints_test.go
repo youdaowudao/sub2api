@@ -25,6 +25,17 @@ func newGeminiModelsEndpointsTestService(accounts []Account, upstream HTTPUpstre
 	}
 }
 
+func TestForwardGetModelPreservesConfiguredEscapedPath(t *testing.T) {
+	upstream := &httpUpstreamRecorder{resp: vertexModelsJSONResponse(http.StatusOK, `{"name":"models/gemini-2.5-pro"}`)}
+	svc := newGeminiModelsEndpointsTestService(nil, upstream)
+	account := &Account{ID: 265, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{
+		"api_key": "synthetic-key", "base_url": "https://relay.example.com/proxy%2Ftenant",
+	}}
+	_, err := svc.ForwardGetModel(context.Background(), account, "gemini-2.5-pro")
+	require.NoError(t, err)
+	require.Equal(t, "/proxy%2Ftenant/v1beta/models/gemini-2.5-pro", upstream.lastReq.URL.EscapedPath())
+}
+
 func decodeGeminiModelNames(t *testing.T, body []byte) []string {
 	t.Helper()
 	var got gemini.ModelsListResponse

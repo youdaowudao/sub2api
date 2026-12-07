@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -152,6 +153,54 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		service.BindErrorPassthroughService(c, h.errorPassthroughService)
 	}
 
+	groupPlatform := effectiveAPIKeyPlatformForGroup(c, group)
+	reservePerAttempt := actor.probe == nil && (groupPlatform == service.PlatformGemini || (group != nil && group.ClaudeCodeOnly && group.FallbackGroupID != nil))
+	var attemptInflightRelease func()
+	var prepared *service.GeminiResponsesPreparedRequest
+	if actor.probe == nil && groupPlatform == service.PlatformGemini {
+		service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
+	}
+	responsesError := func(c *gin.Context, status int, code, message string) {
+		if groupPlatform == service.PlatformGemini || (reservePerAttempt && (streamStarted || c.Writer.Written())) {
+			h.writeGeminiResponsesError(c, &service.GeminiResponsesError{Status: status, Type: code, Code: code, Message: message}, streamStarted)
+		} else {
+			h.responsesErrorResponse(c, status, code, message)
+		}
+	}
+	prepare := func() bool {
+		if prepared != nil {
+			return true
+		}
+		if h.geminiCompatService == nil {
+			responsesError(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")
+			return false
+		}
+		var prepareErr error
+		prepared, prepareErr = h.geminiCompatService.PrepareResponses(requestCtx, c, body)
+		if prepareErr == nil {
+			return true
+		}
+		if failoverClientGone(c) {
+			return false
+		}
+		var responseErr *service.GeminiResponsesError
+		if errors.As(prepareErr, &responseErr) {
+			h.writeGeminiResponsesError(c, responseErr, streamStarted)
+		} else {
+			responsesError(c, http.StatusBadGateway, "upstream_error", "Failed to prepare Gemini response")
+		}
+		return false
+	}
+
+	writeFailoverExhausted := func(lastErr *service.UpstreamFailoverError) {
+		if groupPlatform != service.PlatformGemini {
+			h.handleResponsesFailoverExhausted(c, lastErr, streamStarted)
+			return
+		}
+		status, code, message := responsesFailoverDetails(c, lastErr, h.cfg)
+		h.writeGeminiResponsesError(c, &service.GeminiResponsesError{Status: status, Type: code, Code: code, Message: message}, streamStarted)
+	}
+
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
@@ -175,23 +224,33 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			h.responsesErrorResponse(c, status, code, message)
+			responsesError(c, status, code, message)
 			return
 		}
 
-		// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-		inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
-		if err != nil {
-			reqLog.Info("gateway.responses.inflight_reservation_rejected", zap.Error(err))
-			status, code, message, retryAfter := billingErrorDetails(err)
-			if retryAfter > 0 {
-				c.Header("Retry-After", strconv.Itoa(retryAfter))
+		if !reservePerAttempt {
+			// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
+			inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
+			if err != nil {
+				reqLog.Info("gateway.responses.inflight_reservation_rejected", zap.Error(err))
+				status, code, message, retryAfter := billingErrorDetails(err)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				responsesError(c, status, code, message)
+				return
 			}
-			h.responsesErrorResponse(c, status, code, message)
-			return
+			defer inflightRelease()
 		}
-		defer inflightRelease()
 	}
+
+	// Register after the user-slot cleanup so the balance hold is returned
+	// first; a subsequent request must not see a stale failed-attempt hold.
+	defer func() {
+		if attemptInflightRelease != nil {
+			attemptInflightRelease()
+		}
+	}()
 
 	// Parse request for session hash
 	// body 已在本函数开头用 gjson.ValidBytes 校验过，之后只经过 sjson 改写
@@ -206,7 +265,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		parsedReq.SessionContext = &service.SessionContext{AdminProbeSession: actor.probe.session}
 		sessionHash = actor.probe.session
 		if !actor.checkProbeModel(c, reqModel, channelMapping.MappedModel) {
-			h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "The selected model is not an ordinary text model")
+			responsesError(c, http.StatusBadRequest, "invalid_request_error", "The selected model is not an ordinary text model")
 			return
 		}
 	} else {
@@ -218,10 +277,23 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		sessionHash = h.gatewayService.GenerateSessionHash(parsedReq)
 	}
 
+	if groupPlatform == service.PlatformGemini && sessionHash != "" {
+		sessionHash = "gemini:" + sessionHash
+	}
+
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
+	if groupPlatform == service.PlatformGemini {
+		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
+	}
 
 	for {
+		// Failed attempts have no billable result. Release their reservation
+		// before retrying so each account is admitted for its actual body.
+		if attemptInflightRelease != nil {
+			attemptInflightRelease()
+			attemptInflightRelease = nil
+		}
 		if failoverClientGone(c) {
 			return
 		}
@@ -241,7 +313,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				if !cls.ModelNotFound {
 					message = "No available accounts: " + err.Error()
 				}
-				h.responsesErrorResponse(c, cls.Status, cls.ErrType, message)
+				responsesError(c, cls.Status, cls.ErrType, message)
 				return
 			}
 			action := fs.HandleSelectionExhausted(requestCtx)
@@ -253,9 +325,9 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				return
 			default:
 				if fs.LastFailoverErr != nil {
-					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+					writeFailoverExhausted(fs.LastFailoverErr)
 				} else {
-					h.responsesErrorResponse(c, http.StatusBadGateway, "server_error", "All available accounts exhausted")
+					responsesError(c, http.StatusBadGateway, "server_error", "All available accounts exhausted")
 				}
 				return
 			}
@@ -268,7 +340,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
 				markOpsRoutingCapacityLimited(c)
-				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
+				responsesError(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
 				return
 			}
 			accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
@@ -297,7 +369,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			reqLog.Debug("gateway.responses.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 				reqLog.Warn("gateway.responses.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
-				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
+				responsesError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
 				return
 			}
 			continue
@@ -308,7 +380,11 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
-			c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": groupProbeAuditUnavailableMessage}})
+			if groupPlatform == service.PlatformGemini {
+				responsesError(c, http.StatusForbidden, "permission_error", groupProbeAuditUnavailableMessage)
+			} else {
+				c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": groupProbeAuditUnavailableMessage}})
+			}
 			return
 		}
 		if !actor.probeAccountSupported(account) {
@@ -325,20 +401,57 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		}
 		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
+		if account.Platform == service.PlatformGemini && !prepare() {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			return
+		}
+		if reservePerAttempt {
+			estimateBody := body
+			if account.Platform == service.PlatformGemini {
+				estimateBody = prepared.Body
+			}
+			attemptInflightRelease, err = reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, estimateBody))
+			if err != nil {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				status, code, message, retryAfter := billingErrorDetails(err)
+				if retryAfter > 0 {
+					c.Header("Retry-After", strconv.Itoa(retryAfter))
+				}
+				if account.Platform == service.PlatformGemini {
+					h.writeGeminiResponsesError(c, &service.GeminiResponsesError{Status: status, Type: code, Code: code, Message: message}, streamStarted)
+				} else {
+					responsesError(c, status, code, message)
+				}
+				return
+			}
+		}
+
 		// 5. Forward request
 		if actor.probe != nil {
 			actor.probe.trace.BeginForward(account)
 		}
 		writerSizeBeforeForward := c.Writer.Size()
 		forwardBody := body
+		if account.Platform == service.PlatformGemini {
+			forwardBody = prepared.Body
+		}
 		if channelMapping.Mapped {
-			forwardBody = h.gatewayService.ReplaceModelInBody(body, channelMapping.MappedModel)
+			forwardBody = h.gatewayService.ReplaceModelInBody(forwardBody, channelMapping.MappedModel)
 		}
 		var result *service.ForwardResult
 		setActualUpstreamEndpoint(c, "")
-		if shouldUseAntigravityCompat(account) {
+		if account.Platform == service.PlatformGemini {
+			setActualUpstreamEndpoint(c, EndpointGeminiModels)
+			accountPrepared := *prepared
+			accountPrepared.Body = forwardBody
+			result, err = h.geminiCompatService.ForwardPreparedAsResponses(requestCtx, c, account, &accountPrepared)
+		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
-				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
+				responsesError(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
@@ -411,6 +524,16 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		}
 
 		if err != nil {
+			var responseErr *service.GeminiResponsesError
+			if errors.As(err, &responseErr) {
+				if !failoverClientGone(c) {
+					h.writeGeminiResponsesError(c, responseErr, streamStarted)
+				}
+				if result != nil {
+					submitForwardUsage(result)
+				}
+				return
+			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				// Can't failover if streaming content already sent
@@ -423,7 +546,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				case FailoverContinue:
 					continue
 				case FailoverExhausted:
-					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+					writeFailoverExhausted(fs.LastFailoverErr)
 					return
 				case FailoverCanceled:
 					failoverClientGone(c)
@@ -456,6 +579,24 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 	}
 }
 
+// writeGeminiResponsesError owns HTTP delivery for the native Gemini Responses
+// path, including failures after a concurrency-wait heartbeat.
+func (h *GatewayHandler) writeGeminiResponsesError(c *gin.Context, err *service.GeminiResponsesError, streamStarted bool) {
+	if service.IsResponseCommitted(c) {
+		return
+	}
+	if streamStarted || c.Writer.Written() {
+		h.handleStreamingAwareErrorWithCode(c, err.Status, err.Type, err.Code, err.Message, true)
+	} else {
+		body := gin.H{"type": err.Type, "code": err.Code, "message": err.Message}
+		if err.Param != "" {
+			body["param"] = err.Param
+		}
+		c.JSON(err.Status, gin.H{"error": body})
+	}
+	service.MarkResponseCommitted(c)
+}
+
 // responsesErrorResponse writes an error in OpenAI Responses API format.
 func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code, message string) {
 	c.JSON(status, gin.H{
@@ -468,8 +609,24 @@ func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code
 
 // handleResponsesFailoverExhausted writes a failover-exhausted error in Responses format.
 func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
+	status, code, message := responsesFailoverDetails(c, lastErr, h.cfg)
+	if streamStarted {
+		// A slot-wait heartbeat commits HTTP 200 before any upstream response.
+		// In that case a terminal frame is still required; once any semantic or
+		// official terminal bytes exist, preserve them without appending a second
+		// generic response.failed.
+		service.MarkOpsStreamError(c, code, message, status)
+		if c != nil && c.Writer != nil && (c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c)) {
+			writeResponsesFailedSSE(c, code, "", message)
+		}
+		return
+	}
+	h.responsesErrorResponse(c, status, code, message)
+}
+
+func responsesFailoverDetails(c *gin.Context, lastErr *service.UpstreamFailoverError, cfg *config.Config) (int, string, string) {
 	if lastErr != nil {
-		applyRateLimitRetryAfter(c, lastErr, h.cfg)
+		applyRateLimitRetryAfter(c, lastErr, cfg)
 	}
 	statusCode := http.StatusBadGateway
 	if lastErr != nil && lastErr.StatusCode > 0 {
@@ -490,16 +647,5 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 	} else if lastErr != nil && statusCode == http.StatusTooManyRequests {
 		status, code, message = http.StatusTooManyRequests, "rate_limit_error", "All available accounts are currently rate-limited. Please retry later."
 	}
-	if streamStarted {
-		// A slot-wait heartbeat commits HTTP 200 before any upstream response.
-		// In that case a terminal frame is still required; once any semantic or
-		// official terminal bytes exist, preserve them without appending a second
-		// generic response.failed.
-		service.MarkOpsStreamError(c, code, message, status)
-		if c != nil && c.Writer != nil && (c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c)) {
-			writeResponsesFailedSSE(c, code, "", message)
-		}
-		return
-	}
-	h.responsesErrorResponse(c, status, code, message)
+	return status, code, message
 }
