@@ -36,6 +36,7 @@ vi.mock('vue-i18n', async () => {
     useI18n: () => ({
       t: (key: string, params?: Record<string, string | number>) => {
         if (key === 'admin.accounts.batchTest.progress') return key + ' ' + JSON.stringify(params || {})
+        if (key === 'admin.accounts.batchTest.finishingCount') return key + ':' + params?.count
         if (key === 'admin.accounts.imageReceived' && params?.count) {
           return `received-${params.count}`
         }
@@ -67,6 +68,25 @@ function createStreamResponse(lines: string[]) {
       })
     }
   } as Response
+}
+
+function pauseStreamAfter(firstChunk: string) {
+  let finish!: (result: ReadableStreamReadResult<Uint8Array>) => void
+  const awaitingChunk = new Promise<ReadableStreamReadResult<Uint8Array>>(resolve => { finish = resolve })
+  const encode = (text: string) => new TextEncoder().encode(text)
+  const reader = {
+    cancel: vi.fn().mockResolvedValue(undefined),
+    read: vi.fn()
+      .mockResolvedValueOnce({ done: false, value: encode(firstChunk) })
+      .mockReturnValueOnce(awaitingChunk)
+      .mockResolvedValue({ done: true })
+  }
+  const response = { ok: true, body: { getReader: () => reader } }
+  return {
+    response,
+    reader,
+    finish: (lastChunk?: string) => finish(lastChunk ? { done: false, value: encode(lastChunk) } : { done: true })
+  }
 }
 
 function controlTextTests() {
@@ -366,7 +386,7 @@ describe('AccountTestModal', () => {
     wrapper.unmount()
   })
 
-  it.each(['close', 'switch'])('stops queued requests and ignores late results after %s', async (action) => {
+  it('stops queued requests and retains late results after close', async () => {
     getAvailableModels.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, display_name: id })))
     const { fetchMock, pending, respond } = controlTextTests()
     const wrapper = mountModal()
@@ -376,40 +396,104 @@ describe('AccountTestModal', () => {
     await batch.get('[data-testid="account-test-concurrency"]').setValue('2')
     await batch.findAll('button').find(b => b.text() === 'admin.accounts.startTest')!.trigger('click')
     expect([...pending.keys()]).toEqual(['a', 'b'])
-    if (action === 'close') {
-      await wrapper.setProps({ show: false })
-      await wrapper.setProps({ show: true })
-    } else {
-      await wrapper.setProps({ account: { ...wrapper.props('account')!, id: 43 } })
-    }
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
     await flushPromises()
     const nextBatch = wrapper.get('[data-testid="account-text-batch"]')
-    if (action === 'switch') {
-      expect(nextBatch.text()).toContain('admin.accounts.batchTest.previousFinishing')
-      expect(nextBatch.find('details').text()).toContain('a')
-      expect(nextBatch.find('details').text()).toContain('b')
-    }
-    expect(nextBatch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]').element.value).toBe(action === 'close' ? '2' : '10')
+    expect(nextBatch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]').element.value).toBe('2')
     respond('a', ['data: {"type":"error","error":"old failure"}\n'])
     respond('b', ['data: {"type":"content","text":"old output"}\n', 'data: {"type":"test_complete","success":true}\n'])
     await flushPromises()
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    if (action === 'close') {
-      expect(nextBatch.text()).toContain('old failure'); expect(nextBatch.text()).toContain('old output')
-    } else {
-      expect(nextBatch.text()).not.toContain('old failure'); expect(nextBatch.text()).not.toContain('old output')
-    }
-    for (const model of action === 'close' ? [] : ['a', 'b', 'c']) {
-      expect(nextBatch.get(`input[aria-label="${model}"]`).element.parentElement?.textContent).toContain('admin.accounts.batchTest.pending')
-    }
+    expect(nextBatch.text()).toContain('old failure')
+    expect(nextBatch.text()).toContain('old output')
     expect(nextBatch.get<HTMLInputElement>('[data-testid="account-test-concurrency"]').element.disabled).toBe(false)
     wrapper.unmount()
+  })
+
+  it('starts the next account immediately and keeps late batch results with the original account', async () => {
+    getAvailableModels.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, display_name: id })))
+    const { fetchMock, pending, respond } = controlTextTests()
+    const wrapper = mountModal()
+    const original = wrapper.props('account')!
+    const batch = () => wrapper.get('[data-testid="account-text-batch"]')
+    const start = () => batch().findAll('button').find(button => button.text() === 'admin.accounts.startTest')
+    try {
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      await batch().get('[data-testid="account-test-concurrency"]').setValue('2')
+      await start()!.trigger('click')
+      expect([...pending.keys()]).toEqual(['a', 'b'])
+      getAvailableModels.mockResolvedValueOnce(['x', 'y'].map(id => ({ id, display_name: id })))
+      await wrapper.setProps({ account: { ...original, id: 43 } })
+      await flushPromises()
+      for (const [, request] of fetchMock.mock.calls) expect(request.signal?.aborted).not.toBe(true)
+      expect(batch().text()).not.toContain('admin.accounts.batchTest.previousFinishing')
+      expect(batch().get('input[aria-label="x"]').attributes('disabled')).toBeUndefined()
+      expect(start()).toBeDefined()
+      expect(start()!.attributes('disabled')).toBeUndefined()
+      await start()!.trigger('click')
+      expect(fetchMock).toHaveBeenCalledTimes(4)
+      for (const [url] of fetchMock.mock.calls.slice(2)) expect(url).toContain('/accounts/43/')
+      await batch().findAll('button').find(button => button.text() === 'admin.accounts.batchTest.stop')!.trigger('click')
+      expect(batch().text()).toContain('admin.accounts.batchTest.finishingCount:2')
+      respond('a', ['data: {"type":"error","error":"old failure"}\n'])
+      respond('b', ['data: {"type":"content","text":"old output"}\n', 'data: {"type":"test_complete","success":true}\n'])
+      await flushPromises()
+      expect(batch().text()).not.toContain('old failure')
+      expect(batch().text()).not.toContain('old output')
+      await wrapper.setProps({ account: original })
+      await flushPromises()
+      expect(batch().text()).toContain('old failure')
+      expect(batch().text()).toContain('old output')
+      expect(batch().get('input[aria-label="c"]').element.parentElement?.textContent).toContain('admin.accounts.batchTest.not_started')
+    } finally {
+      wrapper.unmount()
+      for (const model of pending.keys()) respond(model)
+      await flushPromises()
+    }
+  })
+
+  it('disables stop while active requests finish and updates the current batch count', async () => {
+    getAvailableModels.mockResolvedValue(['a', 'b', 'c'].map(id => ({ id, display_name: id })))
+    const { fetchMock, pending, respond } = controlTextTests()
+    const wrapper = mountModal()
+    try {
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      const batch = wrapper.get('[data-testid="account-text-batch"]')
+      const button = (key: string) => batch.findAll('button').find(row => row.text() === key)
+      const modelStatus = (model: string) => batch.get(`input[aria-label="${model}"]`).element.parentElement?.textContent
+      await batch.get('[data-testid="account-test-concurrency"]').setValue('2')
+      await button('admin.accounts.startTest')!.trigger('click')
+      expect([...pending.keys()]).toEqual(['a', 'b'])
+      const stop = button('admin.accounts.batchTest.stop')!
+      expect(stop.attributes('disabled')).toBeUndefined()
+      await stop.trigger('click')
+      expect(stop.attributes('disabled')).toBeDefined()
+      expect(button('admin.accounts.startTest')).toBeUndefined()
+      expect(batch.text()).toContain('admin.accounts.batchTest.finishingCount:2')
+      for (const [, request] of fetchMock.mock.calls) expect(request.signal?.aborted).not.toBe(true)
+      respond('a')
+      await flushPromises()
+      expect(batch.text()).toContain('admin.accounts.batchTest.finishingCount:1')
+      respond('b', ['data: {"type":"error","error":"stopped-b-failure"}\n'])
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(modelStatus('a')).toContain('admin.accounts.batchTest.success')
+      expect(batch.get('input[aria-label="b"]').element.closest('.px-3')?.textContent).toContain('stopped-b-failure')
+      expect(modelStatus('c')).toContain('admin.accounts.batchTest.not_started')
+    } finally {
+      wrapper.unmount()
+      for (const model of pending.keys()) respond(model)
+      await flushPromises()
+    }
   })
 
   it('preserves the serial exact-target batch when callers omit concurrency', async () => {
     const { fetchMock, pending, respond } = controlTextTests()
     let batch!: ReturnType<typeof useAccountTextBatch>
-    const wrapper = mount(defineComponent({ setup() { batch = useAccountTextBatch(); return () => null } }))
+    const wrapper = mount(defineComponent({ setup() { batch = useAccountTextBatch(() => 42); return () => null } }))
     const run = batch.run({ id: 42, platform: 'gemini' } as Account, ['text-a', 'text-b'], true)
     expect([...pending.keys()]).toEqual(['text-a'])
     expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toEqual({ model_id: 'text-a', mapping_target: 'text-a' })
@@ -672,7 +756,7 @@ describe('AccountTestModal', () => {
     expect(JSON.parse(String((global.fetch as any).mock.calls[1][1].body)).model_id).toBe('grok-4.5')
     wrapper.unmount()
   })
-  it.each(['media', 'empty', 'error'])('keeps the old drain visible when the next account directory is %s', async (directory) => {
+  it.each(['media', 'empty', 'error'])('does not lock the next account when its directory is %s', async (directory) => {
     getAvailableModels.mockResolvedValueOnce([{ id: 'a', display_name: 'A' }])
     const { fetchMock, respond } = controlTextTests()
     const wrapper = mountModal()
@@ -684,15 +768,49 @@ describe('AccountTestModal', () => {
     await wrapper.setProps({ account: { ...wrapper.props('account')!, id: 43 } })
     await flushPromises()
     const panel = wrapper.get('[data-testid="account-text-batch"]')
-    expect(panel.isVisible()).toBe(true)
-    expect(panel.text()).toContain('admin.accounts.batchTest.previousFinishing')
-    expect((wrapper.vm as any).canStartTest).toBe(false)
-    void (wrapper.vm as any).startTest()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    respond('a')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="account-text-batch"]').isVisible()).toBe(false)
-    wrapper.unmount()
+    try {
+      expect(panel.text()).not.toContain('admin.accounts.batchTest.previousFinishing')
+      expect((wrapper.vm as any).requestInFlight).toBe(false)
+      expect((wrapper.getComponent(AccountTextBatchPanel).vm as any).running).toBe(false)
+      expect((wrapper.vm as any).canStartTest).toBe(directory === 'media')
+      if (directory === 'media') {
+        const request = (wrapper.vm as any).startTest()
+        expect(fetchMock.mock.calls[1]?.[0]).toContain('/accounts/43/')
+        respond('gemini-2.5-flash-image')
+        await request
+      }
+    } finally {
+      respond('a')
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['error', 'empty'])('shows saved batch results when the original directory returns %s', async (directory) => {
+    getAvailableModels.mockResolvedValue([{ id: 'a', display_name: 'A' }])
+    const { respond } = controlTextTests()
+    const wrapper = mountModal()
+    const original = wrapper.props('account')!
+    try {
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      const batch = () => wrapper.get('[data-testid="account-text-batch"]')
+      await batch().findAll('button').find(button => button.text() === 'admin.accounts.startTest')!.trigger('click')
+      respond('a')
+      await flushPromises()
+      await wrapper.setProps({ account: { ...original, id: 43 } })
+      await flushPromises()
+      if (directory === 'error') getAvailableModels.mockRejectedValueOnce(new Error('directory unavailable'))
+      else getAvailableModels.mockResolvedValueOnce([])
+      await wrapper.setProps({ account: original })
+      await flushPromises()
+      expect(batch().isVisible()).toBe(true)
+      const row = batch().get('input[aria-label="a"]').element.parentElement
+      expect(row?.textContent).toContain('admin.accounts.batchTest.success')
+      if (directory === 'empty') expect(row?.textContent).toContain('admin.accounts.batchTest.notInDirectory')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('OpenAI Compact 探测会携带 compact 测试模式', async () => {
@@ -864,15 +982,18 @@ describe('AccountTestModal', () => {
     void (wrapper.vm as any).startTest()
     await flushPromises()
     expect((wrapper.vm as any).status).toBe('success')
-    const oldSignal = (global.fetch as any).mock.calls[0][1].signal as AbortSignal
+    const oldSignal = (global.fetch as any).mock.calls[0][1].signal as AbortSignal | undefined
+    expect(wrapper.get('[data-testid="openai-account-test-mode"]').attributes('disabled')).toBeDefined()
     await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
     void (wrapper.vm as any).startTest()
     await flushPromises()
     expect((wrapper.vm as any).canStartTest).toBe(false)
     expect(global.fetch).toHaveBeenCalledTimes(1)
-    expect(oldSignal.aborted).toBe(false)
+    expect(oldSignal?.aborted).not.toBe(true)
     finishOld()
     await flushPromises()
+    await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
+    expect((wrapper.vm as any).testMode).toBe('alpha_search')
     void (wrapper.vm as any).startTest()
     await flushPromises()
     expect((wrapper.vm as any).status).toBe('connecting')
@@ -895,30 +1016,37 @@ describe('AccountTestModal', () => {
     const reader = { cancel: vi.fn(), read: vi.fn()
       .mockResolvedValueOnce({ done: false, value: new TextEncoder().encode('data: ' + JSON.stringify({ type: 'test_complete', success }) + '\n') })
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve })) }
-    global.fetch = vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => reader } }) as any
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, body: { getReader: () => reader } })
+      .mockImplementation(async () => createStreamResponse(['data: {"type":"test_complete","success":true}\n'])) as any
     const wrapper = mountModal(alphaAccount)
     await wrapper.setProps({ show: true })
     await flushPromises()
     await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
     void (wrapper.vm as any).startTest()
     await flushPromises()
-    const signal = (global.fetch as any).mock.calls[0][1].signal as AbortSignal
+    const signal = (global.fetch as any).mock.calls[0][1].signal as AbortSignal | undefined
     expect((wrapper.vm as any).status).toBe(success ? 'success' : 'error')
     await wrapper.setProps({ account: { ...alphaAccount, id: 999 } })
     await flushPromises()
-    expect(signal.aborted).toBe(false)
-    expect((wrapper.vm as any).requestInFlight).toBe(true)
     const startBatch = () => wrapper.get('[data-testid="account-text-batch"]').findAll('button').find(button => button.text() === 'admin.accounts.startTest')!
-    expect(startBatch().attributes('disabled')).toBeDefined()
-    await startBatch().trigger('click')
-    expect(global.fetch).toHaveBeenCalledTimes(1)
-    finish({ done: true })
-    await flushPromises()
-    expect((wrapper.vm as any).requestInFlight).toBe(false)
-    expect(startBatch().attributes('disabled')).toBeUndefined()
-    expect((wrapper.vm as any).status).toBe('idle')
-    expect(reader.cancel).not.toHaveBeenCalled()
-    wrapper.unmount()
+    try {
+      expect(signal?.aborted).not.toBe(true)
+      expect((wrapper.vm as any).requestInFlight).toBe(false)
+      expect(startBatch().attributes('disabled')).toBeUndefined()
+      await startBatch().trigger('click')
+      expect(global.fetch).toHaveBeenCalledTimes(2)
+      finish({ done: true })
+      await flushPromises()
+      expect((wrapper.vm as any).requestInFlight).toBe(false)
+      expect(startBatch().attributes('disabled')).toBeUndefined()
+      expect((wrapper.vm as any).status).toBe('idle')
+      expect(reader.cancel).not.toHaveBeenCalled()
+    } finally {
+      finish({ done: true })
+      await flushPromises()
+      wrapper.unmount()
+    }
   })
   it.each(['partial', 'empty'])('does not expand the new account %s selection when an old ordinary stream drains', async (selection) => {
     getAvailableModels.mockResolvedValueOnce([{ id: 'model', display_name: 'Model' }])
@@ -946,20 +1074,149 @@ describe('AccountTestModal', () => {
       await flushPromises()
     } else await wrapper.get('input[aria-label="text-b"]').setValue(false)
     const start = () => wrapper.get('[data-testid="account-text-batch"]').findAll('button').find(button => button.text() === 'admin.accounts.startTest')!
-    expect(start().attributes('disabled')).toBeDefined()
-    finish({ done: true })
-    await flushPromises()
-    expect(wrapper.get<HTMLInputElement>('input[aria-label="text-a"]').element.checked).toBe(selection === 'partial')
-    expect(wrapper.get<HTMLInputElement>('input[aria-label="text-b"]').element.checked).toBe(false)
-    expect(global.fetch).toHaveBeenCalledTimes(1)
-    if (selection === 'partial') {
-      await start().trigger('click')
+    try {
+      expect(start().attributes('disabled') !== undefined).toBe(selection === 'empty')
+      finish({ done: true })
       await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('input[aria-label="text-a"]').element.checked).toBe(selection === 'partial')
+      expect(wrapper.get<HTMLInputElement>('input[aria-label="text-b"]').element.checked).toBe(false)
+      expect(global.fetch).toHaveBeenCalledTimes(1)
+      if (selection === 'partial') {
+        await start().trigger('click')
+        await flushPromises()
+        expect(global.fetch).toHaveBeenCalledTimes(2)
+        expect(JSON.parse((global.fetch as any).mock.calls[1][1].body).model_id).toBe('text-a')
+      } else expect(start().attributes('disabled')).toBeDefined()
+      expect(reader.cancel).not.toHaveBeenCalled()
+    } finally {
+      finish({ done: true })
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['error', 'stream'])('keeps a detached single request locked while its %s body is pending', async (kind) => {
+    getAvailableModels.mockResolvedValue([{ id: 'model', display_name: 'Model' }])
+    const stream = pauseStreamAfter('data: {"type":"test_complete","success":true}\n')
+    let finishError!: (body: string) => void
+    const errorBody = new Promise<string>(resolve => { finishError = resolve })
+    const errorResponse = { ok: false, status: 500, text: () => errorBody }
+    let deliver!: (response: typeof errorResponse | typeof stream.response) => void
+    global.fetch = vi.fn(() => new Promise(resolve => { deliver = resolve })) as any
+    const wrapper = mountModal(alphaAccount)
+    const test = wrapper.vm as any
+    const startBatch = () => wrapper.get('[data-testid="account-text-batch"]').findAll('button').find(button => button.text() === 'admin.accounts.startTest')!
+    const finishing = 'admin.accounts.batchTest.finishingRequest'
+    try {
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+      void test.startTest()
+      await wrapper.setProps({ account: { ...alphaAccount, id: 44 } } as any)
+      deliver(kind === 'error' ? errorResponse : stream.response)
+      await flushPromises()
+      await wrapper.setProps({ account: alphaAccount } as any)
+      await flushPromises()
+      if (kind === 'stream') expect(stream.reader.read).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain(finishing)
+      expect(startBatch().attributes('disabled')).toBeDefined()
+      expect(stream.reader.cancel).not.toHaveBeenCalled()
+      finishError('failed')
+      stream.finish()
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(finishing)
+      expect(startBatch().attributes('disabled')).toBeUndefined()
+    } finally {
+      deliver?.(errorResponse)
+      finishError('failed')
+      stream.finish()
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it('does not unlock the current account when a different single test finishes', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'model', display_name: 'Model' }])
+    const first = pauseStreamAfter('data: {"type":"test_complete","success":true}\n')
+    const second = pauseStreamAfter('data: {"type":"test_complete","success":true}\n')
+    const deliveries: ((response: typeof first.response) => void)[] = []
+    global.fetch = vi.fn(() => new Promise(resolve => { deliveries.push(resolve) })) as any
+    const wrapper = mountModal(alphaAccount)
+    const test = wrapper.vm as any
+    const finishing = 'admin.accounts.batchTest.finishingRequest'
+    try {
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+      void test.startTest()
+      deliveries[0](first.response)
+      await flushPromises()
+      expect(first.reader.read).toHaveBeenCalledTimes(2)
+      await wrapper.setProps({ account: { ...alphaAccount, id: 44 } } as any)
+      await flushPromises()
+      const single = wrapper.get('[data-testid="account-test-single-mode"]')
+      expect(single.attributes('disabled')).toBeUndefined()
+      await single.trigger('click')
+      await wrapper.findAll('button').find(button => button.isVisible() && button.text() === 'admin.accounts.startTest')!.trigger('click')
       expect(global.fetch).toHaveBeenCalledTimes(2)
-      expect(JSON.parse((global.fetch as any).mock.calls[1][1].body).model_id).toBe('text-a')
-    } else expect(start().attributes('disabled')).toBeDefined()
-    expect(reader.cancel).not.toHaveBeenCalled()
-    wrapper.unmount()
+      deliveries[1](second.response)
+      await flushPromises()
+      expect(second.reader.read).toHaveBeenCalledTimes(2)
+      first.finish()
+      await flushPromises()
+      const retry = () => wrapper.findAll('button').find(button => button.isVisible() && button.text() === 'admin.accounts.retry')!
+      expect(wrapper.text()).toContain(finishing)
+      expect(retry().attributes('disabled')).toBeDefined()
+      second.finish()
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(finishing)
+      expect(retry().attributes('disabled')).toBeUndefined()
+    } finally {
+      deliveries[0]?.(first.response)
+      deliveries[1]?.(second.response)
+      first.finish()
+      second.finish()
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps reading a single test after close and shows the completed result on reopen', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'model', display_name: 'Model' }])
+    const stream = pauseStreamAfter('data: {"type":"content","text":"output after close"}\ndata: {"type":"test_complete","success":true}\n')
+    let deliver!: (response: typeof stream.response) => void
+    global.fetch = vi.fn(() => new Promise(resolve => { deliver = resolve })) as any
+    const wrapper = mountModal(alphaAccount)
+    const test = wrapper.vm as any
+    const finishing = 'admin.accounts.batchTest.finishingRequest'
+    try {
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+      void test.startTest()
+      expect(test.status).toBe('connecting')
+      await wrapper.findAll('button').find(button => button.text() === 'common.close')!.trigger('click')
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      await wrapper.setProps({ show: false })
+      deliver(stream.response)
+      await flushPromises()
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      expect(test.status).toBe('success')
+      expect(wrapper.text()).toContain('output after close')
+      expect(wrapper.text()).toContain(finishing)
+      expect(wrapper.findAll('button').find(button => button.text() === 'admin.accounts.retry')!.attributes('disabled')).toBeDefined()
+      expect(stream.reader.cancel).not.toHaveBeenCalled()
+      stream.finish()
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(finishing)
+      expect((global.fetch as any).mock.calls[0][1].signal).toBeUndefined()
+    } finally {
+      deliver?.(stream.response)
+      stream.finish()
+      await flushPromises()
+      wrapper.unmount()
+    }
   })
   it('does not move a previous account compact-mode history or input into the next account', async () => {
     getAvailableModels.mockResolvedValue([{ id: 'old-model', display_name: 'Old model' }])
@@ -1007,28 +1264,96 @@ describe('AccountTestModal', () => {
     } finally { wrapper.unmount(); vi.unstubAllGlobals() }
   })
 
-  it('cancels search on account switch and ignores a late terminal event', async () => {
-    getAvailableModels.mockResolvedValue([])
-    let deliver!: (response: Response) => void
-    global.fetch = vi.fn().mockImplementation(() => new Promise<Response>(resolve => { deliver = resolve })) as any
-    const wrapper = mountModal(alphaAccount)
-    await wrapper.setProps({ show: true })
-    await flushPromises()
+  async function startSearch(wrapper: ReturnType<typeof mountModal>, model: string) {
     const single = wrapper.find('[data-testid="account-test-single-mode"]')
     if (single.exists()) await single.trigger('click')
     await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
-    await wrapper.get('[data-testid="alpha-search-test-model"]').setValue('m')
-    void (wrapper.vm as any).startTest()
-    await flushPromises()
-    const signal = (global.fetch as any).mock.calls[0][1].signal as AbortSignal
-    await wrapper.setProps({ account: { ...alphaAccount, id: 44, name: 'Other account' } } as any)
-    await flushPromises()
-    expect(signal.aborted).toBe(true)
-    deliver(createStreamResponse(['data: {"type":"test_complete","success":true}\n']))
-    await flushPromises()
-    expect((wrapper.vm as any).status).toBe('idle')
-    expect(wrapper.find('[data-testid="alpha-search-test-model"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="alpha-search-test-model"]').setValue(model)
+    return { request: (wrapper.vm as any).startTest() as Promise<void> }
+  }
+
+  it.each(['test_complete', 'error'])('drains detached search through %s while the new account runs', async (terminal) => {
+    getAvailableModels.mockResolvedValue([])
+    const oldSearch = pauseStreamAfter('data: {"type":"status","text":"old-account-search-text"}\n')
+    const deliveries: ((response: Response | typeof oldSearch.response) => void)[] = []
+    global.fetch = vi.fn(() => new Promise(resolve => { deliveries.push(resolve) })) as any
+    const wrapper = mountModal(alphaAccount)
+    const current = wrapper.vm as any
+    const ownResponse = () => createStreamResponse([
+      'data: {"type":"status","text":"own-search-text"}\n',
+      'data: {"type":"test_complete","success":true}\n'
+    ])
+    try {
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      await startSearch(wrapper, 'm')
+      await wrapper.setProps({ account: { ...alphaAccount, id: 44, name: 'Other account' } } as any)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="openai-account-test-mode"]').attributes('disabled')).toBeUndefined()
+      await startSearch(wrapper, 'm2')
+      expect(global.fetch).toHaveBeenCalledTimes(2)
+      expect(current.status).toBe('connecting')
+      deliveries[0](oldSearch.response)
+      await flushPromises()
+      expect(oldSearch.reader.read).toHaveBeenCalledTimes(2)
+      expect(oldSearch.reader.cancel).not.toHaveBeenCalled()
+      expect(wrapper.text()).not.toContain('old-account-search-text')
+      expect(current.status).toBe('connecting')
+      oldSearch.finish(terminal === 'error'
+        ? 'data: {"type":"error","error":"old-search-error"}\n'
+        : 'data: {"type":"test_complete","success":true}\n')
+      await flushPromises()
+      expect(oldSearch.reader.cancel).toHaveBeenCalledTimes(1)
+      expect(wrapper.text()).not.toContain('old-account-search-text')
+      expect(current.status).toBe('connecting')
+      deliveries[1](ownResponse())
+      await flushPromises()
+      expect(current.status).toBe('success')
+      expect(wrapper.text()).toContain('own-search-text')
+      expect(wrapper.text()).not.toContain('old-account-search-text')
+      expect((global.fetch as any).mock.calls[0][1].signal).toBeUndefined()
+    } finally {
+      deliveries[0]?.(oldSearch.response)
+      deliveries[1]?.(ownResponse())
+      oldSearch.finish()
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['quick detailed', 'standalone search'])('reads a sent %s test to its terminal after unmount', async (entry) => {
+    getAvailableModels.mockResolvedValue([])
+    const stream = pauseStreamAfter('data: {"type":"status","text":"first chunk"}\n')
+    let deliver!: (response: typeof stream.response) => void
+    global.fetch = vi.fn(() => new Promise(resolve => { deliver = resolve })) as any
+    const quick = entry === 'quick detailed'
+    const wrapper = quick
+      ? mountModal(undefined, { mappingKey: 'public-image', target: 'gemini-2.5-flash-image', mode: 'image', session: 7 })
+      : mountModal(alphaAccount)
+    let request: Promise<void>
+    if (quick) {
+      await flushPromises()
+      request = (wrapper.vm as any).startTest()
+    } else {
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      ;({ request } = await startSearch(wrapper, 'm'))
+    }
+    expect(global.fetch).toHaveBeenCalledTimes(1)
     wrapper.unmount()
+    try {
+      deliver(stream.response)
+      await flushPromises()
+      expect(stream.reader.read).toHaveBeenCalledTimes(2)
+      expect(stream.reader.cancel).not.toHaveBeenCalled()
+      stream.finish('data: {"type":"test_complete","success":true}\n')
+      await request
+      expect(stream.reader.cancel).toHaveBeenCalledTimes(1)
+      expect((global.fetch as any).mock.calls[0][1].signal).toBeUndefined()
+    } finally {
+      stream.finish()
+      await request
+    }
   })
 
   it.each([

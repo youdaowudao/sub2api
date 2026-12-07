@@ -1,0 +1,72 @@
+name: Test state validation
+
+on:
+  push:
+    branches:
+      - test-state-validation
+
+permissions:
+  contents: read
+
+jobs:
+  test-state:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EXPECTED_EXIT: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Run each regression file
+        working-directory: frontend
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/test-state"
+          mkdir -p "$evidence"
+          files=(
+            src/composables/__tests__/useAccountTextBatch.lifecycle.spec.ts
+            src/composables/__tests__/useAccountQuickTestSession.spec.ts
+            src/components/admin/account/__tests__/AccountTestModal.spec.ts
+            src/components/account/__tests__/EditAccountModal.spec.ts
+            src/components/admin/group/__tests__/GroupModelTestModal.spec.ts
+            src/views/admin/__tests__/ChannelMonitorView.runNow.spec.ts
+          )
+          failed=0
+          for index in "${!files[@]}"; do
+            file="${files[index]}"
+            report="$evidence/$((index + 1))"
+            echo "::group::$file"
+            status=0
+            if pnpm exec vitest run "$file" --maxWorkers=1 --minWorkers=1 \
+              --reporter=verbose --reporter=json --outputFile.json="$report.json" 2>&1 | tee "$report.log"; then
+              status=0
+            else
+              status=${PIPESTATUS[0]}
+            fi
+            echo "$file $status" >> "$evidence/status.txt"
+            if [[ "$status" != "$EXPECTED_EXIT" ]] ||
+              ! node -e 'const r = require(process.argv[1]); process.exit(r.numTotalTests > 0 && r.testResults.length === 1 ? 0 : 1)' "$report.json"; then
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Preserve individual assertion results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-state-evidence
+          path: ${{ runner.temp }}/test-state/
+          retention-days: 7

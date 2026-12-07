@@ -94,3 +94,41 @@ it('does not let an old account finally remove the current text cancellation con
   finishes[1]({ status: 'unknown' }); await current
   scope.stop()
 })
+
+it('lets another account test the same target without aborting the original request', async () => {
+  const finishes: ((value: { status: 'success' }) => void)[] = []
+  mock.probe.mockImplementation(() => new Promise(resolve => { finishes.push(resolve) }))
+  const scope = effectScope()
+  const account = ref({ id: 1, platform: 'gemini' } as Account)
+  const session = scope.run(() => createAccountQuickTestSession(account))!
+  const first = session.startText(session.recordFor('a', 'target')!)
+  let second: Promise<void> | undefined
+  try {
+    account.value = { id: 2, platform: 'gemini' } as Account
+    const signal: AbortSignal = mock.probe.mock.calls[0][4]
+    expect(signal.aborted).toBe(false)
+    second = session.startText(session.recordFor('a', 'target')!)
+    expect(mock.probe.mock.calls.map(call => [call[0], call[1]])).toEqual([[1, 'target'], [2, 'target']])
+  } finally {
+    finishes.forEach(finish => finish({ status: 'success' }))
+    await Promise.all([first, second])
+    scope.stop()
+  }
+})
+
+it('finishes an already sent text request after its scope is disposed', async () => {
+  let finish!: (value: { status: 'success' }) => void
+  mock.probe.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  const scope = effectScope()
+  const account = ref({ id: 1, platform: 'gemini' } as Account)
+  const session = scope.run(() => createAccountQuickTestSession(account))!
+  const request = session.startText(session.recordFor('a', 'target')!)
+  const signal: AbortSignal = mock.probe.mock.calls[0][4]
+  scope.stop()
+  try {
+    expect(signal.aborted).toBe(false)
+  } finally {
+    finish({ status: 'success' })
+    await expect(request).resolves.toBeUndefined()
+  }
+})
