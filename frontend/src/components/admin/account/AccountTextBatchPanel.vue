@@ -1,12 +1,7 @@
 <template>
   <div class="space-y-3" data-testid="account-text-batch">
     <p class="text-xs text-gray-500">{{ t('admin.accounts.quickTest.costHint') }}</p>
-    <p v-if="finishingPrevious" class="text-xs text-amber-600" role="status">{{ t('admin.accounts.batchTest.previousFinishing') }}</p>
-    <details v-if="finishingPrevious" class="text-xs text-gray-500">
-      <summary>{{ t('admin.accounts.batchTest.finishingCount', { count: Object.values(drainingResults).filter(row => row.status === 'running').length }) }}</summary>
-      <p v-for="(result, model) in drainingResults" :key="model">{{ model }} · {{ t('admin.accounts.batchTest.' + result.status) }}</p>
-    </details>
-    <p v-else-if="stopping" class="text-xs text-gray-500" role="status">{{ t('admin.accounts.batchTest.finishingCount', { count: Object.values(results).filter(row => row.status === 'running').length }) }}</p>
+    <p v-if="stopping" class="text-xs text-gray-500" role="status">{{ t('admin.accounts.batchTest.finishingCount', { count: Object.values(results).filter(row => row.status === 'running').length }) }}</p>
     <div class="flex flex-wrap items-center justify-between gap-2">
       <label class="flex items-center gap-2 text-sm">
         <input type="checkbox" class="checkbox" :checked="allSelected" :disabled="running || !models.length" @change="toggleAll" />
@@ -40,7 +35,7 @@
       <ul class="mt-1 max-h-24 overflow-auto"><li v-for="model in skippedModels" :key="model" class="break-all">{{ model }} · {{ t('admin.accounts.batchTest.skipped') }}</li></ul>
     </details>
     <div class="flex flex-wrap justify-end gap-2">
-      <button v-if="running" type="button" class="btn btn-secondary" @click="stop">{{ t('admin.accounts.batchTest.stop') }}</button>
+      <button v-if="running" type="button" class="btn btn-secondary" :disabled="stopping" @click="stop">{{ t('admin.accounts.batchTest.stop') }}</button>
       <template v-else>
         <button type="button" class="btn btn-secondary" :disabled="!canStart || !failed.length || !validConcurrency" @click="start(failed)">{{ t('admin.accounts.batchTest.retryFailed') }}</button>
         <button type="button" class="btn btn-primary" :disabled="!canStart || !selected.length || !validConcurrency" @click="start(selected)">{{ t('admin.accounts.startTest') }}</button>
@@ -56,7 +51,7 @@ import { useAccountTextBatch } from '@/composables/useAccountTextBatch'
 import type { TextProbeStatus } from '@/utils/accountTextProbe'
 const props = withDefaults(defineProps<{ canStart?: boolean; directoryReady?: boolean; account: Account; models: {id: string; display_name?: string}[]; skippedModels: string[]; testPoolAllowed?: boolean }>(), { canStart: true, directoryReady: true })
 const { t } = useI18n()
-const { results, running, stopping, finishingPrevious, drainingResults, run, stop, reset } = useAccountTextBatch()
+const { results, running, stopping, run, stop } = useAccountTextBatch(() => props.account.id)
 const selected = ref<string[]>([])
 const concurrencyInput = ref('10')
 const concurrency = computed(() => Number(concurrencyInput.value))
@@ -65,8 +60,9 @@ const allSelected = computed(() => props.models.length > 0 && selected.value.len
 const failed = computed(() => props.models.filter(model => results.value[model.id]?.status === 'failure').map(model => model.id))
 const doneCount = computed(() => Object.values(results.value).filter(r => !['pending', 'running'].includes(r.status)).length)
 const displayModels = computed(() => [...props.models, ...Object.keys(results.value).filter(id => !props.models.some(row => row.id === id)).map(id => ({ id, display_name: id }))])
+const hasResults = computed(() => Object.keys(results.value).length > 0)
 let selectionInitialized = false
-watch(() => props.account.id, () => { reset(); selected.value = []; selectionInitialized = false }, { immediate: true })
+watch(() => props.account.id, () => { selected.value = []; selectionInitialized = false }, { immediate: true })
 watch([() => props.models, () => props.directoryReady], () => {
   if (!props.directoryReady) return
   if (!selectionInitialized) { selected.value = props.models.map(m => m.id); selectionInitialized = true }
@@ -78,5 +74,5 @@ function start(models: string[]) {
 }
 function toggleAll() { selected.value = allSelected.value ? [] : props.models.map(m => m.id) }
 function statusClass(status: TextProbeStatus) { return status === 'success' ? 'text-emerald-600' : status === 'failure' ? 'text-red-600' : status === 'unknown' ? 'text-amber-600' : 'text-gray-500' }
-defineExpose({ running, stop, reset })
+defineExpose({ running, stop, hasResults })
 </script>

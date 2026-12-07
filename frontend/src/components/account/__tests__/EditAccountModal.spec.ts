@@ -68,7 +68,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string, params?: Record<string, unknown>) => key === 'admin.accounts.batchTest.finishingCount' ? key + ':' + params?.count : key
     })
   }
 })
@@ -423,6 +423,102 @@ describe('EditAccountModal', () => {
       expect(history.text()).toContain('admin.accounts.batchTest.not_started')
     } finally { wrapper.unmount(); fetch.mockRestore() }
   })
+
+  it('disables the immediate stop button while preserving active and unsent whitelist rows', async () => {
+    const account = buildAccount()
+    account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-5.3': 'gpt-5.3' }
+    let finish: ((value: Response) => void) | undefined
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountModal(account)
+    const successResponse = () => new Response('data: {"type":"test_complete","success":true}\n\n')
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="whitelist-test-concurrency"]').setValue('1')
+      const start = wrapper.get('[data-testid="whitelist-test-all"]')
+      await start.trigger('click')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(start.attributes('disabled')).toBeDefined()
+      const stop = wrapper.findAll('button').find(button => button.text() === 'admin.accounts.batchTest.stop')!
+      expect(stop.attributes('disabled')).toBeUndefined()
+      await stop.trigger('click')
+      expect(stop.attributes('disabled')).toBeDefined()
+      const summary = wrapper.findAll('summary').find(row => row.text() === 'admin.accounts.batchTest.finishingCount:1')
+      expect(summary).toBeDefined()
+      expect(summary?.element.parentElement?.textContent).toContain('gpt-5.2 · admin.accounts.batchTest.running')
+      expect(summary?.element.parentElement?.textContent).toContain('gpt-5.3 · admin.accounts.batchTest.pending')
+      const signal = fetch.mock.calls[0][1]?.signal
+      expect(signal?.aborted).not.toBe(true)
+      finish?.(successResponse())
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const history = wrapper.get('[data-testid="whitelist-immediate-history"]')
+      expect(history.get('[data-model="gpt-5.2"]').text()).toContain('admin.accounts.batchTest.success')
+      expect(history.get('[data-model="gpt-5.3"]').text()).toContain('admin.accounts.batchTest.not_started')
+    } finally {
+      wrapper.unmount()
+      finish?.(successResponse())
+      await flushPromises()
+      fetch.mockRestore()
+    }
+  })
+
+  it.each(['immediate', 'background', 'hide and clear'])('contains the old whitelist queue when leaving for %s', async (next) => {
+    const account = buildAccount()
+    account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-5.3': 'gpt-5.3' }
+    const finishes: ((value: Response) => void)[] = []
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { finishes.push(resolve) }))
+    const wrapper = mountModal(account)
+    const successResponse = () => new Response('data: {"type":"test_complete","success":true}\n\n')
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="whitelist-test-concurrency"]').setValue('1')
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      if (next === 'hide and clear') {
+        await wrapper.setProps({ show: false, account: null })
+        finishes[0](successResponse())
+        await flushPromises()
+        expect(fetch).toHaveBeenCalledTimes(1)
+        return
+      }
+
+      const other = { ...buildAccount(), id: 2, name: 'Second account' }
+      if (next === 'background') {
+        other.saved_whitelist_testable_count = 1
+        const noRun = { plan: null, result: null, applicable: false, remove_models: [], testable_models: ['gpt-5.2'] }
+        getWhitelistRun.mockReset().mockResolvedValue(noRun)
+        startWhitelistRun.mockReset().mockResolvedValue(noRun)
+      }
+      await wrapper.setProps({ account: other })
+      await flushPromises()
+      expect(fetch.mock.calls[0][1]?.signal?.aborted).not.toBe(true)
+      const start = wrapper.get('[data-testid="whitelist-test-all"]')
+      expect(start.element.closest('.space-y-2')?.textContent).not.toContain('admin.accounts.batchTest.previousFinishing')
+      await start.trigger('click')
+      if (next === 'background') {
+        expect(startWhitelistRun).toHaveBeenCalledWith(other.id, expect.anything(), expect.anything())
+        return
+      }
+
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch.mock.calls[1][0]).toContain('/accounts/2/')
+      finishes[0](new Response('data: {"type":"content","text":"a-late-output"}\n\ndata: {"type":"test_complete","success":true}\n\n'))
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(2)
+      const history = () => wrapper.get('[data-testid="whitelist-immediate-history"]')
+      expect(history().text()).not.toContain('a-late-output')
+      await wrapper.setProps({ account })
+      await flushPromises()
+      expect(history().get('[data-model="gpt-5.2"]').text()).toContain('a-late-output')
+      expect(history().get('[data-model="gpt-5.3"]').text()).toContain('admin.accounts.batchTest.not_started')
+    } finally {
+      wrapper.unmount()
+      finishes.forEach(finish => finish(successResponse()))
+      await flushPromises()
+      fetch.mockRestore()
+    }
+  })
+
   it('does not start an immediate batch when the initial background state read fails', async () => {
     const account = buildAccount()
     account.saved_whitelist_testable_count = 1

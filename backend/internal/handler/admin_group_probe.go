@@ -38,6 +38,10 @@ func (h *OpenAIGatewayHandler) GroupProbeCompositeResolver() *service.CompositeR
 // NewGroupProbeExecutor installs a private fixed-probe execution adapter.
 // Only the ordinary admin group's authenticated route receives this callback.
 func NewGroupProbeExecutor(gateway *GatewayHandler, openai *OpenAIGatewayHandler, policy GroupProbeRoutePolicy) admin.GroupTestExecutor {
+	type groupProbeBusyKey struct {
+		adminID, groupID int64
+		protocol         string
+	}
 	var busy sync.Map
 	return func(parent context.Context, group *service.Group, adminID int64, model, requestedProtocol string, emit func(service.GroupProbeAttempt)) (result admin.GroupTestComplete) {
 		started := time.Now()
@@ -57,10 +61,11 @@ func NewGroupProbeExecutor(gateway *GatewayHandler, openai *OpenAIGatewayHandler
 		if service.GroupProbeModelReason(group.Platform, model) != "" {
 			return admin.GroupTestComplete{Status: "not_applicable", Error: "This model is not an ordinary text model"}
 		}
-		if _, loaded := busy.LoadOrStore(adminID, struct{}{}); loaded {
-			return admin.GroupTestComplete{Status: "not_applicable", Error: "Another group test is running for this administrator; please wait"}
+		key := groupProbeBusyKey{adminID, group.ID, protocol}
+		if _, loaded := busy.LoadOrStore(key, struct{}{}); loaded {
+			return admin.GroupTestComplete{Status: "not_applicable", Error: "该分组的这个接口已有测试在进行，请等它返回后再测"}
 		}
-		defer busy.Delete(adminID)
+		defer busy.Delete(key)
 
 		// Keep only the lifetime of the management request, not its customer/
 		// management header, identity, or authentication context values.
