@@ -382,8 +382,9 @@ async function runBrowserSession(zoom = 1) {
     await click(selector)
     await click('[role="option"]:not([aria-disabled="true"])', name)
   }
-  async function navigate(path, { role = 'admin', width = 1366, height = 900, locale = 'en', theme = 'light', group = '11' } = {}) {
+  async function navigate(path, { role = 'admin', width = 1366, height = 900, locale = 'en', theme = 'light', group = '11', userUsage = false } = {}) {
     fixture.role = role
+    fixture.userUsage = userUsage
     current = { role, entry: path, requestedViewport: { width, height }, viewport: { width, height }, rootFont: 16, zoom, locale, theme }
     if (bootstrap) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: bootstrap })
     const who = role === 'admin' ? fixture.admin : fixture.user
@@ -395,6 +396,7 @@ async function runBrowserSession(zoom = 1) {
       admin_guide_1_admin_v4_interactive: 'true',
       'user-visible-filters': JSON.stringify(['group', 'apiKeyGroup']),
       'user-hidden-columns': JSON.stringify(['notes', 'usage', 'concurrency', 'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity', 'balance_platform_quota']),
+      ...(userUsage ? { 'user-hidden-columns': JSON.stringify(['notes', 'concurrency', 'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity', 'balance_platform_quota']) } : {}),
       'user-column-settings-version': '3',
       ...(path === '/admin/ops' ? { 'admin-ops-error-records:1:hidden-columns': JSON.stringify(['api_key', 'platform', 'endpoint', 'type', 'category', 'status', 'user_agent', 'client_ip']) } : {}),
       ...(role === 'public' ? {} : { auth_token: token, auth_user: JSON.stringify(who) }),
@@ -608,6 +610,7 @@ async function runBrowserSession(zoom = 1) {
         await record(['S40'], '[role="option"]', { text: fixture.groups[0].name, rule: 'V3-native-200%' })
       }, { role: 'user', locale: 'zh', theme: 'dark' })
       await scenario(['T05'], '/admin/users', null, () => checkUserGroupPanels(context, 'native-200%', fixture.groups[0].name, fixture.groups[3].name), { locale: 'zh', theme: 'dark' })
+      await checkUserUsage(context, { locale: 'zh', theme: 'dark' })
       for (const part of ['exclusive-hover', 'public-hover', 'replace-menu']) {
         assert(results.some(row => row.id === 'T05' && row.rule === 'V5-' + part + '-native-200%' && row.measurements),
           'Missing T05 native 200% geometry: ' + part)
@@ -671,6 +674,7 @@ export async function runGroupPickerChecks() {
 }
 
 async function runPageScenarios(context) {
+  for (const width of [320, 390, 768, 1366]) await checkUserUsage(context, { width })
   for (const width of [1366, 390]) {
     await groupScenarios({ ...context,
       navigate: (path, options) => context.navigate(path, { width, ...options }),
@@ -1335,4 +1339,34 @@ async function assertOriginalKeyUpdate(c) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   runGroupPickerChecks().catch(error => { console.error(error); process.exitCode = 1 })
+}
+
+async function checkUserUsage(context, options) {
+  const { fixture, scenario, click, key, evaluate, record } = context
+  const originalEmail = fixture.user.email
+  fixture.user.email = 'verylongunbrokensyntheticemail'.repeat(7) + '@example.invalid'
+  const trigger = 'main [class~="group/usage"] button'
+  const panel = 'main [class~="group/usage"] > div:last-child'
+  try {
+    await scenario(['A1'], '/admin/users', null, async () => {
+      await click(trigger)
+      assert(await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Usage details did not open after tapping')
+      const geometry = await evaluate(`(()=>{
+        const el=[...document.querySelectorAll('${panel}')].find(e=>e.getClientRects().length && getComputedStyle(e).display!=='none');
+        if(!el)throw new Error('Usage panel missing');
+        const r=el.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,viewport:innerWidth,pageWidth:document.documentElement.scrollWidth,text:el.textContent}
+      })()`)
+      assert(geometry.text.includes('OpenAI'), 'Usage fixture did not reach platform details')
+      assert(geometry.pageWidth <= geometry.viewport + 1, 'Long user email made the page overflow')
+      if (geometry.viewport < 768) assert(geometry.left >= -1 && geometry.right <= geometry.viewport + 1, 'Mobile usage panel leaves viewport')
+      await record(['A1'], panel, { full: false, rule: 'V5-usage-details', evidence: geometry })
+      await key('Escape', 'Escape', 27)
+      assert(!await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Escape did not close usage details')
+      if (options.width < 768) assert(await evaluate(`getComputedStyle(document.querySelector('${panel}')).display === 'none'`), 'Touch details remained visible after Escape')
+      await click(trigger)
+      await click('main input')
+      assert(!await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Blur did not close usage details')
+      if (options.width < 768) assert(await evaluate(`getComputedStyle(document.querySelector('${panel}')).display === 'none'`), 'Touch details remained visible after blur')
+    }, { ...options, userUsage: true })
+  } finally { fixture.user.email = originalEmail }
 }

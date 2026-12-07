@@ -162,3 +162,131 @@ func (s *UserRepoSuite) TestListWithFilters_SortByLastUsedAtDesc_UsesUsageLogsNo
 }
 
 func TestUserRepoSortSuiteSmoke(_ *testing.T) {}
+
+func (s *UserRepoSuite) TestListWithFilters_UsageSortBeforePagination() {
+	now := time.Now()
+	low := s.mustCreateUser(&service.User{Email: "usage-sort-low@example.com"})
+	high := s.mustCreateUser(&service.User{Email: "usage-sort-high@example.com"})
+	tie1 := s.mustCreateUser(&service.User{Email: "usage-sort-tie1@example.com"})
+	tie2 := s.mustCreateUser(&service.User{Email: "usage-sort-tie2@example.com"})
+	zero := s.mustCreateUser(&service.User{Email: "usage-sort-zero@example.com"})
+	excluded := s.mustCreateUser(&service.User{Email: "usage-sort-disabled@example.com", Status: service.StatusDisabled})
+	other := s.mustCreateUser(&service.User{Email: "unmatched@example.com"})
+	for _, entry := range []struct {
+		id   int64
+		cost float64
+	}{{low.ID, 1}, {high.ID, 9}, {tie1.ID, 4}, {tie2.ID, 4}, {excluded.ID, 100}, {other.ID, 200}} {
+		s.mustInsertUsageLog(entry.id, now)
+		_, err := integrationDB.ExecContext(s.ctx, "UPDATE usage_logs SET actual_cost = $1 WHERE user_id = $2", entry.cost, entry.id)
+		s.Require().NoError(err)
+	}
+	// Account fallback applies when no group is recorded.
+	_, err := integrationDB.ExecContext(s.ctx, "UPDATE accounts SET platform = 'openai' WHERE id IN (SELECT account_id FROM usage_logs)")
+	s.Require().NoError(err)
+	// A prior-day cost affects only the rolling period, and an expired cost
+	// must not affect either ordering. Zero-cost rows remain zero usage.
+	s.mustInsertUsageLog(low.ID, now.AddDate(0, 0, -2))
+	_, err = integrationDB.ExecContext(s.ctx, "UPDATE usage_logs SET actual_cost = 20 WHERE user_id = $1 AND created_at < $2", low.ID, now.AddDate(0, 0, -1))
+	s.Require().NoError(err)
+	s.mustInsertUsageLog(zero.ID, now.AddDate(0, 0, -40))
+	s.mustInsertUsageLog(zero.ID, now)
+	_, err = integrationDB.ExecContext(s.ctx, "UPDATE usage_logs SET actual_cost = CASE WHEN created_at < $1 THEN 1000 ELSE 0 END WHERE user_id = $2", now.AddDate(0, 0, -30), zero.ID)
+	s.Require().NoError(err)
+
+	filters := service.UserListFilters{Search: "usage-sort-", Status: service.StatusActive}
+	for _, tc := range []struct {
+		key, order string
+		want       []int64
+	}{
+		{"usage_today", "desc", []int64{high.ID, tie2.ID, tie1.ID, low.ID, zero.ID}},
+		{"usage_today", "asc", []int64{zero.ID, low.ID, tie1.ID, tie2.ID, high.ID}},
+		{"usage_total", "desc", []int64{low.ID, high.ID, tie2.ID, tie1.ID, zero.ID}},
+		{"usage_total", "asc", []int64{zero.ID, tie1.ID, tie2.ID, high.ID, low.ID}},
+		{"usage_openai_today", "desc", []int64{high.ID, tie2.ID, tie1.ID, low.ID, zero.ID}},
+		{"usage_anthropic_today", "asc", []int64{low.ID, high.ID, tie1.ID, tie2.ID, zero.ID}},
+	} {
+		s.Run(tc.key+"_"+tc.order, func() {
+			var got []int64
+			for page := 1; page <= 3; page++ {
+				users, result, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: page, PageSize: 2, SortBy: tc.key, SortOrder: tc.order}, filters)
+				s.Require().NoError(err)
+				s.Require().Equal(int64(5), result.Total)
+				for _, u := range users {
+					got = append(got, u.ID)
+				}
+			}
+			s.Require().Equal(tc.want, got)
+		})
+	}
+}
+
+func (s *UserRepoSuite) TestListWithFilters_UsageSortPreservesKeyGroupAndSoftDelete() {
+	now := time.Now()
+	group := s.mustCreateGroup("usage-sort-key-group")
+	wrong := s.mustCreateGroup("usage-sort-wrong-group")
+	low := s.mustCreateUser(&service.User{Email: "key-low@example.com"})
+	high := s.mustCreateUser(&service.User{Email: "key-high@example.com"})
+	missing := s.mustCreateUser(&service.User{Email: "key-missing@example.com"})
+	deleted := s.mustCreateUser(&service.User{Email: "key-deleted@example.com"})
+	staleKey := s.mustCreateUser(&service.User{Email: "key-stale@example.com"})
+	for _, entry := range []struct {
+		userID  int64
+		cost    int
+		groupID int64
+	}{
+		{low.ID, 1, group.ID}, {high.ID, 9, group.ID}, {missing.ID, 99, wrong.ID}, {deleted.ID, 199, group.ID}, {staleKey.ID, 299, group.ID},
+	} {
+		s.mustInsertUsageLog(entry.userID, now)
+		_, err := integrationDB.ExecContext(s.ctx, "UPDATE usage_logs SET actual_cost = $1 WHERE user_id = $2", entry.cost, entry.userID)
+		s.Require().NoError(err)
+		_, err = integrationDB.ExecContext(s.ctx, "UPDATE api_keys SET group_id = $1 WHERE user_id = $2", entry.groupID, entry.userID)
+		s.Require().NoError(err)
+	}
+	_, err := integrationDB.ExecContext(s.ctx, "UPDATE users SET deleted_at = NOW() WHERE id = $1", deleted.ID)
+	s.Require().NoError(err)
+	_, err = integrationDB.ExecContext(s.ctx, "UPDATE api_keys SET deleted_at = NOW() WHERE user_id = $1", staleKey.ID)
+	s.Require().NoError(err)
+	for page, want := range []int64{high.ID, low.ID} {
+		rows, total, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: page + 1, PageSize: 1, SortBy: "usage_today", SortOrder: "desc"}, service.UserListFilters{APIKeyGroupID: group.ID})
+		s.Require().NoError(err)
+		s.Require().Equal(int64(2), total.Total)
+		s.Require().Len(rows, 1)
+		s.Require().Equal(want, rows[0].ID)
+	}
+}
+
+func (s *UserRepoSuite) TestListWithFilters_UsageSortEffectivePlatform() {
+	now := time.Now()
+	native := s.mustCreateGroup("usage-native-gemini")
+	composite := s.mustCreateGroup("usage-composite")
+	_, err := integrationDB.ExecContext(s.ctx, "UPDATE groups SET platform = CASE WHEN id = $1 THEN 'gemini' ELSE 'composite' END WHERE id IN ($1,$2)", native.ID, composite.ID)
+	s.Require().NoError(err)
+	ug := s.mustCreateUser(&service.User{Email: "native-gemini@example.com"})
+	uc := s.mustCreateUser(&service.User{Email: "composite-openai@example.com"})
+	uf := s.mustCreateUser(&service.User{Email: "fallback-ag@example.com"})
+	for _, entry := range []struct {
+		userID          int64
+		cost            int
+		groupID         *int64
+		accountPlatform string
+	}{
+		{ug.ID, 4, &native.ID, "openai"}, {uc.ID, 8, &composite.ID, "openai"}, {uf.ID, 6, nil, "antigravity"},
+	} {
+		s.mustInsertUsageLog(entry.userID, now)
+		_, err = integrationDB.ExecContext(s.ctx, "UPDATE usage_logs SET actual_cost = $1, group_id = $2 WHERE user_id = $3", entry.cost, entry.groupID, entry.userID)
+		s.Require().NoError(err)
+		_, err = integrationDB.ExecContext(s.ctx, "UPDATE accounts SET platform = $1 WHERE id IN (SELECT account_id FROM usage_logs WHERE user_id = $2)", entry.accountPlatform, entry.userID)
+		s.Require().NoError(err)
+	}
+	for _, tc := range []struct {
+		key   string
+		first int64
+	}{
+		{"usage_gemini_today", ug.ID}, {"usage_openai_today", uc.ID}, {"usage_antigravity_today", uf.ID},
+	} {
+		rows, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 1, SortBy: tc.key, SortOrder: "desc"}, service.UserListFilters{})
+		s.Require().NoError(err)
+		s.Require().Len(rows, 1)
+		s.Require().Equal(tc.first, rows[0].ID, tc.key)
+	}
+}

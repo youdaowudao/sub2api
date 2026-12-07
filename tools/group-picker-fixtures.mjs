@@ -277,6 +277,7 @@ export function groupPickerFixtures() {
     else if (p === '/admin/dashboard/groups') data = { groups: groupStats }
     else if (p === '/admin/dashboard/stats') data = stats
     else if (p === '/admin/dashboard/users-ranking') data = { ranking: [], total_users: 1, total_requests: 10, total_tokens: 110, total_actual_cost: 0.008 }
+    else if (p === '/admin/dashboard/users-usage' && state.userUsage) data = { stats: { 2: { today_actual_cost: 1, total_actual_cost: 2, by_platform: [{ platform: 'openai', today_actual_cost: 1, total_actual_cost: 2 }] } } }
     else if (/^\/(?:admin\/dashboard|usage\/dashboard)\/(?:api-keys-usage|users-usage)$/.test(p)) data = { stats: {} }
     else if (p === '/admin/usage/running') data = { ...page([{ execution_id: 'fixture', user_id: 2, user_name: user.username, api_key_id: 23, api_key_name: key.name, group_id: 11, group_name: groups[0].name, account_id: 21, account_name: account.name, platform: 'openai', requested_model: 'fixture-model', upstream_model: 'fixture-model', started_at: time, kind: 'request' }]), available: true, scope: 'instance', collected_at: time, summary: { running_count: 1, user_count: 1, oldest_started_at: time } }
     else if (p === '/admin/usage/search-users') data = [user]
