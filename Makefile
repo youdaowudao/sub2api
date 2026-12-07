@@ -80,6 +80,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/canvas/__tests__/groupHost.spec.ts \
 	src/views/user/__tests__/UserOrdersView.guide.spec.ts \
 	src/components/common/__tests__/DataTable.spec.ts \
+	src/components/common/__tests__/ProxySelector.testing.spec.ts \
+	src/views/admin/__tests__/ProxiesView.filters.spec.ts \
 	src/components/common/__tests__/AdminColumnLayout.spec.ts \
 	src/components/common/__tests__/AdminColumnLayoutCoverage.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsAlertEventsCard.pagination.spec.ts \
