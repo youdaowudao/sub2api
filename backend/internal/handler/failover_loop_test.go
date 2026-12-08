@@ -7,10 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // ---------------------------------------------------------------------------
@@ -112,6 +115,46 @@ func TestEffectiveSameAccountRetryLimitHonorsErrorCapAndDisabledAccount(t *testi
 	require.Equal(t, 1, effectiveSameAccountRetryLimit(&service.UpstreamFailoverError{SameAccountRetryMax: 1}, account))
 	account.Credentials["pool_mode_retry_count"] = float64(0)
 	require.Equal(t, 0, effectiveSameAccountRetryLimit(&service.UpstreamFailoverError{SameAccountRetryMax: 1}, account))
+}
+
+// TestSameAccountRetryLogLimitMatchesEnforcedBudget is the #9245 regression:
+// an OAuth 429 transient error carries a deadline window, and
+// sameAccountRetryAllowed then ignores the pool-mode retry count. Logging that
+// count as retry_limit produced lines such as retry_limit=3 retry_count=80,
+// which read as a bug in bug reports and made incident triage ambiguous.
+
+// TestHandleFailoverErrorLogsEffectiveRetryBudget pins the log wiring itself:
+// the failover actor reports a deadline-bound budget as unbounded (-1) and
+// carries the remaining window, instead of echoing the pool-mode count (#9245).
+func TestHandleFailoverErrorLogsEffectiveRetryBudget(t *testing.T) {
+	core, observed := observer.New(zap.WarnLevel)
+	ctx := logger.IntoContext(context.Background(), zap.New(core))
+
+	mock := &mockTempUnscheduler{}
+	fs := NewFailoverState(3, false)
+	err := newTestFailoverErr(http.StatusTooManyRequests, true, false)
+	err.SameAccountRetryDeadline = time.Now().Add(time.Minute)
+	err.SameAccountRetryDelay = time.Nanosecond
+
+	fs.HandleFailoverError(ctx, mock, 100, "openai", maxSameAccountRetries, err)
+
+	entries := observed.FilterMessage("gateway.failover_same_account_retry").All()
+	require.Len(t, entries, 1)
+	retryMax, retryCount, budgetRemaining := int64(-99), int64(-99), int64(-99)
+	for _, field := range entries[0].Context {
+		switch field.Key {
+		case "same_account_retry_max":
+			retryMax = field.Integer
+		case "same_account_retry_count":
+			retryCount = field.Integer
+		case "retry_budget_remaining":
+			budgetRemaining = field.Integer
+		}
+	}
+	require.Equal(t, int64(-1), retryMax, "a deadline-bound budget must not report the pool-mode count")
+	require.Equal(t, int64(1), retryCount)
+	require.Greater(t, budgetRemaining, int64(0))
+	require.Zero(t, fs.SwitchCount)
 }
 
 // ---------------------------------------------------------------------------

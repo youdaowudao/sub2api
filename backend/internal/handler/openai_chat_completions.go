@@ -416,13 +416,15 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
-							reqLog.Warn("openai_chat_completions.pool_mode_same_account_retry",
+							retryFields := appendUpstreamRetryAfterField([]zap.Field{
 								zap.Int64("account_id", account.ID),
 								zap.Int("upstream_status", failoverErr.StatusCode),
-								zap.Int("retry_limit", retryLimit),
+								zap.Int("retry_limit", sameAccountRetryLogLimit(failoverErr, retryLimit)),
+								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 								zap.Int("retry_count", sameAccountRetryCount[account.ID]),
 								zap.Duration("retry_delay", retryDelay),
-							)
+							}, failoverErr)
+							reqLog.Warn("openai_chat_completions.pool_mode_same_account_retry", retryFields...)
 							select {
 							case <-c.Request.Context().Done():
 								failoverClientGone(c)
@@ -444,12 +446,13 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					reqLog.Warn("openai_chat_completions.upstream_failover_switching",
+					switchFields := appendUpstreamRetryAfterField([]zap.Field{
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
 						zap.Int("switch_count", switchCount),
 						zap.Int("max_switches", maxAccountSwitches),
-					)
+					}, failoverErr)
+					reqLog.Warn("openai_chat_completions.upstream_failover_switching", switchFields...)
 					continue
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)

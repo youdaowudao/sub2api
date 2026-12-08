@@ -110,7 +110,9 @@ func RegisterGatewayRoutes(
 		dispatchCodexModelsGateway(c, h.OpenAIGateway.CodexModels, h.Gateway.CodexModels)
 	}
 	modelsHandler := func(c *gin.Context) {
-		if c.Query("client_version") != "" {
+		// The download UI selects the manifest format without pinning a client
+		// version; the service then uses its automatically maintained identity.
+		if c.Query("format") == "codex" || c.Query("client_version") != "" {
 			codexModelsHandler(c)
 			return
 		}

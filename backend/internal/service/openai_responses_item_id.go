@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 )
@@ -68,8 +70,20 @@ func sanitizeOpenAIResponsesInputItemIDs(body []byte) ([]byte, bool, error) {
 func sanitizeOpenAIResponsesInputItemIDsWithMemory(body []byte, memories ...*wsMaterializer) ([]byte, bool, error) {
 	wsMem := firstWSMaterializer(memories)
 
+	if !bytes.Contains(body, []byte(`"id"`)) && !bytes.Contains(body, []byte(`"call_id"`)) && !JSONMayEscapePlainASCII(body) {
+		return body, false, nil
+	}
 	input := wsMem.get(body, "input")
+	return sanitizeOpenAIResponsesInputItemIDsWithInput(body, input, wsMem)
+}
+
+func sanitizeOpenAIResponsesInputItemIDsWithInput(body []byte, input gjson.Result, memories ...*wsMaterializer) ([]byte, bool, error) {
+	wsMem := firstWSMaterializer(memories)
 	if !input.IsArray() {
+		return body, false, nil
+	}
+	inputBytes := unsafe.Slice(unsafe.StringData(input.Raw), len(input.Raw))
+	if !bytes.Contains(inputBytes, []byte(`"id"`)) && !bytes.Contains(inputBytes, []byte(`"call_id"`)) && !JSONMayEscapePlainASCII(inputBytes) {
 		return body, false, nil
 	}
 
@@ -83,11 +97,30 @@ func sanitizeOpenAIResponsesInputItemIDsWithMemory(body []byte, memories ...*wsM
 	wsMem.forEachArray(input, func(_, item gjson.Result) bool {
 		parsed := inputItem{raw: item.Raw}
 		if item.IsObject() {
-			itemType := wsMem.resultGet(item, "type")
-			id := wsMem.resultGet(item, "id")
+			var itemType, id gjson.Result
+			var seenType, seenID, seenCallID bool
+			item.ForEach(func(k, v gjson.Result) bool {
+				switch k.Str {
+				case "type":
+					if !seenType {
+						itemType = v
+						seenType = true
+					}
+				case "id":
+					if !seenID {
+						id = v
+						seenID = true
+					}
+				case "call_id":
+					if !seenCallID {
+						seenCallID = true
+					}
+				}
+				return !seenType || !seenID || !seenCallID
+			})
 			trimmedItemType := strings.TrimSpace(itemType.String())
-			parsed.stripCallID = wsMem.resultGet(item, "call_id").Exists() && shouldStripOpenAIResponsesNonPairCallID(trimmedItemType)
-			if id.Type == gjson.String {
+			parsed.stripCallID = seenCallID && shouldStripOpenAIResponsesNonPairCallID(trimmedItemType)
+			if seenID && id.Type == gjson.String {
 				parsed.stripID = shouldStripOpenAIResponsesInputItemID(trimmedItemType, id.String())
 			}
 		}

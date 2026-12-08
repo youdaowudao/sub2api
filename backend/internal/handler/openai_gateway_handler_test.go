@@ -1132,6 +1132,26 @@ func TestOpenAIResponsesWebSocket_FirstMessageTimeoutUsesConfig(t *testing.T) {
 	}, time.Second, 10*time.Millisecond)
 }
 
+func TestOpenAIResponsesWebSocket_AnnouncesClientReadLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	h := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
+	h.cfg = &config.Config{}
+	h.cfg.Gateway.OpenAIWS.ClientReadLimitBytes = 96 * 1024 * 1024
+	h.cfg.Gateway.OpenAIWS.ClientFirstMessageTimeoutSeconds = 1
+	wsServer := newOpenAIWSHandlerTestServer(t, h, middleware.AuthSubject{UserID: 1, Concurrency: 1})
+	defer wsServer.Close()
+
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+	clientConn, resp, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http")+"/openai/v1/responses", nil)
+	cancelDial()
+	require.NoError(t, err)
+	defer func() { _ = clientConn.CloseNow() }()
+
+	require.NotNil(t, resp)
+	require.Equal(t, "100663296", resp.Header.Get("x-codex-websocket-max-message-bytes"))
+}
+
 func TestOpenAIResponsesWebSocket_IngressLeaseReleasedOnEarlyReturn(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cache := &concurrencyCacheMock{
@@ -1956,6 +1976,8 @@ type openAIResponsesWSUsageLogCase struct {
 	standardWorker            *service.UsageRecordWorkerPool
 	standardBridgeRetryAt     int
 	standardBridgeSameAccount bool
+	nativeFirstBareError      bool
+	perRequestPrice           *float64
 	afterCompleted            func(turn int)
 	compositeResolver         *service.CompositeRouteResolver
 	accountPlatform           string
@@ -3134,6 +3156,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 				turn,
 				gjson.GetBytes(payload, "model").String(),
 			)
+			if tc.nativeFirstBareError && turn == 1 {
+				response = `{"type":"error","error":{"code":"previous_response_not_found","message":"Previous response not found."}}`
+			}
 			writeCtx, cancelWrite := context.WithTimeout(r.Context(), 3*time.Second)
 			writeErr := conn.Write(writeCtx, coderws.MessageText, []byte(response))
 			cancelWrite()
@@ -3230,7 +3255,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, turnCount)}
 
-	if len(tc.channelMapping) > 0 {
+	if len(tc.channelMapping) > 0 || tc.perRequestPrice != nil {
 		channelSvc = service.NewChannelService(&openAIWSUsageHandlerChannelRepoStub{
 			channels: []service.Channel{{
 				ID:                 7701,
@@ -3239,6 +3264,12 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 				GroupIDs:           []int64{groupID},
 				ModelMapping:       map[string]map[string]string{service.PlatformOpenAI: tc.channelMapping},
 				BillingModelSource: tc.billingModelSource,
+				ModelPricing: func() []service.ChannelModelPricing {
+					if tc.perRequestPrice == nil {
+						return nil
+					}
+					return []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{"gpt-5.6-sol"}, BillingMode: service.BillingModePerRequest, PerRequestPrice: tc.perRequestPrice}}
+				}(),
 			}},
 			groupPlatforms: map[int64]string{groupID: service.PlatformOpenAI},
 		}, nil, nil, nil, nil)
@@ -3252,6 +3283,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	billingCacheSvc := service.NewBillingCacheService(tc.standardBillingCache, nil, nil, keyRepo, tc.standardRPMCache, nil, cfg, tc.standardQuotaRepo)
 	t.Cleanup(billingCacheSvc.Stop)
 	cache := &concurrencyCacheMock{
+		acquireIngressLeaseFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
 		acquireUserSlotFn: func(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
 			return true, nil
 		},
@@ -3269,6 +3301,11 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		// follow-up slots by the handler. Observe the real shared dependency.
 		schedulerConcurrency = concurrencySvc
 	}
+	billingService := service.NewBillingService(cfg, nil)
+	var pricingResolver *service.ModelPricingResolver
+	if tc.perRequestPrice != nil {
+		pricingResolver = service.NewModelPricingResolver(channelSvc, billingService)
+	}
 	gatewaySvc := service.NewOpenAIGatewayService(
 		accountRepo,
 		usageRepo,
@@ -3280,14 +3317,14 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		cfg,
 		nil,
 		schedulerConcurrency,
-		service.NewBillingService(cfg, nil),
+		billingService,
 		rateLimitSvc,
 		billingCacheSvc,
 		httpUpstream,
 		&service.DeferredService{},
 		nil,
 		nil,
-		nil,
+		pricingResolver,
 		channelSvc,
 		nil,
 		nil,
@@ -3525,7 +3562,17 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			tc.afterCompleted(len(clientEvents))
 		}
 	}
-	readCompleted()
+	if tc.nativeFirstBareError {
+		readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, event, readErr := clientConn.Read(readCtx)
+		cancel()
+		require.NoError(t, readErr)
+		require.Equal(t, "error", gjson.GetBytes(event, "type").String())
+		require.Equal(t, "previous_response_not_found", gjson.GetBytes(event, "error.code").String())
+		clientEvents = append(clientEvents, append([]byte(nil), event...))
+	} else {
+		readCompleted()
+	}
 	if tc.midPayload != "" {
 		writeCtx, cancelWrite = context.WithTimeout(context.Background(), 3*time.Second)
 		err = clientConn.Write(writeCtx, coderws.MessageText, []byte(tc.midPayload))
@@ -3581,8 +3628,12 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	_ = clientConn.Close(coderws.StatusNormalClosure, "done")
 
+	expectedLogs := turnCount
+	if tc.nativeFirstBareError {
+		expectedLogs--
+	}
 	usageLogs := make([]*service.UsageLog, 0, turnCount)
-	for len(usageLogs) < turnCount {
+	for len(usageLogs) < expectedLogs {
 		select {
 		case usageLog := <-usageRepo.created:
 			require.NotNil(t, usageLog)
@@ -3617,6 +3668,11 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		case <-handlerDone:
 		case <-time.After(3 * time.Second):
 			t.Fatal("standard websocket handler did not finish")
+		}
+	}
+	if tc.nativeFirstBareError {
+		for len(usageRepo.created) > 0 {
+			usageLogs = append(usageLogs, <-usageRepo.created)
 		}
 	}
 	return openAIResponsesWSUsageLogResult{
@@ -3743,5 +3799,6 @@ func TestOpenAIResponsesWebSocket_HTTPBridgeRejectsUnavailableFirstReference(t *
 	require.Equal(t, "error", gjson.GetBytes(got.clientEvents[0], "type").String())
 	require.Equal(t, "previous_response_not_found", gjson.GetBytes(got.clientEvents[0], "error.code").String())
 	require.Equal(t, coderws.StatusPolicyViolation, got.closeStatus)
-	require.Contains(t, got.closeReason, "reconnect with full input")
+	require.Equal(t, "previous_response_not_found", got.closeReason)
+	require.Contains(t, gjson.GetBytes(got.clientEvents[0], "error.message").String(), "reconnect with full input")
 }

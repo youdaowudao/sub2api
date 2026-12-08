@@ -221,3 +221,20 @@ func TestGroupProbeUnavailablePluginIsLocalNotUpstreamFailure(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, IsGroupProbeLocalGuard(err))
 }
+
+func TestGroupProbeRetainsPostOutputFailureReason(t *testing.T) {
+	trace := NewGroupProbeTrace(&Group{ID: 1}, "probe-post-output", nil)
+	trace.BeginForward(&Account{ID: 1, Platform: PlatformOpenAI})
+	ctx := WithGroupProbeTrace(context.Background(), trace)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.invalid/v1/responses", bytes.NewBufferString(`{"model":"gpt-5.1","input":"hi"}`))
+	require.NoError(t, err)
+	finish, err := BeginGroupProbeHTTPAttempt(req, "")
+	require.NoError(t, err)
+	finish(&http.Response{StatusCode: http.StatusOK}, nil)
+	trace.RecordOpsError(OpsUpstreamErrorEvent{AccountID: 1, Kind: "stream_failed_after_output", Message: "Selected model is at capacity", UpstreamStatusCode: http.StatusBadGateway})
+	trace.CompleteForward(1, "gpt-5.1", errors.New("upstream response incomplete"))
+	rows, _ := trace.Snapshot()
+	require.Len(t, rows, 1)
+	require.Equal(t, "failed", rows[0].Status)
+	require.Equal(t, "Selected model is at capacity", rows[0].Error)
+}

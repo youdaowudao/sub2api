@@ -674,6 +674,7 @@ export async function runGroupPickerChecks() {
 }
 
 async function runPageScenarios(context) {
+  await checkCodexCCSwitchImport(context)
   for (const width of [320, 390, 768, 1366]) await checkUserUsage(context, { width })
   for (const width of [1366, 390]) {
     await groupScenarios({ ...context,
@@ -1403,4 +1404,40 @@ async function checkUserUsage(context, options) {
     assert(!await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Blur did not close usage details')
     if (geometry.viewport < 768) assert(await evaluate(`getComputedStyle(document.querySelector('${panel}')).display === 'none'`), 'Touch details remained visible after blur')
   }, { ...options, userUsage: true })
+}
+
+// Fourth official batch: exercise the existing import button and dialog in the
+// real built page. Intercept the custom protocol; no external application runs.
+async function checkCodexCCSwitchImport({ fixture, scenario, click, evaluate, record }) {
+  const originalGroup = fixture.key.group
+  const originalGroupID = fixture.key.group_id
+  fixture.key.group = fixture.groups.find(group => group.platform === 'openai')
+  fixture.key.group_id = fixture.key.group.id
+  try {
+    await scenario(['B4-CCSwitch'], '/keys', null, async () => {
+      await evaluate('window.__ccSwitchImports=[];window.open=(url)=>{window.__ccSwitchImports.push(url);return null}')
+      const trigger = 'button[title="Import to CC Switch in one click"]'
+      await click(trigger)
+      assert(await evaluate('document.body.textContent.includes("Select Codex Transport")'), 'Codex transport choice was not shown')
+      await click('[role="dialog"] button', 'Cancel')
+      assert.equal(await evaluate('window.__ccSwitchImports.length'), 0, 'Cancel must not import')
+      const evidence = []
+      for (const [label, enabled] of [['Codex CLI (HTTP)', false], ['Codex CLI (WebSocket)', true]]) {
+        await click(trigger)
+        await click('[role="dialog"] button', label)
+        const result = await evaluate(`(()=>{const url=new URL(window.__ccSwitchImports.at(-1));const config=JSON.parse(atob(url.searchParams.get('config'))).config;return {app:url.searchParams.get('app'),config}})()`)
+        assert.equal(result.app, 'codex')
+        const provider = result.config.split('[model_providers.sub2api]')[1]
+        assert(provider?.includes('supports_websockets = ' + enabled), 'Transport must be a provider option')
+        assert(provider?.includes('experimental_bearer_token = "fixture-only-placeholder-key"'), 'Original API-key authentication must remain')
+        assert(!result.config.includes('[features]'), 'Import must not write global feature flags')
+        evidence.push({ transport: label, supportsWebSockets: enabled, authPreserved: true })
+      }
+      assert.equal(await evaluate('window.__ccSwitchImports.length'), 2, 'Exactly one import per selection')
+      await record(['B4-CCSwitch'], trigger, { full: false, rule: 'V10-real-import', evidence })
+    }, { role: 'user', locale: 'en', width: 1366 })
+  } finally {
+    fixture.key.group = originalGroup
+    fixture.key.group_id = originalGroupID
+  }
 }

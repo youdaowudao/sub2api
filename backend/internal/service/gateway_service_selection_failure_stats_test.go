@@ -139,3 +139,34 @@ func TestDiagnoseSelectionFailure_ModelRateLimitedDetail(t *testing.T) {
 		t.Fatalf("detail=%s want contains remaining=", diagnosis.Detail)
 	}
 }
+
+func modelRateLimitExtra(model, resetAt, reason string) map[string]any {
+	limit := map[string]any{
+		"rate_limit_reset_at": resetAt,
+	}
+	if reason != "" {
+		limit["reason"] = reason
+	}
+	return map[string]any{
+		"model_rate_limits": map[string]any{
+			model: limit,
+		},
+	}
+}
+
+// Model-level cooldowns used to be aggregated into a single
+// model_rate_limited counter. The breakdown must attribute each account to the
+// reason persisted by the cooldown writer, without changing the primary bucket.
+
+func TestSummarizeSelectionFailureStats_LegacyFormatIsPreserved(t *testing.T) {
+	stats := selectionFailureStats{
+		Total:            3,
+		ModelRateLimited: 3,
+	}
+
+	got := summarizeSelectionFailureStats(stats)
+	want := "total=3 eligible=0 excluded=0 unschedulable=0 platform_filtered=0 model_unsupported=0 model_rate_limited=3 profit_threshold=0 profit_invalid_account_rate=0"
+	if got != want {
+		t.Fatalf("summary=%q want=%q", got, want)
+	}
+}

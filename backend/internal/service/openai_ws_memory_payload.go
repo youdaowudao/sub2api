@@ -114,13 +114,14 @@ func setWSBodyInput(ctx context.Context, payload []byte, items []json.RawMessage
 }
 
 type wsParsedBodyMemory struct {
-	raw, normalized, identity, metadata, model *pkghttputil.WSBodyMemoryOwner
+	raw, normalized, identity, metadata, model, window *pkghttputil.WSBodyMemoryOwner
 }
 
 func (m wsParsedBodyMemory) hold() wsParsedBodyMemory {
-	return wsParsedBodyMemory{raw: m.raw.Hold(), normalized: m.normalized.Hold(), identity: m.identity.Hold(), metadata: m.metadata.Hold(), model: m.model.Hold()}
+	return wsParsedBodyMemory{raw: m.raw.Hold(), normalized: m.normalized.Hold(), identity: m.identity.Hold(), metadata: m.metadata.Hold(), model: m.model.Hold(), window: m.window.Hold()}
 }
 func (m *wsParsedBodyMemory) drop() {
+	m.window.Drop()
 	m.model.Drop()
 	m.metadata.Drop()
 	m.identity.Drop()
@@ -631,4 +632,44 @@ func transformWSBody(ctx context.Context, body []byte, transform func(*wsMateria
 		return nil, nil, errors.New("unowned WS body transformation result")
 	}
 	return next, owner, nil
+}
+
+// Keep window metadata within the same owner accounting as the request body.
+// The direct window ID takes precedence over embedded turn metadata.
+func readOpenAIWSWindowID(ctx context.Context, body []byte) (string, *pkghttputil.WSBodyMemoryOwner, error) {
+	if !pkghttputil.HasWSRequestBodyMemory(ctx) {
+		return openAIWSPayloadCodexWindowID(body), nil, nil
+	}
+	direct, owner, err := readWSRoutingFields(ctx, body, "client_metadata.x-codex-window-id")
+	if err != nil {
+		return "", nil, err
+	}
+	if window := strings.TrimSpace(direct[0].String()); window != "" {
+		return window, owner, nil
+	}
+	owner.Drop()
+	metadata, metadataOwner, err := readWSRoutingFields(ctx, body, "client_metadata.x-codex-turn-metadata")
+	if err != nil {
+		return "", nil, err
+	}
+	defer metadataOwner.Drop()
+	raw := strings.TrimSpace(metadata[0].String())
+	if raw == "" {
+		return "", nil, nil
+	}
+	mem := newWSMaterializer(ctx)
+	defer mem.close()
+	nested, windowOwner, err := readWSRoutingFields(ctx, mem.rawView(raw), "window_id")
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.TrimSpace(nested[0].String()), windowOwner, nil
+}
+
+func newOpenAIWSRejectedFieldRetryState(ctx context.Context, body []byte) *openAIResponsesRejectedFieldRetryState {
+	state := newOpenAIResponsesRejectedFieldRetryState(body)
+	if pkghttputil.HasWSRequestBodyMemory(ctx) {
+		state.remember(body)
+	}
+	return state
 }

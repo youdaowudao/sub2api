@@ -312,10 +312,11 @@ type OpenAIForwardResult struct {
 	// AudioUsage carries Voice billing units when present.
 	AudioUsage *AudioUsage
 
-	wsReplayInput       []json.RawMessage
-	wsReplayInputExists bool
-	wsReplayMemory      *wsMemoryReplay
-	wsHistoryMemoryErr  error
+	wsReplayInput           []json.RawMessage
+	wsReplayInputExists     bool
+	wsReplayOutputsComplete bool
+	wsReplayMemory          *wsMemoryReplay
+	wsHistoryMemoryErr      error
 }
 
 // UsageSnapshotWithoutWSReplay leaves the private replay history in its
@@ -549,6 +550,7 @@ type OpenAIGatewayService struct {
 	openaiWSRetryMetrics                openAIWSRetryMetrics
 	responseHeaderFilter                *responseheaders.CompiledHeaderFilter
 	codexSnapshotThrottle               *accountWriteThrottle
+	modelAvailabilityDiagCache          modelAvailabilityDiagnosisCache
 	openAIModelsCache                   openAIModelsCache
 	openaiCompatSessionResponses        sessionMemoryCache
 	openaiCompatAnthropicDigestSessions sessionMemoryCache

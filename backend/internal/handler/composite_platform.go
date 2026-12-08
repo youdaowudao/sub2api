@@ -136,6 +136,17 @@ func bindRequestedReasoningEffort(c *gin.Context, body []byte, model string) {
 	c.Request = c.Request.WithContext(service.WithRequestedReasoningEffort(c.Request.Context(), *effort))
 }
 
+func bindRequestedReasoningEffortWithFields(c *gin.Context, body []byte, model, reasoningEffort, reasoningEffortTop, outputConfigEffort string) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	effort := service.CanonicalRequestedReasoningEffortWithFields(body, reasoningEffort, reasoningEffortTop, outputConfigEffort, model)
+	if effort == nil {
+		return
+	}
+	c.Request = c.Request.WithContext(service.WithRequestedReasoningEffort(c.Request.Context(), *effort))
+}
+
 func stampOpenAIRequestedReasoningEffort(result *service.OpenAIForwardResult, c *gin.Context) {
 	if result == nil || result.RequestedReasoningEffort != nil {
 		return
@@ -159,6 +170,20 @@ func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.
 
 func applyOpenAIReasoningEffortPolicyForRequestForGroup(c *gin.Context, group *service.Group, body []byte) ([]byte, bool, error) {
 	bindRequestedReasoningEffort(c, body, strings.TrimSpace(gjson.GetBytes(body, "model").String()))
+	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequestForGroup(c, group)
+	if !ok {
+		return body, false, nil
+	}
+	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+}
+
+func applyOpenAIReasoningEffortPolicyForRequestWithFieldsForGroup(
+	c *gin.Context,
+	group *service.Group,
+	body []byte,
+	model, reasoningEffort, reasoningEffortTop, outputConfigEffort string,
+) ([]byte, bool, error) {
+	bindRequestedReasoningEffortWithFields(c, body, strings.TrimSpace(model), reasoningEffort, reasoningEffortTop, outputConfigEffort)
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequestForGroup(c, group)
 	if !ok {
 		return body, false, nil

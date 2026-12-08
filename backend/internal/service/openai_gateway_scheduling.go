@@ -182,6 +182,24 @@ func (s *OpenAIGatewayService) generateSessionHash(c *gin.Context, body []byte, 
 		return ""
 	}
 
+	if mem == nil {
+		isGrok := isGrokRequestContext(c)
+		sessionID := explicitOpenAIHeaderSessionID(c)
+		if sessionID == "" && isGrok {
+			sessionID = strings.TrimSpace(c.GetHeader(grokConversationIDHeader))
+		}
+		if sessionID != "" {
+			if isGrok {
+				sessionID = grokStickyAffinitySeed(sessionID, body)
+			}
+			currentHash, legacyHash := deriveOpenAISessionHashes(sessionID)
+			attachOpenAILegacySessionHashToGin(c, legacyHash)
+			return currentHash
+		}
+		currentHash, legacyHash := deriveOpenAIBodySessionHashes(body, isGrok)
+		attachOpenAILegacySessionHashToGin(c, legacyHash)
+		return currentHash
+	}
 	sessionID := explicitOpenAIRequestSessionID(c, body, mem)
 	if sessionID == "" && len(body) > 0 {
 		sessionID = deriveOpenAIContentSessionSeed(body, mem)
@@ -1330,6 +1348,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 				videoRelayRecordUnavailableCandidate(ctx, acc, requiredCapability, requestedModel)
 			}
 			filterStats.exclude(reason)
+			if reason == "model_rate_limited" {
+				filterStats.excludeModelRateLimited(ctx, acc, requestedModel)
+			}
 			continue
 		}
 		if !parentHealthyForShadow(acc, parentLookupL2) {

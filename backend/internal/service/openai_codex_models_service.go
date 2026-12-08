@@ -129,18 +129,19 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	ctx context.Context,
 	group *Group,
 	ifNoneMatch string,
-) (*OpenAIModelsResponse, bool, error) {
+) (_ *OpenAIModelsResponse, configured bool, visible []Account, catalog []Account, loaded bool, err error) {
 	if s == nil || s.accountRepo == nil || group == nil || group.Platform != PlatformOpenAI {
-		return nil, false, nil
+		return nil, false, visible, catalog, loaded, nil
 	}
 
-	visible, catalog, err := loadCodexGroupCatalogAccounts(ctx, s.accountRepo, group.ID)
+	visible, catalog, err = loadCodexGroupCatalogAccounts(ctx, s.accountRepo, group.ID)
 	if err != nil {
-		return nil, false, fmt.Errorf("load group configured Codex models: %w", err)
+		return nil, false, visible, catalog, loaded, fmt.Errorf("load group configured Codex models: %w", err)
 	}
+	loaded = true
 	configuredModels := openAIConfiguredCodexModelIDsForGroup(visible, group)
 	if len(configuredModels) == 0 {
-		return nil, false, nil
+		return nil, false, visible, catalog, loaded, nil
 	}
 
 	body, err := buildCodexModelsManifestForAccounts(
@@ -152,7 +153,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		true,
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("initialize group configured Codex models: %w", err)
+		return nil, false, visible, catalog, loaded, fmt.Errorf("initialize group configured Codex models: %w", err)
 	}
 	body, _, err = mergeConfiguredCodexModelsManifest(
 		body,
@@ -162,7 +163,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		false,
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("build group configured Codex models: %w", err)
+		return nil, false, visible, catalog, loaded, fmt.Errorf("build group configured Codex models: %w", err)
 	}
 	manifest := &OpenAIModelsResponse{
 		Body: body,
@@ -172,7 +173,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		manifest.Body = nil
 		manifest.NotModified = true
 	}
-	return manifest, true, nil
+	return manifest, true, visible, catalog, loaded, nil
 }
 
 // MergeGroupConfiguredCodexModels adds account model aliases that are visible

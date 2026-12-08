@@ -1,6 +1,10 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/api/__tests__/codex.spec.ts \
+	src/utils/__tests__/ccswitchImport.spec.ts \
+	src/components/keys/__tests__/UseKeyModal.spec.ts \
+	src/utils/__tests__/codexCatalogConfig.spec.ts \
 	src/utils/__tests__/accountTextProbe.pool.spec.ts \
 	src/composables/__tests__/useAccountQuickTestSession.spec.ts \
 	src/composables/__tests__/useAccountTextBatch.lifecycle.spec.ts \
