@@ -7066,6 +7066,35 @@ const handleSubmit = async () => {
     const protectedCredentials = isSparkShadow.value
       ? Object.keys({ ...props.account.credentials, ...(built.credentials as Record<string, unknown> | undefined) })
       : authStore.isSimpleMode ? ['openai_capabilities', 'openai_videos'] : []
+    if (props.account.type === 'apikey' && props.account.platform === 'ollama_cloud') {
+      const credentials = props.account.credentials || {}
+      const baselineProtocol = (testRelevantBaseline.value?.patch.credentials as Record<string, unknown> | undefined)?.api_protocol
+      const submittedProtocol = (built.credentials as Record<string, unknown> | undefined)?.api_protocol
+      if (baselineProtocol !== submittedProtocol) {
+        // Changing protocol selects the endpoint displayed for that protocol;
+        // an equal text value must not restore another saved endpoint.
+        protectedCredentials.push('base_url')
+      }
+      // Fill the missing protocol and endpoints with the displayed defaults;
+      // existing endpoint snapshots still keep their saved representation.
+      if (!credentials.api_protocol) {
+        protectedCredentials.push('api_protocol')
+        if (!credentials.api_base_urls) protectedCredentials.push('api_base_urls')
+        if (!credentials.base_url) protectedCredentials.push('base_url')
+      }
+      const legacyModels = props.account.extra?.allowed_models
+      if (Array.isArray(legacyModels) && legacyModels.some(model => typeof model === 'string' && model.trim() !== '')) {
+        const savedMapping = splitModelMappingObject(
+          credentials.model_mapping as Record<string, unknown> | undefined,
+          credentials.model_mapping_order
+        )
+        if (!savedMapping.allowedModels.length && !savedMapping.modelMappings.length) {
+          // The legacy list is removed below, so its replacement must survive
+          // the untouched-field restoration even when the user keeps every row.
+          protectedCredentials.push('model_mapping', 'model_mapping_order')
+        }
+      }
+    }
     const preserved = testRelevantBaseline.value?.accountID === props.account.id
       ? preserveUntouchedTestEdit(testRelevantBaseline.value.original, testRelevantBaseline.value.patch, built, protectedCredentials)
       : built

@@ -293,7 +293,9 @@ describe("GroupsView routing order round trip", () => {
       await flushPromises();
       await wrapper.get('[data-testid="group-composite-routes"]').trigger("click");
       await flushPromises();
-      const model = wrapper.get('input[placeholder="openrouter/gpt-5"]');
+      // The required field with the same placeholder creates a route; the
+      // optional field belongs to the preview entry point.
+      const model = wrapper.get('input[placeholder="openrouter/gpt-5"]:not([required])');
       await model.setValue("shared-chat");
       await model.trigger("keyup.enter");
       await flushPromises();

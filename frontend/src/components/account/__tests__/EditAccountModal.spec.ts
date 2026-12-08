@@ -1087,6 +1087,7 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
     const input = wrapper.get('[data-testid="edit-ollama-monthly-credit-usd"]')
     expect((input.element as HTMLInputElement).value).toBe('60')
     await input.setValue('300')
@@ -1097,6 +1098,7 @@ describe('EditAccountModal', () => {
       account_mode: 'ollama_credits',
       monthly_credit_usd: 300
     })
+    wrapper.unmount()
   })
 
   it('drops the Ollama Cloud monthly credit in legacy mode', async () => {
@@ -1113,6 +1115,7 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
     expect(wrapper.find('[data-testid="edit-ollama-monthly-credit-usd"]').exists()).toBe(false)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -1120,6 +1123,7 @@ describe('EditAccountModal', () => {
     const credentials = updateAccountMock.mock.calls[0]?.[1]?.credentials
     expect(credentials).toMatchObject({ account_mode: 'ollama_legacy' })
     expect('monthly_credit_usd' in credentials).toBe(false)
+    wrapper.unmount()
   })
 
   it('treats a legacy OpenCode account without account_mode as GO', async () => {
@@ -3427,6 +3431,7 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     } as any
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
 
     expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('qwen3.5:397b,gpt-oss:120b')
 
@@ -3452,6 +3457,79 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     wrapper.unmount()
   })
 
+  it.each(['adaptive', undefined])('keeps saved mappings and endpoint snapshots when removing stale legacy allowed models (%s protocol)', async (protocol) => {
+    const account = {
+      ...buildAccount(),
+      platform: 'ollama_cloud',
+      credentials: {
+        api_key: 'sk-ollama',
+        account_mode: 'ollama_legacy',
+        api_protocol: protocol,
+        base_url: 'https://ollama-relay.internal/v1',
+        api_base_urls: {
+          chat_completions: ' https://ollama-relay.internal/v1 ',
+          responses: 'https://ollama-relay.internal/responses',
+          anthropic: 'https://ollama-relay.internal/anthropic'
+        },
+        model_mapping: { alias: 'qwen3.5:397b', 'gpt-oss:120b': 'gpt-oss:120b' },
+        model_mapping_order: ['gpt-oss:120b', 'alias'],
+        account_scheduling_threshold: 85
+      },
+      extra: { allowed_models: ['stale-model'] }
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('gpt-oss:120b')
+
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+      expect(updateAccountMock).toHaveBeenCalledTimes(1)
+      const payload = updateAccountMock.mock.calls[0]?.[1]
+      expect(payload.credentials).toEqual({ ...account.credentials, api_protocol: 'adaptive' })
+      expect(payload.extra).not.toHaveProperty('allowed_models')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['adaptive', undefined])('saves the displayed endpoint when switching from %s to chat completions', async (protocol) => {
+    const account = {
+      ...buildAccount(),
+      platform: 'ollama_cloud',
+      credentials: {
+        api_key: 'sk-ollama', account_mode: 'ollama_legacy', api_protocol: protocol,
+        base_url: 'https://old-endpoint.internal/v1',
+        api_base_urls: {
+          chat_completions: 'https://displayed-endpoint.internal/v1',
+          responses: 'https://responses.internal/v1',
+          anthropic: 'https://anthropic.internal'
+        },
+        model_mapping: { alias: 'qwen3.5:397b' }
+      },
+      extra: {}
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      const button = wrapper.findAll('button').find(item => item.text() === 'admin.accounts.cnProviders.apiProtocol.chatCompletions')
+      expect(button).toBeDefined()
+      await button!.trigger('click')
+      await flushPromises()
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      expect(updateAccountMock).toHaveBeenCalledTimes(1)
+      const credentials = updateAccountMock.mock.calls[0]?.[1]?.credentials
+      expect(credentials.api_protocol).toBe('chat_completions')
+      expect(credentials.base_url).toBe('https://displayed-endpoint.internal/v1')
+      expect(credentials.api_base_urls).toBeUndefined()
+      expect(credentials.model_mapping).toEqual(account.credentials.model_mapping)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('preserves custom base_url in chat_completions protocol and clears threshold override when switching to credits', async () => {
     const account = {
       ...buildAccount(),
@@ -3469,6 +3547,7 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     } as any
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises() // mode changes must happen after the saved baseline is captured
 
     const creditsBtn = wrapper
       .get('[data-testid="edit-generic-account-mode"]')
@@ -3477,6 +3556,7 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     expect(creditsBtn).toBeDefined()
     await creditsBtn!.trigger('click')
     await flushPromises()
+    expect(wrapper.get('[data-testid="edit-ollama-monthly-credit-usd"]').element).toHaveProperty('value', '60')
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     expect(updateAccountMock).toHaveBeenCalledTimes(1)

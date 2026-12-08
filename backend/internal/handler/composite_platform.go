@@ -350,7 +350,7 @@ func applyCompositePoolReasoningEffortPolicyForSelectedAccount(c *gin.Context, a
 	if _, resolved := service.ResolvedTargetPlatformFromContext(c.Request.Context()); resolved {
 		return body, false, nil
 	}
-	if _, isPool := compositeAccountPoolCandidates(c); !isPool || group == nil {
+	if _, isPool := compositeAccountPoolCandidates(c); !isPool {
 		return body, false, nil
 	}
 	if account.Platform != service.PlatformOpenAI && account.Platform != service.PlatformAnthropic {
