@@ -6,7 +6,7 @@ export default {
         outcomeCounts: '成功 {success} · 确认失败 {failure} · 测试中 {running} · {retryLabel} {waiting} · 不完整 {unknown} · 未测试 {skipped} · 未开始 {pending}',
         notRetested: '未复测',
 
-        control: {"newRound": "服务器已有新的测试记录，请按当前结果继续操作", "readObsolete": "读取已失效", "readTimeout": "读取测试结果超时，已保留上次记录，请刷新重试", "invalidRead": "测试记录返回不完整，已保留上次结果，请刷新重试", "readFailed": "读取测试结果失败，已保留上次记录，请刷新重试", "stopping": "正在提交停止请求", "starting": "正在启动测试", "stopUnconfirmed": "停止尚未确认，可刷新状态；若仍未停止，可再次停止", "startUnconfirmed": "开始尚未确认，可刷新状态，请勿重复提交", "unconfirmed": "操作结果尚未确认，已保留上次记录。请刷新状态，勿重复提交", "draining": "正在停止，已开始的请求正在收尾", "stopped": "测试已停止", "accepted": "服务器已接收测试，请查看当前进度"},
+        control: {"newRound": "服务器已有新的测试记录，请按当前结果继续操作", "readObsolete": "读取已失效", "readTimeout": "读取测试结果超时，已保留上次记录，请刷新重试", "invalidRead": "测试记录返回不完整，已保留上次结果，请刷新重试", "readFailed": "读取测试结果失败，已保留上次记录，请刷新重试", "stopping": "正在提交停止请求", "starting": "正在启动测试", "stopUnconfirmed": "停止尚未确认，可刷新状态；若仍未停止，可再次停止", "startUnconfirmed": "开始尚未确认，可刷新状态，请勿重复提交", "unconfirmed": "操作结果尚未确认，已保留上次记录。请刷新状态，勿重复提交", "draining": "正在停止，已开始的请求正在收尾", "stopped": "测试已停止", "accepted": "测试已受理，等待读取本轮进度"},
         immediateHistory: "本页即时结果",
         immediateHint: "即时测试当前名单中的已保存模型；结果保留在本页，关闭仅停止后续。同时最多测试 {count} 项，实际速度受账号连接限制。",
         stateCounts: "执行中 {running} · 等待复测 {waiting} · 未开始 {pending}",
@@ -24,6 +24,8 @@ export default {
         finishingCount: "正在停止，等待已开始的 {count} 项结束",
         finishingRequest: "正在完成测试收尾，请等待当前请求结束",
         lastResult: "上次测试结果",
+        stopFeedback: '停止测试反馈',
+        previousStopFeedback: '上次测试的停止反馈',
         retryWaitHint: "等待复测，成功模型不会重复测试；至少间隔两分钟，服务器繁忙时可能延后",
         not_started: "未开始，本轮已停止",
         stopReason: {"user_requested": "管理员已停止后续测试，未完成项已保留", "configuration_changed": "测试范围或账号配置已变化，本次测试已中止；请按新配置重新测试", "connection_changed": "连接信息已变化，本次测试已中止；请按新配置重新测试", "legacy": "此前测试已中止，旧记录未保存原因"},

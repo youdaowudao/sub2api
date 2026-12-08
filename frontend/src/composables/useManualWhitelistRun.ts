@@ -20,9 +20,15 @@ export function acceptWhitelistControl(current: Run | null, incoming: Run, inter
 
 type Control = {
   id: number; account: number; type: 'start' | 'retry' | 'stop'; priorRun: string | null
-  readSeq: number; phase: 'pending' | 'slow' | 'unknown' | 'settled' | 'confirmed'; closed: boolean
+  readSeq: number; phase: 'pending' | 'slow' | 'unknown' | 'awaiting_result' | 'settled' | 'confirmed'; closed: boolean
   calibrationUsed: boolean; message: string; models: string[]
 }
+
+function hasNewRun(snapshot: Run | null, start: Control) {
+  const id = runId(snapshot)
+  return !!id && id !== start.priorRun
+}
+
 type Read = { id: number; epoch: number; account: number; purpose: 'refresh' | 'apply'; abort: AbortController; cancel: () => void }
 type API = Pick<typeof scheduledTestsAPI, 'getWhitelistRun' | 'startWhitelistRun' | 'cancelWhitelistRun'>
 
@@ -30,7 +36,6 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
   const message = (key: string) => translate(`admin.accounts.batchTest.control.${key}`)
   const snapshot = shallowRef<Run | null>(null)
   const error = ref('')
-  const notice = ref('')
   const reading = ref(false)
   const applying = ref(false)
   const writeSeq = ref(0)
@@ -44,13 +49,24 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
   let snapshotAccount = account.value
   const operations = () => controls.value.filter(op => op.account === account.value)
   const pending = computed(() => operations().some(op => !op.closed))
+  const latestStart = () => operations().filter(op => op.type !== 'stop').at(-1)
   const startingModels = computed(() => {
-    const start = operations().filter(op => op.type !== 'stop').at(-1)
-    return start && ['pending', 'slow', 'unknown'].includes(start.phase) ? start.models : null
+    const start = latestStart()
+    const starting = start && (['pending', 'slow', 'unknown'].includes(start.phase) || (!start.closed && start.phase === 'confirmed'))
+    return starting ? start.models : null
   })
   const unknownStart = computed(() => {
-    const start = operations().filter(op => op.type !== 'stop').at(-1)
+    const start = latestStart()
     return start && (start.phase === 'unknown' || start.phase === 'slow') ? start : undefined
+  })
+  const awaitingStartResult = computed(() => latestStart()?.phase === 'awaiting_result')
+  const startNotice = computed(() => latestStart()?.message ?? '')
+  const stopNotice = computed(() => {
+    const last = operations().at(-1)
+    return last?.type === 'stop' && last.message ? { runId: last.priorRun, message: last.message } : null
+  })
+  const showingPreviousResult = computed(() => {
+    return !!runId(snapshot.value) && (awaitingStartResult.value || (startingModels.value !== null && !whitelistRunActive(snapshot.value)))
   })
   const canRead = computed(() => !operations().some(op => !op.closed && op.phase === 'pending'))
   const explicitRestart = computed(() => !!unknownStart.value?.closed && writeSeq.value > unknownStart.value.readSeq && !whitelistRunActive(snapshot.value))
@@ -91,14 +107,18 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
     timer = setTimeout(() => { void read() }, delay)
   }
   function acceptRead(value: Run) {
-    const unknown = unknownStart.value
+    const start = latestStart()
     snapshot.value = value
     error.value = ''
     writeSeq.value++
-    if (unknown && runId(value) && runId(value) !== unknown.priorRun) {
-      unknown.phase = 'confirmed'
-      unknown.message = message('newRound')
-      notice.value = unknown.message
+    if (!start || !hasNewRun(value, start)) return
+    if (start.phase === 'awaiting_result') {
+      start.phase = 'settled'
+      start.message = ''
+      notify()
+    } else if (start === unknownStart.value) {
+      start.phase = 'confirmed'
+      if (start.closed) start.message = message('newRound')
       notify()
     }
   }
@@ -141,22 +161,26 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
     const accountID = account.value
     if (!accountID || disposed || applying.value) return
     if (operations().some(op => !op.closed && op.type === type)) return
-    if (type !== 'stop' && (pending.value || (unknownStart.value && !(options.explicit && explicitRestart.value)))) return
-    if (type === 'stop' && !options.runId) return
+    if (type !== 'stop' && (pending.value || awaitingStartResult.value || (unknownStart.value && !(options.explicit && explicitRestart.value)))) return
+    if (type === 'stop' && (!options.runId || awaitingStartResult.value)) return
+    if (type === 'stop') {
+      const start = latestStart()
+      if (start?.closed && startingModels.value === null) start.message = ''
+    }
     barrier()
     needsCalibration = false
     const models = type === 'retry'
       ? whitelistBatch(snapshot.value)?.models.filter(row => ['unknown', 'pending', 'waiting_retry'].includes(row.status)).map(row => row.model) ?? []
       : [...(snapshot.value?.testable_models ?? whitelistBatch(snapshot.value)?.models.filter(row => row.status !== 'skipped').map(row => row.model) ?? [])]
-    const op: Control = { id: ++controlID, account: accountID, type, priorRun: runId(snapshot.value), readSeq: writeSeq.value, phase: 'pending', closed: false, calibrationUsed: false, message: type === 'stop' ? message('stopping') : message('starting'), models }
+    const priorRun = type === 'stop' ? options.runId ?? null : runId(snapshot.value)
+    const op: Control = { id: ++controlID, account: accountID, type, priorRun, readSeq: writeSeq.value, phase: 'pending', closed: false, calibrationUsed: false, message: type === 'stop' ? message('stopping') : message('starting'), models }
     controls.value = [...controls.value, op]
-    notice.value = op.message
     const soft = setTimeout(() => {
       if (op.closed) return
       op.phase = 'slow'
       op.message = type === 'stop' ? message('stopUnconfirmed') : message('startUnconfirmed')
       notify()
-      if (account.value === accountID) { barrier(); notice.value = op.message; schedule() }
+      if (account.value === accountID) { barrier(); schedule() }
     }, 5_000)
     let hard: ReturnType<typeof setTimeout> | undefined
     const bound = new Promise<never>((_, reject) => { hard = setTimeout(() => reject(new Error(message('unconfirmed'))), 30_000) })
@@ -173,14 +197,19 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
     }, () => undefined)
     try {
       const value = await Promise.race([request, bound])
+      const responseRunId = runId(value)
       op.phase = 'settled'
-      op.message = type === 'stop' ? (whitelistRunActive(value) ? message('draining') : message('stopped')) : message('accepted')
+      op.message = type === 'stop' ? (whitelistRunActive(value) ? message('draining') : message('stopped')) : ''
       if (account.value === accountID) {
         const interleaved = writeSeq.value !== op.readSeq || operations().some(other => other.id > op.id)
         const accepted = acceptWhitelistControl(snapshot.value, value, interleaved)
         snapshot.value = accepted
         if (accepted === value) error.value = ''
-        if (accepted !== value && runId(accepted) !== runId(value)) { needsCalibration = true; op.calibrationUsed = true }
+        if (accepted !== value && runId(accepted) !== responseRunId) { needsCalibration = true; op.calibrationUsed = true }
+      }
+      if (type !== 'stop' && responseRunId && (account.value !== accountID || runId(snapshot.value) !== responseRunId)) {
+        op.phase = 'awaiting_result'
+        op.message = message('accepted')
       }
     } catch (cause) {
       // Transport closure cannot prove whether a server transaction committed.
@@ -202,7 +231,7 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
       op.closed = true
       if (op.phase === 'unknown') op.readSeq = writeSeq.value
       notify()
-      if (account.value === accountID) { barrier(); notice.value = operations().at(-1)?.message ?? ''; schedule() }
+      if (account.value === accountID) { barrier(); schedule() }
     }
   }
   watch(account, id => {
@@ -211,11 +240,10 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
     if (snapshotAccount !== id) snapshot.value = null
     snapshotAccount = id
     error.value = ''
-    notice.value = operations().at(-1)?.message ?? ''
     needsCalibration = true
     schedule()
   }, { flush: 'sync' })
   watch(visible, value => { if (!value) barrier(); else { needsCalibration = true; schedule() } }, { flush: 'sync' })
   onScopeDispose(() => { disposed = true; barrier() })
-  return { snapshot, known: computed(() => snapshot.value !== null && !error.value), error, notice, reading, applying, pending, startingModels, canRead, unknownStart, explicitRestart, writeSeq, nextReadAt, read, control, cancelApply: () => { if (readFlight?.purpose === 'apply') barrier() }, pauseReads: barrier }
+  return { snapshot, known: computed(() => snapshot.value !== null && !error.value), error, startNotice, stopNotice, reading, applying, pending, startingModels, awaitingStartResult, showingPreviousResult, canRead, unknownStart, explicitRestart, writeSeq, nextReadAt, read, control, cancelApply: () => { if (readFlight?.purpose === 'apply') barrier() }, pauseReads: barrier }
 }

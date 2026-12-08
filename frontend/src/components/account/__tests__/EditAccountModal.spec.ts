@@ -5,6 +5,7 @@ import rawEditCases from '../../../../../backend/internal/repository/testdata/wh
 import AccountQuickModelTest from '../AccountQuickModelTest.vue'
 import GeminiFallbackPanel from '../GeminiFallbackPanel.vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { formatDateTime } from '@/utils/format'
 import {
   BUILTIN_PLATFORM_CATALOG,
   resetPlatformCatalog,
@@ -14,13 +15,14 @@ import {
 type EditPayloadCase = { name: string; platform: string; type: string; credentials: Record<string, unknown>; extra: Record<string, unknown>; payload: { credentials: Record<string, unknown>; extra: Record<string, unknown>; preserve_model_mapping?: boolean }; action?: { selector?: string; value?: string; click?: boolean; text?: string } | null }
 const editCases = rawEditCases as EditPayloadCase[]
 
-const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, getWhitelistRun, startWhitelistRun } = vi.hoisted(() => ({
+const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, getWhitelistRun, startWhitelistRun, cancelWhitelistRun } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
   authIsSimpleMode: { value: true },
   getWhitelistRun: vi.fn(),
-  startWhitelistRun: vi.fn()
+  startWhitelistRun: vi.fn(),
+  cancelWhitelistRun: vi.fn()
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -51,7 +53,7 @@ vi.mock('@/api/admin', () => ({
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
       getSettings: vi.fn().mockResolvedValue({})
     },
-    scheduledTests: { getWhitelistRun, startWhitelistRun },
+    scheduledTests: { getWhitelistRun, startWhitelistRun, cancelWhitelistRun },
     tlsFingerprintProfiles: {
       list: vi.fn().mockResolvedValue([])
     }
@@ -68,7 +70,14 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string, params?: Record<string, unknown>) => key === 'admin.accounts.batchTest.finishingCount' ? key + ':' + params?.count : key
+      t: (key: string, params?: Record<string, unknown>) => {
+        switch (key) {
+          case 'admin.accounts.batchTest.finishingCount': return `${key}:${params?.count}`
+          case 'admin.accounts.batchTest.startedAt': return `${key} ${params?.time}`
+          case 'admin.accounts.batchTest.outcomeCounts': return `${key} ${params?.unknown}`
+          default: return key
+        }
+      }
     })
   }
 })
@@ -555,7 +564,7 @@ describe('EditAccountModal', () => {
       const pending = () => wrapper.get('[data-testid="whitelist-starting-models"]')
       expect(pending().text()).toContain('gpt-5.2')
       expect(pending().text()).toContain('admin.accounts.batchTest.pending')
-      expect(pending().text()).toContain('admin.accounts.batchTest.control.startUnconfirmed')
+      expect(wrapper.text()).not.toContain('admin.accounts.batchTest.control.startUnconfirmed')
       wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
       await flushPromises()
       expect(pending().text()).toContain('gpt-5.2')
@@ -564,6 +573,184 @@ describe('EditAccountModal', () => {
       expect(wrapper.find('[data-testid="whitelist-starting-models"]').exists()).toBe(false)
       expect(wrapper.get('[data-testid="whitelist-manual-run"]').attributes('data-run-id')).toBe('R2')
       expect(startWhitelistRun).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+  it.each([
+    'direct response', 'interleaved refresh of the prior round',
+    'interleaved refresh of another completed round', 'interleaved refresh of another active round',
+    'interleaved refresh with a rejected start', 'interleaved refresh followed by an older start receipt'
+  ])('distinguishes old whitelist errors from a new start outcome after a %s', async (responseOrder) => {
+    vi.useFakeTimers()
+    const account = buildAccount()
+    const models = ['gpt-5.2', 'gpt-5.3', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.5']
+    account.credentials.model_mapping = Object.fromEntries(models.map(model => [model, model]))
+    account.saved_whitelist_testable_count = models.length
+    const terminal = (id: string, time: string, error: string) => ({
+      plan: null,
+      result: { batch: { run_id: id, started_at: time, models: models.map(model => ({
+        model, status: 'unknown', attempts: [{ status: 'unknown', finished_at: time, elapsed_ms: 100, error }]
+      })) } },
+      apply_reason: 'no_success', applicable: false, remove_models: [] as string[], testable_models: models
+    })
+    const previous = terminal('R1', '2026-12-08T08:21:16Z', 'previous attempt error')
+    const current = terminal('R3', '2026-12-08T10:51:16Z', 'current attempt error')
+    const interleaved = responseOrder !== 'direct response'
+    const rejectedStart = responseOrder === 'interleaved refresh with a rejected start'
+    const olderStartReceipt = responseOrder === 'interleaved refresh followed by an older start receipt'
+    const anotherActive = rejectedStart || olderStartReceipt || responseOrder === 'interleaved refresh of another active round'
+    const anotherRun = anotherActive || responseOrder === 'interleaved refresh of another completed round'
+    const earlierView = anotherRun ? terminal('R2', '2026-12-08T09:40:00Z', 'other attempt error') : previous
+    if (anotherRun) {
+      const [success, failure] = earlierView.result.batch.models.slice(-2)
+      success.status = 'success'
+      success.attempts[0].status = 'success'
+      success.attempts[0].error = ''
+      failure.status = 'failure'
+      failure.attempts[0].status = 'failure'
+      failure.attempts.push({ ...failure.attempts[0], finished_at: '2026-12-08T09:42:00Z' })
+      earlierView.apply_reason = ''
+      earlierView.applicable = true
+      earlierView.remove_models = [models[5]]
+    }
+    const viewDuringStart = anotherActive ? {
+      ...earlierView,
+      plan: { enabled: true, batch: { ...earlierView.result.batch, models: earlierView.result.batch.models.map(row => ({ ...row, status: 'running' })) } },
+      result: null, apply_reason: 'running', applicable: false, remove_models: []
+    } : earlierView
+    const activeCurrent = {
+      ...current,
+      plan: { enabled: true, batch: { ...current.result.batch, models: models.map(model => ({ model, status: 'running' })) } },
+      result: null, apply_reason: 'running'
+    }
+    const retainedRunId = olderStartReceipt ? current.result.batch.run_id : earlierView.result.batch.run_id
+    let resolveStart!: (value: typeof viewDuringStart) => void
+    let rejectStart!: (reason: unknown) => void
+    getWhitelistRun.mockReset().mockResolvedValue(previous)
+    startWhitelistRun.mockReset().mockImplementation(() => new Promise((resolve, reject) => {
+      resolveStart = resolve
+      rejectStart = reject
+    }))
+    const staleStopReason = '测试结果已过期或账号配置已变化，请重新测试后应用筛选'
+    cancelWhitelistRun.mockReset().mockRejectedValue({ status: 409, reason: 'WHITELIST_TEST_STALE', message: staleStopReason })
+    const wrapper = mountModal(account)
+    const panel = () => wrapper.get('[data-testid="whitelist-manual-run"]')
+    const start = () => wrapper.get('[data-testid="whitelist-test-all"]')
+    const refresh = () => wrapper.get('[data-testid="whitelist-refresh-run"]')
+    const retry = () => panel().findAll('button').find(button => button.text() === 'admin.accounts.batchTest.retryIncomplete')!
+    const stopFeedback = () => wrapper.findAll('[role="status"]').find(status => status.text().includes(staleStopReason))?.text()
+    const startedAt = (view: typeof current) => `admin.accounts.batchTest.startedAt ${formatDateTime(view.result.batch.started_at)}`
+    try {
+      await vi.advanceTimersByTimeAsync(1)
+      await wrapper.setProps({ show: false })
+      await wrapper.setProps({ show: true })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(getWhitelistRun).toHaveBeenCalledTimes(2)
+      expect(panel().attributes('data-run-id')).toBe('R1')
+      await start().trigger('click')
+      expect(startWhitelistRun).toHaveBeenCalledTimes(1)
+      expect(startWhitelistRun).toHaveBeenCalledWith(account.id, { concurrency: 10 }, expect.anything())
+      expect(wrapper.text()).toContain('admin.accounts.batchTest.control.starting')
+      expect(panel().text()).toContain('admin.accounts.batchTest.lastResult')
+      expect(panel().text()).toContain('previous attempt error')
+      expect(panel().text()).toContain(startedAt(previous))
+      expect(panel().text()).not.toContain('admin.accounts.batchTest.backgroundDone')
+
+      if (interleaved) {
+        await vi.advanceTimersByTimeAsync(5_000)
+        getWhitelistRun.mockResolvedValueOnce(viewDuringStart)
+        await refresh().trigger('click')
+        await flushPromises()
+        expect(getWhitelistRun).toHaveBeenCalledTimes(3)
+        expect(panel().attributes('data-run-id')).toBe(earlierView.result.batch.run_id)
+        expect(wrapper.text()).toContain('admin.accounts.batchTest.control.startUnconfirmed')
+        if (anotherActive) {
+          await panel().get('[data-testid="whitelist-stop-run"]').trigger('click')
+          await flushPromises()
+          expect(cancelWhitelistRun).toHaveBeenCalledTimes(1)
+          expect(cancelWhitelistRun).toHaveBeenCalledWith(account.id, 'R2', expect.anything())
+          expect(stopFeedback()).toContain('admin.accounts.batchTest.stopFeedback')
+          if (olderStartReceipt) {
+            getWhitelistRun.mockResolvedValueOnce(activeCurrent)
+            await refresh().trigger('click')
+            await flushPromises()
+            expect(panel().attributes('data-run-id')).toBe('R3')
+            expect(stopFeedback()).toContain('admin.accounts.batchTest.previousStopFeedback')
+          }
+        } else {
+          expect(panel().text()).toContain('admin.accounts.batchTest.lastResult')
+          expect(panel().text()).not.toContain('admin.accounts.batchTest.backgroundDone')
+        }
+        if (!rejectedStart) getWhitelistRun.mockRejectedValueOnce(new Error('fixture read failure'))
+      }
+      if (rejectedStart) {
+        rejectStart({ status: 503, reason: 'WHITELIST_RUNNER_BUSY', message: 'new start rejected' })
+        await flushPromises()
+        expect(wrapper.text()).toContain('new start rejected')
+        expect(stopFeedback()).toContain('admin.accounts.batchTest.stopFeedback')
+        expect(panel().text()).toContain('admin.accounts.batchTest.backgroundActive')
+        expect(getWhitelistRun).toHaveBeenCalledTimes(3)
+        expect(startWhitelistRun).toHaveBeenCalledTimes(1)
+        return
+      }
+      resolveStart(olderStartReceipt ? viewDuringStart : current)
+      await flushPromises()
+
+      if (interleaved) {
+        expect(panel().attributes('data-run-id')).toBe(retainedRunId)
+        expect(panel().text()).toContain('admin.accounts.batchTest.control.accepted')
+        expect(panel().text()).toContain('admin.accounts.batchTest.lastResult')
+        expect(panel().text()).not.toContain('admin.accounts.batchTest.backgroundDone')
+        expect(start().attributes('disabled')).toBeDefined()
+        if (anotherActive) {
+          expect(panel().text()).not.toContain('admin.accounts.batchTest.backgroundActive')
+          expect(panel().find('[data-testid="whitelist-stop-run"]').exists()).toBe(false)
+          expect(stopFeedback()).toContain('admin.accounts.batchTest.previousStopFeedback')
+        } else {
+          expect(retry().attributes('disabled')).toBeDefined()
+          if (anotherRun) expect(panel().get('[data-testid="whitelist-apply-filter"]').attributes('disabled')).toBeDefined()
+        }
+        await vi.advanceTimersByTimeAsync(1)
+        expect(getWhitelistRun).toHaveBeenCalledTimes(olderStartReceipt ? 5 : 4)
+        expect(panel().text()).toContain('fixture read failure')
+        expect(panel().text()).toContain('admin.accounts.batchTest.lastResult')
+        expect(panel().text()).toContain(olderStartReceipt ? startedAt(current) : earlierView.result.batch.models[0].attempts[0].error)
+        expect(panel().find('[data-testid="whitelist-stop-run"]').exists()).toBe(false)
+        if (anotherActive) {
+          expect(panel().text()).toContain('admin.accounts.batchTest.control.accepted')
+          expect(stopFeedback()).toContain('admin.accounts.batchTest.previousStopFeedback')
+          expect(cancelWhitelistRun).toHaveBeenCalledTimes(1)
+        }
+        expect(refresh().attributes('disabled')).toBeUndefined()
+        if (anotherActive && !olderStartReceipt) {
+          getWhitelistRun.mockResolvedValueOnce(activeCurrent)
+          await refresh().trigger('click')
+          await flushPromises()
+          expect(panel().attributes('data-run-id')).toBe('R3')
+          expect(panel().text()).toContain('admin.accounts.batchTest.backgroundActive')
+          expect(panel().text()).not.toContain(staleStopReason)
+          expect(panel().find('[data-testid="whitelist-stop-run"]').exists()).toBe(true)
+          expect(stopFeedback()).toContain('admin.accounts.batchTest.previousStopFeedback')
+        }
+        getWhitelistRun.mockResolvedValue(current)
+        await refresh().trigger('click')
+        await flushPromises()
+      }
+      expect(getWhitelistRun).toHaveBeenCalledTimes(anotherActive ? 6 : interleaved ? 5 : 2)
+      expect(startWhitelistRun).toHaveBeenCalledTimes(1)
+      expect(panel().attributes('data-run-id')).toBe('R3')
+      expect(panel().text()).toContain('admin.accounts.batchTest.backgroundDone')
+      expect(panel().text()).toContain(startedAt(current))
+      expect(panel().text()).not.toContain(startedAt(earlierView))
+      expect(panel().get('[data-testid="whitelist-outcome-counts"]').text()).toContain('admin.accounts.batchTest.outcomeCounts 6')
+      expect(panel().text().match(/current attempt error/g)).toHaveLength(6)
+      expect(panel().text()).not.toContain('previous attempt error')
+      expect(panel().text()).not.toContain('admin.accounts.batchTest.lastResult')
+      expect(wrapper.text()).not.toContain('admin.accounts.batchTest.control.accepted')
+      if (anotherActive) {
+        expect(stopFeedback()).toContain('admin.accounts.batchTest.previousStopFeedback')
+        expect(panel().text()).not.toContain(staleStopReason)
+      }
+      expect(start().attributes('disabled')).toBeUndefined()
     } finally { wrapper.unmount() }
   })
   it.each(['retry', 'restart'])('disables the %s button when draft changes invalidate its shared start eligibility', async (kind) => {

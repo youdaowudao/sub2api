@@ -221,7 +221,7 @@ describe('whitelist request ownership', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(api.getWhitelistRun).toHaveBeenCalledTimes(1)
     expect(controller.unknownStart.value).toBeUndefined()
-    expect(controller.notice.value).not.toContain('Unconfirmed')
+    expect(controller.startNotice.value).toBe('')
     scope.stop()
   })
   it('keeps an intermediary 408 outcome unknown rather than authorizing another paid start', async () => {
@@ -230,8 +230,8 @@ describe('whitelist request ownership', () => {
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     await controller.control('start')
     expect(controller.unknownStart.value?.phase).toBe('unknown')
-    expect(controller.notice.value).toContain('control.unconfirmed')
-    expect(controller.notice.value).toContain('Gateway timeout')
+    expect(controller.startNotice.value).toContain('control.unconfirmed')
+    expect(controller.startNotice.value).toContain('Gateway timeout')
     await controller.control('start')
     expect(api.startWhitelistRun).toHaveBeenCalledTimes(1)
     scope.stop()
@@ -266,7 +266,7 @@ describe('whitelist request ownership', () => {
     await controller.control('stop', { runId: 'R1' })
     expect(controller.known.value).toBe(true)
     expect(controller.error.value).toBe('')
-    expect(controller.notice.value).toBe('explicit rejection')
+    expect(controller.stopNotice.value).toEqual({ runId: 'R1', message: 'explicit rejection' })
     await vi.advanceTimersByTimeAsync(5_001)
     expect(api.getWhitelistRun).toHaveBeenCalledTimes(1)
     scope.stop()
