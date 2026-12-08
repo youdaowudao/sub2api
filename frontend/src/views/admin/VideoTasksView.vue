@@ -233,7 +233,7 @@
         <p v-if="diagnosticLoading" role="status">{{ t('common.loading') }}</p>
         <template v-else-if="diagnosticError">
           <p role="alert">{{ t(diagnosticError) }}</p>
-          <button v-if="diagnosticError === 'admin.videoTasks.diagnostic.failed'" type="button" class="btn btn-secondary" data-testid="video-diagnostic-retry" @click="openDiagnostic(diagnosticTaskId)">{{ t('common.retry') }}</button>
+          <button v-if="diagnosticError === 'admin.videoTasks.diagnostic.failed'" type="button" class="btn btn-secondary" data-testid="video-diagnostic-retry" @click="openDiagnostic(diagnosticTaskId)">{{ t('common.tryAgain') }}</button>
         </template>
         <template v-else-if="diagnosticRow?.upstream_diagnostic">
           <p v-if="diagnosticRow.status === 'completed'">{{ t('admin.videoTasks.diagnostic.history') }}</p>

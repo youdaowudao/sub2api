@@ -144,12 +144,12 @@ func normalizeVideoDiagnosticText(ctx context.Context, s string) string {
 			return ""
 		}
 		if s[i] != '\\' || i+1 >= len(s) {
-			out.WriteByte(s[i])
+			_ = out.WriteByte(s[i])
 			i++
 			continue
 		}
 		if s[i+1] == '/' {
-			out.WriteByte('/')
+			_ = out.WriteByte('/')
 			i += 2
 			continue
 		}
@@ -168,12 +168,12 @@ func normalizeVideoDiagnosticText(ctx context.Context, s string) string {
 				}
 			}
 			if err == nil && !utf16.IsSurrogate(r) && !unicode.IsControl(r) && r != '\u2028' && r != '\u2029' && r != '\'' && r != '"' && r != '\\' {
-				out.WriteRune(r)
+				_, _ = out.WriteRune(r)
 				i += size
 				continue
 			}
 		}
-		out.WriteString(s[i : i+2])
+		_, _ = out.WriteString(s[i : i+2])
 		i += 2
 	}
 	return out.String()
@@ -397,14 +397,14 @@ func redactVideoDiagnosticEncoding(ctx context.Context, line string) string {
 		if ctx.Err() != nil {
 			return ""
 		}
-		out.WriteString(videoDiagnosticEncoded.ReplaceAllString(line[last:span[0]], videoDiagnosticHidden))
-		out.WriteString(line[span[0]:span[1]])
+		_, _ = out.WriteString(videoDiagnosticEncoded.ReplaceAllString(line[last:span[0]], videoDiagnosticHidden))
+		_, _ = out.WriteString(line[span[0]:span[1]])
 		last = span[1]
 	}
 	if ctx.Err() != nil {
 		return ""
 	}
-	out.WriteString(videoDiagnosticEncoded.ReplaceAllString(line[last:], videoDiagnosticHidden))
+	_, _ = out.WriteString(videoDiagnosticEncoded.ReplaceAllString(line[last:], videoDiagnosticHidden))
 	return out.String()
 }
 

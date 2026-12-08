@@ -31,9 +31,11 @@ func capturedVideoDiagnostic(v any) string {
 type diagnosticVideoStore struct {
 	videoRelaySubmissionStore
 	diagnostic                    string
+	settlementDiagnostic          string
 	writes, settlements, finishes int
 	onWrite                       func(context.Context)
 	settleErr                     error
+	lastFinish                    VideoRelayTrackingFinish
 }
 
 func (r *diagnosticVideoStore) SaveSubmissionDiagnostic(ctx context.Context, _ *VideoRelayTask, raw string) error {
@@ -47,6 +49,7 @@ func (r *diagnosticVideoStore) SaveSubmissionDiagnostic(ctx context.Context, _ *
 func (r *diagnosticVideoStore) Settle(ctx context.Context, task *VideoRelayTask, change VideoRelaySettlement) (*VideoRelayTask, *UsageBillingApplyResult, error) {
 	r.settlements++
 	r.diagnostic = capturedVideoDiagnostic(change)
+	r.settlementDiagnostic = r.diagnostic
 	if r.settleErr != nil {
 		return nil, nil, r.settleErr
 	}
@@ -55,6 +58,7 @@ func (r *diagnosticVideoStore) Settle(ctx context.Context, task *VideoRelayTask,
 func (r *diagnosticVideoStore) FinishClaim(_ context.Context, task *VideoRelayTask, change VideoRelayTrackingFinish) (*VideoRelayTask, error) {
 	r.finishes++
 	r.diagnostic = capturedVideoDiagnostic(change)
+	r.lastFinish = change
 	return task, nil
 }
 func diagnosticVideoFixture(t *testing.T, status int, body string) (*VideoRelayService, *diagnosticVideoStore, *videoRelayRoute) {
@@ -170,6 +174,7 @@ func TestVideoUpstreamDiagnosticSanitizingThroughSubmission(t *testing.T) {
 
 func TestVideoUpstreamDiagnosticCustomerMessageMatrix(t *testing.T) {
 	const incident = "fixture-model 不支持参考视频，请删除 videos、video_urls 或 video_refs 后重试。该模型支持参考图和参考音频～（本次不扣费）"
+	const copyright = "成片被判可能侵犯版权，请去掉品牌/影视/音乐等受版权保护的元素后重试"
 	for _, tc := range []struct{ name, body, want string }{
 		{"incident", `{"error":{"message":"` + incident + `"}}`, "本次请求不支持参考视频"},
 		{"param and suffix", `{"error":{"message":"Reference images are not supported. (request id: fixture)","param":"input"}}`, "本次请求不支持参考图"},
@@ -191,6 +196,18 @@ func TestVideoUpstreamDiagnosticCustomerMessageMatrix(t *testing.T) {
 		{"unicode folding rejected", `{"error":{"message":"Thiſ model does not support reference videos"}}`, ""},
 		{"double period", `{"error":{"message":"不支持参考视频.。"}}`, ""},
 		{"old conflict", `{"error":{"message":"resolution not supported; prompt rejected"},"message":"不支持参考视频"}`, ""},
+		{"copyright plain", `{"error":{"message":"` + copyright + `"}}`, "上游审核提示成片可能涉及版权问题"},
+		{"copyright no charge", `{"error":{"message":"` + copyright + `～（本次不扣费）"}}`, "上游审核提示成片可能涉及版权问题"},
+		{"copyright pasted suffix", `{"data":{"fail_reason":"` + copyright + `～（本次不扣费"}}`, "上游审核提示成片可能涉及版权问题"},
+		{"copyright request ID", `{"error":{"message":"` + copyright + `。 (request id: fixture)"}}`, "上游审核提示成片可能涉及版权问题"},
+		{"copyright old priority", `{"message":"` + copyright + `","detail":"resolution not supported"}`, "所请求的分辨率不受支持"},
+		{"copyright old conflict", `{"message":"` + copyright + `","detail":"resolution not supported; prompt rejected"}`, ""},
+		{"copyright new conflict", `{"message":"` + copyright + `","detail":"不支持参考视频"}`, ""},
+		{"copyright unknown detail", `{"message":"` + copyright + `","detail":"additional explanation"}`, ""},
+		{"copyright quoted", `{"message":"提示词引用：` + copyright + `"}`, ""},
+		{"copyright conditional", `{"message":"如果` + copyright + `"}`, ""},
+		{"copyright unknown tail", `{"message":"` + copyright + `，请联系其他服务商"}`, ""},
+		{"copyright keyword only", `{"message":"版权"}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := tc.body
@@ -215,6 +232,72 @@ func TestVideoUpstreamDiagnosticCustomerMessageMatrix(t *testing.T) {
 
 			require.NotContains(t, got.ErrorMessage, "fixture-model")
 		})
+	}
+}
+
+func TestVideoCopyrightFailureAcrossExistingPaths(t *testing.T) {
+	const original = "成片被判可能侵犯版权，请去掉品牌/影视/音乐等受版权保护的元素后重试～（本次不扣费）"
+	const safe = "The upstream review flagged possible copyright issues in the generated video. Check and remove the related brand, film, or music elements before retrying. 上游审核提示成片可能涉及版权问题，请检查并移除相关品牌、影视或音乐元素后重试。 The frozen amount was returned. 冻结金额已退回。"
+	for _, path := range []string{"submit_failed", "async_rejected", "track_failed"} {
+		for _, failSettlement := range []bool{false, true} {
+			name := path + "/refunded"
+			if failSettlement {
+				name = path + "/settlement_failed"
+			}
+			t.Run(name, func(t *testing.T) {
+				response := map[string]any{"error": map[string]any{"message": original}}
+				status := http.StatusOK
+				if path == "async_rejected" {
+					status = http.StatusBadRequest
+				} else {
+					response["id"], response["status"] = "original", "failed"
+				}
+				body, err := json.Marshal(response)
+				require.NoError(t, err)
+				svc, store, route := diagnosticVideoFixture(t, status, string(body))
+				if failSettlement {
+					store.settleErr = errors.New("synthetic settlement failure")
+				}
+				switch path {
+				case "submit_failed":
+					_, failure := svc.sendGrantedRequest(context.Background(), context.Background(), nil, route, &store.task, func() {}, func(ctx context.Context) (*http.Request, error) {
+						return route.request(ctx, http.MethodPost, route.collection.String(), nil)
+					})
+					require.Nil(t, failure)
+				case "async_rejected":
+					sent := store.task
+					releaseCtx := context.Background()
+					svc.sendQueuePrepared(context.Background(), &sent, &sent, route, []byte(`{}`), &releaseCtx, func() {})
+				case "track_failed":
+					store.task.UpstreamTaskID = "original"
+					NewVideoRelayTracker(svc).ProcessClaim(context.Background(), &store.task)
+				}
+				require.Equal(t, 1, store.settlements)
+				require.Zero(t, store.writes)
+				if failSettlement {
+					require.Equal(t, VideoRelayHeld, store.task.BillingState)
+					require.Empty(t, store.task.ErrorMessage)
+					require.Empty(t, store.task.FailureReason)
+					require.Contains(t, store.settlementDiagnostic, original)
+					if path == "track_failed" {
+						require.Equal(t, 1, store.finishes)
+						require.True(t, store.lastFinish.Retry)
+						require.Empty(t, capturedVideoDiagnostic(store.lastFinish))
+					} else {
+						require.Zero(t, store.finishes)
+					}
+					return
+				}
+				require.Equal(t, VideoRelayRefunded, store.task.BillingState)
+				message := VideoRelayTaskFailureMessage(&store.task)
+				require.Equal(t, safe, message)
+				require.Contains(t, store.diagnostic, original)
+				require.NotContains(t, message, "本次不扣费")
+				changed := store.task
+				changed.ErrorMessage += " extra upstream words"
+				require.NotContains(t, VideoRelayTaskFailureMessage(&changed), "版权")
+			})
+		}
 	}
 }
 

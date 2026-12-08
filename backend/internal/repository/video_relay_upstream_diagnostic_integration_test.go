@@ -537,6 +537,7 @@ func TestVideoDiagnosticBoundSessionRevocationCosts(t *testing.T) {
 			res := httptest.NewRecorder()
 			router.ServeHTTP(res, req)
 			require.Equal(t, 401, res.Code)
+			require.Contains(t, res.Body.String(), "SESSION_BINDING_MISMATCH")
 			require.Zero(t, list.reads)
 			require.EqualValues(t, 1, counts.queries.Load())
 			commands, rounds := int32(1), int32(1)

@@ -105,6 +105,10 @@ func videoRelayCustomerFailureDetail(body []byte, model string) string {
 		if model != "" && msg == model+" "+incident {
 			found = 0
 		}
+		const copyright = "成片被判可能侵犯版权，请去掉品牌/影视/音乐等受版权保护的元素后重试"
+		if msg == copyright || msg == copyright+"～（本次不扣费）" || msg == copyright+"～（本次不扣费" {
+			found = 3
+		}
 		if found < 0 || category >= 0 && found != category {
 			return ""
 		}
