@@ -46,6 +46,12 @@ tasks.push({...task,task_id:'video_11111111111111111111111111111111',storage_sta
 const maximumQuota='9223372036854775807'
 const positiveEvidence={checked_at:time,quota:maximumQuota,quota_per_unit:'1',amount:maximumQuota,ratio_checked_at:time,display_type:'USD'}
 const zeroEvidence={checked_at:time,quota:'0'}
+const diagnosticBody='<img src=x onerror="window.diagnosticExecuted=true">\n'+('ordinary parameter explanation 720P duration\n'.repeat(2000))
+const diagnosticRecord={version:1,phase:'status',observed_at:time,http_status:502,headers:{'Set-Cookie':['REDACTED','REDACTED']},headers_truncated:false,redacted:true,body:diagnosticBody,body_read:'complete'}
+tasks[0].has_upstream_diagnostic=true
+tasks[2].has_upstream_diagnostic=true
+let diagnosticMode='ok',diagnosticActive=false
+const diagnosticRequests=[]
 let taskListCalls=0,positiveChecks=0,zeroChecks=0,netChecks=0
 let lastVideoTaskQuery
 
@@ -165,6 +171,7 @@ const server = createServer(async(req,res)=>{
     const requestURL = new URL(req.url,'http://127.0.0.1')
     if(dashboardLayoutEnabled&&requestURL.pathname.startsWith('/api/'))dashboardReads.push({path:requestURL.pathname,params:Object.fromEntries(requestURL.searchParams),query:[...requestURL.searchParams],method:req.method,at:Date.now()})
     const path = requestURL.pathname
+    if(diagnosticActive&&path.startsWith('/api/'))diagnosticRequests.push({path,method:req.method,params:Object.fromEntries(requestURL.searchParams)})
     if(path.startsWith('/api/v1/')){
       let data = {}
       if(req.method==='POST' && path==='/api/v1/admin/accounts/video-pricing-preview'){
@@ -347,6 +354,16 @@ const server = createServer(async(req,res)=>{
       else if(path==='/api/v1/admin/video-tasks'){
         taskListCalls++
         lastVideoTaskQuery=new URLSearchParams(requestURL.searchParams)
+        if(requestURL.searchParams.get('include_upstream_diagnostic')==='true'){
+          res.setHeader('Cache-Control','no-store')
+          if(diagnosticMode==='delay')await new Promise(resolve=>setTimeout(resolve,700))
+          if(diagnosticMode==='401'||diagnosticMode==='failure'){
+            res.statusCode=diagnosticMode==='401'?401:503;res.setHeader('content-type','application/json');res.end(JSON.stringify({code:res.statusCode,message:'fixture diagnostic failure'}));return
+          }
+          const row=tasks.find(item=>item.task_id===requestURL.searchParams.get('task_id'))
+          data=page(diagnosticMode==='missing'?[]:row?[{...row,...(diagnosticMode==='corrupt'?{upstream_diagnostic_unreadable:true}:diagnosticMode==='empty'?{}:{upstream_diagnostic:diagnosticRecord})}]:[])
+          res.setHeader('content-type','application/json');res.end(JSON.stringify({code:0,message:'ok',data}));return
+        }
         const filter=requestURL.searchParams.get('billing_check')
         data=page(tasks.filter(row=>(requestURL.searchParams.get('risk_only')!=='true'||row.risk)&&(!filter||row.billing_check?.state===filter||row.billing_check?.flags?.includes(filter))))
       }else if(req.method==='POST'&&path.startsWith('/api/v1/admin/video-tasks/')&&path.endsWith('/check-upstream-charge')){
@@ -980,6 +997,44 @@ try {
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
   await until(()=>evaluate('document.body.textContent.includes("¥-0.10000000")&&document.body.textContent.includes("¥0.00000000")'),'task cost / profit missing')
   assert(positiveChecks===0&&zeroChecks===0,'page load must not check upstream')
+  diagnosticActive=true
+  const diagnosticOpen='[data-row-id="'+tasks[2].task_id+'"] [data-testid="video-diagnostic-open"]'
+  const diagnosticDir=join(dashboardEvidenceDir,'video-upstream-diagnostic')
+  await mkdir(diagnosticDir,{recursive:true})
+  const closeDiagnostic=async()=>{await click('.modal-overlay .modal-header button');await until(()=>evaluate('!document.querySelector("[data-testid=video-diagnostic-body]")'),'diagnostic did not clear')}
+  for(const width of [1280,390]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<500})
+    const before=diagnosticRequests.length
+    await click(diagnosticOpen)
+    await until(()=>rowText('[data-testid="video-diagnostic-body"]','ordinary parameter explanation'),'diagnostic body absent')
+    assert(diagnosticRequests.length===before+1,'opening details must issue exactly one GET')
+    assert(await evaluate('!window.diagnosticExecuted&&!document.querySelector("[data-testid=video-diagnostic-body] img")'),'diagnostic HTML was executed')
+    assert(await evaluate('(()=>{const e=document.querySelector(".modal-content"),r=e.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&document.documentElement.scrollWidth<=innerWidth+1})()'),'diagnostic modal overflows '+width)
+    const shot=await send('Page.captureScreenshot',{format:'png'})
+    await writeFile(join(diagnosticDir,width+'.png'),Buffer.from(shot.data,'base64'))
+    await closeDiagnostic()
+  }
+  for(const [mode,message] of [['failure','Could not load'],['401','Your current login'],['missing','no longer exists'],['corrupt','cannot be read'],['empty','No upstream error']]){
+    diagnosticMode=mode
+    await click(diagnosticOpen)
+    await until(()=>rowText('[data-testid="video-diagnostic-dialog"]',message),'missing diagnostic '+mode+' state')
+    if(mode==='failure'){
+      diagnosticMode='ok';await click('[data-testid="video-diagnostic-retry"]')
+      await until(()=>rowText('[data-testid="video-diagnostic-body"]','ordinary parameter explanation'),'diagnostic retry failed')
+    }
+    await closeDiagnostic()
+  }
+  diagnosticMode='delay'
+  await click(diagnosticOpen)
+  await until(()=>rowText('[data-testid="video-diagnostic-dialog"]','Loading'),'missing diagnostic loading state')
+  await closeDiagnostic();await sleep(850)
+  assert(!(await evaluate('!!document.querySelector("[data-testid=video-diagnostic-body]")')),'late diagnostic reopened after closing')
+  assert(!diagnosticRequests.some(r=>r.path.includes('/auth/refresh')||r.path.includes('/check-upstream-charge')||r.method==='POST'),'details triggered refresh, billing or submission')
+  await writeFile(join(diagnosticDir,'requests.json'),JSON.stringify(diagnosticRequests,null,2))
+  diagnosticMode='ok';diagnosticActive=false
+  await send('Emulation.setDeviceMetricsOverride',{width:1180,height:1100,deviceScaleFactor:1,mobile:false})
+  console.log('PASS video upstream diagnostic: explicit single GET, pure text, desktop/mobile, errors, retry, no automatic refresh, discard on close')
+
   const positiveRow='[data-row-id="'+chargePositiveID+'"]'
   const zeroRow='[data-row-id="'+chargeZeroID+'"]'
   const checkButton=' [data-testid="check-upstream-charge"]'

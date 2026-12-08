@@ -1,5 +1,29 @@
 export default {
   videoTasks: {
+    diagnostic: {
+      "open": "View upstream error",
+      "title": "Most recent upstream error response",
+      "missing": "No upstream error response was saved at the time",
+      "failed": "Could not load the upstream error details. Try again.",
+      "deleted": "The task no longer exists. Refresh the list.",
+      "unreadable": "The saved upstream error cannot be read",
+      "unauthorized": "Your current login cannot load these details. Refresh the page and try again.",
+      "history": "This is a previously saved error and does not mean the task is currently failing.",
+      "phase": "Phase",
+      "submit": "Submission",
+      "status": "Status query",
+      "observed": "Observed at",
+      "integrity": "Body completeness",
+      "complete": "Complete",
+      "too_large": "Body truncated due to size",
+      "read_error": "Read incomplete; available portion only",
+      "redaction": "Redaction",
+      "redacted": "Sensitive content masked",
+      "noRedaction": "No content requiring masking detected",
+      "headersTruncated": "Some complete header entries were omitted due to size.",
+      "headers": "Response headers",
+      "body": "Response body"
+},
     profile: {
   "title": "Provider billing evidence contract",
   "hint": "Use only after verifying actual bills. This button saves only the contract for the existing account and closes the editor. Save other route changes first. It does not generate a video or enable pricing.",

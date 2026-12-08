@@ -404,7 +404,7 @@ func (t *GroupProbeTrace) RecordOpsError(ev OpsUpstreamErrorEvent) {
 		t.update(row.Sequence, "failed", ev.UpstreamStatusCode, ev.Message)
 	} else if row.Status == "http_accepted" {
 		switch ev.Kind {
-		case "stream_error", "stream_failed", "response_error", "first_output_timeout":
+		case "stream_error", "stream_failed", openAIStreamFailedAfterOutputKind, "response_error", "first_output_timeout":
 			t.update(row.Sequence, "failed", 0, ev.Message)
 		}
 	}

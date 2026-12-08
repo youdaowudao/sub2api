@@ -1,5 +1,29 @@
 export default {
   videoTasks: {
+    diagnostic: {
+      "open": "查看上游异常",
+      "title": "最近一次上游异常响应",
+      "missing": "当时未保存上游异常响应",
+      "failed": "上游异常详情读取失败，请重试",
+      "deleted": "任务已不存在，请刷新列表",
+      "unreadable": "上游异常记录无法读取",
+      "unauthorized": "当前登录凭据无法读取详情，请刷新页面后重试",
+      "history": "这是任务之前保存的异常，不代表当前任务失败。",
+      "phase": "阶段",
+      "submit": "提交",
+      "status": "状态查询",
+      "observed": "观测时间",
+      "integrity": "正文完整性",
+      "complete": "完整读取",
+      "too_large": "正文过长，已截断",
+      "read_error": "读取未完成，仅保留可用部分",
+      "redaction": "脱敏处理",
+      "redacted": "已遮盖敏感内容",
+      "noRedaction": "未检测到需遮盖内容",
+      "headersTruncated": "响应头过长，已省略部分完整项。",
+      "headers": "响应头",
+      "body": "响应正文"
+},
     profile: {
   "title": "上游账单核费合同",
   "hint": "仅用于已核实的真实账单接口。本按钮只保存当前已存账号的核费合同并关闭编辑；先保存其他线路修改再核实。不会发送生成任务、不会自动开启价卡。",

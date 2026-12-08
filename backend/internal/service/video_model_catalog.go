@@ -186,7 +186,7 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 	lanes := make([]*Account, 0, len(accounts))
 	for i := range accounts {
 		account := &accounts[i]
-		if account.Status != StatusActive || !account.Schedulable || !openAIStickyAccountMatchesGroup(account, &group.ID) ||
+		if account.Status != StatusActive || !account.Schedulable || !account.matchesSchedulingGroup(&group.ID) ||
 			(group.RequirePrivacySet && !account.IsPrivacySet()) ||
 			!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
 			continue

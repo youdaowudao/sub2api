@@ -51,6 +51,12 @@ func (h *GatewayHandler) geminiV1BetaListModelsForGroup(c *gin.Context, group *s
 		return
 	}
 
+	listQuery, err := service.ParseGeminiListModelsQuery(c.Query("pageSize"), c.Query("pageToken"))
+	if err != nil {
+		googleError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	// 分组级模型白名单开启时过滤 models[].name（名字形如 models/xxx）。
 	filterGeminiModels := func(models []gemini.Model) []gemini.Model {
 		if group == nil || !group.ModelAllowlistEnabled() {
@@ -109,7 +115,7 @@ func (h *GatewayHandler) geminiV1BetaListModelsForGroup(c *gin.Context, group *s
 		return
 	}
 
-	res, err := h.geminiCompatService.ForwardListModels(c.Request.Context(), account)
+	res, err := h.geminiCompatService.ForwardListModelsWithQuery(c.Request.Context(), account, listQuery)
 	if err != nil {
 		googleError(c, http.StatusBadGateway, err.Error())
 		return
@@ -118,7 +124,7 @@ func (h *GatewayHandler) geminiV1BetaListModelsForGroup(c *gin.Context, group *s
 		c.JSON(http.StatusOK, gemini.ModelsListResponse{Models: filterGeminiModels(mergeGeminiModelLists(gemini.DefaultModels(), agModels))})
 		return
 	}
-	if res.StatusCode == http.StatusOK && len(agModels) > 0 {
+	if res.StatusCode == http.StatusOK && len(agModels) > 0 && (listQuery.PageToken == "" || account.IsVertexServiceAccount()) {
 		if merged, ok := appendUpstreamGeminiModels(res.Body, agModels); ok {
 			res.Body = merged
 		}

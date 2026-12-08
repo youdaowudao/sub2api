@@ -1,7 +1,7 @@
 <template>
   <BaseDialog
     :show="show"
-    :title="t('admin.channelMonitor.runResultTitle')"
+    :title="name ? t('admin.channelMonitor.runResultTitle') + ' · ' + name : t('admin.channelMonitor.runResultTitle')"
     width="normal"
     @close="$emit('close')"
   >
@@ -46,6 +46,7 @@ import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 
 defineProps<{
   show: boolean
+  name?: string
   results: CheckResult[]
 }>()
 

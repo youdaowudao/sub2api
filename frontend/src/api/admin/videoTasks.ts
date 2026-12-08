@@ -1,5 +1,5 @@
 import type { VideoRelayBilling } from '@/types/videoRelay'
-import { apiClient } from '../client'
+import { apiClient, type SessionRequestOptions } from '../client'
 import type { PaginatedResponse } from '@/types'
 
 export type VideoTaskStatus = 'processing' | 'confirmation' | 'completed' | 'failed'
@@ -93,7 +93,22 @@ export interface VideoTaskStatusIDs {
   task_id?: VideoTaskStatusIDHistory
 }
 
+export interface VideoUpstreamDiagnostic {
+  version: 1
+  phase: 'submit' | 'status'
+  observed_at: string
+  http_status: number
+  headers: Record<string, string[]>
+  headers_truncated: boolean
+  redacted: boolean
+  body: string
+  body_read: 'complete' | 'too_large' | 'read_error'
+}
+
 export interface VideoTask {
+  has_upstream_diagnostic?: boolean
+  upstream_diagnostic?: VideoUpstreamDiagnostic
+  upstream_diagnostic_unreadable?: boolean
   task_id: string
   user_id: number
   user_email: string
@@ -138,6 +153,7 @@ export interface VideoTask {
 }
 
 export interface VideoTasksQuery {
+  include_upstream_diagnostic?: true
   page: number
   page_size: number
   status?: VideoTaskStatus
@@ -157,8 +173,8 @@ export interface VideoTasksQuery {
   end_time?: string
 }
 
-async function list(params: VideoTasksQuery): Promise<PaginatedResponse<VideoTask>> {
-  const { data } = await apiClient.get<PaginatedResponse<VideoTask>>('/admin/video-tasks', { params })
+async function list(params: VideoTasksQuery, options?: SessionRequestOptions): Promise<PaginatedResponse<VideoTask>> {
+  const { data } = await apiClient.get<PaginatedResponse<VideoTask>>('/admin/video-tasks', { ...options, params })
   return data
 }
 

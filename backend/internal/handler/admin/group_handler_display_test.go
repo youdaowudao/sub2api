@@ -107,7 +107,7 @@ func TestGroupHandlerDisplayInvalidValuesReturnBadRequest(t *testing.T) {
 	} {
 		t.Run(tc.value, func(t *testing.T) {
 			repo := &groupDisplayCountingRepository{}
-			svc := service.NewAdminService(nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			svc := newAdminServiceForTest(nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			r := groupDisplayRouter(svc)
 			body := map[string]any{
 				"name": "display group", "platform": "anthropic", "rate_multiplier": 1, tc.field: tc.value,

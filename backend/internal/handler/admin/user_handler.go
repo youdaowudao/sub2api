@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -155,6 +156,10 @@ func (h *UserHandler) List(c *gin.Context) {
 	if principal != nil {
 		includeSubscriptions := false
 		filters.IncludeSubscriptions = &includeSubscriptions
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sortBy)), "usage") &&
+			!adminaccess.RouteAllowed(principal.Policy, http.MethodPost, "/api/v1/admin/dashboard/users-usage") {
+			sortBy = "id"
+		}
 	}
 
 	users, total, err := h.adminService.ListUsers(c.Request.Context(), page, pageSize, filters, sortBy, sortOrder)

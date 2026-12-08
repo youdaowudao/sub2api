@@ -96,7 +96,7 @@ func TestVideoRelayBillingManagementRealAdmissionSettlementAndReview(t *testing.
 	group.ModelPricing = []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{fixture.Model}, BillingMode: service.BillingModeVideo, VideoRules: []service.VideoRelayPriceRule{rule(.10, 0, false), rule(.10, .05, true)}}}
 	require.NoError(t, groups.Update(ctx, group))
 	cfg := &config.Config{RunMode: config.RunModeStandard}
-	admin := service.NewAdminService(cfg, nil, NewAdminGroupRepository(client, integrationDB), accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := service.NewAdminService(cfg, nil, NewAdminGroupRepository(client, integrationDB), accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	profile := map[string]any{"id": "newapi_token_log_v1", "expected_version": "fixture-paid-v1", "initial_reference_seconds_final": true, "finality": "completed_bill_final", "models": map[string][]string{fixture.UpstreamModel: {"480p"}}, "fixed_net_models": map[string][]string{fixture.UpstreamModel: {"480p"}}, "quota_source": "status", "expected_qpu": "500000", "unit_factor": "1", "proof_note": "synthetic verified fixture", "confirm_verified": true}
 	confirmed, e := admin.UpdateAccount(ctx, fixture.AccountID, &service.UpdateAccountInput{OrdinaryVideoForm: true, Credentials: map[string]any{service.VideoRelayEvidenceProfileKey: profile}})
 	require.NoError(t, e)

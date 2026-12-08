@@ -36,7 +36,7 @@ func TestManualWhitelistUntouchedFrontendPayloadSurvivesRealAdminUpdate(t *testi
 	require.NoError(t, err)
 	require.True(t, acquired)
 	before := p.BatchState.ScopeRevision
-	admin := service.NewAdminService(&config.Config{}, nil, nil, accounts.(service.AdminAccountRepository), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := service.NewAdminService(&config.Config{}, nil, nil, accounts.(service.AdminAccountRepository), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	updated, err := admin.UpdateAccount(context.Background(), a.ID, &service.UpdateAccountInput{Credentials: fixture.Payload.Credentials, GeminiPreserveMapping: fixture.Payload.Preserve, Name: "renamed fixture"})
 	require.NoError(t, err)
 	require.Equal(t, before, updated.ScheduledWhitelistState().ScopeRevision)
@@ -96,7 +96,7 @@ func TestWhitelistSharedFrontendPayloadMatrixUsesRealUpdateAndClaim(t *testing.T
 				p, _, err = plans.FinishManualWhitelistProbe(ctx, p, 0, service.WhitelistAttempt{Status: "failure", Model: p.BatchState.Models[0].Model, WireProof: "fixture-wire", FinishedAt: finished}, false)
 				require.NoError(t, err)
 			}
-			admin := service.NewAdminService(&config.Config{}, nil, nil, accounts.(service.AdminAccountRepository), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			admin := service.NewAdminService(&config.Config{}, nil, nil, accounts.(service.AdminAccountRepository), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			updated, err := admin.UpdateAccount(ctx, a.ID, &service.UpdateAccountInput{Credentials: tc.Payload.Credentials, Extra: tc.Payload.Extra, GeminiPreserveMapping: tc.Payload.Preserve})
 			require.NoError(t, err)
 			if !tc.Changed {

@@ -247,6 +247,32 @@ func setOpenAIWSTurnMetadata(payload map[string]any, turnMetadata string) {
 	}
 }
 
+func setOpenAIWSWindowIDMetadata(payload map[string]any, windowID string) {
+	if len(payload) == 0 {
+		return
+	}
+	id := strings.TrimSpace(windowID)
+	if id == "" {
+		return
+	}
+	switch existing := payload["client_metadata"].(type) {
+	case map[string]any:
+		existing["x-codex-window-id"] = id
+		payload["client_metadata"] = existing
+	case map[string]string:
+		next := make(map[string]any, len(existing)+1)
+		for k, v := range existing {
+			next[k] = v
+		}
+		next["x-codex-window-id"] = id
+		payload["client_metadata"] = next
+	default:
+		payload["client_metadata"] = map[string]any{
+			"x-codex-window-id": id,
+		}
+	}
+}
+
 func (s *OpenAIGatewayService) isOpenAIWSStoreRecoveryAllowed(account *Account) bool {
 	if account != nil && account.IsOpenAIWSAllowStoreRecoveryEnabled() {
 		return true
@@ -416,8 +442,13 @@ func normalizeOpenAIWSContextWindowBoundary(
 	payload []byte,
 	previousWindowID string, memories ...*wsMaterializer,
 ) ([]byte, openAIWSContextWindowBoundary, error) {
+	return normalizeOpenAIWSContextWindowBoundaryWithID(payload, previousWindowID, openAIWSPayloadCodexWindowID(payload), memories...)
+}
+
+// The ingress parser already retains the selected window ID and its owner.
+// Reuse that value so a boundary never retains an unaccounted string copy.
+func normalizeOpenAIWSContextWindowBoundaryWithID(payload []byte, previousWindowID, currentWindowID string, memories ...*wsMaterializer) ([]byte, openAIWSContextWindowBoundary, error) {
 	wsMem := firstWSMaterializer(memories)
-	currentWindowID := openAIWSPayloadCodexWindowID(payload)
 	boundary := openAIWSContextWindowBoundary{WindowID: currentWindowID}
 	if previousWindowID == "" || currentWindowID == "" || currentWindowID == previousWindowID {
 		return payload, boundary, nil
@@ -656,9 +687,18 @@ func openAIWSRawItemsHasPrefix(items []json.RawMessage, prefix []json.RawMessage
 func openAIWSRawItemsHasFunctionCallOutput(items []json.RawMessage, memories ...*wsMaterializer) bool {
 	mem := firstWSMaterializer(memories)
 	for _, item := range items {
-		if isCodexToolCallOutputItemType(mem.get(item, "type").String()) {
+		itemType := mem.get(item, "type").String()
+		if !isCodexToolCallOutputItemType(itemType) {
+			continue
+		}
+		if strings.TrimSpace(itemType) != "function_call_output" {
 			return true
 		}
+		callID := strings.TrimSpace(mem.get(item, "call_id").String())
+		if strings.TrimSpace(itemType) == "function_call_output" && callID == "" && isStandaloneNamedFunctionCallOutput(itemType, callID, mem.get(item, "name").String()) {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -679,6 +719,9 @@ func openAIWSRawItemsHaveToolCallContextForOutputs(items []json.RawMessage, memo
 				contextCallIDs[callID] = struct{}{}
 			}
 		case isCodexToolCallOutputItemType(itemType):
+			if strings.TrimSpace(itemType) == "function_call_output" && callID == "" && isStandaloneNamedFunctionCallOutput(itemType, callID, mem.get(item, "name").String()) {
+				continue
+			}
 			if callID == "" {
 				return false
 			}
@@ -745,16 +788,27 @@ func openAIWSRawPayloadHasToolCallOutput(payload []byte, memories ...*wsMaterial
 	if !input.Exists() {
 		return false
 	}
+	hasOutput := func(item gjson.Result) bool {
+		itemType := mem.resultGet(item, "type").String()
+		if !isCodexToolCallOutputItemType(itemType) {
+			return false
+		}
+		if strings.TrimSpace(itemType) != "function_call_output" {
+			return true
+		}
+		callID := strings.TrimSpace(mem.resultGet(item, "call_id").String())
+		return strings.TrimSpace(itemType) != "function_call_output" || callID != "" || !isStandaloneNamedFunctionCallOutput(itemType, callID, mem.resultGet(item, "name").String())
+	}
 	if input.IsArray() {
 		found := false
 		mem.forEachArray(input, func(_, item gjson.Result) bool {
-			found = isCodexToolCallOutputItemType(mem.resultGet(item, "type").String())
+			found = hasOutput(item)
 			return !found
 		})
 		return found
 	}
 	if input.Type == gjson.JSON {
-		return isCodexToolCallOutputItemType(mem.resultGet(input, "type").String())
+		return hasOutput(input)
 	}
 	return false
 }

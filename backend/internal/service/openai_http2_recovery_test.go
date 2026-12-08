@@ -41,7 +41,7 @@ func TestOpenAINativeHTTP2StreamErrorAfterOutputAttribution(t *testing.T) {
 	require.NotNil(t, events[0])
 	require.EqualValues(t, 1, events[0].AccountID)
 	require.Equal(t, http.StatusBadGateway, events[0].UpstreamStatusCode)
-	require.Equal(t, "stream_failed", events[0].Kind)
+	require.Equal(t, "stream_failed_after_output", events[0].Kind)
 	require.Equal(t, "Upstream HTTP/2 stream failed", events[0].Message)
 	require.Equal(t, "upstream_http2_stream_error_after_output", events[0].Reason)
 	require.Empty(t, events[0].Detail, "error reason remains queryable regardless of body logging")
@@ -132,7 +132,7 @@ func TestOpenAINativeHTTP2StreamErrorLegacyBoundaries(t *testing.T) {
 				if tc.reason == after {
 					require.Contains(t, rec.Body.String(), tc.prefix)
 					require.Equal(t, 1, strings.Count(rec.Body.String(), code))
-					require.Equal(t, "stream_failed", events[0].Kind)
+					require.Equal(t, "stream_failed_after_output", events[0].Kind)
 				}
 			} else {
 				for _, event := range events {

@@ -167,6 +167,19 @@
             </button>
           </div>
         </div>
+        <!-- Ollama Cloud credits 模式的月度信用额度（USD）：额度分母 -->
+        <div v-if="isOllamaCreditsAccount" data-testid="edit-ollama-monthly-credit">
+          <label class="input-label">{{ t('admin.accounts.ollamaCloud.accountMode.monthlyCreditUsd') }}</label>
+          <input
+            v-model="editOllamaMonthlyCreditUsd"
+            type="number"
+            min="0"
+            step="any"
+            class="input"
+            :placeholder="t('admin.accounts.ollamaCloud.accountMode.monthlyCreditUsdPlaceholder')"
+            data-testid="edit-ollama-monthly-credit-usd"
+          />
+        </div>
         <!-- Account Mode Selection (CN providers) -->
         <div v-if="isCNApiKeyAccount && isCNProviderPlatform(account.platform)">
           <label class="input-label">{{ t('admin.accounts.cnProviders.accountMode.title') }}</label>
@@ -387,7 +400,7 @@
               @upstream-sync-finished="refreshGrokDiagnostics"
             ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
                   :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
                   :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
@@ -1004,7 +1017,7 @@
             @upstream-sync-finished="refreshGrokDiagnostics"
           ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
                   :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
                   :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
@@ -1290,7 +1303,7 @@
           <div v-if="modelRestrictionMode === 'whitelist'">
             <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
                   :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
                   :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
@@ -1532,7 +1545,7 @@
           <div v-if="modelRestrictionMode === 'whitelist'">
             <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" platform="anthropic" ><template #header-actions>
                 <WhitelistBatchControls
-                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :batch-finishing-previous="whitelistBatchFinishingPrevious" :draining-results="whitelistBatchFinishingPrevious ? whitelistDrainingResults : whitelistBatchResults" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
+                  :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
                   :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :notice="whitelistController.notice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="whitelistController.pending.value" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
                   :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
@@ -2751,6 +2764,38 @@
         </div>
       </div>
 
+      <div
+        v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token')"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.codexRequestCompression') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.codexRequestCompressionDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            data-testid="edit-codex-request-compression-toggle"
+            :aria-checked="codexRequestCompressionEnabled"
+            @click="codexRequestCompressionEnabled = !codexRequestCompressionEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              codexRequestCompressionEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                codexRequestCompressionEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+      </div>
+
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <div
         v-if="account?.platform === 'openai' && account?.type === 'oauth'"
@@ -3591,8 +3636,10 @@ import {
   buildPlanTypeOptions,
   cloneOpenCodeGoProtocolRules,
   defaultOpenCodeProtocolRules,
+  defaultProviderApiProtocol,
   defaultProviderProtocolRules,
   isMultiProtocolApiKeyPlatform,
+  parseOllamaMonthlyCreditUsd,
   parseOpenCodeGoProtocolRules,
   providerAccountModes,
   providerModeLabel,
@@ -3824,6 +3871,11 @@ const isGenericMultiProtocolAccount = computed(
     props.account?.platform !== 'opencode_go'
 )
 const genericAccountModes = computed(() => providerAccountModes(props.account?.platform ?? ''))
+// Ollama Cloud credits 模式的月度信用额度（USD）输入；仅 credits 模式写入凭据。
+const editOllamaMonthlyCreditUsd = ref('60')
+const isOllamaCreditsAccount = computed(
+  () => isGenericMultiProtocolAccount.value && props.account?.platform === 'ollama_cloud' && editAccountMode.value === 'ollama_credits'
+)
 // CnBaseUrlPresets 的 platform prop 是平台字面量联合类型，模板里不能写
 // `as` 断言（其中的 `|` 会被 eslint 误判为 Vue2 filter 语法），经此 computed 传递。
 const cnPresetPlatform = computed<CnProviderPlatform>(() => {
@@ -3906,7 +3958,11 @@ watch(editApiProtocol, (protocol, previousProtocol) => {
       defaultCNBaseUrl(props.account!.platform, currentOpenCodeOrCNMode(), protocol)
     return
   }
-  editBaseUrl.value = defaultCNBaseUrl(props.account!.platform, currentOpenCodeOrCNMode(), protocol)
+  const previousDefault = defaultCNBaseUrl(props.account!.platform, currentOpenCodeOrCNMode(), previousProtocol)
+  const nextDefault = defaultCNBaseUrl(props.account!.platform, currentOpenCodeOrCNMode(), protocol)
+  if (!editBaseUrl.value.trim() || editBaseUrl.value.trim() === previousDefault) {
+    editBaseUrl.value = nextDefault
+  }
 })
 watch(editAccountMode, (mode, previousMode) => {
   if (!isCNApiKeyAccount.value || syncingForm.value) return
@@ -3936,7 +3992,11 @@ watch(editAccountMode, (mode, previousMode) => {
     editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
     return
   }
-  editBaseUrl.value = defaultCNBaseUrl(props.account!.platform, mode, editApiProtocol.value)
+  const previousDefault = defaultCNBaseUrl(props.account!.platform, previousMode, editApiProtocol.value)
+  const nextDefault = defaultCNBaseUrl(props.account!.platform, mode, editApiProtocol.value)
+  if (!editBaseUrl.value.trim() || editBaseUrl.value.trim() === previousDefault) {
+    editBaseUrl.value = nextDefault
+  }
 })
 watch(editOpenCodeAccountMode, (mode, previousMode) => {
   if (!isCNApiKeyAccount.value || props.account?.platform !== 'opencode_go' || syncingForm.value) return
@@ -4310,8 +4370,8 @@ const tempUnschedEnabled = ref(false)
 const accountSchedulingThresholdOverrideEnabled = ref(false)
 const accountSchedulingThresholdOverrideValue = ref(100)
 const ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY = 'account_scheduling_threshold'
-const supportsAccountSchedulingThresholdOverride = computed(() =>
-  supportsAccountSchedulingThresholdOverridePlatform(props.account?.platform)
+const supportsAccountSchedulingThresholdOverride = computed(
+  () => supportsAccountSchedulingThresholdOverridePlatform(props.account?.platform) && !isOllamaCreditsAccount.value
 )
 const tempUnschedRules = ref<TempUnschedRuleForm[]>([])
 const getModelMappingKey = createStableObjectKeyResolver<ModelMapping>('edit-model-mapping')
@@ -4391,6 +4451,7 @@ const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
+const codexRequestCompressionEnabled = ref(false)
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
 type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
@@ -4726,7 +4787,7 @@ function quickConnectionSignature() {
   return JSON.stringify([form.proxy_id, editBaseUrl.value, editApiKey.value, editApiProtocol.value, editAccountMode.value, editOpenCodeAccountMode.value, openAIResponsesMode.value, props.account?.platform === 'openai' && props.account.type === 'apikey' ? [openAIEndpointCapabilities.value, openAIVideoEnabled.value] : null, editAdaptiveBaseUrls.value, editOpenCodeGoProtocolRules.value, editZhipuOrganization.value, editZhipuProject.value, editBedrockAccessKeyId.value, editBedrockSecretAccessKey.value, editBedrockSessionToken.value, editBedrockRegion.value, editBedrockForceGlobal.value, editBedrockApiKeyValue.value, editVertexProjectId.value, editVertexClientEmail.value, editVertexLocation.value, editVertexApiKey.value, antigravityProjectId.value, grokOAuthCustomBaseUrlEnabled.value, grokOAuthBaseUrl.value, customBaseUrlEnabled.value, customBaseUrl.value, headerOverrideEnabled.value, headerOverrideRows.value, tlsFingerprintEnabled.value, tlsFingerprintProfileId.value, anthropicAPIKeyAuthScheme.value])
 }
 const quickTestConnectionDirty = computed(() => !!props.account && quickConnectionSignature() !== savedQuickTestConnection.value)
-const { results: whitelistBatchResults, running: whitelistBatchRunning, stopping: whitelistBatchStopping, finishingPrevious: whitelistBatchFinishingPrevious, drainingResults: whitelistDrainingResults, run: runWhitelistBatch, stop: stopWhitelistBatch, reset: resetWhitelistBatch } = useAccountTextBatch()
+const { results: whitelistBatchResults, running: whitelistBatchRunning, stopping: whitelistBatchStopping, run: runWhitelistBatch, stop: stopWhitelistBatch } = useAccountTextBatch(() => props.account?.id)
 const quickTestSession = provideAccountQuickTestSession(computed(() => props.account), key => t(key))
 const whitelistQuickBusy = computed(() => new Set(quickTestSession.actualInFlight.value.map(row => row.key)))
 const whitelistTestable = computed(() => allowedModels.value.filter(model => isSavedPrimaryWhitelistModel(props.account, model) && isTextTestModel(props.account, model) && !quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value)))
@@ -4740,12 +4801,6 @@ async function runWhitelistTests() {
   }
   await runWhitelistBatch(props.account, targets, true, whitelistConcurrency.value)
 }
-let whitelistBatchAccountID = props.account?.id
-watch(() => props.account?.id, id => {
-  if (id === undefined) return
-  if (whitelistBatchAccountID !== undefined && id !== whitelistBatchAccountID) resetWhitelistBatch()
-  whitelistBatchAccountID = id
-}, { flush: 'sync' })
 
 const upstreamGroupSource = computed(() => {
   const account = props.account
@@ -5039,6 +5094,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
+  codexRequestCompressionEnabled.value = false
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
@@ -5093,6 +5149,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       codexCLIOnlyEnabled.value = extra?.codex_cli_only === true
       codexCLIOnlyAppServerEnabled.value =
         extra?.codex_cli_only_allow_app_server === true
+      codexRequestCompressionEnabled.value = extra?.codex_request_compression === true
     }
     if (newAccount.type === 'oauth') {
       const fpMode = extra?.codex_fingerprint_mode as string | undefined
@@ -5246,6 +5303,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       } else {
         editAccountMode.value = resolveProviderAccountMode(newAccount.platform, credentials.account_mode)
       }
+      if (newAccount.platform === 'ollama_cloud') {
+        const storedCredit = Number(credentials.monthly_credit_usd)
+        editOllamaMonthlyCreditUsd.value = Number.isFinite(storedCredit) && storedCredit > 0 ? String(storedCredit) : '60'
+      }
       const storedProtocol = credentials.api_protocol
       editApiProtocol.value =
         storedProtocol === 'adaptive' ||
@@ -5253,7 +5314,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
         storedProtocol === 'anthropic' ||
         storedProtocol === 'responses'
           ? storedProtocol
-          : 'chat_completions'
+          : defaultProviderApiProtocol(newAccount.platform)
       if (!cnSupportsNativeResponses(newAccount.platform, currentOpenCodeOrCNMode()) && editApiProtocol.value === 'responses') {
         editApiProtocol.value = 'chat_completions'
       }
@@ -5317,6 +5378,20 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
     // Load model mappings and detect mode
     loadModelRestrictionFromMapping(credentials.model_mapping as Record<string, unknown> | undefined, credentials.model_mapping_order)
+    if (
+      newAccount.platform === 'ollama_cloud' &&
+      allowedModels.value.length === 0 &&
+      modelMappings.value.length === 0 &&
+      Array.isArray((newAccount.extra as Record<string, unknown> | undefined)?.allowed_models)
+    ) {
+      const extraAllowed = ((newAccount.extra as Record<string, unknown>).allowed_models as unknown[])
+        .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+        .map((item) => item.trim())
+      if (extraAllowed.length > 0) {
+        allowedModels.value = Array.from(new Set(extraAllowed))
+        modelRestrictionMode.value = 'whitelist'
+      }
+    }
 
     // Load pool mode
     poolModeEnabled.value = credentials.pool_mode === true
@@ -6051,6 +6126,8 @@ async function saveVideoBillingEvidence(profile: Record<string,unknown> | null) 
 function captureTestRelevantEditInputs(account: Account) {
   const values = {
     account, simpleMode: authStore.isSimpleMode,
+    ollamaMonthlyCreditUsd: isOllamaCreditsAccount.value ? parseOllamaMonthlyCreditUsd(editOllamaMonthlyCreditUsd.value) : null,
+    isOllamaCreditsAccount: isOllamaCreditsAccount.value,
     mapping: buildModelRestrictionMapping(), mappingSignature: mappingDraftSignature(), currentMode: currentOpenCodeOrCNMode(),
     adaptiveDefaults: defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, currentOpenCodeOrCNMode()),
     routesByModel: providerRoutesByModel(account.platform),
@@ -6073,6 +6150,7 @@ function captureTestRelevantEditInputs(account: Account) {
     cacheTTLOverrideTarget: cacheTTLOverrideTarget.value,
     codexCLIOnlyAppServerEnabled: codexCLIOnlyAppServerEnabled.value,
     codexCLIOnlyEnabled: codexCLIOnlyEnabled.value,
+    codexRequestCompressionEnabled: codexRequestCompressionEnabled.value,
     codexFingerprintMode: codexFingerprintMode.value,
     codexImageToolMode: codexImageToolMode.value,
     customBaseUrl: customBaseUrl.value,
@@ -6162,6 +6240,9 @@ function captureTestRelevantEditInputs(account: Account) {
 }
 
 function buildTestRelevantEditPatch(input: ReturnType<typeof captureTestRelevantEditInputs>): Record<string, unknown> {
+  if (input.isOllamaCreditsAccount && input.ollamaMonthlyCreditUsd === null) {
+    throw new Error('admin.accounts.ollamaCloud.accountMode.monthlyCreditUsdInvalid')
+  }
   const updatePayload: Record<string, unknown> = {}
 const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
   if (input.simpleMode && (input.rawMediaMarker || input.rawSpeechCapability)) {
@@ -6238,6 +6319,11 @@ const applyAccountSchedulingThresholdOverridePatch = (
   const current = normalizeAccountSchedulingThresholdOverride(
     currentCredentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY]
   )
+  if (input.isOllamaCreditsAccount) {
+    if (current !== null) credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = null
+    else delete credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY]
+    return
+  }
   if (!input.accountSchedulingThresholdOverrideEnabled) {
     if (current !== null) {
       credentials[ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = null
@@ -6266,6 +6352,10 @@ const applyAccountSchedulingThresholdOverridePatch = (
       // 国产供应商：模式与协议写入凭据（决定额度/余额探测与转发端点/格式）。
       if (input.isCNApiKeyAccount) {
         newCredentials.account_mode = input.currentMode
+        if (input.account.platform === 'ollama_cloud') {
+          if (input.ollamaMonthlyCreditUsd !== null) newCredentials.monthly_credit_usd = input.ollamaMonthlyCreditUsd
+          else delete newCredentials.monthly_credit_usd
+        }
         newCredentials.api_protocol = input.editApiProtocol
         if (input.editApiProtocol === 'adaptive') {
           const defaults = input.adaptiveDefaults
@@ -6772,6 +6862,7 @@ const applyAccountSchedulingThresholdOverridePatch = (
       const currentExtra = (input.account.extra as Record<string, unknown>) || {}
       const newExtra: Record<string, unknown> = { ...currentExtra }
       const hadCodexCLIOnlyEnabled = currentExtra.codex_cli_only === true
+      const hadCodexRequestCompression = currentExtra.codex_request_compression === true
       if (input.account.type === 'oauth' || input.account.type === 'setup-token') {
         newExtra.openai_oauth_responses_websockets_v2_mode = input.openaiOAuthResponsesWebSocketV2Mode
         newExtra.openai_oauth_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(input.openaiOAuthResponsesWebSocketV2Mode)
@@ -6891,6 +6982,13 @@ const applyAccountSchedulingThresholdOverridePatch = (
         } else {
           delete newExtra.codex_cli_only_allow_app_server
         }
+        if (input.codexRequestCompressionEnabled) {
+          newExtra.codex_request_compression = true
+        } else if (hadCodexRequestCompression) {
+          newExtra.codex_request_compression = false
+        } else {
+          delete newExtra.codex_request_compression
+        }
       }
 
       // 指纹收敛模式：默认 off（不写入）；device/session/full 是显式 opt-in，
@@ -6968,6 +7066,35 @@ const handleSubmit = async () => {
     const protectedCredentials = isSparkShadow.value
       ? Object.keys({ ...props.account.credentials, ...(built.credentials as Record<string, unknown> | undefined) })
       : authStore.isSimpleMode ? ['openai_capabilities', 'openai_videos'] : []
+    if (props.account.type === 'apikey' && props.account.platform === 'ollama_cloud') {
+      const credentials = props.account.credentials || {}
+      const baselineProtocol = (testRelevantBaseline.value?.patch.credentials as Record<string, unknown> | undefined)?.api_protocol
+      const submittedProtocol = (built.credentials as Record<string, unknown> | undefined)?.api_protocol
+      if (baselineProtocol !== submittedProtocol) {
+        // Changing protocol selects the endpoint displayed for that protocol;
+        // an equal text value must not restore another saved endpoint.
+        protectedCredentials.push('base_url')
+      }
+      // Fill the missing protocol and endpoints with the displayed defaults;
+      // existing endpoint snapshots still keep their saved representation.
+      if (!credentials.api_protocol) {
+        protectedCredentials.push('api_protocol')
+        if (!credentials.api_base_urls) protectedCredentials.push('api_base_urls')
+        if (!credentials.base_url) protectedCredentials.push('base_url')
+      }
+      const legacyModels = props.account.extra?.allowed_models
+      if (Array.isArray(legacyModels) && legacyModels.some(model => typeof model === 'string' && model.trim() !== '')) {
+        const savedMapping = splitModelMappingObject(
+          credentials.model_mapping as Record<string, unknown> | undefined,
+          credentials.model_mapping_order
+        )
+        if (!savedMapping.allowedModels.length && !savedMapping.modelMappings.length) {
+          // The legacy list is removed below, so its replacement must survive
+          // the untouched-field restoration even when the user keeps every row.
+          protectedCredentials.push('model_mapping', 'model_mapping_order')
+        }
+      }
+    }
     const preserved = testRelevantBaseline.value?.accountID === props.account.id
       ? preserveUntouchedTestEdit(testRelevantBaseline.value.original, testRelevantBaseline.value.patch, built, protectedCredentials)
       : built
@@ -6984,6 +7111,11 @@ const handleSubmit = async () => {
         delete newExtra.upstream_billing_probe_enabled
         delete newExtra.upstream_billing_rate_sync_enabled
         delete newExtra.upstream_billing_group_sync_enabled
+        if (props.account.platform === 'ollama_cloud' && !isOpenAIModelRestrictionDisabled.value) {
+          // 编辑弹窗统一通过 credentials.model_mapping 维护模型限制；清理历史 extra.allowed_models，
+          // 防止清空模型保存后被旧 extra.allowed_models 静默复活或绕过空清单拒绝。
+          delete newExtra.allowed_models
+        }
       }
       // Total quota
       if (editQuotaLimit.value != null && editQuotaLimit.value > 0) {

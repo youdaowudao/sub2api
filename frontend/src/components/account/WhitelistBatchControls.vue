@@ -5,14 +5,13 @@
         <input :value="active ? String(batch?.concurrency ?? 1) : concurrencyInput" data-testid="whitelist-test-concurrency" type="number" min="1" step="1" class="input w-24 py-1 text-xs" :disabled="batchRunning || active || pendingControl" :aria-invalid="!validConcurrency" @input="emit('update:concurrency-input', ($event.target as HTMLInputElement).value)" />
       </label>
       <button type="button" data-testid="whitelist-test-all" class="btn btn-secondary btn-sm" :disabled="batchRunning || quickBusy || !(backgroundEntry ? canStartManual : testableCount && !manualBusy) || active || !validConcurrency" @click="emit('test')">{{ t('admin.accounts.batchTest.all') }}</button>
-      <button v-if="batchRunning" type="button" class="btn btn-secondary btn-sm" @click="emit('stop')">{{ t('admin.accounts.batchTest.stop') }}</button>
+      <button v-if="batchRunning" type="button" class="btn btn-secondary btn-sm" :disabled="batchStopping" @click="emit('stop')">{{ t('admin.accounts.batchTest.stop') }}</button>
       <button v-if="explicitRestart" type="button" data-testid="whitelist-restart" class="btn btn-secondary btn-sm" :disabled="!manualStartReady || pendingControl || batchRunning || quickBusy || !validConcurrency" @click="emit('restart')">{{ t('admin.accounts.batchTest.restartAll') }}</button>
     </div>
     <p v-if="!validConcurrency" class="text-xs text-red-600">{{ t('admin.accounts.batchTest.invalidConcurrency') }}</p>
-    <p v-if="batchFinishingPrevious" class="text-xs text-amber-600" role="status">{{ t('admin.accounts.batchTest.previousFinishing') }}</p>
-    <details v-if="batchFinishingPrevious || batchStopping" class="text-xs text-gray-500">
-      <summary>{{ t('admin.accounts.batchTest.finishingCount', { count: Object.values(drainingResults || {}).filter(row => row.status === 'running').length }) }}</summary>
-      <p v-for="(row, model) in drainingResults" :key="model">{{ model }} · {{ t('admin.accounts.batchTest.' + row.status) }}</p>
+    <details v-if="batchStopping" class="text-xs text-gray-500">
+      <summary>{{ t('admin.accounts.batchTest.finishingCount', { count: Object.values(immediateResults || {}).filter(row => row.status === 'running').length }) }}</summary>
+      <p v-for="(row, model) in immediateResults" :key="model">{{ model }} · {{ t('admin.accounts.batchTest.' + row.status) }}</p>
     </details>
     <p v-if="notice" class="text-xs text-gray-600" role="status">{{ notice }}</p>
     <p v-if="explicitRestart" class="text-xs text-amber-600">{{ t('admin.accounts.batchTest.unknownRestartCost') }}</p>
@@ -79,7 +78,7 @@ const props = withDefaults(defineProps<{
   backgroundEntry?: boolean; concurrencyInput?: string; validConcurrency?: boolean; readBusy?: boolean; canRead?: boolean;
   notice?: string; explicitRestart?: boolean; pendingControl?: boolean; draftModels?: string[]; nextReadAt?: number | null; draftChanged?: boolean
   startingModels?: string[] | null
-  batchStopping?: boolean; batchFinishingPrevious?: boolean; drainingResults?: Record<string, TextProbeResult>
+  batchStopping?: boolean
   immediateResults?: Record<string, TextProbeResult>
 }>(), { concurrencyInput: '10', validConcurrency: true, canRead: true })
 const emit = defineEmits<{ test: []; stop: []; 'start-manual': []; refresh: []; cancel: []; apply: []; undo: []; retry: []; restart: []; 'update:concurrency-input': [value: string] }>()

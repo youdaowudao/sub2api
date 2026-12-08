@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && !red_old
 
 package repository
 
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -303,6 +304,81 @@ func TestOllamaCloudUsageGroupWritesAreAtomicAcrossPlatformsAndURLVariants(t *te
 	require.NotContains(t, firstLoaded.Extra, service.OllamaCloudUsageSessionExtraKey)
 }
 
+type ollamaUsageSnapshotSyncCache struct {
+	service.SchedulerCache
+	mu       sync.Mutex
+	accounts map[int64]*service.Account
+}
+
+func (c *ollamaUsageSnapshotSyncCache) SetAccount(_ context.Context, account *service.Account) error {
+	if account == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accounts == nil {
+		c.accounts = make(map[int64]*service.Account)
+	}
+	cloned := *account
+	c.accounts[account.ID] = &cloned
+	return nil
+}
+
+func TestUpdateOllamaCloudUsageSnapshotSyncsGroupMembersToSchedulerCache(t *testing.T) {
+	for _, mode := range []string{"commit", "rollback", "opaque_rollback"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			client := testEntClient(t)
+			cache := &ollamaUsageSnapshotSyncCache{}
+			key := fmt.Sprintf("ollama-sync-%s-%d", mode, time.Now().UnixNano())
+			members := make([]*service.Account, 0, 2)
+			for i := 0; i < 2; i++ {
+				members = append(members, mustCreateAccount(t, client, &service.Account{
+					Name: fmt.Sprintf("%s-%d", key, i), Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey,
+					Credentials: map[string]any{"api_key": key, "base_url": "https://ollama.com/v1"},
+					Extra:       map[string]any{service.OllamaCloudUsageSessionExtraKey: "cipher:shared", service.OllamaCloudUsageAutoRefreshExtraKey: true},
+				}))
+			}
+			t.Cleanup(func() {
+				_, _ = client.ExecContext(context.Background(), "DELETE FROM scheduler_outbox WHERE account_id IN ($1, $2)", members[0].ID, members[1].ID)
+				_, _ = client.ExecContext(context.Background(), "DELETE FROM accounts WHERE id IN ($1, $2)", members[0].ID, members[1].ID)
+			})
+			tx, err := client.Tx(ctx)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = tx.Rollback() })
+			repo := newAccountRepositoryWithSQL(client, integrationDB, cache)
+			updateCtx := dbent.NewTxContext(ctx, tx)
+			if mode == "opaque_rollback" {
+				repo = newAccountRepositoryWithSQL(tx.Client(), tx, cache)
+				updateCtx = ctx
+			}
+			firstLoaded, err := repo.GetByID(updateCtx, members[0].ID)
+			require.NoError(t, err)
+			now := time.Now().UTC()
+			require.NoError(t, repo.UpdateOllamaCloudUsageSnapshot(updateCtx, firstLoaded, &service.OllamaCloudUsageSnapshot{
+				Status: service.OllamaCloudUsageStatusOK, LastAttemptAt: now, NextRefreshAt: now.Add(time.Hour),
+			}))
+			require.Empty(t, cache.accounts, "uncommitted snapshots must not be published")
+			if mode == "commit" {
+				require.NoError(t, tx.Commit())
+				for _, member := range members {
+					require.NotNil(t, cache.accounts[member.ID])
+					require.Contains(t, cache.accounts[member.ID].Extra, service.OllamaCloudUsageSnapshotExtraKey)
+				}
+			} else {
+				require.NoError(t, tx.Rollback())
+				require.Empty(t, cache.accounts, "rolled-back snapshots must not be published")
+				readRepo := newAccountRepositoryWithSQL(client, integrationDB, nil)
+				for _, member := range members {
+					stored, err := readRepo.GetByID(ctx, member.ID)
+					require.NoError(t, err)
+					require.NotContains(t, stored.Extra, service.OllamaCloudUsageSnapshotExtraKey)
+				}
+			}
+		})
+	}
+}
+
 func TestConcurrentOllamaCloudUsageSaveAndDeleteSerializeGroupState(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -374,14 +450,6 @@ func TestConcurrentOllamaCloudUsageSaveAndDeleteSerializeGroupState(t *testing.T
 		require.Equal(t, true, firstState[service.OllamaCloudUsageAutoRefreshExtraKey])
 		require.NotContains(t, firstState, service.OllamaCloudUsageSnapshotExtraKey)
 	}
-}
-
-func accountIDs(accounts []service.Account) []int64 {
-	ids := make([]int64, len(accounts))
-	for index := range accounts {
-		ids[index] = accounts[index].ID
-	}
-	return ids
 }
 
 // 平台白名单放开后，官方 ollama.com key 挂在国产 OpenAI 兼容平台下同样进用量

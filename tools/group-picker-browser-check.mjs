@@ -382,8 +382,9 @@ async function runBrowserSession(zoom = 1) {
     await click(selector)
     await click('[role="option"]:not([aria-disabled="true"])', name)
   }
-  async function navigate(path, { role = 'admin', width = 1366, height = 900, locale = 'en', theme = 'light', group = '11' } = {}) {
+  async function navigate(path, { role = 'admin', width = 1366, height = 900, locale = 'en', theme = 'light', group = '11', userUsage = false } = {}) {
     fixture.role = role
+    fixture.userUsage = userUsage
     current = { role, entry: path, requestedViewport: { width, height }, viewport: { width, height }, rootFont: 16, zoom, locale, theme }
     if (bootstrap) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: bootstrap })
     const who = role === 'admin' ? fixture.admin : fixture.user
@@ -395,6 +396,7 @@ async function runBrowserSession(zoom = 1) {
       admin_guide_1_admin_v4_interactive: 'true',
       'user-visible-filters': JSON.stringify(['group', 'apiKeyGroup']),
       'user-hidden-columns': JSON.stringify(['notes', 'usage', 'concurrency', 'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity', 'balance_platform_quota']),
+      ...(userUsage ? { 'user-hidden-columns': JSON.stringify(['notes', 'concurrency', 'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity', 'balance_platform_quota']) } : {}),
       'user-column-settings-version': '3',
       ...(path === '/admin/ops' ? { 'admin-ops-error-records:1:hidden-columns': JSON.stringify(['api_key', 'platform', 'endpoint', 'type', 'category', 'status', 'user_agent', 'client_ip']) } : {}),
       ...(role === 'public' ? {} : { auth_token: token, auth_user: JSON.stringify(who) }),
@@ -608,6 +610,7 @@ async function runBrowserSession(zoom = 1) {
         await record(['S40'], '[role="option"]', { text: fixture.groups[0].name, rule: 'V3-native-200%' })
       }, { role: 'user', locale: 'zh', theme: 'dark' })
       await scenario(['T05'], '/admin/users', null, () => checkUserGroupPanels(context, 'native-200%', fixture.groups[0].name, fixture.groups[3].name), { locale: 'zh', theme: 'dark' })
+      await checkUserUsage(context, { locale: 'zh', theme: 'dark' })
       for (const part of ['exclusive-hover', 'public-hover', 'replace-menu']) {
         assert(results.some(row => row.id === 'T05' && row.rule === 'V5-' + part + '-native-200%' && row.measurements),
           'Missing T05 native 200% geometry: ' + part)
@@ -671,6 +674,8 @@ export async function runGroupPickerChecks() {
 }
 
 async function runPageScenarios(context) {
+  await checkCodexCCSwitchImport(context)
+  for (const width of [320, 390, 768, 1366]) await checkUserUsage(context, { width })
   for (const width of [1366, 390]) {
     await groupScenarios({ ...context,
       navigate: (path, options) => context.navigate(path, { width, ...options }),
@@ -1335,4 +1340,104 @@ async function assertOriginalKeyUpdate(c) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   runGroupPickerChecks().catch(error => { console.error(error); process.exitCode = 1 })
+}
+
+async function checkUserUsage(context, options) {
+  const { fixture, scenario, click, key, evaluate, record } = context
+  const originalEmail = fixture.user.email
+  const trigger = 'main [class~="group/usage"] button'
+  const panel = 'main [class~="group/usage"] > div:last-child'
+  // The official wrapping fix targets mobile cards. Keep this fixture separate
+  // from the ordinary usage interaction so a desktop table's long cell does
+  // not hide the detail button behind its existing sticky action column.
+  if (options.width < 768) {
+    fixture.user.email = 'verylongunbrokensyntheticemail'.repeat(7) + '@example.invalid'
+    try {
+      await scenario(['A1'], '/admin/users', null, async () => {
+        const geometry = await evaluate(`(()=>{
+          const el=document.querySelector('main [data-field="email"]');
+          if(!el)throw new Error('Mobile email field missing');
+          return {text:el.textContent,width:el.clientWidth,scrollWidth:el.scrollWidth,viewport:innerWidth,pageWidth:document.documentElement.scrollWidth}
+        })()`)
+        assert(geometry.text.includes(fixture.user.email), 'Long email was lost')
+        assert(geometry.scrollWidth <= geometry.width + 1, 'Long email leaves its mobile field')
+        assert(geometry.pageWidth <= geometry.viewport + 1, 'Long email made the page overflow')
+        await record(['A1'], 'main [data-field="email"]', { full: false, rule: 'A1-mobile-email', evidence: geometry })
+      }, options)
+    } finally { fixture.user.email = originalEmail }
+  }
+  await scenario(['A1'], '/admin/users', null, async () => {
+    // Scroll the original page/table before tapping; the official tooltip is
+    // positioned next to its trigger and does not reposition at viewport edges.
+    await evaluate(`(async()=>{
+      const end=Date.now()+15000;
+      while(!document.querySelector('${trigger}')){
+        if(Date.now()>end)throw new Error('Usage trigger missing');
+        await new Promise(resolve=>setTimeout(resolve,50));
+      }
+      document.querySelector('${trigger}').scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    })()`)
+    await click(trigger)
+    assert(await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Usage details did not open after tapping')
+    const geometry = await evaluate(`(()=>{
+      const el=[...document.querySelectorAll('${panel}')].find(e=>e.getClientRects().length && getComputedStyle(e).display!=='none');
+      if(!el)throw new Error('Usage panel missing');
+      const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,viewport:innerWidth,viewportHeight:innerHeight,pageWidth:document.documentElement.scrollWidth,text:el.textContent}
+    })()`)
+    assert(geometry.text.includes('OpenAI'), 'Usage fixture did not reach platform details')
+    assert(geometry.pageWidth <= geometry.viewport + 1, 'Usage details made the page overflow')
+    assert(geometry.left >= -1 && geometry.right <= geometry.viewport + 1 && geometry.top >= -1 && geometry.bottom <= geometry.viewportHeight + 1, 'Usage panel leaves viewport after scrolling')
+    if (geometry.viewport < 768) {
+      await record(['A1'], panel, { full: false, rule: 'V5-usage-details', evidence: geometry })
+    } else {
+      // Official desktop table styles can leave the header text a few pixels
+      // beyond the tooltip box. Check its controls/content without inventing
+      // a new desktop wrapping requirement; mobile bounds remain asserted.
+      await record(['A1'], trigger, { full: false, rule: 'A1-desktop-usage-controls', evidence: geometry })
+    }
+    await key('Escape', 'Escape', 27)
+    assert(!await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Escape did not close usage details')
+    if (geometry.viewport < 768) assert(await evaluate(`getComputedStyle(document.querySelector('${panel}')).display === 'none'`), 'Touch details remained visible after Escape')
+    await click(trigger)
+    await click('main input')
+    assert(!await evaluate(`!!document.querySelector('${trigger}[aria-expanded="true"]')`), 'Blur did not close usage details')
+    if (geometry.viewport < 768) assert(await evaluate(`getComputedStyle(document.querySelector('${panel}')).display === 'none'`), 'Touch details remained visible after blur')
+  }, { ...options, userUsage: true })
+}
+
+// Fourth official batch: exercise the existing import button and dialog in the
+// real built page. Intercept the custom protocol; no external application runs.
+async function checkCodexCCSwitchImport({ fixture, scenario, click, evaluate, record }) {
+  const originalGroup = fixture.key.group
+  const originalGroupID = fixture.key.group_id
+  fixture.key.group = fixture.groups.find(group => group.platform === 'openai')
+  fixture.key.group_id = fixture.key.group.id
+  try {
+    await scenario(['B4-CCSwitch'], '/keys', null, async () => {
+      await evaluate('window.__ccSwitchImports=[];window.open=(url)=>{window.__ccSwitchImports.push(url);return null}')
+      const trigger = 'button[title="Import to CC Switch in one click"]'
+      await click(trigger)
+      assert(await evaluate('document.body.textContent.includes("Select Codex Transport")'), 'Codex transport choice was not shown')
+      await click('[role="dialog"] button', 'Cancel')
+      assert.equal(await evaluate('window.__ccSwitchImports.length'), 0, 'Cancel must not import')
+      const evidence = []
+      for (const [label, enabled] of [['Codex CLI (HTTP)', false], ['Codex CLI (WebSocket)', true]]) {
+        await click(trigger)
+        await click('[role="dialog"] button', label)
+        const result = await evaluate(`(()=>{const url=new URL(window.__ccSwitchImports.at(-1));const config=JSON.parse(atob(url.searchParams.get('config'))).config;return {app:url.searchParams.get('app'),config}})()`)
+        assert.equal(result.app, 'codex')
+        const provider = result.config.split('[model_providers.sub2api]')[1]
+        assert(provider?.includes('supports_websockets = ' + enabled), 'Transport must be a provider option')
+        assert(provider?.includes('experimental_bearer_token = "fixture-only-placeholder-key"'), 'Original API-key authentication must remain')
+        assert(!result.config.includes('[features]'), 'Import must not write global feature flags')
+        evidence.push({ transport: label, supportsWebSockets: enabled, authPreserved: true })
+      }
+      assert.equal(await evaluate('window.__ccSwitchImports.length'), 2, 'Exactly one import per selection')
+      await record(['B4-CCSwitch'], trigger, { full: false, rule: 'V10-real-import', evidence })
+    }, { role: 'user', locale: 'en', width: 1366 })
+  } finally {
+    fixture.key.group = originalGroup
+    fixture.key.group_id = originalGroupID
+  }
 }

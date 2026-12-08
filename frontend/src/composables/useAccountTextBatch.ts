@@ -1,42 +1,79 @@
-import { ref, onScopeDispose } from 'vue'
+import { computed, onScopeDispose, reactive, watch } from 'vue'
 import type { Account } from '@/types'
 import { probeAccountText, type TextProbeResult } from '@/utils/accountTextProbe'
 
-export function useAccountTextBatch() {
-  const results = ref<Record<string, TextProbeResult>>({})
-  const running = ref(false)
-  const stopping = ref(false)
-  const finishingPrevious = ref(false)
-  const drainingResults = ref<Record<string, TextProbeResult>>({})
-  let generation = 0
-  let stopRequested = false
-  function stop() { stopRequested = true; stopping.value = running.value }
-  function reset() {
-    generation++
-    stop()
-    if (running.value && !finishingPrevious.value) { drainingResults.value = results.value; finishingPrevious.value = true }
-    results.value = {}
+export function useAccountTextBatch(accountId: () => number | undefined) {
+  type Slot = {
+    results: Record<string, TextProbeResult>
+    running: boolean
+    stopping: boolean
+    stopRequested: boolean
   }
-  onScopeDispose(reset)
+  const slots = reactive<Record<number, Slot>>({})
+
+  function ensure(id: number) {
+    if (!slots[id]) slots[id] = { results: {}, running: false, stopping: false, stopRequested: false }
+    return slots[id]
+  }
+
+  function halt(id: number) {
+    const slot = slots[id]
+    if (slot?.running) {
+      slot.stopRequested = true
+      slot.stopping = true
+    }
+  }
+
+  let lastId = accountId()
+  watch(accountId, id => {
+    if (id === undefined) return
+    if (lastId !== undefined && id !== lastId) halt(lastId)
+    lastId = id
+  }, { flush: 'sync' })
+
+  const results = computed<Record<string, TextProbeResult>>({
+    get: () => {
+      const id = accountId()
+      return id === undefined ? {} : slots[id]?.results ?? {}
+    },
+    set: value => {
+      const id = accountId()
+      if (id !== undefined) ensure(id).results = value
+    }
+  })
+  const running = computed(() => {
+    const id = accountId()
+    return id !== undefined && (slots[id]?.running ?? false)
+  })
+  const stopping = computed(() => {
+    const id = accountId()
+    return id !== undefined && (slots[id]?.stopping ?? false)
+  })
+
+  function stop() {
+    if (lastId !== undefined) halt(lastId)
+  }
+  onScopeDispose(() => Object.keys(slots).forEach(id => halt(Number(id))))
+
   async function run(account: Account, models: string[], exactTarget: boolean, concurrency = 1, testPoolAllowed = false) {
-    if (running.value || !models.length || !Number.isSafeInteger(concurrency) || concurrency < 1) return
-    const current = ++generation
-    const accountId = account.id
+    const slot = ensure(account.id)
+    if (slot.running || !models.length || !Number.isSafeInteger(concurrency) || concurrency < 1) return
     const mode = account.platform === 'grok' ? 'text' : account.platform === 'openai' && !exactTarget ? 'default' : undefined
-    stopRequested = false
-    stopping.value = false
-    running.value = true
+    slot.stopRequested = false
+    slot.stopping = false
+    slot.running = true
     const ids = [...new Set(models)]
-    const runResults = results.value
-    for (const model of ids) results.value[model] = { status: 'pending' }
+    const runResults = slot.results
+    for (const model of ids) runResults[model] = { status: 'pending' }
+    const probeAccountId = account.id
     let next = 0
     async function consume() {
-      while (current === generation && !stopRequested && next < ids.length) {
+      while (!slot.stopRequested && next < ids.length) {
         const model = ids[next++]
         runResults[model] = { status: 'running' }
         let result: TextProbeResult
         try {
-          result = await probeAccountText(accountId, model, mode, exactTarget ? model : undefined, undefined, testPoolAllowed ? Math.min(concurrency, ids.length) : undefined)
+          result = await probeAccountText(probeAccountId, model, mode, exactTarget ? model : undefined, undefined, testPoolAllowed ? Math.min(concurrency, ids.length) : undefined)
         } catch (error) {
           result = { status: 'unknown', error: error instanceof Error ? error.message : '' }
         }
@@ -47,11 +84,9 @@ export function useAccountTextBatch() {
       await Promise.all(Array.from({ length: Math.min(concurrency, ids.length) }, () => consume()))
     } finally {
       for (const model of ids) if (runResults[model]?.status === 'pending') runResults[model] = { status: 'not_started' }
-      running.value = false
-      stopping.value = false
-      finishingPrevious.value = false
-      drainingResults.value = {}
+      slot.running = false
+      slot.stopping = false
     }
   }
-  return { results, running, stopping, finishingPrevious, drainingResults, run, stop, reset }
+  return { results, running, stopping, run, stop }
 }

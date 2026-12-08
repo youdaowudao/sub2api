@@ -342,7 +342,7 @@ func TestOpsErrorLoggerMiddleware_HTTP2StreamErrorAttribution(t *testing.T) {
 		frames          []string
 		rule            *model.ErrorPassthroughRule
 		heartbeat       bool
-		legacy          bool
+		unrelatedError  bool
 		wantWireStatus  int
 		wantOpsStatus   int
 		attemptReasons  []string
@@ -357,9 +357,10 @@ func TestOpsErrorLoggerMiddleware_HTTP2StreamErrorAttribution(t *testing.T) {
 			wantWireStatus: 200, wantOpsStatus: 502, attemptReasons: []string{after}, visibleAccounts: []int64{1},
 		},
 		{
-			name:   "unrelated_bare_error_keeps_legacy_attribution",
-			frames: []string{nativeHTTP2OutputFrame + strings.ReplaceAll(nativeHTTP2FailureFrame, "upstream_http2_stream_error", "other_stream_error")},
-			legacy: true, wantWireStatus: 200, wantOpsStatus: 502,
+			name:           "unrelated_bare_error_is_not_http2",
+			frames:         []string{nativeHTTP2OutputFrame + strings.ReplaceAll(nativeHTTP2FailureFrame, "upstream_http2_stream_error", "other_stream_error")},
+			unrelatedError: true, wantWireStatus: 200, wantOpsStatus: 502,
+			attemptReasons: []string{""}, visibleAccounts: []int64{1},
 		},
 		{
 			name: "no_backup", frames: []string{nativeHTTP2FailureFrame},
@@ -410,15 +411,14 @@ func TestOpsErrorLoggerMiddleware_HTTP2StreamErrorAttribution(t *testing.T) {
 					recordGatewayStreamHeartbeat(c, n)
 				}
 				h.Responses(c)
-				if tc.legacy {
-					_, exists := c.Get(service.OpsUpstreamErrorsKey)
-					require.False(t, exists, "unrelated bare error keeps the old event behavior")
-				} else {
-					events := nativeHTTP2RecoveryEvents(t, c)
-					require.Len(t, events, len(tc.attemptReasons))
-					for i, reason := range tc.attemptReasons {
-						require.EqualValues(t, i+1, events[i].AccountID)
-						require.Equal(t, reason, events[i].Reason)
+				events := nativeHTTP2RecoveryEvents(t, c)
+				require.Len(t, events, len(tc.attemptReasons))
+				for i, reason := range tc.attemptReasons {
+					require.EqualValues(t, i+1, events[i].AccountID)
+					require.Equal(t, reason, events[i].Reason)
+					if tc.unrelatedError {
+						require.Equal(t, "stream_failed_after_output", events[i].Kind)
+						require.Equal(t, message, events[i].Message)
 					}
 				}
 				if tc.heartbeat {
@@ -445,7 +445,7 @@ func TestOpsErrorLoggerMiddleware_HTTP2StreamErrorAttribution(t *testing.T) {
 					require.False(t, strings.HasPrefix(line, "{"), "bare JSON line in SSE stream")
 				}
 			}
-			if len(tc.visibleAccounts) == 0 && !tc.legacy {
+			if len(tc.visibleAccounts) == 0 {
 				require.Zero(t, OpsErrorLogQueueLength(), "existing monitoring filter still applies")
 				return
 			}
@@ -456,13 +456,6 @@ func TestOpsErrorLoggerMiddleware_HTTP2StreamErrorAttribution(t *testing.T) {
 			require.Len(t, repo.entries, 1)
 			entry := repo.entries[0]
 			require.Equal(t, tc.wantOpsStatus, entry.StatusCode)
-			if tc.legacy {
-				require.Equal(t, "internal", entry.ErrorPhase)
-				require.Equal(t, "platform", entry.ErrorOwner)
-				require.Equal(t, "gateway", entry.ErrorSource)
-				require.Nil(t, entry.UpstreamErrorsJSON)
-				return
-			}
 			require.Equal(t, "upstream", entry.ErrorPhase)
 			require.Equal(t, "provider", entry.ErrorOwner)
 			require.Equal(t, "upstream_http", entry.ErrorSource)
@@ -484,6 +477,9 @@ func TestOpsErrorLoggerMiddleware_HTTP2StreamErrorAttribution(t *testing.T) {
 			for i, id := range tc.visibleAccounts {
 				require.Equal(t, id, persisted[i].AccountID)
 				require.Equal(t, tc.attemptReasons[id-1], persisted[i].Reason)
+				if tc.unrelatedError {
+					require.Equal(t, "stream_failed_after_output", persisted[i].Kind)
+				}
 				require.Equal(t, message, persisted[i].Message)
 				require.Empty(t, persisted[i].Detail)
 			}

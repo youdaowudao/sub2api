@@ -8,7 +8,7 @@
       <p v-if="group.status !== 'active'" role="alert" class="text-amber-600">{{ t('admin.groups.modelTest.inactive') }}</p>
         <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.groups.modelTest.costHint') }}</p>
         <label class="block"><span class="input-label">{{ t('admin.groups.modelTest.protocol') }}</span>
-          <select v-model="protocol" class="input w-full" data-testid="group-test-protocol" :disabled="running">
+          <select v-model="protocol" class="input w-full" data-testid="group-test-protocol">
             <option v-for="option in protocols" :key="option" :value="option">{{ t('admin.groups.modelTest.protocols.' + option) }}</option>
           </select>
         </label>
@@ -77,10 +77,18 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const protocols = computed(() => groupTestProtocols(props.group.platform))
 const protocol = ref(protocols.value[0])
-type ProtocolState = { models: GroupTestModel[]; selected: string[] | null; rows: Record<string, { attempts: GroupTestAttempt[]; complete?: GroupTestComplete }>; loading: boolean; failed: boolean }
+type ProtocolState = {
+  models: GroupTestModel[]
+  selected: string[] | null
+  rows: Record<string, { attempts: GroupTestAttempt[]; complete?: GroupTestComplete }>
+  loading: boolean
+  failed: boolean
+  running: boolean
+  stopping: boolean
+}
 const states = reactive<Record<string, ProtocolState>>({})
 function stateFor(endpoint: string): ProtocolState {
-  states[endpoint] ??= { models: [], selected: null, rows: Object.create(null), loading: false, failed: false }
+  states[endpoint] ??= { models: [], selected: null, rows: Object.create(null), loading: false, failed: false, running: false, stopping: false }
   return states[endpoint]
 }
 const currentState = computed(() => stateFor(protocol.value))
@@ -90,8 +98,8 @@ const rows = computed(() => currentState.value.rows)
 const loading = computed(() => currentState.value.loading)
 const directoryFailed = computed(() => currentState.value.failed)
 const displayedModels = computed(() => [...models.value, ...Object.keys(rows.value).filter(id => !models.value.some(model => model.id === id)).map(id => ({ id, testable: false } as GroupTestModel))])
-const running = ref(false)
-const stopping = ref(false)
+const running = computed(() => currentState.value.running)
+const stopping = computed(() => currentState.value.stopping)
 let mounted = true
 let directoryController: AbortController | undefined
 let generation = 0
@@ -138,15 +146,15 @@ async function load() {
 }
 
 async function run(ids: string[]) {
-  if (running.value || loading.value || directoryFailed.value || props.group.status !== 'active' || !ids.length) return
-  const round = ids.filter(id => eligible.value.includes(id))
   const groupId = props.group.id, endpoint = protocol.value
   const state = stateFor(endpoint)
-  running.value = true
-  stopping.value = false
+  if (state.running || loading.value || directoryFailed.value || props.group.status !== 'active' || !ids.length) return
+  const round = ids.filter(id => eligible.value.includes(id))
+  state.running = true
+  state.stopping = false
   try {
     for (const id of round) {
-      if (stopping.value || !mounted) break
+      if (state.stopping || !mounted) break
       state.rows[id] = { attempts: [] }
       const result = await testGroupModel(groupId, id, endpoint, attempt => {
         if (!mounted) return
@@ -174,12 +182,20 @@ async function run(ids: string[]) {
         : result
     }
   } finally {
-    if (mounted) { running.value = false; stopping.value = false }
+    if (mounted) { state.running = false; state.stopping = false }
   }
 }
-function stop() { stopping.value = true }
-function close() { stop(); emit('close') }
+function stop() {
+  const state = currentState.value
+  if (state.running) state.stopping = true
+}
+function stopAll() {
+  for (const state of Object.values(states)) {
+    if (state.running) state.stopping = true
+  }
+}
+function close() { stopAll(); emit('close') }
 watch(protocol, () => void load(), { immediate: true })
-watch(() => props.show, value => { if (!value) stop(); else void load() })
-onBeforeUnmount(() => { mounted = false; generation++; directoryController?.abort(); stop() })
+watch(() => props.show, value => { if (!value) stopAll(); else void load() })
+onBeforeUnmount(() => { mounted = false; generation++; directoryController?.abort(); stopAll() })
 </script>

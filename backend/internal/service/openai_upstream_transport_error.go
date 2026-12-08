@@ -142,7 +142,9 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	}
 	switch classifyUpstreamTransportError(err) {
 	case upstreamTransportReachability:
-		s.tempUnscheduleOpenAITransportError(stateParent, account, safeErr, openAITransportReachabilityCooldown)
+		if !account.IsPoolMode() {
+			s.tempUnscheduleOpenAITransportError(stateParent, account, safeErr, openAITransportReachabilityCooldown)
+		}
 	case upstreamTransportProxyAuth:
 		s.tempUnscheduleOpenAITransportError(stateParent, account, safeErr, openAITransportProxyAuthCooldown)
 	}

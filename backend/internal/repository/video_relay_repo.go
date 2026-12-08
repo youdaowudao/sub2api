@@ -744,10 +744,15 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 		(change.Completed || reason == service.VideoRelayUpstreamFailed || reason == service.VideoRelayTrackingExpired) {
 		id, taskID = videoRelayStatusIDArgs(current.UpstreamTaskID, change.StatusIDObservation)
 	}
+	var diagnostic any
+	if deleted == "" && current.BillingCompletionObservedAt == nil && !change.Completed &&
+		(reason == service.VideoRelayUpstreamRejected || reason == service.VideoRelayUpstreamFailed) && change.UpstreamDiagnostic != "" {
+		diagnostic = change.UpstreamDiagnostic
+	}
 	finished, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		WITH settled AS MATERIALIZED (SELECT clock_timestamp() AS at)
 		UPDATE video_relay_tasks
-		SET status=$2, billing_state=$3, billing_reconciliation=COALESCE($13::jsonb,billing_reconciliation), charged_amount=CASE WHEN $3='charged' THEN COALESCE($12::numeric,hold_amount) ELSE NULL END, progress=$4, failure_reason=$5, error_message=$6, queued_payload=NULL,queued_inline_payload=NULL,
+		SET upstream_diagnostic=COALESCE($14::text,upstream_diagnostic), status=$2, billing_state=$3, billing_reconciliation=COALESCE($13::jsonb,billing_reconciliation), charged_amount=CASE WHEN $3='charged' THEN COALESCE($12::numeric,hold_amount) ELSE NULL END, progress=$4, failure_reason=$5, error_message=$6, queued_payload=NULL,queued_inline_payload=NULL,
 			settled_at=(SELECT at FROM settled), updated_at=(SELECT at FROM settled),
 			storage_state=CASE WHEN $8::text IS NOT NULL THEN 'pending' END,
 			storage_key=$8, storage_target=$9,
@@ -762,7 +767,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 				ELSE NULL
 			END
 		WHERE task_id=$1 AND ($7::timestamptz IS NULL OR (next_check_at=$7 AND next_check_at>clock_timestamp()))
-		RETURNING `+videoRelayColumns, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease, storageKey, storageTarget, id, taskID, chargedAmount, reconciliation))
+		RETURNING `+videoRelayColumns, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease, storageKey, storageTarget, id, taskID, chargedAmount, reconciliation, diagnostic))
 	if errors.Is(err, service.ErrVideoRelayNotFound) && task.TrackingLease != nil {
 		return current, nil, service.ErrVideoRelayLeaseLost
 	}
@@ -893,4 +898,16 @@ func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *ser
 		return fmt.Errorf("video task %s is still held with an existing usage record", task.TaskID)
 	}
 	return nil
+}
+
+// Diagnostic-only submission writes must not change scheduling, ownership or
+// billing; an already observed completion or another submission wins.
+func (r *videoRelayRepository) SaveSubmissionDiagnostic(ctx context.Context, sent *service.VideoRelayTask, raw string) error {
+	if raw == "" || sent == nil || sent.SentAt == nil {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `UPDATE video_relay_tasks SET upstream_diagnostic=$3
+ WHERE task_id=$1 AND sent_at=$2 AND billing_state='held' AND upstream_task_id=''
+ AND billing_completion_observed_at IS NULL`, sent.TaskID, sent.SentAt, raw)
+	return err
 }

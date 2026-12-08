@@ -25,6 +25,34 @@ func NewVideoTaskHandler(repo service.VideoRelayRepository, relay *service.Video
 }
 
 func (h *VideoTaskHandler) List(c *gin.Context) {
+	include, hasInclude := c.GetQuery("include_upstream_diagnostic")
+	if hasInclude {
+		c.Header("Cache-Control", "no-store")
+		if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+			response.Forbidden(c, "未授权读取上游异常详情")
+			return
+		}
+		params := c.Request.URL.Query()
+		valid := include == "true" && len(params["include_upstream_diagnostic"]) == 1 && len(params["task_id"]) == 1 && service.ValidVideoRelayTaskID(c.Query("task_id"))
+		for key, values := range params {
+			if len(values) != 1 {
+				valid = false
+			}
+			switch key {
+			case "include_upstream_diagnostic", "task_id", "timezone":
+			case "page":
+				valid = valid && values[0] == "1"
+			case "page_size":
+				valid = valid && values[0] == "20"
+			default:
+				valid = false
+			}
+		}
+		if !valid {
+			response.BadRequest(c, "上游异常详情需要单个有效任务号和第一页20条")
+			return
+		}
+	}
 	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
 		h.listScoped(c)
 		return
@@ -32,10 +60,11 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
 	pageSize = min(pageSize, 200)
 	filter := service.VideoRelayAdminFilter{
-		Status:          c.Query("status"),
-		TaskID:          c.Query("task_id"),
-		HideChargeCheck: h.cfg != nil && h.cfg.RunMode == config.RunModeSimple,
-		BillingCheck:    c.Query("billing_check"),
+		IncludeUpstreamDiagnostic: hasInclude,
+		Status:                    c.Query("status"),
+		TaskID:                    c.Query("task_id"),
+		HideChargeCheck:           h.cfg != nil && h.cfg.RunMode == config.RunModeSimple,
+		BillingCheck:              c.Query("billing_check"),
 	}
 	if filter.HideChargeCheck && filter.BillingCheck != "" {
 		response.Forbidden(c, "Billing verification is not available in simple mode.")

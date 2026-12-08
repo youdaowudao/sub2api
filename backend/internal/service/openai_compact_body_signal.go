@@ -290,3 +290,16 @@ func HasCompactionTriggerInInput(body []byte) bool {
 	})
 	return found
 }
+
+func normalizeCompactionTriggerInputOrderValidated(body []byte, validated bool, memories ...*wsMaterializer) ([]byte, bool, error) {
+	if len(body) == 0 {
+		return body, false, nil
+	}
+	if validated && !JSONMayEscapePlainASCII(body) && !bytes.Contains(body, compactionTriggerToken) {
+		trimmed := bytes.TrimLeft(body, " \t\r\n")
+		if len(trimmed) > 0 && trimmed[0] == '{' {
+			return body, false, nil
+		}
+	}
+	return NormalizeCompactionTriggerInputOrder(body, memories...)
+}

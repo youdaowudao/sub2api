@@ -1,6 +1,16 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/api/__tests__/settings.authSourceDefaults.spec.ts \
+	src/components/account/__tests__/AccountUsageCell.spec.ts \
+	src/components/account/__tests__/OllamaCloudUsageCell.spec.ts \
+	src/components/account/__tests__/credentialsBuilder.cnAdaptive.spec.ts \
+	src/views/admin/__tests__/ChannelMonitorView.grok.spec.ts \
+	src/views/admin/__tests__/channelPlatformOptions.spec.ts \
+	src/api/__tests__/codex.spec.ts \
+	src/utils/__tests__/ccswitchImport.spec.ts \
+	src/components/keys/__tests__/UseKeyModal.spec.ts \
+	src/utils/__tests__/codexCatalogConfig.spec.ts \
 	src/utils/__tests__/accountTextProbe.pool.spec.ts \
 	src/composables/__tests__/useAccountQuickTestSession.spec.ts \
 	src/composables/__tests__/useAccountTextBatch.lifecycle.spec.ts \
@@ -80,6 +90,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/canvas/__tests__/groupHost.spec.ts \
 	src/views/user/__tests__/UserOrdersView.guide.spec.ts \
 	src/components/common/__tests__/DataTable.spec.ts \
+	src/components/common/__tests__/ProxySelector.testing.spec.ts \
+	src/views/admin/__tests__/ProxiesView.filters.spec.ts \
 	src/components/common/__tests__/AdminColumnLayout.spec.ts \
 	src/components/common/__tests__/AdminColumnLayoutCoverage.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsAlertEventsCard.pagination.spec.ts \
@@ -130,6 +142,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/user/profile/__tests__/ProfileIdentityBindingsSection.spec.ts \
 	src/views/admin/__tests__/SettingsView.spec.ts \
 	src/views/admin/__tests__/UsersView.spec.ts \
+	src/components/user/__tests__/PlatformUsageBreakdown.spec.ts \
 	src/views/admin/__tests__/DashboardView.spec.ts \
 	src/views/admin/__tests__/GroupsView.displayOrder.spec.ts \
 	src/views/admin/__tests__/GroupsView.deletion.spec.ts \

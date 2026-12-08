@@ -1,3 +1,5 @@
+//go:build !red_old
+
 package service
 
 import (
@@ -8,53 +10,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
-
-type systemOneHTTPUpstream struct {
-	do func(*http.Request) (*http.Response, error)
-}
-
-type systemOnePolicyAccountRepo struct {
-	AccountRepository
-	account          *Account
-	rateLimitedCalls int
-	overloadedCalls  int
-	errorCalls       int
-}
-
-func (r *systemOnePolicyAccountRepo) GetByID(context.Context, int64) (*Account, error) {
-	return r.account, nil
-}
-
-func (r *systemOnePolicyAccountRepo) SetRateLimited(context.Context, int64, time.Time) error {
-	r.rateLimitedCalls++
-	return nil
-}
-
-func (r *systemOnePolicyAccountRepo) SetOverloaded(context.Context, int64, time.Time) error {
-	r.overloadedCalls++
-	return nil
-}
-
-func (r *systemOnePolicyAccountRepo) SetError(context.Context, int64, string) error {
-	r.errorCalls++
-	return nil
-}
-
-func (u *systemOneHTTPUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
-	return u.do(req)
-}
-
-func (u *systemOneHTTPUpstream) DoWithTLS(req *http.Request, _ string, _ int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
-	return u.do(req)
-}
 
 func newSystemOneTestService(upstream HTTPUpstream) *GatewayService {
 	return &GatewayService{
@@ -132,7 +93,7 @@ func TestForwardSystemOneAppliesAccountModelMapping(t *testing.T) {
 	require.Equal(t, []byte(responseBody), result.Body)
 	apiKey := &APIKey{Group: &Group{Platform: PlatformTypeSafe}}
 	usageFields := ChannelUsageFields{OriginalModel: result.Model, BillingModelSource: BillingModelSourceUpstream}
-	require.Equal(t, typesafe.JevLatestModel, svc.recordUsageBillingModel(context.Background(), apiKey, &result.ForwardResult, usageFields))
+	require.Equal(t, typesafe.JevLatestModel, svc.recordUsageBillingModel(context.Background(), apiKey, account, &result.ForwardResult, usageFields))
 }
 
 func TestForwardSystemOneAllowsSuccessfulResponseWithoutModel(t *testing.T) {

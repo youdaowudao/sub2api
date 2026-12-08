@@ -312,10 +312,11 @@ type OpenAIForwardResult struct {
 	// AudioUsage carries Voice billing units when present.
 	AudioUsage *AudioUsage
 
-	wsReplayInput       []json.RawMessage
-	wsReplayInputExists bool
-	wsReplayMemory      *wsMemoryReplay
-	wsHistoryMemoryErr  error
+	wsReplayInput           []json.RawMessage
+	wsReplayInputExists     bool
+	wsReplayOutputsComplete bool
+	wsReplayMemory          *wsMemoryReplay
+	wsHistoryMemoryErr      error
 }
 
 // UsageSnapshotWithoutWSReplay leaves the private replay history in its
@@ -549,6 +550,7 @@ type OpenAIGatewayService struct {
 	openaiWSRetryMetrics                openAIWSRetryMetrics
 	responseHeaderFilter                *responseheaders.CompiledHeaderFilter
 	codexSnapshotThrottle               *accountWriteThrottle
+	modelAvailabilityDiagCache          modelAvailabilityDiagnosisCache
 	openAIModelsCache                   openAIModelsCache
 	openaiCompatSessionResponses        sessionMemoryCache
 	openaiCompatAnthropicDigestSessions sessionMemoryCache
@@ -698,6 +700,11 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 	if groupID == nil || s.channelService == nil || requestedModel == "" {
 		return false
 	}
+	if openAICompositePoolActive(ctx) {
+		return checkCompositePoolChannelPricingRestriction(ctx, func(candCtx context.Context) bool {
+			return s.checkChannelPricingRestriction(candCtx, groupID, requestedModel)
+		})
+	}
 	var mapping ChannelMappingResult
 	if speech, ok := ctx.Value(openAISpeechChannelMappingContextKey{}).(openAISpeechChannelRoute); ok && speech.groupID == *groupID {
 		billingModel := billingModelForRestriction(speech.mapping.BillingModelSource, speech.requested, speech.mapping.MappedModel)
@@ -720,7 +727,7 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context, groupID int64, account *Account, requestedModel string, requireCompact bool) bool {
-	if s.channelService == nil {
+	if s.channelService == nil || account == nil {
 		return false
 	}
 	if video, ok := ctx.Value(videoRelayChannelModelKey{}).(videoRelayChannelModel); ok {
@@ -746,15 +753,29 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 		}
 		return upstreamModel != "" && s.channelService.IsModelRestricted(ctx, groupID, upstreamModel)
 	}
+	poolActive := openAICompositePoolActive(ctx)
 	if compactForwardModel, ok := openAIForwardModelFromContext(ctx); ok {
-		requestedModel = compactForwardModel.model
+		if !poolActive {
+			requestedModel = compactForwardModel.model
+		}
 		requireCompact = compactForwardModel.useCompactModelMapping
 	}
 	if speech, ok := ctx.Value(openAISpeechChannelMappingContextKey{}).(openAISpeechChannelRoute); ok && speech.groupID == groupID {
 		upstreamModel := resolveOpenAISpeechUpstreamModel(account, requestedModel)
 		return speech.lookup != nil && upstreamModel != "" && checkRestricted(speech.lookup, groupID, upstreamModel)
 	}
-	upstreamModel := resolveOpenAIAccountUpstreamModelForRequest(account, requestedModel, requireCompact)
+	if poolActive && account.Platform != "" {
+		ctx = WithResolvedTargetPlatform(ctx, account.Platform)
+		if mapping := s.channelService.ResolveChannelMapping(ctx, groupID, requestedModel); mapping.Mapped {
+			requestedModel = mapping.MappedModel
+		}
+	}
+	var upstreamModel string
+	if account.Platform == PlatformAntigravity {
+		upstreamModel = mapAntigravityModel(account, requestedModel)
+	} else {
+		upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(account, requestedModel, requireCompact)
+	}
 	if upstreamModel == "" {
 		return false
 	}

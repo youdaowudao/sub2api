@@ -68,7 +68,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string, params?: Record<string, unknown>) => key === 'admin.accounts.batchTest.finishingCount' ? key + ':' + params?.count : key
     })
   }
 })
@@ -423,6 +423,102 @@ describe('EditAccountModal', () => {
       expect(history.text()).toContain('admin.accounts.batchTest.not_started')
     } finally { wrapper.unmount(); fetch.mockRestore() }
   })
+
+  it('disables the immediate stop button while preserving active and unsent whitelist rows', async () => {
+    const account = buildAccount()
+    account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-5.3': 'gpt-5.3' }
+    let finish: ((value: Response) => void) | undefined
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountModal(account)
+    const successResponse = () => new Response('data: {"type":"test_complete","success":true}\n\n')
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="whitelist-test-concurrency"]').setValue('1')
+      const start = wrapper.get('[data-testid="whitelist-test-all"]')
+      await start.trigger('click')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(start.attributes('disabled')).toBeDefined()
+      const stop = wrapper.findAll('button').find(button => button.text() === 'admin.accounts.batchTest.stop')!
+      expect(stop.attributes('disabled')).toBeUndefined()
+      await stop.trigger('click')
+      expect(stop.attributes('disabled')).toBeDefined()
+      const summary = wrapper.findAll('summary').find(row => row.text() === 'admin.accounts.batchTest.finishingCount:1')
+      expect(summary).toBeDefined()
+      expect(summary?.element.parentElement?.textContent).toContain('gpt-5.2 · admin.accounts.batchTest.running')
+      expect(summary?.element.parentElement?.textContent).toContain('gpt-5.3 · admin.accounts.batchTest.pending')
+      const signal = fetch.mock.calls[0][1]?.signal
+      expect(signal?.aborted).not.toBe(true)
+      finish?.(successResponse())
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const history = wrapper.get('[data-testid="whitelist-immediate-history"]')
+      expect(history.get('[data-model="gpt-5.2"]').text()).toContain('admin.accounts.batchTest.success')
+      expect(history.get('[data-model="gpt-5.3"]').text()).toContain('admin.accounts.batchTest.not_started')
+    } finally {
+      wrapper.unmount()
+      finish?.(successResponse())
+      await flushPromises()
+      fetch.mockRestore()
+    }
+  })
+
+  it.each(['immediate', 'background', 'hide and clear'])('contains the old whitelist queue when leaving for %s', async (next) => {
+    const account = buildAccount()
+    account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-5.3': 'gpt-5.3' }
+    const finishes: ((value: Response) => void)[] = []
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { finishes.push(resolve) }))
+    const wrapper = mountModal(account)
+    const successResponse = () => new Response('data: {"type":"test_complete","success":true}\n\n')
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="whitelist-test-concurrency"]').setValue('1')
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      if (next === 'hide and clear') {
+        await wrapper.setProps({ show: false, account: null })
+        finishes[0](successResponse())
+        await flushPromises()
+        expect(fetch).toHaveBeenCalledTimes(1)
+        return
+      }
+
+      const other = { ...buildAccount(), id: 2, name: 'Second account' }
+      if (next === 'background') {
+        other.saved_whitelist_testable_count = 1
+        const noRun = { plan: null, result: null, applicable: false, remove_models: [], testable_models: ['gpt-5.2'] }
+        getWhitelistRun.mockReset().mockResolvedValue(noRun)
+        startWhitelistRun.mockReset().mockResolvedValue(noRun)
+      }
+      await wrapper.setProps({ account: other })
+      await flushPromises()
+      expect(fetch.mock.calls[0][1]?.signal?.aborted).not.toBe(true)
+      const start = wrapper.get('[data-testid="whitelist-test-all"]')
+      expect(start.element.closest('.space-y-2')?.textContent).not.toContain('admin.accounts.batchTest.previousFinishing')
+      await start.trigger('click')
+      if (next === 'background') {
+        expect(startWhitelistRun).toHaveBeenCalledWith(other.id, expect.anything(), expect.anything())
+        return
+      }
+
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch.mock.calls[1][0]).toContain('/accounts/2/')
+      finishes[0](new Response('data: {"type":"content","text":"a-late-output"}\n\ndata: {"type":"test_complete","success":true}\n\n'))
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(2)
+      const history = () => wrapper.get('[data-testid="whitelist-immediate-history"]')
+      expect(history().text()).not.toContain('a-late-output')
+      await wrapper.setProps({ account })
+      await flushPromises()
+      expect(history().get('[data-model="gpt-5.2"]').text()).toContain('a-late-output')
+      expect(history().get('[data-model="gpt-5.3"]').text()).toContain('admin.accounts.batchTest.not_started')
+    } finally {
+      wrapper.unmount()
+      finishes.forEach(finish => finish(successResponse()))
+      await flushPromises()
+      fetch.mockRestore()
+    }
+  })
+
   it('does not start an immediate batch when the initial background state read fails', async () => {
     const account = buildAccount()
     account.saved_whitelist_testable_count = 1
@@ -977,6 +1073,59 @@ describe('EditAccountModal', () => {
     })
   })
 
+  it('edits the Ollama Cloud monthly credit in credits mode', async () => {
+    const account = buildAccount()
+    account.platform = 'ollama_cloud'
+    account.credentials = {
+      api_key: 'sk-ollama',
+      account_mode: 'ollama_credits',
+      api_protocol: 'chat_completions',
+      base_url: 'https://ollama.com/v1',
+      monthly_credit_usd: 60
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+    const input = wrapper.get('[data-testid="edit-ollama-monthly-credit-usd"]')
+    expect((input.element as HTMLInputElement).value).toBe('60')
+    await input.setValue('300')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
+      account_mode: 'ollama_credits',
+      monthly_credit_usd: 300
+    })
+    wrapper.unmount()
+  })
+
+  it('drops the Ollama Cloud monthly credit in legacy mode', async () => {
+    const account = buildAccount()
+    account.platform = 'ollama_cloud'
+    account.credentials = {
+      api_key: 'sk-ollama',
+      account_mode: 'ollama_legacy',
+      api_protocol: 'chat_completions',
+      base_url: 'https://ollama.com/v1',
+      monthly_credit_usd: 60
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+    expect(wrapper.find('[data-testid="edit-ollama-monthly-credit-usd"]').exists()).toBe(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const credentials = updateAccountMock.mock.calls[0]?.[1]?.credentials
+    expect(credentials).toMatchObject({ account_mode: 'ollama_legacy' })
+    expect('monthly_credit_usd' in credentials).toBe(false)
+    wrapper.unmount()
+  })
+
   it('treats a legacy OpenCode account without account_mode as GO', async () => {
     const account = buildAccount()
     account.platform = 'opencode_go'
@@ -1504,6 +1653,53 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_responses_flatten_namespaces).toBe(
       true
     )
+  })
+
+  it('loads the Codex request compression toggle and writes false when it is cleared', async () => {
+    const account = buildAccount()
+    account.type = 'oauth'
+    account.extra = { codex_request_compression: true }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="edit-codex-request-compression-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+
+    await toggle.trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.codex_request_compression).toBe(false)
+  })
+
+  it('submits the Codex request compression toggle when switched on', async () => {
+    const account = buildAccount()
+    account.type = 'oauth'
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="edit-codex-request-compression-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+
+    await toggle.trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.codex_request_compression).toBe(true)
+  })
+
+  it('omits the Codex request compression toggle for OpenAI API key accounts', async () => {
+    const account = buildAccount()
+    account.type = 'apikey'
+    const wrapper = mountModal(account)
+
+    expect(wrapper.find('[data-testid="edit-codex-request-compression-toggle"]').exists()).toBe(false)
   })
 
   it('writes the upstream request id header into extra only when it changes', async () => {
@@ -3208,6 +3404,170 @@ describe('EditAccountModal temp-unschedulable rule scope', () => {
     await addRule!.trigger('click')
 
     expect(checkedScopes(wrapper)).toEqual(['temp-unsched-scope-model'])
+    wrapper.unmount()
+  })
+})
+
+describe('EditAccountModal ollama_cloud regressions', () => {
+  beforeEach(() => {
+    resetPlatformCatalog()
+    authIsSimpleMode.value = true
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+  })
+
+  it('defaults missing api_protocol to adaptive and loads extra.allowed_models whitelist', async () => {
+    const account = {
+      ...buildAccount(),
+      platform: 'ollama_cloud',
+      type: 'apikey',
+      credentials: {
+        api_key: 'sk-ollama',
+        account_mode: 'ollama_legacy'
+      },
+      extra: {
+        allowed_models: ['qwen3.5:397b', 'gpt-oss:120b']
+      }
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await flushPromises() // form load and its saved-configuration baseline are ready
+
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('qwen3.5:397b,gpt-oss:120b')
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    const submitted = payload?.credentials
+    expect(submitted).toMatchObject({
+      account_mode: 'ollama_legacy',
+      api_protocol: 'adaptive',
+      base_url: 'https://ollama.com/v1',
+      model_mapping: {
+        'qwen3.5:397b': 'qwen3.5:397b',
+        'gpt-oss:120b': 'gpt-oss:120b'
+      },
+      api_base_urls: {
+        chat_completions: 'https://ollama.com/v1',
+        responses: 'https://ollama.com/v1',
+        anthropic: 'https://ollama.com'
+      }
+    })
+    expect(payload?.extra?.allowed_models).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it.each(['adaptive', undefined])('keeps saved mappings and endpoint snapshots when removing stale legacy allowed models (%s protocol)', async (protocol) => {
+    const account = {
+      ...buildAccount(),
+      platform: 'ollama_cloud',
+      credentials: {
+        api_key: 'sk-ollama',
+        account_mode: 'ollama_legacy',
+        api_protocol: protocol,
+        base_url: 'https://ollama-relay.internal/v1',
+        api_base_urls: {
+          chat_completions: ' https://ollama-relay.internal/v1 ',
+          responses: 'https://ollama-relay.internal/responses',
+          anthropic: 'https://ollama-relay.internal/anthropic'
+        },
+        model_mapping: { alias: 'qwen3.5:397b', 'gpt-oss:120b': 'gpt-oss:120b' },
+        model_mapping_order: ['gpt-oss:120b', 'alias'],
+        account_scheduling_threshold: 85
+      },
+      extra: { allowed_models: ['stale-model'] }
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('gpt-oss:120b')
+
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+      expect(updateAccountMock).toHaveBeenCalledTimes(1)
+      const payload = updateAccountMock.mock.calls[0]?.[1]
+      expect(payload.credentials).toEqual({ ...account.credentials, api_protocol: 'adaptive' })
+      expect(payload.extra).not.toHaveProperty('allowed_models')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['adaptive', undefined])('saves the displayed endpoint when switching from %s to chat completions', async (protocol) => {
+    const account = {
+      ...buildAccount(),
+      platform: 'ollama_cloud',
+      credentials: {
+        api_key: 'sk-ollama', account_mode: 'ollama_legacy', api_protocol: protocol,
+        base_url: 'https://old-endpoint.internal/v1',
+        api_base_urls: {
+          chat_completions: 'https://displayed-endpoint.internal/v1',
+          responses: 'https://responses.internal/v1',
+          anthropic: 'https://anthropic.internal'
+        },
+        model_mapping: { alias: 'qwen3.5:397b' }
+      },
+      extra: {}
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      const button = wrapper.findAll('button').find(item => item.text() === 'admin.accounts.cnProviders.apiProtocol.chatCompletions')
+      expect(button).toBeDefined()
+      await button!.trigger('click')
+      await flushPromises()
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      expect(updateAccountMock).toHaveBeenCalledTimes(1)
+      const credentials = updateAccountMock.mock.calls[0]?.[1]?.credentials
+      expect(credentials.api_protocol).toBe('chat_completions')
+      expect(credentials.base_url).toBe('https://displayed-endpoint.internal/v1')
+      expect(credentials.api_base_urls).toBeUndefined()
+      expect(credentials.model_mapping).toEqual(account.credentials.model_mapping)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('preserves custom base_url in chat_completions protocol and clears threshold override when switching to credits', async () => {
+    const account = {
+      ...buildAccount(),
+      platform: 'ollama_cloud',
+      type: 'apikey',
+      credentials: {
+        api_key: 'sk-ollama',
+        account_mode: 'ollama_legacy',
+        api_protocol: 'chat_completions',
+        base_url: 'https://ollama-relay.internal/v1',
+        account_scheduling_threshold: 85,
+        model_mapping: { 'qwen3.5:397b': 'qwen3.5:397b' }
+      },
+      extra: {}
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await flushPromises() // mode changes must happen after the saved baseline is captured
+
+    const creditsBtn = wrapper
+      .get('[data-testid="edit-generic-account-mode"]')
+      .findAll('button')
+      .find((btn) => btn.text().includes('admin.accounts.ollamaCloud.accountMode.credits'))
+    expect(creditsBtn).toBeDefined()
+    await creditsBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="edit-ollama-monthly-credit-usd"]').element).toHaveProperty('value', '60')
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const submitted = updateAccountMock.mock.calls[0]?.[1]?.credentials
+    expect(submitted).toMatchObject({
+      account_mode: 'ollama_credits',
+      api_protocol: 'chat_completions',
+      base_url: 'https://ollama-relay.internal/v1',
+      monthly_credit_usd: 60,
+      account_scheduling_threshold: null
+    })
     wrapper.unmount()
   })
 })

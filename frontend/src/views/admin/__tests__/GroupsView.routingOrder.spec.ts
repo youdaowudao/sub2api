@@ -4,6 +4,7 @@ import { createPinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdminGroup } from "@/types";
+import adminMessages from "@/i18n/locales/en/admin/overview";
 import GroupsView from "@/views/admin/GroupsView.vue";
 
 const {
@@ -14,6 +15,8 @@ const {
   getLiveCapability,
   createGroup,
   updateGroup,
+  listCompositeRoutes,
+  previewCompositeRoute,
 } = vi.hoisted(() => ({
   listGroups: vi.fn(),
   getModelAllowlistCandidates: vi.fn(),
@@ -22,6 +25,8 @@ const {
   getLiveCapability: vi.fn(),
   createGroup: vi.fn(),
   updateGroup: vi.fn(),
+  listCompositeRoutes: vi.fn(),
+  previewCompositeRoute: vi.fn(),
 }));
 
 vi.mock("@/api/admin", () => ({
@@ -39,6 +44,8 @@ vi.mock("@/api/admin", () => ({
       getLiveCapability,
       create: createGroup,
       update: updateGroup,
+      listCompositeRoutes,
+      previewCompositeRoute,
       delete: vi.fn(),
       duplicate: vi.fn(),
       updateSortOrder: vi.fn(),
@@ -68,7 +75,11 @@ vi.mock("vue-i18n", async () => {
   const actual = await vi.importActual<typeof import("vue-i18n")>("vue-i18n");
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key }),
+    useI18n: () => ({
+      t: (key: string) => key === "admin.groups.platforms.ollama_cloud"
+        ? adminMessages.groups.platforms.ollama_cloud
+        : key,
+    }),
   };
 });
 
@@ -275,4 +286,31 @@ describe("GroupsView routing order round trip", () => {
     expect(patternInputs(wrapper).map(input => input.element.value)).toEqual(["a", "m", "z"]);
     wrapper.unmount();
   });
+  it("shows account-pool candidates and retains the public model in the route preview", async () => {
+    listGroups.mockResolvedValue({ items: [{ ...sourceGroup, platform: "composite" }], total: 1, page: 1, page_size: 20, pages: 1 });
+    listCompositeRoutes.mockResolvedValue([]);
+    previewCompositeRoute.mockResolvedValue({
+      matched: true, source: "account_pool", public_model: "shared-chat",
+      upstream_model: "", target_platform: "", candidate_platforms: ["openai", "ollama_cloud"],
+    });
+    const wrapper = mountView();
+    try {
+      await flushPromises();
+      await wrapper.get('[data-testid="group-composite-routes"]').trigger("click");
+      await flushPromises();
+      // The required field with the same placeholder creates a route; the
+      // optional field belongs to the preview entry point.
+      const model = wrapper.get('input[placeholder="openrouter/gpt-5"]:not([required])');
+      await model.setValue("shared-chat");
+      await model.trigger("keyup.enter");
+      await flushPromises();
+      expect(previewCompositeRoute).toHaveBeenCalledWith(42, { model: "shared-chat", endpoint: "any" });
+      expect(wrapper.text()).toContain("admin.groups.compositeRoutes.candidatePlatforms");
+      expect(wrapper.text()).toContain("admin.groups.compositeRoutes.sources.accountPool");
+      expect(wrapper.text()).toContain("Ollama Cloud");
+      expect(wrapper.text()).toContain("shared-chat");
+      expect(wrapper.text()).not.toContain("admin.groups.compositeRoutes.targetPlatform:");
+    } finally { wrapper.unmount(); }
+  });
+
 });

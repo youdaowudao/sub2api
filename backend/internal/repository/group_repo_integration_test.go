@@ -1325,7 +1325,7 @@ func (s *GroupRepoSuite) TestGroupOptionsProjection() {
 	gin.SetMode(gin.TestMode)
 	call := func(mode string, all, withCount, options bool) map[string]any {
 		cfg := &config.Config{RunMode: mode}
-		svc := service.NewAdminService(cfg, nil, reader, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, s.tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		svc := newAdminServiceForTest(cfg, nil, reader, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, s.tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 		h := adminhandler.NewGroupHandlerWithConfig(svc, nil, nil, cfg)
 		router := gin.New()
 		router.GET("/groups", h.List)
@@ -1409,7 +1409,7 @@ func (s *GroupRepoSuite) TestGroupOptionsProjection() {
 	}
 	readIDs := func(mode, query string, options bool) ([]int64, int64) {
 		cfg := &config.Config{RunMode: mode}
-		svc := service.NewAdminService(cfg, nil, reader, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, s.tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		svc := newAdminServiceForTest(cfg, nil, reader, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, s.tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 		h := adminhandler.NewGroupHandlerWithConfig(svc, nil, nil, cfg)
 		router := gin.New()
 		router.GET("/groups", h.List)

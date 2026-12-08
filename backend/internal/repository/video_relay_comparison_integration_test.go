@@ -166,8 +166,8 @@ func TestVideoRelayBackupImportPartialLimitsAndSimpleModeRoundTrip(t *testing.T)
 	fixture, err := repo.GetByID(ctx, task.AccountID)
 	require.NoError(t, err)
 	cfg := &config.Config{RunMode: config.RunModeSimple}
-	svc := service.NewAdminService(cfg, nil, NewAdminGroupRepository(client, integrationDB), repo, NewProxyRepository(client, integrationDB), nil,
-		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	svc := newAdminServiceForTest(cfg, nil, NewAdminGroupRepository(client, integrationDB), repo, NewProxyRepository(client, integrationDB), nil,
+		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := admin.ProvideAccountHandler(cfg, svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	router.POST("/api/v1/admin/accounts/data", h.ImportData)
@@ -275,7 +275,7 @@ func TestVideoRelayAdminRealSaveBatchCapLargeReplayAndGroupCopy(t *testing.T) {
 	groups := newGroupRepositoryWithSQL(client, probe)
 	accounts := NewAdminAccountRepository(client, integrationDB, nil)
 	cfg := &config.Config{RunMode: config.RunModeStandard}
-	svc := service.NewAdminService(cfg, nil, groups, accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	svc := newAdminServiceForTest(cfg, nil, groups, accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	g, err := groups.GetByID(ctx, task.GroupID)
 	require.NoError(t, err)
 	names := make([]string, 101)
@@ -474,7 +474,7 @@ func TestVideoRelayBulkQuoteUsesFinalMappingAndPassthrough(t *testing.T) {
 	require.NoError(t, accounts.Update(ctx, a))
 	require.NoError(t, accounts.BindGroups(ctx, a.ID, []int64{g.ID}))
 	cfg := &config.Config{RunMode: config.RunModeStandard}
-	svc := service.NewAdminService(cfg, nil, groups, accounts, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	svc := newAdminServiceForTest(cfg, nil, groups, accounts, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := admin.ProvideAccountHandler(cfg, svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	router.POST("/accounts/bulk-update", h.BulkUpdate)

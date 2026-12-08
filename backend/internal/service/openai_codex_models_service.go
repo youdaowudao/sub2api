@@ -129,18 +129,19 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	ctx context.Context,
 	group *Group,
 	ifNoneMatch string,
-) (*OpenAIModelsResponse, bool, error) {
+) (_ *OpenAIModelsResponse, configured bool, visible []Account, catalog []Account, loaded bool, err error) {
 	if s == nil || s.accountRepo == nil || group == nil || group.Platform != PlatformOpenAI {
-		return nil, false, nil
+		return nil, false, visible, catalog, loaded, nil
 	}
 
-	visible, catalog, err := loadCodexGroupCatalogAccounts(ctx, s.accountRepo, group.ID)
+	visible, catalog, err = loadCodexGroupCatalogAccounts(ctx, s.accountRepo, group.ID)
 	if err != nil {
-		return nil, false, fmt.Errorf("load group configured Codex models: %w", err)
+		return nil, false, visible, catalog, loaded, fmt.Errorf("load group configured Codex models: %w", err)
 	}
+	loaded = true
 	configuredModels := openAIConfiguredCodexModelIDsForGroup(visible, group)
 	if len(configuredModels) == 0 {
-		return nil, false, nil
+		return nil, false, visible, catalog, loaded, nil
 	}
 
 	body, err := buildCodexModelsManifestForAccounts(
@@ -152,7 +153,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		true,
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("initialize group configured Codex models: %w", err)
+		return nil, false, visible, catalog, loaded, fmt.Errorf("initialize group configured Codex models: %w", err)
 	}
 	body, _, err = mergeConfiguredCodexModelsManifest(
 		body,
@@ -162,7 +163,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		false,
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("build group configured Codex models: %w", err)
+		return nil, false, visible, catalog, loaded, fmt.Errorf("build group configured Codex models: %w", err)
 	}
 	manifest := &OpenAIModelsResponse{
 		Body: body,
@@ -172,7 +173,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		manifest.Body = nil
 		manifest.NotModified = true
 	}
-	return manifest, true, nil
+	return manifest, true, visible, catalog, loaded, nil
 }
 
 // MergeGroupConfiguredCodexModels adds account model aliases that are visible
@@ -263,6 +264,9 @@ func loadCodexGroupCatalogAccounts(ctx context.Context, repo AccountRepository, 
 			PlatformZhipu,
 			PlatformDeepseek,
 			PlatformMiniMax,
+			PlatformOllamaCloud,
+			// PlatformOpenCodeGo 是方案标注的同类历史漏点：同为转售型平台，
+			// 不进目录则 Codex 客户端同样看不到其映射模型，随本行一并补上。
 			PlatformOpenCodeGo,
 			PlatformCommandCode,
 		},
@@ -1205,7 +1209,7 @@ func groupCodexModelSupportsImageInput(
 		}
 	}
 	switch platform {
-	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode:
+	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
 	default:
 		return false
 	}
@@ -1368,7 +1372,7 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 		return false
 	}
 	switch account.Platform {
-	case PlatformOpenAI, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode:
+	case PlatformOpenAI, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
 		if accountDeclaresImageInputModel(account, upstreamModel) {
 			return true
 		}
