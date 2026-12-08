@@ -143,7 +143,6 @@ func (s *httpUpstreamService) compressUpstreamRequest(req *http.Request) (*http.
 	}
 	// The original temporary read is dead before transport starts; compressed
 	// bytes remain charged until the final underlying reader is closed.
-	raw = nil
 	releaseRaw()
 	owner := pkghttputil.NewUpstreamBody(compressed, releaseOutput)
 	out := req.Clone(req.Context())

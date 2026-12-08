@@ -4,6 +4,7 @@ import { createPinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdminGroup } from "@/types";
+import adminMessages from "@/i18n/locales/en/admin/overview";
 import GroupsView from "@/views/admin/GroupsView.vue";
 
 const {
@@ -74,7 +75,11 @@ vi.mock("vue-i18n", async () => {
   const actual = await vi.importActual<typeof import("vue-i18n")>("vue-i18n");
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key }),
+    useI18n: () => ({
+      t: (key: string) => key === "admin.groups.platforms.ollama_cloud"
+        ? adminMessages.groups.platforms.ollama_cloud
+        : key,
+    }),
   };
 });
 

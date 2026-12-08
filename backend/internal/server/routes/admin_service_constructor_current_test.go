@@ -1,4 +1,4 @@
-//go:build !red_old
+//go:build unit && !red_old
 
 package routes
 

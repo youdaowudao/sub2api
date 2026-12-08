@@ -49,7 +49,12 @@ func TestUpstreamBodyRetainsBudgetUntilEveryReaderCloses(t *testing.T) {
 	if err := replay.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if owner.data != nil || first.(*upstreamBodyReader).reader != nil || replay.(*upstreamBodyReader).reader != nil {
+	firstReader, firstOK := first.(*upstreamBodyReader)
+	replayReader, replayOK := replay.(*upstreamBodyReader)
+	if !firstOK || !replayOK {
+		t.Fatal("factory returned an unexpected reader type")
+	}
+	if owner.data != nil || firstReader.reader != nil || replayReader.reader != nil {
 		t.Fatal("closed factory or readers retained backing memory")
 	}
 	if got := budget.Snapshot().Used; got != 0 {

@@ -16,10 +16,12 @@ import (
 type codexCompressionCaptureUpstream struct {
 	enabled bool
 	body    string
+	request *http.Request
 }
 
 func (u *codexCompressionCaptureUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 	u.enabled = CodexRequestCompressionEnabled(req.Context())
+	u.request = req
 	data, err := io.ReadAll(req.Body)
 	if err != nil {
 		return nil, err
@@ -28,6 +30,7 @@ func (u *codexCompressionCaptureUpstream) Do(req *http.Request, _ string, _ int6
 		return nil, err
 	}
 	u.body = string(data)
+	req.GetBody = nil // A transport can make a consumed body non-replayable.
 	return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 }
 func (u *codexCompressionCaptureUpstream) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
@@ -48,6 +51,8 @@ func TestDoOpenAIUpstreamPassesOnlyAccountCompressionOptIn(t *testing.T) {
 				require.NoError(t, resp.Body.Close())
 				require.Equal(t, enabled && typ != AccountTypeAPIKey, upstream.enabled)
 				require.Equal(t, `{"model":"gpt-5.1"}`, upstream.body)
+				require.Same(t, req, upstream.request)
+				require.Nil(t, req.GetBody, "transport replayability changes must reach the caller")
 				require.Empty(t, req.Header.Get("Content-Encoding"), "pre-transport body remains JSON")
 			})
 		}

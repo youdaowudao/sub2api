@@ -15,7 +15,9 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 			return response, err
 		}
 	}
-	request = request.WithContext(WithCodexRequestCompression(request.Context(), account.IsCodexRequestCompressionEnabled()))
+	// Preserve the request identity: the caller checks transport changes to
+	// GetBody before deciding whether a failed attempt can be replayed.
+	*request = *request.WithContext(WithCodexRequestCompression(request.Context(), account.IsCodexRequestCompressionEnabled()))
 	return s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
 }
 

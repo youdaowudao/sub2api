@@ -1344,10 +1344,12 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	needMixedChannelCheck := input.GroupIDs != nil && !input.SkipMixedChannelCheck
 
 	// 预取所有目标账号，供凭据守卫/代理守卫/混合渠道检查/ollama_cloud 保存期门禁共用，
-	// 避免多次 DB 查询。ollama_cloud 门禁需要读到「变更后状态」（credentials/extra 合并、
-	// status/schedulable 切换），所以携带这些输入时也必须预取。
+	// 避免多次 DB 查询。ollama_cloud 门禁只额外关心模型清单和启用调度；
+	// 其它 Extra 编辑或停用不会改变可出站模型集合，也不需要为门禁查询账号。
 	var cachedTargets []*Account
-	needsTargets := len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.AddOpenAICapabilities != nil || input.Schedulable != nil || input.Status != "" || len(input.Extra) > 0
+	_, updatesOllamaModels := input.Extra[OllamaCloudAllowedModelsExtraKey]
+	needsOllamaPricingTargets := updatesOllamaModels || input.Status == StatusActive || (input.Schedulable != nil && *input.Schedulable)
+	needsTargets := len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.AddOpenAICapabilities != nil || needsOllamaPricingTargets
 	if needsTargets {
 		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {

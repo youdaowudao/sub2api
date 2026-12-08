@@ -1,4 +1,4 @@
-//go:build red_old
+//go:build integration && red_old
 
 package repository
 

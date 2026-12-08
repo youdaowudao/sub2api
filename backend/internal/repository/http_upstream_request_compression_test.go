@@ -503,7 +503,9 @@ func TestStrictWhitelistProofKeepsEligibleZstdRequestUncompressed(t *testing.T) 
 		return resp, err
 	})}
 	account := &service.Account{ID: 9, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
-		Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"access_token": "synthetic"}}
+		Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{
+			"access_token": "synthetic", "model_mapping": map[string]any{"gpt-5.4": "gpt-5.4"},
+		}}
 	upstream := &compressionProofUpstream{HTTPUpstream: underlying, t: t, zstd: true}
 	svc := service.NewAccountTestService(&compressionProofAccountRepo{account: account}, nil, nil, nil, nil, upstream, nil, nil)
 	attempt := svc.RunWhitelistBackground(context.Background(), account.ID, "gpt-5.4", "", service.WhitelistConnectionProof(account))
