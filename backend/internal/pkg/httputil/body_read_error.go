@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -119,6 +120,40 @@ func BodyTooLargeMessage(limit int64) string {
 		return fmt.Sprintf("Request body too large, limit is %dMB", limit/mb)
 	}
 	return fmt.Sprintf("Request body too large, limit is %dB", limit)
+}
+
+// IsResponsesUploadAdvicePath limits the upload advice to the two main routes.
+func IsResponsesUploadAdvicePath(path string) bool {
+	return path == "/responses" || path == "/v1/responses"
+}
+
+// ResponsesUploadFailureMessage appends advice to the established local error
+// messages. Accept the older unqualified 413 for historical Ops records.
+func ResponsesUploadFailureMessage(status int, message string) string {
+	switch status {
+	case http.StatusRequestTimeout:
+		if message == "Timed out reading request body" {
+			return message + " 上传超时。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。"
+		}
+	case http.StatusRequestEntityTooLarge:
+		if message == "Request body is too large" || hasBodyLimitMessage(message) {
+			return message + " 请求超过大小上限。请保留原会话和截图，在新会话用文字摘要继续。"
+		}
+	}
+	return message
+}
+
+func hasBodyLimitMessage(message string) bool {
+	limit, ok := strings.CutPrefix(message, "Request body too large, limit is ")
+	if !ok {
+		return false
+	}
+	limit, ok = strings.CutSuffix(limit, "B")
+	if !ok {
+		return false
+	}
+	value, err := strconv.ParseUint(strings.TrimSuffix(limit, "M"), 10, 63)
+	return err == nil && value > 0
 }
 
 // LogFields returns diagnostics that never include request content or error

@@ -1203,6 +1203,13 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			return
 		}
 
+		if !parsed.StreamFailure && (status == http.StatusRequestTimeout || status == http.StatusRequestEntityTooLarge) &&
+			(parsed.ErrorType == "invalid_request_error" || parsed.Code == "invalid_request_error") {
+			if original, ok := middleware2.OriginalResponsesUploadFailureMessage(c, status); ok {
+				parsed.Message = original
+			}
+		}
+
 		// Skip logging if the error should be filtered based on settings
 		if shouldSkipOpsErrorLog(c.Request.Context(), ops, parsed.Message, string(body), c.Request.URL.Path) {
 			return

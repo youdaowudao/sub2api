@@ -7,6 +7,7 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 )
 
 // OpsErrorRecordsFilter is a read-only projection; it never changes log ingestion.
@@ -142,9 +143,11 @@ func (s *OpsService) getErrorRecords(ctx context.Context, filter *OpsErrorRecord
 	for _, item := range result.Items {
 		if item.OpsErrorLog != nil {
 			item.Message = sanitizeOpsErrorRecordMessage(item.Message)
+			applyResponsesUploadAdviceToRecord(item, item.OpsErrorLog)
 		}
 		if item.Representative != nil {
 			item.Representative.Message = sanitizeOpsErrorRecordMessage(item.Representative.Message)
+			applyResponsesUploadAdviceToRecord(item, item.Representative)
 		}
 	}
 	if filter.HasRecoveryWindow() {
@@ -189,4 +192,22 @@ func (s *OpsService) getErrorRecords(ctx context.Context, filter *OpsErrorRecord
 	result.WindowStart = *filter.StartTime
 	result.WindowEnd = *filter.EndTime
 	return result, nil
+}
+
+func applyResponsesUploadAdviceToRecord(item *OpsErrorRecord, log *OpsErrorLog) {
+	if item.ClientStatusCode != nil && log.StatusCode == *item.ClientStatusCode && !item.IsUpstreamError {
+		applyResponsesUploadAdvice(log)
+	}
+}
+
+func applyResponsesUploadAdvice(log *OpsErrorLog) {
+	if !httputil.IsResponsesUploadAdvicePath(log.RequestPath) || log.AccountID != nil ||
+		(log.RequestType != nil && RequestType(*log.RequestType) == RequestTypeWSV2) {
+		return
+	}
+	clientError := log.Type == "invalid_request_error" && log.Phase == "request" && log.Owner == "client" && log.Source == "client_request"
+	genericError := log.Type == "api_error" && log.Phase == "internal" && log.Owner == "platform" && log.Source == "gateway"
+	if clientError || genericError {
+		log.Message = httputil.ResponsesUploadFailureMessage(log.StatusCode, log.Message)
+	}
 }

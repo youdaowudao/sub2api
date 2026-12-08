@@ -47,6 +47,39 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
+it('preserves full bilingual upload advice and the request identity when expanding a group', async () => {
+  const message = 'Timed out reading request body 上传超时。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。'
+  const upload = {
+    ...sample, status_code: 408, phase: 'request', type: 'invalid_request_error',
+    error_owner: 'client', error_source: 'client_request', message, request_id: 'current-upload',
+  }
+  const group = { ...record, representative: upload, count: 2, client_status_code: 408, is_upstream_error: false }
+  const members = [upload, { ...upload, id: 110, request_id: 'previous-upload' }].map(row => ({
+    ...group, ...row, representative: undefined, representative_id: row.id, count: 1,
+  }))
+  vi.mocked(opsAPI.listErrorRecords).mockResolvedValue({ ...result, items: [group], total: 1, total_records: 2 })
+  vi.mocked(opsAPI.listErrorRecordMembers).mockResolvedValue({ ...result, items: members, total: 2, total_records: 2 })
+  const wrapper = mountPanel()
+  await flushPromises()
+
+  const row = table(wrapper).get('tbody tr')
+  expect(row.text()).toContain('408')
+  expect(row.text()).not.toContain('499')
+  expect(row.get('span[title^="Timed out reading"]').attributes('title')).toBe(message)
+  await row.findAll('button').find(button => button.text() === 'admin.ops.records.count')!.trigger('click')
+  await flushPromises()
+
+  const memberRows = table(wrapper, 1).findAll('tbody tr')
+  expect(memberRows).toHaveLength(2)
+  expect(memberRows.map(item => item.get('span[title^="Timed out reading"]').attributes('title'))).toEqual([message, message])
+  const previous = memberRows.find(item => item.find('span[title="previous-upload"]').exists())!
+  await previous.trigger('click')
+  await flushPromises()
+  const detail = wrapper.findComponent({ name: 'OpsErrorDetailModal' })
+  expect(detail.props('errorId')).toBe(110)
+  expect(detail.props('errorType')).toBe('request')
+})
+
 it('reads actual today and 3h error windows and keeps the returned window for pagination', async () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date(2026,10,27,15,10,0))

@@ -784,6 +784,13 @@ func (s *OpsService) GetErrorLogByID(ctx context.Context, id int64) (*OpsErrorLo
 			detail.UpstreamErrors = normalized
 		}
 	}
+	if detail != nil && detail.UpstreamStatusCode == nil &&
+		strings.TrimSpace(detail.UpstreamErrorMessage) == "" && strings.TrimSpace(detail.UpstreamErrorDetail) == "" {
+		switch strings.TrimSpace(detail.UpstreamErrors) {
+		case "", "[]", "null":
+			applyResponsesUploadAdvice(&detail.OpsErrorLog)
+		}
+	}
 	return detail, nil
 }
 

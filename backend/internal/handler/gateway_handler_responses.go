@@ -56,6 +56,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			return
 		}
 		status, message := requestBodyReadFailure(reqLog, c.Request, err)
+		message = middleware2.ResponsesUploadFailureMessage(c, status, message)
 		h.responsesErrorResponse(c, status, "invalid_request_error", message)
 		return
 	}

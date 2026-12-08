@@ -161,3 +161,60 @@ func TestHTTPServerBodyReadTimeoutAnthropicMessages(t *testing.T) {
 	require.Equal(t, "Timed out reading request body", payload.Error.Message)
 	require.True(t, resp.Close, "connection with an unread body must not be reused")
 }
+
+func TestHTTPServerResponsesUploadFailureAdvice(t *testing.T) {
+	for _, tc := range []struct {
+		name, partial, expected string
+		status                  int
+	}{
+		{"timeout", "abc", "Timed out reading request body 上传超时。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。", http.StatusRequestTimeout},
+		{"limit", "large", "Request body too large, limit is 4B 请求超过大小上限。请保留原会话和截图，在新会话用文字摘要继续。", http.StatusRequestEntityTooLarge},
+		{"client-close", "abc", "", pkghttputil.StatusClientClosedRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := gin.New()
+			started := make(chan struct{})
+			tail := make(chan int, 1)
+			router.POST("/v1/responses", func(c *gin.Context) {
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4)
+				close(started)
+				c.Next()
+				tail <- c.Writer.Status()
+			}, middleware.RejectConflictingRequestFields(), func(c *gin.Context) {
+				c.Status(http.StatusNoContent)
+			})
+			ts, _ := newBodyReadTimeoutTestServer(t, router, false)
+
+			conn, err := net.DialTimeout("tcp", ts.Listener.Addr().String(), time.Second)
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+			require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+			const headers = "POST /v1/responses HTTP/1.1\r\nHost: test\r\nContent-Length: 1048576\r\n\r\n"
+			_, err = io.WriteString(conn, headers+tc.partial)
+			require.NoError(t, err)
+
+			if tc.expected == "" {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("server did not enter the Responses route")
+				}
+				require.NoError(t, conn.Close())
+			} else {
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				require.NoError(t, err)
+				body, err := io.ReadAll(resp.Body)
+				require.NoError(t, resp.Body.Close())
+				require.NoError(t, err)
+				require.Equal(t, tc.status, resp.StatusCode)
+				require.JSONEq(t, "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\""+tc.expected+"\"}}", string(body))
+			}
+			select {
+			case status := <-tail:
+				require.Equal(t, tc.status, status)
+			case <-time.After(5 * time.Second):
+				t.Fatal("server did not finish the request")
+			}
+		})
+	}
+}

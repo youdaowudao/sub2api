@@ -481,6 +481,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			return
 		}
 		status, message := requestBodyReadFailure(reqLog, c.Request, err)
+		message = middleware2.ResponsesUploadFailureMessage(c, status, message)
 		h.errorResponse(c, status, "invalid_request_error", message)
 		return
 	}
