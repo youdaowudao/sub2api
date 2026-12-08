@@ -3,10 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PaginatedResponse } from '@/types'
 import type { ChargeCheckResult, VideoTask, VideoBillingCheck, VideoBillingCheckEntry } from '@/api/admin/videoTasks'
 import VideoTasksView from '../VideoTasksView.vue'
+import { useAuthStore } from '@/stores/auth'
 
 const { list, checkUpstreamCharge } = vi.hoisted(() => ({ list: vi.fn(), checkUpstreamCharge: vi.fn() }))
 const {mode}=vi.hoisted(()=>({mode:{simple:false}}))
-vi.mock('@/stores/auth',()=>({useAuthStore:()=>({get isSimpleMode(){return mode.simple}})}))
+vi.mock('@/stores/auth', async () => {
+  const { reactive } = await import('vue')
+  const auth = reactive({ user: {id: 12}, token: '', logoutVersion: 0, isAuthenticated: true, isLoggingOut: false, get isSimpleMode(){return mode.simple} })
+  return { useAuthStore: () => auth }
+})
 vi.mock('@/api/admin', () => ({ adminAPI: { videoTasks: { list, checkUpstreamCharge } } }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
@@ -34,6 +39,7 @@ function render() {
   return mount(VideoTasksView, {
     global: {
       stubs: {
+        BaseDialog: {props: ['show','title'], emits:['close'], template:'<section v-if="show" data-test="diagnostic-modal"><button data-test="diagnostic-close" @click="$emit(\'close\')">Close</button><slot /></section>'},
         AppLayout: { template: '<main><slot /></main>' },
         TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' },
         Select: {
@@ -674,5 +680,83 @@ describe('video task information and filters', () => {
     expect(view.get('[data-testid="video-list-stale"]').exists()).toBe(true)
     expect(view.text()).toContain(refund.task_id)
     expect(list).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+describe('video upstream diagnostic details', () => {
+  const diagnostic = {version:1 as const,phase:'status' as const,observed_at:'2026-12-08T00:00:00Z',http_status:502,headers:{'Set-Cookie':['REDACTED','REDACTED']},headers_truncated:false,redacted:true,body:'<img src=x onerror=alert(1)> plain reason',body_read:'complete' as const}
+  beforeEach(() => {
+    list.mockReset();checkUpstreamCharge.mockReset();localStorage.clear();mode.simple=false
+    const auth=useAuthStore();Object.assign(auth,{user:{id:12},logoutVersion:0,isAuthenticated:true,isLoggingOut:false})
+    const token='fixture.'+btoa(JSON.stringify({user_id:12,sid:'diagnostic-session'}))+'.synthetic'
+    Object.assign(auth,{token});localStorage.setItem('auth_token',token)
+    vi.stubGlobal('matchMedia',()=>({matches:true,addEventListener:vi.fn(),removeEventListener:vi.fn()}))
+  })
+  afterEach(()=>vi.unstubAllGlobals())
+  it('fetches once on explicit open, displays plain text, and discards on close', async () => {
+    list.mockResolvedValueOnce(page([{...refund,has_upstream_diagnostic:true}]))
+    const view=render();await flushPromises();expect(list).toHaveBeenCalledTimes(1)
+    list.mockResolvedValueOnce(page([{...refund,has_upstream_diagnostic:true,upstream_diagnostic:diagnostic}]))
+    await view.get('[data-testid="video-diagnostic-open"]').trigger('click');await flushPromises()
+    expect(list).toHaveBeenLastCalledWith({task_id:refund.task_id,page:1,page_size:20,include_upstream_diagnostic:true},expect.objectContaining({signal:expect.any(AbortSignal),sessionGuard:expect.any(Function),passthroughUnauthorized:true}))
+    expect(view.get('[data-testid="video-diagnostic-body"]').text()).toBe(diagnostic.body)
+    expect(view.find('[data-testid="video-diagnostic-body"] img').exists()).toBe(false)
+    expect(checkUpstreamCharge).not.toHaveBeenCalled()
+    const options=list.mock.calls[1][1]
+    await view.get('[data-test="diagnostic-close"]').trigger('click')
+    expect(options.signal.aborted).toBe(true);expect(view.find('[data-testid="video-diagnostic-body"]').exists()).toBe(false)
+  })
+  it.each([
+    [[], 'deleted'],
+    [[{...refund,upstream_diagnostic_unreadable:true}], 'unreadable'],
+    [[{...refund}], 'missing'],
+  ] as const)('shows empty/corrupt/unsaved state without raw data', async (items,key) => {
+    list.mockResolvedValueOnce(page([{...refund,has_upstream_diagnostic:true}]))
+    const view=render();await flushPromises();list.mockResolvedValueOnce(page([...items]))
+    await view.get('[data-testid="video-diagnostic-open"]').trigger('click');await flushPromises()
+    expect(view.get('[data-test="diagnostic-modal"]').text()).toContain('admin.videoTasks.diagnostic.'+key)
+  })
+  it('does not retry or rotate credentials after a detail 401',async()=>{
+    list.mockResolvedValueOnce(page([{...refund,has_upstream_diagnostic:true}]))
+    const view=render();await flushPromises();list.mockRejectedValueOnce({status:401})
+    await view.get('[data-testid="video-diagnostic-open"]').trigger('click');await flushPromises()
+    expect(list).toHaveBeenCalledTimes(2);expect(view.text()).toContain('admin.videoTasks.diagnostic.unauthorized')
+    expect(view.find('[data-testid="video-diagnostic-retry"]').exists()).toBe(false)
+  })
+  it('aborts an old task and ignores its late response after switching tasks',async()=>{
+    const second={...refund,task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',has_upstream_diagnostic:true}
+    list.mockResolvedValueOnce(page([{...refund,has_upstream_diagnostic:true},second]))
+    const view=render();await flushPromises()
+    let late!: (value:PaginatedResponse<VideoTask>)=>void
+    list.mockImplementationOnce(()=>new Promise(resolve=>{late=resolve}))
+    await view.findAll('[data-testid="video-diagnostic-open"]')[0].trigger('click')
+    const first=list.mock.calls[1][1]
+    list.mockResolvedValueOnce(page([{...second,upstream_diagnostic:{...diagnostic,body:'second body'}}]))
+    await view.findAll('[data-testid="video-diagnostic-open"]')[1].trigger('click');await flushPromises()
+    late(page([{...refund,upstream_diagnostic:diagnostic}]));await flushPromises()
+    expect(first.signal.aborted).toBe(true);expect(view.get('[data-testid="video-diagnostic-body"]').text()).toBe('second body')
+  })
+  it('clears details and cancels the request when the authenticated session changes',async()=>{
+    list.mockResolvedValueOnce(page([{...refund,has_upstream_diagnostic:true}]))
+    const view=render();await flushPromises()
+    let late!: (value:PaginatedResponse<VideoTask>)=>void
+    list.mockImplementationOnce(()=>new Promise(resolve=>{late=resolve}))
+    await view.get('[data-testid="video-diagnostic-open"]').trigger('click')
+    const request=list.mock.calls[1][1]
+    Object.assign(useAuthStore(),{user:{id:13},logoutVersion:1})
+    late(page([{...refund,upstream_diagnostic:diagnostic}]));await flushPromises()
+    expect(request.signal.aborted).toBe(true);expect(view.find('[data-test="diagnostic-modal"]').exists()).toBe(false)
+  })
+  it('keeps the diagnostic entry when the failure column was previously hidden', async () => {
+    localStorage.setItem('video-tasks-hidden-columns', JSON.stringify(['failure_reason']))
+    list.mockResolvedValueOnce(page([{...refund,has_upstream_diagnostic:true}]))
+    const view=render();await flushPromises()
+    expect(view.find('th[data-col-key="failure_reason"]').exists()).toBe(false)
+    expect(view.find('[data-testid="video-diagnostic-open"]').exists()).toBe(true)
+  })
+  it('does not call a normal or successful row missing diagnostic an error',async()=>{
+    list.mockResolvedValueOnce(page([{...refund,status:'processing',billing_state:'held'}, {...refund,task_id:'video_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',status:'completed',billing_state:'charged'}, {...refund}]))
+    const view=render();await flushPromises();expect(view.findAll('[data-testid="video-diagnostic-missing"]')).toHaveLength(1)
   })
 })

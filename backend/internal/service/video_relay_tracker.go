@@ -233,8 +233,10 @@ func (t *VideoRelayTracker) trackKnown(work, upstream, cleanup context.Context, 
 	}
 	var reply videoRelayReply
 	if route != nil && VideoRelayTrackingCanceled(upstream) == nil {
-		reply, err = t.readStatus(videoRelayTrackingRequestContext(upstream, claim), route, claim.UpstreamTaskID)
+		reply, err = t.readStatus(videoRelayTrackingRequestContext(upstream, claim), route, claim.UpstreamTaskID, !expired)
 	}
+	observation := reply.Observation
+	diagnosticNeeded := err != nil || reply.Status == ""
 	if err == nil && VideoRelayTrackingCanceled(upstream) == nil {
 		switch reply.Status {
 		case VideoRelayStatusCompleted:
@@ -245,8 +247,12 @@ func (t *VideoRelayTracker) trackKnown(work, upstream, cleanup context.Context, 
 			t.settle(work, cleanup, claim, claim, VideoRelaySettlement{Completed: true, StatusIDObservation: reply.StatusIDObservation})
 			return
 		case VideoRelayStatusFailed:
+			detail := reply.FailureDetail
+			if detail == "" {
+				detail = videoRelayCustomerFailureDetail(observation.body, claim.UpstreamModel)
+			}
 			t.settle(work, cleanup, claim, claim, VideoRelaySettlement{
-				FailureReason: VideoRelayUpstreamFailed, ErrorMessage: videoRelayConfirmedFailure(reply.FailureDetail, VideoRelayUpstreamFailed), StatusIDObservation: reply.StatusIDObservation,
+				FailureReason: VideoRelayUpstreamFailed, ErrorMessage: videoRelayConfirmedFailure(detail, VideoRelayUpstreamFailed), StatusIDObservation: reply.StatusIDObservation, UpstreamDiagnostic: observation.diagnostic(work),
 			})
 			return
 		}
@@ -262,10 +268,14 @@ func (t *VideoRelayTracker) trackKnown(work, upstream, cleanup context.Context, 
 	if err != nil || VideoRelayTrackingCanceled(upstream) != nil {
 		reply = videoRelayReply{}
 	}
-	t.finish(work, claim, VideoRelayTrackingFinish{Status: reply.Status, Progress: reply.Progress, StatusIDObservation: reply.StatusIDObservation})
+	var diagnostic string
+	if diagnosticNeeded {
+		diagnostic = observation.diagnostic(work)
+	}
+	t.finish(work, claim, VideoRelayTrackingFinish{Status: reply.Status, Progress: reply.Progress, StatusIDObservation: reply.StatusIDObservation, UpstreamDiagnostic: diagnostic})
 }
 
-func (t *VideoRelayTracker) readStatus(ctx context.Context, route *videoRelayRoute, id string) (videoRelayReply, error) {
+func (t *VideoRelayTracker) readStatus(ctx context.Context, route *videoRelayRoute, id string, collectErrorBody ...bool) (videoRelayReply, error) {
 	request, err := route.taskRequest(ctx, id, false)
 	if err != nil {
 		return videoRelayReply{}, err
@@ -275,14 +285,21 @@ func (t *VideoRelayTracker) readStatus(ctx context.Context, route *videoRelayRou
 		return videoRelayReply{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	nonSuccess := response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices
+	if nonSuccess && (len(collectErrorBody) == 0 || !collectErrorBody[0]) {
 		return videoRelayReply{}, errors.New("video status request did not return success")
 	}
-	body, err := readVideoRelayBody(response.Body, videoRelayResponseLimit)
-	if err != nil {
-		return videoRelayReply{}, err
+	observation := newVideoRelayObservation("status", response, request, route)
+	body, readErr := observation.readBody()
+	if nonSuccess {
+		return videoRelayReply{Observation: observation}, errors.New("video status request did not return success")
 	}
-	return parseVideoRelayStatusReply(body, id, route.account.VideoRelayStatusIdentity())
+	if readErr != nil {
+		return videoRelayReply{Observation: observation}, readErr
+	}
+	reply, err := parseVideoRelayStatusReply(body, id, route.account.VideoRelayStatusIdentity())
+	reply.Observation = observation
+	return reply, err
 }
 
 func (t *VideoRelayTracker) trackUnknown(work, upstream, cleanup context.Context, claim *VideoRelayTask) {

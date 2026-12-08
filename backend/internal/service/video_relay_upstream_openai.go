@@ -652,6 +652,7 @@ func readVideoRelayBody(body io.Reader, maxBytes int64) ([]byte, error) {
 }
 
 type videoRelayReply struct {
+	Observation         *videoRelayResponseObservation
 	FailureDetail       string
 	TaskID              string
 	Status              string

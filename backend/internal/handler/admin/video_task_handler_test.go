@@ -146,3 +146,34 @@ func TestVideoRelayBillingCheckFilterAndKindPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestVideoDiagnosticDetailRequiresExplicitSingleTask(t *testing.T) {
+	const task = "video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, query := range []string{
+		"include_upstream_diagnostic=true", "include_upstream_diagnostic=false&task_id=" + task,
+		"include_upstream_diagnostic=true&task_id=" + task + "&page=2",
+		"include_upstream_diagnostic=true&task_id=" + task + "&page_size=1",
+		"include_upstream_diagnostic=true&task_id=" + task + "&status=failed",
+		"include_upstream_diagnostic=true&task_id=" + task + "&task_id=" + task,
+	} {
+		repo := &adminVideoTaskStore{}
+		router := gin.New()
+		router.GET("/video-tasks", NewVideoTaskHandler(repo, nil, nil).List)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks?"+query, nil))
+		require.Equal(t, http.StatusBadRequest, rec.Code, query)
+		require.Zero(t, repo.limit)
+	}
+	repo := &adminVideoTaskStore{}
+	router := gin.New()
+	router.GET("/video-tasks", NewVideoTaskHandler(repo, nil, nil).List)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/video-tasks?include_upstream_diagnostic=true&task_id="+task+"&page=1&page_size=20&timezone=Asia%2FTokyo", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	require.Equal(t, 20, repo.limit)
+	require.Equal(t, 0, repo.offset)
+	field := reflect.ValueOf(repo.filter).FieldByName("IncludeUpstreamDiagnostic")
+	require.True(t, field.IsValid())
+	require.True(t, field.Bool())
+}

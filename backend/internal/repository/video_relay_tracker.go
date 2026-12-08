@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -125,15 +126,20 @@ func (r *videoRelayRepository) FinishClaim(ctx context.Context, claim *service.V
 		current.Status, current.Progress = finish.Status, finish.Progress
 		id, taskID = videoRelayStatusIDArgs(current.UpstreamTaskID, finish.StatusIDObservation)
 	}
+	var diagnostic any
+	if current.BillingState == service.VideoRelayHeld && current.BillingCompletionObservedAt == nil &&
+		current.UpstreamTaskID == claim.UpstreamTaskID && finish.UpstreamDiagnostic != "" {
+		diagnostic = finish.UpstreamDiagnostic
+	}
 	// Keep the original lease in the UPDATE predicate as well. A delayed
 	// statement can't commit progress after its lease expires.
 	updated, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		UPDATE video_relay_tasks
-		SET next_check_at=$2,status=$3,progress=$4,billing_reconciliation=COALESCE($8::jsonb,billing_reconciliation),
+		SET upstream_diagnostic=COALESCE($9::text,upstream_diagnostic),next_check_at=$2,status=$3,progress=$4,billing_reconciliation=COALESCE($8::jsonb,billing_reconciliation),
 			upstream_status_ids=`+videoRelayMergeStatusIDsSQL("$6", "$7")+`,
 			updated_at=CASE WHEN status<>$3 OR progress<>$4 THEN clock_timestamp() ELSE updated_at END
 		WHERE task_id=$1 AND next_check_at=$5 AND next_check_at>clock_timestamp()
-		RETURNING `+videoRelayColumns, current.TaskID, next, current.Status, current.Progress, claim.TrackingLease, id, taskID, reconciliation))
+		RETURNING `+videoRelayColumns, current.TaskID, next, current.Status, current.Progress, claim.TrackingLease, id, taskID, reconciliation, diagnostic))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return current, service.ErrVideoRelayLeaseLost
 	}
@@ -267,6 +273,7 @@ var videoRelayAdminProjectionSQL = `
 	WITH observed AS (
 		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,charged_amount,upstream_cost,` + videoRelayBillingListFields + `,
             progress,api_key_id,sent_at,updated_at,status AS generation_status,error_message,failure_reason AS raw_failure_reason,
+            upstream_diagnostic IS NOT NULL AS has_upstream_diagnostic, /* diagnostic_projection */
             CASE WHEN NOT $5 AND ` + videoRelaySettlementSummaryValidSQL + ` THEN billing_reconciliation END AS billing_evidence,
             CASE WHEN NOT $5 AND ` + videoRelayManualReviewValidSQL + ` THEN billing_review END AS billing_review,
             CASE WHEN NOT $5 THEN ` + videoRelayBillingCheckStateSQL + ` ELSE 'not_due' END AS check_state,
@@ -298,7 +305,13 @@ const videoRelayAdminFilterSQL = ` WHERE ($3='' OR p.display_status=$3) AND (NOT
 
 func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.VideoRelayAdminFilter, offset, limit int) ([]service.VideoRelayAdminRow, int64, error) {
 	args := []any{filter.UserID, filter.TaskID, filter.Status, filter.RiskOnly, filter.HideChargeCheck, filter.BillingCheck}
-	projection := videoRelayAdminProjectionSQL
+	projection := strings.Replace(videoRelayAdminProjectionSQL, "/* diagnostic_projection */", "NULL::text AS diagnostic_body,", 1)
+	if filter.IncludeUpstreamDiagnostic {
+		if !service.ValidVideoRelayTaskID(filter.TaskID) || offset != 0 || limit != 20 {
+			return nil, 0, errors.New("invalid diagnostic detail query")
+		}
+		projection = strings.Replace(videoRelayAdminProjectionSQL, "/* diagnostic_projection */", "upstream_diagnostic AS diagnostic_body,", 1)
+	}
 	add := func(predicate string, v any) { args = append(args, v); projection += fmt.Sprintf(predicate, len(args)) }
 	if filter.AccountID != 0 {
 		add(" AND account_id=$%d", filter.AccountID)
@@ -334,7 +347,7 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 			COALESCE(u.email,''),COALESCE(u.username,''),COALESCE(a.name,''),
 			COALESCE(a.deleted_at IS NOT NULL,false),COALESCE(g.name,''),
 			p.storage_state,p.storage_due_at,p.storage_size,p.storage_attempts,p.storage_error,p.storage_versioned,p.retention_expires_at,p.storage_expired,p.upstream_status_ids,
-            p.progress,p.api_key_id::text,p.sent_at,p.updated_at,p.generation_status,p.error_message,p.raw_failure_reason,p.raw_task_id,p.upstream_request_id,p.queue_pending,p.queue_active,p.dynamic_billing,p.billing_completion_observed_at,p.billing_basis,p.billing_reference_seconds,p.billing_evidence,p.billing_review,p.check_state,p.can_net_review,p.upstream_cost::text,p.check_flags
+            p.has_upstream_diagnostic,p.diagnostic_body,p.progress,p.api_key_id::text,p.sent_at,p.updated_at,p.generation_status,p.error_message,p.raw_failure_reason,p.raw_task_id,p.upstream_request_id,p.queue_pending,p.queue_active,p.dynamic_billing,p.billing_completion_observed_at,p.billing_basis,p.billing_reference_seconds,p.billing_evidence,p.billing_review,p.check_state,p.can_net_review,p.upstream_cost::text,p.check_flags
 		FROM (SELECT p.* FROM projected p`+videoRelayAdminFilterSQL+`
 			ORDER BY p.created_at DESC,p.task_id DESC`+pagination+`) p
 		LEFT JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
@@ -353,12 +366,17 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 		var canNetReview bool
 		var task service.VideoRelayTask
 		var queueActive bool
+		var diagnostic sql.NullString
 		err := rows.Scan(&item.TaskID, &item.UserID, &item.GroupID, &item.AccountID, &item.Model, &item.UpstreamModel,
 			&item.Seconds, &item.Resolution, &task.HoldAmountText, &task.ChargedAmountText, &item.UpstreamCost, &item.Status, &item.BillingState, &item.FailureReason,
 			&item.UpstreamTaskID, &item.CreatedAt, &item.SettledAt, &item.Risk, &chargeCheck, &item.Profit, &item.UserEmail, &item.UserName, &item.AccountName, &item.AccountDeleted, &item.GroupName,
-			&item.StorageState, &item.StorageDueAt, &item.StorageSize, &item.StorageAttempts, &item.StorageError, &item.StorageVersioned, &item.RetentionExpiresAt, &item.StorageExpired, &statusIDs, &item.Progress, &item.APIKeyID, &item.SentAt, &item.UpdatedAt, &task.Status, &task.ErrorMessage, &task.FailureReason, &task.UpstreamTaskID, &task.UpstreamRequestID, &task.QueuePending, &queueActive, &task.BillingSnapshotPresent, &task.BillingCompletionObservedAt, &task.BillingBasis, &task.BillingReferenceSeconds, &task.BillingReconciliationRaw, &reviewRaw, &checkState, &canNetReview, &task.UpstreamCostText, &checkFlags)
+			&item.StorageState, &item.StorageDueAt, &item.StorageSize, &item.StorageAttempts, &item.StorageError, &item.StorageVersioned, &item.RetentionExpiresAt, &item.StorageExpired, &statusIDs, &item.HasUpstreamDiagnostic, &diagnostic, &item.Progress, &item.APIKeyID, &item.SentAt, &item.UpdatedAt, &task.Status, &task.ErrorMessage, &task.FailureReason, &task.UpstreamTaskID, &task.UpstreamRequestID, &task.QueuePending, &queueActive, &task.BillingSnapshotPresent, &task.BillingCompletionObservedAt, &task.BillingBasis, &task.BillingReferenceSeconds, &task.BillingReconciliationRaw, &reviewRaw, &checkState, &canNetReview, &task.UpstreamCostText, &checkFlags)
 		if err != nil {
 			return nil, 0, err
+		}
+		if filter.IncludeUpstreamDiagnostic && diagnostic.Valid {
+			item.UpstreamDiagnostic = service.DecodeVideoRelayUpstreamDiagnostic(diagnostic.String)
+			item.UpstreamDiagnosticUnreadable = item.UpstreamDiagnostic == nil
 		}
 		task.BillingState, task.SentAt = item.BillingState, item.SentAt
 		if err := task.SetVideoRelayAmountTexts(); err != nil {

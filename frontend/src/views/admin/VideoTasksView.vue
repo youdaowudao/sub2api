@@ -102,8 +102,10 @@
           <template v-for="column in columns" :key="column.key" #[`header-${column.key}`]>
             <AdminSortHeader :label="column.label" :sort-key="column.key" :active-key="localSort.key.value" :order="localSort.order.value" page-only @sort="localSort.select" />
           </template>
-          <template #cell-task_id="{ value }">
+          <template #cell-task_id="{ value, row }">
             <span class="font-mono text-xs break-all md:break-normal">{{ value }}</span>
+            <button v-if="row.has_upstream_diagnostic" type="button" class="btn btn-secondary mt-1 text-xs" data-testid="video-diagnostic-open" @click="openDiagnostic(row.task_id)">{{ t('admin.videoTasks.diagnostic.open') }}</button>
+            <p v-else-if="row.status === 'failed'" class="mt-1 text-xs text-gray-500" data-testid="video-diagnostic-missing">{{ t('admin.videoTasks.diagnostic.missing') }}</p>
           </template>
           <template #cell-user_id="{ row }">
             <span class="break-all md:break-normal">{{ row.user_email || (!row.user_name ? '—' : '') }}</span>
@@ -138,6 +140,7 @@
           <template #cell-failure_reason="{ row }">
             <span>{{ row.failure_reason ? t(`admin.videoTasks.reasons.${row.failure_reason}`) : '—' }}</span>
             <p v-if="row.billing_state === 'refunded' && row.failure_message" class="mt-1 max-w-[18rem] whitespace-normal break-words text-xs text-red-600" data-testid="video-task-failure-message">{{ row.failure_message }}</p>
+
             <span v-if="row.risk && (authStore.isSimpleMode || !row.upstream_charge_check)" class="badge badge-warning mt-1 block w-fit">
               {{ t('admin.videoTasks.providerCostBadge') }}
             </span>
@@ -224,6 +227,32 @@
         />
       </template>
     </TablePageLayout>
+    <BaseDialog :show="!!diagnosticTaskId" :title="t('admin.videoTasks.diagnostic.title')" width="wide" @close="closeDiagnostic">
+      <div data-testid="video-diagnostic-dialog" class="space-y-3 break-words">
+        <p class="font-mono text-xs">{{ diagnosticTaskId }}</p>
+        <p v-if="diagnosticLoading" role="status">{{ t('common.loading') }}</p>
+        <template v-else-if="diagnosticError">
+          <p role="alert">{{ t(diagnosticError) }}</p>
+          <button v-if="diagnosticError === 'admin.videoTasks.diagnostic.failed'" type="button" class="btn btn-secondary" data-testid="video-diagnostic-retry" @click="openDiagnostic(diagnosticTaskId)">{{ t('common.retry') }}</button>
+        </template>
+        <template v-else-if="diagnosticRow?.upstream_diagnostic">
+          <p v-if="diagnosticRow.status === 'completed'">{{ t('admin.videoTasks.diagnostic.history') }}</p>
+          <p v-if="diagnosticRow.failure_message">{{ diagnosticRow.failure_message }}</p>
+          <dl class="grid grid-cols-2 gap-2 text-sm">
+            <dt>{{ t('admin.videoTasks.diagnostic.phase') }}</dt><dd>{{ t('admin.videoTasks.diagnostic.' + diagnosticRow.upstream_diagnostic.phase) }}</dd>
+            <dt>{{ t('admin.videoTasks.diagnostic.observed') }}</dt><dd>{{ formatDateTime(diagnosticRow.upstream_diagnostic.observed_at) }}</dd>
+            <dt>HTTP</dt><dd>{{ diagnosticRow.upstream_diagnostic.http_status }}</dd>
+            <dt>{{ t('admin.videoTasks.diagnostic.integrity') }}</dt><dd>{{ t('admin.videoTasks.diagnostic.' + diagnosticRow.upstream_diagnostic.body_read) }}</dd>
+            <dt>{{ t('admin.videoTasks.diagnostic.redaction') }}</dt><dd>{{ t('admin.videoTasks.diagnostic.' + (diagnosticRow.upstream_diagnostic.redacted ? 'redacted' : 'noRedaction')) }}</dd>
+          </dl>
+          <p v-if="diagnosticRow.upstream_diagnostic.headers_truncated">{{ t('admin.videoTasks.diagnostic.headersTruncated') }}</p>
+          <h4>{{ t('admin.videoTasks.diagnostic.headers') }}</h4>
+          <pre class="max-h-52 overflow-auto whitespace-pre-wrap break-all rounded bg-gray-50 p-3 text-xs dark:bg-dark-900">{{ diagnosticHeaders }}</pre>
+          <h4>{{ t('admin.videoTasks.diagnostic.body') }}</h4>
+          <pre data-testid="video-diagnostic-body" class="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded bg-gray-50 p-3 text-xs dark:bg-dark-900">{{ diagnosticRow.upstream_diagnostic.body }}</pre>
+        </template>
+      </div>
+    </BaseDialog>
   </AppLayout>
 </template>
 
@@ -249,10 +278,61 @@ import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import { formatBytes, formatCostFixed, formatDateTime } from '@/utils/format'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import { captureCanvasIdentity } from '@/features/canvas/session'
+import { getAuthToken } from '@/api/auth'
 
 const { t, te } = useI18n()
 const statusIDSources = ['id', 'task_id'] as const
 const authStore=useAuthStore()
+const diagnosticTaskId = ref('')
+const diagnosticRow = ref<VideoTask | null>(null)
+const diagnosticLoading = ref(false)
+const diagnosticError = ref('')
+let diagnosticController: AbortController | undefined
+let diagnosticIdentity: ReturnType<typeof captureCanvasIdentity> | undefined
+const diagnosticHeaders = computed(() => Object.entries(diagnosticRow.value?.upstream_diagnostic?.headers ?? {}).flatMap(([name, values]) => values.map(value => `${name}: ${value}`)).join('\n'))
+function closeDiagnostic() {
+  diagnosticController?.abort()
+  diagnosticController = undefined
+  diagnosticIdentity = undefined
+  diagnosticTaskId.value = ''
+  diagnosticRow.value = null
+  diagnosticLoading.value = false
+  diagnosticError.value = ''
+}
+function checkDiagnosticIdentity() {
+  if (diagnosticIdentity && !diagnosticIdentity.isCurrent(getAuthToken())) closeDiagnostic()
+}
+async function openDiagnostic(id: string) {
+  closeDiagnostic()
+  const guard = captureCanvasIdentity(authStore)
+  const request = new AbortController()
+  diagnosticTaskId.value = id
+  diagnosticIdentity = guard
+  diagnosticController = request
+  diagnosticLoading.value = true
+  const current = () => diagnosticController === request && !request.signal.aborted && diagnosticTaskId.value === id && guard.isCurrent(getAuthToken())
+  try {
+    if (!current()) { closeDiagnostic(); return }
+    const result = await adminAPI.videoTasks.list({task_id: id, page: 1, page_size: 20, include_upstream_diagnostic: true}, {signal: request.signal, sessionGuard: guard.isCurrent, passthroughUnauthorized: true})
+    if (!current()) return
+    const row = result.items.find(item => item.task_id === id)
+    if (!row) diagnosticError.value = 'admin.videoTasks.diagnostic.deleted'
+    else if (row.upstream_diagnostic_unreadable) diagnosticError.value = 'admin.videoTasks.diagnostic.unreadable'
+    else if (!row.upstream_diagnostic) diagnosticError.value = 'admin.videoTasks.diagnostic.missing'
+    else diagnosticRow.value = row
+  } catch (error) {
+    if (!current()) return
+    diagnosticError.value = (error as {status?: number})?.status === 401 ? 'admin.videoTasks.diagnostic.unauthorized' : 'admin.videoTasks.diagnostic.failed'
+  } finally {
+    if (diagnosticController === request) {
+      if (!guard.isCurrent(getAuthToken())) closeDiagnostic()
+      else diagnosticLoading.value = false
+    }
+  }
+}
+watch(() => [authStore.user?.id, authStore.logoutVersion, authStore.isLoggingOut, authStore.isAuthenticated, authStore.token], checkDiagnosticIdentity, {flush: 'sync'})
 const route = useRoute()
 const router = useRouter()
 const activeTab = ref<'tasks'|'models'>(!authStore.isSimpleMode && route?.query?.tab==='models'?'models':'tasks')
@@ -266,6 +346,7 @@ function switchTab(tab:'tasks'|'models', updateURL=true) {
   }
   activeTab.value=tab
   if (tab==='models') {
+    closeDiagnostic()
     ++latestRequest; loading.value=false
   } else {
     refresh()
@@ -713,11 +794,14 @@ function changePageSize(value: number) {
 
 watch([status, riskOnly, netFilter], () => { if (!suppressFilterWatch) search() }, { flush: 'sync' })
 onMounted(() => {
+  window.addEventListener('storage', checkDiagnosticIdentity)
   loadSavedColumns()
   document.addEventListener('click', handleClickOutside)
   void loadPage('replace')
 })
 onUnmounted(() => {
+  closeDiagnostic()
+  window.removeEventListener('storage', checkDiagnosticIdentity)
   ++latestRequest
   ++viewGeneration
   document.removeEventListener('click', handleClickOutside)
