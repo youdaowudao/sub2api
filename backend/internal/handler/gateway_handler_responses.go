@@ -434,9 +434,9 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		}
 		observeOpsSelectedAccount(c, account)
 
-		// Gemini 账号没有 Responses 转换链（generic 链只能发往 Anthropic 协议上游，会把
-		// Google 凭据发错主机）：池请求整平台屏蔽 gemini 后重选，候选只剩 gemini 时终止。
-		if isPoolRequest && account.Platform == service.PlatformGemini {
+		// 未配置 Gemini 兼容服务时，池请求屏蔽 Gemini 后重选，避免凭据误入
+		// generic Anthropic 链；已配置时沿下面的原生 Responses 路径转发。
+		if isPoolRequest && account.Platform == service.PlatformGemini && h.geminiCompatService == nil {
 			releaseCompositePoolSelection(selection)
 			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 			if isPoolRequest {
