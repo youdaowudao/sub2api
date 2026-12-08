@@ -104,10 +104,10 @@ func TestBatch4StreamFailureRecordedOnce(t *testing.T) {
 	}{
 		{name: "native OAuth synthesizes terminal failure", accountType: AccountTypeOAuth, wantsSynthesized: true},
 		{name: "passthrough OAuth synthesizes terminal failure", passthrough: true, accountType: AccountTypeOAuth, wantsSynthesized: true},
-		// API-key accounts do not use the Codex terminal synthesis; the bare error
-		// frame is forwarded as-is and has to be recorded when it is seen.
+		// Native API-key responses forward the bare error. The pre-existing
+		// passthrough path synthesizes response.failed for every OpenAI account.
 		{name: "native API key records forwarded error", accountType: AccountTypeAPIKey},
-		{name: "passthrough API key records forwarded error", passthrough: true, accountType: AccountTypeAPIKey},
+		{name: "passthrough API key synthesizes terminal failure", passthrough: true, accountType: AccountTypeAPIKey, wantsSynthesized: true},
 	}
 
 	for _, tt := range tests {
