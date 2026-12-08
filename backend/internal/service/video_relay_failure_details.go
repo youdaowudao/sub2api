@@ -27,6 +27,10 @@ var videoRelayFailureDetails = []string{
 	"The prompt was rejected. 提示词不符合要求。",
 	"The content review did not pass. 内容审核未通过。",
 	"The total number of reference materials exceeds the limit. Reduce the number and try again. 参考素材总数量超过限制，请减少素材后重试。",
+	"This request does not support reference videos. Check the reference settings or choose a compatible model. 本次请求不支持参考视频，请检查参考素材设置或更换支持该参考方式的模型。",
+	"This request does not support reference images. Check the reference settings or choose a compatible model. 本次请求不支持参考图，请检查参考素材设置或更换支持该参考方式的模型。",
+	"This request does not support reference audio. Check the reference settings or choose a compatible model. 本次请求不支持参考音频，请检查参考素材设置或更换支持该参考方式的模型。",
+	"The upstream review flagged possible copyright issues in the generated video. Check and remove the related brand, film, or music elements before retrying. 上游审核提示成片可能涉及版权问题，请检查并移除相关品牌、影视或音乐元素后重试。",
 }
 
 const videoRelayQuantityCategory = 5

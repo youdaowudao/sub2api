@@ -760,12 +760,13 @@ func (s *VideoRelayService) sendGrantedRequest(ctx, submitCtx context.Context, c
 			_ = resp.Body.Close()
 		}
 	}()
+	observation := newVideoRelayObservation("submit", resp, req, route)
 	requestID := videoRelayRequestID(resp)
 	current := sent
 	if requestID != "" {
 		current = s.recordSubmission(ctx, sent, requestID, "")
 	}
-	body, bodyErr := readVideoRelayBody(resp.Body, videoRelayResponseLimit)
+	body, bodyErr := observation.readBody()
 	_ = resp.Body.Close()
 	bodyClosed = true
 	releaseNetwork()
@@ -774,7 +775,7 @@ func (s *VideoRelayService) sendGrantedRequest(ctx, submitCtx context.Context, c
 		s.recordUpstreamError(ctx, c, route, resp, body, current.UpstreamModel, "http_error")
 		if bodyErr == nil && requestID != "" && current.UpstreamRequestID == requestID &&
 			explicitVideoRelayRejection(resp.StatusCode, requestID, body) {
-			refunded := s.refund(ctx, current, VideoRelayUpstreamRejected, videoRelayConfirmedFailure(classifyVideoRelayFailure(body), VideoRelayUpstreamRejected))
+			refunded := s.settleVideoRelayForCustomer(ctx, current, VideoRelaySettlement{FailureReason: VideoRelayUpstreamRejected, ErrorMessage: videoRelayConfirmedFailure(videoRelayCustomerFailureDetail(body, current.UpstreamModel), VideoRelayUpstreamRejected), UpstreamDiagnostic: observation.diagnostic(ctx)})
 			if refunded.BillingState == VideoRelayRefunded && refunded.FailureReason == VideoRelayUpstreamRejected {
 				if c == nil {
 					return refunded, nil
@@ -786,6 +787,7 @@ func (s *VideoRelayService) sendGrantedRequest(ctx, submitCtx context.Context, c
 		if requestID == "" {
 			current = s.recordSubmission(ctx, sent, "", "")
 		}
+		s.saveSubmissionDiagnostic(ctx, sent, observation)
 		return current, nil
 	}
 	reply, parseErr := parseVideoRelayReply(body, "")
@@ -794,6 +796,7 @@ func (s *VideoRelayService) sendGrantedRequest(ctx, submitCtx context.Context, c
 		if requestID == "" {
 			current = s.recordSubmission(ctx, sent, "", "")
 		}
+		s.saveSubmissionDiagnostic(ctx, sent, observation)
 		return current, nil
 	}
 	current = s.recordSubmission(ctx, sent, requestID, reply.TaskID)
@@ -801,6 +804,7 @@ func (s *VideoRelayService) sendGrantedRequest(ctx, submitCtx context.Context, c
 		return current, nil
 	}
 	if reply.Status == VideoRelayStatusCompleted || reply.Status == VideoRelayStatusFailed {
+		reply.Observation = observation
 		current = s.applyReply(ctx, current, reply)
 	}
 	return current, nil
@@ -980,7 +984,8 @@ func (s *VideoRelayService) lookupStatusOnRoute(ctx context.Context, c *gin.Cont
 		return task
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := readVideoRelayBody(resp.Body, videoRelayResponseLimit)
+	observation := newVideoRelayObservation("status", resp, req, route)
+	body, err := observation.readBody()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		s.recordUpstreamError(ctx, c, route, resp, body, task.UpstreamModel, "http_error")
 		return task
@@ -994,6 +999,7 @@ func (s *VideoRelayService) lookupStatusOnRoute(ctx context.Context, c *gin.Cont
 		s.recordUpstreamError(ctx, c, route, resp, body, task.UpstreamModel, "invalid_response")
 		return task
 	}
+	reply.Observation = observation
 	return s.applyReply(ctx, task, reply)
 }
 
@@ -1005,7 +1011,11 @@ func (s *VideoRelayService) applyReply(ctx context.Context, task *VideoRelayTask
 		}
 		return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{Completed: true, StatusIDObservation: reply.StatusIDObservation})
 	case VideoRelayStatusFailed:
-		return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{FailureReason: VideoRelayUpstreamFailed, ErrorMessage: videoRelayConfirmedFailure(reply.FailureDetail, VideoRelayUpstreamFailed), StatusIDObservation: reply.StatusIDObservation})
+		detail := reply.FailureDetail
+		if detail == "" && reply.Observation != nil {
+			detail = videoRelayCustomerFailureDetail(reply.Observation.body, task.UpstreamModel)
+		}
+		return s.settleVideoRelayForCustomer(ctx, task, VideoRelaySettlement{FailureReason: VideoRelayUpstreamFailed, ErrorMessage: videoRelayConfirmedFailure(detail, VideoRelayUpstreamFailed), StatusIDObservation: reply.StatusIDObservation, UpstreamDiagnostic: reply.Observation.diagnostic(ctx)})
 	case VideoRelayStatusQueued, VideoRelayStatusInProgress:
 		observedTask := *task
 		observedTask.StatusIDObservation = reply.StatusIDObservation
@@ -1158,4 +1168,23 @@ func videoRelayUpstreamError(c *gin.Context, account *Account, upstreamStatus in
 		return &VideoRelayError{Status: http.StatusInternalServerError, Code: "upstream_error", Message: message}
 	}
 	return &VideoRelayError{Status: http.StatusBadGateway, Code: "upstream_error", Message: message, UpstreamStatus: upstreamStatus}
+}
+
+// The two uncertain submission exits each attempt only this conditional write.
+// Keep the parent cancellation/deadline; unlike existing accounting cleanup,
+// optional diagnostics must never detach from the original work.
+func (s *VideoRelayService) saveSubmissionDiagnostic(ctx context.Context, sent *VideoRelayTask, observation *videoRelayResponseObservation) {
+	raw := observation.diagnostic(ctx)
+	if raw == "" {
+		return
+	}
+	writer, ok := s.repo.(interface {
+		SaveSubmissionDiagnostic(context.Context, *VideoRelayTask, string) error
+	})
+	if !ok {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, postUsageBillingTimeout)
+	defer cancel()
+	_ = writer.SaveSubmissionDiagnostic(writeCtx, sent, raw)
 }

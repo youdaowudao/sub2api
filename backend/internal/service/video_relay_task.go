@@ -216,6 +216,7 @@ type VideoRelayStatusIDs struct {
 }
 
 type VideoRelaySettlement struct {
+	UpstreamDiagnostic  string
 	StatusIDObservation *VideoRelayStatusIDObservation
 	Completed           bool
 	FailureReason       string
@@ -235,6 +236,7 @@ type VideoRelayBillingSources struct {
 }
 
 type VideoRelayAdminFilter struct {
+	IncludeUpstreamDiagnostic          bool
 	SendState                          string
 	AccountID, GroupID, APIKeyID       int64
 	Model, BillingState, FailureReason string
@@ -248,50 +250,54 @@ type VideoRelayAdminFilter struct {
 }
 
 type VideoRelayAdminRow struct {
-	Progress            int                      `json:"progress"`
-	DisplayStage        string                   `json:"display_stage"`
-	FailureMessage      string                   `json:"failure_message,omitempty"`
-	APIKeyID            string                   `json:"api_key_id"`
-	SentAt              *time.Time               `json:"sent_at"`
-	UpdatedAt           time.Time                `json:"updated_at"`
-	TaskID              string                   `json:"task_id"`
-	UserID              int64                    `json:"user_id"`
-	UserEmail           string                   `json:"user_email"`
-	UserName            string                   `json:"user_name"`
-	AccountName         string                   `json:"account_name"`
-	AccountDeleted      bool                     `json:"account_deleted"`
-	GroupName           string                   `json:"group_name"`
-	GroupID             int64                    `json:"group_id"`
-	AccountID           int64                    `json:"account_id"`
-	Model               string                   `json:"model"`
-	UpstreamModel       string                   `json:"upstream_model"`
-	Seconds             int                      `json:"seconds"`
-	Resolution          string                   `json:"resolution"`
-	HoldAmount          float64                  `json:"hold_amount"`
-	Billing             VideoRelayBilling        `json:"billing"`
-	BillingCheck        *VideoRelayBillingCheck  `json:"billing_check,omitempty"`
-	UpstreamCost        *float64                 `json:"upstream_cost,omitempty"`
-	Profit              *float64                 `json:"profit,omitempty"`
-	Status              string                   `json:"status"`
-	BillingState        string                   `json:"billing_state"`
-	FailureReason       string                   `json:"failure_reason"`
-	UpstreamTaskID      string                   `json:"upstream_task_id"`
-	UpstreamStatusIDs   *VideoRelayStatusIDs     `json:"upstream_status_ids,omitempty"`
-	CreatedAt           time.Time                `json:"created_at"`
-	SettledAt           *time.Time               `json:"settled_at"`
-	Risk                bool                     `json:"risk"`
-	UpstreamChargeCheck *VideoRelayChargeSummary `json:"upstream_charge_check,omitempty"`
-	StorageState        *string                  `json:"storage_state"`
-	StorageDueAt        *time.Time               `json:"storage_due_at"`
-	StorageSize         *int64                   `json:"storage_size"`
-	StorageAttempts     int                      `json:"storage_attempts"`
-	StorageError        *string                  `json:"storage_error"`
-	StorageVersioned    bool                     `json:"storage_versioned"`
-	RetentionExpiresAt  *int64                   `json:"retention_expires_at"`
-	StorageExpired      bool                     `json:"storage_expired"`
+	HasUpstreamDiagnostic        bool                          `json:"has_upstream_diagnostic"`
+	UpstreamDiagnostic           *VideoRelayUpstreamDiagnostic `json:"upstream_diagnostic,omitempty"`
+	UpstreamDiagnosticUnreadable bool                          `json:"upstream_diagnostic_unreadable,omitempty"`
+	Progress                     int                           `json:"progress"`
+	DisplayStage                 string                        `json:"display_stage"`
+	FailureMessage               string                        `json:"failure_message,omitempty"`
+	APIKeyID                     string                        `json:"api_key_id"`
+	SentAt                       *time.Time                    `json:"sent_at"`
+	UpdatedAt                    time.Time                     `json:"updated_at"`
+	TaskID                       string                        `json:"task_id"`
+	UserID                       int64                         `json:"user_id"`
+	UserEmail                    string                        `json:"user_email"`
+	UserName                     string                        `json:"user_name"`
+	AccountName                  string                        `json:"account_name"`
+	AccountDeleted               bool                          `json:"account_deleted"`
+	GroupName                    string                        `json:"group_name"`
+	GroupID                      int64                         `json:"group_id"`
+	AccountID                    int64                         `json:"account_id"`
+	Model                        string                        `json:"model"`
+	UpstreamModel                string                        `json:"upstream_model"`
+	Seconds                      int                           `json:"seconds"`
+	Resolution                   string                        `json:"resolution"`
+	HoldAmount                   float64                       `json:"hold_amount"`
+	Billing                      VideoRelayBilling             `json:"billing"`
+	BillingCheck                 *VideoRelayBillingCheck       `json:"billing_check,omitempty"`
+	UpstreamCost                 *float64                      `json:"upstream_cost,omitempty"`
+	Profit                       *float64                      `json:"profit,omitempty"`
+	Status                       string                        `json:"status"`
+	BillingState                 string                        `json:"billing_state"`
+	FailureReason                string                        `json:"failure_reason"`
+	UpstreamTaskID               string                        `json:"upstream_task_id"`
+	UpstreamStatusIDs            *VideoRelayStatusIDs          `json:"upstream_status_ids,omitempty"`
+	CreatedAt                    time.Time                     `json:"created_at"`
+	SettledAt                    *time.Time                    `json:"settled_at"`
+	Risk                         bool                          `json:"risk"`
+	UpstreamChargeCheck          *VideoRelayChargeSummary      `json:"upstream_charge_check,omitempty"`
+	StorageState                 *string                       `json:"storage_state"`
+	StorageDueAt                 *time.Time                    `json:"storage_due_at"`
+	StorageSize                  *int64                        `json:"storage_size"`
+	StorageAttempts              int                           `json:"storage_attempts"`
+	StorageError                 *string                       `json:"storage_error"`
+	StorageVersioned             bool                          `json:"storage_versioned"`
+	RetentionExpiresAt           *int64                        `json:"retention_expires_at"`
+	StorageExpired               bool                          `json:"storage_expired"`
 }
 
 type VideoRelayTrackingFinish struct {
+	UpstreamDiagnostic  string
 	Reconciliation      *VideoRelayReconcileFinish
 	StatusIDObservation *VideoRelayStatusIDObservation
 	Status              string

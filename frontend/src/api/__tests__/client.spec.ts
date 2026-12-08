@@ -549,3 +549,26 @@ describe('API Client', () => {
     })
   })
 })
+
+describe('video diagnostic explicit request options', () => {
+  it('returns the first 401 without refresh or credential changes', async () => {
+    vi.resetModules()
+    const {apiClient} = await import('@/api/client')
+    const {default: videoTasks} = await import('@/api/admin/videoTasks')
+    const refresh = await import('@/api/tokenRefresh')
+    const rotate = vi.spyOn(refresh, 'refreshAuthTokens')
+    localStorage.setItem('auth_token','diagnostic-fixture')
+    localStorage.setItem('refresh_token','refresh-fixture')
+    const adapter=vi.fn(async (config) => {
+      throw {config,response:{status:401,data:{code:'TOKEN_EXPIRED'}}}
+    })
+    apiClient.defaults.adapter=adapter
+    const controller=new AbortController()
+    await expect(videoTasks.list({task_id:'video_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',page:1,page_size:20,include_upstream_diagnostic:true},{signal:controller.signal,sessionGuard:()=>true,passthroughUnauthorized:true})).rejects.toMatchObject({status:401})
+    expect(adapter).toHaveBeenCalledTimes(1)
+    expect(rotate).not.toHaveBeenCalled()
+    expect(localStorage.getItem('auth_token')).toBe('diagnostic-fixture')
+    expect(localStorage.getItem('refresh_token')).toBe('refresh-fixture')
+    vi.restoreAllMocks()
+  })
+})
