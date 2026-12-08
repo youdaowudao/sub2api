@@ -137,7 +137,11 @@ func TestGatewayRoutesAutomaticCodexCatalogTracksCanonicalIdentity(t *testing.T)
 	var version atomic.Value
 	version.Store("0.200.0")
 	service.SetCodexCanonicalUserAgentResolver(func() string {
-		return "codex_cli_rs/" + version.Load().(string) + " (Linux; x86_64) test"
+		value, ok := version.Load().(string)
+		if !ok {
+			t.Fatal("Codex version fixture is not a string")
+		}
+		return "codex_cli_rs/" + value + " (Linux; x86_64) test"
 	})
 	t.Cleanup(func() { service.SetCodexCanonicalUserAgentResolver(nil) })
 

@@ -242,7 +242,9 @@ func batch4NewOpenAIWSUserSlotTestServer(t *testing.T, userSlotFree func(attempt
 			}
 			turn := upstreamMessages.Add(1)
 			if opts.capacityFirst && turn == 1 {
-				if err := conn.Write(r.Context(), coderws.MessageText, []byte(fmt.Sprintf(`{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later.","headers":{"retry-after-ms":%q}}}`, opts.retryAfterMs))); err != nil {
+				// Native WS exposes pre-output rate-limit errors to account retry;
+				// the capacity code then selects the request-scoped retry policy.
+				if err := conn.Write(r.Context(), coderws.MessageText, []byte(fmt.Sprintf(`{"type":"error","error":{"type":"rate_limit_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later.","headers":{"retry-after-ms":%q}}}`, opts.retryAfterMs))); err != nil {
 					return
 				}
 				continue
