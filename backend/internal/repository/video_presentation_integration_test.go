@@ -182,7 +182,7 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id=$1", a.ID)
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM accounts WHERE id=$1", a.ID)
 	})
-	adminSvc := service.NewAdminService(cfg, nil, groups, accounts, nil, keyRepo, nil, nil, nil, nil, nil, nil, keys, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	adminSvc := newAdminServiceForTest(cfg, nil, groups, accounts, nil, keyRepo, nil, nil, nil, nil, nil, nil, keys, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	ah := adminhandler.NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	gh := adminhandler.NewGroupHandlerWithConfig(adminSvc, nil, nil, cfg)
 	gateway := service.NewOpenAIGatewayService(accounts, nil, nil, users, subs, rates, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)

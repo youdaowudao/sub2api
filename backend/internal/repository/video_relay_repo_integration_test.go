@@ -825,8 +825,8 @@ func TestVideoRelayRepoZeroRateSavedThroughGroupAPIAndChargedThroughGateway(t *t
 	apiKeyRepo := NewAPIKeyRepository(client, integrationDB)
 	key, err := apiKeyRepo.GetByID(ctx, fixture.APIKeyID)
 	require.NoError(t, err)
-	adminService := service.NewAdminService(cfg, userRepo, NewAdminGroupRepository(client, integrationDB), nil, nil, apiKeyRepo,
-		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	adminService := newAdminServiceForTest(cfg, userRepo, NewAdminGroupRepository(client, integrationDB), nil, nil, apiKeyRepo,
+		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	groupHandler := admin.NewGroupHandlerWithConfig(adminService, nil, nil, cfg)
 	groupRoutes := gin.New()
 	groupRoutes.PUT("/api/v1/admin/groups/:id", groupHandler.Update)

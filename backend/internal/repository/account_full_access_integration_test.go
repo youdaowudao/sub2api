@@ -80,7 +80,7 @@ func (s *AccountRepoSuite) TestAccountFullAccessFailedGroupBindingDoesNotCreateU
 		Permissions: []string{"accounts.full"}, AllGroups: true, AccountTypes: []string{service.AccountTypeAPIKey},
 	}}}})
 	ctx = adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx))
-	admin := service.NewAdminService(nil, nil, nil, s.repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := service.NewAdminService(nil, nil, nil, s.repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	const name = "must-not-persist-without-group"
 	_, err := admin.CreateAccount(ctx, &service.CreateAccountInput{
 		Name: name, Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI,
@@ -135,7 +135,7 @@ func (s *AccountRepoSuite) TestAccountFullAccessNewBindingUsesChangedAccountType
 	}}})
 	ctx = adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx))
 	groups := &groupRepository{client: s.client, sql: s.repo.sql}
-	admin := service.NewAdminService(nil, nil, groups, s.repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := service.NewAdminService(nil, nil, groups, s.repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	groupIDs := []int64{original.ID, added.ID}
 	updated, err := admin.UpdateAccount(ctx, account.ID, &service.UpdateAccountInput{
 		Type: service.AccountTypeOAuth, GroupIDs: &groupIDs, SkipMixedChannelCheck: true,

@@ -60,7 +60,7 @@ func TestVideoRelayBulkCapabilitiesAtomicIntegration(t *testing.T) {
 		return raw
 	}
 	wrapper := &videoCapabilityRaceRepo{accountRepository: repo}
-	admin := service.NewAdminService(nil, nil, nil, wrapper, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := service.NewAdminService(nil, nil, nil, wrapper, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	active := create("active", true, []string{"videos", "chat_completions"}, true)
 	disabledAbsent := create("disabled-absent", true, nil, false)
 	disabledNull := create("disabled-null", true, nil, true)
@@ -126,7 +126,7 @@ func TestVideoRelayMixedCapabilitiesBackupRoundTripBothModes(t *testing.T) {
 	repo := NewAdminAccountRepository(client, integrationDB, nil)
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	svc := service.NewAdminService(cfg, nil, NewAdminGroupRepository(client, integrationDB), repo, NewProxyRepository(client, integrationDB), nil,
-		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := adminhandler.ProvideAccountHandler(cfg, svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.POST("/api/v1/admin/accounts/data", h.ImportData)

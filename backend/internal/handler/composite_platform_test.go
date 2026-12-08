@@ -1,3 +1,5 @@
+//go:build !red_old
+
 package handler
 
 import (
@@ -48,6 +50,22 @@ func TestOpenAICompatibleTextTargetAllowsCompositeProviders(t *testing.T) {
 			require.True(t, ok, "path=%s model=%s", path, provider.model)
 			require.Equal(t, provider.platform, platform, "path=%s model=%s", path, provider.model)
 		}
+	}
+}
+
+// ollama_cloud 目标不会经 DetectModelPlatform 的模型名前缀产生（无 ollama 前缀，
+// fail closed），只能来自 composite 路由已解析的 context；这里预置解析结果后
+// 断言文本目标白名单放行 ollama_cloud。
+func TestOpenAICompatibleTextTargetAllowsOllamaCloudResolvedRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses", "/v1/responses/input_tokens", "/v1/messages/count_tokens"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", path, nil)
+		c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformOllamaCloud))
+		apiKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformComposite}}
+
+		require.True(t, openAICompatibleTextTargetAllowed(c, apiKey, "gpt-oss:20b"), "path=%s", path)
 	}
 }
 

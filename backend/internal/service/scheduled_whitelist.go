@@ -702,6 +702,16 @@ func ObserveWhitelistTestResponse(req *http.Request, resp *http.Response, accoun
 	}
 }
 
+// IsWhitelistProofRequest preserves the existing strict proof's post-response
+// body inspection. Optional wire compression must leave that request unchanged.
+func IsWhitelistProofRequest(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	_, ok := ctx.Value(whitelistProbeGuardKey{}).(*whitelistProbeGuard)
+	return ok
+}
+
 type whitelistErrorCapture struct {
 	io.ReadCloser
 	guard *whitelistProbeGuard

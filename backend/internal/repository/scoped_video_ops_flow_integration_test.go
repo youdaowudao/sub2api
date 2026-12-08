@@ -132,7 +132,7 @@ func TestScopedVideoOpsFullLifecycle(t *testing.T) {
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	provider := &scopedOpsProvider{}
 	price := service.NewAccountTestService(nil, nil, nil, nil, nil, provider, cfg, nil)
-	adminService := service.NewAdminService(cfg, nil, groups, accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	adminService := service.NewAdminService(cfg, nil, groups, accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	ah := admin.ProvideAccountHandler(cfg, adminService, nil, nil, nil, nil, nil, nil, nil, price, nil, nil, nil, nil, nil, nil)
 	gh := admin.NewGroupHandlerWithConfig(adminService, nil, nil, cfg)
 	operator := mustCreateUser(t, client, &service.User{Email: "scoped-video-ops-" + uuid.NewString() + "@example.invalid", Role: service.RoleAdmin})

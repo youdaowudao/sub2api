@@ -47,7 +47,7 @@ func TestOpenAISpeechBulkCapabilitiesAtomicIntegration(t *testing.T) {
 		return raw
 	}
 	wrapper := &videoCapabilityRaceRepo{accountRepository: repo}
-	admin := service.NewAdminService(nil, nil, nil, wrapper, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := service.NewAdminService(nil, nil, nil, wrapper, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	add := func(ids []int64, capabilities ...string) error {
 		_, err := admin.BulkUpdateAccounts(ctx, &service.BulkUpdateAccountsInput{AccountIDs: ids, AddOpenAICapabilities: capabilities})
 		return err
@@ -109,7 +109,7 @@ func TestOpenAISpeechCapabilitiesBackupRoundTripBothModes(t *testing.T) {
 	repo := NewAdminAccountRepository(client, integrationDB, nil)
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	svc := service.NewAdminService(cfg, nil, NewAdminGroupRepository(client, integrationDB), repo, NewProxyRepository(client, integrationDB), nil,
-		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := adminhandler.ProvideAccountHandler(cfg, svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.POST("/api/v1/admin/accounts/data", h.ImportData)
@@ -188,7 +188,7 @@ func TestOpenAISpeechScopedVideoContractProtectsOrdinaryCapability(t *testing.T)
 		Permissions: []string{"accounts.config.read", "accounts.model_config.write", "accounts.videos.write"},
 		AllGroups:   true, IncludeUngrouped: true, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"},
 	}}}}
-	admin := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := adminhandler.NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {

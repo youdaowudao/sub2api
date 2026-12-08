@@ -1,217 +1,26 @@
+//go:build !red_old
+
 package service
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"os"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
 )
 
-type ollamaUsageTestEncryptor struct{}
-
-func (ollamaUsageTestEncryptor) Encrypt(value string) (string, error) { return "cipher:" + value, nil }
-func (ollamaUsageTestEncryptor) Decrypt(value string) (string, error) {
-	if !strings.HasPrefix(value, "cipher:") {
-		return "", errors.New("authentication failed")
-	}
-	return strings.TrimPrefix(value, "cipher:"), nil
-}
-
-type ollamaUsageTestRepo struct {
-	*upstreamBillingProbeAccountRepo
-	due                 []Account
-	beforeSnapshot      func()
-	disableAutoAttempts atomic.Int64
-	disableAutoCalls    atomic.Int64
-	groupResolveCalls   atomic.Int64
-	getByIDCalls        atomic.Int64
-}
-
 // GetByID counts loads so a test can wait for a caller to reach the point just
 // before the singleflight group, instead of guessing with a sleep.
-func (r *ollamaUsageTestRepo) GetByID(ctx context.Context, id int64) (*Account, error) {
-	r.getByIDCalls.Add(1)
-	return r.upstreamBillingProbeAccountRepo.GetByID(ctx, id)
-}
-
-func (r *ollamaUsageTestRepo) ListOllamaCloudUsageGroupAccounts(_ context.Context, anchors []*Account) ([]Account, error) {
-	r.groupResolveCalls.Add(1)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	wanted := make(map[string]struct{}, len(anchors))
-	for _, anchor := range anchors {
-		if fingerprint, ok := ollamaCloudUsageGroupFingerprint(anchor); ok {
-			wanted[fingerprint] = struct{}{}
-		}
-	}
-	result := make([]Account, 0, len(r.accounts))
-	for _, account := range r.accounts {
-		fingerprint, ok := ollamaCloudUsageGroupFingerprint(account)
-		if _, match := wanted[fingerprint]; !ok || !match {
-			continue
-		}
-		result = append(result, cloneOllamaUsageTestAccount(*account))
-	}
-	return result, nil
-}
 
 // cloneOllamaUsageTestAccount 深拷贝共享 map，模拟真实仓储每次查询返回全新行：
 // 组写在 r.mu 下改成员 map，浅拷贝会让 RunDue 过滤循环无锁读到同一 map 而竞争。
-func cloneOllamaUsageTestAccount(account Account) Account {
-	account.Credentials = mergeMap(nil, account.Credentials)
-	account.Extra = mergeMap(nil, account.Extra)
-	return account
-}
-
-func (r *ollamaUsageTestRepo) SaveOllamaCloudUsageSession(_ context.Context, expected *Account, ciphertext string, autoRefresh bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	members, err := r.ollamaGroupMembersLocked(expected)
-	if err != nil {
-		return err
-	}
-	for _, account := range members {
-		account.Extra[OllamaCloudUsageSessionExtraKey] = ciphertext
-		account.Extra[OllamaCloudUsageAutoRefreshExtraKey] = autoRefresh
-		delete(account.Extra, OllamaCloudUsageSnapshotExtraKey)
-	}
-	return nil
-}
-
-func (r *ollamaUsageTestRepo) DeleteOllamaCloudUsageSession(_ context.Context, expected *Account) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	members, err := r.ollamaGroupMembersLocked(expected)
-	if err != nil {
-		return err
-	}
-	for _, account := range members {
-		delete(account.Extra, OllamaCloudUsageSessionExtraKey)
-		delete(account.Extra, OllamaCloudUsageAutoRefreshExtraKey)
-		delete(account.Extra, OllamaCloudUsageSnapshotExtraKey)
-	}
-	return nil
-}
-
-func (r *ollamaUsageTestRepo) SetOllamaCloudUsageAutoRefresh(_ context.Context, expected *Account, enabled bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	members, err := r.ollamaGroupMembersLocked(expected)
-	if err != nil || !r.ollamaExpectedSessionExistsLocked(members, expected) {
-		return ErrOllamaCloudUsageIdentityChanged
-	}
-	for _, account := range members {
-		applyOllamaUsageTestManagedExtra(account, expected)
-		account.Extra[OllamaCloudUsageAutoRefreshExtraKey] = enabled
-	}
-	return nil
-}
-
-func (r *ollamaUsageTestRepo) UpdateOllamaCloudUsageSnapshot(_ context.Context, expected *Account, snapshot *OllamaCloudUsageSnapshot) error {
-	if r.beforeSnapshot != nil {
-		r.beforeSnapshot()
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	members, err := r.ollamaGroupMembersLocked(expected)
-	if err != nil || !r.ollamaExpectedSessionExistsLocked(members, expected) {
-		return ErrOllamaCloudUsageIdentityChanged
-	}
-	for _, account := range members {
-		applyOllamaUsageTestManagedExtra(account, expected)
-		account.Extra[OllamaCloudUsageSnapshotExtraKey] = snapshot
-	}
-	return nil
-}
-
-func (r *ollamaUsageTestRepo) DisableOllamaCloudUsageAutoRefresh(_ context.Context, expected *Account) error {
-	r.disableAutoAttempts.Add(1)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	members, err := r.ollamaGroupMembersLocked(expected)
-	if err != nil || !r.ollamaExpectedSessionExistsLocked(members, expected) {
-		return ErrOllamaCloudUsageIdentityChanged
-	}
-	for _, account := range members {
-		applyOllamaUsageTestManagedExtra(account, expected)
-		account.Extra[OllamaCloudUsageAutoRefreshExtraKey] = false
-		delete(account.Extra, OllamaCloudUsageSnapshotExtraKey)
-	}
-	r.disableAutoCalls.Add(1)
-	return nil
-}
-
-func (r *ollamaUsageTestRepo) ollamaGroupMembersLocked(expected *Account) ([]*Account, error) {
-	anchor := r.accounts[expected.ID]
-	if !sameOllamaUsageTestIdentity(anchor, expected) {
-		return nil, ErrOllamaCloudUsageIdentityChanged
-	}
-	fingerprint, ok := ollamaCloudUsageGroupFingerprint(expected)
-	if !ok {
-		return nil, ErrOllamaCloudUsageAccountInvalid
-	}
-	members := make([]*Account, 0, len(r.accounts))
-	for _, account := range r.accounts {
-		candidate, valid := ollamaCloudUsageGroupFingerprint(account)
-		if valid && candidate == fingerprint {
-			if account.Extra == nil {
-				account.Extra = make(map[string]any)
-			}
-			members = append(members, account)
-		}
-	}
-	return members, nil
-}
-
-func (r *ollamaUsageTestRepo) ollamaExpectedSessionExistsLocked(members []*Account, expected *Account) bool {
-	for _, member := range members {
-		if member.Extra[OllamaCloudUsageSessionExtraKey] == expected.Extra[OllamaCloudUsageSessionExtraKey] {
-			return true
-		}
-	}
-	return false
-}
-
-func applyOllamaUsageTestManagedExtra(account, source *Account) {
-	for _, key := range []string{OllamaCloudUsageSessionExtraKey, OllamaCloudUsageAutoRefreshExtraKey, OllamaCloudUsageSnapshotExtraKey} {
-		delete(account.Extra, key)
-		if value, ok := source.Extra[key]; ok {
-			account.Extra[key] = value
-		}
-	}
-}
-
-func (r *ollamaUsageTestRepo) ListDueOllamaCloudUsageAccounts(_ context.Context, _ time.Time, _, _ time.Duration, limit int) ([]Account, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.due) > 0 {
-		out := make([]Account, 0, min(limit, len(r.due)))
-		for _, account := range r.due[:min(limit, len(r.due))] {
-			out = append(out, cloneOllamaUsageTestAccount(account))
-		}
-		return out, nil
-	}
-	out := make([]Account, 0, len(r.accounts))
-	for _, account := range r.accounts {
-		out = append(out, cloneOllamaUsageTestAccount(*account))
-		if len(out) == limit {
-			break
-		}
-	}
-	return out, nil
-}
 
 type ollamaRefreshPreflightIdentityChangeRepo struct {
 	*ollamaUsageTestRepo
@@ -240,64 +49,6 @@ func (r *ollamaManagedExtraUpdateRepo) GetByID(_ context.Context, _ int64) (*Acc
 func (r *ollamaManagedExtraUpdateRepo) Update(_ context.Context, account *Account) error {
 	r.updated = account
 	return nil
-}
-
-func sameOllamaUsageTestIdentity(left, right *Account) bool {
-	return left != nil && right != nil && left.Platform == right.Platform && left.Type == right.Type &&
-		reflect.DeepEqual(left.Credentials, right.Credentials) && reflect.DeepEqual(left.ProxyID, right.ProxyID)
-}
-
-type ollamaUsageHTTPStub struct {
-	status         int
-	body           []byte
-	header         http.Header
-	calls          atomic.Int64
-	active         atomic.Int64
-	maxActive      atomic.Int64
-	beforeResponse func(*http.Request)
-	lastRequest    *http.Request
-	lastProxyURL   string
-	mu             sync.Mutex
-}
-
-func (s *ollamaUsageHTTPStub) Do(req *http.Request, proxyURL string, _ int64, _ int) (*http.Response, error) {
-	s.calls.Add(1)
-	active := s.active.Add(1)
-	defer s.active.Add(-1)
-	for {
-		peak := s.maxActive.Load()
-		if active <= peak || s.maxActive.CompareAndSwap(peak, active) {
-			break
-		}
-	}
-	s.mu.Lock()
-	s.lastRequest = req
-	s.lastProxyURL = proxyURL
-	s.mu.Unlock()
-	if s.beforeResponse != nil {
-		s.beforeResponse(req)
-	}
-	status := s.status
-	if status == 0 {
-		status = http.StatusOK
-	}
-	header := s.header
-	if header == nil {
-		header = http.Header{"Content-Type": []string{"text/html; charset=utf-8"}}
-	}
-	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(string(s.body))), Request: req}, nil
-}
-
-func (s *ollamaUsageHTTPStub) DoWithTLS(req *http.Request, proxyURL string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
-	return s.Do(req, proxyURL, accountID, concurrency)
-}
-
-func ollamaUsageAccount(id int64) *Account {
-	return &Account{
-		ID: id, Name: fmt.Sprintf("ollama-%d", id), Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
-		Credentials: map[string]any{"base_url": "https://ollama.com", "api_key": fmt.Sprintf("key-%d", id)},
-		Extra:       map[string]any{}, Status: StatusActive, Schedulable: true, Concurrency: 1,
-	}
 }
 
 func newOllamaUsageTestService(t *testing.T, repo *ollamaUsageTestRepo, upstream HTTPUpstream, settingsRepo SettingRepository, fixedKey bool) *OllamaCloudUsageService {
@@ -471,6 +222,12 @@ func TestIsOllamaCloudUsageAccountStrictOfficialHost(t *testing.T) {
 		{"https://ollama.com", PlatformKimi, true},
 		{"https://www.ollama.com/v1", PlatformZhipu, true},
 		{"https://ollama.com:443", PlatformDeepseek, true},
+		// platform=ollama_cloud 本体：官方 host 通过。
+		{"https://ollama.com", PlatformOllamaCloud, true},
+		{"https://www.ollama.com/v1", PlatformOllamaCloud, true},
+		// platform=ollama_cloud 但 base_url 是反代域名：host 门禁不变，仍不合格。
+		{"https://ollama.example.test", PlatformOllamaCloud, false},
+		{"https://api.ollama-cloud.test/v1", PlatformOllamaCloud, false},
 		// 用量窗口不随 base_url 放开到其余平台。
 		{"https://ollama.com", PlatformGemini, false},
 		{"https://ollama.com", PlatformGrok, false},
@@ -497,12 +254,182 @@ func TestIsOllamaCloudUsageAccountStrictOfficialHost(t *testing.T) {
 
 // oauth 类型账号即使平台与 base_url 都命中也不进用量窗口（仅 apikey 账号）。
 func TestIsOllamaCloudUsageAccountRejectsOAuthType(t *testing.T) {
-	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax} {
+	for _, platform := range []string{PlatformOllamaCloud, PlatformOpenAI, PlatformAnthropic, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax} {
 		account := ollamaUsageAccount(1)
 		account.Platform = platform
 		account.Type = AccountTypeOAuth
 		require.False(t, IsOllamaCloudUsageAccount(account), platform)
 	}
+}
+
+// OllamaCloudUsageState.EligibleReason：三种不合格各自返回对应原因码，合格时
+// 原因为空；与 IsOllamaCloudUsageAccount 判定保持一致。
+func TestOllamaCloudUsageStateEligibleReason(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(account *Account)
+		// eligible 期望值；reason 为 "" 时断言合格且原因码为空。
+		reason string
+	}{
+		{
+			name:   "platform 不在白名单",
+			mutate: func(account *Account) { account.Platform = PlatformGemini },
+			reason: "platform_not_eligible",
+		},
+		{
+			name:   "oauth 类型",
+			mutate: func(account *Account) { account.Type = AccountTypeOAuth },
+			reason: "wrong_account_type",
+		},
+		{
+			name:   "反代 base_url",
+			mutate: func(account *Account) { account.Credentials["base_url"] = "https://ollama.example.test" },
+			reason: "unsupported_base_url",
+		},
+		{
+			name: "platform=ollama_cloud + 官方 host 合格",
+			mutate: func(account *Account) {
+				account.Platform = PlatformOllamaCloud
+				account.Extra[OllamaCloudUsageSessionExtraKey] = "cipher:wos-session=secret"
+			},
+			reason: "",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			account := ollamaUsageAccount(1)
+			account.Platform = PlatformOllamaCloud
+			test.mutate(account)
+
+			state := OllamaCloudUsageStateFromAccount(account)
+			require.Equal(t, state.EligibleReason == "", state.Eligible)
+			require.Equal(t, test.reason, state.EligibleReason)
+			require.Equal(t, test.reason == "", IsOllamaCloudUsageAccount(account))
+			if test.reason == "" {
+				require.True(t, state.Configured)
+			}
+		})
+	}
+
+	// nil 账号保持既有行为：空 state、不合格、无原因码。
+	state := OllamaCloudUsageStateFromAccount(nil)
+	require.False(t, state.Eligible)
+	require.Empty(t, state.EligibleReason)
+}
+
+// OllamaCloudUsageState 的双额度字段（D7）：mode 由 GetOllamaCloudAccountMode
+// 解析（缺省/不认识 → legacy，非 ollama_cloud 平台留空），monthly_credit_usd
+// 缺失或非法时为 nil（无该字段语义，不报错不填假值）。
+func TestOllamaCloudUsageStateModeAndMonthlyCredit(t *testing.T) {
+	tests := []struct {
+		name              string
+		credentials       map[string]any
+		wantMode          string
+		wantMonthlyCredit *float64
+	}{
+		{
+			name:        "未设置 account_mode 默认 legacy，无月度信用池",
+			credentials: map[string]any{},
+			wantMode:    AccountModeOllamaLegacy,
+		},
+		{
+			name:        "显式 legacy",
+			credentials: map[string]any{"account_mode": AccountModeOllamaLegacy},
+			wantMode:    AccountModeOllamaLegacy,
+		},
+		{
+			name:              "credits + 月度信用池 60（JSONB 数字为 float64）",
+			credentials:       map[string]any{"account_mode": AccountModeOllamaCredits, "monthly_credit_usd": float64(60)},
+			wantMode:          AccountModeOllamaCredits,
+			wantMonthlyCredit: float64Ptr(60),
+		},
+		{
+			name:              "月度信用池手写字符串也可解析",
+			credentials:       map[string]any{"account_mode": AccountModeOllamaCredits, "monthly_credit_usd": "300"},
+			wantMode:          AccountModeOllamaCredits,
+			wantMonthlyCredit: float64Ptr(300),
+		},
+		{
+			name:        "credits 但信用池缺失 → 只透出 mode",
+			credentials: map[string]any{"account_mode": AccountModeOllamaCredits},
+			wantMode:    AccountModeOllamaCredits,
+		},
+		{
+			name:        "信用池为 0 / 负数 / 垃圾值 → 视为无该字段",
+			credentials: map[string]any{"account_mode": AccountModeOllamaCredits, "monthly_credit_usd": float64(0)},
+			wantMode:    AccountModeOllamaCredits,
+		},
+		{
+			// strconv.ParseFloat 接受 "Inf"/"NaN"：非有限值进 DTO 会让 JSON 序列化失败，
+			// 账号列表接口整页返回空响应体。
+			name:        "信用池为 Inf 字符串 → 视为无该字段",
+			credentials: map[string]any{"account_mode": AccountModeOllamaCredits, "monthly_credit_usd": "Inf"},
+			wantMode:    AccountModeOllamaCredits,
+		},
+		{
+			name:        "信用池为 NaN 字符串 → 视为无该字段",
+			credentials: map[string]any{"account_mode": AccountModeOllamaCredits, "monthly_credit_usd": "NaN"},
+			wantMode:    AccountModeOllamaCredits,
+		},
+		{
+			name:        "不认识的 mode 值保守回落 legacy",
+			credentials: map[string]any{"account_mode": "ollama_turbo"},
+			wantMode:    AccountModeOllamaLegacy,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			account := ollamaUsageAccount(1)
+			account.Platform = PlatformOllamaCloud
+			account.Credentials = map[string]any{"base_url": "https://ollama.com", "api_key": "key-1"}
+			for key, value := range test.credentials {
+				account.Credentials[key] = value
+			}
+
+			state := OllamaCloudUsageStateFromAccount(account)
+			require.True(t, state.Eligible)
+			require.Equal(t, test.wantMode, state.Mode)
+			if test.wantMonthlyCredit == nil {
+				require.Nil(t, state.MonthlyCreditUSD)
+			} else {
+				require.NotNil(t, state.MonthlyCreditUSD)
+				require.InDelta(t, *test.wantMonthlyCredit, *state.MonthlyCreditUSD, 1e-9)
+			}
+		})
+	}
+
+	// 非 ollama_cloud 平台（legacy 宿主平台）mode 留空，JSON 随 omitempty 缺省。
+	hostAccount := ollamaUsageAccount(2)
+	hostAccount.Credentials["account_mode"] = AccountModeOllamaCredits
+	hostState := OllamaCloudUsageStateFromAccount(hostAccount)
+	require.Empty(t, hostState.Mode)
+
+	payload, err := json.Marshal(hostState)
+	require.NoError(t, err)
+	require.NotContains(t, string(payload), `"mode"`)
+
+	// credits 账号的 JSON 形状：mode + monthly_credit_usd 均按 tag 透出。
+	creditsAccount := ollamaUsageAccount(3)
+	creditsAccount.Platform = PlatformOllamaCloud
+	creditsAccount.Credentials["account_mode"] = AccountModeOllamaCredits
+	creditsAccount.Credentials["monthly_credit_usd"] = float64(60)
+	creditsState := OllamaCloudUsageStateFromAccount(creditsAccount)
+	payload, err = json.Marshal(creditsState)
+	require.NoError(t, err)
+	require.Contains(t, string(payload), `"mode":"ollama_credits"`)
+	require.Contains(t, string(payload), `"monthly_credit_usd":60`)
+}
+
+// 错误文案由平台白名单派生（D2）：platform 化后必须包含 ollama_cloud，不再
+// 残留「OpenAI or Anthropic」旧文案；错误码是对外契约，保持不变。
+func TestOllamaCloudUsageAccountInvalidMessageDerivedFromWhitelist(t *testing.T) {
+	message := ErrOllamaCloudUsageAccountInvalid.Error()
+	require.Contains(t, message, "OLLAMA_CLOUD_USAGE_ACCOUNT_INVALID")
+	require.Contains(t, message, "ollama_cloud")
+	for _, platform := range OllamaCloudUsagePlatforms {
+		require.Contains(t, message, platform)
+	}
+	require.NotContains(t, message, "OpenAI or Anthropic")
 }
 
 func TestNormalizeOllamaCloudUsageCookieAllowlist(t *testing.T) {
@@ -666,7 +593,7 @@ func TestAccountServiceUpdateStripsOllamaManagedExtra(t *testing.T) {
 		OllamaCloudUsageSnapshotExtraKey:    map[string]any{"status": OllamaCloudUsageStatusOK},
 	}
 	repo := &ollamaManagedExtraUpdateRepo{account: account}
-	svc := NewAccountService(repo, nil)
+	svc := NewAccountService(repo, nil, nil)
 	requestedExtra := map[string]any{
 		"note":                              "preserved",
 		OllamaCloudUsageSessionExtraKey:     "forged-ciphertext",

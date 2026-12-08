@@ -98,7 +98,7 @@ func TestScopedGroupPricingIntegrationConcurrentPatch(t *testing.T) {
 	require.NoError(t, err)
 	p := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"groups.pricing.read", "groups.pricing.write", "groups.status.write"}, GroupIDs: []int64{g.ID}, Platforms: []string{"openai"}}}}}
 	cache := &scopedPricingCacheSpy{}
-	admin := service.NewAdminService(nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, cache, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := newAdminServiceForTest(nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, cache, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := adminhandler.NewGroupHandlerWithConfig(admin, nil, nil, nil)
 	patch, ok := any(h).(interface{ PatchScopedGroupPricing(*gin.Context) })
 	require.True(t, ok, "new group partial pricing route is missing")
@@ -350,7 +350,7 @@ func TestScopedConfigAccountIntegrationWriteAuditAndRollback(t *testing.T) {
 	})
 	_, err = integrationDB.ExecContext(ctx, "DELETE FROM scheduler_outbox WHERE account_id=$1", a.ID)
 	require.NoError(t, err)
-	admin := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := newAdminServiceForTest(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := adminhandler.NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	capture := &scopedConfigAuditCapture{}
 	audit := service.NewAuditLogService(capture, nil)
@@ -481,7 +481,7 @@ func TestScopedAccountConfigIntegrationSQLCostMatchesLegacyMapping(t *testing.T)
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM scheduler_outbox WHERE account_id=$1", a.ID)
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM accounts WHERE id=$1", a.ID)
 	})
-	admin := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := newAdminServiceForTest(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := adminhandler.NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	p := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.models.write", "accounts.model_config.write", "accounts.videos.write", "accounts.config.read"}, IncludeUngrouped: true, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"}}}}}
 	r := gin.New()

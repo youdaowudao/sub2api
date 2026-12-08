@@ -45,7 +45,7 @@ func TestVideoPricingPreviewOriginalAccountSave(t *testing.T) {
 	groups := NewAdminGroupRepository(client, integrationDB)
 	accounts := NewAdminAccountRepository(client, integrationDB, nil)
 	cfg := &config.Config{RunMode: config.RunModeStandard}
-	svc := service.NewAdminService(cfg, nil, groups, accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	svc := service.NewAdminService(cfg, nil, groups, accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	account, err := accounts.GetByID(ctx, task.AccountID)
 	require.NoError(t, err)
 	otherPrice := 0.2

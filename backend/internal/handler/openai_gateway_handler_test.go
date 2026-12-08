@@ -1976,14 +1976,17 @@ type openAIResponsesWSUsageLogCase struct {
 	standardWorker            *service.UsageRecordWorkerPool
 	standardBridgeRetryAt     int
 	standardBridgeSameAccount bool
-	nativeFirstBareError      bool
-	perRequestPrice           *float64
-	afterCompleted            func(turn int)
-	compositeResolver         *service.CompositeRouteResolver
-	accountPlatform           string
-	closeReason               string
-	closeStatus               coderws.StatusCode
-	firstPayload              string
+	// Optional pool fixtures; nil keeps the original single-platform setup.
+	accountVariants      func(service.Account) []service.Account
+	channelRepo          service.ChannelRepository
+	nativeFirstBareError bool
+	perRequestPrice      *float64
+	afterCompleted       func(turn int)
+	compositeResolver    *service.CompositeRouteResolver
+	accountPlatform      string
+	closeReason          string
+	closeStatus          coderws.StatusCode
+	firstPayload         string
 	// midPayload 在首个 turn 完成后发送（如 session.update），上游桩会为它
 	// 回一个 response.completed，客户端按普通事件读取。
 	midPayload                string
@@ -2563,7 +2566,26 @@ func TestOpenAIResponsesWebSocket_NativeLaterTurnUsageLimitDoesNotReplayFirstMes
 	}
 }
 
-func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, followups []string, handshakeLimit bool) {
+type batch6WSLocalRoundTripper struct {
+	base          http.RoundTripper
+	first, second string
+}
+
+func (r batch6WSLocalRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Hostname() != "chatgpt.com" {
+		return r.base.RoundTrip(req)
+	}
+	out := req.Clone(req.Context())
+	target := r.first
+	if req.Header.Get("Authorization") == "Bearer sk-second" {
+		target = r.second
+	}
+	out.URL.Scheme = "http"
+	out.URL.Host = strings.TrimPrefix(target, "http://")
+	return r.base.RoundTrip(out)
+}
+
+func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, followups []string, handshakeLimit bool, oauthPreemption ...bool) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -2610,7 +2632,11 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 		}
 
 		writeCtx, cancelWrite := context.WithTimeout(r.Context(), 3*time.Second)
-		_ = conn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"error","error":{"code":"rate_limit_exceeded","type":"usage_limit_reached","message":"The usage limit has been reached"}}`))
+		errorEvent := `{"type":"error","error":{"code":"rate_limit_exceeded","type":"usage_limit_reached","message":"The usage limit has been reached"}}`
+		if len(oauthPreemption) > 0 && oauthPreemption[0] {
+			errorEvent = fmt.Sprintf(`{"type":"error","error":{"code":"rate_limit_exceeded","type":"usage_limit_reached","message":"The usage limit has been reached","resets_at":%d}}`, time.Now().Add(time.Hour).Unix())
+		}
+		_ = conn.Write(writeCtx, coderws.MessageText, []byte(errorEvent))
 		cancelWrite()
 	}))
 	defer firstUpstream.Close()
@@ -2676,6 +2702,25 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 			},
 		},
 	}
+	useOAuth := len(oauthPreemption) > 0 && oauthPreemption[0]
+	if useOAuth {
+		for i := range accounts {
+			accounts[i].Type = service.AccountTypeOAuth
+			accounts[i].Credentials["access_token"] = accounts[i].Credentials["api_key"]
+			accounts[i].Extra["openai_oauth_responses_websockets_v2_mode"] = mode
+		}
+		// The production OAuth URL is fixed. Route only this synthetic host to
+		// the corresponding real local WS receiver, leaving the client unchanged.
+		originalClient := http.DefaultClient
+		base := originalClient.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		localClient := *originalClient
+		localClient.Transport = batch6WSLocalRoundTripper{base: base, first: firstUpstream.URL, second: secondUpstream.URL}
+		http.DefaultClient = &localClient
+		t.Cleanup(func() { http.DefaultClient = originalClient })
+	}
 
 	cfg := &config.Config{}
 	cfg.RunMode = config.RunModeSimple
@@ -2684,6 +2729,7 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 	cfg.Gateway.OpenAIWS.Enabled = true
 	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = useOAuth
 	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
 	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
 	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
@@ -2719,6 +2765,10 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 		nil,
 		nil,
 	)
+
+	if useOAuth {
+		defer gatewaySvc.CloseOpenAIWSPool()
+	}
 
 	cache := &concurrencyCacheMock{
 		acquireUserSlotFn: func(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
@@ -2760,7 +2810,12 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	clientConn, _, err := coderws.Dial(
 		dialCtx,
 		"ws"+strings.TrimPrefix(handlerServer.URL, "http")+"/openai/v1/responses",
-		&coderws.DialOptions{CompressionMode: coderws.CompressionContextTakeover},
+		&coderws.DialOptions{CompressionMode: coderws.CompressionContextTakeover, HTTPHeader: func() http.Header {
+			if useOAuth {
+				return http.Header{"Session-Id": []string{"batch6-preemption-session"}}
+			}
+			return nil
+		}()},
 	)
 	cancelDial()
 	require.NoError(t, err)
@@ -3247,6 +3302,14 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		cfg.Gateway.MaxAccountSwitches = 3
 		rateLimitSvc = service.NewRateLimitService(accountRepo, nil, cfg, nil, nil)
 	}
+	if tc.accountVariants != nil {
+		accounts := tc.accountVariants(account)
+		require.NotEmpty(t, accounts)
+		account = accounts[0]
+		accountRepo = &openAIWSFailoverHandlerAccountRepoStub{accounts: accounts}
+		cfg.Gateway.MaxAccountSwitches = 3
+		rateLimitSvc = service.NewRateLimitService(accountRepo, nil, cfg, nil, nil)
+	}
 	if tc.standard403Counter != nil {
 		if rateLimitSvc == nil {
 			rateLimitSvc = service.NewRateLimitService(accountRepo, nil, cfg, nil, nil)
@@ -3255,7 +3318,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, turnCount)}
 
-	if len(tc.channelMapping) > 0 || tc.perRequestPrice != nil {
+	if tc.channelRepo != nil {
+		channelSvc = service.NewChannelService(tc.channelRepo, nil, nil, nil, nil)
+	} else if len(tc.channelMapping) > 0 || tc.perRequestPrice != nil {
 		channelSvc = service.NewChannelService(&openAIWSUsageHandlerChannelRepoStub{
 			channels: []service.Channel{{
 				ID:                 7701,
@@ -3303,7 +3368,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	billingService := service.NewBillingService(cfg, nil)
 	var pricingResolver *service.ModelPricingResolver
-	if tc.perRequestPrice != nil {
+	if tc.perRequestPrice != nil || tc.channelRepo != nil {
 		pricingResolver = service.NewModelPricingResolver(channelSvc, billingService)
 	}
 	gatewaySvc := service.NewOpenAIGatewayService(

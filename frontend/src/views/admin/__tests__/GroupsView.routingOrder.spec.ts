@@ -14,6 +14,8 @@ const {
   getLiveCapability,
   createGroup,
   updateGroup,
+  listCompositeRoutes,
+  previewCompositeRoute,
 } = vi.hoisted(() => ({
   listGroups: vi.fn(),
   getModelAllowlistCandidates: vi.fn(),
@@ -22,6 +24,8 @@ const {
   getLiveCapability: vi.fn(),
   createGroup: vi.fn(),
   updateGroup: vi.fn(),
+  listCompositeRoutes: vi.fn(),
+  previewCompositeRoute: vi.fn(),
 }));
 
 vi.mock("@/api/admin", () => ({
@@ -39,6 +43,8 @@ vi.mock("@/api/admin", () => ({
       getLiveCapability,
       create: createGroup,
       update: updateGroup,
+      listCompositeRoutes,
+      previewCompositeRoute,
       delete: vi.fn(),
       duplicate: vi.fn(),
       updateSortOrder: vi.fn(),
@@ -275,4 +281,29 @@ describe("GroupsView routing order round trip", () => {
     expect(patternInputs(wrapper).map(input => input.element.value)).toEqual(["a", "m", "z"]);
     wrapper.unmount();
   });
+  it("shows account-pool candidates and retains the public model in the route preview", async () => {
+    listGroups.mockResolvedValue({ items: [{ ...sourceGroup, platform: "composite" }], total: 1, page: 1, page_size: 20, pages: 1 });
+    listCompositeRoutes.mockResolvedValue([]);
+    previewCompositeRoute.mockResolvedValue({
+      matched: true, source: "account_pool", public_model: "shared-chat",
+      upstream_model: "", target_platform: "", candidate_platforms: ["openai", "ollama_cloud"],
+    });
+    const wrapper = mountView();
+    try {
+      await flushPromises();
+      await wrapper.get('[data-testid="group-composite-routes"]').trigger("click");
+      await flushPromises();
+      const model = wrapper.get('input[placeholder="openrouter/gpt-5"]');
+      await model.setValue("shared-chat");
+      await model.trigger("keyup.enter");
+      await flushPromises();
+      expect(previewCompositeRoute).toHaveBeenCalledWith(42, { model: "shared-chat", endpoint: "any" });
+      expect(wrapper.text()).toContain("admin.groups.compositeRoutes.candidatePlatforms");
+      expect(wrapper.text()).toContain("admin.groups.compositeRoutes.sources.accountPool");
+      expect(wrapper.text()).toContain("Ollama Cloud");
+      expect(wrapper.text()).toContain("shared-chat");
+      expect(wrapper.text()).not.toContain("admin.groups.compositeRoutes.targetPlatform:");
+    } finally { wrapper.unmount(); }
+  });
+
 });

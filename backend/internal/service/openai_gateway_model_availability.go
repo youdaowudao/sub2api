@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"time"
-
-	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
 // DiagnoseModelAvailabilityForPlatform reports whether the requested model
@@ -35,18 +33,31 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
 
-	platform = NormalizeOpenAICompatiblePlatform(platform)
+	poolActive := openAICompositePoolActive(ctx)
+	var platforms []string
+	cachePlatform := NormalizeOpenAICompatiblePlatform(platform)
+	if poolActive {
+		platforms = activeCompositePoolPlatformsForDiagnosis(ctx)
+		if len(platforms) == 0 {
+			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+		}
+		cachePlatform = "pool:" + strings.Join(platforms, ",")
+	} else {
+		platforms = []string{cachePlatform}
+	}
+
 	queryGroupID := groupID
 	includeGrouped := false
-	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+	if s.cfg.UsesSharedSimpleModePool() {
 		queryGroupID = nil
 		includeGrouped = true
 	}
 	key := modelAvailabilityDiagnosisCacheKey{
-		platform: platform,
-		model:    requestedModel,
-		noGroup:  queryGroupID == nil,
-		grouped:  includeGrouped,
+		platform:   cachePlatform,
+		model:      requestedModel,
+		noGroup:    queryGroupID == nil,
+		grouped:    includeGrouped,
+		contextKey: modelAvailabilityDiagnosisContextKey(ctx),
 	}
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
@@ -55,7 +66,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
 			ctx,
 			queryGroupID,
-			[]string{platform},
+			platforms,
 			includeGrouped,
 		)
 		if err != nil {
@@ -77,11 +88,13 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
 				diag.HasRetiredSubscriptionModel = true
 			}
-			// Mirrors the per-candidate filter used during account selection
-			// (openai_account_scheduler.isAccountRequestCompatible): empty
-			// model_mapping accepts everything; otherwise the explicit / wildcard
-			// mapping must match.
-			if accounts[i].IsModelSupported(requestedModel) {
+			supported := false
+			if poolActive {
+				supported = openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, false)
+			} else {
+				supported = accounts[i].IsModelSupported(requestedModel)
+			}
+			if supported {
 				diag.HasModelSupport = true
 				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
 					if earliestRecovery == 0 || remaining < earliestRecovery {

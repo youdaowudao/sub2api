@@ -101,7 +101,7 @@ func setupStandardAccountScopeRoute(t *testing.T) (*scopedRouteKeys, *standardAc
 		4: {ID: 4, Name: "other type", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth, GroupIDs: []int64{7}},
 		5: {ID: 5, Name: "other platform", Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey, GroupIDs: []int64{7}},
 	}}
-	svc := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	svc := newAdminServiceForTest(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	tests := service.NewAccountTestService(repo, nil, nil, nil, nil, nil, nil, nil)
 	account := adminhandler.NewAccountHandler(svc, nil, nil, nil, nil, nil, nil, nil, tests, nil, nil, nil, nil, nil)
 	auth := middleware.NewAdminAuthMiddleware(nil, service.NewUserService(&scopedRouteUsers{}, nil, nil, nil), settings, nil)

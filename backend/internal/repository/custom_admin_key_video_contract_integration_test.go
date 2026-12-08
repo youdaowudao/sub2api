@@ -39,7 +39,7 @@ func TestScopedVideoContractIntegrationPreservesStoredExtensions(t *testing.T) {
 		Permissions: []string{"accounts.config.read", "accounts.model_config.write", "accounts.videos.write", "accounts.create", "accounts.credentials", "accounts.network", "accounts.status", "accounts.schedule"},
 		AllGroups:   true, IncludeUngrouped: true, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"},
 	}}}}
-	admin := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	admin := newAdminServiceForTest(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := adminhandler.NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
