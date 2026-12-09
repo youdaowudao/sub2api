@@ -67,7 +67,7 @@ func TestAdminInviterAuditUsesMutationOutcome(t *testing.T) {
 			handler := &UserHandler{adminService: &inviterChangeAdminStub{result: tc.change, err: tc.err}}
 			handler.SetInviter(c)
 			require.Equal(t, tc.status, recorder.Code)
-			extra := c.MustGet("audit_extra").(map[string]any)
+			extra := inviterAuditExtra(t, c)
 			require.Equal(t, tc.name, extra["result"])
 			if tc.change != nil {
 				require.Equal(t, int64(18), extra["target_user_id"])
@@ -94,7 +94,7 @@ func TestCreateUserWithInviterDistinguishesValidationFromCompletionFailure(t *te
 		service.AuditAuthMethodJWT, service.RoleAdmin)
 	store := &adminUserCreationStore{err: errors.New("completion write unavailable")}
 	store.before = func() {
-		extra := c.MustGet("audit_extra").(map[string]any)
+		extra := inviterAuditExtra(t, c)
 		require.Equal(t, "committed", extra["result"])
 		require.Equal(t, int64(42), extra["inviter_id"])
 	}
@@ -113,7 +113,16 @@ func TestCreateUserWithInviterDistinguishesValidationFromCompletionFailure(t *te
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 	require.Contains(t, recorder.Body.String(), "INVITER_CHANGE_NOT_CONFIRMED")
 	require.Empty(t, store.ids, "an unknown commit must not create a completion record")
-	require.Equal(t, "unknown", c.MustGet("audit_extra").(map[string]any)["result"])
+	require.Equal(t, "unknown", inviterAuditExtra(t, c)["result"])
+}
+
+func inviterAuditExtra(t *testing.T, c *gin.Context) map[string]any {
+	t.Helper()
+	value, present := c.Get("audit_extra")
+	require.True(t, present, "the handler should attach audit fields")
+	extra, ok := value.(map[string]any)
+	require.True(t, ok, "audit fields should form a map")
+	return extra
 }
 
 func inviterRequest(method, url, body, authMethod, role string) (*httptest.ResponseRecorder, *gin.Context) {
