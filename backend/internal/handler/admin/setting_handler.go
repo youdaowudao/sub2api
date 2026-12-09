@@ -441,7 +441,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 			payload.WSIngressConfig = &view
 		}
 	}
-	response.Success(c, systemSettingsResponseData(payload, authSourceDefaults))
+	data := systemSettingsResponseData(payload, authSourceDefaults)
+	data["auto_upstream_cooldown"] = service.NewAutoCooldownSettingsView(settings.AutoUpstreamCooldown)
+	response.Success(c, data)
 }
 
 // openaiFastPolicySettingsToDTO converts service -> dto for OpenAI fast policy.

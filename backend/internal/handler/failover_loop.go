@@ -331,6 +331,9 @@ func (s *FailoverState) HandleFailoverError(
 
 	// 加入失败列表
 	s.FailedAccountIDs[accountID] = struct{}{}
+	if !failoverErr.RetryableOnSameAccount || failoverErr.StatusCode != http.StatusBadGateway {
+		service.RecordAutoCooldownAbandoned(ctx, failoverErr)
+	}
 	if failoverErr.Reason == service.UpstreamBalanceExhaustedReason {
 		if s.balanceRejectedAccountIDs == nil {
 			s.balanceRejectedAccountIDs = make(map[int64]struct{})

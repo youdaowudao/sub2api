@@ -114,6 +114,7 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	upstreamModel string,
 	completeErrorBody ...bool,
 ) *UpstreamFailoverError {
+	proof := autoCooldownHTTPTime(ctx)
 	shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 	balancePaused := len(completeErrorBody) > 0 && s.rateLimitService.TryPauseUpstreamBalance(ctx, account, resp.StatusCode, respBody, completeErrorBody[0])
 	tempUnscheduled := false
@@ -158,7 +159,7 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 			shouldDisable = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, upstreamModel)
 		}
 	}
-	return markUpstreamBalanceFailover(s.newOpenAIAccountFailoverError(
+	failure := markUpstreamBalanceFailover(s.newOpenAIAccountFailoverError(
 		account,
 		resp.StatusCode,
 		resp.Header,
@@ -167,6 +168,10 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 		shouldDisable,
 		!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
 	), balancePaused)
+	if !shouldDisable && c != nil && !IsResponseCommitted(c) {
+		tagAutoCooldownHTTPFailure(ctx, account, upstreamModel, GetActualOpenAIUpstreamEndpoint(c), proof, failure)
+	}
+	return failure
 }
 
 // openAIChatCompletionsTargetURL 解析账号的（非 Grok）Chat Completions 上游端点。
@@ -291,6 +296,7 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 
 // ccStreamScanState 是 scanCCStream 返回的读取状态快照。
 type ccStreamScanState struct {
+	autoCooldownTermination autoCooldownChatTermination
 	// Usage 为 include_usage chunk 中最近一次出现的用量（上游可能重复发送，
 	// 总是保留最新值）；终态事件中的用量由调用方在 finalize 阶段自行覆盖。
 	Usage OpenAIUsage
@@ -320,10 +326,14 @@ func (s *OpenAIGatewayService) scanCCStream(
 	emit func(*apicompat.ChatCompletionsChunk),
 ) ccStreamScanState {
 	var st ccStreamScanState
+	observeAutoCooldown := c != nil && c.Request != nil && autoCooldownNeedsBackup(c.Request.Context())
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if observeAutoCooldown {
+			st.autoCooldownTermination.observeEvent(line)
+		}
 		// Ollama Cloud DeepSeek 出站：在解析成 chunk 之前把 reasoning/thinking 归一化
 		// 成 reasoning_content，让协议转换器看到与官方 DeepSeek 完全一致的形态。
 		line = applyRawChatCompletionsReasoningCompatSSELine(account, upstreamModel, line)
@@ -338,6 +348,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if payload == "[DONE]" {
 			st.SawDone = true
 			break
+		}
+		if observeAutoCooldown {
+			st.autoCooldownTermination.observe(payload)
 		}
 		// 观察上游 CC chunk 回显的 model / service_tier（计费以回显为准）。
 		// CC chunk 无 type 字段，按 untyped payload 观察（上游约束：只有终止
@@ -394,13 +407,13 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	account *Account,
 	upstreamModel string,
 	writeError compatErrorWriter,
-) (*apicompat.ChatCompletionsResponse, OpenAIUsage, error) {
+) (*apicompat.ChatCompletionsResponse, OpenAIUsage, bool, error) {
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 			writeError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}
-		return nil, OpenAIUsage{}, fmt.Errorf("read upstream body: %w", err)
+		return nil, OpenAIUsage{}, false, fmt.Errorf("read upstream body: %w", err)
 	}
 
 	// Ollama Cloud DeepSeek 出站：在解析成结构体之前把 message/delta 里的
@@ -411,7 +424,7 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	var ccResp apicompat.ChatCompletionsResponse
 	if err := json.Unmarshal(respBody, &ccResp); err != nil {
 		writeError(c, http.StatusBadGateway, "api_error", "Failed to parse upstream response")
-		return nil, OpenAIUsage{}, fmt.Errorf("parse chat completions response: %w", err)
+		return nil, OpenAIUsage{}, false, fmt.Errorf("parse chat completions response: %w", err)
 	}
 	// 观察上游 CC JSON 回显的 model / service_tier（计费以回显为准）。
 	// CC JSON 无 type 字段，按 untyped payload 观察（上游约束）。
@@ -423,7 +436,8 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	if parsed, ok := extractOpenAIUsageFromJSONBytes(respBody); ok {
 		usage = parsed
 	}
-	return &ccResp, usage, nil
+	completed := c != nil && c.Request != nil && autoCooldownNeedsBackup(c.Request.Context()) && autoCooldownCompletedChatJSON(respBody)
+	return &ccResp, usage, completed, nil
 }
 
 // writeOpenAIResponsesFallbackError 以 /v1/responses 回退路径的既有错误格式回写

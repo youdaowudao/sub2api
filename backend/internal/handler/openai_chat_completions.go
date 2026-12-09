@@ -207,6 +207,10 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 	// 原请求 ctx 的候选池 immutable，不把选中账号写回。非池请求恒不生效。
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	if actor.probe == nil {
+		c.Request = c.Request.WithContext(h.gatewayService.WithAutoCooldown(c.Request.Context(), groupID, "chat_completions", clientRequestedModel(c, reqModel), forwardModel))
+		defer func() { service.FinishAutoCooldown(c.Request.Context()) }()
+	}
 	selectionCtx := c.Request.Context()
 
 	for {
@@ -368,6 +372,7 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 			actor.probe.trace.BeginForward(account)
 		}
 		writerSizeBeforeForward := c.Writer.Size()
+		service.MarkAutoCooldownForwardStarted(c.Request.Context())
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -519,6 +524,7 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
+					service.RecordAutoCooldownAbandoned(c.Request.Context(), failoverErr)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
@@ -563,6 +569,7 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), true, nil)
 		}
 
+		service.RecordOpenAIAutoCooldownBackup(c.Request.Context(), account, result, service.GetActualOpenAIUpstreamEndpoint(c))
 		submitChatUsage(result)
 		reqLog.Debug("openai_chat_completions.request_completed",
 			zap.Int64("account_id", account.ID),

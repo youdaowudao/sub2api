@@ -27,23 +27,25 @@ import (
 
 // openaiStreamingResult streaming response result
 type openaiStreamingResult struct {
-	usage            *OpenAIUsage
-	firstTokenMs     *int
-	responseID       string
-	imageCount       int
-	imageOutputSizes []string
-	searchCount      int
+	autoCooldownCompleted bool
+	usage                 *OpenAIUsage
+	firstTokenMs          *int
+	responseID            string
+	imageCount            int
+	imageOutputSizes      []string
+	searchCount           int
 }
 
 var errOpenAISSEPanic = errors.New("openai SSE reader panicked")
 
 type openaiNonStreamingResult struct {
 	*OpenAIUsage
-	usage            *OpenAIUsage
-	responseID       string
-	imageCount       int
-	imageOutputSizes []string
-	searchCount      int
+	autoCooldownCompleted bool
+	usage                 *OpenAIUsage
+	responseID            string
+	imageCount            int
+	imageOutputSizes      []string
+	searchCount           int
 }
 
 func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string) (*openaiStreamingResult, error) {
@@ -398,12 +400,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	streamSearchSeen := make(map[string]struct{})
 	resultWithUsage := func() *openaiStreamingResult {
 		return &openaiStreamingResult{
-			usage:            usage,
-			firstTokenMs:     firstTokenMs,
-			responseID:       responseID,
-			imageCount:       imageCounter.Count(),
-			imageOutputSizes: imageCounter.Sizes(),
-			searchCount:      searchCounter,
+			autoCooldownCompleted: !clientDisconnected && (terminalEventType == "response.completed" || terminalEventType == "response.done"),
+			usage:                 usage,
+			firstTokenMs:          firstTokenMs,
+			responseID:            responseID,
+			imageCount:            imageCounter.Count(),
+			imageOutputSizes:      imageCounter.Sizes(),
+			searchCount:           searchCounter,
 		}
 	}
 	flushPending := func(disconnectMessage string) {
@@ -2242,12 +2245,13 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	}
 
 	return &openaiNonStreamingResult{
-		OpenAIUsage:      usage,
-		usage:            usage,
-		responseID:       extractOpenAIResponseIDFromJSONBytes(body),
-		imageCount:       countOpenAIResponseImageOutputsFromJSONBytes(body),
-		imageOutputSizes: collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
-		searchCount:      countGrokNativeSearchCallsFromJSONBytes(body),
+		OpenAIUsage:           usage,
+		autoCooldownCompleted: autoCooldownNeedsBackup(ctx) && autoCooldownCompletedResponsesJSON(body),
+		usage:                 usage,
+		responseID:            extractOpenAIResponseIDFromJSONBytes(body),
+		imageCount:            countOpenAIResponseImageOutputsFromJSONBytes(body),
+		imageOutputSizes:      collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
+		searchCount:           countGrokNativeSearchCallsFromJSONBytes(body),
 	}, nil
 }
 
@@ -2357,12 +2361,13 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 	}
 
 	return &openaiNonStreamingResult{
-		OpenAIUsage:      usage,
-		usage:            usage,
-		responseID:       extractOpenAIResponseIDFromJSONBytes(body),
-		imageCount:       countOpenAIImageOutputsFromSSEBody(bodyText),
-		imageOutputSizes: collectOpenAIImageOutputSizesFromSSEBody(bodyText),
-		searchCount:      countGrokNativeSearchCallsFromSSEBody(bodyText),
+		OpenAIUsage:           usage,
+		autoCooldownCompleted: terminalOK && (terminalType == "response.completed" || terminalType == "response.done"),
+		usage:                 usage,
+		responseID:            extractOpenAIResponseIDFromJSONBytes(body),
+		imageCount:            countOpenAIImageOutputsFromSSEBody(bodyText),
+		imageOutputSizes:      collectOpenAIImageOutputSizesFromSSEBody(bodyText),
+		searchCount:           countGrokNativeSearchCallsFromSSEBody(bodyText),
 	}, nil
 }
 

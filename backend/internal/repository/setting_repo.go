@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -9,6 +11,34 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/setting"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+func (r *settingRepository) CompareAndSetAutoCooldown(ctx context.Context, base int64, params service.AutoCooldownParams) (string, error) {
+	payload, err := json.Marshal(params)
+	if err != nil {
+		return "", err
+	}
+	query := `WITH policy AS (SELECT clock_timestamp() AS effective_at)
+INSERT INTO settings (key,value,updated_at)
+SELECT $1,($2::jsonb || jsonb_build_object('revision',$3::bigint+1,'effective_at',effective_at))::text,effective_at
+FROM policy
+WHERE $3::bigint=0
+ON CONFLICT (key) DO NOTHING RETURNING value`
+	if base > 0 {
+		query = `WITH policy AS (SELECT clock_timestamp() AS effective_at)
+UPDATE settings AS s
+SET value=($2::jsonb || jsonb_build_object('revision',$3::bigint+1,'effective_at',policy.effective_at))::text,
+    updated_at=policy.effective_at
+FROM policy
+WHERE s.key=$1 AND s.value::jsonb->>'revision'=($3::bigint)::text
+RETURNING s.value`
+	}
+	var raw string
+	err = scanSingleRow(ctx, r.client, query, []any{service.SettingKeyAutoUpstreamCooldown, string(payload), base}, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", service.ErrAutoCooldownConflict
+	}
+	return raw, err
+}
 
 // SetContentModerationConfig holds live group rows until the setting is written.
 // Deletion takes FOR UPDATE on the group before cleaning this setting, so both

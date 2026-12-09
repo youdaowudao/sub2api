@@ -371,6 +371,8 @@
             </div>
           </div>
 
+          <AutoUpstreamCooldownCard :settings="autoUpstreamCooldown" />
+
           <!-- Stream Timeout Settings -->
           <div class="card">
             <div
@@ -9183,6 +9185,7 @@ import type {
   AuthSourceType,
   SystemSettings,
   WSIngressConfigView,
+  AutoUpstreamCooldownView,
   UpdateSettingsRequest,
   DefaultSubscriptionSetting,
   DefaultPlatformQuotasMap,
@@ -9216,6 +9219,7 @@ import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import WSIngressSettingsCard from "@/components/admin/settings/WSIngressSettingsCard.vue";
+import AutoUpstreamCooldownCard from "@/components/admin/settings/AutoUpstreamCooldownCard.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
@@ -9263,6 +9267,7 @@ import {
 
 const { t, locale } = useI18n();
 const wsIngressConfig = ref<WSIngressConfigView | null>(null);
+const autoUpstreamCooldown = ref<AutoUpstreamCooldownView | null>(null);
 const appStore = useAppStore();
 // 关闭 step-up 开关是敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 码重试
 const settingsStepUp = useStepUp();
@@ -11329,6 +11334,7 @@ async function loadSettings() {
   try {
     const settings = await adminAPI.settings.getSettings();
     wsIngressConfig.value = settings.ws_ingress_config ?? null;
+    autoUpstreamCooldown.value = settings.auto_upstream_cooldown ?? null;
     nativeTPMRecoverySupported.value =
       typeof settings.openai_native_tpm_stream_recovery_enabled === "boolean";
     nativeTPMRecoverySaveUnconfirmed.value = false;

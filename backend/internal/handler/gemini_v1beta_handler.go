@@ -524,8 +524,9 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 
 	// 查询粘性会话绑定的账号 ID（用于检测账号切换）
 	var sessionBoundAccountID int64
+	var sessionBindingErr error
 	if sessionKey != "" {
-		sessionBoundAccountID, _ = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), groupID, sessionKey)
+		sessionBoundAccountID, sessionBindingErr = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), groupID, sessionKey)
 		if sessionBoundAccountID > 0 {
 			prefetchedGroupID := int64(0)
 			if groupID != nil {
@@ -604,6 +605,11 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 
 	// 判断是否真的绑定了粘性会话：有 sessionKey 且已经绑定到某个账号
 	hasBoundSession := sessionKey != "" && sessionBoundAccountID > 0
+	if actor.probe == nil && !hasForcePlatform && !hasBoundSession && (sessionBindingErr == nil || errors.Is(sessionBindingErr, service.ErrStickySessionNotFound)) && cachedContentBinding == nil &&
+		(action == "generateContent" || action == "streamGenerateContent") {
+		c.Request = c.Request.WithContext(h.gatewayService.WithAutoCooldown(c.Request.Context(), groupID, "gemini:"+action, clientRequestedModel(c, urlModel), modelName))
+		defer func() { service.FinishAutoCooldown(c.Request.Context()) }()
+	}
 	cleanedForUnknownBinding := false
 
 	maxAccountSwitches := h.maxAccountSwitchesGemini
@@ -808,6 +814,7 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 			actor.probe.trace.BeginForward(account)
 		}
 		// 5) forward (根据平台分流)
+		service.MarkAutoCooldownForwardStarted(c.Request.Context())
 		var result *service.ForwardResult
 		requestCtx := c.Request.Context()
 		usedFallback := account.GeminiModelFallbackActive(requestCtx, modelName)
@@ -875,6 +882,9 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 		if actor.probe != nil {
 			h.gatewayService.CompleteGroupTextProbe(account, result)
 			return
+		}
+		if result != nil {
+			service.RecordAutoCooldownBackup(c.Request.Context(), account, result.UpstreamModel, result.AutoCooldownEndpoint, result.Usage.OutputTokens, result.AutoCooldownCompleted && !result.ClientDisconnect)
 		}
 
 		// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）

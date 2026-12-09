@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -147,6 +148,9 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 	if legacyErr == nil && legacyAccountID > 0 {
 		openAIStickyLegacyReadFallbackHit.Add(1)
 		return legacyAccountID, nil
+	}
+	if autoCooldownFrom(ctx) != nil && legacyErr != nil && !errors.Is(legacyErr, ErrStickySessionNotFound) {
+		return 0, legacyErr
 	}
 	return accountID, err
 }

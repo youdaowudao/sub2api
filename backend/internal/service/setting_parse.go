@@ -299,6 +299,7 @@ func parseForwardedClientIPHeadersSetting(value string) ([]string, error) {
 
 // parseSettings 解析设置到结构体
 func (s *SettingService) parseSettings(settings map[string]string) *SystemSettings {
+	autoCooldown, _ := decodeAutoCooldownPolicy(settings[SettingKeyAutoUpstreamCooldown])
 	emailVerifyEnabled := settings[SettingKeyEmailVerifyEnabled] == "true"
 	loginAgreementDocuments := parseLoginAgreementDocuments(settings[SettingKeyLoginAgreementDocuments])
 	loginAgreementUpdatedAt := strings.TrimSpace(settings[SettingKeyLoginAgreementUpdatedAt])
@@ -329,8 +330,9 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	checkin := checkinConfigResultFromSettings(settings)
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
 	result := &SystemSettings{
-		Checkin:            &checkin,
-		CaptchaScenePolicy: policy, CaptchaScenePolicyInvalid: policyInvalid,
+		AutoUpstreamCooldown: autoCooldown,
+		Checkin:              &checkin,
+		CaptchaScenePolicy:   policy, CaptchaScenePolicyInvalid: policyInvalid,
 		UserAccountBlockDurationHours:          &blockSettings.DurationHours,
 		RegistrationEnabled:                    settings[SettingKeyRegistrationEnabled] == "true",
 		RegistrationOverseasVerifyEnabled:      settings[SettingKeyRegistrationOverseasVerifyEnabled] != "false",

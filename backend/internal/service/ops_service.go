@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"log/slog"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -200,6 +201,7 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 		SettingKeyOpsAdvancedSettings,
 		SettingKeyOpsRuntimeLogConfig,
 		SettingKeyWSIngressSettings,
+		SettingKeyAutoUpstreamCooldown,
 	})
 	if err != nil {
 		if s.openAIGatewayService != nil && s.openAIGatewayService.cfg != nil {
@@ -221,6 +223,11 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 	normalizeOpsAdvancedSettings(advanced)
 
 	s.runtimeSettings.Store(&opsRuntimeSettingsSnapshot{monitoringEnabled: monitoringEnabled, advanced: *advanced})
+	if policy, err := decodeAutoCooldownPolicy(values[SettingKeyAutoUpstreamCooldown]); err == nil {
+		s.PublishAutoCooldownPolicy(policy)
+	} else {
+		slog.Warn("ops.auto_upstream_cooldown_invalid")
+	}
 	if s.systemLogSink != nil {
 		persistAccessLogs := false
 		if raw, ok := values[SettingKeyOpsRuntimeLogConfig]; ok {
@@ -249,6 +256,22 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 			return ErrWSIngressSettingsInvalid
 		}
 		gateway.publishWSIngressConfig(view)
+	}
+	return nil
+}
+
+func (s *OpsService) PublishAutoCooldownPolicy(policy AutoCooldownPolicy) {
+	if limiter := s.autoCooldownRateLimiter(); limiter != nil {
+		limiter.publishAutoCooldownPolicy(policy)
+	}
+}
+
+func (s *OpsService) autoCooldownRateLimiter() *RateLimitService {
+	if s.gatewayService != nil && s.gatewayService.rateLimitService != nil {
+		return s.gatewayService.rateLimitService
+	}
+	if s.openAIGatewayService != nil {
+		return s.openAIGatewayService.rateLimitService
 	}
 	return nil
 }
@@ -294,6 +317,10 @@ func (s *OpsService) startRuntimeSettingsRefresh(ctx context.Context, interval t
 	go func() {
 		defer close(done)
 		defer s.runtimeRefreshRunning.Store(false)
+		if limiter := s.autoCooldownRateLimiter(); limiter != nil {
+			workerDone := limiter.startAutoCooldown(refreshCtx)
+			defer func() { <-workerDone }()
+		}
 		for {
 			delay := jitterDuration(interval, jitterPercent)
 			timer := time.NewTimer(delay)

@@ -533,6 +533,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	if accountID <= 0 {
 		var err error
 		accountID, err = s.service.getStickySessionAccountID(ctx, req.GroupID, sessionHash)
+		ctx = autoCooldownStickyContext(ctx, accountID, err, req.ExcludedIDs)
 		if err != nil || accountID <= 0 {
 			return nil, false, nil
 		}
@@ -1836,6 +1837,9 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if account == nil {
 		return false, "account_nil"
 	}
+	if autoCooldownBlocksAccount(ctx, account, req.RequestedModel) {
+		return false, "auto_upstream_cooldown"
+	}
 	if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
 		defer func() {
 			if !compatible && reason != "video_price_missing" && reason != "video_reference_mismatch" {
@@ -2208,6 +2212,7 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 	useUpstreamTokenCost bool,
 	platformOverride ...string,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	resetAutoCooldownSelection(ctx)
 	platform := PlatformOpenAI
 	if len(platformOverride) > 0 {
 		platform = platformOverride[0]
@@ -2455,6 +2460,9 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	if strings.TrimSpace(previousResponseID) == "" && !videoRelayBindOnly(ctx, requiredCapability) {
 		guardianParentAccountID = s.resolveOpenAIGuardianParentAccountID(ctx, groupID)
 	}
+	if guardianParentAccountID > 0 || previousResponseID != "" {
+		ctx = autoCooldownSelectionContext(ctx, true)
+	}
 	scheduler := s.getOpenAIAccountScheduler(ctx)
 	if scheduler == nil {
 		decision.Layer = openAIAccountScheduleLayerLoadBalance
@@ -2590,10 +2598,14 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 
 	var stickyAccountID int64
+	var stickyErr error
 	if sessionHash != "" && s.cache != nil {
-		if accountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash); err == nil && accountID > 0 {
-			stickyAccountID = accountID
-		}
+		stickyAccountID, stickyErr = s.getStickySessionAccountID(ctx, groupID, sessionHash)
+	}
+	if sessionHash != "" && s.cache == nil {
+		ctx = autoCooldownSelectionContext(ctx, true)
+	} else {
+		ctx = autoCooldownStickyContext(ctx, stickyAccountID, stickyErr, excludedIDs)
 	}
 	stickyWeighted := s.isOpenAIAdvancedSchedulerStickyWeightedEnabled(ctx)
 	subscriptionPriority := s.isOpenAIAdvancedSchedulerSubscriptionPriorityEnabled(ctx)
