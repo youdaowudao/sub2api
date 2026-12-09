@@ -86,12 +86,18 @@ func countedManualRepository(t *testing.T) (*scheduledTestPlanRepository, *white
 	a, _ := scheduledWhitelistFixture(t)
 	_, err := integrationDB.ExecContext(context.Background(), `UPDATE accounts SET extra=jsonb_set(COALESCE(extra,'{}'::jsonb),'{scheduled_whitelist_test}','{"scope_revision":"counted-scope"}'::jsonb,true) WHERE id=$1`, a.ID)
 	require.NoError(t, err)
+	r, counts := whitelistRepositoryWithCounts(t)
+	return r, counts, a.ID
+}
+
+func whitelistRepositoryWithCounts(t *testing.T) (*scheduledTestPlanRepository, *whitelistStatementCounts) {
+	t.Helper()
 	connector, err := pq.NewConnector(integrationDSN)
 	require.NoError(t, err)
 	counts := &whitelistStatementCounts{values: make(map[string]int)}
 	db := sql.OpenDB(&whitelistCountingConnector{Connector: connector, counts: counts})
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	return &scheduledTestPlanRepository{db: db}, counts, a.ID
+	return &scheduledTestPlanRepository{db: db}, counts
 }
 
 func TestManualWhitelistActualSQLCountsForStartProgressFinishAndRetry(t *testing.T) {

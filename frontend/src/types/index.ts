@@ -2642,6 +2642,7 @@ export interface WhitelistTestModelResult {
   retry_at?: string
   action?: 'paused' | 'restored' | 'fallback_preserved' | 'stale'
   reason?: string
+  reason_code?: 'draft_preview_protocol_unknown' | 'draft_model_unsupported'
 }
 
 export interface WhitelistTestBatch {
@@ -2649,8 +2650,14 @@ export interface WhitelistTestBatch {
   started_at: string
   models: WhitelistTestModelResult[]
   cancelled: boolean
+  draft?: boolean
   concurrency?: number
   stop_reason?: 'user_requested' | 'configuration_changed' | 'connection_changed'
+}
+
+export interface WhitelistDraftTarget {
+  model: string
+  preview_protocol?: string
 }
 
 export interface ManualWhitelistTestRun {
@@ -2659,6 +2666,7 @@ export interface ManualWhitelistTestRun {
   applicable: boolean
   remove_models: string[]
   testable_models?: string[]
+  supports_draft_models?: boolean
   scope_revision?: string
   apply_reason?: 'not_started' | 'running' | 'no_result' | 'cancelled' | 'incomplete' | 'no_success' | 'stale'
 }

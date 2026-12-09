@@ -4,15 +4,31 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
 )
+
+type draftRetryTransport struct{ *httpUpstreamRecorder }
+
+func (u draftRetryTransport) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	if err := ValidateWhitelistTestRequest(req, id, proxy); err != nil {
+		return nil, err
+	}
+	resp, err := u.Do(req, proxy, id, concurrency)
+	ObserveWhitelistTestResponse(req, resp, id, proxy)
+	return resp, err
+}
 
 type manualCoordinatorRepo struct {
 	ScheduledManualWhitelistRepo
@@ -26,6 +42,61 @@ type mixedWhitelistScanRepo struct {
 	entered      chan struct{}
 	gate         <-chan struct{}
 	active, peak atomic.Int32
+}
+
+func TestDraftWhitelistAutomaticRetryUsesFrozenModelAndProtocol(t *testing.T) {
+	account := adaptiveCNAccountTestAccount(19, PlatformCommandCode)
+	svc, wire := adaptiveCNAccountTestService(account, &http.Response{
+		StatusCode: http.StatusNotFound,
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"model_not_found"}}`)),
+	}, &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture\"}\n\ndata: {\"type\":\"response.completed\"}\n\n")),
+	})
+	svc.httpUpstream = draftRetryTransport{wire}
+	protocol := APIProtocolResponses
+	const model = "candidate-frozen-protocol"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	batch := &WhitelistBatchState{
+		RunID: "draft-retry", ScopeRevision: DraftWhitelistScopeRevision(account.ScheduledWhitelistState().ScopeRevision),
+		ConnectionProof: WhitelistConnectionProof(account), StartedAt: time.Now(), Concurrency: 1,
+		Models: DraftWhitelistBatchModels(ctx, account, []ManualWhitelistModelInput{{Model: model, PreviewProtocol: &protocol}}),
+	}
+	plan := &ScheduledTestPlan{AccountID: account.ID, Kind: ScheduledTestWhitelistManual, Enabled: true, BatchState: batch}
+	repo := &manualCoordinatorRepo{}
+	require.Equal(t, []int{0}, batch.ClaimAvailable(time.Now(), 1))
+	require.NoError(t, runClaimedManualWhitelistRound(ctx, plan, repo, svc.runManualWhitelistBackground))
+	require.Len(t, wire.requests, 1)
+	require.Equal(t, "waiting_retry", batch.Models[0].Status)
+	require.NotNil(t, batch.Models[0].RetryAt)
+	require.Equal(t, 2*time.Minute, batch.Models[0].RetryAt.Sub(batch.Models[0].Attempts[0].FinishedAt))
+	require.Empty(t, batch.ClaimAvailable(batch.Models[0].RetryAt.Add(-time.Nanosecond), 1))
+
+	// Preserve the two-minute interval while aging the stored round so the real
+	// runner can process the due row immediately in the test.
+	simulatedInterval := 2*time.Minute + time.Second
+	retry := batch.Models[0].RetryAt.Add(-simulatedInterval)
+	batch.Models[0].RetryAt = &retry
+	batch.Models[0].Attempts[0].FinishedAt = batch.Models[0].Attempts[0].FinishedAt.Add(-simulatedInterval)
+	raw, err := json.Marshal(batch)
+	require.NoError(t, err)
+	var resumed WhitelistBatchState
+	require.NoError(t, json.Unmarshal(raw, &resumed))
+	plan.BatchState = &resumed
+	require.Equal(t, []int{0}, resumed.ClaimAvailable(time.Now(), 1))
+	require.NoError(t, runClaimedManualWhitelistRound(ctx, plan, repo, svc.runManualWhitelistBackground))
+	require.Len(t, wire.requests, 2)
+	for i, req := range wire.requests {
+		require.Equal(t, http.MethodPost, req.Method)
+		require.Equal(t, "http://responses.example/v1/responses", req.URL.String())
+		var payload struct{ Model string }
+		require.NoError(t, json.Unmarshal(wire.bodies[i], &payload))
+		require.Equal(t, model, payload.Model)
+	}
+	require.Equal(t, "success", resumed.Models[0].Status)
+	require.Len(t, resumed.Models[0].Attempts, 2)
+	require.Equal(t, resumed.Models[0].Attempts[0].WireProof, resumed.Models[0].Attempts[1].WireProof)
 }
 
 func (r *mixedWhitelistScanRepo) enter() {
@@ -119,7 +190,7 @@ func TestManualWhitelistCoordinatorParallelStopAndWriteFailure(t *testing.T) {
 			t.Cleanup(func() { closeGate.Do(func() { close(gate) }) })
 			var active, peak, sent atomic.Int32
 			var badBudget atomic.Bool
-			probe := func(work context.Context, _ int64, model, _, _ string) WhitelistAttempt {
+			probe := func(work context.Context, _ int64, row WhitelistModelResult, _, _ string) WhitelistAttempt {
 				if AccountTestPoolBudget(work) != 2 {
 					badBudget.Store(true)
 				}
@@ -127,10 +198,10 @@ func TestManualWhitelistCoordinatorParallelStopAndWriteFailure(t *testing.T) {
 				for old := peak.Load(); value > old && !peak.CompareAndSwap(old, value); old = peak.Load() {
 				}
 				sent.Add(1)
-				arrivals <- model
+				arrivals <- row.Model
 				<-gate
 				active.Add(-1)
-				return WhitelistAttempt{Model: model, Status: "success", FinishedAt: time.Now(), WireProof: "fixture-proof"}
+				return WhitelistAttempt{Model: row.Model, Status: "success", FinishedAt: time.Now(), WireProof: "fixture-proof"}
 			}
 			done := make(chan error, 1)
 			go func() { done <- runClaimedManualWhitelistRound(ctx, p, r, probe) }()

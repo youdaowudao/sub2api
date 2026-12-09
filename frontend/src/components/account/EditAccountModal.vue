@@ -403,14 +403,15 @@
             ><template #header-actions>
                 <WhitelistBatchControls
                   :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
-                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-retry="canRetryManualWhitelist" :supports-draft="supportsDraftWhitelist" :show-immediate="showingImmediateWhitelist" :connection-dirty="quickTestConnectionDirty" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :start-notice="whitelistController.startNotice.value" :awaiting-start-result="whitelistController.awaitingStartResult.value" :showing-previous-result="whitelistController.showingPreviousResult.value"
-                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :stop-notice="whitelistController.stopNotice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="manualWhitelistControlPending" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
-                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :stop-notice="whitelistController.stopNotice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="manualWhitelistControlPending" :starting-models="pendingWhitelistModels" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
+                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch"
                   @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
                 />
               </template><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :preview-protocol="whitelistPreviewModels.get(model)" :connection-dirty="quickTestConnectionDirty" :batch-result="whitelistBatchResults[model]" :batch-busy="!!whitelistTargetInFlight(model)" />
+                <WhitelistTestModelDetails v-if="whitelistRowsByModel.has(model) || (showingImmediateWhitelist && whitelistBatchResults[model])" :model="model" :row="whitelistRowsByModel.get(model)" :immediate="showingImmediateWhitelist ? whitelistBatchResults[model] : undefined" :cancelled="!pendingWhitelistModels && currentWhitelistBatch?.cancelled" />
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :preview-protocol="whitelistPreviewModels.get(model)" :connection-dirty="quickTestConnectionDirty" :batch-busy="!!whitelistTargetInFlight(model)" />
                 <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
@@ -1023,14 +1024,15 @@
           ><template #header-actions>
                 <WhitelistBatchControls
                   :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
-                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-retry="canRetryManualWhitelist" :supports-draft="supportsDraftWhitelist" :show-immediate="showingImmediateWhitelist" :connection-dirty="quickTestConnectionDirty" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :start-notice="whitelistController.startNotice.value" :awaiting-start-result="whitelistController.awaitingStartResult.value" :showing-previous-result="whitelistController.showingPreviousResult.value"
-                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :stop-notice="whitelistController.stopNotice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="manualWhitelistControlPending" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
-                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :stop-notice="whitelistController.stopNotice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="manualWhitelistControlPending" :starting-models="pendingWhitelistModels" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
+                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch"
                   @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
                 />
               </template><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :preview-protocol="whitelistPreviewModels.get(model)" :connection-dirty="quickTestConnectionDirty" :batch-result="whitelistBatchResults[model]" :batch-busy="!!whitelistTargetInFlight(model)" />
+                <WhitelistTestModelDetails v-if="whitelistRowsByModel.has(model) || (showingImmediateWhitelist && whitelistBatchResults[model])" :model="model" :row="whitelistRowsByModel.get(model)" :immediate="showingImmediateWhitelist ? whitelistBatchResults[model] : undefined" :cancelled="!pendingWhitelistModels && currentWhitelistBatch?.cancelled" />
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :preview-protocol="whitelistPreviewModels.get(model)" :connection-dirty="quickTestConnectionDirty" :batch-busy="!!whitelistTargetInFlight(model)" />
                 <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
@@ -1310,14 +1312,15 @@
             <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-epoch="whitelistSyncEpoch" @upstream-candidates="updateWhitelistPreviewModels"><template #header-actions>
                 <WhitelistBatchControls
                   :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
-                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-retry="canRetryManualWhitelist" :supports-draft="supportsDraftWhitelist" :show-immediate="showingImmediateWhitelist" :connection-dirty="quickTestConnectionDirty" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :start-notice="whitelistController.startNotice.value" :awaiting-start-result="whitelistController.awaitingStartResult.value" :showing-previous-result="whitelistController.showingPreviousResult.value"
-                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :stop-notice="whitelistController.stopNotice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="manualWhitelistControlPending" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
-                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :stop-notice="whitelistController.stopNotice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="manualWhitelistControlPending" :starting-models="pendingWhitelistModels" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
+                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch"
                   @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
                 />
               </template><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :preview-protocol="whitelistPreviewModels.get(model)" :connection-dirty="quickTestConnectionDirty" :batch-result="whitelistBatchResults[model]" :batch-busy="!!whitelistTargetInFlight(model)" />
+                <WhitelistTestModelDetails v-if="whitelistRowsByModel.has(model) || (showingImmediateWhitelist && whitelistBatchResults[model])" :model="model" :row="whitelistRowsByModel.get(model)" :immediate="showingImmediateWhitelist ? whitelistBatchResults[model] : undefined" :cancelled="!pendingWhitelistModels && currentWhitelistBatch?.cancelled" />
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :preview-protocol="whitelistPreviewModels.get(model)" :connection-dirty="quickTestConnectionDirty" :batch-busy="!!whitelistTargetInFlight(model)" />
                 <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
@@ -1553,14 +1556,15 @@
             <ModelWhitelistSelector :model-value="allowedModels" @update:model-value="setAllowedModels" :model-mappings="modelMappings" platform="anthropic" ><template #header-actions>
                 <WhitelistBatchControls
                   :batch-running="whitelistBatchRunning" :batch-stopping="whitelistBatchStopping" :immediate-results="whitelistBatchResults" :quick-busy="whitelistQuickBusy.size > 0" :testable-count="whitelistTestable.length"
-                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
+                  :manual-available="manualWhitelistAvailable" :can-start-manual="canStartManualWhitelist" :can-retry="canRetryManualWhitelist" :supports-draft="supportsDraftWhitelist" :show-immediate="showingImmediateWhitelist" :connection-dirty="quickTestConnectionDirty" :manual-start-ready="manualStartReady" :can-apply="canApplyManualWhitelist"
                   :start-notice="whitelistController.startNotice.value" :awaiting-start-result="whitelistController.awaitingStartResult.value" :showing-previous-result="whitelistController.showingPreviousResult.value"
-                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :stop-notice="whitelistController.stopNotice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="manualWhitelistControlPending" :starting-models="whitelistController.startingModels.value" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
-                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch" @start-manual="startManualWhitelist"
+                  :manual-busy="manualWhitelistBusy" :background-entry="useBackgroundWhitelist" :concurrency-input="whitelistConcurrencyInput" :valid-concurrency="validWhitelistConcurrency" :read-busy="whitelistController.reading.value" :can-read="whitelistController.canRead.value" :stop-notice="whitelistController.stopNotice.value" :explicit-restart="whitelistController.explicitRestart.value" :pending-control="manualWhitelistControlPending" :starting-models="pendingWhitelistModels" :draft-models="allowedModels" :next-read-at="whitelistController.nextReadAt.value" :draft-changed="!whitelistDraftMatchesSaved" @update:concurrency-input="whitelistConcurrencyInput = $event" @retry="retryManualWhitelist" @restart="restartManualWhitelist" :manual-error="manualWhitelistError" :run="manualWhitelistRun"
+                  :applied="appliedWhitelistRun" @test="startWhitelistPrimary" @stop="stopWhitelistBatch"
                   @refresh="refreshManualWhitelist" @cancel="cancelManualWhitelist" @apply="applyManualWhitelist" @undo="undoManualWhitelist"
                 />
               </template><template #model-actions="{ model }">
-                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty"  :batch-result="whitelistBatchResults[model]" :batch-busy="!!whitelistTargetInFlight(model)" />
+                <WhitelistTestModelDetails v-if="whitelistRowsByModel.has(model) || (showingImmediateWhitelist && whitelistBatchResults[model])" :model="model" :row="whitelistRowsByModel.get(model)" :immediate="showingImmediateWhitelist ? whitelistBatchResults[model] : undefined" :cancelled="!pendingWhitelistModels && currentWhitelistBatch?.cancelled" />
+                <AccountQuickModelTest :account="account" :mapping-key="model" :target="model" :active="show && modelRestrictionMode === 'whitelist'" :connection-dirty="quickTestConnectionDirty" :batch-busy="!!whitelistTargetInFlight(model)" />
                 <span v-if="account?.extra?.scheduled_whitelist_test?.paused?.[model]" class="text-xs text-amber-600 dark:text-amber-400 break-words" :title="account.extra.scheduled_whitelist_test.paused[model].reason">{{ t('admin.accounts.batchTest.action.paused') }}</span>
                 <button v-if="supportsFallback(model, model)" type="button" class="btn btn-secondary btn-sm text-xs" data-testid="gemini-fallback-toggle" :data-mapping="model" @click.stop="toggleFallback(model)">{{ t('admin.accounts.quickTest.fallback') }} {{ expandedFallbackKeys.includes(model) ? '▾' : '▸' }}</button>
               </template></ModelWhitelistSelector>
@@ -3619,6 +3623,7 @@ import WhitelistBatchControls from '@/components/account/WhitelistBatchControls.
 import { preserveUntouchedTestEdit } from '@/utils/accountTestEditPatch'
 import { useAccountTextBatch } from '@/composables/useAccountTextBatch'
 import { useManualWhitelistRun, whitelistBatch, whitelistRunActive } from '@/composables/useManualWhitelistRun'
+import WhitelistTestModelDetails from '@/components/admin/account/WhitelistTestModelDetails.vue'
 import { useDocumentVisibility } from '@vueuse/core'
 import { isSavedPrimaryWhitelistModel, isTextTestModel, quickTestUnavailable } from '@/utils/accountQuickModelTest'
 import GeminiFallbackPanel from '@/components/account/GeminiFallbackPanel.vue'
@@ -4806,7 +4811,7 @@ function quickConnectionSignature() {
   return JSON.stringify([form.proxy_id, editBaseUrl.value, editApiKey.value, editApiProtocol.value, editAccountMode.value, editOpenCodeAccountMode.value, openAIResponsesMode.value, props.account?.platform === 'openai' && props.account.type === 'apikey' ? [openAIEndpointCapabilities.value, openAIVideoEnabled.value] : null, editAdaptiveBaseUrls.value, editOpenCodeGoProtocolRules.value, editZhipuOrganization.value, editZhipuProject.value, editBedrockAccessKeyId.value, editBedrockSecretAccessKey.value, editBedrockSessionToken.value, editBedrockRegion.value, editBedrockForceGlobal.value, editBedrockApiKeyValue.value, editVertexProjectId.value, editVertexClientEmail.value, editVertexLocation.value, editVertexApiKey.value, antigravityProjectId.value, grokOAuthCustomBaseUrlEnabled.value, grokOAuthBaseUrl.value, customBaseUrlEnabled.value, customBaseUrl.value, headerOverrideEnabled.value, headerOverrideRows.value, tlsFingerprintEnabled.value, tlsFingerprintProfileId.value, anthropicAPIKeyAuthScheme.value])
 }
 const quickTestConnectionDirty = computed(() => !!props.account && quickConnectionSignature() !== savedQuickTestConnection.value)
-const { results: whitelistBatchResults, running: whitelistBatchRunning, stopping: whitelistBatchStopping, run: runWhitelistBatch, stop: stopWhitelistBatch } = useAccountTextBatch(() => props.account?.id)
+const { results: whitelistBatchResults, running: whitelistBatchRunning, stopping: whitelistBatchStopping, backgroundRunId: immediateBackgroundRunId, run: runWhitelistBatch, stop: stopWhitelistBatch } = useAccountTextBatch(() => props.account?.id)
 const quickTestSession = provideAccountQuickTestSession(computed(() => props.account), key => t(key))
 watch(allowedModels, models => {
   for (const model of whitelistPreviewModels.keys()) {
@@ -4817,16 +4822,31 @@ watch(allowedModels, models => {
   }
 }, { flush: 'sync' })
 const whitelistQuickBusy = computed(() => new Set(quickTestSession.actualInFlight.value.map(row => row.key)))
-const whitelistTestable = computed(() => allowedModels.value.filter(model => isSavedPrimaryWhitelistModel(props.account, model) && isTextTestModel(props.account, model) && !quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value)))
+const whitelistEligiblePreviews = computed(() => {
+  const targets = new Map<string, string>()
+  if (!supportsDraftWhitelist.value) return targets
+  for (const model of allowedModels.value) {
+    const protocol = whitelistPreviewModels.get(model)
+    if (protocol !== undefined && !isSavedPrimaryWhitelistModel(props.account, model) &&
+        !quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value, true)) targets.set(model, protocol)
+  }
+  return targets
+})
+const whitelistTestable = computed(() => allowedModels.value.filter(model => whitelistEligiblePreviews.value.has(model) ||
+  (isSavedPrimaryWhitelistModel(props.account, model) && isTextTestModel(props.account, model) && !quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value))))
 async function runWhitelistTests() {
   if (!props.account || !props.show || whitelistBatchRunning.value || whitelistQuickBusy.value.size || manualWhitelistActive.value || whitelistController.pending.value || whitelistController.applying.value || whitelistController.unknownStart.value || (manualWhitelistAvailable.value && !whitelistController.known.value) || !validWhitelistConcurrency.value || !whitelistTestable.value.length) return
   const targets = [...whitelistTestable.value]
   whitelistBatchResults.value = {}
   for (const model of allowedModels.value) if (!targets.includes(model)) {
-    const reason = !isSavedPrimaryWhitelistModel(props.account, model) ? 'saveFirst' : quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value)
+    const reason = !isSavedPrimaryWhitelistModel(props.account, model) && !supportsDraftWhitelist.value
+      ? 'saveFirst' : quickTestUnavailable(props.account, model, model, quickTestConnectionDirty.value, whitelistPreviewModels.has(model))
     whitelistBatchResults.value[model] = { status: 'skipped', error: reason ? t('admin.accounts.quickTest.' + reason) : t('admin.accounts.batchTest.notEligible') }
   }
-  await runWhitelistBatch(props.account, targets, true, whitelistConcurrency.value)
+  await runWhitelistBatch(props.account, targets, true, whitelistConcurrency.value, false, {
+    previewModels: whitelistEligiblePreviews.value,
+    backgroundRunId: currentWhitelistBatch.value?.run_id
+  })
 }
 
 const upstreamGroupSource = computed(() => {
@@ -4908,13 +4928,12 @@ const videoRelaySavedMappings = computed(() => videoRelayMappingRows(
 ))
 
 
-// The manual result is a server-owned saved round, never a new draft or an
-// instruction to change an account automatically. Only the explicit Apply
-// action below filters the local draft.
 const manualWhitelistAvailable = computed(() => typeof props.account?.saved_whitelist_testable_count === 'number')
 const documentVisibility = useDocumentVisibility()
-const whitelistController = useManualWhitelistRun(computed(() => props.account?.id), computed(() => props.show && modelRestrictionMode.value === 'whitelist' && manualWhitelistAvailable.value && documentVisibility.value === 'visible'), adminAPI.scheduledTests, key => t(key))
+const whitelistController = useManualWhitelistRun(computed(() => props.account?.id), computed(() => props.show && modelRestrictionMode.value === 'whitelist' && manualWhitelistAvailable.value && documentVisibility.value === 'visible'), adminAPI.scheduledTests, (key, values) => values ? t(key, values) : t(key))
 const { snapshot: manualWhitelistRun, error: manualWhitelistError } = whitelistController
+const supportsDraftWhitelist = computed(() => manualWhitelistAvailable.value && manualWhitelistRun.value?.supports_draft_models === true)
+const currentWhitelistBatch = computed(() => whitelistBatch(manualWhitelistRun.value))
 const manualWhitelistControlPending = computed(() => whitelistController.pending.value || whitelistController.awaitingStartResult.value)
 const manualWhitelistBusy = computed(() => whitelistController.reading.value || manualWhitelistControlPending.value)
 const manualWhitelistActive = computed(() => whitelistRunActive(manualWhitelistRun.value))
@@ -4935,10 +4954,20 @@ const whitelistDraftMatchesSaved = computed(() =>
   modelRestrictionMode.value === 'whitelist'
 )
 const backgroundCoversImmediate = computed(() => {
-  const batch = manualWhitelistRun.value?.plan?.batch
-  const eligible = manualWhitelistRun.value?.testable_models ?? batch?.models.filter(row => row.status !== 'skipped').map(row => row.model)
-  return !!eligible?.length && whitelistTestable.value.every(model => eligible.includes(model)) && whitelistDraftMatchesSaved.value
+  const savedEligible = manualWhitelistRun.value?.testable_models
+    ?? manualWhitelistRun.value?.plan?.batch?.models.filter(row => row.status !== 'skipped').map(row => row.model) ?? []
+  if (whitelistDraftMatchesSaved.value) return savedEligible.length > 0 && whitelistTestable.value.every(model => savedEligible.includes(model))
+  if (!supportsDraftWhitelist.value || !whitelistTestable.value.length) return false
+  const account = props.account
+  const previewSupported = account?.type === 'apikey' ||
+    (account?.platform !== 'antigravity' && (account?.type === 'oauth' || account?.type === 'setup-token'))
+  return whitelistTestable.value.every(model => whitelistEligiblePreviews.value.has(model) ? previewSupported : savedEligible.includes(model))
 })
+function draftWhitelistTargets() {
+  if (whitelistDraftMatchesSaved.value) return undefined
+  const previews = whitelistEligiblePreviews.value
+  return allowedModels.value.map(model => ({ model, preview_protocol: previews.get(model) }))
+}
 const useBackgroundWhitelist = computed(() => !whitelistBatchRunning.value && (
   manualWhitelistActive.value || manualWhitelistControlPending.value || !!whitelistController.unknownStart.value ||
   (manualWhitelistAvailable.value && !whitelistController.known.value) || backgroundCoversImmediate.value
@@ -4947,7 +4976,20 @@ const saveInProgress = computed(() => submitting.value || showMixedChannelWarnin
 const manualStartReady = computed(() => manualWhitelistAvailable.value && whitelistController.known.value && backgroundCoversImmediate.value && validWhitelistConcurrency.value &&
   !manualWhitelistActive.value && !appliedWhitelistRun.value && !manualWhitelistControlPending.value && !whitelistController.applying.value)
 const canStartManualWhitelist = computed(() => manualStartReady.value && !whitelistController.unknownStart.value)
-const canApplyManualWhitelist = computed(() => whitelistDraftMatchesSaved.value && !saveInProgress.value && !manualWhitelistBusy.value && !whitelistController.unknownStart.value && !appliedWhitelistRun.value && !!manualWhitelistRun.value?.applicable)
+const canRetryManualWhitelist = computed(() => currentWhitelistBatch.value?.draft
+  ? supportsDraftWhitelist.value && whitelistController.known.value && validWhitelistConcurrency.value &&
+    !quickTestConnectionDirty.value && !manualWhitelistActive.value && !manualWhitelistBusy.value && !whitelistController.unknownStart.value
+  : canStartManualWhitelist.value && whitelistDraftMatchesSaved.value)
+const canApplyManualWhitelist = computed(() => whitelistDraftMatchesSaved.value && !currentWhitelistBatch.value?.draft && !saveInProgress.value && !manualWhitelistBusy.value && !whitelistController.unknownStart.value && !appliedWhitelistRun.value && !!manualWhitelistRun.value?.applicable)
+const pendingWhitelistModels = computed(() => manualWhitelistActive.value && !whitelistController.awaitingStartResult.value
+  ? null : whitelistController.startingModels.value)
+const showingImmediateWhitelist = computed(() => !manualWhitelistActive.value && !pendingWhitelistModels.value && !whitelistController.awaitingStartResult.value &&
+  Object.keys(whitelistBatchResults.value).length > 0 && immediateBackgroundRunId.value === currentWhitelistBatch.value?.run_id)
+const whitelistRowsByModel = computed(() => new Map(
+  (pendingWhitelistModels.value?.map(model => ({ model, status: 'pending' as const }))
+    ?? (whitelistController.awaitingStartResult.value || showingImmediateWhitelist.value ? [] : currentWhitelistBatch.value?.models ?? []))
+    .map(row => [row.model, row])
+))
 watch(saveInProgress, value => { if (value) whitelistController.cancelApply() }, { flush: 'sync' })
 watch(() => whitelistScopeSignature(), () => whitelistController.cancelApply(), { flush: 'sync' })
 function clearManualWhitelist() {
@@ -4957,7 +4999,7 @@ function clearManualWhitelist() {
 async function refreshManualWhitelist() { return whitelistController.read() }
 async function startManualWhitelist() {
   if (!canStartManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.value.size) return
-  await whitelistController.control('start', { concurrency: whitelistConcurrency.value })
+  await whitelistController.control('start', { concurrency: whitelistConcurrency.value, models: draftWhitelistTargets() })
 }
 async function startWhitelistPrimary() {
   if (whitelistController.applying.value || !validWhitelistConcurrency.value) return
@@ -4966,11 +5008,11 @@ async function startWhitelistPrimary() {
 }
 async function restartManualWhitelist() {
   if (!manualStartReady.value || !whitelistController.explicitRestart.value || whitelistBatchRunning.value || whitelistQuickBusy.value.size) return
-  return whitelistController.control('start', { concurrency: whitelistConcurrency.value, explicit: true })
+  return whitelistController.control('start', { concurrency: whitelistConcurrency.value, models: draftWhitelistTargets(), explicit: true })
 }
 async function retryManualWhitelist() {
   const runId = manualWhitelistRun.value?.result?.batch?.run_id
-  if (!runId || !canStartManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.value.size) return
+  if (!runId || !canRetryManualWhitelist.value || whitelistBatchRunning.value || whitelistQuickBusy.value.size) return
   return whitelistController.control('retry', { concurrency: whitelistConcurrency.value, runId })
 }
 async function cancelManualWhitelist() {

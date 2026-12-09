@@ -158,6 +158,7 @@ let whitelistFixtureEnabled = false
 let whitelistFixtureStarts = 0
 let whitelistFixtureStops = 0
 const whitelistFixtureModels = Array.from({length:13},(_,i)=>'gemini-fixture-'+i)
+const whitelistFixtureCandidate = 'gemini-synced-' + 'unbroken'.repeat(16)
 function endWhitelistFixture(cancelled=false) {
   const old=whitelistFixture.plan.batch
   const models=old.models.map((row,i)=>({...row,status:cancelled?(i<10?'success':'pending'):i===0?'success':i===1?'failure':'unknown',
@@ -188,6 +189,20 @@ const server = createServer(async(req,res)=>{
             segments:[{resolution:'1440p',min_seconds:5,max_seconds:10,final_model:'provider-video-alt',unit:'per_item',upstream_price:'0.8',price:1.6}],
             cost_rules:[{...rule(1.6),max_seconds:10}],removed_cost_rules:[rule(0.6)]}
         ]}
+      }else if(whitelistFixtureEnabled && req.method==='POST' && path==='/api/v1/admin/accounts/21/models/sync-upstream'){
+        data={models:[whitelistFixtureCandidate]}
+      }else if(whitelistFixtureEnabled && req.method==='POST' && path==='/api/v1/admin/accounts/21/whitelist-test-run/draft'){
+        let raw=''
+        for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw)
+        const saved=Object.keys(account.credentials.model_mapping).filter(model=>model!=='gemini-fixture-2')
+        assert(input.concurrency===10,'draft batch uses the configured concurrency')
+        assert(JSON.stringify(input.models)===JSON.stringify([...saved.map(model=>({model})),{model:whitelistFixtureCandidate,preview_protocol:''}]),'draft start must include only current selections in order')
+        whitelistFixtureStarts++
+        const batch={run_id:'browser-draft',draft:true,started_at:new Date().toISOString(),concurrency:10,cancelled:false,
+          models:input.models.map(({model})=>({model,status:'success',attempts:[{status:'success',actual_model:model,elapsed_ms:20,finished_at:time}]}))}
+        whitelistFixture={...whitelistFixture,result:{...whitelistFixture.result,batch},applicable:false,remove_models:[],apply_reason:'stale'}
+        data=whitelistFixture
       }else if(whitelistFixtureEnabled && path==='/api/v1/admin/accounts/21/whitelist-test-run'){
         if(req.method==='POST'){
           let raw='';for await(const chunk of req)raw+=chunk
@@ -212,6 +227,14 @@ const server = createServer(async(req,res)=>{
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw)
         geminiQuickTests.push(input)
+        if(whitelistFixtureEnabled && input.preview_model===whitelistFixtureCandidate){
+          res.setHeader('content-type','text/event-stream')
+          for(const event of [{type:'test_start',model:input.preview_model},{type:'content',text:'fixture'},{type:'test_complete',success:true}]){
+            res.write('data: '+JSON.stringify(event)+'\n\n')
+          }
+          res.end()
+          return
+        }
         assert(input.model_id==='public-flash'&&['channel-A','channel-B'].includes(input.mapping_target),'quick test must identify saved exact target')
         res.setHeader('content-type','text/event-stream')
         res.write('data: '+JSON.stringify({type:'test_start',model:input.mapping_target})+'\n\n')
@@ -1328,7 +1351,7 @@ try {
       await click('[data-testid="model-restriction-whitelist"]')
       assert(await evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'tab switching discarded the round')
       await click('[data-testid="whitelist-remove-model"][data-model="gemini-fixture-0"]')
-      assert(await rowText(view,'已从草稿移除，测试记录保留'),'draft removal erased result ownership')
+      assert(await rowText('[data-testid="whitelist-other-models"]','已从草稿移除，测试记录保留'),'draft removal erased result ownership')
       assert(await evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===true'),'draft removal exposed a second immediate batch')
       await click('[data-testid="account-edit-cancel"]')
       await click('[data-testid="account-edit"]')
@@ -1361,6 +1384,47 @@ try {
       const input=changes.filter(change=>change.kind==='account'&&change.input.run_id==='browser-run-2').at(-1).input
       assert(!Object.hasOwn(input.credentials.model_mapping,'gemini-fixture-1')&&Object.hasOwn(input.credentials.model_mapping,'gemini-fixture-2'),'saved partial filter did not preserve unknowns')
       console.log('PASS whitelist click acknowledgement <5s, 10 claimed rows, tabs/delete/close/same-ID save, stop drain and partial apply/save; starts='+whitelistFixtureStarts+' stops='+whitelistFixtureStops)
+
+      whitelistFixture.supports_draft_models=true
+      await until(()=>evaluate('!document.querySelector("[data-tour=account-form-submit]")?.getClientRects().length'),'filtered update stayed open')
+      await click('[data-testid="account-edit"]')
+      await click('[data-testid="sync-upstream-models"]')
+      const candidateRemove=`[data-testid="whitelist-remove-model"][data-model="${whitelistFixtureCandidate}"]`
+      const candidateResult=`div:has(> ${candidateRemove}) > [data-testid="whitelist-model-batch-result"][data-model="${whitelistFixtureCandidate}"]`
+      const candidateInHistory=`[data-testid="whitelist-other-models"] [data-model="${whitelistFixtureCandidate}"]`
+      await until(()=>evaluate('!!document.querySelector('+JSON.stringify(candidateRemove)+')'),'synced candidate missing from whitelist')
+      await click('[data-testid="whitelist-remove-model"][data-model="gemini-fixture-2"]')
+      const savesBeforeDraft=changes.filter(change=>change.kind==='account').length
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===false'),'draft start unavailable')
+      await click(start)
+      await until(()=>rowText(candidateResult,'成功'),'synced candidate result did not appear in its row')
+      assert(whitelistFixtureStarts===3&&changes.filter(change=>change.kind==='account').length===savesBeforeDraft,'draft testing must send one start and no update')
+      assert(!await rowText(view,whitelistFixtureCandidate),'current candidate result duplicated in the header')
+      const columns=()=>evaluate('getComputedStyle(document.querySelector('+JSON.stringify(candidateRemove)+').parentElement.parentElement).gridTemplateColumns.split(" ").length')
+      assert(await columns()===2,'desktop whitelist entries should use two columns')
+      await send('Emulation.setDeviceMetricsOverride',{width:390,height:900,deviceScaleFactor:1,mobile:false})
+      await until(async()=>await columns()===1,'narrow whitelist entries should use one column')
+      await pointerClick(candidateResult+' > summary')
+      assert(await evaluate('document.querySelector('+JSON.stringify(candidateResult)+').open'),'long candidate result is not operable on a narrow screen')
+      const backup=`[data-testid="gemini-fallback-toggle"][data-mapping="${whitelistFixtureCandidate}"]`
+      const panel='[data-testid="gemini-fallback-panel"]'
+      await pointerClick(backup)
+      await until(()=>rowText(panel,whitelistFixtureCandidate),'long candidate backup panel did not open')
+      await pointerClick(backup)
+      await until(()=>evaluate('!document.querySelector('+JSON.stringify(panel)+')'),'long candidate backup panel did not close')
+      const quickTest=`[data-testid="quick-model-test"][data-target="${whitelistFixtureCandidate}"]`
+      await pointerClick(quickTest+' [data-testid="quick-model-test-button"]')
+      await until(()=>evaluate('!!document.querySelector('+JSON.stringify(quickTest+' [data-testid="quick-model-test-success"]')+')'),'long candidate quick test was not operable')
+      await pointerClick(candidateRemove)
+      assert(!await evaluate('document.querySelector('+JSON.stringify(candidateRemove)+')'),'long candidate remove was not operable')
+      assert(await rowText(candidateInHistory,whitelistFixtureCandidate),'removed candidate result was lost')
+      await pointerClick('[data-testid="sync-upstream-models"]')
+      await until(()=>rowText(candidateResult,'成功'),'candidate result was not restored to its row')
+      assert(!await evaluate('document.querySelector('+JSON.stringify(candidateInHistory)+')'),'restored candidate also remained in the collapsed results')
+      await click('[data-tour="account-form-submit"]')
+      await until(()=>changes.filter(change=>change.kind==='account').length===savesBeforeDraft+1,'ordinary update did not save the selected draft once')
+      const draftUpdate=changes.filter(change=>change.kind==='account').at(-1).input
+      assert(draftUpdate.credentials.model_mapping[whitelistFixtureCandidate]===whitelistFixtureCandidate&&!Object.hasOwn(draftUpdate.credentials.model_mapping,'gemini-fixture-2')&&!draftUpdate.run_id,'draft update lost the selection or used a filter binding')
     }finally{whitelistFixtureEnabled=false;whitelistFixture=null;account=savedAccount;group=savedGroup}
   }
 

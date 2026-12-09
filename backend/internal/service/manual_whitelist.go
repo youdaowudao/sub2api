@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
 const ManualWhitelistDefaultConcurrency = 10
@@ -15,6 +18,97 @@ const ManualWhitelistMaxConcurrency = 9007199254740991
 type ManualWhitelistStartOptions struct {
 	Concurrency int
 	RetryRunID  string
+	Draft       bool
+	Models      []ManualWhitelistModelInput
+}
+
+type ManualWhitelistModelInput struct {
+	Model           string  `json:"model"`
+	PreviewProtocol *string `json:"preview_protocol,omitempty"`
+}
+
+const draftWhitelistScopePrefix = "draft:"
+const draftWhitelistProtocolUnknown = "未发起测试。无法确定上游协议，请重新同步该模型后重试"
+const draftWhitelistProtocolUnknownCode = "draft_preview_protocol_unknown"
+const draftWhitelistUnsupported = "当前账号或模型不支持此文本测试"
+
+func DraftWhitelistScopeRevision(revision string) string { return draftWhitelistScopePrefix + revision }
+
+func (b *WhitelistBatchState) IsDraft() bool {
+	return b != nil && strings.HasPrefix(b.ScopeRevision, draftWhitelistScopePrefix)
+}
+
+func whitelistPreviewTextModelAllowed(a *Account, model string) bool {
+	return accountTestPreviewModelAllowed(a, model) && whitelistTextTestAccountAllowed(a, model)
+}
+
+func DraftWhitelistBatchModels(ctx context.Context, a *Account, models []ManualWhitelistModelInput) []WhitelistModelResult {
+	rows := make([]WhitelistModelResult, 0, len(models))
+	seen := make(map[string]bool, len(models))
+	for _, input := range models {
+		model := input.Model
+		if seen[model] {
+			continue
+		}
+		seen[model] = true
+		row := WhitelistModelResult{Model: model, Status: "skipped"}
+		switch {
+		case whitelistTextModelAllowed(a, model):
+			row.Status = "pending"
+		case input.PreviewProtocol == nil || !whitelistPreviewTextModelAllowed(a, model):
+			row.Reason = draftWhitelistUnsupported
+		default:
+			protocol := *input.PreviewProtocol
+			row.PreviewProtocol = &protocol
+			if a.routesByModel() {
+				if _, known := resolveModelTestProtocol(ctx, a, model, row.PreviewProtocol); !known {
+					row.Reason = draftWhitelistProtocolUnknown
+					break
+				}
+			}
+			row.Status = "pending"
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func DraftWhitelistNoModelsError(rows []WhitelistModelResult) error {
+	const code = "WHITELIST_TEST_NO_MODELS"
+	const message = "当前名单没有可测试的文本模型"
+	var count int
+	var model string
+	for _, row := range rows {
+		if row.Reason == draftWhitelistProtocolUnknown {
+			count++
+			model = row.Model
+		}
+	}
+	if count == 0 {
+		return infraerrors.BadRequest(code, message)
+	}
+	metadata := map[string]string{"reason": draftWhitelistProtocolUnknownCode}
+	if count == 1 {
+		metadata["model"] = model
+		return infraerrors.BadRequest(code, fmt.Sprintf("%s。%s", model, draftWhitelistProtocolUnknown)).WithMetadata(metadata)
+	}
+	return infraerrors.BadRequest(code, message+"。部分模型的上游协议无法确定，请重新同步模型后重试").WithMetadata(metadata)
+}
+
+func validateManualDraftWhitelistOptions(options ManualWhitelistStartOptions) error {
+	if !options.Draft {
+		return nil
+	}
+	if (options.RetryRunID == "") == (len(options.Models) == 0) {
+		return fmt.Errorf("请选择当前名单，或指定要重测的原草稿轮次")
+	}
+	for _, input := range options.Models {
+		if input.Model == "" || strings.TrimSpace(input.Model) != input.Model ||
+			(input.PreviewProtocol != nil && *input.PreviewProtocol != "" && !isNativeUpstreamProtocol(*input.PreviewProtocol)) {
+			return fmt.Errorf("测试名单包含无效的模型名称或协议，请刷新名单后重试")
+		}
+	}
+	return nil
 }
 
 // ParseAccountTestConcurrency deliberately rejects JSON exponent/fraction,
@@ -146,7 +240,7 @@ func ContinueManualWhitelist(a *Account, source, next *WhitelistBatchState) erro
 			return ErrWhitelistTestStale
 		}
 	}
-	if uncompleted == 0 || !slices.Equal(WhitelistTextTestModels(a), textRowsOfManualBatch(next)) {
+	if uncompleted == 0 || (!next.IsDraft() && !slices.Equal(WhitelistTextTestModels(a), textRowsOfManualBatch(next))) {
 		return ErrWhitelistTestStale
 	}
 	return nil

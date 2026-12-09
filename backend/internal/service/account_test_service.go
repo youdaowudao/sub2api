@@ -391,8 +391,15 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	if guard, ok := ctx.Value(whitelistProbeGuardKey{}).(*whitelistProbeGuard); ok {
-		if account.ScheduledWhitelistState().ScopeRevision != guard.revision || WhitelistConnectionProof(account) != guard.proof || !whitelistTextModelAllowed(account, modelID) {
-			guard.stopReason = WhitelistConfigurationStopReason(account, &WhitelistBatchState{ScopeRevision: guard.revision, ConnectionProof: guard.proof})
+		guard.stopReason = WhitelistConfigurationStopReason(account, &WhitelistBatchState{ScopeRevision: guard.revision, ConnectionProof: guard.proof})
+		if guard.stopReason != "" {
+			return s.sendErrorAndEnd(c, "Saved test configuration changed")
+		}
+		if testOpts.PreviewModel != "" {
+			if !whitelistPreviewTextModelAllowed(account, modelID) {
+				return s.sendErrorAndEnd(c, "当前账号或模型不支持后台草稿测试，未发起请求")
+			}
+		} else if !whitelistTextModelAllowed(account, modelID) {
 			return s.sendErrorAndEnd(c, "Saved test configuration changed")
 		}
 		guard.actual = account
@@ -3727,15 +3734,23 @@ func parseTestSSEOutput(body string) (responseText, errMsg string) {
 // RunWhitelistBackground uses the existing strict target adapter and never
 // converts local validation, cancellation or an absent terminal into failure.
 func (s *AccountTestService) RunWhitelistBackground(ctx context.Context, accountID int64, model, revision, proof string) WhitelistAttempt {
-	return s.runWhitelistBackground(ctx, accountID, model, revision, proof, true)
+	return s.runManualWhitelistBackground(ctx, accountID, WhitelistModelResult{Model: model}, revision, proof)
+}
+
+func (s *AccountTestService) runManualWhitelistBackground(ctx context.Context, accountID int64, row WhitelistModelResult, revision, proof string) WhitelistAttempt {
+	options := AccountTestOptions{MappingTarget: row.Model}
+	if row.PreviewProtocol != nil {
+		options = AccountTestOptions{PreviewModel: row.Model, PreviewProtocol: *row.PreviewProtocol}
+	}
+	return s.runWhitelistBackground(ctx, accountID, row.Model, revision, proof, options, true)
 }
 
 // Periodic pause/recovery retains its original classification policy.
 func (s *AccountTestService) RunPeriodicWhitelistBackground(ctx context.Context, accountID int64, model, revision, proof string) WhitelistAttempt {
-	return s.runWhitelistBackground(ctx, accountID, model, revision, proof, false)
+	return s.runWhitelistBackground(ctx, accountID, model, revision, proof, AccountTestOptions{MappingTarget: model}, false)
 }
 
-func (s *AccountTestService) runWhitelistBackground(ctx context.Context, accountID int64, model, revision, proof string, manualCompatibility bool) WhitelistAttempt {
+func (s *AccountTestService) runWhitelistBackground(ctx context.Context, accountID int64, model, revision, proof string, options AccountTestOptions, manualCompatibility bool) WhitelistAttempt {
 	started := time.Now()
 	guard := &whitelistProbeGuard{revision: revision, proof: proof, target: model, manualCompatibility: manualCompatibility}
 	ctx = context.WithValue(ctx, whitelistProbeGuardKey{}, guard)
@@ -3743,7 +3758,7 @@ func (s *AccountTestService) runWhitelistBackground(ctx context.Context, account
 	c, _ := gin.CreateTestContext(w)
 	c.Request = (&http.Request{}).WithContext(ctx)
 	c.Set(accountTestBackgroundKey, true)
-	err := s.TestAccountConnection(c, accountID, model, "", AccountTestModeDefault, AccountTestOptions{MappingTarget: model})
+	err := s.TestAccountConnection(c, accountID, model, "", AccountTestModeDefault, options)
 	attempt := WhitelistAttempt{Status: "unknown", FinishedAt: time.Now(), ElapsedMS: time.Since(started).Milliseconds()}
 	var success bool
 	for _, line := range strings.Split(w.Body.String(), "\n") {
@@ -3780,7 +3795,10 @@ func (s *AccountTestService) runWhitelistBackground(ctx context.Context, account
 		attempt.Model = guard.wireModel
 	}
 	if attempt.Status == "unknown" && attempt.Error == "" {
-		attempt.Error = "未确认上游模型或完整响应，未执行筛选动作"
+		attempt.Error = "未确认上游模型或完整响应"
+		if !strings.HasPrefix(revision, draftWhitelistScopePrefix) {
+			attempt.Error += "，未执行筛选动作"
+		}
 	}
 	if len(attempt.Error) > 1024 {
 		attempt.Error = attempt.Error[:1024]

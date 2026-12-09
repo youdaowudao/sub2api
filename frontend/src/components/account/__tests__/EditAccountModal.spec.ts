@@ -6,6 +6,8 @@ import AccountQuickModelTest from '../AccountQuickModelTest.vue'
 import GeminiFallbackPanel from '../GeminiFallbackPanel.vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { formatDateTime } from '@/utils/format'
+import accountsEN from '@/i18n/locales/en/admin/accounts'
+import accountsZH from '@/i18n/locales/zh/admin/accounts'
 import {
   BUILTIN_PLATFORM_CATALOG,
   resetPlatformCatalog,
@@ -15,15 +17,17 @@ import {
 type EditPayloadCase = { name: string; platform: string; type: string; credentials: Record<string, unknown>; extra: Record<string, unknown>; payload: { credentials: Record<string, unknown>; extra: Record<string, unknown>; preserve_model_mapping?: boolean }; action?: { selector?: string; value?: string; click?: boolean; text?: string } | null }
 const editCases = rawEditCases as EditPayloadCase[]
 
-const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, getWhitelistRun, startWhitelistRun, cancelWhitelistRun, syncUpstreamModels } = vi.hoisted(() => ({
+const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, getWhitelistRun, startWhitelistRun, startDraftWhitelistRun, cancelWhitelistRun, syncUpstreamModels, translateFixture } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
   authIsSimpleMode: { value: true },
   getWhitelistRun: vi.fn(),
   startWhitelistRun: vi.fn(),
+  startDraftWhitelistRun: vi.fn(),
   cancelWhitelistRun: vi.fn(),
-  syncUpstreamModels: vi.fn()
+  syncUpstreamModels: vi.fn(),
+  translateFixture: vi.fn<(key: string, params?: Record<string, unknown>) => string | undefined>()
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -54,7 +58,7 @@ vi.mock('@/api/admin', () => ({
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
       getSettings: vi.fn().mockResolvedValue({})
     },
-    scheduledTests: { getWhitelistRun, startWhitelistRun, cancelWhitelistRun },
+    scheduledTests: { getWhitelistRun, startWhitelistRun, startDraftWhitelistRun, cancelWhitelistRun },
     tlsFingerprintProfiles: {
       list: vi.fn().mockResolvedValue([])
     }
@@ -73,6 +77,8 @@ vi.mock('vue-i18n', async () => {
     ...actual,
     useI18n: () => ({
       t: (key: string, params?: Record<string, unknown>) => {
+        const translated = translateFixture(key, params)
+        if (translated) return translated
         switch (key) {
           case 'admin.accounts.batchTest.finishingCount': return `${key}:${params?.count}`
           case 'admin.accounts.batchTest.startedAt': return `${key} ${params?.time}`
@@ -122,6 +128,9 @@ const ModelWhitelistSelectorStub = defineComponent({
       <span data-testid="model-whitelist-value">
         {{ Array.isArray(modelValue) ? modelValue.join(',') : '' }}
       </span>
+      <div v-for="model in modelValue" :key="model" :data-whitelist-row="model">
+        <slot name="model-actions" :model="model" />
+      </div>
     </div>
   `
 })
@@ -439,6 +448,248 @@ describe('EditAccountModal', () => {
     }
   })
 
+  it('tests the current whitelist with synced candidates before saving once', async () => {
+    const account = { ...buildAccount(), platform: 'command_code', saved_whitelist_testable_count: 2 }
+    const [saved, removed, candidate, failed] = ['model-a', 'model-d', 'model-b', 'model-c']
+    account.credentials.model_mapping = { [saved]: saved, [removed]: removed }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    getWhitelistRun.mockReset().mockResolvedValue({
+      plan: null, applicable: false, remove_models: [], supports_draft_models: true, testable_models: [saved, removed],
+      result: { batch: { run_id: 'saved-1', models: [{ model: saved, status: 'success' }, { model: removed, status: 'unknown' }] } }
+    })
+    startWhitelistRun.mockReset()
+    startDraftWhitelistRun.mockReset().mockResolvedValue({
+      plan: null, applicable: false, apply_reason: 'stale', remove_models: [], supports_draft_models: true,
+      result: { batch: { run_id: 'draft-1', draft: true, models: [{ model: saved, status: 'success' }, { model: candidate, status: 'success' }, { model: failed, status: 'failure' }] } }
+    })
+    syncUpstreamModels.mockReset().mockResolvedValue({ models: [candidate, failed], preview_protocols: { [candidate]: 'responses' } })
+    const fetchMock = vi.fn().mockRejectedValue(new Error('unexpected immediate probe'))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountModal(account, false, true)
+    try {
+      await flushPromises()
+      const retry = () => wrapper.findAll('button').find(button => button.text() === 'admin.accounts.batchTest.retryIncomplete')!
+      expect(retry().attributes('disabled')).toBeUndefined()
+      await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+      await flushPromises()
+      await wrapper.get(`[data-testid="whitelist-remove-model"][data-model="${removed}"]`).trigger('click')
+      expect(retry().attributes('disabled')).toBeDefined()
+      await retry().trigger('click')
+      expect(startWhitelistRun).not.toHaveBeenCalled()
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      await flushPromises()
+      expect(startDraftWhitelistRun).toHaveBeenCalledOnce()
+      expect(startDraftWhitelistRun).toHaveBeenCalledWith(account.id, { concurrency: 10, models: [
+        { model: saved }, { model: candidate, preview_protocol: 'responses' }, { model: failed, preview_protocol: '' }
+      ] }, expect.anything())
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(updateAccountMock).not.toHaveBeenCalled()
+      expect(wrapper.get(`[data-testid="whitelist-model-batch-result"][data-model="${candidate}"]`).text()).toContain('admin.accounts.batchTest.success')
+      expect(wrapper.get('[data-testid="whitelist-manual-run"]').text()).not.toContain(candidate)
+      expect(wrapper.text()).not.toContain('admin.accounts.batchTest.applyReason.stale')
+      await wrapper.get(`[data-testid="whitelist-remove-model"][data-model="${failed}"]`).trigger('click')
+      const removedResults = wrapper.get('[data-testid="whitelist-other-models"]')
+      expect(removedResults.attributes('open')).toBeUndefined()
+      expect(removedResults.get(`[data-model="${failed}"]`).text()).toContain('admin.accounts.batchTest.failure')
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(updateAccountMock).toHaveBeenCalledOnce()
+      expect(updateAccountMock.mock.calls[0][1].credentials.model_mapping).toEqual({ [saved]: saved, [candidate]: candidate })
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('uses the dedicated candidate preview in an immediate Vertex batch with no saved list', async () => {
+    const account = { ...buildAccount(), type: 'service_account', platform: 'gemini', credentials: {}, saved_whitelist_testable_count: 0 }
+    const model = 'gemini-synced'
+    getWhitelistRun.mockReset().mockResolvedValue({ plan: null, result: null, applicable: false, remove_models: [], supports_draft_models: true, testable_models: [] })
+    syncUpstreamModels.mockReset().mockResolvedValue({ models: [model] })
+    startDraftWhitelistRun.mockReset()
+    updateAccountMock.mockReset()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('404 page not found', { status: 404 }))
+      .mockResolvedValueOnce(new Response('data: {"type":"error","code":"test_not_started","error":"fixture reason"}\n\n'))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountModal(account, false, true)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+      await flushPromises()
+      const test = wrapper.get('[data-testid="whitelist-test-all"]')
+      const row = () => wrapper.get(`[data-testid="whitelist-model-batch-result"][data-model="${model}"]`)
+      expect(test.attributes('disabled')).toBeUndefined()
+      await test.trigger('click')
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(fetchMock.mock.calls[0][0]).toMatch(/\/accounts\/1\/test\/model-preview$/)
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ preview_model: model })
+      expect(row().text()).toContain('admin.accounts.batchTest.notDispatched')
+      expect(row().text()).toContain('admin.accounts.batchTest.control.draftRouteUnavailable')
+      await test.trigger('click')
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(row().text()).toContain('fixture reason')
+      expect(row().text()).not.toContain('admin.accounts.batchTest.control.draftRouteUnavailable')
+      expect(wrapper.text()).not.toContain('admin.accounts.batchTest.saveWhitelistFirst')
+      expect(getWhitelistRun).toHaveBeenCalledOnce()
+      expect(startDraftWhitelistRun).not.toHaveBeenCalled()
+      expect(updateAccountMock).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('runs one exact saved probe and one candidate preview in the same immediate round', async () => {
+    const saved = 'gemini-existing', candidate = 'gemini-synced'
+    const account = { ...buildAccount(), type: 'service_account', platform: 'gemini', credentials: { model_mapping: { [saved]: saved } }, saved_whitelist_testable_count: 0 }
+    getWhitelistRun.mockReset().mockResolvedValue({ plan: null, result: null, applicable: false, remove_models: [], supports_draft_models: true, testable_models: [] })
+    syncUpstreamModels.mockReset().mockResolvedValue({ models: [candidate] })
+    startDraftWhitelistRun.mockReset()
+    startWhitelistRun.mockReset()
+    updateAccountMock.mockReset()
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const payload = JSON.parse(String(init.body))
+      const model = payload.preview_model ?? payload.mapping_target
+      return new Response([
+        { type: 'test_start', model }, { type: 'content', text: 'fixture' }, { type: 'test_complete', success: true }
+      ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountModal(account, false, true)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      await flushPromises()
+      expect(fetchMock.mock.calls.map(([url, init]) => [url.split('/accounts/1')[1], JSON.parse(String(init.body))])).toEqual([
+        ['/test', { model_id: saved, mapping_target: saved }],
+        ['/test/model-preview', { preview_model: candidate }]
+      ])
+      for (const model of [saved, candidate]) {
+        expect(wrapper.get(`[data-testid="whitelist-model-batch-result"][data-model="${model}"]`).text()).toContain('admin.accounts.batchTest.success')
+      }
+      expect(startDraftWhitelistRun).not.toHaveBeenCalled()
+      expect(startWhitelistRun).not.toHaveBeenCalled()
+      expect(updateAccountMock).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('retries the draft round after reopening an account with no saved models', async () => {
+    const account = { ...buildAccount(), platform: 'anthropic', credentials: {}, saved_whitelist_testable_count: 0 }
+    const candidate = 'claude-synced'
+    const outcome = { plan: null, applicable: false, apply_reason: 'cancelled', remove_models: [], supports_draft_models: true, testable_models: [],
+      result: { batch: { run_id: 'draft-before-close', draft: true, cancelled: true, models: [{ model: candidate, status: 'pending' }] } } }
+    getWhitelistRun.mockReset().mockResolvedValue(outcome)
+    startDraftWhitelistRun.mockReset().mockResolvedValue(outcome)
+    startWhitelistRun.mockReset()
+    syncUpstreamModels.mockReset()
+    const wrapper = mountModal(account, false, true)
+    try {
+      await flushPromises()
+      await wrapper.setProps({ show: false })
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+      expect(wrapper.get('[data-testid="whitelist-other-models"]').text()).toContain(candidate)
+      expect(wrapper.get('[data-testid="whitelist-test-all"]').attributes('disabled')).toBeDefined()
+      await wrapper.get('[data-testid="whitelist-test-concurrency"]').setValue('1')
+      const retry = wrapper.findAll('button').find(button => button.text() === 'admin.accounts.batchTest.retryIncomplete')!
+      expect(retry.attributes('disabled')).toBeUndefined()
+      await retry.trigger('click')
+      await flushPromises()
+      expect(startDraftWhitelistRun).toHaveBeenCalledWith(account.id, { concurrency: 1, retry_run_id: 'draft-before-close' }, expect.anything())
+      expect(startWhitelistRun).not.toHaveBeenCalled()
+      expect(syncUpstreamModels).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps the immediate results for the same background record and switches to a newer background round', async () => {
+    const account = { ...buildAccount(), saved_whitelist_testable_count: 1 }
+    const model = 'gpt-5.2'
+    account.credentials.model_mapping['gpt-5.3'] = 'gpt-5.3'
+    const recorded = (id: string, error: string) => ({
+      plan: null, applicable: false, remove_models: [], testable_models: [], supports_draft_models: true,
+      result: { batch: { run_id: id, cancelled: id === 'previous', models: [{ model, status: 'unknown', reason: error }] } }
+    })
+    getWhitelistRun.mockReset().mockResolvedValue(recorded('previous', 'earlier background error'))
+    let finish!: (value: Response) => void
+    const failure = () => new Response('data: {"type":"error","error":"immediate fixture error"}\n\n')
+    const fetchMock = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockImplementation(async () => failure())
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountModal(account)
+    try {
+      const result = () => wrapper.get(`[data-whitelist-row="${model}"] [data-testid="whitelist-model-batch-result"]`)
+      const panel = () => wrapper.get('[data-testid="whitelist-manual-run"]')
+      const refresh = () => panel().get('[data-testid="whitelist-refresh-run"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="whitelist-test-concurrency"]').setValue('1')
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      const queued = wrapper.get('[data-whitelist-row="gpt-5.3"] [data-testid="whitelist-model-batch-result"]')
+      expect(queued.text()).toContain('admin.accounts.batchTest.pending')
+      expect(queued.text()).not.toContain('admin.accounts.batchTest.cancelled')
+      expect(fetchMock).toHaveBeenCalledOnce()
+      finish(failure())
+      await flushPromises()
+      expect(result().text()).toContain('immediate fixture error')
+      expect(panel().element.tagName).toBe('DETAILS')
+      expect(panel().attributes('open')).toBeUndefined()
+      await refresh()
+      await flushPromises()
+      expect(result().text()).toContain('immediate fixture error')
+      getWhitelistRun.mockResolvedValueOnce(recorded('current', 'current background error'))
+      await refresh()
+      await flushPromises()
+      expect(result().text()).toContain('current background error')
+      expect(result().text()).not.toContain('immediate fixture error')
+      expect(panel().attributes('data-run-id')).toBe('current')
+      expect(panel().element.tagName).toBe('DIV')
+      expect(wrapper.get('[data-testid="whitelist-immediate-history"]').attributes('open')).toBeUndefined()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([accountsEN.accounts.batchTest, accountsZH.accounts.batchTest])('localizes an unknown upstream protocol in a draft row and a rejected start', async (locale) => {
+    const account = { ...buildAccount(), platform: 'command_code', credentials: {}, saved_whitelist_testable_count: 0 }
+    const model = 'candidate-without-protocol'
+    const reason = '后台原始协议文案'
+    const previous = { plan: null, applicable: false, remove_models: [], testable_models: [], supports_draft_models: true,
+      result: { batch: { run_id: 'previous', draft: true, models: [{ model, status: 'skipped', reason, reason_code: 'draft_preview_protocol_unknown' }] } } }
+    getWhitelistRun.mockReset().mockResolvedValue(previous)
+    syncUpstreamModels.mockReset().mockResolvedValue({ models: [model] })
+    startDraftWhitelistRun.mockReset().mockRejectedValue({ status: 400, reason: 'WHITELIST_TEST_NO_MODELS', message: reason,
+      metadata: { reason: 'draft_preview_protocol_unknown', model } })
+    translateFixture.mockImplementation((key, params) => {
+      if (key.endsWith('.draftProtocolUnknown')) return locale.draftProtocolUnknown
+      if (key.endsWith('.draftProtocolUnknownModel')) return locale.control.draftProtocolUnknownModel.replace('{model}', String(params?.model))
+    })
+    const wrapper = mountModal(account, false, true)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+      await flushPromises()
+      const row = wrapper.get(`[data-testid="whitelist-model-batch-result"][data-model="${model}"]`)
+      expect(row.text()).toContain(locale.draftProtocolUnknown)
+      await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain(locale.control.draftProtocolUnknownModel.replace('{model}', model))
+      expect(wrapper.text()).not.toContain(reason)
+      expect(wrapper.get('[data-testid="whitelist-manual-run"]').attributes('data-run-id')).toBe('previous')
+      expect(getWhitelistRun).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+      translateFixture.mockReset()
+    }
+  })
+
   it('uses the synced Command Code protocol and distinguishes an unstarted candidate test', async () => {
     const account = { ...buildAccount(), platform: 'command_code' }
     const withProtocol = 'provider-candidate'
@@ -553,20 +804,22 @@ describe('EditAccountModal', () => {
       expect(fetch).toHaveBeenCalledTimes(1)
       wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', ['gpt-5.3'])
       await flushPromises()
-      expect(wrapper.get('[data-testid="whitelist-immediate-history"]').text()).toContain('admin.accounts.batchTest.removedFromDraft')
+      const removed = wrapper.get('[data-testid="whitelist-other-models"]')
+      expect(removed.attributes('open')).toBeUndefined()
+      expect(removed.get('[data-model="gpt-5.2"]').text()).toContain('admin.accounts.batchTest.removedFromDraft')
       await wrapper.setProps({ show: false })
       finish(new Response('data: {"type":"test_start","model":"resolved-fixture-model"}\n\ndata: {"type":"content","text":"retained partial output"}\n\ndata: {"type":"error","error":"retained failure evidence"}\n\n'))
       await flushPromises()
       await wrapper.setProps({ show: true })
       await flushPromises()
       expect(fetch).toHaveBeenCalledTimes(1)
-      const history = wrapper.get('[data-testid="whitelist-immediate-history"]')
-      expect(history.text()).toContain('gpt-5.2')
-      expect(history.text()).toContain('retained failure evidence')
-      expect(history.text()).toContain('resolved-fixture-model')
-      expect(history.text()).toContain('retained partial output')
-      expect(history.text()).toMatch(/\d+\.\ds/)
-      expect(history.text()).toContain('admin.accounts.batchTest.not_started')
+      const row = wrapper.get('[data-whitelist-row="gpt-5.2"] [data-testid="whitelist-model-batch-result"]')
+      expect(row.text()).toContain('retained failure evidence')
+      expect(row.text()).toContain('resolved-fixture-model')
+      expect(row.text()).toContain('retained partial output')
+      expect(row.text()).toMatch(/\d+\.\ds/)
+      expect(wrapper.get('[data-whitelist-row="gpt-5.3"] [data-testid="whitelist-model-batch-result"]').text()).toContain('admin.accounts.batchTest.not_started')
+      expect(wrapper.find('[data-testid="whitelist-other-models"]').exists()).toBe(false)
     } finally { wrapper.unmount(); fetch.mockRestore() }
   })
 
@@ -588,18 +841,17 @@ describe('EditAccountModal', () => {
       expect(stop.attributes('disabled')).toBeUndefined()
       await stop.trigger('click')
       expect(stop.attributes('disabled')).toBeDefined()
-      const summary = wrapper.findAll('summary').find(row => row.text() === 'admin.accounts.batchTest.finishingCount:1')
-      expect(summary).toBeDefined()
-      expect(summary?.element.parentElement?.textContent).toContain('gpt-5.2 · admin.accounts.batchTest.running')
-      expect(summary?.element.parentElement?.textContent).toContain('gpt-5.3 · admin.accounts.batchTest.pending')
+      const result = (model: string) => wrapper.get(`[data-whitelist-row="${model}"] [data-testid="whitelist-model-batch-result"]`)
+      expect(wrapper.text()).toContain('admin.accounts.batchTest.finishingCount:1')
+      expect(result('gpt-5.2').text()).toContain('admin.accounts.batchTest.running')
+      expect(result('gpt-5.3').text()).toContain('admin.accounts.batchTest.pending')
       const signal = fetch.mock.calls[0][1]?.signal
       expect(signal?.aborted).not.toBe(true)
       finish?.(successResponse())
       await flushPromises()
       expect(fetch).toHaveBeenCalledTimes(1)
-      const history = wrapper.get('[data-testid="whitelist-immediate-history"]')
-      expect(history.get('[data-model="gpt-5.2"]').text()).toContain('admin.accounts.batchTest.success')
-      expect(history.get('[data-model="gpt-5.3"]').text()).toContain('admin.accounts.batchTest.not_started')
+      expect(result('gpt-5.2').text()).toContain('admin.accounts.batchTest.success')
+      expect(result('gpt-5.3').text()).toContain('admin.accounts.batchTest.not_started')
     } finally {
       wrapper.unmount()
       finish?.(successResponse())
@@ -651,12 +903,11 @@ describe('EditAccountModal', () => {
       finishes[0](new Response('data: {"type":"content","text":"a-late-output"}\n\ndata: {"type":"test_complete","success":true}\n\n'))
       await flushPromises()
       expect(fetch).toHaveBeenCalledTimes(2)
-      const history = () => wrapper.get('[data-testid="whitelist-immediate-history"]')
-      expect(history().text()).not.toContain('a-late-output')
+      expect(wrapper.text()).not.toContain('a-late-output')
       await wrapper.setProps({ account })
       await flushPromises()
-      expect(history().get('[data-model="gpt-5.2"]').text()).toContain('a-late-output')
-      expect(history().get('[data-model="gpt-5.3"]').text()).toContain('admin.accounts.batchTest.not_started')
+      expect(wrapper.get('[data-whitelist-row="gpt-5.2"] [data-testid="whitelist-model-batch-result"]').text()).toContain('a-late-output')
+      expect(wrapper.get('[data-whitelist-row="gpt-5.3"] [data-testid="whitelist-model-batch-result"]').text()).toContain('admin.accounts.batchTest.not_started')
     } finally {
       wrapper.unmount()
       finishes.forEach(finish => finish(successResponse()))
@@ -698,16 +949,17 @@ describe('EditAccountModal', () => {
       await wrapper.get('[data-testid="whitelist-test-all"]').trigger('click')
       expect(wrapper.text()).toContain('admin.accounts.batchTest.control.starting')
       expect(wrapper.text()).not.toContain('admin.accounts.batchTest.noRun')
-      const pending = () => wrapper.get('[data-testid="whitelist-starting-models"]')
-      expect(pending().text()).toContain('gpt-5.2')
+      const pending = () => wrapper.get('[data-testid="whitelist-model-batch-result"][data-model="gpt-5.2"]')
       expect(pending().text()).toContain('admin.accounts.batchTest.pending')
+      expect(wrapper.get('[data-whitelist-row="gpt-5.2"]').find('[data-testid="whitelist-model-batch-result"]').exists()).toBe(true)
       expect(wrapper.text()).not.toContain('admin.accounts.batchTest.control.startUnconfirmed')
       wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
       await flushPromises()
-      expect(pending().text()).toContain('gpt-5.2')
+      expect(wrapper.get('[data-testid="whitelist-other-models"]').text()).toContain('gpt-5.2')
       finishStart({ plan: { enabled: true, batch: { run_id: 'R2', models: [{ model: 'gpt-5.2', status: 'running' }] } }, result: null, applicable: false, remove_models: [] })
       await flushPromises()
-      expect(wrapper.find('[data-testid="whitelist-starting-models"]').exists()).toBe(false)
+      expect(pending().text()).toContain('admin.accounts.batchTest.running')
+      expect(pending().text()).not.toContain('admin.accounts.batchTest.pending')
       expect(wrapper.get('[data-testid="whitelist-manual-run"]').attributes('data-run-id')).toBe('R2')
       expect(startWhitelistRun).toHaveBeenCalledTimes(1)
     } finally { wrapper.unmount() }
@@ -836,6 +1088,7 @@ describe('EditAccountModal', () => {
         expect(panel().attributes('data-run-id')).toBe(retainedRunId)
         expect(panel().text()).toContain('admin.accounts.batchTest.control.accepted')
         expect(panel().text()).toContain('admin.accounts.batchTest.lastResult')
+        expect(wrapper.get('[data-whitelist-row="gpt-5.2"] [data-testid="whitelist-model-batch-result"]').text()).toContain('admin.accounts.batchTest.pending')
         expect(panel().text()).not.toContain('admin.accounts.batchTest.backgroundDone')
         expect(start().attributes('disabled')).toBeDefined()
         if (anotherActive) {
@@ -879,7 +1132,10 @@ describe('EditAccountModal', () => {
       expect(panel().text()).toContain(startedAt(current))
       expect(panel().text()).not.toContain(startedAt(earlierView))
       expect(panel().get('[data-testid="whitelist-outcome-counts"]').text()).toContain('admin.accounts.batchTest.outcomeCounts 6')
-      expect(panel().text().match(/current attempt error/g)).toHaveLength(6)
+      expect(panel().text()).not.toContain('current attempt error')
+      for (const model of models) {
+        expect(wrapper.get(`[data-whitelist-row="${model}"] [data-testid="whitelist-model-batch-result"]`).text()).toContain('current attempt error')
+      }
       expect(panel().text()).not.toContain('previous attempt error')
       expect(panel().text()).not.toContain('admin.accounts.batchTest.lastResult')
       expect(wrapper.text()).not.toContain('admin.accounts.batchTest.control.accepted')

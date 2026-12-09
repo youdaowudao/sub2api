@@ -385,6 +385,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, accountAdmin accountRouteGrou
 	// Each whitelist operation resolves its account in its existing read/lock path.
 	accounts.mount(http.MethodGet, "/:id/whitelist-test-run", h.Admin.ScheduledTest.GetManualWhitelistRun, h.Admin.ScheduledTest.GetManualWhitelistRun)
 	accounts.mount(http.MethodPost, "/:id/whitelist-test-run", h.Admin.ScheduledTest.StartManualWhitelistRun, h.Admin.ScheduledTest.StartManualWhitelistRun)
+	accounts.mount(http.MethodPost, "/:id/whitelist-test-run/draft", h.Admin.ScheduledTest.StartDraftManualWhitelistRun, h.Admin.ScheduledTest.StartDraftManualWhitelistRun)
 	accounts.mount(http.MethodPost, "/:id/whitelist-test-run/cancel", h.Admin.ScheduledTest.CancelManualWhitelistRun, h.Admin.ScheduledTest.CancelManualWhitelistRun)
 
 	independent.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)

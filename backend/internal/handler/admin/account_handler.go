@@ -1613,6 +1613,14 @@ type PreviewFromCRSRequest struct {
 // Test handles testing account connectivity with SSE streaming
 // POST /api/v1/admin/accounts/:id/test
 func (h *AccountHandler) Test(c *gin.Context) {
+	h.testAccount(c, false)
+}
+
+func (h *AccountHandler) TestModelPreview(c *gin.Context) {
+	h.testAccount(c, true)
+}
+
+func (h *AccountHandler) testAccount(c *gin.Context, previewOnly bool) {
 	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
 		response.BadRequest(c, "Invalid account ID")
@@ -1623,7 +1631,16 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	// Legacy empty body and empty model_id are valid. Explicit target is strict.
 	if c.Request.Body != nil {
 		decoder := json.NewDecoder(c.Request.Body)
-		if err := decoder.Decode(&req); err != nil {
+		var preview struct {
+			Model    json.RawMessage `json:"preview_model"`
+			Protocol string          `json:"preview_protocol"`
+		}
+		target := any(&req)
+		if previewOnly {
+			decoder.DisallowUnknownFields()
+			target = &preview
+		}
+		if err := decoder.Decode(target); err != nil {
 			if !errors.Is(err, io.EOF) {
 				response.BadRequest(c, "测试参数格式无效")
 				return
@@ -1635,6 +1652,13 @@ func (h *AccountHandler) Test(c *gin.Context) {
 				return
 			}
 		}
+		if previewOnly {
+			req.PreviewModel, req.PreviewProtocol = preview.Model, preview.Protocol
+		}
+	}
+	if previewOnly && req.PreviewModel == nil {
+		response.BadRequest(c, "请先指定要测试的白名单候选模型")
+		return
 	}
 	if req.PreviewModel == nil && req.PreviewProtocol != "" {
 		response.BadRequest(c, "请先指定要测试的白名单候选模型")

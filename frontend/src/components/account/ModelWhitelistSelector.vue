@@ -7,14 +7,14 @@
         @click="toggleDropdown"
         class="cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-2 dark:border-dark-500 dark:bg-dark-700"
       >
-        <div class="grid grid-cols-2 gap-1.5">
+        <div class="grid gap-1.5" :class="$slots['model-actions'] ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-2'">
           <div
             v-for="model in modelValue"
             :key="model"
             class="inline-flex items-center justify-between gap-1 rounded bg-gray-100 px-2 py-1 text-xs text-gray-700 dark:bg-dark-600 dark:text-gray-300"
             :class="$slots['model-actions'] ? 'min-w-0 flex-wrap' : ''"
           >
-            <span class="flex items-center gap-1 truncate">
+            <span class="flex items-center gap-1 truncate" :title="model">
               <ModelIcon :model="model" size="14px" />
               <span class="truncate">{{ model }}</span>
             </span>

@@ -96,6 +96,7 @@ func registerExistingScopedAccountRoutes(g accountRouteGroup, h *handler.Handler
 		{http.MethodPut, "/accounts/:id/opencode-go-usage/auto-refresh", h.Admin.Account.SetOpenCodeGoUsageAutoRefresh},
 		{http.MethodPost, "/accounts/:id/opencode-go-usage/refresh", h.Admin.Account.RefreshOpenCodeGoUsage},
 		{http.MethodPost, "/accounts/:id/test", h.Admin.Account.Test},
+		{http.MethodPost, "/accounts/:id/test/model-preview", h.Admin.Account.TestModelPreview},
 		{http.MethodPost, "/accounts/:id/recover-state", h.Admin.Account.RecoverState},
 		{http.MethodPost, "/accounts/:id/refresh", h.Admin.Account.Refresh},
 		{http.MethodPost, "/accounts/:id/apply-oauth-credentials", h.Admin.Account.ApplyOAuthCredentials},

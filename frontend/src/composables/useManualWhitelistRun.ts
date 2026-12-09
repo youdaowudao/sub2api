@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { scheduledTestsAPI } from '@/api/admin/scheduledTests'
-import type { ManualWhitelistTestRun } from '@/types'
+import type { ManualWhitelistTestRun, WhitelistDraftTarget } from '@/types'
 
 type Run = ManualWhitelistTestRun
 export const whitelistBatch = (run: Run | null) => run?.plan?.batch ?? run?.result?.batch
@@ -30,10 +30,10 @@ function hasNewRun(snapshot: Run | null, start: Control) {
 }
 
 type Read = { id: number; epoch: number; account: number; purpose: 'refresh' | 'apply'; abort: AbortController; cancel: () => void }
-type API = Pick<typeof scheduledTestsAPI, 'getWhitelistRun' | 'startWhitelistRun' | 'cancelWhitelistRun'>
+type API = Pick<typeof scheduledTestsAPI, 'getWhitelistRun' | 'startWhitelistRun' | 'startDraftWhitelistRun' | 'cancelWhitelistRun'>
 
-export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>, visible: Readonly<Ref<boolean>>, api: API = scheduledTestsAPI, translate: (key: string) => string = key => key) {
-  const message = (key: string) => translate(`admin.accounts.batchTest.control.${key}`)
+export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>, visible: Readonly<Ref<boolean>>, api: API = scheduledTestsAPI, translate: (key: string, values?: Record<string, string>) => string = key => key) {
+  const message = (key: string, values?: Record<string, string>) => translate(`admin.accounts.batchTest.control.${key}`, values)
   const snapshot = shallowRef<Run | null>(null)
   const error = ref('')
   const reading = ref(false)
@@ -52,7 +52,7 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
   const latestStart = () => operations().filter(op => op.type !== 'stop').at(-1)
   const startingModels = computed(() => {
     const start = latestStart()
-    const starting = start && (['pending', 'slow', 'unknown'].includes(start.phase) || (!start.closed && start.phase === 'confirmed'))
+    const starting = start && (['pending', 'slow', 'unknown', 'awaiting_result'].includes(start.phase) || (!start.closed && start.phase === 'confirmed'))
     return starting ? start.models : null
   })
   const unknownStart = computed(() => {
@@ -157,21 +157,24 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
       if (readFlight?.id === id) { readFlight = null; reading.value = false; applying.value = false; schedule() }
     }
   }
-  async function control(type: Control['type'], options: { concurrency?: number; runId?: string; explicit?: boolean } = {}) {
+  async function control(type: Control['type'], options: { concurrency?: number; runId?: string; explicit?: boolean; models?: WhitelistDraftTarget[] } = {}) {
     const accountID = account.value
     if (!accountID || disposed || applying.value) return
     if (operations().some(op => !op.closed && op.type === type)) return
     if (type !== 'stop' && (pending.value || awaitingStartResult.value || (unknownStart.value && !(options.explicit && explicitRestart.value)))) return
-    if (type === 'stop' && (!options.runId || awaitingStartResult.value)) return
+    if (type !== 'start' && !options.runId) return
+    if (type === 'stop' && awaitingStartResult.value) return
     if (type === 'stop') {
       const start = latestStart()
       if (start?.closed && startingModels.value === null) start.message = ''
     }
     barrier()
     needsCalibration = false
+    const batch = whitelistBatch(snapshot.value)
+    const draft = type === 'start' ? options.models !== undefined : options.runId === batch?.run_id && batch?.draft === true
     const models = type === 'retry'
-      ? whitelistBatch(snapshot.value)?.models.filter(row => ['unknown', 'pending', 'waiting_retry'].includes(row.status)).map(row => row.model) ?? []
-      : [...(snapshot.value?.testable_models ?? whitelistBatch(snapshot.value)?.models.filter(row => row.status !== 'skipped').map(row => row.model) ?? [])]
+      ? batch?.models.filter(row => ['unknown', 'pending', 'waiting_retry'].includes(row.status)).map(row => row.model) ?? []
+      : options.models?.map(row => row.model) ?? [...(snapshot.value?.testable_models ?? batch?.models.filter(row => row.status !== 'skipped').map(row => row.model) ?? [])]
     const priorRun = type === 'stop' ? options.runId ?? null : runId(snapshot.value)
     const op: Control = { id: ++controlID, account: accountID, type, priorRun, readSeq: writeSeq.value, phase: 'pending', closed: false, calibrationUsed: false, message: type === 'stop' ? message('stopping') : message('starting'), models }
     controls.value = [...controls.value, op]
@@ -184,9 +187,13 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
     }, 5_000)
     let hard: ReturnType<typeof setTimeout> | undefined
     const bound = new Promise<never>((_, reject) => { hard = setTimeout(() => reject(new Error(message('unconfirmed'))), 30_000) })
+    const requestOptions = { beforeDispatch: () => !op.closed }
+    const concurrency = options.concurrency ?? 10
     const request = type === 'stop'
-      ? api.cancelWhitelistRun(accountID, options.runId!, { beforeDispatch: () => !op.closed })
-      : api.startWhitelistRun(accountID, { concurrency: options.concurrency ?? 10, ...(type === 'retry' ? { retry_run_id: options.runId } : {}) }, { beforeDispatch: () => !op.closed })
+      ? api.cancelWhitelistRun(accountID, options.runId!, requestOptions)
+      : draft
+        ? api.startDraftWhitelistRun(accountID, type === 'retry' ? { concurrency, retry_run_id: options.runId! } : { concurrency, models: options.models! }, requestOptions)
+        : api.startWhitelistRun(accountID, { concurrency, ...(type === 'retry' ? { retry_run_id: options.runId } : {}) }, requestOptions)
     // A response after local closure is evidence to refresh, never a snapshot
     // write or a reason to replay a chargeable POST.
     void request.then(() => {
@@ -213,13 +220,23 @@ export function useManualWhitelistRun(account: Readonly<Ref<number | undefined>>
       }
     } catch (cause) {
       // Transport closure cannot prove whether a server transaction committed.
-      const failure = cause as { status?: number; reason?: string; code?: string; message?: string; response?: { status?: number } }
+      const failure = cause as { status?: number; reason?: string; code?: string | number; message?: string; metadata?: Record<string, string>; response?: { status?: number } }
       const status = failure?.status ?? failure?.response?.status
-      const reason = failure?.reason || failure?.code || ''
-      const definitelyRejected = ['WHITELIST_RUNNER_BUSY', 'WHITELIST_RUNNER_UNAVAILABLE', 'WHITELIST_START_TIMEOUT', 'WHITELIST_TEST_BUSY', 'WHITELIST_TEST_NO_MODELS', 'WHITELIST_TEST_STOPPING', 'WHITELIST_TEST_STALE', 'WHITELIST_TEST_ADMIN_REQUIRED', 'INVALID_TEST_CONCURRENCY', 'INVALID_MANUAL_TEST', 'ACCOUNT_NOT_FOUND'].includes(reason)
+      const reason = failure?.reason || (typeof failure?.code === 'string' ? failure.code : '')
+      const draftRouteUnavailable = draft && type !== 'stop' && status === 404 && !reason
+      const definitelyRejected = draftRouteUnavailable || ['WHITELIST_RUNNER_BUSY', 'WHITELIST_RUNNER_UNAVAILABLE', 'WHITELIST_START_TIMEOUT', 'WHITELIST_TEST_BUSY', 'WHITELIST_TEST_NO_MODELS', 'WHITELIST_TEST_STOPPING', 'WHITELIST_TEST_STALE', 'WHITELIST_TEST_ADMIN_REQUIRED', 'INVALID_TEST_CONCURRENCY', 'INVALID_MANUAL_TEST', 'ACCOUNT_NOT_FOUND'].includes(reason)
       op.phase = definitelyRejected && !!status ? 'settled' : op.phase === 'confirmed' ? 'confirmed' : 'unknown'
       const summary = op.phase === 'confirmed' ? message('newRound') : type === 'stop' ? message('stopUnconfirmed') : message('unconfirmed')
-      op.message = op.phase === 'settled' ? failure?.message || summary : summary + (failure?.message && failure.message !== summary ? ': ' + failure.message : '')
+      if (draftRouteUnavailable) op.message = message('draftRouteUnavailable')
+      else if (draft && reason === 'WHITELIST_TEST_STALE' && type !== 'start') op.message = message(type === 'stop' ? 'draftStopStale' : 'draftRetryStale')
+      else if (draft && reason === 'WHITELIST_TEST_NO_MODELS') {
+        if (failure.metadata?.reason === 'draft_preview_protocol_unknown') {
+          op.message = failure.metadata.model
+            ? message('draftProtocolUnknownModel', { model: failure.metadata.model })
+            : message('draftProtocolUnknownList')
+        } else op.message = translate('admin.accounts.batchTest.noTestableModels')
+      }
+      else op.message = op.phase === 'settled' ? failure?.message || summary : summary + (failure?.message && failure.message !== summary ? ': ' + failure.message : '')
       if (account.value === accountID) {
         if (op.phase === 'unknown') { needsCalibration = true; op.calibrationUsed = true }
         // A rejected control does not invalidate an already successful read.

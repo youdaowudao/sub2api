@@ -10,9 +10,40 @@ function run(id: string, terminal = false, cancelled = false): ManualWhitelistTe
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r }); return { promise, resolve } }
 afterEach(() => vi.useRealTimers())
 describe('whitelist request ownership', () => {
+  it.each([
+    ['start', { status: 404 }, 'draftRouteUnavailable'],
+    ['retry', { status: 409, reason: 'WHITELIST_TEST_STALE' }, 'draftRetryStale'],
+    ['stop', { status: 409, reason: 'WHITELIST_TEST_STALE' }, 'draftStopStale']
+  ] as const)('keeps the previous records after a definite draft %s rejection', async (type, error, message) => {
+    vi.useFakeTimers()
+    const scope = effectScope()
+    const previous = run('R1', type !== 'stop')
+    const batch = (previous.plan?.batch ?? previous.result?.batch)!
+    batch.draft = true
+    const api = {
+      getWhitelistRun: vi.fn().mockResolvedValue(previous),
+      startDraftWhitelistRun: vi.fn().mockRejectedValue(error),
+      startWhitelistRun: vi.fn(),
+      cancelWhitelistRun: vi.fn().mockRejectedValue(error)
+    }
+    const controller = scope.run(() => useManualWhitelistRun(ref(1), ref(true), api, key => key.split('.').at(-1)!))!
+    try {
+      await controller.read()
+      await controller.control(type, type === 'start' ? { models: [{ model: 'candidate', preview_protocol: '' }] } : { runId: 'R1' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(api.getWhitelistRun).toHaveBeenCalledOnce()
+      expect(api.startWhitelistRun).not.toHaveBeenCalled()
+      expect(api.startDraftWhitelistRun).toHaveBeenCalledTimes(type === 'stop' ? 0 : 1)
+      expect(api.cancelWhitelistRun).toHaveBeenCalledTimes(type === 'stop' ? 1 : 0)
+      expect(controller.snapshot.value).toBe(previous)
+      expect(type === 'stop' ? controller.stopNotice.value?.message : controller.startNotice.value).toBe(message)
+      expect(controller.unknownStart.value).toBeUndefined()
+    } finally { scope.stop() }
+  })
+
   it('keeps the intended pending target list separate from subsequent read snapshots', async () => {
     const scope = effectScope(), response = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(() => response.promise), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn(), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(() => response.promise), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), ref(false), api))!
     controller.snapshot.value = { plan: null, result: null, applicable: false, remove_models: [], testable_models: ['a'] }
     const control = controller.control('start')
@@ -25,7 +56,7 @@ describe('whitelist request ownership', () => {
   })
   it('retains the same account snapshot across a temporary null parent value', () => {
     const scope = effectScope(), account = ref<number | undefined>(1)
-    const api = { getWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn(), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(account, ref(false), api))!
     controller.snapshot.value = run('R1', true)
     account.value = undefined
@@ -46,7 +77,7 @@ describe('whitelist request ownership', () => {
   it('does not let an older GET undo stopping, and hide does not erase history', async () => {
     const scope = effectScope(), account = ref<number | undefined>(1), visible = ref(false)
     const get = deferred<ManualWhitelistTestRun>(), stop = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn(() => get.promise), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn(() => stop.promise) }
+    const api = { getWhitelistRun: vi.fn(() => get.promise), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn(() => stop.promise) }
     const controller = scope.run(() => useManualWhitelistRun(account, visible, api))!
     controller.snapshot.value = run('R1')
     visible.value = true
@@ -63,7 +94,7 @@ describe('whitelist request ownership', () => {
   it('releases a never-resolving read locally and keeps the last result', async () => {
     vi.useFakeTimers()
     const scope = effectScope(), visible = ref(false)
-    const api = { getWhitelistRun: vi.fn(() => new Promise<ManualWhitelistTestRun>(() => {})), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn(() => new Promise<ManualWhitelistTestRun>(() => {})), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     controller.snapshot.value = run('R1', true)
     visible.value = true
@@ -80,7 +111,7 @@ describe('whitelist request ownership', () => {
     const scope = effectScope(), visible = ref(false)
     const empty = { plan: null, result: null, applicable: false, remove_models: [] }
     const request = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn().mockResolvedValue(empty), startWhitelistRun: vi.fn().mockReturnValueOnce(request.promise).mockResolvedValue(run('R2', true)), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn().mockResolvedValue(empty), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn().mockReturnValueOnce(request.promise).mockResolvedValue(run('R2', true)), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     visible.value = true
     const control = controller.control('start')
@@ -108,7 +139,7 @@ describe('whitelist request ownership', () => {
     vi.useFakeTimers()
     const scope = effectScope(), visible = ref(false)
     const request = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn().mockResolvedValue(run('R2', true)), startWhitelistRun: vi.fn(() => request.promise), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn().mockResolvedValue(run('R2', true)), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(() => request.promise), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     controller.snapshot.value = run('R1', true)
     visible.value = true
@@ -123,7 +154,7 @@ describe('whitelist request ownership', () => {
   it('does not let a timed-out GET or its finally release a newer GET', async () => {
     vi.useFakeTimers()
     const scope = effectScope(), visible = ref(false), old = deferred<ManualWhitelistTestRun>(), fresh = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     controller.snapshot.value = run('R1', true)
     visible.value = true
@@ -143,7 +174,7 @@ describe('whitelist request ownership', () => {
   it('keeps a terminal GET when the same-round start response arrives later', async () => {
     vi.useFakeTimers()
     const scope = effectScope(), visible = ref(false), start = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn().mockResolvedValue(run('R2', true)), startWhitelistRun: vi.fn(() => start.promise), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn().mockResolvedValue(run('R2', true)), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(() => start.promise), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     visible.value = true
     const control = controller.control('start')
@@ -158,7 +189,7 @@ describe('whitelist request ownership', () => {
   it('does not let an old account control change the new account snapshot or read', async () => {
     const scope = effectScope(), visible = ref(false), account = ref<number | undefined>(1)
     const stop = deferred<ManualWhitelistTestRun>(), read = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn(() => read.promise), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn(() => stop.promise) }
+    const api = { getWhitelistRun: vi.fn(() => read.promise), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn(() => stop.promise) }
     const controller = scope.run(() => useManualWhitelistRun(account, visible, api))!
     controller.snapshot.value = run('R1')
     const control = controller.control('stop', { runId: 'R1' })
@@ -175,7 +206,7 @@ describe('whitelist request ownership', () => {
   })
   it('blocks a new chargeable start during an apply read and discards the read on editing', async () => {
     const scope = effectScope(), visible = ref(false), apply = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn(() => apply.promise), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn(() => apply.promise), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     controller.snapshot.value = run('R1', true)
     visible.value = true
@@ -194,7 +225,7 @@ describe('whitelist request ownership', () => {
     const scope = effectScope(), visible = ref(false), stop = deferred<ManualWhitelistTestRun>()
     const active = run('R1')
     active.plan!.batch!.models = [{ model: 'fixture', status: 'running' }]
-    const api = { getWhitelistRun: vi.fn().mockResolvedValue(active), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn(() => stop.promise) }
+    const api = { getWhitelistRun: vi.fn().mockResolvedValue(active), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn(() => stop.promise) }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     controller.snapshot.value = active
     visible.value = true
@@ -210,7 +241,7 @@ describe('whitelist request ownership', () => {
   it('does not add a calibration GET for an immutable same-round terminal result', async () => {
     vi.useFakeTimers()
     const scope = effectScope(), visible = ref(false), start = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn().mockResolvedValue(run('R2', true)), startWhitelistRun: vi.fn(() => start.promise), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn().mockResolvedValue(run('R2', true)), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(() => start.promise), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     visible.value = true
     const control = controller.control('start')
@@ -226,7 +257,7 @@ describe('whitelist request ownership', () => {
   })
   it('keeps an intermediary 408 outcome unknown rather than authorizing another paid start', async () => {
     const scope = effectScope(), visible = ref(false)
-    const api = { getWhitelistRun: vi.fn(), startWhitelistRun: vi.fn().mockRejectedValue({ status: 408, message: 'Gateway timeout' }), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn(), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn().mockRejectedValue({ status: 408, message: 'Gateway timeout' }), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     await controller.control('start')
     expect(controller.unknownStart.value?.phase).toBe('unknown')
@@ -239,7 +270,7 @@ describe('whitelist request ownership', () => {
   it('uses its one remaining calibration for a late POST after another new round was read', async () => {
     vi.useFakeTimers()
     const scope = effectScope(), visible = ref(false), start = deferred<ManualWhitelistTestRun>()
-    const api = { getWhitelistRun: vi.fn().mockResolvedValueOnce(run('R2', true)).mockResolvedValue(run('R3', true)), startWhitelistRun: vi.fn(() => start.promise), cancelWhitelistRun: vi.fn() }
+    const api = { getWhitelistRun: vi.fn().mockResolvedValueOnce(run('R2', true)).mockResolvedValue(run('R3', true)), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(() => start.promise), cancelWhitelistRun: vi.fn() }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     visible.value = true
     const control = controller.control('start')
@@ -259,7 +290,7 @@ describe('whitelist request ownership', () => {
     vi.useFakeTimers()
     const scope = effectScope(), visible = ref(false), active = run('R1')
     active.plan!.batch!.models = [{ model: 'fixture', status: 'running' }]
-    const api = { getWhitelistRun: vi.fn().mockResolvedValue(active), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn().mockRejectedValue({ status: 403, reason: 'WHITELIST_TEST_ADMIN_REQUIRED', message: 'explicit rejection' }) }
+    const api = { getWhitelistRun: vi.fn().mockResolvedValue(active), startDraftWhitelistRun: vi.fn(), startWhitelistRun: vi.fn(), cancelWhitelistRun: vi.fn().mockRejectedValue({ status: 403, reason: 'WHITELIST_TEST_ADMIN_REQUIRED', message: 'explicit rejection' }) }
     const controller = scope.run(() => useManualWhitelistRun(ref(1), visible, api))!
     controller.snapshot.value = active
     visible.value = true

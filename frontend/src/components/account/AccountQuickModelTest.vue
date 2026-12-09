@@ -3,21 +3,15 @@
     <button type="button" class="btn btn-secondary btn-sm shrink-0 text-xs" data-testid="quick-model-test-button" :disabled="!canTest || status === 'loading' || batchBusy" :title="disabledReason" @click="start">
       {{ status === 'loading' ? t('admin.accounts.quickTest.testing', { seconds: seconds }) : status === 'idle' ? t('admin.accounts.quickTest.test') : t('admin.accounts.quickTest.retest') }}
     </button>
-    <span v-if="!usingBatch && status === 'success'" class="text-xs text-emerald-600 dark:text-emerald-400" role="status" data-testid="quick-model-test-success">
+    <span v-if="status === 'success'" class="text-xs text-emerald-600 dark:text-emerald-400" role="status" data-testid="quick-model-test-success">
       {{ t('admin.accounts.quickTest.success', { seconds }) }}
       <span v-if="actualModel && actualModel !== target" class="block break-all text-gray-500">{{ actualModel }}</span>
     </span>
-    <details v-else-if="!usingBatch && status === 'error'" data-testid="quick-model-test-error" class="min-w-0 max-w-xs text-xs" :class="notStarted ? 'text-gray-500' : 'text-red-600 dark:text-red-400'">
+    <details v-else-if="status === 'error'" data-testid="quick-model-test-error" class="min-w-0 max-w-xs text-xs" :class="notStarted ? 'text-gray-500' : 'text-red-600 dark:text-red-400'">
       <summary class="cursor-pointer break-words">{{ resultLabel }} · {{ error.slice(0, 64) }}{{ error.length > 64 ? '…' : '' }}</summary>
       <div class="mt-1 max-h-36 overflow-auto whitespace-pre-wrap break-all">{{ error }}</div>
     </details>
-    <details v-if="usingBatch && batchResult" class="min-w-0 max-w-xs text-xs" :class="batchResult.status === 'success' ? 'text-emerald-600' : batchResult.status === 'failure' ? 'text-red-600' : 'text-gray-500'">
-      <summary class="cursor-pointer break-words">{{ t('admin.accounts.batchTest.' + batchResult.status) }} <template v-if="batchResult.elapsed !== undefined">· {{ (batchResult.elapsed / 1000).toFixed(1) }}s</template></summary>
-      <p v-if="batchResult.actualModel" class="break-all">{{ batchResult.actualModel }}</p>
-      <p v-if="batchResult.error" class="max-h-36 overflow-auto whitespace-pre-wrap break-all">{{ batchResult.error }}</p>
-      <p v-if="batchResult.text" class="max-h-36 overflow-auto whitespace-pre-wrap break-all">{{ batchResult.text }}</p>
-    </details>
-    <button v-if="!usingBatch && status === 'loading' && record?.mode === 'text'" type="button" class="text-xs text-gray-500 underline" @click="record && session.explicitCancel(record.key)">{{ t('common.cancel') }}</button>
+    <button v-if="status === 'loading' && record?.mode === 'text'" type="button" class="text-xs text-gray-500 underline" @click="record && session.explicitCancel(record.key)">{{ t('common.cancel') }}</button>
     <span v-if="record?.result && connectionDirty" class="text-xs text-amber-600">{{ t('admin.accounts.batchTest.savedConnectionResult') }}</span>
     <AccountQuickTestHistory v-if="!injectedSession && session.detail.value" :session="session" :visible="active" :connection-dirty="connectionDirty" />
   </div>
@@ -27,13 +21,12 @@
 import { computed, watch, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account } from '@/types'
-import type { TextProbeResult } from '@/utils/accountTextProbe'
 import { detailedAccountTestMode, isSavedTestTarget, quickTestUnavailable } from '@/utils/accountQuickModelTest'
 import { createAccountQuickTestSession, injectAccountQuickTestSession, quickTestKey } from '@/composables/useAccountQuickTestSession'
 import AccountQuickTestHistory from './AccountQuickTestHistory.vue'
 
 const props = withDefaults(defineProps<{
-  account: Account | null; mappingKey: string; target: string; connectionDirty?: boolean; active?: boolean; batchBusy?: boolean; batchResult?: TextProbeResult; previewProtocol?: string
+  account: Account | null; mappingKey: string; target: string; connectionDirty?: boolean; active?: boolean; batchBusy?: boolean; previewProtocol?: string
 }>(), { active: true, connectionDirty: false })
 const emit = defineEmits<{ busy: [value: boolean] }>()
 const { t } = useI18n()
@@ -52,7 +45,6 @@ const resultLabel = computed(() => {
   if (record.value?.result?.status === 'unknown') return `${t('admin.accounts.batchTest.unknown')} · ${seconds.value}s`
   return t('admin.accounts.quickTest.failure', { seconds: seconds.value })
 })
-const usingBatch = computed(() => !!props.batchResult && (props.batchResult.status === 'running' || (!preview.value && !record.value?.result)))
 const disabledReason = computed(() => {
   if (props.batchBusy) return t('admin.accounts.batchTest.running')
   const reason = quickTestUnavailable(props.account, props.mappingKey, props.target, props.connectionDirty, preview.value)

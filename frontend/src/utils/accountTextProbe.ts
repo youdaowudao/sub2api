@@ -8,11 +8,12 @@ export interface TextProbeResult {
   elapsed?: number
   error?: string
   text?: string
+  notStartedReason?: 'preview_unavailable' | 'upstream'
 }
 
 // Text-only consumers share one SSE parser. Ordinary tests drain to EOF so
 // the existing account recovery performed after the SSE terminal isn't cut off.
-export async function probeAccountText(accountId: number, model: string, mode: string | undefined, mappingTarget: string | undefined, signal?: AbortSignal, testConcurrency?: number, previewProtocol?: string): Promise<TextProbeResult> {
+export async function probeAccountText(accountId: number, model: string, mode: string | undefined, mappingTarget: string | undefined, signal?: AbortSignal, testConcurrency?: number, previewProtocol?: string, batchPreview = false): Promise<TextProbeResult> {
   const started = performance.now()
   const preview = previewProtocol !== undefined
   const explicitTarget = preview || !!mappingTarget
@@ -20,13 +21,16 @@ export async function probeAccountText(accountId: number, model: string, mode: s
   const body = preview
     ? { preview_model: previewModel, ...(previewProtocol ? { preview_protocol: previewProtocol } : {}) }
     : { model_id: model, ...(mappingTarget ? { mapping_target: mappingTarget } : { prompt: '' }), ...(mode ? { mode } : {}), ...(testConcurrency ? { test_concurrency: testConcurrency } : {}) }
-  const response = await fetch(buildApiUrl('/admin/accounts/' + accountId + '/test'), {
+  const response = await fetch(buildApiUrl('/admin/accounts/' + accountId + (batchPreview ? '/test/model-preview' : '/test')), {
     method: 'POST', signal,
     headers: { Authorization: 'Bearer ' + localStorage.getItem('auth_token'), 'Content-Type': 'application/json', [ADMIN_UI_REQUEST_HEADER]: '1' },
     body: JSON.stringify(body)
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null)
+    if (batchPreview && response.status === 404 && !error?.reason && typeof error?.code !== 'string') {
+      return { status: 'not_started', notStartedReason: 'preview_unavailable', elapsed: performance.now() - started }
+    }
     return { status: 'failure', error: error?.message || 'HTTP ' + response.status, elapsed: performance.now() - started }
   }
   const reader = response.body?.getReader()
@@ -68,6 +72,7 @@ export async function probeAccountText(accountId: number, model: string, mode: s
   const hasResult = preview ? !!output.trim() && actualModel === previewModel : !!(mappingTarget || output.trim())
   return {
     status: notStarted ? 'not_started' : terminal === false ? localPoolUnavailable ? 'unknown' : 'failure' : terminal && hasResult ? 'success' : 'unknown',
-    actualModel, error, text: output, elapsed: performance.now() - started
+    actualModel, error, text: output, elapsed: performance.now() - started,
+    ...(batchPreview && notStarted ? { notStartedReason: 'upstream' } : {})
   }
 }

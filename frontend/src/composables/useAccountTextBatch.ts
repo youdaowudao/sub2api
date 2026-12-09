@@ -8,6 +8,7 @@ export function useAccountTextBatch(accountId: () => number | undefined) {
     running: boolean
     stopping: boolean
     stopRequested: boolean
+    backgroundRunId?: string
   }
   const slots = reactive<Record<number, Slot>>({})
 
@@ -49,19 +50,26 @@ export function useAccountTextBatch(accountId: () => number | undefined) {
     const id = accountId()
     return id !== undefined && (slots[id]?.stopping ?? false)
   })
+  const backgroundRunId = computed(() => {
+    const id = accountId()
+    return id === undefined ? undefined : slots[id]?.backgroundRunId
+  })
 
   function stop() {
     if (lastId !== undefined) halt(lastId)
   }
   onScopeDispose(() => Object.keys(slots).forEach(id => halt(Number(id))))
 
-  async function run(account: Account, models: string[], exactTarget: boolean, concurrency = 1, testPoolAllowed = false) {
+  async function run(account: Account, models: string[], exactTarget: boolean, concurrency = 1, testPoolAllowed = false, options?: {
+    previewModels: ReadonlyMap<string, string>; backgroundRunId?: string
+  }) {
     const slot = ensure(account.id)
     if (slot.running || !models.length || !Number.isSafeInteger(concurrency) || concurrency < 1) return
     const mode = account.platform === 'grok' ? 'text' : account.platform === 'openai' && !exactTarget ? 'default' : undefined
     slot.stopRequested = false
     slot.stopping = false
     slot.running = true
+    slot.backgroundRunId = options?.backgroundRunId
     const ids = [...new Set(models)]
     const runResults = slot.results
     for (const model of ids) runResults[model] = { status: 'pending' }
@@ -73,7 +81,10 @@ export function useAccountTextBatch(accountId: () => number | undefined) {
         runResults[model] = { status: 'running' }
         let result: TextProbeResult
         try {
-          result = await probeAccountText(probeAccountId, model, mode, exactTarget ? model : undefined, undefined, testPoolAllowed ? Math.min(concurrency, ids.length) : undefined)
+          const previewProtocol = options?.previewModels.get(model)
+          result = previewProtocol === undefined
+            ? await probeAccountText(probeAccountId, model, mode, exactTarget ? model : undefined, undefined, testPoolAllowed ? Math.min(concurrency, ids.length) : undefined)
+            : await probeAccountText(probeAccountId, model, undefined, undefined, undefined, undefined, previewProtocol, true)
         } catch (error) {
           result = { status: 'unknown', error: error instanceof Error ? error.message : '' }
         }
@@ -88,5 +99,5 @@ export function useAccountTextBatch(accountId: () => number | undefined) {
       slot.stopping = false
     }
   }
-  return { results, running, stopping, run, stop }
+  return { results, running, stopping, backgroundRunId, run, stop }
 }
