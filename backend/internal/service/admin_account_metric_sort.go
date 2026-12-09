@@ -23,10 +23,11 @@ func IsAccountMetricSort(key string) bool {
 
 // AccountMetricSortResult belongs only to the administrative list response.
 type AccountMetricSortResult struct {
-	Accounts   []Account
-	Total      int64
-	CacheStats map[int64]usagestats.CacheHitRateItem
-	TodayStats map[int64]*usagestats.AccountStats
+	Accounts    []Account
+	Total       int64
+	CacheStats  map[int64]usagestats.CacheHitRateItem
+	TodayStats  map[int64]*usagestats.AccountStats
+	WindowStats map[int64]AccountAdminWindowStats
 }
 
 type AccountMetricListService interface {
@@ -52,13 +53,8 @@ func (s *adminServiceImpl) ListAccountsByMetricFresh(ctx context.Context, params
 	return s.listAccountsByMetric(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, true)
 }
 func (s *adminServiceImpl) listAccountsByMetric(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time, force bool) (AccountMetricSortResult, error) {
-	if err := StandardAccountGroupFilter(ctx, groupID, platform, accountType); err != nil {
+	if err := s.validateAccountMetricListGroup(ctx, groupID, platform, accountType); err != nil {
 		return AccountMetricSortResult{}, err
-	}
-	if groupID > 0 {
-		if err := s.ValidateAccountGroupBindings(ctx, []int64{groupID}); err != nil {
-			return AccountMetricSortResult{}, err
-		}
 	}
 	if params.SortBy != AccountSortCacheHitRate {
 		start = timezone.Today()
@@ -75,6 +71,16 @@ func (s *adminServiceImpl) listAccountsByMetric(ctx context.Context, params pagi
 		return AccountMetricSortResult{}, errors.New("account metric ordering is unavailable")
 	}
 	return repo.ListWithMetricSort(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
+}
+
+func (s *adminServiceImpl) validateAccountMetricListGroup(ctx context.Context, groupID int64, platform, accountType string) error {
+	if err := StandardAccountGroupFilter(ctx, groupID, platform, accountType); err != nil {
+		return err
+	}
+	if groupID > 0 {
+		return s.ValidateAccountGroupBindings(ctx, []int64{groupID})
+	}
+	return nil
 }
 
 func AccountWindowStatsForList(stats *usagestats.AccountStats) *WindowStats {

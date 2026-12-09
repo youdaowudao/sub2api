@@ -1,4 +1,25 @@
 import type { Account } from '@/types'
+import { getProviderProfile } from '@/constants/platformCatalog'
+import { isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
+
+type UsageDisplayAccount = Pick<Account, 'platform' | 'type' | 'credentials'>
+
+export function isGeminiThirdPartyUsageKey(account: UsageDisplayAccount) {
+  const baseURL = account.credentials?.base_url
+  return account.platform === 'gemini' && account.type === 'apikey' &&
+    !isOfficialGeminiBaseUrl(typeof baseURL === 'string' ? baseURL : undefined)
+}
+
+export function showsAccountUsageWindows(account: UsageDisplayAccount) {
+  if (account.platform === 'gemini') return !isGeminiThirdPartyUsageKey(account)
+  if (account.platform === 'ollama_cloud' && account.type === 'apikey') return false
+  return !!getProviderProfile(account.platform) || account.type === 'oauth' || account.type === 'setup-token'
+}
+
+export function showsAccountLocalWindowStats(account: UsageDisplayAccount) {
+  if (account.platform === 'gemini') return account.type === 'service_account' || isGeminiThirdPartyUsageKey(account)
+  return (account.platform === 'antigravity' && account.type === 'oauth') || !showsAccountUsageWindows(account)
+}
 
 const normalizeUsageRefreshValue = (value: unknown): string => {
   if (value == null) return ''

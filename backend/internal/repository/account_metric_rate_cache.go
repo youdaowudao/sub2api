@@ -19,8 +19,8 @@ const accountMetricRateBudget = 8 * 1024 * 1024
 
 // A repository-local snapshot of statistics, not account data. Initialization is
 // restricted to the administrative rate-sort path.
-type accountMetricRateRead struct {
-	stats      map[int64]usagestats.CacheHitRateItem
+type accountMetricRateRead[T any] struct {
+	stats      map[int64]T
 	aggregated bool
 }
 
@@ -67,7 +67,10 @@ func (r *accountRepository) cacheRateForMetricSort(ctx context.Context, start, e
 		}
 		return result, nil
 	}
-	state := r.metricRate
+	return readAccountMetricSnapshot(ctx, r.metricRate, "rate"+metricRateKey(start, end, groupID, ids), force, read)
+}
+
+func readAccountMetricSnapshot[T any](ctx context.Context, state *accountMetricRateCache, key string, force bool, read func() (map[int64]T, error)) (map[int64]T, error) {
 	if state == nil {
 		return read()
 	}
@@ -77,13 +80,12 @@ func (r *accountRepository) cacheRateForMetricSort(ctx context.Context, start, e
 	if state.cache == nil {
 		return read()
 	}
-	key := metricRateKey(start, end, groupID, ids)
-	get := func() (map[int64]usagestats.CacheHitRateItem, bool) {
+	get := func() (map[int64]T, bool) {
 		cached, ok := state.cache.Get(key)
 		if !ok {
 			return nil, false
 		}
-		rows, valid := cached.(map[int64]usagestats.CacheHitRateItem)
+		rows, valid := cached.(map[int64]T)
 		return rows, valid
 	}
 	if !force {
@@ -97,7 +99,7 @@ func (r *accountRepository) cacheRateForMetricSort(ctx context.Context, start, e
 		result := state.flight.DoChan(key, func() (any, error) {
 			if !force {
 				if cached, ok := get(); ok {
-					return accountMetricRateRead{stats: cached}, nil
+					return accountMetricRateRead[T]{stats: cached}, nil
 				}
 			}
 			rows, err := read()
@@ -115,7 +117,7 @@ func (r *accountRepository) cacheRateForMetricSort(ctx context.Context, start, e
 			if cost <= accountMetricRateBudget && state.cache.SetWithTTL(key, rows, cost, accountMetricRateTTL) {
 				state.cache.Wait()
 			}
-			return accountMetricRateRead{stats: rows, aggregated: true}, nil
+			return accountMetricRateRead[T]{stats: rows, aggregated: true}, nil
 		})
 		select {
 		case <-ctx.Done():
@@ -124,7 +126,7 @@ func (r *accountRepository) cacheRateForMetricSort(ctx context.Context, start, e
 			if value.Err != nil {
 				return nil, value.Err
 			}
-			read, ok := value.Val.(accountMetricRateRead)
+			read, ok := value.Val.(accountMetricRateRead[T])
 			if !ok {
 				return nil, errors.New("invalid account metric rate snapshot")
 			}

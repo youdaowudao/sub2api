@@ -53,7 +53,7 @@
         data-testid="today-upstream-errors"
       >
         <span class="text-gray-500 dark:text-gray-400"
-          >{{ t('admin.accounts.stats.upstreamErrors') }}:</span
+          >{{ t(props.grouped ? 'admin.usageTableStats.groupUpstreamErrors' : 'admin.accounts.stats.upstreamErrors') }}:</span
         >
         <span
           :class="[
@@ -82,6 +82,7 @@ const props = withDefaults(
     stats?: WindowStats | null
     loading?: boolean
     error?: string | null
+    grouped?: boolean
   }>(),
   {
     stats: null,

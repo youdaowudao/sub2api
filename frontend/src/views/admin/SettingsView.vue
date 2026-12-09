@@ -8049,15 +8049,6 @@
                 <span class="mt-1 block text-sm text-gray-500 dark:text-gray-400">{{ t('admin.settings.features.cacheHitRate.allowUserHint') }}</span>
               </span>
             </label>
-            <div>
-              <label class="input-label" for="cache-hit-rate-default-range">{{ t('admin.settings.features.cacheHitRate.defaultRange') }}</label>
-              <select id="cache-hit-rate-default-range" v-model="form.cache_hit_rate_default_range" class="input max-w-xs">
-                <option value="today">{{ t('dates.today') }}</option>
-                <option value="yesterday">{{ t('dates.yesterday') }}</option>
-                <option value="yesterdayAndToday">{{ t('dates.yesterdayAndToday') }}</option>
-              </select>
-              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.settings.features.cacheHitRate.defaultRangeHint') }}</p>
-            </div>
           </div>
         </div>
 
@@ -9168,7 +9159,6 @@ import { adminCheckinAPI, type CheckinConfigSnapshot } from '@/api/admin/checkin
 import type { CaptchaScene, CaptchaScenePolicy } from '@/utils/captchaScenes';
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
-import { normalizeCacheHitRateRange } from '@/utils/dateRange';
 import { sortGroupsForDisplay } from "@/utils/groupDisplayOrder";
 import GuideSettingsCard from '@/features/guide/components/GuideSettingsCard.vue';
 import { ref, reactive, computed, onMounted, watch } from "vue";
@@ -9927,6 +9917,7 @@ interface DefaultSubscriptionGroupOption {
 
 type SettingsForm = Omit<
   SystemSettings,
+  | "cache_hit_rate_default_range"
   | "wechat_connect_open_enabled"
   | "wechat_connect_mp_enabled"
   | "wechat_connect_mobile_enabled"
@@ -10302,7 +10293,6 @@ const form = reactive<SettingsForm>({
   // Allow user view error requests
   allow_user_view_error_requests: false,
   allow_user_view_cache_hit_rate: false,
-  cache_hit_rate_default_range: "today",
 });
 
 type CaptchaProviderSelection = "turnstile" | "tencent" | "aliyun";
@@ -11371,7 +11361,6 @@ async function loadSettings() {
     if (settings.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }
-    form.cache_hit_rate_default_range = normalizeCacheHitRateRange(form.cache_hit_rate_default_range);
     syncCaptchaProviderSelection(settings);
     if (!form.claude_oauth_system_prompt_blocks?.trim()) {
       form.claude_oauth_system_prompt_blocks =
@@ -12145,7 +12134,6 @@ async function saveSettings() {
       affiliate_enabled: form.affiliate_enabled,
       allow_user_view_error_requests: form.allow_user_view_error_requests,
       allow_user_view_cache_hit_rate: form.allow_user_view_cache_hit_rate,
-      cache_hit_rate_default_range: form.cache_hit_rate_default_range,
     };
 
     // 仅当 openai_fast_policy_settings 已成功从后端加载时才回写，
@@ -12210,7 +12198,6 @@ async function saveSettings() {
       savedQuickImportTextModelId.value = updated.quick_import_text_model_id;
       form.quick_import_text_model_id = updated.quick_import_text_model_id;
     }
-    adminSettingsStore.setCacheHitRateDefaultRangeLocal(normalizeCacheHitRateRange(updated.cache_hit_rate_default_range ?? payload.cache_hit_rate_default_range));
 
     for (const [key, value] of Object.entries(updated)) {
       if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;

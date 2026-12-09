@@ -163,7 +163,7 @@ type WindowStats struct {
 	Cost         float64 `json:"cost"`
 	StandardCost float64 `json:"standard_cost"`
 	UserCost     float64 `json:"user_cost"`
-	// UpstreamErrors 仅今日统计填充；运维监控关闭时为 nil。
+	// UpstreamErrors 在管理员用量统计中填充；运维监控关闭时为 nil。
 	UpstreamErrors *int64 `json:"upstream_errors,omitempty"`
 }
 
@@ -1585,7 +1585,7 @@ func (s *AccountUsageService) GetTodayStats(ctx context.Context, accountID int64
 // upstreamErrorStatsReader 返回上游错误统计读取器；运维监控关闭（不再写入错误日志）时返回 nil，
 // 调用方据此不下发错误次数，避免前端把“未记录”误显示为 0。
 func (s *AccountUsageService) upstreamErrorStatsReader(ctx context.Context) accountUpstreamErrorStatsReader {
-	if s.opsMonitoring == nil || !s.opsMonitoring.IsMonitoringEnabled(ctx) {
+	if !s.IsUpstreamErrorMonitoringEnabled(ctx) {
 		return nil
 	}
 	reader, ok := s.usageLogRepo.(accountUpstreamErrorStatsReader)
@@ -1593,6 +1593,10 @@ func (s *AccountUsageService) upstreamErrorStatsReader(ctx context.Context) acco
 		return nil
 	}
 	return reader
+}
+
+func (s *AccountUsageService) IsUpstreamErrorMonitoringEnabled(ctx context.Context) bool {
+	return s != nil && s.opsMonitoring != nil && s.opsMonitoring.IsMonitoringEnabled(ctx)
 }
 
 // attachTodayUpstreamErrors 为今日统计补充上游错误次数；查询失败仅记录日志，不影响主统计。

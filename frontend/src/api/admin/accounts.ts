@@ -14,6 +14,7 @@ import type {
   PaginatedResponse,
   AccountUsageInfo,
   WindowStats,
+  AdminStatsWindow,
   ClaudeModel,
   AccountUsageStatsResponse,
   TempUnschedulableStatus,
@@ -37,7 +38,7 @@ import type {
 } from '@/types'
 
 export interface AccountCacheHitRateWindow { start_date: string; end_date: string; group_id: number }
-export type AccountListPage = PaginatedResponse<AccountListItem> & { cache_hit_rate_window?: AccountCacheHitRateWindow; running_collected_at?: string; group_running_count?: number | null; running_available?: boolean }
+export type AccountListPage = PaginatedResponse<AccountListItem> & { cache_hit_rate_window?: AccountCacheHitRateWindow; stats_window?: AdminStatsWindow; running_collected_at?: string; group_running_count?: number | null; running_available?: boolean }
 
 /**
  * List all accounts with pagination
@@ -65,6 +66,10 @@ export async function list(
     sort_order?: 'asc' | 'desc'
     start_date?: string
     end_date?: string
+    start_time?: string
+    end_time?: string
+    include_window_stats?: 1
+    include_upstream_errors?: 1
     nocache?: 1
   },
   options?: {
@@ -147,6 +152,10 @@ export async function listWithEtag(
     sort_order?: 'asc' | 'desc'
     start_date?: string
     end_date?: string
+    start_time?: string
+    end_time?: string
+    include_window_stats?: 1
+    include_upstream_errors?: 1
   },
   options?: {
     signal?: AbortSignal

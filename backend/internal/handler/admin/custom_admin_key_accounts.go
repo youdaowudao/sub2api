@@ -180,6 +180,9 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	}
 	c.Abort()
 	base := "/api/v1/admin/accounts"
+	if path == base && c.Request.Method == "GET" && c.Query("include_window_stats") == "1" && !requireAdminStatsWindowAccess(c) {
+		return
+	}
 	if path == base+"/video-pricing-preview" && c.Request.Method == "POST" {
 		h.previewScopedVideoPricing(c)
 		return

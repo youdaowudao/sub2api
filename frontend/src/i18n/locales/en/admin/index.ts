@@ -14,6 +14,18 @@ import forkEmailSignupFilter from './forkEmailSignupFilter'
 import checkin from './checkin'
 
 export default {
+  usageTableStats: {
+    time: 'Statistics period',
+    column: 'Period statistics',
+    last30Minutes: 'Last 30 minutes',
+    lastHour: 'Last hour',
+    last3Hours: 'Last 3 hours',
+    failed: 'Could not load statistics for {range}.',
+    unavailable: 'Statistics are temporarily unavailable. Try again.',
+    dateChanged: 'The statistics date changed. Refresh to load the new period.',
+    groupUpstreamErrors: 'Upstream errors (by operations log group)',
+    actualCost: 'Actual charges',
+  },
   sort: { reset: "Restore original order", inputTokens: "Input tokens", outputTokens: "Output tokens", imageCount: "Image count", errorCount: "Error count", currentPage: "Sort current page", pickMetric: "Sort by", reverse: "Reverse sort", capacity: "Total capacity", running: "Current requests", name: "Name", queue: "Queued", load: "Load" },
   running: {
     title: "Running requests",

@@ -147,3 +147,50 @@ func TestCacheHitRateMidnightGapKeepsLegacyStatsWindow(t *testing.T) {
 	require.False(t, lateCall.Before(*repo.statsFilters.EndTime))
 	require.True(t, !lateCall.Before(start) && lateCall.Before(end))
 }
+
+type groupWindowStatsCapture struct{ cacheRateRepoCapture }
+
+func (s *groupWindowStatsCapture) GetGroupStatsWithUsageFilters(_ context.Context, start, end time.Time, _ usagestats.UsageLogFilters) ([]usagestats.GroupStat, error) {
+	s.filters.StartTime, s.filters.EndTime = &start, &end
+	return []usagestats.GroupStat{{GroupID: 7, Requests: 4, TotalTokens: 250, ActualCost: 1.5}}, nil
+}
+
+func TestUsageCacheHitRateWindowStats(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &groupWindowStatsCapture{}
+	h := NewUsageHandler(service.NewUsageService(repo, nil, nil, nil), nil, nil, nil, nil)
+	r := gin.New()
+	r.GET("/cache", func(c *gin.Context) {
+		if c.Query("auth") != "key" {
+			c.Set("auth_method", "jwt")
+		}
+		h.CacheHitRate(c)
+	})
+	endpoint := "/cache?dimension=group&include_window_stats=1&timezone=UTC&start_time=2026-12-09T03:00:00Z&end_time=2026-12-09T03:30:00Z"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", endpoint, nil))
+	require.Equal(t, 200, w.Code, w.Body.String())
+	var payload struct {
+		Data struct {
+			Groups []usagestats.GroupStat `json:"groups"`
+			Window struct {
+				End string `json:"window_end"`
+			} `json:"stats_window"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+	require.Len(t, payload.Data.Groups, 1)
+	require.EqualValues(t, 4, payload.Data.Groups[0].Requests)
+	require.EqualValues(t, 250, payload.Data.Groups[0].TotalTokens)
+	require.Equal(t, 1.5, payload.Data.Groups[0].ActualCost)
+	require.Equal(t, "2026-12-09T03:30:00Z", payload.Data.Window.End)
+	require.Equal(t, 0, repo.calls)
+	for _, scenario := range []struct {
+		suffix string
+		status int
+	}{{"&auth=key", 403}, {"&group_id=7", 400}, {"&start_date=", 400}} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", endpoint+scenario.suffix, nil))
+		require.Equal(t, scenario.status, w.Code, w.Body.String())
+	}
+}

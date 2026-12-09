@@ -27,6 +27,12 @@
               >{{ t('admin.accounts.runningNow', { count: currentRunningSample?.count ?? '—' }) }}</button>
             </template>
           </AccountTableFilters>
+          <div class="flex items-center gap-2">
+            <span class="shrink-0 text-sm">{{ t('admin.usageTableStats.time') }}</span>
+            <Select :model-value="statsPreset" :options="statsPresets" :disabled="listPreparationPending"
+              :aria-label="t('admin.usageTableStats.time')" class="w-40" data-testid="account-stats-time"
+              @change="changeStatsTime" />
+          </div>
           <AccountTableActions @create="showCreate = true">
             <template #after>
               <!-- Auto Refresh Dropdown -->
@@ -241,11 +247,16 @@
           <AccountTableSortMenu
             :label="t('admin.accounts.columns.cacheHitRate')"
             :options="cacheInfoOptions"
-            :detail="cacheShortDateRange"
-            :warning="cacheHeaderWarning"
+            :detail="statsWindowLabel"
+            :warning="windowStatsError || ''"
           />
         </div>
-        <p v-if="metricListError" role="alert" class="px-3 py-2 text-sm text-rose-600">{{ metricListError }}</p>
+        <p v-if="statsScopeLabel" class="px-3 py-1 text-xs text-gray-500">{{ statsScopeLabel }}</p>
+        <div v-if="metricListError || windowStatsError" role="alert" class="flex items-center gap-2 px-3 py-2 text-sm text-rose-600">
+          <span>{{ t('admin.usageTableStats.failed', { range: statsPresetLabel }) }} {{ metricListError || windowStatsError }}</span>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="loading || windowStatsLoading"
+            data-testid="retry-account-stats" @click="retryWindowStats">{{ t('common.retry') }}</button>
+        </div>
         <DataTable admin-layout-key="accounts"
           class="accounts-table"
           ref="dataTableRef"
@@ -399,13 +410,13 @@
               :active-key="sortState.sort_by === 'cache_hit_rate' ? 'cache_hit_rate' : ''"
               :order="sortState.sort_order"
               :options="cacheMenuOptions"
-              :detail="cacheShortDateRange"
-              :warning="cacheHeaderWarning"
+              :detail="statsWindowLabel"
+              :warning="windowStatsError || ''"
               @sort="changeCacheSort"
             />
           </template>
           <template #cell-cache_hit_rate="{ row }">
-            <CacheHitRateCell :item="cacheHitRateByAccountId[row.id]" :loading="cacheHitRateLoading" :error="cacheHitRateError" />
+            <CacheHitRateCell :item="windowStatsByAccountId[row.id]" :show-requests="!isColumnVisible('today_stats')" :loading="windowStatsLoading" :error="windowStatsError" />
           </template>
           <template #header-today_stats="{ column }">
             <AccountTableSortMenu
@@ -418,9 +429,10 @@
           </template>
           <template #cell-today_stats="{ row }">
             <AccountTodayStatsCell
-              :stats="todayStatsByAccountId[String(row.id)] ?? null"
-              :loading="todayStatsLoading"
-              :error="todayStatsError"
+              :stats="windowStatsByAccountId[row.id] ?? null"
+              :loading="windowStatsLoading"
+              :error="windowStatsError"
+              :grouped="!!actualGroupID(params.group)"
             />
           </template>
           <template #cell-groups="{ row }">
@@ -435,8 +447,8 @@
           <template #cell-usage="{ row }">
             <AccountUsageCell
               :account="row"
-              :today-stats="todayStatsByAccountId[String(row.id)] ?? null"
-              :today-stats-loading="todayStatsLoading"
+              :today-stats="windowStatsByAccountId[row.id] ?? null"
+              :today-stats-loading="windowStatsLoading"
               :manual-refresh-token="usageManualRefreshToken"
               :batched-usage="usageBatchByAccountId[String(row.id)] ?? null"
               :batched-usage-error="usageBatchErrorByAccountId[String(row.id)] ?? null"
@@ -619,10 +631,9 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
-import type { CacheHitRateItem } from '@/types'
-import type { AccountCacheHitRateWindow } from '@/api/admin/accounts'
+import type { AccountAdminWindowStats, AdminStatsWindow } from '@/types'
 import CacheHitRateCell from '@/components/admin/usage/CacheHitRateCell.vue'
-import { useCacheHitRateDefaultRange } from '@/composables/useCacheHitRateDefaultRange'
+import { formatAdminTableStatsWindow, useAdminTableStatsWindow, type AdminTableStatsRange } from '@/composables/useAdminTableStatsWindow'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { useTableLoader } from '@/composables/useTableLoader'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
@@ -648,7 +659,7 @@ import ReAuthAccountModal from '@/components/admin/account/ReAuthAccountModal.vu
 import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
 import AccountStatsModal from '@/components/admin/account/AccountStatsModal.vue'
 import ScheduledTestsPanel from '@/components/admin/account/ScheduledTestsPanel.vue'
-import type { SelectOption } from '@/components/common/Select.vue'
+import Select, { type SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
@@ -669,14 +680,14 @@ import Icon from '@/components/icons/Icon.vue'
 import ErrorPassthroughRulesModal from '@/components/admin/ErrorPassthroughRulesModal.vue'
 import TLSFingerprintProfilesModal from '@/components/admin/TLSFingerprintProfilesModal.vue'
 import { fetchAllAccountIds } from '@/utils/accountSelection'
-import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
+import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey, showsAccountLocalWindowStats } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { formatMultiplier } from '@/utils/formatters'
-import type { Account, AccountListItem, BasePaginationResponse, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroupOption, WindowStats, ClaudeModel, UpstreamBillingProbeResult, UpstreamBillingScheduleMode } from '@/types'
+import type { Account, AccountListItem, BasePaginationResponse, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroupOption, ClaudeModel, UpstreamBillingProbeResult, UpstreamBillingScheduleMode } from '@/types'
 
 const accountRoute = useRoute()
 const accountRouter = useRouter()
@@ -1020,9 +1031,8 @@ const sortState = reactive<AccountSortState>(loadInitialAccountSortState())
 const saveSortState = () => { try { localStorage.setItem(ACCOUNT_SORT_STORAGE_KEY, JSON.stringify({ key: sortState.sort_by, order: sortState.sort_order })) } catch { /* Browser storage unavailable. */ } }
 const sortColumnHidden = (key: string) => hiddenColumns.has(isTodaySort(key) ? 'today_stats' : key)
 const fallbackVisibleSort = (): AccountSortState => hiddenColumns.has('cache_hit_rate') ? { sort_by: 'name', sort_order: 'asc' } : { sort_by: 'cache_hit_rate', sort_order: 'desc' }
-const metricListError = ref('')
-const cacheRangePending = ref(false)
-const appliedCacheRange = ref('')
+const metricFailure = ref<{ key: string; message: string; force: boolean } | null>(null)
+const metricListError = computed(() => metricFailure.value?.key === accountListKey() ? metricFailure.value.message : '')
 const lastListKey = ref('')
 const initialListPending = ref(true)
 const listPreparationPending = computed(() => initialListPending.value)
@@ -1043,11 +1053,7 @@ const autoRefreshFetching = ref(false)
 const AUTO_REFRESH_SILENT_WINDOW_MS = 15000
 const autoRefreshSilentUntil = ref(0)
 const hasPendingListSync = ref(false)
-const todayStatsByAccountId = ref<Record<string, WindowStats>>({})
-const todayStatsLoading = ref(false)
-const todayStatsError = ref<string | null>(null)
-const todayStatsReqSeq = ref(0)
-const pendingTodayStatsRefresh = ref(false)
+const pendingWindowStatsRefresh = ref(false)
 const usageManualRefreshToken = ref(0)
 
 const desktopViewportQuery = '(min-width: 768px)'
@@ -1067,14 +1073,6 @@ const pendingUsageBatchIds = new Set<number>()
 let usageBatchFlushTimer: ReturnType<typeof setTimeout> | null = null
 let queuedUsageBatchForce = false
 let usageBatchRequestToken = 0
-
-const buildDefaultTodayStats = (): WindowStats => ({
-  requests: 0,
-  tokens: 0,
-  cost: 0,
-  standard_cost: 0,
-  user_cost: 0
-})
 
 const accountSupportsBatchUsage = (account: Account) => {
   if (account.platform === 'anthropic') {
@@ -1209,40 +1207,26 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
   }, 0)
 }
 
-const cacheHitRateByAccountId = ref<Record<number, CacheHitRateItem>>({})
-const cacheHitRateLoading = ref(false)
-const cacheHitRateError = ref<string | null>(null)
-let cacheHitRateReqSeq = 0
-const cacheActualRange = ref('')
-let acceptedCacheBatchScope = ''
-const cacheGroupId = ref(0)
-const acceptedAccountGroup = ref(0)
+const statsTime = useAdminTableStatsWindow()
+const { preset: statsPreset, options: statsPresets, presetLabel: statsPresetLabel } = statsTime
+const windowStatsByAccountId = ref<Record<number, AccountAdminWindowStats>>({})
+const windowStatsLoading = ref(false)
+const windowStatsError = ref<string | null>(null)
+const acceptedStatsWindow = ref<AdminStatsWindow>()
+let windowStatsSeq = 0
+let windowStatsRequestKey = ''
+let acceptedBatchKey = ''
 const actualGroupID = (value: unknown) => { const id = Number(value); return Number.isSafeInteger(id) && id > 0 ? id : 0 }
-const cacheScopeLabel = computed(() => {
-  if (!cacheActualRange.value || cacheGroupId.value !== actualGroupID(params.group) || cacheHitRateError.value) return ''
-  if (cacheActualRange.value === t('usage.cacheRateWindowUnknown')) return cacheActualRange.value
-  const group = cacheGroupId.value
+const statsWindowLabel = computed(() => acceptedStatsWindow.value ? formatAdminTableStatsWindow(acceptedStatsWindow.value) : '')
+const statsScopeLabel = computed(() => {
+  const window = acceptedStatsWindow.value
+  if (!window || !statsWindowLabel.value || window.group_id !== actualGroupID(params.group)) return ''
+  const group = window.group_id
   const scope = group ? t('usage.cacheRateSelectedGroup', { name: groups.value.find(g => g.id === group)?.name || '#' + group }) : t('usage.cacheRateAllGroups')
-  return t('usage.cacheRateDateWindow', { range: cacheActualRange.value }) + ' · ' + scope
-})
-const cacheShortDateRange = computed(() => {
-  if (!cacheScopeLabel.value) return ''
-  const dates = /^(\d{4})-(\d{2}-\d{2}) – (\d{4})-(\d{2}-\d{2})$/.exec(cacheActualRange.value)
-  if (!dates || dates[1] === dates[3] && dates[2] === dates[4]) return ''
-  return dates[1] === dates[3] ? `${dates[2]}–${dates[4]}` : cacheActualRange.value
-})
-const cacheHeaderWarning = computed(() => {
-  if (cacheHitRateError.value) return t('usage.cacheRateLoadFailed', { reason: cacheHitRateError.value })
-  if (sortState.sort_by === 'cache_hit_rate' && cacheRangePending.value) {
-    return t('admin.accounts.cacheSortRangePending', { range: appliedCacheRange.value })
-  }
-  return ''
+  return statsWindowLabel.value + ' · ' + scope
 })
 const cacheInfoOptions = computed(() => [
-  { value: 'window', label: cacheScopeLabel.value || cacheHeaderWarning.value || t('admin.accounts.cacheRangeLoading'), kind: 'group' },
-  ...(cacheScopeLabel.value && cacheHeaderWarning.value
-    ? [{ value: 'warning', label: cacheHeaderWarning.value, kind: 'group' }]
-    : []),
+  { value: 'window', label: statsScopeLabel.value || windowStatsError.value || t('admin.accounts.cacheRangeLoading'), kind: 'group' }
 ])
 const cacheMenuOptions = computed(() => [
   ...cacheInfoOptions.value,
@@ -1254,107 +1238,115 @@ const cacheMenuOptions = computed(() => [
 const changeCacheSort = () => {
   handleSort('cache_hit_rate', sortState.sort_by === 'cache_hit_rate' && sortState.sort_order === 'desc' ? 'asc' : 'desc')
 }
-const invalidateCacheRate = () => {
-  cacheHitRateReqSeq++
-  cacheHitRateByAccountId.value = {}
-  cacheActualRange.value = ''
-  acceptedCacheBatchScope = ''
-  cacheHitRateLoading.value = false
-  cacheHitRateError.value = null
+
+const accountListKey = () => JSON.stringify([pagination.page, pagination.page_size, params])
+const accountWindowStatsIDs = (rows: readonly Pick<AccountListItem, 'id'>[]) =>
+  rows.map(row => row.id).sort((a, b) => a - b).join(',')
+const hasStatsConsumer = () => isColumnVisible('today_stats') || isColumnVisible('cache_hit_rate') ||
+  (isColumnVisible('usage') && accounts.value.some(showsAccountLocalWindowStats))
+
+const invalidateWindowStats = () => {
+  windowStatsSeq++
+  windowStatsRequestKey = ''
+  acceptedBatchKey = ''
+  acceptedStatsWindow.value = undefined
+  windowStatsByAccountId.value = {}
+  windowStatsLoading.value = false
+  windowStatsError.value = null
 }
-const applyCacheRateWindow = (window: AccountCacheHitRateWindow | undefined, group: number) => {
-  cacheActualRange.value = window?.start_date && window.end_date ? `${window.start_date} – ${window.end_date}` : t('usage.cacheRateWindowUnknown')
-  cacheGroupId.value = window?.group_id ?? group
+
+const showStatisticsDateChanged = () => {
+  invalidateWindowStats()
+  windowStatsError.value = t('admin.usageTableStats.dateChanged')
 }
-const { dates: cacheHitRateDates, resolveInitialRange } = useCacheHitRateDefaultRange(() => {
-  if (sortState.sort_by === 'cache_hit_rate') { if (appliedCacheRange.value) cacheRangePending.value = true }
-  else void refreshCacheHitRateBatch()
-}, true)
-const sortedMetricsFromRows = (rows: AccountListItem[], key: string, window?: AccountCacheHitRateWindow) => {
-  if (key === 'cache_hit_rate') {
-    cacheHitRateReqSeq++
-    cacheHitRateByAccountId.value = Object.fromEntries(rows.flatMap(row => row.cache_hit_rate_stats ? [[row.id, row.cache_hit_rate_stats]] : []))
-    cacheHitRateLoading.value = false; cacheHitRateError.value = null
-    applyCacheRateWindow(window, acceptedAccountGroup.value)
-    appliedCacheRange.value = window ? cacheActualRange.value : ''
-    cacheRangePending.value = !!appliedCacheRange.value && appliedCacheRange.value !== `${cacheHitRateDates.value.start} – ${cacheHitRateDates.value.end}`
-  } else if (isTodaySort(key)) {
-    todayStatsReqSeq.value++
-    todayStatsByAccountId.value = Object.fromEntries(rows.map(row => [String(row.id), row.today_stats ?? buildDefaultTodayStats()]))
-    todayStatsLoading.value = false; todayStatsError.value = null
+
+const acceptSortedWindowStats = (result: AccountListPage, sortBy: string) => {
+  if (!isMetricSort(sortBy)) return
+  windowStatsSeq++
+  windowStatsRequestKey = ''
+  windowStatsLoading.value = false
+  windowStatsError.value = null
+  acceptedBatchKey = ''
+  acceptedStatsWindow.value = result.stats_window
+  windowStatsByAccountId.value = Object.fromEntries(result.items.flatMap(row =>
+    row.window_stats ? [[row.id, row.window_stats]] : []
+  ))
+}
+
+const refreshWindowStats = async () => {
+  if (disposed || listPreparationPending.value || isMetricSort(sortState.sort_by) || lastListKey.value !== accountListKey()) return
+  const ids = accountWindowStatsIDs(accounts.value)
+  if (!ids || !hasStatsConsumer()) {
+    invalidateWindowStats()
+    return
   }
-}
-const refreshCacheHitRateBatch = async () => {
-  const seq = ++cacheHitRateReqSeq
-  if (sortState.sort_by === 'cache_hit_rate') return
-  if (hiddenColumns.has('cache_hit_rate')) { cacheHitRateLoading.value = false; return }
-  const ids = accounts.value.map(account => account.id)
+  const range = statsTime.range()
   const listKey = lastListKey.value
-  const groupID = acceptedAccountGroup.value
-  const stillCurrent = () => seq === cacheHitRateReqSeq && listKey === lastListKey.value && groupID === actualGroupID(params.group) && sortState.sort_by !== 'cache_hit_rate'
-  const dates = cacheHitRateDates.value
-  const batchScope = JSON.stringify([listKey, dates.start, dates.end, groupID])
-  cacheHitRateByAccountId.value = {}; cacheHitRateError.value = null
-  if (batchScope !== acceptedCacheBatchScope) cacheActualRange.value = ''
-  if (!ids.length || !stillCurrent()) { cacheHitRateLoading.value = false; return }
-  cacheHitRateLoading.value = true
+  const groupID = actualGroupID(params.group)
+  const includeErrors = isColumnVisible('today_stats')
+  const requestKey = JSON.stringify([listKey, range, ids, includeErrors])
+  if (requestKey === windowStatsRequestKey) return
+  const dataKey = JSON.stringify([listKey, range, ids])
+  if (acceptedBatchKey !== dataKey) invalidateWindowStats()
+  const seq = ++windowStatsSeq
+  windowStatsRequestKey = requestKey
+  const stillCurrent = () => !disposed && seq === windowStatsSeq && listKey === lastListKey.value &&
+    listKey === accountListKey() && ids === accountWindowStatsIDs(accounts.value)
+  windowStatsLoading.value = true
+  windowStatsError.value = null
   try {
-    const result = await adminAPI.usage.getCacheHitRate({ dimension: 'account', account_ids: ids.join(','), ...(groupID ? { group_id: groupID } : {}), start_date: dates.start, end_date: dates.end })
+    const result = await adminAPI.usage.getCacheHitRate({
+      dimension: 'account', include_window_stats: 1, account_ids: ids, ...range,
+      ...(groupID ? { group_id: groupID } : {}),
+      ...(includeErrors ? { include_upstream_errors: 1 } : {})
+    })
     if (!stillCurrent()) return
-    cacheHitRateByAccountId.value = Object.fromEntries(result.items.map(item => [item.id, item]))
-    acceptedCacheBatchScope = batchScope
-    applyCacheRateWindow(result.start_date && result.end_date ? { start_date: result.start_date, end_date: result.end_date, group_id: groupID } : undefined, groupID)
+    if (!statsTime.isCurrent(range)) {
+      showStatisticsDateChanged()
+      return
+    }
+    if (!result.stats || !result.stats_window) {
+      windowStatsError.value = t('admin.usageTableStats.unavailable')
+      return
+    }
+    acceptedBatchKey = dataKey
+    acceptedStatsWindow.value = result.stats_window
+    windowStatsByAccountId.value = result.stats
   } catch (error) {
     if (!stillCurrent()) return
-    cacheHitRateError.value = extractApiErrorMessage(error)
-  } finally { if (seq === cacheHitRateReqSeq) cacheHitRateLoading.value = false }
+    if (!statsTime.isCurrent(range)) showStatisticsDateChanged()
+    else windowStatsError.value = extractApiErrorMessage(error)
+  } finally {
+    if (seq === windowStatsSeq) {
+      windowStatsRequestKey = ''
+      windowStatsLoading.value = false
+    }
+  }
 }
 
-const refreshTodayStatsBatch = async () => {
-  if (disposed || listPreparationPending.value || metricListError.value || lastListKey.value !== JSON.stringify([pagination.page, pagination.page_size, toRaw(params)])) return
-  void refreshCacheHitRateBatch()
-  if (isTodaySort(sortState.sort_by)) { todayStatsReqSeq.value++; return }
-  // Why this checks both columns:
-  // - today_stats column shows dedicated today's metrics.
-  // - usage column also embeds today's stats for Key/Bedrock rows.
-  // So we only skip fetching when BOTH columns are hidden.
-  if (hiddenColumns.has('today_stats') && hiddenColumns.has('usage')) {
-    todayStatsLoading.value = false
-    todayStatsError.value = null
+const changeStatsTime = (value: string | number | boolean | null) => {
+  if (!statsTime.select(value)) return
+  invalidateWindowStats()
+  if (isMetricSort(sortState.sort_by)) void reload()
+  else void refreshWindowStats()
+}
+
+const retryWindowStats = () => {
+  if (!isMetricSort(sortState.sort_by)) {
+    void refreshWindowStats()
     return
   }
+  const failure = metricFailure.value
+  const range = listStatsRange(params)
+  const force = failure?.key === accountListKey() && failure.force && !!range && statsTime.isCurrent(range)
+  void load({ forceMetric: force })
+}
 
-  const accountIDs = accounts.value.map(account => account.id)
-  const reqSeq = ++todayStatsReqSeq.value
-  if (accountIDs.length === 0) {
-    todayStatsByAccountId.value = {}
-    todayStatsError.value = null
-    todayStatsLoading.value = false
-    return
-  }
-
-  todayStatsLoading.value = true
-  todayStatsError.value = null
-
-  try {
-    const result = await adminAPI.accounts.getBatchTodayStats(accountIDs)
-    if (reqSeq !== todayStatsReqSeq.value) return
-    const serverStats = result.stats ?? {}
-    const nextStats: Record<string, WindowStats> = {}
-    for (const accountID of accountIDs) {
-      const key = String(accountID)
-      nextStats[key] = serverStats[key] ?? buildDefaultTodayStats()
-    }
-    todayStatsByAccountId.value = nextStats
-  } catch (error) {
-    if (reqSeq !== todayStatsReqSeq.value) return
-    todayStatsError.value = 'Failed'
-    console.error('Failed to load account today stats:', error)
-  } finally {
-    if (reqSeq === todayStatsReqSeq.value) {
-      todayStatsLoading.value = false
-    }
-  }
+const clearMetricFailure = (key: string, force: boolean) => {
+  if (force || !metricFailure.value?.force || metricFailure.value.key !== key) metricFailure.value = null
+}
+const recordMetricFailure = (key: string, force: boolean, message: string) => {
+  if (force || !metricFailure.value?.force || metricFailure.value.key !== key) metricFailure.value = { key, force, message }
 }
 
 const autoRefreshIntervalLabel = (sec: number) => {
@@ -1498,11 +1490,10 @@ const toggleColumn = (key: string) => {
   }
   saveColumnsToStorage()
   if (!wasHidden && sortColumnHidden(sortState.sort_by)) { const next = fallbackVisibleSort(); handleSort(next.sort_by, next.sort_order); return }
-  if (key === 'cache_hit_rate') void refreshCacheHitRateBatch()
-  if ((key === 'today_stats' || key === 'usage') && wasHidden) {
-    refreshTodayStatsBatch().catch((error) => {
-      console.error('Failed to load account today stats after showing column:', error)
-    })
+  if (['cache_hit_rate', 'today_stats', 'usage'].includes(key)) {
+    if (!hasStatsConsumer()) invalidateWindowStats()
+    if (wasHidden && sortState.sort_by === 'cache_hit_rate' && key === 'today_stats') void load().catch(() => {})
+    else if (wasHidden && (!acceptedStatsWindow.value || key === 'today_stats')) void refreshWindowStats()
   }
   if (key === 'scheduler_score') {
     // The server only returns scheduler scores when this column is visible, so reload the current page immediately.
@@ -1515,20 +1506,46 @@ const toggleColumn = (key: string) => {
 
 const isColumnVisible = (key: string) => !hiddenColumns.has(key)
 const shouldIncludeSchedulerScore = () => isColumnVisible('scheduler_score')
-const syncAccountListDerivedParams = () => {
-  // Keep every load path, including auto-refresh and sorting, aligned with the current column visibility.
-  const requestParams = params as any
+const listStatsRange = (request: { start_time?: string; end_time?: string; start_date?: string; end_date?: string }): AdminTableStatsRange | undefined => {
+  if (request.start_time && request.end_time) return { start_time: request.start_time, end_time: request.end_time }
+  if (request.start_date && request.end_date) return { start_date: request.start_date, end_date: request.end_date }
+}
+
+const syncAccountListDerivedParams = (refreshStats = true) => {
+  const previous = accountListKey()
+  const range = statsTime.range()
+  const window = acceptedStatsWindow.value
+  if (window && refreshStats) {
+    const sameWindow = 'start_time' in range
+      ? Date.parse(window.window_start) === Date.parse(range.start_time) && Date.parse(window.window_end) === Date.parse(range.end_time)
+      : window.start_date === range.start_date && window.end_date === range.end_date
+    if (!sameWindow) invalidateWindowStats()
+  }
+  const requestParams = params as Record<string, unknown>
   requestParams.include_running = isColumnVisible('capacity') ? '1' : '0'
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
-  if (sortState.sort_by === 'cache_hit_rate') {
-    const dates = cacheHitRateDates.value
-    if (requestParams.start_date !== dates.start || requestParams.end_date !== dates.end) {
-      autoRefreshETag.value = null
-      requestParams.start_date = dates.start
-      requestParams.end_date = dates.end
+  if (isMetricSort(sortState.sort_by)) {
+    if ('start_time' in range) {
+      delete requestParams.start_date
+      delete requestParams.end_date
+    } else {
+      delete requestParams.start_time
+      delete requestParams.end_time
     }
-  } else { delete requestParams.start_date; delete requestParams.end_date }
+    Object.assign(requestParams, range, { include_window_stats: 1 })
+    if (sortState.sort_by === 'cache_hit_rate' && isColumnVisible('today_stats')) requestParams.include_upstream_errors = 1
+    else delete requestParams.include_upstream_errors
+  } else {
+    delete requestParams.start_date
+    delete requestParams.end_date
+    delete requestParams.start_time
+    delete requestParams.end_time
+    delete requestParams.include_window_stats
+    delete requestParams.include_upstream_errors
+  }
+  if (previous !== accountListKey()) autoRefreshETag.value = null
 }
+
 
 const fullBillingCaptures = new WeakMap<AccountListItem[], Map<number, BillingProjectionCapture>>()
 
@@ -1559,19 +1576,22 @@ const {
     const routeRevision = locationRevision
     const request = { ...filters }
     const key = JSON.stringify([page, size, request])
-    if (key !== lastListKey.value) invalidateCacheRate()
+    if (key !== lastListKey.value) invalidateWindowStats()
     const stillCurrent = () => !listPreparationPending.value && routeRevision === locationRevision && !options?.signal?.aborted && key === JSON.stringify([pagination.page, pagination.page_size, toRaw(params)])
+    const requestedRange = listStatsRange(request)
     const force = forceNextMetricLoad && request.sort_by === 'cache_hit_rate'
     forceNextMetricLoad = false
     let result
     try {
       result = await adminAPI.accounts.list(page, size, force ? { ...request, nocache: 1 } : request, options)
+      if (requestedRange && !statsTime.isCurrent(requestedRange)) throw new Error(t('admin.usageTableStats.dateChanged'))
     } catch (error) {
       if (!stillCurrent()) throw new DOMException('Aborted', 'AbortError')
       failRunningSample(key)
       if (isMetricSort(request.sort_by)) {
         const hasPreviousResult = key === lastListKey.value
-        metricListError.value = t(hasPreviousResult ? 'admin.accounts.metricSortFailedPrevious' : 'admin.accounts.metricSortFailed') + ' ' + extractApiErrorMessage(error)
+        if (requestedRange && !statsTime.isCurrent(requestedRange)) showStatisticsDateChanged()
+        else recordMetricFailure(key, force, t(hasPreviousResult ? 'admin.accounts.metricSortFailedPrevious' : 'admin.accounts.metricSortFailed') + ' ' + extractApiErrorMessage(error))
         if (hasPreviousResult) return {items: accounts.value, total: pagination.total, pages: pagination.pages, page, page_size: size}
         lastListKey.value = ''
         return {items: [], total: 0, pages: 0, page, page_size: size}
@@ -1580,10 +1600,14 @@ const {
       throw error
     }
     if (!stillCurrent()) throw new DOMException('Aborted', 'AbortError')
-    lastListKey.value = key; metricListError.value = ''
+    if (acceptedStatsWindow.value && !isMetricSort(request.sort_by) &&
+      accountWindowStatsIDs(result.items) !== accountWindowStatsIDs(accounts.value)) {
+      invalidateWindowStats()
+    }
+    lastListKey.value = key
+    clearMetricFailure(key, force)
     acceptRunningSample(key, result)
-    acceptedAccountGroup.value = actualGroupID(request.group)
-    sortedMetricsFromRows(result.items, request.sort_by, result.cache_hit_rate_window)
+    acceptSortedWindowStats(result, request.sort_by)
     if (revision === scheduleRevision) { fullBillingCaptures.set(result.items, billingCaptures); return result }
     // An already in-flight list must not put a successfully cancelled timer back.
     const rows = result.items.flatMap(row => {
@@ -1634,7 +1658,10 @@ watch(() => groupOptionsReady.value && !locatedAccountID.value && !routeGroup.va
   if (missing && !disposed) appStore.showWarning(t('admin.accounts.defaultGroupUnavailable'))
 })
 
-watch(() => params.group, () => { invalidateCacheRate(); runningDialog.value = false }, { flush: 'sync' })
+watch(() => params.group, () => { invalidateWindowStats(); runningDialog.value = false }, { flush: 'sync' })
+watch(accountListKey, key => {
+  if (metricFailure.value && metricFailure.value.key !== key) metricFailure.value = null
+}, { flush: 'sync' })
 
 const locatedAccountMissing = computed(() => !!locatedAccountID.value && !listPreparationPending.value && !loading.value && accounts.value.length === 0 && !metricListError.value && lastListKey.value === JSON.stringify([pagination.page, pagination.page_size, toRaw(params)]))
 
@@ -1705,21 +1732,21 @@ const resetAutoRefreshCache = () => {
 let forceNextMetricLoad = false
 type AccountLoadOptions = {
   forceMetric?: boolean
-  refreshTodayStats?: boolean
+  refreshStats?: boolean
 }
 
 const load = async (options: AccountLoadOptions = {}) => {
   if (listPreparationPending.value) return
   const requestParams = params as any
-  syncAccountListDerivedParams()
+  syncAccountListDerivedParams(options.refreshStats !== false)
   hasPendingListSync.value = false
   resetAutoRefreshCache()
-  pendingTodayStatsRefresh.value = false
+  pendingWindowStatsRefresh.value = false
   requestParams.lite = '1'
   forceNextMetricLoad = options.forceMetric === true
   const revision = autoRefreshVersion
   await baseLoad()
-  if (revision === autoRefreshVersion && options.refreshTodayStats !== false) await refreshTodayStatsBatch()
+  if (revision === autoRefreshVersion && options.refreshStats !== false) await refreshWindowStats()
 }
 
 const reload = async () => {
@@ -1727,10 +1754,10 @@ const reload = async () => {
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
-  pendingTodayStatsRefresh.value = false
+  pendingWindowStatsRefresh.value = false
   const revision = autoRefreshVersion
   await baseReload()
-  if (revision === autoRefreshVersion) await refreshTodayStatsBatch()
+  if (revision === autoRefreshVersion) await refreshWindowStats()
 }
 
 const buildUpstreamBillingRateFilters = () => {
@@ -1769,7 +1796,7 @@ const applyUpstreamBillingRateSnapshots = async (
   // Only that case needs the expensive, full account-list request.
   if (!isMetricSort(sortState.sort_by) && (result.total !== pagination.total || !sameAccountIDOrder(nextIDs, currentIDs))) {
     try {
-      await load({ refreshTodayStats: false })
+      await load({ refreshStats: false })
     } catch (error) {
       console.error('Failed to reconcile upstream billing sort:', error)
     }
@@ -1824,7 +1851,6 @@ const refreshUpstreamBillingRates = async (force = false) => {
   upstreamBillingRateAbortController = controller
   upstreamBillingRateRefreshing.value = true
   try {
-    syncAccountListDerivedParams()
     const requestContextKey = upstreamBillingRateContextKey()
     const captures = captureBillingRows(accounts.value)
     const result = await adminAPI.accounts.getUpstreamBillingRatesWithEtag(
@@ -1868,16 +1894,20 @@ const saveAccountFilterValues = () => {
 }
 
 const delayedListReload = useDebounceFn((revision: number) => {
-  if (!disposed && !listPreparationPending.value && revision === locationRevision) return baseReload()
+  if (!disposed && !listPreparationPending.value && revision === locationRevision) {
+    syncAccountListDerivedParams()
+    return baseReload()
+  }
 }, 300)
 const debouncedReload = () => {
   if (listPreparationPending.value) return
   saveAccountFilterValues()
+  invalidateWindowStats()
   clearSelection()
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
-  pendingTodayStatsRefresh.value = true
+  pendingWindowStatsRefresh.value = true
   void delayedListReload(locationRevision)
 }
 
@@ -1885,7 +1915,7 @@ const handlePageChange = (page: number) => {
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
-  pendingTodayStatsRefresh.value = true
+  pendingWindowStatsRefresh.value = true
   baseHandlePageChange(page)
 }
 
@@ -1893,7 +1923,7 @@ const handlePageSizeChange = (size: number) => {
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
-  pendingTodayStatsRefresh.value = true
+  pendingWindowStatsRefresh.value = true
   baseHandlePageSizeChange(size)
 }
 
@@ -1901,7 +1931,6 @@ const handleSort = (key: string, order: AccountSortOrder) => {
   capacitySort.clear()
   if (key !== sortState.sort_by && isMetricSort(key)) order = 'desc'
   sortState.sort_by = key
-  if (key !== 'cache_hit_rate') cacheRangePending.value = false
   sortState.sort_order = order
   saveSortState()
   const requestParams = params as any
@@ -1911,7 +1940,7 @@ const handleSort = (key: string, order: AccountSortOrder) => {
   pagination.page = 1
   hasPendingListSync.value = false
   resetAutoRefreshCache()
-  pendingTodayStatsRefresh.value = true
+  pendingWindowStatsRefresh.value = true
   load()
 }
 
@@ -1919,9 +1948,9 @@ watch(loading, (isLoading, wasLoading) => {
   if (wasLoading && !isLoading) {
     upstreamBillingNow.value = Date.now()
   }
-  if (wasLoading && !isLoading && pendingTodayStatsRefresh.value) {
-    pendingTodayStatsRefresh.value = false
-    refreshTodayStatsBatch().catch((error) => {
+  if (wasLoading && !isLoading && pendingWindowStatsRefresh.value) {
+    pendingWindowStatsRefresh.value = false
+    refreshWindowStats().catch((error) => {
       console.error('Failed to refresh account today stats after table load:', error)
     })
   }
@@ -2044,6 +2073,7 @@ const refreshAccountsIncrementally = async () => {
   const requestKey = JSON.stringify([requestPage, requestSize, requestFilters])
   const captures = captureBillingRows(accounts.value)
   try {
+    const requestedRange = listStatsRange(requestFilters)
     const result = await adminAPI.accounts.listWithEtag(
       requestPage,
       requestSize,
@@ -2062,14 +2092,16 @@ const refreshAccountsIncrementally = async () => {
     )
 
     if (version !== autoRefreshVersion || revision !== scheduleRevision || requestKey !== JSON.stringify([pagination.page,pagination.page_size,toRaw(params)])) return
+    if (requestedRange && !statsTime.isCurrent(requestedRange)) {
+      showStatisticsDateChanged()
+      return
+    }
     lastListKey.value = requestKey
     if (!result.notModified && result.data) {
       acceptRunningSample(requestKey, result.data)
       pagination.total = result.data.total || 0
       pagination.pages = result.data.pages || 0
-      acceptedAccountGroup.value = actualGroupID(requestFilters.group)
-      sortedMetricsFromRows(result.data.items || [], sortState.sort_by, result.data.cache_hit_rate_window)
-      metricListError.value = ''
+      acceptSortedWindowStats(result.data, requestFilters.sort_by)
       const applied = mergeAccountsIncrementally(result.data.items || [], captures)
       autoRefreshETag.value = applied ? result.etag ?? null : null
       hasPendingListSync.value = false
@@ -2080,15 +2112,18 @@ const refreshAccountsIncrementally = async () => {
       runningSample.value = { ...previous, server: previous.server + Math.max(0, confirmed - previous.local), local: confirmed, failed: false, updated: new Date(confirmed).toLocaleTimeString() }
       runningClock.value = confirmed
     }
-    metricListError.value = ''
+    clearMetricFailure(requestKey, false)
     upstreamBillingNow.value = Date.now()
 
-    await refreshTodayStatsBatch()
+    await refreshWindowStats()
   } catch (error) {
     if (version === autoRefreshVersion && revision === scheduleRevision && requestKey === JSON.stringify([pagination.page,pagination.page_size,toRaw(params)])) {
       failRunningSample(requestKey)
-      if (isMetricSort(requestFilters.sort_by)) metricListError.value = t(requestKey === lastListKey.value ? 'admin.accounts.metricSortFailedPrevious' : 'admin.accounts.metricSortFailed') + ' ' + extractApiErrorMessage(error)
-      else lastListKey.value = ''
+      const failedRange = listStatsRange(requestFilters)
+      if (failedRange && !statsTime.isCurrent(failedRange)) showStatisticsDateChanged()
+      else if (isMetricSort(requestFilters.sort_by)) {
+        recordMetricFailure(requestKey, false, t(requestKey === lastListKey.value ? 'admin.accounts.metricSortFailedPrevious' : 'admin.accounts.metricSortFailed') + ' ' + extractApiErrorMessage(error))
+      } else lastListKey.value = ''
     }
     console.error('Auto refresh failed:', error)
   } finally {
@@ -2097,6 +2132,7 @@ const refreshAccountsIncrementally = async () => {
 }
 
 const handleManualRefresh = async () => {
+  statsTime.refreshRecentRange()
   await Promise.all([load({ forceMetric: true }), loadUpstreamBillingProbeGlobalState()])
   // Force usage cells to refetch /usage on explicit user refresh.
   usageManualRefreshToken.value += 1
@@ -2410,7 +2446,7 @@ const allColumns = computed(() => {
     { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false },
     { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
-    { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false },
+    { key: 'today_stats', label: t('admin.usageTableStats.column'), sortable: false },
     { key: 'cache_hit_rate', label: t('admin.accounts.columns.cacheHitRate'), sortable: true, sortInHeader: true }
   ]
   if (!authStore.isSimpleMode) {
@@ -3284,7 +3320,7 @@ watch(() => [accountRoute?.query.account_id, accountRoute?.query.group_id], asyn
   closeAccountToolsDropdown(); showAutoRefreshDropdown.value = false; showExportDataDialog.value = false
   clearSelection()
   accounts.value = []
-  lastListKey.value = ''; metricListError.value = ''
+  lastListKey.value = ''; metricFailure.value = null
   pagination.total = 0; pagination.pages = 0
   showBulkEdit.value = false; bulkEditTarget.value = null
   menu.show = false; menu.acc = null
@@ -3327,7 +3363,6 @@ onMounted(async () => {
   } else {
     pauseAutoRefresh()
   }
-  if (sortState.sort_by === 'cache_hit_rate') await resolveInitialRange?.()
   if (disposed) return
   initialListPending.value = false
   void load().catch(() => {})
@@ -3336,7 +3371,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
-  cacheHitRateReqSeq++
+  windowStatsSeq++
   upstreamBillingRateAbortController?.abort()
   if (usageBatchFlushTimer !== null) {
     clearTimeout(usageBatchFlushTimer)

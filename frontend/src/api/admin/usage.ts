@@ -1,4 +1,4 @@
-import type { CacheHitRateResult } from '@/types'
+import type { AccountAdminWindowStats, AdminStatsWindow, CacheHitRateResult, GroupStat } from '@/types'
 /**
  * Admin Usage API endpoints
  * Handles admin-level usage logs and statistics retrieval
@@ -212,8 +212,24 @@ export async function cancelCleanupTask(taskId: number): Promise<{ id: number; s
   return data
 }
 
-export async function getCacheHitRate(params: AdminUsageQueryParams & { dimension: 'total' | 'group' | 'account'; account_ids?: string; nocache?: number; include_performance?: number; platform?: string }): Promise<CacheHitRateResult> {
-  const { data } = await apiClient.get<CacheHitRateResult>('/admin/usage/cache-hit-rate', { params })
+type CacheHitRateParams = AdminUsageQueryParams & {
+  dimension: 'total' | 'group' | 'account'
+  account_ids?: string
+  nocache?: number
+  include_performance?: number
+  platform?: string
+}
+
+type AccountWindowParams = CacheHitRateParams & { dimension: 'account'; include_window_stats: 1; include_upstream_errors?: 1 }
+type GroupWindowParams = CacheHitRateParams & { dimension: 'group'; include_window_stats: 1 }
+type AccountWindowResult = { stats: Record<number, AccountAdminWindowStats>; stats_window: AdminStatsWindow }
+type GroupWindowResult = { groups: GroupStat[]; stats_window: AdminStatsWindow }
+
+export function getCacheHitRate(params: AccountWindowParams): Promise<AccountWindowResult>
+export function getCacheHitRate(params: GroupWindowParams): Promise<GroupWindowResult>
+export function getCacheHitRate(params: CacheHitRateParams): Promise<CacheHitRateResult>
+export async function getCacheHitRate(params: CacheHitRateParams | AccountWindowParams | GroupWindowParams) {
+  const { data } = await apiClient.get<CacheHitRateResult | AccountWindowResult | GroupWindowResult>('/admin/usage/cache-hit-rate', { params })
   return data
 }
 

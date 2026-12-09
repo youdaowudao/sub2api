@@ -784,10 +784,9 @@ import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch } from 'v
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
-import { buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
+import { buildAccountUsageRefreshKey, isGeminiThirdPartyUsageKey, showsAccountUsageWindows } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
 import { formatCompactNumber, formatDateTime } from '@/utils/format'
-import { isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import UsageProgressBar from './UsageProgressBar.vue'
 import AccountQuotaInfo from './AccountQuotaInfo.vue'
@@ -860,33 +859,13 @@ let desktopViewportMediaQuery: MediaQueryList | null = null
 let desktopViewportListener: ((event: MediaQueryListEvent) => void) | null = null
 let visibilityObserver: IntersectionObserver | null = null
 
-// Gemini 第三方上游 API Key：没有 AI Studio 等级与本地模拟配额
-const isGeminiThirdPartyApiKey = computed(() => {
-  if (props.account.platform !== 'gemini' || props.account.type !== 'apikey') return false
-  const creds = props.account.credentials as GeminiCredentials | undefined
-  return !isOfficialGeminiBaseUrl(creds?.base_url)
-})
+const isGeminiThirdPartyApiKey = computed(() => isGeminiThirdPartyUsageKey(props.account))
 
 const isGeminiVertex = computed(() => {
   return props.account.platform === 'gemini' && props.account.type === 'service_account'
 })
 
-// Show usage windows for OAuth and Setup Token accounts
-const showUsageWindows = computed(() => {
-  // Gemini: we can always compute local usage windows from DB logs (simulated quotas).
-  // 第三方上游 API Key 没有模拟配额，按普通 Key 账号展示今日统计与额度进度条。
-  if (props.account.platform === 'gemini') return !isGeminiThirdPartyApiKey.value
-  // Ollama Cloud（apikey）：不进本根分支——由下方 apikey 根分支渲染
-  // OllamaCloudUsageCell（数据随账号 payload 下发 + 专用刷新端点，还带
-  // today-stats 行）。eligibility 由后端下发的 ollama_cloud_usage.eligible 决定。
-  if (props.account.platform === 'ollama_cloud' && props.account.type === 'apikey') return false
-  // 多协议 API Key 供应商：apikey 账号也有滚动用量窗口（coding plan / 订阅）或余额，
-  // 由 CNProviderQuotaCell / CNProviderBalanceCell 自行探测与展示。
-  if (isMultiProtocolApiKeyPlatform(props.account.platform)) {
-    return true
-  }
-  return props.account.type === 'oauth' || props.account.type === 'setup-token'
-})
+const showUsageWindows = computed(() => showsAccountUsageWindows(props.account))
 
 const shouldFetchUsage = computed(() => {
   if (props.account.platform === 'anthropic') {

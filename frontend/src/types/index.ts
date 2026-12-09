@@ -1486,7 +1486,7 @@ export interface Account {
 
 // The admin account list may return this compact shape when lite=1. Detail
 // operations still use Account from /admin/accounts/:id.
-export type AccountListItem = Omit<Account, 'groups'> & { cache_hit_rate_stats?: CacheHitRateItem; today_stats?: WindowStats }
+export type AccountListItem = Omit<Account, 'groups'> & { cache_hit_rate_stats?: CacheHitRateItem; today_stats?: WindowStats; window_stats?: AccountAdminWindowStats }
 
 export interface AccountSchedulerGroupScore {
   group_id?: number | null
@@ -1505,7 +1505,19 @@ export interface WindowStats {
   cost: number // Account cost (account multiplier)
   standard_cost?: number
   user_cost?: number
-  upstream_errors?: number | null // Today stats only; absent when ops monitoring is disabled
+  upstream_errors?: number | null // Absent when ops monitoring is disabled or the count was not read
+}
+
+export interface AccountAdminWindowStats extends WindowStats {
+  cache_hit_rate: number | null
+}
+
+export interface AdminStatsWindow {
+  start_date: string
+  end_date: string
+  window_start: string
+  window_end: string
+  group_id: number
 }
 
 export interface UsageProgress {

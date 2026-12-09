@@ -289,12 +289,13 @@ func TestHandleUpstreamError_Cline402KeepsAccountWhenCooldownWriteFails(t *testi
 // clineAccountRepo 为余额 / 用量探测与周期检测提供 Cline 账号，并记录写入。
 type clineAccountRepo struct {
 	AccountRepository
-	accounts    []Account
-	mu          sync.Mutex
-	extraWrites map[int64][]map[string]any
-	modelLimits map[int64]map[string]time.Time
-	reasons     map[int64]map[string]string
-	paused      []int64
+	accounts        []Account
+	mu              sync.Mutex
+	extraWrites     map[int64][]map[string]any
+	modelLimits     map[int64]map[string]time.Time
+	modelLimitCalls []string
+	reasons         map[int64]map[string]string
+	paused          []int64
 }
 
 func (r *clineAccountRepo) ListByPlatform(_ context.Context, platform string) ([]Account, error) {
@@ -334,6 +335,7 @@ func (r *clineAccountRepo) SetModelRateLimit(_ context.Context, id int64, scope 
 		r.modelLimits[id] = map[string]time.Time{}
 		r.reasons[id] = map[string]string{}
 	}
+	r.modelLimitCalls = append(r.modelLimitCalls, scope)
 	r.modelLimits[id][scope] = resetAt
 	if len(reason) > 0 {
 		r.reasons[id][scope] = reason[0]
@@ -461,6 +463,7 @@ func TestClineUsageProbeWritesWindowsAndBalance(t *testing.T) {
 	require.Nil(t, written["cline_weekly_reset_at"], "a window that has not started has no reset time")
 	require.InDelta(t, 12.34, written["cline_balance"], 1e-9)
 	require.Empty(t, repo.modelLimits)
+	require.Empty(t, repo.modelLimitCalls)
 }
 
 // 窗口用满冷却 ClinePass 到重置时间；积分低于阈值冷却积分钱包；都不停整个账号。
@@ -480,6 +483,22 @@ func TestClineUsageProbeCoolsDownExhaustedWallets(t *testing.T) {
 	require.WithinDuration(t, time.Now().Add(cnBalanceCheckCooldown(nil)), repo.modelLimits[61][clineCreditsRateLimitKey], time.Minute)
 	require.True(t, strings.HasPrefix(repo.reasons[61][clineCreditsRateLimitKey], clineCreditsLowReason), repo.reasons[61][clineCreditsRateLimitKey])
 	require.Empty(t, repo.paused)
+	require.ElementsMatch(t, []string{clinePassRateLimitKey, clineCreditsRateLimitKey}, repo.modelLimitCalls)
+}
+
+func TestClineUsageProbeCoolsOnlyPassWalletWhenBalanceFails(t *testing.T) {
+	account := clineTestAccount(64)
+	repo := &clineAccountRepo{accounts: []Account{*account}}
+	usage := commandCodeAlphaResponse{status: http.StatusOK, body: `{"data":{"limits":[{"type":"weekly","percentUsed":100}]},"success":true}`}
+	upstream := newClineAccountUpstream(usage, "")
+	upstream.responses["/api/v1/users/u-1/balance"] = commandCodeAlphaResponse{status: http.StatusBadGateway, body: `{}`}
+
+	result, err := NewCNProviderQuotaService(repo, nil, upstream, clineUsageTestConfig()).QueryUsage(context.Background(), account.ID)
+
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Nil(t, result.Balance)
+	require.Equal(t, []string{clinePassRateLimitKey}, repo.modelLimitCalls)
 }
 
 // 没有订阅（404 或空列表）：清掉旧窗口快照，ClinePass 模型不调度到该账号。
