@@ -442,6 +442,15 @@ func TestLoadTrustedProxiesFromEnvironment(t *testing.T) {
 	require.True(t, cfg.Server.TrustedProxiesConfigured)
 }
 
+func TestLoadRegistrationCountryDatabaseFromEnvironment(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("SERVER_REGISTRATION_COUNTRY_DB_PATH", "/app/data/fixture.mmdb")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, "/app/data/fixture.mmdb", cfg.Server.RegistrationCountryDB)
+}
+
 func TestLoadExplicitEmptyTrustedProxiesFromEnvironment(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("SERVER_TRUSTED_PROXIES", "")

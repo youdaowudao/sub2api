@@ -132,7 +132,7 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 	if isReservedEmail(email) {
 		return nil, nil, ErrEmailReserved
 	}
-	attempt, err := s.prepareRegistration(ctx, policy, email, strings.TrimSpace(verifyCode), input, registrationOAuthEmail)
+	attempt, err := s.prepareRegistration(ctx, policy, s.registrationNetworkForPolicy(ctx, policy), email, strings.TrimSpace(verifyCode), input, registrationOAuthEmail)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -237,7 +237,7 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 	if strings.TrimSpace(password) == "" {
 		return nil, nil, infraerrors.BadRequest("PASSWORD_REQUIRED", "password is required")
 	}
-	attempt, err := s.prepareRegistration(ctx, policy, email, strings.TrimSpace(input.EmailCode), input, registrationOAuthVerified)
+	attempt, err := s.prepareRegistration(ctx, policy, s.registrationNetworkForPolicy(ctx, policy), email, strings.TrimSpace(input.EmailCode), input, registrationOAuthVerified)
 	if err != nil {
 		return nil, nil, err
 	}
