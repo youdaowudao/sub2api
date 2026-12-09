@@ -23,8 +23,13 @@
               <input type="checkbox" class="checkbox" :checked="allSelected" :disabled="running || !eligible.length" data-testid="group-test-select-all" @change="toggleAll">
               {{ t('admin.groups.modelTest.selectAll') }}
             </label>
+            <label v-if="!running" class="flex items-center gap-2 text-xs">
+              {{ t('admin.accounts.batchTest.concurrency') }}
+              <input :value="concurrencyInput" data-testid="group-test-concurrency" type="number" min="1" step="1" class="input w-24 py-1 text-sm" :aria-invalid="!validConcurrency" @input="concurrencyInput = ($event.target as HTMLInputElement).value">
+            </label>
             <span class="text-xs text-gray-500">{{ t('admin.groups.modelTest.progress', { selected: selected.length, done: doneCount, total: displayedModels.length }) }}</span>
           </div>
+          <p v-if="!running && !validConcurrency" class="text-xs text-red-600" role="alert">{{ t('admin.accounts.batchTest.invalidConcurrency') }}</p>
           <div class="max-h-96 overflow-y-auto divide-y divide-gray-100 rounded-lg border border-gray-200 dark:divide-dark-600 dark:border-dark-600">
             <div v-for="model in displayedModels" :key="model.id" class="px-3 py-2" data-testid="group-test-model">
               <div class="flex items-start gap-2">
@@ -54,11 +59,12 @@
             </div>
             <p v-if="!loading && !directoryFailed && group.status === 'active' && !models.length" class="p-3 text-gray-500">{{ t('admin.groups.modelTest.empty') }}</p>
           </div>
+          <p v-if="stopping" class="text-xs text-gray-500" role="status">{{ t('admin.accounts.batchTest.finishingCount', { count: finishingCount }) }}</p>
           <div class="flex flex-wrap justify-end gap-2">
             <button v-if="running" type="button" class="btn btn-secondary" :disabled="stopping" data-testid="group-test-stop" @click="stop">{{ t(stopping ? 'admin.groups.modelTest.stopping' : 'admin.groups.modelTest.stop') }}</button>
             <template v-else>
-              <button type="button" class="btn btn-secondary" :disabled="!failed.length || loading || directoryFailed || group.status !== 'active'" @click="run(failed)">{{ t('admin.groups.modelTest.retryFailed') }}</button>
-              <button type="button" class="btn btn-primary" :disabled="!selected.length || loading || directoryFailed || group.status !== 'active'" data-testid="group-test-start" @click="run(selected)">{{ t('admin.groups.modelTest.start') }}</button>
+              <button type="button" class="btn btn-secondary" :disabled="!failed.length || !canStart" @click="run(failed)">{{ t('admin.groups.modelTest.retryFailed') }}</button>
+              <button type="button" class="btn btn-primary" :disabled="!selected.length || !canStart" data-testid="group-test-start" @click="run(selected)">{{ t('admin.groups.modelTest.start') }}</button>
             </template>
           </div>
     </div>
@@ -71,12 +77,16 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { AdminGroup } from '@/types'
 import { getGroupTestModels, groupTestProtocols, testGroupModel, type GroupTestAttempt, type GroupTestComplete, type GroupTestModel } from '@/api/admin/groupTest'
+import { runTestBatch } from '@/utils/runTestBatch'
 
 const props = withDefaults(defineProps<{ group: AdminGroup; show?: boolean }>(), { show: true })
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const protocols = computed(() => groupTestProtocols(props.group.platform))
 const protocol = ref(protocols.value[0])
+const concurrencyInput = ref('10')
+const concurrency = computed(() => Number(concurrencyInput.value))
+const validConcurrency = computed(() => /^\d+$/.test(concurrencyInput.value) && Number.isSafeInteger(concurrency.value) && concurrency.value > 0)
 type ProtocolState = {
   models: GroupTestModel[]
   selected: string[] | null
@@ -100,6 +110,7 @@ const directoryFailed = computed(() => currentState.value.failed)
 const displayedModels = computed(() => [...models.value, ...Object.keys(rows.value).filter(id => !models.value.some(model => model.id === id)).map(id => ({ id, testable: false } as GroupTestModel))])
 const running = computed(() => currentState.value.running)
 const stopping = computed(() => currentState.value.stopping)
+const canStart = computed(() => !running.value && !loading.value && !directoryFailed.value && props.group.status === 'active' && validConcurrency.value)
 let mounted = true
 let directoryController: AbortController | undefined
 let generation = 0
@@ -107,6 +118,7 @@ const eligible = computed(() => models.value.filter(model => model.testable).map
 const allSelected = computed(() => eligible.value.length > 0 && selected.value.length === eligible.value.length)
 const failed = computed(() => eligible.value.filter(id => rows.value[id]?.complete?.status === 'failure'))
 const doneCount = computed(() => Object.values(rows.value).filter(row => row.complete).length)
+const finishingCount = computed(() => Object.values(rows.value).filter(row => !row.complete).length)
 
 function toggleAll() { selected.value = allSelected.value ? [] : [...eligible.value] }
 
@@ -146,41 +158,47 @@ async function load() {
 }
 
 async function run(ids: string[]) {
+  if (!canStart.value) return
   const groupId = props.group.id, endpoint = protocol.value
   const state = stateFor(endpoint)
-  if (state.running || loading.value || directoryFailed.value || props.group.status !== 'active' || !ids.length) return
-  const round = ids.filter(id => eligible.value.includes(id))
+  const eligibleIds = new Set(eligible.value)
+  const round = [...new Set(ids)].filter(id => eligibleIds.has(id))
+  if (!round.length) return
   state.running = true
   state.stopping = false
   try {
-    for (const id of round) {
-      if (state.stopping || !mounted) break
+    await runTestBatch(round, concurrency.value, () => state.stopping || !mounted, async id => {
       state.rows[id] = { attempts: [] }
-      const result = await testGroupModel(groupId, id, endpoint, attempt => {
-        if (!mounted) return
-        const row = state.rows[id]
-        if (!row) return
-        const index = row.attempts.findIndex(item => item.sequence === attempt.sequence)
-        if (attempt.status === 'not_sent') {
-          // An explicit plugin pre-dispatch rejection retracts only the
-          // provisional row; retain all earlier real routing attempts.
-          if (index !== -1) row.attempts.splice(index, 1)
-          return
-        }
-        if (index === -1) row.attempts.push(attempt)
-        else row.attempts[index] = attempt
-        row.attempts.sort((a, b) => a.sequence - b.sequence)
-      })
-      if (!mounted) break
+      const row = state.rows[id]
+      const started = performance.now()
+      let result: GroupTestComplete
+      try {
+        result = await testGroupModel(groupId, id, endpoint, attempt => {
+          if (!mounted) return
+          const index = row.attempts.findIndex(item => item.sequence === attempt.sequence)
+          if (attempt.status === 'not_sent') {
+            // An explicit plugin pre-dispatch rejection retracts only the
+            // provisional row; retain all earlier real routing attempts.
+            if (index !== -1) row.attempts.splice(index, 1)
+            return
+          }
+          if (index === -1) row.attempts.push(attempt)
+          else row.attempts[index] = attempt
+          row.attempts.sort((a, b) => a.sequence - b.sequence)
+        })
+      } catch {
+        result = { status: 'incomplete', elapsed_ms: performance.now() - started }
+      }
+      if (!mounted) return
       // A success must correspond to the actual completed route, not
       // simply a terminal label with missing attempt evidence.
       const success = ['success', 'retry_success', 'switch_success'].includes(result.status)
-      const attempts = state.rows[id].attempts
+      const attempts = row.attempts
       const last = attempts[attempts.length - 1]
-      state.rows[id].complete = success && (!last || last.status !== 'success' || !last.upstream_model || (result.status !== 'success' && state.rows[id].attempts.length < 2))
+      row.complete = success && (!last || last.status !== 'success' || !last.upstream_model || (result.status !== 'success' && attempts.length < 2))
         ? { ...result, status: 'incomplete' }
         : result
-    }
+    })
   } finally {
     if (mounted) { state.running = false; state.stopping = false }
   }

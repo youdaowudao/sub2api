@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, reactive, watch } from 'vue'
 import type { Account } from '@/types'
 import { probeAccountText, type TextProbeResult } from '@/utils/accountTextProbe'
+import { runTestBatch } from '@/utils/runTestBatch'
 
 export function useAccountTextBatch(accountId: () => number | undefined) {
   type Slot = {
@@ -74,10 +75,8 @@ export function useAccountTextBatch(accountId: () => number | undefined) {
     const runResults = slot.results
     for (const model of ids) runResults[model] = { status: 'pending' }
     const probeAccountId = account.id
-    let next = 0
-    async function consume() {
-      while (!slot.stopRequested && next < ids.length) {
-        const model = ids[next++]
+    try {
+      await runTestBatch(ids, concurrency, () => slot.stopRequested, async model => {
         runResults[model] = { status: 'running' }
         let result: TextProbeResult
         try {
@@ -89,10 +88,7 @@ export function useAccountTextBatch(accountId: () => number | undefined) {
           result = { status: 'unknown', error: error instanceof Error ? error.message : '' }
         }
         runResults[model] = result
-      }
-    }
-    try {
-      await Promise.all(Array.from({ length: Math.min(concurrency, ids.length) }, () => consume()))
+      })
     } finally {
       for (const model of ids) if (runResults[model]?.status === 'pending') runResults[model] = { status: 'not_started' }
       slot.running = false

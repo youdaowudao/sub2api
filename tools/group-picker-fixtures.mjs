@@ -195,6 +195,7 @@ export function groupPickerFixtures() {
     else if (/^\/admin\/groups\/\d+\/deletion-preview$/.test(p)) data = { bound_key_count: 1, migration_supported: true, targets: groups.filter(g => g.id !== Number(p.split('/').at(-2)) && g.subscription_type === 'standard') }
     else if (/^\/admin\/groups\/\d+\/test-models$/.test(p)) data = { protocol: 'messages', models: [{ id: 'fixture-model', testable: true }] }
     else if (/^\/admin\/groups\/\d+\/test$/.test(p) && method === 'POST') {
+      requestRecord.body = await readBody(req)
       res.setHeader('content-type', 'text/event-stream')
       const attempt = { sequence: 1, group_id: 13, group_name: groups[2].name, account_id: 22,
         account_name: 'Fixture anthropic account', status: 'success', action: 'first', elapsed_ms: 1 }
