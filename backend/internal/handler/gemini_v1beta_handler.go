@@ -605,7 +605,7 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 
 	// 判断是否真的绑定了粘性会话：有 sessionKey 且已经绑定到某个账号
 	hasBoundSession := sessionKey != "" && sessionBoundAccountID > 0
-	if actor.probe == nil && !hasForcePlatform && !hasBoundSession && (sessionBindingErr == nil || errors.Is(sessionBindingErr, service.ErrStickySessionNotFound)) && cachedContentBinding == nil &&
+	if actor.probe == nil && !middleware.HasForcePlatform(c) && !hasBoundSession && (sessionBindingErr == nil || errors.Is(sessionBindingErr, service.ErrStickySessionNotFound)) && cachedContentBinding == nil &&
 		(action == "generateContent" || action == "streamGenerateContent") {
 		c.Request = c.Request.WithContext(h.gatewayService.WithAutoCooldown(c.Request.Context(), groupID, "gemini:"+action, clientRequestedModel(c, urlModel), modelName))
 		defer func() { service.FinishAutoCooldown(c.Request.Context()) }()
