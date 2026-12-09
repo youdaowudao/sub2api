@@ -157,6 +157,7 @@ let whitelistFixture = null
 let whitelistFixtureEnabled = false
 let whitelistFixtureStarts = 0
 let whitelistFixtureStops = 0
+let whitelistFixtureSyncs = 0
 const whitelistFixtureModels = Array.from({length:13},(_,i)=>'gemini-fixture-'+i)
 const whitelistFixtureCandidate = 'gemini-synced-' + 'unbroken'.repeat(16)
 function endWhitelistFixture(cancelled=false) {
@@ -190,6 +191,7 @@ const server = createServer(async(req,res)=>{
             cost_rules:[{...rule(1.6),max_seconds:10}],removed_cost_rules:[rule(0.6)]}
         ]}
       }else if(whitelistFixtureEnabled && req.method==='POST' && path==='/api/v1/admin/accounts/21/models/sync-upstream'){
+        whitelistFixtureSyncs++
         data={models:[whitelistFixtureCandidate]}
       }else if(whitelistFixtureEnabled && req.method==='POST' && path==='/api/v1/admin/accounts/21/whitelist-test-run/draft'){
         let raw=''
@@ -1387,8 +1389,11 @@ try {
 
       whitelistFixture.supports_draft_models=true
       await until(()=>evaluate('!document.querySelector("[data-tour=account-form-submit]")?.getClientRects().length'),'filtered update stayed open')
-      await click('[data-testid="account-edit"]')
-      await click('[data-testid="sync-upstream-models"]')
+      await pointerClick('[data-testid="account-edit"]')
+      const syncUpstream='#edit-account-form [data-testid="sync-upstream-models"]'
+      const syncsBefore=whitelistFixtureSyncs
+      await pointerClick(syncUpstream)
+      await until(()=>whitelistFixtureSyncs===syncsBefore+1,'reopened editor did not send one model sync request')
       const candidateRemove=`[data-testid="whitelist-remove-model"][data-model="${whitelistFixtureCandidate}"]`
       const candidateResult=`div:has(> ${candidateRemove}) > [data-testid="whitelist-model-batch-result"][data-model="${whitelistFixtureCandidate}"]`
       const candidateInHistory=`[data-testid="whitelist-other-models"] [data-model="${whitelistFixtureCandidate}"]`
@@ -1418,7 +1423,7 @@ try {
       await pointerClick(candidateRemove)
       assert(!await evaluate('document.querySelector('+JSON.stringify(candidateRemove)+')'),'long candidate remove was not operable')
       assert(await rowText(candidateInHistory,whitelistFixtureCandidate),'removed candidate result was lost')
-      await pointerClick('[data-testid="sync-upstream-models"]')
+      await pointerClick(syncUpstream)
       await until(()=>rowText(candidateResult,'成功'),'candidate result was not restored to its row')
       assert(!await evaluate('document.querySelector('+JSON.stringify(candidateInHistory)+')'),'restored candidate also remained in the collapsed results')
       await click('[data-tour="account-form-submit"]')
