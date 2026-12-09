@@ -51,6 +51,10 @@ type whitelistPreviewUpstream struct {
 	catalog  string
 }
 
+type accountModelPreviewHandler interface {
+	TestModelPreview(*gin.Context)
+}
+
 func (u *whitelistPreviewUpstream) DoWithTLS(req *http.Request, _ string, _ int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
 	u.requests = append(u.requests, req)
 	if req.Method == http.MethodGet {
@@ -80,7 +84,13 @@ func TestAccountWhitelistPreviewReusesSyncedCommandCodeProtocol(t *testing.T) {
 	router := gin.New()
 	router.POST("/accounts/:id/models/sync-upstream", h.SyncUpstreamModels)
 	router.POST("/accounts/:id/test", func(c *gin.Context) { c.Set("auth_method", service.AuditAuthMethodJWT); h.Test(c) })
-	router.POST("/accounts/:id/test/model-preview", func(c *gin.Context) { c.Set("auth_method", service.AuditAuthMethodJWT); h.TestModelPreview(c) })
+	// The RED baseline predates this dedicated route. Leave it absent on that side.
+	if preview, ok := any(h).(accountModelPreviewHandler); ok {
+		router.POST("/accounts/:id/test/model-preview", func(c *gin.Context) {
+			c.Set("auth_method", service.AuditAuthMethodJWT)
+			preview.TestModelPreview(c)
+		})
+	}
 
 	synced := httptest.NewRecorder()
 	router.ServeHTTP(synced, httptest.NewRequest(http.MethodPost, "/accounts/123/models/sync-upstream", nil))
@@ -115,7 +125,8 @@ func TestAccountWhitelistPreviewReusesSyncedCommandCodeProtocol(t *testing.T) {
 }
 
 func TestAccountBatchModelPreviewRequiresOnlyACandidateTarget(t *testing.T) {
-	h := &AccountHandler{}
+	h, ok := any(&AccountHandler{}).(accountModelPreviewHandler)
+	require.True(t, ok, "the dedicated preview handler must exist")
 	for _, body := range []string{"", `{}`, `null`, `{"preview_model":null}`, `{"model_id":"claude-default"}`, `{"preview_model":"claude-candidate","test_concurrency":1}`} {
 		c, rec := scheduledWhitelistRequest(http.MethodPost, service.AuditAuthMethodJWT, body, nil)
 		h.TestModelPreview(c)
