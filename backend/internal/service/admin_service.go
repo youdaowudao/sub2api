@@ -16,6 +16,8 @@ type AdminService interface {
 	ListUsers(ctx context.Context, page, pageSize int, filters UserListFilters, sortBy, sortOrder string) ([]User, int64, error)
 	GetUser(ctx context.Context, id int64) (*User, error)
 	GetUserIncludeDeleted(ctx context.Context, id int64) (*User, error)
+	GetUserInviter(ctx context.Context, id int64) (*InviterAccount, error)
+	SetUserInviter(ctx context.Context, id, expectedInviterID, inviterID int64) (*InviterChange, error)
 	CreateUser(ctx context.Context, input *CreateUserInput) (*User, error)
 	UpdateUser(ctx context.Context, id int64, input *UpdateUserInput) (*User, error)
 	DeleteUser(ctx context.Context, id int64) error
@@ -178,6 +180,7 @@ type CreateUserInput struct {
 	RPMLimit             int
 	AllowedGroups        []int64
 	RestrictPublicGroups bool
+	InviterID            int64
 	// ActorAdminID 执行本次操作的管理员ID(来自JWT)，仅用于权限敏感操作的审计日志。
 	ActorAdminID int64
 }
@@ -748,6 +751,7 @@ type adminServiceImpl struct {
 	privacyClientFactory PrivacyClientFactory
 	runtimeBlocker       AccountRuntimeBlocker
 	affiliateService     adminRechargeAffiliateAccruer
+	affiliateInviters    *AffiliateService
 	compositeRouteRepo   CompositeModelRouteRepository
 	compositeResolver    *CompositeRouteResolver
 	// B2-③ 保存期无价门禁用：ollama_cloud 账号保存时断言可出站模型名全部可定价。
@@ -825,6 +829,7 @@ func NewAdminService(
 		privacyClientFactory: privacyClientFactory,
 		runtimeBlocker:       runtimeBlocker,
 		affiliateService:     affiliateService,
+		affiliateInviters:    affiliateService,
 		compositeRouteRepo:   compositeRouteRepo,
 		compositeResolver:    compositeResolver,
 		billingService:       billingService,

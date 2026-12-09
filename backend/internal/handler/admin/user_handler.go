@@ -71,6 +71,7 @@ type CreateUserRequest struct {
 	RPMLimit             int      `json:"rpm_limit"`
 	AllowedGroups        []int64  `json:"allowed_groups"`
 	RestrictPublicGroups bool     `json:"restrict_public_groups"`
+	InviterID            *int64   `json:"inviter_id"`
 }
 
 // UpdateUserRequest represents admin update user request
@@ -294,8 +295,29 @@ func (h *UserHandler) BindAuthIdentity(c *gin.Context) {
 func (h *UserHandler) Create(c *gin.Context) {
 	var req CreateUserRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		if req.InviterID != nil {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Check the email, password length and other account details.",
+				"INVALID_CREATE_USER_WITH_INVITER", nil)
+			return
+		}
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
+	}
+
+	var inviterID int64
+	if req.InviterID != nil {
+		if !requireInviterAdmin(c) {
+			return
+		}
+		if req.Role == service.RoleAdmin {
+			response.ErrorFrom(c, service.ErrInviterRequiresUserRole)
+			return
+		}
+		if *req.InviterID <= 0 {
+			response.ErrorFrom(c, service.ErrInvalidInviterInput)
+			return
+		}
+		inviterID = *req.InviterID
 	}
 
 	// 创建管理员账号属权限敏感操作：需最近完成 step-up 2FA 验证。
@@ -316,13 +338,20 @@ func (h *UserHandler) Create(c *gin.Context) {
 		RPMLimit:             req.RPMLimit,
 		AllowedGroups:        req.AllowedGroups,
 		RestrictPublicGroups: req.RestrictPublicGroups,
+		InviterID:            inviterID,
 		ActorAdminID:         getAdminIDFromContext(c),
 	})
 	if err != nil {
+		if inviterID != 0 {
+			auditInviterUnconfirmed(c, err)
+		}
 		response.ErrorFrom(c, err)
 		return
 	}
 
+	if inviterID != 0 {
+		auditInviterChange(c, "admin.users.inviter.bind_on_create", user.ID, 0, inviterID, true)
+	}
 	payload := dto.UserFromServiceAdmin(user)
 	if err := service.CompleteUserCreation(c.Request.Context(), user.ID); err != nil {
 		response.ErrorFrom(c, err)

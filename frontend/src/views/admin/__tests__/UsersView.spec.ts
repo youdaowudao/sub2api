@@ -165,6 +165,10 @@ const mountBulkDeleteView = () => mount(UsersView, {
       UserAttributesConfigModal: true,
       UserConcurrencyCell: true,
       UserCreateModal: true,
+      UserInviterModal: {
+        props: ['user'],
+        template: '<div data-test="inviter-dialog">{{ user.id }}</div>'
+      },
       UserEditModal: true,
       BulkEditUserModal: true,
       UserPlatformQuotaModal: true,
@@ -232,6 +236,22 @@ describe('admin UsersView', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('opens inviter management only for the ordinary user selected in More', async () => {
+    listUsers.mockResolvedValueOnce({
+      items: [createAdminUser(), createAdminUser({ id: 43, role: 'admin' })],
+      total: 2, page: 1, page_size: 20, pages: 1
+    })
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    expect(wrapper.find('[data-test="inviter-dialog"]').exists()).toBe(false)
+    await wrapper.get('[data-test="actions-43"] .action-menu-trigger').trigger('click')
+    expect(wrapper.find('[data-test="manage-user-inviter"]').exists()).toBe(false)
+    await wrapper.get('[data-test="actions-42"] .action-menu-trigger').trigger('click')
+    await wrapper.get('[data-test="manage-user-inviter"]').trigger('click')
+    expect(wrapper.get('[data-test="inviter-dialog"]').text()).toBe('42')
+    wrapper.unmount()
   })
 
   const registrationLog = (ip: string, overrides: Record<string, unknown> = {}) => ({

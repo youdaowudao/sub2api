@@ -32,6 +32,13 @@
           <option value="admin">{{ t('admin.users.roles.admin') }}</option>
         </select>
       </div>
+      <InviterPicker
+        v-if="show && form.role === 'user'"
+        v-model="inviter"
+        optional
+        :disabled="loading"
+        @unconfirmed="unconfirmedInviter = $event"
+      />
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label class="input-label">{{ t('admin.users.columns.balance') }}</label>
@@ -77,6 +84,8 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import type { SimpleUser } from '@/api/admin/affiliates'
+import InviterPicker from './InviterPicker.vue'
 
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits(['close', 'success']); const { t } = useI18n()
@@ -86,16 +95,31 @@ const form = reactive({ email: '', password: '', username: '', notes: '', role: 
 
 const stepUp = useStepUp()
 const loading = ref(false)
+const inviter = ref<SimpleUser | null>(null)
+const unconfirmedInviter = ref(false)
+
+watch([() => props.show, () => form.role], () => {
+  inviter.value = null
+  unconfirmedInviter.value = false
+}, { flush: 'sync' })
 
 const submit = async () => {
   if (loading.value) return
+  if (form.role === 'user' && unconfirmedInviter.value) {
+    appStore.showError(t('admin.users.inviter.confirmSelection'))
+    return
+  }
+  const inviterId = form.role === 'user' ? inviter.value?.id : undefined
   loading.value = true
   try {
     const { balance: rawBalance, ...rest } = { ...form }
     const balance = String(rawBalance).trim()
-    const payload: typeof rest & { balance?: number } = { ...rest }
+    const payload: typeof rest & { balance?: number; inviter_id?: number } = { ...rest }
     if (balance !== '') {
       payload.balance = Number(balance)
+    }
+    if (inviterId) {
+      payload.inviter_id = inviterId
     }
     // 创建管理员属敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 验证并重试
     await stepUp.run(() => adminAPI.users.create(payload))
@@ -110,6 +134,24 @@ const submit = async () => {
           ? t('stepUp.adminApiKeyForbidden')
           : t('stepUp.notEnabled')
       )
+    } else if (inviterId) {
+      const messages: Record<string, string> = {
+        INVALID_CREATE_USER_WITH_INVITER: 'createInvalidInput',
+        INVITED_USER_PASSWORD_TOO_LONG: 'createPasswordTooLong',
+        INVITER_UNAVAILABLE: 'createInviterUnavailable',
+        INVITER_SELF: 'createInviterSelf',
+        INVITER_CHANGE_ROLLED_BACK: 'createRolledBack',
+        INVITER_CHANGE_NOT_CONFIRMED: 'createUnknown',
+        USER_CREATION_NOT_CONFIRMED: 'createCompletionUnknown',
+      }
+      const key = messages[e?.reason]
+      if (key) {
+        appStore.showError(t(`admin.users.inviter.${key}`))
+      } else if (!e?.reason) {
+        appStore.showError(t('admin.users.inviter.createUnknown'))
+      } else {
+        appStore.showError(e?.message || t('admin.users.failedToCreate'))
+      }
     } else {
       appStore.showError(e?.message || t('admin.users.failedToCreate'))
     }

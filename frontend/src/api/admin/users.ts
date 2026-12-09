@@ -6,6 +6,7 @@
 import { apiClient } from '../client'
 import { listPlatformIds } from '@/constants/platformCatalog'
 import type { AccountPlatform, AdminUser, UpdateUserRequest, PaginatedResponse, ApiKey } from '@/types'
+import { isInviterAccount, type SimpleUser } from './affiliates'
 
 export interface AdminBindAuthIdentityChannelRequest {
   channel: string
@@ -138,9 +139,33 @@ export async function create(userData: {
   concurrency?: number
   rpm_limit?: number
   allowed_groups?: number[] | null
+  inviter_id?: number
 }): Promise<AdminUser> {
   const { data } = await apiClient.post<AdminUser>('/admin/users', userData)
+  if (userData.inviter_id && (!data || !Number.isSafeInteger(data.id) || data.id <= 0 ||
+    typeof data.email !== 'string' || !data.email)) {
+    throw new Error('Unconfirmed user creation response')
+  }
   return data
+}
+
+function inviterFromResponse(data: { inviter: SimpleUser | null } | null | undefined): SimpleUser | null {
+  const inviter = data?.inviter
+  if (inviter === null || isInviterAccount(inviter)) return inviter
+  throw new Error('Invalid inviter relationship response')
+}
+
+export async function getInviter(userId: number): Promise<SimpleUser | null> {
+  const { data } = await apiClient.get<{ inviter: SimpleUser | null }>(`/admin/users/${userId}/inviter`)
+  return inviterFromResponse(data)
+}
+
+export async function setInviter(userId: number, expectedInviterId: number, inviterId: number): Promise<SimpleUser | null> {
+  const { data } = await apiClient.put<{ inviter: SimpleUser | null }>(`/admin/users/${userId}/inviter`, {
+    expected_inviter_id: expectedInviterId,
+    inviter_id: inviterId,
+  })
+  return inviterFromResponse(data)
 }
 
 /**
@@ -434,6 +459,8 @@ export const usersAPI = {
   list,
   getById,
   create,
+  getInviter,
+  setInviter,
   update,
   delete: deleteUser,
   updateBalance,

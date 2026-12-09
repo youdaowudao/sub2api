@@ -139,6 +139,13 @@ export interface SimpleUser {
   username: string
 }
 
+export function isInviterAccount(value: unknown): value is SimpleUser {
+  if (typeof value !== 'object' || value === null) return false
+  const user = value as Partial<SimpleUser>
+  return typeof user.id === 'number' && Number.isSafeInteger(user.id) && user.id > 0 &&
+    typeof user.email === 'string' && typeof user.username === 'string'
+}
+
 export async function listUsers(
   params: ListAffiliateUsersParams = {},
 ): Promise<PaginatedResponse<AffiliateAdminEntry>> {
@@ -155,11 +162,16 @@ export async function listUsers(
   return data
 }
 
-export async function lookupUsers(q: string): Promise<SimpleUser[]> {
+export type InviterLookupMode = 'inviter_account' | 'inviter_code'
+
+export async function lookupUsers(q: string, match?: InviterLookupMode): Promise<SimpleUser[]> {
   const { data } = await apiClient.get<SimpleUser[]>(
     '/admin/affiliates/users/lookup',
-    { params: { q } },
+    { params: match ? { q, match } : { q } },
   )
+  if (match && (!Array.isArray(data) || data.length > 1 || !data.every(user => isInviterAccount(user) && user.email !== ''))) {
+    throw new Error('Invalid inviter lookup response')
+  }
   return data
 }
 

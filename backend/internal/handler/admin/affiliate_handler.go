@@ -169,6 +169,22 @@ type AffiliateUserSummary struct {
 // GET /api/v1/admin/affiliates/users/lookup?q=
 func (h *AffiliateHandler) LookupUsers(c *gin.Context) {
 	keyword := c.Query("q")
+	if match := c.Query("match"); match != "" {
+		if !requireInviterAdmin(c) {
+			return
+		}
+		inviter, err := h.affiliateService.LookupInviter(c.Request.Context(), match, keyword)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		result := []service.InviterAccount{}
+		if inviter != nil {
+			result = append(result, *inviter)
+		}
+		response.Success(c, result)
+		return
+	}
 	if keyword == "" {
 		response.Success(c, []AffiliateUserSummary{})
 		return
