@@ -167,6 +167,7 @@ func TestGroupProbeExecutorAdmitsDifferentTargetsInParallel(t *testing.T) {
 	}{
 		{name: "different_group"},
 		{name: "different_protocol"},
+		{name: "different_model"},
 		{name: "same_target_rejected"},
 		{name: "different_admin"},
 	} {
@@ -183,9 +184,10 @@ func TestGroupProbeExecutorAdmitsDifferentTargetsInParallel(t *testing.T) {
 				firstGroup.Platform = service.PlatformComposite
 				secondGroup.Platform = service.PlatformComposite
 				secondProtocol = groupProbeChat
+			case "different_model":
+				secondModel = "gpt-5.2"
 			case "same_target_rejected":
 				firstProtocol = ""
-				secondModel = "gpt-5.2"
 			case "different_admin":
 				secondAdminID++
 			}

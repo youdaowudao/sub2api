@@ -19,6 +19,8 @@ const attempts: GroupTestAttempt[] = [
   { sequence: 1, group_id: 7, group_name: 'group', account_id: 4, account_name: 'old-account', upstream_model: 'upstream-a', action: 'first', status: 'failed', http_status: 429 },
   { sequence: 2, group_id: 7, group_name: 'group', account_id: 5, account_name: 'new-account', upstream_model: 'upstream-b', action: 'switch', status: 'success', http_status: 200 }
 ]
+const concurrencyInput = '[data-testid="group-test-concurrency"]'
+
 function mountModal(value = group) {
   return mount(GroupModelTestModal, {
     props: { group: value },
@@ -36,7 +38,7 @@ beforeEach(() => {
 })
 
 describe('GroupModelTestModal', () => {
-  async function startTwoProtocols() {
+  async function startTwoProtocols(secondConcurrency = 1) {
     mocks.catalogue.mockImplementation(async (_group: number, protocol: string) => ({
       protocol, models: ['text-a', 'text-b'].map(id => ({ id, testable: true }))
     }))
@@ -52,15 +54,98 @@ describe('GroupModelTestModal', () => {
       pending.delete(key)
     }
     await flushPromises()
+    await wrapper.get(concurrencyInput).setValue('1')
     await wrapper.get('[data-testid="group-test-start"]').trigger('click')
+    expect(wrapper.find(concurrencyInput).exists()).toBe(false)
     const select = wrapper.get('[data-testid="group-test-protocol"]')
     expect(select.attributes('disabled')).toBeUndefined()
     await select.setValue('messages')
     await flushPromises()
+    await wrapper.get(concurrencyInput).setValue(String(secondConcurrency))
     await wrapper.get('[data-testid="group-test-start"]').trigger('click')
-    expect(started()).toEqual([['chat_completions', 'text-a'], ['messages', 'text-a']])
+    expect(started()).toEqual([
+      ['chat_completions', 'text-a'],
+      ...['text-a', 'text-b'].slice(0, secondConcurrency).map(model => ['messages', model])
+    ])
     return { wrapper, select, started, finish }
   }
+
+  it.each([10, 20, 1])('limits in-flight tests to %i and fills a vacancy immediately', async concurrency => {
+    const models = Array.from({ length: 23 }, (_, index) => ({ id: `model-${index + 1}`, testable: true }))
+    mocks.catalogue.mockResolvedValueOnce({ models })
+    const pending = new Map<string, (result: GroupTestComplete) => void>()
+    mocks.probe.mockImplementation((_group: number, model: string) => new Promise<GroupTestComplete>(resolve => pending.set(model, resolve)))
+    function finish(model: string) {
+      pending.get(model)!({ status: 'failure', elapsed_ms: 10 })
+      pending.delete(model)
+    }
+    const wrapper = mountModal()
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>(concurrencyInput).element.value).toBe('10')
+    if (concurrency !== 10) await wrapper.get(concurrencyInput).setValue(String(concurrency))
+    await wrapper.get('[data-testid="group-test-start"]').trigger('click')
+    expect([...pending.keys()]).toEqual(models.slice(0, concurrency).map(model => model.id))
+
+    finish(models[concurrency - 1].id)
+    await flushPromises()
+    expect(pending.size).toBe(concurrency)
+    expect(mocks.probe).toHaveBeenNthCalledWith(concurrency + 1, group.id, models[concurrency].id, 'chat_completions', expect.any(Function))
+
+    while (pending.size > 0) {
+      for (const model of pending.keys()) finish(model)
+      await flushPromises()
+      expect(pending.size).toBeLessThanOrEqual(concurrency)
+    }
+    expect(mocks.probe.mock.calls.map(call => call[1])).toEqual(models.map(model => model.id))
+    expect(wrapper.find('[data-testid="group-test-stop"]').exists()).toBe(false)
+  })
+
+  it('starts each selected model once when concurrency exceeds the selection', async () => {
+    mocks.catalogue.mockResolvedValueOnce({ models: ['text-a', 'text-a', 'text-b'].map(id => ({ id, testable: true })) })
+    mocks.probe.mockResolvedValue({ status: 'failure', elapsed_ms: 10 })
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.get('[data-testid="group-test-start"]').trigger('click')
+    await flushPromises()
+    expect(mocks.probe.mock.calls.map(call => call[1])).toEqual(['text-a', 'text-b'])
+  })
+
+  it('blocks start and retry for invalid concurrency inputs', async () => {
+    mocks.probe.mockResolvedValue({ status: 'failure', elapsed_ms: 10 })
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.get('[data-testid="group-test-start"]').trigger('click')
+    await flushPromises()
+
+    for (const value of ['', '0', '-2', '1.5', '1.0000000000000001', '1e1', '9007199254740992']) {
+      const field = wrapper.get(concurrencyInput)
+      await field.setValue(value)
+      expect(field.attributes('aria-invalid')).toBe('true')
+      expect(wrapper.text()).toContain('admin.accounts.batchTest.invalidConcurrency')
+      const start = wrapper.get('[data-testid="group-test-start"]')
+      const retry = wrapper.findAll('button').find(button => button.text() === 'admin.groups.modelTest.retryFailed')!
+      expect(start.attributes('disabled')).toBeDefined()
+      expect(retry.attributes('disabled')).toBeDefined()
+      await start.trigger('click')
+      await retry.trigger('click')
+    }
+    expect(mocks.probe).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the first protocol running while a second protocol uses the edited draft', async () => {
+    const { wrapper, select, started, finish } = await startTwoProtocols(2)
+    finish('chat_completions', 'text-a')
+    await flushPromises()
+    expect(started()).toEqual([
+      ['chat_completions', 'text-a'], ['messages', 'text-a'], ['messages', 'text-b'], ['chat_completions', 'text-b']
+    ])
+    finish('chat_completions', 'text-b')
+    finish('messages', 'text-a')
+    finish('messages', 'text-b')
+    await flushPromises()
+    await select.setValue('chat_completions')
+    expect(wrapper.get<HTMLInputElement>(concurrencyInput).element.value).toBe('2')
+  })
 
   it('stops only the selected protocol and keeps late results with their protocol', async () => {
     const { wrapper, select, started, finish } = await startTwoProtocols()
@@ -158,6 +243,7 @@ describe('GroupModelTestModal', () => {
     })
     const wrapper = mountModal()
     await flushPromises()
+    await wrapper.get(concurrencyInput).setValue('1')
     await wrapper.get('[data-testid="group-test-start"]').trigger('click')
     if (succeeds) mocks.catalogue.mockResolvedValueOnce({ models: [{ id: 'text-b', testable: true }, { id: 'new', testable: true }] })
     else mocks.catalogue.mockRejectedValueOnce(new Error('catalogue unavailable'))
@@ -304,22 +390,57 @@ describe('GroupModelTestModal', () => {
     expect(wrapper.text()).toContain('upstream-b')
   })
 
-  it('stops only queued work; completed first request remains visible', async () => {
-    let finish: ((value: GroupTestComplete) => void) | undefined
-    mocks.probe.mockImplementation((_a: number, _b: string, _c: string, onAttempt: (item: GroupTestAttempt) => void) => {
+  it('stops queued work and counts the in-flight items until all have finished', async () => {
+    mocks.catalogue.mockResolvedValueOnce({ models: ['text-a', 'text-b', 'text-c'].map(id => ({ id, testable: true })) })
+    mocks.translate.mockImplementation((key: string, params?: { count?: number }) => key === 'admin.accounts.batchTest.finishingCount' ? `waiting:${params?.count}` : key)
+    const pending = new Map<string, (result: GroupTestComplete) => void>()
+    mocks.probe.mockImplementation((_group: number, model: string, _protocol: string, onAttempt: (item: GroupTestAttempt) => void) => {
       onAttempt(attempts[0])
-      return new Promise<GroupTestComplete>(resolve => { finish = resolve })
+      return new Promise<GroupTestComplete>(resolve => pending.set(model, resolve))
     })
     const wrapper = mountModal()
     await flushPromises()
+    await wrapper.get(concurrencyInput).setValue('2')
     await wrapper.get('[data-testid="group-test-start"]').trigger('click')
     await wrapper.get('[data-testid="group-test-stop"]').trigger('click')
-    expect(mocks.probe).toHaveBeenCalledTimes(1)
-    finish?.({ status: 'failure', elapsed_ms: 200, error: 'upstream busy' })
+    expect(mocks.probe).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('waiting:2')
+    pending.get('text-b')!({ status: 'failure', elapsed_ms: 200, error: 'upstream busy' })
     await flushPromises()
-    expect(mocks.probe).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('waiting:1')
     expect(wrapper.text()).toContain('upstream busy')
+    expect(wrapper.find('[data-testid="group-test-start"]').exists()).toBe(false)
+    pending.get('text-a')!({ status: 'failure', elapsed_ms: 50 })
+    await flushPromises()
+    expect(mocks.probe).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).not.toContain('waiting:')
     expect(wrapper.text()).toContain('admin.groups.modelTest.status.pending')
+  })
+
+  it('keeps other models running and drains the batch even if one request rejects', async () => {
+    mocks.catalogue.mockResolvedValueOnce({ models: ['text-a', 'text-b', 'text-c'].map(id => ({ id, testable: true })) })
+    const pending = new Map<string, { finish: (result: GroupTestComplete) => void; fail: (error: Error) => void }>()
+    mocks.probe.mockImplementation((_group: number, model: string, _protocol: string, onAttempt: (item: GroupTestAttempt) => void) => {
+      if (model === 'text-b') onAttempt(attempts[0])
+      return new Promise<GroupTestComplete>((finish, fail) => pending.set(model, { finish, fail }))
+    })
+    const wrapper = mountModal()
+    await flushPromises()
+    await wrapper.get(concurrencyInput).setValue('2')
+    await wrapper.get('[data-testid="group-test-start"]').trigger('click')
+    pending.get('text-b')!.fail(new Error('synthetic rejection'))
+    await flushPromises()
+    expect(mocks.probe.mock.calls.map(call => call[1])).toEqual(['text-a', 'text-b', 'text-c'])
+    const row = wrapper.get('input[aria-label="text-b"]').element.closest('[data-testid="group-test-model"]')
+    expect(row?.textContent).toContain('admin.groups.modelTest.status.incomplete')
+    expect(row?.textContent).toContain('old-account')
+
+    pending.get('text-c')!.finish({ status: 'failure', elapsed_ms: 10 })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="group-test-start"]').exists()).toBe(false)
+    pending.get('text-a')!.finish({ status: 'failure', elapsed_ms: 10 })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="group-test-start"]').exists()).toBe(true)
   })
 
   it('retracts a confirmed unsent plugin row while retaining earlier physical attempts', async () => {

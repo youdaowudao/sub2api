@@ -1106,6 +1106,7 @@ async function groupScenarios(c) {
     await click('[data-testid="group-test-model"] summary')
     await record(['T23'], '[data-testid="group-test-attempt"] p.break-all', { text: f.groups[2].name, evidence: requests(), verify: () => {
       assert.deepEqual(requests().map(row => [row.method, row.path]), [['GET', '/admin/groups/13/test-models'], ['POST', '/admin/groups/13/test']], 'One explicit selected model must use one original test POST')
+      assert.deepEqual(requests()[1].body, { model: 'fixture-model', protocol: 'messages' }, 'The test POST must contain only the original model and protocol')
     } })
   })
 
