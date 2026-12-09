@@ -8,8 +8,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-// RED compiles the same business tests against the old constructor, which
-// predates only the BillingService argument. The callers pass nil for it.
 func newAdminServiceForTest(
 	cfg *config.Config,
 	userRepo service.UserRepository,
@@ -61,6 +59,7 @@ func newAdminServiceForTest(
 		compositeRouteRepo,
 		compositeResolver,
 		channelCacheInvalidator,
+		billingService,
 		userPlatformQuotaRepo,
 	)
 }
