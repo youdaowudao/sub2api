@@ -91,6 +91,8 @@ export default {
       quickTest: {
         test: 'Test', retest: 'Retest', testing: 'Testing · {seconds}s', success: 'Success · {seconds}s', failure: 'Failed · {seconds}s', cancelled: 'Cancelled by the administrator; received content is retained',
         incomplete: 'Upstream did not return a complete test result', saveFirst: 'Save the account connection and model mapping before testing', unsupported: 'This test mode does not support a specific model',
+        saveConnectionFirst: 'Save the account connection before testing',
+        notStarted: 'Not tested',
         costHint: 'Tests make real upstream requests and may incur charges.', fallback: 'Fallback', enableFallback: 'Enable fallback mapping',
         fallbackScope: 'Fallbacks apply to native Gemini per-request text generation. Verify equivalent capabilities and prices.',
         addFallback: 'Add fallback model', moveUp: 'Move target up', moveDown: 'Move target down', preferred: 'Current preferred target', untested: 'Available (unverified)', accountPaused: 'Account unavailable', pausedUntil: 'Paused until {time}',

@@ -177,12 +177,14 @@ const props = withDefaults(defineProps<{
     api_key: string
   }
   showSyncButton?: boolean
+  syncEpoch?: number
 }>(), { showSyncButton: true })
 
 const emit = defineEmits<{
   'update:modelValue': [value: string[]]
   'upstream-synced': []
   'upstream-sync-finished': []
+  'upstream-candidates': [added: string[], protocols?: Record<string, string>]
 }>()
 
 const appStore = useAppStore()
@@ -196,11 +198,12 @@ const isSyncingUpstream = ref(false)
 let upstreamSyncVersion = 0
 
 watch(
-  () => props.accountId,
+  [() => props.accountId, () => props.syncEpoch],
   () => {
     upstreamSyncVersion += 1
     isSyncingUpstream.value = false
-  }
+  },
+  { flush: 'sync' }
 )
 
 onUnmounted(() => {
@@ -350,15 +353,16 @@ const syncUpstreamModels = async () => {
     }
 
     const newModels = [...props.modelValue]
-    let addedCount = 0
+    const added: string[] = []
     for (const model of upstreamModels) {
       if (!newModels.includes(model)) {
         newModels.push(model)
-        addedCount += 1
+        added.push(model)
       }
     }
 
     emit('update:modelValue', newModels)
+    if (accountId) emit('upstream-candidates', added, result.preview_protocols)
     const warnings = result.warnings ?? []
     const hasPartialMetadata = warnings.some(
       warning => warning.code === 'upstream_model_metadata_partial'
@@ -370,8 +374,8 @@ const syncUpstreamModels = async () => {
       appStore.showWarning(t('admin.accounts.syncUpstreamModelsMetadataIncomplete'))
       return
     }
-    if (addedCount > 0) {
-      appStore.showSuccess(t('admin.accounts.syncUpstreamModelsSuccess', { count: addedCount, total: upstreamModels.length }))
+    if (added.length > 0) {
+      appStore.showSuccess(t('admin.accounts.syncUpstreamModelsSuccess', { count: added.length, total: upstreamModels.length }))
     } else {
       appStore.showInfo(t('admin.accounts.syncUpstreamModelsNoChanges', { count: upstreamModels.length }))
     }

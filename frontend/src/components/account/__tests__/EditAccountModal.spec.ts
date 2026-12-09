@@ -15,14 +15,15 @@ import {
 type EditPayloadCase = { name: string; platform: string; type: string; credentials: Record<string, unknown>; extra: Record<string, unknown>; payload: { credentials: Record<string, unknown>; extra: Record<string, unknown>; preserve_model_mapping?: boolean }; action?: { selector?: string; value?: string; click?: boolean; text?: string } | null }
 const editCases = rawEditCases as EditPayloadCase[]
 
-const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, getWhitelistRun, startWhitelistRun, cancelWhitelistRun } = vi.hoisted(() => ({
+const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode, getWhitelistRun, startWhitelistRun, cancelWhitelistRun, syncUpstreamModels } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
   authIsSimpleMode: { value: true },
   getWhitelistRun: vi.fn(),
   startWhitelistRun: vi.fn(),
-  cancelWhitelistRun: vi.fn()
+  cancelWhitelistRun: vi.fn(),
+  syncUpstreamModels: vi.fn()
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -61,6 +62,7 @@ vi.mock('@/api/admin', () => ({
 }))
 
 vi.mock('@/api/admin/accounts', () => ({
+  accountsAPI: { syncUpstreamModels },
   getAntigravityDefaultModelMapping: vi.fn(),
   previewVideoPricing: vi.fn()
 }))
@@ -334,7 +336,7 @@ function buildOpenAIOAuthParentAccount() {
   } as any
 }
 
-function mountModal(account = buildAccount(), renderGroupSelector = false) {
+function mountModal(account = buildAccount(), renderGroupSelector = false, renderWhitelistSelector = false) {
   return mount(EditAccountModal, {
     props: {
       show: true,
@@ -349,7 +351,7 @@ function mountModal(account = buildAccount(), renderGroupSelector = false) {
         Icon: true,
         ProxySelector: true,
         GroupSelector: renderGroupSelector ? false : GroupSelectorStub,
-        ModelWhitelistSelector: ModelWhitelistSelectorStub
+        ModelWhitelistSelector: renderWhitelistSelector ? false : ModelWhitelistSelectorStub
       }
     }
   })
@@ -361,6 +363,141 @@ describe('EditAccountModal', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+  it('tests newly synced whitelist candidates before saving the chosen list', async () => {
+    const account = { ...buildAccount(), platform: 'anthropic', credentials_status: { has_api_key: true } }
+    const oldModel = 'claude-existing'
+    const retainedModel = 'claude-candidate'
+    const removedModel = 'claude-unavailable'
+    const baseURL = 'https://upstream.example'
+    account.credentials = { base_url: baseURL, model_mapping: { [oldModel]: oldModel } }
+    getWhitelistRun.mockReset().mockResolvedValue({})
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    syncUpstreamModels.mockReset().mockResolvedValue({ models: [oldModel, retainedModel, removedModel] })
+
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const { preview_model, model_id } = JSON.parse(String(init.body))
+      const model = preview_model ?? model_id
+      const events = model === removedModel
+        ? [{ type: 'error', error: 'Upstream model is not available' }]
+        : [{ type: 'test_start', model }, { type: 'content', text: 'hello' }, { type: 'test_complete', success: true }]
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountModal(account, false, true)
+    try {
+      const testButton = (model: string) => wrapper.get<HTMLButtonElement>(`[data-target="${model}"] [data-testid="quick-model-test-button"]`)
+      await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+      await flushPromises()
+      expect(syncUpstreamModels).toHaveBeenCalledWith(account.id)
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(testButton(retainedModel).element.disabled).toBe(false)
+      expect(testButton(removedModel).element.disabled).toBe(false)
+
+      const baseUrlInput = wrapper.get('[data-testid="account-base-url"]')
+      await baseUrlInput.setValue('https://unsaved.example')
+      expect(testButton(retainedModel).element.disabled).toBe(true)
+      expect(testButton(retainedModel).attributes('title')).toBe('admin.accounts.quickTest.saveConnectionFirst')
+      await baseUrlInput.setValue(baseURL)
+
+      await testButton(retainedModel).trigger('click')
+      await flushPromises()
+      expect(wrapper.find(`[data-target="${retainedModel}"] [data-testid="quick-model-test-success"]`).exists()).toBe(true)
+      for (const model of [removedModel, oldModel]) {
+        const row = wrapper.get(`[data-target="${model}"]`)
+        expect(row.find('[data-testid="quick-model-test-success"], [data-testid="quick-model-test-error"]').exists()).toBe(false)
+      }
+      await testButton(removedModel).trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="quick-test-history"]').exists()).toBe(false)
+
+      await testButton(oldModel).trigger('click')
+      await flushPromises()
+      const history = wrapper.get('[data-testid="quick-test-history"]').text()
+      expect(history).toContain(oldModel)
+      expect(history).not.toContain(retainedModel)
+      expect(history).not.toContain(removedModel)
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+        { preview_model: retainedModel },
+        { preview_model: removedModel },
+        { model_id: oldModel, mapping_target: oldModel }
+      ])
+      expect(wrapper.get(`[data-target="${retainedModel}"] [data-testid="quick-model-test-success"]`).exists()).toBe(true)
+      expect(wrapper.get(`[data-target="${removedModel}"] [data-testid="quick-model-test-error"]`).text()).toContain('Upstream model is not available')
+      expect(updateAccountMock).not.toHaveBeenCalled()
+
+      for (const model of [oldModel, removedModel]) {
+        await wrapper.get(`[data-testid="whitelist-remove-model"][data-model="${model}"]`).trigger('click')
+      }
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(updateAccountMock).toHaveBeenCalledTimes(1)
+      expect(updateAccountMock.mock.calls[0][1].credentials.model_mapping).toEqual({ [retainedModel]: retainedModel })
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('uses the synced Command Code protocol and distinguishes an unstarted candidate test', async () => {
+    const account = { ...buildAccount(), platform: 'command_code' }
+    const withProtocol = 'provider-candidate'
+    const withoutProtocol = 'provider-candidate-without-protocol'
+    getWhitelistRun.mockReset().mockResolvedValue({})
+    syncUpstreamModels.mockReset().mockResolvedValue({
+      models: [withProtocol, withoutProtocol], preview_protocols: { [withProtocol]: 'responses' }
+    })
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const { preview_model, preview_protocol } = JSON.parse(String(init.body))
+      const events = preview_protocol
+        ? [{ type: 'test_start', model: preview_model }, { type: 'content', text: 'hello' }, { type: 'test_complete', success: true }]
+        : [{ type: 'error', code: 'test_not_started', error: 'The model protocol could not be determined' }]
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountModal(account, false, true)
+    try {
+      await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+      await flushPromises()
+      for (const model of [withProtocol, withoutProtocol]) {
+        await wrapper.get(`[data-target="${model}"] [data-testid="quick-model-test-button"]`).trigger('click')
+        await flushPromises()
+      }
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+        { preview_model: withProtocol, preview_protocol: 'responses' },
+        { preview_model: withoutProtocol }
+      ])
+      const unstarted = wrapper.get(`[data-target="${withoutProtocol}"] [data-testid="quick-model-test-error"] summary`)
+      expect(unstarted.text()).toContain('admin.accounts.quickTest.notStarted')
+      expect(unstarted.text()).not.toContain('admin.accounts.quickTest.failure')
+      expect(wrapper.find(`[data-target="${withProtocol}"] [data-testid="quick-model-test-success"]`).exists()).toBe(true)
+
+      syncUpstreamModels.mockResolvedValueOnce({
+        models: [withProtocol, withoutProtocol], preview_protocols: { [withoutProtocol]: 'chat_completions' }
+      })
+      await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+      await flushPromises()
+      await wrapper.get(`[data-target="${withoutProtocol}"] [data-testid="quick-model-test-button"]`).trigger('click')
+      await flushPromises()
+      expect(JSON.parse(String(fetchMock.mock.calls[2][1].body))).toEqual({
+        preview_model: withoutProtocol, preview_protocol: 'chat_completions'
+      })
+      expect(wrapper.find(`[data-target="${withoutProtocol}"] [data-testid="quick-model-test-success"]`).exists()).toBe(true)
+
+      syncUpstreamModels.mockResolvedValueOnce({ models: [withProtocol, withoutProtocol] })
+      await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+      await flushPromises()
+      await wrapper.get(`[data-target="${withoutProtocol}"] [data-testid="quick-model-test-button"]`).trigger('click')
+      await flushPromises()
+      expect(JSON.parse(String(fetchMock.mock.calls[3][1].body))).toEqual({ preview_model: withoutProtocol })
+      expect(wrapper.get(`[data-target="${withoutProtocol}"] [data-testid="quick-model-test-error"] summary`).text()).toContain('admin.accounts.quickTest.notStarted')
+      expect(wrapper.find(`[data-target="${withoutProtocol}"] [data-testid="quick-model-test-success"]`).exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it.each(['openai', 'gemini'])('shares target busy state with %s mapping and backup rows', async (platform) => {
     const account = buildAccount()
     account.platform = platform

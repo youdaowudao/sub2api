@@ -1584,6 +1584,8 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
 	MappingTarget   json.RawMessage `json:"mapping_target"`
+	PreviewModel    json.RawMessage `json:"preview_model"`
+	PreviewProtocol string          `json:"preview_protocol"`
 	TestConcurrency json.RawMessage `json:"test_concurrency"`
 	ModelID         string          `json:"model_id"`
 	Prompt          string          `json:"prompt"`
@@ -1634,6 +1636,24 @@ func (h *AccountHandler) Test(c *gin.Context) {
 			}
 		}
 	}
+	if req.PreviewModel == nil && req.PreviewProtocol != "" {
+		response.BadRequest(c, "请先指定要测试的白名单候选模型")
+		return
+	}
+	var previewModel string
+	if req.PreviewModel != nil {
+		ctx := c.Request.Context()
+		if adminaccess.StandardAccountPrincipal(ctx) == nil && (c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(ctx) != nil) {
+			response.Error(c, http.StatusForbidden, "当前权限不支持测试白名单候选模型")
+			return
+		}
+		if json.Unmarshal(req.PreviewModel, &previewModel) != nil || strings.TrimSpace(previewModel) == "" ||
+			req.ModelID != "" || req.MappingTarget != nil || req.TestConcurrency != nil || req.Mode != "" ||
+			req.Prompt != "" || req.ImageDataURL != "" || req.AudioDataURL != "" {
+			response.BadRequest(c, "测试白名单候选模型时只需指定一个候选模型")
+			return
+		}
+	}
 	if req.TestConcurrency != nil {
 		if adminaccess.StandardAccountPrincipal(c.Request.Context()) == nil && (c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil) {
 			response.Error(c, http.StatusForbidden, "仅全权管理员可设置批量测试连接并发")
@@ -1660,9 +1680,11 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	}
 
 	opts := service.AccountTestOptions{
-		MappingTarget: mappingTarget,
-		ImageDataURL:  req.ImageDataURL,
-		AudioDataURL:  req.AudioDataURL,
+		MappingTarget:   mappingTarget,
+		PreviewModel:    previewModel,
+		PreviewProtocol: req.PreviewProtocol,
+		ImageDataURL:    req.ImageDataURL,
+		AudioDataURL:    req.AudioDataURL,
 	}
 
 	// Use AccountTestService to test the account with SSE streaming
@@ -1671,7 +1693,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	if !alphaSearchMode && mappingTarget == "" && h.rateLimitService != nil {
+	if !alphaSearchMode && mappingTarget == "" && previewModel == "" && h.rateLimitService != nil {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}

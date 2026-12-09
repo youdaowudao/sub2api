@@ -68,12 +68,14 @@ type TestEvent struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// AccountTestOptions carries optional media for admin connectivity tests.
+// AccountTestOptions carries explicit targets and optional media for admin connectivity tests.
 // ImageDataURL / AudioDataURL are full data URLs (data:<mime>;base64,...).
 type AccountTestOptions struct {
-	MappingTarget string
-	ImageDataURL  string
-	AudioDataURL  string
+	MappingTarget   string
+	PreviewModel    string
+	PreviewProtocol string
+	ImageDataURL    string
+	AudioDataURL    string
 }
 
 func firstAccountTestOptions(opts []AccountTestOptions) AccountTestOptions {
@@ -406,16 +408,24 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		}
 		return s.testOpenAIAlphaSearchConnection(c, account, modelID, prompt)
 	}
-	if testOpts.MappingTarget != "" {
-		if !accountTestTargetAllowed(account, modelID, testOpts.MappingTarget) {
+	if testOpts.MappingTarget != "" || testOpts.PreviewModel != "" {
+		target := testOpts.MappingTarget
+		if testOpts.PreviewModel != "" {
+			target = testOpts.PreviewModel
+			if !accountTestPreviewModelAllowed(account, target) {
+				return s.sendErrorAndEnd(c, "当前账号或模型不支持保存前的文本测试，未向上游发起请求")
+			}
+		} else if !accountTestTargetAllowed(account, modelID, target) {
 			return s.sendErrorAndEnd(c, "指定的测试目标不属于此账号已保存的模型映射")
 		}
-		if account.IsTypeSafe() || account.IsSyntheticUITest() || mode == AccountTestModeCompact || (account.IsOpenAI() && isOpenAIQuickSpeechTarget(testOpts.MappingTarget)) {
+		if account.IsTypeSafe() || account.IsSyntheticUITest() || mode == AccountTestModeCompact || (account.IsOpenAI() && isOpenAIQuickSpeechTarget(target)) {
 			return s.sendErrorAndEnd(c, "当前测试方式不支持指定该模型")
 		}
-		c.Set(quickAccountTestStateKey, &quickAccountTestState{target: testOpts.MappingTarget})
-		c.Request = c.Request.WithContext(context.WithValue(ctx, quickAccountTestTargetContextKey{}, testOpts.MappingTarget))
-		modelID = testOpts.MappingTarget
+		c.Set(quickAccountTestStateKey, &quickAccountTestState{
+			target: target, preview: testOpts.PreviewModel != "", previewProtocol: testOpts.PreviewProtocol,
+		})
+		c.Request = c.Request.WithContext(context.WithValue(ctx, quickAccountTestTargetContextKey{}, target))
+		modelID = target
 	}
 	if account.HasOpenAIVideoRelaySettings() {
 		if account.IsOpenAIVideoRelayDedicated() {
@@ -522,12 +532,22 @@ func (s *AccountTestService) testModelRoutedAccountConnection(c *gin.Context, ac
 		return fmt.Errorf("model %q is not supported on OpenCode standard gateway (gemini models require Google SDK endpoint, jev models require System One endpoint)", testModelID)
 	}
 	// 与网关同一判定（含上游模型目录）；测试没有入站协议，取模型的首选协议。
-	// 严格后台白名单测试只能复用已有目录或已保存的协议，绝不主动拉取目录。
+	// 后台筛选复用已验证缓存，候选测试复用编辑窗口最近的同步结果。
 	var protocol string
-	if _, strict := c.Request.Context().Value(whitelistProbeGuardKey{}).(*whitelistProbeGuard); strict {
+	preview := isAccountTestModelPreview(c)
+	if _, strict := c.Request.Context().Value(whitelistProbeGuardKey{}).(*whitelistProbeGuard); strict || preview {
 		var known bool
-		protocol, known = resolveWhitelistModelProtocol(c.Request.Context(), account, testModelID)
+		if preview {
+			protocol, known = resolveModelTestProtocol(c.Request.Context(), account, testModelID, &quickAccountTest(c).previewProtocol)
+		} else {
+			protocol, known = resolveWhitelistModelProtocol(c.Request.Context(), account, testModelID)
+		}
 		if !known {
+			if preview {
+				const reason = "无法确认这个模型的上游协议，未发起测试。请重新同步模型或确认账号配置的协议后重试"
+				s.sendEvent(c, TestEvent{Type: "error", Code: "test_not_started", Error: reason})
+				return errors.New(reason)
+			}
 			return s.sendErrorAndEnd(c, "未测试：当前保存配置及已有目录无法确认模型的上游协议，未发起请求，已保留模型")
 		}
 	} else {
@@ -554,7 +574,10 @@ func (s *AccountTestService) testNativeResponsesConnection(c *gin.Context, accou
 	if authToken == "" {
 		return s.sendErrorAndEnd(c, "No API key available")
 	}
-	mappedModelID := account.GetMappedModel(testModelID)
+	mappedModelID := testModelID
+	if !isAccountTestModelPreview(c) {
+		mappedModelID = account.GetMappedModel(testModelID)
+	}
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
@@ -739,7 +762,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
 
 		// 403 表示账号被上游封禁，标记为 error 状态
-		if resp.StatusCode == http.StatusForbidden {
+		if resp.StatusCode == http.StatusForbidden && !isAccountTestModelPreview(c) {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 
@@ -811,7 +834,7 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
-		if resp.StatusCode == http.StatusForbidden {
+		if resp.StatusCode == http.StatusForbidden && !isAccountTestModelPreview(c) {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 		return s.sendErrorAndEnd(c, errMsg)
@@ -1027,10 +1050,10 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 
-	// Create OpenAI Responses API payload. OAuth accounts use ChatGPT Codex
-	// upstream and must apply the same model normalization as real forwarding.
+	// Ordinary OAuth tests use the same model normalization as real forwarding.
+	// Candidate previews test the exact name supplied by the catalog.
 	upstreamTestModelID := testModelID
-	if isOAuth {
+	if isOAuth && !isAccountTestModelPreview(c) {
 		upstreamTestModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
 	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)
@@ -1104,7 +1127,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if isOAuth && s.accountRepo != nil {
+	if isOAuth && s.accountRepo != nil && !isAccountTestModelPreview(c) {
 		if updates, err := extractOpenAICodexProbeUpdates(resp); err == nil && len(updates) > 0 {
 			_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 			mergeAccountExtra(account, updates)
@@ -1122,11 +1145,11 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			c.Request = c.Request.WithContext(markAgentIdentityTaskRecoveryTried(ctx))
 			return s.testOpenAIAccountConnection(c, account, modelID, prompt, mode)
 		}
-		if resp.StatusCode == http.StatusTooManyRequests {
+		if resp.StatusCode == http.StatusTooManyRequests && !isAccountTestModelPreview(c) {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
 		// 401 Unauthorized: 标记账号为永久错误
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !isAccountTestModelPreview(c) {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -1424,7 +1447,9 @@ func (s *AccountTestService) testGrokResponsesConnection(c *gin.Context, ctx con
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	s.observeGrokTestResponse(withGrokTeamRateLimitModel(ctx, testModelID), account, resp)
+	if !isAccountTestModelPreview(c) {
+		s.observeGrokTestResponse(withGrokTeamRateLimitModel(ctx, testModelID), account, resp)
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -2335,10 +2360,10 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == http.StatusTooManyRequests {
+		if resp.StatusCode == http.StatusTooManyRequests && !isAccountTestModelPreview(c) {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !isAccountTestModelPreview(c) {
 			errMsg := fmt.Sprintf("Chat Completions authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}

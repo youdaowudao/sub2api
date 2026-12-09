@@ -15,9 +15,10 @@ export interface QuickTestRecord {
   key: string; account: Account; mappingKey: string; target: string; mode: DetailedAccountTestMode
   result?: TextProbeResult; elapsed: number; started: number; requestInFlight: boolean
   detailed?: QuickDetailedSnapshot; session: number
+  previewProtocol?: string
 }
-export function quickTestKey(accountID: number, mappingKey: string, target: string, mode: DetailedAccountTestMode) {
-  return JSON.stringify([accountID, mappingKey, target, mode])
+export function quickTestKey(accountID: number, mappingKey: string, target: string, mode: DetailedAccountTestMode, preview = false) {
+  return JSON.stringify(preview ? [accountID, mappingKey, target, mode, 'preview'] : [accountID, mappingKey, target, mode])
 }
 export function createAccountQuickTestSession(account: Readonly<Ref<Account | null>>, translate: (key: string) => string = key => key) {
   const records = reactive<Record<string, QuickTestRecord>>({})
@@ -34,13 +35,15 @@ export function createAccountQuickTestSession(account: Readonly<Ref<Account | nu
       if (!actualInFlight.value.length && clock) { clearInterval(clock); clock = undefined }
     }, 100)
   }
-  function recordFor(mappingKey: string, target: string) {
+  function recordFor(mappingKey: string, target: string, previewProtocol?: string) {
     const a = account.value
     if (!a) return
     const mode = detailedAccountTestMode(a.platform, target)
-    const key = quickTestKey(a.id, mappingKey, target, mode)
-    records[key] ??= { key, account: a, mappingKey, target, mode, elapsed: 0, started: 0, requestInFlight: false, session: 0 }
-    return records[key]
+    const key = quickTestKey(a.id, mappingKey, target, mode, previewProtocol !== undefined)
+    records[key] ??= { key, account: a, mappingKey, target, mode, elapsed: 0, started: 0, requestInFlight: false, session: 0, previewProtocol }
+    const record = records[key]
+    if (!record.requestInFlight) record.previewProtocol = previewProtocol
+    return record
   }
   async function startText(record: QuickTestRecord) {
     if (record.requestInFlight || actualInFlight.value.some(row => row.target === record.target)) return
@@ -52,7 +55,7 @@ export function createAccountQuickTestSession(account: Readonly<Ref<Account | nu
     controllers.set(record.key, abort)
     tick()
     try {
-      record.result = await probeAccountText(record.account.id, record.mappingKey, record.account.platform === 'grok' ? 'text' : undefined, record.target, abort.signal)
+      record.result = await probeAccountText(record.account.id, record.mappingKey, record.account.platform === 'grok' ? 'text' : undefined, record.target, abort.signal, undefined, record.previewProtocol)
       if (record.result.status === 'unknown' && abort.signal.aborted) record.result.error = translate('admin.accounts.quickTest.cancelled')
       else if (record.result.status === 'unknown' && !record.result.error) record.result.error = translate('admin.accounts.batchTest.unknown')
     } catch (cause) {
@@ -85,8 +88,17 @@ export function createAccountQuickTestSession(account: Readonly<Ref<Account | nu
     if (record) { record.result = { status: result.success ? 'success' : 'failure', elapsed: result.elapsed, actualModel: result.model, error: result.error }; record.elapsed = result.elapsed }
   }
   function explicitCancel(key: string) { controllers.get(key)?.abort() }
+  function clearPreview(model?: string) {
+    for (const record of Object.values(records)) {
+      if (record.previewProtocol !== undefined && (model === undefined || record.target === model)) {
+        explicitCancel(record.key)
+        delete records[record.key]
+      }
+    }
+  }
   function closeDetailed() { detailShow.value = false }
   function dispose() {
+    clearPreview()
     controllers.clear()
     if (clock) clearInterval(clock)
     clock = undefined
@@ -101,7 +113,7 @@ export function createAccountQuickTestSession(account: Readonly<Ref<Account | nu
     ownerID = id
   }, { flush: 'sync' })
   onScopeDispose(dispose)
-  return { account, records, actualInFlight, detail, detailShow, recordFor, startText, openDetailed, closeDetailed, recordDetailedSnapshot, detailedBusy, detailedResult, explicitCancel, dispose }
+  return { account, records, actualInFlight, detail, detailShow, recordFor, startText, openDetailed, closeDetailed, recordDetailedSnapshot, detailedBusy, detailedResult, explicitCancel, clearPreview, dispose }
 }
 export type AccountQuickTestSession = ReturnType<typeof createAccountQuickTestSession>
 const quickSessionKey: InjectionKey<AccountQuickTestSession> = Symbol('account-quick-test-session')

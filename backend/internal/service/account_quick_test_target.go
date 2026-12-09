@@ -3,6 +3,7 @@ package service
 import (
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 )
@@ -11,8 +12,24 @@ const quickAccountTestStateKey = "admin_quick_account_test"
 
 type quickAccountTestTargetContextKey struct{}
 type quickAccountTestState struct {
-	target         string
-	output, failed bool
+	target          string
+	output, failed  bool
+	preview         bool
+	previewProtocol string
+}
+
+func isAccountTestModelPreview(c *gin.Context) bool {
+	state := quickAccountTest(c)
+	return state != nil && state.preview
+}
+
+func accountTestPreviewModelAllowed(account *Account, model string) bool {
+	if account == nil || account.IsCredentialShadow() || account.IsSyntheticUITest() || account.IsOpenAIAgentIdentity() ||
+		account.IsBedrock() || (account.Platform == PlatformAntigravity && account.Type != AccountTypeAPIKey) ||
+		(account.ProxyID != nil && account.Proxy == nil) || strings.Contains(model, "://") || strings.IndexFunc(model, unicode.IsControl) >= 0 {
+		return false
+	}
+	return GroupProbeModelReason(account.Platform, model) == ""
 }
 
 func quickAccountTest(c *gin.Context) *quickAccountTestState {

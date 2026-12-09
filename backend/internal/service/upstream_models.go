@@ -54,6 +54,7 @@ type UpstreamModelMetadataSnapshot struct {
 
 type UpstreamModelCatalog struct {
 	Models               []string                         `json:"models"`
+	PreviewProtocols     map[string]string                `json:"preview_protocols,omitempty"`
 	Metadata             map[string]UpstreamModelMetadata `json:"metadata,omitempty"`
 	Warnings             []UpstreamModelSyncWarning       `json:"warnings,omitempty"`
 	DiscoverySource      string                           `json:"discovery_source,omitempty"`
@@ -276,6 +277,17 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 		_, directMetadata, parseErr := extractUpstreamModelCatalog(body, account != nil && account.IsGrok())
 		if parseErr == nil {
 			catalog.Metadata = directMetadata
+		}
+		if account != nil && account.routesByModel() && account.providerProfile().ModelCatalog && account.IsAdaptiveAPIProtocol() {
+			if protocols, err := parseModelProtocolCatalog(body); err == nil {
+				catalog.PreviewProtocols = make(map[string]string, len(protocols))
+				for _, model := range models {
+					set := protocols[strings.ToLower(model)]
+					if len(account.supportedCatalogProtocols(set)) > 0 {
+						catalog.PreviewProtocols[model] = account.resolveModelRoutedProtocolFor(model, "", set)
+					}
+				}
+			}
 		}
 	}
 

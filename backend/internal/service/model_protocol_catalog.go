@@ -248,6 +248,10 @@ func (s *OpenAIGatewayService) modelCatalogProtocols(ctx context.Context, accoun
 // keep their existing static route; for dynamic providers an unavailable or
 // unverified protocol is unknown, not a reason to probe a guessed endpoint.
 func resolveWhitelistModelProtocol(ctx context.Context, account *Account, model string) (string, bool) {
+	return resolveModelTestProtocol(ctx, account, model, nil)
+}
+
+func resolveModelTestProtocol(ctx context.Context, account *Account, model string, syncedProtocol *string) (string, bool) {
 	if ctx.Err() != nil || !account.routesByModel() || strings.TrimSpace(model) == "" {
 		return "", false
 	}
@@ -262,6 +266,12 @@ func resolveWhitelistModelProtocol(ctx context.Context, account *Account, model 
 	if !account.providerProfile().ModelCatalog {
 		proto := account.resolveModelRoutedProtocol(model)
 		return proto, account.providerSupportsProtocol(proto)
+	}
+	if syncedProtocol != nil {
+		// A candidate preview uses the editor's latest sync for this model.
+		// An empty selection must not revive a protocol from an older catalog.
+		proto := *syncedProtocol
+		return proto, isNativeUpstreamProtocol(proto) && account.providerSupportsProtocol(proto)
 	}
 	base := strings.TrimSpace(account.GetCNProtocolBaseURL(APIProtocolChatCompletions))
 	if base == "" || (account.ProxyID != nil && account.Proxy == nil) {

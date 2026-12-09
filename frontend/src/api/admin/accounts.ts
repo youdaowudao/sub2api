@@ -642,6 +642,7 @@ export async function getAvailableModelsWithTestCapability(id: number): Promise<
 
 export interface SyncUpstreamModelsResult {
   models: string[]
+  preview_protocols?: Record<string, string>
   metadata?: Record<string, UpstreamModelMetadata>
   warnings?: UpstreamModelSyncWarning[]
   discovery_source?: 'upstream' | 'configured_fallback'
