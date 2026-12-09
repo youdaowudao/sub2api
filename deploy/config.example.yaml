@@ -49,6 +49,10 @@ server:
   # explicitly trusted ingress (not accepted from direct clients). Empty = unknown.
   # 注册专用可信国家/地区码头名称；入口必须覆盖客户端同名头，且位于 trusted_proxies。
   registration_country_header: ""
+  # Read-only DB-IP Country Lite MMDB. Requires an explicitly trusted ingress
+  # that replaces X-Forwarded-For with one public client address.
+  # 只读 DB-IP 国家库。入口需显式受信，并以单个公网客户端 IP 重写 X-Forwarded-For。
+  registration_country_db_path: ""
   # Global max request body size in bytes (default: 256MB)
   # 全局最大请求体大小（字节，默认 256MB）
   # Applies to all requests, especially important for h2c first request memory protection

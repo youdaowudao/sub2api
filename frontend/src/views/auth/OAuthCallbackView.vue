@@ -86,6 +86,11 @@
             {{ isSubmitting ? t('common.processing') : t('auth.oidc.completeRegistration') }}
           </button>
         </div>
+        <div class="mt-4 text-center text-xs text-gray-500 dark:text-gray-400">
+          <a href="https://db-ip.com" class="underline" rel="noopener noreferrer" target="_blank">
+            {{ t('auth.ipGeolocationAttribution') }}
+          </a>
+        </div>
       </div>
 
       <div v-else-if="invalidCallback" class="card p-6 text-center">
