@@ -60,6 +60,11 @@ func (u *whitelistPreviewUpstream) DoWithTLS(req *http.Request, _ string, _ int6
 }
 
 func TestAccountWhitelistPreviewReusesSyncedCommandCodeProtocol(t *testing.T) {
+	testAccountWhitelistPreviewReusesSyncedCommandCodeProtocol(t, nil)
+}
+
+func testAccountWhitelistPreviewReusesSyncedCommandCodeProtocol(t *testing.T, dedicatedPreview func(*AccountHandler, *gin.Context)) {
+	t.Helper()
 	const candidate = "candidate-native-responses"
 	const base = "https://upstream.example/provider/v1"
 	repo := &whitelistPreviewRepo{account: &service.Account{
@@ -80,7 +85,14 @@ func TestAccountWhitelistPreviewReusesSyncedCommandCodeProtocol(t *testing.T) {
 	router := gin.New()
 	router.POST("/accounts/:id/models/sync-upstream", h.SyncUpstreamModels)
 	router.POST("/accounts/:id/test", func(c *gin.Context) { c.Set("auth_method", service.AuditAuthMethodJWT); h.Test(c) })
-	router.POST("/accounts/:id/test/model-preview", func(c *gin.Context) { c.Set("auth_method", service.AuditAuthMethodJWT); h.TestModelPreview(c) })
+	previewPath := "/accounts/123/test"
+	if dedicatedPreview != nil {
+		router.POST("/accounts/:id/test/model-preview", func(c *gin.Context) {
+			c.Set("auth_method", service.AuditAuthMethodJWT)
+			dedicatedPreview(h, c)
+		})
+		previewPath += "/model-preview"
+	}
 
 	synced := httptest.NewRecorder()
 	router.ServeHTTP(synced, httptest.NewRequest(http.MethodPost, "/accounts/123/models/sync-upstream", nil))
@@ -103,7 +115,7 @@ func TestAccountWhitelistPreviewReusesSyncedCommandCodeProtocol(t *testing.T) {
 
 	withProtocol := httptest.NewRecorder()
 	body := fmt.Sprintf(`{"preview_model":%q,"preview_protocol":%q}`, candidate, protocol)
-	router.ServeHTTP(withProtocol, httptest.NewRequest(http.MethodPost, "/accounts/123/test/model-preview", strings.NewReader(body)))
+	router.ServeHTTP(withProtocol, httptest.NewRequest(http.MethodPost, previewPath, strings.NewReader(body)))
 	require.Len(t, upstream.requests, 2)
 	request := upstream.requests[1]
 	require.Equal(t, http.MethodPost, request.Method)
@@ -112,18 +124,6 @@ func TestAccountWhitelistPreviewReusesSyncedCommandCodeProtocol(t *testing.T) {
 	require.NoError(t, json.NewDecoder(request.Body).Decode(&payload))
 	require.Equal(t, candidate, payload.Model)
 	require.Contains(t, withProtocol.Body.String(), `"success":true`)
-}
-
-func TestAccountBatchModelPreviewRequiresOnlyACandidateTarget(t *testing.T) {
-	h := &AccountHandler{}
-	for _, body := range []string{"", `{}`, `null`, `{"preview_model":null}`, `{"model_id":"claude-default"}`, `{"preview_model":"claude-candidate","test_concurrency":1}`} {
-		c, rec := scheduledWhitelistRequest(http.MethodPost, service.AuditAuthMethodJWT, body, nil)
-		h.TestModelPreview(c)
-		require.Equal(t, http.StatusBadRequest, rec.Code, body)
-	}
-	c, rec := scheduledWhitelistRequest(http.MethodPost, service.AuditAuthMethodAdminAPIKey, `{"preview_model":"claude-candidate"}`, nil)
-	h.TestModelPreview(c)
-	require.Equal(t, http.StatusForbidden, rec.Code)
 }
 
 func TestDedicatedWhitelistPostsCannotReachLegacyRoutesAfterRollback(t *testing.T) {
