@@ -169,7 +169,7 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 		!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
 	), balancePaused)
 	if !shouldDisable && c != nil && !IsResponseCommitted(c) {
-		tagAutoCooldownHTTPFailure(ctx, account, upstreamModel, GetActualOpenAIUpstreamEndpoint(c), proof, failure)
+		return tagAutoCooldownHTTPFailure(ctx, account, upstreamModel, GetActualOpenAIUpstreamEndpoint(c), proof, failure)
 	}
 	return failure
 }

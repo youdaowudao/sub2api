@@ -1291,7 +1291,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
 				), balancePaused)
 				if !shouldDisable && !IsResponseCommitted(c) {
-					tagAutoCooldownHTTPFailure(ctx, account, upstreamModel, GetActualOpenAIUpstreamEndpoint(c), responseProof, failure)
+					return nil, tagAutoCooldownHTTPFailure(ctx, account, upstreamModel, GetActualOpenAIUpstreamEndpoint(c), responseProof, failure)
 				}
 				return nil, failure
 			}
