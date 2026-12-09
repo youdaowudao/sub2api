@@ -270,10 +270,10 @@ func TestOpsErrorRecordsRecoveryPerformance(t *testing.T) {
 			legacy := *filter
 			legacy.RecoveryWindowStart = nil
 			// No-window SQL uses the original list CTEs; strip only the
-			// newly projected category/client status to reconstruct the old
+			// projected category and both statuses to reconstruct the old
 			// grouped SELECT without a duplicate production implementation.
 			oldSQL, oldArgs, _, _ := buildOpsErrorRecordsQuery(&legacy, 0)
-			fragment := " || jsonb_build_object('record_category'," + opsErrorRecordCategory("e") + ",'client_status_code',e.status_code)"
+			fragment := " || jsonb_build_object('record_category'," + opsErrorRecordCategory("e") + ",'client_status_code',e.status_code,'upstream_status_code',e.upstream_status_code)"
 			require.Contains(t, oldSQL, fragment)
 			oldSQL = strings.Replace(oldSQL, fragment, "", 1)
 			newSQL, newArgs, _, _ := buildOpsErrorRecordsQuery(filter, 0)
