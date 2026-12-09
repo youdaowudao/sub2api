@@ -27,15 +27,21 @@
        </div></td>
        <td v-for="side in sides" :key="side" :data-label="t(side==='no'?'videoSpecs.withoutVideo':'videoSpecs.withVideo')">
         <div v-if="!row[side]" class="vm-na"><b>—</b><span>{{ t(side==='no' && row.ref && hasSourceVideo(model.id,row.ref)?'videoSpecs.sourceVideoRequired':missingPriceKey(row,side,model.video.combinations)) }}</span></div>
-        <div v-else-if="row.steps" class="vm-ladder"><template v-for="step in row.steps" :key="step.s"><span>{{ t('videoSpecs.secondsOne',{seconds:step.s}) }}</span><b>{{ formatVideoPrice(step[side]!.price.amount) }}</b></template><div class="vm-ladder-u">{{ t(row[side]!.price.unit==='per_output_second'?'videoSpecs.ladderPerSecond':'videoSpecs.ladderPerItem') }}</div></div>
+        <template v-else-if="row.steps && !row.official[side].length">
+         <div class="vm-ladder"><template v-for="step in row.steps" :key="step.s"><span>{{ t('videoSpecs.secondsOne',{seconds:step.s}) }}</span><b>{{ formatVideoPrice(step[side]!.price.amount) }}</b></template><div class="vm-ladder-u">{{ t(row[side]!.price.unit==='per_output_second'?'videoSpecs.ladderPerSecond':'videoSpecs.ladderPerItem') }}</div></div>
+         <div class="vm-sub">{{ t('videoSpecs.officialUnavailable') }}</div>
+        </template>
         <div v-else class="vm-price">
-         <div class="vm-amt"><b>{{ formatVideoPrice(row[side]!.price.amount) }}</b><span>{{ t(row[side]!.price.unit==='per_output_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div>
+         <template v-if="row.official[side].length">
+          <VideoOfficialQuote v-for="(line,lineIndex) in row.official[side]" :key="lineIndex" v-bind="line" :unit="row[side]!.price.unit" />
+         </template>
+         <VideoOfficialQuote v-else :amount="row[side]!.price.amount" :unit="row[side]!.price.unit" />
          <template v-if="row[side]!.price.reference_billing_mode==='reference_seconds'">
           <div class="vm-plus">{{ t('videoSpecs.refPlus',{amount:formatVideoPrice(row[side]!.price.reference_price_per_second!)}) }}</div>
           <div class="vm-sub vm-wrap">{{ t('videoSpecs.refHold') }}</div>
           <div v-for="cap in referenceCaps(row[side]!,t)" :key="cap" class="vm-sub">{{ cap }}</div>
          </template>
-         <div v-else-if="row[side]!.price.unit==='per_output_second'" class="vm-sub">{{ t('videoSpecs.startFrom',{seconds:startSecond(row.seconds),amount:formatVideoPrice(row[side]!.price.amount*startSecond(row.seconds))}) }}</div>
+         <div v-else-if="!row.steps && row[side]!.price.unit==='per_output_second'" class="vm-sub">{{ t('videoSpecs.startFrom',{seconds:startSecond(row.seconds),amount:formatVideoPrice(row[side]!.price.amount*startSecond(row.seconds))}) }}</div>
         </div>
         <div v-if="side==='ref' && includedReference(row.ref) && !hasSourceVideo(model.id,row.ref!)" class="vm-sub">{{ t('videoSpecs.referenceIncluded') }}</div>
        </td>
@@ -51,15 +57,23 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
+import VideoOfficialQuote from './VideoOfficialQuote.vue'
 import type { VideoCatalogModel } from '@/api/videoModels'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatBytes } from '@/utils/format'
 import { ICON, buildUserRows, familyIndex, monogram, splitModelName, resolutionClass, resolutionLabel, durationText, materialSummary, missingPriceKey, formatVideoPrice, hasSourceVideo, is480Paused, includedReference, startSecond, referenceCaps, detailItems, type DisplayFilter } from './videoSpecDisplay'
+import { indexOfficialOffers, officialPriceLines } from './videoOfficialComparison'
 const props=defineProps<{models:VideoCatalogModel[];filter:DisplayFilter;resetKey:number}>()
 const {t}=useI18n()
 const {copyToClipboard}=useClipboard()
 const sides=['no','ref'] as const
-const visible=computed(()=>props.models.map(model=>({model,rows:buildUserRows(model.video.combinations,props.filter)})).filter(x=>x.rows.length))
+const visible=computed(()=>props.models.map(model=>{
+ const offers=indexOfficialOffers(model)
+ const rows=buildUserRows(model.video.combinations,props.filter).map(row=>({
+  ...row,official:{no:officialPriceLines(row,'no',offers),ref:officialPriceLines(row,'ref',offers)},
+ }))
+ return {model,rows}
+}).filter(x=>x.rows.length))
 const open=ref<Record<string,number>>({})
 function toggle(id:string,index:number){open.value[id]=open.value[id]===index?-1:index}
 watch(()=>[props.models,props.filter,props.resetKey],()=>{open.value={}}, {deep:true})

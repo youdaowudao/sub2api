@@ -1,4 +1,9 @@
 export default {
+  tabOfficial: 'Official comparison', officialQuotedPrice: 'Official {price}', officialFold: '{value} / 10', officialMultiple: '{value}×', officialUnavailable: 'No official price available',
+  officialAmount: 'Official price (CNY)', officialDiscount: 'Price as tenths of official', officialClear: 'Clear this tier', officialSitePrice: 'Default group price',
+  officialHint: 'Enter the official price and the price ratio for the same specification. Customers see these values for comparison.',
+  officialInvalid: 'Enter a positive official price and a nonnegative ratio, or leave both blank to clear this tier.',
+  officialMismatch: 'This ratio differs from the ratio calculated using the default group price. Check the values.',
   invalidCard: 'Invalid historical model identifiers', invalidCardHint: 'This card cannot safely be edited here. Check its model identifiers in group management. Account specifications can still be corrected.', notSet: 'Not set', defaultPrice: 'Default base selling price', fallbackPrice: 'Uses the default selling price',
 
   invalidDuration: 'Reference duration settings are invalid.', invalidReference: 'Reference limits are invalid.', invalidOutput: 'Check output specifications, reference protocol and model overrides.',

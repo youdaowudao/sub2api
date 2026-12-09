@@ -147,7 +147,19 @@ const catalogGroup={id:11,name:'Video group',status:'active',sort_order:1}
 let catalogNote='Fixture recommendation'
 let catalogUpdated='2026-12-02T00:00:00Z'
 let catalogReads=0,catalogWrites=0
-const catalogModels=()=>[{id:'video-'+ 'long-model-'.repeat(7),video:{protocol:'openai_video_relay',operations:['create','status','download','list'],max_create_body_bytes:67108864,presentation:{note:catalogNote,rank:1},combinations:[{resolution:'720p',seconds:{min:5,max:15},references:{max_images:9,max_videos:0,max_audios:0,max_total:9,min_videos:0},price:{amount:0.53,unit:'per_output_second'}}]}}]
+const catalogOfficialKey='720p/5/15/false/per_output_second/'
+let catalogOfficial=null
+const catalogModels=(admin=false)=>{
+ const combo={resolution:'720p',seconds:{min:5,max:15},references:{max_images:9,max_videos:0,max_audios:0,max_total:9,min_videos:0},price:{amount:0.53,unit:'per_output_second'}}
+ const model={id:'video-'+ 'long-model-'.repeat(7),video:{protocol:'openai_video_relay',operations:['create','status','download','list'],max_create_body_bytes:67108864,presentation:{note:catalogNote,rank:1},combinations:[combo]}}
+ if(admin)model.official_slots=[{combination_index:0,key:catalogOfficialKey}]
+ else if(catalogOfficial){
+  model.video.combinations.push({...combo,resolution:'1080p',price:{...combo.price,amount:.6}})
+  model.official_comparisons=[{combination_index:0,...catalogOfficial},{combination_index:1,amount:1.1}]
+ }
+ return [model]
+}
+const catalogPresentation=()=>({[catalogModels()[0].id]:{note:catalogNote,rank:1,...(catalogOfficial?{official_comparisons:{[catalogOfficialKey]:catalogOfficial}}:{})}})
 
 let quoteReads=0
 let detailQuoteReads=0
@@ -281,18 +293,23 @@ const server = createServer(async(req,res)=>{
         data={groups:[{...catalogGroup,models:catalogModels()}]}
       }else if(path==='/api/v1/admin/video-models'&&req.method==='GET'){
         catalogReads++
-        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,
+        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(true),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,
  price_warning_margin_percent:50,cost_unavailable:false,
  model_costs:{[catalogModels()[0].id]:{lines:[{account_id:21,account_name:'Fixture supply',base_model:'provider-video',cost_rules:[rule(.2)],reference_upstream_limits:null}],combinations:[[{account_id:21,cost:{unit:'per_output_second',min:.2,max:.2},margin_percent:165,reference_cost_per_second:null,reference_margin_percent:null,cost_reason:''}]]}},
  issues:[{kind:'no_route',model:'old-video-price-card',price_card_index:0,lines:[],sources:[]}],
- price_cards:[{...group.model_pricing[0],models:['old-video-price-card']}],presentation:{}}}
+ price_cards:[{...group.model_pricing[0],models:['old-video-price-card']}],presentation:catalogPresentation()}}
       }else if(path==='/api/v1/admin/groups/11'&&req.method==='PATCH'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw);catalogWrites++
-        assert(input.expected_updated_at===catalogUpdated,'catalog note must use the observed timestamp')
-        catalogNote=Object.values(input.video_presentation_patch.notes)[0]
-        catalogUpdated='2026-12-02T00:01:00Z'
-        data={id:11,updated_at:catalogUpdated,video_presentation:{[catalogModels()[0].id]:{note:catalogNote,rank:1}}}
+        assert(input.expected_updated_at===catalogUpdated,'catalog save must use the observed timestamp')
+        if(input.video_presentation_patch.notes)catalogNote=Object.values(input.video_presentation_patch.notes)[0]
+        if(input.video_presentation_patch.official_comparisons){
+         const values=input.video_presentation_patch.official_comparisons[catalogModels()[0].id]
+         assert(JSON.stringify(values)===JSON.stringify({[catalogOfficialKey]:{amount:1.06,discount:5}}),'official comparison must save the two explicit values for this tier')
+         catalogOfficial=values[catalogOfficialKey]
+        }
+        catalogUpdated=new Date(Date.parse(catalogUpdated)+60_000).toISOString()
+        data={id:11,updated_at:catalogUpdated,video_presentation:catalogPresentation()}
       }
       else if(path==='/api/v1/user/video-tasks'&&req.method==='GET'){
         assert(req.headers.authorization==='Bearer '+fixtureSession&&req.headers['x-user-ui-request']==='1','unexpected web video list headers')
@@ -1156,6 +1173,13 @@ try {
   await manageClick('Save')
   await until(()=>evaluate('!document.querySelector("[role=dialog]")'),'note dialog did not close')
   assert(catalogWrites===1&&catalogReads===oldCatalogReads+1,'note save must not re-read catalog')
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Manage').click()`)
+  await manageClick('Official comparison')
+  await setInput('[data-testid="video-official-amount"]','1.06')
+  await setInput('[data-testid="video-official-discount"]','5')
+  await manageClick('Save')
+  await until(()=>evaluate('!document.querySelector("[role=dialog]")'),'official comparison dialog did not close')
+  assert(catalogWrites===2&&catalogReads===oldCatalogReads+1,'official comparison save must not re-read catalog')
   const specsAppearance=async(dark,admin)=>{
    const result=await evaluate(`(()=>{
     const root=document.querySelector('${specRoot}');if(!root)return false;
@@ -1726,15 +1750,27 @@ try {
   await pointerClick('[data-testid="video-models-tab"]')
   await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'user did not see shared saved note')
   assert(await rowText('[data-testid="video-specs-table"]','¥0.53'),'user selling price missing')
+  assert(await evaluate(`(()=>{
+    const quotes=[...document.querySelectorAll('[data-testid="video-specs-table"] .vm-official')];
+    return quotes.length===2&&quotes[0].textContent.includes('¥1.06')&&!!quotes[0].querySelector('.vm-official-fold')&&
+      quotes[1].textContent.includes('¥1.10')&&!quotes[1].querySelector('.vm-official-fold');
+  })()`),'official price and stale discount projection missing')
   assert(videoListCalls.length===userTasksBeforeSpecs,'opening user specifications requested tasks')
   const assertCustomerSpecs=async label=>{
    for(const forbidden of ['Cost','Margin','Margin warning line','Manage','To review','成本','利润','预警线','管理','待处理'])assert(!(await rowText('[data-testid="video-model-specs"]',forbidden)),label+' leaked '+forbidden)
    assert(await evaluate('!document.querySelector("[data-testid=video-model-specs] .vm-tabs,[data-testid=video-model-specs] .vm-stats,[data-testid=video-model-specs] .vm-model-side")'),label+' management controls leaked')
-   for(const width of [1440,1024,768,390]){
+   for(const width of [1920,1440,1024,768,390]){
     await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
     await sleep(150)
     assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),label+' page overflow '+width)
     assert(await evaluate('(()=>{const x=document.querySelector("[data-testid=video-model-specs] .vm-tablewrap");return x.scrollWidth<=x.clientWidth+2})()'),label+' table overflow '+width)
+    if(width===1920||width===390)assert(await evaluate(`(()=>{
+      const quote=document.querySelector('[data-testid="video-specs-table"] .vm-quote');
+      const site=quote.querySelector('.vm-amt').getBoundingClientRect(),other=quote.querySelector('.vm-official').getBoundingClientRect();
+      const official=quote.querySelector('.vm-official s').getBoundingClientRect(),fold=quote.querySelector('.vm-official-fold').getBoundingClientRect();
+      const pair=official.right<=fold.left&&official.top<fold.bottom&&fold.top<official.bottom;
+      return pair&&(${width}===1920?site.right<=other.left&&site.top<other.bottom:site.bottom<=other.top+1);
+    })()`),label+' official price and discount layout '+width)
    }
   }
   await assertCustomerSpecs('A11 customer')

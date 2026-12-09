@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 	"unicode"
@@ -14,8 +15,9 @@ import (
 // VideoModelPresentation is public, display-only metadata. It is never used in
 // price matching, capability validation or scheduling.
 type VideoModelPresentation struct {
-	Note string `json:"note,omitempty"`
-	Rank int    `json:"rank,omitempty"`
+	Note                string                             `json:"note,omitempty"`
+	Rank                int                                `json:"rank,omitempty"`
+	OfficialComparisons map[string]VideoOfficialComparison `json:"official_comparisons,omitempty"`
 }
 
 var ErrVideoPresentationConflict = infraerrors.Conflict("VIDEO_PRESENTATION_CONFLICT", "配置已变化，本次未保存，请刷新后重新修改")
@@ -52,16 +54,43 @@ func videoCatalogPresentation(group *Group, model string) *VideoModelPresentatio
 	if !ok || (entry.Note == "" && entry.Rank == 0) {
 		return nil
 	}
-	return &entry
+	return &VideoModelPresentation{Note: entry.Note, Rank: entry.Rank}
+}
+
+// VideoPresentationForAuth keeps the Key snapshot on its original note and rank contract.
+func VideoPresentationForAuth(entries map[string]VideoModelPresentation) map[string]VideoModelPresentation {
+	var projected map[string]VideoModelPresentation
+	for id, entry := range entries {
+		if len(entry.OfficialComparisons) == 0 {
+			continue
+		}
+		if projected == nil {
+			projected = maps.Clone(entries)
+		}
+		if entry.Note == "" && entry.Rank == 0 {
+			delete(projected, id)
+		} else {
+			projected[id] = VideoModelPresentation{Note: entry.Note, Rank: entry.Rank}
+		}
+	}
+	if projected != nil {
+		return projected
+	}
+	return entries
 }
 
 func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (json.RawMessage, error) {
 	var input struct {
-		Notes map[string]*string `json:"notes"`
-		Order *[]string          `json:"order"`
+		Notes               map[string]*string `json:"notes"`
+		Order               *[]string          `json:"order"`
+		OfficialComparisons json.RawMessage    `json:"official_comparisons"`
 	}
-	if adminaccess.DecodeStrictJSON(patch, &input) != nil || (input.Notes == nil && input.Order == nil) {
+	if adminaccess.DecodeStrictJSON(patch, &input) != nil || (input.Notes == nil && input.Order == nil && input.OfficialComparisons == nil) {
 		return nil, ErrVideoPresentationInvalid
+	}
+	var officialComparisons map[string]map[string]*VideoOfficialComparison
+	if input.OfficialComparisons != nil && (adminaccess.DecodeStrictJSON(input.OfficialComparisons, &officialComparisons) != nil || officialComparisons == nil) {
+		return nil, ErrVideoOfficialComparisonInvalid
 	}
 	_, cards, err := decodeScopedPriceCards(row["model_pricing"], row.Text("platform"))
 	if err != nil {
@@ -104,8 +133,31 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 			entries[id] = value
 		}
 	}
+	for id, patch := range officialComparisons {
+		if !validVideoPresentationID(id) || patch == nil {
+			return nil, ErrVideoOfficialComparisonInvalid
+		}
+		value := entries[id]
+		for key, comparison := range patch {
+			if !validVideoOfficialKey(key) {
+				return nil, ErrVideoOfficialComparisonInvalid
+			}
+			if comparison == nil {
+				delete(value.OfficialComparisons, key)
+				continue
+			}
+			if !matches(id) || !comparison.valid() {
+				return nil, ErrVideoOfficialComparisonInvalid
+			}
+			if value.OfficialComparisons == nil {
+				value.OfficialComparisons = make(map[string]VideoOfficialComparison)
+			}
+			value.OfficialComparisons[key] = *comparison
+		}
+		entries[id] = value
+	}
 	for id, value := range entries {
-		if value.Note == "" && value.Rank == 0 {
+		if value.Note == "" && value.Rank == 0 && len(value.OfficialComparisons) == 0 {
 			delete(entries, id)
 		}
 	}

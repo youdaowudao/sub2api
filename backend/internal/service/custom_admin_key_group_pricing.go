@@ -540,9 +540,10 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 }
 
 type ScopedGroupPricingResult struct {
-	ID                int64                              `json:"id"`
-	UpdatedAt         time.Time                          `json:"updated_at"`
-	VideoPresentation *map[string]VideoModelPresentation `json:"video_presentation,omitempty"`
+	ID                     int64                              `json:"id"`
+	UpdatedAt              time.Time                          `json:"updated_at"`
+	VideoPresentation      *map[string]VideoModelPresentation `json:"video_presentation,omitempty"`
+	OfficialComparisonOnly bool                               `json:"-"`
 }
 type scopedGroupPricingRepository interface {
 	ScopedAdminReadGroupPricing(context.Context, int64, bool, bool) (ScopedGroupPriceRow, *Group, error)
@@ -568,7 +569,7 @@ func (s *adminServiceImpl) ScopedAdminPatchGroupPricing(ctx context.Context, id 
 		return ScopedGroupPricingResult{}, infraerrors.ServiceUnavailable("SCOPED_GROUP_UNAVAILABLE", "分组定价服务不可用")
 	}
 	result, changed, err := repo.ScopedAdminPatchGroupPricing(ctx, id, fields)
-	if err == nil && changed && s.authCacheInvalidator != nil {
+	if err == nil && changed && !result.OfficialComparisonOnly && s.authCacheInvalidator != nil {
 		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, id)
 	}
 	return result, err

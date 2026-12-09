@@ -73,6 +73,59 @@ describe('VideoModelSpecsTable',()=>{
     expect(wrapper.text()).toContain('videoSpecs.refPlus')
     expect(wrapper.text()).toContain('videoSpecs.refHold')
   })
+  it('keeps each official price and discount with its resolution and discrete duration',async()=>{
+    const model=fixture('video-a',1), first=model.video.combinations[0]
+    first.seconds={values:[5,10]}
+    model.video.combinations.push({...first,resolution:'480p'})
+    model.official_comparisons=[
+      {combination_index:0,seconds:5,amount:2.65,discount:2},
+      {combination_index:0,seconds:10,amount:1.06},
+      {combination_index:1,seconds:5,amount:5.3,discount:1},
+    ]
+    api.user.mockResolvedValueOnce({groups:[{...group,models:[model]}]})
+    const wrapper=mount(VideoModelSpecsTable,{global:{stubs:{Teleport:true}}})
+    await flushPromises()
+    expect(wrapper.findAll('.vm-row')).toHaveLength(1)
+    const lines=wrapper.findAll('.vm-quote')
+    expect(lines).toHaveLength(4)
+    expect(lines[0].text()).toContain('480P')
+    expect(lines[0].find('.vm-official-fold').exists()).toBe(true)
+    expect(lines[1].text()).toContain('videoSpecs.officialUnavailable')
+    expect(lines[2].text()).toContain('720P')
+    expect(lines[2].find('.vm-official-fold').exists()).toBe(true)
+    expect(lines[3].find('.vm-official').exists()).toBe(true)
+    expect(lines[3].find('.vm-official-fold').exists()).toBe(false)
+  })
+  it('saves both official inputs, reopens their saved values and clears only the chosen tier', async()=>{
+    const g=groupFixture(), key='720p/5/10/false/per_output_second/'
+    g.models[0].official_slots=[{combination_index:0,key}]
+    g.models[0].video.combinations[0].price.amount=.21
+    api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+    const values={amount:.4,discount:5.3}
+    api.saveGroup.mockResolvedValueOnce({id:7,updated_at:'2026-12-02T04:01:00Z',video_presentation:{
+      'video-a':{note:'Recommended video-a',rank:1,official_comparisons:{[key]:values}},'video-b':{rank:2},
+    }})
+    const wrapper=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true,VueDraggable:{template:'<div><slot /></div>'}}}})
+    await flushPromises()
+    await openManagement(wrapper,'videoSpecs.tabOfficial')
+    const amount='[data-testid="video-official-amount"]',discount='[data-testid="video-official-discount"]'
+    await wrapper.get(amount).setValue('.')
+    expect((wrapper.get(amount).element as HTMLInputElement).value).toBe('.')
+    await wrapper.get(amount).setValue('.4')
+    expect(button(wrapper,'common.save').attributes('disabled')).toBeDefined()
+    await wrapper.get(discount).setValue('5.3')
+    expect(wrapper.text()).not.toContain('videoSpecs.officialMismatch')
+    await wrapper.get('#video-official-form').trigger('submit')
+    await flushPromises()
+    expect(api.saveGroup).toHaveBeenNthCalledWith(1,7,{expected_updated_at:'2026-12-02T04:00:00Z',video_presentation_patch:{official_comparisons:{'video-a':{[key]:values}}}},expect.any(Object))
+    await openManagement(wrapper,'videoSpecs.tabOfficial')
+    expect((wrapper.get(amount).element as HTMLInputElement).value).toBe('0.4')
+    expect((wrapper.get(discount).element as HTMLInputElement).value).toBe('5.3')
+    await button(wrapper,'videoSpecs.officialClear').trigger('click')
+    await wrapper.get('#video-official-form').trigger('submit')
+    expect(api.saveGroup).toHaveBeenNthCalledWith(2,7,{expected_updated_at:'2026-12-02T04:01:00Z',video_presentation_patch:{official_comparisons:{'video-a':{[key]:null}}}},expect.any(Object))
+    expect(api.admin).toHaveBeenCalledTimes(1)
+  })
   it('saves a management note in the same group without reloading catalog',async()=>{
     const wrapper=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true,VueDraggable:{template:'<div><slot /></div>'}}}})
     await flushPromises()

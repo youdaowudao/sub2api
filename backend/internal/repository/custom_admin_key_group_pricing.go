@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -241,6 +242,13 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	_ = json.Unmarshal(after["updated_at"], &result.UpdatedAt)
 	if presentation {
 		value := service.DecodeVideoPresentation(after["video_presentation"])
+		if len(keys) == 1 && keys[0] == "video_presentation" {
+			before := service.VideoPresentationForAuth(*result.VideoPresentation)
+			projected := service.VideoPresentationForAuth(value)
+			result.OfficialComparisonOnly = maps.EqualFunc(before, projected, func(a, b service.VideoModelPresentation) bool {
+				return a.Note == b.Note && a.Rank == b.Rank
+			})
+		}
 		result.VideoPresentation = &value
 	}
 	changed := false
