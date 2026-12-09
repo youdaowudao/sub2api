@@ -54,6 +54,7 @@ type OpsErrorRecord struct {
 	Representative      *OpsErrorLog `json:"representative,omitempty"`
 	RepresentativeID    int64        `json:"representative_id,omitempty"`
 	ClientStatusCode    *int         `json:"client_status_code"`
+	UpstreamStatusCode  *int         `json:"upstream_status_code"`
 	RecordCategory      string       `json:"record_category,omitempty"`
 	RecoveryCandidateID int64        `json:"recovery_candidate_id,omitempty"`
 	RecoveryCandidateAt *time.Time   `json:"recovery_candidate_at,omitempty"`

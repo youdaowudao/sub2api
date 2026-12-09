@@ -28,10 +28,16 @@ export function readRecordPreference<T>(prefix: string | undefined, key: string,
   try { const value = JSON.parse(localStorage.getItem(`${prefix}${key}`) || 'null'); return prefix && valid(value) ? value : fallback } catch { return fallback }
 }
 export function saveRecordPreference(prefix: string | undefined, key: string, value: unknown) { try { if (prefix) localStorage.setItem(`${prefix}${key}`, JSON.stringify(value)) } catch { /* This session still works without storage. */ } }
-export function errorRecordRows(items: OpsErrorRecord[]): OpsErrorLog[] {
+export function errorRecordUsesUpstream(item: OpsErrorRecord, scope: RecordFilters['scope']): boolean {
+  return scope === 'upstream' || (scope === 'all' && !item.is_request_error)
+}
+
+export function errorRecordRows(items: OpsErrorRecord[], scope: RecordFilters['scope'] = 'all'): OpsErrorLog[] {
   return items.map(item => {
     const row = { ...(item.representative || item) } as OpsErrorLog
     row.id = item.representative_id || row.id
+    const status = errorRecordUsesUpstream(item, scope) ? item.upstream_status_code : item.client_status_code
+    row.status_code = status === undefined ? row.status_code : (status ?? 0)
     if (item.representative) {
       row.user_id = uniqueErrorUser(item) ? item.single_user?.id ?? null : null; row.user_email = uniqueErrorUser(item) ? item.single_user?.email || '' : ''
       row.api_key_id = uniqueErrorKey(item) ? item.single_api_key?.id ?? null : null; row.api_key_name = uniqueErrorKey(item) ? item.single_api_key?.name || '' : ''; row.api_key_deleted = uniqueErrorKey(item) && !!item.single_api_key?.deleted

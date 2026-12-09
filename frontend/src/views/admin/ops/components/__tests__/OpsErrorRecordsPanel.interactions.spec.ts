@@ -31,6 +31,22 @@ const mountPanel = () => {
   UserBalanceHistoryModal: { name: 'UserBalanceHistoryModal', props: { show: Boolean, user: Object, hideActions: Boolean }, template: '<div v-if="show" data-testid="balance-modal">{{ user.id }}</div>' }
 } } })
 }
+
+it('keeps the request status ahead of its upstream error in the request scope', async () => {
+  route.query = { errors_scope: 'request', errors_status_codes: '499' }
+  vi.mocked(opsAPI.listErrorRecords).mockResolvedValue({
+    ...result,
+    items: [{ ...record, client_status_code: 499, upstream_status_code: 502 }],
+  })
+  const wrapper = mountPanel()
+  await flushPromises()
+  const row = table(wrapper).get('tbody tr')
+  expect(row.text()).toContain('499 · admin.ops.records.upstreamStatus 502')
+  expect(vi.mocked(opsAPI.listErrorRecords)).toHaveBeenLastCalledWith(
+    expect.objectContaining({ scope: 'request', status_codes: '499' }),
+    expect.anything(),
+  )
+})
 const table = (wrapper: ReturnType<typeof mountPanel>, index = 0) => wrapper.findAllComponents(OpsErrorLogTable)[index]
 const header = (wrapper: ReturnType<typeof mountPanel>, key: string, index = 0) => table(wrapper, index).get(`thead th[data-col-key="${key}"]`)
 async function column(wrapper: ReturnType<typeof mountPanel>, key: string, show: boolean) {

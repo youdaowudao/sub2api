@@ -92,6 +92,10 @@ export default {
         "recordMissing": "该条记录已不存在，可能已被清理。请刷新列表。",
         "source": "错误来源",
         "otherStatus": "其他状态码",
+        "requestStatusTitle": "请求最终状态",
+        "requestStatus": "请求",
+        "upstreamStatus": "上游",
+        "noUpstreamStatus": "未收到上游状态",
         "knownWindow": "记录范围：{start} — {end}"
 },
 

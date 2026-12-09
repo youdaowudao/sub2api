@@ -58,6 +58,40 @@ func newOpsErrorRecordsFixture(t *testing.T) (*opsRepository, *service.OpsErrorR
 	return repo, filter, user.ID
 }
 
+func TestOpsErrorRecordsFilterFinalClientStatus(t *testing.T) {
+	ctx := context.Background()
+	repo, filter, userID := newOpsErrorRecordsFixture(t)
+	var canceledID int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+UPDATE ops_error_logs SET status_code=499
+WHERE user_id=$1 AND status_code=502 AND upstream_status_code=503
+RETURNING id`, userID).Scan(&canceledID))
+	filter.Scope = "request"
+	filter.StatusCodes = []int{499}
+	rows, err := repo.ListErrorRecords(ctx, filter)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, rows.TotalRecords)
+	require.Len(t, rows.Items, 1)
+	require.Equal(t, canceledID, rows.Items[0].RepresentativeID)
+	require.NotNil(t, rows.Items[0].ClientStatusCode)
+	require.Equal(t, 499, *rows.Items[0].ClientStatusCode)
+
+	filter.Scope = "upstream"
+	filter.StatusCodes = []int{503}
+	rows, err = repo.ListErrorRecords(ctx, filter)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, rows.TotalRecords)
+	members, err := repo.ListErrorRecordMembers(ctx, filter, canceledID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, members.TotalRecords)
+
+	filter.Scope = "all"
+	filter.StatusCodes = []int{499}
+	rows, err = repo.ListErrorRecords(ctx, filter)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, rows.TotalRecords)
+}
+
 func TestOpsErrorRecordsScopeGroupingAndMembers(t *testing.T) {
 	ctx := context.Background()
 	repo, filter, userID := newOpsErrorRecordsFixture(t)
