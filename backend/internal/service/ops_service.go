@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 )
 
 var ErrOpsDisabled = infraerrors.NotFound("OPS_DISABLED", "Ops monitoring is disabled")
@@ -77,6 +78,8 @@ type OpsService struct {
 	// only serializes startup and administrative updates.
 	runtimeSettings   atomic.Pointer[opsRuntimeSettingsSnapshot]
 	runtimeSettingsMu sync.Mutex
+	// Independent of the monitoring snapshot and its enable switch.
+	globalAccessIPBlacklist atomic.Pointer[ip.CompiledIPRules]
 
 	runtimeRefreshMu             sync.Mutex
 	runtimeRefreshCancel         context.CancelFunc
@@ -202,13 +205,20 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 		SettingKeyOpsRuntimeLogConfig,
 		SettingKeyWSIngressSettings,
 		SettingKeyAutoUpstreamCooldown,
+		SettingKeyGlobalAccessIPBlacklist,
 	})
 	if err != nil {
+		if s.globalAccessIPBlacklist.Load() == nil {
+			slog.Warn("global access IP blacklist could not be loaded", "setting", SettingKeyGlobalAccessIPBlacklist)
+		}
 		if s.openAIGatewayService != nil && s.openAIGatewayService.cfg != nil {
 			s.openAIGatewayService.markWSIngressConfigFailure()
 		}
 		return err
 	}
+
+	rawBlacklist, hasBlacklist := values[SettingKeyGlobalAccessIPBlacklist]
+	s.refreshGlobalAccessIPBlacklist(rawBlacklist, hasBlacklist)
 
 	monitoringEnabled := true
 	if raw, ok := values[SettingKeyOpsMonitoringEnabled]; ok {

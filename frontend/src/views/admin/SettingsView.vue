@@ -1756,6 +1756,8 @@
             </div>
           </div>
 
+          <GlobalAccessIPBlacklistEditor />
+
           <!-- API Key IP ACL Settings -->
           <div class="card">
             <div
@@ -9233,6 +9235,7 @@ import {
   type RechargeBonusTierDraft,
 } from "@/utils/rechargeBonus";
 import RegistrationIPBlacklistEditor from "@/components/admin/settings/RegistrationIPBlacklistEditor.vue";
+import GlobalAccessIPBlacklistEditor from "@/components/admin/settings/GlobalAccessIPBlacklistEditor.vue";
 import RegistrationEmailBlacklistEditor from "@/components/admin/settings/RegistrationEmailBlacklistEditor.vue";
 import OpenAIFastPolicyUserSelector from "@/views/admin/settings/OpenAIFastPolicyUserSelector.vue";
 import UserAccountBlockSettings from "@/views/admin/settings/UserAccountBlockSettings.vue";

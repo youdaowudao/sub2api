@@ -446,6 +446,25 @@ export default {
         regionSgp: 'Singapore',
         regionHint: 'Determines the frontend script region and the server endpoint; must match your captcha instance region'
       },
+      globalAccessIPBlacklist: {
+        title: 'Site-wide IP blacklist',
+        hint: 'Listed IPs cannot visit this site, sign in, register or call APIs. This list is independent of registration and API Key IP blacklists.',
+        edit: 'Edit blacklist',
+        label: 'Enter one IPv4 or IPv6 address or CIDR range per line. Clear the list and save to remove all blocks.',
+        currentIP: 'Current detected IP: {ip} (trusted proxy chain)',
+        unknownIP: 'Current IP could not be identified',
+        proxyHint: 'Reverse proxy deployments must configure trusted proxies. If this shows a proxy address, check your configuration first. Do not block required sources such as load balancers and health checks.',
+        reload: 'Reload',
+        save: 'Save blacklist',
+        saved: 'Site-wide IP blacklist saved. It is active on this instance; other instances update during background refresh.',
+        invalidInput: 'Save failed: {reason}. Correct the input and try again.',
+        selfLock: 'Save failed: the blacklist includes your current IP. Remove that address or range and try again.',
+        healthcheck: 'Save failed: the blacklist includes a local health-check address. Remove that address or range and try again.',
+        unknownIPSave: 'Save failed: your current IP could not be identified. Check your trusted proxy configuration and reopen the editor.',
+        invalidStored: 'The saved blacklist is invalid. This instance retains its last valid list (empty on a first load). Correct it and save.',
+        loadFailed: 'Failed to load the blacklist: {reason}. Reload to try again.',
+        unknownSave: 'Could not confirm the save result: {reason}. Reload the blacklist before editing again.'
+      },
       apiKeyAcl: {
         title: 'API Key IP Access Control',
         description:

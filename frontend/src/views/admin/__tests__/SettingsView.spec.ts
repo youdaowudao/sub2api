@@ -87,6 +87,11 @@ const {
 
 const ipBlacklist = vi.hoisted(() => ({ get: vi.fn().mockResolvedValue({ ips: [] }), save: vi.fn().mockResolvedValue({ ips: ["192.0.2.1"] }) }));
 
+const globalIPBlacklist = vi.hoisted(() => ({
+  get: vi.fn().mockResolvedValue({ ips: [], client_ip: "203.0.113.1" }),
+  save: vi.fn().mockResolvedValue({ ips: ["192.0.2.0/24"] }),
+}));
+
 const localeRef = vi.hoisted(() => ({ value: "zh-CN" }));
 
 vi.mock("@/api", () => ({
@@ -106,6 +111,8 @@ vi.mock("@/api", () => ({
       getStreamTimeoutSettings,
       getRectifierSettings,
       getBetaPolicySettings,
+      getGlobalAccessIPBlacklist: globalIPBlacklist.get,
+      updateGlobalAccessIPBlacklist: globalIPBlacklist.save,
       getRegistrationIPBlacklist: ipBlacklist.get,
       updateRegistrationIPBlacklist: ipBlacklist.save,
       getRegistrationEmailBlacklist: vi.fn().mockResolvedValue({ emails: [], max: 20000 }),
@@ -2293,6 +2300,30 @@ describe("admin SettingsView payment visible method controls", () => {
     // supported_types should be normalized to an empty array, not null
     expect(Array.isArray(receivedProviders[0].supported_types)).toBe(true);
     expect(receivedProviders[0].supported_types).toEqual([]);
+  });
+  it("saves site-wide IP blacklist independently of the parent settings form", async () => {
+    globalIPBlacklist.get.mockClear();
+    globalIPBlacklist.save.mockClear();
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    expect(globalIPBlacklist.get).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="global-access-ip-blacklist-edit"]').trigger("click");
+    await flushPromises();
+    expect(globalIPBlacklist.get).toHaveBeenCalledTimes(1);
+    const textarea = document.body.querySelector<HTMLTextAreaElement>('[data-testid="global-access-ip-blacklist-draft"]');
+    expect(textarea).not.toBeNull();
+    textarea!.value = "192.0.2.0/24";
+    textarea!.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushPromises();
+    const save = document.body.querySelector<HTMLButtonElement>('[data-testid="global-access-ip-blacklist-save"]');
+    expect(save?.type).toBe("button");
+    save!.click();
+    await flushPromises();
+    expect(globalIPBlacklist.save).toHaveBeenCalledWith(["192.0.2.0/24"]);
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(globalIPBlacklist.get).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
   it("saves registration IP blacklist without submitting the parent settings form", async () => {
     ipBlacklist.get.mockClear();

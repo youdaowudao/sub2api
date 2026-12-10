@@ -446,6 +446,25 @@ export default {
         regionSgp: '新加坡',
         regionHint: '决定前端脚本接入区域与服务端接入点，需与阿里云验证码实例所属地域一致'
       },
+      globalAccessIPBlacklist: {
+        title: '全站访问 IP 黑名单',
+        hint: '名单中的 IP 无法访问本站、登录、注册或调用 API。与注册 IP 黑名单、API Key IP 黑名单独立。',
+        edit: '编辑黑名单',
+        label: '每行填写一个 IPv4、IPv6 地址或 CIDR 网段。清空后保存可解除全部封禁。',
+        currentIP: '当前识别 IP：{ip}（可信代理链）',
+        unknownIP: '当前 IP 无法识别',
+        proxyHint: '反向代理部署必须配置可信代理；如果这里显示的是代理地址，请先核对配置。请勿封禁负载均衡器、健康检查等必要访问来源。',
+        reload: '重新读取',
+        save: '保存黑名单',
+        saved: '全站 IP 黑名单已保存。本实例已生效，其他实例随后台刷新生效。',
+        invalidInput: '保存失败：{reason}。请修改后重试。',
+        selfLock: '保存失败：名单包含你当前的 IP。请移除该地址或网段后重试。',
+        healthcheck: '保存失败：名单包含本地健康检查地址。请移除该地址或网段后重试。',
+        unknownIPSave: '保存失败：无法识别你当前的 IP。请核对可信代理配置后重新打开编辑窗口。',
+        invalidStored: '已保存名单格式异常，当前实例继续使用最近一次有效名单（首次为空）。请修正后保存。',
+        loadFailed: '读取黑名单失败：{reason}。请重新读取。',
+        unknownSave: '无法确认保存结果：{reason}。请重新读取名单后再修改。'
+      },
       apiKeyAcl: {
         title: 'API Key IP 访问控制',
         description: '控制 API Key 白/黑名单、操作审计日志与会话 IP/UA 绑定使用哪个客户端 IP 判断',

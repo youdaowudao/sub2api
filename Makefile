@@ -144,6 +144,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/user/profile/__tests__/ProfileIdentityBindingsSection.spec.ts \
 	src/views/admin/__tests__/SettingsView.spec.ts \
 	src/components/admin/settings/__tests__/AutoUpstreamCooldownCard.spec.ts \
+	src/components/admin/settings/__tests__/GlobalAccessIPBlacklistEditor.spec.ts \
 	src/views/admin/__tests__/UsersView.spec.ts \
 	src/components/user/__tests__/PlatformUsageBreakdown.spec.ts \
 	src/views/admin/__tests__/DashboardView.spec.ts \

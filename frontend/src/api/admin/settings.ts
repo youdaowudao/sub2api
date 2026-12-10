@@ -1506,6 +1506,28 @@ export async function updateRegistrationEmailBlacklist(
   return data;
 }
 
+export interface GlobalAccessIPBlacklist {
+  ips: string[] | null;
+  client_ip: string;
+}
+
+export async function getGlobalAccessIPBlacklist(): Promise<GlobalAccessIPBlacklist> {
+  const { data } = await apiClient.get<GlobalAccessIPBlacklist>(
+    "/admin/settings/global-access-ip-blacklist",
+  );
+  return data;
+}
+
+export async function updateGlobalAccessIPBlacklist(
+  ips: string[],
+): Promise<{ ips: string[] }> {
+  const { data } = await apiClient.put<{ ips: string[] }>(
+    "/admin/settings/global-access-ip-blacklist",
+    { ips },
+  );
+  return data;
+}
+
 export interface RegistrationIPBlacklist {
   ips: string[] | null;
 }
@@ -1814,6 +1836,8 @@ export const settingsAPI = {
   updateOverloadCooldownSettings,
   getRateLimit429CooldownSettings,
   updateRateLimit429CooldownSettings,
+  getGlobalAccessIPBlacklist,
+  updateGlobalAccessIPBlacklist,
   getRegistrationIPBlacklist,
   updateRegistrationIPBlacklist,
   appendRegistrationIPBlacklist,

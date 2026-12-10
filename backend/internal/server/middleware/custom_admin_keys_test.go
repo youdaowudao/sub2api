@@ -51,6 +51,15 @@ func TestScopedAdminKeyAuthDefaultDenyAndCreatorStatus(t *testing.T) {
 		r.GET(path, func(c *gin.Context) { c.Status(204) })
 	}
 	r.GET("/api/v1/admin/audit-logs/ip-related-users", func(c *gin.Context) { t.Fatal("受限 key 不应进入 IP 排查 handler") })
+	for _, method := range []string{"GET", "PUT"} {
+		const path = "/api/v1/admin/settings/global-access-ip-blacklist"
+		r.Handle(method, path, func(c *gin.Context) { t.Fatal("受限 key 不应进入全站 IP 黑名单 handler") })
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("x-api-key", key)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, 403, w.Code)
+	}
 	for _, tc := range []struct {
 		path   string
 		status int
@@ -136,6 +145,8 @@ func TestAdminFullAccessKeepsIdentityAndJWTBoundary(t *testing.T) {
 	}
 	r.GET("/api/v1/admin/future", fullHandler)
 	r.GET("/api/v1/admin/audit-logs/ip-related-users", fullHandler)
+	r.GET("/api/v1/admin/settings/global-access-ip-blacklist", fullHandler)
+	r.PUT("/api/v1/admin/settings/global-access-ip-blacklist", fullHandler)
 	r.POST("/api/v1/admin/settings/admin-api-keys", func(c *gin.Context) { t.Fatal("全权key不能管理密钥") })
 	r.GET("/api/v1/admin/interactive", func(c *gin.Context) {
 		require.False(t, enforceStepUp(c, nil, nil, nil))
@@ -143,7 +154,7 @@ func TestAdminFullAccessKeepsIdentityAndJWTBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		method, path string
 		status       int
-	}{{"GET", "/api/v1/admin/future", 204}, {"GET", "/api/v1/admin/audit-logs/ip-related-users", 204}, {"POST", "/api/v1/admin/settings/admin-api-keys", 403}, {"GET", "/api/v1/admin/interactive", 403}} {
+	}{{"GET", "/api/v1/admin/future", 204}, {"GET", "/api/v1/admin/audit-logs/ip-related-users", 204}, {"GET", "/api/v1/admin/settings/global-access-ip-blacklist", 204}, {"PUT", "/api/v1/admin/settings/global-access-ip-blacklist", 204}, {"POST", "/api/v1/admin/settings/admin-api-keys", 403}, {"GET", "/api/v1/admin/interactive", 403}} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req.Header.Set("x-api-key", key)

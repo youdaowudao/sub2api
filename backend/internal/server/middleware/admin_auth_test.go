@@ -48,6 +48,30 @@ func TestAdminAuthJWTValidatesTokenVersion(t *testing.T) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
+	const blacklistPath = "/api/v1/admin/settings/global-access-ip-blacklist"
+	routed := 0
+	router.GET(blacklistPath, func(c *gin.Context) { routed++; c.Status(http.StatusNoContent) })
+	router.PUT(blacklistPath, func(c *gin.Context) { routed++; c.Status(http.StatusNoContent) })
+	t.Run("global_IP_blacklist_requires_admin", func(t *testing.T) {
+		for _, tc := range []struct {
+			role string
+			want int
+		}{{service.RoleUser, http.StatusForbidden}, {service.RoleAdmin, http.StatusNoContent}} {
+			admin.Role = tc.role
+			token, err := authService.GenerateToken(context.Background(), admin)
+			require.NoError(t, err)
+			for _, method := range []string{http.MethodGet, http.MethodPut} {
+				req := httptest.NewRequest(method, blacklistPath, nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				require.Equal(t, tc.want, w.Code)
+			}
+		}
+		admin.Role = service.RoleAdmin
+		require.Equal(t, 2, routed)
+	})
+
 	const relatedPath = "/api/v1/admin/audit-logs/ip-related-users"
 	entered := 0
 	router.GET(relatedPath, func(c *gin.Context) { entered++; c.Status(http.StatusNoContent) })
@@ -279,4 +303,40 @@ func (s *stubUserRepo) DisableTotp(ctx context.Context, userID int64) error {
 
 func (s *stubUserRepo) GetByIDIncludeDeleted(ctx context.Context, id int64) (*service.User, error) {
 	panic("unexpected GetByIDIncludeDeleted call")
+}
+
+type globalAccessLegacyKeySettingRepo struct {
+	service.SettingRepository
+}
+
+func (globalAccessLegacyKeySettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if key == service.SettingKeyAdminAPIKey {
+		return "synthetic-legacy-admin-key", nil
+	}
+	return "", service.ErrSettingNotFound
+}
+
+type globalAccessLegacyAdminUserRepo struct {
+	service.UserRepository
+}
+
+func (globalAccessLegacyAdminUserRepo) GetFirstAdmin(context.Context) (*service.User, error) {
+	return &service.User{ID: 1, Role: service.RoleAdmin, Status: service.StatusActive}, nil
+}
+
+func TestGlobalAccessIPBlacklistLegacyAdminAuth(t *testing.T) {
+	settings := service.NewSettingService(globalAccessLegacyKeySettingRepo{}, &config.Config{})
+	users := service.NewUserService(globalAccessLegacyAdminUserRepo{}, nil, nil, nil)
+	r := gin.New()
+	r.Use(gin.HandlerFunc(NewAdminAuthMiddleware(nil, users, settings, nil)))
+	const path = "/api/v1/admin/settings/global-access-ip-blacklist"
+	r.GET(path, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	r.PUT(path, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("x-api-key", "synthetic-legacy-admin-key")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusNoContent, w.Code)
+	}
 }
