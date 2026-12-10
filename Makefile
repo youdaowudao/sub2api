@@ -126,6 +126,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/OpenCodeGoProtocolRulesEditor.spec.ts \
 	src/components/keys/__tests__/BulkEditKeysModal.spec.ts \
 	src/components/admin/user/__tests__/UserPlatformQuotaModal.spec.ts \
+	src/components/admin/user/__tests__/UserInviterManagement.spec.ts \
+	src/api/__tests__/admin.inviterResponses.spec.ts \
 	src/views/user/__tests__/KeysView.spec.ts \
 	src/api/__tests__/channelMonitorV2.spec.ts \
 	src/views/auth/__tests__/LinuxDoCallbackView.spec.ts \
@@ -141,6 +143,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/ProfileView.spec.ts \
 	src/components/user/profile/__tests__/ProfileIdentityBindingsSection.spec.ts \
 	src/views/admin/__tests__/SettingsView.spec.ts \
+	src/components/admin/settings/__tests__/AutoUpstreamCooldownCard.spec.ts \
 	src/views/admin/__tests__/UsersView.spec.ts \
 	src/components/user/__tests__/PlatformUsageBreakdown.spec.ts \
 	src/views/admin/__tests__/DashboardView.spec.ts \
@@ -156,6 +159,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/usage/__tests__/UsageStatsCards.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsErrorDetailModal.spec.ts \
 	src/components/account/__tests__/AccountScheduleTimer.spec.ts \
+	src/components/account/__tests__/AccountStatusIndicator.spec.ts \
 	src/api/__tests__/accounts.scheduleTimer.spec.ts \
 	src/components/admin/usage/__tests__/UsageFilters.spec.ts \
 	src/components/admin/usage/__tests__/AccountPerformancePanel.spec.ts \

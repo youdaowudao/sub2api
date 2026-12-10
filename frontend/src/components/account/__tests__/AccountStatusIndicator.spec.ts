@@ -51,6 +51,20 @@ function makeAccount(overrides: Partial<Account>): Account {
 }
 
 describe('AccountStatusIndicator', () => {
+  it('hides a standalone automatic cooldown when the existing view clock advances', async () => {
+    const at = Date.parse('2026-12-10T00:00:00Z')
+    const account = makeAccount({
+      extra: { auto_http_cooldowns: { scope: { group_id: 2, route: 'gemini:generateContent', model: 'gemini-example', until: '2026-12-10T00:01:00Z' } } },
+    })
+    const wrapper = mount(AccountStatusIndicator, { props: { account, now: at } })
+    expect(wrapper.text()).toContain('admin.settings.autoCooldown.title')
+    expect(wrapper.text()).toContain('gemini-example')
+    const originalRow = wrapper.props('account')
+    await wrapper.setProps({ now: at + 60_000 })
+    expect(wrapper.props('account')).toBe(originalRow)
+    expect(wrapper.text()).not.toContain('admin.settings.autoCooldown.title')
+  })
+
   it('Claude 5 系列模型限流时显示 Opus 和 Sonnet 的短别名', () => {
     const wrapper = mount(AccountStatusIndicator, {
       props: {

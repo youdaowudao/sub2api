@@ -146,7 +146,7 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		return service.ErrAccountNilInput
 	}
 
-	account.Extra = stripScheduledWhitelistExtra(account.Extra)
+	account.Extra = withoutAutoCooldownExtra(stripScheduledWhitelistExtra(account.Extra))
 	if err := service.ReconcileGeminiModelFallbacks(account.Platform, account.Type, nil, account.Credentials, true, true, true); err != nil {
 		return err
 	}
@@ -823,7 +823,9 @@ func lockAndMergeAccountProbeExtra(
             `+whitelistPlatformProjection+`,
             `+whitelistTypeProjection+`,
             CASE WHEN extra ? 'scheduled_whitelist_test' THEN proxy_id END,
-            CASE WHEN extra ? 'scheduled_whitelist_test' THEN extra END`+geminiProjection+whitelistScopeProjection+`
+            CASE WHEN extra ? 'scheduled_whitelist_test' THEN extra
+                 WHEN extra ? 'auto_http_cooldowns' THEN jsonb_build_object('auto_http_cooldowns',extra->'auto_http_cooldowns')
+            END`+geminiProjection+whitelistScopeProjection+`
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -859,7 +861,7 @@ func lockAndMergeAccountProbeExtra(
 		currentUpstreamModelMetadata   []byte
 	)
 	var currentGeminiMapping, currentGeminiOrder, currentGeminiFallbacks, currentGeminiLimits []byte
-	var whitelistRaw, whitelistCredentials, whitelistExtra []byte
+	var whitelistRaw, whitelistCredentials, managedExtra []byte
 	var whitelistPlatform, whitelistType sql.NullString
 	var whitelistProxy sql.NullInt64
 	scanArgs := []any{
@@ -880,7 +882,7 @@ func lockAndMergeAccountProbeExtra(
 		&currentGroupSyncEnabled,
 		&newAPIIdentityUnchanged,
 		&currentNewAPIGroup,
-		&whitelistRaw, &whitelistCredentials, &whitelistPlatform, &whitelistType, &whitelistProxy, &whitelistExtra,
+		&whitelistRaw, &whitelistCredentials, &whitelistPlatform, &whitelistType, &whitelistProxy, &managedExtra,
 	}
 	if geminiProjection != "" {
 		scanArgs = append(scanArgs, &currentGeminiMapping, &currentGeminiOrder, &currentGeminiFallbacks, &currentGeminiLimits)
@@ -905,6 +907,16 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 	extra := copyJSONMap(normalizeJSONMap(account.Extra))
+	var currentManagedExtra map[string]any
+	if len(managedExtra) != 0 {
+		if err := json.Unmarshal(managedExtra, &currentManagedExtra); err != nil {
+			return nil, err
+		}
+	}
+	delete(extra, service.AutoHTTPCooldownsExtraKey)
+	if value, present := currentManagedExtra[service.AutoHTTPCooldownsExtraKey]; present {
+		extra[service.AutoHTTPCooldownsExtraKey] = value
+	}
 	if geminiProjection != "" {
 		current := map[string]any{}
 		for key, raw := range map[string][]byte{"model_mapping": currentGeminiMapping, "model_mapping_order": currentGeminiOrder, service.GeminiModelFallbacksKey: currentGeminiFallbacks} {
@@ -1099,11 +1111,8 @@ func lockAndMergeAccountProbeExtra(
 	}
 	delete(extra, service.ScheduledWhitelistExtraKey)
 	if len(whitelistRaw) > 0 && string(whitelistRaw) != "null" {
-		old := &service.Account{ID: account.ID, Platform: whitelistPlatform.String, Type: whitelistType.String}
+		old := &service.Account{ID: account.ID, Platform: whitelistPlatform.String, Type: whitelistType.String, Extra: currentManagedExtra}
 		if err := json.Unmarshal(whitelistCredentials, &old.Credentials); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(whitelistExtra, &old.Extra); err != nil {
 			return nil, err
 		}
 		if whitelistProxy.Valid {
@@ -3290,7 +3299,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.UpdateExtra(ctx, id, updates)
 	}
-	updates = stripScheduledWhitelistExtra(stripCodexFingerprintSeedFromExtraUpdate(updates))
+	updates = withoutAutoCooldownExtra(stripScheduledWhitelistExtra(stripCodexFingerprintSeedFromExtraUpdate(updates)))
 	if len(updates) == 0 {
 		return nil
 	}
@@ -3603,7 +3612,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	updates.Extra = stripScheduledWhitelistExtra(stripCodexFingerprintSeedFromExtraUpdate(updates.Extra))
+	updates.Extra = withoutAutoCooldownExtra(stripScheduledWhitelistExtra(stripCodexFingerprintSeedFromExtraUpdate(updates.Extra)))
 
 	setClauses := make([]string, 0, 8)
 	args := make([]any, 0, 8)

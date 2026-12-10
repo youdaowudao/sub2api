@@ -340,6 +340,13 @@ func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, acc
 	return readAccountWindowStatsBatch(ctx, r.sql, accountIDs, startTime)
 }
 
+const accountWindowAggregateColumns = `
+			COUNT(*) as requests,
+			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as tokens,
+			COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as cost,
+			COALESCE(SUM(total_cost), 0) as standard_cost,
+			COALESCE(SUM(actual_cost), 0) as user_cost`
+
 func readAccountWindowStatsBatch(ctx context.Context, sqlq sqlExecutor, accountIDs []int64, startTime time.Time) (map[int64]*usagestats.AccountStats, error) {
 	result := make(map[int64]*usagestats.AccountStats, len(accountIDs))
 	if len(accountIDs) == 0 {
@@ -347,13 +354,7 @@ func readAccountWindowStatsBatch(ctx context.Context, sqlq sqlExecutor, accountI
 	}
 
 	query := `
-		SELECT
-			account_id,
-			COUNT(*) as requests,
-			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as tokens,
-			COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as cost,
-			COALESCE(SUM(total_cost), 0) as standard_cost,
-			COALESCE(SUM(actual_cost), 0) as user_cost
+		SELECT account_id,` + accountWindowAggregateColumns + `
 		FROM usage_logs
 		WHERE account_id = ANY($1) AND created_at >= $2
 		GROUP BY account_id
@@ -398,6 +399,10 @@ const accountUpstreamErrorPredicate = `error_owner = 'provider' AND NOT is_busin
 // GetAccountUpstreamErrorCountsBatch 批量统计多个账号自 startTime 起的上游错误次数。
 // 未命中的账号返回 0。
 func (r *usageLogRepository) GetAccountUpstreamErrorCountsBatch(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]int64, error) {
+	return readAccountUpstreamErrorCounts(ctx, r.sql, accountIDs, startTime, time.Time{}, 0)
+}
+
+func readAccountUpstreamErrorCounts(ctx context.Context, sqlq sqlExecutor, accountIDs []int64, start, end time.Time, groupID int64) (map[int64]int64, error) {
 	result := make(map[int64]int64, len(accountIDs))
 	if len(accountIDs) == 0 {
 		return result, nil
@@ -407,10 +412,9 @@ func (r *usageLogRepository) GetAccountUpstreamErrorCountsBatch(ctx context.Cont
 		SELECT account_id, COUNT(*)
 		FROM ops_error_logs
 		WHERE account_id = ANY($1) AND created_at >= $2
-			AND ` + accountUpstreamErrorPredicate + `
-		GROUP BY account_id
-	`
-	rows, err := r.sql.QueryContext(ctx, query, pq.Array(accountIDs), startTime)
+			AND ` + accountUpstreamErrorPredicate
+	query, args := appendAccountStatsWindowBounds(query, []any{pq.Array(accountIDs), start}, end, groupID)
+	rows, err := sqlq.QueryContext(ctx, query+" GROUP BY account_id", args...)
 	if err != nil {
 		return nil, err
 	}

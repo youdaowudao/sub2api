@@ -41,6 +41,31 @@ describe('OpsErrorDetailModal', () => {
     mocks.listRequestErrorUpstreamErrors.mockResolvedValue({ items: [] })
   })
 
+  it('shows bilingual upload advice and retains the original historical client payload', async () => {
+    const english = 'Request body too large, limit is 32MB'
+    const message = english + ' 请求超过大小上限。请保留原会话和截图，在新会话用文字摘要继续。'
+    const payload = { error: { type: 'invalid_request_error', message: english } }
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 21, created_at: '2026-12-08T00:00:00Z', phase: 'request', type: 'invalid_request_error',
+      error_owner: 'client', error_source: 'client_request', status_code: 413, request_id: 'previous-upload',
+      message, error_body: JSON.stringify(payload),
+    })
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 21, errorType: 'request' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('div[title^="Request body too large"]').text()).toBe(message)
+    expect(wrapper.text()).toContain('413')
+    expect(wrapper.text()).toContain('previous-upload')
+    const upstreamLabel = wrapper.findAll('div').find(node => node.text() === 'admin.ops.errorDetail.upstreamStatus')
+    expect(upstreamLabel?.element.parentElement?.lastElementChild?.textContent?.trim()).toBe('—')
+    expect(wrapper.findAll('pre')).toHaveLength(1)
+    expect(JSON.parse(wrapper.get('pre').text())).toEqual(payload)
+    wrapper.unmount()
+  })
+
   it('prioritizes upstream root cause and deduplicates diagnostic payloads', async () => {
     mocks.getRequestErrorDetail.mockResolvedValue({
       id: 1,

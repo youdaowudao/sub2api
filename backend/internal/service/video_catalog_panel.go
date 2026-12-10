@@ -23,9 +23,11 @@ type VideoCatalogGroupRef struct {
 	SortOrder int    `json:"sort_order"`
 }
 type VideoCatalogModel struct {
-	ID     string              `json:"id"`
-	Video  *VideoModelSpec     `json:"video"`
-	Source *VideoCatalogSource `json:"source,omitempty"`
+	ID                  string               `json:"id"`
+	Video               *VideoModelSpec      `json:"video"`
+	Source              *VideoCatalogSource  `json:"source,omitempty"`
+	OfficialSlots       []VideoOfficialSlot  `json:"official_slots,omitempty"`
+	OfficialComparisons []VideoOfficialOffer `json:"official_comparisons,omitempty"`
 }
 type VideoCatalogSource struct {
 	PriceCardIndex int                   `json:"price_card_index"`
@@ -183,6 +185,10 @@ func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *AP
 			row.VideoCatalog = VideoCatalogTemporarilyUnavailable
 		} else {
 			row.Models = sortedVideoCatalogModels(videos)
+			for i := range row.Models {
+				model := &row.Models[i]
+				model.OfficialComparisons = videoOfficialOffers(model.Video.Combinations, g.VideoPresentation[model.ID].OfficialComparisons)
+			}
 		}
 		out = append(out, row)
 	}
@@ -213,10 +219,15 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		return out, nil
 	}
 	rate := resolveVideoRateMultiplier(&APIKey{Group: g}, g.RateMultiplier)
+	canMaintainOfficial := adminaccess.RestrictedFromContext(ctx) == nil
+	presentation := g.VideoPresentation
+	if !canMaintainOfficial {
+		presentation = VideoPresentationForAuth(presentation)
+	}
 	selected := &AdminVideoCatalogGroup{
 		VideoCatalogGroup: VideoCatalogGroup{VideoCatalogGroupRef: videoGroupRef(g), Models: []VideoCatalogModel{}},
 		UpdatedAt:         g.UpdatedAt, RateMultiplier: rate, VideoRateIndependent: g.VideoRateIndependent,
-		Enabled: g.IsActive() && s.videoGateway.VideoCatalogEnabled(g), Presentation: g.VideoPresentation,
+		Enabled: g.IsActive() && s.videoGateway.VideoCatalogEnabled(g), Presentation: presentation,
 		PriceCards: []ChannelModelPricing{}, ModelCosts: map[string]VideoCatalogModelCost{}, Issues: []VideoCatalogIssue{}, PriceWarningMarginPercent: 50,
 	}
 	out.Selected = selected
@@ -288,6 +299,9 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 	selected.Models = sortedVideoCatalogModels(videos)
 	for i := range selected.Models {
 		m := &selected.Models[i]
+		if canMaintainOfficial {
+			m.OfficialSlots = videoOfficialSlots(m.Video.Combinations)
+		}
 		card := matchGroupModelPricingForRelay(g, m.ID, true)
 		m.Source = &VideoCatalogSource{PriceCardIndex: -1, Accounts: sources[m.ID]}
 		for j := range selected.PriceCards {

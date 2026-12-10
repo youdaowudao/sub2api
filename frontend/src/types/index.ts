@@ -1486,7 +1486,7 @@ export interface Account {
 
 // The admin account list may return this compact shape when lite=1. Detail
 // operations still use Account from /admin/accounts/:id.
-export type AccountListItem = Omit<Account, 'groups'> & { cache_hit_rate_stats?: CacheHitRateItem; today_stats?: WindowStats }
+export type AccountListItem = Omit<Account, 'groups'> & { cache_hit_rate_stats?: CacheHitRateItem; today_stats?: WindowStats; window_stats?: AccountAdminWindowStats }
 
 export interface AccountSchedulerGroupScore {
   group_id?: number | null
@@ -1505,7 +1505,19 @@ export interface WindowStats {
   cost: number // Account cost (account multiplier)
   standard_cost?: number
   user_cost?: number
-  upstream_errors?: number | null // Today stats only; absent when ops monitoring is disabled
+  upstream_errors?: number | null // Absent when ops monitoring is disabled or the count was not read
+}
+
+export interface AccountAdminWindowStats extends WindowStats {
+  cache_hit_rate: number | null
+}
+
+export interface AdminStatsWindow {
+  start_date: string
+  end_date: string
+  window_start: string
+  window_end: string
+  group_id: number
 }
 
 export interface UsageProgress {
@@ -2642,6 +2654,7 @@ export interface WhitelistTestModelResult {
   retry_at?: string
   action?: 'paused' | 'restored' | 'fallback_preserved' | 'stale'
   reason?: string
+  reason_code?: 'draft_preview_protocol_unknown' | 'draft_model_unsupported'
 }
 
 export interface WhitelistTestBatch {
@@ -2649,8 +2662,14 @@ export interface WhitelistTestBatch {
   started_at: string
   models: WhitelistTestModelResult[]
   cancelled: boolean
+  draft?: boolean
   concurrency?: number
   stop_reason?: 'user_requested' | 'configuration_changed' | 'connection_changed'
+}
+
+export interface WhitelistDraftTarget {
+  model: string
+  preview_protocol?: string
 }
 
 export interface ManualWhitelistTestRun {
@@ -2659,6 +2678,7 @@ export interface ManualWhitelistTestRun {
   applicable: boolean
   remove_models: string[]
   testable_models?: string[]
+  supports_draft_models?: boolean
   scope_revision?: string
   apply_reason?: 'not_started' | 'running' | 'no_result' | 'cancelled' | 'incomplete' | 'no_success' | 'stale'
 }

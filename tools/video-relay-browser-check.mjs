@@ -147,7 +147,19 @@ const catalogGroup={id:11,name:'Video group',status:'active',sort_order:1}
 let catalogNote='Fixture recommendation'
 let catalogUpdated='2026-12-02T00:00:00Z'
 let catalogReads=0,catalogWrites=0
-const catalogModels=()=>[{id:'video-'+ 'long-model-'.repeat(7),video:{protocol:'openai_video_relay',operations:['create','status','download','list'],max_create_body_bytes:67108864,presentation:{note:catalogNote,rank:1},combinations:[{resolution:'720p',seconds:{min:5,max:15},references:{max_images:9,max_videos:0,max_audios:0,max_total:9,min_videos:0},price:{amount:0.53,unit:'per_output_second'}}]}}]
+const catalogOfficialKey='720p/5/15/false/per_output_second/'
+let catalogOfficial=null
+const catalogModels=(admin=false)=>{
+ const combo={resolution:'720p',seconds:{min:5,max:15},references:{max_images:9,max_videos:0,max_audios:0,max_total:9,min_videos:0},price:{amount:0.53,unit:'per_output_second'}}
+ const model={id:'video-'+ 'long-model-'.repeat(7),video:{protocol:'openai_video_relay',operations:['create','status','download','list'],max_create_body_bytes:67108864,presentation:{note:catalogNote,rank:1},combinations:[combo]}}
+ if(admin)model.official_slots=[{combination_index:0,key:catalogOfficialKey}]
+ else if(catalogOfficial){
+  model.video.combinations.push({...combo,resolution:'1080p',price:{...combo.price,amount:.6}})
+  model.official_comparisons=[{combination_index:0,...catalogOfficial},{combination_index:1,amount:1.1}]
+ }
+ return [model]
+}
+const catalogPresentation=()=>({[catalogModels()[0].id]:{note:catalogNote,rank:1,...(catalogOfficial?{official_comparisons:{[catalogOfficialKey]:catalogOfficial}}:{})}})
 
 let quoteReads=0
 let detailQuoteReads=0
@@ -157,7 +169,9 @@ let whitelistFixture = null
 let whitelistFixtureEnabled = false
 let whitelistFixtureStarts = 0
 let whitelistFixtureStops = 0
+let whitelistFixtureSyncs = 0
 const whitelistFixtureModels = Array.from({length:13},(_,i)=>'gemini-fixture-'+i)
+const whitelistFixtureCandidate = 'gemini-synced-' + 'unbroken'.repeat(16)
 function endWhitelistFixture(cancelled=false) {
   const old=whitelistFixture.plan.batch
   const models=old.models.map((row,i)=>({...row,status:cancelled?(i<10?'success':'pending'):i===0?'success':i===1?'failure':'unknown',
@@ -188,6 +202,21 @@ const server = createServer(async(req,res)=>{
             segments:[{resolution:'1440p',min_seconds:5,max_seconds:10,final_model:'provider-video-alt',unit:'per_item',upstream_price:'0.8',price:1.6}],
             cost_rules:[{...rule(1.6),max_seconds:10}],removed_cost_rules:[rule(0.6)]}
         ]}
+      }else if(whitelistFixtureEnabled && req.method==='POST' && path==='/api/v1/admin/accounts/21/models/sync-upstream'){
+        whitelistFixtureSyncs++
+        data={models:[whitelistFixtureCandidate]}
+      }else if(whitelistFixtureEnabled && req.method==='POST' && path==='/api/v1/admin/accounts/21/whitelist-test-run/draft'){
+        let raw=''
+        for await(const chunk of req)raw+=chunk
+        const input=JSON.parse(raw)
+        const saved=Object.keys(account.credentials.model_mapping).filter(model=>model!=='gemini-fixture-2')
+        assert(input.concurrency===10,'draft batch uses the configured concurrency')
+        assert(JSON.stringify(input.models)===JSON.stringify([...saved.map(model=>({model})),{model:whitelistFixtureCandidate,preview_protocol:''}]),'draft start must include only current selections in order')
+        whitelistFixtureStarts++
+        const batch={run_id:'browser-draft',draft:true,started_at:new Date().toISOString(),concurrency:10,cancelled:false,
+          models:input.models.map(({model})=>({model,status:'success',attempts:[{status:'success',actual_model:model,elapsed_ms:20,finished_at:time}]}))}
+        whitelistFixture={...whitelistFixture,result:{...whitelistFixture.result,batch},applicable:false,remove_models:[],apply_reason:'stale'}
+        data=whitelistFixture
       }else if(whitelistFixtureEnabled && path==='/api/v1/admin/accounts/21/whitelist-test-run'){
         if(req.method==='POST'){
           let raw='';for await(const chunk of req)raw+=chunk
@@ -212,6 +241,14 @@ const server = createServer(async(req,res)=>{
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw)
         geminiQuickTests.push(input)
+        if(whitelistFixtureEnabled && input.preview_model===whitelistFixtureCandidate){
+          res.setHeader('content-type','text/event-stream')
+          for(const event of [{type:'test_start',model:input.preview_model},{type:'content',text:'fixture'},{type:'test_complete',success:true}]){
+            res.write('data: '+JSON.stringify(event)+'\n\n')
+          }
+          res.end()
+          return
+        }
         assert(input.model_id==='public-flash'&&['channel-A','channel-B'].includes(input.mapping_target),'quick test must identify saved exact target')
         res.setHeader('content-type','text/event-stream')
         res.write('data: '+JSON.stringify({type:'test_start',model:input.mapping_target})+'\n\n')
@@ -258,18 +295,23 @@ const server = createServer(async(req,res)=>{
         data={groups:[{...catalogGroup,models:catalogModels()}]}
       }else if(path==='/api/v1/admin/video-models'&&req.method==='GET'){
         catalogReads++
-        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,
+        data={groups:[catalogGroup],selected:{...catalogGroup,models:catalogModels(true),updated_at:catalogUpdated,rate_multiplier:1,video_rate_independent:false,enabled:true,
  price_warning_margin_percent:50,cost_unavailable:false,
  model_costs:{[catalogModels()[0].id]:{lines:[{account_id:21,account_name:'Fixture supply',base_model:'provider-video',cost_rules:[rule(.2)],reference_upstream_limits:null}],combinations:[[{account_id:21,cost:{unit:'per_output_second',min:.2,max:.2},margin_percent:165,reference_cost_per_second:null,reference_margin_percent:null,cost_reason:''}]]}},
  issues:[{kind:'no_route',model:'old-video-price-card',price_card_index:0,lines:[],sources:[]}],
- price_cards:[{...group.model_pricing[0],models:['old-video-price-card']}],presentation:{}}}
+ price_cards:[{...group.model_pricing[0],models:['old-video-price-card']}],presentation:catalogPresentation()}}
       }else if(path==='/api/v1/admin/groups/11'&&req.method==='PATCH'){
         let raw='';for await(const chunk of req)raw+=chunk
         const input=JSON.parse(raw);catalogWrites++
-        assert(input.expected_updated_at===catalogUpdated,'catalog note must use the observed timestamp')
-        catalogNote=Object.values(input.video_presentation_patch.notes)[0]
-        catalogUpdated='2026-12-02T00:01:00Z'
-        data={id:11,updated_at:catalogUpdated,video_presentation:{[catalogModels()[0].id]:{note:catalogNote,rank:1}}}
+        assert(input.expected_updated_at===catalogUpdated,'catalog save must use the observed timestamp')
+        if(input.video_presentation_patch.notes)catalogNote=Object.values(input.video_presentation_patch.notes)[0]
+        if(input.video_presentation_patch.official_comparisons){
+         const values=input.video_presentation_patch.official_comparisons[catalogModels()[0].id]
+         assert(JSON.stringify(values)===JSON.stringify({[catalogOfficialKey]:{amount:1.06,discount:5}}),'official comparison must save the two explicit values for this tier')
+         catalogOfficial=values[catalogOfficialKey]
+        }
+        catalogUpdated=new Date(Date.parse(catalogUpdated)+60_000).toISOString()
+        data={id:11,updated_at:catalogUpdated,video_presentation:catalogPresentation()}
       }
       else if(path==='/api/v1/user/video-tasks'&&req.method==='GET'){
         assert(req.headers.authorization==='Bearer '+fixtureSession&&req.headers['x-user-ui-request']==='1','unexpected web video list headers')
@@ -1133,6 +1175,13 @@ try {
   await manageClick('Save')
   await until(()=>evaluate('!document.querySelector("[role=dialog]")'),'note dialog did not close')
   assert(catalogWrites===1&&catalogReads===oldCatalogReads+1,'note save must not re-read catalog')
+  await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Manage').click()`)
+  await manageClick('Official comparison')
+  await setInput('[data-testid="video-official-amount"]','1.06')
+  await setInput('[data-testid="video-official-discount"]','5')
+  await manageClick('Save')
+  await until(()=>evaluate('!document.querySelector("[role=dialog]")'),'official comparison dialog did not close')
+  assert(catalogWrites===2&&catalogReads===oldCatalogReads+1,'official comparison save must not re-read catalog')
   const specsAppearance=async(dark,admin)=>{
    const result=await evaluate(`(()=>{
     const root=document.querySelector('${specRoot}');if(!root)return false;
@@ -1328,7 +1377,7 @@ try {
       await click('[data-testid="model-restriction-whitelist"]')
       assert(await evaluate('document.querySelector('+JSON.stringify(view)+')?.dataset.runId==="browser-run-1"'),'tab switching discarded the round')
       await click('[data-testid="whitelist-remove-model"][data-model="gemini-fixture-0"]')
-      assert(await rowText(view,'已从草稿移除，测试记录保留'),'draft removal erased result ownership')
+      assert(await rowText('[data-testid="whitelist-other-models"]','已从草稿移除，测试记录保留'),'draft removal erased result ownership')
       assert(await evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===true'),'draft removal exposed a second immediate batch')
       await click('[data-testid="account-edit-cancel"]')
       await click('[data-testid="account-edit"]')
@@ -1361,6 +1410,50 @@ try {
       const input=changes.filter(change=>change.kind==='account'&&change.input.run_id==='browser-run-2').at(-1).input
       assert(!Object.hasOwn(input.credentials.model_mapping,'gemini-fixture-1')&&Object.hasOwn(input.credentials.model_mapping,'gemini-fixture-2'),'saved partial filter did not preserve unknowns')
       console.log('PASS whitelist click acknowledgement <5s, 10 claimed rows, tabs/delete/close/same-ID save, stop drain and partial apply/save; starts='+whitelistFixtureStarts+' stops='+whitelistFixtureStops)
+
+      whitelistFixture.supports_draft_models=true
+      await until(()=>evaluate('!document.querySelector("[data-tour=account-form-submit]")?.getClientRects().length'),'filtered update stayed open')
+      await pointerClick('[data-testid="account-edit"]')
+      const syncUpstream='#edit-account-form [data-testid="sync-upstream-models"]'
+      const syncsBefore=whitelistFixtureSyncs
+      await pointerClick(syncUpstream)
+      await until(()=>whitelistFixtureSyncs===syncsBefore+1,'reopened editor did not send one model sync request')
+      const candidateRemove=`[data-testid="whitelist-remove-model"][data-model="${whitelistFixtureCandidate}"]`
+      const candidateResult=`div:has(> ${candidateRemove}) > [data-testid="whitelist-model-batch-result"][data-model="${whitelistFixtureCandidate}"]`
+      const candidateInHistory=`[data-testid="whitelist-other-models"] [data-model="${whitelistFixtureCandidate}"]`
+      await until(()=>evaluate('!!document.querySelector('+JSON.stringify(candidateRemove)+')'),'synced candidate missing from whitelist')
+      await click('[data-testid="whitelist-remove-model"][data-model="gemini-fixture-2"]')
+      const savesBeforeDraft=changes.filter(change=>change.kind==='account').length
+      await until(()=>evaluate('document.querySelector('+JSON.stringify(start)+')?.disabled===false'),'draft start unavailable')
+      await click(start)
+      await until(()=>rowText(candidateResult,'成功'),'synced candidate result did not appear in its row')
+      assert(whitelistFixtureStarts===3&&changes.filter(change=>change.kind==='account').length===savesBeforeDraft,'draft testing must send one start and no update')
+      assert(!await rowText(view,whitelistFixtureCandidate),'current candidate result duplicated in the header')
+      const columns=()=>evaluate('getComputedStyle(document.querySelector('+JSON.stringify(candidateRemove)+').parentElement.parentElement).gridTemplateColumns.split(" ").length')
+      assert(await columns()===2,'desktop whitelist entries should use two columns')
+      await send('Emulation.setDeviceMetricsOverride',{width:390,height:900,deviceScaleFactor:1,mobile:false})
+      await until(async()=>await columns()===1,'narrow whitelist entries should use one column')
+      await pointerClick(candidateResult+' > summary')
+      assert(await evaluate('document.querySelector('+JSON.stringify(candidateResult)+').open'),'long candidate result is not operable on a narrow screen')
+      const backup=`[data-testid="gemini-fallback-toggle"][data-mapping="${whitelistFixtureCandidate}"]`
+      const panel='[data-testid="gemini-fallback-panel"]'
+      await pointerClick(backup)
+      await until(()=>rowText(panel,whitelistFixtureCandidate),'long candidate backup panel did not open')
+      await pointerClick(backup)
+      await until(()=>evaluate('!document.querySelector('+JSON.stringify(panel)+')'),'long candidate backup panel did not close')
+      const quickTest=`[data-testid="quick-model-test"][data-target="${whitelistFixtureCandidate}"]`
+      await pointerClick(quickTest+' [data-testid="quick-model-test-button"]')
+      await until(()=>evaluate('!!document.querySelector('+JSON.stringify(quickTest+' [data-testid="quick-model-test-success"]')+')'),'long candidate quick test was not operable')
+      await pointerClick(candidateRemove)
+      assert(!await evaluate('document.querySelector('+JSON.stringify(candidateRemove)+')'),'long candidate remove was not operable')
+      assert(await rowText(candidateInHistory,whitelistFixtureCandidate),'removed candidate result was lost')
+      await pointerClick(syncUpstream)
+      await until(()=>rowText(candidateResult,'成功'),'candidate result was not restored to its row')
+      assert(!await evaluate('document.querySelector('+JSON.stringify(candidateInHistory)+')'),'restored candidate also remained in the collapsed results')
+      await click('[data-tour="account-form-submit"]')
+      await until(()=>changes.filter(change=>change.kind==='account').length===savesBeforeDraft+1,'ordinary update did not save the selected draft once')
+      const draftUpdate=changes.filter(change=>change.kind==='account').at(-1).input
+      assert(draftUpdate.credentials.model_mapping[whitelistFixtureCandidate]===whitelistFixtureCandidate&&!Object.hasOwn(draftUpdate.credentials.model_mapping,'gemini-fixture-2')&&!draftUpdate.run_id,'draft update lost the selection or used a filter binding')
     }finally{whitelistFixtureEnabled=false;whitelistFixture=null;account=savedAccount;group=savedGroup}
   }
 
@@ -1662,15 +1755,27 @@ try {
   await pointerClick('[data-testid="video-models-tab"]')
   await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'user did not see shared saved note')
   assert(await rowText('[data-testid="video-specs-table"]','¥0.53'),'user selling price missing')
+  assert(await evaluate(`(()=>{
+    const quotes=[...document.querySelectorAll('[data-testid="video-specs-table"] .vm-official')];
+    return quotes.length===2&&quotes[0].textContent.includes('¥1.06')&&!!quotes[0].querySelector('.vm-official-fold')&&
+      quotes[1].textContent.includes('¥1.10')&&!quotes[1].querySelector('.vm-official-fold');
+  })()`),'official price and stale discount projection missing')
   assert(videoListCalls.length===userTasksBeforeSpecs,'opening user specifications requested tasks')
   const assertCustomerSpecs=async label=>{
    for(const forbidden of ['Cost','Margin','Margin warning line','Manage','To review','成本','利润','预警线','管理','待处理'])assert(!(await rowText('[data-testid="video-model-specs"]',forbidden)),label+' leaked '+forbidden)
    assert(await evaluate('!document.querySelector("[data-testid=video-model-specs] .vm-tabs,[data-testid=video-model-specs] .vm-stats,[data-testid=video-model-specs] .vm-model-side")'),label+' management controls leaked')
-   for(const width of [1440,1024,768,390]){
+   for(const width of [1920,1440,1024,768,390]){
     await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
     await sleep(150)
     assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+2'),label+' page overflow '+width)
     assert(await evaluate('(()=>{const x=document.querySelector("[data-testid=video-model-specs] .vm-tablewrap");return x.scrollWidth<=x.clientWidth+2})()'),label+' table overflow '+width)
+    if(width===1920||width===390)assert(await evaluate(`(()=>{
+      const quote=document.querySelector('[data-testid="video-specs-table"] .vm-quote');
+      const site=quote.querySelector('.vm-amt').getBoundingClientRect(),other=quote.querySelector('.vm-official').getBoundingClientRect();
+      const official=quote.querySelector('.vm-official s').getBoundingClientRect(),fold=quote.querySelector('.vm-official-fold').getBoundingClientRect();
+      const pair=official.right<=fold.left&&official.top<fold.bottom&&fold.top<official.bottom;
+      return pair&&(${width}===1920?site.right<=other.left&&site.top<other.bottom:site.bottom<=other.top+1);
+    })()`),label+' official price and discount layout '+width)
    }
   }
   await assertCustomerSpecs('A11 customer')

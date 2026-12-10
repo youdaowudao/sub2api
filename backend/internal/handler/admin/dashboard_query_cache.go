@@ -198,6 +198,10 @@ func (h *DashboardHandler) getGroupStatsCached(
 }
 
 func (h *DashboardHandler) getGroupStatsWithFiltersCached(ctx context.Context, startTime, endTime time.Time, f usagestats.UsageLogFilters) ([]usagestats.GroupStat, bool, error) {
+	return getDashboardGroupStatsCached(ctx, startTime, endTime, f, h.dashboardService.GetGroupStatsWithUsageFilters)
+}
+
+func getDashboardGroupStatsCached(ctx context.Context, startTime, endTime time.Time, f usagestats.UsageLogFilters, load func(context.Context, time.Time, time.Time, usagestats.UsageLogFilters) ([]usagestats.GroupStat, error)) ([]usagestats.GroupStat, bool, error) {
 	if f.Model == "" {
 		f.ModelFilterSource = ""
 	}
@@ -208,7 +212,7 @@ func (h *DashboardHandler) getGroupStatsWithFiltersCached(ctx context.Context, s
 		NativeCompactionV2: f.NativeCompactionV2, BillingType: f.BillingType, UpstreamModelMismatch: f.UpstreamModelMismatch,
 	})
 	entry, hit, err := dashboardGroupStatsCache.GetOrLoad(key, func() (any, error) {
-		return h.dashboardService.GetGroupStatsWithUsageFilters(ctx, startTime, endTime, f)
+		return load(ctx, startTime, endTime, f)
 	})
 	if err != nil {
 		return nil, hit, err

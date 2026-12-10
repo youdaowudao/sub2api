@@ -8,19 +8,29 @@ export interface TextProbeResult {
   elapsed?: number
   error?: string
   text?: string
+  notStartedReason?: 'preview_unavailable' | 'upstream'
 }
 
 // Text-only consumers share one SSE parser. Ordinary tests drain to EOF so
 // the existing account recovery performed after the SSE terminal isn't cut off.
-export async function probeAccountText(accountId: number, model: string, mode: string | undefined, mappingTarget: string | undefined, signal?: AbortSignal, testConcurrency?: number): Promise<TextProbeResult> {
+export async function probeAccountText(accountId: number, model: string, mode: string | undefined, mappingTarget: string | undefined, signal?: AbortSignal, testConcurrency?: number, previewProtocol?: string, batchPreview = false): Promise<TextProbeResult> {
   const started = performance.now()
-  const response = await fetch(buildApiUrl('/admin/accounts/' + accountId + '/test'), {
+  const preview = previewProtocol !== undefined
+  const explicitTarget = preview || !!mappingTarget
+  const previewModel = mappingTarget ?? model
+  const body = preview
+    ? { preview_model: previewModel, ...(previewProtocol ? { preview_protocol: previewProtocol } : {}) }
+    : { model_id: model, ...(mappingTarget ? { mapping_target: mappingTarget } : { prompt: '' }), ...(mode ? { mode } : {}), ...(testConcurrency ? { test_concurrency: testConcurrency } : {}) }
+  const response = await fetch(buildApiUrl('/admin/accounts/' + accountId + (batchPreview ? '/test/model-preview' : '/test')), {
     method: 'POST', signal,
     headers: { Authorization: 'Bearer ' + localStorage.getItem('auth_token'), 'Content-Type': 'application/json', [ADMIN_UI_REQUEST_HEADER]: '1' },
-    body: JSON.stringify({ model_id: model, ...(mappingTarget ? { mapping_target: mappingTarget } : { prompt: '' }), ...(mode ? { mode } : {}), ...(testConcurrency ? { test_concurrency: testConcurrency } : {}) })
+    body: JSON.stringify(body)
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null)
+    if (batchPreview && response.status === 404 && !error?.reason && typeof error?.code !== 'string') {
+      return { status: 'not_started', notStartedReason: 'preview_unavailable', elapsed: performance.now() - started }
+    }
     return { status: 'failure', error: error?.message || 'HTTP ' + response.status, elapsed: performance.now() - started }
   }
   const reader = response.body?.getReader()
@@ -29,6 +39,7 @@ export async function probeAccountText(accountId: number, model: string, mode: s
   let buffer = '', actualModel = '', output = '', error = ''
   let terminal: boolean | undefined
   let localPoolUnavailable = false
+  let notStarted = false
   const line = (value: string) => {
     if (!value.startsWith('data:') || terminal !== undefined) return
     try {
@@ -38,6 +49,7 @@ export async function probeAccountText(accountId: number, model: string, mode: s
       if (event.type === 'error' || (event.type === 'test_complete' && !event.success)) {
         terminal = false; error = typeof event.error === 'string' ? event.error : ''
         localPoolUnavailable = event.code === 'local_test_pool_unavailable'
+        notStarted = preview && event.code === 'test_not_started'
       } else if (event.type === 'test_complete' && event.success) terminal = true
     } catch { /* malformed event cannot establish a successful terminal */ }
   }
@@ -49,16 +61,18 @@ export async function probeAccountText(accountId: number, model: string, mode: s
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
       for (const text of lines) line(text.trimEnd())
-      if (mappingTarget && terminal !== undefined) break
+      if (explicitTarget && terminal !== undefined) break
     }
   } catch (cause) {
     return { status: 'unknown', actualModel, error: cause instanceof Error ? cause.message : '', text: output, elapsed: performance.now() - started }
   } finally {
-    if (mappingTarget) void reader.cancel().catch(() => undefined)
+    if (explicitTarget) void reader.cancel().catch(() => undefined)
     else try { reader.releaseLock?.() } catch { /* stream ended */ }
   }
+  const hasResult = preview ? !!output.trim() && actualModel === previewModel : !!(mappingTarget || output.trim())
   return {
-    status: terminal === false ? localPoolUnavailable ? 'unknown' : 'failure' : terminal && (mappingTarget || output.trim()) ? 'success' : 'unknown',
-    actualModel, error, text: output, elapsed: performance.now() - started
+    status: notStarted ? 'not_started' : terminal === false ? localPoolUnavailable ? 'unknown' : 'failure' : terminal && hasResult ? 'success' : 'unknown',
+    actualModel, error, text: output, elapsed: performance.now() - started,
+    ...(batchPreview && notStarted ? { notStartedReason: 'upstream' } : {})
   }
 }

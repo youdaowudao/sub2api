@@ -177,7 +177,7 @@
             user-clickable
             column-width-storage-key="admin-usage-error-column-widths"
             :rows="errorRows"
-            :record-meta="errorMeta"
+            :record-meta="errorMeta" record-scope="request"
             :column-order="errorRecordColumnOrder"
             top-horizontal-scroll quick-filters
             @quick-filter="applyQuickFilter"
@@ -196,7 +196,7 @@
             @openErrorDetail="openErrorDetail"
             @ipGeoBatchFailed="handleIpGeoBatchFailed"
           />
-          <OpsErrorRecordMembersDialog admin-layout-key="usage-error-members" :members="errorMembers" column-width-storage-key="admin-usage-error-members-column-widths" quick-filters @openErrorDetail="id => openErrorDetail(id, true)" @userClick="handleUserClick" @quick-filter="applyQuickFilter" />
+          <OpsErrorRecordMembersDialog admin-layout-key="usage-error-members" :members="errorMembers" scope="request" column-width-storage-key="admin-usage-error-members-column-widths" quick-filters @openErrorDetail="id => openErrorDetail(id, true)" @userClick="handleUserClick" @quick-filter="applyQuickFilter" />
           <OpsErrorDetailModal prevent-scroll-on-focus :show="showErrorDetail" @update:show="value => { if (!value) backFromErrorDetail() }" :error-id="errorDetailId" :error-type="errorDetailType" :record="errorDetailRecord" back-to-list @back="backFromErrorDetail" />
         </div>
         <!-- 懒挂载：首次切到该 tab 才请求排行数据，之后随筛选自动刷新 -->
@@ -1219,7 +1219,7 @@ async function loadErrorRequests() {
     const response = await opsAPI.listErrorRecords(query, { signal: controller.signal })
     if (controller.signal.aborted) return
     errorRecoveryNotice.value = recoveryWindowNotice(response); errorRecoveryOutside.value = recoveryOutsideWindow(response)
-    errorItems.value = attachRecovery(response); errorRows.value = errorRecordRows(errorItems.value)
+    errorItems.value = attachRecovery(response); errorRows.value = errorRecordRows(errorItems.value, 'request')
     errorTotal.value = response.total; errorTotalRecords.value = response.total_records ?? response.total
     activeErrorParams.value = { ...query, start_time: response.window_start || query.start_time, end_time: response.window_end || query.end_time, time_range: undefined }
   } catch (error) {

@@ -481,6 +481,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			return
 		}
 		status, message := requestBodyReadFailure(reqLog, c.Request, err)
+		message = middleware2.ResponsesUploadFailureMessage(c, status, message)
 		h.errorResponse(c, status, "invalid_request_error", message)
 		return
 	}
@@ -794,6 +795,14 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 	// 原请求 ctx 的候选池 immutable，不把选中账号写回。非池请求恒不生效。
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	if actor.probe == nil && previousResponseID == "" && !requireCompact && !imageIntent {
+		route := "responses"
+		if needsResponses {
+			route = "responses:native"
+		}
+		c.Request = c.Request.WithContext(h.gatewayService.WithAutoCooldown(c.Request.Context(), groupID, route, clientRequestedModel(c, reqModel), forwardModel))
+		defer func() { service.FinishAutoCooldown(c.Request.Context()) }()
+	}
 	selectionCtx := c.Request.Context()
 	var (
 		requestPayloadHashComputed bool
@@ -1053,6 +1062,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			attemptChannelBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
 		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
+		service.MarkAutoCooldownForwardStarted(c.Request.Context())
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -1237,6 +1247,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
+					service.RecordAutoCooldownAbandoned(c.Request.Context(), failoverErr)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						service.MarkOpenAINativeHTTP2StreamErrorRecoveryStopped(c, failoverErr, "limit")
@@ -1300,6 +1311,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 		}
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
+		service.RecordOpenAIAutoCooldownBackup(c.Request.Context(), account, result, service.GetActualOpenAIUpstreamEndpoint(c))
 		submitResponsesUsage(result)
 		reqLog.Debug("openai.request_completed",
 			zap.Int64("account_id", account.ID),
@@ -1637,6 +1649,10 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 	// 原请求 ctx 的候选池 immutable，不把选中账号写回。非池请求恒不生效。
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	if actor.probe == nil {
+		c.Request = c.Request.WithContext(h.gatewayService.WithAutoCooldown(c.Request.Context(), groupID, "messages", clientRequestedModel(c, reqModel), firstNonEmpty(effectiveMappedModel, routingModel)))
+		defer func() { service.FinishAutoCooldown(c.Request.Context()) }()
+	}
 	selectionCtx := c.Request.Context()
 
 	for {
@@ -1782,6 +1798,7 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 			actor.probe.trace.BeginForward(account)
 		}
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		service.MarkAutoCooldownForwardStarted(c.Request.Context())
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -1940,6 +1957,7 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
+					service.RecordAutoCooldownAbandoned(c.Request.Context(), failoverErr)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
@@ -1986,6 +2004,7 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, nil)
 		}
 
+		service.RecordOpenAIAutoCooldownBackup(c.Request.Context(), account, result, service.GetActualOpenAIUpstreamEndpoint(c))
 		submitMessagesUsage(result)
 		reqLog.Debug("openai_messages.request_completed",
 			zap.Int64("account_id", account.ID),

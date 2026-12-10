@@ -783,6 +783,9 @@ type ServerConfig struct {
 	TrustedProxiesConfigured  bool      `mapstructure:"-" json:"-" yaml:"-"`         // 是否显式配置了可信代理列表
 	MaxRequestBodySize        int64     `mapstructure:"max_request_body_size"`       // 全局最大请求体限制
 	H2C                       H2CConfig `mapstructure:"h2c"`                         // HTTP/2 Cleartext 配置
+
+	// Optional read-only DB-IP country database for registration.
+	RegistrationCountryDB string `mapstructure:"registration_country_db_path"`
 }
 
 // H2CConfig HTTP/2 Cleartext 配置
@@ -2832,6 +2835,7 @@ func setEnvReachableDefaults() {
 	// called without arguments.
 	_ = viper.BindEnv("server.trusted_proxies", "SERVER_TRUSTED_PROXIES")
 	_ = viper.BindEnv("server.registration_country_header", "SERVER_REGISTRATION_COUNTRY_HEADER")
+	_ = viper.BindEnv("server.registration_country_db_path", "SERVER_REGISTRATION_COUNTRY_DB_PATH")
 	_ = viper.BindEnv("security.forwarded_client_ip_headers", "SECURITY_FORWARDED_CLIENT_IP_HEADERS")
 
 	// Third-party login providers. These carry client secrets and are exactly

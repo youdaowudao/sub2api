@@ -778,6 +778,17 @@
 
               <div v-if="user.role !== 'admin'" class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
 
+              <button
+                v-if="user.role === 'user'"
+                data-test="manage-user-inviter"
+                type="button"
+                @click="inviterUser = user; closeActionMenu()"
+                class="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700"
+              >
+                <Icon name="users" size="sm" class="text-gray-400" :stroke-width="2" />
+                {{ t('admin.users.inviter.manage') }}
+              </button>
+
               <!-- Delete (not for admin) -->
               <button
                 v-if="user.role !== 'admin'"
@@ -805,6 +816,7 @@
       @cancel="bulkDeleteIds = []"
     />
     <UserCreateModal :show="showCreateModal" @close="showCreateModal = false" @success="loadUsers" />
+    <UserInviterModal v-if="inviterUser" :key="inviterUser.id" :user="inviterUser" @close="inviterUser = null" />
     <UserEditModal :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="loadUsers" />
     <BulkEditUserModal
       :show="showBulkEditModal"
@@ -865,6 +877,7 @@ import PlatformUsageBreakdown from '@/components/user/PlatformUsageBreakdown.vue
 import PlatformCostCell from '@/components/user/PlatformCostCell.vue'
 import UserPlatformQuotaCell from '@/components/user/UserPlatformQuotaCell.vue'
 import UserCreateModal from '@/components/admin/user/UserCreateModal.vue'
+import UserInviterModal from '@/components/admin/user/UserInviterModal.vue'
 import UserEditModal from '@/components/admin/user/UserEditModal.vue'
 import BulkEditUserModal from '@/components/admin/user/BulkEditUserModal.vue'
 import UserPlatformQuotaModal from '@/components/admin/user/UserPlatformQuotaModal.vue'
@@ -1362,6 +1375,7 @@ const pagination = reactive({
 })
 
 const showCreateModal = ref(false)
+const inviterUser = ref<AdminUser | null>(null)
 const showEditModal = ref(false)
 const showBulkEditModal = ref(false)
 const showDeleteDialog = ref(false)

@@ -48,3 +48,74 @@ func TestVideoCreateOnlyRejectsExistingAnyPlatform(t *testing.T) {
 		})
 	}
 }
+
+func TestVideoOfficialComparisonPatchKeepsOtherPresentation(t *testing.T) {
+	row := ScopedGroupPriceRow{}
+	row.Set("platform", PlatformOpenAI)
+	row.Set("subscription_type", "standard")
+	row.Set("updated_at", "2026-12-02T01:00:00Z")
+	row["model_pricing"] = json.RawMessage(`[{"models":["video-a","video-b"],"billing_mode":"video","per_request_price":1}]`)
+	row["video_presentation"] = json.RawMessage(`{"video-b":{"note":"Existing note","rank":2}}`)
+	fields := ScopedGroupPriceRow{"expected_updated_at": row["updated_at"], "video_presentation_patch": json.RawMessage(
+		`{"official_comparisons":{"video-a":{"720p/5/10/false/per_output_second/":{"amount":2.5,"discount":0}}}}`,
+	)}
+	changes, err := ApplyScopedGroupPricePatch(row, fields, nil, 1)
+	require.NoError(t, err)
+	require.Len(t, changes, 1)
+	row["video_presentation"] = changes["video_presentation"]
+	entries := DecodeVideoPresentation(row["video_presentation"])
+	key := "720p/5/10/false/per_output_second/"
+	require.Equal(t, 2.5, entries["video-a"].OfficialComparisons[key].Amount)
+	require.NotNil(t, entries["video-a"].OfficialComparisons[key].Discount)
+	require.Zero(t, *entries["video-a"].OfficialComparisons[key].Discount)
+	group := &Group{VideoPresentation: entries}
+	require.Nil(t, videoCatalogPresentation(group, "video-a"))
+	require.Equal(t, map[string]VideoModelPresentation{"video-b": {Note: "Existing note", Rank: 2}}, VideoPresentationForAuth(entries))
+
+	fields["video_presentation_patch"] = json.RawMessage(`{"notes":{"video-b":"Updated"},"order":["video-b"]}`)
+	changes, err = ApplyScopedGroupPricePatch(row, fields, nil, 1)
+	require.NoError(t, err)
+	row["video_presentation"] = changes["video_presentation"]
+	require.Equal(t, entries["video-a"], DecodeVideoPresentation(row["video_presentation"])["video-a"])
+
+	fields["video_presentation_patch"] = json.RawMessage(`{"official_comparisons":{"video-a":{"720p/5/10/false/per_output_second/":{"amount":2}}}}`)
+	_, err = ApplyScopedGroupPricePatch(row, fields, nil, 1)
+	require.ErrorIs(t, err, ErrVideoOfficialComparisonInvalid)
+	fields["video_presentation_patch"] = json.RawMessage(`{"official_comparisons":{"video-a":{"720p/5/10/false/per_output_second/":{"amount":"2","discount":1}}}}`)
+	_, err = ApplyScopedGroupPricePatch(row, fields, nil, 1)
+	require.ErrorIs(t, err, ErrVideoOfficialComparisonInvalid)
+	fields["video_presentation_patch"] = json.RawMessage(`{"official_comparisons":{"video-a":{"720p/5/10/false/per_output_second/":null}}}`)
+	_, err = ApplyScopedGroupPricePatch(row, fields, &adminaccess.Policy{}, 1)
+	require.Error(t, err)
+	changes, err = ApplyScopedGroupPricePatch(row, fields, nil, 1)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"video-b":{"note":"Updated","rank":1}}`, string(changes["video_presentation"]))
+}
+
+func TestVideoOfficialOffersUseMatchingTierAndCurrentAmount(t *testing.T) {
+	wide := VideoModelCombination{Resolution: "720p", Seconds: VideoModelSeconds{Min: 5, Max: 15}, Price: VideoModelPrice{Unit: "per_output_second", Amount: .4}}
+	narrow := wide
+	narrow.Seconds.Max = 10
+	discrete := wide
+	discrete.Seconds = VideoModelSeconds{Values: []int{5, 10}}
+	discrete.Price = VideoModelPrice{Unit: "per_item", Amount: 0}
+	single := discrete
+	single.Seconds = VideoModelSeconds{Min: 5, Max: 5}
+	require.Equal(t, videoOfficialKey(single, 0), videoOfficialKey(discrete, 5))
+	four, zero := 4.0, 0.0
+	configured := map[string]VideoOfficialComparison{
+		videoOfficialKey(wide, 0):     {Amount: 1, Discount: &four},
+		videoOfficialKey(discrete, 5): {Amount: 2, Discount: &zero},
+	}
+	offers := videoOfficialOffers([]VideoModelCombination{wide, narrow, discrete}, configured)
+	require.Len(t, offers, 2)
+	require.Equal(t, VideoOfficialPosition{CombinationIndex: 0}, offers[0].VideoOfficialPosition)
+	require.Equal(t, &four, offers[0].Discount)
+	require.Equal(t, VideoOfficialPosition{CombinationIndex: 2, Seconds: 5}, offers[1].VideoOfficialPosition)
+	require.Equal(t, &zero, offers[1].Discount)
+	wide.Price.Amount = .5
+	offers = videoOfficialOffers([]VideoModelCombination{wide}, configured)
+	require.Len(t, offers, 1)
+	require.Equal(t, 1.0, offers[0].Amount)
+	require.Nil(t, offers[0].Discount)
+}

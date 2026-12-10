@@ -1,4 +1,9 @@
 export default {
+  tabOfficial: '官方对照', officialQuotedPrice: '官方 {price}', officialFold: '{value}折', officialMultiple: '{value} 倍', officialUnavailable: '暂无官方资料',
+  officialAmount: '官方价（人民币）', officialDiscount: '折数', officialClear: '清除本档', officialSitePrice: '分组默认售价',
+  officialHint: '填写相同规格的官方价和折数。这些数字仅供客户对照。',
+  officialInvalid: '请同时填写大于零的官方价和非负折数，或将两项都留空以清除本档。',
+  officialMismatch: '折数与分组默认售价的折算结果不符，请核对。',
   invalidCard: '历史价卡模型标识异常', invalidCardHint: '此价卡无法安全编辑，请在原分组管理核对模型标识。仍可修正账号规格。', notSet: '未设置', defaultPrice: '默认基础售价', fallbackPrice: '使用默认售价',
 
   invalidDuration: '参考素材时长设置无效。', invalidReference: '参考素材限制无效。', invalidOutput: '请检查出片规格、参考协议和模型覆盖。',

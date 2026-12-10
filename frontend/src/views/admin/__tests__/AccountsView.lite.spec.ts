@@ -448,15 +448,16 @@ describe('admin AccountsView lite account list', () => {
 
   it('uses the saved default group directly and reuses sorted cache metrics', async () => {
     localStorage.setItem('account-filter-values', JSON.stringify({platform:'',status:'',default_group:'7'}))
-    listAccounts.mockResolvedValue({items:[{...listRow,cache_hit_rate_stats:{id:42,requests:6,cache_hit_rate:80}}],total:1,pages:1,cache_hit_rate_window:{start_date:"2026-10-25",end_date:"2026-10-26",group_id:7}})
+    const statsWindow = { start_date: '2026-10-25', end_date: '2026-10-26', window_start: '2026-10-25T00:00:00Z', window_end: '2026-10-27T00:00:00Z', group_id: 7 }
+    listAccounts.mockResolvedValue({ items: [{ ...listRow, window_stats: { requests: 6, tokens: 100, cost: 1, user_cost: 2, cache_hit_rate: 80 } }], total: 1, pages: 1, stats_window: statsWindow })
     vi.mocked(adminAPI.usage.getCacheHitRate).mockClear()
     const wrapper = mountView()
     await flushPromises()
     expect(listAccounts).toHaveBeenCalledTimes(1)
     expect(listAccounts.mock.calls[0][2]).toMatchObject({group:'7',sort_by:'cache_hit_rate',sort_order:'desc'})
     expect(adminAPI.usage.getCacheHitRate).not.toHaveBeenCalled()
-    expect((wrapper.vm as any).cacheHitRateByAccountId[42]?.cache_hit_rate).toBe(80)
-    expect((wrapper.vm as any).cacheActualRange).toBe("2026-10-25 – 2026-10-26")
+    expect((wrapper.vm as any).windowStatsByAccountId[42]?.cache_hit_rate).toBe(80)
+    expect((wrapper.vm as any).acceptedStatsWindow).toEqual(statsWindow)
     wrapper.unmount()
   })
 
@@ -1155,5 +1156,3 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 })
-
-vi.mock('@/composables/useCacheHitRateDefaultRange', () => ({ useCacheHitRateDefaultRange: () => ({ dates: { value: { start: '2026-10-26', end: '2026-10-26' } } }) }))

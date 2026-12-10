@@ -176,7 +176,7 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 	if err != nil {
 		return nil, err
 	}
-	attempt, err := s.prepareRegistration(ctx, policy, email, captchaInput.EmailCode, captchaInput, registrationOAuthAuto)
+	attempt, err := s.prepareRegistration(ctx, policy, s.registrationNetworkForPolicy(ctx, policy), email, captchaInput.EmailCode, captchaInput, registrationOAuthAuto)
 	if err != nil {
 		return nil, err
 	}

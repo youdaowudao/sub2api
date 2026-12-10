@@ -882,13 +882,18 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
-  it("saves cache rate settings and updates the local default immediately", async () => {
-    const wrapper = mountView(); await flushPromises();
+  it("saves the user cache-rate switch without overwriting the old default range", async () => {
+    const wrapper = mountView();
+    await flushPromises();
     (wrapper.vm as any).form.allow_user_view_cache_hit_rate = true;
-    (wrapper.vm as any).form.cache_hit_rate_default_range = 'yesterday';
-    await wrapper.find('form').trigger('submit.prevent'); await flushPromises();
-    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ allow_user_view_cache_hit_rate: true, cache_hit_rate_default_range: 'yesterday' }));
-    expect(setCacheHitRateDefaultRangeLocal).toHaveBeenCalledWith('yesterday');
+    await wrapper.find('form').trigger('submit.prevent');
+    await flushPromises();
+
+    const [payload] = updateSettings.mock.lastCall ?? [];
+    expect(payload?.allow_user_view_cache_hit_rate).toBe(true);
+    expect(Object.hasOwn(payload ?? {}, 'cache_hit_rate_default_range')).toBe(false);
+    expect(setCacheHitRateDefaultRangeLocal).not.toHaveBeenCalled();
+    expect(wrapper.find('#cache-hit-rate-default-range').exists()).toBe(false);
     wrapper.unmount();
   });
 

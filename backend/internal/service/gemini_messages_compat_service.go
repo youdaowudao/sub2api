@@ -1333,6 +1333,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	}
 
 	var resp *http.Response
+	var responseProof autoCooldownHTTPProof
 	// checkedPolicy 是循环内对当前 resp 的错误策略检查结果，未检查时为 nil。
 	var checkedPolicy *ErrorPolicyResult
 	var originalBodyComplete bool
@@ -1371,6 +1372,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			ObserveRunningUpstreamModel(ctx, mappedModel)
 		}
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		responseProof = captureAutoCooldownHTTPProof(ctx)
 		if err != nil {
 			transportErr := s.handleUpstreamTransportError(ctx, c, account, err)
 			// countTokens 不因上游链路故障而失败：本地估算兜底，不换号。
@@ -1572,7 +1574,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 						isUpstreamPreConsumeRejection(account, resp.StatusCode, respBody, originalBodyComplete && complete) {
 						failoverErr.RetryableOnSameAccount = false
 					}
-					return nil, failoverErr
+					return nil, tagAutoCooldownHTTPFailure(ctx, account, mappedModel, "gemini:"+upstreamAction, responseProof, failoverErr)
 				}
 				if account.IsCustomErrorCodesEnabled() {
 					return nil, s.writeGeminiCustomCodeSkippedError(c, account, resp.StatusCode, requestID, respBody, func() {
@@ -1668,7 +1670,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				Message:            upstreamMsg,
 				Detail:             upstreamDetail,
 			})
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: evBody}
+			return nil, tagAutoCooldownHTTPFailure(ctx, account, mappedModel, "gemini:"+upstreamAction, responseProof, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: evBody})
 		}
 
 		return nil, s.writeGeminiNativeUpstreamError(c, account, resp, respBody, requestID, isOAuth)
@@ -1678,6 +1680,11 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	var firstTokenMs *int
 	clientDisconnect := false
 	streamFinished := false
+	if completion == nil {
+		if request := autoCooldownFrom(ctx); request != nil && len(request.failed) > 0 {
+			completion = &geminiFallbackCompletion{}
+		}
+	}
 
 	if stream {
 		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID, completion)
@@ -1692,6 +1699,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		if useUpstreamStream {
 			var best geminiResponseSignal
 			collected, usageObj, stats, err := collectGeminiSSEObserved(s.cfg, resp.Body, isOAuth, func(rawBytes []byte) {
+				if completion != nil {
+					completion.observe(rawBytes)
+				}
 				if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
 					best = sig
 				}
@@ -1740,6 +1750,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
+		AutoCooldownCompleted:         completion.healthy() && !clientDisconnect,
+		AutoCooldownEndpoint:          "gemini:" + upstreamAction,
 		ImageEndpoint:                 imageCount > 0,
 		ImageCount:                    imageCount,
 		ImageSize:                     imageSize,

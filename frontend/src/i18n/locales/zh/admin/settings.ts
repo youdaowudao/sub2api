@@ -72,11 +72,9 @@ export default {
       features: {
         cacheHitRate: {
           title: '缓存率',
-          description: '缓存率 = 缓存读取 ÷（未缓存输入 + 缓存读取 + 缓存创建）。账号及分组管理最多统计昨天和今天。',
+          description: '缓存率 = 缓存读取 ÷（未缓存输入 + 缓存读取 + 缓存创建）。',
           allowUser: '允许用户查看缓存率',
           allowUserHint: '开启后，用户的使用记录页会在统计卡片的缓存数据旁显示缓存率。关闭时用户页面保持原样。默认关闭。',
-          defaultRange: '管理页面默认统计时间',
-          defaultRangeHint: '账号管理、分组管理里的‘缓存率’列按这里的时间统计。使用记录页跟随页面的时间范围。',
         },
         channelMonitor: {
           title: '渠道监控',
@@ -1278,6 +1276,25 @@ export default {
         cooldownSecondsHint: '默认回避持续时间（1-7200 秒）；上游返回明确 reset 时仍优先使用上游时间',
         saved: '429 默认回避设置保存成功',
         saveFailed: '保存 429 默认回避设置失败'
+      },
+      autoCooldown: {
+        title: '自动短时停调',
+        description: '同一账号的同一模型持续失败，且确认有备用线路时，才会暂时停止调度。已经暂停的模型按原时间恢复。',
+        enabled: '启用自动短时停调',
+        failure_threshold: '失败请求数',
+        window_seconds: '在多少秒内',
+        cooldown_seconds: '暂停调度多少秒',
+        restore: '恢复推荐值',
+        check: '重新读取当前策略',
+        saved: '策略已保存。其他服务实例通常约半分钟内切换，切换期间部分失败可能不计入新策略。',
+        confirmed: '当前策略已符合提交的设置。',
+        unconfirmed: '保存结果待确认。请重新读取当前策略，或按原版本重试。',
+        newVersion: '服务器已有新版本。草稿已保留，可基于新版本再次保存。',
+        current: '当前版本 {revision} · {window} 秒内失败 {count} 次 · 暂停 {pause} 秒',
+        invalid: '保存值未通过校验，请检查输入范围后再保存。',
+        invalidField: '请输入 {min} 到 {max} 之间的整数。',
+        readFailed: '读取当前策略失败，草稿已保留。请重试。',
+        status: '分组 #{group} · {route} · {time} 恢复',
       },
       streamTimeout: {
         title: '流超时处理',

@@ -14,6 +14,18 @@ import forkEmailSignupFilter from './forkEmailSignupFilter'
 import checkin from './checkin'
 
 export default {
+  usageTableStats: {
+    time: '统计时间',
+    column: '时段统计',
+    last30Minutes: '最近 30 分钟',
+    lastHour: '最近 1 小时',
+    last3Hours: '最近 3 小时',
+    failed: '{range}统计加载失败。',
+    unavailable: '统计数据暂不可用，请重试。',
+    dateChanged: '统计日期已变更，请刷新。',
+    groupUpstreamErrors: '上游错误（按运维记录分组）',
+    actualCost: '实扣',
+  },
   sort: { reset: "恢复原顺序", inputTokens: "输入 Token", outputTokens: "输出 Token", imageCount: "图片数量", errorCount: "错误次数", currentPage: "当前页排序", pickMetric: "选择排序指标", reverse: "反转排序", capacity: "总容量", running: "当前请求数", name: "名称", queue: "排队数", load: "负载" },
   running: {
     title: "运行中请求",

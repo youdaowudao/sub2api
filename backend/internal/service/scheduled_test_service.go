@@ -269,17 +269,18 @@ func (s *ScheduledTestService) syncWhitelistSnapshot(ctx context.Context, accoun
 // ManualWhitelistRunView carries only safe, actionable result data. The frozen
 // connection proof and worker lease are never serialized into the public view.
 type ManualWhitelistRunView struct {
-	Plan           *ScheduledTestPlan   `json:"plan"`
-	Result         *ScheduledTestResult `json:"result"`
-	Applicable     bool                 `json:"applicable"`
-	RemoveModels   []string             `json:"remove_models"`
-	ScopeRevision  string               `json:"scope_revision,omitempty"`
-	ApplyReason    string               `json:"apply_reason,omitempty"`
-	TestableModels *[]string            `json:"testable_models,omitempty"`
+	Plan                *ScheduledTestPlan   `json:"plan"`
+	Result              *ScheduledTestResult `json:"result"`
+	Applicable          bool                 `json:"applicable"`
+	RemoveModels        []string             `json:"remove_models"`
+	ScopeRevision       string               `json:"scope_revision,omitempty"`
+	ApplyReason         string               `json:"apply_reason,omitempty"`
+	TestableModels      *[]string            `json:"testable_models,omitempty"`
+	SupportsDraftModels bool                 `json:"supports_draft_models"`
 }
 
 func newManualWhitelistRunView() *ManualWhitelistRunView {
-	return &ManualWhitelistRunView{RemoveModels: []string{}, ApplyReason: "not_started"}
+	return &ManualWhitelistRunView{RemoveModels: []string{}, ApplyReason: "not_started", SupportsDraftModels: true}
 }
 
 // StartManualWhitelistRun starts immediately or returns the current run. The
@@ -295,6 +296,9 @@ func (s *ScheduledTestService) StartManualWhitelistRun(ctx context.Context, acco
 	}
 	if err := validateManualWhitelistOptions(options); err != nil {
 		return nil, infraerrors.BadRequest("INVALID_TEST_CONCURRENCY", err.Error())
+	}
+	if err := validateManualDraftWhitelistOptions(options); err != nil {
+		return nil, infraerrors.BadRequest("INVALID_MANUAL_TEST", err.Error())
 	}
 	if s.startManual == nil {
 		return nil, infraerrors.New(503, "WHITELIST_RUNNER_UNAVAILABLE", "测试服务尚未就绪，本次未启动，请稍后重试")

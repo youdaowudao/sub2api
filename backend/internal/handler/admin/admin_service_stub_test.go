@@ -10,6 +10,7 @@ import (
 )
 
 type stubAdminService struct {
+	service.AdminService
 	users                               []service.User
 	apiKeys                             []service.APIKey
 	groups                              []service.Group

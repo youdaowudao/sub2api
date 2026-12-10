@@ -89,7 +89,7 @@ func (s *ScheduledTestRunnerService) startManualNow(ctx context.Context, account
 	go func() {
 		defer s.releaseManualSlot()
 		defer workCancel()
-		if e := runClaimedManualWhitelistRound(work, p, manualRepo, s.accountTestSvc.RunWhitelistBackground); e != nil {
+		if e := runClaimedManualWhitelistRound(work, p, manualRepo, s.accountTestSvc.runManualWhitelistBackground); e != nil {
 			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] manual plan=%d execution error: %v", p.ID, e)
 		}
 	}()
@@ -113,7 +113,7 @@ func (s *ScheduledTestRunnerService) runManualWhitelistPlan(tick context.Context
 	defer cancel()
 	p, err := manualRepo.ClaimManualWhitelistWork(ctx, due, time.Now(), deadline)
 	if err == nil && p != nil && HasWhitelistInFlight(p.BatchState) {
-		err = runClaimedManualWhitelistRound(ctx, p, manualRepo, s.accountTestSvc.RunWhitelistBackground)
+		err = runClaimedManualWhitelistRound(ctx, p, manualRepo, s.accountTestSvc.runManualWhitelistBackground)
 	}
 	if err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] manual plan=%d resume error: %v", due.ID, err)
@@ -127,7 +127,7 @@ type manualProbeCompletion struct {
 
 // Only this coordinator owns and persists the mutable plan. Probe goroutines
 // carry immutable arguments and return through a bounded channel.
-func runClaimedManualWhitelistRound(ctx context.Context, p *ScheduledTestPlan, repo ScheduledManualWhitelistRepo, probe whitelistBackgroundProbe) error {
+func runClaimedManualWhitelistRound(ctx context.Context, p *ScheduledTestPlan, repo ScheduledManualWhitelistRepo, probe func(context.Context, int64, WhitelistModelResult, string, string) WhitelistAttempt) error {
 	deadline, ok := ctx.Deadline()
 	if !ok || !p.IsConcurrentManualWhitelist() {
 		return nil
@@ -143,13 +143,13 @@ func runClaimedManualWhitelistRound(ctx context.Context, p *ScheduledTestPlan, r
 	results := make(chan manualProbeCompletion, capacity)
 	pending := 0
 	dispatch := func(index int) {
-		accountID, model := p.AccountID, p.BatchState.Models[index].Model
+		accountID, row := p.AccountID, p.BatchState.Models[index]
 		scope, proof := p.BatchState.ScopeRevision, p.BatchState.ConnectionProof
 		pending++
 		go func() {
 			attempt := WhitelistAttempt{Status: "unstarted", FinishedAt: time.Now()}
 			if ctx.Err() == nil && time.Until(deadline) >= time.Minute {
-				attempt = probe(ctx, accountID, model, scope, proof)
+				attempt = probe(ctx, accountID, row, scope, proof)
 				if ctx.Err() != nil {
 					attempt.Status = "unknown"
 				}

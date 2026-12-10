@@ -219,12 +219,13 @@ type AccountWithConcurrency struct {
 	SchedulerScore         *AccountSchedulerScore         `json:"scheduler_score,omitempty"`
 	SchedulerScores        []AccountSchedulerGroupScore   `json:"scheduler_scores,omitempty"`
 	// 以下字段仅对 Anthropic OAuth/SetupToken 账号有效，且仅在启用相应功能时返回
-	CurrentWindowCost *float64                       `json:"current_window_cost,omitempty"` // 当前窗口费用
-	ActiveSessions    *int                           `json:"active_sessions,omitempty"`     // 当前活跃会话数
-	CurrentRPM        *int                           `json:"current_rpm,omitempty"`         // 当前分钟 RPM 计数
-	CacheHitRateStats *usagestats.CacheHitRateItem   `json:"cache_hit_rate_stats,omitempty"`
-	TodayStats        *service.WindowStats           `json:"today_stats,omitempty"`
-	RunningSummary    *service.RunningAccountSummary `json:"running_summary,omitempty"`
+	CurrentWindowCost *float64                         `json:"current_window_cost,omitempty"` // 当前窗口费用
+	ActiveSessions    *int                             `json:"active_sessions,omitempty"`     // 当前活跃会话数
+	CurrentRPM        *int                             `json:"current_rpm,omitempty"`         // 当前分钟 RPM 计数
+	CacheHitRateStats *usagestats.CacheHitRateItem     `json:"cache_hit_rate_stats,omitempty"`
+	TodayStats        *service.WindowStats             `json:"today_stats,omitempty"`
+	WindowStats       *service.AccountAdminWindowStats `json:"window_stats,omitempty"`
+	RunningSummary    *service.RunningAccountSummary   `json:"running_summary,omitempty"`
 }
 
 // AccountListItemWithConcurrency is the compact account-list envelope used
@@ -234,16 +235,17 @@ type AccountListItemWithConcurrency struct {
 	ScheduledTestEnabled        *bool `json:"scheduled_test_enabled,omitempty"`
 	SavedWhitelistTestableCount *int  `json:"saved_whitelist_testable_count,omitempty"`
 	*dto.AccountListItem
-	CurrentConcurrency     int                            `json:"current_concurrency"`
-	VideoPricingComparison []service.VideoRelayQuoteGroup `json:"video_pricing_comparison,omitempty"`
-	SchedulerScore         *AccountSchedulerScore         `json:"scheduler_score,omitempty"`
-	SchedulerScores        []AccountSchedulerGroupScore   `json:"scheduler_scores,omitempty"`
-	CurrentWindowCost      *float64                       `json:"current_window_cost,omitempty"`
-	ActiveSessions         *int                           `json:"active_sessions,omitempty"`
-	CurrentRPM             *int                           `json:"current_rpm,omitempty"`
-	CacheHitRateStats      *usagestats.CacheHitRateItem   `json:"cache_hit_rate_stats,omitempty"`
-	TodayStats             *service.WindowStats           `json:"today_stats,omitempty"`
-	RunningSummary         *service.RunningAccountSummary `json:"running_summary,omitempty"`
+	CurrentConcurrency     int                              `json:"current_concurrency"`
+	VideoPricingComparison []service.VideoRelayQuoteGroup   `json:"video_pricing_comparison,omitempty"`
+	SchedulerScore         *AccountSchedulerScore           `json:"scheduler_score,omitempty"`
+	SchedulerScores        []AccountSchedulerGroupScore     `json:"scheduler_scores,omitempty"`
+	CurrentWindowCost      *float64                         `json:"current_window_cost,omitempty"`
+	ActiveSessions         *int                             `json:"active_sessions,omitempty"`
+	CurrentRPM             *int                             `json:"current_rpm,omitempty"`
+	CacheHitRateStats      *usagestats.CacheHitRateItem     `json:"cache_hit_rate_stats,omitempty"`
+	TodayStats             *service.WindowStats             `json:"today_stats,omitempty"`
+	WindowStats            *service.AccountAdminWindowStats `json:"window_stats,omitempty"`
+	RunningSummary         *service.RunningAccountSummary   `json:"running_summary,omitempty"`
 }
 
 type simpleModeGroupReference struct {
@@ -697,6 +699,10 @@ func (h *AccountHandler) listAccountSchedulerScoreFilterPool(
 // List handles listing all accounts with pagination
 // GET /api/v1/admin/accounts
 func (h *AccountHandler) List(c *gin.Context) {
+	includeWindowStats := c.Query("include_window_stats") == "1"
+	if includeWindowStats && !requireAdminStatsWindowAccess(c) {
+		return
+	}
 	state := beginVideoComparison(c, h.isSimpleMode(), c.Query("include_video_pricing_comparison") == "true", false, true)
 	page, pageSize := response.ParsePagination(c)
 	platform := c.Query("platform")
@@ -747,7 +753,29 @@ func (h *AccountHandler) List(c *gin.Context) {
 	var err error
 	var metric service.AccountMetricSortResult
 	var cacheWindow *accountCacheHitRateWindow
-	if service.IsAccountMetricSort(sortBy) {
+	var statsWindow *adminStatsWindow
+	var statsStart, statsEnd time.Time
+	metricParams := pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}
+	if includeWindowStats {
+		if !service.IsAccountMetricSort(sortBy) {
+			response.BadRequest(c, "list statistics windows require a usage metric sort")
+			return
+		}
+		start, end, window, _, windowErr := parseAdminStatsWindow(c, groupID, time.Now())
+		if windowErr != nil {
+			response.BadRequest(c, windowErr.Error())
+			return
+		}
+		reader, ok := h.adminService.(service.AccountWindowMetricListService)
+		if !ok {
+			response.Error(c, http.StatusServiceUnavailable, "Account window statistics are unavailable")
+			return
+		}
+		force := sortBy == service.AccountSortCacheHitRate && c.Query("nocache") == "1"
+		metric, err = reader.ListAccountsByWindowMetric(c.Request.Context(), metricParams, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, force)
+		accounts, total, statsWindow = metric.Accounts, metric.Total, window
+		statsStart, statsEnd = start, end
+	} else if service.IsAccountMetricSort(sortBy) {
 		reader, ok := h.adminService.(service.AccountMetricListService)
 		if !ok {
 			response.Error(c, http.StatusServiceUnavailable, "account metric ordering is unavailable")
@@ -771,7 +799,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 			}
 			metricReader = fresh.ListAccountsByMetricFresh
 		}
-		metric, err = metricReader(c.Request.Context(), pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: sortBy, SortOrder: sortOrder}, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
+		metric, err = metricReader(c.Request.Context(), metricParams, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
 		accounts, total = metric.Accounts, metric.Total
 	} else {
 		accounts, total, err = h.adminService.ListAccounts(c.Request.Context(), page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder, locateID)
@@ -803,6 +831,11 @@ func (h *AccountHandler) List(c *gin.Context) {
 	accountIDs := make([]int64, len(accounts))
 	for i, acc := range accounts {
 		accountIDs[i] = acc.ID
+	}
+
+	if statsWindow != nil && sortBy == service.AccountSortCacheHitRate && c.Query("include_upstream_errors") == "1" && h.accountUsageService.IsUpstreamErrorMonitoringEnabled(c.Request.Context()) {
+		reader, _ := h.adminService.(service.AccountWindowStatsService)
+		metric.WindowStats = service.AccountAdminWindowPage(c.Request.Context(), reader, metric.WindowStats, accountIDs, statsStart, statsEnd, statsWindow.GroupID, true)
 	}
 
 	restrictedSchedule := service.SingleScheduledPlansOnly(accountWhitelistResponseContext(c))
@@ -976,7 +1009,10 @@ func (h *AccountHandler) List(c *gin.Context) {
 		if cache, ok := metric.CacheStats[acc.ID]; ok {
 			item.CacheHitRateStats = &cache
 		}
-		if metric.TodayStats != nil {
+		if statsWindow != nil {
+			row := metric.WindowStats[acc.ID]
+			item.WindowStats = &row
+		} else if metric.TodayStats != nil {
 			item.TodayStats = service.AccountWindowStatsForList(metric.TodayStats[acc.ID])
 		}
 		result[i] = item
@@ -1002,10 +1038,11 @@ func (h *AccountHandler) List(c *gin.Context) {
 				CurrentRPM:                  item.CurrentRPM,
 				CacheHitRateStats:           item.CacheHitRateStats,
 				TodayStats:                  item.TodayStats,
+				WindowStats:                 item.WindowStats,
 			}
 		}
 		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true, locateID)
-		etag = accountRunningListETag(accountListWindowETag(etag, cacheWindow), runningList)
+		etag = accountRunningListETag(accountListWindowETag(etag, cacheWindow, statsWindow), runningList)
 		if etag != "" {
 			c.Header("ETag", etag)
 			c.Header("Vary", "If-None-Match")
@@ -1014,12 +1051,12 @@ func (h *AccountHandler) List(c *gin.Context) {
 				return
 			}
 		}
-		respondAccountList(c, compact, total, page, pageSize, cacheWindow, runningList)
+		respondAccountList(c, compact, total, page, pageSize, cacheWindow, statsWindow, runningList)
 		return
 	}
 
 	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false, locateID)
-	etag = accountRunningListETag(accountListWindowETag(etag, cacheWindow), runningList)
+	etag = accountRunningListETag(accountListWindowETag(etag, cacheWindow, statsWindow), runningList)
 	if etag != "" {
 		c.Header("ETag", etag)
 		c.Header("Vary", "If-None-Match")
@@ -1029,7 +1066,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	respondAccountList(c, result, total, page, pageSize, cacheWindow, runningList)
+	respondAccountList(c, result, total, page, pageSize, cacheWindow, statsWindow, runningList)
 }
 
 type accountCacheHitRateWindow struct {
@@ -1038,8 +1075,17 @@ type accountCacheHitRateWindow struct {
 	GroupID   int64  `json:"group_id"`
 }
 
-func accountListWindowETag(etag string, window *accountCacheHitRateWindow) string {
-	if window == nil || etag == "" {
+func accountListWindowETag(etag string, window *accountCacheHitRateWindow, stats *adminStatsWindow) string {
+	if etag == "" {
+		return etag
+	}
+	if stats != nil {
+		return buildETagFromAny(struct {
+			ETag  string
+			Stats *adminStatsWindow
+		}{etag, stats})
+	}
+	if window == nil {
 		return etag
 	}
 	return buildETagFromAny(struct {
@@ -1067,9 +1113,8 @@ func accountRunningListETag(etag string, running *accountRunningListProjection) 
 	}{etag, running.GroupID, running.Available, running.GroupRunningCount})
 }
 
-func respondAccountList(c *gin.Context, items any, total int64, page, pageSize int, window *accountCacheHitRateWindow, running ...*accountRunningListProjection) {
-	if len(running) > 0 && running[0] != nil {
-		r := running[0]
+func respondAccountList(c *gin.Context, items any, total int64, page, pageSize int, window *accountCacheHitRateWindow, stats *adminStatsWindow, r *accountRunningListProjection) {
+	if r != nil {
 		var collectedAt *time.Time
 		if r.Available {
 			collectedAt = &r.CollectedAt
@@ -1077,20 +1122,22 @@ func respondAccountList(c *gin.Context, items any, total int64, page, pageSize i
 		response.Success(c, struct {
 			response.PaginatedData
 			CacheHitRateWindow *accountCacheHitRateWindow `json:"cache_hit_rate_window,omitempty"`
+			StatsWindow        *adminStatsWindow          `json:"stats_window,omitempty"`
 			RunningCollectedAt *time.Time                 `json:"running_collected_at,omitempty"`
 			GroupRunningCount  *int                       `json:"group_running_count"`
 			RunningAvailable   bool                       `json:"running_available"`
-		}{response.NewPaginatedData(items, total, page, pageSize), window, collectedAt, r.GroupRunningCount, r.Available})
+		}{response.NewPaginatedData(items, total, page, pageSize), window, stats, collectedAt, r.GroupRunningCount, r.Available})
 		return
 	}
-	if window == nil {
+	if window == nil && stats == nil {
 		response.Paginated(c, items, total, page, pageSize)
 		return
 	}
 	response.Success(c, struct {
 		response.PaginatedData
-		CacheHitRateWindow *accountCacheHitRateWindow `json:"cache_hit_rate_window"`
-	}{response.NewPaginatedData(items, total, page, pageSize), window})
+		CacheHitRateWindow *accountCacheHitRateWindow `json:"cache_hit_rate_window,omitempty"`
+		StatsWindow        *adminStatsWindow          `json:"stats_window,omitempty"`
+	}{response.NewPaginatedData(items, total, page, pageSize), window, stats})
 }
 
 func buildAccountsListETag[T any](
@@ -1584,6 +1631,8 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
 	MappingTarget   json.RawMessage `json:"mapping_target"`
+	PreviewModel    json.RawMessage `json:"preview_model"`
+	PreviewProtocol string          `json:"preview_protocol"`
 	TestConcurrency json.RawMessage `json:"test_concurrency"`
 	ModelID         string          `json:"model_id"`
 	Prompt          string          `json:"prompt"`
@@ -1611,6 +1660,14 @@ type PreviewFromCRSRequest struct {
 // Test handles testing account connectivity with SSE streaming
 // POST /api/v1/admin/accounts/:id/test
 func (h *AccountHandler) Test(c *gin.Context) {
+	h.testAccount(c, false)
+}
+
+func (h *AccountHandler) TestModelPreview(c *gin.Context) {
+	h.testAccount(c, true)
+}
+
+func (h *AccountHandler) testAccount(c *gin.Context, previewOnly bool) {
 	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
 		response.BadRequest(c, "Invalid account ID")
@@ -1621,7 +1678,16 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	// Legacy empty body and empty model_id are valid. Explicit target is strict.
 	if c.Request.Body != nil {
 		decoder := json.NewDecoder(c.Request.Body)
-		if err := decoder.Decode(&req); err != nil {
+		var preview struct {
+			Model    json.RawMessage `json:"preview_model"`
+			Protocol string          `json:"preview_protocol"`
+		}
+		target := any(&req)
+		if previewOnly {
+			decoder.DisallowUnknownFields()
+			target = &preview
+		}
+		if err := decoder.Decode(target); err != nil {
 			if !errors.Is(err, io.EOF) {
 				response.BadRequest(c, "测试参数格式无效")
 				return
@@ -1632,6 +1698,31 @@ func (h *AccountHandler) Test(c *gin.Context) {
 				response.BadRequest(c, "测试参数格式无效")
 				return
 			}
+		}
+		if previewOnly {
+			req.PreviewModel, req.PreviewProtocol = preview.Model, preview.Protocol
+		}
+	}
+	if previewOnly && req.PreviewModel == nil {
+		response.BadRequest(c, "请先指定要测试的白名单候选模型")
+		return
+	}
+	if req.PreviewModel == nil && req.PreviewProtocol != "" {
+		response.BadRequest(c, "请先指定要测试的白名单候选模型")
+		return
+	}
+	var previewModel string
+	if req.PreviewModel != nil {
+		ctx := c.Request.Context()
+		if adminaccess.StandardAccountPrincipal(ctx) == nil && (c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(ctx) != nil) {
+			response.Error(c, http.StatusForbidden, "当前权限不支持测试白名单候选模型")
+			return
+		}
+		if json.Unmarshal(req.PreviewModel, &previewModel) != nil || strings.TrimSpace(previewModel) == "" ||
+			req.ModelID != "" || req.MappingTarget != nil || req.TestConcurrency != nil || req.Mode != "" ||
+			req.Prompt != "" || req.ImageDataURL != "" || req.AudioDataURL != "" {
+			response.BadRequest(c, "测试白名单候选模型时只需指定一个候选模型")
+			return
 		}
 	}
 	if req.TestConcurrency != nil {
@@ -1660,9 +1751,11 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	}
 
 	opts := service.AccountTestOptions{
-		MappingTarget: mappingTarget,
-		ImageDataURL:  req.ImageDataURL,
-		AudioDataURL:  req.AudioDataURL,
+		MappingTarget:   mappingTarget,
+		PreviewModel:    previewModel,
+		PreviewProtocol: req.PreviewProtocol,
+		ImageDataURL:    req.ImageDataURL,
+		AudioDataURL:    req.AudioDataURL,
 	}
 
 	// Use AccountTestService to test the account with SSE streaming
@@ -1671,7 +1764,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	if !alphaSearchMode && mappingTarget == "" && h.rateLimitService != nil {
+	if !alphaSearchMode && mappingTarget == "" && previewModel == "" && h.rateLimitService != nil {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}

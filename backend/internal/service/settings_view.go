@@ -12,6 +12,7 @@ func firstNonEmpty(values ...string) string {
 }
 
 type SystemSettings struct {
+	AutoUpstreamCooldown                   AutoCooldownPolicy
 	CaptchaScenePolicy                     *CaptchaScenePolicy
 	CaptchaScenePolicyInvalid              bool
 	Checkin                                *CheckinConfigResult

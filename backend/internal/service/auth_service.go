@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/authidentity"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ipcountry"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -76,6 +77,7 @@ type AuthService struct {
 	redeemRepo            RedeemCodeRepository
 	refreshTokenCache     RefreshTokenCache
 	cfg                   *config.Config
+	registrationCountryDB *ipcountry.Database
 	settingService        *SettingService
 	emailService          *EmailService
 	turnstileService      *TurnstileService
@@ -135,6 +137,7 @@ func NewAuthService(
 		redeemRepo:            redeemRepo,
 		refreshTokenCache:     refreshTokenCache,
 		cfg:                   cfg,
+		registrationCountryDB: loadRegistrationCountryDB(cfg),
 		settingService:        settingService,
 		emailService:          emailService,
 		turnstileService:      turnstileService,
@@ -186,7 +189,8 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	if isReservedEmail(email) {
 		return "", nil, ErrEmailReserved
 	}
-	req := policy.requirements(registrationNetworkFromContext(ctx))
+	network := s.registrationNetworkForPolicy(ctx, policy)
+	req := policy.requirements(network)
 	if strings.TrimSpace(verifyCode) == "" && (req.email || req.human && !input.humanVerified && !hasCaptchaProof(input.Proof)) {
 		return "", nil, s.missingRegistrationVerification(policy, req, nil)
 	}
@@ -210,7 +214,7 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		invitationRedeemCode = redeemCode
 	}
 
-	attempt, err := s.prepareRegistration(ctx, policy, email, verifyCode, input, registrationOrdinary)
+	attempt, err := s.prepareRegistration(ctx, policy, network, email, verifyCode, input, registrationOrdinary)
 	if err != nil {
 		return "", nil, err
 	}
@@ -652,7 +656,7 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 			if err != nil {
 				return "", nil, err
 			}
-			attempt, err := s.prepareRegistration(ctx, policy, email, "", OAuthRegistrationCaptcha{}, registrationOAuthLegacy)
+			attempt, err := s.prepareRegistration(ctx, policy, s.registrationNetworkForPolicy(ctx, policy), email, "", OAuthRegistrationCaptcha{}, registrationOAuthLegacy)
 			if err != nil {
 				return "", nil, err
 			}
@@ -793,7 +797,7 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 			if err != nil {
 				return nil, nil, err
 			}
-			attempt, err := s.prepareRegistration(ctx, policy, email, captchaInput.EmailCode, captchaInput, registrationOAuthAuto)
+			attempt, err := s.prepareRegistration(ctx, policy, s.registrationNetworkForPolicy(ctx, policy), email, captchaInput.EmailCode, captchaInput, registrationOAuthAuto)
 			if err != nil {
 				return nil, nil, err
 			}

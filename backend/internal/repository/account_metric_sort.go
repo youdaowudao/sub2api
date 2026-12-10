@@ -16,12 +16,16 @@ import (
 // reuses the selected metric's existing batch aggregation before pagination.
 // Only the resulting page receives full account hydration.
 func (r *accountRepository) ListWithMetricSort(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (service.AccountMetricSortResult, error) {
-	return r.listWithMetricSort(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, false)
+	return r.listWithMetricSort(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, false, false)
 }
 func (r *accountRepository) ListWithMetricSortFresh(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time) (service.AccountMetricSortResult, error) {
-	return r.listWithMetricSort(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, true)
+	return r.listWithMetricSort(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, true, false)
 }
-func (r *accountRepository) listWithMetricSort(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time, force bool) (service.AccountMetricSortResult, error) {
+func (r *accountRepository) ListWithWindowMetricSort(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time, force bool) (service.AccountMetricSortResult, error) {
+	return r.listWithMetricSort(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end, force, true)
+}
+
+func (r *accountRepository) listWithMetricSort(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time, force, window bool) (service.AccountMetricSortResult, error) {
 	out := service.AccountMetricSortResult{Accounts: []service.Account{}}
 	if !service.IsAccountMetricSort(params.SortBy) {
 		return out, fmt.Errorf("unsupported account metric order")
@@ -42,18 +46,20 @@ func (r *accountRepository) listWithMetricSort(ctx context.Context, params pagin
 	}
 	var cacheByID map[int64]usagestats.CacheHitRateItem
 	var todayByID map[int64]*usagestats.AccountStats
-	if params.SortBy == service.AccountSortCacheHitRate {
+	var windowByID map[int64]service.AccountAdminWindowStats
+	switch {
+	case window:
+		cacheRate := params.SortBy == service.AccountSortCacheHitRate
+		windowByID, err = r.GetAccountAdminWindowStats(ctx, ids, start, end, max(groupID, 0), cacheRate, force)
+	case params.SortBy == service.AccountSortCacheHitRate:
 		cacheByID, err = r.cacheRateForMetricSort(ctx, start, end, max(groupID, 0), ids, force)
-		if err != nil {
-			return out, err
-		}
-	} else {
+	default:
 		todayByID, err = readAccountWindowStatsBatch(ctx, r.sql, ids, start)
-		if err != nil {
-			return out, err
-		}
 	}
-	sortAccountMetricIDs(ids, params, cacheByID, todayByID)
+	if err != nil {
+		return out, err
+	}
+	sortAccountMetricIDs(ids, params, cacheByID, todayByID, windowByID)
 	endOffset := offset + params.Limit()
 	if endOffset > len(ids) {
 		endOffset = len(ids)
@@ -71,7 +77,9 @@ func (r *accountRepository) listWithMetricSort(ctx context.Context, params pagin
 	for _, account := range hydrated {
 		byID[account.ID] = account
 	}
-	if cacheByID != nil {
+	if window {
+		out.WindowStats = make(map[int64]service.AccountAdminWindowStats, len(pageIDs))
+	} else if cacheByID != nil {
 		out.CacheStats = make(map[int64]usagestats.CacheHitRateItem, len(pageIDs))
 	} else {
 		out.TodayStats = make(map[int64]*usagestats.AccountStats, len(pageIDs))
@@ -82,6 +90,10 @@ func (r *accountRepository) listWithMetricSort(ctx context.Context, params pagin
 			continue
 		}
 		out.Accounts = append(out.Accounts, account)
+		if window {
+			out.WindowStats[id] = windowByID[id]
+			continue
+		}
 		if item, ok := cacheByID[id]; ok {
 			item.Name, item.Platform = account.Name, account.Platform
 			if item.CacheHitRate != nil {
@@ -97,13 +109,25 @@ func (r *accountRepository) listWithMetricSort(ctx context.Context, params pagin
 	return out, nil
 }
 
-func sortAccountMetricIDs(ids []int64, params pagination.PaginationParams, cache map[int64]usagestats.CacheHitRateItem, today map[int64]*usagestats.AccountStats) {
+func sortAccountMetricIDs(ids []int64, params pagination.PaginationParams, cache map[int64]usagestats.CacheHitRateItem, today map[int64]*usagestats.AccountStats, window map[int64]service.AccountAdminWindowStats) {
+	rate := func(id int64) *float64 {
+		if window != nil {
+			return window[id].CacheHitRate
+		}
+		return cache[id].CacheHitRate
+	}
+	stats := func(id int64) service.WindowStats {
+		if window != nil {
+			return window[id].WindowStats
+		}
+		return *service.AccountWindowStatsForList(today[id])
+	}
 	desc := params.NormalizedSortOrder(pagination.SortOrderDesc) == pagination.SortOrderDesc
 	sort.Slice(ids, func(i, j int) bool {
 		a, b := ids[i], ids[j]
 		cmp := 0
 		if params.SortBy == service.AccountSortCacheHitRate {
-			av, bv := cache[a].CacheHitRate, cache[b].CacheHitRate
+			av, bv := rate(a), rate(b)
 			if av == nil || bv == nil {
 				if av == nil && bv == nil {
 					return a < b
@@ -112,13 +136,7 @@ func sortAccountMetricIDs(ids []int64, params pagination.PaginationParams, cache
 			}
 			cmp = compareMetric(*av, *bv)
 		} else {
-			av, bv := today[a], today[b]
-			if av == nil {
-				av = &usagestats.AccountStats{}
-			}
-			if bv == nil {
-				bv = &usagestats.AccountStats{}
-			}
+			av, bv := stats(a), stats(b)
 			switch params.SortBy {
 			case "today_requests":
 				cmp = compareMetric(av.Requests, bv.Requests)

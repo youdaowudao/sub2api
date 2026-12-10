@@ -25,6 +25,17 @@ func TestManualWhitelistStartRejectsMalformedConcurrencyWithoutStarting(t *testi
 	}
 }
 
+func TestDraftWhitelistStartRejectsInvalidScopeWithoutStarting(t *testing.T) {
+	h := NewScheduledTestHandler(service.NewScheduledTestService(nil, nil, nil))
+	for _, body := range []string{"", `{}`, `{"models":null}`, `{"models":[]}`, `{"models":[null]}`,
+		`{"models":[{"model":"valid"}],"retry_run_id":"existing"}`, `{"models":[{"model":"valid","preview_protocol":"invalid"}]}`} {
+		c, rec := scheduledWhitelistRequest(http.MethodPost, service.AuditAuthMethodJWT, body, nil)
+		h.StartDraftManualWhitelistRun(c)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+		require.Contains(t, rec.Body.String(), "INVALID_MANUAL_TEST")
+	}
+}
+
 func TestAccountTestConcurrencyPermissionAndCapabilityHeader(t *testing.T) {
 	h := &AccountHandler{}
 	for _, identity := range []struct {

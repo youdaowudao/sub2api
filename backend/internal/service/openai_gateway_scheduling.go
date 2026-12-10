@@ -1077,6 +1077,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 	if accountID <= 0 {
 		var err error
 		accountID, err = s.getStickySessionAccountID(ctx, groupID, sessionHash)
+		ctx = autoCooldownStickyContext(ctx, accountID, err, excludedIDs)
 		if err != nil || accountID <= 0 {
 			return nil
 		}
@@ -1288,10 +1289,17 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	preferLowUpstreamRate := useUpstreamTokenCost && s.isOpenAILowUpstreamRatePriorityEnabled(ctx)
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
 	var stickyAccountID int64
+	var stickyErr error
 	if sessionHash != "" && s.cache != nil {
-		if accountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash); err == nil {
-			stickyAccountID = accountID
+		stickyAccountID, stickyErr = s.getStickySessionAccountID(ctx, groupID, sessionHash)
+		if stickyErr != nil {
+			stickyAccountID = 0
 		}
+	}
+	if sessionHash != "" && s.cache == nil {
+		ctx = autoCooldownSelectionContext(ctx, true)
+	} else {
+		ctx = autoCooldownStickyContext(ctx, stickyAccountID, stickyErr, excludedIDs)
 	}
 	ctx = withOpenAIImageSizeStickyAccount(ctx, stickyAccountID)
 	if s.concurrencyService == nil || !cfg.LoadBatchEnabled {

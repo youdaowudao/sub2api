@@ -361,6 +361,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var usage *OpenAIUsage
+	completed := false
 	var firstTokenMs *int
 	responseID := ""
 	imageCount := 0
@@ -388,6 +389,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
 		}
 		if resp.StatusCode >= 400 {
+			errorCtx := withAutoCooldownHTTPTime(ctx)
 			// Peek only to identify an invalid task. Restore the body so the existing
 			// passthrough error handling sees the same response after recovery fails.
 			probeBody, completeErrorBody := s.readUpstreamErrorBodyWithCompleteness(resp)
@@ -431,7 +433,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// probeBody 已在上方任务探测时读取过一次，直接复用避免重复读取。
 			balancePaused := s.rateLimitService.TryPauseUpstreamBalance(ctx, account, resp.StatusCode, probeBody, completeErrorBody)
 			if balancePaused || shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, probeBody) {
-				return nil, s.handleFailoverErrorResponsePassthrough(ctx, resp, c, account, body, probeBody, balancePaused)
+				return nil, s.handleFailoverErrorResponsePassthrough(errorCtx, resp, c, account, body, probeBody, balancePaused)
 			}
 			return nil, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 		}
@@ -473,6 +475,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				_ = resp.Body.Close()
 				return nil, handleErr
 			}
+			completed = result.autoCooldownCompleted
 			usage = result.usage
 			firstTokenMs = result.firstTokenMs
 			responseID = strings.TrimSpace(result.responseID)
@@ -500,6 +503,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				_ = resp.Body.Close()
 				return nil, handleErr
 			}
+			completed = result.autoCooldownCompleted
 			usage = result.usage
 			responseID = strings.TrimSpace(result.responseID)
 			imageCount = result.imageCount
@@ -525,6 +529,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 
 	forwardResult := &OpenAIForwardResult{
+		AutoCooldownCompleted:         completed,
 		RequestID:                     resp.Header.Get("x-request-id"),
 		UpstreamHeaders:               resp.Header,
 		ResponseID:                    responseID,
@@ -1074,7 +1079,7 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 		Detail:               upstreamDetail,
 		UpstreamResponseBody: upstreamDetail,
 	})
-	return markUpstreamBalanceFailover(s.newOpenAIAccountFailoverError(
+	failure := markUpstreamBalanceFailover(s.newOpenAIAccountFailoverError(
 		account,
 		resp.StatusCode,
 		resp.Header,
@@ -1083,6 +1088,10 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 		shouldDisable,
 		!shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
 	), balancePaused)
+	if !shouldDisable && !IsResponseCommitted(c) {
+		return tagAutoCooldownHTTPFailure(ctx, account, canonicalModel, GetActualOpenAIUpstreamEndpoint(c), autoCooldownHTTPTime(ctx), failure)
+	}
+	return failure
 }
 
 func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
@@ -1252,14 +1261,16 @@ func collectOpenAIPassthroughTimeoutHeaders(h http.Header) []string {
 }
 
 type openaiStreamingResultPassthrough struct {
-	usage            *OpenAIUsage
-	firstTokenMs     *int
-	responseID       string
-	imageCount       int
-	imageOutputSizes []string
+	autoCooldownCompleted bool
+	usage                 *OpenAIUsage
+	firstTokenMs          *int
+	responseID            string
+	imageCount            int
+	imageOutputSizes      []string
 }
 
 type openaiNonStreamingResultPassthrough struct {
+	autoCooldownCompleted bool
 	*OpenAIUsage
 	usage            *OpenAIUsage
 	responseID       string
@@ -2463,11 +2474,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	needModelReplace := strings.TrimSpace(originalModel) != "" && strings.TrimSpace(mappedModel) != "" && strings.TrimSpace(originalModel) != strings.TrimSpace(mappedModel)
 	resultWithUsage := func() *openaiStreamingResultPassthrough {
 		return &openaiStreamingResultPassthrough{
-			usage:            usage,
-			firstTokenMs:     firstTokenMs,
-			responseID:       responseID,
-			imageCount:       imageCounter.Count(),
-			imageOutputSizes: imageCounter.Sizes(),
+			autoCooldownCompleted: !clientDisconnected && !sawFailedEvent && (sawDone || terminalEventType == "response.completed" || terminalEventType == "response.done"),
+			usage:                 usage,
+			firstTokenMs:          firstTokenMs,
+			responseID:            responseID,
+			imageCount:            imageCounter.Count(),
+			imageOutputSizes:      imageCounter.Sizes(),
 		}
 	}
 
@@ -2846,11 +2858,12 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		c.Data(resp.StatusCode, contentType, clientBody)
 	}
 	return &openaiNonStreamingResultPassthrough{
-		OpenAIUsage:      usage,
-		usage:            usage,
-		responseID:       extractOpenAIResponseIDFromJSONBytes(body),
-		imageCount:       countOpenAIResponseImageOutputsFromJSONBytes(body),
-		imageOutputSizes: collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
+		autoCooldownCompleted: autoCooldownNeedsBackup(ctx) && autoCooldownCompletedResponsesJSON(body),
+		OpenAIUsage:           usage,
+		usage:                 usage,
+		responseID:            extractOpenAIResponseIDFromJSONBytes(body),
+		imageCount:            countOpenAIResponseImageOutputsFromJSONBytes(body),
+		imageOutputSizes:      collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
 	}, nil
 }
 
@@ -2932,11 +2945,12 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 	}
 
 	return &openaiNonStreamingResultPassthrough{
-		OpenAIUsage:      usage,
-		usage:            usage,
-		responseID:       extractOpenAIResponseIDFromJSONBytes(body),
-		imageCount:       countOpenAIImageOutputsFromSSEBody(bodyText),
-		imageOutputSizes: collectOpenAIImageOutputSizesFromSSEBody(bodyText),
+		autoCooldownCompleted: terminalOK && (terminalType == "response.completed" || terminalType == "response.done"),
+		OpenAIUsage:           usage,
+		usage:                 usage,
+		responseID:            extractOpenAIResponseIDFromJSONBytes(body),
+		imageCount:            countOpenAIImageOutputsFromSSEBody(bodyText),
+		imageOutputSizes:      collectOpenAIImageOutputSizesFromSSEBody(bodyText),
 	}, nil
 }
 

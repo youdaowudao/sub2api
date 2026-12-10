@@ -123,6 +123,30 @@ describe('CNProviderQuotaCell', () => {
     expect(queryQuota).not.toHaveBeenCalled()
   })
 
+  it('preserves an expired snapshot on probe failure and calls the probe again only after remount', async () => {
+    const expired = {
+      ...account,
+      extra: { ...account.extra, zhipu_usage_updated_at: new Date(Date.now() - 20 * 60_000).toISOString() }
+    }
+    queryQuota.mockResolvedValue({ success: false, error: 'The quota response had no usable windows' })
+    const first = mount(CNProviderQuotaCell, { props: { account: expired } })
+    await flushPromises()
+    expect(queryQuota).toHaveBeenCalledTimes(1)
+    expect(first.findAllComponents(UsageProgressBar).map(bar => bar.props('utilization'))).toEqual([0, 27])
+    expect(first.text()).toContain('The quota response had no usable windows')
+    await first.setProps({ account: { ...expired } })
+    await flushPromises()
+    expect(queryQuota).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    const next = mount(CNProviderQuotaCell, { props: { account: expired } })
+    await flushPromises()
+    expect(queryQuota).toHaveBeenCalledTimes(2)
+    expect(next.findAllComponents(UsageProgressBar)).toHaveLength(2)
+    expect(next.text()).toContain('The quota response had no usable windows')
+    next.unmount()
+  })
+
   it('reacts to quota changes inside the existing extra object', async () => {
     const row = reactive({ ...account, extra: { ...account.extra } })
     const wrapper = mount(CNProviderQuotaCell, { props: { account: row } })

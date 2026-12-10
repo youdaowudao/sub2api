@@ -1,21 +1,27 @@
-//go:build integration
+//go:build integration && !red_old
 
 package repository
 
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"entgo.io/ent"
+	adminhttp "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 )
 
 func (s *AccountRepoSuite) TestMetricSortBeforePagination() {
@@ -495,4 +501,319 @@ func (s *AccountRepoSuite) TestMetricSortCacheReuse() {
 	changed := load(params, groups[0], start, end, 1)
 	s.Require().EqualValues(accounts+1, changed.Total)
 
+}
+
+func (s *AccountRepoSuite) TestAdminWindowMetricUsesOneBoundedAggregate() {
+	user := mustCreateUser(s.T(), s.client, &service.User{Email: "admin-window@example.test"})
+	key := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID})
+	group := mustCreateGroup(s.T(), s.client, &service.Group{Name: "admin-window-a"})
+	other := mustCreateGroup(s.T(), s.client, &service.Group{Name: "admin-window-b"})
+	leader := mustCreateAccount(s.T(), s.client, &service.Account{Name: "admin-window-leader"})
+	second := mustCreateAccount(s.T(), s.client, &service.Account{Name: "admin-window-second"})
+	empty := mustCreateAccount(s.T(), s.client, &service.Account{Name: "admin-window-empty"})
+	for _, id := range []int64{leader.ID, second.ID, empty.ID} {
+		s.Require().NoError(s.repo.AddToGroup(s.ctx, id, group.ID, 1))
+	}
+	s.Require().NoError(s.repo.AddToGroup(s.ctx, leader.ID, other.ID, 1))
+	start := time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC)
+	end := start.Add(30 * time.Minute)
+	logs := newUsageLogRepositoryWithSQL(s.client, s.repo.sql)
+	insert := func(account, groupID int64, at time.Time, input, cached int, cost float64) {
+		s.T().Helper()
+		_, err := logs.Create(s.ctx, &service.UsageLog{
+			UserID: user.ID, APIKeyID: key.ID, AccountID: account, GroupID: &groupID,
+			Model: "admin-window", CreatedAt: at, InputTokens: input, CacheReadTokens: cached,
+			TotalCost: cost, ActualCost: cost * 1.5,
+		})
+		s.Require().NoError(err)
+	}
+	insert(leader.ID, group.ID, start, 20, 80, 2)
+	insert(leader.ID, group.ID, end.Add(-time.Second), 10, 90, 2)
+	insert(leader.ID, group.ID, start.Add(-time.Second), 500, 0, 10)
+	insert(leader.ID, group.ID, end, 500, 0, 10)
+	insert(leader.ID, other.ID, start, 500, 0, 10)
+	insert(second.ID, group.ID, start, 100, 0, 20)
+
+	capture := &accountPerformanceSQLCapture{sqlExecutor: s.repo.sql}
+	reader := newAccountRepositoryWithSQL(s.client, capture, nil)
+	defer reader.CloseMetricRateCache()
+	load := func(sortBy string, groupID int64, page, size int, force bool, reads int) (reflect.Value, []service.Account) {
+		s.T().Helper()
+		before := capture.queries
+		method := reflect.ValueOf(reader).MethodByName("ListWithWindowMetricSort")
+		s.Require().True(method.IsValid())
+		args := []reflect.Value{
+			reflect.ValueOf(s.ctx), reflect.ValueOf(pagination.PaginationParams{Page: page, PageSize: size, SortBy: sortBy, SortOrder: "desc"}),
+			reflect.ValueOf(""), reflect.ValueOf(""), reflect.ValueOf(""), reflect.ValueOf("admin-window-"),
+			reflect.ValueOf(groupID), reflect.ValueOf(""), reflect.ValueOf(int64(0)), reflect.ValueOf(start), reflect.ValueOf(end), reflect.ValueOf(force),
+		}
+		out := method.Call(args)
+		s.Require().True(out[1].IsNil(), "%v", out[1].Interface())
+		s.Require().Equal(reads, capture.queries-before, "aggregates for %s page %d", sortBy, page)
+		return out[0].FieldByName("WindowStats"), out[0].FieldByName("Accounts").Interface().([]service.Account)
+	}
+	stats, rows := load("cache_hit_rate", group.ID, 1, 1, false, 1)
+	s.Require().Len(rows, 1)
+	s.Require().Equal(leader.ID, rows[0].ID)
+	row := stats.MapIndex(reflect.ValueOf(leader.ID))
+	s.Require().EqualValues(2, row.FieldByName("Requests").Int())
+	s.Require().EqualValues(200, row.FieldByName("Tokens").Int())
+	s.Require().Equal(4.0, row.FieldByName("StandardCost").Float())
+	s.Require().Equal(4.0, row.FieldByName("Cost").Float())
+	s.Require().Equal(6.0, row.FieldByName("UserCost").Float())
+	s.Require().InDelta(85, row.FieldByName("CacheHitRate").Elem().Float(), 0.0001)
+
+	stats, rows = load("cache_hit_rate", group.ID, 2, 1, false, 0)
+	s.Require().Equal(second.ID, rows[0].ID)
+	row = stats.MapIndex(reflect.ValueOf(second.ID))
+	s.Require().Equal(0.0, row.FieldByName("CacheHitRate").Elem().Float())
+	stats, rows = load("cache_hit_rate", group.ID, 3, 1, false, 0)
+	s.Require().Equal(empty.ID, rows[0].ID)
+	s.Require().True(stats.MapIndex(reflect.ValueOf(empty.ID)).FieldByName("CacheHitRate").IsNil())
+	_, rows = load("cache_hit_rate", group.ID, 4, 1, true, 0)
+	s.Require().Empty(rows)
+	_, _ = load("cache_hit_rate", group.ID, 1, 1, true, 1)
+	_, rows = load("today_user_cost", group.ID, 1, 1, false, 1)
+	s.Require().Equal(second.ID, rows[0].ID)
+	insert(leader.ID, group.ID, start.Add(time.Minute), 20, 80, 25)
+	stats, rows = load("today_user_cost", group.ID, 1, 1, false, 1)
+	s.Require().Equal(leader.ID, rows[0].ID)
+	s.Require().Equal(43.5, stats.MapIndex(reflect.ValueOf(leader.ID)).FieldByName("UserCost").Float())
+	stats, rows = load("today_requests", 0, 1, 1, false, 1)
+	s.Require().Equal(leader.ID, rows[0].ID)
+	s.Require().EqualValues(4, stats.MapIndex(reflect.ValueOf(leader.ID)).FieldByName("Requests").Int())
+	for i := 0; i < 8; i++ {
+		account := mustCreateAccount(s.T(), s.client, &service.Account{Name: fmt.Sprintf("admin-window-sample-%d", i)})
+		s.Require().NoError(s.repo.AddToGroup(s.ctx, account.ID, group.ID, 1))
+		for minute := -60; minute < 30; minute += 3 {
+			insert(account.ID, group.ID, start.Add(time.Duration(minute)*time.Minute), 70+i, 30-i, 0.25)
+		}
+	}
+	s.compareAdminWindowReadPlans(reader, capture, group.ID, start, end)
+
+	for _, errorRow := range []struct {
+		groupID int64
+		owner   string
+		at      time.Time
+	}{{group.ID, "provider", start}, {other.ID, "provider", start}, {group.ID, "provider", end}, {group.ID, "client", start}} {
+		_, err := s.repo.sql.ExecContext(s.ctx, `INSERT INTO ops_error_logs
+			(created_at,user_id,api_key_id,account_id,group_id,platform,model,requested_model,error_phase,error_type,error_owner,error_source,severity,status_code,upstream_status_code,error_message)
+			VALUES($1,$2,$3,$4,$5,'openai','admin-window','admin-window','upstream','upstream_error',$6,'gateway','P1',502,503,'fixture')`,
+			errorRow.at, user.ID, key.ID, leader.ID, errorRow.groupID, errorRow.owner,
+		)
+		s.Require().NoError(err)
+	}
+	errorsMethod := reflect.ValueOf(reader).MethodByName("GetAccountAdminWindowErrors")
+	s.Require().True(errorsMethod.IsValid())
+	ids := []int64{leader.ID, empty.ID}
+	for _, expected := range []struct{ groupID, errors int64 }{{group.ID, 1}, {0, 2}} {
+		out := errorsMethod.Call([]reflect.Value{reflect.ValueOf(s.ctx), reflect.ValueOf(ids), reflect.ValueOf(start), reflect.ValueOf(end), reflect.ValueOf(expected.groupID)})
+		s.Require().True(out[1].IsNil(), "%v", out[1].Interface())
+		s.Require().Equal(map[int64]int64{leader.ID: expected.errors, empty.ID: 0}, out[0].Interface())
+	}
+}
+
+// compareAdminWindowReadPlans alternates the two list paths over the same
+// fixture and reports the SQL plans of each underlying usage aggregate.
+func (s *AccountRepoSuite) compareAdminWindowReadPlans(reader *accountRepository, capture *accountPerformanceSQLCapture, groupID int64, start, end time.Time) {
+	s.T().Helper()
+	newList := reflect.ValueOf(reader).MethodByName("ListWithWindowMetricSort")
+	s.Require().True(newList.IsValid())
+	logs := newUsageLogRepositoryWithSQL(s.client, capture)
+	for _, window := range []struct {
+		name       string
+		start, end time.Time
+	}{
+		{"today", time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC), time.Date(start.Year(), start.Month(), start.Day()+1, 0, 0, 0, 0, time.UTC)},
+		{"30-minutes", start, end},
+	} {
+		for _, page := range []int{1, 2} {
+			params := pagination.PaginationParams{Page: page, PageSize: 5, SortBy: "cache_hit_rate", SortOrder: "desc"}
+			oldRead := func(afterRead func()) {
+				result, err := reader.ListWithMetricSortFresh(s.ctx, params, "", "", "", "admin-window-", groupID, "", 0, window.start, window.end)
+				s.Require().NoError(err)
+				afterRead()
+				pageIDs := make([]int64, 0, len(result.Accounts))
+				for _, account := range result.Accounts {
+					pageIDs = append(pageIDs, account.ID)
+				}
+				s.Require().NotEmpty(pageIDs)
+				_, err = logs.GetAccountWindowStatsBatch(s.ctx, pageIDs, window.start)
+				s.Require().NoError(err)
+				afterRead()
+			}
+			windowRead := func(force bool, afterRead func()) {
+				out := newList.Call([]reflect.Value{
+					reflect.ValueOf(s.ctx), reflect.ValueOf(params),
+					reflect.ValueOf(""), reflect.ValueOf(""), reflect.ValueOf(""), reflect.ValueOf("admin-window-"),
+					reflect.ValueOf(groupID), reflect.ValueOf(""), reflect.ValueOf(int64(0)),
+					reflect.ValueOf(window.start), reflect.ValueOf(window.end), reflect.ValueOf(force),
+				})
+				s.Require().True(out[1].IsNil(), "%v", out[1].Interface())
+				s.Require().Positive(out[0].FieldByName("Accounts").Len())
+				if force {
+					afterRead()
+				}
+			}
+			scope := fmt.Sprintf("%s page %d", window.name, page)
+			for sample := 0; sample < 3; sample++ {
+				s.recordAdminWindowReads(capture, scope+" old account cold", 2, sample, oldRead)
+				s.recordAdminWindowReads(capture, scope+" new account cold", 1, sample, func(record func()) { windowRead(true, record) })
+				s.recordAdminWindowReads(capture, scope+" new account warm", 0, sample, func(record func()) { windowRead(false, record) })
+			}
+		}
+		for sample := 0; sample < 3; sample++ {
+			s.recordAdminWindowReads(capture, window.name+" old group", 1, sample, func(record func()) {
+				_, err := logs.GetCacheHitRateStats(s.ctx, UsageLogFilters{StartTime: &window.start, EndTime: &window.end}, "group", nil)
+				s.Require().NoError(err)
+				record()
+			})
+			s.recordAdminWindowReads(capture, window.name+" new group", 1, sample, func(record func()) {
+				_, err := logs.GetGroupStatsWithUsageFilters(s.ctx, window.start, window.end, UsageLogFilters{})
+				s.Require().NoError(err)
+				record()
+			})
+		}
+	}
+}
+
+func (s *AccountRepoSuite) recordAdminWindowReads(capture *accountPerformanceSQLCapture, name string, want, sample int, read func(record func())) {
+	s.T().Helper()
+	type statement struct {
+		query string
+		args  []any
+	}
+	var statements []statement
+	before := capture.queries
+	started := time.Now()
+	read(func() {
+		if sample == 0 {
+			statements = append(statements, statement{capture.query, append([]any(nil), capture.args...)})
+		}
+	})
+	s.Require().Equal(want, capture.queries-before)
+	s.T().Logf("admin stats %s sample %d aggregate_reads=%d elapsed=%s", name, sample+1, want, time.Since(started))
+	for i, statement := range statements {
+		rows, err := s.repo.sql.QueryContext(s.ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+statement.query, statement.args...)
+		s.Require().NoError(err)
+		s.Require().True(rows.Next())
+		var plan []byte
+		s.Require().NoError(rows.Scan(&plan))
+		s.Require().NoError(rows.Close())
+		s.T().Logf("admin stats %s SQL %d plan=%s", name, i+1, plan)
+	}
+}
+
+func (s *AccountRepoSuite) TestAdminGroupWindowCountsCivilMidnightRows() {
+	user := mustCreateUser(s.T(), s.client, &service.User{Email: "admin-civil-windows@example.test"})
+	key := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID})
+	first := mustCreateAccount(s.T(), s.client, &service.Account{Name: "admin-civil-first"})
+	second := mustCreateAccount(s.T(), s.client, &service.Account{Name: "admin-civil-second"})
+	logs := newUsageLogRepositoryWithSQL(s.client, s.repo.sql)
+	accountIDs := []int64{first.ID, second.ID}
+	for i, tc := range []struct{ zone, date string }{
+		{"America/Santiago", "2026-09-06"},
+		{"America/Havana", "2020-11-01"},
+	} {
+		group := mustCreateGroup(s.T(), s.client, &service.Group{Name: fmt.Sprintf("admin-civil-group-%d", i)})
+		loc, err := time.LoadLocation(tc.zone)
+		s.Require().NoError(err)
+		noon, err := time.ParseInLocation(time.DateOnly+" 15:04", tc.date+" 12:00", loc)
+		s.Require().NoError(err)
+		start, end, err := service.ResolveCacheHitRateWindow(tc.date, tc.date, tc.zone, noon)
+		s.Require().NoError(err)
+		for j, at := range []time.Time{start.Add(-time.Second), start, end.Add(-time.Second), end} {
+			account := first
+			if j == 2 {
+				account = second
+			}
+			_, err := logs.Create(s.ctx, &service.UsageLog{UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, GroupID: &group.ID, Model: "civil-day", InputTokens: 20, CacheReadTokens: 80, TotalCost: 2, ActualCost: 3, CreatedAt: at})
+			s.Require().NoError(err)
+		}
+		groups, err := logs.GetGroupStatsWithUsageFilters(s.ctx, start, end, UsageLogFilters{GroupID: group.ID})
+		s.Require().NoError(err)
+		s.Require().Len(groups, 1)
+		s.Require().Equal(group.ID, groups[0].GroupID)
+		s.Require().EqualValues(2, groups[0].Requests)
+		s.Require().EqualValues(200, groups[0].TotalTokens)
+		s.Require().Equal(6.0, groups[0].ActualCost)
+		s.Require().NotNil(groups[0].CacheHitRate)
+		s.Require().InDelta(80, *groups[0].CacheHitRate, 0.0001)
+		accountStats, err := s.repo.GetAccountAdminWindowStats(s.ctx, accountIDs, start, end, group.ID, false, false)
+		s.Require().NoError(err)
+		for _, id := range accountIDs {
+			row, ok := accountStats[id]
+			s.Require().True(ok)
+			s.Require().EqualValues(1, row.Requests)
+			s.Require().EqualValues(100, row.Tokens)
+			s.Require().Equal(2.0, row.Cost)
+			s.Require().Equal(3.0, row.UserCost)
+			s.Require().NotNil(row.CacheHitRate)
+			s.Require().InDelta(80, *row.CacheHitRate, 0.0001)
+		}
+	}
+}
+
+func (s *AccountRepoSuite) TestAdminGroupWindowDateCachesAgainstPostgres() {
+	user := mustCreateUser(s.T(), s.client, &service.User{Email: "admin-group-date-cache@example.test"})
+	key := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID})
+	group := mustCreateGroup(s.T(), s.client, &service.Group{Name: "admin-group-date-cache"})
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "admin-group-date-cache"})
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	capture := &accountPerformanceSQLCapture{sqlExecutor: s.repo.sql}
+	logs := newUsageLogRepositoryWithSQL(s.client, capture)
+	_, err := logs.Create(s.ctx, &service.UsageLog{UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, GroupID: &group.ID, Model: "date-cache", InputTokens: 25, CacheReadTokens: 75, TotalCost: 2, ActualCost: 1.5, CreatedAt: start})
+	s.Require().NoError(err)
+
+	usage := adminhttp.NewUsageHandler(service.NewUsageService(logs, nil, nil, nil), nil, nil, nil, nil)
+	dashboard := adminhttp.NewDashboardHandler(service.NewDashboardService(logs, nil, nil, nil), nil)
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set("auth_method", "jwt") })
+	router.GET("/usage/cache-hit-rate", usage.CacheHitRate)
+	router.GET("/dashboard/snapshot-v2", dashboard.GetSnapshotV2)
+	day := start.Format(time.DateOnly)
+	query := url.Values{"start_date": {day}, "end_date": {day}, "timezone": {"UTC"}}
+	request := func(name, uri string, reads int) []byte {
+		s.T().Helper()
+		before := capture.queries
+		started := time.Now()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, uri, nil))
+		s.Require().Equal(http.StatusOK, w.Code, w.Body.String())
+		s.Require().Equal(reads, capture.queries-before)
+		s.T().Logf("admin group date cache %s: aggregate_reads=%d elapsed=%s", name, reads, time.Since(started))
+		return w.Body.Bytes()
+	}
+
+	groupPath := "/usage/cache-hit-rate?dimension=group&" + query.Encode()
+	request("legacy cold", groupPath, 1)
+	request("legacy warm", groupPath, 0)
+	newBody := request("window cold", groupPath+"&include_window_stats=1", 1)
+	request("window warm", groupPath+"&include_window_stats=1", 0)
+	dashboardBody := request("existing dashboard with window already warm",
+		"/dashboard/snapshot-v2?match_usage_filters=1&include_stats=0&include_trend=0&include_model_stats=0&include_group_stats=1&"+query.Encode(), 0)
+
+	groupsFrom := func(body []byte) []usagestats.GroupStat {
+		var reply struct {
+			Data struct {
+				Groups []usagestats.GroupStat `json:"groups"`
+			} `json:"data"`
+		}
+		s.Require().NoError(json.Unmarshal(body, &reply))
+		return reply.Data.Groups
+	}
+	windowGroups := groupsFrom(newBody)
+	s.Require().Equal(windowGroups, groupsFrom(dashboardBody))
+	for _, stats := range windowGroups {
+		if stats.GroupID == group.ID {
+			s.Require().EqualValues(1, stats.Requests)
+			s.Require().EqualValues(100, stats.TotalTokens)
+			s.Require().Equal(1.5, stats.ActualCost)
+			s.Require().NotNil(stats.CacheHitRate)
+			s.Require().InDelta(75, *stats.CacheHitRate, 0.0001)
+			return
+		}
+	}
+	s.T().Fatal("fixture group absent from date snapshot")
 }

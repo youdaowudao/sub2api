@@ -14,6 +14,39 @@ const tempUnschedPrefix = "temp_unsched:account:"
 
 const openAIAPIKeyHealthFailurePrefix = "openai_apikey_health:"
 
+var autoCooldownFailureScript = redis.NewScript(`
+local now = redis.call('TIME')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local failed_at = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local threshold = tonumber(ARGV[3])
+if failed_at < tonumber(ARGV[4]) or failed_at <= now_ms - window or failed_at > now_ms + 2000 then return 0 end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now_ms - window)
+redis.call('ZADD', KEYS[1], 'NX', failed_at, ARGV[5])
+local count = redis.call('ZCARD', KEYS[1])
+if count > threshold then redis.call('ZREMRANGEBYRANK', KEYS[1], 0, count - threshold - 1) end
+redis.call('PEXPIRE', KEYS[1], window + 2000)
+if ARGV[6] ~= '1' or count < threshold or not redis.call('SET', KEYS[2], '1', 'NX', 'PX', 15000) then
+  return 0
+end
+local first = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+return tonumber(first[2])
+`)
+
+func (c *tempUnschedCache) RecordAutoCooldownFailure(ctx context.Context, f service.AutoCooldownFailure, canPause bool) (time.Time, error) {
+	key := fmt.Sprintf("auto_http_cooldown:{%d}:%s:%d", f.Account.ID, f.Account.Scope, f.Policy.Revision)
+	claim := "0"
+	if canPause {
+		claim = "1"
+	}
+	at, err := autoCooldownFailureScript.Run(ctx, c.rdb, []string{key, key + ":claim"}, f.At.UnixMilli(),
+		f.Policy.WindowSeconds*1000, f.Policy.FailureThreshold, f.Policy.EffectiveAt.UnixMilli(), f.EventID, claim).Int64()
+	if err != nil || at == 0 {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(at), nil
+}
+
 var openAIAPIKeyHealthFailureScript = redis.NewScript(`
 	local key = KEYS[1]
 	local sequence_key = key .. ':sequence'

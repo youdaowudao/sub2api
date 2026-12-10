@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && !red_old
 
 package repository
 
@@ -266,6 +266,22 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 	require.NotContains(t, w.Body.String(), "synthetic-provider-value")
 	require.Contains(t, w.Body.String(), "model_costs")
 	require.Equal(t, 50, selected.PriceWarningMarginPercent)
+	require.NotEmpty(t, selected.Models[0].OfficialSlots)
+	officialPatch := fmt.Sprintf(`{"expected_updated_at":%q,"video_presentation_patch":{"official_comparisons":{"video-panel":{%q:{"amount":2,"discount":4}}}}}`,
+		selected.UpdatedAt.Format(time.RFC3339Nano), selected.Models[0].OfficialSlots[0].Key)
+	beforeOfficial, err := keyCache.GetAuthCache(ctx, cacheKey)
+	require.NoError(t, err)
+	w = scopedConfigHTTPRequest(r, "PATCH", groupPath, officialPatch)
+	data = scopedConfigData(t, w)
+	require.Contains(t, string(data["video_presentation"]), "official_comparisons")
+	require.Equal(t, 2, scopedConfigSQLCount(t, w), "pure comparison save does not list or invalidate keys")
+	afterOfficial, err := keyCache.GetAuthCache(ctx, cacheKey)
+	require.NoError(t, err)
+	require.Equal(t, beforeOfficial, afterOfficial)
+	w = scopedConfigHTTPRequest(r, "GET", "/api/v1/user/video-models?viewer=1", "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"discount":4`)
+	require.NotContains(t, w.Body.String(), `"official_slots"`)
 	// A stopped/erroneous account is editable through the repair read and
 	// must remain erroneous and schedulable after the narrow write.
 	_, err = client.Account.UpdateOneID(a.ID).SetStatus(service.StatusError).Save(ctx)

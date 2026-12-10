@@ -19,6 +19,7 @@ export default {
     creating: '创建中...',
     required: '必填',
     sending: '发送中...',
+    retry: '重试',
     tryAgain: '请重试',
     update: '更新',
     confirm: '确认',
@@ -365,6 +366,7 @@ export default {
       EMAIL_BLOCKED: '该邮箱不允许注册，请更换其他邮箱。',
     },
     registrationFailed: '注册失败，请重试。',
+    ipGeolocationAttribution: 'IP 归属地数据由 DB-IP 提供',
     emailDomainRegistrationLimit:
       '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。',
     emailSuffixNotAllowed: '该邮箱域名不在允许注册范围内。',

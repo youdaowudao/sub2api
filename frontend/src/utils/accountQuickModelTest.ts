@@ -43,17 +43,26 @@ export function detailedAccountTestMode(platform: string | undefined, model: str
   return 'text'
 }
 
-export function quickTestUnavailable(account: Account | null, key: string, target: string, connectionDirty = false): 'unsupported' | 'saveFirst' | '' {
+export function quickTestUnavailable(account: Account | null, key: string, target: string, connectionDirty = false, preview = false): 'unsupported' | 'saveFirst' | 'saveConnectionFirst' | '' {
   const mode = detailedAccountTestMode(account?.platform, target)
   if (account?.platform === 'typesafe' || (account?.platform === 'grok' && target.toLowerCase() === 'grok-web-search') ||
       (mode === 'video' && account?.platform !== 'grok') || mode === 'tts' || mode === 'realtime') return 'unsupported'
-  if (connectionDirty || !account || !isSavedTestTarget(account, key, target)) return 'saveFirst'
+  if (connectionDirty) return preview ? 'saveConnectionFirst' : 'saveFirst'
+  if (preview) return isConcreteTextTestModel(account, target) ? '' : 'unsupported'
+  if (!account || !isSavedTestTarget(account, key, target)) return 'saveFirst'
   return ''
 }
 
 export function isSavedPrimaryWhitelistModel(account: Account | null, model: string): boolean {
   const mappings = account?.credentials?.model_mapping as Record<string, unknown> | undefined
   return !!model && model === model.trim() && !model.includes('*') && !model.includes('://') && mappings?.[model] === model
+}
+
+function isConcreteTextTestModel(account: Account | null, name: string): boolean {
+  return !!account && account.platform !== 'typesafe' && !!name && name === name.trim() && !name.includes('*') && !name.includes('://') &&
+    !/(?:^|[-_.:/])(?:audio|tts|stt|realtime|whisper|transcrib(?:e|tion)?|embedding|embeddings)(?:$|[-_.:/])/i.test(name) &&
+    !(account.platform === 'grok' && name.toLowerCase() === 'grok-web-search') &&
+    detailedAccountTestMode(account.platform, name) === 'text'
 }
 
 export function isTextTestModel(account: Account | null, model: string): boolean {
@@ -70,9 +79,5 @@ export function isTextTestModel(account: Account | null, model: string): boolean
   const normalized = (account?.platform === 'gemini' || account?.platform === 'antigravity') && model === 'gemini-3.1-pro-preview-customtools'
     ? 'gemini-3.1-pro-preview' : model
   const mapped = lookup(model) ?? lookup(normalized) ?? model
-  const textModel = (name: string) => !!name && name === name.trim() && !name.includes('*') && !name.includes('://') &&
-    !/(?:^|[-_.:/])(?:audio|tts|stt|realtime|whisper|transcrib(?:e|tion)?|embedding|embeddings)(?:$|[-_.:/])/i.test(name) &&
-    !(account?.platform === 'grok' && name.toLowerCase() === 'grok-web-search') &&
-    detailedAccountTestMode(account?.platform, name) === 'text'
-  return !!account && account.platform !== 'typesafe' && textModel(model) && textModel(mapped)
+  return isConcreteTextTestModel(account, model) && isConcreteTextTestModel(account, mapped)
 }

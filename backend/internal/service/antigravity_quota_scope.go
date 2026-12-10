@@ -44,6 +44,9 @@ func (a *Account) IsSchedulableForModelWithContext(ctx context.Context, requeste
 	if a.IsScheduledWhitelistPaused(requestedModel) {
 		return false
 	}
+	if autoCooldownBlocksAccount(ctx, a, requestedModel) {
+		return false
+	}
 	if candidates, enabled := a.geminiFallbackAvailable(ctx, requestedModel); enabled {
 		return len(candidates) > 0
 	}

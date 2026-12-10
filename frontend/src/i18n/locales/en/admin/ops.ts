@@ -92,6 +92,10 @@ export default {
         "recordMissing": "This record no longer exists and may have been cleaned up. Refresh the list.",
         "source": "Error source",
         "otherStatus": "Other status codes",
+        "requestStatusTitle": "Final request status",
+        "requestStatus": "Request",
+        "upstreamStatus": "Upstream",
+        "noUpstreamStatus": "No upstream status received",
         "knownWindow": "Record range: {start} — {end}"
 },
 

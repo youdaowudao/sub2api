@@ -311,6 +311,8 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		users.GET("", h.Admin.User.List)
 		users.GET("/:id", h.Admin.User.GetByID)
+		users.GET("/:id/inviter", h.Admin.User.GetInviter)
+		users.PUT("/:id/inviter", h.Admin.User.SetInviter)
 		users.POST("/:id/auth-identities", h.Admin.User.BindAuthIdentity)
 		users.POST("", h.Admin.User.Create)
 		users.PUT("/:id", h.Admin.User.Update)
@@ -385,6 +387,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, accountAdmin accountRouteGrou
 	// Each whitelist operation resolves its account in its existing read/lock path.
 	accounts.mount(http.MethodGet, "/:id/whitelist-test-run", h.Admin.ScheduledTest.GetManualWhitelistRun, h.Admin.ScheduledTest.GetManualWhitelistRun)
 	accounts.mount(http.MethodPost, "/:id/whitelist-test-run", h.Admin.ScheduledTest.StartManualWhitelistRun, h.Admin.ScheduledTest.StartManualWhitelistRun)
+	accounts.mount(http.MethodPost, "/:id/whitelist-test-run/draft", h.Admin.ScheduledTest.StartDraftManualWhitelistRun, h.Admin.ScheduledTest.StartDraftManualWhitelistRun)
 	accounts.mount(http.MethodPost, "/:id/whitelist-test-run/cancel", h.Admin.ScheduledTest.CancelManualWhitelistRun, h.Admin.ScheduledTest.CancelManualWhitelistRun)
 
 	independent.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
@@ -492,6 +495,7 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
 		// Independent persisted WS card; not part of the global form save.
 		adminSettings.PUT("/ws-ingress", h.Admin.Setting.UpdateWSIngressSettings)
+		adminSettings.PUT("/auto-upstream-cooldown", h.Admin.Setting.UpdateAutoUpstreamCooldown)
 		adminSettings.POST("/test-smtp", h.Admin.Setting.TestSMTPConnection)
 		adminSettings.POST("/send-test-email", h.Admin.Setting.SendTestEmail)
 		adminSettings.GET("/email-templates", h.Admin.Setting.ListEmailTemplates)

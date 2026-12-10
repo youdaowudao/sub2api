@@ -75,9 +75,11 @@ export type Combination = VideoModelCombination
 export type Seconds = Combination['seconds']
 export type Translate = (key: string, args?: Record<string, unknown>) => string
 export interface DisplayFilter { resolution?: string; material?: string }
-export interface UserRow {
- res: string[]; seconds: Seconds; no?: Combination; ref?: Combination
- steps?: { s: number; no?: Combination; ref?: Combination }[]
+type QuotePair = { no?: Combination; ref?: Combination }
+type QuoteStage = QuotePair & { variants?: QuotePair[] }
+export interface UserRow extends QuoteStage {
+ res: string[]; seconds: Seconds
+ steps?: (QuoteStage & { s: number })[]
 }
 export interface AdminRow {
  res: string[]; seconds: Seconds; price: Combination['price']; costs: VideoCatalogLineCost[]
@@ -120,7 +122,11 @@ export function buildUserRows(combinations: Combination[], filter: DisplayFilter
   if (filter.resolution && row.res[0] !== filter.resolution) continue
   if (![row.no,row.ref].some(c => c && materialMatches(c, filter.material))) continue
   const hit = merged.find(r => !r.res.includes(row.res[0]) && key(r) === key(row))
-  if (hit) hit.res = [...new Set([...hit.res,...row.res])].sort(resolutionOrder)
+  if (hit) {
+   hit.res = [...new Set([...hit.res,...row.res])].sort(resolutionOrder)
+   hit.variants ??= [{ no: hit.no, ref: hit.ref }]
+   hit.variants.push({ no: row.no, ref: row.ref })
+  }
   else merged.push({...row})
  }
  const out: UserRow[] = []
@@ -132,7 +138,7 @@ export function buildUserRows(combinations: Combination[], filter: DisplayFilter
   const group = candidate(row) ? merged.filter(r => candidate(r) && ladderKey(r) === ladderKey(row)) : [row]
   if (group.length < 2 || new Set(group.map(r => startSecond(r.seconds))).size !== group.length) { out.push(row); continue }
   group.forEach(r => used.add(r))
-  const steps = group.map(r => ({s:startSecond(r.seconds),no:r.no,ref:r.ref})).sort((a,b) => a.s-b.s)
+  const steps = group.map(r => ({s:startSecond(r.seconds),no:r.no,ref:r.ref,variants:r.variants})).sort((a,b) => a.s-b.s)
   out.push({...row,seconds:{values:steps.map(s => s.s)},steps})
  }
  return out.sort((a,b) => compareRows(a,b) || Number(!a.no) - Number(!b.no))

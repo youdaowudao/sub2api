@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 const opsRecordsRequestPredicate = "(COALESCE(e.status_code,0)>=400 OR e.error_type='cyber_policy')"
@@ -74,14 +75,37 @@ func opsErrorGroupKeySQL() string {
  COALESCE(NULLIF(btrim(e.upstream_model),''),NULLIF(btrim(e.model),''),''),
  COALESCE(NULLIF(e.inbound_endpoint,''),e.request_path,''),COALESCE(e.upstream_endpoint,''),
  e.request_type,e.stream,e.error_phase,e.error_type,e.error_owner,e.error_source,e.severity,
- COALESCE(e.upstream_status_code,e.status_code,0),` + opsRecordsRequestPredicate + `,` + upstream + `,` + message + `,
+ e.status_code,e.upstream_status_code,` + opsRecordsRequestPredicate + `,` + upstream + `,` + message + `,
  CASE WHEN NOT ` + upstream + ` THEN e.user_id END,
  CASE WHEN NOT ` + upstream + ` THEN e.api_key_id END,
  CASE WHEN (` + upstream + ` AND e.account_id IS NULL) OR (NOT ` + upstream + ` AND e.user_id IS NULL) OR btrim(COALESCE(e.error_message,''))='' THEN e.id END)::text`
 }
 
 func buildOpsErrorRecordsWhere(filter *service.OpsErrorRecordsFilter) (string, []any) {
-	return buildOpsErrorRecordsWhereWithArgs(filter, nil)
+	scoped := *filter
+	scoped.StatusCodes = nil
+	scoped.StatusCodesOther = false
+	where, args := buildOpsErrorRecordsWhereWithArgs(&scoped, nil)
+	status := opsErrorRecordsStatusSQL(filter.Scope)
+	if len(filter.StatusCodes) > 0 {
+		args = append(args, pq.Array(filter.StatusCodes))
+		where += " AND " + status + " = ANY($" + itoa(len(args)) + ")"
+	} else if filter.StatusCodesOther {
+		args = append(args, pq.Array([]int{0, 400, 401, 403, 404, 408, 413, 429, 499, 500, 502, 503, 504, 529}))
+		where += " AND NOT (" + status + " = ANY($" + itoa(len(args)) + "))"
+	}
+	return where, args
+}
+
+func opsErrorRecordsStatusSQL(scope string) string {
+	switch scope {
+	case "request":
+		return "COALESCE(e.status_code,0)"
+	case "upstream":
+		return "COALESCE(e.upstream_status_code,0)"
+	default:
+		return "COALESCE(CASE WHEN " + opsRecordsRequestPredicate + " THEN e.status_code ELSE e.upstream_status_code END,0)"
+	}
 }
 
 func buildOpsErrorRecordsWhereWithArgs(filter *service.OpsErrorRecordsFilter, existingArgs []any) (string, []any) {
@@ -190,7 +214,7 @@ func buildOpsErrorRecordsQuery(filter *service.OpsErrorRecordsFilter, memberID i
 	query := `WITH filtered AS MATERIALIZED (
  SELECT e.id,e.created_at,e.user_id,e.api_key_id,host(e.client_ip) AS client_ip,NULLIF(e.user_agent,'') AS user_agent,
  COALESCE(NULLIF(btrim(e.requested_model),''),NULLIF(btrim(e.upstream_model),''),btrim(e.model),'') AS model_sort,
- COALESCE(e.upstream_status_code,e.status_code,0) AS status_sort,
+ ` + opsErrorRecordsStatusSQL(filter.Scope) + ` AS status_sort,
  ` + opsRecordsRequestPredicate + ` AS is_request_error,` + opsRecordsUpstreamPredicate + ` AS is_upstream_error,
  ` + groupKey + ` AS grouping_key` + scalarProjection + `
  FROM ops_error_logs e ` + messageInput + where + `), matched AS NOT MATERIALIZED (`
@@ -290,7 +314,7 @@ func buildOpsErrorRecordsQuery(filter *service.OpsErrorRecordsFilter, memberID i
 	} else {
 		query += projection
 	}
-	query += ` || jsonb_build_object('record_category',` + opsErrorRecordCategory("e") + `,'client_status_code',e.status_code)`
+	query += ` || jsonb_build_object('record_category',` + opsErrorRecordCategory("e") + `,'client_status_code',e.status_code,'upstream_status_code',e.upstream_status_code)`
 	if active {
 		query += ` || jsonb_build_object('recovery_candidate_id',rs.candidate_id,'recovery_candidate_at',rs.created_at,'recovery_scope_key',rs.recovery->>'scope_key','recovery',rs.recovery)`
 	} else if window {

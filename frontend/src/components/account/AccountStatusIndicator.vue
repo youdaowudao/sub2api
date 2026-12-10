@@ -137,6 +137,12 @@
       </div>
     </div>
 
+    <div v-for="item in activeAutoCooldowns" :key="item.key"
+      class="inline-flex flex-wrap items-center gap-x-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
+      <span>{{ t('admin.settings.autoCooldown.title') }} · {{ item.model }}</span>
+      <span>{{ t('admin.settings.autoCooldown.status', { group: item.group_id, route: item.route, time: formatDateTime(item.until) }) }}</span>
+    </div>
+
     <!-- Overload Indicator (529) -->
     <div v-if="isOverloaded" class="group relative">
       <span
@@ -169,11 +175,22 @@ const { t } = useI18n()
 
 const props = defineProps<{
   account: Account
+  now?: number
 }>()
 
 const emit = defineEmits<{
   (e: 'show-temp-unsched', account: Account): void
 }>()
+
+const activeAutoCooldowns = computed(() => {
+  const entries = props.account.extra?.auto_http_cooldowns as
+    | Record<string, { group_id: number; route: string; model: string; until: string }>
+    | undefined
+  const now = props.now ?? Date.now()
+  return Object.entries(entries ?? {}).flatMap(([key, entry]) =>
+    Date.parse(entry.until) > now ? [{ key, ...entry }] : [],
+  )
+})
 
 // Computed: is rate limited (429)
 const isRateLimited = computed(() => {

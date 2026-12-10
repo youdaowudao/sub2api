@@ -72,11 +72,9 @@ export default {
       features: {
         cacheHitRate: {
           title: 'Cache rate',
-          description: 'Cache rate = cache read ÷ (uncached input + cache read + cache creation). Account and group management cover at most yesterday and today.',
+          description: 'Cache rate = cache reads ÷ (uncached input + cache reads + cache writes).',
           allowUser: 'Allow users to view cache rate',
           allowUserHint: "When enabled, the user's usage page shows the cache rate next to the cache data in the stats card. When disabled, the user page stays unchanged. Off by default.",
-          defaultRange: 'Default period for admin pages',
-          defaultRangeHint: 'The "Cache rate" columns in Accounts and Groups use this period. The usage page follows its own time range.',
         },
         channelMonitor: {
           title: 'Channel Monitor',
@@ -1284,6 +1282,25 @@ export default {
         cooldownSecondsHint: 'Default cooldown duration (1-7200 seconds); explicit upstream reset times still take precedence',
         saved: '429 default cooldown settings saved',
         saveFailed: 'Failed to save 429 default cooldown settings'
+      },
+      autoCooldown: {
+        title: 'Automatic scheduling cooldown',
+        description: 'Pause an account for a model after repeated failures when a backup succeeds. Existing cooldowns expire at their scheduled time.',
+        enabled: 'Enable automatic cooldown',
+        failure_threshold: 'Failed requests',
+        window_seconds: 'Window in seconds',
+        cooldown_seconds: 'Pause in seconds',
+        restore: 'Restore recommended values',
+        check: 'Reload current policy',
+        saved: 'Policy saved. Other instances usually switch within about 30 seconds. Some failures during the switch may be skipped.',
+        confirmed: 'The current policy matches the submitted values.',
+        unconfirmed: 'The save is unconfirmed. Reload the current policy or retry with the original revision.',
+        newVersion: 'The server has a newer version. Your draft is preserved and can be saved against that version.',
+        current: 'Current version {revision} · {count} failures in {window} seconds · pause for {pause} seconds',
+        invalid: 'The values were rejected. Check the allowed ranges and save again.',
+        invalidField: 'Enter a whole number from {min} to {max}.',
+        readFailed: 'Could not reload the current policy. Your draft is preserved. Try again.',
+        status: 'Group #{group} · {route} · resumes {time}',
       },
       streamTimeout: {
         title: 'Stream Timeout Handling',

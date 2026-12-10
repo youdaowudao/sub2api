@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test-utils'
 
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
@@ -44,7 +44,7 @@ it('summarizes frozen outcome rows and displays legacy serial concurrency as one
     { model: 'unknown', status: 'unknown' }, { model: 'wait', status: 'waiting_retry' },
     { model: 'skip', status: 'skipped' }, { model: 'pending', status: 'pending' }, { model: 'active', status: 'running' }
   ] }
-  const details = shallowMount(WhitelistTestBatchDetails, { props: { batch, draftModels: ['good'] } })
+  const details = mount(WhitelistTestBatchDetails, { props: { batch } })
   const text = details.get('[data-testid="whitelist-outcome-counts"]').text()
   expect(text).toContain('C:1')
   for (const key of ['success', 'failure', 'unknown', 'waiting', 'skipped', 'pending', 'running']) expect(text).toContain('"' + key + '":1')
@@ -53,7 +53,7 @@ it('summarizes frozen outcome rows and displays legacy serial concurrency as one
   expect(running.text()).toContain('admin.accounts.batchTest.running')
   expect(details.text()).toContain('admin.accounts.batchTest.notRetested')
   const controls = shallowMount(WhitelistBatchControls, { props: {
-    batchRunning: false, quickBusy: false, testableCount: 1, manualAvailable: true, canStartManual: false, canApply: false,
+    batchRunning: false, quickBusy: false, testableCount: 1, manualAvailable: true, canStartManual: false, canRetry: false, canApply: false,
     manualBusy: false, manualError: '', applied: null, concurrencyInput: '10',
     run: { plan: { id: 1, account_id: 1, model_id: '', cron_expression: '*/30 * * * *', enabled: true, batch, max_results: 50, auto_recover: false, last_run_at: null, next_run_at: at, created_at: at, updated_at: at }, result: null, applicable: false, remove_models: [] } as ManualWhitelistTestRun
   } })

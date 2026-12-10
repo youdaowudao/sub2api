@@ -88,6 +88,8 @@ func scopedGroupPriceError(c *gin.Context, err error) {
 		switch infraerrors.Reason(err) {
 		case "VIDEO_PRESENTATION_INVALID":
 			response.BadRequest(c, "说明或顺序无效，本次未保存，请核对模型及文本")
+		case "VIDEO_OFFICIAL_COMPARISON_INVALID":
+			response.BadRequest(c, "官方价或折数无效，本次未保存，请核对该档")
 		case "SCOPED_GROUP_PRICING_STRUCTURE":
 			response.BadRequest(c, "定价补丁字段或结构无效；本次未保存，请核对规则后重试")
 		case "SCOPED_GROUP_BATCH_MULTIPLIER":

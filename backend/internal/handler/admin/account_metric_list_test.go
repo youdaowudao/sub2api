@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,4 +138,73 @@ func TestAccountMetricCacheWindowMetadata(t *testing.T) {
 	}
 	a := load(today, "7", "")
 	require.Equal(t, 200, load(today, "8", a.Header().Get("ETag")).Code)
+}
+
+type accountWindowListStub struct {
+	*metricListStub
+	windowCalls int
+	force       bool
+	groupID     int64
+}
+
+func (s *accountWindowListStub) ListAccountsByWindowMetric(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string, locateID int64, start, end time.Time, force bool) (service.AccountMetricSortResult, error) {
+	s.windowCalls++
+	s.force, s.groupID = force, groupID
+	return s.ListAccountsByMetric(ctx, params, platform, accountType, status, search, groupID, privacyMode, locateID, start, end)
+}
+
+func TestAccountListWindowStats(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &accountWindowListStub{metricListStub: &metricListStub{stubAdminService: newStubAdminService()}}
+	h := &AccountHandler{adminService: svc}
+	r := gin.New()
+	r.GET("/accounts", func(c *gin.Context) {
+		if c.Query("auth") != "key" {
+			c.Set("auth_method", "jwt")
+		}
+		h.List(c)
+	})
+	now := time.Now().UTC()
+	today := now.Format(time.DateOnly)
+	query := "/accounts?sort_by=cache_hit_rate&include_window_stats=1&nocache=1&group=7&timezone=UTC&start_date=" + today + "&end_date=" + today
+	etags := map[string]string{}
+	for _, lite := range []string{"0", "1"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, query+"&lite="+lite, nil))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var payload struct {
+			Data struct {
+				Window struct {
+					Start   string `json:"window_start"`
+					GroupID int64  `json:"group_id"`
+				} `json:"stats_window"`
+				Items []map[string]json.RawMessage `json:"items"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+		require.Equal(t, today+"T00:00:00Z", payload.Data.Window.Start)
+		require.EqualValues(t, 7, payload.Data.Window.GroupID)
+		require.Len(t, payload.Data.Items, 1)
+		etags[lite] = w.Header().Get("ETag")
+		require.NotEmpty(t, etags[lite])
+		require.Contains(t, payload.Data.Items[0], "window_stats")
+		require.NotContains(t, payload.Data.Items[0], "today_stats")
+	}
+	req := httptest.NewRequest(http.MethodGet, strings.ReplaceAll(query, today, now.AddDate(0, 0, -1).Format(time.DateOnly))+"&lite=1", nil)
+	req.Header.Set("If-None-Match", etags["1"])
+	changed := httptest.NewRecorder()
+	r.ServeHTTP(changed, req)
+	require.Equal(t, http.StatusOK, changed.Code, changed.Body.String())
+	require.NotEqual(t, etags["1"], changed.Header().Get("ETag"))
+	for _, scenario := range []struct {
+		suffix string
+		status int
+	}{{"&auth=key", http.StatusForbidden}, {"&start_time=", http.StatusBadRequest}} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, query+scenario.suffix, nil))
+		require.Equal(t, scenario.status, w.Code, w.Body.String())
+	}
+	require.Equal(t, 3, svc.windowCalls)
+	require.True(t, svc.force)
+	require.EqualValues(t, 7, svc.groupID)
 }

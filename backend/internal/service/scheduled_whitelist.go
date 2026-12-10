@@ -140,7 +140,11 @@ func savedWhitelistModels(a *Account) []string {
 }
 
 func whitelistTextDefinitionAllowed(a *Account, model string) bool {
-	if a == nil || a.IsCredentialShadow() || a.IsSyntheticUITest() || a.IsTypeSafe() || a.IsOpenAIVideoRelayDedicated() || a.IsOpenAIAgentIdentity() || !IsConcreteSavedWhitelistModel(a.Credentials, model) {
+	return whitelistTextTestAccountAllowed(a, model) && IsConcreteSavedWhitelistModel(a.Credentials, model)
+}
+
+func whitelistTextTestAccountAllowed(a *Account, model string) bool {
+	if a == nil || a.IsCredentialShadow() || a.IsSyntheticUITest() || a.IsTypeSafe() || a.IsOpenAIVideoRelayDedicated() || a.IsOpenAIAgentIdentity() {
 		return false
 	}
 	if a.IsOpenAI() && a.IsOpenAIPassthroughEnabled() && !a.IsOpenAIPassthroughModelFilterEnabled() {
@@ -320,12 +324,14 @@ type WhitelistAttempt struct {
 	StopReason string    `json:"-"`                    // observed while loading the saved account; not model evidence
 }
 type WhitelistModelResult struct {
-	Model    string             `json:"model"`
-	Attempts []WhitelistAttempt `json:"attempts,omitempty"`
-	Status   string             `json:"status"`
-	RetryAt  *time.Time         `json:"retry_at,omitempty"`
-	Action   string             `json:"action,omitempty"`
-	Reason   string             `json:"reason,omitempty"`
+	Model           string             `json:"model"`
+	Attempts        []WhitelistAttempt `json:"attempts,omitempty"`
+	Status          string             `json:"status"`
+	RetryAt         *time.Time         `json:"retry_at,omitempty"`
+	Action          string             `json:"action,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	ReasonCode      string             `json:"reason_code,omitempty"`      // Set on the view for built-in draft reasons.
+	PreviewProtocol *string            `json:"preview_protocol,omitempty"` // An empty string still identifies a draft preview.
 }
 type WhitelistBatchState struct {
 	RunID           string                 `json:"run_id"`
@@ -382,7 +388,7 @@ func (b *WhitelistBatchState) RequestStop(reason string) {
 }
 
 func WhitelistConfigurationStopReason(a *Account, b *WhitelistBatchState) string {
-	if a == nil || b == nil || a.ScheduledWhitelistState().ScopeRevision != b.ScopeRevision {
+	if a == nil || b == nil || a.ScheduledWhitelistState().ScopeRevision != strings.TrimPrefix(b.ScopeRevision, draftWhitelistScopePrefix) {
 		return WhitelistStopConfigurationChanged
 	}
 	if WhitelistConnectionProof(a) != b.ConnectionProof {
@@ -825,12 +831,14 @@ type WhitelistBatchView struct {
 	Cancelled   bool                   `json:"cancelled"`
 	Concurrency int                    `json:"concurrency,omitempty"`
 	StopReason  string                 `json:"stop_reason,omitempty"`
+	Draft       bool                   `json:"draft,omitempty"`
 }
 
 func (b *WhitelistBatchState) View() *WhitelistBatchView {
 	if b == nil {
 		return nil
 	}
+	draft := b.IsDraft()
 	rows := slices.Clone(b.Models)
 	if rows == nil {
 		rows = []WhitelistModelResult{}
@@ -840,6 +848,15 @@ func (b *WhitelistBatchState) View() *WhitelistBatchView {
 		active[model] = true
 	}
 	for i := range rows {
+		rows[i].PreviewProtocol = nil
+		if draft {
+			switch rows[i].Reason {
+			case draftWhitelistProtocolUnknown:
+				rows[i].ReasonCode = draftWhitelistProtocolUnknownCode
+			case draftWhitelistUnsupported:
+				rows[i].ReasonCode = "draft_model_unsupported"
+			}
+		}
 		rows[i].Attempts = slices.Clone(rows[i].Attempts)
 		if rows[i].RetryAt != nil {
 			at := *rows[i].RetryAt
@@ -852,7 +869,7 @@ func (b *WhitelistBatchState) View() *WhitelistBatchView {
 			rows[i].Status = "running"
 		}
 	}
-	return &WhitelistBatchView{RunID: b.RunID, StartedAt: b.StartedAt, Models: rows, Cancelled: b.Cancelled, Concurrency: b.Concurrency, StopReason: b.StopReason}
+	return &WhitelistBatchView{RunID: b.RunID, StartedAt: b.StartedAt, Models: rows, Cancelled: b.Cancelled, Concurrency: b.Concurrency, StopReason: b.StopReason, Draft: draft}
 }
 
 func (p *ScheduledTestPlan) IsWhitelistBatch() bool {

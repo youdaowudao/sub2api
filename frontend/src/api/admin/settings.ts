@@ -454,6 +454,7 @@ export interface WSIngressConfigView {
 }
 
 export interface SystemSettings {
+  auto_upstream_cooldown?: AutoUpstreamCooldownView;
   ws_ingress_config?: WSIngressConfigView;
   captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy;
   captcha_scene_policy_invalid?: boolean;
@@ -829,6 +830,32 @@ export interface SystemSettings {
   allow_user_view_error_requests: boolean;
   allow_user_view_cache_hit_rate: boolean;
   cache_hit_rate_default_range: string;
+}
+
+export interface AutoUpstreamCooldownParams {
+  enabled: boolean;
+  failure_threshold: number;
+  window_seconds: number;
+  cooldown_seconds: number;
+}
+
+export interface AutoUpstreamCooldownPolicy extends AutoUpstreamCooldownParams {
+  revision: number;
+  effective_at: string;
+}
+
+export interface AutoUpstreamCooldownView {
+  current: AutoUpstreamCooldownPolicy;
+  preset: AutoUpstreamCooldownParams;
+  ranges: Record<Exclude<keyof AutoUpstreamCooldownParams, 'enabled'>, { min: number; max: number }>;
+}
+
+export async function saveAutoUpstreamCooldown(settings: AutoUpstreamCooldownParams, baseRevision: number): Promise<AutoUpstreamCooldownPolicy> {
+  const { data } = await apiClient.put<AutoUpstreamCooldownPolicy>('/admin/settings/auto-upstream-cooldown', {
+    ...settings,
+    base_revision: baseRevision,
+  });
+  return data;
 }
 
 export interface UpdateSettingsRequest {

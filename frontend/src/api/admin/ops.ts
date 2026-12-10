@@ -1002,6 +1002,7 @@ export interface OpsErrorRecord extends Partial<OpsErrorLog> {
   representative?: OpsErrorLog
   representative_id: number
   client_status_code: number | null
+  upstream_status_code?: number | null
   is_request_error: boolean
   is_upstream_error: boolean
   count: number

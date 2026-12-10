@@ -19,7 +19,10 @@ var (
 )
 
 // RegistrationNetwork is supplied exclusively by the trusted registration HTTP entrypoints.
-type RegistrationNetwork struct{ IP, Country string }
+type RegistrationNetwork struct {
+	IP, Country     string
+	TrustedClientIP bool
+}
 type registrationNetworkKey struct{}
 type registrationActivityKey struct{}
 type registrationActivity struct {
@@ -32,7 +35,7 @@ func WithRegistrationNetwork(ctx context.Context, network RegistrationNetwork) c
 	if parsed := net.ParseIP(network.IP); parsed != nil {
 		network.IP = parsed.String()
 	} else {
-		network.IP, network.Country = "", ""
+		network = RegistrationNetwork{}
 	}
 	return context.WithValue(ctx, registrationNetworkKey{}, network)
 }
@@ -227,7 +230,7 @@ func (s *AuthService) registrationCaptchaRequired(cfg CaptchaProviderConfig) boo
 }
 
 func (s *AuthService) verifyRegistrationSendCaptcha(ctx context.Context, input OAuthRegistrationCaptcha, p *registrationPolicy) (bool, error) {
-	network := registrationNetworkFromContext(ctx)
+	network := s.registrationNetworkForPolicy(ctx, p)
 	req := p.requirements(network)
 	if !req.human && p.repeatEnabled && network.IP != "" && !input.humanVerified && !s.registrationCaptchaRequired(p.captcha) {
 		reader, ok := s.userRepo.(RegistrationActivityReader)
@@ -297,8 +300,8 @@ const (
 	registrationOAuthLegacy
 )
 
-func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPolicy, email, code string, input OAuthRegistrationCaptcha, mode registrationMode) (registrationAttempt, error) {
-	a := registrationAttempt{policy: p, network: registrationNetworkFromContext(ctx)}
+func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPolicy, network RegistrationNetwork, email, code string, input OAuthRegistrationCaptcha, mode registrationMode) (registrationAttempt, error) {
+	a := registrationAttempt{policy: p, network: network}
 	req := p.requirements(a.network)
 	hasCode := strings.TrimSpace(code) != ""
 	// Only the existing human/repeat rules make an otherwise optional code useful.

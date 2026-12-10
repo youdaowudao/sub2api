@@ -1,0 +1,173 @@
+package handler
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestResponsesUploadFailureNormalizedBodyLimit(t *testing.T) {
+	const expectedMessage = "Request body too large, limit is 16B 请求超过大小上限。请保留原会话和截图，在新会话用文字摘要继续。"
+	cfg := &config.Config{}
+	cfg.Gateway.MaxBodySize = 16
+	openAI := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
+	openAI.cfg = cfg
+	generic := &GatewayHandler{cfg: cfg}
+
+	for _, tc := range []struct {
+		name, field, phase, errorType, owner, source string
+		handler                                      gin.HandlerFunc
+	}{
+		{"openai", "type", "request", "invalid_request_error", "client", "client_request", openAI.Responses},
+		{"generic", "code", "internal", "api_error", "platform", "gateway", generic.Responses},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupOpsErrorLogTestQueue(t, 1)
+			ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			router := gin.New()
+			router.Use(OpsErrorLoggerMiddleware(ops))
+			router.POST("/v1/responses", func(c *gin.Context) {
+				c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 1, User: &service.User{ID: 1}})
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1, Concurrency: 1})
+				// The raw JSON fits. Escaping the embedded tab adds five bytes.
+				c.Request.Body = httputil.NewPrereadBody([]byte("{\"input\":\"x\t\"}"))
+			}, tc.handler)
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
+			require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+			require.JSONEq(t, "{\"error\":{\""+tc.field+"\":\"invalid_request_error\",\"message\":\""+expectedMessage+"\"}}", rec.Body.String())
+			require.Equal(t, int64(1), OpsErrorLogQueueLength())
+			job := <-opsErrorLogQueue
+			require.Equal(t, "Request body too large, limit is 16B", job.entry.ErrorMessage)
+			require.Equal(t, tc.phase, job.entry.ErrorPhase)
+			require.Equal(t, tc.errorType, job.entry.ErrorType)
+			require.Equal(t, tc.owner, job.entry.ErrorOwner)
+			require.Equal(t, tc.source, job.entry.ErrorSource)
+			require.JSONEq(t, rec.Body.String(), job.entry.ErrorBody)
+		})
+	}
+}
+
+func TestResponsesUploadFailureOpsMessage(t *testing.T) {
+	const timedOut = "Timed out reading request body"
+	const bilingual = timedOut + " 上传超时。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。"
+
+	for _, ignore := range []bool{false, true} {
+		name, settings := "record-client-close", "{\"ignore_context_canceled\":false}"
+		if ignore {
+			name, settings = "ignore-client-close", "{}"
+		}
+		t.Run(name, func(t *testing.T) {
+			setupOpsErrorLogTestQueue(t, 2)
+			ops := service.NewOpsService(nil, &opsAdvancedSettingsRepoStub{advanced: settings}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			require.Equal(t, ignore, ops.OpsAdvancedSettingsSnapshot().IgnoreContextCanceled)
+			router := gin.New()
+			router.Use(middleware.RequestLogger(), middleware.ClientRequestID(), OpsErrorLoggerMiddleware(ops))
+			router.POST("/responses", middleware.RejectConflictingRequestFields(), func(c *gin.Context) {
+				c.Status(http.StatusNoContent)
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader("{}")).WithContext(ctx))
+			require.Equal(t, statusClientClosedRequest, rec.Code)
+			require.Empty(t, rec.Body.String())
+			cancelID := rec.Header().Get("X-Request-ID")
+			require.NotEmpty(t, cancelID)
+			if !ignore {
+				require.Equal(t, int64(1), OpsErrorLogQueueLength())
+				entry := (<-opsErrorLogQueue).entry
+				require.Equal(t, cancelID, entry.RequestID)
+				require.Equal(t, statusClientClosedRequest, entry.StatusCode)
+				require.Equal(t, "internal", entry.ErrorPhase)
+				require.Equal(t, "api_error", entry.ErrorType)
+				require.Equal(t, "platform", entry.ErrorOwner)
+				require.Equal(t, "gateway", entry.ErrorSource)
+				require.Empty(t, entry.ErrorMessage)
+			}
+			require.Empty(t, opsErrorLogQueue)
+
+			req := httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader("{}"))
+			req.Body = timeoutUploadBody{}
+			rec = httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusRequestTimeout, rec.Code)
+			require.Contains(t, rec.Body.String(), bilingual)
+			require.Equal(t, 1, len(opsErrorLogQueue))
+			entry := (<-opsErrorLogQueue).entry
+			timeoutID := rec.Header().Get("X-Request-ID")
+			require.NotEmpty(t, timeoutID)
+			require.NotEqual(t, cancelID, timeoutID)
+			require.Equal(t, timeoutID, entry.RequestID)
+			require.Equal(t, http.StatusRequestTimeout, entry.StatusCode)
+			require.Equal(t, timedOut, entry.ErrorMessage)
+			require.Equal(t, "invalid_request_error", entry.ErrorType)
+			require.JSONEq(t, rec.Body.String(), entry.ErrorBody)
+
+			rec = httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader("{}")))
+			require.Equal(t, http.StatusNoContent, rec.Code)
+			successID := rec.Header().Get("X-Request-ID")
+			require.NotEmpty(t, successID)
+			require.NotEqual(t, cancelID, successID)
+			require.NotEqual(t, timeoutID, successID)
+			require.Empty(t, opsErrorLogQueue)
+		})
+	}
+
+	// An unrelated response can already contain the same text. It has no
+	// request body failure marker and must keep its original Ops message.
+	setupOpsErrorLogTestQueue(t, 1)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	router := gin.New()
+	router.Use(OpsErrorLoggerMiddleware(ops))
+	router.POST("/responses", func(c *gin.Context) {
+		c.JSON(http.StatusRequestTimeout, gin.H{"error": gin.H{"type": "invalid_request_error", "message": bilingual}})
+	})
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/responses", nil))
+	require.Equal(t, int64(1), OpsErrorLogQueueLength())
+	require.Equal(t, bilingual, (<-opsErrorLogQueue).entry.ErrorMessage)
+
+	t.Run("original-status-must-match", func(t *testing.T) {
+		setupOpsErrorLogTestQueue(t, 1)
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			c.Writer = uploadAdviceStatusOverride{c.Writer}
+		}, OpsErrorLoggerMiddleware(ops))
+		router.POST("/responses", middleware.RejectConflictingRequestFields(), func(c *gin.Context) {
+			c.Status(http.StatusNoContent)
+		})
+		req := httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader("{}"))
+		req.Body = timeoutUploadBody{}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.Equal(t, int64(1), OpsErrorLogQueueLength())
+		require.Equal(t, bilingual, (<-opsErrorLogQueue).entry.ErrorMessage)
+	})
+}
+
+type timeoutUploadBody struct{}
+
+func (timeoutUploadBody) Read([]byte) (int, error) { return 0, context.DeadlineExceeded }
+func (timeoutUploadBody) Close() error             { return nil }
+
+type uploadAdviceStatusOverride struct{ gin.ResponseWriter }
+
+func (w uploadAdviceStatusOverride) WriteHeader(status int) {
+	if status == http.StatusRequestTimeout {
+		status = http.StatusRequestEntityTooLarge
+	}
+	w.ResponseWriter.WriteHeader(status)
+}

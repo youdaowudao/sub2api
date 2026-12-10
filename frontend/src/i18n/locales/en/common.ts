@@ -19,6 +19,7 @@ export default {
     creating: 'Creating...',
     required: 'Required',
     sending: 'Sending...',
+    retry: 'Retry',
     tryAgain: 'Please try again',
     update: 'Update',
     confirm: 'Confirm',
@@ -365,6 +366,7 @@ export default {
       EMAIL_BLOCKED: 'This email address is not allowed. Please use a different one.',
     },
     registrationFailed: 'Registration failed. Please try again.',
+    ipGeolocationAttribution: 'IP geolocation by DB-IP',
     emailDomainRegistrationLimit:
       'This email domain cannot register another account. Please use a mainstream email, or contact support to add your enterprise domain to the allowlist.',
     emailSuffixNotAllowed: 'This email domain is not allowed for registration.',

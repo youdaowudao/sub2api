@@ -121,15 +121,19 @@ func (r *kimiQuotaTestRepo) UpdateExtra(ctx context.Context, id int64, updates m
 type kimiQuotaTestUpstream struct {
 	recordingHTTPUpstream
 	request *http.Request
+	status  int
+	body    string
 }
 
 func (u *kimiQuotaTestUpstream) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
 	u.calls++
 	u.request = req
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader(`{"limits":[{"detail":{"limit":100,"remaining":75}}],"usage":{"limit":1000,"remaining":800}}`)),
-	}, nil
+	status, body := u.status, u.body
+	if status == 0 {
+		status = http.StatusOK
+		body = `{"limits":[{"detail":{"limit":100,"remaining":75}}],"usage":{"limit":1000,"remaining":800}}`
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
 func TestCNProviderQuotaService_KimiOfficialHosts(t *testing.T) {
@@ -162,6 +166,33 @@ func TestCNProviderQuotaService_KimiOfficialHosts(t *testing.T) {
 				require.Equal(t, "Bearer test-only-placeholder", upstream.request.Header.Get("Authorization"))
 			})
 		}
+	}
+}
+
+func TestCNProviderQuotaService_KimiKeepsSnapshotAfterUpstreamFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"upstream non-success", http.StatusBadGateway, `{"message":"temporary error"}`},
+		{"no recognized window", http.StatusOK, `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &kimiQuotaTestRepo{fakeCNProbeAccountRepo: fakeCNProbeAccountRepo{account: &Account{
+				ID: 1, Platform: PlatformKimi, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"account_mode": AccountModeCoding, "api_key": "synthetic-quota-key", "base_url": "https://api.kimi.com/coding"},
+				Extra:       map[string]any{"kimi_5h_used_percent": 45.0},
+			}}}
+			upstream := &kimiQuotaTestUpstream{status: tc.status, body: tc.body}
+			result, err := NewCNProviderQuotaService(repo, nil, upstream, cnProbeAllowlistConfig("api.kimi.com")).QueryUsage(context.Background(), 1)
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.NotEmpty(t, result.Error)
+			require.False(t, result.Persisted)
+			require.Equal(t, 1, upstream.calls)
+			require.Nil(t, repo.updates)
+		})
 	}
 }
 

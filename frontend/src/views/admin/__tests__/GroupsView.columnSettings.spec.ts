@@ -20,7 +20,7 @@ const {
   nextStep,
   authState,
 } = vi.hoisted(() => ({
-  getCacheHitRate: vi.fn().mockResolvedValue({ items: [] }),
+  getCacheHitRate: vi.fn(),
   listGroups: vi.fn(),
   getAllGroups: vi.fn(),
   getModelAllowlistCandidates: vi.fn(),
@@ -102,7 +102,10 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
-vi.mock('@/composables/useCacheHitRateDefaultRange', () => ({ useCacheHitRateDefaultRange: () => ({ dates: { value: { start: '2026-10-26', end: '2026-10-26' } } }) }))
+const statsWindow = {
+  start_date: '2026-12-09', end_date: '2026-12-09',
+  window_start: '2026-12-09T03:00:00Z', window_end: '2026-12-09T03:30:00Z', group_id: 0
+}
 
 const createGroup = (overrides: Partial<AdminGroup> = {}): AdminGroup => ({
   id: 1,
@@ -169,6 +172,7 @@ const DataTableStub = {
       <div v-for="column in columns" :key="column.key"><slot :name="'header-'+column.key" :column="column" /></div>
       <div v-if="data.length" data-test="usage-cell">
         <slot name="cell-usage" :row="data[0]" />
+        <slot v-if="columns.some(c => c.key === 'cache_hit_rate')" name="cell-cache_hit_rate" :row="data[0]" />
       </div>
     </div>
   `,
@@ -180,7 +184,7 @@ const SelectStub = {
   template: `
     <select
       :value="modelValue"
-      @change="$emit('update:modelValue', $event.target.value); $emit('change')"
+      @change="$emit('update:modelValue', $event.target.value); $emit('change', options.find(option => String(option.value) === $event.target.value)?.value)"
     >
       <option v-for="option in options" :key="String(option.value)" :value="option.value">
         {{ option.label }}
@@ -244,6 +248,7 @@ describe('admin GroupsView column settings', () => {
   beforeEach(() => {
     localStorage.clear()
 
+    getCacheHitRate.mockReset().mockResolvedValue({ groups: [], stats_window: statsWindow })
     listGroups.mockReset()
     getAllGroups.mockReset()
     getModelAllowlistCandidates.mockReset()
@@ -277,7 +282,7 @@ describe('admin GroupsView column settings', () => {
     listGroups.mockResolvedValue({ items: [createGroup({ id: 1, name: 'A' }), createGroup({ id: 2, name: 'B' })], total: 12, page: 1, page_size: 2, pages: 6 })
     getUsageSummary.mockResolvedValue([{ group_id: 1, today_cost: 2, yesterday_cost: 9, total_cost: 20 }, { group_id: 2, today_cost: 10, yesterday_cost: 1, total_cost: 11 }])
     getCapacitySummary.mockResolvedValue([{ group_id: 1, concurrency_used: 2, concurrency_max: 20 }, { group_id: 2, concurrency_used: 3, concurrency_max: 10 }])
-    getCacheHitRate.mockResolvedValueOnce({ items: [{ id: 1, cache_hit_rate: 80 }, { id: 2, cache_hit_rate: 50 }] })
+    getCacheHitRate.mockResolvedValueOnce({ groups: [{ group_id: 1, requests: 7, total_tokens: 1234, actual_cost: 2, cache_hit_rate: 80 }, { group_id: 2, cache_hit_rate: 50 }], stats_window: statsWindow })
     const wrapper = await mountView()
     try {
       const before = [listGroups, getUsageSummary, getCapacitySummary, getCacheHitRate].map(call => call.mock.calls.length)
@@ -288,10 +293,68 @@ describe('admin GroupsView column settings', () => {
       expect(wrapper.get('[data-test="rows"]').text()).toBe('A,B')
       await wrapper.get('select[aria-label="Capacity"]').setValue('concurrencyUsed')
       expect(wrapper.get('[data-test="rows"]').text()).toBe('B,A')
-      await wrapper.get('button[aria-label="admin.groups.columns.cacheHitRate (admin.sort.currentPage)"]').trigger('click')
+      await wrapper.get('button[aria-label="admin.usageTableStats.column (admin.sort.currentPage)"]').trigger('click')
       expect(wrapper.get('[data-test="rows"]').text()).toBe('A,B')
       expect(wrapper.text()).toContain('admin.sort.currentPage')
       expect([listGroups, getUsageSummary, getCapacitySummary, getCacheHitRate].map(call => call.mock.calls.length)).toEqual(before)
+    } finally { wrapper.unmount() }
+  })
+
+  it('changes the stats window without reloading list, fees or capacity and reuses that window when paging', async () => {
+    getCacheHitRate.mockResolvedValue({ groups: [{ group_id: 1, requests: 12, total_tokens: 321, actual_cost: 4, cache_hit_rate: 80 }], stats_window: statsWindow })
+    const wrapper = await mountView()
+    try {
+      const vm = wrapper.vm as any
+      expect(wrapper.get('[data-test="usage-cell"]').text()).toContain('321')
+      expect(getCacheHitRate).toHaveBeenCalledTimes(1)
+      const base = [listGroups, getUsageSummary, getCapacitySummary].map(fn => fn.mock.calls.length)
+      getCacheHitRate.mockRejectedValueOnce(new Error('temporary read error'))
+      await wrapper.get('[data-testid="group-stats-time"]').setValue('60')
+      await flushPromises()
+      expect([listGroups, getUsageSummary, getCapacitySummary].map(fn => fn.mock.calls.length)).toEqual(base)
+      const failedRange = getCacheHitRate.mock.lastCall![0]
+      expect(Date.parse(failedRange.end_time) - Date.parse(failedRange.start_time)).toBe(60 * 60_000)
+      expect(wrapper.get('[role="alert"]').text()).toContain('temporary read error')
+      await wrapper.get('[data-testid="retry-group-stats"]').trigger('click')
+      await flushPromises()
+      expect(getCacheHitRate).toHaveBeenLastCalledWith(failedRange)
+      expect(wrapper.get('[data-test="usage-cell"]').text()).toContain('321')
+      vm.handlePageChange(2)
+      await flushPromises()
+      expect(getCacheHitRate).toHaveBeenCalledTimes(3)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps a failed window retryable after passing through an empty page', async () => {
+    getCacheHitRate.mockRejectedValueOnce(new Error('temporary read error'))
+    const wrapper = await mountView()
+    try {
+      const vm = wrapper.vm as any
+      expect(wrapper.find('[data-testid="retry-group-stats"]').exists()).toBe(true)
+      listGroups.mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+      vm.handleGroupFilterChange()
+      await flushPromises()
+      expect(wrapper.find('[data-testid="retry-group-stats"]').exists()).toBe(false)
+      expect(getCacheHitRate).toHaveBeenCalledTimes(1)
+      vm.handleGroupFilterChange()
+      await flushPromises()
+      await wrapper.get('[data-testid="retry-group-stats"]').trigger('click')
+      await flushPromises()
+      expect(getCacheHitRate).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('[data-testid="retry-group-stats"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('reloads the same window after each group override is saved', async () => {
+    const wrapper = await mountView()
+    try {
+      const range = getCacheHitRate.mock.lastCall![0]
+      for (const name of ['GroupRateMultipliersModal', 'GroupRPMOverridesModal']) {
+        wrapper.getComponent({ name }).vm.$emit('success')
+        await flushPromises()
+      }
+      expect(getCacheHitRate).toHaveBeenCalledTimes(3)
+      expect(getCacheHitRate).toHaveBeenLastCalledWith(range)
     } finally { wrapper.unmount() }
   })
 

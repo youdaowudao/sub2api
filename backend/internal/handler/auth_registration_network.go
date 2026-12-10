@@ -27,6 +27,7 @@ func (h *AuthHandler) registrationNetwork(c *gin.Context) service.RegistrationNe
 		return service.RegistrationNetwork{}
 	}
 	peer = peer.Unmap()
+	localCountryConfigured := h != nil && h.cfg != nil && strings.TrimSpace(h.cfg.Server.RegistrationCountryDB) != ""
 
 	// Do not trust Gin's default proxy list or the compatibility raw-header
 	// switch. Only explicitly configured trusted proxies attest to country.
@@ -57,6 +58,9 @@ func (h *AuthHandler) registrationNetwork(c *gin.Context) service.RegistrationNe
 		return false
 	}
 	if !trusted(peer) {
+		if localCountryConfigured {
+			return service.RegistrationNetwork{}
+		}
 		return service.RegistrationNetwork{IP: peer.String()}
 	}
 	client, err := netip.ParseAddr(ip.GetTrustedClientIP(c))
@@ -70,6 +74,17 @@ func (h *AuthHandler) registrationNetwork(c *gin.Context) service.RegistrationNe
 		return service.RegistrationNetwork{}
 	}
 	network := service.RegistrationNetwork{IP: client.String()}
+	if localCountryConfigured {
+		addresses := c.Request.Header.Values("X-Forwarded-For")
+		if len(addresses) != 1 {
+			return service.RegistrationNetwork{}
+		}
+		forwarded, err := netip.ParseAddr(strings.TrimSpace(addresses[0]))
+		if err != nil || forwarded.Unmap() != client || !client.IsGlobalUnicast() || client.IsPrivate() || sharedCarrierAddress.Contains(client) {
+			return service.RegistrationNetwork{}
+		}
+		network.TrustedClientIP = true
+	}
 	header := strings.TrimSpace(h.cfg.Server.RegistrationCountryHeader)
 	if header != "" {
 		values := c.Request.Header.Values(header)
@@ -82,3 +97,5 @@ func (h *AuthHandler) registrationNetwork(c *gin.Context) service.RegistrationNe
 	}
 	return network
 }
+
+var sharedCarrierAddress = netip.MustParsePrefix("100.64.0.0/10")

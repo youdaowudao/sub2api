@@ -93,6 +93,11 @@
 .vm-amt{display:flex;align-items:baseline;gap:3px;white-space:nowrap}
 .vm-amt b{font-size:16px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .vm-amt span{font-size:12px;color:var(--tx3)}
+.vm-quote{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px}
+.vm-official{display:inline-flex;align-items:baseline;gap:5px;max-width:100%;font-size:11.5px;color:var(--tx3);font-variant-numeric:tabular-nums}
+.vm-official s{min-width:0;overflow-wrap:anywhere}
+.vm-official-fold{white-space:nowrap;flex-shrink:0;border-radius:999px;padding:1px 5px;background:color-mix(in srgb,var(--ok) 13%,transparent);color:var(--ok);font-weight:650}
+.vm-official-multiple{color:var(--tx3);background:var(--well)}
 .vm-sub{font-size:11.5px;color:var(--tx3);white-space:nowrap;font-variant-numeric:tabular-nums}
 .vm-sub.vm-wrap{white-space:normal;line-height:1.45}
 .vm-plus{font-size:12px;color:#6a5fb5;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}

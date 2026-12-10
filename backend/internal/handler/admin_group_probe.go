@@ -40,7 +40,7 @@ func (h *OpenAIGatewayHandler) GroupProbeCompositeResolver() *service.CompositeR
 func NewGroupProbeExecutor(gateway *GatewayHandler, openai *OpenAIGatewayHandler, policy GroupProbeRoutePolicy) admin.GroupTestExecutor {
 	type groupProbeBusyKey struct {
 		adminID, groupID int64
-		protocol         string
+		protocol, model  string
 	}
 	var busy sync.Map
 	return func(parent context.Context, group *service.Group, adminID int64, model, requestedProtocol string, emit func(service.GroupProbeAttempt)) (result admin.GroupTestComplete) {
@@ -61,9 +61,9 @@ func NewGroupProbeExecutor(gateway *GatewayHandler, openai *OpenAIGatewayHandler
 		if service.GroupProbeModelReason(group.Platform, model) != "" {
 			return admin.GroupTestComplete{Status: "not_applicable", Error: "This model is not an ordinary text model"}
 		}
-		key := groupProbeBusyKey{adminID, group.ID, protocol}
+		key := groupProbeBusyKey{adminID, group.ID, protocol, model}
 		if _, loaded := busy.LoadOrStore(key, struct{}{}); loaded {
-			return admin.GroupTestComplete{Status: "not_applicable", Error: "该分组的这个接口已有测试在进行，请等它返回后再测"}
+			return admin.GroupTestComplete{Status: "not_applicable", Error: "该模型在此分组和接口已有测试进行，本次未发起。请等该模型测试结束后再测。"}
 		}
 		defer busy.Delete(key)
 

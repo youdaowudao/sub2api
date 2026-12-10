@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -9,6 +10,36 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+func (h *SettingHandler) UpdateAutoUpstreamCooldown(c *gin.Context) {
+	var req struct {
+		Revision  *int64 `json:"base_revision"`
+		Enabled   *bool  `json:"enabled"`
+		Threshold *int   `json:"failure_threshold"`
+		Window    *int   `json:"window_seconds"`
+		Cooldown  *int   `json:"cooldown_seconds"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Revision == nil || req.Enabled == nil ||
+		req.Threshold == nil || req.Window == nil || req.Cooldown == nil {
+		response.BadRequest(c, "Automatic cooldown settings are incomplete or invalid")
+		return
+	}
+	params := service.AutoCooldownParams{Enabled: *req.Enabled, FailureThreshold: *req.Threshold, WindowSeconds: *req.Window, CooldownSeconds: *req.Cooldown}
+	policy, err := h.settingService.UpdateAutoCooldown(c.Request.Context(), *req.Revision, params)
+	switch {
+	case errors.Is(err, service.ErrInvalidAutoCooldownPolicy):
+		response.BadRequest(c, err.Error())
+	case errors.Is(err, service.ErrAutoCooldownConflict):
+		c.JSON(409, gin.H{"code": 409, "message": err.Error()})
+	case err != nil:
+		response.ErrorFrom(c, err)
+	default:
+		if h.opsService != nil {
+			h.opsService.PublishAutoCooldownPolicy(policy)
+		}
+		response.Success(c, policy)
+	}
+}
 
 // UpdateVideoPriceWarning changes the global line without an additional read.
 func (h *SettingHandler) UpdateVideoPriceWarning(c *gin.Context) {

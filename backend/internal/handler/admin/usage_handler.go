@@ -689,6 +689,10 @@ func parseAdminUsageStatsFilters(c *gin.Context) (usagestats.UsageLogFilters, bo
 // CacheHitRate returns bounded prompt-token cache rates with the stats-card filters.
 func (h *UsageHandler) CacheHitRate(c *gin.Context) {
 	dimension := c.Query("dimension")
+	if c.Query("include_window_stats") == "1" {
+		h.windowStats(c, dimension, time.Now())
+		return
+	}
 	if dimension != "total" && dimension != "group" && dimension != "account" {
 		response.BadRequest(c, "dimension must be total, group or account")
 		return
@@ -717,27 +721,9 @@ func (h *UsageHandler) CacheHitRate(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var accountIDs []int64
-	if rawIDs, present := c.Request.URL.Query()["account_ids"]; present {
-		invalid := func() { response.BadRequest(c, "invalid account_ids (at most 1000, account dimension only)") }
-		if dimension != "account" || len(rawIDs) != 1 {
-			invalid()
-			return
-		}
-		parts := strings.Split(rawIDs[0], ",")
-		if len(parts) > 1000 {
-			invalid()
-			return
-		}
-		for _, part := range parts {
-			id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
-			if err != nil || id <= 0 {
-				invalid()
-				return
-			}
-			accountIDs = append(accountIDs, id)
-		}
-		accountIDs = normalizeCacheHitRateAccountIDs(accountIDs)
+	accountIDs, _, ok := parseCacheHitRateAccountIDs(c, dimension)
+	if !ok {
+		return
 	}
 	filters.StartTime, filters.EndTime = &start, &end
 	if performance {
@@ -759,4 +745,30 @@ func (h *UsageHandler) CacheHitRate(c *gin.Context) {
 		result.WindowStart, result.WindowEnd = start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)
 	}
 	response.Success(c, result)
+}
+
+func parseCacheHitRateAccountIDs(c *gin.Context, dimension string) (accountIDs []int64, present, ok bool) {
+	rawIDs, present := c.Request.URL.Query()["account_ids"]
+	if present {
+		invalid := func() { response.BadRequest(c, "invalid account_ids (at most 1000, account dimension only)") }
+		if dimension != "account" || len(rawIDs) != 1 {
+			invalid()
+			return nil, present, false
+		}
+		parts := strings.Split(rawIDs[0], ",")
+		if len(parts) > 1000 {
+			invalid()
+			return nil, present, false
+		}
+		for _, part := range parts {
+			id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+			if err != nil || id <= 0 {
+				invalid()
+				return nil, present, false
+			}
+			accountIDs = append(accountIDs, id)
+		}
+		accountIDs = normalizeCacheHitRateAccountIDs(accountIDs)
+	}
+	return accountIDs, present, true
 }

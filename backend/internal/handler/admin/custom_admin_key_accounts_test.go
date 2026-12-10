@@ -75,6 +75,14 @@ func TestScopedAdminAccountMiddlewareKeepsJWTAndDeniesUnavailableService(t *test
 		if w.Code != want {
 			t.Fatalf("restricted=%v status=%d", restricted, w.Code)
 		}
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?include_window_stats=1", nil))
+		if restricted {
+			want = http.StatusForbidden
+		}
+		if w.Code != want {
+			t.Fatalf("restricted=%v window statistics status=%d", restricted, w.Code)
+		}
 	}
 }
 

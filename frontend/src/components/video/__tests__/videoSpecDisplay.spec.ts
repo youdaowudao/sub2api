@@ -2,8 +2,26 @@ import { describe, expect, it } from 'vitest'
 import type { VideoModelCombination as C } from '@/api/modelPlaza'
 import type { VideoCatalogLineCost, VideoCatalogModel } from '@/api/videoModels'
 import { buildUserRows, buildAdminRows, costLevel, formatVideoPrice, materialSummary, missingPriceKey, profitWidth, splitModelName, familyIndex, is480Paused, hasSourceVideo, worstOrderMargin } from '../videoSpecDisplay'
+import { formatOfficialAmount, officialDiscountLabel, officialDraftDiscountMismatch } from '../videoOfficialComparison'
 const combo=(resolution='720p',seconds:C['seconds']={min:5,max:15},ref=false,amount=1):C=>({resolution,seconds,references:{min_videos:ref?1:0,max_images:2,max_audios:0,max_videos:ref?1:0,max_total:3,allow_first_frame:false,allow_last_frame:false},price:{unit:'per_item',amount}})
 const cost=(id:number,margin:number|null,reference:number|null=null):VideoCatalogLineCost=>({account_id:id,cost:{unit:'per_item',min:1,max:1},margin_percent:margin,reference_margin_percent:reference,reference_cost_per_second:reference===null?null:1})
+describe('official price display',()=>{
+ it('rounds both the decimal discount check and labels consistently',()=>{
+  expect(officialDraftDiscountMismatch(.01,{amount:'.40',discount:'.3'})).toBe(false)
+  expect(officialDraftDiscountMismatch(.01,{amount:'.40',discount:'.2'})).toBe(true)
+  expect(officialDraftDiscountMismatch(0,{amount:'.40',discount:'0'})).toBe(false)
+  expect(officialDraftDiscountMismatch(1e-8,{amount:'.40',discount:'.01'})).toBe(false)
+  expect(officialDiscountLabel(10.7)).toEqual({key:'officialMultiple',value:'1.07'})
+  expect(officialDiscountLabel(0)).toEqual({key:'officialFold',value:'0'})
+  expect(officialDiscountLabel(.01)).toEqual({key:'officialFold',value:'<0.1'})
+ })
+ it('keeps extreme but valid reference amounts and multiples compact',()=>{
+  expect(formatOfficialAmount(1e-40)).toBe('¥1e-40')
+  expect(formatOfficialAmount(Number.MAX_VALUE)).toBe('¥1.8e+308')
+  expect(formatOfficialAmount(1.06)).toBe('¥1.06')
+  expect(officialDiscountLabel(1e41)).toEqual({key:'officialMultiple',value:'1e+40'})
+ })
+})
 describe('customer rows A6',()=>{
  it('merges four resolutions after pairing, retains whole row for material filter and sorts',()=>{
   const cs=['1080p','360p','720p','480p'].flatMap(r=>[combo(r),combo(r,undefined,true)])

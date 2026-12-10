@@ -138,7 +138,7 @@
         <template #cell-status="{ row }">
           <div class="flex items-center gap-1.5">
             <span class="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium" :class="getStatusClass(row.status_code)">
-              {{ row.status_code }}
+              {{ recordStatusLabel(row) }}
             </span>
             <span
               v-if="row.severity"
@@ -154,7 +154,7 @@
         <template #cell-message="{ row }">
           <div :class="recordOf(row) ? ['rounded border-l-2 px-2 py-1', messageTone(row.severity)] : ''">
             <div v-if="recordOf(row)" class="mb-1 flex flex-wrap items-center gap-1 text-[11px]">
-              <span class="rounded px-1.5 py-0.5 font-medium" :class="getStatusClass(row.status_code)">{{ row.status_code }}</span>
+              <span class="rounded px-1.5 py-0.5 font-medium" :class="getStatusClass(row.status_code)">{{ recordStatusLabel(row) }}</span>
               <span v-if="recordOf(row)?.record_category" class="text-gray-600 dark:text-gray-300">{{ t('admin.ops.records.recovery.' + recordOf(row)?.record_category) }}</span>
               <span v-else-if="recordOf(row)?.is_request_error" class="text-rose-600 dark:text-rose-400">{{ t('admin.ops.records.request') }}</span>
               <span v-if="recordOf(row)?.is_upstream_error" class="text-amber-700 dark:text-amber-400">{{ t('admin.ops.records.upstream') }}</span>
@@ -256,6 +256,7 @@ import type { Column } from '@/components/common/types'
 import { getSeverityClass, formatDateTime } from '../utils/opsFormatters'
 import { mapErrorCategory } from '@/utils/errorCategory'
 import { mapErrorSortKey, statusCodeBadgeClass } from '@/utils/errorBadges'
+import { errorRecordUsesUpstream, type RecordFilters } from '../useOpsErrorRecords'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -376,6 +377,7 @@ function getTypeBadge(log: OpsErrorLog): { label: string; className: string } {
 }
 
 interface Props {
+  recordScope?: RecordFilters['scope']
   adminLayoutKey?: string
   recordMeta?: Record<number, OpsErrorRecord>
   topHorizontalScroll?: boolean
@@ -414,6 +416,21 @@ interface Emits {
 const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
 const recordOf = (row: OpsErrorLog) => props.recordMeta?.[row.id]
+
+function recordStatusLabel(row: OpsErrorLog): string {
+  const record = recordOf(row)
+  if (!record) return String(row.status_code)
+  const request = record.client_status_code
+    ? `${t('admin.ops.records.requestStatus')} ${record.client_status_code}`
+    : ''
+  const upstream = record.upstream_status_code
+    ? `${t('admin.ops.records.upstreamStatus')} ${record.upstream_status_code}`
+    : ''
+  const primaryUpstream = errorRecordUsesUpstream(record, props.recordScope ?? 'all')
+  return (primaryUpstream
+    ? [upstream || t('admin.ops.records.noUpstreamStatus'), request]
+    : [request || String(row.status_code), upstream]).filter(Boolean).join(' · ')
+}
 function recoveryTone(record: OpsErrorRecord) {
   switch (record.recovery?.state) {
     case 'high_risk': return 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-200'

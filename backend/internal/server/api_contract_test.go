@@ -29,6 +29,16 @@ import (
 func TestAPIContracts(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	const defaultAutoCooldown = `{
+		"current": {"enabled": false, "failure_threshold": 5, "window_seconds": 120, "cooldown_seconds": 60, "revision": 0, "effective_at": "0001-01-01T00:00:00Z"},
+		"preset": {"enabled": false, "failure_threshold": 5, "window_seconds": 120, "cooldown_seconds": 60},
+		"ranges": {
+			"failure_threshold": {"min": 2, "max": 20},
+			"window_seconds": {"min": 30, "max": 300},
+			"cooldown_seconds": {"min": 15, "max": 120}
+		}
+	}`
+
 	tests := []struct {
 		name       string
 		setup      func(t *testing.T, deps *contractDeps)
@@ -829,6 +839,7 @@ func TestAPIContracts(t *testing.T) {
 						"ops_query_mode_default": "auto",
 						"cache_hit_rate_default_range": "today",
 						"ops_metrics_interval_seconds": 60,
+						"auto_upstream_cooldown": ` + defaultAutoCooldown + `,
 						"site_name": "Sub2API",
 						"site_logo": "",
 						"site_subtitle": "Subtitle",
@@ -1273,6 +1284,7 @@ func TestAPIContracts(t *testing.T) {
 					"ops_query_mode_default": "auto",
 					"cache_hit_rate_default_range": "today",
 					"ops_metrics_interval_seconds": 60,
+					"auto_upstream_cooldown": ` + defaultAutoCooldown + `,
 					"min_claude_code_version": "",
 					"max_claude_code_version": "",
 					"allow_ungrouped_key_scheduling": false,

@@ -44,6 +44,11 @@
               class="w-44 max-w-full"
               @change="handleGroupFilterChange"
             />
+            <div class="flex items-center gap-2">
+              <span class="shrink-0 text-sm">{{ t('admin.usageTableStats.time') }}</span>
+              <Select :model-value="statsPreset" :options="statsPresets" :aria-label="t('admin.usageTableStats.time')"
+                class="w-40" data-testid="group-stats-time" @change="changeStatsTime" />
+            </div>
           </div>
 
           <!-- Right: actions -->
@@ -116,7 +121,11 @@
       </template>
 
       <template #table>
-        <p v-if="!hiddenColumns.has('cache_hit_rate') && cacheRateWindow" class="px-3 py-2 text-xs text-gray-500">{{ t('usage.cacheRateDateWindow', { range: cacheRateWindow }) }} · {{ t('usage.cacheRateRequestGroup') }}</p>
+        <p v-if="isColumnVisible('cache_hit_rate') && statsWindowLabel" class="px-3 py-2 text-xs text-gray-500">{{ statsWindowLabel }} · {{ t('usage.cacheRateRequestGroup') }}</p>
+        <div v-if="groups.length && isColumnVisible('cache_hit_rate') && windowStatsError" role="alert" class="flex items-center gap-2 px-3 py-2 text-sm text-rose-600">
+          <span>{{ t('admin.usageTableStats.failed', { range: statsPresetLabel }) }} {{ windowStatsError }}</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-testid="retry-group-stats" @click="retryGroupWindowStats">{{ t('common.retry') }}</button>
+        </div>
         <DataTable admin-layout-key="groups"
           :columns="columns"
           :data="sortedGroups"
@@ -280,7 +289,17 @@
           </template>
 
           <template #cell-cache_hit_rate="{ row }">
-            <CacheHitRateCell :item="cacheHitRateByGroupId[row.id]" :loading="cacheHitRateLoading" :error="cacheHitRateError" />
+            <div v-if="statsWindowLabel" class="space-y-0.5 text-xs tabular-nums">
+              <div>{{ t('admin.accounts.stats.requests') }} {{ (windowStatsByGroupId[row.id]?.requests ?? 0).toLocaleString() }}</div>
+              <div>{{ t('admin.accounts.stats.tokens') }} {{ (windowStatsByGroupId[row.id]?.total_tokens ?? 0).toLocaleString() }}</div>
+              <div>{{ t('admin.usageTableStats.actualCost') }} {{ formatUsd(windowStatsByGroupId[row.id]?.actual_cost ?? 0) }}</div>
+              <div class="flex items-center gap-1">
+                <span>{{ t('admin.groups.columns.cacheHitRate') }}</span>
+                <CacheHitRateCell :item="{ requests: 0, cache_hit_rate: windowStatsByGroupId[row.id]?.cache_hit_rate ?? null }"
+                  :show-requests="false" :loading="false" :error="null" />
+              </div>
+            </div>
+            <CacheHitRateCell v-else :loading="windowStatsLoading" :error="windowStatsError" />
           </template>
           <template #cell-account_count="{ row }">
             <div class="space-y-0.5 text-xs">
@@ -4247,7 +4266,7 @@
       :show="showRateMultipliersModal"
       :group="rateMultipliersGroup"
       @close="showRateMultipliersModal = false"
-      @success="loadGroups"
+      @success="loadGroups(true)"
     />
 
     <!-- Group RPM Overrides Modal -->
@@ -4255,7 +4274,7 @@
       :show="showRPMOverridesModal"
       :group="rpmOverridesGroup"
       @close="showRPMOverridesModal = false"
-      @success="loadGroups"
+      @success="loadGroups(true)"
     />
     <RunningRequestsDialog :show="runningDialog" :filters="runningFilter" @close="runningDialog = false" />
   </AppLayout>
@@ -4273,9 +4292,9 @@ import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import { useOnboardingStore } from "@/stores/onboarding";
 import { adminAPI } from "@/api/admin";
-import type { CacheHitRateItem } from '@/types';
+import type { GroupStat } from '@/types';
 import CacheHitRateCell from '@/components/admin/usage/CacheHitRateCell.vue';
-import { useCacheHitRateDefaultRange } from '@/composables/useCacheHitRateDefaultRange';
+import { formatAdminTableStatsWindow, useAdminTableStatsWindow } from '@/composables/useAdminTableStatsWindow';
 import type {
   AdminGroup,
   CodexModelsManifestConfig,
@@ -4509,7 +4528,7 @@ const allColumns = computed<Column[]>(() => {
     { key: "status", label: t("admin.groups.columns.status"), sortable: true },
     { key: "actions", label: t("admin.groups.columns.actions"), sortable: false },
   ];
-  const cacheRateColumn: Column = { key: 'cache_hit_rate', label: t('admin.groups.columns.cacheHitRate'), sortable: false };
+  const cacheRateColumn: Column = { key: 'cache_hit_rate', label: t('admin.usageTableStats.column'), sortable: false };
   if (authStore.isSimpleMode) return [...basic.slice(0, 4), cacheRateColumn, ...basic.slice(4)];
   return [
     ...basic.slice(0, 3),
@@ -4606,27 +4625,65 @@ const hasVisibleUsageSummaryConsumer = computed(
 );
 const hasVisibleCapacityColumn = computed(() => !authStore.isSimpleMode && isColumnVisible("capacity"));
 
-const cacheHitRateByGroupId = ref<Record<number, CacheHitRateItem>>({});
-const cacheHitRateLoading = ref(false);
-const cacheRateWindow = ref('');
-const cacheHitRateError = ref<string | null>(null);
-let cacheHitRateReqSeq = 0;
-const { dates: cacheHitRateDates } = useCacheHitRateDefaultRange(() => { void loadCacheHitRates(); });
-const loadCacheHitRates = async () => {
-  const seq = ++cacheHitRateReqSeq;
-  cacheRateWindow.value = '';
-  if (hiddenColumns.has('cache_hit_rate')) { cacheHitRateLoading.value = false; return; }
-  cacheHitRateLoading.value = true; cacheHitRateError.value = null; cacheHitRateByGroupId.value = {};
-  const dates = cacheHitRateDates.value;
+const statsTime = useAdminTableStatsWindow();
+const { preset: statsPreset, options: statsPresets, presetLabel: statsPresetLabel } = statsTime;
+const windowStatsByGroupId = ref<Record<number, GroupStat>>({});
+const windowStatsLoading = ref(false);
+const statsWindowLabel = ref('');
+const windowStatsError = ref<string | null>(null);
+let windowStatsSeq = 0;
+let windowStatsKey = '';
+
+const invalidateWindowStats = () => {
+  windowStatsSeq++;
+  windowStatsKey = '';
+  windowStatsLoading.value = false;
+  windowStatsByGroupId.value = {};
+  statsWindowLabel.value = '';
+  windowStatsError.value = null;
+};
+
+const loadGroupWindowStats = async () => {
+  if (!isColumnVisible('cache_hit_rate') || !groups.value.length) return;
+  const range = statsTime.range();
+  const key = JSON.stringify(range);
+  if (windowStatsKey === key) return;
+  invalidateWindowStats();
+  windowStatsKey = key;
+  const seq = windowStatsSeq;
+  windowStatsLoading.value = true;
   try {
-    const result = await adminAPI.usage.getCacheHitRate({ dimension: 'group', start_date: dates.start, end_date: dates.end });
-    if (seq !== cacheHitRateReqSeq) return;
-    cacheHitRateByGroupId.value = Object.fromEntries(result.items.map(item => [item.id, item]));
-    cacheRateWindow.value = result.start_date && result.end_date ? [result.start_date, result.end_date].join(' – ') : t('usage.cacheRateWindowUnknown');
+    const result = await adminAPI.usage.getCacheHitRate({ dimension: 'group', include_window_stats: 1, ...range });
+    if (seq !== windowStatsSeq) return;
+    if (!statsTime.isCurrent(range)) {
+      windowStatsError.value = t('admin.usageTableStats.dateChanged');
+      return;
+    }
+    if (!Array.isArray(result.groups) || !result.stats_window) {
+      windowStatsError.value = t('admin.usageTableStats.unavailable');
+      return;
+    }
+    windowStatsByGroupId.value = Object.fromEntries(result.groups.map(item => [item.group_id, item]));
+    statsWindowLabel.value = formatAdminTableStatsWindow(result.stats_window);
   } catch (error) {
-    if (seq !== cacheHitRateReqSeq) return;
-    cacheHitRateError.value = extractApiErrorMessage(error);
-  } finally { if (seq === cacheHitRateReqSeq) cacheHitRateLoading.value = false; }
+    if (seq !== windowStatsSeq) return;
+    windowStatsError.value = statsTime.isCurrent(range)
+      ? extractApiErrorMessage(error)
+      : t('admin.usageTableStats.dateChanged');
+  } finally {
+    if (seq === windowStatsSeq) windowStatsLoading.value = false;
+  }
+};
+
+const changeStatsTime = (value: string | number | boolean | null) => {
+  if (!statsTime.select(value)) return;
+  invalidateWindowStats();
+  void loadGroupWindowStats();
+};
+
+const retryGroupWindowStats = () => {
+  invalidateWindowStats();
+  void loadGroupWindowStats();
 };
 
 const toggleColumn = (key: string) => {
@@ -4642,7 +4699,7 @@ const toggleColumn = (key: string) => {
       (key === 'usage' && usageSortOptions.value.some(option => option.key === localSort.key.value)) || key === localSort.key.value) localSort.clear();
   }
   saveColumnsToStorage();
-  if (key === "cache_hit_rate") void loadCacheHitRates();
+  if (wasHidden && key === "cache_hit_rate") void loadGroupWindowStats();
 
   if (wasHidden && (key === "usage" || key === "billing_type")) {
     loadUsageSummary();
@@ -4900,7 +4957,7 @@ const mobileSortOptions = computed(() => [
   ...(isColumnVisible('cache_hit_rate') ? [{ key: 'cache_hit_rate', label: t('admin.groups.columns.cacheHitRate') }] : []),
 ]);
 const sortedGroups = computed(() => localSort.rows(groups.value, (row, key) => {
-  if (key === 'cache_hit_rate') return cacheHitRateByGroupId.value[row.id]?.cache_hit_rate;
+  if (key === 'cache_hit_rate') return windowStatsByGroupId.value[row.id]?.cache_hit_rate;
   if (key === 'concurrencyUsed' || key === 'concurrencyMax') return capacityMap.value.get(row.id)?.[key];
   if (key === 'today_cost' || key === 'yesterday_cost' || key === 'total_cost') return usageLoading.value ? null : usageMap.value.get(row.id)?.[key];
   return null;
@@ -5868,7 +5925,8 @@ const cancelUnsupportedLive = () => {
   pendingLiveForm.value = null;
 };
 
-const loadGroups = async () => {
+const loadGroups = async (refreshStats = false) => {
+  if (refreshStats) invalidateWindowStats();
   if (abortController) {
     abortController.abort();
   }
@@ -5901,7 +5959,7 @@ const loadGroups = async () => {
         new Set(response.items.map(group => group.id)).size === response.total) {
       acceptCandidateSnapshot(response.items, fullRead);
     }
-    void loadCacheHitRates();
+    void loadGroupWindowStats();
     pagination.total = response.total;
     pagination.pages = response.pages;
     if (hasVisibleUsageSummaryConsumer.value) {
@@ -6018,7 +6076,11 @@ const loadCapacitySummary = async () => {
   }
 };
 
-const refreshGroups = () => { markFormCandidatesStale(); void loadGroups(); };
+const refreshGroups = () => {
+  markFormCandidatesStale();
+  statsTime.refreshRecentRange();
+  void loadGroups(true);
+};
 const handleGroupFilterChange = () => { pagination.page = 1; void loadGroups(); };
 
 let searchTimeout: ReturnType<typeof setTimeout>;
@@ -6338,7 +6400,7 @@ const handleCreateGroup = async () => {
     markFormCandidatesStale();
     appStore.showSuccess(t("admin.groups.groupCreated"));
     closeCreateModal();
-    loadGroups();
+    loadGroups(true);
     // Only advance tour if active, on submit step, and creation succeeded
     if (onboardingStore.isCurrentStep('[data-tour="group-form-submit"]')) {
       onboardingStore.nextStep(500);
@@ -6715,7 +6777,7 @@ const handleUpdateGroup = async () => {
     markFormCandidatesStale();
     appStore.showSuccess(t("admin.groups.groupUpdated"));
     closeEditModal();
-    loadGroups();
+    loadGroups(true);
   } catch (error: any) {
     appStore.showError(
       extractApiErrorMessage(error, t("admin.groups.failedToUpdate")),
@@ -6771,7 +6833,7 @@ const handleDuplicate = async (group: AdminGroup) => {
     appStore.showSuccess(
       t("admin.groups.duplicateSuccess", { name: duplicate.name }),
     );
-    await loadGroups();
+    await loadGroups(true);
   } catch (error: unknown) {
     appStore.showError(
       extractApiErrorMessage(error, t("admin.groups.duplicateFailed")),
@@ -6976,7 +7038,7 @@ const handleDelete = (group: AdminGroup) => {
 const handleGroupDeletionFinished = () => {
   deletingGroup.value = null;
   markFormCandidatesStale();
-  void loadGroups();
+  void loadGroups(true);
 };
 
 // 监听 subscription_type 变化，订阅模式时 is_exclusive 默认为 true；标准模式清空高峰配置
@@ -7203,7 +7265,7 @@ const saveSortOrder = async () => {
     appStore.showSuccess(t('admin.groups.sortOrderUpdated'));
     sortSubmitting.value = false;
     closeSortModal();
-    void loadGroups();
+    void loadGroups(true);
   } catch {
     sortSaveError.value = true;
   } finally {
@@ -7220,7 +7282,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  cacheHitRateReqSeq++;
+  windowStatsSeq++;
   clearTimeout(searchTimeout);
   invalidateFormCandidates();
   ++sortLoadSeq;

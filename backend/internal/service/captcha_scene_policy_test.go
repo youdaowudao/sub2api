@@ -40,7 +40,7 @@ func TestCaptchaSceneValidationAndOAuthRegistrationGate(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = svc.prepareRegistration(ctx, policy, "new@example.com", "", input, registrationOAuthAuto)
+		_, err = svc.prepareRegistration(ctx, policy, registrationNetworkFromContext(ctx), "new@example.com", "", input, registrationOAuthAuto)
 		return err
 	}
 	err := check(OAuthRegistrationCaptcha{})

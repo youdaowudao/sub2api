@@ -10,6 +10,7 @@ import type {
   ScheduledTestResult,
   CreateScheduledTestPlanRequest,
   ManualWhitelistTestRun,
+  WhitelistDraftTarget,
   UpdateScheduledTestPlanRequest
 } from '@/types'
 
@@ -87,6 +88,11 @@ export async function startWhitelistRun(accountId: number, body?: { concurrency:
   return data
 }
 
+export async function startDraftWhitelistRun(accountId: number, body: { concurrency: number } & ({ models: WhitelistDraftTarget[] } | { retry_run_id: string }), options?: SessionRequestOptions): Promise<ManualWhitelistTestRun> {
+  const { data } = await apiClient.post<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run/draft`, body, options)
+  return data
+}
+
 export async function cancelWhitelistRun(accountId: number, runId: string, options?: SessionRequestOptions): Promise<ManualWhitelistTestRun> {
   const { data } = await apiClient.post<ManualWhitelistTestRun>(`/admin/accounts/${accountId}/whitelist-test-run/cancel`, { run_id: runId }, options)
   return data
@@ -95,6 +101,7 @@ export async function cancelWhitelistRun(accountId: number, runId: string, optio
 export const scheduledTestsAPI = {
   getWhitelistRun,
   startWhitelistRun,
+  startDraftWhitelistRun,
   cancelWhitelistRun,
   listByAccount,
   create,

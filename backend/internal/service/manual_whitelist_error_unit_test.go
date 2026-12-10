@@ -15,6 +15,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDraftWhitelistBatchSeparatesSavedModelsAndSyncedProtocols(t *testing.T) {
+	account := &Account{
+		Platform: PlatformCommandCode, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key": "synthetic-test-key", "base_url": "https://fixture.invalid/v1",
+			"model_mapping": map[string]any{"saved-model": "saved-model"},
+		},
+	}
+	responses, unknown := APIProtocolResponses, ""
+	rows := DraftWhitelistBatchModels(context.Background(), account, []ManualWhitelistModelInput{
+		{Model: "candidate-model", PreviewProtocol: &responses},
+		{Model: "unknown-model", PreviewProtocol: &unknown},
+		{Model: "saved-model", PreviewProtocol: &responses},
+		{Model: "manual-unsaved-model"},
+		{Model: "candidate-model"},
+	})
+	require.Len(t, rows, 4)
+	require.Equal(t, "candidate-model", rows[0].Model)
+	require.Equal(t, "pending", rows[0].Status)
+	require.Equal(t, &responses, rows[0].PreviewProtocol)
+	require.Equal(t, "skipped", rows[1].Status)
+	require.Equal(t, &unknown, rows[1].PreviewProtocol)
+	require.ErrorContains(t, DraftWhitelistNoModelsError([]WhitelistModelResult{rows[1], rows[3]}), "unknown-model。未发起测试。无法确定上游协议")
+	require.Equal(t, "pending", rows[2].Status)
+	require.Nil(t, rows[2].PreviewProtocol)
+	require.Equal(t, "skipped", rows[3].Status)
+}
+
 type manualPoolUnavailableUpstream struct {
 	HTTPUpstream
 	err   error

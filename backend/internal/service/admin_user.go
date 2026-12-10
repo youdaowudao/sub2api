@@ -16,6 +16,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // User management implementations
@@ -130,6 +131,12 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 	if err != nil {
 		return nil, err
 	}
+	if input.InviterID < 0 {
+		return nil, ErrInvalidInviterInput
+	}
+	if input.InviterID > 0 && role != RoleUser {
+		return nil, ErrInviterRequiresUserRole
+	}
 
 	user := &User{
 		Email:         input.Email,
@@ -145,9 +152,19 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 		RestrictPublicGroups: input.RestrictPublicGroups,
 	}
 	if err := user.SetPassword(input.Password); err != nil {
+		if input.InviterID > 0 {
+			if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+				return nil, ErrInvitedUserPasswordTooLong
+			}
+			return nil, ErrInviterChangeRolledBack.WithCause(err)
+		}
 		return nil, err
 	}
-	if err := s.userRepo.Create(ctx, user); err != nil {
+	if input.InviterID > 0 {
+		if err := s.createUserWithInviter(ctx, user, input.InviterID); err != nil {
+			return nil, err
+		}
+	} else if err := s.userRepo.Create(ctx, user); err != nil {
 		return nil, err
 	}
 	// 创建管理员属权限敏感操作，落审计日志（含操作者），便于事后追溯。

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -228,34 +229,57 @@ func manualWhitelistAccount(c *gin.Context) (context.Context, int64, bool) {
 }
 
 func (h *ScheduledTestHandler) StartManualWhitelistRun(c *gin.Context) {
+	h.startManualWhitelistRun(c, false)
+}
+
+func (h *ScheduledTestHandler) StartDraftManualWhitelistRun(c *gin.Context) {
+	h.startManualWhitelistRun(c, true)
+}
+
+func (h *ScheduledTestHandler) startManualWhitelistRun(c *gin.Context, draft bool) {
 	ctx, id, ok := manualWhitelistAccount(c)
 	if !ok {
 		return
 	}
-	options := service.ManualWhitelistStartOptions{Concurrency: service.ManualWhitelistDefaultConcurrency}
+	options := service.ManualWhitelistStartOptions{Concurrency: service.ManualWhitelistDefaultConcurrency, Draft: draft}
+	badRequest := func(message string) {
+		if draft {
+			response.ErrorFrom(c, infraerrors.BadRequest("INVALID_MANUAL_TEST", message))
+			return
+		}
+		response.BadRequest(c, message)
+	}
 	var body map[string]json.RawMessage
 	decoder := json.NewDecoder(c.Request.Body)
 	if err := decoder.Decode(&body); err != nil && err != io.EOF {
-		response.BadRequest(c, "测试参数必须为JSON对象")
+		badRequest("测试参数必须为JSON对象")
 		return
 	} else if err == nil {
 		var trailing any
 		if body == nil || decoder.Decode(&trailing) != io.EOF {
-			response.BadRequest(c, "测试参数必须为单个JSON对象")
+			badRequest("测试参数必须为单个JSON对象")
 			return
 		}
 	}
 	if raw, exists := body["concurrency"]; exists {
 		value, err := service.ParseAccountTestConcurrency(raw)
 		if err != nil {
-			response.BadRequest(c, err.Error())
+			badRequest(err.Error())
 			return
 		}
 		options.Concurrency = value
 	}
 	if raw, exists := body["retry_run_id"]; exists {
 		if json.Unmarshal(raw, &options.RetryRunID) != nil || strings.TrimSpace(options.RetryRunID) == "" {
-			response.BadRequest(c, "重测需要原测试记录，请刷新后重试")
+			badRequest("重测需要原测试记录，请刷新后重试")
+			return
+		}
+	}
+	if draft {
+		models, hasModels := body["models"]
+		_, hasRetry := body["retry_run_id"]
+		if hasModels == hasRetry || (hasModels && (json.Unmarshal(models, &options.Models) != nil || len(options.Models) == 0)) {
+			badRequest("请选择当前名单，或指定要重测的原草稿轮次")
 			return
 		}
 	}

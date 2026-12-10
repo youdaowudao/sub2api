@@ -96,6 +96,7 @@ type paymentFulfillmentAffiliateAccrueCall struct {
 }
 
 type paymentFulfillmentAffiliateRepoStub struct {
+	AffiliateRepository
 	inviteeSummary *AffiliateSummary
 	inviterSummary *AffiliateSummary
 	accrueCalls    []paymentFulfillmentAffiliateAccrueCall
@@ -1209,6 +1210,22 @@ func TestExecuteSubscriptionFulfillmentAppliesAffiliateRebate(t *testing.T) {
 }
 
 func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAudit(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		rebateAction string
+	}{
+		{name: "applied", rebateAction: "AFFILIATE_REBATE_APPLIED"},
+		{name: "skipped", rebateAction: "AFFILIATE_REBATE_SKIPPED"},
+		{name: "pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSubscriptionRetryRebate(t, tc.rebateAction)
+		})
+	}
+}
+
+func assertSubscriptionRetryRebate(t *testing.T, rebateAction string) {
+	t.Helper()
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
@@ -1236,6 +1253,7 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 		SetSubscriptionGroupID(7).
 		SetSubscriptionDays(30).
 		SetStatus(OrderStatusPaid).
+		SetPaidAt(time.Now().Add(-time.Hour)).
 		SetExpiresAt(time.Now().Add(time.Hour)).
 		SetClientIP("127.0.0.1").
 		SetSrcHost("api.example.com").
@@ -1248,13 +1266,15 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 		SetOperator("system").
 		Save(ctx)
 	require.NoError(t, err)
-	_, err = client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(order.ID, 10)).
-		SetAction("AFFILIATE_REBATE_APPLIED").
-		SetDetail(`{"baseAmount":80,"rebateAmount":16}`).
-		SetOperator("system").
-		Save(ctx)
-	require.NoError(t, err)
+	if rebateAction != "" {
+		_, err = client.PaymentAuditLog.Create().
+			SetOrderID(strconv.FormatInt(order.ID, 10)).
+			SetAction(rebateAction).
+			SetDetail(`{"baseAmount":80}`).
+			SetOperator("system").
+			Save(ctx)
+		require.NoError(t, err)
+	}
 
 	inviterID := int64(9001)
 	affiliateRepo := &paymentFulfillmentAffiliateRepoStub{
@@ -1285,13 +1305,20 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 		affiliateService: NewAffiliateService(affiliateRepo, settingSvc, nil, nil),
 	}
 
-	err = svc.ExecuteSubscriptionFulfillment(ctx, order.ID)
+	newInviterID := int64(9002)
+	affiliateRepo.inviteeSummary.InviterID = &newInviterID
+	err = svc.RetryFulfillment(ctx, order.ID)
 	require.NoError(t, err)
 
 	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
-	require.Empty(t, affiliateRepo.accrueCalls)
+	if rebateAction == "" {
+		require.Len(t, affiliateRepo.accrueCalls, 1)
+		require.Equal(t, newInviterID, affiliateRepo.accrueCalls[0].inviterID)
+	} else {
+		require.Empty(t, affiliateRepo.accrueCalls)
+	}
 	require.Zero(t, subRepo.createCalls)
 }
 

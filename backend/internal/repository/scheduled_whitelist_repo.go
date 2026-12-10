@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -143,25 +144,23 @@ func (r *scheduledTestPlanRepository) createWhitelistPlan(ctx context.Context, i
 			return nil, false, infraerrors.Conflict("WHITELIST_TEST_BUSY", "该账号已有批量检测，完成后可再次开始")
 		}
 	}
-	if len(service.WhitelistTextTestModels(a)) == 0 {
+	if !options.Draft && len(service.WhitelistTextTestModels(a)) == 0 {
 		return nil, false, infraerrors.BadRequest("WHITELIST_TEST_NO_MODELS", "请先保存至少一个可测文本白名单模型")
 	}
 	if options.Concurrency > 0 && time.Until(deadline) < time.Minute {
 		return nil, false, infraerrors.New(503, "WHITELIST_START_TIMEOUT", "启动预算已不足，本次未启动，请重试")
 	}
 	state := a.ScheduledWhitelistState()
-	if state.ScopeRevision == "" {
+	initializeScope := state.ScopeRevision == ""
+	if initializeScope {
 		if options.RetryRunID != "" {
 			return nil, false, service.ErrWhitelistTestStale
 		}
 		state.ScopeRevision = service.NewWhitelistTestToken()
-		if err = writeWhitelistState(ctx, tx, a.ID, state, false); err != nil {
-			return nil, false, err
-		}
 	}
 	var batchRaw any
 	if input.Kind == service.ScheduledTestWhitelistManual {
-		b := &service.WhitelistBatchState{RunID: service.NewWhitelistTestToken(), ScopeRevision: state.ScopeRevision, ConnectionProof: service.WhitelistConnectionProof(a), StartedAt: time.Now(), Models: service.WhitelistBatchModels(a)}
+		var source *service.WhitelistBatchState
 		if options.RetryRunID != "" {
 			if existing == nil {
 				return nil, false, service.ErrWhitelistTestStale
@@ -173,10 +172,28 @@ func (r *scheduledTestPlanRepository) createWhitelistPlan(ctx context.Context, i
 				}
 				return nil, false, e
 			}
-			var source *service.WhitelistBatchState
-			if json.Unmarshal(raw, &source) != nil || source == nil || source.RunID != options.RetryRunID {
+			if json.Unmarshal(raw, &source) != nil || source == nil || source.RunID != options.RetryRunID || source.IsDraft() != options.Draft {
 				return nil, false, service.ErrWhitelistTestStale
 			}
+		}
+		b := &service.WhitelistBatchState{RunID: service.NewWhitelistTestToken(), ScopeRevision: state.ScopeRevision, ConnectionProof: service.WhitelistConnectionProof(a), StartedAt: time.Now()}
+		if options.Draft {
+			b.ScopeRevision = service.DraftWhitelistScopeRevision(state.ScopeRevision)
+			models := options.Models
+			if source != nil {
+				models = make([]service.ManualWhitelistModelInput, 0, len(source.Models))
+				for _, row := range source.Models {
+					models = append(models, service.ManualWhitelistModelInput{Model: row.Model, PreviewProtocol: row.PreviewProtocol})
+				}
+			}
+			b.Models = service.DraftWhitelistBatchModels(ctx, a, models)
+			if source == nil && !slices.ContainsFunc(b.Models, func(row service.WhitelistModelResult) bool { return row.Status == "pending" }) {
+				return nil, false, service.DraftWhitelistNoModelsError(b.Models)
+			}
+		} else {
+			b.Models = service.WhitelistBatchModels(a)
+		}
+		if source != nil {
 			if e := service.ContinueManualWhitelist(a, source, b); e != nil {
 				return nil, false, e
 			}
@@ -196,6 +213,11 @@ func (r *scheduledTestPlanRepository) createWhitelistPlan(ctx context.Context, i
 			return nil, false, e
 		}
 		batchRaw = string(raw)
+	}
+	if initializeScope {
+		if err = writeWhitelistState(ctx, tx, a.ID, state, false); err != nil {
+			return nil, false, err
+		}
 	}
 	var row *sql.Row
 	if existing != nil {
@@ -402,9 +424,9 @@ func (r *scheduledTestPlanRepository) ClaimWhitelistStep(ctx context.Context, in
 	b.InFlight = ""
 	b.LeaseToken = ""
 	b.LeaseUntil = nil
-	if b.ScopeRevision != a.ScheduledWhitelistState().ScopeRevision || b.ConnectionProof != service.WhitelistConnectionProof(a) {
+	if reason := service.WhitelistConfigurationStopReason(a, b); reason != "" {
 		if p.Kind == service.ScheduledTestWhitelistManual {
-			b.RequestStop(service.WhitelistConfigurationStopReason(a, b))
+			b.RequestStop(reason)
 		} else {
 			b.Cancelled = true
 		}

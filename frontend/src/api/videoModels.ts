@@ -3,7 +3,16 @@ import type { VideoModelSpec, VideoModelCombination } from './modelPlaza'
 import type { ChannelModelPricing } from './admin/channels'
 import type { OpenAIVideoSettings, VideoRelayModelOverride } from '@/components/account/openAIVideoSettings'
 
-export type VideoPresentation = { note?: string; rank?: number }
+export interface VideoOfficialComparison { amount: number; discount: number }
+export interface VideoOfficialPosition { combination_index: number; seconds?: number }
+export interface VideoOfficialSlot extends VideoOfficialPosition { key: string }
+export interface VideoOfficialOffer extends VideoOfficialPosition { amount: number; discount?: number }
+export type VideoPresentation = { note?: string; rank?: number; official_comparisons?: Record<string, VideoOfficialComparison> }
+export type VideoPresentationPatch = {
+  notes?: Record<string, string>
+  order?: string[]
+  official_comparisons?: Record<string, Record<string, VideoOfficialComparison | null>>
+}
 export interface VideoGroupRef { id: number; name: string; status: string; sort_order: number }
 export interface VideoSettingsSource {
   account_id: number
@@ -26,6 +35,8 @@ export interface VideoCatalogModel {
   id: string
   video: VideoModelSpec
   source?: { price_card_index: number; accounts: VideoSettingsSource[] }
+  official_slots?: VideoOfficialSlot[]
+  official_comparisons?: VideoOfficialOffer[]
 }
 export interface VideoCatalogGroup extends VideoGroupRef {
   models: VideoCatalogModel[]
@@ -77,7 +88,7 @@ export const videoModelsAPI = {
   async repairAccounts(groupId: number, page: number, options?: SessionRequestOptions) {
     return (await apiClient.get<{ accounts: VideoSettingsSource[]; has_more: boolean }>('/admin/video-models/repair-accounts', { params: { group_id: groupId, page, page_size: 20 }, ...options })).data
   },
-  async saveGroup(id: number, fields: { expected_updated_at: string; video_presentation_patch?: { notes?: Record<string, string>; order?: string[] }; model_pricing_patch?: { create_only?: true; upsert?: ChannelModelPricing[]; remove?: { platform: string; models: string[] }[] } }, options?: SessionRequestOptions) {
+  async saveGroup(id: number, fields: { expected_updated_at: string; video_presentation_patch?: VideoPresentationPatch; model_pricing_patch?: { create_only?: true; upsert?: ChannelModelPricing[]; remove?: { platform: string; models: string[] }[] } }, options?: SessionRequestOptions) {
     return (await apiClient.patch<{ id: number; updated_at: string; video_presentation?: Record<string, VideoPresentation> | null }>('/admin/groups/' + id, fields, options)).data
   },
   async saveSpec(id: number, fields: VideoSettingsSave, options?: SessionRequestOptions) {
