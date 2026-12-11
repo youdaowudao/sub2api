@@ -633,6 +633,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			wroteFallback := false
 			if !upstreamErrorAlreadyCommunicated {
 				wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
+				setOpsAdminForwardDiagnostic(c, err, wroteFallback)
 			}
 			reqLog.Error("gateway.cc.forward_failed",
 				zap.Int64("account_id", account.ID),

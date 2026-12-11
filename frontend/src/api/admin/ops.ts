@@ -21,6 +21,9 @@ export type OpsUpstreamErrorEvent = {
   upstream_status_code?: number
   upstream_request_id?: string
   kind?: string
+  stage?: string
+  reason?: string
+  upstream_response_body?: string
   message?: string
   detail?: string
   /** 本次尝试实际发给上游的身份上报请求头（请求头覆写变量生成），键为小写头名 */
@@ -958,7 +961,17 @@ export interface OpsErrorLog {
 
 }
 
+export interface OpsAdminDiagnostic {
+  kind: 'routing_selection' | 'stream_missing_terminal' | 'stream_eof' | 'stream_reset'
+  pool?: number
+  filtered?: Record<string, number>
+  partial?: boolean
+}
+
 export interface OpsErrorDetail extends OpsErrorLog {
+  // Only the existing administrator single-detail endpoints return this field.
+  admin_diagnostic?: OpsAdminDiagnostic
+
   error_body: string
 
   // Upstream context (optional; enriched by gateway services)

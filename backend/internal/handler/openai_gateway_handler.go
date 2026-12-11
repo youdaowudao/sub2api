@@ -866,6 +866,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
+				setOpsAdminRoutingDiagnostic(c, err, cls)
 				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, *streamStarted)
 				return
 			}
@@ -1284,6 +1285,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {
 					wroteFallback = h.ensureForwardErrorResponse(c, *streamStarted)
+					setOpsAdminForwardDiagnostic(c, err, wroteFallback)
 				}
 				fields := []zap.Field{
 					zap.Int64("account_id", account.ID),
@@ -1693,6 +1695,7 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
+					setOpsAdminRoutingDiagnostic(c, err, cls)
 					h.anthropicStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 					return
 				}

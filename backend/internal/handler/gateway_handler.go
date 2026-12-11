@@ -599,6 +599,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {
 					wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
+					setOpsAdminForwardDiagnostic(c, err, wroteFallback)
 				}
 				forwardFailedFields := []zap.Field{
 					zap.Int64("account_id", account.ID),
@@ -1411,6 +1412,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {
 					wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
+					setOpsAdminForwardDiagnostic(c, err, wroteFallback)
 				}
 				forwardFailedFields := []zap.Field{
 					zap.Int64("account_id", account.ID),

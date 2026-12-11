@@ -162,6 +162,10 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/__tests__/AccountsView.cacheHitRate.spec.ts \
 	src/components/admin/usage/__tests__/UsageStatsCards.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsErrorDetailModal.spec.ts \
+	src/views/admin/ops/components/__tests__/OpsErrorLogTable.spec.ts \
+	src/views/admin/ops/utils/__tests__/adminErrorExplanation.spec.ts \
+	src/components/user/__tests__/UserErrorDetailModal.spec.ts \
+	src/i18n/__tests__/opsLocaleKeys.spec.ts \
 	src/components/account/__tests__/AccountScheduleTimer.spec.ts \
 	src/components/account/__tests__/AccountStatusIndicator.spec.ts \
 	src/api/__tests__/accounts.scheduleTimer.spec.ts \

@@ -247,6 +247,7 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
+				setOpsAdminRoutingDiagnostic(c, err, cls)
 				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 				return
 			} else {
@@ -551,6 +552,7 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 					wroteFallback = h.ensureOpenAIStreamReadErrorResponse(c, err, streamStarted)
 					if !wroteFallback {
 						wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
+						setOpsAdminForwardDiagnostic(c, err, wroteFallback)
 					}
 				}
 				reqLog.Warn("openai_chat_completions.forward_failed",

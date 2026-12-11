@@ -35,6 +35,9 @@ func TestIngressRejectAdminRoutesRequireAdminAuthentication(t *testing.T) {
 		"/api/v1/admin/ops/ingress-rejections/health",
 		"/api/v1/admin/ops/error-records?timezone=UTC&recovery_state=high_risk",
 		"/api/v1/admin/ops/error-records/2/members?timezone=UTC",
+		"/api/v1/admin/ops/errors/1",
+		"/api/v1/admin/ops/request-errors/1",
+		"/api/v1/admin/ops/upstream-errors/1",
 	} {
 		for _, tc := range []struct {
 			name       string

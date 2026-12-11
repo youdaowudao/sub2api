@@ -101,6 +101,13 @@ type OpsErrorLogDetail struct {
 	APIKeyPrefix string `json:"api_key_prefix,omitempty"`
 }
 
+// OpsAdminErrorLogDetail is returned only by the administrator detail handler.
+// Keep the shared/user repository result structurally unable to carry this field.
+type OpsAdminErrorLogDetail struct {
+	*OpsErrorLogDetail
+	AdminDiagnostic *OpsAdminDiagnostic `json:"admin_diagnostic,omitempty"`
+}
+
 type OpsErrorLogFilter struct {
 	StartTime *time.Time
 	EndTime   *time.Time

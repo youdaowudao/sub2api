@@ -373,6 +373,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {
 					wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
+					setOpsAdminForwardDiagnostic(c, err, wroteFallback)
 				}
 				fields := []zap.Field{
 					zap.Int64("account_id", account.ID),

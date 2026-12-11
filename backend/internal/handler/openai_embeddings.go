@@ -162,6 +162,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
+				setOpsAdminRoutingDiagnostic(c, err, cls)
 				h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
 				return
 			}

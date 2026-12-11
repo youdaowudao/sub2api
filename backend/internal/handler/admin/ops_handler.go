@@ -36,7 +36,7 @@ func (h *OpsHandler) GetErrorLogByID(c *gin.Context) {
 		return
 	}
 
-	detail, err := h.opsService.GetErrorLogByID(c.Request.Context(), id)
+	detail, err := h.opsService.GetAdminErrorLogByID(c.Request.Context(), id)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

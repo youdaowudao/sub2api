@@ -41,6 +41,14 @@ func (m *opsRepoMock) GetErrorLogByID(ctx context.Context, id int64) (*OpsErrorL
 	return &OpsErrorLogDetail{}, nil
 }
 
+func (m *opsRepoMock) GetAdminErrorLogByID(ctx context.Context, id int64) (*OpsAdminErrorLogDetail, error) {
+	detail, err := m.GetErrorLogByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &OpsAdminErrorLogDetail{OpsErrorLogDetail: detail}, nil
+}
+
 func (m *opsRepoMock) ListRequestDetails(ctx context.Context, filter *OpsRequestDetailFilter) ([]*OpsRequestDetail, int64, error) {
 	return []*OpsRequestDetail{}, 0, nil
 }

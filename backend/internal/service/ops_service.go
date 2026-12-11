@@ -576,6 +576,8 @@ func (s *OpsService) prepareErrorLogInput(ctx context.Context, entry *OpsInsertE
 		entry.ErrorBody = sanitized
 	}
 
+	entry.AdminDiagnostic = NormalizeOpsAdminDiagnostic(entry.AdminDiagnostic)
+
 	// Sanitize upstream error context if provided by gateway services.
 	if entry.UpstreamStatusCode != nil && *entry.UpstreamStatusCode <= 0 && entry.ErrorPhase != string(GatewayFailureStageAccountAuth) {
 		entry.UpstreamStatusCode = nil
@@ -816,6 +818,33 @@ func (s *OpsService) GetErrorLogByID(ctx context.Context, id int64) (*OpsErrorLo
 		}
 		return nil, infraerrors.InternalServer("OPS_ERROR_LOAD_FAILED", "Failed to load ops error log").WithCause(err)
 	}
+	normalizeAdminOpsErrorDetail(detail)
+	return detail, nil
+}
+
+// GetAdminErrorLogByID is used only for the administrator's single-row detail.
+// The shared/user repository getter never projects the administrator diagnostic.
+func (s *OpsService) GetAdminErrorLogByID(ctx context.Context, id int64) (*OpsAdminErrorLogDetail, error) {
+	if err := s.RequireMonitoringEnabled(ctx); err != nil {
+		return nil, err
+	}
+	if s.opsRepo == nil {
+		return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+	}
+	detail, err := s.opsRepo.GetAdminErrorLogByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
+		}
+		return nil, infraerrors.InternalServer("OPS_ERROR_LOAD_FAILED", "Failed to load ops error log").WithCause(err)
+	}
+	if detail != nil {
+		normalizeAdminOpsErrorDetail(detail.OpsErrorLogDetail)
+	}
+	return detail, nil
+}
+
+func normalizeAdminOpsErrorDetail(detail *OpsErrorLogDetail) {
 	if detail != nil && strings.TrimSpace(detail.UpstreamErrors) != "" {
 		if normalized, normalizeErr := normalizeOpsUpstreamErrorsJSON(detail.UpstreamErrors); normalizeErr == nil {
 			detail.UpstreamErrors = normalized
@@ -828,7 +857,6 @@ func (s *OpsService) GetErrorLogByID(ctx context.Context, id int64) (*OpsErrorLo
 			applyResponsesUploadAdvice(&detail.OpsErrorLog)
 		}
 	}
-	return detail, nil
 }
 
 // GetUserErrorRequestDetail 返回某用户自己某条错误请求的脱敏详情(含 error_body)。
