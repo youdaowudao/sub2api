@@ -587,7 +587,7 @@
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
     <CreateAccountModal :upstream-billing-schedule-mode="upstreamBillingScheduleMode" :show="showCreate" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showCreate = false" @created="handleAccountsCreated" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :api-key-suffix="editApiKeySuffix" :proxies="proxies" :groups="groupsForVideoModals" :groups-ready="groupOptionsReady" :groups-loading="groupOptionsLoading" :groups-failed="groupOptionsError" :retry-groups="loadGroups" @close="closeEditModal" @updated="handleAccountUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -865,6 +865,8 @@ const handleAccountsCreated = (result?:VideoPriceSaveResult): void => {
 }
 
 const edAcc = ref<Account | null>(null)
+const editApiKeySuffix = ref<string | undefined>()
+const closeEditModal = () => { showEdit.value = false; editApiKeySuffix.value = undefined }
 const tempUnschedAcc = ref<Account | null>(null)
 const deletingAcc = ref<Account | null>(null)
 const creatingShadowAcc = ref<Account | null>(null)
@@ -2481,13 +2483,15 @@ const cols = computed(() =>
 )
 
 const accountDetailLoading = new Set<number>()
-const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>, includeVideoQuote = false): Promise<Account | null> => {
+const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>, includeVideoQuote = false, includeApiKeySuffix = false): Promise<Account | null> => {
   if (!accountTargetAllowed(account.id) || accountDetailLoading.has(account.id)) return null
   accountDetailLoading.add(account.id)
   try {
-    const result = includeVideoQuote
-      ? await adminAPI.accounts.getById(account.id, true)
-      : await adminAPI.accounts.getById(account.id)
+    const result = includeApiKeySuffix
+      ? await adminAPI.accounts.getById(account.id, includeVideoQuote, true)
+      : includeVideoQuote
+        ? await adminAPI.accounts.getById(account.id, true)
+        : await adminAPI.accounts.getById(account.id)
     return accountTargetAllowed(result.id) ? result : null
   } catch (error) {
     console.error('Failed to load account details:', error)
@@ -2499,9 +2503,11 @@ const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>, includeV
 }
 
 const handleEdit = async (a: AccountListItem) => {
-  const account = await loadAccountDetails(a, !authStore.isSimpleMode)
+  const account = await loadAccountDetails(a, !authStore.isSimpleMode, true)
   if (!account) return
-  edAcc.value = account
+  const { api_key_suffix, ...editableAccount } = account
+  editApiKeySuffix.value = api_key_suffix
+  edAcc.value = editableAccount
   showEdit.value = true
 }
 const openMenu = (a: Account, e: MouseEvent) => {
@@ -3324,7 +3330,7 @@ watch(() => [accountRoute?.query.account_id, accountRoute?.query.group_id], asyn
   pagination.total = 0; pagination.pages = 0
   showBulkEdit.value = false; bulkEditTarget.value = null
   menu.show = false; menu.acc = null
-  showEdit.value = false; edAcc.value = null
+  closeEditModal(); edAcc.value = null
   showReAuth.value = false; reAuthAcc.value = null
   showDeleteDialog.value = false; deletingAcc.value = null
   showCreateShadowDialog.value = false; creatingShadowAcc.value = null

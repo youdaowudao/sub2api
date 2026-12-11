@@ -259,6 +259,13 @@
         </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.apiKey') }}</label>
+          <div v-if="apiKeySuffix" class="mb-2 flex flex-wrap items-center gap-2 text-sm" data-testid="current-api-key-suffix">
+            <span>{{ t('admin.accounts.currentApiKey') }}:</span>
+            <code class="font-mono">************{{ apiKeySuffix }}</code>
+            <button type="button" class="text-xs text-blue-600 hover:underline dark:text-blue-400" @click="copyToClipboard(apiKeySuffix)">
+              {{ t('admin.accounts.copyApiKeySuffix') }}
+            </button>
+          </div>
           <input
             v-model="editApiKey"
             type="password"
@@ -1178,6 +1185,13 @@
         </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.upstream.apiKey') }}</label>
+          <div v-if="apiKeySuffix" class="mb-2 flex flex-wrap items-center gap-2 text-sm" data-testid="current-api-key-suffix">
+            <span>{{ t('admin.accounts.currentApiKey') }}:</span>
+            <code class="font-mono">************{{ apiKeySuffix }}</code>
+            <button type="button" class="text-xs text-blue-600 hover:underline dark:text-blue-400" @click="copyToClipboard(apiKeySuffix)">
+              {{ t('admin.accounts.copyApiKeySuffix') }}
+            </button>
+          </div>
           <input
             v-model="editApiKey"
             type="password"
@@ -3685,6 +3699,7 @@ import {
   getBrowserTimeZone,
   parseDateTimeLocalInput
 } from '@/utils/format'
+import { useClipboard } from '@/composables/useClipboard'
 import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { supportsAccountQuota } from '@/utils/accountQuota'
@@ -3713,6 +3728,7 @@ import {
 interface Props {
   show: boolean
   account: Account | null
+  apiKeySuffix?: string
   proxies: Proxy[]
   groups: AdminGroupOption[]
   groupsReady?: boolean
@@ -3729,6 +3745,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const { copyToClipboard } = useClipboard()
 const authStore = useAuthStore()
 const browserTimeZone = getBrowserTimeZone()
 

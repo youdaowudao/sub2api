@@ -122,7 +122,7 @@ const AccountGroupsCellStub = defineComponent({
 })
 
 const EditAccountModalStub = defineComponent({
-  props: { show: Boolean, account: { type: Object, default: null }, proxies: Array, groups: Array },
+  props: { show: Boolean, account: { type: Object, default: null }, proxies: Array, groups: Array, apiKeySuffix: String },
   template: '<div data-test="edit-account">{{ show ? account?.name : "" }}</div>'
 })
 
@@ -389,7 +389,7 @@ describe('admin AccountsView lite account list', () => {
     const edit = wrapper.getComponent(EditAccountModalStub)
     expect(edit.props('show')).toBe(true)
     expect(edit.props('groups')).toEqual([option])
-    expect(getById).toHaveBeenCalledWith(42, true)
+    expect(getById).toHaveBeenCalledWith(42, true, true)
     expect(getVideoQuoteGroups).toHaveBeenCalledTimes(1)
 
     finishQuotes([{ ...option, video_pricing_comparison: quote }, { id: 99, video_pricing_comparison: { ...quote, id: 99 } }])
@@ -440,7 +440,7 @@ describe('admin AccountsView lite account list', () => {
     await wrapper.get('[data-testid="account-edit"]').trigger('click')
     await flushPromises()
     expect(getVideoQuoteGroups).not.toHaveBeenCalled()
-    expect(getById).toHaveBeenCalledWith(42)
+    expect(getById).toHaveBeenCalledWith(42, false, true)
     expect(wrapper.getComponent({ name: 'CreateAccountModal' }).props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
     expect(wrapper.getComponent(EditAccountModalStub).props('groups')).toEqual([{ id: 7, name: 'codex', platform: 'openai' }])
     wrapper.unmount()
@@ -1096,6 +1096,39 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it('keeps the saved API key suffix isolated to the current editor', async () => {
+    getById.mockResolvedValueOnce({ ...fullAccount, api_key_suffix: 'a8F2' })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="account-edit"]').trigger('click')
+      await flushPromises()
+      const edit = wrapper.getComponent(EditAccountModalStub)
+      expect(getById).toHaveBeenCalledWith(42, true, true)
+      expect(edit.props('apiKeySuffix')).toBe('a8F2')
+      expect(edit.props('account')).not.toHaveProperty('api_key_suffix')
+      edit.vm.$emit('updated', { ...edit.props('account'), name: 'usage updated' })
+      await flushPromises()
+      expect(edit.props('apiKeySuffix')).toBe('a8F2')
+      expect((wrapper.getComponent(DataTableStub).props('data') as object[])[0]).not.toHaveProperty('api_key_suffix')
+      edit.vm.$emit('close')
+      await flushPromises()
+      expect(edit.props('apiKeySuffix')).toBeUndefined()
+      getById.mockResolvedValueOnce({ ...fullAccount, api_key_suffix: 'zX91' })
+      await wrapper.get('[data-testid="account-edit"]').trigger('click')
+      await flushPromises()
+      expect(edit.props('apiKeySuffix')).toBe('zX91')
+      edit.vm.$emit('close')
+      await flushPromises()
+      getById.mockResolvedValueOnce(fullAccount)
+      await wrapper.get('[data-testid="account-edit"]').trigger('click')
+      await flushPromises()
+      expect(edit.props('apiKeySuffix')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('loads the full account by id before opening edit, test, and stats actions', async () => {
     const wrapper = mountView()
     await flushPromises()
@@ -1104,7 +1137,7 @@ describe('admin AccountsView lite account list', () => {
     expect(editButton).toBeTruthy()
     await editButton!.trigger('click')
     await flushPromises()
-    expect(getById).toHaveBeenCalledWith(42, true)
+    expect(getById).toHaveBeenCalledWith(42, true, true)
     expect(wrapper.get('[data-test="edit-account"]').text()).toBe('compact row')
 
     const menu = wrapper.findComponent(AccountActionMenu)
