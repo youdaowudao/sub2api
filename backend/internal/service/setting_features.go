@@ -1237,13 +1237,18 @@ func mergePlatformQuotaDefaults(dst, src *DefaultPlatformQuotaSetting) {
 	}
 }
 
-func validUserAccountBlockDuration(hours int) bool {
-	return hours == UserAccountBlockDurationShortHours || hours == UserAccountBlockDurationLongHours
+func ValidUserAccountBlockDuration(hours int) bool {
+	switch hours {
+	case UserAccountBlockDurationShortHours, UserAccountBlockDurationLongHours, DefaultUserAccountBlockDurationHours, 48, 72, 96, 120, 144, MaxUserAccountBlockDurationHours:
+		return true
+	default:
+		return false
+	}
 }
 
 func parseUserAccountBlockSettings(raw string) UserAccountBlockSettings {
 	var settings UserAccountBlockSettings
-	if err := json.Unmarshal([]byte(raw), &settings); err != nil || !validUserAccountBlockDuration(settings.DurationHours) {
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil || !ValidUserAccountBlockDuration(settings.DurationHours) {
 		settings.DurationHours = DefaultUserAccountBlockDurationHours
 	}
 	return settings

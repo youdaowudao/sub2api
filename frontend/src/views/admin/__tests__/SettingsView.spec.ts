@@ -1968,6 +1968,64 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(reloaded.get<HTMLInputElement>('[data-testid="upstream-balance-auto-pause-toggle"]').element.checked).toBe(false);
   });
 
+  it("uses a 24-hour fallback and preserves a loaded legacy block duration without rewriting it", async () => {
+    const fallback = mountView();
+    await flushPromises();
+    const fallbackCard = fallback.getComponent({ name: "UserAccountBlockSettings" });
+    expect(fallbackCard.props("modelValue")).toBe(24);
+    expect(fallbackCard.props("savedDuration")).toBe(24);
+    fallback.unmount();
+
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, user_account_block_duration_hours: 12 });
+    const wrapper = mountView();
+    await flushPromises();
+    const card = wrapper.getComponent({ name: "UserAccountBlockSettings" });
+    expect(card.props("modelValue")).toBe(12);
+    expect(card.props("savedDuration")).toBe(12);
+    updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse, user_account_block_duration_hours: 12 });
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty("user_account_block_duration_hours");
+  });
+
+  it("passes in-flight states and keeps the server-confirmed duration when a later save step fails", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, user_account_block_duration_hours: 12 });
+    const wrapper = mountView();
+    await flushPromises();
+    const card = wrapper.getComponent({ name: "UserAccountBlockSettings" });
+    card.vm.$emit("update:modelValue", 168);
+    await flushPromises();
+    expect(card.props("modelValue")).toBe(168);
+    expect(card.props("savedDuration")).toBe(12);
+    let finish!: (value: typeof baseSettingsResponse & { user_account_block_duration_hours: number }) => void;
+    updateSettings.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fetchPublicSettings.mockRejectedValueOnce(new Error("later refresh failed"));
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(card.props("saving")).toBe(true);
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ user_account_block_duration_hours: 168 }));
+    finish({ ...baseSettingsResponse, user_account_block_duration_hours: 168 });
+    await flushPromises();
+    expect(card.props("saving")).toBe(false);
+    expect(card.props("modelValue")).toBe(168);
+    expect(card.props("savedDuration")).toBe(168);
+
+    card.vm.$emit("update:modelValue", 24);
+    await flushPromises();
+    updateSettings.mockRejectedValueOnce(new Error("main save unconfirmed"));
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(card.props("modelValue")).toBe(24);
+    expect(card.props("savedDuration")).toBe(168);
+  });
+
+  it("passes a settings read failure to the account block card", async () => {
+    getSettings.mockRejectedValueOnce(new Error("settings unavailable"));
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.getComponent({ name: "UserAccountBlockSettings" }).props("loadFailed")).toBe(true);
+  });
+
   it("does not save when loading the upstream balance auto-pause setting fails", async () => {
     getSettings.mockRejectedValueOnce(new Error("test settings unavailable"));
     const wrapper = mountView();

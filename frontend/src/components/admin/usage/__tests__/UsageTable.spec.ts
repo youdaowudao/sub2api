@@ -8,12 +8,14 @@ const appStoreMocks = vi.hoisted(() => ({
   showSuccess: vi.fn(),
   showError: vi.fn(),
 }))
+const createUserAccountBlock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/utils/ipGeoLookup', () => ipGeoMocks)
 vi.mock('@/stores/app', () => ({ useAppStore: () => appStoreMocks }))
+vi.mock('@/api/admin/settings', () => ({ createUserAccountBlock }))
 
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 import en from '@/i18n/locales/en/admin/resources'
@@ -93,7 +95,11 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => localizedMessages[locale][key] ?? messages[key] ?? key,
+      t: (key: string, params?: Record<string, unknown>) => {
+        if (key === 'admin.ops.errorLog.blockAccount') return `Block account ${params?.account} for user ${params?.user}`
+        if (key === 'admin.ops.errorLog.blockAccountSuccess') return `Blocked until ${params?.time}`
+        return localizedMessages[locale][key] ?? messages[key] ?? key
+      },
     }),
   }
 })
@@ -104,6 +110,7 @@ const DataTableStub = {
     <div>
       <div v-for="column in columns" :key="column.key"><slot :name="'header-'+column.key" /></div>
       <div v-for="row in data" :key="row.request_id" :data-request-id="row.request_id">
+        <slot v-if="columns.some(column => column.key === 'account')" name="cell-account" :row="row" />
         <slot name="cell-model" :row="row" :value="row.model" />
         <slot name="cell-reasoning_effort" :row="row" :value="row.reasoning_effort" />
         <slot name="cell-billing_mode" :row="row" />
@@ -144,6 +151,68 @@ const baseImageRow = {
   image_size_source: null,
   image_size_breakdown: null,
 }
+
+describe('admin UsageTable account blocking', () => {
+  const row = { ...baseImageRow, user_id: 17, account_id: 9, user: { email: 'fixture@example.test' }, account: { id: 9, name: 'upstream' } }
+  const item = { user_id: 17, account_id: 9, created_at: '2026-11-24T01:00:00Z', expires_at: '2026-12-01T01:00:00Z' }
+  const mountTable = (data: unknown[], quickFilters?: boolean) => mount(UsageTable, {
+    props: { data: data as never, columns: [{ key: 'account', label: 'Account' }], quickFilters },
+    global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+  })
+
+  beforeEach(() => {
+    createUserAccountBlock.mockReset().mockResolvedValue(item)
+    appStoreMocks.showSuccess.mockClear()
+    appStoreMocks.showError.mockClear()
+  })
+
+  it('uses the selected row IDs, preserves existing actions, and prevents duplicate writes', async () => {
+    const wrapper = mountTable([row, { ...row, request_id: 'second', user_id: 18, account_id: 10, account: undefined }], true)
+    try {
+      const buttons = wrapper.findAll('button[aria-label^="Block account"]')
+      expect(buttons).toHaveLength(2)
+      expect(buttons[0].attributes('aria-label')).toBe('Block account upstream #9 for user fixture@example.test #17')
+      expect(buttons[1].attributes('aria-label')).toContain('Block account #10')
+      let finish!: (value: typeof item) => void
+      createUserAccountBlock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      await buttons[0].trigger('click')
+      expect(buttons.every(button => button.attributes('disabled') !== undefined)).toBe(true)
+      await buttons[1].trigger('click')
+      expect(createUserAccountBlock).toHaveBeenCalledTimes(1)
+      expect(createUserAccountBlock).toHaveBeenCalledWith(17, 9)
+      expect(wrapper.emitted('quickFilter')).toBeUndefined()
+      expect(wrapper.emitted('manageAccount')).toBeUndefined()
+      finish(item)
+      await flushPromises()
+      expect(appStoreMocks.showSuccess).toHaveBeenCalledWith(expect.stringMatching(/Blocked until .+/))
+      expect(buttons.every(button => button.attributes('disabled') === undefined)).toBe(true)
+      await wrapper.get('button[title="admin.usage.manageThisAccount"]').trigger('click')
+      expect(wrapper.emitted('manageAccount')).toEqual([[9]])
+      await wrapper.findAll('button[aria-label="admin.usage.filterThisAccount"]')[0].trigger('click')
+      expect(wrapper.emitted('quickFilter')?.[0]).toEqual([{ field: 'account_id', value: 9, label: 'upstream' }])
+      expect(createUserAccountBlock).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('does not render or submit from the ordinary user table, or render invalid row IDs', async () => {
+    const customer = mountTable([row])
+    try {
+      expect(customer.find('button[aria-label^="Block account"]').exists()).toBe(false)
+      await (customer.vm as unknown as { blockAccount: (value: typeof row) => Promise<void> }).blockAccount(row)
+      expect(createUserAccountBlock).not.toHaveBeenCalled()
+    } finally { customer.unmount() }
+    const admin = mountTable([row, { ...row, request_id: 'bad-user', user_id: 0 }, { ...row, request_id: 'bad-account', account_id: null }, { ...row, request_id: 'unsafe-account', account_id: Number.MAX_SAFE_INTEGER + 1 }], true)
+    try {
+      expect(admin.findAll('button[aria-label^="Block account"]')).toHaveLength(1)
+      createUserAccountBlock.mockRejectedValueOnce({ status: 500 })
+      await admin.get('button[aria-label^="Block account"]').trigger('click')
+      await flushPromises()
+      expect(appStoreMocks.showError).toHaveBeenCalledWith('admin.settings.userAccountBlock.errors.unconfirmedWrite')
+      expect(admin.get('button[aria-label^="Block account"]').attributes('disabled')).toBeUndefined()
+      expect(appStoreMocks.showSuccess).not.toHaveBeenCalled()
+    } finally { admin.unmount() }
+  })
+})
 
 describe('admin-only current page sorting', () => {
   it('sorts cost and elapsed time without notifying the server, and leaves customer headers unchanged', async () => {

@@ -14,10 +14,30 @@
           id="user-account-block-duration"
           :model-value="duration"
           :options="durationOptions"
+          :disabled="saving || loadFailed || blocking"
           :aria-label="t(`${ns}.duration`)"
           @update:model-value="setDuration"
         />
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t(`${ns}.durationHint`) }}</p>
+        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t(`${ns}.unconfirmedSaveHint`) }}</p>
+      </div>
+
+      <div class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+        <div class="flex flex-wrap items-end gap-3">
+          <div class="min-w-0 flex-1 basis-36">
+            <label for="user-account-block-user-id" class="input-label">{{ t(`${ns}.userID`) }}</label>
+            <input id="user-account-block-user-id" v-model="userIDInput" type="text" inputmode="numeric" class="input w-full" :disabled="blocking" @keydown.enter.prevent />
+          </div>
+          <div class="min-w-0 flex-1 basis-36">
+            <label for="user-account-block-account-id" class="input-label">{{ t(`${ns}.accountID`) }}</label>
+            <input id="user-account-block-account-id" v-model="accountIDInput" type="text" inputmode="numeric" class="input w-full" :disabled="blocking" @keydown.enter.prevent />
+          </div>
+          <button type="button" class="btn btn-primary btn-sm shrink-0" :disabled="!canAdd" @click="add">{{ t(`${ns}.add`) }}</button>
+        </div>
+        <p class="text-sm text-gray-500 dark:text-gray-400">{{ t(`${ns}.addHint`) }}</p>
+        <p v-if="loadFailed" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t(`${ns}.settingsReadFailed`) }}</p>
+        <p v-else-if="saving || duration !== savedDuration" class="text-sm text-gray-500 dark:text-gray-400">{{ t(`${ns}.saveBeforeAdd`) }}</p>
+        <p v-else-if="invalidIDInput" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t(`${ns}.invalidIDInput`) }}</p>
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -70,23 +90,43 @@ import { useAppStore } from '@/stores/app'
 import { extractApiErrorCode } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 import { blockWriteErrorMessage } from './userAccountBlockErrors'
+import { USER_ACCOUNT_BLOCK_DURATION_HOURS } from './userAccountBlockDuration'
+import { isUserAccountBlockID, useUserAccountBlockAction } from '@/composables/useUserAccountBlockAction'
 
-const props = defineProps<{ active: boolean }>()
+const props = defineProps<{ active: boolean; savedDuration: number; saving: boolean; loadFailed: boolean }>()
 const duration = defineModel<number>({ required: true })
 const { t } = useI18n()
 const appStore = useAppStore()
 const ns = 'admin.settings.userAccountBlock'
 const columns = ['user', 'account', 'createdAt', 'expiresAt', 'action']
-const durationOptions = computed(() => [6, 12].map(value => ({ value, label: t(`${ns}.hours`, { n: value }) })))
+const durationOptions = computed(() => USER_ACCOUNT_BLOCK_DURATION_HOURS.map(value => ({
+  value,
+  label: value < 24 ? t(`${ns}.hours`, { n: value }) : value === 24 ? t(`${ns}.day`) : t(`${ns}.days`, { n: value / 24 }),
+})))
+const { blocking, block } = useUserAccountBlockAction()
+const userIDInput = ref('')
+const accountIDInput = ref('')
+
+function parseID(input: string): number | undefined {
+  const digits = input.trim().replace(/^#/, '')
+  if (!/^[0-9]+$/.test(digits)) return
+  const id = Number(digits)
+  if (isUserAccountBlockID(id)) return id
+}
+
+const userID = computed(() => parseID(userIDInput.value))
+const accountID = computed(() => parseID(accountIDInput.value))
+const invalidIDInput = computed(() => (userIDInput.value.trim() !== '' && userID.value === undefined) || (accountIDInput.value.trim() !== '' && accountID.value === undefined))
 
 const busy = ref(false)
 const loaded = ref(false)
 const loadError = ref('')
 const items = ref<UserAccountBlockItem[]>([])
 let reloadOnEntry = false
+const canAdd = computed(() => !busy.value && !props.loadFailed && !props.saving && duration.value === props.savedDuration && userID.value !== undefined && accountID.value !== undefined)
 
 function setDuration(value: string | number | boolean | null) {
-  if (value === 6 || value === 12) duration.value = value
+  if (!props.saving && !props.loadFailed && !blocking.value && typeof value === 'number' && USER_ACCOUNT_BLOCK_DURATION_HOURS.includes(value)) duration.value = value
 }
 
 function finishRequest() {
@@ -119,6 +159,21 @@ async function remove(item: UserAccountBlockItem) {
   } catch (error) {
     const message = blockWriteErrorMessage(error, t, `${ns}.removeFailed`)
     if (message) appStore.showError(message)
+  } finally {
+    finishRequest()
+  }
+}
+
+async function add() {
+  if (!canAdd.value) return
+  busy.value = true
+  try {
+    const item = await block(userID.value, accountID.value)
+    if (!item) return
+    items.value = [item, ...items.value.filter(existing => existing.user_id !== item.user_id || existing.account_id !== item.account_id)]
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || a.user_id - b.user_id || a.account_id - b.account_id)
+    userIDInput.value = ''
+    accountIDInput.value = ''
   } finally {
     finishRequest()
   }

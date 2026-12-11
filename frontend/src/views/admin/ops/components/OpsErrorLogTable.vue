@@ -200,7 +200,7 @@
               <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
             </button>
             <button
-              v-if="row.user_id && row.account_id && uniqueErrorUser(recordOf(row))"
+              v-if="isUserAccountBlockID(row.user_id) && isUserAccountBlockID(row.account_id) && uniqueErrorUser(recordOf(row))"
               type="button"
               class="shrink-0 rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-900/30 dark:hover:text-red-400"
               :title="blockAccountLabel(row)"
@@ -233,7 +233,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
 import { useAdminLocalSort, type AdminSortValue } from '@/composables/useAdminLocalSort'
@@ -247,10 +247,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
-import { createUserAccountBlock } from '@/api/admin/settings'
-import { useAppStore } from '@/stores/app'
-import { formatDateTime as formatBlockDateTime } from '@/utils/format'
-import { blockWriteErrorMessage } from '@/views/admin/settings/userAccountBlockErrors'
+import { isUserAccountBlockID, useUserAccountBlockAction } from '@/composables/useUserAccountBlockAction'
 import type { OpsErrorLog, OpsErrorRecord } from '@/api/admin/ops'
 import type { Column } from '@/components/common/types'
 import { getSeverityClass, formatDateTime } from '../utils/opsFormatters'
@@ -259,28 +256,15 @@ import { mapErrorSortKey, statusCodeBadgeClass } from '@/utils/errorBadges'
 import { errorRecordUsesUpstream, type RecordFilters } from '../useOpsErrorRecords'
 
 const { t } = useI18n()
-const appStore = useAppStore()
-const blocking = ref(false)
+const { blocking, label, block } = useUserAccountBlockAction()
 
 function blockAccountLabel(row: OpsErrorLog) {
-  return t('admin.ops.errorLog.blockAccount', {
-    user: `${row.user_email ? `${row.user_email} ` : ''}#${row.user_id}`,
-    account: `${row.account_name ? `${row.account_name} ` : ''}#${row.account_id}`,
-  })
+  return label(row.user_id, row.account_id, row.user_email, row.account_name)
 }
 
 async function blockAccount(row: OpsErrorLog) {
-  if (blocking.value || !row.user_id || !row.account_id || !uniqueErrorUser(recordOf(row))) return
-  blocking.value = true
-  try {
-    const item = await createUserAccountBlock(row.user_id, row.account_id)
-    appStore.showSuccess(t('admin.ops.errorLog.blockAccountSuccess', { time: formatBlockDateTime(item.expires_at) }))
-  } catch (error) {
-    const message = blockWriteErrorMessage(error, t, 'admin.ops.errorLog.blockAccountFailed')
-    if (message) appStore.showError(message)
-  } finally {
-    blocking.value = false
-  }
+  if (!uniqueErrorUser(recordOf(row))) return
+  await block(row.user_id, row.account_id)
 }
 
 

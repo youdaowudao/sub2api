@@ -51,14 +51,14 @@ func TestUserAccountBlockCache(t *testing.T) {
 	hook := &userAccountBlockCommandHook{writeResult: 1}
 	client.AddHook(hook)
 	cache := NewUserAccountBlockCache(client)
-	record := service.UserAccountBlockRecord{UserID: 1, AccountID: 9, CreatedAt: 100, ExpiresAt: 21700}
-	const payload = `{"created_at":100,"expires_at":21700}`
+	record := service.UserAccountBlockRecord{UserID: 1, AccountID: 9, CreatedAt: 100, ExpiresAt: 604900}
+	const payload = `{"created_at":100,"expires_at":604900}`
 
 	t.Run("atomic_write_and_confirmation", func(t *testing.T) {
 		require.NoError(t, cache.SetUserAccountBlock(ctx, record))
 		require.Len(t, hook.writes, 1)
 		args := hook.writes[0]
-		require.Equal(t, []any{"HSETEX", "user_account_blocks", "EXAT", int64(21700), "FIELDS", 1, "1:9"}, args[:7])
+		require.Equal(t, []any{"HSETEX", "user_account_blocks", "EXAT", int64(604900), "FIELDS", 1, "1:9"}, args[:7])
 		switch got := args[7].(type) {
 		case string:
 			require.JSONEq(t, payload, got)

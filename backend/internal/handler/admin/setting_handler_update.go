@@ -517,8 +517,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	var durationHours *int
 	if value, sent := sentFields["user_account_block_duration_hours"]; sent {
 		var hours int
-		if err := json.Unmarshal(value, &hours); err != nil ||
-			(hours != service.UserAccountBlockDurationShortHours && hours != service.UserAccountBlockDurationLongHours) {
+		if err := json.Unmarshal(value, &hours); err != nil || !service.ValidUserAccountBlockDuration(hours) {
 			response.ErrorFrom(c, service.ErrUserAccountBlockInvalidDuration)
 			return
 		}

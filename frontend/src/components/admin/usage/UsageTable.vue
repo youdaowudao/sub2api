@@ -65,7 +65,19 @@
 
         <template #cell-account="{ row }">
           <span class="text-sm text-gray-900 dark:text-white">{{ row.account?.name || '-' }}</span>
-        <UsageQuickFilterButton v-if="quickFilters && row.account_id" :label="t('admin.usage.filterThisAccount')" @click="$emit('quickFilter', { field: 'account_id', value: row.account_id, label: row.account?.name })" /><button v-if="quickFilters && row.account_id && row.account" type="button" class="ml-1 text-xs text-primary-600" :title="t('admin.usage.manageThisAccount')" @click.stop="$emit('manageAccount', row.account_id)">↗</button>
+          <UsageQuickFilterButton v-if="quickFilters && row.account_id" :label="t('admin.usage.filterThisAccount')" @click="$emit('quickFilter', { field: 'account_id', value: row.account_id, label: row.account?.name })" />
+          <button v-if="quickFilters && row.account_id && row.account" type="button" class="ml-1 text-xs text-primary-600" :title="t('admin.usage.manageThisAccount')" @click.stop="$emit('manageAccount', row.account_id)">↗</button>
+          <button
+            v-if="quickFilters && isUserAccountBlockID(row.user_id) && isUserAccountBlockID(row.account_id)"
+            type="button"
+            class="ml-1 inline-flex shrink-0 items-center rounded p-1 align-middle text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-900/30 dark:hover:text-red-400"
+            :title="blockAccountLabel(row)"
+            :aria-label="blockAccountLabel(row)"
+            :disabled="blocking"
+            @click.stop="blockAccount(row)"
+          >
+            <Icon name="ban" size="sm" />
+          </button>
         </template>
 
         <template #cell-model="{ row }">
@@ -623,6 +635,7 @@ function accountBilled(row: { total_cost?: number | null; account_stats_cost?: n
 
 import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
 import { useAdminLocalSort, type AdminSortValue } from '@/composables/useAdminLocalSort'
+import { isUserAccountBlockID, useUserAccountBlockAction } from '@/composables/useUserAccountBlockAction'
 import DataTable from '@/components/common/DataTable.vue'
 import UsageQuickFilterButton from './UsageQuickFilterButton.vue'
 import type { UsageQuickFilter } from '@/utils/usageQuickFilter'
@@ -670,6 +683,17 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 const appStore = useAppStore()
+const { blocking, label, block } = useUserAccountBlockAction()
+
+function blockAccountLabel(row: AdminUsageLog) {
+  return label(row.user_id, row.account_id, row.user?.email, row.account?.name)
+}
+
+async function blockAccount(row: AdminUsageLog) {
+  if (!props.quickFilters) return
+  await block(row.user_id, row.account_id)
+}
+
 const copiedRequestId = ref<string | null>(null)
 const showAccountBilling = props.showAccountBilling
 const showUpstreamEndpoint = props.showUpstreamEndpoint
