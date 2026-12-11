@@ -143,7 +143,11 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/ProfileView.spec.ts \
 	src/components/user/profile/__tests__/ProfileIdentityBindingsSection.spec.ts \
 	src/views/admin/__tests__/SettingsView.spec.ts \
+	src/views/admin/settings/__tests__/UserAccountBlockSettings.spec.ts \
+	src/views/admin/ops/components/__tests__/OpsErrorLogTable.blockAccount.spec.ts \
+	src/components/admin/usage/__tests__/UsageTable.spec.ts \
 	src/components/admin/settings/__tests__/AutoUpstreamCooldownCard.spec.ts \
+	src/components/admin/settings/__tests__/GlobalAccessIPBlacklistEditor.spec.ts \
 	src/views/admin/__tests__/UsersView.spec.ts \
 	src/components/user/__tests__/PlatformUsageBreakdown.spec.ts \
 	src/views/admin/__tests__/DashboardView.spec.ts \
@@ -158,9 +162,14 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/__tests__/AccountsView.cacheHitRate.spec.ts \
 	src/components/admin/usage/__tests__/UsageStatsCards.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsErrorDetailModal.spec.ts \
+	src/views/admin/ops/components/__tests__/OpsErrorLogTable.spec.ts \
+	src/views/admin/ops/utils/__tests__/adminErrorExplanation.spec.ts \
+	src/components/user/__tests__/UserErrorDetailModal.spec.ts \
+	src/i18n/__tests__/opsLocaleKeys.spec.ts \
 	src/components/account/__tests__/AccountScheduleTimer.spec.ts \
 	src/components/account/__tests__/AccountStatusIndicator.spec.ts \
 	src/api/__tests__/accounts.scheduleTimer.spec.ts \
+	src/api/__tests__/accounts.apiKeySuffix.spec.ts \
 	src/components/admin/usage/__tests__/UsageFilters.spec.ts \
 	src/components/admin/usage/__tests__/AccountPerformancePanel.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsOpenAITokenStatsCard.spec.ts \

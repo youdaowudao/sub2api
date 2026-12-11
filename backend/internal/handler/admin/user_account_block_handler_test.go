@@ -5,6 +5,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -119,11 +120,32 @@ func TestUserAccountBlockHandler(t *testing.T) {
 		require.Equal(t, http.StatusOK, res.Code)
 		require.NotContains(t, repo.lastUpdates, "user_account_block_settings")
 		require.Equal(t, `{"duration_hours":12}`, repo.values["user_account_block_settings"])
-		for _, raw := range []string{"7", "null"} {
+		for _, raw := range []string{"7", "0", "-6", "25", "167", "169", "24.5", "null", `"48"`} {
 			res = request(http.MethodPut, "/settings", `{"user_account_block_duration_hours":`+raw+`}`)
 			require.Equal(t, http.StatusBadRequest, res.Code)
 			require.Contains(t, res.Body.String(), "USER_ACCOUNT_BLOCK_INVALID_DURATION")
+			require.Equal(t, `{"duration_hours":12}`, repo.values["user_account_block_settings"])
 		}
 		require.Equal(t, reads, repo.durationReads)
+	})
+	t.Run("settings_round_trip_all_durations", func(t *testing.T) {
+		reads := repo.durationReads
+		for _, hours := range []int{6, 12, 24, 48, 72, 96, 120, 144, 168} {
+			body := fmt.Sprintf(`{"user_account_block_duration_hours":%d}`, hours)
+			res := request(http.MethodPut, "/settings", body)
+			require.Equal(t, http.StatusOK, res.Code)
+			require.Equal(t, fmt.Sprintf(`{"duration_hours":%d}`, hours), repo.values["user_account_block_settings"])
+			require.Contains(t, res.Body.String(), fmt.Sprintf(`"user_account_block_duration_hours":%d`, hours))
+		}
+		res := request(http.MethodPut, "/settings", `{}`)
+		require.Equal(t, http.StatusOK, res.Code)
+		require.NotContains(t, repo.lastUpdates, "user_account_block_settings")
+		require.Equal(t, `{"duration_hours":168}`, repo.values["user_account_block_settings"])
+		require.Equal(t, reads, repo.durationReads)
+		res = request(http.MethodPost, "/blocks", `{"user_id":17,"account_id":19}`)
+		require.Equal(t, http.StatusOK, res.Code)
+		record := cache.records[[2]int64{17, 19}]
+		require.Equal(t, int64(168*3600), record.ExpiresAt-record.CreatedAt)
+		require.Equal(t, reads+1, repo.durationReads)
 	})
 }

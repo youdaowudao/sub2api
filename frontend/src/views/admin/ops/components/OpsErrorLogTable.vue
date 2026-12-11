@@ -161,8 +161,8 @@
               <span v-if="recordOf(row)?.recovery" class="max-w-full break-words rounded px-1.5 py-0.5 font-medium" :class="recoveryTone(recordOf(row)!)" :title="recoveryTitle(recordOf(row)!)">{{ recoveryLabel(recordOf(row)!.recovery!, t) }}<template v-if="recordOf(row)?.recovery?.reason === 'unattributed'"> · {{ t('admin.ops.records.recovery.unattributed') }}</template></span>
               <button v-if="(recordOf(row)?.count ?? 0) > 1" type="button" class="ml-1 rounded bg-primary-50 px-1.5 py-0.5 font-semibold text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" @click.stop="emit('openErrorDetail', row.id)">{{ t('admin.ops.records.count', { count: recordOf(row)?.count }) }}</button>
             </div>
-            <span v-if="row.message" class="block text-sm text-gray-700 dark:text-gray-300" :class="recordOf(row) ? 'ops-record-message line-clamp-2 max-w-[340px] break-words' : 'max-w-[280px] truncate'" :title="row.message">{{ formatSmartMessage(row.message) || '-' }}</span>
-            <span v-else class="text-sm text-gray-400">-</span>
+            <span v-if="row.message" class="block text-sm text-gray-700 dark:text-gray-300" :class="recordOf(row) ? 'ops-record-message line-clamp-2 max-w-[340px] break-words' : 'max-w-[280px] truncate'" :title="row.message">{{ formatAdminMessage(row) || '-' }}</span>
+            <span v-else class="text-sm text-gray-400">{{ excludedAdminError(row, recordOf(row)) ? '-' : t('admin.ops.errorExplanation.unknown') }}</span>
           </div>
         </template>
 
@@ -200,7 +200,7 @@
               <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
             </button>
             <button
-              v-if="row.user_id && row.account_id && uniqueErrorUser(recordOf(row))"
+              v-if="isUserAccountBlockID(row.user_id) && isUserAccountBlockID(row.account_id) && uniqueErrorUser(recordOf(row))"
               type="button"
               class="shrink-0 rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-900/30 dark:hover:text-red-400"
               :title="blockAccountLabel(row)"
@@ -233,13 +233,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
 import { useAdminLocalSort, type AdminSortValue } from '@/composables/useAdminLocalSort'
 import DataTable from '@/components/common/DataTable.vue'
 import UsageQuickFilterButton from '@/components/admin/usage/UsageQuickFilterButton.vue'
 import { recoveryLabel } from '../errorRecoveryPresentation'
+import { adminListMessage, excludedAdminError } from '../utils/adminErrorExplanation'
 import { uniqueErrorUser, uniqueErrorKey } from '../errorRecordPresentation'
 import type { UsageQuickFilter } from '@/utils/usageQuickFilter'
 import Icon from '@/components/icons/Icon.vue'
@@ -247,10 +248,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
-import { createUserAccountBlock } from '@/api/admin/settings'
-import { useAppStore } from '@/stores/app'
-import { formatDateTime as formatBlockDateTime } from '@/utils/format'
-import { blockWriteErrorMessage } from '@/views/admin/settings/userAccountBlockErrors'
+import { isUserAccountBlockID, useUserAccountBlockAction } from '@/composables/useUserAccountBlockAction'
 import type { OpsErrorLog, OpsErrorRecord } from '@/api/admin/ops'
 import type { Column } from '@/components/common/types'
 import { getSeverityClass, formatDateTime } from '../utils/opsFormatters'
@@ -259,28 +257,15 @@ import { mapErrorSortKey, statusCodeBadgeClass } from '@/utils/errorBadges'
 import { errorRecordUsesUpstream, type RecordFilters } from '../useOpsErrorRecords'
 
 const { t } = useI18n()
-const appStore = useAppStore()
-const blocking = ref(false)
+const { blocking, label, block } = useUserAccountBlockAction()
 
 function blockAccountLabel(row: OpsErrorLog) {
-  return t('admin.ops.errorLog.blockAccount', {
-    user: `${row.user_email ? `${row.user_email} ` : ''}#${row.user_id}`,
-    account: `${row.account_name ? `${row.account_name} ` : ''}#${row.account_id}`,
-  })
+  return label(row.user_id, row.account_id, row.user_email, row.account_name)
 }
 
 async function blockAccount(row: OpsErrorLog) {
-  if (blocking.value || !row.user_id || !row.account_id || !uniqueErrorUser(recordOf(row))) return
-  blocking.value = true
-  try {
-    const item = await createUserAccountBlock(row.user_id, row.account_id)
-    appStore.showSuccess(t('admin.ops.errorLog.blockAccountSuccess', { time: formatBlockDateTime(item.expires_at) }))
-  } catch (error) {
-    const message = blockWriteErrorMessage(error, t, 'admin.ops.errorLog.blockAccountFailed')
-    if (message) appStore.showError(message)
-  } finally {
-    blocking.value = false
-  }
+  if (!uniqueErrorUser(recordOf(row))) return
+  await block(row.user_id, row.account_id)
 }
 
 
@@ -485,6 +470,11 @@ function onSort(key: string, order: 'asc' | 'desc') {
 }
 
 const getStatusClass = statusCodeBadgeClass
+
+function formatAdminMessage(row: OpsErrorLog): string {
+  const record = recordOf(row)
+  return excludedAdminError(row, record) ? formatSmartMessage(row.message) : adminListMessage(row, record, t)
+}
 
 function formatSmartMessage(msg: string): string {
   if (!msg) return ''

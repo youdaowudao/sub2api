@@ -519,6 +519,8 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		// OpenAI OAuth image-tool unavailable cooldown configuration
 		adminSettings.GET("/openai-images-oauth-unavailable-cooldown", h.Admin.Setting.GetOpenAIImagesOAuthUnavailableCooldownSettings)
 		adminSettings.PUT("/openai-images-oauth-unavailable-cooldown", h.Admin.Setting.UpdateOpenAIImagesOAuthUnavailableCooldownSettings)
+		adminSettings.GET("/global-access-ip-blacklist", h.Admin.Setting.GetGlobalAccessIPBlacklist)
+		adminSettings.PUT("/global-access-ip-blacklist", h.Admin.Setting.UpdateGlobalAccessIPBlacklist)
 		adminSettings.GET("/registration-ip-blacklist", h.Admin.Setting.GetRegistrationIPBlacklist)
 		adminSettings.PUT("/registration-ip-blacklist", h.Admin.Setting.UpdateRegistrationIPBlacklist)
 		adminSettings.POST("/registration-ip-blacklist/append", h.Admin.Setting.AppendRegistrationIPBlacklist)

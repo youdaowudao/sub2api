@@ -41,6 +41,29 @@ describe('OpsErrorDetailModal', () => {
     mocks.listRequestErrorUpstreamErrors.mockResolvedValue({ items: [] })
   })
 
+  it('shows the dedicated administrator diagnosis without changing the stored client response', async () => {
+    const message = 'Service temporarily unavailable（服务暂时不可用，请稍后重试）'
+    const body = JSON.stringify({ error: { type: 'api_error', message } })
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 90, created_at: '2026-12-11T00:00:00Z', phase: 'routing', type: 'api_error',
+      error_owner: 'platform', error_source: 'gateway', status_code: 503, request_id: 'synthetic',
+      message, error_body: body,
+      admin_diagnostic: { kind: 'routing_selection', pool: 9, filtered: { model_not_supported: 7, runtime_blocked: 2 } }
+    })
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 90, errorType: 'request' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+    const explanation = wrapper.get('[data-testid="admin-error-explanation"]')
+    expect(explanation.text()).toContain('admin.ops.errorExplanation.diagnostic.routing_selection')
+    expect(explanation.text()).toContain('admin.ops.errorExplanation.filterReasons.model_not_supported')
+    expect(explanation.text()).toContain('7')
+    expect(wrapper.findAll('pre').some(pre => JSON.parse(pre.text()).error?.message === message)).toBe(true)
+    expect(mocks.getRequestErrorDetail).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('shows bilingual upload advice and retains the original historical client payload', async () => {
     const english = 'Request body too large, limit is 32MB'
     const message = english + ' 请求超过大小上限。请保留原会话和截图，在新会话用文字摘要继续。'

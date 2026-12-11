@@ -123,7 +123,7 @@
           </div>
         </div>
 
-        <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
+        <div v-if="!explanation" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
           <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.message') }}</div>
           <div class="mt-1 break-words text-sm font-medium text-gray-900 dark:text-white" :title="rootCauseMessage">
             {{ rootCauseMessage || '—' }}
@@ -139,7 +139,30 @@
 
       </div>
 
-      <div v-if="rootCauseMessage" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10">
+      <div v-if="explanation" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10" data-testid="admin-error-explanation">
+        <h3 class="text-sm font-black tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorExplanation.title') }}</h3>
+        <div class="mt-3 space-y-3 text-sm text-amber-900 dark:text-amber-100">
+          <div>
+            <h4 class="font-semibold">{{ t('admin.ops.errorExplanation.whatHappened') }}</h4>
+            <div class="mt-1 break-words" :title="detail.message || explanation.summary">{{ explanation.summary }}</div>
+            <div v-for="(line, index) in explanation.diagnostic" :key="index" class="mt-1 break-words font-medium">{{ line }}</div>
+          </div>
+          <div v-if="explanation.upstream">
+            <h4 class="font-semibold">{{ explanation.upstreamLabel }}</h4>
+            <div class="mt-1 break-words">{{ explanation.upstream }}</div>
+          </div>
+          <div>
+            <h4 class="font-semibold">{{ t('admin.ops.errorExplanation.outcome') }}</h4>
+            <div class="mt-1 break-words">{{ explanation.outcome }}</div>
+          </div>
+          <div>
+            <h4 class="font-semibold">{{ t('admin.ops.errorExplanation.nextSteps') }}</h4>
+            <div class="mt-1 break-words">{{ explanation.advice }}</div>
+          </div>
+        </div>
+      </div>
+
+      <div v-else-if="rootCauseMessage" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10">
         <h3 class="text-sm font-black uppercase tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorDetail.rootCause') }}</h3>
         <div class="mt-3 break-words text-sm font-medium text-amber-900 dark:text-amber-100">{{ rootCauseMessage }}</div>
       </div>
@@ -292,6 +315,7 @@ import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
 import { recoveryLabel } from '../errorRecoveryPresentation'
 import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
+import { excludedAdminError, explainAdminError } from '../utils/adminErrorExplanation'
 
 interface Props {
   show: boolean
@@ -321,6 +345,11 @@ const showUpstreamList = computed(() => props.errorType === 'request')
 const requestId = computed(() => detail.value?.request_id || detail.value?.client_request_id || '')
 
 type DiagnosticPayloadKey = 'client' | 'upstream_message' | 'upstream_detail' | 'upstream_events'
+
+const explanation = computed(() => {
+  const current = detail.value
+  return current && !excludedAdminError(current, props.record) ? explainAdminError(current, props.record, t) : null
+})
 
 const rootCauseMessage = computed(() => {
   const current = detail.value

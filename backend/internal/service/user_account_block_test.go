@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -99,6 +100,30 @@ func TestUserAccountBlockService_Block(t *testing.T) {
 		require.Equal(t, now.Add(12*time.Hour), item.ExpiresAt)
 	})
 
+	t.Run("seven_day_expiry_and_setting_change", func(t *testing.T) {
+		start := now
+		repo.values["user_account_block_settings"] = `{"duration_hours":168}`
+		item, err := blocks.Block(ctx, 3, 9)
+		require.NoError(t, err)
+		require.Equal(t, start.Add(168*time.Hour), item.ExpiresAt)
+		require.Equal(t, item.ExpiresAt.Unix(), cache.records[[2]int64{3, 9}].ExpiresAt)
+		repo.values["user_account_block_settings"] = `{"duration_hours":24}`
+		now = start.Add(168*time.Hour - time.Second)
+		require.Contains(t, blocks.BlockedAccountIDs(3), int64(9))
+		require.Empty(t, blocks.BlockedAccountIDs(2))
+		now = start.Add(168 * time.Hour)
+		require.Empty(t, blocks.BlockedAccountIDs(3))
+		repo.values["user_account_block_settings"] = `{"duration_hours":168}`
+		_, err = blocks.Block(ctx, 3, 9)
+		require.NoError(t, err)
+		repo.values["user_account_block_settings"] = `{"duration_hours":24}`
+		now = now.Add(time.Hour)
+		item, err = blocks.Block(ctx, 3, 9)
+		require.NoError(t, err)
+		require.Equal(t, now.Add(24*time.Hour), item.ExpiresAt)
+		require.Equal(t, 0, cache.readCalls)
+	})
+
 	t.Run("failed_write_does_not_publish", func(t *testing.T) {
 		cache.writeErr = errors.New("write lost")
 		_, err := blocks.Block(ctx, 2, 9)
@@ -149,7 +174,7 @@ func TestUserAccountBlockService_ListAndUnblock(t *testing.T) {
 
 func TestUserAccountBlockService_LocalSelection(t *testing.T) {
 	var now = time.Now().UTC().Truncate(time.Second)
-	record := UserAccountBlockRecord{1, 9, now.Unix(), now.Add(time.Hour).Unix()}
+	record := UserAccountBlockRecord{1, 9, now.Unix(), now.Add(168 * time.Hour).Unix()}
 	waitForRecoveryExit := func(t *testing.T, blocks *UserAccountBlockService) {
 		t.Helper()
 		select {
@@ -168,7 +193,9 @@ func TestUserAccountBlockService_LocalSelection(t *testing.T) {
 		waitForRecoveryExit(t, blocks)
 		require.Contains(t, blocks.BlockedAccountIDs(1), int64(9))
 		require.Empty(t, blocks.BlockedAccountIDs(2))
-		current = now.Add(time.Hour)
+		current = now.Add(168*time.Hour - time.Second)
+		require.Contains(t, blocks.BlockedAccountIDs(1), int64(9))
+		current = now.Add(168 * time.Hour)
 		require.Empty(t, blocks.BlockedAccountIDs(1))
 		require.Equal(t, 1, cache.readCalls)
 	})
@@ -214,15 +241,34 @@ func TestUserAccountBlockSettings(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
 		want int
-	}{{"", 12}, {"<bad>", 12}, {`{"duration_hours":7}`, 12}, {`{"duration_hours":6}`, 6}, {`{"duration_hours":12}`, 12}} {
+	}{{"", 24}, {"<bad>", 24}, {`{"duration_hours":7}`, 24}, {`{"duration_hours":169}`, 24}, {`{"duration_hours":null}`, 24}, {`{"duration_hours":"48"}`, 24}, {`{"duration_hours":24.5}`, 24}} {
 		t.Run(tc.raw, func(t *testing.T) {
 			repo.values["user_account_block_settings"] = tc.raw
 			got, err := settings.GetAllSettings(context.Background())
 			require.NoError(t, err)
 			require.NotNil(t, got.UserAccountBlockDurationHours)
 			require.Equal(t, tc.want, *got.UserAccountBlockDurationHours)
+			blockSettings, err := settings.GetUserAccountBlockSettings(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, blockSettings.DurationHours)
 		})
 	}
+	for _, hours := range []int{6, 12, 24, 48, 72, 96, 120, 144, 168} {
+		t.Run(fmt.Sprint(hours), func(t *testing.T) {
+			repo.values["user_account_block_settings"] = fmt.Sprintf(`{"duration_hours":%d}`, hours)
+			got, err := settings.GetAllSettings(context.Background())
+			require.NoError(t, err)
+			require.NotNil(t, got.UserAccountBlockDurationHours)
+			require.Equal(t, hours, *got.UserAccountBlockDurationHours)
+			blockSettings, err := settings.GetUserAccountBlockSettings(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, hours, blockSettings.DurationHours)
+		})
+	}
+	delete(repo.values, "user_account_block_settings")
+	got, err := settings.GetUserAccountBlockSettings(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 24, got.DurationHours)
 }
 
 func userAccountBlockSelectionFixture(t *testing.T, ids ...int64) (*UserAccountBlockService, *userAccountBlockMemoryCache) {
@@ -971,10 +1017,13 @@ func TestBatchImageSelectProviderAndAccount_UserAccountBlockLeavesUnrelatedFallb
 
 type userAccountBlockStartupCache struct {
 	*userAccountBlockMemoryCache
-	started chan struct{}
+	started     chan struct{}
+	deadline    time.Time
+	hasDeadline bool
 }
 
 func (c *userAccountBlockStartupCache) ListUserAccountBlocks(ctx context.Context) ([]UserAccountBlockRecord, error) {
+	c.deadline, c.hasDeadline = ctx.Deadline()
 	close(c.started)
 	<-ctx.Done()
 	return nil, ctx.Err()
@@ -989,6 +1038,7 @@ func TestUserAccountBlockService_StartupWaitAndCancellation(t *testing.T) {
 		blocks.StopRecovery(ctx)
 	})
 	returned := make(chan struct{})
+	start := time.Now()
 	go func() {
 		blocks.StartRecovery(20 * time.Millisecond)
 		close(returned)
@@ -998,6 +1048,9 @@ func TestUserAccountBlockService_StartupWaitAndCancellation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("恢复任务没有发起首次读取")
 	}
+	require.True(t, cache.hasDeadline)
+	require.False(t, cache.deadline.Before(start.Add(168*time.Hour)))
+	require.False(t, cache.deadline.After(time.Now().Add(168*time.Hour)))
 	select {
 	case <-returned:
 	case <-time.After(time.Second):

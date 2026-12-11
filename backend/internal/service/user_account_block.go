@@ -14,12 +14,13 @@ import (
 const (
 	UserAccountBlockDurationShortHours   = 6
 	UserAccountBlockDurationLongHours    = 12
-	DefaultUserAccountBlockDurationHours = 12
+	DefaultUserAccountBlockDurationHours = 24
+	MaxUserAccountBlockDurationHours     = 168
 )
 
 var (
 	ErrUserAccountBlockInvalidID          = infraerrors.BadRequest("USER_ACCOUNT_BLOCK_INVALID_ID", "user_id and account_id must be positive integers")
-	ErrUserAccountBlockInvalidDuration    = infraerrors.BadRequest("USER_ACCOUNT_BLOCK_INVALID_DURATION", "duration_hours must be 6 or 12")
+	ErrUserAccountBlockInvalidDuration    = infraerrors.BadRequest("USER_ACCOUNT_BLOCK_INVALID_DURATION", "duration_hours must be 6, 12, 24, 48, 72, 96, 120, 144 or 168")
 	ErrUserAccountBlockDurationReadFailed = infraerrors.InternalServer("USER_ACCOUNT_BLOCK_DURATION_READ_FAILED", "could not read block duration")
 )
 
@@ -64,7 +65,7 @@ func NewUserAccountBlockService(cache UserAccountBlockCache, settingService *Set
 	}
 }
 
-const userAccountBlockRecoveryWindow = 12 * time.Hour
+const userAccountBlockRecoveryWindow = MaxUserAccountBlockDurationHours * time.Hour
 
 // StartRecovery waits briefly for the first read. The same worker continues
 // through timeouts and stops on the first successful replacement of the list.

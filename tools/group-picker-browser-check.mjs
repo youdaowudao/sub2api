@@ -313,10 +313,10 @@ async function removeOwnedTree(path, owner) {
   } else await unlink(path)
 }
 
-async function runBrowserSession(zoom = 1) {
+export async function runBrowserSession(zoom = 1, customCheck) {
   assert(process.env.GITHUB_ACTIONS === 'true', 'The multi-page browser matrix runs in CI only')
-  const fixture = groupPickerFixtures()
-  const taskDir = join(root, '.local/group-picker-browser')
+  const fixture = customCheck?.fixture ?? groupPickerFixtures()
+  const taskDir = join(root, '.local', customCheck?.name ?? 'group-picker-browser')
   const artifacts = join(taskDir, 'artifacts')
   const profile = join(taskDir, 'profile-' + zoom * 100)
   const dist = join(root, 'backend/internal/web/dist')
@@ -598,6 +598,14 @@ async function runBrowserSession(zoom = 1) {
       current.viewport = await evaluate('({width:innerWidth,height:innerHeight})')
     }
     const context = { fixture, navigate, call, evaluate, click, input, hover, choose, key, record, scenario, screenshot, checkNavigation, resize, results, setExpectedFailure: value => { activeFailure = value && { ...value, until: Date.now() + 5000 }; fixture.fail = value } }
+    if (customCheck) {
+      await customCheck.run(context)
+      assert(fixture.unknown.length === 0, 'Unexpected fixture API calls: ' + JSON.stringify(fixture.unknown))
+      assert(runtimeErrors.length === 0, 'Unexpected browser errors: ' + runtimeErrors.join('\n'))
+      assert(results.length > 0 && results.every(row => row.status === 'passed'), 'Custom browser checks failed; inspect result.json')
+      console.log('PASS', customCheck.name, results.length, 'checks')
+      return
+    }
     if (zoom === 1) await runPageScenarios(context)
     else {
       await scenario(['S04'], '/admin/accounts', null, async () => {

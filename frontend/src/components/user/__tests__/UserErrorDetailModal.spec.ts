@@ -26,6 +26,18 @@ async function open() {
 }
 
 describe('user error detail requests', () => {
+  it('never renders an administrator diagnostic in the user detail', async () => {
+    getDetail.mockResolvedValue({
+      ...detail('ordinary-model'), message: 'original user message', error_body: '{"error":"original"}',
+      admin_diagnostic: { kind: 'routing_selection', pool: 987654, filtered: { runtime_blocked: 987654 } }
+    })
+    const wrapper = await open(); await flushPromises()
+    expect(wrapper.text()).toContain('original user message')
+    expect(wrapper.text()).not.toContain('routing_selection')
+    expect(wrapper.text()).not.toContain('987654')
+    expect(wrapper.text()).not.toContain('admin.ops.errorExplanation')
+  })
+
   it('keeps the newer detail when an earlier request finishes last', async () => {
     const old = deferred(); const current = deferred()
     getDetail.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)

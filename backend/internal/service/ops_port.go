@@ -13,6 +13,7 @@ type OpsRepository interface {
 	BatchInsertErrorLogs(ctx context.Context, inputs []*OpsInsertErrorLogInput) (int64, error)
 	ListErrorLogs(ctx context.Context, filter *OpsErrorLogFilter) (*OpsErrorLogList, error)
 	GetErrorLogByID(ctx context.Context, id int64) (*OpsErrorLogDetail, error)
+	GetAdminErrorLogByID(ctx context.Context, id int64) (*OpsAdminErrorLogDetail, error)
 	ListRequestDetails(ctx context.Context, filter *OpsRequestDetailFilter) ([]*OpsRequestDetail, int64, error)
 	BatchInsertSystemLogs(ctx context.Context, inputs []*OpsInsertSystemLogInput) (int64, error)
 	ListSystemLogs(ctx context.Context, filter *OpsSystemLogFilter) (*OpsSystemLogList, error)
@@ -100,6 +101,8 @@ type OpsInsertErrorLogInput struct {
 
 	ErrorMessage string
 	ErrorBody    string
+	// Bounded internal diagnostic, never copied into user-facing payloads.
+	AdminDiagnostic string `json:"-"`
 
 	ErrorSource string
 	ErrorOwner  string

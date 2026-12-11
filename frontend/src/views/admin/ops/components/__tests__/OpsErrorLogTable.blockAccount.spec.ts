@@ -64,6 +64,20 @@ describe('OpsErrorLogTable 账号屏蔽', () => {
     expect(buttons[0].attributes('aria-label')).toBe('Block account #9 for user #17')
   })
 
+  it('keeps the original guard against multi-user and unknown-user aggregates', async () => {
+    const wrapper = mountTable([{}, {}, {}])
+    await wrapper.setProps({ recordMeta: {
+      1: { representative_id: 1, count: 2, user_count: 2, has_unknown_user: false },
+      2: { representative_id: 2, count: 2, user_count: 1, has_unknown_user: true, single_user: { id: 17 } },
+      3: { representative_id: 3, count: 2, user_count: 1, has_unknown_user: false, single_user: { id: 17 } },
+    } } as never)
+    expect(blockButtons(wrapper)).toHaveLength(1)
+    await blockButtons(wrapper)[0].trigger('click')
+    await flushPromises()
+    expect(mock.create).toHaveBeenCalledTimes(1)
+    expect(mock.create).toHaveBeenCalledWith(17, 9)
+  })
+
   it('disables all block actions while a write is pending', async () => {
     let complete!: (value: UserAccountBlockItem) => void
     mock.create.mockImplementation(() => new Promise<UserAccountBlockItem>(resolve => { complete = resolve }))

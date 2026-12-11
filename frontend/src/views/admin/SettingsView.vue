@@ -556,6 +556,9 @@
           <UserAccountBlockSettings
             v-model="form.user_account_block_duration_hours"
             :active="activeTab === 'gateway'"
+            :saved-duration="savedUserAccountBlockDuration"
+            :saving="saving"
+            :load-failed="loadFailed"
           />
 
           <!-- Request Rectifier Settings -->
@@ -1755,6 +1758,8 @@
               </div>
             </div>
           </div>
+
+          <GlobalAccessIPBlacklistEditor />
 
           <!-- API Key IP ACL Settings -->
           <div class="card">
@@ -9233,9 +9238,11 @@ import {
   type RechargeBonusTierDraft,
 } from "@/utils/rechargeBonus";
 import RegistrationIPBlacklistEditor from "@/components/admin/settings/RegistrationIPBlacklistEditor.vue";
+import GlobalAccessIPBlacklistEditor from "@/components/admin/settings/GlobalAccessIPBlacklistEditor.vue";
 import RegistrationEmailBlacklistEditor from "@/components/admin/settings/RegistrationEmailBlacklistEditor.vue";
 import OpenAIFastPolicyUserSelector from "@/views/admin/settings/OpenAIFastPolicyUserSelector.vue";
 import UserAccountBlockSettings from "@/views/admin/settings/UserAccountBlockSettings.vue";
+import { DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS } from "@/views/admin/settings/userAccountBlockDuration";
 import ForkEmailSignupFilterSettings from "@/views/admin/settings/ForkEmailSignupFilterSettings.vue";
 import { useClipboard } from "@/composables/useClipboard";
 import {
@@ -10038,7 +10045,7 @@ const form = reactive<SettingsForm>({
   quick_import_image_group_id: 0,
   quick_import_gpt_group_ids: [],
   quick_import_text_model_id: "",
-  user_account_block_duration_hours: 12,
+  user_account_block_duration_hours: DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS,
   payment_enabled: false,
   risk_control_enabled: false,
   cyber_policy_user_allowlist: "",
@@ -10711,7 +10718,7 @@ async function saveWebSearchConfig(): Promise<boolean> {
 const savedQuickImportImageGroupId = ref(0);
 const savedQuickImportGPTGroupIds = ref<number[]>([]);
 const savedQuickImportTextModelId = ref("");
-const savedUserAccountBlockDuration = ref(12);
+const savedUserAccountBlockDuration = ref(DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS);
 const quickImportImageGroups = computed(() =>
   sortGroupsForDisplay(eligibleGroups.value.filter((group) => group.platform === "openai")),
 );
@@ -11352,7 +11359,7 @@ async function loadSettings() {
     form.quick_import_gpt_group_ids = [...savedQuickImportGPTGroupIds.value];
     savedQuickImportTextModelId.value = settings.quick_import_text_model_id ?? "";
     form.quick_import_text_model_id = savedQuickImportTextModelId.value;
-    savedUserAccountBlockDuration.value = settings.user_account_block_duration_hours ?? 12;
+    savedUserAccountBlockDuration.value = settings.user_account_block_duration_hours ?? DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS;
     form.user_account_block_duration_hours = savedUserAccountBlockDuration.value;
     settings.payment_load_balance_strategy =
       settings.payment_load_balance_strategy || "round-robin";

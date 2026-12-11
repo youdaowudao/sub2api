@@ -433,11 +433,12 @@ func noAvailableOpenAISelectionError(requestedModel string, compactBlocked bool,
 	if details != "" {
 		message += " (" + details + ")"
 	}
-	return openAINoAvailableSelectionError{message: message}
+	return openAINoAvailableSelectionError{message: message, details: details}
 }
 
 type openAINoAvailableSelectionError struct {
 	message string
+	details string
 }
 
 func (e openAINoAvailableSelectionError) Error() string {

@@ -1446,6 +1446,8 @@ export default {
       bedrockApiKeyRequired: 'Please enter Bedrock API Key',
       bedrockApiKeyLeaveEmpty: 'Leave empty to keep current key',
       apiKeyIsRequired: 'API Key is required',
+      currentApiKey: 'Current key',
+      copyApiKeySuffix: 'Copy key suffix',
       leaveEmptyToKeep: 'Leave empty to keep current key',
       // Upstream type
       upstream: {

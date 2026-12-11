@@ -214,6 +214,9 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 	}
 	redactSpeechOpsDiagnostics(entry)
 	entry.UserAgent = normalizeOpsPersistentUserAgent(entry.UserAgent)
+	// The diagnostic is separately bounded by the existing queue and worker
+	// item limits. It must not consume the original error-record byte budget.
+	entry.AdminDiagnostic = service.NormalizeOpsAdminDiagnostic(entry.AdminDiagnostic)
 	if entry.ErrorBody != "" {
 		originalBody := entry.ErrorBody
 		body, truncated := service.SanitizeOpsErrorBodyForQueue(originalBody)
@@ -1352,6 +1355,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
+		applyOpsAdminDiagnostic(c, entry)
 		enqueueOpsErrorLog(ops, entry)
 	}
 }
@@ -1672,6 +1676,9 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		entry.ClientIP = &clientIP
 	}
 
+	if streamErr.Turn == 0 && !streamErr.RequestScoped {
+		applyOpsAdminDiagnostic(c, entry)
+	}
 	enqueueOpsErrorLog(ops, entry)
 }
 

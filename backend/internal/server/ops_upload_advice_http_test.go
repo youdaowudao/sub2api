@@ -62,6 +62,11 @@ func (opsUploadAdviceRepo) GetErrorLogByID(context.Context, int64) (*service.Ops
 	return &service.OpsErrorLogDetail{OpsErrorLog: *opsUploadAdviceRow(), ErrorBody: opsUploadAdviceOriginalBody}, nil
 }
 
+func (r opsUploadAdviceRepo) GetAdminErrorLogByID(ctx context.Context, id int64) (*service.OpsAdminErrorLogDetail, error) {
+	detail, err := r.GetErrorLogByID(ctx, id)
+	return &service.OpsAdminErrorLogDetail{OpsErrorLogDetail: detail}, err
+}
+
 func opsUploadAdviceRow() *service.OpsErrorLog {
 	return &service.OpsErrorLog{
 		ID: 1, RequestPath: "/responses", StatusCode: http.StatusRequestTimeout, Message: opsUploadAdviceEnglish,

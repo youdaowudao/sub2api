@@ -394,7 +394,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 	updates[SettingKeyQuickImportTextModelID] = textModelID
 	if hours := settings.UserAccountBlockDurationHours; hours != nil {
-		if !validUserAccountBlockDuration(*hours) {
+		if !ValidUserAccountBlockDuration(*hours) {
 			return nil, ErrUserAccountBlockInvalidDuration
 		}
 		payload, err := json.Marshal(UserAccountBlockSettings{DurationHours: *hours})
