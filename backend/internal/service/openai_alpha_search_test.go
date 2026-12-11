@@ -864,7 +864,9 @@ func TestForwardAlphaSearchHTTPErrorRecordsUpstreamEvent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, _, account, c, recorder, body := newAlphaSearchAPIKeyBadRequestFixture(t, tc.body)
-			resp := svc.httpUpstream.(*httpUpstreamRecorder).resp
+			upstream, ok := svc.httpUpstream.(*httpUpstreamRecorder)
+			require.True(t, ok)
+			resp := upstream.resp
 			resp.StatusCode = tc.status
 			account.Name = "search relay"
 			if tc.pat {
@@ -892,7 +894,8 @@ func TestForwardAlphaSearchHTTPErrorRecordsUpstreamEvent(t *testing.T) {
 			}
 			value, ok := c.Get(OpsUpstreamErrorsKey)
 			require.True(t, ok, "failed search attempt must reach existing ops logger")
-			events := value.([]*OpsUpstreamErrorEvent)
+			events, ok := value.([]*OpsUpstreamErrorEvent)
+			require.True(t, ok)
 			require.Len(t, events, 1)
 			event := events[0]
 			require.Equal(t, tc.status, event.UpstreamStatusCode)
