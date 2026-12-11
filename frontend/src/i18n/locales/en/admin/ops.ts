@@ -419,6 +419,11 @@ export default {
       },
       // Administrator-only error explanation
       errorExplanation: {
+        timeout524: "The upstream returned HTTP 524, which usually means the upstream gateway timed out waiting for a response. This record provides no more specific cause.",
+        timeout524Wait: "The latest upstream wait recorded for this request was about {seconds} seconds.",
+        timeout524Disconnected: "The downstream client disconnected, so this result could no longer be returned.",
+        timeout524Advice: "Check the upstream service and retry after recovery, after confirming whether the original request was processed.",
+        timeout524RecoveredAdvice: "A successful final status was recorded. Inspect the upstream failure; do not retry solely because of this intermediate error.",
         title: "Error explanation",
         whatHappened: "What happened",
         outcome: "Recorded outcome",

@@ -6,15 +6,16 @@ import type { Account } from '@/types'
 import AccountTestModal from '../AccountTestModal.vue'
 import AccountTextBatchPanel from '../AccountTextBatchPanel.vue'
 
-const { getAvailableModels, copyToClipboard } = vi.hoisted(() => ({
+const { getAvailableModels, bulkUpdate, copyToClipboard } = vi.hoisted(() => ({
   getAvailableModels: vi.fn(),
+  bulkUpdate: vi.fn(),
   copyToClipboard: vi.fn()
 }))
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
-      getAvailableModels
+      getAvailableModels, bulkUpdate
     }
   }
 }))
@@ -153,6 +154,7 @@ describe('AccountTestModal', () => {
       { id: 'gemini-3.1-flash-image', display_name: 'Gemini 3.1 Flash Image' }
     ])
     copyToClipboard.mockReset()
+    bulkUpdate.mockReset()
     Object.defineProperty(globalThis, 'localStorage', {
       value: {
         getItem: vi.fn((key: string) => (key === 'auth_token' ? 'test-token' : null)),
@@ -853,6 +855,73 @@ describe('AccountTestModal', () => {
     status: 'active', credentials: {}, extra: { openai_alpha_search_mode: 'disabled' }
   }
 
+  it('saves only the existing standalone routing field, with explicit action and fresh values on reopen', async () => {
+    getAvailableModels.mockResolvedValue([])
+    bulkUpdate.mockResolvedValue({ success: 1, failed: 0, results: [{ account_id: 43, success: true }] })
+    const wrapper = mountModal({ ...alphaAccount, extra: { other_setting: 'keep' } })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="alpha-search-routing-mode"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
+    const mode = () => wrapper.get<HTMLSelectElement>('[data-testid="alpha-search-routing-mode"]')
+    const save = () => wrapper.get<HTMLButtonElement>('[data-testid="alpha-search-routing-save"]')
+    const reads = getAvailableModels.mock.calls.length
+    expect(mode().element.value).toBe('default')
+    expect(save().element.disabled).toBe(true)
+    await mode().setValue('disabled')
+    expect(bulkUpdate).not.toHaveBeenCalled()
+    await save().trigger('click')
+    await flushPromises()
+    expect(bulkUpdate).toHaveBeenCalledTimes(1)
+    expect(bulkUpdate).toHaveBeenCalledWith([43], { extra: { openai_alpha_search_mode: 'disabled' } })
+    expect(getAvailableModels).toHaveBeenCalledTimes(reads)
+    expect(save().element.disabled).toBe(true)
+    expect(wrapper.text()).toContain('admin.accounts.openai.alphaSearchTestSaved')
+    await mode().setValue('default')
+    await save().trigger('click')
+    await flushPromises()
+    expect(bulkUpdate).toHaveBeenLastCalledWith([43], { extra: { openai_alpha_search_mode: 'default' } })
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true, account: { ...alphaAccount, extra: { openai_alpha_search_mode: 'only' } } as Account })
+    await flushPromises()
+    expect(mode().element.value).toBe('only')
+    expect(save().element.disabled).toBe(true)
+    expect(bulkUpdate).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('keeps failed changes retryable and does not apply a late save to a different account', async () => {
+    getAvailableModels.mockResolvedValue([])
+    bulkUpdate.mockResolvedValueOnce({ success: 0, failed: 1, results: [{ account_id: 43, success: false, error: 'save denied' }] })
+    const wrapper = mountModal(alphaAccount)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
+    const mode = () => wrapper.get<HTMLSelectElement>('[data-testid="alpha-search-routing-mode"]')
+    const save = () => wrapper.get<HTMLButtonElement>('[data-testid="alpha-search-routing-save"]')
+    expect(mode().element.value).toBe('disabled')
+    await mode().setValue('only')
+    await save().trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('save denied')
+    expect(save().element.disabled).toBe(false)
+    let finish!: (result: unknown) => void
+    bulkUpdate.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await save().trigger('click')
+    expect(save().element.disabled).toBe(true)
+    await save().trigger('click')
+    expect(bulkUpdate).toHaveBeenCalledTimes(2)
+    await wrapper.setProps({ account: { ...alphaAccount, id: 44, extra: {} } as Account })
+    await flushPromises()
+    await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('alpha_search')
+    finish({ success: 1, failed: 0, results: [{ account_id: 43, success: true }] })
+    await flushPromises()
+    expect(mode().element.value).toBe('default')
+    expect(save().element.disabled).toBe(true)
+    expect(wrapper.text()).not.toContain('admin.accounts.openai.alphaSearchTestSaved')
+    wrapper.unmount()
+  })
+
   it('standalone search tests a manually entered model even with an empty catalog and disabled routing', async () => {
     getAvailableModels.mockResolvedValue([])
     let deliver!: (response: Response) => void
@@ -877,6 +946,9 @@ describe('AccountTestModal', () => {
     expect(JSON.parse(request.body)).toEqual({ model_id: 'custom-model', prompt: 'public search', mode: 'alpha_search' })
     expect(wrapper.text()).not.toContain('admin.accounts.connectedToApi')
     expect((wrapper.vm as any).status).toBe('connecting')
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="alpha-search-routing-mode"]').element.disabled).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="alpha-search-routing-save"]').element.disabled).toBe(true)
+    expect(bulkUpdate).not.toHaveBeenCalled()
     deliver(createStreamResponse([
       'data: {"type":"test_start","model":"mapped-model"}\n',
       'data: {"type":"status","text":"上游 HTTP 200"}\n',
@@ -889,6 +961,9 @@ describe('AccountTestModal', () => {
     expect(wrapper.text()).toContain('本次返回可识别搜索结果')
     expect(wrapper.text()).not.toContain('admin.accounts.connectedToApi')
     expect((wrapper.vm as any).status).toBe('success')
+    expect(bulkUpdate).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="alpha-search-routing-mode"]').setValue('default')
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="alpha-search-routing-save"]').element.disabled).toBe(false)
     wrapper.unmount()
   })
 

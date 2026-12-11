@@ -28,9 +28,17 @@ vi.mock('@/composables/useClipboard', () => ({
 
 vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
+  const { default: zhOps } = await import('@/i18n/locales/zh/admin/ops')
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key })
+    useI18n: () => ({ t: (key: string, params?: Record<string, string | number>) => {
+      const name = key.split('.').pop() || ''
+      if (key.startsWith('admin.ops.errorExplanation.timeout524')) {
+        const value = (zhOps.ops.errorExplanation as Record<string, unknown>)[name]
+        if (typeof value === 'string') return value.replace('{seconds}', String(params?.seconds ?? ''))
+      }
+      return key
+    } })
   }
 })
 
@@ -39,6 +47,37 @@ describe('OpsErrorDetailModal', () => {
     mocks.getRequestErrorDetail.mockReset()
     mocks.listRequestErrorUpstreamErrors.mockReset()
     mocks.listRequestErrorUpstreamErrors.mockResolvedValue({ items: [] })
+  })
+
+  it('explains the recorded upstream 524 and final 499 without losing diagnostic text', async () => {
+    const event = { account_id: 361, account_name: 'A-340', upstream_status_code: 524, detail: 'error code: 524' }
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 91, created_at: '2026-12-11T00:00:00Z', phase: 'upstream', type: 'upstream_error',
+      error_owner: 'provider', error_source: 'upstream_http', status_code: 524, upstream_status_code: 524,
+      account_id: 361, account_name: 'A-340', upstream_endpoint: '/v1/responses',
+      message: 'error code: 524', error_body: '', upstream_error_detail: 'error code: 524',
+      upstream_latency_ms: 125013, upstream_errors: JSON.stringify([event])
+    })
+    const record = { id: 91, representative_id: 91, client_status_code: 499, upstream_status_code: 524 } as OpsErrorRecord
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 91, errorType: 'request', record },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+    const explanation = wrapper.get('[data-testid="admin-error-explanation"]')
+    expect(explanation.text()).toContain('上游返回 HTTP 524')
+    expect(explanation.text()).toContain('本次记录最近一次上游等待约 125 秒')
+    expect(explanation.text()).toContain('499')
+    expect(explanation.text()).toContain('下游已断开')
+    expect(wrapper.text()).toContain('/v1/responses')
+    expect(wrapper.text()).toContain('A-340')
+    expect(wrapper.findAll('pre').some(pre => pre.text().includes('error code: 524'))).toBe(true)
+    expect(wrapper.text()).not.toContain('admin.ops.errorDetail.rootCause')
+    await wrapper.setProps({ record: undefined })
+    await flushPromises()
+    expect(explanation.text()).not.toContain('125 秒')
+    expect(explanation.text()).not.toContain('下游已断开')
+    wrapper.unmount()
   })
 
   it('shows the dedicated administrator diagnosis without changing the stored client response', async () => {
