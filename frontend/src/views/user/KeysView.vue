@@ -405,7 +405,7 @@
               <!-- 没有可导入目标的行保留同宽空位，各行按钮对齐 -->
               <div class="mr-0.5 flex w-[4.75rem] flex-none items-center">
                 <CodexImportButton
-                  v-if="canQuickImport(row.group, publicSettings?.quick_import_image_group_id) && row.status === 'active'"
+                  v-if="canQuickImport(row.group, publicSettings?.quick_import_image_group_id) && isImportableKey(row)"
                   :api-key="row"
                   :app="importAppForGroup(row.group, publicSettings?.quick_import_image_group_id) ?? undefined"
                   stacked
@@ -1283,7 +1283,7 @@ const { t } = useI18n()
 import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
 import { useRoute, useRouter } from 'vue-router'
 import GuideBubble from '@/features/brand/components/GuideBubble.vue'
-import { nextTestKeyName, pickFirstGptGroup } from '@/features/brand/quickKey'
+import { isImportableKey, nextTestKeyName, pickFirstGptGroup } from '@/features/brand/quickKey'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'

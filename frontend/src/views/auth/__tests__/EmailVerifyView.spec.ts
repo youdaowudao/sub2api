@@ -135,6 +135,29 @@ describe('EmailVerifyView', () => {
     setTokenMock.mockResolvedValue({})
   })
 
+  it.each([true, false])('preserves the helper return when verifying or going back (back=%s)', async back => {
+    sessionStorage.setItem('register_data', JSON.stringify({
+      email: 'test@example.com', password: 'example-password', pending_redirect: '/auto-connect'
+    }))
+    registerMock.mockResolvedValueOnce({ id: 7 })
+    const wrapper = mount(EmailVerifyView, { global: { stubs: {
+      AuthLayout: { template: '<div><slot /><footer><slot name="footer" /></footer></div>' },
+      Icon: true, TurnstileWidget: true, transition: false
+    } } })
+    await flushPromises()
+    if (back) {
+      await wrapper.get('footer button').trigger('click')
+      expect(pushMock).toHaveBeenCalledWith({ path: '/register', query: { redirect: '/auto-connect' } })
+    } else {
+      await wrapper.get('#code').setValue('123456')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+      expect(pushMock).toHaveBeenCalledWith('/auto-connect')
+    }
+    expect(sessionStorage.getItem('register_data')).toBeNull()
+    wrapper.unmount()
+  })
+
   it('keeps an issued email code when registration adds a human challenge', async () => {
     getPublicSettingsMock.mockResolvedValue({
       captcha_scene_policy: { provider: 'tencent', register: false, login: true, forgot_password: false },

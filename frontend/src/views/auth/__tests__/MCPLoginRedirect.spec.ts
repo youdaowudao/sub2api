@@ -93,13 +93,13 @@ describe('MCP authorization through existing sign-in flows', () => {
     expect(start.searchParams.get('redirect')).toBe(authorizationPath)
   })
 
-  it('returns from successful social sign-in to the intact OAuth consent request', async () => {
+  it.each([authorizationPath, '/auto-connect'])('returns from successful social sign-in to %s', async redirect => {
     route.path = '/auth/oauth/callback'
     route.query = {}
-    exchangeCompletion.mockResolvedValue({ access_token: 'test-session', redirect: authorizationPath })
+    exchangeCompletion.mockResolvedValue({ access_token: 'test-session', redirect })
     const wrapper = mount(OAuthCallbackView)
     mounted.push(wrapper)
     await flushPromises()
-    expect(replace).toHaveBeenCalledWith(authorizationPath)
+    expect(replace).toHaveBeenCalledWith(redirect)
   })
 })
