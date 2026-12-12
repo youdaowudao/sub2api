@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -1231,6 +1233,16 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 	}
 
 	result := h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account)
+	if c.Query("include_api_key_suffix") == "1" && c.GetString("auth_method") == service.AuditAuthMethodJWT &&
+		adminaccess.RestrictedFromContext(c.Request.Context()) == nil && account != nil && result.Account != nil &&
+		(account.Type == service.AccountTypeAPIKey || account.Type == service.AccountTypeUpstream) {
+		if key, ok := account.Credentials["api_key"].(string); ok && utf8.ValidString(key) {
+			chars := []rune(key)
+			if len(chars) > 12 && strings.IndexFunc(key, unicode.IsControl) < 0 {
+				result.APIKeySuffix = string(chars[len(chars)-4:])
+			}
+		}
+	}
 	if h.rateLimitService != nil {
 		result.GeminiFallbackRuntime = h.rateLimitService.GeminiFallbackRuntime(account)
 	}

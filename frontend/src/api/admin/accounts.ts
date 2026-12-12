@@ -199,9 +199,12 @@ export async function listWithEtag(
  * @param id - Account ID
  * @returns Account details
  */
-export async function getById(id: number, includeVideoPricingComparison = false): Promise<Account> {
-  const { data } = includeVideoPricingComparison
-    ? await apiClient.get<Account>(`/admin/accounts/${id}`, {params:{include_video_pricing_comparison:true}})
+export async function getById(id: number, includeVideoPricingComparison = false, includeApiKeySuffix = false): Promise<Account> {
+  const { data } = includeVideoPricingComparison || includeApiKeySuffix
+    ? await apiClient.get<Account>(`/admin/accounts/${id}`, { params: {
+        ...(includeVideoPricingComparison ? { include_video_pricing_comparison: true } : {}),
+        ...(includeApiKeySuffix ? { include_api_key_suffix: 1 } : {})
+      } })
     : await apiClient.get<Account>(`/admin/accounts/${id}`)
   return data
 }

@@ -1563,6 +1563,8 @@ export default {
       bedrockApiKeyRequired: '请输入 Bedrock API Key',
       bedrockApiKeyLeaveEmpty: '留空以保持当前密钥',
       apiKeyIsRequired: 'API Key 是必需的',
+      currentApiKey: '当前密钥',
+      copyApiKeySuffix: '复制尾号',
       leaveEmptyToKeep: '留空以保持当前密钥',
       // Upstream type
       upstream: {

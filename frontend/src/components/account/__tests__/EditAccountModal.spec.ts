@@ -30,6 +30,11 @@ const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, auth
   translateFixture: vi.fn<(key: string, params?: Record<string, unknown>) => string | undefined>()
 }))
 
+const clipboardCopy = vi.hoisted(() => vi.fn())
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({ copyToClipboard: clipboardCopy })
+}))
+
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError: vi.fn(),
@@ -345,11 +350,12 @@ function buildOpenAIOAuthParentAccount() {
   } as any
 }
 
-function mountModal(account = buildAccount(), renderGroupSelector = false, renderWhitelistSelector = false) {
+function mountModal(account = buildAccount(), renderGroupSelector = false, renderWhitelistSelector = false, apiKeySuffix?: string) {
   return mount(EditAccountModal, {
     props: {
       show: true,
       account,
+      apiKeySuffix,
       proxies: [],
       groups: []
     },
@@ -372,6 +378,57 @@ describe('EditAccountModal', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+  it.each(['apikey', 'upstream'])('displays and copies only the saved key suffix for %s', async (kind) => {
+    const account = { ...buildAccount(), type: kind, credentials_status: { has_api_key: true } }
+    account.credentials = { base_url: 'https://fixture.example' }
+    clipboardCopy.mockReset().mockResolvedValue(true)
+    updateAccountMock.mockClear()
+    const wrapper = mountModal(account, false, false, 'a8F2')
+    try {
+      const row = wrapper.get('[data-testid="current-api-key-suffix"]')
+      expect(row.text()).toContain('************a8F2')
+      expect(row.get('button').attributes('type')).toBe('button')
+      await row.get('button').trigger('click')
+      expect(clipboardCopy).toHaveBeenCalledWith('a8F2')
+      expect(updateAccountMock).not.toHaveBeenCalled()
+      const input = wrapper.get('input[type="password"]')
+      expect((input.element as HTMLInputElement).value).toBe('')
+      await input.setValue('synthetic-draft-key-zX91')
+      expect(row.text()).toContain('************a8F2')
+      expect(row.text()).not.toContain('zX91')
+      await wrapper.setProps({ apiKeySuffix: undefined })
+      expect(wrapper.find('[data-testid="current-api-key-suffix"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps the saved API key suffix on a failed replacement and omits it from saves', async () => {
+    const account = { ...buildAccount(), credentials_status: { has_api_key: true } }
+    account.credentials = { base_url: 'https://fixture.example', model_mapping: { 'gpt-5.2': 'gpt-5.2' } }
+    updateAccountMock.mockReset().mockRejectedValueOnce(new Error('fixture update failure')).mockResolvedValueOnce(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account, false, false, 'a8F2')
+    try {
+      await wrapper.get('input[type="password"]').setValue('synthetic-draft-key-zX91')
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(updateAccountMock).toHaveBeenCalledTimes(1)
+      expect(updateAccountMock.mock.calls[0][1].credentials.api_key).toBe('synthetic-draft-key-zX91')
+      expect(updateAccountMock.mock.calls[0][1]).not.toHaveProperty('api_key_suffix')
+      expect(wrapper.get('[data-testid="current-api-key-suffix"]').text()).toContain('a8F2')
+      expect(wrapper.emitted('close')).toBeUndefined()
+      await wrapper.get('input[type="password"]').setValue('')
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(updateAccountMock).toHaveBeenCalledTimes(2)
+      expect(updateAccountMock.mock.calls[1][1].credentials).not.toHaveProperty('api_key')
+      expect(wrapper.emitted('close')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('tests newly synced whitelist candidates before saving the chosen list', async () => {
     const account = { ...buildAccount(), platform: 'anthropic', credentials_status: { has_api_key: true } }
     const oldModel = 'claude-existing'

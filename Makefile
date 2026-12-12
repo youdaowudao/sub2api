@@ -169,6 +169,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/AccountScheduleTimer.spec.ts \
 	src/components/account/__tests__/AccountStatusIndicator.spec.ts \
 	src/api/__tests__/accounts.scheduleTimer.spec.ts \
+	src/api/__tests__/accounts.apiKeySuffix.spec.ts \
 	src/components/admin/usage/__tests__/UsageFilters.spec.ts \
 	src/components/admin/usage/__tests__/AccountPerformancePanel.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsOpenAITokenStatsCard.spec.ts \
