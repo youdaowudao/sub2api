@@ -469,6 +469,7 @@ const server = createServer(async(req,res)=>{
       else if(path==='/api/v1/admin/settings'){
         if(req.method==='PUT')wsGeneralSaves++;else wsConfigReads++
         data={...settings,ws_ingress_config:wsConfig}
+        if(accountCheck?.rules && req.method==='GET')data.upstream_failure_rules=accountCheck.rules
       }
       else if(path.endsWith('/settings'))data=settings
       else if(path.includes('/plugins')||path.includes('/announcements'))data=[]

@@ -1,7 +1,7 @@
 <template>
   <section v-if="current && draft" class="card">
     <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
-      <h2 id="rule-automatic" tabindex="-1" class="scroll-mt-24 text-lg font-semibold text-gray-900 dark:text-white">{{ t('admin.settings.autoCooldown.title') }}</h2>
+      <h2 id="rule-automatic" tabindex="-1" class="scroll-mt-40 text-lg font-semibold text-gray-900 dark:text-white">{{ t('admin.settings.autoCooldown.title') }}</h2>
       <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.settings.autoCooldown.description') }}</p>
     </div>
     <div class="space-y-4 p-6">

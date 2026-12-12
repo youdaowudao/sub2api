@@ -74,8 +74,8 @@ export function accountFixture({account,group,settings,mode,evidence}) {
       evidence.requests.push([req.method,url.pathname])
       if (!url.pathname.startsWith('/api/v1/admin/')) return false
       let data
-      if (f.rules && path === 'settings' && req.method === 'GET') {
-        data = {...settings, upstream_failure_rules:f.rules}
+      if (path === 'settings/email-templates' && req.method === 'GET') {
+        data = {events:[],locales:['zh','en'],placeholders:[]}
       } else if (f.rules && path === 'settings/openai-403-policy' && req.method === 'PUT') {
         let payload = ''
         for await (const chunk of req) payload += chunk
@@ -521,30 +521,51 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       const route = '/api/v1/admin/settings'
       const reads = () => e.requests.filter(([m,p])=>p===route && m==='GET').length
       const start = reads()
-      await navigate('/admin/settings','#settings-tab-gateway')
+      const lang = await send('Page.addScriptToEvaluateOnNewDocument',{source:'localStorage.setItem("sub2api_locale","zh")'})
+      try {
+        await navigate('/admin/settings','#settings-tab-gateway')
+      } finally {
+        await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:lang.identifier})
+      }
       await click('#settings-tab-gateway')
       const box = '[data-testid="failure-rules"]'
       // A new document loads settings for both the sidebar and the page.
       await wait('!!'+q(box+' input[value="temp_only"]'),'policy did not load')
+      const belowTabs = selector => '(()=>{const r='+q(selector)+'?.getBoundingClientRect();return !!r && r.width>0 && r.top>='+q('.settings-tabs-shell')+'.getBoundingClientRect().bottom && r.bottom<=innerHeight})()'
+      const visibleRule = async id => {
+        const target = '#rule-'+id
+        await click('[data-rule-target="'+id+'"]')
+        await wait('document.activeElement==='+q(target)+' && '+belowTabs(target),'rule hidden under tabs: '+id)
+      }
       const loaded = reads()
       assert.equal(loaded,start+2)
       await click('[data-rule="proxy"] summary')
       await wait(q('[data-rule="proxy"]')+'.open && '+q('[data-rule="proxy"] p')+'.innerText.includes("4")','deployed threshold missing')
+      await has('#failure-title','上游故障处置')
+      await evaluate('document.fonts.ready.then(()=>true)')
+      assert(!await evaluate('document.body.innerText.includes("Cannot read properties")'),'invalid settings fixture')
       await shot('failure-rules')
-      await click('[data-rule-target="balance"]')
-      await wait('document.activeElement?.id==="rule-balance" && '+q('#rule-balance')+'.getBoundingClientRect().top < innerHeight','same-page location failed')
+      await visibleRule('balance')
       assert.equal(await evaluate('location.pathname'),'/admin/settings')
-      await click('[data-rule-target="refusal"]')
+      await visibleRule('refusal')
       await click(box+' input[value="temp_only"]')
       await click('[data-testid="save-refusal"]')
       await wait(q('[data-testid="save-refusal"]')+'.disabled && /Saved|已保存/.test('+q(box+' [role=status]')+'?.innerText)','save result missing')
       assert.deepEqual(f.policyRequest, {mode:'temp_only',base_revision:8})
       assert.equal(reads(),loaded)
-      assert.deepEqual(e.requests.filter(([m,path])=>path.startsWith(route)&&m!=='GET'),[['PUT',route+'/openai-403-policy']])
       await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true})
-      await evaluate(q('#rule-refusal')+'.scrollIntoView({block:"center"})')
-      await sleep(200)
+      await wait('innerWidth===390','mobile viewport did not settle')
+      // Let AppLayout finish its responsive margin transition before positioning.
+      await sleep(350)
+      await visibleRule('refusal')
+      await wait([belowTabs('#rule-refusal'), belowTabs(box+' input[value="temp_only"]'),
+        belowTabs('[data-testid="save-refusal"]'), q(box+' input[value="temp_only"]')+'.checked'].join(' && '),
+        'mobile policy controls outside viewport')
+      await has('#rule-refusal','上游反复拒绝请求')
+      assert(!await evaluate('document.body.innerText.includes("Cannot read properties")'),'invalid mobile fixture')
+      assert.equal(reads(),loaded)
       assert(await evaluate(q(box)+'.scrollWidth <= '+q(box)+'.clientWidth + 1'),'mobile rule card overflow')
+      assert.deepEqual(e.requests.filter(([m,path])=>path.startsWith(route)&&m!=='GET'),[['PUT',route+'/openai-403-policy']])
       await shot('failure-rules-mobile')
     })
   }

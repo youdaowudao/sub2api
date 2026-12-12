@@ -169,7 +169,7 @@
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
-              <h2 id="rule-overload" tabindex="-1" class="scroll-mt-24 text-lg font-semibold text-gray-900 dark:text-white">
+              <h2 id="rule-overload" tabindex="-1" class="scroll-mt-40 text-lg font-semibold text-gray-900 dark:text-white">
                 {{ t("admin.settings.overloadCooldown.title") }}
               </h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -273,7 +273,7 @@
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
-              <h2 id="rule-rate" tabindex="-1" class="scroll-mt-24 text-lg font-semibold text-gray-900 dark:text-white">
+              <h2 id="rule-rate" tabindex="-1" class="scroll-mt-40 text-lg font-semibold text-gray-900 dark:text-white">
                 {{ t("admin.settings.rateLimit429Cooldown.title") }}
               </h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -379,7 +379,7 @@
           </div>
 
           <AutoUpstreamCooldownCard v-if="autoUpstreamCooldown" :settings="autoUpstreamCooldown" />
-          <div v-else id="rule-automatic" tabindex="-1" class="card scroll-mt-24 p-6 text-sm">
+          <div v-else id="rule-automatic" tabindex="-1" class="card scroll-mt-40 p-6 text-sm">
             {{ t("admin.settings.autoCooldown.title") }} · {{ t("admin.settings.failureRules.missing") }}
           </div>
 
@@ -388,7 +388,7 @@
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
-              <h2 id="rule-timeout" tabindex="-1" class="scroll-mt-24 text-lg font-semibold text-gray-900 dark:text-white">
+              <h2 id="rule-timeout" tabindex="-1" class="scroll-mt-40 text-lg font-semibold text-gray-900 dark:text-white">
                 {{ t("admin.settings.streamTimeout.title") }}
               </h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -5076,7 +5076,7 @@
 
               <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
                 <div class="mb-3">
-                  <label id="rule-usage" tabindex="-1" class="scroll-mt-24 font-medium text-gray-900 dark:text-white">
+                  <label id="rule-usage" tabindex="-1" class="scroll-mt-40 font-medium text-gray-900 dark:text-white">
                     {{
                       t(
                         "admin.settings.scheduling.accountSchedulingThresholdsTitle",
@@ -5341,7 +5341,7 @@
             <div class="space-y-5 p-6">
               <div class="flex items-center justify-between gap-5">
                 <div>
-                  <label id="rule-balance" tabindex="-1" class="scroll-mt-24 text-sm font-medium text-gray-700 dark:text-gray-300">
+                  <label id="rule-balance" tabindex="-1" class="scroll-mt-40 text-sm font-medium text-gray-700 dark:text-gray-300">
                     {{ t("admin.settings.gatewayForwarding.upstreamBalanceAutoPause") }}
                   </label>
                   <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">

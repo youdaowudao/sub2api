@@ -24,7 +24,7 @@
       </div>
       <p class="text-xs leading-5 text-gray-600 dark:text-gray-300">{{ label('local') }}</p>
       <div class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-700">
-        <h3 id="rule-refusal" tabindex="-1" class="scroll-mt-24 font-semibold">{{ label('refusal') }}</h3>
+        <h3 id="rule-refusal" tabindex="-1" class="scroll-mt-40 font-semibold">{{ label('refusal') }}</h3>
         <template v-if="current">
           <p class="text-xs text-gray-600 dark:text-gray-300">
             {{ label('current', { mode: label(current.mode), revision: current.revision }) }}
@@ -78,7 +78,7 @@ const links = [
 function locate(id: string) {
   const target = document.getElementById('rule-' + id)
   target?.focus({ preventScroll: true })
-  target?.scrollIntoView({ block: 'start' })
+  target?.scrollIntoView({ block: 'start', behavior: 'instant' })
 }
 
 const positive = (...values: number[]) => values.every(v => Number.isSafeInteger(v) && v > 0)
