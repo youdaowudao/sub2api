@@ -1,24 +1,25 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount, RouterLinkStub } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, reactive } from 'vue'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 
 import HomeView from '../HomeView.vue'
 
-const { appStore, authStore } = vi.hoisted(() => ({
-  appStore: {
-    cachedPublicSettings: {} as Record<string, unknown>,
-    siteName: 'Fallback site',
-    siteLogo: '',
-    docUrl: '',
-    publicSettingsLoaded: true,
-    fetchPublicSettings: vi.fn(),
-  },
-  authStore: {
-    isAuthenticated: false,
-    isAdmin: false,
-    user: null as { email?: string } | null,
-    checkAuth: vi.fn(),
-  },
-}))
+enableAutoUnmount(afterEach)
+
+const appStore = reactive({
+  cachedPublicSettings: null as Record<string, unknown> | null,
+  siteName: 'Fallback site',
+  siteLogo: '',
+  docUrl: '',
+  publicSettingsLoaded: true,
+  fetchPublicSettings: vi.fn(),
+})
+const authStore = {
+  isAuthenticated: false,
+  isAdmin: false,
+  user: null as { email?: string } | null,
+  checkAuth: vi.fn(),
+}
 
 vi.mock('@/stores', () => ({
   useAppStore: () => appStore,
@@ -37,12 +38,11 @@ vi.mock('vue-i18n', async (importOriginal) => {
   }
 })
 
-function mountHome(settings: Record<string, unknown> = {}) {
-  appStore.cachedPublicSettings = {
-    site_name: 'Test site',
-    site_subtitle: 'Test subtitle',
-    ...settings,
-  }
+function mountHome(settings: Record<string, unknown> | null = {}) {
+  appStore.publicSettingsLoaded = settings !== null
+  appStore.cachedPublicSettings = settings === null
+    ? null
+    : { site_name: 'Test site', site_subtitle: 'Test subtitle', ...settings }
 
   return mount(HomeView, {
     global: {
@@ -67,7 +67,7 @@ function modelPlazaDestination(wrapper: ReturnType<typeof mountHome>) {
     ?.props('to')
 }
 
-describe('HomeView compact mode', () => {
+describe('HomeView home selection', () => {
   beforeEach(() => {
     authStore.isAuthenticated = false
     authStore.isAdmin = false
@@ -78,7 +78,7 @@ describe('HomeView compact mode', () => {
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
   })
 
-  it('renders custom HTML ahead of compact mode', () => {
+  it('renders custom HTML ahead of the brand home', () => {
     const wrapper = mountHome({
       compact_home_enabled: true,
       home_content: '<section id="custom-home">Custom home</section>',
@@ -88,7 +88,7 @@ describe('HomeView compact mode', () => {
     expect(wrapper.find('[data-testid="compact-home"]').exists()).toBe(false)
   })
 
-  it('renders custom URL content ahead of compact mode', () => {
+  it('renders custom URL content ahead of the brand home', () => {
     const wrapper = mountHome({
       compact_home_enabled: true,
       home_content: ' https://example.com/home ',
@@ -98,18 +98,47 @@ describe('HomeView compact mode', () => {
     expect(wrapper.find('[data-testid="compact-home"]').exists()).toBe(false)
   })
 
-  it('treats whitespace-only custom content as empty and selects compact mode', () => {
-    const wrapper = mountHome({ compact_home_enabled: true, home_content: ' \n\t ' })
+  it.each([undefined, false, true])('uses the brand home when the legacy flag is %s', (enabled) => {
+    const settings = enabled === undefined ? {} : { compact_home_enabled: enabled }
+    const wrapper = mountHome({ ...settings, home_content: ' \n\t ' })
 
-    expect(wrapper.get('[data-testid="compact-home"]').text()).toContain('Test site')
+    expect(wrapper.get('[data-testid="brand-hero"]').text()).toContain('Test site')
+    expect(wrapper.find('.terminal-container').exists()).toBe(false)
+    expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
   })
 
-  it.each([undefined, false])('selects the default home when compact mode is %s', (enabled) => {
-    const settings = enabled === undefined ? {} : { compact_home_enabled: enabled }
-    const wrapper = mountHome(settings)
+  it('keeps the brand layout while settings load, fail and later recover', async () => {
+    appStore.fetchPublicSettings.mockResolvedValueOnce(null)
+    const wrapper = mountHome(null)
+    const hero = wrapper.get('[data-testid="brand-hero"]').element
+    expect(wrapper.find('.terminal-container').exists()).toBe(false)
+    expect(appStore.fetchPublicSettings).toHaveBeenCalledOnce()
 
-    expect(wrapper.find('[data-testid="compact-home"]').exists()).toBe(false)
-    expect(wrapper.find('.terminal-container').exists()).toBe(true)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="brand-hero"]').element).toBe(hero)
+    expect(wrapper.find('.terminal-container').exists()).toBe(false)
+
+    appStore.cachedPublicSettings = { site_name: 'Updated site', compact_home_enabled: true }
+    await nextTick()
+    expect(wrapper.get('[data-testid="brand-hero"]').element).toBe(hero)
+    expect(hero.textContent).toContain('Updated site')
+    expect(wrapper.find('.terminal-container').exists()).toBe(false)
+  })
+
+  it('switches to late custom content and back to the brand home when cleared', async () => {
+    const wrapper = mountHome(null)
+    expect(wrapper.find('[data-testid="brand-hero"]').exists()).toBe(true)
+
+    appStore.cachedPublicSettings = { home_content: '<div id="custom-home">Custom</div>' }
+    await nextTick()
+    expect(wrapper.get('#custom-home').text()).toBe('Custom')
+    expect(wrapper.find('[data-testid="brand-hero"]').exists()).toBe(false)
+
+    appStore.cachedPublicSettings = { home_content: '' }
+    await nextTick()
+    expect(wrapper.find('#custom-home').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="brand-hero"]').exists()).toBe(true)
+    expect(wrapper.find('.terminal-container').exists()).toBe(false)
   })
 
   it('links unauthenticated visitors to login', () => {
@@ -191,7 +220,7 @@ function linkTargets(wrapper: ReturnType<typeof mountHome>) {
     .map((link) => link.props('to'))
 }
 
-describe('HomeView compact brand hero', () => {
+describe('HomeView brand hero', () => {
   beforeEach(() => {
     authStore.isAuthenticated = false
     authStore.isAdmin = false

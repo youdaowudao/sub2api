@@ -1113,20 +1113,44 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: true }));
   });
 
-  it("submits the compact home page toggle", async () => {
+  it.each([true, false])("keeps compact home value %s without a visible switch", async (enabled) => {
+    let settings = { ...baseSettingsResponse, compact_home_enabled: enabled };
+    getSettings.mockImplementation(async () => ({ ...settings }));
+    updateSettings.mockImplementation(async (payload) => {
+      settings = { ...settings, ...payload };
+      return { ...settings };
+    });
+
     const wrapper = mountView();
     await flushPromises();
+    expect(wrapper.find('[data-testid="compact-home-toggle"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("admin.settings.site.compactHome");
+    for (const locale of [zhSettings, enSettings]) {
+      expect(locale.settings.site).not.toHaveProperty("compactHome");
+      expect(locale.settings.site).not.toHaveProperty("compactHomeHint");
+    }
 
-    const toggle = wrapper.get('[data-testid="compact-home-toggle"]');
-    expect((toggle.element as HTMLInputElement).checked).toBe(false);
-
-    await toggle.setValue(true);
-    await wrapper.find("form").trigger("submit.prevent");
+    const content = 'textarea[placeholder="admin.settings.site.homeContentPlaceholder"]';
+    const home = "<p>Custom home</p>";
+    await wrapper.get(content).setValue(home);
+    await wrapper.get("form").trigger("submit.prevent");
     await flushPromises();
-
-    expect(updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ compact_home_enabled: true }),
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ compact_home_enabled: enabled, home_content: home }),
     );
+
+    await wrapper.get('input[placeholder="admin.settings.site.siteNamePlaceholder"]').setValue("New name");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ site_name: "New name", compact_home_enabled: enabled, home_content: home }),
+    );
+    wrapper.unmount();
+    const reopened = mountView();
+    await flushPromises();
+    expect(reopened.get<HTMLTextAreaElement>(content).element.value).toBe(home);
+    expect(reopened.find('[data-testid="compact-home-toggle"]').exists()).toBe(false);
   });
 
   it("renders panel rate limit card and saves settings", async () => {
