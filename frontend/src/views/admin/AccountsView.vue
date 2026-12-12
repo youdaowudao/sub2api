@@ -1673,12 +1673,12 @@ const avoidanceAccount = computed(() => avoidanceID.value ? accounts.value.find(
 const errorWindow = computed(() => {
   const w = acceptedStatsWindow.value
   if (!w || !statsScopeLabel.value || metricListError.value || windowStatsError.value || windowStatsLoading.value ||
-    lastListKey.value !== accountListKey() || !isColumnVisible('today_stats')) return
+    lastListKey.value !== accountListKey() || !isColumnVisible('today_stats')) return undefined
   const range = statsTime.range()
   const matches = 'start_time' in range
     ? Date.parse(w.window_start) === Date.parse(range.start_time) && Date.parse(w.window_end) === Date.parse(range.end_time)
     : w.start_date === range.start_date && w.end_date === range.end_date
-  if (matches && Date.parse(w.window_start) < Date.parse(w.window_end)) return w
+  return matches && Date.parse(w.window_start) < Date.parse(w.window_end) ? w : undefined
 })
 function viewUpstreamErrors(id: number) {
   const w = errorWindow.value

@@ -81,6 +81,8 @@ export function accountFixture({account,group,settings,mode,evidence}) {
         const rows=Array.from({length:total},(_,i)=>({
           ...f.row,id:21+i,name:i?'Fixture '+(21+i):f.row.name,
           ...(f.shape==='full' && !i ? {rate_limit_reset_at:iso(Date.now()+180000)} : {}),
+          ...(f.shape==='full' && i===2 ? {overload_until:iso(Date.now()+180000)} : {}),
+          ...(f.shape==='full' && i===3 ? {temp_unschedulable_until:iso(Date.now()+180000)} : {}),
           ...(f.shape==='full' && i===1 ? {extra:{
             model_rate_limits:{'old-limit':{rate_limit_reset_at:iso(Date.now()+120000)}},
             auto_http_cooldowns:{slot:{model:'old-cooldown',group_id:11,route:'responses',until:iso(Date.now()+60000)}}
@@ -203,6 +205,13 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
         return r.width && (r.right>rect.right+1 || r.left<rect.left-1)
       })
       const result={row:row.offsetHeight,width:td.offsetWidth,status:td.innerText,clipped,scrollHeight:wrap.scrollHeight,visible:wrap.querySelectorAll('tbody tr').length}
+      if (${shape==='full'}) {
+        result.coexist=[23,24].map(id=>{
+          const tr=wrap.querySelector('tr[data-row-id="'+id+'"]')
+          const cell=tr.cells[header.cellIndex]
+          return {id,row:tr.offsetHeight,status:cell.innerText}
+        })
+      }
       const frame=()=>new Promise(done=>requestAnimationFrame(done))
       await frame()
       const start=performance.now()
@@ -224,6 +233,11 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       assert(prev)
       assert(metrics.row<=prev.row+8,'first row grew '+JSON.stringify({key,metrics,prev}))
       if(width!==48 && shape==='full') {
+        for(const [i,label] of ['过载中','临时不可调度'].entries()) {
+          const sample=metrics.coexist[i]
+          assert([label,'白名单暂停','回避'].every(text=>sample.status.includes(text)),JSON.stringify(sample))
+          assert(sample.row<=prev.coexist[i].row+8,'coexisting row grew '+JSON.stringify({key,sample,old:prev.coexist[i]}))
+        }
         assert(!metrics.clipped && ['429','限流中','白名单暂停','回避'].every(label=>metrics.status.includes(label)),JSON.stringify(metrics))
       }
       // The same virtual scroll can incur long tasks with the old table too.
@@ -240,11 +254,23 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       }
     }
   }
-  try {
+  // Each scenario navigates afresh. Keep independent evidence on a failed run.
+  e.failures=[]
+  async function scenario(name,run) {
+    try { await run() }
+    catch(error) {
+      await shot('failure-'+name)
+      const page=await evaluate('({path:location.pathname,text:document.body.innerText.slice(-1600)})')
+      e.failures.push({name,error:String(error),page})
+      console.error(name,error,page,e.reads.at(-1),e.history.at(-1))
+    }
+  }
+  await scenario('matrix',async()=>{
     for(const size of [20,100,1000]) for(const width of [0,140,48]) {
       for(const shape of ['empty','sparse','full']) await compare(size,width,shape)
     }
-    if(!candidate) {e.passed=true;return}
+  })
+  if (candidate) {
     const openMenu=async()=>{
       await click(more)
       await click('[data-testid="avoidance-menu"]')
@@ -258,131 +284,143 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       await sleep(250)
       assert.equal(f.reads.length,before+1)
     }
-    await load({width:140,shape:'full',theme:'dark'})
-    await wait('document.documentElement.classList.contains("dark")','dark theme')
-    const point=await evaluate('(()=>{const b='+q(marker)+';b.scrollIntoView({block:"center",inline:"center"});const r=b.getBoundingClientRect();return {x:r.left+6,y:r.top+5}})()')
-    await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point})
-    await has(panel,'未列全')
-    assert(await evaluate(q(marker)+'.contains(document.elementFromPoint('+point.x+','+point.y+'))'),'preview covered its trigger')
-    await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1})
-    await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1})
-    await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:5,y:5})
-    await sleep(300)
-    assert.equal(await evaluate('document.querySelectorAll("#account-avoidance article").length'),10)
-    await shot('dark-pinned')
-    await evaluate('(()=>{const box=document.querySelector(".accounts-table.table-wrapper");box.scrollTop=box.scrollHeight})()')
-    await wait('(()=>{const a='+q(marker)+'.getBoundingClientRect(),b='+q(panel)+'.getBoundingClientRect();return a.bottom<0 && b.top>=15 && b.bottom<=innerHeight})()','pinned panel scrolled off screen')
-    await evaluate('document.querySelector(".accounts-table.table-wrapper").scrollTop=0')
-    await esc()
-    assert.equal(await evaluate('document.activeElement.dataset.avoidance'),'21')
-    await click('[data-avoidance="22"]')
-    await has(panel,'未列全')
-    assert(await evaluate(q('[data-avoidance="22"]')+'.closest("td").textContent.includes("old-cooldown")'))
-    await esc()
-    await load({size:100})
-    await click(marker)
-    await has(panel,'Route-7')
-    for(let i=0;i<2;i++) {
-      await send('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9})
-      await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9})
-    }
-    await wait('document.activeElement.dataset.testid==="avoidance-history"','Tab did not reach history')
-    await evaluate('document.querySelector(".accounts-table.table-wrapper").scrollTop=35')
-    await sleep(150)
-    assert(await evaluate('(()=>{const a='+q(marker)+'.getBoundingClientRect(),b='+q(panel)+'.getBoundingClientRect();return Math.min(Math.abs(a.top-b.bottom-8),Math.abs(b.top-a.bottom-8))<2})()'),'lost anchor on scroll')
-    await evaluate('(()=>{const box=document.querySelector(".accounts-table.table-wrapper");box.scrollTop=box.scrollHeight})()')
-    await wait('!'+q(marker)+' && !'+q(more)+' && !'+q(panel),'virtual row unmounted without closing panel')
-    await load({width:48})
-    await openMenu()
-    await has(panel,'Route-7')
-    await esc()
-    await load({mobile:true})
-    await send('Emulation.setTouchEmulationEnabled',{enabled:true})
-    const touch=await evaluate('(()=>{const el='+q(marker)+';el.scrollIntoView({block:"center"});const r=el.getBoundingClientRect();return {x:r.left+5,y:r.top+5}})()')
-    await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]})
-    await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
-    await has(panel,'Route-7')
-    assert(await evaluate('(()=>{const r='+q(panel)+'.getBoundingClientRect();return r.left>=15&&r.right<=innerWidth-15&&r.height<=innerHeight*.7+1})()'))
-    await shot('mobile')
-    await esc()
+    await scenario('dark',async()=>{
+      await load({width:140,shape:'full',theme:'dark'})
+      await wait('document.documentElement.classList.contains("dark")','dark theme')
+      const point=await evaluate('(()=>{const b='+q(marker)+';b.scrollIntoView({block:"center",inline:"center"});const r=b.getBoundingClientRect();return {x:r.left+6,y:r.top+5}})()')
+      await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point})
+      await has(panel,'未列全')
+      assert(await evaluate(q(marker)+'.contains(document.elementFromPoint('+point.x+','+point.y+'))'),'preview covered its trigger')
+      await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1})
+      await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1})
+      await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:5,y:5})
+      await sleep(300)
+      assert.equal(await evaluate('document.querySelectorAll("#account-avoidance article").length'),10)
+      await shot('dark-pinned')
+      await evaluate('(()=>{const box=document.querySelector(".accounts-table.table-wrapper");box.scrollTop=box.scrollHeight})()')
+      await wait('(()=>{const a='+q(marker)+'.getBoundingClientRect(),b='+q(panel)+'.getBoundingClientRect();return a.bottom<0 && b.top>=15 && b.bottom<=innerHeight})()','pinned panel scrolled off screen')
+      await evaluate('document.querySelector(".accounts-table.table-wrapper").scrollTop=0')
+      await esc()
+      assert.equal(await evaluate('document.activeElement.dataset.avoidance'),'21')
+      await click('[data-avoidance="22"]')
+      await has(panel,'未列全')
+      assert(await evaluate(q('[data-avoidance="22"]')+'.closest("td").textContent.includes("old-cooldown")'))
+      await esc()
+    })
+    await scenario('virtual',async()=>{
+      await load({size:100})
+      await click(marker)
+      await has(panel,'Route-7')
+      for(let i=0;i<2;i++) {
+        await send('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9})
+        await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9})
+      }
+      await wait('document.activeElement.dataset.testid==="avoidance-history"','Tab did not reach history')
+      await evaluate('document.querySelector(".accounts-table.table-wrapper").scrollTop=35')
+      await sleep(150)
+      assert(await evaluate('(()=>{const a='+q(marker)+'.getBoundingClientRect(),b='+q(panel)+'.getBoundingClientRect();return Math.min(Math.abs(a.top-b.bottom-8),Math.abs(b.top-a.bottom-8))<2})()'),'lost anchor on scroll')
+      await evaluate('(()=>{const box=document.querySelector(".accounts-table.table-wrapper");box.scrollTop=box.scrollHeight})()')
+      await wait('!'+q(marker)+' && !'+q(more)+' && !'+q(panel),'virtual row unmounted without closing panel')
+    })
+    await scenario('narrow',async()=>{
+      await load({width:48})
+      await openMenu()
+      await has(panel,'Route-7')
+      await esc()
+    })
+    await scenario('mobile',async()=>{
+      await load({mobile:true})
+      await send('Emulation.setTouchEmulationEnabled',{enabled:true})
+      const touch=await evaluate('(()=>{const el='+q(marker)+';el.scrollIntoView({block:"center"});const r=el.getBoundingClientRect();return {x:r.left+5,y:r.top+5}})()')
+      await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]})
+      await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+      await has(panel,'Route-7')
+      assert(await evaluate('(()=>{const r='+q(panel)+'.getBoundingClientRect();return r.left>=15&&r.right<=innerWidth-15&&r.height<=innerHeight*.7+1})()'))
+      await shot('mobile')
+      await esc()
+    })
     await send('Emulation.setTouchEmulationEnabled',{enabled:false})
-    await load({shape:'whitelist'})
-    await has(marker,'白名单暂停')
-    await click(marker)
-    await has(panel,'本次只检查了白名单暂停')
-    f.shape='restored'
-    await refresh()
-    await has(panel,'本次没有记录到回避')
-    await esc()
-    assert.equal(await evaluate('document.activeElement.dataset.accountMore'),'21')
-    assert(await evaluate(q(more)+'.closest("tr").querySelector("[data-testid=account-status-dot]")!==null'))
-    await click('[data-testid="account-tools-trigger"]')
-    await byText('button','状态')
-    await click('[data-testid="account-tools-trigger"]')
-    await openMenu()
-    await has(panel,'本次只检查了白名单暂停')
-    await esc()
-    await load()
-    const openEditor=async()=>{await click(selector);await wait('!!'+q('#edit-account-form'),'editor missing')}
-    const save=async()=>{
-      const n=f.edits
-      await click('button[form="edit-account-form"][type="submit"]')
-      await until(()=>f.edits===n+1,'account not saved')
-      await wait('!'+q('#edit-account-form')+'?.getClientRects().length','editor stayed open')
-    }
-    const prior=f.reads.at(-1)
-    await openEditor()
-    await setInput('[data-tour="edit-account-form-name"]','Edited name')
-    await save()
-    await has(marker,'回避 1')
-    await has('[data-avoidance="22"]','回避 1')
-    assert(await evaluate(q(marker)+'.closest("tr").innerText.includes("Edited name")'))
-    await openEditor()
-    await byText('#edit-account-form .select-trigger','Route-7',false)
-    await byText('#edit-account-form .select-option','Route-8',false)
-    await save()
-    assert.equal(f.row.proxy_id,8)
-    await has(marker,'待刷新')
-    await has('[data-avoidance="22"]','回避 1')
-    assert.equal(f.reads.at(-1),prior)
-    await refresh()
-    await has(marker,'回避 1')
-    await openMenu()
-    await has(panel,'Route-8')
-    await has(panel,'观察 1')
-    await esc()
+    await scenario('whitelist',async()=>{
+      await load({shape:'whitelist'})
+      await has(marker,'白名单暂停')
+      await click(marker)
+      await has(panel,'本次只检查了白名单暂停')
+      f.shape='restored'
+      await refresh()
+      await has(panel,'本次没有记录到回避')
+      await esc()
+      assert.equal(await evaluate('document.activeElement.dataset.accountMore'),'21')
+      assert(await evaluate(q(more)+'.closest("tr").querySelector("[data-testid=account-status-dot]")!==null'))
+      await click('[data-testid="account-tools-trigger"]')
+      await byText('button','状态')
+      await click('[data-testid="account-tools-trigger"]')
+      await openMenu()
+      await has(panel,'本次只检查了白名单暂停')
+      await esc()
+    })
+    await scenario('edit-test',async()=>{
+      await load()
+      const openEditor=async()=>{await click(selector);await wait('!!'+q('#edit-account-form'),'editor missing')}
+      const save=async()=>{
+        const n=f.edits
+        await click('button[form="edit-account-form"][type="submit"]')
+        await until(()=>f.edits===n+1,'account not saved')
+        await wait('!'+q('#edit-account-form')+'?.getClientRects().length','editor stayed open')
+      }
+      const prior=f.reads.at(-1)
+      await openEditor()
+      await setInput('[data-tour="edit-account-form-name"]','Edited name')
+      await save()
+      await has(marker,'回避 1')
+      await has('[data-avoidance="22"]','回避 1')
+      assert(await evaluate(q(marker)+'.closest("tr").innerText.includes("Edited name")'))
+      await openEditor()
+      await byText('#edit-account-form .select-trigger','Route-7',false)
+      await byText('#edit-account-form .select-option','Route-8',false)
+      await save()
+      assert.equal(f.row.proxy_id,8)
+      await has(marker,'待刷新')
+      await has('[data-avoidance="22"]','回避 1')
+      assert.equal(f.reads.at(-1),prior)
+      await refresh()
+      await has(marker,'回避 1')
+      await openMenu()
+      await has(panel,'Route-8')
+      await has(panel,'观察 1')
+      await esc()
 
-    const previousReads=f.reads.length
-    await click('[data-testid="account-test"]')
-    await wait('!!document.querySelector("[data-testid=account-test-single-mode]")||[...document.querySelectorAll("button")].some(b=>b.innerText.trim()==="开始测试")','test modal')
-    await evaluate('document.querySelector("[data-testid=account-test-single-mode]")?.click()')
-    await byText('button','开始测试')
-    await has('body','测试完成！')
-    assert.equal(f.tests,1)
-    assert(!f.testInput.mapping_target && !f.testInput.preview_model)
-    assert(!await evaluate('document.body.innerText.includes("测试失败")'))
-    await byText('button','关闭')
-    await wait('!document.body.innerText.includes("测试完成！")','test modal still open')
-    assert.equal(f.reads.length,previousReads)
-    await has(marker,'回避 1')
-    await click(marker)
-    await has(panel,'手动测试成功')
-    await has(panel,'观察 1')
-    await esc()
-    f.row.rate_limit_reset_at=iso(Date.now()+300000)
-    await refresh()
-    assert.notEqual(f.reads.at(-1).sample,prior.sample)
-    await has(marker,'回避 1')
-    await has('body','限流中')
-    await click(more)
-    await byText('.action-menu-content button','恢复状态')
-    await until(()=>f.restores===1,'restore-state was not called')
-    await wait('!'+q(marker)+'.closest("tr").innerText.includes("限流中")','limit still present')
-    await has(marker,'回避 1')
-    await click(marker)
-    await has(panel,'观察 1')
-    await esc()
+      const previousReads=f.reads.length
+      await click('[data-testid="account-test"]')
+      await wait('!!document.querySelector("[data-testid=account-test-single-mode]")||[...document.querySelectorAll("button")].some(b=>b.innerText.trim()==="开始测试")','test modal')
+      await evaluate('document.querySelector("[data-testid=account-test-single-mode]")?.click()')
+      await byText('button','开始测试')
+      await has('body','测试完成！')
+      assert.equal(f.tests,1)
+      assert(!f.testInput.mapping_target && !f.testInput.preview_model)
+      assert(!await evaluate('document.body.innerText.includes("测试失败")'))
+      await byText('button','关闭')
+      await wait('!document.body.innerText.includes("测试完成！")','test modal still open')
+      assert.equal(f.reads.length,previousReads)
+      await has(marker,'回避 1')
+      await click(marker)
+      await has(panel,'手动测试成功')
+      await has(panel,'观察 1')
+      await esc()
+      f.row.rate_limit_reset_at=iso(Date.now()+300000)
+      await refresh()
+      assert.notEqual(f.reads.at(-1).sample,prior.sample)
+      await has(marker,'回避 1')
+      await has('body','限流中')
+      await click(more)
+      await byText('.action-menu-content button','恢复状态')
+      await until(()=>f.restores===1,'restore-state was not called')
+      await wait('!'+q(marker)+'.closest("tr").innerText.includes("限流中")','limit still present')
+      await has(marker,'回避 1')
+      await click(marker)
+      await has(panel,'观察 1')
+      await esc()
 
+    })
     async function historyClick(trigger,kind) {
       const prev=f.history.length
       const start=Date.now(), group=kind==='stats'
@@ -408,32 +446,32 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       }
     }
     f.reset()
-    await load({group:true})
-    await click('[data-testid="account-tools-trigger"]')
-    await byText('button','时段统计')
-    await click('[data-testid="account-tools-trigger"]')
-    await has('button[data-testid="today-upstream-errors"]','2')
-    await historyClick('button[data-testid="today-upstream-errors"]','stats')
-    for (const shape of ['sparse','whitelist']) {
+    await scenario('stats',async()=>{
+      await load({group:true})
+      await click('[data-testid="account-tools-trigger"]')
+      await byText('button','时段统计')
+      await click('[data-testid="account-tools-trigger"]')
+      await has('button[data-testid="today-upstream-errors"]','2')
+      await historyClick('button[data-testid="today-upstream-errors"]','stats')
+    })
+    for (const shape of ['sparse','whitelist']) await scenario('history-'+shape,async()=>{
       await load({shape,group:true})
       await click(marker)
       await historyClick('[data-testid="avoidance-history"]',shape==='sparse'?'recent':'day')
-    }
-    await load({ops:false})
-    await click('[data-testid="account-tools-trigger"]')
-    await byText('button','时段统计')
-    await click('[data-testid="account-tools-trigger"]')
-    await sleep(300)
-    assert(!await evaluate('!!document.querySelector("[data-testid=today-upstream-errors]")'))
-    await click(marker)
-    await click('[data-testid="avoidance-history"]')
-    await wait('location.pathname==="/admin/settings"','monitoring disabled did not redirect')
-    assert(!e.requests.some(([m,path])=>path.startsWith('/api/v1/admin/settings')&&m!=='GET'))
-    e.passed=true
-  } catch(error) {
-    await shot('failure')
-    e.page=await evaluate('({path:location.pathname,text:document.body.innerText.slice(-1600)})')
-    console.error(e.page,e.reads.at(-1),e.history.at(-1))
-    throw error
+    })
+    await scenario('disabled',async()=>{
+      await load({ops:false})
+      await click('[data-testid="account-tools-trigger"]')
+      await byText('button','时段统计')
+      await click('[data-testid="account-tools-trigger"]')
+      await sleep(300)
+      assert(!await evaluate('!!document.querySelector("[data-testid=today-upstream-errors]")'))
+      await click(marker)
+      await click('[data-testid="avoidance-history"]')
+      await wait('location.pathname==="/admin/settings"','monitoring disabled did not redirect')
+      assert(!e.requests.some(([m,path])=>path.startsWith('/api/v1/admin/settings')&&m!=='GET'))
+    })
   }
+  assert.equal(e.failures.length,0,'Failed scenarios: '+e.failures.map(f=>f.name).join(', '))
+  e.passed=true
 }

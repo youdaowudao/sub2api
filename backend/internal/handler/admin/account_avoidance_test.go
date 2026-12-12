@@ -20,17 +20,21 @@ func TestAccountAvoidanceListContract(t *testing.T) {
 	get := func(query, method, etag string, code int) (map[string]any, string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?"+query, nil)
-		c.Request.Header.Set("If-None-Match", etag)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?"+query, nil)
+		req.Header.Set("If-None-Match", etag)
 		if method == "restricted" {
-			c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{}))
+			req = req.WithContext(adminaccess.WithPrincipal(req.Context(), &adminaccess.Principal{}))
 			method = "jwt"
 		}
-		c.Set("auth_method", method)
-		h.List(c)
+		router := gin.New()
+		router.GET("/api/v1/admin/accounts", func(c *gin.Context) {
+			c.Set("auth_method", method)
+			h.List(c)
+		})
+		router.ServeHTTP(rec, req)
 		require.Equal(t, code, rec.Code)
 		if code == 304 {
+			require.Equal(t, etag, rec.Header().Get("ETag"))
 			require.Empty(t, rec.Body.Bytes())
 			return nil, ""
 		}

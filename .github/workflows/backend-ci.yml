@@ -98,16 +98,18 @@ jobs:
           test -s .baseline-accounts/backend/internal/web/dist/index.html
           test -s backend/internal/web/dist/index.html
       - name: Compare account status, navigation and list rendering
+        id: account_browser
         run: |
           node tools/video-relay-browser-check.mjs --avoidance=baseline
           node tools/video-relay-browser-check.mjs --avoidance=candidate
       - name: Account avoidance browser evidence
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.account_browser.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
           name: account-avoidance-browser
           path: .local/account-avoidance/
-          if-no-files-found: warn
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 7
       - name: Video relay and current requests real admin browser matrix
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
