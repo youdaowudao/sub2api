@@ -1910,6 +1910,22 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(summary.text()).not.toContain("透传");
   });
 
+  it("keeps unread gateway defaults out of the save path without blocking other cards", async () => {
+    getOverloadCooldownSettings.mockRejectedValueOnce(new Error("offline"));
+    getRateLimit429CooldownSettings.mockRejectedValueOnce(new Error("offline"));
+    getStreamTimeoutSettings.mockRejectedValueOnce(new Error("offline"));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    for (const id of ["overload", "rate", "timeout"]) {
+      expect(wrapper.get('[data-testid="' + id + '-unread"]').text()).toContain("failureRules.readFailed");
+      expect(wrapper.get("#rule-" + id).element.closest(".card")?.querySelector("button")).toBeNull();
+    }
+    expect(wrapper.get('[data-testid="upstream-balance-auto-pause-toggle"]').isVisible()).toBe(true);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
   it("loads and saves upstream billing probe settings from the gateway tab", async () => {
     getUpstreamBillingProbeSettings.mockResolvedValueOnce({
       enabled: false,
@@ -1998,6 +2014,7 @@ describe("admin SettingsView payment visible method controls", () => {
     getSettings.mockImplementation(async () => ({
       ...baseSettingsResponse,
       upstream_balance_auto_pause_enabled: enabled,
+      upstream_failure_rules: { openai_403: { mode: "escalate", revision: 5, threshold: 3, window_minutes: 180, pause_minutes: 10 } },
     }));
     updateSettings.mockImplementation(async (payload) => {
       enabled = payload.upstream_balance_auto_pause_enabled;
@@ -2016,6 +2033,7 @@ describe("admin SettingsView payment visible method controls", () => {
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ upstream_balance_auto_pause_enabled: true }));
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("upstream_failure_rules");
 
     await toggle.setValue(false);
     await wrapper.find("form").trigger("submit.prevent");

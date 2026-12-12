@@ -12,6 +12,7 @@ func firstNonEmpty(values ...string) string {
 }
 
 type SystemSettings struct {
+	UpstreamFailureRules                   UpstreamFailureRules `json:"-"`
 	AutoUpstreamCooldown                   AutoCooldownPolicy
 	CaptchaScenePolicy                     *CaptchaScenePolicy
 	CaptchaScenePolicyInvalid              bool

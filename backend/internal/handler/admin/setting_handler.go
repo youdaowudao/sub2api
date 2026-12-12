@@ -451,6 +451,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	if h.authService != nil {
 		data["registration_country_db_path"], data["registration_country_db_loaded"] = h.authService.RegistrationCountryDBStatus()
 	}
+	data["upstream_failure_rules"] = settings.UpstreamFailureRules
 	data["auto_upstream_cooldown"] = service.NewAutoCooldownSettingsView(settings.AutoUpstreamCooldown)
 	response.Success(c, data)
 }

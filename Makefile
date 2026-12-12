@@ -148,6 +148,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/ops/components/__tests__/OpsErrorLogTable.blockAccount.spec.ts \
 	src/components/admin/usage/__tests__/UsageTable.spec.ts \
 	src/components/admin/settings/__tests__/AutoUpstreamCooldownCard.spec.ts \
+	src/components/admin/settings/__tests__/UpstreamFailureRulesCard.spec.ts \
 	src/components/admin/settings/__tests__/GlobalAccessIPBlacklistEditor.spec.ts \
 	src/views/admin/__tests__/UsersView.spec.ts \
 	src/components/user/__tests__/PlatformUsageBreakdown.spec.ts \

@@ -1,3 +1,4 @@
+import { exerciseErrorCodeChoices } from './errorCodeChoices'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import untouchedTestFixture from '../../../../../backend/internal/repository/testdata/whitelist_edit_untouched.json'
@@ -378,6 +379,22 @@ describe('EditAccountModal', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+  it('warns about all codes on an enabled empty filter without confirming unselected codes', async () => {
+    const account = buildAccount()
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('button[aria-label="admin.accounts.customErrorCodes"]').trigger('click')
+    await exerciseErrorCodeChoices(wrapper)
+    await wrapper.get('#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0][1].credentials).toMatchObject({
+      custom_error_codes_enabled: true, custom_error_codes: []
+    })
+    wrapper.unmount()
+  })
+
   it.each(['apikey', 'upstream'])('displays and copies only the saved key suffix for %s', async (kind) => {
     const account = { ...buildAccount(), type: kind, credentials_status: { has_api_key: true } }
     account.credentials = { base_url: 'https://fixture.example' }
@@ -1293,6 +1310,7 @@ describe('EditAccountModal', () => {
     const payload = updateAccountMock.mock.calls[0][1]
     expect(payload.extra.enable_tls_fingerprint).toBe(false)
     if (type === 'bedrock') {
+      expect(wrapper.text()).toContain('admin.accounts.poolModeHint')
       expect(payload.credentials.aws_force_global).toBe(false)
       expect(payload.credentials.aws_region).toBe('us-east-1')
     }
