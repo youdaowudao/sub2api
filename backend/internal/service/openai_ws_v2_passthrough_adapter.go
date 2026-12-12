@@ -810,6 +810,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			return out
 		}()
 	}
+	if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(firstClientMessage, firstNonEmpty(capturedSessionModel, initialRequestModel), hooks, firstMemory); policyErr != nil {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
+	} else {
+		firstClientMessage = next
+	}
 	firstMessageResponsesLite := isOpenAIResponsesLiteWebSocketPayload(firstClientMessage, firstMemory)
 	if normalized, compatibilityChanged, normalizeErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, firstClientMessage, account, firstMessageResponsesLite, firstMemory); normalizeErr != nil {
 		return fmt.Errorf("normalize first websocket response.create: %w", normalizeErr)
@@ -1209,6 +1214,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					if err != nil {
 						return payload, nil, err
 					}
+					payload = next
+				}
+			}
+			if isResponseCreate {
+				if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(payload, model, hooks, memory); policyErr != nil {
+					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
+				} else {
 					payload = next
 				}
 			}

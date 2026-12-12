@@ -3845,7 +3845,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			wsAttemptCtx = compositePoolAttemptContext(ctx, account)
 		}
 
-		maxReasoningEffort, reasoningEffortMappings, maxReasoningEffortOverLimit, _ := openAIReasoningEffortPolicyForRequest(c, apiKey)
+		maxReasoningEffort, reasoningEffortMappings, maxReasoningEffortOverLimit, _ := openAIWSReasoningEffortPolicyForAccount(c, apiKey, account)
 		initialTurnModel := reqModel
 		if standardMode {
 			if rec := logicalAdmission.snapshot(); rec.model != "" {
