@@ -21,7 +21,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.4'
+          go version | grep -q 'go1.27.5'
       - name: Unit tests
         working-directory: backend
         env:
@@ -51,7 +51,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.4'
+          go version | grep -q 'go1.27.5'
       - name: RED check
         run: |
           python3 -B -m unittest discover -s tools -p 'test_red_check.py'
@@ -159,7 +159,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.4'
+          go version | grep -q 'go1.27.5'
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
