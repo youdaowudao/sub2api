@@ -99,6 +99,8 @@ export function accountFixture({account,group,settings,mode,evidence}) {
         let raw=''; for await(const chunk of req) raw+=chunk
         const update=JSON.parse(raw)
         f.row={...f.row,...update,credentials:{...f.row.credentials,...update.credentials},updated_at:iso(Date.now())}
+        // The edit form sends zero to clear an override. The server returns nil.
+        if (update.load_factor===0) f.row.load_factor=null
         f.row.proxy=proxies.find(x=>x.id===f.row.proxy_id)
         f.edits++
         data=f.row
@@ -167,6 +169,7 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
     f.shape=shape
     const before=f.reads.length
     await send('Emulation.setDeviceMetricsOverride',{width:mobile?390:1680,height:mobile?844:1050,deviceScaleFactor:1,mobile})
+    await send('Emulation.setTouchEmulationEnabled',{enabled:mobile})
     const prefs={'account-table-sort-v2':JSON.stringify({key:'name',order:'asc'}),sub2api_locale:'zh',theme,ops_monitoring_enabled_cached:String(ops)}
     if(width) prefs['admin-table-layout:1:accounts:widths']=JSON.stringify({status:width})
     const init=await send('Page.addScriptToEvaluateOnNewDocument',{source:
@@ -188,6 +191,13 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       }
     } finally {await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:init.identifier})}
   }
+  // Small non-virtual lists can scroll with the page instead of the table.
+  const scrollBox=`(()=>{
+    for(let el=document.querySelector('.accounts-table.table-wrapper');el;el=el.parentElement) {
+      if(el.scrollHeight>el.clientHeight+1 && ['auto','scroll'].includes(getComputedStyle(el).overflowY)) return el
+    }
+    return document.scrollingElement
+  })()`
   async function compare(size,width,shape) {
     await load({size,width,shape})
     const key=[size,width,shape].join('-')
@@ -215,8 +225,14 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       const frame=()=>new Promise(done=>requestAnimationFrame(done))
       await frame()
       const start=performance.now()
-      for(let i=0;i<30;i++) {wrap.scrollTop=(wrap.scrollHeight-wrap.clientHeight)*(i%2);await frame();await frame()}
-      wrap.scrollTop=0
+      const scroller=${scrollBox}
+      result.travel=0
+      for(let i=0;i<30;i++) {
+        scroller.scrollTop=(scroller.scrollHeight-scroller.clientHeight)*(i%2)
+        await frame();await frame()
+        result.travel=Math.max(result.travel,scroller.scrollTop)
+      }
+      scroller.scrollTop=0
       await frame();await frame()
       result.ms=performance.now()-start
       result.tasks=window.__tasks.filter(t=>t[0]>=start)
@@ -224,6 +240,7 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       return result
     })()`)
     e.checks.push({key,...metrics})
+    assert(metrics.travel>0,'list did not scroll '+key)
     assert.equal(f.reads.length,readCount)
     if(width) assert(Math.abs(metrics.width-width)<=1,'status width '+metrics.width+' expected '+width)
     if(size>50) assert(metrics.visible<size,'not virtualized')
@@ -244,7 +261,7 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       // Compare every frame sequence, retaining both complete traces for attribution.
       if(metrics.tasks.length && !prev.tasks.length) {
         const repeat=await evaluate(`(async()=>{
-          const w=document.querySelector('.accounts-table.table-wrapper'),start=performance.now()
+          const w=${scrollBox},start=performance.now()
           for(let i=0;i<30;i++){w.scrollTop=(w.scrollHeight-w.clientHeight)*(i%2);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))}
           w.scrollTop=0;return window.__tasks.filter(t=>t[0]>=start)
         })()`)
@@ -297,9 +314,9 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       await sleep(300)
       assert.equal(await evaluate('document.querySelectorAll("#account-avoidance article").length'),10)
       await shot('dark-pinned')
-      await evaluate('(()=>{const box=document.querySelector(".accounts-table.table-wrapper");box.scrollTop=box.scrollHeight})()')
+      await evaluate('document.querySelector(\'tr[data-row-id="40"]\').scrollIntoView({block:"end",inline:"nearest",behavior:"instant"})')
       await wait('(()=>{const a='+q(marker)+'.getBoundingClientRect(),b='+q(panel)+'.getBoundingClientRect();return a.bottom<0 && b.top>=15 && b.bottom<=innerHeight})()','pinned panel scrolled off screen')
-      await evaluate('document.querySelector(".accounts-table.table-wrapper").scrollTop=0')
+      await evaluate(q(marker)+'.scrollIntoView({block:"center",inline:"center",behavior:"instant"})')
       await esc()
       assert.equal(await evaluate('document.activeElement.dataset.avoidance'),'21')
       await click('[data-avoidance="22"]')
@@ -330,8 +347,15 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
     })
     await scenario('mobile',async()=>{
       await load({mobile:true})
-      await send('Emulation.setTouchEmulationEnabled',{enabled:true})
-      const touch=await evaluate('(()=>{const el='+q(marker)+';el.scrollIntoView({block:"center"});const r=el.getBoundingClientRect();return {x:r.left+5,y:r.top+5}})()')
+      const touch=await evaluate(`(async()=>{
+        const el=${q(marker)}
+        el.scrollIntoView({block:'center',inline:'center',behavior:'instant'})
+        await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))
+        const r=el.getBoundingClientRect()
+        const x=r.left+r.width/2,y=r.top+r.height/2
+        if(!el.contains(document.elementFromPoint(x,y))) throw Error('touch target obscured')
+        return {x,y}
+      })()`)
       await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]})
       await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
       await has(panel,'Route-7')
@@ -339,7 +363,6 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       await shot('mobile')
       await esc()
     })
-    await send('Emulation.setTouchEmulationEnabled',{enabled:false})
     await scenario('whitelist',async()=>{
       await load({shape:'whitelist'})
       await has(marker,'白名单暂停')
