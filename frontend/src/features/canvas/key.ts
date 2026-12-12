@@ -58,7 +58,7 @@ function usable(key: ApiKey, ctx: CanvasKeyContext, fromCreation = false) {
     && (fromCreation && !key.group || (key.group?.id === ctx.groupId && key.group.status === 'active' && key.group.platform === 'openai'))
 }
 
-export async function readCanvasKeys(
+export async function readGroupKeyPage(
   ctx: CanvasKeyContext, page = 1, previous?: Pick<KeyPage, 'total' | 'ids'>,
 ): Promise<KeyPage> {
   ensureCurrent(ctx)
@@ -82,12 +82,19 @@ export async function readCanvasKeys(
     ids.add(key.id)
   }
   return {
-    keys: result.items.filter((key) => usable(key, ctx)),
+    keys: result.items,
     next: page < result.pages ? page + 1 : null,
     empty: page === 1 && result.total === 0,
     total: result.total,
     ids,
   }
+}
+
+export async function readCanvasKeys(
+  ctx: CanvasKeyContext, page = 1, previous?: Pick<KeyPage, 'total' | 'ids'>,
+): Promise<KeyPage> {
+  const result = await readGroupKeyPage(ctx, page, previous)
+  return { ...result, keys: result.keys.filter((key) => usable(key, ctx)) }
 }
 
 export async function confirmCanvasKey(ctx: CanvasKeyContext, keyId: number) {
@@ -223,6 +230,14 @@ async function findOrCreate(ctx: CanvasKeyContext, signal: AbortSignal, manual: 
     }
     return { page: manual ? page : await selectNewest(scoped, page) }
   }
+  return withGroupLock(scoped, run, manual)
+}
+
+export async function withGroupLock<T>(
+  ctx: CanvasKeyContext, run: (canCreate: boolean) => Promise<T>, manual = false,
+): Promise<T> {
+  const name = storageName(ctx)
+  const { signal } = ctx
   if (!navigator.locks) {
     if (manual) throw new CanvasKeyError('createInKeys')
     return run(false)
