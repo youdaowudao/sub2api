@@ -68,6 +68,9 @@
                     <div class="px-3 py-1 text-xs text-gray-500 dark:text-gray-400">
                       <span v-if="autoRefreshEnabled">{{ t('admin.accounts.autoRefreshCountdown', { seconds: autoRefreshCountdown }) }}</span>
                       <span v-else>{{ t('admin.running.paused') }}</span>
+                      <div v-if="avoidanceSample?.collected_at">{{ t('admin.accounts.avoidance.sample', { time: new Date(avoidanceSample.collected_at).toLocaleTimeString() }) }}</div>
+                      <div v-if="avoidanceConfirmed">{{ t('admin.accounts.avoidance.confirmed', { time: new Date(avoidanceConfirmed).toLocaleTimeString() }) }}</div>
+                      <div v-if="!avoidanceSample?.available" class="text-amber-700 dark:text-amber-300">{{ t('admin.accounts.avoidance.' + (avoidanceSample?.reason === 'not_authorized' ? 'deniedHint' : 'missing')) }}</div>
                       <template v-if="isColumnVisible('capacity') && currentRunningSample">
                         <div>{{ t('admin.running.updatedAt', { time: currentRunningSample.updated }) }}</div>
                         <div v-if="!Number.isFinite(currentRunningSample.server)">{{ t('admin.running.unavailable') }}</div>
@@ -393,7 +396,8 @@
           </template>
           <template #cell-status="{ row }">
             <div class="flex items-center gap-1.5">
-              <AccountStatusIndicator :account="row" :now="upstreamBillingNow" @show-temp-unsched="handleShowTempUnsched" />
+              <AccountStatusIndicator :account="row" :avoidance="avoidance.forRow(row)" :expanded="avoidanceID === row.id"
+                @open-avoidance="openAvoidance" @leave="avoidancePanel?.leave()" :now="upstreamBillingNow" @show-temp-unsched="handleShowTempUnsched" />
             </div>
           </template>
           <template #cell-schedulable="{ row }">
@@ -429,6 +433,8 @@
           </template>
           <template #cell-today_stats="{ row }">
             <AccountTodayStatsCell
+              :link-enabled="!!errorWindow"
+              @history="viewUpstreamErrors(row.id)"
               :stats="windowStatsByAccountId[row.id] ?? null"
               :loading="windowStatsLoading"
               :error="windowStatsError"
@@ -575,7 +581,7 @@
                 <Icon name="play" size="sm" />
                 <span class="text-xs">{{ t('admin.accounts.quickTest.test') }}</span>
               </button>
-              <button @click="openMenu(row, $event)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-700 dark:hover:text-white">
+              <button :data-account-more="row.id" @click="openMenu(row, $event)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-700 dark:hover:text-white">
                 <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0zM12.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0zM18.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0z" /></svg>
                 <span class="text-xs">{{ t('common.more') }}</span>
               </button>
@@ -592,7 +598,10 @@
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" :whitelist-count="scheduleAcc?.saved_whitelist_testable_count" @close="closeSchedulePanel" @schedule-changed="handleScheduleChanged" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @delete="handleDelete" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
+    <AccountAvoidancePopover ref="avoidancePanel" :account="avoidanceAccount"
+      :state="avoidanceAccount && avoidance.forRow(avoidanceAccount)" :collected-at="avoidanceSample?.collected_at"
+      @select="selectAvoidance" @navigate="accountRouter.push($event)" @stats="handleViewStats" />
+    <AccountActionMenu :allow-avoidance="!!(menu.acc && avoidance.forRow(menu.acc)?.accessible)" @avoidance="openMenuAvoidance" :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @delete="handleDelete" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
@@ -660,6 +669,8 @@ import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
 import AccountStatsModal from '@/components/admin/account/AccountStatsModal.vue'
 import ScheduledTestsPanel from '@/components/admin/account/ScheduledTestsPanel.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
+import AccountAvoidancePopover from '@/components/account/AccountAvoidancePopover.vue'
+import { accountHistoryRoute, useAccountAvoidance } from '@/composables/useAccountAvoidance'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
@@ -1051,6 +1062,21 @@ const autoRefreshEnabled = ref(false)
 const autoRefreshIntervalSeconds = ref<(typeof autoRefreshIntervals)[number]>(30)
 const autoRefreshCountdown = ref(0)
 const autoRefreshETag = ref<string | null>(null)
+const avoidance = useAccountAvoidance(() => { autoRefreshETag.value = null })
+const { sample: avoidanceSample, confirmed: avoidanceConfirmed } = avoidance
+const avoidancePanel = ref<InstanceType<typeof AccountAvoidancePopover>>()
+const avoidanceID = ref<number>()
+let menuTrigger: HTMLElement | undefined
+function selectAvoidance(id?: number) {
+  if (id) avoidance.checkTime()
+  avoidanceID.value = id
+}
+function openAvoidance(id: number, anchor: HTMLElement, pinned: boolean) {
+  avoidancePanel.value?.open?.(id, anchor, pinned)
+}
+function openMenuAvoidance(row: AccountListItem) {
+  if (menuTrigger?.dataset.accountMore === String(row.id)) openAvoidance(row.id, menuTrigger, true)
+}
 const autoRefreshFetching = ref(false)
 const AUTO_REFRESH_SILENT_WINDOW_MS = 15000
 const autoRefreshSilentUntil = ref(0)
@@ -1524,6 +1550,7 @@ const syncAccountListDerivedParams = (refreshStats = true) => {
     if (!sameWindow) invalidateWindowStats()
   }
   const requestParams = params as Record<string, unknown>
+  requestParams.include_avoidance = '1'
   requestParams.include_running = isColumnVisible('capacity') ? '1' : '0'
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
   if (isMetricSort(sortState.sort_by)) {
@@ -1575,6 +1602,8 @@ const {
     if (listPreparationPending.value) throw new DOMException('Aborted', 'AbortError')
     const billingCaptures = captureBillingRows(accounts.value)
     const revision = scheduleRevision
+    const sampleVersion = avoidance.capture()
+    const version = autoRefreshVersion
     const routeRevision = locationRevision
     const request = { ...filters }
     const key = JSON.stringify([page, size, request])
@@ -1589,6 +1618,7 @@ const {
       if (requestedRange && !statsTime.isCurrent(requestedRange)) throw new Error(t('admin.usageTableStats.dateChanged'))
     } catch (error) {
       if (!stillCurrent()) throw new DOMException('Aborted', 'AbortError')
+      if (version === autoRefreshVersion && revision === scheduleRevision) avoidance.fail(sampleVersion)
       failRunningSample(key)
       if (isMetricSort(request.sort_by)) {
         const hasPreviousResult = key === lastListKey.value
@@ -1608,6 +1638,9 @@ const {
     }
     lastListKey.value = key
     clearMetricFailure(key, force)
+    if (version === autoRefreshVersion && (revision === scheduleRevision || result.avoidance_snapshot?.reason === 'not_authorized')) {
+      avoidance.accept(sampleVersion, result.avoidance_snapshot, result.items)
+    }
     acceptRunningSample(key, result)
     acceptSortedWindowStats(result, request.sort_by)
     if (revision === scheduleRevision) { fullBillingCaptures.set(result.items, billingCaptures); return result }
@@ -1629,11 +1662,30 @@ const {
     search: '',
     lite: '1',
     include_scheduler_score: shouldIncludeSchedulerScore() ? '1' : '0',
+    include_avoidance: '1',
     include_running: isColumnVisible('capacity') ? '1' : '0',
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order
   }
 })
+
+const avoidanceAccount = computed(() => avoidanceID.value ? accounts.value.find(a => a.id === avoidanceID.value) : undefined)
+const errorWindow = computed(() => {
+  const w = acceptedStatsWindow.value
+  if (!w || !statsScopeLabel.value || metricListError.value || windowStatsError.value || windowStatsLoading.value ||
+    lastListKey.value !== accountListKey() || !isColumnVisible('today_stats')) return
+  const range = statsTime.range()
+  const matches = 'start_time' in range
+    ? Date.parse(w.window_start) === Date.parse(range.start_time) && Date.parse(w.window_end) === Date.parse(range.end_time)
+    : w.start_date === range.start_date && w.end_date === range.end_date
+  if (matches && Date.parse(w.window_start) < Date.parse(w.window_end)) return w
+})
+function viewUpstreamErrors(id: number) {
+  const w = errorWindow.value
+  if (w && (windowStatsByAccountId.value[id]?.upstream_errors ?? 0) > 0) {
+    void accountRouter.push(accountHistoryRoute(id, w.window_start, w.window_end, w.group_id))
+  }
+}
 
 const capacitySort = useAdminLocalSort()
 const capacitySortOptions = computed(() => [
@@ -1662,6 +1714,8 @@ watch(() => groupOptionsReady.value && !locatedAccountID.value && !routeGroup.va
 
 watch(() => params.group, () => { invalidateWindowStats(); runningDialog.value = false }, { flush: 'sync' })
 watch(accountListKey, key => {
+  avoidance.reset()
+  avoidancePanel.value?.close?.()
   if (metricFailure.value && metricFailure.value.key !== key) metricFailure.value = null
 }, { flush: 'sync' })
 
@@ -2070,6 +2124,7 @@ const refreshAccountsIncrementally = async () => {
   autoRefreshFetching.value = true
   const version = autoRefreshVersion
   const revision = scheduleRevision
+  const sampleVersion = avoidance.capture()
   const requestPage = pagination.page, requestSize = pagination.page_size
   const requestFilters = { ...toRaw(params) }
   const requestKey = JSON.stringify([requestPage, requestSize, requestFilters])
@@ -2105,9 +2160,11 @@ const refreshAccountsIncrementally = async () => {
       pagination.pages = result.data.pages || 0
       acceptSortedWindowStats(result.data, requestFilters.sort_by)
       const applied = mergeAccountsIncrementally(result.data.items || [], captures)
-      autoRefreshETag.value = applied ? result.etag ?? null : null
+      const accepted = avoidance.accept(sampleVersion, result.data.avoidance_snapshot, result.data.items)
+      if (accepted) autoRefreshETag.value = applied ? result.etag ?? null : null
       hasPendingListSync.value = false
     }
+    if (result.notModified) avoidance.confirm(sampleVersion)
     if (result.notModified && runningSample.value?.key === requestKey) {
       const confirmed = Date.now()
       const previous = runningSample.value
@@ -2120,6 +2177,7 @@ const refreshAccountsIncrementally = async () => {
     await refreshWindowStats()
   } catch (error) {
     if (version === autoRefreshVersion && revision === scheduleRevision && requestKey === JSON.stringify([pagination.page,pagination.page_size,toRaw(params)])) {
+      avoidance.fail(sampleVersion)
       failRunningSample(requestKey)
       const failedRange = listStatsRange(requestFilters)
       if (failedRange && !statsTime.isCurrent(failedRange)) showStatisticsDateChanged()
@@ -2514,6 +2572,7 @@ const openMenu = (a: Account, e: MouseEvent) => {
   if (!accountTargetAllowed(a.id)) return
   menu.acc = a
   const target = e.currentTarget as HTMLElement
+  menuTrigger = target
   menu.anchorRect = target.getBoundingClientRect()
   menu.show = true
 }
@@ -2900,6 +2959,7 @@ const patchAccountInList = (updatedAccount: Account, revision = scheduleRevision
   const mergedProjection = authoritativeBilling ? { row: updatedAccount, changed: false, discarded: false } : mergeBillingEdit(accounts.value[index], updatedAccount, billing)
   if (mergedProjection.changed || mergedProjection.discarded) invalidateBillingETags()
   const mergedAccount = mergeRuntimeFields(accounts.value[index], preserveSavedSchedule(mergedProjection.row, revision))
+  avoidance.invalidate(accounts.value[index], mergedAccount)
   if (!accountMatchesCurrentFilters(mergedAccount)) {
     accounts.value = accounts.value.filter(account => account.id !== mergedAccount.id)
     syncPaginationAfterLocalRemoval()

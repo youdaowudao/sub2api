@@ -1021,6 +1021,17 @@ func (h *AccountHandler) List(c *gin.Context) {
 	}
 
 	h.enrichShadowParents(c.Request.Context(), result)
+	var avoidance *service.AccountAvoidanceSnapshot
+	if c.Query("include_avoidance") == "1" {
+		ctx := accountWhitelistResponseContext(c)
+		if c.GetString("auth_method") == service.AuditAuthMethodJWT && adminaccess.RestrictedFromContext(ctx) == nil && adminaccess.StandardAccountPrincipal(ctx) == nil && !service.SingleScheduledPlansOnly(ctx) {
+			avoidance = service.BuildAccountAvoidanceSnapshot(accounts, h.rateLimitService, time.Now())
+		} else {
+			avoidance = &service.AccountAvoidanceSnapshot{Scope: "instance", Reason: "not_authorized"}
+		}
+	}
+	var items any = result
+	var etag string
 
 	if lite {
 		compact := make([]AccountListItemWithConcurrency, len(result))
@@ -1043,22 +1054,13 @@ func (h *AccountHandler) List(c *gin.Context) {
 				WindowStats:                 item.WindowStats,
 			}
 		}
-		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true, locateID)
-		etag = accountRunningListETag(accountListWindowETag(etag, cacheWindow, statsWindow), runningList)
-		if etag != "" {
-			c.Header("ETag", etag)
-			c.Header("Vary", "If-None-Match")
-			if ifNoneMatchMatched(c.GetHeader("If-None-Match"), etag) {
-				c.Status(http.StatusNotModified)
-				return
-			}
-		}
-		respondAccountList(c, compact, total, page, pageSize, cacheWindow, statsWindow, runningList)
-		return
+		items = compact
+		etag = buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true, locateID)
+	} else {
+		etag = buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false, locateID)
 	}
-
-	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false, locateID)
 	etag = accountRunningListETag(accountListWindowETag(etag, cacheWindow, statsWindow), runningList)
+	etag = accountAvoidanceETag(etag, avoidance)
 	if etag != "" {
 		c.Header("ETag", etag)
 		c.Header("Vary", "If-None-Match")
@@ -1068,7 +1070,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	respondAccountList(c, result, total, page, pageSize, cacheWindow, statsWindow, runningList)
+	respondAccountList(c, items, total, page, pageSize, cacheWindow, statsWindow, runningList, avoidance)
 }
 
 type accountCacheHitRateWindow struct {
@@ -1115,7 +1117,19 @@ func accountRunningListETag(etag string, running *accountRunningListProjection) 
 	}{etag, running.GroupID, running.Available, running.GroupRunningCount})
 }
 
-func respondAccountList(c *gin.Context, items any, total int64, page, pageSize int, window *accountCacheHitRateWindow, stats *adminStatsWindow, r *accountRunningListProjection) {
+func accountAvoidanceETag(etag string, snapshot *service.AccountAvoidanceSnapshot) string {
+	if etag == "" || snapshot == nil {
+		return etag
+	}
+	stable := *snapshot
+	stable.CollectedAt = time.Time{}
+	return buildETagFromAny(struct {
+		ETag     string
+		Snapshot service.AccountAvoidanceSnapshot
+	}{etag, stable})
+}
+
+func respondAccountList(c *gin.Context, items any, total int64, page, pageSize int, window *accountCacheHitRateWindow, stats *adminStatsWindow, r *accountRunningListProjection, avoidance *service.AccountAvoidanceSnapshot) {
 	if r != nil {
 		var collectedAt *time.Time
 		if r.Available {
@@ -1123,23 +1137,25 @@ func respondAccountList(c *gin.Context, items any, total int64, page, pageSize i
 		}
 		response.Success(c, struct {
 			response.PaginatedData
-			CacheHitRateWindow *accountCacheHitRateWindow `json:"cache_hit_rate_window,omitempty"`
-			StatsWindow        *adminStatsWindow          `json:"stats_window,omitempty"`
-			RunningCollectedAt *time.Time                 `json:"running_collected_at,omitempty"`
-			GroupRunningCount  *int                       `json:"group_running_count"`
-			RunningAvailable   bool                       `json:"running_available"`
-		}{response.NewPaginatedData(items, total, page, pageSize), window, stats, collectedAt, r.GroupRunningCount, r.Available})
+			Avoidance          *service.AccountAvoidanceSnapshot `json:"avoidance_snapshot,omitempty"`
+			CacheHitRateWindow *accountCacheHitRateWindow        `json:"cache_hit_rate_window,omitempty"`
+			StatsWindow        *adminStatsWindow                 `json:"stats_window,omitempty"`
+			RunningCollectedAt *time.Time                        `json:"running_collected_at,omitempty"`
+			GroupRunningCount  *int                              `json:"group_running_count"`
+			RunningAvailable   bool                              `json:"running_available"`
+		}{response.NewPaginatedData(items, total, page, pageSize), avoidance, window, stats, collectedAt, r.GroupRunningCount, r.Available})
 		return
 	}
-	if window == nil && stats == nil {
+	if window == nil && stats == nil && avoidance == nil {
 		response.Paginated(c, items, total, page, pageSize)
 		return
 	}
 	response.Success(c, struct {
 		response.PaginatedData
-		CacheHitRateWindow *accountCacheHitRateWindow `json:"cache_hit_rate_window,omitempty"`
-		StatsWindow        *adminStatsWindow          `json:"stats_window,omitempty"`
-	}{response.NewPaginatedData(items, total, page, pageSize), window, stats})
+		Avoidance          *service.AccountAvoidanceSnapshot `json:"avoidance_snapshot,omitempty"`
+		CacheHitRateWindow *accountCacheHitRateWindow        `json:"cache_hit_rate_window,omitempty"`
+		StatsWindow        *adminStatsWindow                 `json:"stats_window,omitempty"`
+	}{response.NewPaginatedData(items, total, page, pageSize), avoidance, window, stats})
 }
 
 func buildAccountsListETag[T any](

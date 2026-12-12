@@ -168,6 +168,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/i18n/__tests__/opsLocaleKeys.spec.ts \
 	src/components/account/__tests__/AccountScheduleTimer.spec.ts \
 	src/components/account/__tests__/AccountStatusIndicator.spec.ts \
+	src/components/account/__tests__/AccountAvoidancePopover.spec.ts \
+	src/components/account/__tests__/AccountTodayStatsCell.spec.ts \
 	src/api/__tests__/accounts.scheduleTimer.spec.ts \
 	src/api/__tests__/accounts.apiKeySuffix.spec.ts \
 	src/components/admin/usage/__tests__/UsageFilters.spec.ts \
