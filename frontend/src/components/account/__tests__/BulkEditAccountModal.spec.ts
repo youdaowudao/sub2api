@@ -1,3 +1,4 @@
+import { exerciseErrorCodeChoices } from './errorCodeChoices'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -96,6 +97,24 @@ describe('BulkEditAccountModal', () => {
     vi.mocked(adminAPI.accounts.checkMixedChannelRisk).mockResolvedValue({
       has_risk: false
     } as any)
+  })
+
+  it('warns about all codes on an enabled empty filter without confirming unselected codes', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey', 'oauth'] })
+    await wrapper.get('#bulk-edit-custom-error-codes-enabled').setValue(true)
+    await exerciseErrorCodeChoices(wrapper)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], expect.objectContaining({
+      credentials: expect.objectContaining({ custom_error_codes_enabled: true, custom_error_codes: [] })
+    }))
+    wrapper.unmount()
+  })
+
+  it('keeps the API Key scope hint on an OAuth selection', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
+    expect(wrapper.text()).toContain('admin.accounts.customErrorCodesHint')
+    expect(wrapper.find('#bulk-edit-custom-error-codes-body').exists()).toBe(false)
   })
 
   it('批量修改倍率时提示自动同步账号需要先关闭同步', async () => {

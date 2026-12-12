@@ -495,6 +495,7 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
 		// Independent persisted WS card; not part of the global form save.
 		adminSettings.PUT("/ws-ingress", h.Admin.Setting.UpdateWSIngressSettings)
+		adminSettings.PUT("/openai-403-policy", h.Admin.Setting.UpdateKey403Policy)
 		adminSettings.PUT("/auto-upstream-cooldown", h.Admin.Setting.UpdateAutoUpstreamCooldown)
 		adminSettings.POST("/test-smtp", h.Admin.Setting.TestSMTPConnection)
 		adminSettings.POST("/send-test-email", h.Admin.Setting.SendTestEmail)

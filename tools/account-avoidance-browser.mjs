@@ -74,7 +74,14 @@ export function accountFixture({account,group,settings,mode,evidence}) {
       evidence.requests.push([req.method,url.pathname])
       if (!url.pathname.startsWith('/api/v1/admin/')) return false
       let data
-      if (path === 'accounts') {
+      if (f.rules && path === 'settings' && req.method === 'GET') {
+        data = {...settings, upstream_failure_rules:f.rules}
+      } else if (f.rules && path === 'settings/openai-403-policy' && req.method === 'PUT') {
+        let payload = ''
+        for await (const chunk of req) payload += chunk
+        f.policyRequest = JSON.parse(payload)
+        data = {...f.rules.openai_403, mode:f.policyRequest.mode, revision:f.rules.openai_403.revision + 1}
+      } else if (path === 'accounts') {
         const size=Number(p.page_size)
         const total=settings.table_default_page_size
         const start=(Number(p.page||1)-1)*size
@@ -304,6 +311,8 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
     await scenario('dark',async()=>{
       await load({width:140,shape:'full',theme:'dark'})
       await wait('document.documentElement.classList.contains("dark")','dark theme')
+      const settingsReads = () => e.requests.filter(([,path]) => path === '/api/v1/admin/settings').length
+      const beforePreview = settingsReads()
       const point=await evaluate('(()=>{const b='+q(marker)+';b.scrollIntoView({block:"center",inline:"center"});const r=b.getBoundingClientRect();return {x:r.left+6,y:r.top+5}})()')
       await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point})
       await has(panel,'未列全')
@@ -313,6 +322,12 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:5,y:5})
       await sleep(300)
       assert.equal(await evaluate('document.querySelectorAll("#account-avoidance article").length'),10)
+      await has(panel,'没有其他可用账号')
+      await has(panel,'最近一次在')
+      await has(panel,'与网关里的')
+      assert.equal(await evaluate('document.querySelectorAll("[data-testid=avoidance-rules-note]").length'),1)
+      assert.equal(await evaluate('location.pathname'),'/admin/accounts')
+      assert.equal(settingsReads(),beforePreview)
       await shot('dark-pinned')
       await evaluate('document.querySelector(\'tr[data-row-id="40"]\').scrollIntoView({block:"end",inline:"nearest",behavior:"instant"})')
       await wait('(()=>{const a='+q(marker)+'.getBoundingClientRect(),b='+q(panel)+'.getBoundingClientRect();return a.bottom<0 && b.top>=15 && b.bottom<=innerHeight})()','pinned panel scrolled off screen')
@@ -492,7 +507,45 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       await click(marker)
       await click('[data-testid="avoidance-history"]')
       await wait('location.pathname==="/admin/settings"','monitoring disabled did not redirect')
+      await wait('!!'+q('#settings-tab-gateway'),'settings page missing after redirect')
       assert(!e.requests.some(([m,path])=>path.startsWith('/api/v1/admin/settings')&&m!=='GET'))
+    })
+    await scenario('failure-rules',async()=>{
+      f.rules = {
+        openai_403:{mode:'escalate',revision:8,threshold:3,window_minutes:180,pause_minutes:10},
+        model:{second_seconds:10,later_seconds:45,observe_minutes:30},
+        proxy:{enabled:true,threshold:4,window_seconds:60,pause_seconds:600,collapse_seconds:3},
+        transport:{enabled:true,reachability_seconds:30,proxy_auth_seconds:600},
+        health:{enabled:false,is_default:true,failure_threshold:10,window_minutes:2,cooldown_minutes:5}
+      }
+      const route = '/api/v1/admin/settings'
+      const reads = () => e.requests.filter(([m,p])=>p===route && m==='GET').length
+      const start = reads()
+      await navigate('/admin/settings','#settings-tab-gateway')
+      await click('#settings-tab-gateway')
+      const box = '[data-testid="failure-rules"]'
+      // A new document loads settings for both the sidebar and the page.
+      await wait('!!'+q(box+' input[value="temp_only"]'),'policy did not load')
+      const loaded = reads()
+      assert.equal(loaded,start+2)
+      await click('[data-rule="proxy"] summary')
+      await wait(q('[data-rule="proxy"]')+'.open && '+q('[data-rule="proxy"] p')+'.innerText.includes("4")','deployed threshold missing')
+      await shot('failure-rules')
+      await click('[data-rule-target="balance"]')
+      await wait('document.activeElement?.id==="rule-balance" && '+q('#rule-balance')+'.getBoundingClientRect().top < innerHeight','same-page location failed')
+      assert.equal(await evaluate('location.pathname'),'/admin/settings')
+      await click('[data-rule-target="refusal"]')
+      await click(box+' input[value="temp_only"]')
+      await click('[data-testid="save-refusal"]')
+      await wait(q('[data-testid="save-refusal"]')+'.disabled && /Saved|已保存/.test('+q(box+' [role=status]')+'?.innerText)','save result missing')
+      assert.deepEqual(f.policyRequest, {mode:'temp_only',base_revision:8})
+      assert.equal(reads(),loaded)
+      assert.deepEqual(e.requests.filter(([m,path])=>path.startsWith(route)&&m!=='GET'),[['PUT',route+'/openai-403-policy']])
+      await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true})
+      await evaluate(q('#rule-refusal')+'.scrollIntoView({block:"center"})')
+      await sleep(200)
+      assert(await evaluate(q(box)+'.scrollWidth <= '+q(box)+'.clientWidth + 1'),'mobile rule card overflow')
+      await shot('failure-rules-mobile')
     })
   }
   assert.equal(e.failures.length,0,'Failed scenarios: '+e.failures.map(f=>f.name).join(', '))

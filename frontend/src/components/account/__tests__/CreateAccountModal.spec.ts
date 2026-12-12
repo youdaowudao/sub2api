@@ -1,3 +1,4 @@
+import { exerciseErrorCodeChoices } from './errorCodeChoices'
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -233,6 +234,22 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+
+  it('warns about all codes on an enabled empty filter without confirming unselected codes', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Test account')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+    await wrapper.get('button[aria-label="admin.accounts.customErrorCodes"]').trigger('click')
+    await exerciseErrorCodeChoices(wrapper)
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0][0].credentials).toMatchObject({
+      custom_error_codes_enabled: true, custom_error_codes: []
+    })
+    wrapper.unmount()
+  })
 
   it.each([
     ['default', true],

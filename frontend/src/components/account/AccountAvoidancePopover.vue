@@ -29,7 +29,10 @@
             <strong class="break-all text-sm">{{ item.kind === 'proxy_stream' ? proxyName(item) : item.model }}</strong>
             <p v-if="item.state === 'paused'">{{ label('whitelist') }}</p>
             <template v-else>
-              <p v-if="item.kind === 'proxy_stream'">{{ label('proxy') }}</p>
+              <p v-if="item.kind === 'proxy_stream'">
+                {{ label('proxy') }}
+                <span v-if="item.last_failure_at">{{ label('lastBreak', { time: time(item.last_failure_at) }) }}</span>
+              </p>
               <p v-else-if="item.state === 'active'">{{ label('model', { count: item.failure_count, time: time(item.last_failure_at) }) }}</p>
               <p v-else-if="item.state === 'observe'">{{ label('observation', { count: item.failure_count, time: time(item.last_failure_at), until: time(item.observe_until) }) }}</p>
               <p v-else>{{ label('single', { time: time(item.last_failure_at) }) }}</p>
@@ -38,6 +41,9 @@
           </article>
         </template>
         <div class="space-y-1 text-xs text-slate-600 dark:text-slate-300">
+          <p v-if="hasModel">{{ label('modelOrigin') }}</p>
+          <p v-if="hasProxy">{{ label('proxyOrigin') }}</p>
+          <p v-if="hasModel || hasProxy" data-testid="avoidance-rules-note">{{ label('rulesLocation') }}</p>
           <p v-if="state.memory">{{ label('memory') }}</p>
           <p>{{ label('limits') }}</p>
         </div>
@@ -74,6 +80,8 @@ const { t } = useI18n()
 const label = (key: string, values: Record<string, unknown> = {}) => t('admin.accounts.avoidance.' + key, values)
 const time = (s?: string) => s ? new Date(s).toLocaleTimeString() : '—'
 const summary = computed(() => props.state?.summary)
+const hasModel = computed(() => summary.value?.items.some(item => item.kind === 'model_transient'))
+const hasProxy = computed(() => summary.value?.items.some(item => item.kind === 'proxy_stream'))
 const latest = computed(() => Math.max(0, ...((summary.value?.items ?? []).map(i => Date.parse(i.last_failure_at ?? '') || 0))))
 function history() {
   if (!props.account) return

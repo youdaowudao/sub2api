@@ -109,6 +109,8 @@ func TestScopedAdminRegisteredStatisticsAndOpenAIRoutes(t *testing.T) {
 		permission, method, path, body string
 		want                           int
 	}{
+		{"accounts.stats.read", "GET", "/settings", "", 403},
+		{"accounts.stats.read", "PUT", "/settings/openai-403-policy", `{"mode":"temp_only","base_revision":0}`, 403},
 		{"accounts.stats.read", "GET", "/accounts/1/today-stats", "", 200},
 		{"accounts.stats.read", "GET", "/accounts/1/stats", "", 200},
 		{"accounts.stats.read", "POST", "/accounts/today-stats/batch", `{"account_ids":[1,1]}`, 200},
