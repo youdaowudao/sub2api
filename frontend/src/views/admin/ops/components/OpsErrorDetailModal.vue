@@ -315,7 +315,7 @@ import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
 import { recoveryLabel } from '../errorRecoveryPresentation'
 import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
-import { excludedAdminError, explainAdminError } from '../utils/adminErrorExplanation'
+import { excludedAdminError, explainAdminError, explainAdminUpstreamTimeout } from '../utils/adminErrorExplanation'
 
 interface Props {
   show: boolean
@@ -348,7 +348,9 @@ type DiagnosticPayloadKey = 'client' | 'upstream_message' | 'upstream_detail' | 
 
 const explanation = computed(() => {
   const current = detail.value
-  return current && !excludedAdminError(current, props.record) ? explainAdminError(current, props.record, t) : null
+  if (!current) return null
+  return explainAdminUpstreamTimeout(current, props.record, t) ??
+    (!excludedAdminError(current, props.record) ? explainAdminError(current, props.record, t) : null)
 })
 
 const rootCauseMessage = computed(() => {

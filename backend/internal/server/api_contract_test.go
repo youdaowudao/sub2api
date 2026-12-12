@@ -29,6 +29,13 @@ import (
 func TestAPIContracts(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	const defaultFailureRules = `{
+		"openai_403":{"mode":"escalate","revision":0,"threshold":3,"window_minutes":180,"pause_minutes":10},
+		"model":{"second_seconds":10,"later_seconds":45,"observe_minutes":30},
+		"proxy":{"enabled":true,"threshold":2,"window_seconds":60,"pause_seconds":600,"collapse_seconds":3},
+		"transport":{"enabled":true,"reachability_seconds":30,"proxy_auth_seconds":600},
+		"health":{"enabled":false,"failure_threshold":10,"window_minutes":2,"cooldown_minutes":5,"is_default":true}
+	}`
 	const defaultAutoCooldown = `{
 		"current": {"enabled": false, "failure_threshold": 5, "window_seconds": 120, "cooldown_seconds": 60, "revision": 0, "effective_at": "0001-01-01T00:00:00Z"},
 		"preset": {"enabled": false, "failure_threshold": 5, "window_seconds": 120, "cooldown_seconds": 60},
@@ -839,6 +846,7 @@ func TestAPIContracts(t *testing.T) {
 						"ops_query_mode_default": "auto",
 						"cache_hit_rate_default_range": "today",
 						"ops_metrics_interval_seconds": 60,
+						"upstream_failure_rules": ` + defaultFailureRules + `,
 						"auto_upstream_cooldown": ` + defaultAutoCooldown + `,
 						"site_name": "Sub2API",
 						"site_logo": "",
@@ -1284,7 +1292,8 @@ func TestAPIContracts(t *testing.T) {
 					"ops_query_mode_default": "auto",
 					"cache_hit_rate_default_range": "today",
 					"ops_metrics_interval_seconds": 60,
-					"auto_upstream_cooldown": ` + defaultAutoCooldown + `,
+					"upstream_failure_rules": ` + defaultFailureRules + `,
+						"auto_upstream_cooldown": ` + defaultAutoCooldown + `,
 					"min_claude_code_version": "",
 					"max_claude_code_version": "",
 					"allow_ungrouped_key_scheduling": false,

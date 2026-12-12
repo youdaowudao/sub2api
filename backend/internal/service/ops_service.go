@@ -205,6 +205,7 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 		SettingKeyOpsRuntimeLogConfig,
 		SettingKeyWSIngressSettings,
 		SettingKeyAutoUpstreamCooldown,
+		SettingKeyOpenAIKey403Policy,
 		SettingKeyGlobalAccessIPBlacklist,
 	})
 	if err != nil {
@@ -233,6 +234,11 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 	normalizeOpsAdvancedSettings(advanced)
 
 	s.runtimeSettings.Store(&opsRuntimeSettingsSnapshot{monitoringEnabled: monitoringEnabled, advanced: *advanced})
+	if policy := readKey403Policy(values); policy != nil {
+		s.PublishKey403Policy(*policy)
+	} else {
+		slog.Warn("ops.invalid_openai_apikey_403_policy")
+	}
 	if policy, err := decodeAutoCooldownPolicy(values[SettingKeyAutoUpstreamCooldown]); err == nil {
 		s.PublishAutoCooldownPolicy(policy)
 	} else {

@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({ getTempUnschedulableStatus: vi.fn(), recoverSt
 vi.mock('@/api/admin', () => ({ adminAPI: { accounts: mocks } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => mocks }))
 vi.mock('@/utils/format', () => ({ formatDateTime: () => 'date' }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: object) => params ? key + JSON.stringify(params) : key }) }))
 enableAutoUnmount(afterEach)
 beforeEach(() => vi.clearAllMocks())
 function deferred() {
@@ -68,6 +68,59 @@ describe('temporary unschedulable status requests', () => {
     await flushPromises()
     expect(w.text()).toContain('upstream_balance_exhausted')
     expect(w.text()).not.toContain('admin.accounts.tempUnschedulable.globalUpstreamBalanceProtection')
+  })
+
+  it.each([
+    ['openai_403_temp', 'refusal', 1],
+    ['openai_403_temp', 'refusal', 2],
+    ['openai_403_temp_only', 'refusalTemp', 0],
+    ['openai_403_count_unavailable', 'refusalCountMissing', 0],
+    ['openai_403_policy_unavailable', 'refusalSettingMissing', 0],
+    ['stream_timeout', 'streamPause', 0],
+    ['openai_apikey_health_breaker', 'healthPause', 1],
+    ['openai_apikey_health_breaker', 'healthPause', 0],
+  ] as const)('explains %s using the count at the time (%i)', async (source, key, count) => {
+    const record = active('message')
+    Object.assign(record.state, { matched_keyword: source, trigger_count: count,
+      trigger_threshold: source === 'openai_apikey_health_breaker' ? 1 : 3, trigger_window_minutes: 180 })
+    mocks.getTempUnschedulableStatus.mockResolvedValueOnce(record)
+    const w = await open()
+    await flushPromises()
+    expect(w.text()).toContain('tempUnschedulable.' + key)
+    expect(w.text()).not.toContain(source)
+    expect(w.text()).not.toContain('multipleErrorTrigger')
+    const evidence = w.find('[data-testid="temp-unsched-trigger-evidence"]')
+    if (count) {
+      const expected = key === 'refusal' ? 'refusalProgress' + JSON.stringify({ count, threshold: 3 }) : 'healthCount{"count":1}'
+      expect(evidence.text()).toContain(expected)
+    } else {
+      expect(evidence.exists()).toBe(false)
+    }
+  })
+
+  it.each([
+    ['OpenAI 403 temporary cooldown (2/3): denied', 'oldRefusal'],
+    ['upstream transport error (proxy/network): network', 'oldTransport']
+  ])('recognizes the old prefix without attributing it to the new setting', async (message, key) => {
+    mocks.getTempUnschedulableStatus.mockResolvedValueOnce(active(message))
+    const w = await open()
+    await flushPromises()
+    expect(w.text()).toContain('tempUnschedulable.' + key)
+    expect(w.text()).not.toContain('refusalProgress')
+  })
+
+  it('does not present failed reads as an inactive account and permits retry on reopen', async () => {
+    mocks.getTempUnschedulableStatus.mockRejectedValueOnce(new Error('read error')).mockResolvedValueOnce(active('updated'))
+    const w = await open()
+    await flushPromises()
+    expect(w.text()).toContain('tempUnschedulable.readFailed')
+    expect(w.text()).not.toContain('tempUnschedulable.notActive')
+    expect(w.get('button.btn-primary').attributes('disabled')).toBeDefined()
+    await w.setProps({ show: false })
+    await w.setProps({ show: true })
+    await flushPromises()
+    expect(w.text()).toContain('updated')
+    expect(w.text()).not.toContain('tempUnschedulable.readFailed')
   })
 
   it('does not let a late response replace the next account status', async () => {

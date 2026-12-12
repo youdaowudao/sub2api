@@ -40,6 +40,32 @@ RETURNING s.value`
 	return raw, err
 }
 
+func (r *settingRepository) CompareAndSetKey403Policy(ctx context.Context, base int64, mode string) (service.Key403Policy, error) {
+	policy := service.Key403Policy{Mode: mode, Revision: base + 1}
+	payload, err := json.Marshal(policy)
+	if err != nil {
+		return service.Key403Policy{}, err
+	}
+	query := `INSERT INTO settings (key,value,updated_at) VALUES ($1,$2,NOW())
+ON CONFLICT (key) DO NOTHING RETURNING value`
+	args := []any{service.SettingKeyOpenAIKey403Policy, string(payload)}
+	if base != 0 {
+		query = `UPDATE settings SET value=$2, updated_at=NOW()
+WHERE key=$1 AND value::jsonb->>'revision'=($3::bigint)::text RETURNING value`
+		args = append(args, base)
+	}
+	var raw string
+	err = scanSingleRow(ctx, r.client, query, args, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.Key403Policy{}, service.ErrKey403Conflict
+	}
+	if err != nil {
+		return service.Key403Policy{}, err
+	}
+	err = json.Unmarshal([]byte(raw), &policy)
+	return policy, err
+}
+
 // SetContentModerationConfig holds live group rows until the setting is written.
 // Deletion takes FOR UPDATE on the group before cleaning this setting, so both
 // operations follow the same lock order: groups, then settings.

@@ -368,3 +368,44 @@ func TestOpsErrorRecordsRecoveryMidnightThreshold(t *testing.T) {
 		require.True(t, newest.Equal(*states[b].LatestErrorAt))
 	}
 }
+
+func TestAccountAvoidanceHistoryDrillDown(t *testing.T) {
+	ctx := context.Background()
+	f := newRecoveryFixture(t)
+	repo := NewOpsRepository(integrationDB).(*opsRepository)
+	at := f.start.Add(time.Minute)
+	add := func(at time.Time, account int64, owner, phase string, status int, request string) int64 {
+		return f.error(t, at, "upstream", owner, phase, request, request, account, status, 503, "upstream_error")
+	}
+	network := add(at, f.account, "provider", "network", 502, "network")
+	recovered := add(at, f.account, "provider", "upstream", 200, "recovered")
+	limited := add(at, f.account, "provider", "upstream", 429, "limited")
+	otherGroup := add(at, f.account, "provider", "upstream", 502, "other-group")
+	_, err := integrationDB.ExecContext(ctx, "UPDATE ops_error_logs SET is_business_limited=true WHERE id=$1", limited)
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE ops_error_logs SET group_id=NULL WHERE id=$1", otherGroup)
+	require.NoError(t, err)
+	add(f.asOf, f.account, "provider", "upstream", 502, "outside")
+	add(at, f.other, "provider", "upstream", 502, "other-account")
+	add(at, f.account, "client", "request", 400, "client")
+	check := func(count int64) {
+		t.Helper()
+		counts, err := readAccountUpstreamErrorCounts(ctx, integrationDB, []int64{f.account}, f.start, f.asOf, f.group)
+		require.NoError(t, err)
+		require.Equal(t, count, counts[f.account])
+		filter := f.filter("raw")
+		filter.AccountID, filter.Owner, filter.View = &f.account, "provider", "errors"
+		filter.RecoveryWindowStart, filter.RecoveryAsOf = nil, nil
+		result, err := repo.ListErrorRecords(ctx, filter)
+		require.NoError(t, err)
+		var ids []int64
+		for _, row := range result.Items {
+			ids = append(ids, row.RepresentativeID)
+		}
+		require.ElementsMatch(t, []int64{network, recovered}, ids)
+	}
+	check(2)
+	// Counters also include non-error network responses outside Ops' upstream phases.
+	add(at, f.account, "provider", "network", 200, "network-success")
+	check(3)
+}

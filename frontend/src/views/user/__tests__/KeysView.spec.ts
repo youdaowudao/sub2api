@@ -589,6 +589,28 @@ describe('user KeysView column settings', () => {
     expect(columnMenuText).not.toContain('Actions')
   })
 
+  it('keeps quota-exhausted keys available offline and stops if the image mapping changes', async () => {
+    const row = { ...createApiKey(), key: 'synthetic_image_key', status: 'quota_exhausted',
+      group_id: 4, group: { id: 4, platform: 'openai', status: 'active', name: 'Image' } }
+    getPublicSettings.mockResolvedValue({ quick_import_image_group_id: 4 })
+    listKeys.mockResolvedValueOnce({ items: [row], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    const button = wrapper.get('[data-testid="codex-import"]')
+    const location = { href: '' }
+    vi.stubGlobal('location', location)
+    try {
+      getKeyById.mockRejectedValue({ status: 0, code: 'ERR_NETWORK' })
+      await button.trigger('click')
+      await flushPromises()
+      expect(location.href).toContain('usegoodai://import?v=2&app=image&key=synthetic_image_key')
+      location.href = ''
+      getPublicSettings.mockResolvedValue({ quick_import_image_group_id: -1 })
+      await button.trigger('click')
+      await flushPromises()
+      expect(location.href).toBe('')
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('shows the real destination and launches the right protocol for all supported group types', async () => {
     const row = (id: number, platform: string | null, status = 'active', allowImage = false) => ({
       ...createApiKey(),

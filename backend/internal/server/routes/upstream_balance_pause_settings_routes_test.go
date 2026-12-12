@@ -29,7 +29,11 @@ func TestUpstreamBalanceAutoPauseSettingsRequireAdminAuthentication(t *testing.T
 	stepUp := servermiddleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() })
 	RegisterAdminRoutes(router.Group("/api/v1"), handlers, adminAuth, auditLog, stepUp, nil, nil)
 
-	for _, method := range []string{http.MethodGet, http.MethodPut} {
+	for _, endpoint := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/admin/settings"},
+		{http.MethodPut, "/api/v1/admin/settings"},
+		{http.MethodPut, "/api/v1/admin/settings/openai-403-policy"},
+	} {
 		for _, tc := range []struct {
 			auth       string
 			wantStatus int
@@ -38,7 +42,7 @@ func TestUpstreamBalanceAutoPauseSettingsRequireAdminAuthentication(t *testing.T
 			{auth: "Bearer test-non-admin", wantStatus: http.StatusForbidden},
 		} {
 			rec := httptest.NewRecorder()
-			request := httptest.NewRequest(method, "/api/v1/admin/settings", nil)
+			request := httptest.NewRequest(endpoint.method, endpoint.path, nil)
 			if tc.auth != "" {
 				request.Header.Set("Authorization", tc.auth)
 			}

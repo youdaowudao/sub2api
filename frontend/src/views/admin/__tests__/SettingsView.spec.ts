@@ -1029,6 +1029,44 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it.each([
+    ["/app/data/geoip/country.mmdb", true, "countryDBLoaded"],
+    ["/app/data/geoip/missing.mmdb", false, "countryDBFailed"],
+    ["", false, "countryDBUnconfigured"],
+  ] as const)("shows read-only country database status for %s", async (path, loaded, status) => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      registration_overseas_verify_enabled: false,
+      registration_overseas_email_verify_enabled: false,
+      registration_country_db_path: path,
+      registration_country_db_loaded: loaded,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    const info = wrapper.get('[data-testid="registration-country-db"]');
+    expect(info.text()).toContain(path || "—");
+    expect(info.text()).toContain(`admin.settings.registration.${status}`);
+    expect(info.text().match(/countryDB(Loaded|Failed|Unconfigured)/g)).toHaveLength(1);
+    expect(info.find("input, button").exists()).toBe(false);
+
+    await toggleByLabel(wrapper, "admin.settings.registration.overseasVerify").setValue(true);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledOnce();
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("registration_country_db_path");
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("registration_country_db_loaded");
+    expect(info.text()).toContain(`admin.settings.registration.${status}`);
+    expect(getSettings).toHaveBeenCalledOnce();
+  });
+
+  it("hides country database status when an older server omits it", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    expect(wrapper.find('[data-testid="registration-country-db"]').exists()).toBe(false);
+  });
+
   it("defaults missing registration risk settings and saves each switch independently", async () => {
     const wrapper = mountView();
     await flushPromises();
@@ -1075,20 +1113,44 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: true }));
   });
 
-  it("submits the compact home page toggle", async () => {
+  it.each([true, false])("keeps compact home value %s without a visible switch", async (enabled) => {
+    let settings = { ...baseSettingsResponse, compact_home_enabled: enabled };
+    getSettings.mockImplementation(async () => ({ ...settings }));
+    updateSettings.mockImplementation(async (payload) => {
+      settings = { ...settings, ...payload };
+      return { ...settings };
+    });
+
     const wrapper = mountView();
     await flushPromises();
+    expect(wrapper.find('[data-testid="compact-home-toggle"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("admin.settings.site.compactHome");
+    for (const locale of [zhSettings, enSettings]) {
+      expect(locale.settings.site).not.toHaveProperty("compactHome");
+      expect(locale.settings.site).not.toHaveProperty("compactHomeHint");
+    }
 
-    const toggle = wrapper.get('[data-testid="compact-home-toggle"]');
-    expect((toggle.element as HTMLInputElement).checked).toBe(false);
-
-    await toggle.setValue(true);
-    await wrapper.find("form").trigger("submit.prevent");
+    const content = 'textarea[placeholder="admin.settings.site.homeContentPlaceholder"]';
+    const home = "<p>Custom home</p>";
+    await wrapper.get(content).setValue(home);
+    await wrapper.get("form").trigger("submit.prevent");
     await flushPromises();
-
-    expect(updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ compact_home_enabled: true }),
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ compact_home_enabled: enabled, home_content: home }),
     );
+
+    await wrapper.get('input[placeholder="admin.settings.site.siteNamePlaceholder"]').setValue("New name");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+    expect(updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ site_name: "New name", compact_home_enabled: enabled, home_content: home }),
+    );
+    wrapper.unmount();
+    const reopened = mountView();
+    await flushPromises();
+    expect(reopened.get<HTMLTextAreaElement>(content).element.value).toBe(home);
+    expect(reopened.find('[data-testid="compact-home-toggle"]').exists()).toBe(false);
   });
 
   it("renders panel rate limit card and saves settings", async () => {
@@ -1848,6 +1910,22 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(summary.text()).not.toContain("透传");
   });
 
+  it("keeps unread gateway defaults out of the save path without blocking other cards", async () => {
+    getOverloadCooldownSettings.mockRejectedValueOnce(new Error("offline"));
+    getRateLimit429CooldownSettings.mockRejectedValueOnce(new Error("offline"));
+    getStreamTimeoutSettings.mockRejectedValueOnce(new Error("offline"));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    for (const id of ["overload", "rate", "timeout"]) {
+      expect(wrapper.get('[data-testid="' + id + '-unread"]').text()).toContain("failureRules.readFailed");
+      expect(wrapper.get("#rule-" + id).element.closest(".card")?.querySelector("button")).toBeNull();
+    }
+    expect(wrapper.get('[data-testid="upstream-balance-auto-pause-toggle"]').isVisible()).toBe(true);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
   it("loads and saves upstream billing probe settings from the gateway tab", async () => {
     getUpstreamBillingProbeSettings.mockResolvedValueOnce({
       enabled: false,
@@ -1936,6 +2014,7 @@ describe("admin SettingsView payment visible method controls", () => {
     getSettings.mockImplementation(async () => ({
       ...baseSettingsResponse,
       upstream_balance_auto_pause_enabled: enabled,
+      upstream_failure_rules: { openai_403: { mode: "escalate", revision: 5, threshold: 3, window_minutes: 180, pause_minutes: 10 } },
     }));
     updateSettings.mockImplementation(async (payload) => {
       enabled = payload.upstream_balance_auto_pause_enabled;
@@ -1954,6 +2033,7 @@ describe("admin SettingsView payment visible method controls", () => {
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ upstream_balance_auto_pause_enabled: true }));
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("upstream_failure_rules");
 
     await toggle.setValue(false);
     await wrapper.find("form").trigger("submit.prevent");

@@ -47,8 +47,13 @@
         }}</span>
       </div>
       <!-- Upstream errors (absent when ops monitoring is disabled) -->
-      <div
+      <component
+        :is="canOpen ? 'button' : 'div'"
         v-if="props.stats.upstream_errors != null"
+        :type="canOpen ? 'button' : undefined"
+        :title="props.linkEnabled == null ? undefined : t('admin.accounts.avoidance.' + (canOpen ? 'numbersHint' : 'refresh'))"
+        :class="{ 'hover:underline': canOpen }"
+        @click="canOpen && emit('history')"
         class="flex items-center gap-1"
         data-testid="today-upstream-errors"
       >
@@ -64,7 +69,7 @@
           ]"
           >{{ formatNumber(props.stats.upstream_errors) }}</span
         >
-      </div>
+      </component>
     </div>
 
     <!-- No data -->
@@ -73,18 +78,23 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { WindowStats } from '@/types'
 import { formatNumber, formatCurrency } from '@/utils/format'
 
+const emit = defineEmits<{ history: [] }>()
+const canOpen = computed(() => props.linkEnabled && !props.error && !props.loading && (props.stats?.upstream_errors ?? 0) > 0)
 const props = withDefaults(
   defineProps<{
     stats?: WindowStats | null
     loading?: boolean
     error?: string | null
     grouped?: boolean
+    linkEnabled?: boolean
   }>(),
   {
+    linkEnabled: undefined,
     stats: null,
     loading: false,
     error: null

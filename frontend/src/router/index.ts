@@ -3,7 +3,7 @@
  * Defines all application routes with lazy loading and navigation guards
  */
 
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { createRouter, createWebHistory, START_LOCATION, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
@@ -13,6 +13,7 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
+import { autoConnectPath, enterAutoConnect } from '@/features/brand/autoConnectRequest'
 import { CANVAS_IMPORT_PATH } from '@/features/canvas/menu'
 
 /**
@@ -215,6 +216,13 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'dashboard.title',
       descriptionKey: 'dashboard.welcomeMessage'
     }
+  },
+  {
+    path: autoConnectPath,
+    name: 'AutoConnect',
+    component: () => import('@/views/user/AutoConnectView.vue'),
+    props: route => ({ launch: route.meta.launch }),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Auto Connect', titleKey: 'dashboard.autoConnect.title' }
   },
   {
     path: '/keys',
@@ -872,6 +880,14 @@ router.beforeEach(async (to, _from, next) => {
   if (!authInitialized) {
     authStore.checkAuth()
     authInitialized = true
+  }
+
+  if (to.name === 'AutoConnect') {
+    to.meta.launch = enterAutoConnect(to.hash, _from.path, _from === START_LOCATION, authStore.isAuthenticated)
+    if (!authStore.isAuthenticated) {
+      next({ path: '/login', query: { redirect: autoConnectPath }, replace: true })
+      return
+    }
   }
 
   // Set page title

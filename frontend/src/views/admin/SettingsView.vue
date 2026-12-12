@@ -163,12 +163,13 @@
 
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
+          <UpstreamFailureRulesCard :rules="upstreamFailureRules" />
           <!-- Overload Cooldown (529) Settings -->
           <div class="card">
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
-              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+              <h2 id="rule-overload" tabindex="-1" class="scroll-mt-40 text-lg font-semibold text-gray-900 dark:text-white">
                 {{ t("admin.settings.overloadCooldown.title") }}
               </h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -186,6 +187,9 @@
                 {{ t("common.loading") }}
               </div>
 
+              <p v-else-if="overloadCooldownFailed" role="alert" class="text-sm text-amber-800 dark:text-amber-300" data-testid="overload-unread">
+                {{ t("admin.settings.failureRules.readFailed") }}
+              </p>
               <template v-else>
                 <div class="flex items-center justify-between">
                   <div>
@@ -269,7 +273,7 @@
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
-              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+              <h2 id="rule-rate" tabindex="-1" class="scroll-mt-40 text-lg font-semibold text-gray-900 dark:text-white">
                 {{ t("admin.settings.rateLimit429Cooldown.title") }}
               </h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -287,6 +291,9 @@
                 {{ t("common.loading") }}
               </div>
 
+              <p v-else-if="rateLimit429CooldownFailed" role="alert" class="text-sm text-amber-800 dark:text-amber-300" data-testid="rate-unread">
+                {{ t("admin.settings.failureRules.readFailed") }}
+              </p>
               <template v-else>
                 <div class="flex items-center justify-between">
                   <div>
@@ -371,14 +378,17 @@
             </div>
           </div>
 
-          <AutoUpstreamCooldownCard :settings="autoUpstreamCooldown" />
+          <AutoUpstreamCooldownCard v-if="autoUpstreamCooldown" :settings="autoUpstreamCooldown" />
+          <div v-else id="rule-automatic" tabindex="-1" class="card scroll-mt-40 p-6 text-sm">
+            {{ t("admin.settings.autoCooldown.title") }} · {{ t("admin.settings.failureRules.missing") }}
+          </div>
 
           <!-- Stream Timeout Settings -->
           <div class="card">
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
-              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+              <h2 id="rule-timeout" tabindex="-1" class="scroll-mt-40 text-lg font-semibold text-gray-900 dark:text-white">
                 {{ t("admin.settings.streamTimeout.title") }}
               </h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -397,6 +407,9 @@
                 {{ t("common.loading") }}
               </div>
 
+              <p v-else-if="streamTimeoutFailed" role="alert" class="text-sm text-amber-800 dark:text-amber-300" data-testid="timeout-unread">
+                {{ t("admin.settings.failureRules.readFailed") }}
+              </p>
               <template v-else>
                 <!-- Enable Stream Timeout -->
                 <div class="flex items-center justify-between">
@@ -440,7 +453,7 @@
                       </option>
                     </select>
                     <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                      {{ t("admin.settings.streamTimeout.actionHint") }}
+                      {{ t(streamTimeoutForm.action === 'error' ? "admin.settings.failureRules.markError" : "admin.settings.streamTimeout.actionHint") }}
                     </p>
                   </div>
 
@@ -1449,6 +1462,28 @@
                   <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.registration.overseasEmailVerifyHint") }}</p>
                 </div>
                 <Toggle v-model="form.registration_overseas_email_verify_enabled" />
+              </div>
+              <div
+                v-if="!loadFailed && typeof form.registration_country_db_path === 'string' && typeof form.registration_country_db_loaded === 'boolean'"
+                data-testid="registration-country-db"
+                class="rounded-lg bg-gray-50 px-4 py-3 text-sm dark:bg-dark-800"
+              >
+                <div class="flex flex-wrap items-center gap-2 font-medium text-gray-900 dark:text-white">
+                  {{ t("admin.settings.registration.countryDB") }}
+                  <span v-if="!form.registration_country_db_path" class="text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.registration.countryDBUnconfigured") }}
+                  </span>
+                  <span v-else-if="form.registration_country_db_loaded" class="text-emerald-700 dark:text-emerald-400">
+                    {{ t("admin.settings.registration.countryDBLoaded") }}
+                  </span>
+                  <span v-else class="text-red-600 dark:text-red-400">
+                    {{ t("admin.settings.registration.countryDBFailed") }}
+                  </span>
+                </div>
+                <p class="mt-1 text-gray-600 dark:text-gray-400">
+                  {{ t("admin.settings.registration.countryDBPath") }}
+                  <code class="ml-1 break-all">{{ form.registration_country_db_path || "—" }}</code>
+                </p>
               </div>
               <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
                 <div>
@@ -5041,7 +5076,7 @@
 
               <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
                 <div class="mb-3">
-                  <label class="font-medium text-gray-900 dark:text-white">
+                  <label id="rule-usage" tabindex="-1" class="scroll-mt-40 font-medium text-gray-900 dark:text-white">
                     {{
                       t(
                         "admin.settings.scheduling.accountSchedulingThresholdsTitle",
@@ -5306,7 +5341,7 @@
             <div class="space-y-5 p-6">
               <div class="flex items-center justify-between gap-5">
                 <div>
-                  <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  <label id="rule-balance" tabindex="-1" class="scroll-mt-40 text-sm font-medium text-gray-700 dark:text-gray-300">
                     {{ t("admin.settings.gatewayForwarding.upstreamBalanceAutoPause") }}
                   </label>
                   <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -6779,19 +6814,6 @@
                 <p class="mt-2 text-xs text-amber-600 dark:text-amber-400">
                   {{ t("admin.settings.site.homeContentIframeWarning") }}
                 </p>
-              </div>
-
-              <!-- Compact Home Page -->
-              <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
-                <div>
-                  <label class="font-medium text-gray-900 dark:text-white">{{
-                    t("admin.settings.site.compactHome")
-                  }}</label>
-                  <p class="text-sm text-gray-500 dark:text-gray-400">
-                    {{ t("admin.settings.site.compactHomeHint") }}
-                  </p>
-                </div>
-                <Toggle v-model="form.compact_home_enabled" data-testid="compact-home-toggle" />
               </div>
 
               <!-- Hide CCS Import Button -->
@@ -9191,6 +9213,7 @@ import type {
   SystemSettings,
   WSIngressConfigView,
   AutoUpstreamCooldownView,
+  UpstreamFailureRules,
   UpdateSettingsRequest,
   DefaultSubscriptionSetting,
   DefaultPlatformQuotasMap,
@@ -9224,6 +9247,7 @@ import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import WSIngressSettingsCard from "@/components/admin/settings/WSIngressSettingsCard.vue";
+import UpstreamFailureRulesCard from "@/components/admin/settings/UpstreamFailureRulesCard.vue";
 import AutoUpstreamCooldownCard from "@/components/admin/settings/AutoUpstreamCooldownCard.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
@@ -9274,6 +9298,7 @@ import {
 
 const { t, locale } = useI18n();
 const wsIngressConfig = ref<WSIngressConfigView | null>(null);
+const upstreamFailureRules = ref<UpstreamFailureRules>();
 const autoUpstreamCooldown = ref<AutoUpstreamCooldownView | null>(null);
 const appStore = useAppStore();
 // 关闭 step-up 开关是敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 码重试
@@ -9428,6 +9453,7 @@ const opencodeGoUsageForm = reactive({
 
 // Overload Cooldown (529) 状态
 const overloadCooldownLoading = ref(true);
+const overloadCooldownFailed = ref(false);
 const overloadCooldownSaving = ref(false);
 const overloadCooldownForm = reactive({
   enabled: true,
@@ -9436,6 +9462,7 @@ const overloadCooldownForm = reactive({
 
 // Rate Limit Cooldown (429) 状态
 const rateLimit429CooldownLoading = ref(true);
+const rateLimit429CooldownFailed = ref(false);
 const rateLimit429CooldownSaving = ref(false);
 const rateLimit429CooldownForm = reactive({
   enabled: true,
@@ -9455,6 +9482,7 @@ const panelRateLimitForm = reactive({
 
 // Stream Timeout 状态
 const streamTimeoutLoading = ref(true);
+const streamTimeoutFailed = ref(false);
 const streamTimeoutSaving = ref(false);
 const streamTimeoutForm = reactive({
   enabled: true,
@@ -11341,6 +11369,7 @@ async function loadSettings() {
   try {
     const settings = await adminAPI.settings.getSettings();
     wsIngressConfig.value = settings.ws_ingress_config ?? null;
+    upstreamFailureRules.value = settings.upstream_failure_rules;
     autoUpstreamCooldown.value = settings.auto_upstream_cooldown ?? null;
     nativeTPMRecoverySupported.value =
       typeof settings.openai_native_tpm_stream_recovery_enabled === "boolean";
@@ -11844,6 +11873,7 @@ async function saveSettings() {
       contact_info: form.contact_info,
       doc_url: form.doc_url,
       home_content: form.home_content,
+      // Preserve the legacy value when saving unrelated settings.
       compact_home_enabled: form.compact_home_enabled,
       backend_mode_enabled: form.backend_mode_enabled,
       hide_ccs_import_button: form.hide_ccs_import_button,
@@ -12554,15 +12584,17 @@ async function loadOverloadCooldownSettings() {
   overloadCooldownLoading.value = true;
   try {
     const settings = await adminAPI.settings.getOverloadCooldownSettings();
-    Object.assign(overloadCooldownForm, settings);
+    overloadCooldownFailed.value = !(typeof settings?.enabled === "boolean" && Number.isInteger(settings.cooldown_minutes));
+    if (!overloadCooldownFailed.value) Object.assign(overloadCooldownForm, settings);
   } catch (_error: unknown) {
-    // Silent fail - settings will use defaults
+    overloadCooldownFailed.value = true;
   } finally {
     overloadCooldownLoading.value = false;
   }
 }
 
 async function saveOverloadCooldownSettings() {
+  if (overloadCooldownLoading.value || overloadCooldownFailed.value) return;
   overloadCooldownSaving.value = true;
   try {
     const updated = await adminAPI.settings.updateOverloadCooldownSettings({
@@ -12625,15 +12657,17 @@ async function loadRateLimit429CooldownSettings() {
   rateLimit429CooldownLoading.value = true;
   try {
     const settings = await adminAPI.settings.getRateLimit429CooldownSettings();
-    Object.assign(rateLimit429CooldownForm, settings);
+    rateLimit429CooldownFailed.value = !(typeof settings?.enabled === "boolean" && Number.isInteger(settings.cooldown_seconds));
+    if (!rateLimit429CooldownFailed.value) Object.assign(rateLimit429CooldownForm, settings);
   } catch (_error: unknown) {
-    // Silent fail - settings will use defaults
+    rateLimit429CooldownFailed.value = true;
   } finally {
     rateLimit429CooldownLoading.value = false;
   }
 }
 
 async function saveRateLimit429CooldownSettings() {
+  if (rateLimit429CooldownLoading.value || rateLimit429CooldownFailed.value) return;
   rateLimit429CooldownSaving.value = true;
   try {
     const updated = await adminAPI.settings.updateRateLimit429CooldownSettings({
@@ -12659,15 +12693,18 @@ async function loadStreamTimeoutSettings() {
   streamTimeoutLoading.value = true;
   try {
     const settings = await adminAPI.settings.getStreamTimeoutSettings();
-    Object.assign(streamTimeoutForm, settings);
+    streamTimeoutFailed.value = !(typeof settings?.enabled === "boolean" && ["none", "error", "temp_unsched"].includes(settings.action) &&
+      [settings.temp_unsched_minutes, settings.threshold_count, settings.threshold_window_minutes].every(Number.isInteger));
+    if (!streamTimeoutFailed.value) Object.assign(streamTimeoutForm, settings);
   } catch (_error: unknown) {
-    // Silent fail - settings will use defaults
+    streamTimeoutFailed.value = true;
   } finally {
     streamTimeoutLoading.value = false;
   }
 }
 
 async function saveStreamTimeoutSettings() {
+  if (streamTimeoutLoading.value || streamTimeoutFailed.value) return;
   streamTimeoutSaving.value = true;
   try {
     const updated = await adminAPI.settings.updateStreamTimeoutSettings({
