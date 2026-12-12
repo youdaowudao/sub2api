@@ -51,6 +51,7 @@ func firstNonEmpty(values ...string) string {
 
 // SettingHandler 系统设置处理器
 type SettingHandler struct {
+	authService              *service.AuthService
 	userAccountBlocks        *service.UserAccountBlockService
 	settingService           *service.SettingService
 	emailService             *service.EmailService
@@ -76,6 +77,11 @@ func NewSettingHandler(settingService *service.SettingService, emailService *ser
 		paymentService:       paymentService,
 		userAttributeService: userAttributeService,
 	}
+}
+
+// SetAuthService supplies the registration database status for the admin settings view.
+func (h *SettingHandler) SetAuthService(auth *service.AuthService) {
+	h.authService = auth
 }
 
 // SetNotificationEmailService attaches the notification template service without changing
@@ -442,6 +448,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		}
 	}
 	data := systemSettingsResponseData(payload, authSourceDefaults)
+	if h.authService != nil {
+		data["registration_country_db_path"], data["registration_country_db_loaded"] = h.authService.RegistrationCountryDBStatus()
+	}
 	data["auto_upstream_cooldown"] = service.NewAutoCooldownSettingsView(settings.AutoUpstreamCooldown)
 	response.Success(c, data)
 }

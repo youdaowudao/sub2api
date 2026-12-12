@@ -1450,6 +1450,28 @@
                 </div>
                 <Toggle v-model="form.registration_overseas_email_verify_enabled" />
               </div>
+              <div
+                v-if="!loadFailed && typeof form.registration_country_db_path === 'string' && typeof form.registration_country_db_loaded === 'boolean'"
+                data-testid="registration-country-db"
+                class="rounded-lg bg-gray-50 px-4 py-3 text-sm dark:bg-dark-800"
+              >
+                <div class="flex flex-wrap items-center gap-2 font-medium text-gray-900 dark:text-white">
+                  {{ t("admin.settings.registration.countryDB") }}
+                  <span v-if="!form.registration_country_db_path" class="text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.registration.countryDBUnconfigured") }}
+                  </span>
+                  <span v-else-if="form.registration_country_db_loaded" class="text-emerald-700 dark:text-emerald-400">
+                    {{ t("admin.settings.registration.countryDBLoaded") }}
+                  </span>
+                  <span v-else class="text-red-600 dark:text-red-400">
+                    {{ t("admin.settings.registration.countryDBFailed") }}
+                  </span>
+                </div>
+                <p class="mt-1 text-gray-600 dark:text-gray-400">
+                  {{ t("admin.settings.registration.countryDBPath") }}
+                  <code class="ml-1 break-all">{{ form.registration_country_db_path || "—" }}</code>
+                </p>
+              </div>
               <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
                 <div>
                   <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.registration.repeatIPVerify") }}</label>

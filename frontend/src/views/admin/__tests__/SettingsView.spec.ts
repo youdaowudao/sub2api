@@ -1029,6 +1029,44 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it.each([
+    ["/app/data/geoip/country.mmdb", true, "countryDBLoaded"],
+    ["/app/data/geoip/missing.mmdb", false, "countryDBFailed"],
+    ["", false, "countryDBUnconfigured"],
+  ] as const)("shows read-only country database status for %s", async (path, loaded, status) => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      registration_overseas_verify_enabled: false,
+      registration_overseas_email_verify_enabled: false,
+      registration_country_db_path: path,
+      registration_country_db_loaded: loaded,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    const info = wrapper.get('[data-testid="registration-country-db"]');
+    expect(info.text()).toContain(path || "—");
+    expect(info.text()).toContain(`admin.settings.registration.${status}`);
+    expect(info.text().match(/countryDB(Loaded|Failed|Unconfigured)/g)).toHaveLength(1);
+    expect(info.find("input, button").exists()).toBe(false);
+
+    await toggleByLabel(wrapper, "admin.settings.registration.overseasVerify").setValue(true);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledOnce();
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("registration_country_db_path");
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("registration_country_db_loaded");
+    expect(info.text()).toContain(`admin.settings.registration.${status}`);
+    expect(getSettings).toHaveBeenCalledOnce();
+  });
+
+  it("hides country database status when an older server omits it", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    expect(wrapper.find('[data-testid="registration-country-db"]').exists()).toBe(false);
+  });
+
   it("defaults missing registration risk settings and saves each switch independently", async () => {
     const wrapper = mountView();
     await flushPromises();

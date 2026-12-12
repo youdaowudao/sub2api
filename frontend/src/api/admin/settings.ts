@@ -466,6 +466,8 @@ export interface SystemSettings {
   registration_overseas_email_verify_enabled?: boolean;
   registration_repeat_ip_verify_enabled?: boolean;
   registration_risk_settings_invalid?: boolean;
+  registration_country_db_path?: string;
+  registration_country_db_loaded?: boolean;
   email_verify_enabled: boolean;
   registration_email_suffix_whitelist: string[];
   registration_email_domain_quota_enabled: boolean;
