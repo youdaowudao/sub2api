@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { OpsErrorDetail, OpsErrorRecord } from '@/api/admin/ops'
-import { adminListMessage, adminPayloadMessage, excludedAdminError, explainAdminError } from '../adminErrorExplanation'
+import { adminListMessage, adminPayloadMessage, excludedAdminError, explainAdminError, explainAdminUpstreamTimeout } from '../adminErrorExplanation'
 
 const t = (key: string) => key
 const ns = 'admin.ops.errorExplanation.'
@@ -99,5 +99,44 @@ describe('administrator-only error explanations', () => {
     expect(excludedAdminError(detail({ type: 'cyber_policy' }))).toBe(true)
     expect(excludedAdminError(detail({ status_code: 502 }), record({ client_status_code: 499 }))).toBe(true)
     expect(explainAdminError(detail({ upstream_errors: 'invalid json' }), record(), t).summary).toContain('Upstream request failed')
+  })
+})
+
+describe('upstream HTTP 524 explanation', () => {
+  const d = detail({
+    status_code: 524, upstream_status_code: 524, account_id: 361,
+    message: 'error code: 524', upstream_error_detail: 'error code: 524',
+    upstream_latency_ms: 125013,
+    upstream_errors: JSON.stringify([{ account_id: 361, upstream_status_code: 524, detail: 'error code: 524' }])
+  })
+  const translate = (key: string, params?: Record<string, string | number>) => params ? key + ':' + params.seconds : key
+  const r = record({ client_status_code: 499, upstream_status_code: 524 })
+  it('shows the latest request-level wait only for a known 499 with matching single event', () => {
+    const result = explainAdminUpstreamTimeout(d, r, translate)!
+    expect(result.summary).toBe(ns + 'timeout524')
+    expect(result.diagnostic).toEqual([ns + 'timeout524Wait:125'])
+    expect(result.outcome).toContain('499')
+    expect(result.outcome).toContain(ns + 'timeout524Disconnected')
+    for (const other of [
+      { ...d, upstream_errors: '[]' },
+      { ...d, account_id: 999 },
+      { ...d, upstream_latency_ms: null },
+      { ...d, upstream_errors: JSON.stringify([{ account_id: 361, upstream_status_code: 524 }, { account_id: 361, upstream_status_code: 524 }]) }
+    ]) expect(explainAdminUpstreamTimeout(other, r, translate)?.diagnostic).toEqual([])
+  })
+  it('does not treat recovery, missing status, or an unrelated record as a failed wait', () => {
+    const recovered = explainAdminUpstreamTimeout({ ...d, message: 'Recovered upstream error 524: error code: 524' }, { ...r, client_status_code: 200 }, translate)!
+    expect(recovered.diagnostic).toEqual([])
+    expect(recovered.outcome).toContain('200')
+    expect(recovered.outcome).not.toContain(ns + 'timeout524Disconnected')
+    expect(recovered.advice).toBe(ns + 'timeout524RecoveredAdvice')
+    for (const unknown of [undefined, { ...r, representative_id: 777 }, { ...r, client_status_code: null }]) {
+      const result = explainAdminUpstreamTimeout(d, unknown, translate)!
+      expect(result.outcome).toBe(ns + 'finalUnavailable')
+      expect(result.diagnostic).toEqual([])
+    }
+    expect(explainAdminUpstreamTimeout({ ...d, upstream_status_code: 499 }, r, translate)).toBeNull()
+    expect(explainAdminUpstreamTimeout({ ...d, upstream_error_message: 'Specific provider error' }, r, translate)).toBeNull()
+    expect(explainAdminUpstreamTimeout({ ...d, error_source: 'gateway' }, r, translate)).toBeNull()
   })
 })
