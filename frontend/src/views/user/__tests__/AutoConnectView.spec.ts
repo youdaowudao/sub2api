@@ -1,0 +1,249 @@
+import { webcrypto } from 'node:crypto'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enterAutoConnect, readRequest, type ConnectRequest } from '@/features/brand/autoConnectRequest'
+import { handoff } from '@/features/brand/autoConnect'
+import AutoConnectView from '../AutoConnectView.vue'
+
+const { list, create, groups, auth, router } = vi.hoisted(() => ({
+  list: vi.fn(), create: vi.fn(), groups: vi.fn(),
+  auth: { user: { id: 7, balance: 0 }, isAuthenticated: true, logoutVersion: 0, isLoggingOut: false },
+  router: { currentRoute: { value: { hash: '' } }, replace: vi.fn() }
+}))
+vi.mock('@/api/keys', () => ({ keysAPI: { list, createWithIdempotency: create } }))
+vi.mock('@/api/groups', () => ({ userGroupsAPI: { getAvailable: groups } }))
+vi.mock('@/api/auth', () => ({ getAuthToken: () => localStorage.getItem('auth_token') }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: { quick_import_image_group_id: 11 } }) }))
+vi.mock('@/components/layout', () => ({ AuthLayout: { template: '<div><slot/></div>' } }))
+vi.mock('vue-router', () => ({ useRouter: () => router }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+
+enableAutoUnmount(afterEach)
+const origin = 'http://127.0.0.1:35701/'
+const group = (id: number, platform = 'openai') => ({ id, platform, status: 'active', name: 'group-' + id })
+const row = (group_id: number, extra = {}) => ({
+  id: group_id, group_id, user_id: 7, key: 'synthetic_fixture_' + group_id, status: 'active', expires_at: null,
+  name: 'key-' + group_id, created_at: '2026-01-01T00:00:00Z', ...extra
+})
+const ec = { name: 'ECDH', namedCurve: 'P-256' }
+let pair: CryptoKeyPair
+let request: ConnectRequest
+let rows: ReturnType<typeof row>[]
+const fragment = (changes = {}) => '#' + Buffer.from(JSON.stringify({ ...request, ...changes })).toString('base64url')
+const session = { accountId: 7, signal: new AbortController().signal, isCurrent: () => true }
+const replace = vi.fn()
+
+beforeAll(async () => {
+  pair = await webcrypto.subtle.generateKey(ec, false, ['deriveBits'])
+  request = { v: 1, port: 35701, apps: ['codex'], expires: Date.now() + 600000,
+    id: Buffer.alloc(32, 7).toString('base64url'),
+    public: Buffer.from(await webcrypto.subtle.exportKey('raw', pair.publicKey)).toString('base64url') }
+})
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.stubGlobal('crypto', webcrypto)
+  auth.isAuthenticated = true
+  sessionStorage.clear()
+  localStorage.setItem('auth_token', 'test.' + btoa(JSON.stringify({ user_id: 7, sid: 'test' })) + '.test')
+  rows = []
+  groups.mockResolvedValue([group(8), group(4), group(11), group(2, 'anthropic')])
+  list.mockImplementation(async (page, size, filters) => {
+    const all = rows.filter(k => k.group_id === filters.group_id)
+    return { page, page_size: size, pages: Math.max(1, Math.ceil(all.length / size)), total: all.length,
+      items: all.slice((page - 1) * size, page * size) }
+  })
+  create.mockImplementation(async (name, id) => {
+    const key = row(id, { name })
+    rows.push(key)
+    return { key, replayed: false }
+  })
+  let tail = Promise.resolve()
+  const locks = { request: vi.fn((_name, _opts, run) => (tail = tail.then(run, run))) }
+  vi.stubGlobal('navigator', { locks })
+  vi.stubGlobal('location', { hash: fragment(), replace })
+  router.currentRoute.value.hash = fragment()
+  vi.spyOn(document, 'referrer', 'get').mockReturnValue(origin)
+})
+afterEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+async function decrypt(url: string) {
+  expect(url.split('#')[0]).toBe(origin + 'return')
+  expect(url).not.toContain('synthetic')
+  const bytes = Buffer.from(url.split('#')[1], 'base64url')
+  const peer = await crypto.subtle.importKey('raw', bytes.subarray(0, 65), ec, false, [])
+  const raw = await crypto.subtle.deriveBits({ name: 'ECDH', public: peer }, pair.privateKey, 256)
+  const digest = await crypto.subtle.digest('SHA-256', Buffer.concat([Buffer.from(raw), Buffer.from(request.id)]))
+  const key = await crypto.subtle.importKey('raw', digest, 'AES-GCM', false, ['decrypt'])
+  const additionalData = Buffer.from('usegoodai:1:35701:' + request.id)
+  const body = await crypto.subtle.decrypt({ name: 'AES-GCM', additionalData, iv: bytes.subarray(65, 77) }, key, bytes.subarray(77))
+  const result = JSON.parse(Buffer.from(body).toString())
+  expect(result).toMatchObject({ id: request.id, port: 35701, v: 1 })
+  return result.items
+}
+
+async function collect(apps = request.apps) {
+  const result = await handoff({ ...request, apps }, session, 11, 0)
+  return decrypt(result.url)
+}
+
+it('rejects malformed, expired, foreign, repeated and unsolicited requests before lookup', async () => {
+  for (const changes of [{ v: 2 }, { id: 'wrong' }, { port: 80 }, { port: 65536 }, { expires: 1 },
+    { expires: Date.now() + 3600000 }, { apps: [] }, { apps: ['image', 'image'] }, { automatic: true }]) {
+    expect(readRequest(fragment(changes), origin)).toBeNull()
+  }
+  for (const source of ['https://example.com/', origin + 'wrong', 'http://127.0.0.1:1234/']) {
+    expect(readRequest(fragment(), source)).toBeNull()
+  }
+  expect(enterAutoConnect('', '/', true, true)).toBeNull()
+  expect(enterAutoConnect(fragment(), '/login', false, true)).toBeNull()
+  await expect(handoff({ ...request, public: Buffer.alloc(65, 4).toString('base64url') }, session)).rejects.toThrow()
+  await expect(handoff({ ...request, expires: 1 }, session)).rejects.toThrow()
+  expect(groups).not.toHaveBeenCalled()
+})
+
+it.each(['/login', '/register', '/email-verify', '/auth/linuxdo/callback', '/auth/callback'])(
+  'restores the public request once after %s', path => {
+    expect(enterAutoConnect(fragment(), '/', true, false)).toBeNull()
+    expect(JSON.parse(sessionStorage.getItem('usegoodai:auto-connect:pending')!)).toEqual({ fragment: fragment(), automatic: true })
+    expect(enterAutoConnect('', path, false, true)).toEqual({ req: request, automatic: true })
+    expect(enterAutoConnect('', path, false, true)).toBeNull()
+    enterAutoConnect(fragment(), '/', true, false)
+    expect(enterAutoConnect('', '/', true, true)).toBeNull()
+  }
+)
+
+it.each([origin, ''])('clears the address and gates handoff on source "%s"', async source => {
+  vi.spyOn(document, 'referrer', 'get').mockReturnValue(source)
+  const launch = enterAutoConnect(fragment(), '/', true, true)
+  const view = mount(AutoConnectView, { props: { launch } })
+  expect(router.replace).toHaveBeenCalledWith('/auto-connect')
+  await flushPromises()
+  if (!source) {
+    expect(groups).not.toHaveBeenCalled()
+    const button = view.get('button')
+    await Promise.all([button.trigger('click'), button.trigger('click')])
+  }
+  await vi.waitFor(() => expect(replace).toHaveBeenCalledOnce())
+  expect(view.text()).toContain('autoConnect.sending')
+  expect(view.text()).not.toContain('synthetic')
+  expect(await decrypt(replace.mock.calls[0][0])).toEqual([{ app: 'codex', key: row(8).key, name: 'group-8', notice: 'INSUFFICIENT_BALANCE' }])
+  expect(groups).toHaveBeenCalledOnce()
+  expect(create).toHaveBeenCalledOnce()
+})
+
+it('does not hand off a direct visit or a signed-out request', async () => {
+  auth.isAuthenticated = false
+  for (const launch of [null, readRequest(fragment(), origin)]) {
+    const view = mount(AutoConnectView, { props: { launch } })
+    await vi.waitFor(() => expect(view.text()).toContain('autoConnect.invalid'))
+  }
+  expect(groups).not.toHaveBeenCalled()
+  expect(replace).not.toHaveBeenCalled()
+})
+
+it('uses the first matching group and latest eligible key, including quotas and IP lists, with isolated failures', async () => {
+  rows = [row(8, { id: 15, status: 'disabled' }), row(8, { id: 13, deleted_at: '2026-01-01' }),
+    row(8, { id: 12, expires_at: '2025-01-01' }), row(8, { id: 10, status: 'quota_exhausted', ip_whitelist: ['192.0.2.1'] }),
+    row(8, { id: 9, key: 'older_synthetic_key' }), row(4), row(2, { key: 'masked***' })]
+  const result = await handoff({ ...request, apps: ['codex', 'image', 'claude', 'antigravity'] }, session, 11, 0)
+  expect(result.ipRestricted).toBe(true)
+  expect(await decrypt(result.url)).toEqual([
+    { app: 'codex', key: row(8).key, name: 'key-8', notice: 'API_KEY_QUOTA_EXHAUSTED' },
+    { app: 'image', key: row(11).key, name: 'group-11', notice: 'INSUFFICIENT_BALANCE' },
+    { app: 'claude', error: 'NO_KEY' }, { app: 'antigravity', error: 'NO_GROUP' }
+  ])
+  expect(create).toHaveBeenCalledOnce()
+  expect(create).toHaveBeenCalledWith('group-11', 11, 'auto-' + request.id + '-image-11', expect.anything())
+  expect(list).toHaveBeenCalledWith(1, 100, { group_id: 8, sort_by: 'created_at', sort_order: 'desc' }, expect.anything())
+})
+
+it('reads through disabled pages and never creates after incomplete reads or lost permissions', async () => {
+  rows = [...Array.from({ length: 100 }, (_, i) => row(8, { id: 200 - i, status: 'inactive' })), row(8)]
+  expect((await collect())[0].key).toBe(row(8).key)
+  expect(list).toHaveBeenCalledTimes(2)
+  list.mockRejectedValueOnce({ status: 403 })
+  expect((await collect())[0].error).toBe('OFFLINE')
+  list.mockResolvedValueOnce({ page: 1, page_size: 100, pages: 1, total: 1, items: [] })
+  expect((await collect())[0].error).toBe('OFFLINE')
+  groups.mockRejectedValueOnce(new Error('offline'))
+  expect((await collect())[0].error).toBe('OFFLINE')
+  expect((await collect(['unknown']))[0].error).toBe('UNSUPPORTED')
+  expect(create).not.toHaveBeenCalled()
+})
+
+it.each(['persisted', 'lost', 'replayed', 'refused'])('rechecks uncertain creation (%s) and uses one operation ID', async mode => {
+  create.mockImplementationOnce(async () => {
+    if (mode === 'refused') throw { status: 403 }
+    if (mode !== 'lost') rows.push(row(8))
+    if (mode === 'replayed') return { replayed: true, key: { key: 'masked***' } }
+    throw { status: 0, code: 'ETIMEDOUT' }
+  })
+  const [item] = await collect()
+  if (mode === 'refused') expect(item.error).toBe('CREATE_FAILED')
+  else expect(item.key).toBe(row(8).key)
+  expect(list).toHaveBeenCalledTimes(mode === 'refused' ? 1 : 2)
+  expect(create).toHaveBeenCalledTimes(mode === 'lost' ? 2 : 1)
+  expect(new Set(create.mock.calls.map(call => call[2])).size).toBe(1)
+})
+
+it('serializes two tabs before lookup, and never creates without Web Locks', async () => {
+  const [a, b] = await Promise.all([collect(), collect()])
+  expect(a).toEqual(b)
+  expect(create).toHaveBeenCalledOnce()
+  vi.stubGlobal('navigator', {})
+  expect((await collect())[0].key).toBe(row(8).key)
+  rows = []
+  expect((await collect())[0].error).toBe('NO_KEY')
+  expect(create).toHaveBeenCalledOnce()
+})
+
+it('does not create or navigate after the page closes during lookup', async () => {
+  let finish!: () => void
+  list.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ items: [], page: 1, page_size: 100, total: 0, pages: 1 })
+  }))
+  const view = mount(AutoConnectView, { props: { launch: readRequest(fragment(), origin) } })
+  await vi.waitFor(() => expect(list).toHaveBeenCalledOnce())
+  view.unmount()
+  finish()
+  await flushPromises()
+  expect(create).not.toHaveBeenCalled()
+  expect(replace).not.toHaveBeenCalled()
+})
+
+it('does not guess an OpenAI group without a configured mapping', async () => {
+  const { url } = await handoff({ ...request, apps: ['codex', 'image'] }, session, 0)
+  expect(await decrypt(url)).toEqual([{ app: 'codex', error: 'NO_GROUP' }, { app: 'image', error: 'NO_GROUP' }])
+  expect(list).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('stops on a failed recheck and never retries a third time', async () => {
+  create.mockRejectedValue({ status: 0, code: 'ERR_NETWORK' })
+  expect((await collect())[0].error).toBe('CREATE_FAILED')
+  expect(list).toHaveBeenCalledTimes(3)
+  expect(create).toHaveBeenCalledTimes(2)
+  create.mockClear().mockImplementationOnce(async () => {
+    list.mockRejectedValueOnce({ status: 500 })
+    return { replayed: true }
+  })
+  expect((await collect())[0].error).toBe('OFFLINE')
+  expect(create).toHaveBeenCalledOnce()
+})
+
+it.each([0, 20])('prioritizes actual quota exhaustion even when the key is still active (balance %s)', async balance => {
+  rows = [row(8, { quota: 10, quota_used: 10 })]
+  const result = await handoff(request, session, 11, balance)
+  expect(await decrypt(result.url)).toEqual([
+    { app: 'codex', key: row(8).key, name: 'key-8', notice: 'API_KEY_QUOTA_EXHAUSTED' }
+  ])
+  expect(create).not.toHaveBeenCalled()
+  expect(list).toHaveBeenCalledOnce()
+})

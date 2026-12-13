@@ -88,6 +88,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
+		recordAlphaSearchHTTPError(c, account, req, token, resp, nil, "http_error")
 		return nil, fmt.Errorf("read alpha search response: %w", err)
 	}
 
@@ -98,6 +99,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 			isOpenAIAlphaSearchEndpointUnsupported(account, resp.StatusCode)
 		balancePaused := s.rateLimitService.TryPauseUpstreamBalance(ctx, account, resp.StatusCode, respBody, true)
 		if legacyFailover || balancePaused {
+			recordAlphaSearchHTTPError(c, account, req, token, resp, respBody, "failover")
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 			// alpha/search 是独立的工具端点，单次 401 不能证明账号的模型调用
 			// 凭据全局失效。若沿用通用 401 逻辑，PAT 会因没有 refresh_token
@@ -132,6 +134,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 	// 其余原会透传的普通 400 先保留原额度头观察，再换号，不重试同一账号，也不计入账号健康。
 	if account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
 		!isOpenAIAlphaSearchRequestScoped400(upstreamMessage, respBody) {
+		recordAlphaSearchHTTPError(c, account, req, token, resp, respBody, "failover")
 		return nil, &UpstreamFailoverError{
 			StatusCode:      resp.StatusCode,
 			ResponseBody:    respBody,
@@ -139,6 +142,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 			Reason:          OpenAIAlphaSearchRejectedReason,
 		}
 	}
+	recordAlphaSearchHTTPError(c, account, req, token, resp, respBody, "http_error")
 	s.WriteAlphaSearchResponse(c, resp.StatusCode, resp.Header, respBody)
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		// 非 2xx（错误/重定向）已原样透传给客户端：不是一次成功的搜索，不计费。
@@ -152,6 +156,25 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		Duration:        time.Since(upstreamStart),
 		WebSearchCalls:  1,
 	}, nil
+}
+
+// Record only actual HTTP failures, using the existing bounded, redacted
+// summary. The existing ops middleware owns terminal and recovered log rows.
+func recordAlphaSearchHTTPError(c *gin.Context, account *Account, req *http.Request, token string, resp *http.Response, body []byte, kind string) {
+	if resp.StatusCode < http.StatusBadRequest {
+		return
+	}
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+		Platform:           account.Platform,
+		AccountID:          account.ID,
+		AccountName:        account.Name,
+		ProxyID:            opsUpstreamProxyID(account),
+		ProxyName:          opsUpstreamProxyName(account),
+		UpstreamStatusCode: resp.StatusCode,
+		UpstreamRequestID:  resp.Header.Get("x-request-id"),
+		Kind:               kind,
+		Message:            alphaSearchTestSummary(account, req, token, body),
+	})
 }
 
 // WriteAlphaSearchResponse forwards the selected standalone search response, including an exhausted upstream 400.
@@ -197,12 +220,14 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
+		recordAlphaSearchHTTPError(c, account, req, token, resp, nil, "http_error")
 		return nil, fmt.Errorf("read alpha search responses fallback response: %w", err)
 	}
 
 	if resp.StatusCode >= http.StatusBadRequest {
 		upstreamMessage := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMessage, respBody) {
+			recordAlphaSearchHTTPError(c, account, req, token, resp, respBody, "failover")
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 			// 仍按 alpha/search 工具请求处理：PAT 的工具链路失败不能直接永久置错。
 			shouldDisable := false
@@ -221,6 +246,7 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		recordAlphaSearchHTTPError(c, account, req, token, resp, respBody, "http_error")
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		contentType := resp.Header.Get("Content-Type")
 		if contentType == "" {

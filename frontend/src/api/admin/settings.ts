@@ -455,6 +455,7 @@ export interface WSIngressConfigView {
 
 export interface SystemSettings {
   auto_upstream_cooldown?: AutoUpstreamCooldownView;
+  upstream_failure_rules?: UpstreamFailureRules;
   ws_ingress_config?: WSIngressConfigView;
   captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy;
   captcha_scene_policy_invalid?: boolean;
@@ -466,6 +467,8 @@ export interface SystemSettings {
   registration_overseas_email_verify_enabled?: boolean;
   registration_repeat_ip_verify_enabled?: boolean;
   registration_risk_settings_invalid?: boolean;
+  registration_country_db_path?: string;
+  registration_country_db_loaded?: boolean;
   email_verify_enabled: boolean;
   registration_email_suffix_whitelist: string[];
   registration_email_domain_quota_enabled: boolean;
@@ -830,6 +833,29 @@ export interface SystemSettings {
   allow_user_view_error_requests: boolean;
   allow_user_view_cache_hit_rate: boolean;
   cache_hit_rate_default_range: string;
+}
+
+export interface OpenAI403Policy {
+  mode: 'escalate' | 'temp_only'
+  revision: number
+  threshold: number
+  window_minutes: number
+  pause_minutes: number
+}
+
+export interface UpstreamFailureRules {
+  openai_403: OpenAI403Policy | null
+  model: { second_seconds: number; later_seconds: number; observe_minutes: number } | null
+  proxy: { enabled: boolean; threshold: number; window_seconds: number; pause_seconds: number; collapse_seconds: number } | null
+  transport: { enabled: boolean; reachability_seconds: number; proxy_auth_seconds: number } | null
+  health: { enabled: boolean; is_default: boolean; failure_threshold: number; window_minutes: number; cooldown_minutes: number } | null
+}
+
+export async function saveOpenAI403Policy(mode: OpenAI403Policy['mode'], baseRevision: number): Promise<OpenAI403Policy> {
+  const { data } = await apiClient.put<OpenAI403Policy>('/admin/settings/openai-403-policy', {
+    mode, base_revision: baseRevision,
+  })
+  return data
 }
 
 export interface AutoUpstreamCooldownParams {

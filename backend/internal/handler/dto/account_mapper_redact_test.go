@@ -155,3 +155,22 @@ func TestAccountFromService_RedactsGrokModelDiagnostics(t *testing.T) {
 	require.NotContains(t, string(listRaw), "grok_model_diagnostics")
 	require.NotContains(t, string(listRaw), "access-secret")
 }
+
+func TestKey403AccountViewsKeepOnlyPersistedDiagnostics(t *testing.T) {
+	const marker = "fixture-media-marker"
+	for _, source := range []string{"openai_403_temp", "openai_403_temp_only", "openai_403_count_unavailable", "openai_403_policy_unavailable"} {
+		reason, err := json.Marshal(service.TempUnschedState{StatusCode: 403, RuleIndex: -1, MatchedKeyword: source, ErrorMessage: "upstream declined"})
+		require.NoError(t, err)
+		account := &service.Account{Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": marker}, TempUnschedulableReason: string(reason)}
+		full := AccountFromServiceShallow(account)
+		item := AccountListItemFromAccount(full)
+		require.Equal(t, string(reason), full.TempUnschedulableReason)
+		require.Equal(t, string(reason), item.TempUnschedulableReason)
+		for _, view := range []any{full, item} {
+			raw, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), marker)
+		}
+	}
+}

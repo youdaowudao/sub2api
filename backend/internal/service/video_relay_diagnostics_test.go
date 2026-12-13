@@ -49,6 +49,7 @@ func TestVideoRelayDiagnosticKeepsOriginalHealthActions(t *testing.T) {
 					blocker := &runtimeBlockRecorder{}
 					limiter.SetAccountRuntimeBlocker(blocker)
 					if tc.count != 0 {
+						loadKey403Defaults(t, limiter)
 						limiter.SetOpenAI403CounterCache(&openAI403CounterCacheStub{counts: []int64{tc.count}})
 					}
 					account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
@@ -61,13 +62,21 @@ func TestVideoRelayDiagnosticKeepsOriginalHealthActions(t *testing.T) {
 					}
 					logs, stop := captureStructuredLog(t)
 					decisions = append(decisions, limiter.HandleUpstreamError(ctx, account, tc.status, http.Header{}, body))
+					stop()
+					switch tc.count {
+					case 1:
+						require.Equal(t, 1, repo.tempCalls)
+						require.Zero(t, repo.setErrorCalls)
+					case 3:
+						require.Equal(t, 1, repo.setErrorCalls)
+						require.Zero(t, repo.tempCalls)
+					}
 					errorsCount = append(errorsCount, repo.setErrorCalls)
 					tempsCount = append(tempsCount, repo.tempCalls)
 					actions = append(actions, blocker.reasons)
 					until = append(until, blocker.until)
 					text := repo.lastErrorMsg + repo.lastTempReason
 					recordedRaw := logs.ContainsMessage(marker) || logs.ContainsMessage(escaped) || logs.ContainsFieldValue("error", marker) || logs.ContainsFieldValue("upstream_message", marker)
-					stop()
 					if relay {
 						require.NotContains(t, text, marker)
 						require.NotContains(t, text, escaped)

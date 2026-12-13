@@ -240,3 +240,47 @@ export function explainAdminError(detail: OpsErrorDetail, record: OpsErrorRecord
   if (!advice) advice = t(ns + 'inspectRecorded')
   return { summary: main.text, upstream: upstream?.text === main.text ? t(ns + 'sameMessage') : upstream?.text || '', upstreamLabel, outcome, advice, diagnostic: diag }
 }
+
+
+/** Explain the recorded upstream timeout, not an inferred underlying cause. */
+export function explainAdminUpstreamTimeout(
+  detail: OpsErrorDetail,
+  record: OpsErrorRecord | undefined,
+  t: (key: string, params?: Record<string, string | number>) => string
+): AdminErrorExplanation | null {
+  if (detail.error_owner !== 'provider' || detail.error_source !== 'upstream_http' ||
+      detail.upstream_status_code !== 524) return null
+
+  const events = safeEvents(detail.upstream_errors)
+  const messages = [
+    detail.message, detail.error_body, detail.upstream_error_message, detail.upstream_error_detail,
+    ...events.flatMap(event => [event.message, event.detail, event.upstream_response_body])
+  ].map(adminPayloadMessage).filter(Boolean)
+  // Do not replace a more informative upstream message with a status explanation.
+  if (messages.some(message => !generic(message) &&
+      !/^(?:524|recovered upstream error 524:\s*error code:\s*524)$/i.test(message))) return null
+
+  const meta = record && (record.representative_id || record.id) === detail.id ? record : undefined
+  const finalStatus = meta?.client_status_code
+  const diagnostic: string[] = []
+  if (finalStatus === 499 && events.length === 1 && detail.account_id != null &&
+      events[0].account_id === detail.account_id && events[0].upstream_status_code === 524 &&
+      typeof detail.upstream_latency_ms === 'number' && Number.isFinite(detail.upstream_latency_ms) &&
+      detail.upstream_latency_ms > 0) {
+    diagnostic.push(t(ns + 'timeout524Wait', { seconds: Math.round(detail.upstream_latency_ms / 1000) }))
+  }
+  let outcome = finalStatus == null ? t(ns + 'finalUnavailable') : t(ns + 'recordedStatus') + ': ' + finalStatus
+  if (finalStatus === 499) outcome += ' · ' + t(ns + 'timeout524Disconnected')
+  else if (finalStatus != null && finalStatus >= 200 && finalStatus < 300) {
+    outcome += ' · ' + t(ns + 'noCompletionProof')
+  }
+  return {
+    summary: t(ns + 'timeout524'),
+    upstream: '',
+    upstreamLabel: '',
+    outcome,
+    advice: finalStatus != null && finalStatus >= 200 && finalStatus < 300
+      ? t(ns + 'timeout524RecoveredAdvice') : t(ns + 'timeout524Advice'),
+    diagnostic
+  }
+}

@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -10,6 +12,33 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+func (h *SettingHandler) UpdateKey403Policy(c *gin.Context) {
+	var req struct {
+		Revision *int64 `json:"base_revision"`
+		Mode     string `json:"mode"`
+	}
+	dec := json.NewDecoder(c.Request.Body)
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Revision == nil {
+		response.BadRequest(c, "Invalid 403 policy request")
+		return
+	}
+	policy, err := h.settingService.UpdateKey403Policy(c.Request.Context(), *req.Revision, req.Mode)
+	switch {
+	case errors.Is(err, service.ErrInvalidKey403Policy):
+		response.BadRequest(c, err.Error())
+	case errors.Is(err, service.ErrKey403Conflict):
+		c.JSON(409, gin.H{"code": 409, "message": err.Error()})
+	case err != nil:
+		response.ErrorFrom(c, err)
+	default:
+		if h.opsService != nil {
+			h.opsService.PublishKey403Policy(policy)
+		}
+		response.Success(c, policy.View())
+	}
+}
 
 func (h *SettingHandler) UpdateAutoUpstreamCooldown(c *gin.Context) {
 	var req struct {

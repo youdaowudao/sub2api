@@ -582,6 +582,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			normalized = next
 		}
+		if next, policyErr := transform(normalized, func(mem *wsMaterializer) ([]byte, error) {
+			return enforceOpenAIWSGPT63PersistentCeiling(normalized, upstreamModel, hooks, mem)
+		}); policyErr != nil {
+			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
+		} else {
+			normalized = next
+		}
 		SetOpsUpstreamModel(c, upstreamModel)
 		if hooks != nil && hooks.ObserveRunningModel != nil {
 			hooks.ObserveRunningModel(turn, originalModel, upstreamModel)

@@ -1,6 +1,7 @@
 // Remote CI only. Exercise the actual built admin and user routes against an isolated
 // fixture API, never a deployed service. The CSS viewport is adjusted at
 // both 100% and 125% desktop zoom (CSS width = physical width / zoom).
+import { accountFixture, checkAccountAvoidance } from './account-avoidance-browser.mjs'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, stat, rm, writeFile } from 'node:fs/promises'
@@ -9,7 +10,10 @@ import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const dist = join(root, 'backend/internal/web/dist')
+const args = process.argv.slice(2)
+if (args.length && (args.length !== 1 || !['--avoidance=baseline','--avoidance=candidate'].includes(args[0]))) throw new Error('invalid browser matrix')
+const mode = args[0]?.split('=')[1]
+const dist = join(root, mode === 'baseline' ? '.baseline-accounts' : '', 'backend/internal/web/dist')
 const user = { id: 1, email: 'admin@example.invalid', username: 'Fixture administrator', role: 'admin', balance: 100, concurrency: 2, status: 'active', run_mode: 'standard' }
 let fixtureUser = user
 let fixtureSession = 'fixture.'+Buffer.from(JSON.stringify({user_id:user.id,sid:'video-browser-fixture'})).toString('base64url')+'.synthetic'
@@ -117,7 +121,8 @@ const wsDashboardStats={
 let dashboardLayoutEnabled=false,dashboardGroupCount=12,dashboardSnapshotFailure=false
 const dashboardReads=[]
 const dashboardEvidence={candidate:process.env.GITHUB_SHA??null,passed:false,checks:[],requests:dashboardReads}
-const dashboardEvidenceDir=join(root,'.local/dashboard-cache-layout')
+const dashboardEvidenceDir=mode ? join(root,'.local/account-avoidance',mode) : join(root,'.local/dashboard-cache-layout')
+const accountCheck=mode && accountFixture({account,group,settings,mode,evidence:dashboardEvidence})
 await mkdir(dashboardEvidenceDir,{recursive:true})
 const dashboardGroups=Array.from({length:12},(_,i)=>({
   group_id:i+1,
@@ -186,6 +191,7 @@ const server = createServer(async(req,res)=>{
     if(dashboardLayoutEnabled&&requestURL.pathname.startsWith('/api/'))dashboardReads.push({path:requestURL.pathname,params:Object.fromEntries(requestURL.searchParams),query:[...requestURL.searchParams],method:req.method,at:Date.now()})
     const path = requestURL.pathname
     if(diagnosticActive&&path.startsWith('/api/'))diagnosticRequests.push({path,method:req.method,params:Object.fromEntries(requestURL.searchParams)})
+    if (accountCheck && path.startsWith('/api/v1/') && await accountCheck.respond(requestURL, req, res)) return
     if(path.startsWith('/api/v1/')){
       let data = {}
       if(req.method==='POST' && path==='/api/v1/admin/accounts/video-pricing-preview'){
@@ -463,6 +469,7 @@ const server = createServer(async(req,res)=>{
       else if(path==='/api/v1/admin/settings'){
         if(req.method==='PUT')wsGeneralSaves++;else wsConfigReads++
         data={...settings,ws_ingress_config:wsConfig}
+        if(accountCheck?.rules && req.method==='GET')data.upstream_failure_rules=accountCheck.rules
       }
       else if(path.endsWith('/settings'))data=settings
       else if(path.includes('/plugins')||path.includes('/announcements'))data=[]
@@ -521,6 +528,9 @@ try {
   async function setInput(selector,value){
     await evaluate('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');if(!e)throw new Error("missing input");e.value='+JSON.stringify(value)+';e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));})()')
   }
+  if (accountCheck) {
+    await checkAccountAvoidance({fixture:accountCheck,send,evaluate,navigate,click,setInput,until,sleep,dist,output:dashboardEvidenceDir})
+  } else {
   const widths=[1920,1680,1600,1536,1440,1366,1280,1180,1024,900,820,768,600,430,414,390,375,360,320]
   let matrices=0
   const layoutFailures=[]
@@ -1874,6 +1884,7 @@ try {
       fixtureMeGate=undefined
       await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:script.identifier})
     }
+  }
   }
 } catch(error) {
   dashboardEvidence.error=String(error)

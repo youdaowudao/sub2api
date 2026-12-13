@@ -331,6 +331,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
 	result := &SystemSettings{
 		AutoUpstreamCooldown: autoCooldown,
+		UpstreamFailureRules: newUpstreamFailureRules(settings, s.cfg),
 		Checkin:              &checkin,
 		CaptchaScenePolicy:   policy, CaptchaScenePolicyInvalid: policyInvalid,
 		UserAccountBlockDurationHours:          &blockSettings.DurationHours,

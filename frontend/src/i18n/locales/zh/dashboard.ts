@@ -1,5 +1,15 @@
 export default {
   dashboard: {
+    autoConnect: {
+      title: '助手自动接入',
+      confirm: '仅在你刚刚启动接入助手时继续。将为缺少密钥的用途查找或创建密钥，并交给本机助手。',
+      send: '交给助手',
+      preparing: '正在准备密钥，请稍候。',
+      invalid: '请求无效或已过期。请回到助手重新接入。',
+      failed: '无法交回结果。请回到助手重试。',
+      sending: '正在交给助手，请在助手中查看各项结果。',
+      ipRestricted: '部分密钥有 IP 限制，请在允许的网络中使用。'
+    },
     redesign: {
       keyUnit: '个',
       cumulative: '累计',
@@ -64,7 +74,7 @@ export default {
       step3Hint: '打开助手后，点击按钮导入{app}。浏览器询问时点「打开」。',
       step3AntigravityHint: '请下载并打开新版接入助手，使用 Antigravity App 2.15 或更高版本。点击导入后，浏览器询问时点「打开」。',
       step3ConfigurationNeeded: '暂无可导入的密钥。请刷新重试，或联系管理员检查一键导入设置。',
-      step3ImageMac: '在 Mac 上，请先打开工具合集中的「2.UseGoodAI生图工具」。',
+      step3ImageMac: '新版 Mac 请直接打开接入助手。使用旧版合集时，请打开「2.UseGoodAI生图工具」。',
       step3Trust: 'Windows 保护阻止运行时，点「更多信息」→「仍要运行」。',
       step3TrustMac: '提示无法打开时，请到「系统设置 → 隐私与安全性」点「仍要打开」，助手保证安全',
       step3NoKey: '还没有密钥',

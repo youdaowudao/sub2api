@@ -1,5 +1,15 @@
 export default {
   dashboard: {
+    autoConnect: {
+      title: 'Connect with the assistant',
+      confirm: 'Continue only if you just started the assistant. This site will find or create the missing keys and send them to the assistant on this computer.',
+      send: 'Send to assistant',
+      preparing: 'Preparing keys. Please wait.',
+      invalid: 'This request is invalid or has expired. Start again in the assistant.',
+      failed: 'Could not return the results. Try again in the assistant.',
+      sending: 'Sending results. Check the assistant for each outcome.',
+      ipRestricted: 'Some keys have IP restrictions. Use them on an allowed network.'
+    },
     redesign: {
       keyUnit: 'total',
       cumulative: 'Total',
@@ -64,7 +74,7 @@ export default {
       step3Hint: 'Open the helper, then click to import your key to {app}. Choose “Open” if your browser asks.',
       step3AntigravityHint: 'Download and open the latest helper and use Antigravity App 2.15 or later. Click Import, then choose “Open” if the browser asks.',
       step3ConfigurationNeeded: 'No key is ready to import. Refresh the page or ask an administrator to check one-click import settings.',
-      step3ImageMac: 'On Mac, open “2.UseGoodAI生图工具” from the tools bundle first.',
+      step3ImageMac: 'On Mac, open the connection assistant. For older bundles, open “2.UseGoodAI生图工具”.',
       step3Trust: 'If Windows Security blocks the helper, click "More info" → "Run anyway".',
       step3TrustMac: 'If macOS won\'t open it, go to "System Settings → Privacy & Security" and click "Open Anyway". The helper is safe',
       step3NoKey: 'No key yet',

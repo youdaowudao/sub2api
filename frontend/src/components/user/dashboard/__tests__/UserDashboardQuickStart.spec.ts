@@ -205,6 +205,30 @@ describe('quick start panel', () => {
     }
   })
 
+  it.each(['active', 'quota_exhausted'])('hands the selected %s key to the helper offline, but respects a simultaneous deletion', async status => {
+    const selected = { ...key(5, 'Gemini', 'gemini', '2026-11-01', status), group_id: 5,
+      group: { id: 5, platform: 'gemini', status: 'active' }, key: 'synthetic_offline_key' }
+    list.mockResolvedValue({ items: [selected] })
+    const wrapper = await panel({ totalApiKeys: 1 })
+    const location = { href: '' }
+    vi.stubGlobal('location', location)
+    try {
+      const button = wrapper.get('[data-testid="quick-start-import"]')
+      const offline = { status: 0, code: 'ERR_NETWORK' }
+      getPublicSettings.mockRejectedValue(offline)
+      getKeyById.mockRejectedValueOnce(offline)
+      await button.trigger('click')
+      await flushPromises()
+      expect(location.href).toBe(buildQuickConnectLink(selected.key, selected.name, 'antigravity'))
+      location.href = ''
+      getKeyById.mockRejectedValueOnce({ status: 404 })
+      await button.trigger('click')
+      await flushPromises()
+      expect(location.href).toBe('')
+      expect(create).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it.each(['inactive key', 'disabled group', 'changed platform', 'changed group', 'rotated key', 'failed check'])(
     'does not launch Antigravity or create another key after %s',
     async (failure) => {

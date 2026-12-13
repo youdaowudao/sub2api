@@ -842,3 +842,79 @@ func TestForwardAlphaSearchAPIKeyBadRequestUnrecognizedFailsOverWithoutAccountSt
 	require.Zero(t, repo.setErrorCalls)
 	require.False(t, c.Writer.Written())
 }
+
+func TestForwardAlphaSearchHTTPErrorRecordsUpstreamEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		pat     bool
+		readErr bool
+		kind    string
+	}{
+		{"relay 500", 500, `{"error":{"message":"channel does not support /v1/alpha/search"}}`, false, false, "failover"},
+		{"relay 400", 400, `{"error":{"message":"search not supported"}}`, false, false, "failover"},
+		{"request scoped 400", 400, `{"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model"}}`, false, false, "http_error"},
+		{"PAT 401", 401, `{"error":{"message":"Unauthorized"}}`, true, false, "failover"},
+		{"PAT 400", 400, `{"error":{"message":"invalid request"}}`, true, false, "http_error"},
+		{"structured credential echo", 400, `{"error":{"message":"rejected sk-test"}}`, false, false, "failover"},
+		{"unreadable HTTP error", 500, "", false, true, "http_error"},
+		{"unreadable PAT HTTP error", 500, "", true, true, "http_error"},
+		{"plain HTTP error", 500, "unstructured body", false, false, "failover"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, account, c, recorder, body := newAlphaSearchAPIKeyBadRequestFixture(t, tc.body)
+			upstream, ok := svc.httpUpstream.(*httpUpstreamRecorder)
+			require.True(t, ok)
+			resp := upstream.resp
+			resp.StatusCode = tc.status
+			account.Name = "search relay"
+			if tc.pat {
+				account.Type = AccountTypeOAuth
+				account.Credentials = map[string]any{
+					"access_token": "at-test-token", "auth_mode": OpenAIAuthModePersonalAccessToken,
+					"chatgpt_account_id": "chatgpt-account",
+				}
+			}
+			if tc.readErr {
+				resp.Body = passthroughErrReadCloser{}
+			}
+			result, err := svc.ForwardAlphaSearch(context.Background(), c, account, body)
+			require.Nil(t, result)
+			if tc.kind == "failover" {
+				var failoverErr *UpstreamFailoverError
+				require.ErrorAs(t, err, &failoverErr)
+				require.False(t, c.Writer.Written())
+			} else if tc.readErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.status, recorder.Code)
+				require.Equal(t, tc.body, recorder.Body.String())
+			}
+			value, ok := c.Get(OpsUpstreamErrorsKey)
+			require.True(t, ok, "failed search attempt must reach existing ops logger")
+			events, ok := value.([]*OpsUpstreamErrorEvent)
+			require.True(t, ok)
+			require.Len(t, events, 1)
+			event := events[0]
+			require.Equal(t, tc.status, event.UpstreamStatusCode)
+			require.Equal(t, tc.kind, event.Kind)
+			require.Equal(t, account.ID, event.AccountID)
+			require.Equal(t, account.Name, event.AccountName)
+			require.Equal(t, account.Platform, event.Platform)
+			require.Equal(t, "direct/no_proxy", event.ProxyName)
+			require.Empty(t, event.Detail)
+			require.Empty(t, event.UpstreamResponseBody)
+			require.NotContains(t, event.Message, "sk-test")
+			if tc.readErr || tc.name == "plain HTTP error" {
+				require.Empty(t, event.Message)
+			} else {
+				require.NotEmpty(t, event.Message)
+			}
+			if tc.name == "relay 500" {
+				require.Contains(t, event.Message, "channel does not support /v1/alpha/search")
+			}
+		})
+	}
+}

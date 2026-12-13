@@ -202,7 +202,7 @@
       <p class="text-gray-500 dark:text-dark-400">
         {{ t('auth.dontHaveAccount') }}
         <router-link
-          to="/register"
+          :to="registerLink"
           class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
         >
           {{ t('auth.signUp') }}
@@ -223,6 +223,7 @@
 </template>
 
 <script setup lang="ts">
+import { autoConnectPath } from '@/features/brand/autoConnectRequest'
 import { captchaSceneFlags } from '@/utils/captchaScenes'
 import { computed, ref, reactive, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -261,6 +262,9 @@ const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 // ==================== Router & Stores ====================
 
 const router = useRouter()
+const registerLink = computed(() => router.currentRoute.value.query.redirect === autoConnectPath
+  ? { path: '/register', query: { redirect: autoConnectPath } }
+  : '/register')
 const authStore = useAuthStore()
 const appStore = useAppStore()
 

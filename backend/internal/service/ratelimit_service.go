@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -20,6 +21,7 @@ import (
 
 // RateLimitService 处理限流和过载状态管理
 type RateLimitService struct {
+	key403Policy              atomic.Pointer[Key403Policy]
 	autoCooldown              autoCooldownRuntime
 	accountRepo               AccountRepository
 	usageRepo                 UsageLogRepository
@@ -400,9 +402,14 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	}
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(responseBody))
-	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
-	if upstreamMsg != "" {
-		upstreamMsg = truncateForLog([]byte(upstreamMsg), 512)
+	key403 := statusCode == http.StatusForbidden && account.IsOpenAIApiKey()
+	if key403 {
+		upstreamMsg = key403Summary(account, upstreamMsg)
+	} else {
+		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+		if upstreamMsg != "" {
+			upstreamMsg = truncateForLog([]byte(upstreamMsg), 512)
+		}
 	}
 
 	// Command Code 用量超限按文案区分、与状态码无关（见 ratelimit_command_code.go）；
@@ -571,17 +578,22 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		s.handleAuthError(ctx, account, msg)
 		shouldDisable = true
 	case 403:
-		logger.LegacyPrintf(
-			"service.ratelimit",
-			"[HandleUpstreamErrorRaw] account_id=%d platform=%s type=%s status=403 request_id=%s cf_ray=%s upstream_msg=%s raw_body=%s",
-			account.ID,
-			account.Platform,
-			account.Type,
-			strings.TrimSpace(headers.Get("x-request-id")),
-			strings.TrimSpace(headers.Get("cf-ray")),
-			videoRelayDiagnosticText(ctx, upstreamMsg),
-			videoRelayDiagnosticText(ctx, truncateForLog(responseBody, 1024)),
-		)
+		if key403 {
+			logger.LegacyPrintf("service.ratelimit", "[HandleUpstreamError] account_id=%d platform=%s type=%s status=403 upstream_msg=%s",
+				account.ID, account.Platform, account.Type, videoRelayDiagnosticText(ctx, upstreamMsg))
+		} else {
+			logger.LegacyPrintf(
+				"service.ratelimit",
+				"[HandleUpstreamErrorRaw] account_id=%d platform=%s type=%s status=403 request_id=%s cf_ray=%s upstream_msg=%s raw_body=%s",
+				account.ID,
+				account.Platform,
+				account.Type,
+				strings.TrimSpace(headers.Get("x-request-id")),
+				strings.TrimSpace(headers.Get("cf-ray")),
+				videoRelayDiagnosticText(ctx, upstreamMsg),
+				videoRelayDiagnosticText(ctx, truncateForLog(responseBody, 1024)),
+			)
+		}
 		shouldDisable = s.handle403(ctx, account, upstreamMsg, responseBody)
 	case 429:
 		s.handle429(ctx, account, headers, responseBody)
@@ -1090,6 +1102,10 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 		"account may be suspended or lack permissions",
 	)
 
+	if account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey && !openAIStream403AccountFailure(responseBody, "") {
+		return s.handleKey403(ctx, account, upstreamMsg, msg)
+	}
+
 	if s.openAI403CounterCache == nil {
 		s.handleAuthError(ctx, account, msg)
 		return true
@@ -1103,8 +1119,7 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 	}
 
 	if count >= openAI403DisableThreshold {
-		msg = fmt.Sprintf("%s | consecutive_403=%d/%d", msg, count, openAI403DisableThreshold)
-		s.handleAuthError(withVideoRelayDiagnosticSuffix(ctx, fmt.Sprintf(" | consecutive_403=%d/%d", count, openAI403DisableThreshold)), account, msg)
+		s.disableAfterOpenAI403(ctx, account, msg, count)
 		return true
 	}
 
@@ -1125,6 +1140,11 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 		"threshold", openAI403DisableThreshold,
 	)
 	return true
+}
+
+func (s *RateLimitService) disableAfterOpenAI403(ctx context.Context, account *Account, msg string, count int64) {
+	suffix := fmt.Sprintf(" | consecutive_403=%d/%d", count, openAI403DisableThreshold)
+	s.handleAuthError(withVideoRelayDiagnosticSuffix(ctx, suffix), account, msg+suffix)
 }
 
 // isCloudflareBotBlockResponse reports Cloudflare's WAF bot-signature response

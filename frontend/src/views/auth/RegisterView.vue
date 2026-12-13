@@ -362,7 +362,7 @@
       <p class="text-gray-500 dark:text-dark-400">
         {{ t('auth.alreadyHaveAccount') }}
         <router-link
-          to="/login"
+          :to="helperReturn ? { path: '/login', query: { redirect: helperReturn } } : '/login'"
           class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
         >
           {{ t('auth.signIn') }}
@@ -373,6 +373,7 @@
 </template>
 
 <script setup lang="ts">
+import { autoConnectPath } from '@/features/brand/autoConnectRequest'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { recordGuideRegistration } from '@/features/guide/registration'
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
@@ -418,6 +419,7 @@ const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 
 const router = useRouter()
 const route = useRoute()
+const helperReturn = computed(() => route.query.redirect === autoConnectPath ? autoConnectPath : undefined)
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
@@ -1079,6 +1081,7 @@ async function handleRegister(): Promise<void> {
       sessionStorage.setItem(
         'register_data',
         JSON.stringify({
+          pending_redirect: helperReturn.value,
           email: formData.email,
           password: formData.password,
           ...(registrationVerificationMode.value ? { registration_verification_mode: registrationVerificationMode.value } : {}),
@@ -1116,8 +1119,7 @@ async function handleRegister(): Promise<void> {
     // Show success toast
     appStore.showSuccess(t('auth.accountCreatedSuccess', { siteName: siteName.value }))
 
-    // Redirect to dashboard
-    await router.push('/dashboard')
+    await router.push(helperReturn.value || '/dashboard')
   } catch (error: unknown) {
     const mode = registrationModeFromError(error)
     if (mode) {

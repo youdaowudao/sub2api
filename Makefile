@@ -116,6 +116,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/UpstreamBillingRateCell.spec.ts \
 	src/utils/__tests__/upstreamBillingProjection.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
+	src/components/account/__tests__/openaiServiceTierBilling.spec.ts \
 	src/components/account/__tests__/VideoBillingEvidenceProfileField.spec.ts \
 	src/components/account/__tests__/AccountQuickModelTest.spec.ts \
 	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \
@@ -147,6 +148,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/ops/components/__tests__/OpsErrorLogTable.blockAccount.spec.ts \
 	src/components/admin/usage/__tests__/UsageTable.spec.ts \
 	src/components/admin/settings/__tests__/AutoUpstreamCooldownCard.spec.ts \
+	src/components/admin/settings/__tests__/UpstreamFailureRulesCard.spec.ts \
 	src/components/admin/settings/__tests__/GlobalAccessIPBlacklistEditor.spec.ts \
 	src/views/admin/__tests__/UsersView.spec.ts \
 	src/components/user/__tests__/PlatformUsageBreakdown.spec.ts \
@@ -168,6 +170,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/i18n/__tests__/opsLocaleKeys.spec.ts \
 	src/components/account/__tests__/AccountScheduleTimer.spec.ts \
 	src/components/account/__tests__/AccountStatusIndicator.spec.ts \
+	src/components/account/__tests__/AccountAvoidancePopover.spec.ts \
+	src/components/account/__tests__/AccountTodayStatsCell.spec.ts \
 	src/api/__tests__/accounts.scheduleTimer.spec.ts \
 	src/api/__tests__/accounts.apiKeySuffix.spec.ts \
 	src/components/admin/usage/__tests__/UsageFilters.spec.ts \

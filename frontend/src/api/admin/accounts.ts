@@ -38,7 +38,34 @@ import type {
 } from '@/types'
 
 export interface AccountCacheHitRateWindow { start_date: string; end_date: string; group_id: number }
-export type AccountListPage = PaginatedResponse<AccountListItem> & { cache_hit_rate_window?: AccountCacheHitRateWindow; stats_window?: AdminStatsWindow; running_collected_at?: string; group_running_count?: number | null; running_available?: boolean }
+export type AvoidanceKind = 'whitelist_pause' | 'model_transient' | 'proxy_stream'
+export interface AvoidanceItem {
+  kind: AvoidanceKind
+  state: 'paused' | 'active' | 'observe' | 'single'
+  model?: string
+  proxy_id?: number
+  until?: string
+  last_failure_at?: string
+  observe_until?: string
+  failure_count?: number
+}
+export interface AvoidanceSummary {
+  whitelist_count: number
+  active_count?: number
+  observe_count?: number
+  total_count: number
+  next_change_at?: string
+  items: AvoidanceItem[]
+}
+export interface AvoidanceSnapshot {
+  scope: 'instance'
+  available: boolean
+  reason?: 'unavailable' | 'not_authorized'
+  collected_at?: string
+  coverage?: { kind: AvoidanceKind; platform: string; account_type: string; requires_proxy: boolean; mode: 'saved' | 'active' | 'unknown' | 'disabled' }[]
+  by_account?: Record<number, AvoidanceSummary>
+}
+export type AccountListPage = PaginatedResponse<AccountListItem> & { avoidance_snapshot?: AvoidanceSnapshot; cache_hit_rate_window?: AccountCacheHitRateWindow; stats_window?: AdminStatsWindow; running_collected_at?: string; group_running_count?: number | null; running_available?: boolean }
 
 /**
  * List all accounts with pagination
@@ -59,6 +86,7 @@ export async function list(
     search?: string
     privacy_mode?: string
     lite?: string
+    include_avoidance?: string
     include_running?: string
     include_scheduler_score?: string
     include_video_pricing_comparison?: string
@@ -145,6 +173,7 @@ export async function listWithEtag(
     search?: string
     privacy_mode?: string
     lite?: string
+    include_avoidance?: string
     include_running?: string
     include_scheduler_score?: string
     include_video_pricing_comparison?: string

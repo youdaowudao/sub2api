@@ -186,6 +186,7 @@
 </template>
 
 <script setup lang="ts">
+import { autoConnectPath } from '@/features/brand/autoConnectRequest'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { recordGuideRegistration } from '@/features/guide/registration'
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
@@ -829,7 +830,7 @@ function handleBack(): void {
   sessionStorage.removeItem('register_data')
 
   // Go back to registration
-  router.push('/register')
+  router.push(pendingRedirect.value === autoConnectPath ? { path: '/register', query: { redirect: autoConnectPath } } : '/register')
 }
 
 function buildEmailSuffixNotAllowedMessage(): string {

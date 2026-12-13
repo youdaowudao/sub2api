@@ -52,7 +52,7 @@
         <button type="button" data-testid="account-test-batch-mode" class="btn btn-sm" :class="batchMode ? 'btn-primary' : 'btn-secondary'" :disabled="requestInFlight" @click="batchMode = true">{{ t('admin.accounts.batchTest.allText') }}</button>
         <button type="button" data-testid="account-test-single-mode" class="btn btn-sm" :class="!batchMode ? 'btn-primary' : 'btn-secondary'" :disabled="Boolean(batchPanel?.running)" @click="batchMode = false">{{ t('admin.accounts.batchTest.single') }}</button>
       </div>
-      <AccountTextBatchPanel v-if="account && !quickSelection" v-show="batchActive" ref="batchPanel" :account="account" :models="batchModels" :skipped-models="skippedBatchModels" :test-pool-allowed="testPoolAllowed" :directory-ready="show && !loadingModels && !modelLoadFailed" :can-start="show && !loadingModels && !modelLoadFailed && !requestInFlight" />
+      <AccountTextBatchPanel v-if="account && !quickSelection" v-show="batchActive" ref="batchPanel" :account="account" :models="batchModels" :skipped-models="skippedBatchModels" :test-pool-allowed="testPoolAllowed" :directory-ready="show && !loadingModels && !modelLoadFailed" :can-start="show && !loadingModels && !modelLoadFailed && !requestInFlight && !savingAlphaSearchMode" />
       <template v-if="!batchActive">
       <p v-if="quickSelection" class="break-all text-xs text-gray-500">{{ t('admin.accounts.fromModel') }}: {{ quickSelection.mappingKey }} → {{ quickSelection.target }}</p>
       <p v-if="quickSelection && quickCanStart === false" class="text-xs text-amber-600">{{ t('admin.accounts.quickTest.saveFirst') }}</p>
@@ -350,6 +350,24 @@
           {{ testModeSummary }}
         </span>
       </div>
+      <div v-if="isAlphaSearchTest" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+        <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.accounts.openai.alphaSearchMode') }}</label>
+        <div class="flex items-center gap-2">
+          <div class="min-w-0 flex-1">
+            <Select v-model="alphaSearchModeDraft" :options="alphaSearchModeOptions"
+              :disabled="requestInFlight || savingAlphaSearchMode" data-testid="alpha-search-routing-mode" />
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" data-testid="alpha-search-routing-save"
+            :disabled="!canSaveAlphaSearchMode" @click="saveAlphaSearchMode">
+            {{ savingAlphaSearchMode ? t('common.saving') : t('common.save') }}
+          </button>
+        </div>
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.alphaSearchTestRoutingHint') }}</p>
+        <p v-if="alphaSearchModeDraft === 'only'" class="text-xs text-amber-600">{{ t('admin.accounts.openai.alphaSearchTestOnlyHint') }}</p>
+        <p v-if="alphaSearchModeFeedback" role="status" class="text-xs" :class="alphaSearchModeSaveFailed ? 'text-red-600' : 'text-green-600'">
+          {{ alphaSearchModeFeedback }}
+        </p>
+      </div>
       </template>
     </div>
 
@@ -415,7 +433,8 @@ import type { Account, ClaudeModel } from '@/types'
 import { isTextTestModel, type DetailedAccountTestMode } from '@/utils/accountQuickModelTest'
 import AccountTextBatchPanel from './AccountTextBatchPanel.vue'
 import type { QuickDetailedSnapshot } from '@/composables/useAccountQuickTestSession'
-import { isOrdinaryOpenAIAlphaSearchAccount } from '@/components/account/openAIEndpointCapabilities'
+import { isOrdinaryOpenAIAlphaSearchAccount, normalizeOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
+import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
@@ -492,6 +511,57 @@ const canTestAlphaSearch = computed(() =>
   props.account?.extra?.synthetic_ui_test !== true
 )
 const isAlphaSearchTest = computed(() => canTestAlphaSearch.value && testMode.value === 'alpha_search')
+const savedAlphaSearchMode = ref<OpenAIAlphaSearchMode>('default')
+const alphaSearchModeDraft = ref<OpenAIAlphaSearchMode>('default')
+const savingAlphaSearchMode = ref(false)
+const alphaSearchModeFeedback = ref('')
+const alphaSearchModeSaveFailed = ref(false)
+const alphaSearchModeOptions = computed(() => [
+  { value: 'default', label: t('admin.accounts.openai.alphaSearchModeDefault') },
+  { value: 'disabled', label: t('admin.accounts.openai.alphaSearchModeDisabled') },
+  { value: 'only', label: t('admin.accounts.openai.alphaSearchModeOnly') }
+])
+const canSaveAlphaSearchMode = computed(() =>
+  isAlphaSearchTest.value && !requestInFlight.value && !savingAlphaSearchMode.value &&
+  alphaSearchModeDraft.value !== savedAlphaSearchMode.value
+)
+watch(() => [props.show, props.account] as const, ([show, account]) => {
+  if (!show) return
+  savedAlphaSearchMode.value = normalizeOpenAIAlphaSearchMode(account?.extra?.openai_alpha_search_mode)
+  alphaSearchModeDraft.value = savedAlphaSearchMode.value
+  alphaSearchModeFeedback.value = ''
+}, { immediate: true })
+
+watch(alphaSearchModeDraft, () => {
+  if (alphaSearchModeDraft.value !== savedAlphaSearchMode.value) alphaSearchModeFeedback.value = ''
+})
+
+async function saveAlphaSearchMode() {
+  if (!canSaveAlphaSearchMode.value || !props.account) return
+  const id = props.account.id
+  const mode = alphaSearchModeDraft.value
+  savingAlphaSearchMode.value = true
+  alphaSearchModeFeedback.value = ''
+  try {
+    const result = await adminAPI.accounts.bulkUpdate([id], { extra: { openai_alpha_search_mode: mode } })
+    const item = result.results?.find(entry => entry.account_id === id)
+    if (!item?.success || result.success !== 1 || result.failed !== 0) {
+      throw new Error(item?.error || t('admin.accounts.openai.alphaSearchTestSaveFailed'))
+    }
+    if (props.account?.id !== id) return
+    savedAlphaSearchMode.value = mode
+    alphaSearchModeDraft.value = mode
+    alphaSearchModeSaveFailed.value = false
+    alphaSearchModeFeedback.value = t('admin.accounts.openai.alphaSearchTestSaved')
+  } catch (error) {
+    if (props.account?.id !== id) return
+    alphaSearchModeSaveFailed.value = true
+    alphaSearchModeFeedback.value = extractApiErrorMessage(error, t('admin.accounts.openai.alphaSearchTestSaveFailed'))
+  } finally {
+    savingAlphaSearchMode.value = false
+  }
+}
+
 const selectedModelForMode = computed({
   get: () => isAlphaSearchTest.value ? alphaSearchModelId.value : selectedModelId.value,
   set: (value: string) => {
@@ -770,7 +840,7 @@ const testModeSummary = computed(() => {
 
 const canStartTest = computed(() => {
   if (props.quickSelection && props.quickCanStart === false) return false
-  if (requestInFlight.value || status.value === 'connecting' || batchPanel.value?.running) return false
+  if (requestInFlight.value || savingAlphaSearchMode.value || status.value === 'connecting' || batchPanel.value?.running) return false
   if (testMode.value === 'alpha_search') return isAlphaSearchTest.value && !!alphaSearchModelId.value.trim() && !!alphaSearchPrompt.value.trim()
   if (props.quickSelection?.mode === 'stt') return !!uploadAudioDataURL.value
   if (isGrokAccount.value) {

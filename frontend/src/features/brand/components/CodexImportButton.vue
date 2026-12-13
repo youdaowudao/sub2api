@@ -49,8 +49,8 @@ async function launch() {
   }
   const target = props.app
   try {
-    const { key, app } = await getCurrentQuickImport(selected.id)
-    if (props.apiKey?.id !== selected.id || app !== target || key.group_id !== selected.group_id || key.key !== selected.key) {
+    const { key, app } = await getCurrentQuickImport(selected, target)
+    if (props.apiKey?.id !== selected.id || props.app !== target || app !== target || key.group_id !== selected.group_id || key.key !== selected.key) {
       appStore.showError(t('keys.importChanged'))
       return
     }

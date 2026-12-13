@@ -266,3 +266,38 @@ describe('AccountStatusIndicator', () => {
     expect(wrapper.text()).toContain('admin.accounts.status.creditsExhausted')
   })
 })
+
+it('keeps the account status compact, without a healthy dot beside an exception', () => {
+  const account = makeAccount({})
+  const normal = mount(AccountStatusIndicator, { props: { account } })
+  expect(normal.find('[data-testid="account-status-dot"]').exists()).toBe(true)
+  expect(normal.text()).not.toContain('status.active')
+  const error = mount(AccountStatusIndicator, { props: { account: makeAccount({ status: 'error' }) } })
+  expect(error.find('[data-testid="account-status-dot"]').exists()).toBe(false)
+  expect(error.html()).not.toMatch(/badge-danger|text-red-/)
+})
+
+it('retains 429 alongside one combined marker and never mixes a green dot with a restriction', async () => {
+  const account = makeAccount({ type: 'apikey', platform: 'openai', rate_limit_reset_at: new Date(Date.now() + 60000).toISOString() })
+  const summary = { whitelist_count: 2, active_count: 1, observe_count: 2, total_count: 5, items: [] }
+  const avoidance = { status: 'ready' as const, accessible: true, memory: true, proxy: false, summary }
+  const w = mount(AccountStatusIndicator, { props: { account, avoidance } })
+  expect(w.text()).toContain('429')
+  expect(w.findAll('[data-avoidance]')).toHaveLength(1)
+  expect(w.text()).toContain('avoidance.saved')
+  expect(w.text()).toContain('avoidance.active')
+  expect(w.text()).not.toContain('avoidance.observe')
+  await w.setProps({ account: makeAccount({ type: 'apikey' }), avoidance: { ...avoidance, status: 'expired' } })
+  expect(w.text()).toContain('avoidance.pending')
+  expect(w.text()).not.toContain('avoidance.active')
+  expect(w.text()).toContain('avoidance.saved')
+  await w.setProps({ avoidance: { ...avoidance, summary: { ...summary, active_count: 0 } } })
+  expect(w.text()).toContain('avoidance.observe')
+  for (const status of ['unread', 'denied'] as const) {
+    await w.setProps({ avoidance: { ...avoidance, status, accessible: false, summary: undefined } })
+    expect(w.text()).toContain('avoidance.' + status)
+    expect(w.find('button').exists()).toBe(false)
+    expect(w.find('[data-testid="account-status-dot"]').exists()).toBe(false)
+  }
+  w.unmount()
+})

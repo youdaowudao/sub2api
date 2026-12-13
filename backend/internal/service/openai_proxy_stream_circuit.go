@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"go.uber.org/zap"
 )
@@ -61,7 +62,7 @@ type openAIProxyStreamCircuit struct {
 	entries  map[openAIProxyStreamCircuitKey]openAIProxyStreamCircuitEntry
 }
 
-func resolveOpenAIProxyStreamCircuitSettings(s *OpenAIGatewayService) openAIProxyStreamCircuitSettings {
+func resolveOpenAIProxyStreamCircuitSettings(server *config.Config) openAIProxyStreamCircuitSettings {
 	settings := openAIProxyStreamCircuitSettings{
 		failureThreshold: defaultOpenAIProxyStreamFailureThreshold,
 		failureWindow:    defaultOpenAIProxyStreamFailureWindow,
@@ -69,10 +70,10 @@ func resolveOpenAIProxyStreamCircuitSettings(s *OpenAIGatewayService) openAIProx
 		collapseInterval: defaultOpenAIProxyStreamFailureCollapse,
 		maxEntries:       defaultOpenAIProxyStreamCircuitMaxEntries,
 	}
-	if s == nil || s.cfg == nil {
+	if server == nil {
 		return settings
 	}
-	cfg := s.cfg.Gateway.OpenAIProxyStreamCircuit
+	cfg := server.Gateway.OpenAIProxyStreamCircuit
 	settings.disabled = cfg.Disabled
 	if cfg.FailureThreshold > 0 {
 		settings.failureThreshold = cfg.FailureThreshold
@@ -114,7 +115,7 @@ func (s *OpenAIGatewayService) getOpenAIProxyStreamCircuit() *openAIProxyStreamC
 	}
 	s.openaiProxyStreamCircuitOnce.Do(func() {
 		if s.openaiProxyStreamCircuit == nil {
-			s.openaiProxyStreamCircuit = newOpenAIProxyStreamCircuit(resolveOpenAIProxyStreamCircuitSettings(s))
+			s.openaiProxyStreamCircuit = newOpenAIProxyStreamCircuit(resolveOpenAIProxyStreamCircuitSettings(s.cfg))
 		}
 	})
 	return s.openaiProxyStreamCircuit

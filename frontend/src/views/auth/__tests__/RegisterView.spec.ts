@@ -40,9 +40,10 @@ const publicSettings = {
   google_oauth_enabled: false
 }
 
+const query: { redirect?: string } = {}
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: pushMock }),
-  useRoute: () => ({ query: {} })
+  useRoute: () => ({ query })
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -109,6 +110,23 @@ describe('RegisterView', () => {
     verifyActionMock.mockResolvedValue({ token: 'ticket', randstr: 'randstr' })
     getPublicSettingsMock.mockResolvedValue(publicSettings)
     registerMock.mockResolvedValue({})
+  })
+
+  it.each([true, false])('keeps only the helper return path through registration (email=%s)', async verify => {
+    query.redirect = '/auto-connect'
+    try {
+      getPublicSettingsMock.mockResolvedValue({ ...publicSettings, turnstile_enabled: false, email_verify_enabled: verify })
+      const wrapper = mountRegister()
+      await flushPromises()
+      await wrapper.get('#email').setValue('test@example.com')
+      await wrapper.get('#password').setValue('example-password')
+      await wrapper.get('#confirmPassword').setValue('example-password')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+      expect(pushMock).toHaveBeenCalledWith(verify ? '/email-verify' : '/auto-connect')
+      if (verify) expect(JSON.parse(sessionStorage.getItem('register_data')!).pending_redirect).toBe('/auto-connect')
+      wrapper.unmount()
+    } finally { delete query.redirect }
   })
 
   it('does not flash the promo-code field before disabled settings finish loading', async () => {

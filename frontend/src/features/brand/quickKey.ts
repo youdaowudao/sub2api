@@ -1,8 +1,8 @@
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 import { keysAPI } from '@/api/keys'
 import { getPublicSettings } from '@/api/auth'
-import { importAppForGroup } from './config'
-import type { Group } from '@/types'
+import { importAppForGroup, type ImportApp } from './config'
+import type { ApiKey, Group } from '@/types'
 
 /**
  * 新密钥的默认名：没被用过就用「测试」，否则依次用「测试1」「测试2」……
@@ -22,9 +22,35 @@ export function pickFirstGptGroup<T extends Pick<Group, 'id' | 'platform'>>(grou
   return sortGroupsForDisplay(groups).find((group) => importAppForGroup(group, imageGroupId) === 'codex') ?? null
 }
 
-/** 两个入口发链接前重新确认当前分组和站点设置。 */
-export async function getCurrentQuickImport(id: number) {
-  const [key, settings] = await Promise.all([keysAPI.getById(id), getPublicSettings()])
-  const app = key.status === 'active' && key.group?.status === 'active' ? importAppForGroup(key.group, settings.quick_import_image_group_id) : null
+export function isImportableKey(key: ApiKey & { deleted_at?: string | null }) {
+  return !key.deleted_at && (key.status === 'active' || key.status === 'quota_exhausted') &&
+    (!key.expires_at || Date.parse(key.expires_at) > Date.now())
+}
+
+export function isFullKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value)
+}
+
+export function isImportNetworkError(error: unknown) {
+  const failure = error as { status?: number; code?: string } | null
+  return failure?.status === 0 && ['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT'].includes(failure.code ?? '')
+}
+
+/** 断网只能沿用已加载的选择。另一项检查明确失败时仍然停止。 */
+export async function getCurrentQuickImport(selected: ApiKey, target: ImportApp) {
+  function offline<T>(error: unknown, fallback: T): T {
+    if (!isImportNetworkError(error) || !isFullKey(selected.key)) throw error
+    return fallback
+  }
+  const [key, settings] = await Promise.all([
+    keysAPI.getById(selected.id).catch(error => offline(error, selected)),
+    getPublicSettings().catch(error => offline(error, 'offline' as const))
+  ])
+  const group = key.group
+  if (key.id !== selected.id || !isImportableKey(key) || group?.status !== 'active' ||
+      group.platform !== selected.group?.platform || group.id !== selected.group?.id) {
+    return { key, app: null }
+  }
+  const app = settings === 'offline' ? target : importAppForGroup(group, settings.quick_import_image_group_id)
   return { key, app }
 }

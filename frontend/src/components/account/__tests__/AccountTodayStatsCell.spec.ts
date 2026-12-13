@@ -44,3 +44,16 @@ describe('AccountTodayStatsCell upstream errors', () => {
     ).toBe(false)
   })
 })
+
+it('only links positive counts with a matching accepted statistics window', async () => {
+  const cell = mountCell({ ...baseStats, upstream_errors: 2 })
+  expect(cell.find('button').exists()).toBe(false)
+  await cell.setProps({ linkEnabled: true })
+  await cell.get('button').trigger('click')
+  expect(cell.emitted('history')).toHaveLength(1)
+  for (const props of [{ error: 'stale' }, { error: null, loading: true }, { loading: false, stats: { ...baseStats, upstream_errors: 0 } }]) {
+    await cell.setProps(props)
+    expect(cell.find('button').exists()).toBe(false)
+  }
+  cell.unmount()
+})

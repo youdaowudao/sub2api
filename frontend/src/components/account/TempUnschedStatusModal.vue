@@ -24,13 +24,18 @@
         </svg>
       </div>
 
+      <div v-else-if="loadFailed" role="alert" class="rounded-lg bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-200">
+        {{ t('admin.accounts.tempUnschedulable.readFailed') }}
+      </div>
+
       <div v-else-if="!isActive" class="rounded-lg border border-gray-200 p-4 text-sm text-gray-500 dark:border-dark-600 dark:text-gray-400">
         {{ t('admin.accounts.tempUnschedulable.notActive') }}
       </div>
 
       <div v-else class="space-y-4">
         <div class="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
-          {{ t('admin.accounts.recoverStateHint') }}
+          {{ t('admin.accounts.tempUnschedulable.recoveryScope') }}
+          <p class="mt-1">{{ t('admin.accounts.tempUnschedulable.snapshotHint') }}</p>
         </div>
 
         <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
@@ -184,24 +189,44 @@ const isActive = computed(() => {
   return state.value.until_unix * 1000 > Date.now()
 })
 
+const loadFailed = ref(false)
+const systemSource = computed(() => state.value?.rule_index === -1 ? state.value.matched_keyword : undefined)
 const matchedKeywordDisplay = computed(() => {
-  if (state.value?.matched_keyword === 'upstream_balance_exhausted' && state.value.rule_index === -1) {
-    return t('admin.accounts.tempUnschedulable.globalUpstreamBalanceProtection')
+  switch (systemSource.value) {
+    case 'upstream_balance_exhausted': return t('admin.accounts.tempUnschedulable.globalUpstreamBalanceProtection')
+    case 'stream_timeout': return t('admin.accounts.tempUnschedulable.streamPause')
+    case 'openai_apikey_health_breaker': return t('admin.accounts.tempUnschedulable.healthPause')
+    case 'openai_403_temp': return t('admin.accounts.tempUnschedulable.refusal')
+    case 'openai_403_temp_only': return t('admin.accounts.tempUnschedulable.refusalTemp')
+    case 'openai_403_count_unavailable': return t('admin.accounts.tempUnschedulable.refusalCountMissing')
+    case 'openai_403_policy_unavailable': return t('admin.accounts.tempUnschedulable.refusalSettingMissing')
   }
-  return state.value?.matched_keyword || '-'
+  const record = state.value
+  if (record && !record.matched_keyword && !record.triggered_at_unix) {
+    if (record.error_message?.startsWith('OpenAI 403 temporary cooldown (')) return t('admin.accounts.tempUnschedulable.oldRefusal')
+    if (record.error_message?.startsWith('upstream transport error (proxy/network): ')) return t('admin.accounts.tempUnschedulable.oldTransport')
+  }
+  return record?.matched_keyword || '—'
 })
 
 const ruleIndexDisplay = computed(() => {
-  if (!state.value || !state.value.matched_keyword || state.value.rule_index < 0) return '-'
+  if (!state.value || !state.value.matched_keyword || state.value.rule_index < 0) return '—'
   return state.value.rule_index + 1
 })
 
-const hasThresholdEvidence = computed(() => (state.value?.trigger_count || 0) > 1)
+const hasThresholdEvidence = computed(() => {
+  const count = state.value?.trigger_count || 0
+  if (systemSource.value === 'openai_403_temp') return count > 0 && (state.value?.trigger_threshold || 0) > count
+  if (systemSource.value === 'openai_apikey_health_breaker') return count > 0
+  return count > 1
+})
 
 const triggerEvidenceText = computed(() => {
   const count = state.value?.trigger_count || 0
   const threshold = state.value?.trigger_threshold || 0
   const minutes = state.value?.trigger_window_minutes || 0
+  if (systemSource.value === 'openai_403_temp') return t('admin.accounts.tempUnschedulable.refusalProgress', { count, threshold })
+  if (systemSource.value === 'openai_apikey_health_breaker') return t('admin.accounts.tempUnschedulable.healthCount', { count })
   if (threshold > 0 && minutes > 0) {
     return t('admin.accounts.tempUnschedulable.multipleErrorTrigger', { count, threshold, minutes })
   }
@@ -215,7 +240,7 @@ const triggerEvidenceText = computed(() => {
 })
 
 const triggeredAtText = computed(() => {
-  if (!state.value?.triggered_at_unix) return '-'
+  if (!state.value?.triggered_at_unix) return '—'
   return formatDateTime(new Date(state.value.triggered_at_unix * 1000))
 })
 
@@ -246,12 +271,14 @@ const loadStatus = async () => {
   if (!props.account) return
   const version = ++requestVersion
   status.value = null
+  loadFailed.value = false
   loading.value = true
   try {
     const result = await adminAPI.accounts.getTempUnschedulableStatus(props.account.id)
     if (version === requestVersion) status.value = result
   } catch (error: any) {
     if (version !== requestVersion) return
+    loadFailed.value = true
     appStore.showError(error?.message || t('admin.accounts.tempUnschedulable.failedToLoad'))
     status.value = null
   } finally {
@@ -264,7 +291,7 @@ const handleClose = () => {
 }
 
 const handleReset = async () => {
-  if (!props.account) return
+  if (!props.account || !isActive.value || resetting.value) return
   resetting.value = true
   try {
     const updated = await adminAPI.accounts.recoverState(props.account.id)

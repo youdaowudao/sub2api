@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginView from '@/views/auth/LoginView.vue'
 
@@ -30,10 +30,11 @@ const publicSettings = {
   login_agreement_documents: []
 }
 
+const query: { redirect?: string } = {}
 vi.mock('vue-router', () => ({
   useRouter: () => ({
     push: pushMock,
-    currentRoute: { value: { query: {} } }
+    currentRoute: { value: { query } }
   })
 }))
 
@@ -81,7 +82,7 @@ function mountLogin() {
         LoginAgreementPrompt: true,
         OidcOAuthSection: true,
         QqGroupInline: { template: '<div data-testid="qq-inline" />' },
-        RouterLink: { template: '<a><slot /></a>' },
+        RouterLink: RouterLinkStub,
         TotpLoginModal: true,
         TurnstileWidget: true,
         WechatOAuthSection: true,
@@ -96,6 +97,22 @@ describe('LoginView registration entry', () => {
     getPublicSettingsMock.mockReset()
     pushMock.mockReset()
     getPublicSettingsMock.mockResolvedValue(publicSettings)
+  })
+
+  it('passes the assistant return path to registration and password login', async () => {
+    query.redirect = '/auto-connect'
+    try {
+      const wrapper = mountLogin()
+      await flushPromises()
+      const link = wrapper.findAllComponents(RouterLinkStub).find(a => a.text().includes('auth.signUp'))
+      expect(link?.props('to')).toEqual({ path: '/register', query: { redirect: '/auto-connect' } })
+      await wrapper.get('#email').setValue('test@example.com')
+      await wrapper.get('#password').setValue('example-password')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(pushMock).toHaveBeenCalledWith('/auto-connect')
+      wrapper.unmount()
+    } finally { delete query.redirect }
   })
 
   it('shows the registration entry when registration is enabled', async () => {

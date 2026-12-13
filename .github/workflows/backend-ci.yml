@@ -21,12 +21,15 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.4'
+          go version | grep -q 'go1.27.5'
       - name: Unit tests
         working-directory: backend
         env:
           GOFLAGS: -v
         run: make test-unit
+      - name: Concurrent account snapshot and scheduling state
+        working-directory: backend
+        run: go test -race -tags=unit -count=1 -v -timeout=90s -run '^TestAccountAvoidanceSnapshotConcurrent$' ./internal/service
       - name: Integration tests
         working-directory: backend
         env:
@@ -48,7 +51,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.4'
+          go version | grep -q 'go1.27.5'
       - name: RED check
         run: |
           python3 -B -m unittest discover -s tools -p 'test_red_check.py'
@@ -81,7 +84,35 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - name: Check out the pre-avoidance admin page
+        uses: actions/checkout@v6
+        with:
+          ref: 425b310c796065fc069cca64b2d1d68cf063d970
+          path: .baseline-accounts
+          persist-credentials: false
+      - name: Build the frozen comparison page
+        run: |
+          test "$(git -C .baseline-accounts rev-parse HEAD)" = 425b310c796065fc069cca64b2d1d68cf063d970
+          pnpm --dir .baseline-accounts/frontend install --frozen-lockfile
+          pnpm --dir .baseline-accounts/frontend run build
+          test -s .baseline-accounts/backend/internal/web/dist/index.html
+          test -s backend/internal/web/dist/index.html
+      - name: Compare account status, navigation and list rendering
+        id: account_browser
+        run: |
+          node tools/video-relay-browser-check.mjs --avoidance=baseline
+          node tools/video-relay-browser-check.mjs --avoidance=candidate
+      - name: Account avoidance browser evidence
+        if: ${{ !cancelled() && steps.account_browser.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: account-avoidance-browser
+          path: .local/account-avoidance/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       - name: Video relay and current requests real admin browser matrix
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
         run: node tools/video-relay-browser-check.mjs
       - name: Group picker real-page layout matrix
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
@@ -128,7 +159,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.4'
+          go version | grep -q 'go1.27.5'
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:

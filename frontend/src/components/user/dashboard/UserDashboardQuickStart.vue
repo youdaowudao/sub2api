@@ -240,7 +240,7 @@ import { buildQuickConnectLink, canQuickImport, currentTipIndex, importAppForGro
 import CodexImportButton from '@/features/brand/components/CodexImportButton.vue'
 import CreateKeyGuideDialog from './CreateKeyGuideDialog.vue'
 import GuideBubble from '@/features/brand/components/GuideBubble.vue'
-import { getCurrentQuickImport, nextTestKeyName, pickFirstGptGroup } from '@/features/brand/quickKey'
+import { isImportableKey, getCurrentQuickImport, nextTestKeyName, pickFirstGptGroup } from '@/features/brand/quickKey'
 import { keysAPI } from '@/api/keys'
 import { getPublicSettings } from '@/api/auth'
 import { userGroupsAPI } from '@/api/groups'
@@ -293,7 +293,7 @@ const keyListStatus = ref<'loading' | 'ready' | 'failed'>('loading')
 const canCreateTestKey = computed(() => keyListStatus.value === 'ready' && isCodingImportConfigured(imageGroupId.value))
 const byNewest = (a: ApiKey, b: ApiKey) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id
 /** 能一键导入的密钥，最新的在前 */
-const importKeys = computed(() => keys.value.filter((k) => k.status === 'active' && canQuickImport(k.group, imageGroupId.value)).sort(byNewest))
+const importKeys = computed(() => keys.value.filter((k) => isImportableKey(k) && canQuickImport(k.group, imageGroupId.value)).sort(byNewest))
 
 onMounted(async () => {
   restoreDownloaded()
@@ -386,12 +386,12 @@ async function createKeyAndImport() {
     const name = nextTestKeyName(keys.value.map((k) => k.name), t('keys.namePlaceholder'))
     const created = await keysAPI.create(name, group.id)
     const withGroup = { ...created, group: created.group ?? group }
-    const latest = await getCurrentQuickImport(created.id).catch(() => null)
+    const latest = await getCurrentQuickImport(withGroup, 'codex').catch(() => null)
     const changedSelection = selectedKey.value !== null
     const confirmedKey = latest?.key ?? withGroup
     keys.value = [confirmedKey, ...keys.value]
     if (!changedSelection) selectedKeyId.value = confirmedKey.id
-    if (changedSelection || latest?.app !== 'codex' || latest.key.group_id !== group.id) {
+    if (changedSelection || latest?.app !== 'codex' || latest.key.group_id !== group.id || latest.key.key !== created.key) {
       appStore.showError(t('dashboard.quickStart.autoKeyCreatedNotImported', { name }))
       return
     }

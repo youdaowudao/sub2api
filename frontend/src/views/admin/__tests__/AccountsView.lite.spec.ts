@@ -236,6 +236,136 @@ describe('admin AccountsView lite account list', () => {
     vi.restoreAllMocks()
   })
 
+  function projectedPage() {
+    const item = { kind: 'model_transient', state: 'active', model: 'mapped', until: '2026-12-12T14:05:45Z' }
+    // The earlier deadline belongs to a truncated item.
+    const summary = { whitelist_count: 0, active_count: 11, observe_count: 0, total_count: 11,
+      items: Array.from({ length: 10 }, (_, i) => ({ ...item, model: 'm' + i })), next_change_at: '2026-12-12T14:05:10Z' }
+    const coverage = [
+      { kind: 'whitelist_pause', platform: '*', account_type: 'apikey', requires_proxy: false, mode: 'saved' },
+      { kind: 'model_transient', platform: 'openai', account_type: 'apikey', requires_proxy: false, mode: 'active' },
+      { kind: 'proxy_stream', platform: 'openai', account_type: 'apikey', requires_proxy: true, mode: 'active' }
+    ]
+    return {
+      items: [42, 43].map(id => ({ ...listRow, id, type: 'apikey', proxy_id: 6 })),
+      total: 2, page: 1, page_size: 20, pages: 1,
+      avoidance_snapshot: { available: true, scope: 'instance', collected_at: '2026-12-12T14:05:05Z',
+        coverage, by_account: { 42: summary, 43: { ...summary, next_change_at: item.until } } }
+    }
+  }
+
+  it('drops old proxy details on edit while keeping the pending marker and menu available', async () => {
+    const page = projectedPage()
+    const row = page.items[0]
+    listAccounts.mockResolvedValue({ ...page, avoidance_snapshot: { ...page.avoidance_snapshot, by_account: {
+      [row.id]: { whitelist_count: 0, active_count: 1, observe_count: 0, total_count: 1, next_change_at: '2026-12-12T14:15:00Z',
+        items: [{ kind: 'proxy_stream', state: 'active', proxy_id: 6, until: '2026-12-12T14:15:00Z' }] }
+    } } })
+    const w = mountView()
+    try {
+      await flushPromises()
+      const vm = w.vm as any
+      expect(vm.avoidance.forRow(row).summary.items[0]?.proxy_id).toBe(6)
+      const edited = { ...row, proxy_id: 8 }
+      vm.patchAccountInList(edited)
+      expect(vm.avoidance.forRow(edited)).toMatchObject({ status: 'edited', accessible: true, summary: undefined })
+    } finally { w.unmount() }
+  })
+
+  it.each(['full','incremental'])('disables the sorted statistics link on same-key %s failure', async mode => {
+    localStorage.setItem('account-hidden-columns', '[]')
+    listAccounts.mockImplementation(async (_page, _size, params) => ({
+      items: [{ ...listRow, window_stats: { upstream_errors: 2 } }], total: 1, pages: 1,
+      stats_window: { start_date: params.start_date, end_date: params.end_date,
+        window_start: '2026-12-12T00:00:00Z', window_end: '2026-12-12T12:00:00Z', group_id: 0 }
+    }))
+    const w = mountView()
+    try {
+      await flushPromises()
+      const vm = w.vm as any
+      expect(vm.errorWindow?.group_id).toBe(0)
+      const failure = new Error('unavailable')
+      if (mode === 'full') {
+        listAccounts.mockRejectedValueOnce(failure)
+        await vm.load()
+      } else {
+        listWithEtag.mockRejectedValueOnce(failure)
+        await vm.refreshAccountsIncrementally()
+      }
+      expect(vm.metricListError).toBeTruthy()
+      expect(vm.errorWindow).toBeUndefined()
+      await vm.load()
+      expect(vm.errorWindow?.group_id).toBe(0)
+    } finally { w.unmount() }
+  })
+
+  it('expires even a truncated deadline across 304 and tab sleep without traffic', async () => {
+    vi.useFakeTimers()
+    const page = projectedPage()
+    listAccounts.mockResolvedValue(page)
+    const w = mountView()
+    try {
+      await flushPromises()
+      const vm = w.vm as any
+      const status = () => page.items.map(row => vm.avoidance.forRow(row).status)
+      expect(status()).toEqual(['ready', 'ready'])
+      await vi.advanceTimersByTimeAsync(4000)
+      await vm.refreshAccountsIncrementally()
+      expect(listWithEtag.mock.calls[0][2].include_avoidance).toBe('1')
+      expect(vm.avoidanceConfirmed).toBeTruthy()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(status()).toEqual(['expired', 'ready'])
+      vi.setSystemTime(Date.now() + 1800000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(status()).toEqual(['expired', 'expired'])
+      expect(listAccounts).toHaveBeenCalledTimes(1)
+      expect(listWithEtag).toHaveBeenCalledTimes(1)
+      listWithEtag.mockResolvedValueOnce({ notModified: false, data: { ...page, avoidance_snapshot: { ...page.avoidance_snapshot, by_account: {} } } })
+      await vm.refreshAccountsIncrementally()
+      expect(status()).toEqual(['ready', 'ready'])
+      expect(vm.avoidance.forRow(page.items[0]).summary).toBeUndefined()
+    } finally { w.unmount() }
+  })
+
+  it.each(['full', 'full-error', 'incremental', 'incremental-error', '304'])('rejects late %s after one account changes route', async mode => {
+    const page = projectedPage()
+    listAccounts.mockResolvedValue(page)
+    const w = mountView()
+    try {
+      await flushPromises()
+      const vm = w.vm as any
+      const a = page.items[0], b = page.items[1]
+      const state = (id: number) => vm.avoidance.forRow(vm.accounts.find((r: { id: number }) => r.id === id)).status
+      vm.patchAccountInList({ ...a, name: 'renamed', credentials: { model_mapping: {} }, priority: 2, temp_unschedulable_until: null })
+      expect(state(a.id)).toBe('ready')
+      let resolve!: (v: unknown) => void
+      let reject!: (e: Error) => void
+      const response = new Promise((res, rej) => { resolve = res; reject = rej })
+      const full = mode.startsWith('full')
+      ;(full ? listAccounts : listWithEtag).mockReturnValueOnce(response)
+      const pending = full ? vm.load() : vm.refreshAccountsIncrementally()
+      await flushPromises()
+      vm.patchAccountInList({ ...a, proxy_id: 8 })
+      expect(state(a.id)).toBe('edited')
+      expect(state(b.id)).toBe('ready')
+      if (mode.endsWith('error')) reject(new Error('late request'))
+      else resolve(full ? page : { notModified: mode === '304', etag: 'old', data: page })
+      await pending
+      await flushPromises()
+      expect(vm.avoidance.forRow({ ...a, proxy_id: 8 }).status).toBe('edited')
+      expect(vm.avoidance.forRow(b).status).toBe('ready')
+      expect(vm.avoidanceConfirmed).toBeUndefined()
+      expect(vm.autoRefreshETag).toBeNull()
+      listWithEtag.mockResolvedValueOnce({ notModified: false, etag: 'fresh', data: { ...page, items: [{ ...a, proxy_id: 8 }, b] } })
+      await vm.refreshAccountsIncrementally()
+      expect(vm.avoidance.forRow({ ...a, proxy_id: 8 }).status).toBe('ready')
+      listWithEtag.mockResolvedValueOnce({ notModified: false, data: { ...page, avoidance_snapshot: { available: false, reason: 'not_authorized' } } })
+      await vm.refreshAccountsIncrementally()
+      expect(vm.avoidance.forRow(b)).toMatchObject({ status: 'denied', accessible: false })
+      expect(vm.avoidance.forRow(b).summary).toBeUndefined()
+    } finally { w.unmount() }
+  })
+
   it('opens unscoped real request details from the original slot badge without a duplicate count', async () => {
     const running = (count: number) => ({ count, models: count ? [{ model: 'public-model', count }] : [], other_model_count: 0, oldest_started_at: count ? new Date(Date.now() - 5000).toISOString() : null })
     listAccounts.mockResolvedValue({
@@ -636,7 +766,7 @@ describe('admin AccountsView lite account list', () => {
     await router.push('/admin/accounts?account_id=42')
     const wrapper = mountView(true, false, router)
     await flushPromises()
-    expect(listAccounts).toHaveBeenCalledWith(1, 20, expect.objectContaining({ account_id: 42, lite: '1' }), expect.anything())
+    expect(listAccounts).toHaveBeenCalledWith(1, 20, expect.objectContaining({ account_id: 42, lite: '1', include_avoidance: '1' }), expect.anything())
     expect(wrapper.find('account-bulk-actions-bar-stub').exists()).toBe(false)
     expect(wrapper.find('[data-account-name="compact row"]').exists()).toBe(true)
     expect(getById).not.toHaveBeenCalled()

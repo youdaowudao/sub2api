@@ -26,6 +26,14 @@ func loadRegistrationCountryDB(cfg *config.Config) *ipcountry.Database {
 	return db
 }
 
+// RegistrationCountryDBStatus reports the configured path and the snapshot used by this process.
+func (s *AuthService) RegistrationCountryDBStatus() (path string, loaded bool) {
+	if s.cfg == nil {
+		return "", false
+	}
+	return strings.TrimSpace(s.cfg.Server.RegistrationCountryDB), s.registrationCountryDB != nil
+}
+
 func (s *AuthService) registrationNetworkForPolicy(ctx context.Context, policy *registrationPolicy) RegistrationNetwork {
 	network := registrationNetworkFromContext(ctx)
 	if network.Country != "" || !network.TrustedClientIP || s.registrationCountryDB == nil ||

@@ -419,6 +419,11 @@ export default {
       },
       // Administrator-only error explanation
       errorExplanation: {
+        timeout524: "上游返回 HTTP 524，通常表示上游网关等待响应超时；本次记录未提供更具体的原因。",
+        timeout524Wait: "本次记录最近一次上游等待约 {seconds} 秒。",
+        timeout524Disconnected: "下游已断开，无法继续返回本次结果。",
+        timeout524Advice: "检查上游服务状态，待其恢复后再尝试；重试前确认本次请求是否已被上游处理。",
+        timeout524RecoveredAdvice: "本次记录最终为成功状态；可检查上游异常，无需仅因该中途错误重试。",
         title: "错误说明",
         whatHappened: "失败情况",
         outcome: "本次记录结果",
