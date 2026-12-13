@@ -84,3 +84,35 @@ func TestEachConfigPermissionDoesNotImplyOtherGrants(t *testing.T) {
 		}
 	}
 }
+
+func TestVideoNotesStayInRule(t *testing.T) {
+	p := Policy{Rules: []Rule{
+		{Permissions: []string{VideoNotesPermission}, GroupIDs: []int64{8}, Platforms: []string{"openai"}, VideoNoteModels: []string{"a"}},
+		{Permissions: []string{VideoNotesPermission}, GroupIDs: []int64{9}, VideoNoteModels: []string{"b"}},
+		{Permissions: []string{"groups.pricing.write"}, GroupIDs: []int64{8}, VideoNoteModels: []string{"c"}},
+	}}
+	if err := ValidatePolicy(p); err != nil {
+		t.Fatal(err)
+	}
+	allowed := p.VideoNoteModels(8, "openai")
+	if len(allowed) != 1 || !allowed["a"] || len(p.VideoNoteModels(8, "grok")) != 0 {
+		t.Fatal("cross-rule authorization")
+	}
+	p.Rules = p.Rules[:1]
+	for _, method := range []string{"GET", "PATCH"} {
+		if !RouteAllowed(p, method, "/api/v1/admin/groups/:id") {
+			t.Fatal(method)
+		}
+	}
+	if RouteAllowed(p, "PUT", "/api/v1/admin/groups/:id") || RouteAllowed(p, "GET", "/api/v1/admin/video-success") || p.AllowsGroupConfig("groups.pricing.write", 8, "openai") {
+		t.Fatal("unexpected privilege")
+	}
+	p.Rules[0].VideoNoteModels = nil
+	if len(p.VideoNoteModels(8, "openai")) != 0 {
+		t.Fatal("empty model scope")
+	}
+	p.Rules[0].VideoNoteModels = []string{"*"}
+	if ValidatePolicy(p) == nil {
+		t.Fatal("invalid wildcard")
+	}
+}

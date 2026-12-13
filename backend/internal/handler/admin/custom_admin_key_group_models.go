@@ -66,7 +66,9 @@ func (h *GroupHandler) ScopedAdminKeyGroupModels(c *gin.Context) {
 		h.GetGroupModelAllowlistCandidates(c)
 		return
 	}
-	if path == base && c.Request.Method == http.MethodGet && len(p.Policy.RulesFor("groups.pricing.read")) > 0 && (!fullRead || c.Query("include_channel_mapping") == "true") {
+	if path == base && c.Request.Method == http.MethodGet &&
+		(len(p.Policy.RulesFor(adminaccess.VideoNotesPermission)) > 0 ||
+			(len(p.Policy.RulesFor("groups.pricing.read")) > 0 && (!fullRead || c.Query("include_channel_mapping") == "true"))) {
 		h.scopedReadGroupPricing(c, id, fullRead)
 		return
 	}

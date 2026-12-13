@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -85,6 +86,16 @@ func scopedGroupChannelSQL(policy adminaccess.Policy, id int64, args *[]any) str
 	) END`, strings.Join(terms, " OR "), len(*args), len(*args))
 }
 
+func scopedVideoNotes(entries map[string]service.VideoModelPresentation, allowed map[string]bool) map[string]service.VideoModelPresentation {
+	out := map[string]service.VideoModelPresentation{}
+	for id := range allowed {
+		if note := entries[id].Note; note != "" {
+			out[id] = service.VideoModelPresentation{Note: note}
+		}
+	}
+	return out
+}
+
 func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id int64, full, channel bool) (service.ScopedGroupPriceRow, *service.Group, error) {
 	p := adminaccess.RestrictedFromContext(ctx)
 	if p == nil || (full && !slices.Contains(p.Policy.GlobalPermissions, "groups.read")) {
@@ -93,6 +104,8 @@ func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id in
 	columns := scopedPriceSelectColumns()
 	if full {
 		columns = "g.*"
+	} else if len(p.Policy.RulesFor(adminaccess.VideoNotesPermission)) > 0 {
+		columns += ",video_presentation"
 	}
 	args := []any{id}
 	projection := ""
@@ -105,6 +118,13 @@ func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id in
 		return nil, nil, err
 	}
 	platform := row.Text("platform")
+	out := service.ScopedGroupPriceRow{}
+	allowed := p.Policy.VideoNoteModels(id, platform)
+	if len(allowed) > 0 {
+		out["id"] = row["id"]
+		out["updated_at"] = row["updated_at"]
+		out.Set("video_presentation", scopedVideoNotes(service.DecodeVideoPresentation(row["video_presentation"]), allowed))
+	}
 	priceRead := p.Policy.AllowsGroupConfig("groups.pricing.read", id, platform)
 	if channel && priceRead {
 		var mapping *struct {
@@ -135,16 +155,23 @@ func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id in
 			group.RateLimitedAccountCount = c.RateLimited
 		}
 		if channel && priceRead {
-			return service.ScopedGroupPriceRow{"channel_mapping": row["channel_mapping"], "model_pricing": row["model_pricing"], "video_model_prices": row["video_model_prices"]}, group, nil
+			for _, key := range []string{"channel_mapping", "model_pricing", "video_model_prices"} {
+				out[key] = row[key]
+			}
 		}
-		return nil, group, nil
+		if len(out) == 0 {
+			return nil, group, nil
+		}
+		return out, group, nil
 	}
 	modelRead := p.Policy.AllowsGroupConfig("groups.models.read", id, platform)
 	basic := p.Policy.AllowsGroupConfig("groups.list.read", id, platform)
 	if !priceRead && !modelRead && !basic {
+		if len(out) > 0 {
+			return out, nil, nil
+		}
 		return nil, nil, service.ErrGroupNotFound
 	}
-	out := service.ScopedGroupPriceRow{}
 	for _, key := range []string{"id", "name", "platform", "status"} {
 		out[key] = row[key]
 	}
@@ -183,7 +210,7 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	defer func() { _ = tx.Rollback() }()
 	txctx := dbent.NewTxContext(ctx, tx)
 	col := scopedPriceSelectColumns()
-	presentation := policy == nil && fields["video_presentation_patch"] != nil
+	presentation := fields["video_presentation_patch"] != nil
 	if presentation {
 		col += ",video_presentation"
 	}
@@ -191,7 +218,7 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	if err != nil {
 		return result, false, err
 	}
-	if policy != nil && !policy.AllowsGroupConfig("groups.pricing.write", id, row.Text("platform")) && !policy.AllowsGroupConfig("groups.status.write", id, row.Text("platform")) {
+	if policy != nil && !(presentation && len(policy.VideoNoteModels(id, row.Text("platform"))) > 0) && !policy.AllowsGroupConfig("groups.pricing.write", id, row.Text("platform")) && !policy.AllowsGroupConfig("groups.status.write", id, row.Text("platform")) {
 		return result, false, service.ErrGroupNotFound
 	}
 	changes, err := service.ApplyScopedGroupPricePatch(row, fields, policy, id)
@@ -204,6 +231,10 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 		result.VideoPresentation = &value
 	}
 	if len(changes) == 0 {
+		if presentation && policy != nil {
+			value := scopedVideoNotes(*result.VideoPresentation, policy.VideoNoteModels(id, row.Text("platform")))
+			result.VideoPresentation = &value
+		}
 		if err = tx.Commit(); err != nil {
 			return result, false, err
 		}
@@ -246,8 +277,11 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 			before := service.VideoPresentationForAuth(*result.VideoPresentation)
 			projected := service.VideoPresentationForAuth(value)
 			result.OfficialComparisonOnly = maps.EqualFunc(before, projected, func(a, b service.VideoModelPresentation) bool {
-				return a.Note == b.Note && a.Rank == b.Rank
+				return a.Note == b.Note && a.Rank == b.Rank && reflect.DeepEqual(a.Success, b.Success)
 			})
+		}
+		if policy != nil {
+			value = scopedVideoNotes(value, policy.VideoNoteModels(id, row.Text("platform")))
 		}
 		result.VideoPresentation = &value
 	}

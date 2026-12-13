@@ -151,6 +151,10 @@
         </fieldset>
       </form>
 </template>
+    <template v-else-if="dialog==='success' && managedModel">
+     <VideoSuccessEditor v-model="successDraft" :model="managedModel" :saving="saving" :mismatch="supplyChanged" @save="saveSuccess" />
+     <p v-if="dialogError" role="alert" class="text-sm text-red-600">{{ dialogError }}</p>
+    </template>
     <template v-else-if="dialog==='note'">
      <textarea v-model="noteDraft" :disabled="saving" maxlength="600" rows="4" class="input mt-2 text-sm font-normal" :placeholder="t('videoSpecs.noteExample')" />
      <p class="mt-1 text-xs font-normal text-gray-500">{{ t('videoSpecs.noteHint') }} · {{ [...noteDraft].length }}/300</p>
@@ -163,6 +167,7 @@
     <template v-if="dialog==='price'"><button class="btn btn-secondary" :disabled="saving" @click="closeDialog">{{ t('common.cancel') }}</button><button v-if="priceDraft" class="btn btn-primary" type="submit" form="video-price-form" :disabled="saving">{{ t('common.save') }}</button></template>
     <template v-else-if="dialog==='official'"><button class="btn btn-secondary" :disabled="saving" @click="closeDialog">{{ t('common.cancel') }}</button><button class="btn btn-primary" type="submit" form="video-official-form" :disabled="saving||!officialValid||!Object.keys(officialChanges).length">{{ t('common.save') }}</button></template>
     <template v-else-if="dialog==='spec'"><button class="btn btn-secondary" :disabled="saving" @click="closeDialog">{{ t('common.cancel') }}</button><button class="btn btn-primary" type="submit" form="video-spec-form" :disabled="saving||repairLoading||!source?.videos_configured||!source.has_settings_object||!source.has_valid_route">{{ t('common.save') }}</button></template>
+    <template v-else-if="dialog==='success'"><button class="btn btn-secondary" :disabled="saving" @click="closeDialog">{{ t('common.cancel') }}</button><button class="btn btn-primary" type="submit" form="video-success-form" :disabled="saving||!tabChanged()">{{ t('common.save') }}</button></template>
     <template v-else-if="dialog==='note'"><button class="vm-btn vm-btn-sec" :disabled="saving" @click="closeDialog">{{ t('common.cancel') }}</button><button class="vm-btn vm-btn-primary" :disabled="saving||[...noteDraft].length>300" @click="savePresentation({notes:{[manageId]:noteDraft}},true)">{{ t('common.save') }}</button></template>
     <button v-else class="vm-btn vm-btn-sec" @click="closeDialog">{{ t('common.close') }}</button>
     </div>
@@ -172,11 +177,12 @@
  </section>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, provide, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { VueDraggable } from 'vue-draggable-plus'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import VideoSuccessEditor from './VideoSuccessEditor.vue'
 import VideoSpecsUserTable from './VideoSpecsUserTable.vue'
 import VideoSpecsAdminTable from './VideoSpecsAdminTable.vue'
 import VideoSpecsPendingTable from './VideoSpecsPendingTable.vue'
@@ -192,7 +198,7 @@ import VideoRelayReferenceSettings from '@/components/account/VideoRelayReferenc
 import VideoRelayAdvancedSettings from '@/components/account/VideoRelayAdvancedSettings.vue'
 import { normalizeVideoResolution, OPENAI_VIDEO_MAX_SECONDS, type OpenAIVideoSettings, type VideoRelayModelOverride, type VideoRelaySpecFields } from '@/components/account/openAIVideoSettings'
 import type { ChannelModelPricing, PricingInterval } from '@/api/admin/channels'
-import { videoModelsAPI, type AdminVideoCatalogGroup, type VideoCatalogGroup, type VideoCatalogModel, type VideoGroupRef, type VideoPresentationPatch, type VideoSettingsSource, type VideoSettingsSave } from '@/api/videoModels'
+import { videoModelsAPI, type AdminVideoCatalogGroup, type VideoCatalogGroup, type VideoCatalogModel, type VideoGroupRef, type VideoPresentationPatch, type VideoSuccessRecord, type VideoSettingsSource, type VideoSettingsSave } from '@/api/videoModels'
 import { officialDraftChanges, validOfficialDraft, type OfficialDraft } from './videoOfficialComparison'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAuthStore } from '@/stores/auth'
@@ -236,10 +242,25 @@ const stats=computed(()=>{
  return {combinations:levels.length,lines:new Set(Object.values(g?.model_costs||{}).flatMap(c=>c.lines.map(l=>l.account_id))).size,low:levels.filter(l=>l==='lo'||l==='neg').length,unknown:levels.filter(l=>l==='unk').length}
 })
 const pendingNotes=computed(()=>stale.value||catalog.value?.video_catalog?[]:Object.entries(selected.value?.presentation||{}).filter(([id,info])=>!!info.note&&!selected.value?.models.some(m=>m.id===id)))
+// Use a single timer for the next visible expiry. Browsing never refreshes the feed.
+const successTime=ref(Date.now())
+provide('videoSuccessTime',successTime)
+watch([catalog,stale,()=>catalog.value?.models.flatMap(m=>m.video.combinations.map(c=>c.upstream_success?.expires_at))],(_,__,cleanup)=>{
+ const expiries=catalog.value?.models.flatMap(m=>m.video.combinations.map(c=>Date.parse(c.upstream_success?.expires_at??'')))??[]
+ let timer:number|undefined
+ function advance(){
+  successTime.value=stale.value?Infinity:Date.now()
+  const next=expiries.reduce((min,n)=>n>successTime.value?Math.min(min,n):min,Infinity)
+  if(Number.isFinite(next))timer=window.setTimeout(advance,Math.min(next-successTime.value,2147483647))
+ }
+ advance()
+ cleanup(()=>window.clearTimeout(timer))
+},{immediate:true})
+const successDraft=ref<VideoSuccessRecord[]>([])
 const noteId=ref(''),noteDraft=ref('')
 const officialDraft=ref<Record<string,OfficialDraft>>({})
 const sorting=ref(false),sortDraft=ref<string[]>([])
-type ManageTab='price'|'official'|'spec'|'note'|'lines'
+type ManageTab='success'|'price'|'official'|'spec'|'note'|'lines'
 const dialog=ref<ManageTab|''>('')
 const manageId=ref(''),tabSnapshot=ref('')
 const dirty=computed(()=>sorting.value || (!!dialog.value && (!manageId.value || tabChanged())))
@@ -369,13 +390,14 @@ async function savePresentation(patch:VideoPresentationPatch,modal=false){
     if(!guard.isCurrent(getAuthToken())){clearCatalog('videoSpecs.identityChanged');return}
     g.updated_at=result.updated_at;g.presentation=result.video_presentation??null
     for(const m of g.models){
+      if(patch.success && Object.prototype.hasOwnProperty.call(patch.success,m.id))for(const c of m.video.combinations)delete c.upstream_success
       const presentation=g.presentation?.[m.id]
       m.video.presentation=presentation?.note||presentation?.rank?{note:presentation.note,rank:presentation.rank}:undefined
     }
     g.models.sort((a,b)=>(a.video.presentation?.rank||Number.MAX_SAFE_INTEGER)-(b.video.presentation?.rank||Number.MAX_SAFE_INTEGER)||(a.id<b.id?-1:a.id>b.id?1:0))
     noteId.value='';sorting.value=false
     if(modal){dialog.value='';manageId.value=''}
-    notice.value=t('videoSpecs.saved')
+    notice.value=t(patch.success?'videoSpecs.statsSaved':'videoSpecs.saved')
   }catch(e){handleSaveError(e,guard,modal)}finally{if(identity===guard)saving.value=false}
 }
 
@@ -490,9 +512,16 @@ async function saveSpec(){
   }catch(e){handleSaveError(e,guard,true)}finally{if(identity===guard)saving.value=false}
 }
 function closeDialog(){if(!canLeave())return;manageId.value='';dialog.value='';dialogError.value='';++repairEpoch;repairLoading.value=false}
-const allManageTabs=[['price','tabPrice'],['official','tabOfficial'],['spec','tabSpec'],['note','tabNote'],['lines','tabLines']] as const
+const allManageTabs=[['price','tabPrice'],['official','tabOfficial'],['spec','tabSpec'],['note','tabNote'],['success','tabSuccess'],['lines','tabLines']] as const
 const managedModel=computed(()=>selected.value?.models.find(m=>m.id===manageId.value))
-const manageTabs=computed(()=>allManageTabs.filter(([tab])=>tab!=='official'||!!managedModel.value?.official_slots?.length))
+const manageTabs=computed(()=>allManageTabs.filter(([tab])=>tab==='success'?!!managedModel.value?.supply:tab!=='official'||!!managedModel.value?.official_slots?.length))
+const savedSuccess=computed(()=>selected.value?.presentation?.[manageId.value]?.success)
+const supplyChanged=computed(()=>!!savedSuccess.value && savedSuccess.value.supply!==managedModel.value?.supply)
+function saveSuccess(){
+ const supply=managedModel.value?.supply
+ if(!supply)return
+ return savePresentation({success:{[manageId.value]:successDraft.value.length?{supply,manual:successDraft.value}:null}},true)
+}
 const savedOfficial=computed(()=>selected.value?.presentation?.[manageId.value]?.official_comparisons)
 const officialValid=computed(()=>Object.values(officialDraft.value).every(validOfficialDraft))
 const officialChanges=computed(()=>officialDraftChanges(officialDraft.value,savedOfficial.value))
@@ -505,6 +534,7 @@ function currentSnapshot(){
  if(dialog.value==='price')return JSON.stringify([priceDraft.value,priceScope.value])
  if(dialog.value==='official')return JSON.stringify(officialDraft.value)
  if(dialog.value==='spec')return JSON.stringify([sourceIndex.value,target.value,baseModel.value,defaultSpecDraft.value,overrideSpecDraft.value])
+ if(dialog.value==='success')return JSON.stringify(successDraft.value)
  if(dialog.value==='note')return noteDraft.value
  return ''
 }
@@ -524,6 +554,10 @@ function initTab(tab:ManageTab){
   }))
   dialog.value='official'
  }else if(tab==='spec')initSpecs(model.source?.accounts||[])
+ else if(tab==='success'){
+  dialog.value='success'
+  successDraft.value=supplyChanged.value?[]:clone(savedSuccess.value?.manual??[])
+ }
  else if(tab==='note'){dialog.value='note';noteId.value=model.id;noteDraft.value=model.video.presentation?.note||''}
  else dialog.value='lines'
  tabSnapshot.value=currentSnapshot()

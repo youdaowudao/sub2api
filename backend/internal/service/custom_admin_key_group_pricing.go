@@ -426,6 +426,9 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 		return nil, ErrScopedGroupPricingInvalid
 	}
 	platform := row.Text("platform")
+	if policy != nil && fields["video_presentation_patch"] != nil {
+		return scopedVideoNotesPatch(row, fields, policy.VideoNoteModels(id, platform))
+	}
 	if err := validateVideoGroupPatchTime(row, fields, policy); err != nil {
 		return nil, err
 	}

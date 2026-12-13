@@ -282,6 +282,43 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"discount":4`)
 	require.NotContains(t, w.Body.String(), `"official_slots"`)
+	// A statistics-only change must invalidate a warm Key without changing
+	// the existing note, price or official comparison.
+	require.NotEmpty(t, selected.Models[0].Supply)
+	now := time.Now().UTC().Truncate(time.Second)
+	percent := 87.5
+	manual := &service.VideoSuccessManual{Supply: selected.Models[0].Supply, Manual: []service.VideoSuccessRecord{{
+		Scope: "720p", Kind: "output", RealOnly: true, Start: now.Add(-time.Hour), End: now,
+		UpdatedAt: now, ExpiresAt: now.Add(time.Hour), Percent: &percent,
+	}}}
+	for _, value := range []*service.VideoSuccessManual{manual, nil} {
+		raw, marshalErr := json.Marshal(value)
+		require.NoError(t, marshalErr)
+		body := fmt.Sprintf(`{"expected_updated_at":%s,"video_presentation_patch":{"success":{"video-panel":%s}}}`, data["updated_at"], raw)
+		w = scopedConfigHTTPRequest(r, "PATCH", groupPath, body)
+		data = scopedConfigData(t, w)
+		require.Equal(t, 3, scopedConfigSQLCount(t, w))
+		require.Contains(t, string(data["video_presentation"]), "official_comparisons")
+		_, err = keyCache.GetAuthCache(ctx, cacheKey)
+		require.Error(t, err)
+		latest, err = keys.GetByKey(ctx, key.Key)
+		require.NoError(t, err)
+		require.Equal(t, "recommended", latest.Group.VideoPresentation["video-panel"].Note)
+		require.Equal(t, value, latest.Group.VideoPresentation["video-panel"].Success)
+		catalog, catalogErr := gateway.VideoCatalogForKey(ctx, latest)
+		require.NoError(t, catalogErr)
+		require.NotNil(t, catalog["video-panel"])
+		row := catalog["video-panel"].Combinations[0]
+		require.Equal(t, 0.8, row.Price.Amount)
+		if value != nil {
+			require.NotNil(t, row.UpstreamSuccess)
+			require.Equal(t, percent, row.UpstreamSuccess.Percent)
+		} else {
+			require.Nil(t, row.UpstreamSuccess)
+		}
+		_, err = keyCache.GetAuthCache(ctx, cacheKey)
+		require.NoError(t, err)
+	}
 	// A stopped/erroneous account is editable through the repair read and
 	// must remain erroneous and schedulable after the narrow write.
 	_, err = client.Account.UpdateOneID(a.ID).SetStatus(service.StatusError).Save(ctx)

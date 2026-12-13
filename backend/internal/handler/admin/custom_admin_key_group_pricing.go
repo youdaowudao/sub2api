@@ -86,6 +86,8 @@ func scopedGroupPriceError(c *gin.Context, err error) {
 	switch infraerrors.Code(err) {
 	case 400:
 		switch infraerrors.Reason(err) {
+		case "VIDEO_SUCCESS_INVALID":
+			response.BadRequest(c, "统计未保存，请核对统计范围、时间、真实样本和成功数")
 		case "VIDEO_PRESENTATION_INVALID":
 			response.BadRequest(c, "说明或顺序无效，本次未保存，请核对模型及文本")
 		case "VIDEO_OFFICIAL_COMPARISON_INVALID":

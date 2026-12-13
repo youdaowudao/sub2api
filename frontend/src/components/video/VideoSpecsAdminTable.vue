@@ -1,5 +1,6 @@
 <template>
  <template v-if="visible.length">
+  <p class="vm-hint px-4 py-3">{{ t('videoSpecs.saleNotice') }}</p>
   <div class="vm-tablewrap">
    <AdminColumnTable layout-key="video-specs-sale" class="vm-table vm-stack" data-testid="video-specs-table">
     <thead><tr><th data-column-key="spec" style="width:30%">{{ t('videoSpecs.spec') }}</th><th data-column-key="mode" style="width:16%">{{ t('videoSpecs.colMode') }}</th><th data-column-key="price" style="width:16%">{{ t('videoSpecs.colPrice') }}</th><th data-column-key="cost" style="width:15%">{{ t('videoSpecs.colCost') }}</th><th data-column-key="profit">{{ t('videoSpecs.colProfit') }}</th></tr></thead>
@@ -10,7 +11,7 @@
      </div><p v-if="is480Paused(model.id,model.video.combinations)" class="vm-note">{{ t('videoSpecs.paused480') }}</p><p v-if="model.video.combinations.some(c=>hasSourceVideo(model.id,c) && !c.price.reference_billing_mode)" class="vm-note">{{ t('videoSpecs.sourceVideoIncluded') }}</p></td></tr>
      <template v-for="(row,index) in rows" :key="index">
       <tr :class="['vm-row',{'vm-warn':row.level==='lo','vm-bad':row.level==='neg'}]">
-       <td class="vm-c-spec"><div class="vm-spec"><span class="vm-reslist"><span v-for="res in row.res" :key="res" :class="['vm-res',resolutionClass(res)]">{{ resolutionLabel(res) }}</span></span><span class="vm-dur">{{ durationText(row,t) }}</span></div></td>
+       <td class="vm-c-spec"><div class="vm-spec"><span class="vm-reslist"><span v-for="res in row.res" :key="res" :class="['vm-res',resolutionClass(res)]">{{ resolutionLabel(res) }}</span></span><span class="vm-dur">{{ durationText(row,t) }}</span></div><VideoSuccessInfo :value="row.combinations[0].upstream_success" /></td>
        <td :data-label="t('videoSpecs.colMode')"><div class="vm-modes"><span v-if="row.modes.includes('no')" class="vm-chip vm-chip-mute">{{ t('videoSpecs.modeNo') }}</span><span v-if="row.modes.includes('ref')" class="vm-chip vm-chip-ref">{{ t(row.combinations.some(c=>hasSourceVideo(model.id,c))?'videoSpecs.sourceVideoRequired':'videoSpecs.withVideo') }}</span><span v-if="row.price.reference_billing_mode==='reference_seconds'" class="vm-pending-tag">{{ t('videoSpecs.modeDynamic') }}</span><button type="button" class="vm-ic-sm" :title="t('videoSpecs.details')" :aria-label="t('videoSpecs.details')" :aria-expanded="open[model.id]===index" @click="toggle(model.id,index)" v-html="ICON.info" /></div></td>
        <td :data-label="t('videoSpecs.colPrice')"><div class="vm-price"><div class="vm-amt"><b>{{ formatVideoPrice(row.price.amount) }}</b><span>{{ t(row.price.unit==='per_output_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem') }}</span></div><template v-if="row.price.reference_billing_mode==='reference_seconds'"><div class="vm-plus">{{ t('videoSpecs.refPlus',{amount:formatVideoPrice(row.price.reference_price_per_second!)}) }}</div><div class="vm-sub vm-wrap">{{ t('videoSpecs.refHold') }}</div><div v-for="cap in referenceCaps(row.combinations[0],t)" :key="cap" class="vm-sub">{{ cap }}</div></template><div v-else-if="row.modes.includes('ref') && !row.combinations.some(c=>hasSourceVideo(model.id,c))" class="vm-sub">{{ t('videoSpecs.referenceIncluded') }}</div></div></td>
        <td :data-label="t('videoSpecs.colCost')">
@@ -47,6 +48,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import VideoSuccessInfo from './VideoSuccessInfo.vue'
 import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import type { VideoCatalogModel, VideoCatalogModelCost } from '@/api/videoModels'
 import { useClipboard } from '@/composables/useClipboard'

@@ -119,3 +119,33 @@ func TestVideoOfficialOffersUseMatchingTierAndCurrentAmount(t *testing.T) {
 	require.Equal(t, 1.0, offers[0].Amount)
 	require.Nil(t, offers[0].Discount)
 }
+
+func TestRestrictedVideoNotes(t *testing.T) {
+	var policy adminaccess.Policy
+	require.NoError(t, json.Unmarshal([]byte(`{"rules":[{"permissions":["groups.video_notes.write"],"group_ids":[8],"platforms":["openai"],"video_note_models":["a"]},{"permissions":["groups.video_notes.write"],"group_ids":[9],"video_note_models":["b"]}]}`), &policy))
+	require.NoError(t, adminaccess.ValidatePolicy(policy))
+	row := ScopedGroupPriceRow{}
+	row.Set("platform", PlatformOpenAI)
+	row.Set("subscription_type", "standard")
+	row.Set("updated_at", "2026-12-02T01:00:00Z")
+	row["model_pricing"] = json.RawMessage(`[{"models":["a","b"],"billing_mode":"video","per_request_price":1}]`)
+	row["video_presentation"] = json.RawMessage(`{"a":{"rank":2,"other":123},"b":{"note":"keep"}}`)
+	fields := ScopedGroupPriceRow{"expected_updated_at": row["updated_at"], "video_presentation_patch": json.RawMessage(`{"notes":{"a":" new "}}`)}
+	apply := func() error { _, err := ApplyScopedGroupPricePatch(row, fields, &policy, 8); return err }
+	changes, err := ApplyScopedGroupPricePatch(row, fields, &policy, 8)
+	require.NoError(t, err)
+	require.Len(t, changes, 1)
+	require.JSONEq(t, `{"a":{"rank":2,"other":123,"note":"new"},"b":{"note":"keep"}}`, string(changes["video_presentation"]))
+	_, err = ApplyScopedGroupPricePatch(row, fields, &policy, 9)
+	require.Error(t, err)
+	fields.Set("status", "active")
+	require.Error(t, apply())
+	delete(fields, "status")
+	fields.Set("expected_updated_at", "2026-12-02T00:00:00Z")
+	require.ErrorIs(t, apply(), ErrVideoPresentationConflict)
+	fields["expected_updated_at"] = row["updated_at"]
+	for _, patch := range []string{`{"notes":{"a":"","b":"no"}}`, `{"notes":{"a":""},"order":null}`, `{"notes":{"a":""},"official_comparisons":{}}`, `{"notes":{"a":""},"success":null}`} {
+		fields["video_presentation_patch"] = json.RawMessage(patch)
+		require.Error(t, apply())
+	}
+}

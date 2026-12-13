@@ -4,7 +4,7 @@ import AdminAccessKeysSettings from '../AdminAccessKeysSettings.vue'
 import zh from '@/i18n/locales/zh/adminAccessKeys'
 import en from '@/i18n/locales/en/adminAccessKeys'
 import { createI18n } from 'vue-i18n'
-const videoOpsIds = ['accounts.config.read', 'accounts.model_config.write', 'accounts.videos.write', 'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview', 'video_tasks.read', 'video_tasks.charge_check', 'accounts.create', 'accounts.credentials', 'accounts.network', 'accounts.status', 'accounts.schedule', 'groups.list.read', 'groups.models.read', 'groups.models.write', 'accounts.full']
+const videoOpsIds = ['accounts.config.read', 'accounts.model_config.write', 'accounts.videos.write', 'groups.video_notes.write', 'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview', 'video_tasks.read', 'video_tasks.charge_check', 'accounts.create', 'accounts.credentials', 'accounts.network', 'accounts.status', 'accounts.schedule', 'groups.list.read', 'groups.models.read', 'groups.models.write', 'accounts.full']
 const videoOpsPermissions = (ids: string[]) => ids.map(id => ({ id, scope: id.startsWith('groups.') ? 'group' : 'account', label: id, category: 'fixture' }))
 const wrappers: ReturnType<typeof mount>[] = []
 const mountSettings = () => {
@@ -65,6 +65,9 @@ describe('管理员受限密钥配置', () => {
     await wrapper.get('input[value="accounts.recover"]').setValue(true)
     await wrapper.get('[data-test="video-ops-preset-0"]').trigger('click')
     await wrapper.get('[data-test="video-ops-preset-0"]').trigger('click')
+    expect(wrapper.get('input[value="groups.video_notes.write"]').element).toHaveProperty('checked', true)
+    await wrapper.get('[data-test="video-note-models"]').setValue('a\nb\na')
+    await wrapper.get('[data-test="video-note-models"]').trigger('change')
     expect(wrapper.get('input[value="accounts.schedule"]').element).toHaveProperty('checked', true)
     await wrapper.get('input[value="accounts.schedule"]').setValue(false)
     await wrapper.get('[data-test="add-rule"]').trigger('click')
@@ -72,6 +75,7 @@ describe('管理员受限密钥配置', () => {
     await flushPromises()
     const rules = mocks.create.mock.calls[0]![0].policy.rules
     expect(rules[0].permissions.sort()).toEqual([...ids.filter(id => id !== 'accounts.schedule'), 'accounts.recover'].sort())
+    expect(rules[0].video_note_models).toEqual(['a', 'b'])
     expect(rules[0].group_ids).toEqual([7])
     expect(rules[0].account_types).toEqual(['oauth', 'setup-token', 'apikey', 'upstream', 'bedrock', 'service_account'])
     expect(rules[0].platforms).toEqual([])

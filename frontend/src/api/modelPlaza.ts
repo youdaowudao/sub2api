@@ -44,7 +44,19 @@ export interface PlazaTimePricing {
   periods: PlazaTimePricingPeriod[]
 }
 
+export interface VideoSuccessDisplay {
+  scope: 'spec' | 'resolution' | 'model'
+  kind: 'output' | 'accepted'
+  start: string
+  end: string
+  updated_at: string
+  expires_at: string
+  successes?: number
+  requests?: number
+  percent: number
+}
 export interface VideoModelCombination {
+  upstream_success?: VideoSuccessDisplay
   resolution: string
   seconds: { min: number; max: number; values?: never } | { values: number[]; min?: never; max?: never }
   references: {

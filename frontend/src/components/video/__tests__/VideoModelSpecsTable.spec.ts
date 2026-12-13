@@ -47,6 +47,62 @@ beforeEach(()=>{
   api.saveGroup.mockResolvedValue({id:7,updated_at:'2026-12-02T04:01:00Z',video_presentation:{'video-a':{note:'Updated',rank:1},'video-b':{rank:2}}})
 })
 describe('VideoModelSpecsTable',()=>{
+  it('places one availability notice above each sale table, never in pending items',async()=>{
+    for(const admin of [false,true]){
+      const wrapper=mount(VideoModelSpecsTable,{props:{admin},global:{stubs:{Teleport:true}}})
+      await flushPromises()
+      expect(wrapper.text().split('videoSpecs.saleNotice')).toHaveLength(2)
+      const table=wrapper.get('.vm-tablewrap')
+      expect(table.element.previousElementSibling?.textContent).toBe('videoSpecs.saleNotice')
+      if(admin){
+        await wrapper.findAll('[role="tab"]').find(b=>b.text().includes('videoSpecs.tabPending'))!.trigger('click')
+        expect(wrapper.text()).not.toContain('videoSpecs.saleNotice')
+      }
+      wrapper.unmount()
+    }
+  })
+  it('shows only fresh upstream data, distinguishes acceptance and clears on expiry',async()=>{
+    vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']})
+    try{
+      const model=fixture('video-a',1)
+      const now=Date.now()
+      const time=(offset:number)=>new Date(now+offset).toISOString()
+      const row=model.video.combinations[0]
+      row.upstream_success={scope:'model',kind:'accepted',percent:92,start:time(-604800000),end:time(0),updated_at:time(0),expires_at:time(1000)}
+      model.video.combinations.push({...row,resolution:'1080p',upstream_success:{...row.upstream_success,kind:'output',scope:'spec',percent:0,successes:0,requests:3}})
+      api.user.mockResolvedValue({groups:[{...group,models:[model]}]})
+      const wrapper=mount(VideoModelSpecsTable)
+      await flushPromises()
+      expect(wrapper.text()).toContain('92%')
+      expect(wrapper.text()).toContain('videoSpecs.acceptedRate')
+      expect(wrapper.text()).toContain('videoSpecs.outputRate')
+      expect(wrapper.text()).toContain('videoSpecs.modelRate')
+      expect(wrapper.text()).toContain('videoSpecs.noSamples')
+      expect(wrapper.text()).toContain('0 / 3')
+      await vi.advanceTimersByTimeAsync(1001)
+      expect(wrapper.text()).not.toContain('92%')
+      expect(wrapper.text()).toContain('videoSpecs.noStats')
+      expect(api.user).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    }finally{vi.useRealTimers()}
+  })
+  it('saves upstream samples by model and supply with the current version',async()=>{
+    const selected=groupFixture(), model=selected.models[0]
+    model.supply='a'.repeat(64)
+    model.success_scopes=['720p/5-10/false']
+    api.admin.mockResolvedValue({groups:[group],selected})
+    const wrapper=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true}}})
+    await flushPromises()
+    await openManagement(wrapper,'videoSpecs.tabSuccess')
+    await button(wrapper,'videoSpecs.addStats').trigger('click')
+    const form=wrapper.get('#video-success-form')
+    await form.get('[data-test="real-only"]').setValue(true)
+    await form.get('input[data-test="percent"]').setValue(92)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(api.saveGroup).toHaveBeenCalledWith(7,{expected_updated_at:'2026-12-02T04:00:00Z',video_presentation_patch:{success:{'video-a':{supply:model.supply,manual:[expect.objectContaining({scope:'model',real_only:true,percent:92})]}}}},expect.anything())
+    expect(api.admin).toHaveBeenCalledTimes(1)
+  })
   it('renders actual model ID, known zero, note and selling price; switches user groups locally',async()=>{
     const wrapper=mount(VideoModelSpecsTable,{global:{stubs:{Teleport:true}}})
     await flushPromises()

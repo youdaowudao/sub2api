@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -20,6 +21,7 @@ const VideoCatalogTemporarilyUnavailable = "temporarily_unavailable"
 
 // VideoModelSpec is the customer-facing projection shared by the two model catalogs.
 type VideoModelSpec struct {
+	supply             string
 	Presentation       *VideoModelPresentation `json:"presentation,omitempty"`
 	Protocol           string                  `json:"protocol"`
 	Operations         []string                `json:"operations"`
@@ -28,6 +30,7 @@ type VideoModelSpec struct {
 }
 
 type VideoModelCombination struct {
+	UpstreamSuccess      *VideoSuccessDisplay `json:"upstream_success,omitempty"`
 	Resolution           string               `json:"resolution"`
 	Seconds              VideoModelSeconds    `json:"seconds"`
 	References           VideoModelReferences `json:"references"`
@@ -113,7 +116,7 @@ func (s *OpenAIGatewayService) VideoCatalogForKey(ctx context.Context, key *APIK
 		return nil, nil
 	}
 	group := key.Group
-	return s.videoCatalogForGroupWithRate(ctx, group, func() float64 {
+	return s.videoCatalogForGroupWithRate(withVideoSuccess(ctx, false), group, func() float64 {
 		if group.VideoRateIndependent {
 			return resolveVideoRateMultiplier(key, group.RateMultiplier)
 		}
@@ -170,10 +173,11 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 		return nil, nil
 	}
 	var accounts []Account
+	var fromSnapshot bool
 	var err error
 	switch {
 	case s.schedulerSnapshot != nil:
-		accounts, err = s.schedulerSnapshot.listConfiguredVideoAccounts(ctx, group.ID)
+		accounts, fromSnapshot, err = s.schedulerSnapshot.listConfiguredVideoAccounts(ctx, group.ID)
 	case s.accountRepo != nil:
 		accounts, err = s.accountRepo.ListModelAvailabilityCandidates(ctx, &group.ID, []string{PlatformOpenAI}, false)
 	default:
@@ -218,6 +222,9 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 	var result map[string]*VideoModelSpec
 	modelIDs := videoCatalogModelIDs(group, lanes, lookup)
 	getRate := sync.OnceValue(effectiveRate)
+	manage, showSuccess := ctx.Value(videoSuccessCatalogKey{}).(bool)
+	snapshot := s.settingService.videoSuccessSnapshot()
+
 	for _, model := range slices.Sorted(maps.Keys(modelIDs)) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -229,11 +236,16 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 		if card == nil || card.BillingMode != BillingModeVideo {
 			continue
 		}
+		manual := group.VideoPresentation[model].Success
+		var supply *videoSuccessSupply
+		if showSuccess && (manage || snapshot.feed != nil || (snapshot.manual() && manual != nil)) {
+			supply = &videoSuccessSupply{snapshot: fromSnapshot}
+		}
 		var combinations []VideoModelCombination
-		if diag == nil {
+		if diag == nil && supply == nil {
 			combinations = videoCatalogCombinations(group.ID, model, card, lanes, lookup, getRate, collect)
 		} else {
-			combinations = videoCatalogCombinationsWithDiag(group.ID, model, card, lanes, lookup, getRate, collect, videoRelayDynamicBillingAvailable, diag)
+			combinations = videoCatalogCombinationsWithDiag(group.ID, model, card, lanes, lookup, getRate, collect, videoRelayDynamicBillingAvailable, diag, supply)
 		}
 		if len(combinations) == 0 {
 			continue
@@ -247,6 +259,15 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 			MaxCreateBodyBytes: VideoRelayCreateBodyLimit(s.cfg),
 			Combinations:       combinations,
 			Presentation:       videoCatalogPresentation(group, model),
+		}
+		if supply != nil {
+			id := supply.id(group.ID, model)
+			if id != "" {
+				if manage {
+					result[model].supply = id
+				}
+				applyVideoSuccess(combinations, snapshot.records(id, manual), time.Now())
+			}
 		}
 	}
 	return result, nil
@@ -307,12 +328,12 @@ func videoCatalogCombinationsWithDynamic(
 	groupID int64, model string, card *ChannelModelPricing, accounts []*Account, lookup *channelLookup,
 	getRate func() float64, collect func(string, *Account, string), dynamicAvailable bool,
 ) []VideoModelCombination {
-	return videoCatalogCombinationsWithDiag(groupID, model, card, accounts, lookup, getRate, collect, dynamicAvailable, nil)
+	return videoCatalogCombinationsWithDiag(groupID, model, card, accounts, lookup, getRate, collect, dynamicAvailable, nil, nil)
 }
 
 func videoCatalogCombinationsWithDiag(
 	groupID int64, model string, card *ChannelModelPricing, accounts []*Account, lookup *channelLookup,
-	getRate func() float64, collect func(string, *Account, string), dynamicAvailable bool, diag *videoCatalogDiagnostics,
+	getRate func() float64, collect func(string, *Account, string), dynamicAvailable bool, diag *videoCatalogDiagnostics, supply *videoSuccessSupply,
 ) []VideoModelCombination {
 	var md videoCatalogModelDiag
 	if diag != nil {
@@ -444,6 +465,9 @@ func videoCatalogCombinationsWithDiag(
 		}
 		if diag != nil && len(segments) > start {
 			md.bases[index] = base
+		}
+		if supply != nil && len(segments) > start {
+			supply.add(account, base, settings, segments[start:])
 		}
 		if collect != nil && len(segments) > start {
 			collect(model, account, base)

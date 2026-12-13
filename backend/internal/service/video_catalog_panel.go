@@ -23,6 +23,8 @@ type VideoCatalogGroupRef struct {
 	SortOrder int    `json:"sort_order"`
 }
 type VideoCatalogModel struct {
+	Supply              string               `json:"supply,omitempty"`
+	SuccessScopes       []string             `json:"success_scopes,omitempty"`
 	ID                  string               `json:"id"`
 	Video               *VideoModelSpec      `json:"video"`
 	Source              *VideoCatalogSource  `json:"source,omitempty"`
@@ -174,7 +176,7 @@ func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *AP
 	load := s.videoPanelChannelLoader(ctx)
 	for _, g := range candidates {
 		row := VideoCatalogGroup{VideoCatalogGroupRef: videoGroupRef(g), Models: []VideoCatalogModel{}}
-		videos, err := s.videoGateway.videoCatalogForGroup(ctx, g, func() (*channelLookup, error) { return load(g.ID) }, func() float64 {
+		videos, err := s.videoGateway.videoCatalogForGroup(withVideoSuccess(ctx, false), g, func() (*channelLookup, error) { return load(g.ID) }, func() float64 {
 			rate := g.RateMultiplier
 			if userRate, ok := rates[g.ID]; ok {
 				rate = userRate
@@ -222,7 +224,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 	canMaintainOfficial := adminaccess.RestrictedFromContext(ctx) == nil
 	presentation := g.VideoPresentation
 	if !canMaintainOfficial {
-		presentation = VideoPresentationForAuth(presentation)
+		presentation = projectVideoPresentation(presentation, false)
 	}
 	selected := &AdminVideoCatalogGroup{
 		VideoCatalogGroup: VideoCatalogGroup{VideoCatalogGroupRef: videoGroupRef(g), Models: []VideoCatalogModel{}},
@@ -283,7 +285,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		}
 	}
 	load := s.videoPanelChannelLoader(ctx)
-	videos, err := s.videoGateway.videoCatalogForGroupWithSources(ctx, g, func() (*channelLookup, error) { return load(g.ID) }, func() float64 { return rate }, func(model string, a *Account, base string) {
+	videos, err := s.videoGateway.videoCatalogForGroupWithSources(withVideoSuccess(ctx, canMaintainOfficial), g, func() (*channelLookup, error) { return load(g.ID) }, func() float64 { return rate }, func(model string, a *Account, base string) {
 		source, ok := safeAccounts[a.ID]
 		if !ok {
 			source = videoSettingsSource(a, s.videoGateway.cfg)
@@ -300,6 +302,10 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 	for i := range selected.Models {
 		m := &selected.Models[i]
 		if canMaintainOfficial {
+			m.Supply = m.Video.supply
+			for _, c := range m.Video.Combinations {
+				m.SuccessScopes = append(m.SuccessScopes, videoSuccessScope(c))
+			}
 			m.OfficialSlots = videoOfficialSlots(m.Video.Combinations)
 		}
 		card := matchGroupModelPricingForRelay(g, m.ID, true)

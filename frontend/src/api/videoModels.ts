@@ -1,5 +1,5 @@
 import { apiClient, type SessionRequestOptions } from './client'
-import type { VideoModelSpec, VideoModelCombination } from './modelPlaza'
+import type { VideoModelSpec, VideoModelCombination, VideoSuccessDisplay } from './modelPlaza'
 import type { ChannelModelPricing } from './admin/channels'
 import type { OpenAIVideoSettings, VideoRelayModelOverride } from '@/components/account/openAIVideoSettings'
 
@@ -7,8 +7,12 @@ export interface VideoOfficialComparison { amount: number; discount: number }
 export interface VideoOfficialPosition { combination_index: number; seconds?: number }
 export interface VideoOfficialSlot extends VideoOfficialPosition { key: string }
 export interface VideoOfficialOffer extends VideoOfficialPosition { amount: number; discount?: number }
-export type VideoPresentation = { note?: string; rank?: number; official_comparisons?: Record<string, VideoOfficialComparison> }
+export type VideoSuccessRecord = Omit<VideoSuccessDisplay, 'scope' | 'percent'> & { scope: string; real_only: boolean; percent?: number }
+export type VideoSuccessManual = { supply: string; manual: VideoSuccessRecord[] }
+export type VideoSuccessSource = { statistics_url: string; enabled: boolean }
+export type VideoPresentation = { success?: VideoSuccessManual; note?: string; rank?: number; official_comparisons?: Record<string, VideoOfficialComparison> }
 export type VideoPresentationPatch = {
+  success?: Record<string, VideoSuccessManual | null>
   notes?: Record<string, string>
   order?: string[]
   official_comparisons?: Record<string, Record<string, VideoOfficialComparison | null>>
@@ -32,6 +36,8 @@ export interface VideoSettingsSource {
   expected_revision: string
 }
 export interface VideoCatalogModel {
+  supply?: string
+  success_scopes?: string[]
   id: string
   video: VideoModelSpec
   source?: { price_card_index: number; accounts: VideoSettingsSource[] }
@@ -79,6 +85,15 @@ export type VideoSettingsSave = {
   | { target: 'override'; spec: VideoRelayModelOverride; base_model: string }
 )
 export const videoModelsAPI = {
+  async getSource(options?: SessionRequestOptions) {
+    return (await apiClient.get<VideoSuccessSource>('/admin/video-success', options)).data
+  },
+  async saveSource(source: VideoSuccessSource, options?: SessionRequestOptions) {
+    return (await apiClient.put<VideoSuccessSource>('/admin/video-success', source, options)).data
+  },
+  async refreshSource(options?: SessionRequestOptions) {
+    return (await apiClient.post<VideoSuccessSource>('/admin/video-success/refresh', {}, options)).data
+  },
   async user(options?: SessionRequestOptions) {
     return (await apiClient.get<{ groups: VideoCatalogGroup[] }>('/user/video-models', options)).data
   },

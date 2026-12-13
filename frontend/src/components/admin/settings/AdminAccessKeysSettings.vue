@@ -75,6 +75,11 @@
           <p>{{ t('adminAccessKeys.groupOperations') }}</p>
           <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('adminAccessKeys.modelAllowlistHint') }}</p>
           <div class="grid gap-2 sm:grid-cols-2"><label v-for="permission in groupPermissions" :key="permission.id" class="flex gap-2"><input v-model="rule.permissions" type="checkbox" :value="permission.id" />{{ permissionLabel(permission) }} <span class="text-xs text-gray-500">{{ permission.id }}</span></label></div>
+          <label v-if="rule.permissions.includes('groups.video_notes.write')" class="block">
+            {{ t('adminAccessKeys.noteModels') }}
+            <textarea data-test="video-note-models" class="input mt-1" :value="rule.video_note_models?.join('\n')" @change="setNoteModels(rule, $event)" />
+            <span class="text-xs text-gray-500">{{ t('adminAccessKeys.noteModelsHint') }}</span>
+          </label>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" @click="draft.policy.rules.splice(index, 1)">{{ t('adminAccessKeys.removeRule') }}</button>
       </fieldset>
@@ -148,7 +153,7 @@ watch(locale, () => {
 const accountTypes = ['oauth', 'setup-token', 'apikey', 'upstream', 'bedrock', 'service_account']
 const videoOpsPreset = [
   'accounts.config.read', 'accounts.model_config.write', 'accounts.videos.write',
-  'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview',
+  'groups.video_notes.write', 'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview',
   'video_tasks.read', 'video_tasks.charge_check', 'accounts.create', 'accounts.credentials',
   'accounts.network', 'accounts.status', 'accounts.schedule', 'groups.list.read',
   'groups.models.read', 'groups.models.write', 'accounts.full',
@@ -186,12 +191,16 @@ function normalizeItem(item: AdminKey): AdminKey {
     }))
   } }
 }
+function setNoteModels(rule: AccessRule, event: Event) {
+  rule.video_note_models = [...new Set((event.target as HTMLTextAreaElement).value.split(/\r?\n/).map(id => id.trim()).filter(Boolean))]
+}
 function ruleSummary(rule: AccessRule): string {
   const selectedGroups = rule.all_groups ? t('adminAccessKeys.allGroupsSummary') : rule.group_ids.map(id => groups.value.find(group => group.id === id)?.name || t('adminAccessKeys.groupFallback', { id })).join(t('adminAccessKeys.listSeparator')) || t('adminAccessKeys.noGroups')
   const groupLabel = selectedGroups + (rule.include_ungrouped ? t('adminAccessKeys.ungroupedSummary') : '')
   const types = rule.account_types.join(t('adminAccessKeys.listSeparator')) || t('adminAccessKeys.noAccountTypes')
   const platforms = rule.platforms.join(t('adminAccessKeys.listSeparator')) || t('adminAccessKeys.anyPlatform')
-  return t('adminAccessKeys.ruleSummary', { groups: groupLabel, types, platforms, count: rule.permissions.length }) + (rule.permissions.includes('accounts.full') ? ` · ${t('adminAccessKeys.permissions.accounts_dfull.label')}` : '')
+  const notes = rule.permissions.includes('groups.video_notes.write') ? ' · ' + t('adminAccessKeys.noteModels') + ' ' + (rule.video_note_models?.join(', ') || '—') : ''
+  return t('adminAccessKeys.ruleSummary', { groups: groupLabel, types, platforms, count: rule.permissions.length }) + notes + (rule.permissions.includes('accounts.full') ? ` · ${t('adminAccessKeys.permissions.accounts_dfull.label')}` : '')
 }
 function emptyRule(): AccessRule { return { permissions: [], group_ids: [], all_groups: false, include_ungrouped: false, account_types: [], platforms: [] } }
 function report(e: unknown) { if (!isStepUpCancelled(e)) error.value = (e as { message?: string })?.message || t('adminAccessKeys.operationFailed') }

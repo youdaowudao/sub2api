@@ -161,15 +161,15 @@ export function buildAdminRows(model: VideoCatalogModel, filter: DisplayFilter &
   const level = costLevel(costs,c.price,filter.line ?? 50,filter.costUnavailable).level
   if (filter.resolution && filter.resolution !== c.resolution || !materialMatches(c,filter.material) || filter.onlyLow && level !== 'lo' && level !== 'neg') return
   const side = c.references.min_videos > 0 ? 'ref' : 'no'
-  const key = JSON.stringify([c.seconds,c.price,costs])
-  const hit = rows.find(r => r.res[0] === c.resolution && JSON.stringify([r.seconds,r.price,r.costs]) === key && !r.modes.includes(side))
+  const key = JSON.stringify([c.seconds,c.price,costs,c.upstream_success])
+  const hit = rows.find(r => r.res[0] === c.resolution && JSON.stringify([r.seconds,r.price,r.costs,r.combinations[0].upstream_success]) === key && !r.modes.includes(side))
   if (hit) { hit.modes = ['no','ref']; hit.combinations.push(c) }
   else rows.push({res:[c.resolution],seconds:c.seconds,price:c.price,costs,modes:[side],combinations:[c]})
  })
  const out: AdminRow[] = []
  for (const r of rows) {
-  const key = JSON.stringify([r.seconds,r.price,r.costs,r.modes])
-  const hit = out.find(x => JSON.stringify([x.seconds,x.price,x.costs,x.modes]) === key)
+  const key = JSON.stringify([r.seconds,r.price,r.costs,r.modes,r.combinations[0].upstream_success])
+  const hit = out.find(x => JSON.stringify([x.seconds,x.price,x.costs,x.modes,x.combinations[0].upstream_success]) === key)
   if (hit) { hit.res = [...new Set([...hit.res,...r.res])].sort(resolutionOrder); hit.combinations.push(...r.combinations) }
   else out.push({...r,res:[...r.res],combinations:[...r.combinations]})
  }

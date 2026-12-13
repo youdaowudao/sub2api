@@ -1,6 +1,7 @@
 import { apiClient } from '../client'
 
 export interface AccessRule {
+  video_note_models?: string[]
   permissions: string[]
   group_ids: number[]
   all_groups: boolean

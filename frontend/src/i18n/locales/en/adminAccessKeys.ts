@@ -29,6 +29,8 @@ export default {
   "includeUngrouped": "Include ungrouped accounts",
   "accountTypes": "Account types (account operations only; none means no account access)",
   "platforms": "Platforms (multiple selection; empty allows all)",
+  "noteModels": "Models allowed for note edits",
+  "noteModelsHint": "Enter one exact model ID per line. Leave blank to allow no edits.",
   "videoOpsPreset": "Apply video AI onboarding permissions",
   "videoOpsPresetHint": "Applies complete account operations within this rule while keeping credentials redacted. If no account types are selected, all current types are selected. Save to apply. New account management features inherit this rule without extra selections.",
   "videoOpsPresetScopeRequired": "Choose an authorized group scope first. No permissions were applied.",
@@ -88,6 +90,7 @@ export default {
   "windowEditHint": "Use the key card to change the temporary enablement window. Editing permissions preserves its deadline.",
   "permissions": {
     "accounts_dfull": {"label": "All account management permissions within this rule", "category": "Accounts"},
+    "groups_dvideo_unotes_dwrite": { "label": "Edit notes for selected video models", "category": "Groups" },
     "groups_dpricing_dread": { "label": "Read selected group prices", "category": "Groups" },
     "groups_dpricing_dwrite": { "label": "Edit selected group prices by model", "category": "Groups" },
     "groups_dstatus_dwrite": { "label": "Enable or pause selected groups", "category": "Groups" },

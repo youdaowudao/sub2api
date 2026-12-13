@@ -6,6 +6,8 @@ import VideoTasksView from '../VideoTasksView.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const { list, checkUpstreamCharge } = vi.hoisted(() => ({ list: vi.fn(), checkUpstreamCharge: vi.fn() }))
+const source = vi.hoisted(()=>({getSource:vi.fn(),saveSource:vi.fn(),refreshSource:vi.fn()}))
+vi.mock('@/api/videoModels',()=>({videoModelsAPI:source}))
 const {mode}=vi.hoisted(()=>({mode:{simple:false}}))
 vi.mock('@/stores/auth', async () => {
   const { reactive } = await import('vue')
@@ -69,6 +71,41 @@ describe('VideoTasksView', () => {
     }))
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('loads statistics settings only on demand and updates only on command', async()=>{
+    list.mockResolvedValue(page([]))
+    localStorage.setItem('auth_token','fixture.'+btoa(JSON.stringify({user_id:12,sid:'video-session'}))+'.synthetic')
+    source.getSource.mockResolvedValue({statistics_url:'',enabled:false})
+    const view=render()
+    await flushPromises()
+    expect(source.getSource).not.toHaveBeenCalled()
+    await view.get('[data-test="success-settings"]').trigger('click')
+    await flushPromises()
+    const panel=view.get('[data-test="success-form"]')
+    const toggle=panel.get('input[type="checkbox"]')
+    expect(toggle.element).toHaveProperty('checked',false)
+    expect(panel.get('[data-test="refresh-success"]').attributes('disabled')).toBeDefined()
+    const saved={statistics_url:'https://statistics.example.test/feed',enabled:true}
+    source.saveSource.mockResolvedValue(saved)
+    await panel.get('input[type="url"]').setValue(saved.statistics_url)
+    await toggle.setValue(true)
+    await panel.trigger('submit')
+    await flushPromises()
+    expect(source.saveSource).toHaveBeenCalledWith(saved,expect.anything())
+    expect(source.refreshSource).not.toHaveBeenCalled()
+    source.refreshSource.mockResolvedValue(saved)
+    await panel.get('[data-test="refresh-success"]').trigger('click')
+    await flushPromises()
+    expect(source.refreshSource).toHaveBeenCalledTimes(1)
+    for (const [reason,message] of [['VIDEO_SUCCESS_BUSY','统计正在更新，请稍后再试'],['VIDEO_SUCCESS_READ','上游统计更新失败，当前不展示旧数据，请核对网址和数据格式后重试']]) {
+      source.refreshSource.mockRejectedValueOnce({reason,message})
+      await panel.get('[data-test="refresh-success"]').trigger('click')
+      await flushPromises()
+      expect(view.get('[role="status"]').text()).toBe(message)
+      expect(view.text()).not.toContain('videoSpecs.sourceRefreshed')
+    }
+    expect(list).toHaveBeenCalledTimes(1)
+  })
 
   it('keeps new net evidence independent of legacy risk and refreshes only a changed filter membership', async () => {
     const entry:VideoBillingCheckEntry={estimated_at_quantity:'0.01000000',maximum_estimate:'1.00000000',net_cost:'0.00000000',cost_difference:'-0.01000000',actual_profit:'2.50000000',estimated_profit:'2.49000000',stats_cost:'0.00000000',stats_cost_source:'final_net',cost_source:'final_net',net_quality:'final',flags:[],reference_seconds:null,checked_at:'2026-11-24T08:00:00Z'}

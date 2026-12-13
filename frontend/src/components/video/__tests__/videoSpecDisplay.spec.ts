@@ -23,6 +23,20 @@ describe('official price display',()=>{
  })
 })
 describe('customer rows A6',()=>{
+ it('does not merge different upstream outcomes across modes or resolutions',()=>{
+  const first=combo(), second=combo('720p',undefined,true), third=combo('1080p')
+  first.upstream_success={scope:'spec',kind:'output',percent:0,start:'a',end:'b',updated_at:'c',expires_at:'d'}
+  second.upstream_success={...first.upstream_success,percent:50}
+  third.upstream_success={...first.upstream_success,percent:90}
+  const combinations=[first,second,third]
+  const model={id:'a',video:{combinations}} as VideoCatalogModel
+  expect(buildAdminRows(model)).toHaveLength(3)
+  const rows=buildUserRows(combinations)
+  expect(rows).toHaveLength(2)
+  expect(rows[0].no?.upstream_success?.percent).toBe(0)
+  expect(rows[0].ref?.upstream_success?.percent).toBe(50)
+  expect(rows[1].no?.upstream_success?.percent).toBe(90)
+ })
  it('merges four resolutions after pairing, retains whole row for material filter and sorts',()=>{
   const cs=['1080p','360p','720p','480p'].flatMap(r=>[combo(r),combo(r,undefined,true)])
   const rows=buildUserRows(cs,{material:'videos'})
