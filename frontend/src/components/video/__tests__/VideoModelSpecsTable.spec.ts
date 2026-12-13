@@ -484,6 +484,52 @@ describe('real video configuration editor',()=>{
 })
 
 describe('legacy repair while other models remain available',()=>{
+  it('saves FIT H3 for the selected model only and reloads the saved format', async () => {
+    const g = configuredGroup()
+    const account = g.models[0].source!.accounts[0]
+    const model = 'minimax H3-self'
+    account.base_models = ['provider-base', model]
+    const spec = {
+      resolutions: ['480p', '768p'], min_seconds: 5, default_seconds: 5, max_seconds: 15,
+      reference_limits: {
+        max_images: 9, max_total: 9, max_videos: 0, max_audios: 0, reference_resolutions: ['480p', '768p'],
+        allow_first_frame: false, allow_last_frame: false, allow_image_base64: false, allow_audio_only: false,
+        base64_total_max_bytes: 0, image_base64_max_bytes: 0, require_image_or_video: false
+      }
+    }
+    account.overrides[model] = spec
+    const saved = { ...spec, reference_format: 'fit_h3' as const }
+    const after = structuredClone(g)
+    const updated = after.models[0].source!.accounts[0]
+    updated.expected_revision = 'revision-two'
+    updated.overrides[model] = saved
+    api.admin.mockResolvedValueOnce({groups:[group], selected:g}).mockResolvedValueOnce({groups:[group], selected:after})
+    api.saveSpec.mockResolvedValueOnce({account_id:42, expected_revision:'revision-two', current_spec:saved})
+    const wrapper = renderAdmin()
+    await flushPromises()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      const open = async () => {
+        await button(wrapper, 'videoSpecs.repairSpec').trigger('click')
+        await wrapper.get('[data-testid="video-spec-target"]').setValue('override')
+        await wrapper.get('[data-testid="video-spec-base"]').setValue(model)
+        return wrapper.get<HTMLSelectElement>('[data-testid="video-model-reference-format"]')
+      }
+      const format = await open()
+      expect(format.element.value).toBe('')
+      await format.setValue('fit_h3')
+      await wrapper.get('#video-spec-form').trigger('submit')
+      await flushPromises()
+      expect(api.saveSpec.mock.calls[0][1]).toEqual({
+        group_id:7, target:'override', base_model:model, expected_revision:'revision-one', spec:saved
+      })
+      expect((await open()).element.value).toBe('fit_h3')
+      expect(api.saveGroup).not.toHaveBeenCalled()
+      expect(account.overrides[model]).toEqual(spec)
+    } finally {
+      confirm.mockRestore()
+    }
+  })
   it('repairs a mapped but not offered model with explicit single source settings, preserving other models and price cards',async()=>{
     const g=configuredGroup()
     const a=g.models[0].source!.accounts[0]

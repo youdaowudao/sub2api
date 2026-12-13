@@ -173,7 +173,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			mapping = resolveMapping(lookup, *key.GroupID, input.Model)
 		}
 	}
-	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution, pricing: resolved.channelPricing, resolved: resolved, groupID: key.Group.ID, references: summary, dynamicEnabled: videoRelayDynamicBillingAvailable}
+	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution, aspectRatio: input.AspectRatio, pricing: resolved.channelPricing, resolved: resolved, groupID: key.Group.ID, references: summary, dynamicEnabled: videoRelayDynamicBillingAvailable}
 	ctx = context.WithValue(ctx, videoRelayChannelModelKey{}, videoRelayChannelModel{
 		bindOnly:  true,
 		requested: input.Model,
@@ -253,7 +253,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			releaseVideoRelaySlot(release)
 			continue
 		}
-		if failure := ValidateVideoRelayReferences(summary, settings, resolution); failure != nil {
+		if failure := validateVideoRelaySubmission(summary, settings, resolution, input.AspectRatio); failure != nil {
 			specs.recordReferenceFailure(account.ID, failure)
 			specs.collectOptions(settings, mapping.MappedModel, input.Model, mapped, lookup)
 			releaseVideoRelaySlot(release)
@@ -349,6 +349,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 type videoRelaySelectionSpecs struct {
 	seconds               int
 	resolution            string
+	aspectRatio           string
 	mismatch              atomic.Bool
 	dynamicUnavailable    atomic.Bool
 	dependencyError       atomic.Bool
@@ -393,7 +394,7 @@ func videoRelayCandidateRejection(ctx context.Context, account *Account) string 
 		specs.forgetPrice(account.ID)
 		return "channel_upstream_restricted"
 	}
-	if failure := ValidateVideoRelayReferences(specs.references, settings, resolution); failure != nil {
+	if failure := validateVideoRelaySubmission(specs.references, settings, resolution, specs.aspectRatio); failure != nil {
 		specs.recordReferenceFailure(account.ID, failure)
 		specs.collectOptions(settings, selection.mapping.MappedModel, selection.requested, base, selection.lookup)
 		return "video_reference_mismatch"
@@ -431,7 +432,7 @@ func videoRelayRecordUnavailableCandidate(ctx context.Context, account *Account,
 		return
 	}
 	seconds, resolution, allowed := settings.resolve(VideoRelayRequest{Seconds: specs.seconds, Resolution: specs.resolution})
-	if !allowed || ValidateVideoRelayReferences(specs.references, settings, resolution) != nil {
+	if !allowed || validateVideoRelaySubmission(specs.references, settings, resolution, specs.aspectRatio) != nil {
 		return
 	}
 	final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, seconds)

@@ -194,6 +194,46 @@ describe('video relay channel restriction sources and timing readback',()=>{
 })
 
 describe('reference material settings',()=>{
+  it('keeps FIT H3 on one model across save and reopen without changing defaults or prices', async () => {
+    const initial: OpenAIVideoSettings = {
+      ...defaultOpenAIVideoSettings(),
+      model_overrides: {
+        'minimax H3-self': { resolutions: ['480p', '768p'], max_seconds: 15, cost_rules: [] },
+        wan: { max_seconds: 30 }
+      }
+    }
+    const settings = ref(readOpenAIVideoSettings(initial))
+    const render = () => mount(defineComponent({
+      components: { OpenAIVideoSettingsField },
+      setup: () => ({ settings }),
+      template: '<OpenAIVideoSettingsField v-model="settings" />'
+    }), { global: { plugins: [i18n()] } })
+    const wrapper = render()
+    const selector = '[data-testid="video-model-reference-format"]'
+    await wrapper.findAll(selector)[0].setValue('fit_h3')
+    expect(wrapper.text()).toContain('9 image links')
+    expect(settings.value.model_overrides?.['minimax H3-self']).toEqual({
+      ...initial.model_overrides!['minimax H3-self'], reference_format: 'fit_h3'
+    })
+    const limits = wrapper.findAll('[data-testid="video-reference-limits"]')[1]
+    await limits.get('[data-testid="video-reference-custom"]').setValue(true)
+    await limits.get('[data-testid="video-reference-max_images"]').setValue(9)
+    await limits.get('[data-testid="video-reference-max_total"]').setValue(9)
+    const saved = videoRelaySettingsPayload(settings.value, true)
+    expect(saved.model_overrides?.['minimax H3-self'].reference_limits).toMatchObject({
+      max_images: 9, max_total: 9, reference_resolutions: ['480p', '768p']
+    })
+    wrapper.unmount()
+    settings.value = readOpenAIVideoSettings(saved)
+    const reopened = render()
+    const [h3, wan] = reopened.findAll<HTMLSelectElement>(selector)
+    expect(h3.element.value).toBe('fit_h3')
+    expect(wan.element.value).toBe('')
+    await h3.setValue('')
+    expect(settings.value.model_overrides?.['minimax H3-self']).not.toHaveProperty('reference_format')
+    await reopened.findAll('[data-testid="video-reference-limits"]')[1].get('[data-testid="video-reference-custom"]').setValue(false)
+    expect(settings.value).toEqual(initial)
+  })
   it('selects a model-only single source, edits explicit limits and restores inheritance independently',async()=>{
     const initial:OpenAIVideoSettings={...defaultOpenAIVideoSettings(),reference_format:'frame_and_references',model_overrides:{base:{},other:{max_seconds:10}}}
     const settings=ref(readOpenAIVideoSettings(initial))
@@ -202,7 +242,7 @@ describe('reference material settings',()=>{
     const root=wrapper.get('[data-testid="video-reference-format"]')
     expect(root.findAll('option').map(o=>o.element.value)).toEqual(['arrays','frame_and_references'])
     const select=wrapper.findAll<HTMLSelectElement>('[data-testid="video-model-reference-format"]')[0]
-    expect(select.findAll('option').map(o=>o.element.value)).toEqual(['','single_video_url'])
+    expect(select.findAll('option').map(o=>o.element.value)).toEqual(['','single_video_url','fit_h3'])
     await select.setValue('single_video_url')
     // Selecting a protocol does not manufacture limits or change inherited fields.
     expect(settings.value.model_overrides?.base).toEqual({reference_format:'single_video_url'})

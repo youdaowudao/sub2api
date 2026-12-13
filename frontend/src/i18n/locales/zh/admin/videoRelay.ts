@@ -146,6 +146,8 @@ export default {
     "referenceArrays": "素材数组（图片、视频、音频）",
     "referenceFrames": "参考图或首尾帧",
     "referenceInheritAccount": "沿用账号设置",
+    "submitFormat": "提交规格",
+    "fitH3Help": "FIT H3 支持 1–15 秒、480p 或 768p，画幅须为 16:9 或 9:16。可纯文字或用最多 9 张图片链接。请在本型号单独设置素材限制。",
     "referenceSingleVideo": "单段源视频（仅接收一段视频链接）",
     "referenceSingleVideoHelp": "单段源视频必须恰好允许一段视频且不能混用其他素材。请自定义整组参考素材限制：视频及合计上限为 1，必须提供图片或视频，其他素材及开关和字节上限关闭或设为 0，并至少选择一个模型支持的参考素材分辨率。不符合限制将无法保存。",
     "referenceLimits": "参考素材限制",

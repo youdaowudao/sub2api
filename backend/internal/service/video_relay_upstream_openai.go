@@ -504,6 +504,9 @@ func BuildVideoRelaySubmitBody(input VideoRelayRequest, task *VideoRelayTask, fo
 	if task == nil {
 		return nil, errors.New("missing video task")
 	}
+	if format == VideoRelayReferenceFitH3 {
+		return buildFitH3SubmitBody(input, task)
+	}
 	head, err := json.Marshal(struct {
 		Model       string `json:"model"`
 		Prompt      string `json:"prompt"`
