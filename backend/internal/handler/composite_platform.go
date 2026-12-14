@@ -221,12 +221,17 @@ func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.
 }
 
 func applyOpenAIReasoningEffortPolicyForRequestForGroup(c *gin.Context, group *service.Group, body []byte) ([]byte, bool, error) {
+	service.RememberOpenAIEffortRequest(c, body, group)
 	bindRequestedReasoningEffort(c, body, strings.TrimSpace(gjson.GetBytes(body, "model").String()))
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequestForGroup(c, group)
 	if !ok {
 		return body, false, nil
 	}
-	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	out, changed, err := service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	if err == nil && effectiveAPIKeyPlatformForGroup(c, group) == service.PlatformOpenAI {
+		err = service.CheckOpenAIPersistentDenial(body, mappings)
+	}
+	return out, changed, err
 }
 
 func applyOpenAIReasoningEffortPolicyForRequestWithFieldsForGroup(
@@ -235,12 +240,17 @@ func applyOpenAIReasoningEffortPolicyForRequestWithFieldsForGroup(
 	body []byte,
 	model, reasoningEffort, reasoningEffortTop, outputConfigEffort string,
 ) ([]byte, bool, error) {
+	service.RememberOpenAIEffortRequest(c, body, group)
 	bindRequestedReasoningEffortWithFields(c, body, strings.TrimSpace(model), reasoningEffort, reasoningEffortTop, outputConfigEffort)
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequestForGroup(c, group)
 	if !ok {
 		return body, false, nil
 	}
-	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	out, changed, err := service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	if err == nil && effectiveAPIKeyPlatformForGroup(c, group) == service.PlatformOpenAI {
+		err = service.CheckOpenAIPersistentDenial(body, mappings)
+	}
+	return out, changed, err
 }
 
 func respondOpenAIReasoningEffortPolicyError(c *gin.Context, err error, write func(*gin.Context, int, string, string)) {
@@ -268,6 +278,7 @@ func bindOpenAIReasoningEffortPolicyForMessagesRequest(c *gin.Context, apiKey *s
 }
 
 func bindOpenAIReasoningEffortPolicyForMessagesRequestForGroup(c *gin.Context, group *service.Group, body []byte) {
+	service.RememberOpenAIEffortRequest(c, body, group)
 	if c == nil || c.Request == nil {
 		return
 	}

@@ -3544,6 +3544,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
 	wsAttemptMessage := firstMessage
+	var retryEffort *service.OpenAIWSRetryEffort
 	wsAttemptOwner := firstMessageOwner.Hold()
 	defer func() { wsAttemptOwner.Drop() }()
 	waitForWSSameAccountRetry := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
@@ -4302,6 +4303,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		requestPayloadHash = service.HashUsageRequestPayload(wsFirstMessage)
 		for {
 			hooks.InitialPreviousResponseID = previousResponseID
+			hooks.InitialRetryEffort = retryEffort
 			proxyCtx := pkghttputil.WithWSBodyMemorySource(wsAttemptCtx, wsFirstOwner)
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(proxyCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {
@@ -4332,6 +4334,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					oldOwner := wsAttemptOwner
 					wsAttemptMessage, wsAttemptOwner = retryPayload, retryOwner
+					retryEffort = service.OpenAIWSRetryEffortFromError(err)
 					oldOwner.Drop()
 				}
 				if standardMode {

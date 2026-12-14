@@ -179,6 +179,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 	body = parsedReq.Body.Bytes()
 	reqModel := parsedReq.Model
 	reqStream := parsedReq.Stream
+	originalMessagesBody := body
 	bindRequestedReasoningEffort(c, body, reqModel)
 	ensureCompositeTargetPlatformForGroup(c, group, reqModel)
 	// 账号池没有单一目标平台，准入期判不出策略族：绑定分组策略，委派 OpenAI 网关链选中
@@ -844,6 +845,8 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				c, currentAPIKey, schedAPIKey, c.Request.Context(), schedChannelMapping, reqModel, schedReqModel, isPoolRequest, poolDenials, selection)
 			if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) {
 				bindOpenAIReasoningEffortPolicyForMessagesRequest(c, schedAPIKey, body)
+				// The previous group may already have remapped output_config.effort.
+				service.RememberOpenAIEffortRequest(c, originalMessagesBody, schedAPIKey.Group)
 				if !schedAPIKey.Group.AllowMessagesDispatch {
 					if !isPoolRequest && account.Platform == service.PlatformOpenAI {
 						releaseCompositePoolSelection(selection)

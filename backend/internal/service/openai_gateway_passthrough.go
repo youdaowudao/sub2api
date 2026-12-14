@@ -269,6 +269,13 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		body = cappedBody
 		reasoningEffort = extractOpenAIReasoningEffortFromBody(body, policyModel, reqModel)
 	}
+	if hit, _ := ctx.Value(selectedEffortKey{}).(*effortHit); hit != nil {
+		if hit.update {
+			reasoningEffort = &hit.to
+		} else {
+			reasoningEffort = extractOpenAIReasoningEffortFromBody(body, policyModel)
+		}
+	}
 	updatedBody, policyErr := s.applyOpenAIFastPolicyToBody(ctx, account, policyModel, body)
 	if policyErr != nil {
 		var blocked *OpenAIFastBlockedError

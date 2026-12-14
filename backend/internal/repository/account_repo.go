@@ -824,6 +824,9 @@ func lockAndMergeAccountProbeExtra(
             `+whitelistTypeProjection+`,
             CASE WHEN extra ? 'scheduled_whitelist_test' THEN proxy_id END,
             CASE WHEN extra ? 'scheduled_whitelist_test' THEN extra
+                 WHEN extra ? 'openai_reasoning_effort_mappings'
+                 THEN jsonb_build_object('openai_reasoning_effort_mappings',extra->'openai_reasoning_effort_mappings')
+                    || CASE WHEN extra ? 'auto_http_cooldowns' THEN jsonb_build_object('auto_http_cooldowns',extra->'auto_http_cooldowns') ELSE '{}'::jsonb END
                  WHEN extra ? 'auto_http_cooldowns' THEN jsonb_build_object('auto_http_cooldowns',extra->'auto_http_cooldowns')
             END`+geminiProjection+whitelistScopeProjection+`
 		FROM accounts
@@ -911,6 +914,12 @@ func lockAndMergeAccountProbeExtra(
 	if len(managedExtra) != 0 {
 		if err := json.Unmarshal(managedExtra, &currentManagedExtra); err != nil {
 			return nil, err
+		}
+	}
+	if !settings.SetReasoningEffort {
+		delete(extra, service.OpenAIEffortKey)
+		if rules, ok := currentManagedExtra[service.OpenAIEffortKey]; ok {
+			extra[service.OpenAIEffortKey] = rules
 		}
 	}
 	delete(extra, service.AutoHTTPCooldownsExtraKey)

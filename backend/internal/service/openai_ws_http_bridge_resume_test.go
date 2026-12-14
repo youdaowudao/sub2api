@@ -104,6 +104,15 @@ func TestProxyOpenAIWSHTTPBridgeTurnLaterTurnDoesNotFailOverAfterDownstreamOutpu
 }
 
 func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t *testing.T) {
+	testBridgeLaterTurnReplacement(t, false, nil)
+}
+
+func TestAccountEffortBridgeReplacement(t *testing.T) {
+	testBridgeLaterTurnReplacement(t, true, nil)
+}
+
+func testBridgeLaterTurnReplacement(t *testing.T, withEffort bool, cappedRetry func(*OpenAIWSIngressHooks, error)) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	cfg := &config.Config{}
@@ -178,6 +187,19 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	nextAccount := *account
 	nextAccount.ID = 130
 	nextAccount.Name = "replacement"
+	model := "gpt-5.6-sol"
+	update := ""
+	extraItems := 0
+	if withEffort {
+		model = "gpt-6.3-astra"
+		update = `,{"type":"configuration_update","reasoning":{"effort":"disabled"}}`
+		extraItems = 1
+		if cappedRetry != nil {
+			hooks.MaxReasoningEffort = "medium"
+			nextAccount.Extra = map[string]any{"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModeHTTPBridge, "openai_reasoning_effort_mappings": []ReasoningEffortMapping{{From: "disabled", To: "deny"}}}
+		}
+		account.Extra = map[string]any{"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModeHTTPBridge, "openai_reasoning_effort_mappings": []ReasoningEffortMapping{{From: "disabled", To: "high"}}}
+	}
 	nextAccount.Credentials = map[string]any{"chatgpt_account_id": "account-b", "chatgpt_user_id": "user-b"}
 
 	serverErrCh := make(chan error, 1)
@@ -211,6 +233,9 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 			serverErrCh <- errors.New("missing current-turn retry payload")
 			return
 		}
+		if cappedRetry != nil {
+			cappedRetry(hooks, proxyErr)
+		}
 		failoverCh <- retryPayload
 		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(
 			r.Context(), ginCtx, conn, &nextAccount, "access-token-b", retryPayload, hooks,
@@ -225,7 +250,7 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	defer func() { _ = clientConn.CloseNow() }()
 
 	writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","input":[{"role":"user","content":"first"}]}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"`+model+`","input":[{"role":"user","content":"first"}]}`))
 	cancel()
 	require.NoError(t, err)
 
@@ -236,10 +261,24 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	require.Equal(t, "response.completed", gjson.GetBytes(completed, "type").String())
 
 	writeCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","previous_response_id":"resp_first","prompt_cache_key":"client-session","client_metadata":{"session_id":"client-session","thread_id":"client-thread"},"input":[{"type":"function_call_output","call_id":"call_1","output":"second"}]}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"`+model+`","previous_response_id":"resp_first","prompt_cache_key":"client-session","client_metadata":{"session_id":"client-session","thread_id":"client-thread"},"input":[{"type":"function_call_output","call_id":"call_1","output":"second"}`+update+`]}`))
 	cancel()
 	require.NoError(t, err)
 
+	if cappedRetry != nil {
+		select {
+		case proxyErr := <-serverErrCh:
+			var closed *OpenAIWSClientCloseError
+			require.ErrorAs(t, proxyErr, &closed)
+			require.Equal(t, websocket.StatusPolicyViolation, closed.StatusCode())
+			require.True(t, IsReasoningEffortPolicyDenied(proxyErr))
+			require.Len(t, upstream.bodies, 2)
+			require.Equal(t, "medium", gjson.GetBytes(upstream.bodies[1], `input.#(type=="configuration_update").reasoning.effort`).Str)
+		case <-time.After(5 * time.Second):
+			t.Fatal("replacement did not deny original effort")
+		}
+		return
+	}
 	readCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
 	_, retriedCompleted, err := clientConn.Read(readCtx)
 	cancel()
@@ -247,7 +286,7 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	require.Equal(t, "response.completed", gjson.GetBytes(retriedCompleted, "type").String())
 	require.Equal(t, "resp_second", gjson.GetBytes(retriedCompleted, "response.id").String())
 	writeCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","previous_response_id":"resp_second","input":[{"role":"user","content":"third"}]}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"`+model+`","previous_response_id":"resp_second","input":[{"role":"user","content":"third"}]}`))
 	cancel()
 	require.NoError(t, err)
 	readCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
@@ -261,10 +300,10 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	case retryPayload := <-failoverCh:
 		require.NotEmpty(t, retryPayload)
 		require.False(t, gjson.GetBytes(retryPayload, "previous_response_id").Exists())
-		require.Equal(t, "gpt-5.6-sol", gjson.GetBytes(retryPayload, "model").String())
+		require.Equal(t, model, gjson.GetBytes(retryPayload, "model").String())
 		input := gjson.GetBytes(retryPayload, "input")
 		require.True(t, input.IsArray())
-		require.Len(t, input.Array(), 4)
+		require.Len(t, input.Array(), 4+extraItems)
 		require.Contains(t, input.Raw, "first")
 		require.Contains(t, input.Raw, "first-ok")
 		require.Contains(t, input.Raw, "second")
@@ -283,6 +322,11 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 		t.Fatal("timed out waiting for replacement-account completion")
 	}
 	require.Len(t, upstream.bodies, 4)
+	if withEffort {
+		const path = `input.#(type=="configuration_update").reasoning.effort`
+		require.Equal(t, "high", gjson.GetBytes(upstream.bodies[1], path).Str)
+		require.Equal(t, "disabled", gjson.GetBytes(upstream.bodies[2], path).Str)
+	}
 	require.Contains(t, string(upstream.bodies[0]), "first")
 	require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "session", "client-session"), gjson.GetBytes(upstream.bodies[1], "client_metadata.session_id").String())
 	require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "thread", "client-thread"), gjson.GetBytes(upstream.bodies[1], "client_metadata.thread_id").String())
@@ -292,7 +336,7 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	require.Equal(t, scopeCodexAccountIdentityValue(&nextAccount, 0, "thread", "client-thread"), gjson.GetBytes(upstream.bodies[2], "client_metadata.thread_id").String())
 	require.Empty(t, upstream.requests[2].Header.Get(openAIWSTurnStateHeader))
 	thirdInput := gjson.GetBytes(upstream.bodies[3], "input")
-	require.Len(t, thirdInput.Array(), 6)
+	require.Len(t, thirdInput.Array(), 6+extraItems)
 	require.Contains(t, thirdInput.Raw, "first-ok")
 	require.Contains(t, thirdInput.Raw, "second-ok")
 	require.Contains(t, thirdInput.Raw, "third")

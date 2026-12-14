@@ -40,7 +40,7 @@ describe("groupsReasoningEffort", () => {
         reasoningEffortSourceOptionsForPlatform(platform).map(
           (option) => option.value,
         ),
-      ).toEqual(["none", ...expected]);
+      ).toEqual(["none", ...expected, "disabled"]);
       expect(
         reasoningEffortTargetOptionsForPlatform(platform).map(
           (option) => option.value,

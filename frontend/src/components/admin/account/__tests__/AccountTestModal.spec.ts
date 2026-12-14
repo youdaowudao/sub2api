@@ -173,6 +173,82 @@ describe('AccountTestModal', () => {
     ) as any
   })
 
+  it('keeps raw effort and manual comparison isolated and cancels on close', async () => {
+    const model = 'gpt-6.3-astra'
+    getAvailableModels.mockResolvedValue([{ id: model, display_name: model }])
+    const wrapper = mountModal({ id: 7, platform: 'openai', name: 'A', type: 'apikey', status: 'active' })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+    const select = wrapper.get('[data-testid="reasoning-probe"]')
+    expect(select.find('option[value="minimal"]').exists()).toBe(false)
+    expect(select.find('option[value="none"]').exists()).toBe(false)
+    await select.setValue('codex_update')
+    const requests = controlTextTests()
+    expect(requests.fetchMock).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="start-account-test"]').trigger('click')
+    expect(JSON.parse(String(requests.fetchMock.mock.calls[0][1].body))).toEqual({ model_id: model, mode: 'default', reasoning_probe: 'codex_update' })
+    requests.respond(model, [
+      'data: {"type":"reasoning_probe_result","data":{"probe":"codex_update","model":"gpt-6.3-astra","status":"unconfirmed"}}\n',
+      'data: {"type":"test_complete","success":true}\n'
+    ])
+    await flushPromises()
+    expect(wrapper.text()).toContain('probe.unconfirmed')
+    expect(wrapper.text()).not.toContain('probe.confirmed')
+    await wrapper.get('[data-testid="compare-effort"]').trigger('click')
+    const request = requests.fetchMock.mock.calls[1][1]
+    expect(JSON.parse(String(request.body)).reasoning_probe).toBe('compare')
+    await wrapper.setProps({ show: false })
+    expect(request.signal?.aborted).toBe(true)
+    requests.respond(model)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('probe.unconfirmed')
+    wrapper.unmount()
+  })
+
+  it('filters saved fixed levels and hides probes for accounts without chat', async () => {
+    const id = 'gpt-6.3-astra'
+    getAvailableModels.mockResolvedValue([{ id, display_name: id }])
+    const account = { id: 9, platform: 'openai', type: 'apikey', extra: {
+      upstream_model_metadata: { models: { [id]: { supported_reasoning_levels: ['low', 'high'] } } }
+    } }
+    const wrapper = mountModal(account)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+    const select = wrapper.get('[data-testid="reasoning-probe"]')
+    expect(select.find('option[value="high"]').exists()).toBe(true)
+    expect(select.find('option[value="max"]').exists()).toBe(false)
+    expect(select.find('option[value="codex_direct"]').exists()).toBe(true)
+    await wrapper.setProps({ account: { ...account, extra: {
+      upstream_model_metadata: { models: { [id]: { reasoning: false } } }
+    } } as unknown as Account })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="reasoning-probe"]').find('option[value="high"]').exists()).toBe(false)
+    await wrapper.setProps({ account: { ...account, credentials: { openai_capabilities: ['media_multi_endpoint', 'videos', 'images'], openai_videos: {} } } as unknown as Account })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="reasoning-probe"]').exists()).toBe(false)
+    expect(global.fetch).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('only offers fixed efforts on a chat fallback and omits the default probe', async () => {
+    const id = 'gpt-6.3-astra'
+    getAvailableModels.mockResolvedValue([{ id, display_name: id }])
+    const wrapper = mountModal({ id: 8, platform: 'openai', type: 'apikey', extra: { openai_responses_supported: false } })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    await wrapper.get('[data-testid="account-test-single-mode"]').trigger('click')
+    expect(wrapper.find('[data-testid="compare-effort"]').exists()).toBe(false)
+    const select = wrapper.get('[data-testid="reasoning-probe"]')
+    expect(select.find('option[value="codex_direct"]').exists()).toBe(false)
+    expect(select.find('option[value="high"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="start-account-test"]').trigger('click')
+    await flushPromises()
+    expect(JSON.parse(String(vi.mocked(global.fetch).mock.calls[0][1]?.body))).not.toHaveProperty('reasoning_probe')
+    wrapper.unmount()
+  })
+
   afterEach(() => {
     vi.restoreAllMocks()
   })

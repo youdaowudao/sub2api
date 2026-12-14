@@ -19,7 +19,7 @@ import (
 )
 
 // Forward forwards request to OpenAI API
-func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
+func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (forwarded *OpenAIForwardResult, forwardErr error) {
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
@@ -34,7 +34,19 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				model = fallback
 			}
 		}
-		normalized, err := normalizeGPT63ResponsesRequest(body, model)
+		mapped, hit, mapErr := originalEffort(c).apply(account, body, model)
+		if mapErr != nil && IsReasoningEffortPolicyDenied(mapErr) {
+			writeOpenAIReasoningEffortPolicyDeniedResponse(c, mapErr)
+			return nil, mapErr
+		}
+		if hit.to != "" {
+			ctx = context.WithValue(ctx, selectedEffortKey{}, &hit)
+			defer func() { hit.stamp(forwarded) }()
+		}
+		normalized, err := mapped, mapErr
+		if err == nil {
+			normalized, err = normalizeGPT63ResponsesRequest(mapped, model)
+		}
 		if err != nil {
 			if StopOpenAICompactSSEKeepaliveCommitted(c) || (c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")) {
 				MarkResponseCommitted(c)

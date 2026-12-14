@@ -97,7 +97,23 @@ type openAIWSIngressTurnError struct {
 	wroteDownstream bool
 }
 
+// OpenAIWSRetryEffort holds canonical source levels only, never a frame or a
+// previous account's decision. The legacy replay body remains the wire base.
+type OpenAIWSRetryEffort struct {
+	top    [len(effortTopPaths)]string
+	update string
+}
+
+func OpenAIWSRetryEffortFromError(err error) *OpenAIWSRetryEffort {
+	var retry *openAIWSCurrentTurnFailoverError
+	if errors.As(err, &retry) && retry != nil {
+		return retry.effort
+	}
+	return nil
+}
+
 type openAIWSCurrentTurnFailoverError struct {
+	effort       *OpenAIWSRetryEffort
 	cause        error
 	retryPayload []byte
 	retryOwner   *pkghttputil.WSBodyMemoryOwner
@@ -258,6 +274,7 @@ func (e *OpenAIWSClientCloseError) Reason() string {
 
 // OpenAIWSIngressHooks 定义入站 WS 每个 turn 的生命周期回调。
 type OpenAIWSIngressHooks struct {
+	InitialRetryEffort  *OpenAIWSRetryEffort
 	ObserveRunningModel func(turn int, requested, upstream string)
 	RunningContext      func(context.Context) context.Context
 	// ClientLifecycleContext is the request context before an ingress lease

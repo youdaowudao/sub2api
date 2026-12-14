@@ -385,6 +385,35 @@ describe('EditAccountModal', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+
+  it('only sends explicitly edited account effort rules and preserves drafts on failure', async () => {
+    const account = buildAccount()
+    account.extra.openai_reasoning_effort_mappings = [{ from: 'disabled', to: 'high' }]
+    updateAccountMock.mockReset().mockRejectedValue(new Error('save failed'))
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    const fields = wrapper.getComponent({ name: 'ReasoningEffortPolicyFields' })
+    expect(fields.props('accountOnly')).toBe(true)
+    expect(fields.props('mappings')[0].pairs[0].from).toBe('disabled')
+    expect(wrapper.find('#edit-account-reasoning-max-effort').exists()).toBe(false)
+    const save = async () => {
+      await wrapper.get('#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+      return updateAccountMock.mock.calls.at(-1)?.[1].extra
+    }
+    expect(await save()).not.toHaveProperty('openai_reasoning_effort_mappings')
+    const row = fields.props('mappings')[0]
+    fields.vm.$emit('update:mappings', [{ ...row, pairs: [{ ...row.pairs[0], to: 'medium' }] }])
+    await flushPromises()
+    expect((await save()).openai_reasoning_effort_mappings).toEqual([{ from: 'disabled', to: 'medium' }])
+    expect(fields.props('mappings')[0].pairs[0].to).toBe('medium')
+    fields.vm.$emit('update:mappings', [])
+    await flushPromises()
+    expect((await save()).openai_reasoning_effort_mappings).toEqual([])
+    expect(account.extra.openai_reasoning_effort_mappings[0].to).toBe('high')
+    wrapper.unmount()
+  })
   it('warns about all codes on an enabled empty filter without confirming unselected codes', async () => {
     const account = buildAccount()
     updateAccountMock.mockReset().mockResolvedValue(account)

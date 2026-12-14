@@ -96,7 +96,34 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	promptCacheKey string,
 	defaultMappedModel string,
 ) (*OpenAIForwardResult, error) {
-	return s.forwardAsChatCompletions(ctx, c, account, body, promptCacheKey, defaultMappedModel, false)
+	r := originalEffort(c)
+	if !r.policy.selectedRules(account) {
+		return s.forwardAsChatCompletions(ctx, c, account, body, promptCacheKey, defaultMappedModel, false)
+	}
+	model := normalizeOpenAIModelForUpstream(account, resolveOpenAIForwardModel(account, gjson.GetBytes(body, "model").Str, defaultMappedModel))
+	mapped, hit, err := r.apply(account, body, model)
+	if err != nil {
+		status, kind := http.StatusBadRequest, "invalid_request_error"
+		if IsReasoningEffortPolicyDenied(err) {
+			status, kind = http.StatusForbidden, "permission_error"
+			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+		}
+		if c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+			MarkResponseCommitted(c)
+			MarkOpsStreamError(c, kind, err.Error(), status)
+			data, _ := json.Marshal(gin.H{"error": gin.H{"type": kind, "message": err.Error()}})
+			if _, writeErr := fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", data); writeErr != nil {
+				_ = c.Error(writeErr)
+			}
+			c.Writer.Flush()
+		} else {
+			writeChatCompletionsError(c, status, kind, err.Error())
+		}
+		return nil, err
+	}
+	result, err := s.forwardAsChatCompletions(ctx, c, account, mapped, promptCacheKey, defaultMappedModel, false)
+	hit.stamp(result)
+	return result, err
 }
 
 func (s *OpenAIGatewayService) forwardAsChatCompletions(

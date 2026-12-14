@@ -76,6 +76,7 @@ func (h *GatewayHandler) syncSelectionEffectiveGroup(
 		return schedAPIKey, baseCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, false
 	}
 	nextKey := cloneAPIKeyWithGroup(baseAPIKey, selection.EffectiveGroup)
+	service.SwitchOpenAIEffortGroup(c, selection.EffectiveGroup)
 	nextCtx := baseCtx
 	if selection.SelectionCtx != nil {
 		nextCtx = selection.SelectionCtx

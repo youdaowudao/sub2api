@@ -58,14 +58,14 @@ export function isSavedPrimaryWhitelistModel(account: Account | null, model: str
   return !!model && model === model.trim() && !model.includes('*') && !model.includes('://') && mappings?.[model] === model
 }
 
-function isConcreteTextTestModel(account: Account | null, name: string): boolean {
+export function isConcreteTextTestModel(account: Account | null, name: string): boolean {
   return !!account && account.platform !== 'typesafe' && !!name && name === name.trim() && !name.includes('*') && !name.includes('://') &&
     !/(?:^|[-_.:/])(?:audio|tts|stt|realtime|whisper|transcrib(?:e|tion)?|embedding|embeddings)(?:$|[-_.:/])/i.test(name) &&
     !(account.platform === 'grok' && name.toLowerCase() === 'grok-web-search') &&
     detailedAccountTestMode(account.platform, name) === 'text'
 }
 
-export function isTextTestModel(account: Account | null, model: string): boolean {
+export function mappedTextTestModel(account: Account | null, model: string): string {
   const mappings = account?.credentials?.model_mapping as Record<string, string> | undefined
   const lookup = (name: string) => {
     if (!mappings) return undefined
@@ -78,6 +78,10 @@ export function isTextTestModel(account: Account | null, model: string): boolean
   // A model returned by the live catalog can still resolve to paid media.
   const normalized = (account?.platform === 'gemini' || account?.platform === 'antigravity') && model === 'gemini-3.1-pro-preview-customtools'
     ? 'gemini-3.1-pro-preview' : model
-  const mapped = lookup(model) ?? lookup(normalized) ?? model
+  return lookup(model) ?? lookup(normalized) ?? model
+}
+
+export function isTextTestModel(account: Account | null, model: string): boolean {
+  const mapped = mappedTextTestModel(account, model)
   return isConcreteTextTestModel(account, model) && isConcreteTextTestModel(account, mapped)
 }
