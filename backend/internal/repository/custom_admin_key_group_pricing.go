@@ -96,15 +96,38 @@ func scopedVideoNotes(entries map[string]service.VideoModelPresentation, allowed
 	return out
 }
 
+func scopedVideoFields(entries map[string]service.VideoModelPresentation, policy *adminaccess.Policy, id int64, platform string) map[string]service.VideoModelPresentation {
+	out := scopedVideoNotes(entries, policy.VideoNoteModels(id, platform))
+	for m := range policy.VideoModels(adminaccess.VideoOfficialRead, id, platform) {
+		if v := entries[m].OfficialComparisons; len(v) > 0 {
+			entry := out[m]
+			entry.OfficialComparisons = v
+			out[m] = entry
+		}
+	}
+	return out
+}
+func scopedVideoPatchResult(entries map[string]service.VideoModelPresentation, policy *adminaccess.Policy, id int64, platform string) *map[string]service.VideoModelPresentation {
+	if len(policy.VideoNoteModels(id, platform)) == 0 && len(policy.VideoModels(adminaccess.VideoOfficialRead, id, platform)) == 0 {
+		return nil
+	}
+	value := scopedVideoFields(entries, policy, id, platform)
+	return &value
+}
+
 func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id int64, full, channel bool) (service.ScopedGroupPriceRow, *service.Group, error) {
 	p := adminaccess.RestrictedFromContext(ctx)
 	if p == nil || (full && !slices.Contains(p.Policy.GlobalPermissions, "groups.read")) {
 		return nil, nil, infraerrors.Forbidden("SCOPED_GROUP_FORBIDDEN", "分组读取未授权")
 	}
 	columns := scopedPriceSelectColumns()
-	if full {
+	view := service.VideoViewFromContext(ctx)
+	if view != nil {
+		columns += ",video_presentation,require_privacy_set"
+		channel = false
+	} else if full {
 		columns = "g.*"
-	} else if len(p.Policy.RulesFor(adminaccess.VideoNotesPermission)) > 0 {
+	} else if p.Policy.HasVideoOperations() || len(p.Policy.RulesFor(adminaccess.VideoNotesPermission)) > 0 {
 		columns += ",video_presentation"
 	}
 	args := []any{id}
@@ -117,13 +140,26 @@ func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id in
 	if err != nil {
 		return nil, nil, err
 	}
+	if view != nil {
+		out, err := view.Project(ctx, id, row)
+		return out, nil, err
+	}
 	platform := row.Text("platform")
 	out := service.ScopedGroupPriceRow{}
 	allowed := p.Policy.VideoNoteModels(id, platform)
-	if len(allowed) > 0 {
+	ops := row.Text("subscription_type") == "standard" && p.Policy.CanAccessVideoGroup(id, platform)
+	if len(allowed) > 0 || ops {
 		out["id"] = row["id"]
 		out["updated_at"] = row["updated_at"]
-		out.Set("video_presentation", scopedVideoNotes(service.DecodeVideoPresentation(row["video_presentation"]), allowed))
+		entries, invalid := service.DecodeVideoPresentationChecked(row["video_presentation"])
+		if ops && len(p.Policy.VideoModels(adminaccess.VideoOfficialRead, id, platform)) > 0 {
+			if invalid {
+				return nil, nil, service.ErrScopedGroupPricingStored
+			}
+			out.Set("video_presentation", scopedVideoFields(entries, &p.Policy, id, platform))
+		} else if len(allowed) > 0 {
+			out.Set("video_presentation", scopedVideoNotes(entries, allowed))
+		}
 	}
 	priceRead := p.Policy.AllowsGroupConfig("groups.pricing.read", id, platform)
 	if channel && priceRead {
@@ -211,17 +247,25 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	txctx := dbent.NewTxContext(ctx, tx)
 	col := scopedPriceSelectColumns()
 	presentation := fields["video_presentation_patch"] != nil
-	if presentation {
+	sale := fields["video_sale_patch"] != nil
+	if sale {
+		col += ",video_presentation,require_privacy_set"
+	} else if presentation {
 		col += ",video_presentation"
 	}
 	row, err := scopedPriceScan(txctx, tx.Client(), "SELECT row_to_json(g) FROM (SELECT "+col+" FROM groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE) g", id)
 	if err != nil {
 		return result, false, err
 	}
-	if policy != nil && !(presentation && len(policy.VideoNoteModels(id, row.Text("platform"))) > 0) && !policy.AllowsGroupConfig("groups.pricing.write", id, row.Text("platform")) && !policy.AllowsGroupConfig("groups.status.write", id, row.Text("platform")) {
+	if policy != nil && !sale && !(presentation && (len(policy.VideoNoteModels(id, row.Text("platform"))) > 0 || len(policy.VideoModels(adminaccess.VideoOfficialWrite, id, row.Text("platform"))) > 0)) && !policy.AllowsGroupConfig("groups.pricing.write", id, row.Text("platform")) && !policy.AllowsGroupConfig("groups.status.write", id, row.Text("platform")) {
 		return result, false, service.ErrGroupNotFound
 	}
-	changes, err := service.ApplyScopedGroupPricePatch(row, fields, policy, id)
+	var changes service.ScopedGroupPriceRow
+	if sale {
+		changes, err = service.ApplyVideoSalePatch(ctx, row, fields, policy, id)
+	} else {
+		changes, err = service.ApplyScopedGroupPricePatch(row, fields, policy, id)
+	}
 	if err != nil {
 		return result, false, err
 	}
@@ -232,8 +276,7 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	}
 	if len(changes) == 0 {
 		if presentation && policy != nil {
-			value := scopedVideoNotes(*result.VideoPresentation, policy.VideoNoteModels(id, row.Text("platform")))
-			result.VideoPresentation = &value
+			result.VideoPresentation = scopedVideoPatchResult(*result.VideoPresentation, policy, id, row.Text("platform"))
 		}
 		if err = tx.Commit(); err != nil {
 			return result, false, err
@@ -245,7 +288,9 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	args := []any{id}
 	sets := []string{}
 	columns := append([]string{"status"}, service.ScopedGroupPriceColumns...)
-	if presentation {
+	if sale {
+		columns = append(columns, "video_presentation", "model_allowlist")
+	} else if presentation {
 		columns = append(columns, "video_presentation")
 	}
 	for _, key := range columns {
@@ -255,7 +300,7 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 		}
 		keys = append(keys, key)
 		var v any
-		if key == "model_pricing" || key == "video_model_prices" || key == "video_presentation" {
+		if key == "model_pricing" || key == "video_model_prices" || key == "video_presentation" || key == "model_allowlist" {
 			v = string(raw)
 		} else if string(raw) != "null" {
 			if err = json.Unmarshal(raw, &v); err != nil {
@@ -277,13 +322,13 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 			before := service.VideoPresentationForAuth(*result.VideoPresentation)
 			projected := service.VideoPresentationForAuth(value)
 			result.OfficialComparisonOnly = maps.EqualFunc(before, projected, func(a, b service.VideoModelPresentation) bool {
-				return a.Note == b.Note && a.Rank == b.Rank && reflect.DeepEqual(a.Success, b.Success)
+				return a.Paused == b.Paused && a.Note == b.Note && a.Rank == b.Rank && reflect.DeepEqual(a.Success, b.Success)
 			})
 		}
-		if policy != nil {
-			value = scopedVideoNotes(value, policy.VideoNoteModels(id, row.Text("platform")))
-		}
 		result.VideoPresentation = &value
+		if policy != nil {
+			result.VideoPresentation = scopedVideoPatchResult(value, policy, id, row.Text("platform"))
+		}
 	}
 	changed := false
 	for _, key := range keys {

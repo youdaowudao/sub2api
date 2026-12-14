@@ -3,14 +3,16 @@ import type { VideoModelSpec, VideoModelCombination, VideoSuccessDisplay } from 
 import type { ChannelModelPricing } from './admin/channels'
 import type { OpenAIVideoSettings, VideoRelayModelOverride } from '@/components/account/openAIVideoSettings'
 
-export interface VideoOfficialComparison { amount: number; discount: number }
+export interface VideoOfficialExample { output_seconds: number; reference_seconds: number; aspect_ratio?: string; amount: number }
+export interface VideoOfficialComparison { amount?: number; discount?: number; examples?: VideoOfficialExample[]; unavailable?: boolean }
+export interface VideoOfficialContext extends VideoOfficialPosition { examples?: (VideoOfficialExample & { discount: number })[]; unavailable?: boolean }
 export interface VideoOfficialPosition { combination_index: number; seconds?: number }
 export interface VideoOfficialSlot extends VideoOfficialPosition { key: string }
 export interface VideoOfficialOffer extends VideoOfficialPosition { amount: number; discount?: number }
 export type VideoSuccessRecord = Omit<VideoSuccessDisplay, 'scope' | 'percent'> & { scope: string; real_only: boolean; percent?: number }
 export type VideoSuccessManual = { supply: string; manual: VideoSuccessRecord[] }
 export type VideoSuccessSource = { statistics_url: string; enabled: boolean }
-export type VideoPresentation = { success?: VideoSuccessManual; note?: string; rank?: number; official_comparisons?: Record<string, VideoOfficialComparison> }
+export type VideoPresentation = { paused?:boolean; success?: VideoSuccessManual; note?: string; rank?: number; official_comparisons?: Record<string, VideoOfficialComparison> }
 export type VideoPresentationPatch = {
   success?: Record<string, VideoSuccessManual | null>
   notes?: Record<string, string>
@@ -41,6 +43,7 @@ export interface VideoCatalogModel {
   id: string
   video: VideoModelSpec
   source?: { price_card_index: number; accounts: VideoSettingsSource[] }
+  official_contexts?: VideoOfficialContext[]
   official_slots?: VideoOfficialSlot[]
   official_comparisons?: VideoOfficialOffer[]
 }
@@ -62,7 +65,7 @@ export interface VideoCatalogLine {
 export interface VideoCatalogModelCost { lines: VideoCatalogLine[]; combinations: VideoCatalogLineCost[][] }
 export interface VideoCatalogIssue {
  kind: 'no_route' | 'no_sellable' | 'restricted' | 'missing_price' | 'shadowed'
- model: string; price_card_index: number; restriction?: 'allowlist' | 'channel'
+ model: string; price_card_index: number; restriction?: 'allowlist' | 'channel' | 'partial'
  lines: Pick<VideoCatalogLine, 'account_id' | 'account_name' | 'base_model'>[]; sources: VideoSettingsSource[]
 }
 export interface AdminVideoCatalogGroup extends VideoCatalogGroup {
@@ -74,6 +77,8 @@ export interface AdminVideoCatalogGroup extends VideoCatalogGroup {
   rate_multiplier: number
   video_rate_independent: boolean
   enabled: boolean
+  missing_price_checked?: boolean
+  presentation_invalid?: boolean
   price_cards: ChannelModelPricing[]
   presentation: Record<string, VideoPresentation> | null
 }
@@ -103,7 +108,7 @@ export const videoModelsAPI = {
   async repairAccounts(groupId: number, page: number, options?: SessionRequestOptions) {
     return (await apiClient.get<{ accounts: VideoSettingsSource[]; has_more: boolean }>('/admin/video-models/repair-accounts', { params: { group_id: groupId, page, page_size: 20 }, ...options })).data
   },
-  async saveGroup(id: number, fields: { expected_updated_at: string; video_presentation_patch?: VideoPresentationPatch; model_pricing_patch?: { create_only?: true; upsert?: ChannelModelPricing[]; remove?: { platform: string; models: string[] }[] } }, options?: SessionRequestOptions) {
+  async saveGroup(id: number, fields: { expected_updated_at: string; video_sale_patch?:{model:string;action:'pause'|'resume'|'delist'}; video_presentation_patch?: VideoPresentationPatch; model_pricing_patch?: { create_only?: true; upsert?: ChannelModelPricing[]; remove?: { platform: string; models: string[] }[] } }, options?: SessionRequestOptions) {
     return (await apiClient.patch<{ id: number; updated_at: string; video_presentation?: Record<string, VideoPresentation> | null }>('/admin/groups/' + id, fields, options)).data
   },
   async saveSpec(id: number, fields: VideoSettingsSave, options?: SessionRequestOptions) {

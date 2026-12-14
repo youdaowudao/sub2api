@@ -23,13 +23,14 @@ type VideoCatalogGroupRef struct {
 	SortOrder int    `json:"sort_order"`
 }
 type VideoCatalogModel struct {
-	Supply              string               `json:"supply,omitempty"`
-	SuccessScopes       []string             `json:"success_scopes,omitempty"`
-	ID                  string               `json:"id"`
-	Video               *VideoModelSpec      `json:"video"`
-	Source              *VideoCatalogSource  `json:"source,omitempty"`
-	OfficialSlots       []VideoOfficialSlot  `json:"official_slots,omitempty"`
-	OfficialComparisons []VideoOfficialOffer `json:"official_comparisons,omitempty"`
+	Supply              string                 `json:"supply,omitempty"`
+	SuccessScopes       []string               `json:"success_scopes,omitempty"`
+	ID                  string                 `json:"id"`
+	Video               *VideoModelSpec        `json:"video"`
+	Source              *VideoCatalogSource    `json:"source,omitempty"`
+	OfficialContexts    []VideoOfficialContext `json:"official_contexts,omitempty"`
+	OfficialSlots       []VideoOfficialSlot    `json:"official_slots,omitempty"`
+	OfficialComparisons []VideoOfficialOffer   `json:"official_comparisons,omitempty"`
 }
 type VideoCatalogSource struct {
 	PriceCardIndex int                   `json:"price_card_index"`
@@ -41,6 +42,8 @@ type VideoCatalogGroup struct {
 	VideoCatalog string              `json:"video_catalog,omitempty"`
 }
 type AdminVideoCatalogGroup struct {
+	MissingPriceChecked bool `json:"missing_price_checked,omitempty"`
+	PresentationInvalid bool `json:"presentation_invalid,omitempty"`
 	VideoCatalogGroup
 	UpdatedAt                 time.Time                         `json:"updated_at"`
 	RateMultiplier            float64                           `json:"rate_multiplier"`
@@ -189,6 +192,7 @@ func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *AP
 			row.Models = sortedVideoCatalogModels(videos)
 			for i := range row.Models {
 				model := &row.Models[i]
+				model.OfficialContexts = videoOfficialContexts(model.Video.Combinations, g.VideoPresentation[model.ID].OfficialComparisons)
 				model.OfficialComparisons = videoOfficialOffers(model.Video.Combinations, g.VideoPresentation[model.ID].OfficialComparisons)
 			}
 		}
@@ -233,15 +237,19 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		PriceCards: []ChannelModelPricing{}, ModelCosts: map[string]VideoCatalogModelCost{}, Issues: []VideoCatalogIssue{}, PriceWarningMarginPercent: 50,
 	}
 	out.Selected = selected
+	selected.PresentationInvalid = canMaintainOfficial && g.VideoPresentationInvalid
 	for _, card := range g.ModelPricing {
 		if card.BillingMode == BillingModeVideo {
 			selected.PriceCards = append(selected.PriceCards, card)
 		}
 	}
 	if !selected.Enabled {
-		return out, nil
+		if !canMaintainOfficial || !canCheckMissingVideoPrice(g) {
+			return out, nil
+		}
+		selected.MissingPriceChecked = true
 	}
-	diag := &videoCatalogDiagnostics{}
+	diag := &videoCatalogDiagnostics{checkMissingOnly: selected.MissingPriceChecked}
 	sources := map[string][]VideoSettingsSource{}
 	safeAccounts := map[int64]VideoSettingsSource{}
 	var preloaded *videoCatalogCostInputs
@@ -307,6 +315,8 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 				m.SuccessScopes = append(m.SuccessScopes, videoSuccessScope(c))
 			}
 			m.OfficialSlots = videoOfficialSlots(m.Video.Combinations)
+			m.OfficialComparisons = videoOfficialOffers(m.Video.Combinations, g.VideoPresentation[m.ID].OfficialComparisons)
+			m.OfficialContexts = videoOfficialContexts(m.Video.Combinations, g.VideoPresentation[m.ID].OfficialComparisons)
 		}
 		card := matchGroupModelPricingForRelay(g, m.ID, true)
 		m.Source = &VideoCatalogSource{PriceCardIndex: -1, Accounts: sources[m.ID]}
@@ -318,6 +328,9 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		}
 	}
 	selected.Issues = videoCatalogIssues(g, selected.PriceCards, selected.Models, diag)
+	if selected.MissingPriceChecked {
+		return out, nil
+	}
 	for i := range selected.Issues {
 		issue := &selected.Issues[i]
 		if issue.Kind == "missing_price" {

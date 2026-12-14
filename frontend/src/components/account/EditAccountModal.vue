@@ -3636,6 +3636,7 @@
   </BaseDialog>
 
   <!-- Mixed Channel Warning Dialog -->
+  <ConfirmDialog v-if="impactMessage" :show="true" :title="t('videoSpecs.impactModels')" :message="impactMessage" :confirm-text="t('videoSpecs.confirmImpact')" :cancel-text="t('videoSpecs.backToEdit')" @confirm="finishImpact(true)" @cancel="finishImpact(false)"/>
   <ConfirmDialog
     :show="showMixedChannelWarning"
     :title="t('admin.accounts.mixedChannelWarningTitle')"
@@ -3675,6 +3676,7 @@ import type {
   TempUnschedulableScope
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import {useVideoImpact,videoImpact,headerSignature} from '@/components/video/videoImpact'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
@@ -4497,6 +4499,7 @@ const getOpenAICompactModelMappingKey = createStableObjectKeyResolver<ModelMappi
 const getAntigravityModelMappingKey = createStableObjectKeyResolver<ModelMapping>('edit-antigravity-model-mapping')
 const getTempUnschedRuleKey = createStableObjectKeyResolver<TempUnschedRuleForm>('edit-temp-unsched-rule')
 
+const {impactMessage,finishImpact,askImpact}=useVideoImpact()
 const showMixedChannelWarning = ref(false)
 const mixedChannelWarningDetails = ref<{ groupName: string; currentPlatform: string; otherPlatform: string } | null>(
   null
@@ -5190,6 +5193,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     syncingForm.value = false
   })
   antigravityMixedChannelConfirmed.value = false
+  finishImpact(false)
   showMixedChannelWarning.value = false
   mixedChannelWarningDetails.value = null
   mixedChannelWarningRawMessage.value = ''
@@ -6259,10 +6263,6 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
   const identityChanged = (updatePayload.type !== undefined && updatePayload.type !== original?.type) ||
     (credentials && credentials.base_url !== originalCredentials.base_url)
   const keySubmitted = typeof credentials?.api_key === 'string' && credentials.api_key.trim() !== ''
-  // Header keys are a map in the backend's JSONB identity comparison.
-  const headerSignature = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
-    ? JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
-    : JSON.stringify(value)
   const probeIdentityChanged = (updatePayload.proxy_id !== undefined && (updatePayload.proxy_id || null) !== (original?.proxy_id || null)) ||
     (credentials && ['header_override_enabled', 'header_overrides'].some(key => headerSignature(credentials[key]) !== headerSignature(originalCredentials[key])))
   const enabled = typeof updatePayload.upstream_billing_probe_enabled === 'boolean' ? updatePayload.upstream_billing_probe_enabled : undefined
@@ -7406,6 +7406,14 @@ const handleSubmit = async () => {
         delete extra.codex_auto_reset_credit_state
       }
       updatePayload.extra = extra
+    }
+    if(!authStore.isSimpleMode&&props.account.platform==='openai'&&props.account.type==='apikey'){
+      const previous=props.account.credentials??{}
+      const impact=videoImpact(previous,(updatePayload.credentials as Record<string,unknown>|undefined)??previous,props.account.group_ids??[],form.group_ids)
+      if(impact){
+        const groups=impact.groupIDs.map(id=>props.groups?.find(g=>g.id===id)?.name??String(id))
+        if(!await askImpact(impact.models,groups,impact.risk)||props.account?.id!==accountID||!props.show)return
+      }
     }
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
       await submitUpdateAccount(accountID, updatePayload)

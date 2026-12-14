@@ -143,6 +143,11 @@
                 </div>
                 <p class="text-xs text-gray-500 dark:text-dark-400">
                   {{ videoReferenceSummary(combination, m.name) }}
+                  <span v-if="combination.required_aspect_ratios?.length">{{ t('videoSpecs.aspectRequired',{values:combination.required_aspect_ratios.join(' / ')}) }}</span>
+                  <span v-for="offer in [...(m.official_comparisons??[]),...(m.official_contexts??[])].filter(o=>o.combination_index===index)" :key="offer.seconds??0" class="block">
+                    {{ t('videoSpecs.colOfficial') }} {{ offer.seconds?t('videoSpecs.secondsOne',{seconds:offer.seconds}):'' }}
+                    <VideoOfficialDetails :offer="offer" :combo="combination"/>
+                  </span>
                 </p>
                 <p v-if="combination.references.min_videos || combination.references.max_audios" class="text-xs text-gray-500 dark:text-dark-400">
                   {{ t('modelPlaza.video.durationRequirements', { details: videoReferenceDuration(combination) }) }}
@@ -363,6 +368,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
+import VideoOfficialDetails from '@/components/video/VideoOfficialDetails.vue'
 import { hasSourceVideo, is480Paused, includedReference } from '@/components/video/videoSpecDisplay'
 import { platformAccentColor, platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 import {
@@ -473,7 +479,7 @@ function videoReferenceSummary(combination: VideoModelCombination, modelID: stri
   const { references: refs, reference_video_status: status } = combination
   const details: string[] = []
   if (refs.min_videos > 0) {
-    details.push(hasSourceVideo(modelID,combination) ? t('videoSpecs.sourceVideoRequired') : t('modelPlaza.video.videoCount', { min: refs.min_videos, max: refs.max_videos }))
+    details.push(refs.single_video_url_required ? t('videoSpecs.requiredLink') : hasSourceVideo(modelID,combination) ? t('videoSpecs.sourceVideoRequired') : t('modelPlaza.video.videoCount', { min: refs.min_videos, max: refs.max_videos }))
   }
   if (refs.max_images) details.push(t('modelPlaza.video.images', { count: refs.max_images }))
   if (refs.max_audios) details.push(t('modelPlaza.video.audios', { count: refs.max_audios }))

@@ -261,3 +261,10 @@ button.vm-stat:hover{border-color:rgb(var(--p500)/.4)}
 .vm-detail-grid ul{margin:0;padding-left:16px;font-size:12.5px;color:var(--tx2);line-height:1.7}
 .vm-ic-sm[aria-expanded="true"]{background:rgb(var(--p500)/.12);color:rgb(var(--p600))}
 @container vm (max-width:859px){.vm-stack .vm-detail{padding:10px 14px}.vm-stack .vm-detail td{padding:0!important}}
+
+@container vm (min-width: 760px) {
+ .vm .vm-stats {grid-template-columns:repeat(5,minmax(0,1fr))}
+ .vm .vm-stats .vm-limit {grid-column:1/-1}
+}
+.vm .vm-stat:disabled {cursor:default}
+.vm .vm-checks-summary {overflow-wrap:anywhere}

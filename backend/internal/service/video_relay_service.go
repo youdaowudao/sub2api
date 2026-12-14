@@ -138,6 +138,9 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 	if len(admissions) > 0 {
 		admit = admissions[0]
 	}
+	if key.Group.VideoPaused(input.Model) {
+		return nil, nil, nil, VideoPausedError()
+	}
 	resolved, err := s.gateway.resolveRelayGroupVideoPricing(key.Group, input.Model)
 	if err != nil {
 		return nil, nil, nil, videoRelayBillingUnavailable()

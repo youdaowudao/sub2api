@@ -27,7 +27,7 @@
         <button type="button" class="vm-ic-sm" :title="t('videoSpecs.details')" :aria-label="t('videoSpecs.details')" :aria-expanded="open[model.id]===index" @click="toggle(model.id,index)" v-html="ICON.info" />
        </div></td>
        <td v-for="side in sides" :key="side" :data-label="t(side==='no'?'videoSpecs.withoutVideo':'videoSpecs.withVideo')">
-        <div v-if="!row[side]" class="vm-na"><b>—</b><span>{{ t(side==='no' && row.ref && hasSourceVideo(model.id,row.ref)?'videoSpecs.sourceVideoRequired':missingPriceKey(row,side,model.video.combinations)) }}</span></div>
+        <div v-if="!row[side]" class="vm-na"><b>—</b><span>{{ t(side==='no' && row.ref?.references.single_video_url_required?'videoSpecs.requiredLink':side==='no' && row.ref && hasSourceVideo(model.id,row.ref)?'videoSpecs.sourceVideoRequired':missingPriceKey(row,side,model.video.combinations)) }}</span></div>
         <template v-else-if="row.steps && !row.official[side].length">
          <div class="vm-ladder"><template v-for="step in row.steps" :key="step.s"><span>{{ t('videoSpecs.secondsOne',{seconds:step.s}) }}</span><b>{{ formatVideoPrice(step[side]!.price.amount) }}</b></template><div class="vm-ladder-u">{{ t(row[side]!.price.unit==='per_output_second'?'videoSpecs.ladderPerSecond':'videoSpecs.ladderPerItem') }}</div></div>
          <div class="vm-sub">{{ t('videoSpecs.officialUnavailable') }}</div>

@@ -62,7 +62,7 @@ func (h *GatewayHandler) writeVideoAwareOpenAIModelsForGroup(c *gin.Context, gro
 		}
 		status = service.VideoCatalogTemporarilyUnavailable
 	}
-	body, changed, mergeErr := mergeOpenAIModelVideos(response.Body, videos, status)
+	body, changed, mergeErr := mergeOpenAIModelVideos(response.Body, videos, status, group)
 	if mergeErr != nil {
 		writeOpenAIModelsError(c, http.StatusInternalServerError, "api_error", "Failed to encode model catalogue")
 		return
@@ -80,13 +80,31 @@ func (h *GatewayHandler) writeVideoAwareOpenAIModelsForGroup(c *gin.Context, gro
 	writeOpenAIModelsResponse(c, response)
 }
 
-func mergeOpenAIModelVideos(body []byte, videos map[string]*service.VideoModelSpec, status string) ([]byte, bool, error) {
+func mergeOpenAIModelVideos(body []byte, videos map[string]*service.VideoModelSpec, status string, groups ...*service.Group) ([]byte, bool, error) {
 	var catalog openAIModelCatalog
 	if err := json.Unmarshal(body, &catalog); err != nil {
 		return nil, false, err
 	}
 	catalog.VideoCatalog = status
 	changed := status != ""
+	if len(groups) > 0 && groups[0] != nil && (groups[0].HasPausedVideo() || groups[0].ModelAllowlistEnabled()) {
+		group := groups[0]
+		filtered := catalog.Data[:0]
+		for _, raw := range catalog.Data {
+			var item struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(raw, &item); err != nil {
+				return nil, false, err
+			}
+			if group.VideoPaused(item.ID) || !group.ModelAllowlist.Allows(item.ID) {
+				changed = true
+				continue
+			}
+			filtered = append(filtered, raw)
+		}
+		catalog.Data = filtered
+	}
 	seen := make(map[string]struct{}, len(videos))
 	for i, raw := range catalog.Data {
 		var item struct {

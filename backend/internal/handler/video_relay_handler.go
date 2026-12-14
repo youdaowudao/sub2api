@@ -85,6 +85,10 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 		gateway.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	if key.Group.VideoPaused(input.Model) {
+		h.writeError(c, service.VideoPausedError())
+		return
+	}
 	prepared, failure := service.PrepareVideoRelayAdmission(c.Request.Context(), key, input, subject.Concurrency, nil)
 	if failure != nil {
 		h.writeError(c, failure)

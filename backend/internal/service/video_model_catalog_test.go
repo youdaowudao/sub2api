@@ -278,6 +278,17 @@ func TestVideoCatalogPlazaDoesNotAttachChannelVideoPriceToTokenRow(t *testing.T)
 	require.NotNil(t, model.Pricing.InputPrice)
 	require.NotNil(t, model.OfficialPricing)
 	require.Nil(t, model.Pricing.PerRequestPrice)
+	group.VideoPresentation = map[string]VideoModelPresentation{"gpt-5.4": {Paused: true}}
+	plaza = newPlazaServiceWithBilling([]Channel{channel}, []Group{group}, map[int64]string{10: PlatformOpenAI}, newStubPricingServiceFromJSON(t, openAILadderCatalogJSON))
+	plaza.videoGateway = &OpenAIGatewayService{accountRepo: &videoCatalogTestRepo{}}
+	result, err = plaza.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	model = plazaModelsByName(result[0].Models)["gpt-5.4"]
+	require.Nil(t, model.Video)
+	require.NotNil(t, model.Pricing)
+	require.Equal(t, BillingModeToken, model.Pricing.BillingMode)
+	require.Nil(t, model.Pricing.PerRequestPrice)
 }
 
 type panelVideoGroupRepo struct {

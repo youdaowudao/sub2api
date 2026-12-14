@@ -47,16 +47,69 @@ beforeEach(()=>{
   api.saveGroup.mockResolvedValue({id:7,updated_at:'2026-12-02T04:01:00Z',video_presentation:{'video-a':{note:'Updated',rank:1},'video-b':{rank:2}}})
 })
 describe('VideoModelSpecsTable',()=>{
+  it('asks for verification after interrupted writes and retains the draft without retrying',async()=>{
+    const g=groupFixture(),key='720p/5/10/false/per_output_second/'
+    g.models[0].official_slots=[{combination_index:0,key}]
+    api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+    api.saveGroup.mockRejectedValueOnce({status:0,message:'Network error'})
+    const wrapper=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true}}})
+    await flushPromises()
+    await openManagement(wrapper,'videoSpecs.tabOfficial')
+    const amount='[data-testid="video-official-amount"]'
+    await wrapper.get(amount).setValue('1')
+    await wrapper.get('[data-testid="video-official-discount"]').setValue('5.3')
+    await wrapper.get('#video-official-form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('videoSpecs.saveInterrupted')
+    expect((wrapper.get(amount).element as HTMLInputElement).value).toBe('1')
+    expect(api.saveGroup).toHaveBeenCalledTimes(1)
+  })
+  it('marks supply changes and locks editing if a sale confirmation cannot reload the catalog',async()=>{
+    const g=groupFixture()
+    g.presentation!['video-a'].success={manual:[],supply:'a'.repeat(64)}
+    g.models[0].supply='b'.repeat(64)
+    api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+    const wrapper=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true}}})
+    await flushPromises()
+    expect(wrapper.text()).toContain('videoSpecs.changedSupplyEmpty')
+    await button(wrapper,'videoSpecs.pause').trigger('click')
+    api.admin.mockResolvedValueOnce({groups:[group],selected:{...g,updated_at:'2026-12-02T04:01:00Z',models:[],video_catalog:'temporarily_unavailable'}})
+    await wrapper.findAll('button').filter(b=>b.text()==='videoSpecs.pause').at(-1)!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('videoSpecs.savedUnconfirmed')
+    expect(wrapper.text()).not.toContain('videoSpecs.saved ')
+    expect(api.saveGroup).toHaveBeenCalledTimes(1)
+  })
+  it('only pauses after confirmation, then shows the refreshed paused list outside pending',async()=>{
+    const wrapper=mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true}}})
+    await flushPromises()
+    await button(wrapper,'videoSpecs.pause').trigger('click')
+    expect(api.saveGroup).not.toHaveBeenCalled()
+    const updated=groupFixture()
+    updated.models.shift()
+    updated.updated_at='2026-12-02T04:01:00Z'
+    updated.presentation!['video-a'].paused=true
+    api.admin.mockResolvedValueOnce({groups:[group],selected:updated})
+    await wrapper.findAll('button').filter(b=>b.text()==='videoSpecs.pause').at(-1)!.trigger('click')
+    await flushPromises()
+    expect(api.saveGroup).toHaveBeenCalledWith(7,{expected_updated_at:'2026-12-02T04:00:00Z',video_sale_patch:{model:'video-a',action:'pause'}},expect.anything())
+    expect(wrapper.get('[data-check="paused"] .vm-stat-n').text()).toBe('1')
+    expect(wrapper.get('[data-check="config"] .vm-stat-n').text()).toBe('0')
+    expect(button(wrapper,'videoSpecs.resume')).toBeTruthy()
+    await button(wrapper,'videoSpecs.delist').trigger('click')
+    expect(api.saveGroup).toHaveBeenCalledTimes(1)
+  })
   it('places one availability notice above each sale table, never in pending items',async()=>{
     for(const admin of [false,true]){
       const wrapper=mount(VideoModelSpecsTable,{props:{admin},global:{stubs:{Teleport:true}}})
       await flushPromises()
-      expect(wrapper.text().split('videoSpecs.saleNotice')).toHaveLength(2)
+      const notice=admin?'videoSpecs.adminSaleNotice':'videoSpecs.saleNotice'
+      expect(wrapper.text().split(notice)).toHaveLength(2)
       const table=wrapper.get('.vm-tablewrap')
-      expect(table.element.previousElementSibling?.textContent).toBe('videoSpecs.saleNotice')
+      expect(table.element.previousElementSibling?.textContent).toBe(notice)
       if(admin){
         await wrapper.findAll('[role="tab"]').find(b=>b.text().includes('videoSpecs.tabPending'))!.trigger('click')
-        expect(wrapper.text()).not.toContain('videoSpecs.saleNotice')
+        expect(wrapper.text()).not.toContain(notice)
       }
       wrapper.unmount()
     }
@@ -433,7 +486,7 @@ describe('real video configuration editor',()=>{
     expect((form.get('[data-testid="video-spec-target"]').element as HTMLSelectElement).value).toBe('override')
     expect((input.element as HTMLInputElement).value).toBe('1080p')
     confirm.mockRestore()
-    await form.trigger('submit');await flushPromises()
+    await form.trigger('submit');await flushPromises();expect(api.saveSpec).not.toHaveBeenCalled();await button(wrapper,'videoSpecs.backToEdit').trigger('click');await flushPromises();expect(api.saveSpec).not.toHaveBeenCalled();await form.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
     expect(api.saveSpec).toHaveBeenCalledWith(42,{group_id:7,target:'override',base_model:'provider-base',expected_revision:'revision-one',spec:{resolutions:['1080p']}},expect.objectContaining({sessionGuard:expect.any(Function)}))
     expect(api.admin).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('videoSpecs.savedUnconfirmed')
@@ -456,7 +509,7 @@ describe('real video configuration editor',()=>{
     expect(api.admin).toHaveBeenCalledTimes(1)
     // Correct the previously missing reference setting before saving.
     await form.get('[data-testid="video-reference-max_images"]').setValue('1')
-    await form.trigger('submit');await flushPromises()
+    await form.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
     expect(api.saveSpec.mock.calls[0][1]).toMatchObject({group_id:7,target:'defaults',expected_revision:'revision-one'})
   })
   it('does not classify a temporarily unavailable catalog as downlisted',async()=>{
@@ -519,7 +572,7 @@ describe('legacy repair while other models remain available',()=>{
       expect(format.element.value).toBe('')
       await format.setValue('fit_h3')
       await wrapper.get('#video-spec-form').trigger('submit')
-      await flushPromises()
+      await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
       expect(api.saveSpec.mock.calls[0][1]).toEqual({
         group_id:7, target:'override', base_model:model, expected_revision:'revision-one', spec:saved
       })
@@ -568,7 +621,7 @@ describe('legacy repair while other models remain available',()=>{
       const format=form.get<HTMLSelectElement>('[data-testid="video-model-reference-format"]')
       expect(format.element.value).toBe('')
       await format.setValue('single_video_url')
-      await form.trigger('submit');await flushPromises()
+      await form.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
       expect(api.saveSpec.mock.calls[0][1]).toEqual({group_id:7,target:'override',base_model:'future-provider',expected_revision:'revision-one',spec:{reference_format:'single_video_url'}})
       expect(form.get('[role="alert"]').text()).toContain(invalidMessage)
       expect(format.element.value).toBe('single_video_url')
@@ -577,7 +630,7 @@ describe('legacy repair while other models remain available',()=>{
       await form.get('[data-testid="video-reference-max_images"]').setValue(0)
       await form.get('[data-testid="video-reference-max_videos"]').setValue(1)
       await form.get('[data-testid="video-reference-require_image_or_video"]').setValue(true)
-      await form.trigger('submit');await flushPromises()
+      await form.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
       expect(api.saveSpec.mock.calls[1][1]).toEqual({group_id:7,target:'override',base_model:'future-provider',expected_revision:'revision-one',spec:savedSpec})
       expect(api.admin).toHaveBeenCalledTimes(2)
       expect(wrapper.text()).not.toContain('videoSpecs.savedUnconfirmed')
@@ -588,7 +641,7 @@ describe('legacy repair while other models remain available',()=>{
       expect(reopened.get<HTMLInputElement>('[data-testid="video-reference-max_videos"]').element.value).toBe('1')
       expect(reopened.get<HTMLInputElement>('[data-testid="video-reference-custom"]').element.checked).toBe(true)
       await reopened.get('[data-testid="video-reference-custom"]').setValue(false)
-      await reopened.trigger('submit');await flushPromises()
+      await reopened.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
       expect(api.saveSpec.mock.calls[2][1]).toEqual({group_id:7,target:'override',base_model:'future-provider',expected_revision:'revision-two',spec:{}})
       expect(api.repairAccounts).not.toHaveBeenCalled()
       expect(api.saveGroup).not.toHaveBeenCalled()
@@ -612,7 +665,7 @@ describe('legacy repair while other models remain available',()=>{
     const base=form.get('[data-testid="video-spec-base"]')
     expect(base.attributes('readonly')).toBeUndefined()
     await base.setValue('provider-other')
-    await form.trigger('submit');await flushPromises()
+    await form.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
     confirm.mockRestore()
     expect(api.saveSpec.mock.calls[0][1]).toMatchObject({group_id:7,target:'override',base_model:'provider-other',spec:{resolutions:['480p']}})
     expect(api.repairAccounts).not.toHaveBeenCalled()
@@ -644,16 +697,16 @@ describe('shared administrator column layout integration', () => {
     const wrapper = renderAdmin()
     await flushPromises()
     const keys = (selector: string) => wrapper.findAll(selector).map(cell => cell.attributes('data-col-key'))
-    const original = ['spec', 'mode', 'price', 'cost', 'profit']
+    const original = ['spec', 'mode', 'official', 'price', 'discount', 'cost', 'profit']
     const rows = wrapper.findAll('tbody')[0].findAll('tr.vm-row')
     expect(rows).toHaveLength(2)
     expect(keys('thead th')).toEqual(original)
     for (const row of rows) expect(row.findAll('td').map(cell => cell.attributes('data-col-key'))).toEqual(original)
-    expect(wrapper.findAll('tbody')[0].get('tr.vm-model td').attributes('colspan')).toBe('5')
+    expect(wrapper.findAll('tbody')[0].get('tr.vm-model td').attributes('colspan')).toBe('7')
     expect(rows[1].get('[data-col-key="price"]').text()).toContain('¥1.25')
-    expect(wrapper.findAll('thead [data-test="col-resizer"]')).toHaveLength(5)
+    expect(wrapper.findAll('thead [data-test="col-resizer"]')).toHaveLength(7)
     await wrapper.get('thead [data-col-key="mode"] [data-test="col-reorder"]').trigger('keydown.right')
-    const rearranged = ['spec', 'price', 'mode', 'cost', 'profit']
+    const rearranged = ['spec', 'official', 'mode', 'price', 'discount', 'cost', 'profit']
     expect(keys('thead th')).toEqual(rearranged)
     for (const row of wrapper.findAll('tbody')[0].findAll('tr.vm-row')) {
       expect(row.findAll('td').map(cell => cell.attributes('data-col-key'))).toEqual(rearranged)
@@ -706,7 +759,7 @@ describe('specified display and management contracts A6–A10 A13',()=>{
   expect(row.classes()).toContain('vm-warn')
   expect(row.get('[data-col-key="cost"]').text()).toContain('¥0.40')
   expect(row.get('[data-col-key="cost"]').text()).toContain('videoSpecs.refCost ¥0.15')
-  expect(row.findAll('.vm-pct b').map(b=>b.text())).toEqual(['+40%'])
+  expect(row.findAll('.vm-pct b').map(b=>b.text())).toEqual(['+40.0%'])
   expect(row.get('.vm-profit .vm-sub').text()).toBe('videoSpecs.profitSplit +300% +40%')
   expect(row.get('.vm-profit .vm-sub').classes()).toEqual(['vm-sub'])
   expect(row.get('.vm-bar i').attributes('style')).toContain('40%')
@@ -733,8 +786,8 @@ describe('specified display and management contracts A6–A10 A13',()=>{
   g.model_costs['video-a'].combinations=[[margin===null?{...lineCost(42,999),cost:null}:lineCost(42,margin)]]
   api.admin.mockResolvedValueOnce({groups:[group],selected:g})
   const w=renderAdmin();await flushPromises()
-  expect(w.findAll('.vm-stat')[2].get('.vm-stat-n').attributes('style')).toContain(color)
-  expect(w.findAll('.vm-stat')[2].get('.vm-stat-n').text()).toBe(margin===40?'1':'0')
+  expect(w.get('[data-check="profit"]').get('.vm-stat-n').attributes('style')).toContain(color)
+  expect(w.get('[data-check="profit"]').get('.vm-stat-n').text()).toBe(margin===40?'1':'0')
  })
  it('validates and saves the global line once, recolors immediately and does not reload',async()=>{
   const g=costedGroup();api.admin.mockResolvedValueOnce({groups:[group],selected:g})
@@ -828,7 +881,7 @@ describe('specified display and management contracts A6–A10 A13',()=>{
   api.saveSpec.mockResolvedValueOnce({account_id:42,expected_revision:'revision-two'})
   w=renderAdmin();await flushPromises()
   await button(w,'videoSpecs.fixSpec').trigger('click')
-  await w.get('#video-spec-form').trigger('submit');await flushPromises()
+  await w.get('#video-spec-form').trigger('submit');await flushPromises();await button(w,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
   expect(w.text()).not.toContain('videoSpecs.savedUnconfirmed')
   expect(w.text()).toContain('videoSpecs.saved')
  })
@@ -875,8 +928,8 @@ describe('reviewed branch and interaction coverage',()=>{
   const g=costedGroup();g.cost_unavailable=true
   api.admin.mockResolvedValueOnce({groups:[group],selected:g})
   const w=renderAdmin();await flushPromises()
-  expect(w.findAll('.vm-stat')[2].get('.vm-stat-n').text()).toBe('—')
-  expect(w.findAll('.vm-stat')[2].text()).toContain('videoSpecs.costUnavailable')
+  expect(w.get('[data-check="profit"]').get('.vm-stat-n').text()).toBe('—')
+  expect(w.get('[data-check="profit"]').text()).toContain('videoSpecs.costUnavailable')
   expect(w.get('[data-col-key="cost"] .vm-na b').text()).toBe('—')
   expect(w.get('.vm-profit b').text()).toBe('—')
   expect(w.find('.vm-profit .vm-sub').exists()).toBe(false)
@@ -885,11 +938,11 @@ describe('reviewed branch and interaction coverage',()=>{
   expect(w.get('tr.vm-row').text()).not.toContain('¥0.20')
  })
  it.each([
-  ['no_route','kindNoRoute','descNoRoute',['deleteCard','editPrice'],[]],
+  ['no_route','kindNoRoute','descNoRoute',['deleteCard','editPrice','pause','delist'],[]],
   ['missing_price','kindMissingPrice','descMissingPrice',['addPrice'],[['goAccount','/admin/accounts?account_id=42']]],
-  ['no_sellable','kindNoSellable','descNoSellable',['editPrice','fixSpec'],[]],
-  ['allowlist','kindRestricted','descAllowlist',['editPrice'],[['goGroups','/admin/groups']]],
-  ['channel','kindRestricted','descChannel',['editPrice'],[['goChannels','/admin/channels']]],
+  ['no_sellable','kindNoSellable','descNoSellable',['editPrice','fixSpec','pause','delist'],[]],
+  ['allowlist','kindRestricted','descAllowlist',['editPrice','pause','delist'],[['goGroups','/admin/groups']]],
+  ['channel','kindRestricted','descChannel',['editPrice','pause','delist'],[['goChannels','/admin/channels']]],
   ['shadowed','kindShadowed','descShadowed',[],[['goGroups','/admin/groups']]],
   ['unverifiable','kindUnverifiable','descUnverifiable',['editPrice'],[['goGroups','/admin/groups']]],
   ['invalid','kindUnverifiable','invalidCard',['repairSpec'],[]],

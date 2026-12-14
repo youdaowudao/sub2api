@@ -21,6 +21,11 @@ type permissionDefinition struct {
 // 全站权限与账户规则独立，选中分组绝不会隐式授予全站操作。
 var definitions = []permissionDefinition{
 	{Permission{"accounts.full", "本规则内全部账号管理权限", "账户", "account"}, nil},
+	{Permission{"groups.video_official.read", "读取官方价格和折扣", "分组", "group"}, []string{"GET /groups/:id"}},
+	{Permission{"groups.video_official.write", "维护官方对照", "分组", "group"}, []string{"GET /groups/:id", "PATCH /groups/:id"}},
+	{Permission{"groups.video_sale.read", "读取视频销售状态", "分组", "group"}, []string{"GET /groups/:id"}},
+	{Permission{"groups.video_sale.write", "暂停和恢复视频销售", "分组", "group"}, []string{"GET /groups/:id", "PATCH /groups/:id"}},
+	{Permission{"groups.video_sale.delist", "正式下架视频型号", "分组", "group"}, []string{"GET /groups/:id", "PATCH /groups/:id"}},
 	{Permission{"groups.video_notes.write", "维护指定型号的视频说明", "分组", "group"}, []string{"GET /groups/:id", "PATCH /groups/:id"}},
 	{Permission{"groups.pricing.read", "读取所选分组定价", "分组", "group"}, []string{"GET /groups/:id"}},
 	{Permission{"groups.pricing.write", "修改所选分组定价（按模型增减）", "分组", "group"}, []string{"PATCH /groups/:id"}},

@@ -1555,7 +1555,7 @@ func (h *GatewayHandler) modelsForGroup(c *gin.Context, group *service.Group, vi
 			availableModels = expanded
 		}
 	}
-	if platform == service.PlatformOpenAI && group != nil && h.openAIGatewayService.VideoCatalogEnabled(group) {
+	if platform == service.PlatformOpenAI && group != nil && (h.openAIGatewayService.VideoCatalogEnabled(group) || group.HasPausedVideo()) {
 		var models []openai.Model
 		switch {
 		case group.ModelAllowlistEnabled():

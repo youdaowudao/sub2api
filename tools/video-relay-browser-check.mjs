@@ -157,7 +157,7 @@ let catalogOfficial=null
 const catalogModels=(admin=false)=>{
  const combo={resolution:'720p',seconds:{min:5,max:15},references:{max_images:9,max_videos:0,max_audios:0,max_total:9,min_videos:0},price:{amount:0.53,unit:'per_output_second'}}
  const model={id:'video-'+ 'long-model-'.repeat(7),video:{protocol:'openai_video_relay',operations:['create','status','download','list'],max_create_body_bytes:67108864,presentation:{note:catalogNote,rank:1},combinations:[combo]}}
- if(admin)model.official_slots=[{combination_index:0,key:catalogOfficialKey}]
+ if(admin){model.official_slots=[{combination_index:0,key:catalogOfficialKey}];if(catalogOfficial)model.official_comparisons=[{combination_index:0,...catalogOfficial}]}
  else if(catalogOfficial){
   model.video.combinations.push({...combo,resolution:'1080p',price:{...combo.price,amount:.6}})
   model.official_comparisons=[{combination_index:0,...catalogOfficial},{combination_index:1,amount:1.1}]
@@ -838,6 +838,7 @@ try {
   assert(await evaluate('document.querySelector(\'[data-testid="openai-video-default-seconds"]\').value')==='5','account original value')
   await setInput('[data-testid="openai-video-default-seconds"]','10')
   await click('button[form="edit-account-form"][type="submit"]')
+  await until(()=>evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.getClientRects().length&&['Confirm save','确认保存'].includes(b.textContent.trim()));if(!b)return false;b.click();return true})()`),'video impact confirmation did not appear')
   await until(()=>changes.some(x=>x.kind==='account'),'account save did not reach fixture')
   assert(changes.find(x=>x.kind==='account').input.credentials.openai_videos.default_seconds===10,'account saved duration')
   assert(JSON.stringify(changes.find(x=>x.kind==='account').input.credentials.openai_capabilities)===JSON.stringify(['chat_completions','images','videos','media_multi_endpoint']),'explicit mixed capabilities saved')
@@ -896,6 +897,7 @@ try {
   assert(bulkFormValidity.valid,'bulk account form failed native validation: '+JSON.stringify(bulkFormValidity))
   // Use the same visible, enabled submit button as an administrator; never bypass validation.
   await pointerClick('button[form="edit-account-form"][type="submit"]')
+  await until(()=>evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.getClientRects().length&&['Confirm save','确认保存'].includes(b.textContent.trim()));if(!b)return false;b.click();return true})()`),'video impact confirmation did not appear')
   await until(()=>changes.filter(x=>x.kind==='account').length===2,'bulk save did not reach original account endpoint').catch(async error=>{
     const diagnostic=await evaluate(`(()=>{const form=document.querySelector('#edit-account-form'),button=document.querySelector('button[form="edit-account-form"][type="submit"]');return {formPresent:!!form,valid:form?.checkValidity(),submitDisabled:button?.disabled,submitText:button?.textContent.trim(),visibleAlerts:[...document.querySelectorAll('[role="alert"]')].filter(e=>e.getClientRects().length).length}})()`)
     throw new Error(error.message+' '+JSON.stringify(diagnostic))
@@ -940,6 +942,7 @@ try {
   await until(()=>evaluate(`!!document.querySelectorAll('[data-testid="video-reference-limits"]')[2]?.querySelector('[data-testid="video-reference-max_videos"]')`),'single source explicit limits missing')
   await evaluate(`(()=>{const root=document.querySelectorAll('[data-testid="video-reference-limits"]')[2];for(const [name,value] of [['max_images','0'],['max_videos','1']]){const count=root.querySelector('[data-testid="video-reference-'+name+'"]');count.value=value;count.dispatchEvent(new Event('input',{bubbles:true}))}root.querySelector('[data-testid="video-reference-require_image_or_video"]').click()})()`)
   await pointerClick('button[form="edit-account-form"][type="submit"]')
+  await until(()=>evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.getClientRects().length&&['Confirm save','确认保存'].includes(b.textContent.trim()));if(!b)return false;b.click();return true})()`),'video impact confirmation did not appear')
   await until(()=>changes.filter(x=>x.kind==='account').length===3,'reference settings save missing')
   const refSaved=changes.filter(x=>x.kind==='account').at(-1).input.credentials.openai_videos
   assert(refSaved.status_identity==='path_bound'&&!Object.values(refSaved.model_overrides).some(row=>Object.hasOwn(row,'status_identity')),'account root query identifier protocol saved')
@@ -1202,9 +1205,10 @@ try {
     if(getComputedStyle(root.querySelector('.vm-card')).backgroundColor!==${JSON.stringify(dark?'rgba(30, 41, 59, 0.5)':'rgb(255, 255, 255)')})return false;
     if(getComputedStyle(root.querySelector('.vm-amt b')).color!==tx)return false;
     if(${admin}){
-     const stats=[...root.querySelectorAll('.vm-stat')];if(stats.length!==4||!stats.every(visible))return false;
+     const stats=[...root.querySelectorAll('.vm-stat')];if(stats.length!==5||!stats.every(visible))return false;
+     if(!visible(root.querySelector('td[data-label="Official price"]'))||!visible(root.querySelector('td[data-label="Official discount"]')))return false;
      if(!visible(root.querySelector('td[data-label="Cost"]'))||!visible(root.querySelector('td[data-label="Margin"]')))return false;
-     if(root.querySelector('.vm-profit b')?.textContent.trim()!=='+165%')return false;
+     if(root.querySelector('.vm-profit b')?.textContent.trim()!=='+165.0%')return false;
      if(getComputedStyle(root.querySelector('.vm-profit b')).color!==${JSON.stringify(dark?'rgb(74, 222, 128)':'rgb(22, 163, 74)')})return false;
     }
     return true;

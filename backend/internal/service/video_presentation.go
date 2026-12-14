@@ -12,9 +12,9 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-// VideoModelPresentation is display-only metadata. It is never used in
-// price matching, capability validation or scheduling.
+// Paused controls new video sales. All remaining fields are display metadata.
 type VideoModelPresentation struct {
+	Paused              bool                               `json:"paused,omitempty"`
 	Success             *VideoSuccessManual                `json:"success,omitempty"`
 	Note                string                             `json:"note,omitempty"`
 	Rank                int                                `json:"rank,omitempty"`
@@ -36,18 +36,46 @@ func validVideoPresentationNote(note string) bool {
 	}) < 0
 }
 
-// DecodeVideoPresentation tolerates a missing field from an old database/cache.
 func DecodeVideoPresentation(raw json.RawMessage) map[string]VideoModelPresentation {
+	value, _ := DecodeVideoPresentationChecked(raw)
+	return value
+}
+
+// DecodeVideoPresentationChecked returns the same projection for older rows
+// and reports whether editing it would discard malformed metadata.
+func DecodeVideoPresentationChecked(raw json.RawMessage) (map[string]VideoModelPresentation, bool) {
 	var value map[string]VideoModelPresentation
-	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
-		return nil
+	if len(raw) == 0 {
+		return nil, false
+	}
+	invalid := json.Unmarshal(raw, &value) != nil
+	if invalid {
+		// Salvage explicit pauses even when unrelated display metadata cannot decode.
+		var entries map[string]json.RawMessage
+		if json.Unmarshal(raw, &entries) != nil {
+			return nil, true
+		}
+		value = map[string]VideoModelPresentation{}
+		for id, v := range entries {
+			var flag struct {
+				Paused bool `json:"paused"`
+			}
+			if json.Unmarshal(v, &flag) == nil && flag.Paused {
+				value[id] = VideoModelPresentation{Paused: true}
+			}
+		}
 	}
 	for id, entry := range value {
 		if !validVideoPresentationID(id) || !validVideoPresentationNote(entry.Note) || entry.Rank < 0 {
-			delete(value, id)
+			invalid = true
+			if entry.Paused {
+				value[id] = VideoModelPresentation{Paused: true}
+			} else {
+				delete(value, id)
+			}
 		}
 	}
-	return value
+	return value, invalid
 }
 
 func videoCatalogPresentation(group *Group, model string) *VideoModelPresentation {
@@ -66,7 +94,7 @@ func VideoPresentationForAuth(entries map[string]VideoModelPresentation) map[str
 func projectVideoPresentation(entries map[string]VideoModelPresentation, internal bool) map[string]VideoModelPresentation {
 	var projected map[string]VideoModelPresentation
 	for id, entry := range entries {
-		if len(entry.OfficialComparisons) == 0 && (internal || entry.Success == nil) {
+		if len(entry.OfficialComparisons) == 0 && (internal || (entry.Success == nil && !entry.Paused)) {
 			continue
 		}
 		if projected == nil {
@@ -75,8 +103,9 @@ func projectVideoPresentation(entries map[string]VideoModelPresentation, interna
 		entry.OfficialComparisons = nil
 		if !internal {
 			entry.Success = nil
+			entry.Paused = false
 		}
-		if entry.Note == "" && entry.Rank == 0 && entry.Success == nil {
+		if !entry.Paused && entry.Note == "" && entry.Rank == 0 && entry.Success == nil {
 			delete(projected, id)
 		} else {
 			projected[id] = entry
@@ -89,6 +118,10 @@ func projectVideoPresentation(entries map[string]VideoModelPresentation, interna
 }
 
 func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (json.RawMessage, error) {
+	entries, invalid := DecodeVideoPresentationChecked(row["video_presentation"])
+	if invalid {
+		return nil, ErrVideoPresentationInvalid
+	}
 	var input struct {
 		Success             map[string]*VideoSuccessManual `json:"success"`
 		Notes               map[string]*string             `json:"notes"`
@@ -99,15 +132,18 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 		return nil, ErrVideoPresentationInvalid
 	}
 	var officialComparisons map[string]map[string]*VideoOfficialComparison
-	if input.OfficialComparisons != nil && (adminaccess.DecodeStrictJSON(input.OfficialComparisons, &officialComparisons) != nil || officialComparisons == nil) {
-		return nil, ErrVideoOfficialComparisonInvalid
+	if input.OfficialComparisons != nil {
+		var err error
+		officialComparisons, err = decodeVideoComparisons(input.OfficialComparisons)
+		if err != nil {
+			return nil, err
+		}
 	}
 	_, cards, err := decodeScopedPriceCards(row["model_pricing"], row.Text("platform"))
 	if err != nil {
 		return nil, err
 	}
 	group := &Group{ModelPricing: cards}
-	entries := DecodeVideoPresentation(row["video_presentation"])
 	if entries == nil {
 		entries = map[string]VideoModelPresentation{}
 	}
@@ -147,12 +183,15 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 	}
 	if input.Order != nil {
 		for id, value := range entries {
+			if value.Paused {
+				continue
+			}
 			value.Rank = 0
 			entries[id] = value
 		}
 		seen := map[string]bool{}
 		for i, id := range *input.Order {
-			if !validVideoPresentationID(id) || seen[id] || !matches(id) {
+			if !validVideoPresentationID(id) || seen[id] || entries[id].Paused || !matches(id) {
 				return nil, ErrVideoPresentationInvalid
 			}
 			seen[id] = true
@@ -174,7 +213,7 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 				delete(value.OfficialComparisons, key)
 				continue
 			}
-			if !matches(id) || !comparison.valid() {
+			if !matches(id) || !comparison.validFor(key) {
 				return nil, ErrVideoOfficialComparisonInvalid
 			}
 			if value.OfficialComparisons == nil {
@@ -185,7 +224,7 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 		entries[id] = value
 	}
 	for id, value := range entries {
-		if value.Note == "" && value.Rank == 0 && value.Success == nil && len(value.OfficialComparisons) == 0 {
+		if !value.Paused && value.Note == "" && value.Rank == 0 && value.Success == nil && len(value.OfficialComparisons) == 0 {
 			delete(entries, id)
 		}
 	}
@@ -214,6 +253,82 @@ func validateVideoGroupPatchTime(row, fields ScopedGroupPriceRow, policy *admina
 		return ErrVideoPresentationConflict
 	}
 	return nil
+}
+
+func scopedOfficialPatch(row, fields ScopedGroupPriceRow, allowed map[string]bool) (ScopedGroupPriceRow, error) {
+	denied := infraerrors.Forbidden("SCOPED_GROUP_FORBIDDEN", "分组字段未授权")
+	var input struct {
+		Official map[string]map[string]json.RawMessage `json:"official_comparisons"`
+	}
+	patch := fields["video_presentation_patch"]
+	if len(fields) != 2 || fields["expected_updated_at"] == nil || adminaccess.DecodeStrictJSON(patch, &input) != nil || len(input.Official) == 0 {
+		return nil, denied
+	}
+	for model := range input.Official {
+		if !allowed[model] {
+			return nil, denied
+		}
+	}
+	if err := validateVideoGroupPatchTime(row, fields, nil); err != nil {
+		return nil, err
+	}
+	if _, err := videoPresentationPatch(row, patch); err != nil {
+		return nil, err
+	}
+	entries, err := rawVideoEntries(row["video_presentation"])
+	if err != nil {
+		return nil, err
+	}
+	for model, updates := range input.Official {
+		entry, err := rawVideoEntries(entries[model])
+		if err != nil {
+			return nil, err
+		}
+		slots, err := rawVideoEntries(entry["official_comparisons"])
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range updates {
+			if string(v) == "null" {
+				delete(slots, k)
+			} else {
+				slots[k] = v
+			}
+		}
+		if len(slots) == 0 {
+			delete(entry, "official_comparisons")
+		} else {
+			entry.Set("official_comparisons", slots)
+		}
+		if len(entry) == 0 {
+			delete(entries, model)
+		} else {
+			entries.Set(model, entry)
+		}
+	}
+	return videoEntryChanges(row, entries), nil
+}
+
+func rawVideoEntries(raw json.RawMessage) (ScopedGroupPriceRow, error) {
+	var entries ScopedGroupPriceRow
+	if len(raw) > 0 && json.Unmarshal(raw, &entries) != nil {
+		return nil, ErrVideoPresentationInvalid
+	}
+	if entries == nil {
+		entries = ScopedGroupPriceRow{}
+	}
+	return entries, nil
+}
+func videoEntryChanges(row, entries ScopedGroupPriceRow) ScopedGroupPriceRow {
+	if len(entries) == 0 {
+		entries = nil
+	}
+	b, _ := json.Marshal(entries)
+	out := ScopedGroupPriceRow{}
+	if !ScopedGroupJSONEqual(row["video_presentation"], b) {
+		out["video_presentation"] = b
+	}
+	return out
 }
 
 // Restricted edits must preserve all other JSON, including fields from newer versions.

@@ -8,14 +8,14 @@
       <div>{{ format(value.start) }} – {{ format(value.end) }}</div>
       <div>{{ t('videoSpecs.statsUpdated') }} {{ format(value.updated_at) }}</div>
     </template>
-    <template v-else>{{ t('videoSpecs.noStats') }}</template>
+    <template v-else>{{ t(changed?'videoSpecs.changedSupplyEmpty':'videoSpecs.noStats') }}</template>
   </div>
 </template>
 <script setup lang="ts">
 import { inject, ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { VideoSuccessDisplay } from '@/api/modelPlaza'
-defineProps<{ value?: VideoSuccessDisplay }>()
+defineProps<{ value?: VideoSuccessDisplay; changed?:boolean }>()
 const { t } = useI18n()
 const now = inject<Ref<number>>('videoSuccessTime', ref(Date.now()))
 const format = (s: string) => new Date(s).toLocaleString()

@@ -426,7 +426,17 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 		return nil, ErrScopedGroupPricingInvalid
 	}
 	platform := row.Text("platform")
+	if _, sale := fields["video_sale_patch"]; sale {
+		return applyVideoSale(row, fields, policy, id, nil)
+	}
 	if policy != nil && fields["video_presentation_patch"] != nil {
+		var raw map[string]json.RawMessage
+		if json.Unmarshal(fields["video_presentation_patch"], &raw) == nil && raw["official_comparisons"] != nil {
+			if row.Text("subscription_type") != "standard" {
+				return nil, ErrGroupNotFound
+			}
+			return scopedOfficialPatch(row, fields, policy.VideoModels(adminaccess.VideoOfficialWrite, id, platform))
+		}
 		return scopedVideoNotesPatch(row, fields, policy.VideoNoteModels(id, platform))
 	}
 	if err := validateVideoGroupPatchTime(row, fields, policy); err != nil {

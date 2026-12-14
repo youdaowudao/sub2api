@@ -351,6 +351,12 @@ function buildOpenAIOAuthParentAccount() {
   } as any
 }
 
+async function confirmVideoImpact(wrapper: ReturnType<typeof mountModal>) {
+  const dialog=wrapper.findAllComponents({name:'ConfirmDialog'}).find(d=>d.props('show')&&d.props('confirmText')==='videoSpecs.confirmImpact')
+  expect(dialog?.props('message')).toContain('videoSpecs.impactWarning')
+  dialog!.vm.$emit('confirm')
+  await flushPromises()
+}
 function mountModal(account = buildAccount(), renderGroupSelector = false, renderWhitelistSelector = false, apiKeySuffix?: string) {
   return mount(EditAccountModal, {
     props: {
@@ -3120,6 +3126,7 @@ describe('EditAccountModal', () => {
     expect(form.element.checkValidity(), JSON.stringify(invalid)).toBe(true)
     await form.trigger('submit.prevent')
     await flushPromises()
+    await confirmVideoImpact(wrapper)
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     const credentials = updateAccountMock.mock.calls[0][1].credentials
     expect(credentials.model_mapping).toEqual(account.credentials.model_mapping)
@@ -3160,6 +3167,7 @@ describe('EditAccountModal', () => {
     await select.setValue('strict')
     await reopened.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
+    await confirmVideoImpact(reopened)
     expect(updateAccountMock).toHaveBeenCalledTimes(2)
     expect(updateAccountMock.mock.calls[1][1].credentials.openai_videos).toEqual(spec)
     expect(account.credentials.openai_videos.status_identity).toBe('path_bound')
@@ -3209,6 +3217,7 @@ describe('EditAccountModal', () => {
     await images.setValue(true)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
+    await confirmVideoImpact(wrapper)
     const saved=updateAccountMock.mock.calls[0][1].credentials
     expect(saved.openai_capabilities).toEqual(['chat_completions','images','videos','media_multi_endpoint'])
     wrapper.unmount()
@@ -3222,6 +3231,7 @@ describe('EditAccountModal', () => {
     expect(reopened.find('[data-testid="video-settings-specification"]').exists()).toBe(false)
     await reopened.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
+    await confirmVideoImpact(reopened)
     expect(updateAccountMock.mock.calls[1][1].credentials.openai_capabilities).toEqual(['media_multi_endpoint'])
     expect(updateAccountMock.mock.calls[1][1].credentials.openai_videos).toEqual(spec)
     reopened.unmount()
@@ -3330,6 +3340,7 @@ describe('EditAccountModal', () => {
   })
 
   it('turns off video submissions while keeping dedicated settings for the account', async () => {
+    authIsSimpleMode.value=false
     const account = buildAccount()
     const settings = { resolutions: ['720p'], min_seconds: 5, max_seconds: 45, default_seconds: 10 }
     account.credentials.openai_capabilities = ['videos']
@@ -3349,6 +3360,7 @@ describe('EditAccountModal', () => {
     expect(wrapper.find('[data-testid="openai-video-min-seconds"]').exists()).toBe(false)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
+    await confirmVideoImpact(wrapper)
     const credentials = updateAccountMock.mock.calls[0]?.[1]?.credentials
     expect(credentials?.openai_capabilities ?? []).toEqual([])
     expect(credentials?.openai_videos).toEqual(settings)

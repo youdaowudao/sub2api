@@ -75,6 +75,14 @@
           <p>{{ t('adminAccessKeys.groupOperations') }}</p>
           <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('adminAccessKeys.modelAllowlistHint') }}</p>
           <div class="grid gap-2 sm:grid-cols-2"><label v-for="permission in groupPermissions" :key="permission.id" class="flex gap-2"><input v-model="rule.permissions" type="checkbox" :value="permission.id" />{{ permissionLabel(permission) }} <span class="text-xs text-gray-500">{{ permission.id }}</span></label></div>
+          <template v-for="field in videoScopes" :key="field.key">
+            <label v-if="rule.permissions.some(p=>p.startsWith(field.prefix))" class="block">
+              {{ t('adminAccessKeys.'+field.key) }}
+              <textarea class="input mt-1" :data-test="field.key" :value="rule[field.key]?.join('\n')" @change="rule[field.key]=scopeModels($event)" />
+              <span class="text-xs text-gray-500">{{ t('adminAccessKeys.videoScopeHint') }}</span>
+              <span v-if="field.key==='video_sale_models'&&rule.permissions.includes('groups.video_sale.delist')" class="block text-xs text-red-600">{{ t('adminAccessKeys.delistWarning') }}</span>
+            </label>
+          </template>
           <label v-if="rule.permissions.includes('groups.video_notes.write')" class="block">
             {{ t('adminAccessKeys.noteModels') }}
             <textarea data-test="video-note-models" class="input mt-1" :value="rule.video_note_models?.join('\n')" @change="setNoteModels(rule, $event)" />
@@ -191,6 +199,10 @@ function normalizeItem(item: AdminKey): AdminKey {
     }))
   } }
 }
+const videoScopes=[{key:'video_sale_models',prefix:'groups.video_sale.'},{key:'video_official_models',prefix:'groups.video_official.'}] as const
+function scopeModels(event:Event){
+ return [...new Set((event.target as HTMLTextAreaElement).value.split(/\r?\n/).map(id=>id.trim()).filter(Boolean))]
+}
 function setNoteModels(rule: AccessRule, event: Event) {
   rule.video_note_models = [...new Set((event.target as HTMLTextAreaElement).value.split(/\r?\n/).map(id => id.trim()).filter(Boolean))]
 }
@@ -200,7 +212,7 @@ function ruleSummary(rule: AccessRule): string {
   const types = rule.account_types.join(t('adminAccessKeys.listSeparator')) || t('adminAccessKeys.noAccountTypes')
   const platforms = rule.platforms.join(t('adminAccessKeys.listSeparator')) || t('adminAccessKeys.anyPlatform')
   const notes = rule.permissions.includes('groups.video_notes.write') ? ' · ' + t('adminAccessKeys.noteModels') + ' ' + (rule.video_note_models?.join(', ') || '—') : ''
-  return t('adminAccessKeys.ruleSummary', { groups: groupLabel, types, platforms, count: rule.permissions.length }) + notes + (rule.permissions.includes('accounts.full') ? ` · ${t('adminAccessKeys.permissions.accounts_dfull.label')}` : '')
+  return t('adminAccessKeys.ruleSummary', { groups: groupLabel, types, platforms, count: rule.permissions.length }) + notes + videoScopes.filter(f=>rule.permissions.some(p=>p.startsWith(f.prefix))).map(f=>' · '+t('adminAccessKeys.'+f.key)+' '+(rule[f.key]?.join(', ')||'—')).join('') + (rule.permissions.includes('accounts.full') ? ` · ${t('adminAccessKeys.permissions.accounts_dfull.label')}` : '')
 }
 function emptyRule(): AccessRule { return { permissions: [], group_ids: [], all_groups: false, include_ungrouped: false, account_types: [], platforms: [] } }
 function report(e: unknown) { if (!isStepUpCancelled(e)) error.value = (e as { message?: string })?.message || t('adminAccessKeys.operationFailed') }

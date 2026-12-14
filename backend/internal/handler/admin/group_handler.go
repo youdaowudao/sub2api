@@ -24,6 +24,7 @@ import (
 
 // GroupHandler handles admin group management
 type GroupHandler struct {
+	videoCatalog         *service.ModelPlazaService
 	adminService         service.AdminService
 	dashboardService     *service.DashboardService
 	groupCapacityService *service.GroupCapacityService
@@ -95,6 +96,12 @@ func (f optionalLimitField) ToServiceInput() *float64 {
 // NewGroupHandler creates a new admin group handler
 func NewGroupHandler(adminService service.AdminService, dashboardService *service.DashboardService, groupCapacityService *service.GroupCapacityService) *GroupHandler {
 	return NewGroupHandlerWithConfig(adminService, dashboardService, groupCapacityService, nil)
+}
+
+func NewGroupHandlerWithVideo(adminService service.AdminService, dashboard *service.DashboardService, capacity *service.GroupCapacityService, cfg *config.Config, catalog *service.ModelPlazaService) *GroupHandler {
+	h := NewGroupHandlerWithConfig(adminService, dashboard, capacity, cfg)
+	h.videoCatalog = catalog
+	return h
 }
 
 func NewGroupHandlerWithConfig(adminService service.AdminService, dashboardService *service.DashboardService, groupCapacityService *service.GroupCapacityService, cfg *config.Config) *GroupHandler {

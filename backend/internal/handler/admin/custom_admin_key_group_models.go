@@ -24,6 +24,25 @@ func scopedAdminGroupModelsDTO(g *service.Group) gin.H {
 // ScopedAdminKeyGroupModels 接管分组模型接口，禁止复用可修改费率等字段的完整处理器。
 func (h *GroupHandler) ScopedAdminKeyGroupModels(c *gin.Context) {
 	p := adminaccess.RestrictedFromContext(c.Request.Context())
+	if q := c.Request.URL.Query(); c.FullPath() == "/api/v1/admin/groups/:id" && q.Has("video_view") {
+		c.Abort()
+		if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+			return
+		}
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || id <= 0 || len(q["video_view"]) != 1 || len(q) != 1 || c.Request.Method != http.MethodGet {
+			response.BadRequest(c, "视频视图参数无效")
+			return
+		}
+		ctx, err := h.videoCatalog.WithVideoView(c.Request.Context(), q.Get("video_view"))
+		if err != nil {
+			scopedGroupPriceError(c, err)
+			return
+		}
+		c.Request = c.Request.WithContext(ctx)
+		h.scopedReadGroupPricing(c, id, false)
+		return
+	}
 	if p == nil {
 		return
 	}
@@ -67,7 +86,7 @@ func (h *GroupHandler) ScopedAdminKeyGroupModels(c *gin.Context) {
 		return
 	}
 	if path == base && c.Request.Method == http.MethodGet &&
-		(len(p.Policy.RulesFor(adminaccess.VideoNotesPermission)) > 0 ||
+		(p.Policy.HasVideoOperations() || len(p.Policy.RulesFor(adminaccess.VideoNotesPermission)) > 0 ||
 			(len(p.Policy.RulesFor("groups.pricing.read")) > 0 && (!fullRead || c.Query("include_channel_mapping") == "true"))) {
 		h.scopedReadGroupPricing(c, id, fullRead)
 		return
