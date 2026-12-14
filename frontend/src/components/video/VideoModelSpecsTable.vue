@@ -190,7 +190,7 @@
    </template>
   </BaseDialog>
   <ConfirmDialog :show="!!impactMessage" :title="t('videoSpecs.impactModels')" :message="impactMessage" :confirm-text="t('videoSpecs.confirmImpact')" :cancel-text="t('videoSpecs.backToEdit')" @confirm="finishImpact(true)" @cancel="finishImpact(false)"/>
-  <ConfirmDialog :show="!!saleDraft" :danger="saleDraft?.action==='delist'" :title="saleDraft?t('videoSpecs.'+saleDraft.action):''" :message="saleDraft?t('videoSpecs.confirm_'+saleDraft.action,{model:saleDraft.model,group:selected?.name}):''" :confirm-text="saleDraft?t('videoSpecs.'+saleDraft.action):''" @confirm="saveSale" @cancel="saleDraft=null" />
+  <ConfirmDialog :show="!!saleDraft" :danger="saleDraft?.action==='delist'" :title="saleDraft?t('videoSpecs.'+saleDraft.action):''" :message="saleConfirmation" :confirm-text="saleDraft?t('videoSpecs.'+saleDraft.action):''" @confirm="saveSale" @cancel="saleDraft=null" />
   <ConfirmDialog :show="!!removeDraft" danger :title="t('videoSpecs.deleteTitle')" :message="removeDraft?t(removeDraft.card.models.length===1?'videoSpecs.deleteMessage':'videoSpecs.deleteMessagePartial',{group:selected?.name,model:removeDraft.model}):''" :confirm-text="t('videoSpecs.deleteConfirm')" @confirm="removePrice" @cancel="removeDraft=null" />
  </section>
 </template>
@@ -657,6 +657,17 @@ const checks=computed(()=>{
 })
 type SaleAction='pause'|'resume'|'delist'
 const saleDraft=ref<{model:string;action:SaleAction}|null>(null)
+const saleConfirmation = computed(() => {
+ const draft = saleDraft.value
+ if (!draft) return ''
+ const params = { model: draft.model, group: selected.value?.name }
+ switch (draft.action) {
+  case 'pause': return t('videoSpecs.confirm_pause',params)
+  case 'resume': return t('videoSpecs.confirm_resume',params)
+  case 'delist': return t('videoSpecs.confirm_delist',params)
+ }
+ return ''
+})
 function askSale(model:string,action:SaleAction){
  if(!canEdit.value||!canLeave())return
  resetDrafts();saleDraft.value={model,action}

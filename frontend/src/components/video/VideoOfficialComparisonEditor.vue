@@ -17,7 +17,7 @@
       </p>
       <label class="mt-2 block">{{ t('videoSpecs.comparisonMode') }}
         <select class="vm-select" :value="draft.examples?'examples':draft.unavailable?'unavailable':'direct'" @change="mode(slot,combo,$event)">
-          <option v-for="m in ['direct','examples','unavailable']" :key="m" :value="m">{{ t('videoSpecs.mode_'+m) }}</option>
+          <option v-for="(label, m) in modeLabels" :key="m" :value="m">{{ label }}</option>
         </select>
       </label>
       <template v-if="draft.examples">
@@ -60,6 +60,11 @@ import { draftFor,officialDraftDiscountMismatch, validOfficialDraft, type Offici
 const props = defineProps<{ model: VideoCatalogModel; drafts: Record<string, OfficialDraft>; disabled: boolean }>()
 const emit = defineEmits<{ change: [key: string, draft: OfficialDraft] }>()
 const { t } = useI18n()
+const modeLabels = computed(() => ({
+  direct: t('videoSpecs.mode_direct'),
+  examples: t('videoSpecs.mode_examples'),
+  unavailable: t('videoSpecs.mode_unavailable')
+}))
 
 const rows = computed(() => [...new Map((props.model.official_slots ?? []).map(slot => [slot.key, slot])).values()]
   .flatMap(slot => {

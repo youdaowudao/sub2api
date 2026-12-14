@@ -196,7 +196,7 @@ func applyVideoSale(row, fields ScopedGroupPriceRow, policy *adminaccess.Policy,
 			found = true
 		}
 	}
-	if !found && !(paused && req.Action == "delist") {
+	if !found && (!paused || req.Action != "delist") {
 		return nil, errSalePrice
 	}
 	if req.Action == "delist" {

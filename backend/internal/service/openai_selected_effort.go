@@ -151,7 +151,7 @@ func CheckOpenAIPersistentDenial(body []byte, rules []ReasoningEffortMapping) er
 		}
 		denied := &ReasoningEffortMappingDeniedError{Requested: "disabled"}
 		for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
-			if isGPT63PersistentEffort(model, gjson.GetBytes(body, path).Str) && !(path == "reasoning.effort" && gjson.GetBytes(body, "reasoning.experimental.persistent").IsObject()) {
+			if isGPT63PersistentEffort(model, gjson.GetBytes(body, path).Str) && (path != "reasoning.effort" || !gjson.GetBytes(body, "reasoning.experimental.persistent").IsObject()) {
 				return denied
 			}
 		}

@@ -257,7 +257,7 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	if err != nil {
 		return result, false, err
 	}
-	if policy != nil && !sale && !(presentation && (len(policy.VideoNoteModels(id, row.Text("platform"))) > 0 || len(policy.VideoModels(adminaccess.VideoOfficialWrite, id, row.Text("platform"))) > 0)) && !policy.AllowsGroupConfig("groups.pricing.write", id, row.Text("platform")) && !policy.AllowsGroupConfig("groups.status.write", id, row.Text("platform")) {
+	if policy != nil && !sale && (!presentation || len(policy.VideoNoteModels(id, row.Text("platform"))) == 0 && len(policy.VideoModels(adminaccess.VideoOfficialWrite, id, row.Text("platform"))) == 0) && !policy.AllowsGroupConfig("groups.pricing.write", id, row.Text("platform")) && !policy.AllowsGroupConfig("groups.status.write", id, row.Text("platform")) {
 		return result, false, service.ErrGroupNotFound
 	}
 	var changes service.ScopedGroupPriceRow

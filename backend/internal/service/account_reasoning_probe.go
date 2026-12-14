@@ -132,7 +132,11 @@ func (t reasoningProbeTarget) payload(probe string) (map[string]any, string) {
 	switch probe {
 	case "codex_update":
 		p["reasoning"] = map[string]string{"effort": "high"}
-		p["input"] = append([]map[string]any{{"type": "configuration_update", "reasoning": map[string]string{"effort": "disabled"}}}, p["input"].([]map[string]any)...)
+		input, ok := p["input"].([]map[string]any)
+		if !ok || len(input) == 0 {
+			return nil, ""
+		}
+		p["input"] = append([]map[string]any{{"type": "configuration_update", "reasoning": map[string]string{"effort": "disabled"}}}, input...)
 		return p, "reasoning.effort=high → input.configuration_update.reasoning.effort=disabled"
 	case "api_persistent":
 		p["reasoning"] = map[string]any{"experimental": map[string]any{"persistent": map[string]string{"deadline": "24h"}}}
@@ -213,6 +217,11 @@ func (s *AccountTestService) testReasoningProbe(c *gin.Context, a *Account, mode
 
 func (s *AccountTestService) runReasoningProbe(c *gin.Context, t reasoningProbeTarget, r *reasoningProbeResult) {
 	payload, sent := t.payload(r.Probe)
+	if payload == nil {
+		r.Status = "unknown"
+		r.Detail = "测试请求缺少对话内容，未向上游发送。请检查测试模板后重试。"
+		return
+	}
 	r.Sent = sent
 	r.Status = "network"
 	raw, err := json.Marshal(payload)
