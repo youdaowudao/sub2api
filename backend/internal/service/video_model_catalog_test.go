@@ -381,7 +381,8 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	require.Equal(t, stat, user[0].Models[0].Video.Combinations[0].UpstreamSuccess)
 	raw, err := json.Marshal(user)
 	require.NoError(t, err)
-	for _, private := range []string{supply, "manual", "private-upstream", "synthetic", "video.example"} {
+	require.Equal(t, "manual", stat.Source)
+	for _, private := range []string{supply, `"manual":`, "private-upstream", "synthetic", "video.example"} {
 		require.NotContains(t, string(raw), private)
 	}
 	cache.accounts[0].Credentials["base_url"] = "https://other.example/v1"
@@ -389,6 +390,17 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	catalog, err = gateway.VideoCatalogForKey(ctx, &APIKey{Group: &group})
 	require.NoError(t, err)
 	require.Nil(t, catalog["video-a"].Combinations[0].UpstreamSuccess)
+	with := false
+	group.VideoPresentation["video-a"] = VideoModelPresentation{Note: "keep", PausedSpecs: []VideoSpecPause{{"720p", 5, 10, &with}}}
+	admin, err = service.AdminVideoCatalog(ctx, 8)
+	require.NoError(t, err)
+	require.Empty(t, admin.Selected.Models)
+	require.Len(t, admin.Selected.PausedModels, 1)
+	require.Equal(t, "video-a", admin.Selected.PausedModels[0].ID)
+	require.NotEmpty(t, admin.Selected.PausedModels[0].Source.Accounts)
+	catalog, err = gateway.VideoCatalogForKey(ctx, &APIKey{Group: &group})
+	require.NoError(t, err)
+	require.Empty(t, catalog)
 }
 
 func TestOperationsCatalogAndPausedViews(t *testing.T) {

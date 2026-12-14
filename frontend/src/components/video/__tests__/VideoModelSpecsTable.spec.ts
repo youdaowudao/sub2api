@@ -57,7 +57,7 @@ describe('VideoModelSpecsTable',()=>{
     await openManagement(wrapper,'videoSpecs.tabOfficial')
     const amount='[data-testid="video-official-amount"]'
     await wrapper.get(amount).setValue('1')
-    await wrapper.get('[data-testid="video-official-discount"]').setValue('5.3')
+
     await wrapper.get('#video-official-form').trigger('submit')
     await flushPromises()
     expect(wrapper.text()).toContain('videoSpecs.saveInterrupted')
@@ -205,12 +205,12 @@ describe('VideoModelSpecsTable',()=>{
     expect(lines[3].find('.vm-official').exists()).toBe(true)
     expect(lines[3].find('.vm-official-fold').exists()).toBe(false)
   })
-  it('saves both official inputs, reopens their saved values and clears only the chosen tier', async()=>{
+  it('saves the official amount and calculates the discount, reopens their saved values and clears only the chosen tier', async()=>{
     const g=groupFixture(), key='720p/5/10/false/per_output_second/'
     g.models[0].official_slots=[{combination_index:0,key}]
     g.models[0].video.combinations[0].price.amount=.21
     api.admin.mockResolvedValueOnce({groups:[group],selected:g})
-    const values={amount:.4,discount:5.3}
+    const values={amount:.4}
     api.saveGroup.mockResolvedValueOnce({id:7,updated_at:'2026-12-02T04:01:00Z',video_presentation:{
       'video-a':{note:'Recommended video-a',rank:1,official_comparisons:{[key]:values}},'video-b':{rank:2},
     }})
@@ -221,8 +221,8 @@ describe('VideoModelSpecsTable',()=>{
     await wrapper.get(amount).setValue('.')
     expect((wrapper.get(amount).element as HTMLInputElement).value).toBe('.')
     await wrapper.get(amount).setValue('.4')
-    expect(button(wrapper,'common.save').attributes('disabled')).toBeDefined()
-    await wrapper.get(discount).setValue('5.3')
+    expect(wrapper.get('button[form="video-official-form"]').attributes('disabled')).toBeUndefined()
+    expect((wrapper.get(discount).element as HTMLInputElement).readOnly).toBe(true)
     expect(wrapper.text()).not.toContain('videoSpecs.officialMismatch')
     await wrapper.get('#video-official-form').trigger('submit')
     await flushPromises()
@@ -487,7 +487,7 @@ describe('real video configuration editor',()=>{
     expect((input.element as HTMLInputElement).value).toBe('1080p')
     confirm.mockRestore()
     await form.trigger('submit');await flushPromises();expect(api.saveSpec).not.toHaveBeenCalled();await button(wrapper,'videoSpecs.backToEdit').trigger('click');await flushPromises();expect(api.saveSpec).not.toHaveBeenCalled();await form.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
-    expect(api.saveSpec).toHaveBeenCalledWith(42,{group_id:7,target:'override',base_model:'provider-base',expected_revision:'revision-one',spec:{resolutions:['1080p']}},expect.objectContaining({sessionGuard:expect.any(Function)}))
+    expect(api.saveSpec).toHaveBeenCalledWith(42,{group_id:7,expected_group_ids:[7],target:'override',base_model:'provider-base',expected_revision:'revision-one',spec:{resolutions:['1080p']}},expect.objectContaining({sessionGuard:expect.any(Function)}))
     expect(api.admin).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('videoSpecs.savedUnconfirmed')
     expect(button(wrapper,'videoSpecs.manage').attributes('disabled')).toBeDefined()
@@ -574,7 +574,7 @@ describe('legacy repair while other models remain available',()=>{
       await wrapper.get('#video-spec-form').trigger('submit')
       await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
       expect(api.saveSpec.mock.calls[0][1]).toEqual({
-        group_id:7, target:'override', base_model:model, expected_revision:'revision-one', spec:saved
+        group_id:7, expected_group_ids:[7], target:'override', base_model:model, expected_revision:'revision-one', spec:saved
       })
       expect((await open()).element.value).toBe('fit_h3')
       expect(api.saveGroup).not.toHaveBeenCalled()
@@ -622,7 +622,7 @@ describe('legacy repair while other models remain available',()=>{
       expect(format.element.value).toBe('')
       await format.setValue('single_video_url')
       await form.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
-      expect(api.saveSpec.mock.calls[0][1]).toEqual({group_id:7,target:'override',base_model:'future-provider',expected_revision:'revision-one',spec:{reference_format:'single_video_url'}})
+      expect(api.saveSpec.mock.calls[0][1]).toEqual({group_id:7,expected_group_ids:[7],target:'override',base_model:'future-provider',expected_revision:'revision-one',spec:{reference_format:'single_video_url'}})
       expect(form.get('[role="alert"]').text()).toContain(invalidMessage)
       expect(format.element.value).toBe('single_video_url')
       expect(api.admin).toHaveBeenCalledTimes(1)
@@ -631,7 +631,7 @@ describe('legacy repair while other models remain available',()=>{
       await form.get('[data-testid="video-reference-max_videos"]').setValue(1)
       await form.get('[data-testid="video-reference-require_image_or_video"]').setValue(true)
       await form.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
-      expect(api.saveSpec.mock.calls[1][1]).toEqual({group_id:7,target:'override',base_model:'future-provider',expected_revision:'revision-one',spec:savedSpec})
+      expect(api.saveSpec.mock.calls[1][1]).toEqual({group_id:7,expected_group_ids:[7],target:'override',base_model:'future-provider',expected_revision:'revision-one',spec:savedSpec})
       expect(api.admin).toHaveBeenCalledTimes(2)
       expect(wrapper.text()).not.toContain('videoSpecs.savedUnconfirmed')
       const reopened=await openMapped()
@@ -642,7 +642,7 @@ describe('legacy repair while other models remain available',()=>{
       expect(reopened.get<HTMLInputElement>('[data-testid="video-reference-custom"]').element.checked).toBe(true)
       await reopened.get('[data-testid="video-reference-custom"]').setValue(false)
       await reopened.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
-      expect(api.saveSpec.mock.calls[2][1]).toEqual({group_id:7,target:'override',base_model:'future-provider',expected_revision:'revision-two',spec:{}})
+      expect(api.saveSpec.mock.calls[2][1]).toEqual({group_id:7,expected_group_ids:[7],target:'override',base_model:'future-provider',expected_revision:'revision-two',spec:{}})
       expect(api.repairAccounts).not.toHaveBeenCalled()
       expect(api.saveGroup).not.toHaveBeenCalled()
       expect(a.overrides).toEqual({'provider-base':{resolutions:['720p']}})
@@ -667,7 +667,7 @@ describe('legacy repair while other models remain available',()=>{
     await base.setValue('provider-other')
     await form.trigger('submit');await flushPromises();await button(wrapper,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
     confirm.mockRestore()
-    expect(api.saveSpec.mock.calls[0][1]).toMatchObject({group_id:7,target:'override',base_model:'provider-other',spec:{resolutions:['480p']}})
+    expect(api.saveSpec.mock.calls[0][1]).toMatchObject({group_id:7,expected_group_ids:[7],target:'override',base_model:'provider-other',spec:{resolutions:['480p']}})
     expect(api.repairAccounts).not.toHaveBeenCalled()
   })
   it('does not crash or display a false price when a historical card has no model list',async()=>{
@@ -828,7 +828,7 @@ describe('specified display and management contracts A6–A10 A13',()=>{
   await w.get('textarea').setValue('Retained draft')
   await w.get('[role="dialog"]').findAll('button').find(b=>b.text()==='common.save')!.trigger('click');await flushPromises()
   expect(w.get('.vm textarea').element).toHaveProperty('value','Retained draft')
-  expect(w.get('[role="dialog"] [role="alert"]').text()).toBe('Note save failed')
+  expect(w.get('[role="dialog"] [role="alert"]').text()).toBe('videoSpecs.conflict Note save failed')
   expect(api.saveGroup).toHaveBeenCalledTimes(1)
   expect(api.admin).toHaveBeenCalledTimes(1)
  })
@@ -1013,15 +1013,16 @@ describe('video price presentation (RMB and reference semantics)',()=>{
     const real=fixture(realID,1), fixed=fixture('fixed-reference',2), source=fixture('omni-fast-v2v',3)
     const ordinary=fixed.video.combinations[0]
     fixed.video.combinations.push({...ordinary,references:{min_videos:1,max_videos:3}})
-    source.video.combinations=[{...source.video.combinations[0],seconds:{values:[5,10]},references:{min_videos:1,max_videos:1},price:{unit:'per_item',amount:1.95}}]
+    Object.assign(real.video,{sale_notices:[{resolution:'480p',with_video:true,seconds:{min:5,max:15}}]})
+    source.video.combinations=[{...source.video.combinations[0],seconds:{values:[5,10]},references:{min_videos:1,max_videos:1,single_video_url_required:true},price:{unit:'per_item',amount:1.95}}]
     api.user.mockResolvedValue({groups:[{...group,models:[real,fixed,source]}]})
     const w=mount(VideoModelSpecsTable,{global:{stubs:{Teleport:true}}});await flushPromises()
     const groups=w.findAll('tbody')
-    expect(groups[0].text()).toContain('videoSpecs.paused480')
+    expect(groups[0].text()).toContain('480P ·')
     expect(groups[1].text()).toContain('videoSpecs.referenceIncluded')
     expect(groups[1].text()).not.toContain('videoSpecs.sourceVideoIncluded')
     expect(groups[2].text()).toContain('videoSpecs.sourceVideoIncluded')
-    expect(groups[2].text()).toContain('videoSpecs.sourceVideoRequired')
+    expect(groups[2].text()).toContain('videoSpecs.requiredLink')
     expect(groups[2].text()).toContain('¥1.95')
     expect(groups[2].text()).not.toContain('videoSpecs.referenceIncluded')
     expect(w.text()).not.toContain('$0.53')
@@ -1038,8 +1039,161 @@ describe('video price presentation (RMB and reference semantics)',()=>{
     expect(w.text()).toContain('videoSpecs.componentMargin')
     expect(w.text()).toContain('videoSpecs.orderMargin 7.7%')
     expect(w.text()).toContain('videoSpecs.refPlus ¥0.095')
-    expect(w.text()).toContain('videoSpecs.paused480')
+    expect(w.text()).not.toContain('videoSpecs.paused')
     expect(w.find('tr.vm-bad').exists()).toBe(true)
     expect(api.admin).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('video operations spreadsheet',()=>{
+ it('pastes by visible IDs, rejects overflow atomically, undoes and submits one reviewed patch',async()=>{
+  const w=renderAdmin();await flushPromises()
+  await button(w,'videoSpecs.sheet').trigger('click')
+  const first=w.get('[data-cell="0,0"]')
+  const paste=(text:string)=>first.trigger('paste',{clipboardData:{getData:()=>text}})
+  await paste('Seedance\tMini\tOne\nGrok\tPro\tTwo\nOverflow')
+  expect(w.text()).toContain('videoSpecs.sheetInvalid')
+  expect((first.element as HTMLInputElement).value).toBe('')
+  await paste('Seedance\tMini\tOne\nGrok\tPro\tTwo')
+  expect((w.get('[data-cell="1,2"]').element as HTMLInputElement).value).toBe('Two')
+  await button(w,'videoSpecs.sheetReset').trigger('click')
+  expect((first.element as HTMLInputElement).value).toBe('')
+  await paste('Seedance\tMini\tOne\nGrok\tPro\tTwo')
+  await button(w,'videoSpecs.sheetReview').trigger('click')
+  expect(api.saveGroup).not.toHaveBeenCalled()
+  expect(w.text()).toContain('video-b')
+  await button(w,'videoSpecs.confirmChange').trigger('click');await flushPromises()
+  expect(api.saveGroup).toHaveBeenCalledTimes(1)
+  expect(api.saveGroup.mock.calls[0][1]).toEqual({expected_updated_at:'2026-12-02T04:00:00Z',video_presentation_patch:{
+   categories:{'video-a':{family:'Seedance',variant:'Mini'},'video-b':{family:'Grok',variant:'Pro'}},notes:{'video-a':'One','video-b':'Two'}
+  }})
+  expect(api.saveSpec).not.toHaveBeenCalled()
+  await button(w,'videoSpecs.previewButton').trigger('click')
+  expect(w.get('[role="dialog"]').text()).toContain('video-a')
+  expect(w.get('[role="dialog"]').text()).not.toContain('videoSpecs.colCost')
+ })
+ it('suspends only the selected discrete duration, explicitly sending false',async()=>{
+  const g=configuredGroup()
+  g.models[0].video.combinations[0].seconds={values:[10,20,30,40,50,60]}
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  const w=renderAdmin();await flushPromises()
+  await w.findAll('tbody')[0].findAll('details button').at(-1)!.trigger('click')
+  expect(api.saveGroup).not.toHaveBeenCalled()
+  await w.findAll('button').filter(b=>b.text()==='videoSpecs.pause').at(-1)!.trigger('click')
+  expect(api.saveGroup.mock.calls[0][1].video_sale_patch).toEqual({model:'video-a',action:'pause',spec:{resolution:'720p',min_seconds:60,max_seconds:60,with_video:false}})
+ })
+ it('keeps a shared price card out of paste and edits only the selected account cost',async()=>{
+  const g=configuredGroup()
+  g.models[0].source!.accounts[0].base_models=['provider-base']
+  g.model_costs['video-a']={lines:[{account_id:42,account_name:'source account',base_model:'provider-base',cost_rules:structuredClone(priceFixture.video_rules!),reference_upstream_limits:null,expected_cost_revision:'v1'}],combinations:[[]]}
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  const w=renderAdmin();await flushPromises()
+  await button(w,'videoSpecs.sheet').trigger('click')
+  await button(w,'videoSpecs.tabPrice').trigger('click')
+  expect(w.find('[data-cell="0,0"]').exists()).toBe(false)
+  w.unmount()
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  api.saveSpec.mockResolvedValueOnce({expected_cost_revision:'v2'})
+  const edit=renderAdmin();await flushPromises()
+  await openManagement(edit,'videoSpecs.tabLines')
+  const cost=edit.get('#video-cost-form')
+  await cost.findAll('input[type="number"]').at(-1)!.setValue('.32')
+  await cost.trigger('submit')
+  expect(api.saveSpec).not.toHaveBeenCalled()
+  await button(edit,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
+  expect(api.saveSpec.mock.calls[0][1]).toEqual({target:'cost_override',group_id:7,base_model:'provider-base',expected_group_ids:[7],expected_revision:'revision-one',expected_cost_revision:'v1',cost_rules:[{...priceFixture.video_rules![0],price:.32}]})
+  expect(api.saveGroup).not.toHaveBeenCalled()
+  expect(edit.text()).toContain('videoSpecs.savedUnconfirmed')
+ })
+ it.each([['1080p',30,2.62,22.36,5.9],['480p',12,.208,1.41,7.4]] as const)('keeps real reference seconds when included at %s',async(res,max,price,amount,discount)=>{
+  const g=configuredGroup(),m=g.models[0],c=m.video.combinations[0]
+  c.seconds={min:5,max};c.resolution=res;c.price.amount=price;c.references={min_videos:1,max_videos:3}
+  const key=[res,5,max,true,'per_output_second',''].join('/')
+  m.official_slots=[{key,combination_index:0}]
+  const example={output_seconds:5,reference_seconds:5,aspect_ratio:'16:9',amount}
+  api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+  api.saveGroup.mockResolvedValueOnce({id:7,updated_at:'v2',video_presentation:{'video-a':{official_comparisons:{[key]:{examples:[example]}}}}})
+  const w=renderAdmin();await flushPromises()
+  await openManagement(w,'videoSpecs.tabOfficial')
+  const form=w.get('#video-official-form')
+  await form.get('select').setValue('examples')
+  const inputs=form.findAll('input[type="number"]')
+  expect(inputs[1].attributes('disabled')).toBeUndefined()
+  await inputs[1].setValue(5)
+  await form.get('input[type="text"]').setValue('16:9')
+  await inputs[2].setValue(amount)
+  await form.trigger('submit');await flushPromises()
+  expect(api.saveGroup.mock.calls[0][1].video_presentation_patch.official_comparisons['video-a'][key]).toEqual({examples:[example]})
+  expect(m.official_contexts?.[0].examples?.[0].discount).toBe(discount)
+  expect(c.price.reference_price_per_second).toBeUndefined()
+  expect(api.saveSpec).not.toHaveBeenCalled()
+ })
+})
+
+it('retains maintenance access and previews a removed upstream mapping before resuming',async()=>{
+ const g=configuredGroup(),m=g.models[0],a=m.source!.accounts[0]
+ g.models=[];g.paused_models=[m];g.before_pause={[m.id]:m.video.combinations}
+ g.presentation![m.id].paused_specs=[{resolution:'720p',min_seconds:5,max_seconds:10,with_video:false}]
+ a.defaults.max_seconds=30
+ a.overrides['provider-base']={models_by_seconds:{'30':'muse-video-30s'}}
+ api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+ const w=renderAdmin();await flushPromises()
+ expect(w.text()).not.toContain('videoSpecs.kindStaleNote')
+ await openManagement(w,'videoSpecs.tabSpec')
+ const input=w.get('textarea[placeholder="5=video-5s"]')
+ expect((input.element as HTMLTextAreaElement).value).toBe('30=muse-video-30s')
+ await input.setValue('')
+ expect(w.text()).toContain('30s · provider-base → muse-video-30s')
+ expect(w.text()).toContain('5–30s · provider-base → provider-base (videoSpecs.useBase)')
+ await w.get('#video-spec-form').trigger('submit');await flushPromises()
+ await button(w,'videoSpecs.backToEdit').trigger('click');await flushPromises()
+ expect(api.saveSpec).not.toHaveBeenCalled()
+ expect(api.saveGroup).not.toHaveBeenCalled()
+ expect(a.overrides['provider-base'].models_by_seconds).toEqual({'30':'muse-video-30s'})
+})
+
+it('previews the filtered default mapping for models that still allow 30 seconds',async()=>{
+ const g=configuredGroup(),a=g.models[0].source!.accounts[0]
+ a.defaults.max_seconds=30
+ a.defaults.models_by_seconds={'30':'muse-video-30s'}
+ a.overrides['provider-base']={max_seconds:30}
+ api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+ const w=renderAdmin();await flushPromises()
+ await openManagement(w,'videoSpecs.tabSpec')
+ const form=w.get('#video-spec-form')
+ const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+ try{await form.get('[data-testid="video-spec-target"]').setValue('defaults')}finally{confirm.mockRestore()}
+ const max=form.findAll('input[type="number"]').find(input=>(input.element as HTMLInputElement).value==='30')!
+ await max.setValue('10')
+ expect(w.text()).toContain('videoSpecs.beforeSwitch · 30s · provider-base → muse-video-30s')
+ expect(w.text()).toContain('videoSpecs.afterSwitch · 5–30s · provider-base → provider-base (videoSpecs.useBase)')
+ await form.trigger('submit');await flushPromises()
+ await button(w,'videoSpecs.backToEdit').trigger('click');await flushPromises()
+ expect(api.saveSpec).not.toHaveBeenCalled()
+ expect(a.defaults.models_by_seconds).toEqual({'30':'muse-video-30s'})
+ api.saveSpec.mockResolvedValueOnce({expected_revision:'revision-two'})
+ await form.trigger('submit');await flushPromises()
+ await button(w,'videoSpecs.confirmImpact').trigger('click');await flushPromises()
+ expect(api.saveSpec.mock.calls[0][1].spec.models_by_seconds).toEqual({})
+})
+
+it('discards duration drafts when repair pagination reuses the first index on another account',async()=>{
+ const g=groupFixture();g.models=[]
+ api.admin.mockResolvedValueOnce({groups:[group],selected:g})
+ const first={...sourceFixture(),base_model:undefined}
+ const second={...first,account_id:81,name:'other',defaults:{...first.defaults,default_seconds:8}}
+ api.repairAccounts.mockResolvedValueOnce({accounts:[first],has_more:true}).mockResolvedValueOnce({accounts:[second],has_more:false})
+ const w=renderAdmin();await flushPromises()
+ await button(w,'videoSpecs.repairSpec').trigger('click');await flushPromises()
+ const mode=()=>w.findAll('#video-spec-form select').find(el=>el.find('option[value="discrete"]').exists())!
+ const durations=()=>w.get('[placeholder="5, 10, 15"]')
+ await mode().setValue('discrete')
+ await durations().setValue('5,10')
+ await mode().setValue('range')
+ const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+ try{await button(w,'myVideos.next').trigger('click');await flushPromises()}finally{confirm.mockRestore()}
+ expect(w.get('#video-spec-form').text()).toContain('#81')
+ await mode().setValue('discrete')
+ expect((durations().element as HTMLInputElement).value).toBe('8')
+ expect(api.saveSpec).not.toHaveBeenCalled()
 })

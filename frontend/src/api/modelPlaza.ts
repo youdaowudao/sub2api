@@ -45,6 +45,7 @@ export interface PlazaTimePricing {
 }
 
 export interface VideoSuccessDisplay {
+  source?: 'feed' | 'manual'
   scope: 'spec' | 'resolution' | 'model'
   kind: 'output' | 'accepted'
   start: string
@@ -56,6 +57,7 @@ export interface VideoSuccessDisplay {
   percent: number
 }
 export interface VideoModelCombination {
+  notes?: Record<number,string>
   required_aspect_ratios?: string[]
   upstream_success?: VideoSuccessDisplay
   resolution: string
@@ -91,7 +93,8 @@ export interface VideoModelSpec {
   operations: ('create' | 'status' | 'download' | 'list')[]
   max_create_body_bytes: number
   combinations: VideoModelCombination[]
-  presentation?: { note?: string; rank?: number }
+  sale_notices?: { resolution:string; with_video:boolean; seconds:VideoModelCombination['seconds'] }[]
+  presentation?: { note?: string; rank?: number; family?:string; variant?:string }
 }
 
 export interface PlazaModel {

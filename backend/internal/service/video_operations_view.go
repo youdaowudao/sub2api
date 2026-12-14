@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/shopspring/decimal"
 )
 
 type videoViewKey struct{}
@@ -47,7 +48,7 @@ type videoViewSlot struct {
 	Aspect        []string          `json:"required_aspect_ratios,omitempty"`
 }
 
-func officialView(model *VideoModelSpec, saved map[string]VideoOfficialComparison) map[string]any {
+func officialView(model *VideoModelSpec, saved map[string]VideoOfficialComparison, before ...VideoModelCombination) map[string]any {
 	var combos []VideoModelCombination
 	if model != nil {
 		combos = model.Combinations
@@ -68,14 +69,14 @@ func officialView(model *VideoModelSpec, saved map[string]VideoOfficialCompariso
 			item["reason"] = "invalid"
 		case c.Unavailable:
 			item["unavailable"] = true
-		case c.valid():
-			item["amount"] = c.Amount
-			if videoOfficialDiscountMatches(combo.Price.Amount, c) {
-				item["discount"] = c.Discount
-			} else {
-				item["reason"] = "discount_mismatch"
-			}
 		default:
+			if c.valid() {
+				item["amount"] = c.Amount
+				item["discount"] = officialFold(decimal.NewFromFloat(combo.Price.Amount), c.Amount)
+			}
+			if len(c.Examples) == 0 {
+				break
+			}
 			contexts := videoOfficialContexts([]VideoModelCombination{combo}, map[string]VideoOfficialComparison{slot.Key: c})
 			if len(contexts) > 0 {
 				item["examples"] = contexts[0].Examples
@@ -86,6 +87,13 @@ func officialView(model *VideoModelSpec, saved map[string]VideoOfficialCompariso
 		}
 		preview = append(preview, item)
 	}
+	paused := []string{}
+	for _, slot := range videoOfficialSlots(before) {
+		if !seen[slot.Key] {
+			paused = append(paused, slot.Key)
+			seen[slot.Key] = true
+		}
+	}
 	old := []string{}
 	for key := range saved {
 		if !seen[key] {
@@ -93,7 +101,7 @@ func officialView(model *VideoModelSpec, saved map[string]VideoOfficialCompariso
 		}
 	}
 	slices.Sort(old)
-	return map[string]any{"official_comparisons": saved, "official_slots": slots, "preview": preview, "unmatched_keys": old, "price_basis": "group_default"}
+	return map[string]any{"official_comparisons": saved, "official_slots": slots, "preview": preview, "paused_keys": paused, "unmatched_keys": old, "price_basis": "group_default"}
 }
 
 // Project only explicitly authorized fields. Never return internal diagnostics,
@@ -167,7 +175,7 @@ func (v *VideoOperationsView) Project(ctx context.Context, id int64, row ScopedG
 	}
 	for m := range allowed {
 		if official {
-			result[m] = officialView(videos[m], g.VideoPresentation[m].OfficialComparisons)
+			result[m] = officialView(videos[m], g.VideoPresentation[m].OfficialComparisons, diag.beforePause[m]...)
 			continue
 		}
 		state := "unconfigured"
@@ -178,10 +186,16 @@ func (v *VideoOperationsView) Project(ctx context.Context, id int64, row ScopedG
 			state = "disabled"
 		case videos[m] != nil:
 			state = "selling"
+		case len(diag.beforePause[m]) > 0:
+			state = "paused"
 		case len(reasons[m]) > 0:
 			state = "pending"
 		}
-		result[m] = map[string]any{"status": state, "reasons": reasons[m]}
+		info := map[string]any{"status": state, "reasons": reasons[m]}
+		if paused := g.VideoPresentation[m].PausedSpecs; len(paused) > 0 {
+			info["paused_specs"] = paused
+		}
+		result[m] = info
 	}
 	out := ScopedGroupPriceRow{"id": row["id"], "updated_at": row["updated_at"]}
 	out.Set("video_models", result)

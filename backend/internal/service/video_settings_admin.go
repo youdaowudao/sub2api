@@ -37,17 +37,21 @@ type VideoSettingsSource struct {
 }
 
 type VideoSettingsPatch struct {
-	GroupID          int64          `json:"group_id"`
-	Target           string         `json:"target"`
-	BaseModel        string         `json:"base_model,omitempty"`
-	ExpectedRevision string         `json:"expected_revision"`
-	Spec             map[string]any `json:"spec"`
+	ExpectedGroupIDs     []int64               `json:"expected_group_ids,omitempty"`
+	ExpectedCostRevision string                `json:"expected_cost_revision,omitempty"`
+	CostRules            []VideoRelayPriceRule `json:"cost_rules,omitempty"`
+	GroupID              int64                 `json:"group_id"`
+	Target               string                `json:"target"`
+	BaseModel            string                `json:"base_model,omitempty"`
+	ExpectedRevision     string                `json:"expected_revision"`
+	Spec                 map[string]any        `json:"spec"`
 }
 type VideoSettingsResult struct {
-	AccountID        int64          `json:"account_id"`
-	UpdatedAt        time.Time      `json:"updated_at"`
-	CurrentSpec      map[string]any `json:"current_spec"`
-	ExpectedRevision string         `json:"expected_revision"`
+	ExpectedCostRevision string         `json:"expected_cost_revision,omitempty"`
+	AccountID            int64          `json:"account_id"`
+	UpdatedAt            time.Time      `json:"updated_at"`
+	CurrentSpec          map[string]any `json:"current_spec"`
+	ExpectedRevision     string         `json:"expected_revision"`
 }
 
 var errVideoSettingsUnavailable = infraerrors.BadRequest("VIDEO_SETTINGS_UNAVAILABLE", "此账号尚未配置可编辑的视频设置，请在原账号管理完善后刷新；本次未保存")
@@ -202,20 +206,41 @@ func videoSettingsSource(a *Account, cfg *config.Config) VideoSettingsSource {
 	return out
 }
 
-func replaceVideoSettingsRow(old map[string]any, submitted map[string]any) map[string]any {
+func videoCostRevision(a *Account, base string) (string, bool) {
+	raw, ok := videoRelayObject(a.Credentials[OpenAIVideoRelayCredentialsKey])
+	if !ok {
+		return "", false
+	}
+	row, ok := videoRelayOverride(raw, base)
+	if !ok {
+		return "", false
+	}
+	_, explicit := row["cost_rules"]
+	ids := slices.Clone(a.GroupIDs)
+	slices.Sort(ids)
+	// The DB projection uses generic JSON while a freshly normalized row uses typed rules.
+	b, err := json.Marshal([]any{a.ID, base, ids, explicit, row["cost_rules"], raw["cost_rules"]})
+	var canonical []any
+	if err != nil || json.Unmarshal(b, &canonical) != nil {
+		return "", false
+	}
+	b, _ = json.Marshal(canonical)
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:]), explicit
+}
+func replaceVideoSettingsFields(old map[string]any, submitted map[string]any, keys []string) map[string]any {
 	out := maps.Clone(old)
 	if out == nil {
 		out = map[string]any{}
 	}
-	for _, key := range videoSettingsKeys() {
+	for _, key := range keys {
 		delete(out, key)
 	}
 	maps.Copy(out, submitted)
 	return out
 }
 
-// applyVideoSettingsPatch never sets/removes the root, capabilities or price
-// metadata. Normalization validates the complete candidate but only the target
+// The spec and cost targets have disjoint write sets. Normalization validates the complete candidate but only the target
 // explicit fields are copied back to the original configuration.
 func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.Config) (map[string]any, bool, error) {
 	source := videoSettingsSource(a, cfg)
@@ -232,11 +257,25 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 	if !groupOK || patch.ExpectedRevision == "" || source.ExpectedRevision != patch.ExpectedRevision {
 		return nil, false, errVideoSettingsConflict
 	}
+	if patch.ExpectedGroupIDs != nil && !videoRelayEqualBindings(a.GroupIDs, patch.ExpectedGroupIDs) {
+		return nil, false, errVideoSettingsConflict
+	}
 	defaults := patch.Target == "defaults"
-	if patch.Spec == nil || (defaults && patch.BaseModel != "") || (!defaults && (patch.Target != "override" || !validVideoPresentationID(patch.BaseModel))) {
+	cost := patch.Target == "cost_override"
+	keys := videoSettingsKeys()
+	if cost {
+		rev, _ := videoCostRevision(a, patch.BaseModel)
+		if source.SpecState != "valid" || !validVideoPresentationID(patch.BaseModel) || !slices.Contains(source.BaseModels, patch.BaseModel) || rev == "" || rev != patch.ExpectedCostRevision {
+			return nil, false, errVideoSettingsConflict
+		}
+		if patch.Spec != nil || len(patch.CostRules) == 0 {
+			return nil, false, errVideoSettingsInvalid
+		}
+		keys = []string{"cost_rules"}
+		patch.Spec = map[string]any{"cost_rules": patch.CostRules}
+	} else if patch.ExpectedCostRevision != "" || patch.CostRules != nil || patch.Spec == nil || (defaults && patch.BaseModel != "") || (!defaults && (patch.Target != "override" || !validVideoPresentationID(patch.BaseModel))) {
 		return nil, false, errVideoSettingsInvalid
 	}
-	keys := videoSettingsKeys()
 	for key, v := range patch.Spec {
 		if !slices.Contains(keys, key) || v == nil {
 			return nil, false, errVideoSettingsInvalid
@@ -248,7 +287,7 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 	var old map[string]any
 	if defaults {
 		old = raw
-		candidateRoot = replaceVideoSettingsRow(raw, patch.Spec)
+		candidateRoot = replaceVideoSettingsFields(raw, patch.Spec, keys)
 	} else {
 		row, valid := videoRelayOverride(raw, patch.BaseModel)
 		if !valid {
@@ -259,7 +298,7 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 		if candidateRows == nil {
 			candidateRows = map[string]any{}
 		}
-		candidateRows[patch.BaseModel] = replaceVideoSettingsRow(old, patch.Spec)
+		candidateRows[patch.BaseModel] = replaceVideoSettingsFields(old, patch.Spec, keys)
 		candidateRoot["model_overrides"] = candidateRows
 	}
 	// JSON deep copy: shared originals must not be mutated even when a
@@ -302,7 +341,7 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 			normalized[key] = v
 		}
 	}
-	updated := replaceVideoSettingsRow(old, normalized)
+	updated := replaceVideoSettingsFields(old, normalized, keys)
 	final := maps.Clone(raw)
 	if defaults {
 		final = updated
@@ -370,7 +409,7 @@ func (s *adminServiceImpl) PatchAccountVideoSettings(ctx context.Context, id int
 		return VideoSettingsResult{}, err
 	}
 	if p := adminaccess.RestrictedFromContext(ctx); p != nil && !p.Policy.HasVideoFull() && !(p.Policy.HasGroupFull(patch.GroupID) && p.Policy.MayChangeAllGroups(a.GroupIDs)) {
-		if adminaccess.StandardAccountPrincipal(ctx) == nil || !p.Policy.LegacyAllows(adminaccess.AccountFullPermission, scopedAccountResource(a)) {
+		if patch.Target == "cost_override" || adminaccess.StandardAccountPrincipal(ctx) == nil || !p.Policy.LegacyAllows(adminaccess.AccountFullPermission, scopedAccountResource(a)) {
 			return VideoSettingsResult{}, ErrAccountNotFound
 		}
 		if err := StandardAccountAccess(txctx, a); err != nil {
@@ -395,5 +434,9 @@ func (s *adminServiceImpl) PatchAccountVideoSettings(ctx context.Context, id int
 	if changed {
 		repo.ScopedAdminCommitted(ctx, a.ID, false)
 	}
-	return VideoSettingsResult{AccountID: a.ID, UpdatedAt: a.UpdatedAt, CurrentSpec: current, ExpectedRevision: videoSettingsSource(a, s.cfg).ExpectedRevision}, nil
+	costRevision := ""
+	if patch.Target == "cost_override" {
+		costRevision, _ = videoCostRevision(a, patch.BaseModel)
+	}
+	return VideoSettingsResult{ExpectedCostRevision: costRevision, AccountID: a.ID, UpdatedAt: a.UpdatedAt, CurrentSpec: current, ExpectedRevision: videoSettingsSource(a, s.cfg).ExpectedRevision}, nil
 }

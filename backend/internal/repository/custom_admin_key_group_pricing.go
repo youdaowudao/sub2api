@@ -330,7 +330,7 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 			before := service.VideoPresentationForAuth(*result.VideoPresentation)
 			projected := service.VideoPresentationForAuth(value)
 			result.OfficialComparisonOnly = maps.EqualFunc(before, projected, func(a, b service.VideoModelPresentation) bool {
-				return a.Paused == b.Paused && a.Note == b.Note && a.Rank == b.Rank && reflect.DeepEqual(a.Success, b.Success)
+				return a.Paused == b.Paused && reflect.DeepEqual(a.PausedSpecs, b.PausedSpecs) && a.Note == b.Note && a.Rank == b.Rank && reflect.DeepEqual(a.Success, b.Success)
 			})
 		}
 		result.VideoPresentation = &value

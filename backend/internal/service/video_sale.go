@@ -62,13 +62,18 @@ func canCheckMissingVideoPrice(g *Group) bool {
 }
 
 type saleRequest struct {
-	Model  string `json:"model"`
-	Action string `json:"action"`
+	Spec   *VideoSpecPause `json:"spec,omitempty"`
+	Model  string          `json:"model"`
+	Action string          `json:"action"`
 }
 
 func parseVideoSale(fields ScopedGroupPriceRow, policy *adminaccess.Policy, id int64) (saleRequest, error) {
 	var req saleRequest
 	if len(fields) != 2 || fields["expected_updated_at"] == nil || adminaccess.DecodeStrictJSON(fields["video_sale_patch"], &req) != nil || !validVideoPresentationID(req.Model) || strings.Contains(req.Model, "*") {
+		return req, errSaleTarget
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(fields["video_sale_patch"], &raw) != nil || raw["spec"] != nil && (req.Spec == nil || !req.Spec.valid() || req.Action == "delist") {
 		return req, errSaleTarget
 	}
 	permission := adminaccess.VideoSaleWrite
@@ -99,7 +104,7 @@ func (s *ModelPlazaService) PrepareVideoSale(ctx context.Context, id int64, fiel
 		policy = &p.Policy
 	}
 	req, err := parseVideoSale(fields, policy, id)
-	if err != nil || req.Action != "resume" {
+	if err != nil || req.Action != "resume" || req.Spec != nil {
 		return ctx, err
 	}
 	if s == nil || s.videoGateway == nil {
@@ -196,53 +201,59 @@ func applyVideoSale(row, fields ScopedGroupPriceRow, policy *adminaccess.Policy,
 			found = true
 		}
 	}
-	if !found && (!paused || req.Action != "delist") {
-		return nil, errSalePrice
-	}
-	if req.Action == "delist" {
-		if !g.ModelAllowlist.Enabled {
-			return nil, errSaleAllowlist
-		}
-		list := g.ModelAllowlist
-		list.Models = slices.DeleteFunc(slices.Clone(list.Models), func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), m) })
-		if len(list.Models) == 0 {
-			return nil, infraerrors.Conflict("VIDEO_SALE_EMPTY_LIST", "下架后白名单将为空，请先调整分组")
-		}
-		if _, err = normalizeGroupModelAllowlist(list); err != nil || list.Allows(m) {
-			return nil, errSaleAllowlist
-		}
-		delete(entries, m)
-		changes := videoEntryChanges(row, entries)
-		if !ScopedGroupJSONEqual(row["model_allowlist"], mustVideoJSON(list)) {
-			changes.Set("model_allowlist", list)
-		}
-		if found {
-			patch := map[string]any{"remove": []scopedPriceTarget{{Platform: PlatformOpenAI, Models: []string{m}}}}
-			raw, err := scopedPriceCardPatch(row["model_pricing"], mustVideoJSON(patch), PlatformOpenAI)
-			if err != nil {
-				return nil, errSaleTarget
-			}
-			g.ModelPricing = nil
-			if err = json.Unmarshal(raw, &g.ModelPricing); err != nil {
-				return nil, errSaleTarget
-			}
-			changes["model_pricing"] = raw
-		}
-		if matchGroupModelPricingForRelay(g, m, true) != nil {
-			return nil, infraerrors.Conflict("VIDEO_SALE_FALLBACK", "其他价卡仍会匹配该型号，请先调整分组")
-		}
-		return changes, nil
-	}
-	if paused != (req.Action == "resume") {
-		return nil, errSaleTarget
-	}
-	if paused {
-		if err = src.check(g, m); err != nil {
+	if req.Spec != nil {
+		if err = updateVideoSpecSale(g, req, entry, found); err != nil {
 			return nil, err
 		}
-		delete(entry, "paused")
 	} else {
-		entry.Set("paused", true)
+		if !found && (!paused || req.Action != "delist") {
+			return nil, errSalePrice
+		}
+		if req.Action == "delist" {
+			if !g.ModelAllowlist.Enabled {
+				return nil, errSaleAllowlist
+			}
+			list := g.ModelAllowlist
+			list.Models = slices.DeleteFunc(slices.Clone(list.Models), func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), m) })
+			if len(list.Models) == 0 {
+				return nil, infraerrors.Conflict("VIDEO_SALE_EMPTY_LIST", "下架后白名单将为空，请先调整分组")
+			}
+			if _, err = normalizeGroupModelAllowlist(list); err != nil || list.Allows(m) {
+				return nil, errSaleAllowlist
+			}
+			delete(entries, m)
+			changes := videoEntryChanges(row, entries)
+			if !ScopedGroupJSONEqual(row["model_allowlist"], mustVideoJSON(list)) {
+				changes.Set("model_allowlist", list)
+			}
+			if found {
+				patch := map[string]any{"remove": []scopedPriceTarget{{Platform: PlatformOpenAI, Models: []string{m}}}}
+				raw, err := scopedPriceCardPatch(row["model_pricing"], mustVideoJSON(patch), PlatformOpenAI)
+				if err != nil {
+					return nil, errSaleTarget
+				}
+				g.ModelPricing = nil
+				if err = json.Unmarshal(raw, &g.ModelPricing); err != nil {
+					return nil, errSaleTarget
+				}
+				changes["model_pricing"] = raw
+			}
+			if matchGroupModelPricingForRelay(g, m, true) != nil {
+				return nil, infraerrors.Conflict("VIDEO_SALE_FALLBACK", "其他价卡仍会匹配该型号，请先调整分组")
+			}
+			return changes, nil
+		}
+		if paused != (req.Action == "resume") {
+			return nil, errSaleTarget
+		}
+		if paused {
+			if err = src.check(g, m); err != nil {
+				return nil, err
+			}
+			delete(entry, "paused")
+		} else {
+			entry.Set("paused", true)
+		}
 	}
 	if len(entry) == 0 {
 		delete(entries, m)

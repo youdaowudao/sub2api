@@ -4,7 +4,7 @@ import type { VideoRelayPriceRule } from '@/types/videoRelay'
 import { OPENAI_VIDEO_MAX_SECONDS } from '@/components/account/openAIVideoSettings'
 
 const rows = defineModel<VideoRelayPriceRule[]>({ required: true })
-defineProps<{ cost?: boolean }>()
+defineProps<{ cost?: boolean; resetUnitPrice?:boolean }>()
 const { t } = useI18n()
 
 function add() {
@@ -64,7 +64,7 @@ function priceChange(row: VideoRelayPriceRule, event: Event) {
           <input v-model.number="row.max_seconds" type="number" :min="1" :max="OPENAI_VIDEO_MAX_SECONDS" step="1" class="input mt-1" required />
         </label>
         <label class="min-w-0 text-xs">{{ t('admin.videoRelay.unit') }}
-          <select v-model="row.unit" class="input mt-1">
+          <select v-model="row.unit" @change="resetUnitPrice && (row.price=null)" class="input mt-1">
             <option value="per_second">{{ t('admin.videoRelay.per_second') }}</option>
             <option value="per_item">{{ t('admin.videoRelay.per_item') }}</option>
           </select>

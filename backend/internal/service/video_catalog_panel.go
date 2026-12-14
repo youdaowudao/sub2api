@@ -42,8 +42,10 @@ type VideoCatalogGroup struct {
 	VideoCatalog string              `json:"video_catalog,omitempty"`
 }
 type AdminVideoCatalogGroup struct {
-	MissingPriceChecked bool `json:"missing_price_checked,omitempty"`
-	PresentationInvalid bool `json:"presentation_invalid,omitempty"`
+	PausedModels        []VideoCatalogModel                `json:"paused_models,omitempty"`
+	BeforePause         map[string][]VideoModelCombination `json:"before_pause,omitempty"`
+	MissingPriceChecked bool                               `json:"missing_price_checked,omitempty"`
+	PresentationInvalid bool                               `json:"presentation_invalid,omitempty"`
 	VideoCatalogGroup
 	UpdatedAt                 time.Time                         `json:"updated_at"`
 	RateMultiplier            float64                           `json:"rate_multiplier"`
@@ -311,6 +313,17 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		return out, nil
 	}
 	selected.Models = sortedVideoCatalogModels(videos)
+	// Keep the same maintenance and cost inputs as before filtering by tier.
+	// Paused models never become members of the public or on-sale list.
+	activeCount := len(selected.Models)
+	if canMaintainOfficial {
+		selected.BeforePause = diag.beforePause
+		for id, rows := range diag.beforePause {
+			if videos[id] == nil && len(rows) > 0 {
+				selected.Models = append(selected.Models, VideoCatalogModel{ID: id, Video: &VideoModelSpec{Combinations: rows, Presentation: videoCatalogPresentation(g, id)}})
+			}
+		}
+	}
 	for i := range selected.Models {
 		m := &selected.Models[i]
 		if canMaintainOfficial {
@@ -356,6 +369,8 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		}
 	}
 	s.videoCatalogAdminCosts(ctx, g, selected, diag, preloaded)
+	selected.PausedModels = selected.Models[activeCount:]
+	selected.Models = selected.Models[:activeCount]
 	return out, nil
 }
 func (s *ModelPlazaService) ListVideoRepairAccounts(ctx context.Context, groupID int64, page, pageSize int) (VideoRepairAccounts, error) {

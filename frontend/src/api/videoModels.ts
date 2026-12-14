@@ -3,17 +3,21 @@ import type { VideoModelSpec, VideoModelCombination, VideoSuccessDisplay } from 
 import type { ChannelModelPricing } from './admin/channels'
 import type { OpenAIVideoSettings, VideoRelayModelOverride } from '@/components/account/openAIVideoSettings'
 
-export interface VideoOfficialExample { output_seconds: number; reference_seconds: number; aspect_ratio?: string; amount: number }
+export interface VideoOfficialExample { output_seconds: number; reference_seconds: number; aspect_ratio?: string; amount?: number; output_unit?: "per_second" | "per_item"; output_price?: number; reference_price_per_second?: number }
 export interface VideoOfficialComparison { amount?: number; discount?: number; examples?: VideoOfficialExample[]; unavailable?: boolean }
-export interface VideoOfficialContext extends VideoOfficialPosition { examples?: (VideoOfficialExample & { discount: number })[]; unavailable?: boolean }
+export interface VideoOfficialContext extends VideoOfficialPosition { mismatch?: boolean; examples?: (VideoOfficialExample & { amount:number; discount: number })[]; unavailable?: boolean }
 export interface VideoOfficialPosition { combination_index: number; seconds?: number }
 export interface VideoOfficialSlot extends VideoOfficialPosition { key: string }
 export interface VideoOfficialOffer extends VideoOfficialPosition { amount: number; discount?: number }
-export type VideoSuccessRecord = Omit<VideoSuccessDisplay, 'scope' | 'percent'> & { scope: string; real_only: boolean; percent?: number }
+export type VideoSuccessRecord = Omit<VideoSuccessDisplay, 'scope' | 'percent' | 'source'> & { scope: string; real_only: boolean; percent?: number }
 export type VideoSuccessManual = { supply: string; manual: VideoSuccessRecord[] }
 export type VideoSuccessSource = { statistics_url: string; enabled: boolean }
-export type VideoPresentation = { paused?:boolean; success?: VideoSuccessManual; note?: string; rank?: number; official_comparisons?: Record<string, VideoOfficialComparison> }
+export type VideoSpecPause = { resolution:string; min_seconds:number; max_seconds:number; with_video:boolean }
+export type VideoCategory = { family?: string; variant?: string }
+export type VideoPresentation = VideoCategory & { paused_specs?:VideoSpecPause[]; slot_notes?:Record<string,string>; paused?:boolean; success?: VideoSuccessManual; note?: string; rank?: number; official_comparisons?: Record<string, VideoOfficialComparison> }
 export type VideoPresentationPatch = {
+  categories?:Record<string,VideoCategory|null>
+  slot_notes?:Record<string,Record<string,string|null>>
   success?: Record<string, VideoSuccessManual | null>
   notes?: Record<string, string>
   order?: string[]
@@ -58,6 +62,7 @@ export interface VideoCatalogLineCost {
  cost_reason?: 'missing' | 'uncovered' | 'invalid' | 'ambiguous'
 }
 export interface VideoCatalogLine {
+ expected_cost_revision?:string; cost_explicit?:boolean
  account_id: number; account_name: string; base_model: string
  cost_rules: NonNullable<ChannelModelPricing['video_rules']> | null
  reference_upstream_limits: NonNullable<VideoModelCombination['references']['upstream_duration_limits']> | null
@@ -69,6 +74,8 @@ export interface VideoCatalogIssue {
  lines: Pick<VideoCatalogLine, 'account_id' | 'account_name' | 'base_model'>[]; sources: VideoSettingsSource[]
 }
 export interface AdminVideoCatalogGroup extends VideoCatalogGroup {
+  paused_models?:VideoCatalogModel[]
+  before_pause?:Record<string,VideoModelCombination[]>
   price_warning_margin_percent: number
   cost_unavailable?: boolean
   model_costs: Record<string, VideoCatalogModelCost>
@@ -83,9 +90,11 @@ export interface AdminVideoCatalogGroup extends VideoCatalogGroup {
   presentation: Record<string, VideoPresentation> | null
 }
 export type VideoSettingsSave = {
+  expected_group_ids?:number[]
   group_id: number
   expected_revision: string
 } & (
+  | { target: 'cost_override'; base_model:string; expected_cost_revision:string; cost_rules:NonNullable<VideoCatalogLine['cost_rules']>; spec?:never }
   | { target: 'defaults'; spec: Partial<OpenAIVideoSettings>; base_model?: never }
   | { target: 'override'; spec: VideoRelayModelOverride; base_model: string }
 )
@@ -108,10 +117,10 @@ export const videoModelsAPI = {
   async repairAccounts(groupId: number, page: number, options?: SessionRequestOptions) {
     return (await apiClient.get<{ accounts: VideoSettingsSource[]; has_more: boolean }>('/admin/video-models/repair-accounts', { params: { group_id: groupId, page, page_size: 20 }, ...options })).data
   },
-  async saveGroup(id: number, fields: { expected_updated_at: string; video_sale_patch?:{model:string;action:'pause'|'resume'|'delist'}; video_presentation_patch?: VideoPresentationPatch; model_pricing_patch?: { create_only?: true; upsert?: ChannelModelPricing[]; remove?: { platform: string; models: string[] }[] } }, options?: SessionRequestOptions) {
+  async saveGroup(id: number, fields: { expected_updated_at: string; video_sale_patch?:{spec?:VideoSpecPause;model:string;action:'pause'|'resume'|'delist'}; video_presentation_patch?: VideoPresentationPatch; model_pricing_patch?: { create_only?: true; upsert?: ChannelModelPricing[]; remove?: { platform: string; models: string[] }[] } }, options?: SessionRequestOptions) {
     return (await apiClient.patch<{ id: number; updated_at: string; video_presentation?: Record<string, VideoPresentation> | null }>('/admin/groups/' + id, fields, options)).data
   },
   async saveSpec(id: number, fields: VideoSettingsSave, options?: SessionRequestOptions) {
-    return (await apiClient.patch<{ account_id: number; updated_at: string; current_spec: Partial<OpenAIVideoSettings> | VideoRelayModelOverride; expected_revision: string }>('/admin/accounts/' + id + '/video-settings', fields, options)).data
+    return (await apiClient.patch<{ account_id: number; updated_at: string; expected_cost_revision?:string; current_spec: Partial<OpenAIVideoSettings> | VideoRelayModelOverride; expected_revision: string }>('/admin/accounts/' + id + '/video-settings', fields, options)).data
   }
 }

@@ -124,8 +124,8 @@
               {{ videoModelSummary(m.video.combinations) }}
             </p>
             <p v-if="m.video?.presentation?.note" class="mt-1 whitespace-pre-wrap break-words text-xs text-gray-600 dark:text-dark-300">{{ m.video.presentation.note }}</p>
-            <p v-if="m.video && is480Paused(m.name,m.video.combinations)" class="mt-1 text-xs">{{ t('videoSpecs.paused480') }}</p>
-            <p v-if="m.video?.combinations.some(c=>hasSourceVideo(m.name,c) && !c.price.reference_billing_mode)" class="mt-1 text-xs">{{ t('videoSpecs.sourceVideoIncluded') }}</p>
+            <p v-for="(pause,pi) in m.video?.sale_notices" :key="pi" class="mt-1 text-xs">{{ pause.resolution.toUpperCase() }} · {{ durationText(pause,t) }} · {{ t(pause.with_video?'videoSpecs.withVideo':'videoSpecs.withoutVideo') }} · {{ t('videoSpecs.paused') }}</p>
+            <p v-if="m.video?.combinations.some(c=>hasSourceVideo(c) && !c.price.reference_billing_mode)" class="mt-1 text-xs">{{ t('videoSpecs.sourceVideoIncluded') }}</p>
           </td>
 
           <td v-if="m.video" colspan="3" class="pz-cell px-3 py-2.5 align-middle">
@@ -138,13 +138,14 @@
                     <span class="font-sans text-xs font-normal">
                       {{ t(combination.price.unit === 'per_item' ? 'modelPlaza.video.perItem' : 'modelPlaza.video.perOutputSecond') }}
                     </span>
-                    <p v-if="combination.price.reference_billing_mode === 'reference_seconds'" class="text-xs">{{ t('modelPlaza.video.referenceAdditional',{price:combination.price.reference_price_per_second}) }}</p><p v-else-if="includedReference(combination) && !hasSourceVideo(m.name,combination)" class="text-xs">{{ t('videoSpecs.referenceIncluded') }}</p>
+                    <p v-if="combination.price.reference_billing_mode === 'reference_seconds'" class="text-xs">{{ t('modelPlaza.video.referenceAdditional',{price:combination.price.reference_price_per_second}) }}</p><p v-else-if="includedReference(combination) && !hasSourceVideo(combination)" class="text-xs">{{ t('videoSpecs.referenceIncluded') }}</p>
                   </span>
                 </div>
                 <p class="text-xs text-gray-500 dark:text-dark-400">
-                  {{ videoReferenceSummary(combination, m.name) }}
+                  {{ videoReferenceSummary(combination) }}
+                  <small v-for="note in noteLines(combination)" :key="note" class="block">{{ note }}</small>
                   <span v-if="combination.required_aspect_ratios?.length">{{ t('videoSpecs.aspectRequired',{values:combination.required_aspect_ratios.join(' / ')}) }}</span>
-                  <span v-for="offer in [...(m.official_comparisons??[]),...(m.official_contexts??[])].filter(o=>o.combination_index===index)" :key="offer.seconds??0" class="block">
+                  <span v-for="offer in [...(m.official_comparisons??[]),...(m.official_contexts??[])].filter(o=>o.combination_index===index)" :key="String(offer.seconds??0)+('amount' in offer?'price':'context')" class="block">
                     {{ t('videoSpecs.colOfficial') }} {{ offer.seconds?t('videoSpecs.secondsOne',{seconds:offer.seconds}):'' }}
                     <VideoOfficialDetails :offer="offer" :combo="combination"/>
                   </span>
@@ -369,7 +370,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
 import VideoOfficialDetails from '@/components/video/VideoOfficialDetails.vue'
-import { hasSourceVideo, is480Paused, includedReference } from '@/components/video/videoSpecDisplay'
+import { hasSourceVideo, durationText, noteLines, includedReference } from '@/components/video/videoSpecDisplay'
 import { platformAccentColor, platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 import {
   BILLING_MODE_TOKEN,
@@ -475,11 +476,11 @@ function videoModelSummary(combinations: VideoModelCombination[]): string {
   return [...new Set(combinations.map((combination) => combination.resolution))].join(' / ')
 }
 
-function videoReferenceSummary(combination: VideoModelCombination, modelID: string): string {
+function videoReferenceSummary(combination: VideoModelCombination): string {
   const { references: refs, reference_video_status: status } = combination
   const details: string[] = []
   if (refs.min_videos > 0) {
-    details.push(refs.single_video_url_required ? t('videoSpecs.requiredLink') : hasSourceVideo(modelID,combination) ? t('videoSpecs.sourceVideoRequired') : t('modelPlaza.video.videoCount', { min: refs.min_videos, max: refs.max_videos }))
+    details.push(refs.single_video_url_required ? t('videoSpecs.requiredLink') : t('modelPlaza.video.videoCount', { min: refs.min_videos, max: refs.max_videos }))
   }
   if (refs.max_images) details.push(t('modelPlaza.video.images', { count: refs.max_images }))
   if (refs.max_audios) details.push(t('modelPlaza.video.audios', { count: refs.max_audios }))

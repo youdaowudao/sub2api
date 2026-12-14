@@ -80,7 +80,7 @@ func TestVideoOfficialComparisonPatchKeepsOtherPresentation(t *testing.T) {
 
 	fields["video_presentation_patch"] = json.RawMessage(`{"official_comparisons":{"video-a":{"720p/5/10/false/per_output_second/":{"amount":2}}}}`)
 	_, err = ApplyScopedGroupPricePatch(row, fields, nil, 1)
-	require.ErrorIs(t, err, ErrVideoOfficialComparisonInvalid)
+	require.NoError(t, err)
 	fields["video_presentation_patch"] = json.RawMessage(`{"official_comparisons":{"video-a":{"720p/5/10/false/per_output_second/":{"amount":"2","discount":1}}}}`)
 	_, err = ApplyScopedGroupPricePatch(row, fields, nil, 1)
 	require.ErrorIs(t, err, ErrVideoOfficialComparisonInvalid)
@@ -117,7 +117,7 @@ func TestVideoOfficialOffersUseMatchingTierAndCurrentAmount(t *testing.T) {
 	offers = videoOfficialOffers([]VideoModelCombination{wide}, configured)
 	require.Len(t, offers, 1)
 	require.Equal(t, 1.0, offers[0].Amount)
-	require.Nil(t, offers[0].Discount)
+	require.Equal(t, 5., *offers[0].Discount)
 }
 
 func TestRestrictedVideoNotes(t *testing.T) {
@@ -247,7 +247,12 @@ func TestVideoExamplesAreConditional(t *testing.T) {
 	require.Equal(t, 6., offers[0].Examples[1].Discount)
 	require.Empty(t, videoOfficialOffers([]VideoModelCombination{c}, saved))
 	c.RequiredAspectRatios = []string{"16:9", "9:16"}
-	require.Empty(t, videoOfficialContexts([]VideoModelCombination{c}, saved))
+	mismatch := videoOfficialContexts([]VideoModelCombination{c}, saved)
+	require.Len(t, mismatch, 1)
+	require.Empty(t, mismatch[0].Examples)
+	result, err := json.Marshal(mismatch[0])
+	require.NoError(t, err)
+	require.JSONEq(t, `{"combination_index":0,"mismatch":true}`, string(result))
 	for _, bad := range []VideoOfficialExample{{Output: 16, Amount: 12}, {Output: 5, Amount: 1}, {Output: 8, Amount: 4, Reference: 2}} {
 		require.False(t, (VideoOfficialComparison{Examples: []VideoOfficialExample{examples[0], bad}}).validFor(key))
 	}

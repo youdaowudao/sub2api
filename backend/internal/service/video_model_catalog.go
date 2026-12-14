@@ -21,6 +21,7 @@ const VideoCatalogTemporarilyUnavailable = "temporarily_unavailable"
 
 // VideoModelSpec is the customer-facing projection shared by the two model catalogs.
 type VideoModelSpec struct {
+	SaleNotices        []VideoSaleNotice `json:"sale_notices,omitempty"`
 	supply             string
 	Presentation       *VideoModelPresentation `json:"presentation,omitempty"`
 	Protocol           string                  `json:"protocol"`
@@ -30,6 +31,8 @@ type VideoModelSpec struct {
 }
 
 type VideoModelCombination struct {
+	originalSlot         string
+	Notes                map[int]string       `json:"notes,omitempty"`
 	RequiredAspectRatios []string             `json:"required_aspect_ratios,omitempty"`
 	UpstreamSuccess      *VideoSuccessDisplay `json:"upstream_success,omitempty"`
 	Resolution           string               `json:"resolution"`
@@ -248,7 +251,7 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 		}
 		manual := group.VideoPresentation[model].Success
 		var supply *videoSuccessSupply
-		if showSuccess && (manage || snapshot.feed != nil || (snapshot.manual() && manual != nil)) {
+		if showSuccess && (manage || snapshot.feed != nil || (!snapshot.unavailable && manual != nil)) {
 			supply = &videoSuccessSupply{snapshot: fromSnapshot}
 		}
 		var combinations []VideoModelCombination
@@ -257,13 +260,34 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 		} else {
 			combinations = videoCatalogCombinationsWithDiag(group.ID, model, card, lanes, lookup, getRate, collect, videoRelayDynamicBillingAvailable, diag, supply)
 		}
+		entry := group.VideoPresentation[model]
+		pauses := group.specPauses(model)
+		if len(pauses) > 0 && diag != nil && len(combinations) > 0 {
+			if diag.beforePause == nil {
+				diag.beforePause = map[string][]VideoModelCombination{}
+			}
+			diag.beforePause[model] = combinations
+		}
+		notices := pauses.notices(combinations)
+		combinations = pauses.filter(combinations)
 		if len(combinations) == 0 {
 			continue
+		}
+		if len(entry.SlotNotes) > 0 {
+			for _, slot := range videoOfficialSlots(combinations) {
+				if note := entry.SlotNotes[slot.Key]; note != "" {
+					c := &combinations[slot.CombinationIndex]
+					if c.Notes == nil {
+						c.Notes = map[int]string{}
+					}
+					c.Notes[slot.Seconds] = note
+				}
+			}
 		}
 		if result == nil {
 			result = make(map[string]*VideoModelSpec)
 		}
-		result[model] = &VideoModelSpec{
+		result[model] = &VideoModelSpec{SaleNotices: notices,
 			Protocol:           "openai_video_relay",
 			Operations:         []string{"create", "status", "download", "list"},
 			MaxCreateBodyBytes: VideoRelayCreateBodyLimit(s.cfg),
@@ -276,7 +300,10 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 				if manage {
 					result[model].supply = id
 				}
-				applyVideoSuccess(combinations, snapshot.records(id, manual), time.Now())
+				feed, fallback := snapshot.records(id, manual)
+				now := time.Now()
+				applyVideoSuccess(combinations, feed, now, "feed")
+				applyVideoSuccess(combinations, fallback, now, "manual")
 			}
 		}
 	}

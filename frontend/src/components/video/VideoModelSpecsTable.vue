@@ -6,7 +6,9 @@
     <select :value="groupId" :disabled="loading||saving" class="vm-select" data-testid="video-catalog-group" @change="changeGroup"><option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}{{ group.status!=='active'?' · '+t('videoSpecs.inactive'):'' }}</option></select>
     <template v-if="admin">
      <span v-if="selected" class="vm-chip vm-chip-p">{{ t('videoSpecs.multiplier',{value:selected.rate_multiplier}) }}</span>
-     <div v-if="selected" class="vm-actions"><button type="button" class="vm-btn vm-btn-sec" :disabled="!canEdit||sorting||!catalog?.models.length||!!catalog?.video_catalog" @click="startSort" v-html="ICON.sort+t('videoSpecs.sort')" /><button type="button" class="vm-btn vm-btn-sec" :disabled="!canEdit||sorting" @click="openRepair" v-html="ICON.wrench+t('videoSpecs.repairSpec')" /><button type="button" class="vm-btn vm-btn-primary" :disabled="!canEdit||sorting" @click="openNewPrice()" v-html="ICON.plus+t('videoSpecs.addPrice')" /></div>
+     <div v-if="selected" class="vm-actions">
+     <button type="button" class="vm-btn vm-btn-sec" :disabled="!canEdit||sorting||!searchedModels.length||!!catalog?.video_catalog" @click="openSheet">{{ t('videoSpecs.sheet') }}</button>
+     <button type="button" class="vm-btn vm-btn-sec" :disabled="loading||saving||stale||!searchedModels.length||!!catalog?.video_catalog" @click="preview=true">{{ t('videoSpecs.previewButton') }}</button><button type="button" class="vm-btn vm-btn-sec" :disabled="!canEdit||sorting||!catalog?.models.length||!!catalog?.video_catalog" @click="startSort" v-html="ICON.sort+t('videoSpecs.sort')" /><button type="button" class="vm-btn vm-btn-sec" :disabled="!canEdit||sorting" @click="openRepair" v-html="ICON.wrench+t('videoSpecs.repairSpec')" /><button type="button" class="vm-btn vm-btn-primary" :disabled="!canEdit||sorting" @click="openNewPrice()" v-html="ICON.plus+t('videoSpecs.addPrice')" /></div>
     </template>
     <template v-else>
      <label class="vm-search"><span v-html="ICON.search" /><input v-model="search" :placeholder="t('videoSpecs.searchHint')"></label>
@@ -59,10 +61,16 @@
     </div>
     <div ref="mainCard" class="vm-card">
      <div class="vm-ch"><div class="vm-seg" role="tablist"><button v-if="!selected.video_catalog" type="button" role="tab" :class="{on:activeTab==='sale'}" :aria-selected="activeTab==='sale'" @click="chooseCheck('sale')">{{ t('videoSpecs.tabOnSale') }} <span class="vm-count">{{ selected.models.length }}</span></button><button type="button" role="tab" :class="{on:activeTab==='pending'}" :aria-selected="activeTab==='pending'" @click="chooseCheck('pending')">{{ t('videoSpecs.tabPending') }} <span :class="['vm-count',{'vm-count-bad':pendingCount>0}]">{{ pendingCount }}</span></button>
-       <button v-if="paused.length" class="vm-paused-tab" type="button" role="tab" :aria-selected="activeTab==='paused'" :class="{on:activeTab==='paused'}" @click="chooseCheck('paused')">{{ t('videoSpecs.paused') }} {{ paused.length }}</button></div>
-      <div v-if="activeTab==='sale'&&!selected.video_catalog" class="vm-filters"><label class="vm-search"><span v-html="ICON.search" /><input v-model="search" :placeholder="t('videoSpecs.adminSearch')"></label><select v-model="resolution" class="vm-select"><option value="">{{ t('videoSpecs.allResolutions') }}</option><option v-for="value in resolutions" :key="value" :value="value">{{ resolutionLabel(value) }}</option></select><select v-model="material" class="vm-select"><option v-for="[value,key] in materials" :key="value" :value="value">{{ t('videoSpecs.'+key) }}</option></select><button type="button" class="vm-toggle" :class="{on:onlyLow}" :aria-pressed="onlyLow" @click="onlyLow=!onlyLow">{{ t('videoSpecs.onlyLow') }}</button></div>
+       <button v-if="pausedCount" class="vm-paused-tab" type="button" role="tab" :aria-selected="activeTab==='paused'" :class="{on:activeTab==='paused'}" @click="chooseCheck('paused')">{{ t('videoSpecs.paused') }} {{ pausedCount }}</button></div>
+      <div v-if="activeTab==='sale'&&!selected.video_catalog" class="vm-filters"><label class="vm-search"><span v-html="ICON.search" /><input v-model="search" :placeholder="t('videoSpecs.adminSearch')"></label><select v-for="field in categoryFields" :key="field" v-model="category[field]" class="vm-select" :aria-label="t('videoSpecs.'+field)"><option value="">{{ t('videoSpecs.'+field) }}</option><option v-for="name in categories(field)" :key="name" :value="name">{{ name }}</option></select><select v-model="resolution" class="vm-select"><option value="">{{ t('videoSpecs.allResolutions') }}</option><option v-for="value in resolutions" :key="value" :value="value">{{ resolutionLabel(value) }}</option></select><select v-model="material" class="vm-select"><option v-for="[value,key] in materials" :key="value" :value="value">{{ t('videoSpecs.'+key) }}</option></select><button type="button" class="vm-toggle" :class="{on:onlyLow}" :aria-pressed="onlyLow" @click="onlyLow=!onlyLow">{{ t('videoSpecs.onlyLow') }}</button></div>
      </div>
      <div v-if="activeTab==='paused'" class="p-3">
+      <div v-for="{id,spec,current,model} in pausedSpecs" :key="JSON.stringify([id,spec])" class="flex flex-wrap items-center gap-2 py-2">
+       <b class="break-all">{{ id }}</b><span>{{ specLabel(spec,t) }}</span>
+       <button v-if="model" type="button" class="vm-btn vm-btn-sec" :disabled="!canEdit" @click="openManage(model)">{{ t('videoSpecs.manage') }}</button>
+       <span v-if="!current && !selected.presentation?.[id]?.paused" class="vm-hint">{{ t('videoSpecs.orphanSpec') }}</span>
+       <button type="button" class="vm-btn vm-btn-sec" :disabled="!canEdit" @click="askSale(id,'resume',spec)">{{ t('videoSpecs.resume') }}</button>
+      </div>
       <div v-for="id in paused" :key="id" class="flex flex-wrap items-center gap-2 py-2">
        <b class="break-all">{{ id }}</b>
        <span v-if="!selected.price_cards.some(c=>cardModels(c).includes(id))" class="vm-hint">{{ t('videoSpecs.missingPaused') }}</span>
@@ -75,6 +83,11 @@
    </template>
    <VideoSpecsUserTable v-else-if="!admin&&!catalog?.video_catalog&&userHasRows" :models="searchedModels" :filter="displayFilter" :reset-key="resetKey" />
   </template>
+  <VideoSpecSheet v-if="sheet&&selected" :group="selected" :models="sheetModels" :locked="!canEdit" :save-error="error"
+    @dirty="sheetDirty=$event" @close="closeSheet" @presentation="savePresentation" @prices="saveSheetPrices" />
+  <BaseDialog v-if="preview&&selected" :show="true" :title="t('videoSpecs.preview')" width="extra-wide" @close="preview=false">
+   <div class="vm"><VideoSpecsUserTable :models="searchedModels" :filter="displayFilter" :reset-key="resetKey"/></div>
+  </BaseDialog>
   <BaseDialog :show="!!dialog" :title="manageId?t('videoSpecs.manageTitle',{model:splitModelName(manageId).main}):t(dialog==='price'?(newPrice?'videoSpecs.addPrice':'videoSpecs.editPrice'):'videoSpecs.editSpec')" :width="manageId?'extra-wide':'wide'" :show-close-button="!saving" @close="closeDialog">
    <div class="vm">
     <template v-if="manageId">
@@ -97,6 +110,7 @@
           </select>
         </label>
         <p v-if="originalPrice" class="break-all text-xs text-gray-500">{{ t('videoSpecs.affected') }}: {{ priceDraft?.models.join(' · ') }}</p>
+        <p v-if="sharedVideoRule" class="vm-hint">{{ t('videoSpecs.otherModelRule') }}</p>
         <PricingEntryCard v-if="priceDraft" :entry="priceDraft" :platform="originalPrice?.platform || 'openai'" customer-video-pricing enable-video-rules video-only @update="priceDraft=$event" />
         <p v-if="dialogError" role="alert" class="text-sm text-red-600">{{ dialogError }}</p>
         </fieldset>
@@ -105,7 +119,7 @@
     </template>
     <template v-else-if="dialog==='official' && managedModel">
       <form id="video-official-form" @submit.prevent="saveOfficial">
-        <VideoOfficialComparisonEditor :model="managedModel" :drafts="officialDraft" :disabled="saving" @change="editOfficial" />
+        <VideoOfficialComparisonEditor :paused-keys="pausedOfficialKeys" :model="managedModel" :drafts="officialDraft" :disabled="saving" @change="editOfficial" />
         <p v-if="dialogError" role="alert" class="text-sm text-red-600">{{ dialogError }}</p>
       </form>
     </template>
@@ -140,7 +154,7 @@
                 <input  :value="baseModel" data-testid="video-spec-base" :readonly="!repairMode && !!source.base_model" list="video-base-model-options" class="input mt-1" maxlength="100" required @change="changeBaseModel" />
                 <datalist id="video-base-model-options"><option v-for="name in source.base_models || []" :key="name" :value="name" /></datalist>
               </label>
-              <VideoRelayOverrideEditor v-model="overrideSpecDraft" :defaults="sourceDefaults" spec-only />
+              <VideoRelayOverrideEditor :key="source.account_id+':'+baseModel" v-model="overrideSpecDraft" :defaults="sourceDefaults" spec-only />
             </template>
             <template v-else>
               <p class="text-xs text-gray-500">{{ t('videoSpecs.defaultHint') }}</p>
@@ -159,7 +173,7 @@
                 </select>
               </label>
               <VideoRelayReferenceSettings v-model="defaultSpecDraft" />
-              <VideoRelayAdvancedSettings v-model="defaultSpecDraft" spec-only />
+              <VideoRelayAdvancedSettings :key="source.account_id" v-model="defaultSpecDraft" spec-only />
             </template>
           </template>
         </template>
@@ -176,7 +190,28 @@
      <p class="mt-1 text-xs font-normal text-gray-500">{{ t('videoSpecs.noteHint') }} · {{ [...noteDraft].length }}/300</p>
      <p v-if="dialogError" role="alert" class="text-sm text-red-600">{{ dialogError }}</p>
     </template>
-    <VideoSpecsLinesPanel v-else-if="dialog==='lines'" :lines="selected?.model_costs[manageId]?.lines??[]" :cost-unavailable="!!selected?.cost_unavailable" />
+    <template v-else-if="dialog==='lines'">
+     <VideoSpecsLinesPanel :lines="costLines" :cost-unavailable="!!selected?.cost_unavailable" />
+     <form v-if="costLines.length" id="video-cost-form" @submit.prevent="saveCost">
+      <fieldset :disabled="saving" class="space-y-3">
+       <select :value="costIndex" class="vm-select" @change="changeCost">
+        <option v-for="(line,i) in costLines" :key="line.account_id" :value="i">{{ line.account_name }} · {{ line.base_model }}</option>
+       </select>
+       <p v-for="line in routeDetails" :key="line" class="vm-hint">{{ line }}</p>
+       <template v-if="costEditable">
+        <p class="vm-hint">{{ t(costLine?.cost_explicit?'videoSpecs.costOverride':'videoSpecs.costInherited') }} · {{ costSource?.groups?.map(g=>g.name).join(' · ')||costSource?.group_ids?.join(' · ') }}</p>
+        <VideoPriceRulesField v-model="costDraft" cost reset-unit-price />
+       </template>
+       <p v-else class="vm-hint">{{ t('videoSpecs.costReadOnly') }}</p>
+      </fieldset>
+      <p v-if="dialogError" role="alert" class="text-sm text-red-600">{{ dialogError }}</p>
+     </form>
+    </template>
+    <p v-if="dialog==='price'||dialog==='spec'||dialog==='lines'" class="vm-hint">{{ t('videoSpecs.specSwitch') }}</p>
+    <div v-if="changesPreview.length" class="space-y-1 break-all rounded-lg border p-3 text-xs">
+     <b>{{ t('videoSpecs.sheetReview') }} · {{ selected?.name }}</b>
+     <p v-for="(change,i) in changesPreview" :key="i">{{ change }}</p>
+    </div>
    </div>
    <template #footer>
     <div class="vm" style="width:100%;flex-direction:row;justify-content:flex-end;gap:8px">
@@ -185,6 +220,7 @@
     <template v-else-if="dialog==='spec'"><button class="btn btn-secondary" :disabled="saving" @click="closeDialog">{{ t('common.cancel') }}</button><button class="btn btn-primary" type="submit" form="video-spec-form" :disabled="saving||repairLoading||!source?.videos_configured||!source.has_settings_object||!source.has_valid_route">{{ t('common.save') }}</button></template>
     <template v-else-if="dialog==='success'"><button class="btn btn-secondary" :disabled="saving" @click="closeDialog">{{ t('common.cancel') }}</button><button class="btn btn-primary" type="submit" form="video-success-form" :disabled="saving||!tabChanged()">{{ t('common.save') }}</button></template>
     <template v-else-if="dialog==='note'"><button class="vm-btn vm-btn-sec" :disabled="saving" @click="closeDialog">{{ t('common.cancel') }}</button><button class="vm-btn vm-btn-primary" :disabled="saving||[...noteDraft].length>300" @click="savePresentation({notes:{[manageId]:noteDraft}},true)">{{ t('common.save') }}</button></template>
+    <button v-else-if="dialog==='lines'&&costEditable" form="video-cost-form" type="submit" class="btn btn-primary" :disabled="!canEdit||!costDraft.length||!tabChanged()">{{ t('videoSpecs.saveCost') }}</button>
     <button v-else class="vm-btn vm-btn-sec" @click="closeDialog">{{ t('common.close') }}</button>
     </div>
    </template>
@@ -200,6 +236,9 @@ import { useI18n } from 'vue-i18n'
 import { VueDraggable } from 'vue-draggable-plus'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import VideoSpecSheet from './VideoSpecSheet.vue'
+import VideoPriceRulesField from '@/components/admin/channel/VideoPriceRulesField.vue'
+import type {VideoRelayPriceRule} from '@/types/videoRelay'
 import VideoSuccessEditor from './VideoSuccessEditor.vue'
 import VideoSpecsUserTable from './VideoSpecsUserTable.vue'
 import VideoSpecsAdminTable from './VideoSpecsAdminTable.vue'
@@ -208,7 +247,7 @@ import VideoSpecsLinesPanel from './VideoSpecsLinesPanel.vue'
 import {useVideoImpact} from './videoImpact'
 import VideoOfficialComparisonEditor from './VideoOfficialComparisonEditor.vue'
 import { updateVideoPriceWarning } from '@/api/admin/settings'
-import { ICON, familyIndex, monogram, splitModelName, resolutionLabel, resolutionOrder, buildUserRows, costLevel, type PendingIssue } from './videoSpecDisplay'
+import { specLabel,specTargets, ICON, familyIndex, monogram, splitModelName, resolutionLabel, resolutionOrder, buildUserRows, costLevel, type PendingIssue } from './videoSpecDisplay'
 import '@/styles/video-specs.css'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
 import { createDefaultTimePricingForm, toNullableNumber, type PricingFormEntry } from '@/components/admin/channel/types'
@@ -217,7 +256,7 @@ import VideoRelayReferenceSettings from '@/components/account/VideoRelayReferenc
 import VideoRelayAdvancedSettings from '@/components/account/VideoRelayAdvancedSettings.vue'
 import { normalizeVideoResolution, OPENAI_VIDEO_MAX_SECONDS, type OpenAIVideoSettings, type VideoRelayModelOverride, type VideoRelaySpecFields } from '@/components/account/openAIVideoSettings'
 import type { ChannelModelPricing, PricingInterval } from '@/api/admin/channels'
-import { videoModelsAPI, type AdminVideoCatalogGroup, type VideoCatalogGroup, type VideoCatalogModel, type VideoGroupRef, type VideoPresentationPatch, type VideoSuccessRecord, type VideoSettingsSource, type VideoSettingsSave } from '@/api/videoModels'
+import { videoModelsAPI, type AdminVideoCatalogGroup, type VideoCatalogGroup, type VideoCatalogModel, type VideoGroupRef, type VideoPresentationPatch, type VideoSuccessRecord, type VideoSettingsSource, type VideoSpecPause,type VideoSettingsSave } from '@/api/videoModels'
 import { adminQuotes,refreshOfficial,draftFor,officialDraftChanges, validOfficialDraft, type OfficialDraft } from './videoOfficialComparison'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAuthStore } from '@/stores/auth'
@@ -245,7 +284,13 @@ const canEdit=computed(()=>props.admin && !selected.value?.presentation_invalid 
 const resolutions=computed(()=>[...new Set(catalog.value?.models.flatMap(m=>m.video.combinations.map(c=>c.resolution))||[])].sort(resolutionOrder))
 const materials=[['','allMaterials'],['images','matImages'],['videos','matVideos'],['audios','matAudios']] as const
 const displayFilter=computed(()=>({resolution:resolution.value,material:material.value}))
+const category=ref({family:'',variant:''})
+const categoryFields=['family','variant'] as const
+function categories(field:typeof categoryFields[number]){
+ return [...new Set(selected.value?.models.map(m=>selected.value?.presentation?.[m.id]?.[field]).filter(Boolean))].sort()
+}
 const searchedModels=computed(()=>(catalog.value?.models||[]).filter(m=>{
+ if(categoryFields.some(k=>category.value[k]&&selected.value?.presentation?.[m.id]?.[k]!==category.value[k]))return false
  const lines=props.admin?selected.value?.model_costs[m.id]?.lines:[]
  return !search.value||(m.id+' '+(m.video.presentation?.note||'')+' '+(lines||[]).map(l=>l.account_name+' '+l.base_model).join(' ')).toLowerCase().includes(search.value.toLowerCase())
 }))
@@ -254,6 +299,7 @@ const resetKey=ref(0),onlyLow=ref(false),activeTab=ref<'sale'|'pending'|'paused'
 const mainCard=ref<HTMLElement|null>(null)
 const checkFilter=ref('')
 function clearFilters(){
+ category.value={family:'',variant:''}
  onlyLow.value=false;search.value='';resolution.value='';material.value='';checkFilter.value=''
 }
 function chooseCheck(id:string){
@@ -270,7 +316,8 @@ const stats=computed(()=>{
  const levels=(g?.models||[]).flatMap(m=>m.video.combinations.map((c,i)=>costLevel(g?.model_costs[m.id]?.combinations[i]??[],c.price,g?.price_warning_margin_percent??50,!!g?.cost_unavailable).level))
  return {combinations:levels.length,lines:new Set(Object.values(g?.model_costs||{}).flatMap(c=>c.lines.map(l=>l.account_id))).size,low:levels.filter(l=>l==='lo'||l==='neg').length,unknown:levels.filter(l=>l==='unk').length}
 })
-const pendingNotes=computed(()=>stale.value||catalog.value?.video_catalog?[]:Object.entries(selected.value?.presentation||{}).filter(([id,info])=>!info.paused&&!!info.note&&!selected.value?.models.some(m=>m.id===id)))
+function maintenanceModels(g?:AdminVideoCatalogGroup|null){return [...(g?.models??[]),...(g?.paused_models??[])]}
+const pendingNotes=computed(()=>stale.value||catalog.value?.video_catalog?[]:Object.entries(selected.value?.presentation||{}).filter(([id,info])=>!info.paused&&!info.paused_specs?.length&&!!info.note&&!selected.value?.models.some(m=>m.id===id)))
 // Use a single timer for the next visible expiry. Browsing never refreshes the feed.
 const successTime=ref(Date.now())
 provide('videoSuccessTime',successTime)
@@ -292,7 +339,16 @@ const sorting=ref(false),sortDraft=ref<string[]>([])
 type ManageTab='success'|'price'|'official'|'spec'|'note'|'lines'
 const dialog=ref<ManageTab|''>('')
 const manageId=ref(''),tabSnapshot=ref('')
-const dirty=computed(()=>sorting.value || (!!dialog.value && (!manageId.value || tabChanged())))
+const sheet=ref(false),sheetDirty=ref(false),preview=ref(false)
+const sheetModels=ref<VideoCatalogModel[]>([])
+function openSheet(){
+ if(!canEdit.value||!canLeave())return
+ resetDrafts();error.value=''
+ sheetModels.value=searchedModels.value.slice()
+ sheet.value=true
+}
+function closeSheet(){if(canLeave())resetDrafts()}
+const dirty=computed(()=>sheetDirty.value||sorting.value || (!!dialog.value && (!manageId.value || tabChanged())))
 function canLeave(){return !saving.value&&(!dirty.value||window.confirm(t('videoSpecs.discard')))}
 defineExpose({canLeave})
 function identityCurrent(){return identity.isCurrent(getAuthToken())}
@@ -304,7 +360,7 @@ function clearCatalog(key:string){
 }
 function checkIdentity(){if(!identityCurrent())clearCatalog('videoSpecs.identityChanged')}
 function isPermissionError(e:unknown){const status=(e as {status?:number}|null)?.status;return status===401||status===403}
-function resetDrafts(){finishImpact(false);saleDraft.value=null;manageId.value='';removeDraft.value=null;noteId.value='';officialDraft.value={};sorting.value=false;dialog.value='';dialogError.value='';sources.value=[]}
+function resetDrafts(){sheet.value=false;sheetDirty.value=false;sheetModels.value=[];preview.value=false;costDraft.value=[];noteDraft.value='';successDraft.value=[];priceDraft.value=null;originalPrice.value=null;defaultSpecDraft.value={};overrideSpecDraft.value={};finishImpact(false);saleDraft.value=null;manageId.value='';removeDraft.value=null;noteId.value='';officialDraft.value={};sorting.value=false;dialog.value='';dialogError.value='';sources.value=[]}
 function validGroupId(id:unknown):id is number{return typeof id==='number'&&Number.isSafeInteger(id)&&id>0}
 function groupPreferenceKey(accountId:number){return 'admin-video-model-group:'+accountId}
 async function loadAdminCatalog(group:number|undefined,req:AbortController,guard:ReturnType<typeof captureCanvasIdentity>){
@@ -342,7 +398,7 @@ async function loadAdminCatalog(group:number|undefined,req:AbortController,guard
   }
   return request()
 }
-async function load(group?:number, confirmation?:{groupTime?:string;account?:number;revision?:string}){
+async function load(group?:number, confirmation?:{groupTime?:string;account?:number;revision?:string;costRevision?:string;base?:string}){
   if(!identityCurrent()){clearCatalog('videoSpecs.identityChanged');return false}
   const guard=identity
   controller?.abort();const req=new AbortController();controller=req
@@ -357,8 +413,11 @@ async function load(group?:number, confirmation?:{groupTime?:string;account?:num
       ++resetKey.value
       if(confirmation&&data.selected?.video_catalog)throw new Error('unavailable')
       if(confirmation?.groupTime&&data.selected?.updated_at!==confirmation.groupTime)throw new Error('stale')
-      if(confirmation?.account){
-        const matches=[...(data.selected?.models.flatMap(m=>m.source?.accounts||[])||[]),...(data.selected?.issues.flatMap(i=>i.sources)||[])].filter(a=>a.account_id===confirmation.account)
+      if(confirmation?.costRevision){
+       const lines=Object.values(data.selected?.model_costs??{}).flatMap(cost=>cost.lines)
+       if(!lines.some(l=>l.account_id===confirmation.account&&l.base_model===confirmation.base&&l.expected_cost_revision===confirmation.costRevision))throw new Error('stale')
+      }else if(confirmation?.account){
+        const matches=[...(maintenanceModels(data.selected).flatMap(m=>m.source?.accounts||[])||[]),...(data.selected?.issues.flatMap(i=>i.sources)||[])].filter(a=>a.account_id===confirmation.account)
         if(!matches.some(a=>a.expected_revision===confirmation.revision))throw new Error('stale')
       }
     }else{
@@ -369,7 +428,7 @@ async function load(group?:number, confirmation?:{groupTime?:string;account?:num
       groupId.value=data.groups.some(g=>g.id===groupId.value)?groupId.value:data.groups[0]?.id
     }
     stale.value=false
-    if(props.admin){const g=selected.value;checkFilter.value='';activeTab.value=g?.video_catalog||!g?.enabled&&!g?.missing_price_checked||!g?.models.length&&pendingIssues.value.length?'pending':!g?.models.length&&paused.value.length?'paused':'sale'}
+    if(props.admin){const g=selected.value;checkFilter.value='';activeTab.value=g?.video_catalog||!g?.enabled&&!g?.missing_price_checked||!g?.models.length&&pendingIssues.value.length?'pending':!g?.models.length&&pausedCount.value?'paused':'sale'}
     return true
   }catch(e){
     if(!req.signal.aborted&&mounted){
@@ -419,13 +478,21 @@ async function savePresentation(patch:VideoPresentationPatch,modal=false){
     if(!mounted||identity!==guard)return
     if(!guard.isCurrent(getAuthToken())){clearCatalog('videoSpecs.identityChanged');return}
     g.updated_at=result.updated_at;g.presentation=result.video_presentation??null
-    for(const m of g.models){
-      if(patch.success && Object.prototype.hasOwnProperty.call(patch.success,m.id))for(const c of m.video.combinations)delete c.upstream_success
+    for(const m of maintenanceModels(g)){
+      if(patch.success && Object.prototype.hasOwnProperty.call(patch.success,m.id))for(const c of m.video.combinations)if(c.upstream_success?.source!=='feed')delete c.upstream_success
       const presentation=g.presentation?.[m.id]
       if(patch.official_comparisons?.[m.id])refreshOfficial(m,presentation?.official_comparisons)
-      m.video.presentation=presentation?.note||presentation?.rank?{note:presentation.note,rank:presentation.rank}:undefined
+      if(patch.slot_notes?.[m.id]){
+       for(const c of m.video.combinations)delete c.notes
+       for(const slot of m.official_slots??[]){
+        const c=m.video.combinations[slot.combination_index],note=presentation?.slot_notes?.[slot.key]
+        if(c&&note)(c.notes??={})[slot.seconds??0]=note
+       }
+      }
+      m.video.presentation=presentation?{note:presentation.note,rank:presentation.rank,family:presentation.family,variant:presentation.variant}:undefined
     }
     g.models.sort((a,b)=>(a.video.presentation?.rank||Number.MAX_SAFE_INTEGER)-(b.video.presentation?.rank||Number.MAX_SAFE_INTEGER)||(a.id<b.id?-1:a.id>b.id?1:0))
+    if(sheet.value){resetDrafts();clearFilters()}
     noteId.value='';sorting.value=false
     if(modal){dialog.value='';manageId.value=''}
     notice.value=t(patch.success?'videoSpecs.statsSaved':'videoSpecs.saved')
@@ -456,6 +523,19 @@ function stripMetadata<T extends object>(object:T):T{
   for(const key of ['id','channel_id','pricing_id','created_at','updated_at'])delete value[key]
   return value
 }
+async function saveSheetPrices(cards:ChannelModelPricing[]){
+ const g=selected.value,guard=identity
+ if(!g||!canEdit.value||!sheet.value||!cards.length)return
+ if(!identityCurrent()){clearCatalog('videoSpecs.identityChanged');return}
+ saving.value=true;error.value='';notice.value=''
+ try{
+  const result=await videoModelsAPI.saveGroup(g.id,{expected_updated_at:g.updated_at,model_pricing_patch:{upsert:cards.map(c=>stripMetadata(c))}},{sessionGuard:guard.isCurrent})
+  if(!mounted||identity!==guard||selected.value!==g)return
+  if(!identityCurrent()){clearCatalog('videoSpecs.identityChanged');return}
+  resetDrafts();clearFilters()
+  if(await load(g.id,{groupTime:result.updated_at}))notice.value=t('videoSpecs.saved')
+ }catch(e){handleSaveError(e,guard,false)}finally{if(identity===guard)saving.value=false}
+}
 async function savePrice(){
   const g=selected.value,draft=priceDraft.value;if(!g||!draft||!canEdit.value)return
   if(!identityCurrent()){clearCatalog('videoSpecs.identityChanged');return}
@@ -464,6 +544,10 @@ async function savePrice(){
   const card=stripMetadata(originalPrice.value||{
     platform:'openai',models:[],billing_mode:'video',input_price:null,output_price:null,cache_write_price:null,cache_read_price:null,image_input_price:null,image_output_price:null,per_request_price:null,intervals:[],time_pricing:null
   } as ChannelModelPricing)
+  if(draft.video_rules?.length===0){
+   dialogError.value=t('videoSpecs.lastRule')
+   return
+  }
   card.models=newPrice.value?[newModelID.value]:draft.models
   card.per_request_price=draft.video_rules!=null?null:toNullableNumber(draft.per_request_price)
   if(draft.video_rules!=null){card.video_rules=draft.video_rules.map(r=>({...r,price:toNullableNumber(r.price)}));card.intervals=[]}
@@ -531,13 +615,14 @@ async function saveSpec(){
   const g=selected.value,a=source.value;if(!g||!a||!canEdit.value)return
   if(!identityCurrent()){clearCatalog('videoSpecs.identityChanged');return}
   const guard=identity
-  const common={group_id:g.id,expected_revision:a.expected_revision}
+  const common={group_id:g.id,expected_revision:a.expected_revision,expected_group_ids:a.group_ids}
   const patch:VideoSettingsSave=target.value==='override'
     ? {...common,target:'override',base_model:baseModel.value,spec:clone(overrideSpecDraft.value)}
     : {...common,target:'defaults',spec:clone(defaultSpecDraft.value)}
+  if(specRange.value.removed.length)patch.spec.models_by_seconds=specRange.value.effective.models_by_seconds
   saving.value=true;dialogError.value=''
   try{
-    const members=g.models.filter(m=>m.source?.accounts.some(item=>item.account_id===a.account_id)).map(m=>m.id)
+    const members=maintenanceModels(g).filter(m=>m.source?.accounts.some(item=>item.account_id===a.account_id)).map(m=>m.id)
     const ids=a.group_ids?.length?a.group_ids:[g.id]
     const labels=ids.map(id=>a.groups?.find(group=>group.id===id)?.name??(g.id===id?g.name:String(id)))
     if(!await askImpact([...members,...(a.base_models??[]),baseModel.value],labels))return
@@ -550,7 +635,7 @@ async function saveSpec(){
 }
 function closeDialog(){if(!canLeave())return;manageId.value='';dialog.value='';dialogError.value='';++repairEpoch;repairLoading.value=false}
 const allManageTabs=[['price','tabPrice'],['official','tabOfficial'],['spec','tabSpec'],['note','tabNote'],['success','tabSuccess'],['lines','tabLines']] as const
-const managedModel=computed(()=>selected.value?.models.find(m=>m.id===manageId.value))
+const managedModel=computed(()=>maintenanceModels(selected.value).find(m=>m.id===manageId.value))
 const manageTabs=computed(()=>allManageTabs.filter(([tab])=>tab==='success'?!!managedModel.value?.supply:tab!=='official'||!!managedModel.value?.official_slots?.length))
 const savedSuccess=computed(()=>selected.value?.presentation?.[manageId.value]?.success)
 const supplyChanged=computed(()=>!!savedSuccess.value && savedSuccess.value.supply!==managedModel.value?.supply)
@@ -559,6 +644,7 @@ function saveSuccess(){
  if(!supply)return
  return savePresentation({success:{[manageId.value]:successDraft.value.length?{supply,manual:successDraft.value}:null}},true)
 }
+const pausedOfficialKeys=computed(()=>new Set((selected.value?.before_pause?.[manageId.value]??[]).flatMap(c=>specTargets(c).map(s=>[s.resolution,s.min_seconds,s.max_seconds,s.with_video,c.price.unit,c.price.reference_billing_mode??''].join('/')))))
 const savedOfficial=computed(()=>selected.value?.presentation?.[manageId.value]?.official_comparisons)
 const officialValid=computed(()=>Object.entries(officialDraft.value).every(([key,draft])=>validOfficialDraft(draft,key)))
 const officialChanges=computed(()=>officialDraftChanges(officialDraft.value,savedOfficial.value))
@@ -567,7 +653,150 @@ function saveOfficial(){
  if(!officialValid.value||!Object.keys(officialChanges.value).length)return
  return savePresentation({official_comparisons:{[manageId.value]:officialChanges.value}},true)
 }
+const sharedVideoRule=computed(()=>{
+ const card=originalPrice.value
+ return card&&card.models.length>1&&card.video_rules?.some(r=>r.has_reference_video)&&selected.value?.models.some(m=>m.id!==manageId.value&&card.models.includes(m.id)&&m.video.combinations.some(c=>c.references.min_videos>0))
+})
+const costIndex=ref(0),costDraft=ref<VideoRelayPriceRule[]>([])
+const costLines=computed(()=>selected.value?.model_costs[manageId.value]?.lines??[])
+const costLine=computed(()=>costLines.value[costIndex.value])
+const costSource=computed(()=>managedModel.value?.source?.accounts.find(a=>a.account_id===costLine.value?.account_id&&a.base_model===costLine.value?.base_model))
+const costEditable=computed(()=>costLine.value?.expected_cost_revision&&costSource.value?.spec_state==='valid'&&costSource.value.base_models?.includes(costLine.value.base_model)&&costSource.value.group_ids?.includes(selected.value!.id))
+const routeDetails=computed(()=>{
+ const a=costSource.value,base=a?.base_model
+ if(!a||!base)return []
+ return routeSegments(base,{...a.defaults,...a.overrides[base]})
+})
+function routeSegments(base:string,spec:Partial<VideoRelaySpecFields>){
+ const {allowed_seconds:seconds,min_seconds:lo,max_seconds:hi,models_by_seconds:mapping={}}=spec
+ const result:string[]=[]
+ function add(start:number,end:number,model?:string){
+  result.push((start===end?start:start+'–'+end)+'s · '+base+' → '+(model||base+' ('+t('videoSpecs.useBase')+')'))
+ }
+ if(seconds?.length)for(const s of seconds)add(s,s,mapping[String(s)])
+ else if(lo&&hi){
+  let first=lo
+  for(const s of Object.keys(mapping).map(Number).sort((a,b)=>a-b)){
+   if(s<lo||s>hi)continue
+   if(s>first)add(first,s-1)
+   add(s,s,mapping[String(s)]);first=s+1
+  }
+  if(first<=hi)add(first,hi)
+ }
+ return result
+}
+function initCost(index:number){
+ costIndex.value=index;costDraft.value=clone(costLine.value?.cost_rules??[])
+ tabSnapshot.value=currentSnapshot();dialogError.value=''
+}
+function changeCost(event:Event){
+ const el=event.target as HTMLSelectElement
+ if(!canLeave()){el.value=String(costIndex.value);return}
+ initCost(Number(el.value))
+}
+async function saveCost(){
+ const g=selected.value,a=costSource.value,line=costLine.value,guard=identity
+ if(!g||!canEdit.value||!costEditable.value||!a||!line?.expected_cost_revision||!costDraft.value.length||!tabChanged())return
+ if(!identityCurrent())return clearCatalog('videoSpecs.identityChanged')
+ const patch:VideoSettingsSave={target:'cost_override',group_id:g.id,expected_revision:a.expected_revision,expected_group_ids:a.group_ids,expected_cost_revision:line.expected_cost_revision,base_model:line.base_model,cost_rules:clone(costDraft.value)}
+ saving.value=true;dialogError.value=''
+ try{
+  const models=maintenanceModels(g).filter(m=>m.source?.accounts.some(x=>x.account_id===a.account_id&&x.base_model===line.base_model)).map(m=>m.id)
+  if(!await askImpact([line.account_name,line.base_model,...models],(a.group_ids??[]).map(id=>a.groups?.find(x=>x.id===id)?.name??String(id))))return
+  if(!mounted||identity!==guard||!identityCurrent()||costSource.value!==a||dialog.value!=='lines')return
+  const result=await videoModelsAPI.saveSpec(a.account_id,patch,{sessionGuard:guard.isCurrent})
+  if(!mounted||identity!==guard)return
+  if(!identityCurrent())return clearCatalog('videoSpecs.identityChanged')
+  dialog.value=''
+  if(!result.expected_cost_revision){stale.value=true;error.value=t('videoSpecs.savedUnconfirmed');return}
+  if(await load(g.id,{account:a.account_id,costRevision:result.expected_cost_revision,base:line.base_model}))notice.value=t('videoSpecs.saved')
+ }catch(e){handleSaveError(e,guard,true)}finally{if(identity===guard)saving.value=false}
+}
+const specRange=computed(()=>{
+ const draft=target.value==='defaults'?defaultSpecDraft.value:overrideSpecDraft.value
+ const effective={...(target.value==='defaults'?{}:sourceDefaults.value),...draft}
+ const keys=Object.keys(effective.models_by_seconds??{})
+ const removed=keys.filter(key=>effective.allowed_seconds?.length?!effective.allowed_seconds.includes(Number(key)):Number(key)<Number(effective.min_seconds)||Number(key)>Number(effective.max_seconds))
+ if(removed.length){
+  const mapping={...effective.models_by_seconds}
+  for(const key of removed)delete mapping[key]
+  effective.models_by_seconds=mapping
+ }
+ return {removed,effective}
+})
+function ruleSummary(rule:VideoRelayPriceRule){
+ return [rule.resolution||t('common.all'),rule.min_seconds+'–'+rule.max_seconds+'s',t(rule.has_reference_video?'videoSpecs.withVideo':'videoSpecs.withoutVideo'),rawPrice(rule.price),t(rule.unit==='per_second'?'videoSpecs.unitSecond':'videoSpecs.unitItem'),rule.reference_billing_mode?t('videoSpecs.refPlus',{amount:rawPrice(rule.reference_price)}):''].filter(Boolean).join(' · ')
+}
+const changesPreview=computed(()=>{
+ const out:string[]=[]
+ function diff(name:string,before:unknown,after:unknown){
+  if(JSON.stringify(before)===JSON.stringify(after))return
+  const show=(v:unknown)=>v===undefined||v===null||v===''?'—':typeof v==='object'?JSON.stringify(v):String(v)
+  out.push(name+' · '+show(before)+' → '+show(after))
+ }
+ const g=selected.value
+ if(dialog.value==='lines'||dialog.value==='price'){
+  const price=dialog.value==='price'
+  const old=(price?originalPrice.value?.video_rules:costLine.value?.cost_rules)??[]
+  const next=price?priceDraft.value?.video_rules??[]:costDraft.value
+  if(price&&newPrice.value&&newModelID.value){
+   const hit=g?.price_cards.flatMap(cardModels).find(id=>id.endsWith('*')&&newModelID.value.toLowerCase().startsWith(id.slice(0,-1).toLowerCase()))
+   if(hit)out.push(t('videoSpecs.wildcard',{model:hit}))
+  }
+  const before=old.map(ruleSummary),after=next.map(ruleSummary)
+  for(const r of old)if(!after.includes(ruleSummary(r))){
+   diff(t('videoSpecs.removed'),ruleSummary(r),undefined)
+   for(const fallback of next.filter(f=>!f.resolution&&r.resolution&&f.has_reference_video===r.has_reference_video&&f.min_seconds<=r.max_seconds&&f.max_seconds>=r.min_seconds)){
+    out.push(t('videoSpecs.fallback')+' · '+ruleSummary(fallback))
+   }
+  }
+  for(const r of after)if(!before.includes(r))diff(t('videoSpecs.added'),undefined,r)
+  if(out.length){
+   const ids=price?priceDraft.value?.models??[]:[manageId.value]
+   for(const id of ids){
+    const info=g?.presentation?.[id]
+    const changedKeys=new Set([...Object.keys(info?.official_comparisons??{}),...Object.keys(info?.slot_notes??{})])
+    for(const key of changedKeys){
+     const [res,lo,hi,withVideo]=key.split('/')
+     if(old.some(r=>!after.includes(ruleSummary(r))&&(!r.resolution||r.resolution===res)&&r.min_seconds<=Number(hi)&&r.max_seconds>=Number(lo)&&r.has_reference_video===(withVideo==='true'))){
+      const fields=[info?.slot_notes?.[key]?t('videoSpecs.slotNote'):'',info?.official_comparisons?.[key]?t('videoSpecs.tabOfficial'):''].filter(Boolean)
+      out.push(id+' · '+fields.join(' / ')+' · '+key+' · '+t('videoSpecs.verifyTier'))
+     }
+    }
+    const lines=g?.model_costs[id]?.lines??[]
+    for(const line of lines){
+     const other=price?line.cost_rules:g?.price_cards.find(c=>c.models.includes(id))?.video_rules
+     out.push([id,line.account_name,line.base_model,t(price?'videoSpecs.colCost':'videoSpecs.colPrice'),other?.map(ruleSummary).join(' / ')||'—',t('videoSpecs.routeLimits'),line.reference_upstream_limits?JSON.stringify(line.reference_upstream_limits):'—'].join(' · '))
+    }
+    if(!lines.length)out.push(id+' · '+t('videoSpecs.unverified'))
+   }
+   out.push(t('videoSpecs.switchRisk'))
+  }
+ }else if(dialog.value==='spec'&&source.value){
+  const old=target.value==='defaults'?source.value.defaults:source.value.overrides[baseModel.value]
+  const next=target.value==='defaults'?defaultSpecDraft.value:overrideSpecDraft.value
+  for(const key of new Set([...Object.keys(old??{}),...Object.keys(next)])){
+   diff(key,(old as Record<string,unknown>)?.[key],(next as Record<string,unknown>)[key])
+  }
+  if(specRange.value.removed.length)out.push(t('videoSpecs.removedMappings',{seconds:specRange.value.removed.join(', ')}))
+  if(out.length){
+   const a=source.value
+   const bases=target.value==='defaults'?[...new Set([...(a.base_models??[]),...Object.keys(a.overrides),a.base_model??''])].filter(Boolean):[baseModel.value]
+   for(const base of bases){
+    const previous=routeSegments(base,{...a.defaults,...a.overrides[base]})
+    const future=routeSegments(base,{...specRange.value.effective,...(target.value==='defaults'?a.overrides[base]:{})})
+    for(const line of previous)if(!future.includes(line))out.push(t('videoSpecs.beforeSwitch')+' · '+line)
+    for(const line of future)if(!previous.includes(line))out.push(t('videoSpecs.afterSwitch')+' · '+line)
+   }
+   out.push(t('videoSpecs.switchRisk'))
+  }
+ }else if(dialog.value==='official'){
+  for(const [key,change] of Object.entries(officialChanges.value))diff(key,savedOfficial.value?.[key],change)
+ }else if(dialog.value==='note')diff(t('videoSpecs.tabNote'),managedModel.value?.video.presentation?.note??'',noteDraft.value)
+ return out
+})
 function currentSnapshot(){
+ if(dialog.value==='lines')return JSON.stringify(costDraft.value)
  if(dialog.value==='price')return JSON.stringify([priceDraft.value,priceScope.value])
  if(dialog.value==='official')return JSON.stringify(officialDraft.value)
  if(dialog.value==='spec')return JSON.stringify([sourceIndex.value,target.value,baseModel.value,defaultSpecDraft.value,overrideSpecDraft.value])
@@ -596,10 +825,10 @@ function initTab(tab:ManageTab){
   successDraft.value=supplyChanged.value?[]:clone(savedSuccess.value?.manual??[])
  }
  else if(tab==='note'){dialog.value='note';noteId.value=model.id;noteDraft.value=model.video.presentation?.note||''}
- else dialog.value='lines'
+ else {dialog.value='lines';initCost(0)}
  tabSnapshot.value=currentSnapshot()
 }
-function openManage(model:VideoCatalogModel){if(!canEdit.value||!canLeave())return;resetDrafts();manageId.value=model.id;initTab('price')}
+function openManage(model:VideoCatalogModel,tab:ManageTab='price'){if(!canEdit.value||!canLeave())return;resetDrafts();manageId.value=model.id;initTab(manageTabs.value.some(([key])=>key===tab)?tab:'price')}
 function switchTab(tab:ManageTab){
  if(saving.value||dialog.value===tab)return
  if(tabChanged()&&!window.confirm(t('videoSpecs.discard')))return
@@ -620,6 +849,12 @@ const pendingIssues=computed<PendingIssue[]>(()=>{
  return out.filter(issue=>!g.presentation?.[issue.model]?.paused)
 })
 const paused=computed(()=>Object.entries(selected.value?.presentation??{}).filter(([,p])=>p.paused).map(([id])=>id))
+function intersects(rows:VideoCatalogModel['video']['combinations']|undefined,spec:VideoSpecPause){
+ return rows?.some(c=>specTargets(c).some(s=>s.resolution===spec.resolution&&s.with_video===spec.with_video&&s.max_seconds>=spec.min_seconds&&s.min_seconds<=spec.max_seconds))
+}
+const pausedSpecs=computed(()=>Object.entries(selected.value?.presentation??{}).flatMap(([id,p])=>
+ (p.paused_specs??[]).map(spec=>({id,spec,model:maintenanceModels(selected.value).find(m=>m.id===id),current:intersects(selected.value?.before_pause?.[id],spec)}))))
+const pausedCount=computed(()=>paused.value.length+pausedSpecs.value.length)
 const filteredIssues=computed(()=>pendingIssues.value.filter(i=>checkFilter.value==='supply'?i.kind==='no_route':checkFilter.value!=='config'||i.kind!=='no_route'))
 function countIssues(kind?:'supply'|'config'){
  return new Set(pendingIssues.value.filter(i=>!['disabled','unchecked'].includes(i.kind)&&(!kind||(kind==='supply')===(i.kind==='no_route'))).map(i=>i.model?'m:'+i.model:'c:'+i.price_card_index)).size
@@ -652,15 +887,16 @@ const checks=computed(()=>{
  {id:'missing',label:'statOfficial',count:ok&&!officialCounts.value.denied?officialCounts.value.missing:null,color:'var(--tx2)',hint:officialCounts.value.denied?t('videoSpecs.officialDenied'):''},
  {id:'supply',label:'statSupply',count:ok?countIssues('supply'):null,color:warn(countIssues('supply')),hint:t('videoSpecs.supplyHint')},
  {id:'config',label:'statConfig',count:ok?countIssues('config'):null,color:warn(countIssues('config')),hint:''},
- {id:'paused',label:'statPaused',count:g&&!g.presentation_invalid&&!stale.value?paused.value.length:null,color:'var(--tx2)',hint:''},
+ {id:'paused',label:'statPaused',count:g&&!g.presentation_invalid&&!stale.value?pausedCount.value:null,color:'var(--tx2)',hint:''},
  ]
 })
 type SaleAction='pause'|'resume'|'delist'
-const saleDraft=ref<{model:string;action:SaleAction}|null>(null)
+const saleDraft=ref<{model:string;action:SaleAction;spec?:VideoSpecPause}|null>(null)
 const saleConfirmation = computed(() => {
  const draft = saleDraft.value
  if (!draft) return ''
  const params = { model: draft.model, group: selected.value?.name }
+ if(draft.spec)return [params.group,draft.model,specLabel(draft.spec,t),t('videoSpecs.pauseOnly')].join(' · ')
  switch (draft.action) {
   case 'pause': return t('videoSpecs.confirm_pause',params)
   case 'resume': return t('videoSpecs.confirm_resume',params)
@@ -668,9 +904,9 @@ const saleConfirmation = computed(() => {
  }
  return ''
 })
-function askSale(model:string,action:SaleAction){
+function askSale(model:string,action:SaleAction,spec?:VideoSpecPause){
  if(!canEdit.value||!canLeave())return
- resetDrafts();saleDraft.value={model,action}
+ resetDrafts();saleDraft.value={model,action,...(spec?{spec}:{})}
 }
 async function saveSale(){
  const draft=saleDraft.value,g=selected.value,guard=identity
@@ -686,6 +922,7 @@ async function saveSale(){
   if(await load(g.id,{groupTime:result.updated_at})){
    notice.value=t('videoSpecs.saved')
    if(draft.action==='pause')activeTab.value='paused'
+   else if(draft.action==='resume' && (draft.spec?!intersects(selected.value?.models.find(m=>m.id===draft.model)?.video.combinations,draft.spec):!selected.value?.models.some(m=>m.id===draft.model)))notice.value=t('videoSpecs.specResumed')
   }
  }catch(e){
   handleSaveError(e,guard,false)
@@ -723,7 +960,9 @@ function handleSaveError(e:unknown,guard:ReturnType<typeof captureCanvasIdentity
  if(identity!==guard)return
  if(!guard.isCurrent(getAuthToken()))return clearCatalog('videoSpecs.identityChanged')
  if(isPermissionError(e))return clearCatalog('videoSpecs.forbidden')
- const text=write&&(e as {status?:number}|null)?.status===0?t('videoSpecs.saveInterrupted'):message(e)
+ const status=(e as {status?:number}|null)?.status
+ if(write&&status===0)stale.value=true
+ const text=write&&status===0?t('videoSpecs.saveInterrupted'):status===409?t('videoSpecs.conflict')+' '+message(e):message(e)
  if(modal)dialogError.value=text
  else error.value=text
 }
