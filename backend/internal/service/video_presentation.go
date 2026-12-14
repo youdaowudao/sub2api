@@ -76,7 +76,7 @@ func DecodeVideoPresentationChecked(raw json.RawMessage) (map[string]VideoModelP
 		}
 	}
 	for id, entry := range value {
-		bad := !validVideoPresentationID(id) || !validVideoPresentationNote(entry.Note) || entry.Rank < 0 || !entry.VideoCategory.valid()
+		bad := !validVideoPresentationID(id) || !validVideoPresentationNote(entry.Note) || entry.Rank < 0 || !entry.valid()
 		for k, n := range entry.SlotNotes {
 			if !validVideoOfficialKey(k) || !validVideoPresentationNote(n) {
 				bad = true
@@ -195,7 +195,7 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 			if c.Variant != nil {
 				entry.Variant = strings.TrimSpace(*c.Variant)
 			}
-			if !entry.VideoCategory.valid() {
+			if !entry.valid() {
 				return nil, ErrVideoPresentationInvalid
 			}
 		}

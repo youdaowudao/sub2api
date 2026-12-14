@@ -573,8 +573,13 @@ func writeVideoCostAccount(c *gin.Context, a *service.Account, out gin.H, simple
 		return
 	}
 	if out == nil {
-		out = gin.H{"id": a.ID, "credentials": gin.H{}}
+		out = gin.H{"id": a.ID}
 	}
-	out["credentials"].(gin.H)["openai_videos"] = cfg
+	credentials, _ := out["credentials"].(gin.H)
+	if credentials == nil {
+		credentials = gin.H{}
+		out["credentials"] = credentials
+	}
+	credentials["openai_videos"] = cfg
 	response.Success(c, out)
 }

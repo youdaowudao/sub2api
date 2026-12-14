@@ -1046,6 +1046,18 @@ describe('video price presentation (RMB and reference semantics)',()=>{
 })
 
 describe('video operations spreadsheet',()=>{
+ it('pastes into the displayed column order and saves the original semantic fields',async()=>{
+  const w=renderAdmin();await flushPromises()
+  await button(w,'videoSpecs.sheet').trigger('click')
+  await w.get('th[data-column-key="variant"] .col-reorder').trigger('keydown',{key:'ArrowLeft'})
+  expect(w.findAll('tbody tr:first-child [data-field-index]').map(cell=>cell.attributes('data-field-index'))).toEqual(['1','0','2'])
+  await w.get('[data-cell="0,1"]').trigger('paste',{clipboardData:{getData:()=>'Mini\tSeedance\tOne'}})
+  await button(w,'videoSpecs.sheetReview').trigger('click')
+  await button(w,'videoSpecs.confirmChange').trigger('click');await flushPromises()
+  expect(api.saveGroup.mock.calls[0][1].video_presentation_patch).toEqual({
+   categories:{'video-a':{family:'Seedance',variant:'Mini'}},notes:{'video-a':'One'}
+  })
+ })
  it('pastes by visible IDs, rejects overflow atomically, undoes and submits one reviewed patch',async()=>{
   const w=renderAdmin();await flushPromises()
   await button(w,'videoSpecs.sheet').trigger('click')

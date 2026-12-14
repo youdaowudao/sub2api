@@ -235,7 +235,7 @@ func (s *VideoRelayService) videoRelayChargeAccount(ctx context.Context, task *V
 	}
 	var account *Account
 	var err error
-	if adminaccess.RestrictedFromContext(ctx) != nil && !(adminaccess.GlobalVideo(ctx) && (netCheck || task.EligibleForChargeCheck())) {
+	if adminaccess.RestrictedFromContext(ctx) != nil && (!adminaccess.GlobalVideo(ctx) || !netCheck && !task.EligibleForChargeCheck()) {
 		scopedReader, ok := s.gateway.accountRepo.(interface {
 			GetScopedVideoRelayAccount(context.Context, int64, int64) (*Account, error)
 		})

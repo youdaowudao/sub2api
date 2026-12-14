@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import type { AdminVideoCatalogGroup,VideoCatalogModel,VideoPresentationPatch } from '@/api/videoModels'
 import type { ChannelModelPricing } from '@/api/admin/channels'
 import { specLabel } from './videoSpecDisplay'
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 
 const props=defineProps<{group:AdminVideoCatalogGroup;models:VideoCatalogModel[];locked:boolean;saveError:string}>()
@@ -66,16 +67,21 @@ function update(i:number,j:number,v:string){
  else edits.value[[i,j].join()]=v
 }
 function applyPaste(e:ClipboardEvent,i:number,j:number){
+ // A saved column layout can place the editable fields in a different order.
+ const tr=(e.currentTarget as HTMLElement).closest('tr')
+ const order=Array.from(tr?.querySelectorAll<HTMLElement>('[data-field-index]')??[],cell=>Number(cell.dataset.fieldIndex))
+ const start=order.indexOf(j)
+ if(start<0)return
  const text=e.clipboardData?.getData('text/plain')??''
  const cells=text.replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n').map(line=>line.split('\t'))
  const pending:[number,number,string][]=[]
  const targets=new Set<string>()
  for(const [di,line] of cells.entries())for(const [dj,raw] of line.entries()){
-  const a=i+di,b=j+dj,row=rows.value[a],v=raw.trim()
+  const a=i+di,b=order[start+dj],row=rows.value[a],v=raw.trim()
   if(!v)continue
   const id=JSON.stringify([row?.id,row?.key,row?.ruleIndex,b])
   if(row?.values[b]===undefined||targets.has(id)||!valid(v)){
-   error.value=t('videoSpecs.sheetInvalid',{row:a+1,col:b+1});return
+   error.value=t('videoSpecs.sheetInvalid',{row:a+1,col:start+dj+1});return
   }
   targets.add(id);pending.push([a,b,v])
  }
@@ -132,11 +138,11 @@ function submit(){
    <div class="vm-tabs"><button v-for="(_,key) in columns" :key="key" type="button" :class="{on:mode===key}" @click="changeMode(key)">{{ t('videoSpecs.'+key) }}</button></div>
    <p class="vm-hint">{{ t('videoSpecs.sheetHelp') }}</p>
    <div v-if="!review" class="max-h-[55vh] overflow-auto">
-    <table class="w-full text-left text-sm">
-     <thead class="sticky top-0 bg-white dark:bg-dark-800"><tr><th class="p-2">{{ t('videoSpecs.model') }}</th><th v-for="title in columns[mode]" :key="title" class="p-2">{{ t('videoSpecs.'+title) }}</th></tr></thead>
+    <AdminColumnTable :key="mode" :layout-key="'video-spec-sheet-'+mode" class="w-full text-left text-sm">
+     <thead class="sticky top-0 bg-white dark:bg-dark-800"><tr><th data-column-key="model" data-column-locked class="p-2">{{ t('videoSpecs.model') }}</th><th v-for="title in columns[mode]" :data-column-key="title" :key="title" class="p-2">{{ t('videoSpecs.'+title) }}</th></tr></thead>
      <tbody><tr v-for="(row,i) in rows" :key="i" class="border-t dark:border-dark-600">
       <td class="max-w-xs break-all p-2">{{ i+1 }} · {{ row.id }}<p class="vm-hint">{{ row.label }}</p></td>
-      <td v-for="(title,j) in columns[mode]" :key="title" class="min-w-40 p-1">
+      <td v-for="(title,j) in columns[mode]" :data-field-index="j" :key="title" class="min-w-40 p-1">
        <div v-if="row.values[j]!==undefined" class="flex items-center gap-1">
         <input class="input" :class="{'ring-1 ring-blue-500':edits[[i,j].join()]!==undefined,'!border-red-500':edits[[i,j].join()]!==undefined&&!valid(edits[[i,j].join()].trim())}"
          :data-cell="[i,j].join()" :aria-label="row.id+' '+t('videoSpecs.'+title)" :value="edits[[i,j].join()]??row.values[j]"
@@ -145,7 +151,7 @@ function submit(){
        </div><span v-else>—</span>
       </td>
      </tr></tbody>
-    </table>
+    </AdminColumnTable>
    </div>
    <div v-else class="space-y-2 text-sm">
     <strong>{{ t('videoSpecs.sheetTarget') }} · {{ group.name }}</strong>

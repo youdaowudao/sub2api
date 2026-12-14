@@ -275,7 +275,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
 		for _, p := range permissions {
-			if !allows(p) && !(videoCost && p == "accounts.videos.write") && !(bindingOnly && principal.Policy.AllowsAccount("accounts.groups", resource)) {
+			if !allows(p) && (!videoCost || p != "accounts.videos.write") && (!bindingOnly || !principal.Policy.AllowsAccount("accounts.groups", resource)) {
 				return nil, infraerrors.Forbidden("SCOPED_ACCOUNT_FORBIDDEN", "账户字段未授权")
 			}
 		}

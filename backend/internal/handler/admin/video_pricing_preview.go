@@ -95,7 +95,7 @@ func (h *AccountHandler) previewScopedVideoPricing(c *gin.Context) {
 		return
 	}
 	account, err := h.adminService.GetAccount(ctx, req.AccountID)
-	if err != nil || account == nil || !(p.Policy.HasVideoFull() && service.VideoCostAccount(account)) && !p.Policy.AllowsAccount("accounts.video_cost.preview", adminaccess.Account{ID: account.ID, Type: account.Type, Platform: account.Platform, GroupIDs: account.GroupIDs}) {
+	if err != nil || account == nil || (!p.Policy.HasVideoFull() || !service.VideoCostAccount(account)) && !p.Policy.AllowsAccount("accounts.video_cost.preview", adminaccess.Account{ID: account.ID, Type: account.Type, Platform: account.Platform, GroupIDs: account.GroupIDs}) {
 		response.NotFound(c, "账户不存在")
 		return
 	}
