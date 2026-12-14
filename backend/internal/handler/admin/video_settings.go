@@ -15,7 +15,7 @@ type videoSettingsAPI interface {
 }
 
 func (h *AccountHandler) PatchVideoSettings(c *gin.Context) {
-	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil && !adminaccess.VideoOperator(c.Request.Context()) {
 		response.Error(c, 403, "无权修改视频规格")
 		return
 	}

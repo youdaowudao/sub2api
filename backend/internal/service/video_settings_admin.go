@@ -122,6 +122,15 @@ func safeVideoSettingsRow(row map[string]any, defaults bool) (map[string]any, st
 	return out, issue
 }
 
+func videoSourceForGroup(ctx context.Context, a *Account, cfg *config.Config, id int64) VideoSettingsSource {
+	source := videoSettingsSource(a, cfg)
+	if p := adminaccess.RestrictedFromContext(ctx); p != nil && !p.Policy.HasVideoFull() && p.Policy.HasGroupFull(id) {
+		source.GroupIDs = slices.DeleteFunc(source.GroupIDs, func(id int64) bool { return !p.Policy.HasGroupFull(id) })
+		source.Groups = slices.DeleteFunc(source.Groups, func(g VideoCatalogGroupRef) bool { return !p.Policy.HasGroupFull(g.ID) })
+	}
+	return source
+}
+
 func videoSettingsSource(a *Account, cfg *config.Config) VideoSettingsSource {
 	configured, _ := a.openAIEndpointCapabilitySet()
 	raw, ok := videoRelayObject(a.Credentials[OpenAIVideoRelayCredentialsKey])
@@ -340,7 +349,7 @@ type videoSettingsRepository interface {
 }
 
 func (s *adminServiceImpl) PatchAccountVideoSettings(ctx context.Context, id int64, patch VideoSettingsPatch) (VideoSettingsResult, error) {
-	if adminaccess.AccountRestrictedFromContext(ctx) != nil {
+	if adminaccess.AccountRestrictedFromContext(ctx) != nil && !adminaccess.VideoOperator(ctx) {
 		return VideoSettingsResult{}, infraerrors.Forbidden("VIDEO_SETTINGS_FORBIDDEN", "无权修改视频规格")
 	}
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationCompositeRoute); err != nil {
@@ -360,11 +369,16 @@ func (s *adminServiceImpl) PatchAccountVideoSettings(ctx context.Context, id int
 	if err != nil {
 		return VideoSettingsResult{}, err
 	}
-	if err := StandardAccountAccess(txctx, a); err != nil {
-		return VideoSettingsResult{}, err
-	}
-	if err := StandardAccountGroupFilter(txctx, patch.GroupID, a.Platform, a.Type); err != nil {
-		return VideoSettingsResult{}, err
+	if p := adminaccess.RestrictedFromContext(ctx); p != nil && !p.Policy.HasVideoFull() && !(p.Policy.HasGroupFull(patch.GroupID) && p.Policy.MayChangeAllGroups(a.GroupIDs)) {
+		if adminaccess.StandardAccountPrincipal(ctx) == nil || !p.Policy.LegacyAllows(adminaccess.AccountFullPermission, scopedAccountResource(a)) {
+			return VideoSettingsResult{}, ErrAccountNotFound
+		}
+		if err := StandardAccountAccess(txctx, a); err != nil {
+			return VideoSettingsResult{}, err
+		}
+		if err := StandardAccountGroupFilter(txctx, patch.GroupID, a.Platform, a.Type); err != nil {
+			return VideoSettingsResult{}, err
+		}
 	}
 	current, changed, err := applyVideoSettingsPatch(a, patch, s.cfg)
 	if err != nil {

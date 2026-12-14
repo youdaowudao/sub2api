@@ -60,6 +60,7 @@ func TestVideoPricingPreviewHandlerSelectedDraftAndProxy(t *testing.T) {
 		expected, proxyCalls, upstreamCalls int
 	}{
 		{"ordinary_direct", "}", config.RunModeStandard, false, 200, 0, 1},
+		{"standard_with_video", "}", config.RunModeStandard, false, 200, 0, 1},
 		{"ordinary_proxy", `,"proxy_id":9}`, config.RunModeStandard, false, 200, 1, 1},
 		{"invalid_address_before_proxy", `,"proxy_id":9}`, config.RunModeStandard, false, 400, 0, 0},
 		{"invalid_settings_before_proxy", `,"proxy_id":9}`, config.RunModeStandard, false, 400, 0, 0},
@@ -79,6 +80,12 @@ func TestVideoPricingPreviewHandlerSelectedDraftAndProxy(t *testing.T) {
 				r.Use(func(c *gin.Context) {
 					c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"accounts.read"}}}))
 				})
+			}
+			if tc.name == "standard_with_video" {
+				r.Use(func(c *gin.Context) {
+					ctx := adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"video.full"}, Rules: []adminaccess.Rule{{GroupIDs: []int64{9}, AccountTypes: []string{"apikey"}, Permissions: []string{"accounts.full"}}}}})
+					c.Request = c.Request.WithContext(adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(ctx)))
+				}, h.ScopedAdminKeyAccounts)
 			}
 			r.POST(route, h.PreviewVideoPricing)
 			w := httptest.NewRecorder()
@@ -103,5 +110,31 @@ func TestVideoPricingPreviewHandlerSelectedDraftAndProxy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGroupAccountCreateContractUsesDestination(t *testing.T) {
+	policy := adminaccess.Policy{Rules: []adminaccess.Rule{
+		{Permissions: []string{"groups.full"}, GroupIDs: []int64{8}},
+		{Permissions: []string{"accounts.create"}, GroupIDs: []int64{9}, AccountTypes: []string{"apikey"}},
+	}}
+	for body, want := range map[string]bool{
+		`{"group_ids":[8],"extra":{"base_rpm":45}}`:                 true,
+		`{"group_ids":[8],"video_settings_patch":{"enabled":true}}`: false,
+		`{"group_ids":[9],"extra":{"base_rpm":45}}`:                 false,
+		`{"group_ids":[8,9],"extra":{"base_rpm":45}}`:               false,
+	} {
+		r := gin.New()
+		const path = "/api/v1/admin/accounts"
+		r.POST(path, func(c *gin.Context) {
+			ctx := adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{Policy: policy})
+			c.Request = c.Request.WithContext(adminaccess.WithAccountDomain(ctx))
+			require.True(t, (&AccountHandler{}).selectOperationsContract(c, policy))
+			require.Equal(t, want, adminaccess.GroupAccountContract(c.Request.Context()))
+			c.Status(204)
+		})
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(body)))
+		require.Equal(t, 204, w.Code)
 	}
 }

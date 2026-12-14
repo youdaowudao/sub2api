@@ -1230,9 +1230,31 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 	}
 
 	state := beginVideoComparison(c, h.isSimpleMode(), c.Query("include_video_pricing_comparison") == "true", false, true)
-	account, err := h.adminService.GetAccount(c.Request.Context(), accountID)
+	ctx := c.Request.Context()
+	lookup := ctx
+	actor := adminaccess.StandardAccountPrincipal(ctx)
+	mixed := actor != nil && (actor.Policy.HasVideoFull() || actor.Policy.HasGroups())
+	if mixed {
+		lookup = adminaccess.WithoutStandardAccountContract(ctx)
+	}
+	account, err := h.adminService.GetAccount(lookup, accountID)
 	if err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+	if mixed && !actor.Policy.LegacyAllows(adminaccess.AccountFullPermission, scopedAccountResource(account)) {
+		if actor.Policy.AllowsAccount("accounts.config.read", scopedAccountResource(account)) {
+			item, safe := scopedAdminAccountConfigDTO(account, actor.Policy, true, h.isSimpleMode())
+			if !safe {
+				response.Error(c, 409, "现有视频配置无法安全读取，请由管理员修正后重试")
+				return
+			}
+			response.Success(c, item)
+		} else if actor.Policy.HasVideoFull() && service.VideoCostAccount(account) {
+			writeVideoCostAccount(c, account, nil, h.isSimpleMode())
+		} else {
+			response.ErrorFrom(c, service.ErrAccountNotFound)
+		}
 		return
 	}
 	if h.ollamaCloudUsage != nil {
@@ -1827,8 +1849,9 @@ func (h *AccountHandler) RecoverState(c *gin.Context) {
 		return
 	}
 
-	if _, err := h.rateLimitService.RecoverAccountState(c.Request.Context(), accountID, service.AccountRecoveryOptions{
-		InvalidateToken: true,
+	if err := h.runGroupAccountWrite(c.Request.Context(), accountID, func(ctx context.Context) error {
+		_, err := h.rateLimitService.RecoverAccountState(ctx, accountID, service.AccountRecoveryOptions{InvalidateToken: true})
+		return err
 	}); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -1903,6 +1926,17 @@ func (h *AccountHandler) PreviewFromCRS(c *gin.Context) {
 // refreshSingleAccount refreshes credentials for a single OAuth account.
 // Returns (updatedAccount, warning, error) where warning is used for Antigravity ProjectIDMissing scenario.
 func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *service.Account) (*service.Account, string, error) {
+	var updated *service.Account
+	var warning string
+	err := h.runGroupAccountWrite(ctx, account.ID, func(txctx context.Context) error {
+		var e error
+		updated, warning, e = h.refreshAuthorizedAccount(txctx, account)
+		return e
+	})
+	return updated, warning, err
+}
+
+func (h *AccountHandler) refreshAuthorizedAccount(ctx context.Context, account *service.Account) (*service.Account, string, error) {
 	if !account.IsOAuth() {
 		return nil, "", infraerrors.BadRequest("NOT_OAUTH", "cannot refresh non-OAuth account")
 	}
@@ -3144,7 +3178,7 @@ func (h *AccountHandler) ClearRateLimit(c *gin.Context) {
 		return
 	}
 
-	err = h.rateLimitService.ClearRateLimit(c.Request.Context(), accountID)
+	err = h.runGroupAccountWrite(c.Request.Context(), accountID, func(ctx context.Context) error { return h.rateLimitService.ClearRateLimit(ctx, accountID) })
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -3217,7 +3251,7 @@ func (h *AccountHandler) ClearTempUnschedulable(c *gin.Context) {
 		return
 	}
 
-	if err := h.rateLimitService.ClearTempUnschedulable(c.Request.Context(), accountID); err != nil {
+	if err := h.runGroupAccountWrite(c.Request.Context(), accountID, func(ctx context.Context) error { return h.rateLimitService.ClearTempUnschedulable(ctx, accountID) }); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -3810,18 +3844,9 @@ func (h *AccountHandler) RefreshTier(c *gin.Context) {
 		return
 	}
 
-	tierID, extra, creds, err := h.geminiOAuthService.RefreshAccountGoogleOneTier(ctx, account)
+	tierID, extra, err := h.refreshAccountTier(ctx, account)
 	if err != nil {
 		response.ErrorFrom(c, err)
-		return
-	}
-
-	_, updateErr := h.adminService.UpdateAccount(ctx, accountID, &service.UpdateAccountInput{
-		Credentials: creds,
-		Extra:       extra,
-	})
-	if updateErr != nil {
-		response.ErrorFrom(c, updateErr)
 		return
 	}
 
@@ -3832,6 +3857,22 @@ func (h *AccountHandler) RefreshTier(c *gin.Context) {
 		"drive_storage_usage": extra["drive_storage_usage"],
 		"updated_at":          extra["drive_tier_updated_at"],
 	})
+}
+
+func (h *AccountHandler) refreshAccountTier(ctx context.Context, account *service.Account) (string, map[string]any, error) {
+	var tier string
+	var extra map[string]any
+	err := h.runGroupAccountWrite(ctx, account.ID, func(txctx context.Context) error {
+		var creds map[string]any
+		var e error
+		tier, extra, creds, e = h.geminiOAuthService.RefreshAccountGoogleOneTier(txctx, account)
+		if e != nil {
+			return e
+		}
+		_, e = h.adminService.UpdateAccount(txctx, account.ID, &service.UpdateAccountInput{Credentials: creds, Extra: extra})
+		return e
+	})
+	return tier, extra, err
 }
 
 // BatchRefreshTierRequest represents batch tier refresh request
@@ -3896,23 +3937,7 @@ func (h *AccountHandler) BatchRefreshTier(c *gin.Context) {
 	for _, account := range accounts {
 		acc := account // 闭包捕获
 		g.Go(func() error {
-			_, extra, creds, err := h.geminiOAuthService.RefreshAccountGoogleOneTier(gctx, acc)
-			if err != nil {
-				mu.Lock()
-				failedCount++
-				errors = append(errors, gin.H{
-					"account_id": acc.ID,
-					"error":      err.Error(),
-				})
-				mu.Unlock()
-				return nil
-			}
-
-			_, updateErr := h.adminService.UpdateAccount(gctx, acc.ID, &service.UpdateAccountInput{
-				Credentials: creds,
-				Extra:       extra,
-			})
-
+			_, _, updateErr := h.refreshAccountTier(gctx, acc)
 			mu.Lock()
 			if updateErr != nil {
 				failedCount++

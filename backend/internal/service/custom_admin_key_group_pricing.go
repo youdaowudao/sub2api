@@ -149,6 +149,10 @@ func decodeScopedPriceCards(raw json.RawMessage, platform string) ([]json.RawMes
 }
 
 func scopedPriceCardPatch(raw, patch json.RawMessage, platform string) (json.RawMessage, error) {
+	return patchScopedCards(raw, patch, platform, false)
+}
+
+func patchScopedCards(raw, patch json.RawMessage, platform string, videoOnly bool) (json.RawMessage, error) {
 	entries, cards, err := decodeScopedPriceCards(raw, platform)
 	if err != nil {
 		return nil, err
@@ -225,6 +229,9 @@ func scopedPriceCardPatch(raw, patch json.RawMessage, platform string) (json.Raw
 	// Target index: -1 removes, >=0 points at the corresponding new card.
 	targets := map[scopedPriceKey]int{}
 	for i, card := range newCards {
+		if videoOnly && (card.BillingMode != BillingModeVideo || card.Platform != PlatformOpenAI) {
+			return nil, ErrGroupNotFound
+		}
 		keys, e := scopedPriceKeys(platform, scopedPriceTarget{card.Platform, card.Models})
 		if e != nil {
 			return nil, e
@@ -246,6 +253,31 @@ func scopedPriceCardPatch(raw, patch json.RawMessage, platform string) (json.Raw
 				return nil, ErrScopedGroupPricingInvalid
 			}
 			targets[key] = -1
+		}
+	}
+	if videoOnly {
+		// Match the exact normalized targets used below, including multi-model cards.
+		found := map[scopedPriceKey]bool{}
+		for _, card := range cards {
+			keys, _ := scopedPriceKeys(platform, scopedPriceTarget{card.Platform, card.Models})
+			for _, k := range keys {
+				if j, ok := targets[k]; ok {
+					// Legacy per-request video pricing is also considered by the non-relay resolver.
+					// Keep its existing mode, never make a relay-only card match text requests.
+					if j >= 0 && (card.VideoRules == nil) != (newCards[j].VideoRules == nil) {
+						return nil, ErrGroupNotFound
+					}
+					if card.BillingMode != BillingModeVideo || k.platform != PlatformOpenAI {
+						return nil, ErrGroupNotFound
+					}
+					found[k] = true
+				}
+			}
+		}
+		for k, j := range targets {
+			if !found[k] && (j < 0 || strings.Contains(k.model, "*") || newCards[j].VideoRules == nil) {
+				return nil, ErrGroupNotFound
+			}
 		}
 	}
 	positions := make([]int, len(newCards))
@@ -429,6 +461,14 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 	if _, sale := fields["video_sale_patch"]; sale {
 		return applyVideoSale(row, fields, policy, id, nil)
 	}
+	// Scope the ordinary versioned video contract to a single video patch.
+	videoOnly := false
+	if policy != nil && policy.HasGroupFull(id) {
+		policy = nil
+	} else if policy != nil && policy.HasVideoFull() && len(fields) == 2 && fields["expected_updated_at"] != nil && (fields["video_presentation_patch"] != nil || fields["model_pricing_patch"] != nil) {
+		videoOnly = true
+		policy = nil
+	}
 	if policy != nil && fields["video_presentation_patch"] != nil {
 		var raw map[string]json.RawMessage
 		if json.Unmarshal(fields["video_presentation_patch"], &raw) == nil && raw["official_comparisons"] != nil {
@@ -469,7 +509,7 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 					return nil, ErrVideoPresentationInvalid
 				}
 			}
-			b, err := scopedPriceCardPatch(row["model_pricing"], raw, platform)
+			b, err := patchScopedCards(row["model_pricing"], raw, platform, videoOnly)
 			if err != nil {
 				return nil, err
 			}

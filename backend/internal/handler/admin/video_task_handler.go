@@ -28,7 +28,7 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 	include, hasInclude := c.GetQuery("include_upstream_diagnostic")
 	if hasInclude {
 		c.Header("Cache-Control", "no-store")
-		if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		if adminaccess.RestrictedFromContext(c.Request.Context()) != nil && !adminaccess.VideoOperator(c.Request.Context()) {
 			response.Forbidden(c, "未授权读取上游异常详情")
 			return
 		}
@@ -53,7 +53,7 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 			return
 		}
 	}
-	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil && !adminaccess.GlobalVideo(c.Request.Context()) {
 		h.listScoped(c)
 		return
 	}
@@ -65,6 +65,13 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 		TaskID:                    c.Query("task_id"),
 		HideChargeCheck:           h.cfg != nil && h.cfg.RunMode == config.RunModeSimple,
 		BillingCheck:              c.Query("billing_check"),
+	}
+	if adminaccess.GlobalVideo(c.Request.Context()) {
+		filter.SendState = c.Query("send_state")
+		if filter.SendState != "" && filter.SendState != "pending" {
+			response.BadRequest(c, "Invalid send_state")
+			return
+		}
 	}
 	if filter.HideChargeCheck && filter.BillingCheck != "" {
 		response.Forbidden(c, "Billing verification is not available in simple mode.")
@@ -127,7 +134,7 @@ func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 		return
 	}
 	principal := adminaccess.RestrictedFromContext(c.Request.Context())
-	if principal != nil && len(service.VideoTaskOperationRules(c.Request.Context(), "video_tasks.charge_check")) == 0 {
+	if principal != nil && !principal.Policy.HasVideoFull() && len(service.VideoTaskOperationRules(c.Request.Context(), "video_tasks.charge_check")) == 0 {
 		response.Forbidden(c, "未授权核查视频任务")
 		return
 	}
@@ -179,7 +186,7 @@ func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 
 func (h *VideoTaskHandler) listScoped(c *gin.Context) {
 	ctx := c.Request.Context()
-	if adminaccess.StandardAccountPrincipal(ctx) != nil && (len(c.Request.URL.Query()) != 1 || len(c.Request.URL.Query()["task_id"]) != 1) {
+	if (adminaccess.StandardAccountPrincipal(ctx) != nil || adminaccess.VideoOperator(ctx)) && (len(c.Request.URL.Query()) != 1 || len(c.Request.URL.Query()["task_id"]) != 1) {
 		h.listAccountTasks(c)
 		return
 	}
@@ -221,7 +228,7 @@ func (h *VideoTaskHandler) listScoped(c *gin.Context) {
 func (h *VideoTaskHandler) listAccountTasks(c *gin.Context) {
 	for key, values := range c.Request.URL.Query() {
 		switch key {
-		case "task_id", "group_id", "account_id", "status", "billing_state", "billing_check", "model", "failure_reason", "start_date", "end_date", "start_time", "end_time", "timezone", "page", "page_size", "risk_only", "send_state":
+		case "include_upstream_diagnostic", "task_id", "group_id", "account_id", "status", "billing_state", "billing_check", "model", "failure_reason", "start_date", "end_date", "start_time", "end_time", "timezone", "page", "page_size", "risk_only", "send_state":
 		default:
 			response.BadRequest(c, "Unsupported scoped video task filter: "+key)
 			return
@@ -233,7 +240,7 @@ func (h *VideoTaskHandler) listAccountTasks(c *gin.Context) {
 	}
 	page, size := response.ParsePagination(c)
 	size = min(size, 200)
-	f := service.VideoRelayAdminFilter{TaskID: c.Query("task_id"), Status: c.Query("status"), BillingCheck: c.Query("billing_check"), SendState: c.Query("send_state"), HideChargeCheck: h.cfg != nil && h.cfg.RunMode == config.RunModeSimple}
+	f := service.VideoRelayAdminFilter{IncludeUpstreamDiagnostic: c.Query("include_upstream_diagnostic") == "true", TaskID: c.Query("task_id"), Status: c.Query("status"), BillingCheck: c.Query("billing_check"), SendState: c.Query("send_state"), HideChargeCheck: h.cfg != nil && h.cfg.RunMode == config.RunModeSimple}
 	if f.TaskID != "" && !service.ValidVideoRelayTaskID(f.TaskID) {
 		response.BadRequest(c, "Invalid task_id")
 		return

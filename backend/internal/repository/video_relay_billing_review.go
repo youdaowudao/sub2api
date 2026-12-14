@@ -17,7 +17,7 @@ const videoRelayNetEligibleSQL = `(sent_at IS NOT NULL AND (` + videoRelayTruste
 
 func videoRelayNetCheckFilter(ctx context.Context, args *[]any) string {
 	filter := videoRelayNetEligibleSQL
-	if adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.RestrictedFromContext(ctx) != nil && !adminaccess.GlobalVideo(ctx) {
 		filter += " AND " + scopedVideoTaskPredicate(ctx, "t", "video_tasks.charge_check", args)
 	}
 	return filter

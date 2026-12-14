@@ -468,6 +468,17 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 	}
 	builder = builder.SetI18n(i18n)
 
+	if targets := service.GroupRouteTargets(ctx); len(targets) > 0 {
+		builder.Where(func(s *entsql.Selector) {
+			s.Where(entsql.P(func(b *entsql.Builder) {
+				b.WriteString("NOT EXISTS (SELECT 1 FROM unnest(")
+				b.Arg(pq.Array(targets))
+				b.WriteString("::bigint[]) AS target(id) WHERE NOT EXISTS (SELECT 1 FROM account_groups ag WHERE ag.group_id=")
+				b.Arg(groupIn.ID)
+				b.WriteString(" AND ag.account_id=target.id))")
+			}))
+		})
+	}
 	updated, err := builder.Save(ctx)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrGroupNotFound, service.ErrGroupExists)

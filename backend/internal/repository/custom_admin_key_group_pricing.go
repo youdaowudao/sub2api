@@ -108,6 +108,9 @@ func scopedVideoFields(entries map[string]service.VideoModelPresentation, policy
 	return out
 }
 func scopedVideoPatchResult(entries map[string]service.VideoModelPresentation, policy *adminaccess.Policy, id int64, platform string) *map[string]service.VideoModelPresentation {
+	if policy.VideoFullFor(id) {
+		return &entries
+	}
 	if len(policy.VideoNoteModels(id, platform)) == 0 && len(policy.VideoModels(adminaccess.VideoOfficialRead, id, platform)) == 0 {
 		return nil
 	}
@@ -117,7 +120,7 @@ func scopedVideoPatchResult(entries map[string]service.VideoModelPresentation, p
 
 func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id int64, full, channel bool) (service.ScopedGroupPriceRow, *service.Group, error) {
 	p := adminaccess.RestrictedFromContext(ctx)
-	if p == nil || (full && !slices.Contains(p.Policy.GlobalPermissions, "groups.read")) {
+	if p == nil || (full && !p.Policy.HasGroupFull(id) && !slices.Contains(p.Policy.GlobalPermissions, "groups.read")) {
 		return nil, nil, infraerrors.Forbidden("SCOPED_GROUP_FORBIDDEN", "分组读取未授权")
 	}
 	columns := scopedPriceSelectColumns()
@@ -152,7 +155,12 @@ func (r *groupRepository) ScopedAdminReadGroupPricing(ctx context.Context, id in
 		out["id"] = row["id"]
 		out["updated_at"] = row["updated_at"]
 		entries, invalid := service.DecodeVideoPresentationChecked(row["video_presentation"])
-		if ops && len(p.Policy.VideoModels(adminaccess.VideoOfficialRead, id, platform)) > 0 {
+		if ops && p.Policy.VideoFullFor(id) {
+			if invalid {
+				return nil, nil, service.ErrScopedGroupPricingStored
+			}
+			out.Set("video_presentation", entries)
+		} else if ops && len(p.Policy.VideoModels(adminaccess.VideoOfficialRead, id, platform)) > 0 {
 			if invalid {
 				return nil, nil, service.ErrScopedGroupPricingStored
 			}
@@ -257,7 +265,7 @@ func (r *groupRepository) ScopedAdminPatchGroupPricing(ctx context.Context, id i
 	if err != nil {
 		return result, false, err
 	}
-	if policy != nil && !sale && (!presentation || len(policy.VideoNoteModels(id, row.Text("platform"))) == 0 && len(policy.VideoModels(adminaccess.VideoOfficialWrite, id, row.Text("platform"))) == 0) && !policy.AllowsGroupConfig("groups.pricing.write", id, row.Text("platform")) && !policy.AllowsGroupConfig("groups.status.write", id, row.Text("platform")) {
+	if policy != nil && !policy.VideoFullFor(id) && !sale && (!presentation || len(policy.VideoNoteModels(id, row.Text("platform"))) == 0 && len(policy.VideoModels(adminaccess.VideoOfficialWrite, id, row.Text("platform"))) == 0) && !policy.AllowsGroupConfig("groups.pricing.write", id, row.Text("platform")) && !policy.AllowsGroupConfig("groups.status.write", id, row.Text("platform")) {
 		return result, false, service.ErrGroupNotFound
 	}
 	var changes service.ScopedGroupPriceRow

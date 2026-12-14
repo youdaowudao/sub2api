@@ -11,6 +11,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -846,6 +847,21 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if state != nil {
 		previousVideoQuote = videoRelayGroupQuoteSignature(group)
 	}
+	if p := adminaccess.RestrictedFromContext(ctx); p != nil {
+		if !p.Policy.HasGroupFull(id) || input.Platform != "" && input.Platform != group.Platform {
+			return nil, ErrGroupNotFound
+		}
+		for _, source := range input.CopyAccountsFromGroupIDs {
+			if !p.Policy.HasGroupFull(source) {
+				return nil, ErrGroupNotFound
+			}
+		}
+		for _, ref := range []struct{ next, old *int64 }{{input.FallbackGroupID, group.FallbackGroupID}, {input.FallbackGroupIDOnInvalidRequest, group.FallbackGroupIDOnInvalidRequest}} {
+			if ref.next != nil && *ref.next > 0 && (ref.old == nil || *ref.old != *ref.next) && !p.Policy.HasGroupFull(*ref.next) {
+				return nil, ErrGroupNotFound
+			}
+		}
+	}
 	previousPlatform := group.Platform
 
 	if input.Name != "" {
@@ -1070,6 +1086,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 
 	// 模型路由配置
 	if input.ModelRouting != nil {
+		if p := adminaccess.RestrictedFromContext(ctx); p != nil && p.Policy.HasGroupFull(id) {
+			ctx = withGroupRouteTargets(ctx, group.ModelRouting, input.ModelRouting)
+		}
 		group.ModelRouting = input.ModelRouting
 		group.ModelRoutingOrder = input.ModelRoutingOrder
 	}
@@ -1656,4 +1675,33 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	}
 
 	return &ReplaceUserGroupResult{MigratedKeys: migrated}, nil
+}
+
+type groupRouteTargetsKey struct{}
+
+// Retain untouched historical routes. Only new account references need a
+// membership check in the UPDATE that stores the routing configuration.
+func withGroupRouteTargets(ctx context.Context, before, after map[string][]int64) context.Context {
+	targets := map[int64]bool{}
+	for name, ids := range after {
+		old := map[int64]bool{}
+		for _, id := range before[name] {
+			old[id] = true
+		}
+		for _, id := range ids {
+			if !old[id] {
+				targets[id] = true
+			}
+		}
+	}
+	ids := make([]int64, 0, len(targets))
+	for id := range targets {
+		ids = append(ids, id)
+	}
+	return context.WithValue(ctx, groupRouteTargetsKey{}, ids)
+}
+
+func GroupRouteTargets(ctx context.Context) []int64 {
+	ids, _ := ctx.Value(groupRouteTargetsKey{}).([]int64)
+	return ids
 }

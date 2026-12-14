@@ -87,6 +87,16 @@ func TestScopedVideoTaskReadAndChargeChecks(t *testing.T) {
 				row, err = repo.GetScopedVideoTask(scoped, task.TaskID, false)
 				require.NoError(t, err)
 				require.Equal(t, "2", row.UpstreamChargeCheck.Quota)
+				principal.Policy.GlobalPermissions = []string{"video.full"}
+				_, err = repo.GetAdminChargeCheck(scoped, task.TaskID)
+				require.NoError(t, err)
+				listed, total, err := repo.ListAdmin(scoped, service.VideoRelayAdminFilter{TaskID: task.TaskID}, 0, 1)
+				require.NoError(t, err)
+				require.EqualValues(t, 1, total)
+				require.Len(t, listed, 1)
+				require.NotNil(t, listed[0].UpstreamChargeCheck)
+				require.Equal(t, "2", listed[0].UpstreamChargeCheck.Quota)
+				principal.Policy.GlobalPermissions = nil
 				other := mustCreateGroup(t, client, &service.Group{Name: "scoped-other-" + uuid.NewString(), Platform: "openai"})
 				t.Cleanup(func() {
 					_, err := integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2", task.AccountID, other.ID)

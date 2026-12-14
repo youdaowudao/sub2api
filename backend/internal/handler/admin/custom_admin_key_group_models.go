@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -68,6 +69,21 @@ func (h *GroupHandler) ScopedAdminKeyGroupModels(c *gin.Context) {
 	if !candidates && path != base {
 		return
 	}
+	if path == base && c.Request.Method == http.MethodPut {
+		if id, err := strconv.ParseInt(c.Param("id"), 10, 64); err == nil && p.Policy.HasGroupFull(id) {
+			raw, e := c.GetRawData()
+			var fields map[string]json.RawMessage
+			if e != nil || adminaccess.DecodeStrictJSON(raw, &fields) != nil || len(fields) == 0 {
+				c.Abort()
+				response.BadRequest(c, "分组设置格式无效，本次未保存")
+				return
+			}
+			c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+			if len(fields) != 1 || fields["model_allowlist"] == nil {
+				return
+			}
+		}
+	}
 	c.Abort()
 	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
 		return
@@ -88,7 +104,7 @@ func (h *GroupHandler) ScopedAdminKeyGroupModels(c *gin.Context) {
 	if path == base && c.Request.Method == http.MethodGet &&
 		(p.Policy.HasVideoOperations() || len(p.Policy.RulesFor(adminaccess.VideoNotesPermission)) > 0 ||
 			(len(p.Policy.RulesFor("groups.pricing.read")) > 0 && (!fullRead || c.Query("include_channel_mapping") == "true"))) {
-		h.scopedReadGroupPricing(c, id, fullRead)
+		h.scopedReadGroupPricing(c, id, fullRead || p.Policy.HasGroupFull(id))
 		return
 	}
 	g, err := h.adminService.GetGroup(c.Request.Context(), id)

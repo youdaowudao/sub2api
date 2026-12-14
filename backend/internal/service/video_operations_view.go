@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 )
@@ -24,7 +25,7 @@ func (s *ModelPlazaService) WithVideoView(ctx context.Context, view string) (con
 	default:
 		return ctx, errSaleTarget
 	}
-	if p == nil || len(p.Policy.RulesFor(perm)) == 0 {
+	if p == nil || (!p.Policy.HasVideoFull() && len(p.Policy.RulesFor(perm)) == 0) {
 		return ctx, ErrGroupNotFound
 	}
 	if s == nil || s.videoGateway == nil {
@@ -103,7 +104,8 @@ func (v *VideoOperationsView) Project(ctx context.Context, id int64, row ScopedG
 		return nil, ErrGroupNotFound
 	}
 	allowed := p.Policy.VideoModels(v.permission, id, row.Text("platform"))
-	if len(allowed) == 0 {
+	full := p.Policy.VideoFullFor(id)
+	if !full && len(allowed) == 0 {
 		return nil, ErrGroupNotFound
 	}
 	g, err := videoGroupFromRow(row, id)
@@ -112,6 +114,9 @@ func (v *VideoOperationsView) Project(ctx context.Context, id int64, row ScopedG
 	}
 	official := v.permission == adminaccess.VideoOfficialRead
 	diag := &videoCatalogDiagnostics{allowed: allowed, checkMissingOnly: !official && canCheckMissingVideoPrice(g)}
+	if full {
+		diag.allowed = nil
+	}
 	var videos map[string]*VideoModelSpec
 	if g.IsActive() {
 		load := v.catalog.videoPanelChannelLoader(ctx)
@@ -135,6 +140,29 @@ func (v *VideoOperationsView) Project(ctx context.Context, id int64, row ScopedG
 				kind = issue.Restriction
 			}
 			reasons[issue.Model] = append(reasons[issue.Model], kind)
+		}
+	}
+	if full {
+		for m := range videos {
+			allowed[m] = true
+		}
+		for m := range g.VideoPresentation {
+			allowed[m] = true
+		}
+		for m := range diag.models {
+			allowed[m] = true
+		}
+		for m := range reasons {
+			allowed[m] = true
+		}
+		for _, card := range g.ModelPricing {
+			if card.BillingMode == BillingModeVideo {
+				for _, m := range card.Models {
+					if !strings.Contains(m, "*") {
+						allowed[m] = true
+					}
+				}
+			}
 		}
 	}
 	for m := range allowed {

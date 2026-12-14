@@ -79,7 +79,7 @@ func parseVideoSale(fields ScopedGroupPriceRow, policy *adminaccess.Policy, id i
 	default:
 		return req, errSaleTarget
 	}
-	if policy != nil && !policy.VideoModels(permission, id, PlatformOpenAI)[req.Model] {
+	if policy != nil && !policy.VideoFullFor(id) && !policy.VideoModels(permission, id, PlatformOpenAI)[req.Model] {
 		return req, infraerrors.Forbidden("SCOPED_GROUP_FORBIDDEN", "销售操作未授权")
 	}
 	return req, nil

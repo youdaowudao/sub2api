@@ -100,6 +100,44 @@ func applyStandardAccountListScope(ctx context.Context, q *dbent.AccountQuery, g
 	q.Where(dbaccount.Or(terms...))
 }
 
+// Extra and bulk writes have no preceding account lock read. Acquire the
+// entire batch in one statement. The following UPDATE must get a fresh
+// READ COMMITTED snapshot after a concurrent binding change releases its lock.
+func lockBillingAccounts(ctx context.Context, exec sqlExecutor, ids []int64) error {
+	_, err := exec.ExecContext(ctx, `SELECT id FROM accounts
+        WHERE platform='openai' AND deleted_at IS NULL
+          AND (id=ANY($1) OR (parent_account_id=ANY($1) AND quota_dimension='spark'))
+        ORDER BY id FOR UPDATE`, pq.Array(ids))
+	return err
+}
+
+// Migration 175 propagates a changed parent billing flag to Spark rows. Guard
+// that implicit write in the existing account lock/update statement, including
+// when extra is merged separately during OAuth reauthorization.
+func billingShadowScopeSQL(ctx context.Context, extra map[string]any, args *[]any) string {
+	const key = "openai_long_context_billing_enabled"
+	enabled, ok := extra[key].(bool)
+	if !ok {
+		return ""
+	}
+	p := adminaccess.StandardAccountPrincipal(ctx)
+	if p == nil || !p.Policy.HasGroups() {
+		return ""
+	}
+	*args = append(*args, enabled)
+	value := fmt.Sprintf("to_jsonb($%d::boolean)", len(*args))
+	scope := standardAccountScopeSQL(ctx, "shadow", args)
+	return ` AND (accounts.platform <> 'openai' OR accounts.parent_account_id IS NOT NULL
+        OR accounts.extra->'` + key + `' IS NOT DISTINCT FROM ` + value + `
+        OR NOT EXISTS (
+            SELECT 1 FROM accounts AS shadow
+            WHERE shadow.parent_account_id=accounts.id AND shadow.quota_dimension='spark'
+                AND shadow.platform='openai' AND shadow.deleted_at IS NULL
+                AND shadow.extra->'` + key + `' IS DISTINCT FROM ` + value + `
+                AND NOT (` + scope + `)
+        ))`
+}
+
 // standardAccountScopeSQL reuses the rule model for existing raw cursor queries.
 // The table alias is a fixed repository identifier; all rule values are bound.
 func standardAccountScopeSQL(ctx context.Context, alias string, args *[]any) string {
@@ -109,7 +147,18 @@ func standardAccountScopeSQL(ctx context.Context, alias string, args *[]any) str
 	}
 	var ors []string
 	bind := func(v any) string { *args = append(*args, v); return fmt.Sprintf("$%d", len(*args)) }
+	var groups []int64
+	for _, r := range principal.Policy.RulesFor(adminaccess.GroupFullPermission) {
+		groups = append(groups, r.GroupIDs...)
+	}
+	if len(groups) > 0 {
+		ids := bind(pq.Array(groups))
+		ors = append(ors, "(EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id="+alias+".id) AND NOT EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id="+alias+".id AND NOT (ag.group_id=ANY("+ids+"))))")
+	}
 	for _, r := range principal.Policy.RulesFor(adminaccess.AccountFullPermission) {
+		if r.GroupFull() {
+			continue
+		}
 		if len(r.AccountTypes) == 0 {
 			continue
 		}
@@ -153,6 +202,10 @@ func standardAccountRecordScopeSQL(ctx context.Context, record string, args *[]a
 	bind := func(v any) string { *args = append(*args, v); return fmt.Sprintf("$%d", len(*args)) }
 	var ors []string
 	for _, r := range p.Policy.RulesFor(adminaccess.AccountFullPermission) {
+		if r.GroupFull() {
+			ors = append(ors, "("+record+".group_id=ANY("+bind(pq.Array(r.GroupIDs))+") AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=scope_account.id AND ag.group_id="+record+".group_id))")
+			continue
+		}
 		if len(r.AccountTypes) == 0 || (!r.AllGroups && !r.IncludeUngrouped && len(r.GroupIDs) == 0) {
 			continue
 		}

@@ -22,7 +22,7 @@ func bindAccountWrite[T any](c *gin.Context, req *T) bool {
 		}
 		return true
 	}
-	if c.GetHeader("X-Admin-Account-Contract") != "standard" {
+	if !adminaccess.GroupAccountContract(c.Request.Context()) && c.GetHeader("X-Admin-Account-Contract") != "standard" {
 		response.BadRequest(c, "当前密钥已启用账号管理全权，请确认使用普通账号管理接口后重试；本次未保存")
 		return false
 	}
