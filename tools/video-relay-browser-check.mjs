@@ -1278,7 +1278,14 @@ try {
   await click(operatorControl('video-ops-preset-0'))
   await click(operatorControl('save'))
   await until(()=>operatorKeyWrites.length===1,'original save did not persist operator rule')
-  assert(operatorKeyWrites[0].policy.rules[0].permissions.length===17&&operatorKeyWrites[0].policy.rules[0].permissions.includes('accounts.full'),'preset must contain complete account operations and original grants')
+  const expectedVideoGrants=[
+    'accounts.config.read','accounts.model_config.write','accounts.videos.write','groups.video_notes.write',
+    'groups.pricing.read','groups.pricing.write','accounts.video_cost.preview','video_tasks.read','video_tasks.charge_check',
+    'accounts.create','accounts.credentials','accounts.network','accounts.status','accounts.schedule',
+    'groups.list.read','groups.models.read','groups.models.write','accounts.full'
+  ]
+  const sameGrants=(actual,expected)=>actual.length===expected.length&&expected.every(id=>actual.includes(id))
+  assert(sameGrants(operatorKeyWrites[0].policy.rules[0].permissions,expectedVideoGrants),'preset must contain exactly the video operations grants including notes and full account access')
   assert(JSON.stringify(operatorKeyWrites[0].policy.rules[0].group_ids)==='[11]'&&operatorKeyWrites[0].policy.rules[0].account_types.length===6&&!operatorKeyWrites[0].policy.full_access,'preset changed scope or global access')
   await navigate('/admin/settings?tab=security',operatorControl('create'))
   await editOperator()
@@ -1289,7 +1296,7 @@ try {
   await navigate('/admin/settings?tab=security',operatorControl('create'))
   await editOperator()
   assert(await evaluate(`!document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'remaining old preset items restored revoked account access')
-  assert(operatorKeys[0].policy.rules[0].permissions.length===16,'revocation changed unrelated granular grants')
+  assert(sameGrants(operatorKeys[0].policy.rules[0].permissions,expectedVideoGrants.filter(id=>id!=='accounts.full')),'revocation changed unrelated granular grants')
   await cancelOperator()
   console.log('PASS account operations preset browser: explicit click, cancel, one original save, scope, reload and lasting revocation')
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
