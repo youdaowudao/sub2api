@@ -408,7 +408,7 @@ func (s *adminServiceImpl) PatchAccountVideoSettings(ctx context.Context, id int
 	if err != nil {
 		return VideoSettingsResult{}, err
 	}
-	if p := adminaccess.RestrictedFromContext(ctx); p != nil && !p.Policy.HasVideoFull() && !(p.Policy.HasGroupFull(patch.GroupID) && p.Policy.MayChangeAllGroups(a.GroupIDs)) {
+	if p := adminaccess.RestrictedFromContext(ctx); p != nil && !p.Policy.HasVideoFull() && (!p.Policy.HasGroupFull(patch.GroupID) || !p.Policy.MayChangeAllGroups(a.GroupIDs)) {
 		if patch.Target == "cost_override" || adminaccess.StandardAccountPrincipal(ctx) == nil || !p.Policy.LegacyAllows(adminaccess.AccountFullPermission, scopedAccountResource(a)) {
 			return VideoSettingsResult{}, ErrAccountNotFound
 		}

@@ -380,7 +380,8 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 		var models map[string]map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(projected["video_models"], &models))
 		require.Len(t, models, 1)
-		require.Len(t, models["video-panel"], 5)
+		require.Len(t, models["video-panel"], 6)
+		require.JSONEq(t, "[]", string(models["video-panel"]["paused_keys"]), "resumed model has no paused tiers")
 		for _, name := range []string{"official_comparisons", "official_slots", "preview", "unmatched_keys", "price_basis"} {
 			require.Contains(t, models["video-panel"], name)
 		}

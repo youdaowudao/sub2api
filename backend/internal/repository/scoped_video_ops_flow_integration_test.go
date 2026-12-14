@@ -469,7 +469,12 @@ func TestGroupAccountCascadeUsesLockedTargetsAndCommittedSnapshots(t *testing.T)
 		a.Name, a.Platform = uuid.NewString(), service.PlatformOpenAI
 		a = mustCreateAccount(t, client, a)
 		t.Cleanup(func() {
-			for _, q := range []string{"DELETE FROM account_groups WHERE account_id=$1", "DELETE FROM scheduler_outbox WHERE account_id=$1", "DELETE FROM accounts WHERE id=$1"} {
+			// Bulk updates identify the affected fixtures in payload, not account_id.
+			for _, q := range []string{
+				"DELETE FROM account_groups WHERE account_id=$1",
+				"DELETE FROM scheduler_outbox WHERE account_id=$1 OR payload->'account_ids' @> jsonb_build_array($1::bigint)",
+				"DELETE FROM accounts WHERE id=$1",
+			} {
 				_, err := integrationDB.ExecContext(ctx, q, a.ID)
 				require.NoError(t, err)
 			}
