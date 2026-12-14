@@ -2156,6 +2156,19 @@
         </p>
       </div>
 
+      <ReasoningEffortPolicyFields
+        v-if="account?.platform === 'openai'"
+        :key="account.id"
+        ref="effortFields"
+        id-prefix="edit-account-reasoning"
+        account-only
+        platform="openai"
+        max-effort=""
+        over-limit="downgrade"
+        :mappings="effortRows"
+        @update:mappings="updateEffortRows"
+      />
+
       <!-- OpenAI 自动透传开关（OAuth/API Key） -->
       <div
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
@@ -3636,6 +3649,7 @@
   </BaseDialog>
 
   <!-- Mixed Channel Warning Dialog -->
+  <ConfirmDialog v-if="impactMessage" :show="true" :title="t('videoSpecs.impactModels')" :message="impactMessage" :confirm-text="t('videoSpecs.confirmImpact')" :cancel-text="t('videoSpecs.backToEdit')" @confirm="finishImpact(true)" @cancel="finishImpact(false)"/>
   <ConfirmDialog
     :show="showMixedChannelWarning"
     :title="t('admin.accounts.mixedChannelWarningTitle')"
@@ -3657,6 +3671,9 @@ import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
+import ReasoningEffortPolicyFields from '@/components/admin/group/ReasoningEffortPolicyFields.vue'
+import { reasoningEffortMappingsToRows, reasoningEffortMappingsToAPI, type ReasoningEffortMappingRow } from '@/views/admin/groupsReasoningEffort'
+import type { ReasoningEffortMapping } from '@/types'
 import type { VideoRelayQuoteGroup } from '@/types/videoRelay'
 import type {
   Account,
@@ -3675,6 +3692,7 @@ import type {
   TempUnschedulableScope
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import {useVideoImpact,videoImpact,headerSignature} from '@/components/video/videoImpact'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
@@ -4497,6 +4515,7 @@ const getOpenAICompactModelMappingKey = createStableObjectKeyResolver<ModelMappi
 const getAntigravityModelMappingKey = createStableObjectKeyResolver<ModelMapping>('edit-antigravity-model-mapping')
 const getTempUnschedRuleKey = createStableObjectKeyResolver<TempUnschedRuleForm>('edit-temp-unsched-rule')
 
+const {impactMessage,finishImpact,askImpact}=useVideoImpact()
 const showMixedChannelWarning = ref(false)
 const mixedChannelWarningDetails = ref<{ groupName: string; currentPlatform: string; otherPlatform: string } | null>(
   null
@@ -5179,7 +5198,22 @@ const testRelevantBaseline = shallowRef<{ accountID: number; original: Account; 
 const testRelevantBaselineError = ref('')
 let editLoadGeneration = 0
 
+const effortFields = ref<InstanceType<typeof ReasoningEffortPolicyFields> | null>(null)
+const effortRows = ref<ReasoningEffortMappingRow[]>([])
+const effortEdited = ref(false)
+function updateEffortRows(rows: ReasoningEffortMappingRow[]) {
+  effortRows.value = rows
+  effortEdited.value = true
+}
+
 const syncFormFromAccount = (newAccount: Account | null) => {
+  const saved = newAccount?.extra?.openai_reasoning_effort_mappings
+  effortRows.value = reasoningEffortMappingsToRows(Array.isArray(saved) ? saved.filter(r =>
+    r && typeof r.from === 'string' && typeof r.to === 'string' &&
+    (r.model == null || typeof r.model === 'string') && (r.match_type == null || typeof r.match_type === 'string')
+  ) as ReasoningEffortMapping[] : [])
+  effortEdited.value = false
+  effortFields.value?.resetValidation?.()
   if (!newAccount) {
     return
   }
@@ -5190,6 +5224,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     syncingForm.value = false
   })
   antigravityMixedChannelConfirmed.value = false
+  finishImpact(false)
   showMixedChannelWarning.value = false
   mixedChannelWarningDetails.value = null
   mixedChannelWarningRawMessage.value = ''
@@ -6259,10 +6294,6 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
   const identityChanged = (updatePayload.type !== undefined && updatePayload.type !== original?.type) ||
     (credentials && credentials.base_url !== originalCredentials.base_url)
   const keySubmitted = typeof credentials?.api_key === 'string' && credentials.api_key.trim() !== ''
-  // Header keys are a map in the backend's JSONB identity comparison.
-  const headerSignature = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
-    ? JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
-    : JSON.stringify(value)
   const probeIdentityChanged = (updatePayload.proxy_id !== undefined && (updatePayload.proxy_id || null) !== (original?.proxy_id || null)) ||
     (credentials && ['header_override_enabled', 'header_overrides'].some(key => headerSignature(credentials[key]) !== headerSignature(originalCredentials[key])))
   const enabled = typeof updatePayload.upstream_billing_probe_enabled === 'boolean' ? updatePayload.upstream_billing_probe_enabled : undefined
@@ -7216,6 +7247,10 @@ const handleSubmit = async () => {
   if (props.groupsReady === false) return
   if (!props.account) return
   const accountID = props.account.id
+  if (effortEdited.value && !effortFields.value?.validate()) {
+    appStore.showError(t('admin.groups.form.checkEffortRules'))
+    return
+  }
 
   if (form.status !== 'active' && form.status !== 'inactive' && form.status !== 'error') {
     appStore.showError(t('admin.accounts.pleaseSelectStatus'))
@@ -7396,6 +7431,7 @@ const handleSubmit = async () => {
     // This runtime state is visible for pause diagnostics, not editable.
     if (updatePayload.extra && typeof updatePayload.extra === 'object') {
       const extra = { ...(updatePayload.extra as Record<string, unknown>) }
+      delete extra.openai_reasoning_effort_mappings
       delete extra.scheduled_whitelist_test
       if (!(props.account.platform === 'openai' && props.account.type === 'oauth' && !isSparkShadow.value)) {
         delete extra.auto_reset_credit_enabled
@@ -7406,6 +7442,18 @@ const handleSubmit = async () => {
         delete extra.codex_auto_reset_credit_state
       }
       updatePayload.extra = extra
+    }
+    if (effortEdited.value && props.account.platform === 'openai') {
+      const extra = (updatePayload.extra ?? props.account.extra ?? {}) as Record<string, unknown>
+      updatePayload.extra = { ...extra, openai_reasoning_effort_mappings: reasoningEffortMappingsToAPI(effortRows.value) }
+    }
+    if(!authStore.isSimpleMode&&props.account.platform==='openai'&&props.account.type==='apikey'){
+      const previous=props.account.credentials??{}
+      const impact=videoImpact(previous,(updatePayload.credentials as Record<string,unknown>|undefined)??previous,props.account.group_ids??[],form.group_ids)
+      if(impact){
+        const groups=impact.groupIDs.map(id=>props.groups?.find(g=>g.id===id)?.name??String(id))
+        if(!await askImpact(impact.models,groups,impact.risk)||props.account?.id!==accountID||!props.show)return
+      }
     }
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
       await submitUpdateAccount(accountID, updatePayload)

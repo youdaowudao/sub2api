@@ -16,6 +16,7 @@ const (
 	VideoRelayReferenceArrays         = "arrays"
 	VideoRelayReferenceFrames         = "frame_and_references"
 	VideoRelayReferenceSingleVideoURL = "single_video_url"
+	VideoRelayReferenceFitH3          = "fit_h3"
 	videoRelayMaxImages               = 30
 	videoRelayMaxVideos               = 10
 	videoRelayMaxAudios               = 10
@@ -78,8 +79,7 @@ type videoRelayReferenceUpstreamLimits struct {
 	AudioTotalMaxSeconds *float64 `json:"audio_total_max_seconds"`
 }
 
-// The new wire protocol is only a model-level override. Account-wide
-// defaults remain the two historical formats.
+// Account defaults and model-only formats have separate allowlists.
 func validVideoRelayReferenceFormat(value any, root bool) bool {
 	format, ok := value.(string)
 	if !ok {
@@ -88,7 +88,11 @@ func validVideoRelayReferenceFormat(value any, root bool) bool {
 	if root {
 		return format == VideoRelayReferenceArrays || format == VideoRelayReferenceFrames
 	}
-	return format == VideoRelayReferenceSingleVideoURL
+	return format == VideoRelayReferenceSingleVideoURL || format == VideoRelayReferenceFitH3
+}
+
+func validVideoRelayEffectiveFormat(format string) bool {
+	return validVideoRelayReferenceFormat(format, true) || validVideoRelayReferenceFormat(format, false)
 }
 
 var errVideoRelaySingleSourceLimits = errors.New("a single-source video model must allow exactly one video and no other materials. 单段源视频必须恰好允许一段视频且不能混用其他素材。")
@@ -148,6 +152,12 @@ func normalizeVideoRelayReferenceLimits(value any, settings OpenAIVideoRelaySett
 			l.MaxImages != 0 || l.MaxAudios != 0 || l.AllowFirstFrame || l.AllowLastFrame ||
 			l.AllowImageBase64 || l.AllowAudioOnly || l.ImageBase64MaxBytes != 0 || l.Base64TotalMaxBytes != 0) {
 		return nil, errVideoRelaySingleSourceLimits
+	}
+	if settings.referenceFormat() == VideoRelayReferenceFitH3 &&
+		(l.MaxImages > fitH3MaxImages || l.MaxTotal > fitH3MaxImages || l.MaxVideos != 0 || l.MaxAudios != 0 ||
+			l.AllowFirstFrame || l.AllowLastFrame || l.AllowAudioOnly || l.RequireImageOrVideo ||
+			l.AllowImageBase64 || l.ImageBase64MaxBytes != 0 || l.Base64TotalMaxBytes != 0) {
+		return nil, errFitH3Limits
 	}
 	if l.MaxImages < 0 || l.MaxImages > videoRelayMaxImages ||
 		l.MaxVideos < 0 || l.MaxVideos > videoRelayMaxVideos ||
@@ -410,6 +420,20 @@ func summarizeVideoRelayReferences(input *VideoRelayRequest, normalize bool) (Vi
 
 // ValidateVideoRelayReferences is shared by candidate filtering, final route
 // admission and background authorization; it uses only small validated counts.
+// The catalog also checks material combinations without a customer request.
+// Only the submission path has a real aspect ratio to validate.
+func validateVideoRelaySubmission(s VideoRelayReferenceSummary, settings OpenAIVideoRelaySettings, resolution, aspect string) *VideoRelayError {
+	if settings.referenceFormat() == VideoRelayReferenceFitH3 {
+		if fitH3Orientation(aspect) == "" {
+			return videoRelayReferenceError("Use 16:9 landscape or 9:16 portrait. 请填写 16:9 横屏或 9:16 竖屏。")
+		}
+		if s.InlineCount > 0 || s.FirstFrame || s.LastFrame || s.Videos > 0 || s.Audios > 0 {
+			return videoRelayReferenceError("Use only image links or text. 仅支持文字和图片链接，请移除视频、音频、首尾帧，或将图片改为链接。")
+		}
+	}
+	return ValidateVideoRelayReferences(s, settings, resolution)
+}
+
 func ValidateVideoRelayReferences(s VideoRelayReferenceSummary, settings OpenAIVideoRelaySettings, resolution string) *VideoRelayError {
 	l := settings.referenceLimits()
 	if s.Images < 0 || s.Videos < 0 || s.Audios < 0 || s.InlineCount < 0 || s.InlineBytes < 0 || s.MaxImageBytes < 0 || s.TotalImageBytes < 0 ||

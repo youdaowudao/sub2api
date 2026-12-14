@@ -9,12 +9,15 @@
     <td class="vm-ops"><template v-for="action in actions(issue)" :key="action">
      <router-link v-if="action==='account'||action==='groups'||action==='channels'" :to="action==='account'?'/admin/accounts?account_id='+issue.lines[0]?.account_id:action==='groups'?'/admin/groups':'/admin/channels'" class="vm-btn vm-btn-sec vm-btn-sm"><span v-html="ICON.ext" />{{ t(action==='account'?'videoSpecs.goAccount':action==='groups'?'videoSpecs.goGroups':'videoSpecs.goChannels') }}</router-link>
      <button v-else type="button" :class="['vm-btn','vm-btn-sm',action==='delete'?'vm-btn-danger':action==='new'?'vm-btn-primary':'vm-btn-sec']" :disabled="!canEdit" @click="run(action,issue)">{{ action==='delete'?t(card(issue)?.models.length===1?'videoSpecs.deleteCard':'videoSpecs.removeModel'):t('videoSpecs.'+({price:'editPrice',new:'addPrice',spec:'fixSpec',repair:'repairSpec',clear:'clearNote'}[action])) }}</button>
-    </template></td>
+    </template>
+     <template v-if="issue.price_card_index>=0&&issue.model&&!issue.model.includes('*')&&!['disabled','unchecked','shadowed'].includes(issue.kind)">
+      <button v-for="a in (['pause','delist'] as const)" :key="a" class="vm-btn vm-btn-sec vm-btn-sm" type="button" :disabled="!canEdit" @click="emit('sale',issue.model,a)">{{ t('videoSpecs.'+a) }}</button>
+     </template></td>
    </tr></tbody>
   </AdminColumnTable>
  </div>
  <div v-else class="vm-empty">{{ t('videoSpecs.pendingNone') }}</div>
- <div class="vm-foot">{{ t('videoSpecs.pendingScope') }}</div>
+ <div class="vm-foot">{{ t('videoSpecs.pendingScope') }} {{ t('videoSpecs.onboard') }}</div>
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
@@ -23,12 +26,12 @@ import type { ChannelModelPricing } from '@/api/admin/channels'
 import type { VideoSettingsSource } from '@/api/videoModels'
 import { ICON, type PendingIssue } from './videoSpecDisplay'
 const props=defineProps<{issues:PendingIssue[];cards:ChannelModelPricing[];canEdit:boolean;cardLines:(card:ChannelModelPricing)=>string[]}>()
-const emit=defineEmits<{price:[card:ChannelModelPricing,model:string];remove:[card:ChannelModelPricing,model:string];new:[model:string];spec:[sources:VideoSettingsSource[]];repair:[];clear:[model:string]}>()
+const emit=defineEmits<{sale:[model:string,action:'pause'|'delist'];price:[card:ChannelModelPricing,model:string];remove:[card:ChannelModelPricing,model:string];new:[model:string];spec:[sources:VideoSettingsSource[]];repair:[];clear:[model:string]}>()
 const {t}=useI18n()
 function card(issue:PendingIssue){return props.cards[issue.price_card_index]}
 function meta(i:PendingIssue){
  return {
- no_route:{style:'route',label:'kindNoRoute',desc:'descNoRoute'},missing_price:{style:'price',label:'kindMissingPrice',desc:'descMissingPrice'},no_sellable:{style:'spec',label:'kindNoSellable',desc:'descNoSellable'},restricted:{style:'limit',label:'kindRestricted',desc:i.restriction==='allowlist'?'descAllowlist':'descChannel'},shadowed:{style:'unknown',label:'kindShadowed',desc:'descShadowed'},unverifiable:{style:'unknown',label:'kindUnverifiable',desc:'descUnverifiable'},invalid:{style:'unknown',label:'kindUnverifiable',desc:'invalidCard'},stale_note:{style:'unknown',label:'kindStaleNote',desc:'descStaleNote'},disabled:{style:'limit',label:'kindDisabled',desc:'descDisabled'},unchecked:{style:'unknown',label:'kindUnchecked',desc:'descUnchecked'}
+ no_route:{style:'route',label:'kindNoRoute',desc:'descNoRoute'},missing_price:{style:'price',label:'kindMissingPrice',desc:'descMissingPrice'},no_sellable:{style:'spec',label:'kindNoSellable',desc:i.restriction==='partial'?'descPartial':'descNoSellable'},restricted:{style:'limit',label:'kindRestricted',desc:i.restriction==='allowlist'?'descAllowlist':'descChannel'},shadowed:{style:'unknown',label:'kindShadowed',desc:'descShadowed'},unverifiable:{style:'unknown',label:'kindUnverifiable',desc:'descUnverifiable'},invalid:{style:'unknown',label:'kindUnverifiable',desc:'invalidCard'},stale_note:{style:'unknown',label:'kindStaleNote',desc:'descStaleNote'},disabled:{style:'limit',label:'kindDisabled',desc:'descDisabled'},unchecked:{style:'unknown',label:'kindUnchecked',desc:'descUnchecked'}
  }[i.kind]
 }
 function smalls(i:PendingIssue){

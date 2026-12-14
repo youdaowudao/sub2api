@@ -5,11 +5,13 @@
       <span v-if="seconds">{{ t('videoSpecs.secondsOne', { seconds }) }}</span>
       <b>{{ formatVideoPrice(amount) }}</b><span>{{ t(unit === 'per_output_second' ? 'videoSpecs.unitSecond' : 'videoSpecs.unitItem') }}</span>
     </div>
-    <div v-if="official" class="vm-official">
+    <VideoOfficialDetails v-if="combo&&official&&(official.examples||official.unavailable)" :combo="combo" :offer="official"/>
+    <div v-else-if="official?.amount!=null" class="vm-official">
       <s :title="'¥' + official.amount">{{ t('videoSpecs.officialQuotedPrice', { price: formatOfficialAmount(official.amount) }) }}</s>
       <span v-if="label" class="vm-official-fold" :class="{ 'vm-official-multiple': label.key === 'officialMultiple' }">
         {{ t('videoSpecs.' + label.key, { value: label.value }) }}
       </span>
+      <span v-if="combo?.price.reference_billing_mode" class="vm-sub">{{ t('videoSpecs.baseOnly') }}</span>
     </div>
     <span v-else class="vm-sub">{{ t('videoSpecs.officialUnavailable') }}</span>
   </div>
@@ -18,14 +20,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { VideoOfficialOffer } from '@/api/videoModels'
+import type { Offer } from './videoOfficialComparison'
+import VideoOfficialDetails from './VideoOfficialDetails.vue'
 import { formatVideoPrice, resolutionLabel, type Combination } from './videoSpecDisplay'
 import { formatOfficialAmount, officialDiscountLabel } from './videoOfficialComparison'
 
 const props = defineProps<{
   amount: number
   unit: Combination['price']['unit']
-  official?: VideoOfficialOffer
+  official?: Offer
+  combo?:Combination
   resolution?: string
   seconds?: number
 }>()

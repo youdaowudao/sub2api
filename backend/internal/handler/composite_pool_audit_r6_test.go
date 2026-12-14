@@ -37,6 +37,15 @@ func (r *multiGroupStubRepo) GetByIDLite(ctx context.Context, id int64) (*servic
 // C3 正向：anthropic 分组开启 ClaudeCodeOnly 并降级到 composite 池分组时，选中 OpenAI
 // 账号必须经 OpenAI 兼容链转发，绝不能误入 GatewayService.Forward 把 API Key 发往 api.anthropic.com。
 func TestClaudeCodeOnlyFallback_AnthropicToCompositePoolDelegatesOpenAIWithoutLeak(t *testing.T) {
+	testAnthropicFallbackToPool(t, false)
+}
+
+func TestAccountEffortMessagesFallbackOriginal(t *testing.T) {
+	testAnthropicFallbackToPool(t, true)
+}
+
+func testAnthropicFallbackToPool(t *testing.T, denyOriginal bool) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	primaryID := int64(5101)
@@ -146,6 +155,11 @@ func TestClaudeCodeOnlyFallback_AnthropicToCompositePoolDelegatesOpenAIWithoutLe
 	}
 
 	body := `{"model":"shared-model","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}`
+	if denyOriginal {
+		primaryGroup.ReasoningEffortMappings = []service.ReasoningEffortMapping{{From: "high", To: "medium"}}
+		openAIAcc.Extra[service.OpenAIEffortKey] = []service.ReasoningEffortMapping{{From: "high", To: "deny"}}
+		body = `{"output_config":{"effort":"high"},` + body[1:]
+	}
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
@@ -161,6 +175,12 @@ func TestClaudeCodeOnlyFallback_AnthropicToCompositePoolDelegatesOpenAIWithoutLe
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 1, Concurrency: 5})
 
 	h.Messages(c)
+	if denyOriginal {
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		require.Empty(t, openAIUpstream.snapshot())
+		require.Empty(t, gwUpstream.snapshot())
+		return
+	}
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Empty(t, gwUpstream.snapshot(), "OpenAI APIKey must NEVER enter generic Anthropic HTTP upstream")

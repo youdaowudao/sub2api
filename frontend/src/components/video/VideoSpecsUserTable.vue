@@ -1,5 +1,6 @@
 <template>
  <div class="vm-card">
+  <p class="vm-hint px-4 py-3">{{ t('videoSpecs.saleNotice') }}</p>
   <div class="vm-tablewrap">
    <AdminColumnTable :layout-key="undefined" class="vm-table vm-stack" data-testid="video-specs-table">
     <colgroup><col style="width:30%"><col><col style="width:17%"><col style="width:17%"></colgroup>
@@ -26,7 +27,7 @@
         <button type="button" class="vm-ic-sm" :title="t('videoSpecs.details')" :aria-label="t('videoSpecs.details')" :aria-expanded="open[model.id]===index" @click="toggle(model.id,index)" v-html="ICON.info" />
        </div></td>
        <td v-for="side in sides" :key="side" :data-label="t(side==='no'?'videoSpecs.withoutVideo':'videoSpecs.withVideo')">
-        <div v-if="!row[side]" class="vm-na"><b>—</b><span>{{ t(side==='no' && row.ref && hasSourceVideo(model.id,row.ref)?'videoSpecs.sourceVideoRequired':missingPriceKey(row,side,model.video.combinations)) }}</span></div>
+        <div v-if="!row[side]" class="vm-na"><b>—</b><span>{{ t(side==='no' && row.ref?.references.single_video_url_required?'videoSpecs.requiredLink':side==='no' && row.ref && hasSourceVideo(model.id,row.ref)?'videoSpecs.sourceVideoRequired':missingPriceKey(row,side,model.video.combinations)) }}</span></div>
         <template v-else-if="row.steps && !row.official[side].length">
          <div class="vm-ladder"><template v-for="step in row.steps" :key="step.s"><span>{{ t('videoSpecs.secondsOne',{seconds:step.s}) }}</span><b>{{ formatVideoPrice(step[side]!.price.amount) }}</b></template><div class="vm-ladder-u">{{ t(row[side]!.price.unit==='per_output_second'?'videoSpecs.ladderPerSecond':'videoSpecs.ladderPerItem') }}</div></div>
          <div class="vm-sub">{{ t('videoSpecs.officialUnavailable') }}</div>
@@ -44,6 +45,7 @@
          <div v-else-if="!row.steps && row[side]!.price.unit==='per_output_second'" class="vm-sub">{{ t('videoSpecs.startFrom',{seconds:startSecond(row.seconds),amount:formatVideoPrice(row[side]!.price.amount*startSecond(row.seconds))}) }}</div>
         </div>
         <div v-if="side==='ref' && includedReference(row.ref) && !hasSourceVideo(model.id,row.ref!)" class="vm-sub">{{ t('videoSpecs.referenceIncluded') }}</div>
+       <VideoSuccessInfo v-if="row[side]" :value="row[side]?.upstream_success" />
        </td>
       </tr>
       <tr v-if="open[model.id]===index" class="vm-detail"><td colspan="4"><div class="vm-detail-grid"><template v-for="side in sides" :key="side"><div v-if="row[side]"><h4>{{ t(side==='no'?'videoSpecs.withoutVideo':'videoSpecs.withVideo') }}</h4><ul><li v-for="(item,i) in detailItems(row[side]!,t,formatBytes,model.video.max_create_body_bytes)" :key="i">{{ item }}</li></ul></div></template></div></td></tr>
@@ -56,6 +58,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import VideoSuccessInfo from './VideoSuccessInfo.vue'
 import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import VideoOfficialQuote from './VideoOfficialQuote.vue'
 import type { VideoCatalogModel } from '@/api/videoModels'

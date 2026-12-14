@@ -505,3 +505,50 @@ func TestScopedAccountConfigIntegrationSQLCostMatchesLegacyMapping(t *testing.T)
 	require.Contains(t, out, "credentials")
 	require.NotContains(t, detail.Body.String(), "FAKE_ONLY")
 }
+
+func TestScopedGroupVideoNotesIntegration(t *testing.T) {
+	ctx := context.Background()
+	client, measuredDB := scopedConfigMeasuredClient(t)
+	repo := newGroupRepositoryWithSQL(client, measuredDB)
+	g := &service.Group{Name: fmt.Sprintf("scoped-pricing-%d", time.Now().UnixNano()), Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard}
+	require.NoError(t, repo.Create(ctx, g))
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM scheduler_outbox WHERE group_id=$1", g.ID)
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM groups WHERE id=$1", g.ID)
+	})
+	_, err := integrationDB.ExecContext(ctx, "DELETE FROM scheduler_outbox WHERE group_id=$1", g.ID)
+	require.NoError(t, err)
+	p := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"groups.video_notes.write"}, VideoNoteModels: []string{"a"}, GroupIDs: []int64{g.ID}, Platforms: []string{"openai"}}}}}
+	cache := &scopedPricingCacheSpy{}
+	admin := newAdminServiceForTest(nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, cache, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := adminhandler.NewGroupHandlerWithConfig(admin, nil, nil, nil)
+	patch, ok := any(h).(interface{ PatchScopedGroupPricing(*gin.Context) })
+	require.True(t, ok, "new group partial pricing route is missing")
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), p))
+		c.Next()
+	})
+	r.GET("/api/v1/admin/groups/:id", h.ScopedAdminKeyGroupModels, h.GetByID)
+	r.PATCH("/api/v1/admin/groups/:id", h.ScopedAdminKeyGroupModels, patch.PatchScopedGroupPricing)
+	path := fmt.Sprintf("/api/v1/admin/groups/%d", g.ID)
+
+	_, err = integrationDB.ExecContext(ctx, `UPDATE groups SET model_pricing='[{"models":["a","b"],"billing_mode":"video","per_request_price":1}]', video_presentation='{"a":{"rank":2},"b":{"note":"private"}}' WHERE id=$1`, g.ID)
+	require.NoError(t, err)
+	read := func() map[string]json.RawMessage {
+		w := scopedConfigHTTPRequest(r, "GET", path, "")
+		data := scopedConfigData(t, w)
+		require.Equal(t, 1, scopedConfigSQLCount(t, w))
+		require.Len(t, data, 3)
+		require.NotEmpty(t, data["updated_at"])
+		return data
+	}
+	initial := read()
+	body := fmt.Sprintf(`{"expected_updated_at":%s,"video_presentation_patch":{"notes":{"a":"new"}}}`, initial["updated_at"])
+	saved := scopedConfigData(t, scopedConfigHTTPRequest(r, "PATCH", path, body))
+	require.JSONEq(t, `{"a":{"note":"new"}}`, string(saved["video_presentation"]))
+	require.Equal(t, 409, scopedConfigHTTPRequest(r, "PATCH", path, body).Code)
+	current := read()
+	require.JSONEq(t, `{"a":{"note":"new"}}`, string(current["video_presentation"]))
+	require.Equal(t, 403, scopedConfigHTTPRequest(r, "PATCH", path, fmt.Sprintf(`{"expected_updated_at":%s,"video_presentation_patch":{"notes":{"b":""}}}`, current["updated_at"])).Code)
+}

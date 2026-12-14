@@ -110,3 +110,19 @@ func TestSchedulerMetadataPreservesMixedVideoEndpointCapabilities(t *testing.T) 
 	require.False(t, projected.SupportsOpenAIImageCapability(service.OpenAIImagesCapabilityBasic))
 	require.False(t, projected.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapability("responses_with_images")))
 }
+
+func TestSchedulerVideoRouteIncludesHeaderOverrides(t *testing.T) {
+	account := service.Account{ID: 3, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{
+		"base_url": "https://fixture.test", "api_key": "synthetic", "header_override_enabled": true,
+		"header_overrides": map[string]any{"X-Partner": "first"}, service.OpenAIVideoRelayCredentialsKey: map[string]any{"resolutions": []string{"720p"}},
+	}}
+	projected := buildSchedulerMetadataAccount(account)
+	require.NotContains(t, projected.Credentials, "header_overrides")
+	require.Equal(t, "synthetic", projected.GetCredential("api_key"))
+	route := projected.GetCredential(service.VideoSuccessRouteKey)
+	require.NotEmpty(t, route)
+	require.Equal(t, service.VideoSuccessRoute(&account), route)
+	account.Credentials["header_overrides"] = map[string]any{"X-Partner": "second"}
+	changed := buildSchedulerMetadataAccount(account)
+	require.NotEqual(t, route, changed.GetCredential(service.VideoSuccessRouteKey))
+}

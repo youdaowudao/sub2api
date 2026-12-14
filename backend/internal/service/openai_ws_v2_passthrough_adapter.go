@@ -810,9 +810,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			return out
 		}()
 	}
-	if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(firstClientMessage, firstNonEmpty(capturedSessionModel, initialRequestModel), hooks, firstMemory); policyErr != nil {
+	var firstHit effortHit
+	if next, hit, policyErr := applyWSSelectedEffort(originalFirstClientMessage, firstClientMessage, initialRequestModel, firstNonEmpty(capturedSessionModel, initialRequestModel), account, hooks, firstMemory, true); policyErr != nil {
 		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 	} else {
+		firstHit = hit
 		firstClientMessage = next
 	}
 	firstMessageResponsesLite := isOpenAIResponsesLiteWebSocketPayload(firstClientMessage, firstMemory)
@@ -877,6 +879,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// goroutine）之间同步当前 turn 的 usage metadata。
 	usageMeta.initFromFirstFrame(firstClientMessage, capturedSessionModel)
 	usageMeta.captureRequestedReasoningEffortWithMemory(firstMemory, originalFirstClientMessage, capturedSessionModel)
+	usageMeta.applySelectedEffort(firstHit)
 	_, initialUpstreamModel := usageMeta.turnModels(initialRequestModel)
 	SetOpsUpstreamModel(c, initialUpstreamModel)
 	if hooks != nil && hooks.ObserveRunningModel != nil {
@@ -1121,6 +1124,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					payload = accountScopedPayload
 				}
 			}
+			var originalResponseCreate []byte
+			var turnHit effortHit
 			if isResponseCreate {
 				if responsesLite {
 					litePayload, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(payload, account, memory)
@@ -1129,7 +1134,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 					payload = litePayload
 				}
-				originalResponseCreate := payload
+				originalResponseCreate = payload
 				if next, policyErr := applyOpenAIWSReasoningEffortPolicy(payload, hooks, memory); policyErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 				} else {
@@ -1218,9 +1223,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 			}
 			if isResponseCreate {
-				if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(payload, model, hooks, memory); policyErr != nil {
+				if next, hit, policyErr := applyWSSelectedEffort(originalResponseCreate, payload, requestModelForThisFrame, model, account, hooks, memory, false); policyErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 				} else {
+					turnHit = hit
 					payload = next
 				}
 			}
@@ -1244,6 +1250,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			//     service_tier 时按 default 处理，billing 应如实反映。
 			if policyErr == nil && blocked == nil && isResponseCreate {
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
+				usageMeta.applySelectedEffort(turnHit)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
 				SetOpsUpstreamModel(c, actualModel)
 				if hooks != nil && hooks.ObserveRunningModel != nil {

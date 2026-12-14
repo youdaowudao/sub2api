@@ -1,4 +1,5 @@
 import type { VideoModelCombination } from '@/api/modelPlaza'
+import {adminQuotes,quoteKey,type AdminOfficial} from './videoOfficialComparison'
 import type { VideoCatalogModel, VideoCatalogLineCost, VideoCatalogModelCost } from '@/api/videoModels'
 
 export function splitModelName(id: string) {
@@ -82,6 +83,7 @@ export interface UserRow extends QuoteStage {
  steps?: (QuoteStage & { s: number })[]
 }
 export interface AdminRow {
+ quote?:AdminOfficial
  res: string[]; seconds: Seconds; price: Combination['price']; costs: VideoCatalogLineCost[]
  modes: ('no' | 'ref')[]; combinations: Combination[]
 }
@@ -154,22 +156,33 @@ export function costLevel(costs: VideoCatalogLineCost[], price: Combination['pri
  const level = margin === null ? 'ok' : margin < 0 ? 'neg' : margin < L ? 'lo' : 'ok'
  return {level, margin, worst}
 }
-export function buildAdminRows(model: VideoCatalogModel, filter: DisplayFilter & { cost?: VideoCatalogModelCost; line?: number; costUnavailable?: boolean; onlyLow?: boolean } = {}): AdminRow[] {
+export function buildAdminRows(model: VideoCatalogModel, filter: DisplayFilter & { cost?: VideoCatalogModelCost; line?: number; costUnavailable?: boolean; onlyLow?: boolean; saved?:Record<string,import('@/api/videoModels').VideoOfficialComparison>;invalid?:boolean;officialFilter?:string } = {}): AdminRow[] {
  const rows: AdminRow[] = []
+ const lookup=adminQuotes(model,filter.saved,filter.invalid)
+ const constraints=(c:Combination)=>[c.required_aspect_ratios,c.references.single_video_url_required,c.upstream_success]
+ const identity=(r:AdminRow)=>[r.seconds,r.price,r.costs,constraints(r.combinations[0]),quoteKey(r.quote??{})]
  model.video.combinations.forEach((c,i) => {
   const costs = filter.cost?.combinations[i] ?? []
   const level = costLevel(costs,c.price,filter.line ?? 50,filter.costUnavailable).level
   if (filter.resolution && filter.resolution !== c.resolution || !materialMatches(c,filter.material) || filter.onlyLow && level !== 'lo' && level !== 'neg') return
   const side = c.references.min_videos > 0 ? 'ref' : 'no'
-  const key = JSON.stringify([c.seconds,c.price,costs])
-  const hit = rows.find(r => r.res[0] === c.resolution && JSON.stringify([r.seconds,r.price,r.costs]) === key && !r.modes.includes(side))
-  if (hit) { hit.modes = ['no','ref']; hit.combinations.push(c) }
-  else rows.push({res:[c.resolution],seconds:c.seconds,price:c.price,costs,modes:[side],combinations:[c]})
+  const seconds=c.seconds.values?.length?c.seconds.values:[0]
+  const quotes=seconds.map(s=>lookup(i,s))
+  const split=quotes.some(q=>JSON.stringify(quoteKey(q))!==JSON.stringify(quoteKey(quotes[0])))
+  for(const [j,quote] of (split?quotes:quotes.slice(0,1)).entries()){
+   if(filter.officialFilter==='missing'&&(quote.offer||quote.reason==='officialDenied'))continue
+   if(filter.officialFilter==='unavailable'&&!quote.offer?.unavailable)continue
+   const row:AdminRow={res:[c.resolution],seconds:split?{values:[seconds[j]]}:c.seconds,price:c.price,costs,modes:[side],combinations:[c],quote}
+   const key=JSON.stringify(identity(row))
+   const hit=rows.find(r=>r.res[0]===c.resolution&&JSON.stringify(identity(r))===key&&!r.modes.includes(side))
+   if(hit){hit.modes=['no','ref'];hit.combinations.push(c)}
+   else rows.push(row)
+  }
  })
  const out: AdminRow[] = []
  for (const r of rows) {
-  const key = JSON.stringify([r.seconds,r.price,r.costs,r.modes])
-  const hit = out.find(x => JSON.stringify([x.seconds,x.price,x.costs,x.modes]) === key)
+  const key = JSON.stringify([identity(r),r.modes,r.combinations.map(c=>c.references)])
+  const hit = out.find(x => JSON.stringify([identity(x),x.modes,x.combinations.slice(0,x.modes.length).map(c=>c.references)]) === key)
   if (hit) { hit.res = [...new Set([...hit.res,...r.res])].sort(resolutionOrder); hit.combinations.push(...r.combinations) }
   else out.push({...r,res:[...r.res],combinations:[...r.combinations]})
  }
@@ -205,13 +218,13 @@ export function referenceDetails(c:Combination,t:Translate,formatBytes:(n:number
 export function detailItems(c:Combination,t:Translate,formatBytes:(n:number)=>string,body:number) {
  const r=c.references
  const known=(v:number|undefined)=>v===undefined?t('videoSpecs.unknown'):String(v)
- return [...[['images',r.max_images],...(r.min_videos>0?[['videos',r.max_videos]]:[]),['audios',r.max_audios],['total',r.max_total]].map(([key,v])=>t('videoSpecs.'+key)+': '+known(v as number|undefined)),...(r.min_videos>0?[t('videoSpecs.minVideos',{count:r.min_videos})]:[]),...(c.reference_video_status?[t('modelPlaza.video.status.'+c.reference_video_status)]:[]),...referenceDetails(c,t,formatBytes),t('videoSpecs.bodyLimit',{size:formatBytes(body)})]
+ return [...(c.required_aspect_ratios?.length?[t('videoSpecs.aspectRequired',{values:c.required_aspect_ratios.join(' / ')})]:[]),...(r.single_video_url_required?[t('videoSpecs.requiredLink')]:[]),...[['images',r.max_images],...(r.min_videos>0?[['videos',r.max_videos]]:[]),['audios',r.max_audios],['total',r.max_total]].map(([key,v])=>t('videoSpecs.'+key)+': '+known(v as number|undefined)),...(r.min_videos>0?[t('videoSpecs.minVideos',{count:r.min_videos})]:[]),...(c.reference_video_status?[t('modelPlaza.video.status.'+c.reference_video_status)]:[]),...referenceDetails(c,t,formatBytes),t('videoSpecs.bodyLimit',{size:formatBytes(body)})]
 }
 export function referenceCaps(c:Combination,t:Translate) {
  const l=c.references.upstream_duration_limits
  return [...(l?.video_total_max_seconds!==undefined?[t('modelPlaza.video.videoTotalSeconds',{seconds:l.video_total_max_seconds})]:[]),...(l?.video_max_seconds!==undefined?[t('videoSpecs.refSingleMax',{seconds:l.video_max_seconds})]:[]),...(l?.video_total_le_output?[t('modelPlaza.video.videoWithinOutput')]:[])]
 }
-export function profitText(margin:number|null) { return margin===null?'—':(margin>=0?'+':'−')+Math.abs(Math.round(margin))+'%' }
+export function profitText(margin:number|null,main=false) {return margin===null?'—':(margin>=0?'+':'−')+(main?Math.abs(margin).toFixed(1):Math.abs(Math.round(margin)))+'%'}
 export function profitWidth(margin:number,L:number) { return L>0?Math.max(0,Math.min(100,margin/(2*L)*100)):margin>=0?100:0 }
 
 export const ICON = {
@@ -232,7 +245,7 @@ export const ICON = {
 
 export type PendingKind = 'no_route' | 'missing_price' | 'no_sellable' | 'restricted' | 'shadowed' | 'unverifiable' | 'invalid' | 'stale_note' | 'disabled' | 'unchecked'
 export interface PendingIssue {
- kind: PendingKind; model: string; price_card_index: number; restriction?: 'allowlist' | 'channel'
+ kind: PendingKind; model: string; price_card_index: number; restriction?: import('@/api/videoModels').VideoCatalogIssue['restriction']
  lines: import('@/api/videoModels').VideoCatalogIssue['lines']
  sources: import('@/api/videoModels').VideoSettingsSource[]
  note?: string

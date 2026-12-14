@@ -34,7 +34,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	account *Account,
 	body []byte,
 	defaultMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (forwarded *OpenAIForwardResult, forwardErr error) {
 	startTime := time.Now()
 
 	// 1. Parse Anthropic request
@@ -93,11 +93,16 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 		chatBody = normalizedBody
 	}
 	if account.Platform == PlatformOpenAI {
-		policyBody, changed, policyErr := ApplyOpenAIReasoningEffortPolicyFromContext(ctx, chatBody)
+		policyBody, changed, hit, policyErr := applyMessagesEffort(ctx, c, account, body, chatBody, upstreamModel, "reasoning_effort")
+		if hit.to != "" {
+			defer func() { hit.stamp(forwarded) }()
+		}
 		if policyErr != nil {
 			if IsReasoningEffortPolicyDenied(policyErr) {
 				MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
 				writeAnthropicError(c, http.StatusForbidden, "forbidden_error", policyErr.Error())
+			} else {
+				writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", policyErr.Error())
 			}
 			return nil, policyErr
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -74,7 +75,15 @@ func (h *GroupHandler) PatchScopedGroupPricing(c *gin.Context) {
 		response.Error(c, 503, "分组定价服务不可用")
 		return
 	}
-	result, err := api.ScopedAdminPatchGroupPricing(c.Request.Context(), id, fields)
+	ctx := c.Request.Context()
+	if _, ok := fields["video_sale_patch"]; ok {
+		ctx, err = h.videoCatalog.PrepareVideoSale(ctx, id, fields)
+		if err != nil {
+			scopedGroupPriceError(c, err)
+			return
+		}
+	}
+	result, err := api.ScopedAdminPatchGroupPricing(ctx, id, fields)
 	if err != nil {
 		scopedGroupPriceError(c, err)
 		return
@@ -83,11 +92,19 @@ func (h *GroupHandler) PatchScopedGroupPricing(c *gin.Context) {
 }
 
 func scopedGroupPriceError(c *gin.Context, err error) {
+	if strings.HasPrefix(infraerrors.Reason(err), "VIDEO_SALE_") {
+		response.ErrorWithDetails(c, infraerrors.Code(err), infraerrors.Message(err), infraerrors.Reason(err), nil)
+		return
+	}
 	switch infraerrors.Code(err) {
 	case 400:
 		switch infraerrors.Reason(err) {
+		case "VIDEO_SUCCESS_INVALID":
+			response.BadRequest(c, "统计未保存，请核对统计范围、时间、真实样本和成功数")
 		case "VIDEO_PRESENTATION_INVALID":
 			response.BadRequest(c, "说明或顺序无效，本次未保存，请核对模型及文本")
+		case "VIDEO_OFFICIAL_EXAMPLE_INVALID":
+			response.BadRequest(c, infraerrors.Message(err))
 		case "VIDEO_OFFICIAL_COMPARISON_INVALID":
 			response.BadRequest(c, "官方价或折数无效，本次未保存，请核对该档")
 		case "SCOPED_GROUP_PRICING_STRUCTURE":

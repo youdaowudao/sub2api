@@ -45,7 +45,7 @@ export interface VideoRelaySpecFields {
 }
 
 export type VideoRelayModelOverride = Partial<VideoRelaySpecFields> & {
-  reference_format?: 'single_video_url'
+  reference_format?: 'single_video_url' | 'fit_h3'
 }
 
 export interface OpenAIVideoSettings extends VideoRelaySpecFields {

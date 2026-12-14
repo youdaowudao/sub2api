@@ -117,6 +117,7 @@ type WebSearchManagerBuilder func(cfg *WebSearchEmulationConfig, proxyURLs map[i
 
 // SettingService 系统设置服务
 type SettingService struct {
+	videoSuccess                videoSuccessSourceState
 	scopedAdminKeyRepo          ScopedAdminKeyRepository
 	settingRepo                 SettingRepository
 	defaultSubGroupReader       DefaultSubscriptionGroupReader
@@ -301,8 +302,9 @@ const (
 // NewSettingService 创建系统设置服务实例
 func NewSettingService(settingRepo SettingRepository, cfg *config.Config) *SettingService {
 	return &SettingService{
-		settingRepo: settingRepo,
-		cfg:         cfg,
+		videoSuccess: videoSuccessSourceState{wake: make(chan struct{}, 1)},
+		settingRepo:  settingRepo,
+		cfg:          cfg,
 	}
 }
 
@@ -317,15 +319,22 @@ func (s *SettingService) SetProxyRepository(repo ProxyRepository) {
 }
 
 func (s *SettingService) LoadForwardedClientIPSettings(ctx context.Context) error {
+	return s.loadStartupSettings(ctx, false)
+}
+
+func (s *SettingService) loadStartupSettings(ctx context.Context, includeVideo bool) error {
 	if s == nil || s.cfg == nil || s.settingRepo == nil {
 		return nil
 	}
 
-	values, err := s.settingRepo.GetMultiple(ctx, []string{
-		SettingKeyAPIKeyACLTrustForwardedIP,
-		SettingKeyForwardedClientIPHeaders,
-		settingKeyForwardedClientIPModeV2,
-	})
+	keys := []string{SettingKeyAPIKeyACLTrustForwardedIP, SettingKeyForwardedClientIPHeaders, settingKeyForwardedClientIPModeV2}
+	if includeVideo {
+		keys = append(keys, videoSuccessSettingKey)
+	}
+	values, err := s.settingRepo.GetMultiple(ctx, keys)
+	if includeVideo {
+		s.loadVideoSuccessSource(values[videoSuccessSettingKey], err != nil)
+	}
 	if err != nil {
 		s.cfg.SetForwardedClientIPSettings(false, nil)
 		return fmt.Errorf("get forwarded client ip settings: %w", err)

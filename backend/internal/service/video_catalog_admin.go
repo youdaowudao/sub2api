@@ -50,11 +50,14 @@ type VideoCatalogIssue struct {
 	Sources        []VideoSettingsSource   `json:"sources"`
 }
 type videoCatalogDiagnostics struct {
-	lanes  []*Account
-	lookup *channelLookup
-	models map[string]videoCatalogModelDiag
+	allowed          map[string]bool
+	checkMissingOnly bool
+	lanes            []*Account
+	lookup           *channelLookup
+	models           map[string]videoCatalogModelDiag
 }
 type videoCatalogModelDiag struct {
+	invalid  bool
 	routes   map[int]string
 	blocked  int
 	passed   int
@@ -71,7 +74,7 @@ func videoCatalogIssues(g *Group, cards []ChannelModelPricing, models []VideoCat
 	for j, card := range cards {
 		for _, id := range card.Models {
 			m := strings.TrimSpace(id)
-			if strings.Contains(m, "*") {
+			if g.VideoPaused(m) || (diag.allowed != nil && !diag.allowed[m]) || strings.Contains(m, "*") {
 				continue
 			}
 			issue := VideoCatalogIssue{Model: m, PriceCardIndex: j, Lines: []VideoCatalogIssueLine{}, Sources: []VideoSettingsSource{}}
@@ -88,10 +91,16 @@ func videoCatalogIssues(g *Group, cards []ChannelModelPricing, models []VideoCat
 			case active != j:
 				issue.Kind = "shadowed"
 			case selling[m]:
-				continue
+				if !md.invalid && !unmatchedVideoRule(card, md.segments) {
+					continue
+				}
+				issue.Kind = "no_sellable"
+				issue.Restriction = "partial"
 			case !g.ModelAllowlist.Allows(m):
 				issue.Kind = "restricted"
 				issue.Restriction = "allowlist"
+			case md.invalid && md.passed == 0 && md.blocked == 0:
+				issue.Kind = "no_sellable"
 			case len(md.routes) == 0:
 				issue.Kind = "no_route"
 			case md.passed == 0 && md.blocked > 0:
@@ -123,7 +132,7 @@ func videoCatalogIssues(g *Group, cards []ChannelModelPricing, models []VideoCat
 				continue
 			}
 			k := strings.TrimSpace(name)
-			if k == "" || strings.Contains(k, "*") || utf8.RuneCountInString(k) > 100 || !g.ModelAllowlist.Allows(k) {
+			if g.VideoPaused(k) || (diag.allowed != nil && !diag.allowed[k]) || k == "" || strings.Contains(k, "*") || utf8.RuneCountInString(k) > 100 || !g.ModelAllowlist.Allows(k) {
 				continue
 			}
 			if diag.lookup != nil && resolveMapping(diag.lookup, g.ID, k).MappedModel != k {
@@ -418,4 +427,23 @@ func videoCatalogLineCost(id int64, row VideoModelCombination, card *ChannelMode
 		}
 	}
 	return out
+}
+
+func unmatchedVideoRule(card ChannelModelPricing, segments []videoCatalogSegment) bool {
+	if len(segments) == 0 {
+		return false
+	}
+	for _, r := range card.VideoRules {
+		matched := false
+		for _, seg := range segments {
+			if (r.Resolution == "" || r.Resolution == seg.row.Resolution) && r.HasReferenceVideo == (seg.row.References.MinVideos > 0) && r.MinSeconds <= seg.bounds.max && (r.MaxSeconds == 0 || r.MaxSeconds >= seg.bounds.min) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return true
+		}
+	}
+	return false
 }

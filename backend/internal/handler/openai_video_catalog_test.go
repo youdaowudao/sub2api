@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -124,6 +125,13 @@ func TestOpenAIModelCatalogVideoAndDegradation(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, request(id, "").Code)
 	require.Equal(t, http.StatusOK, request(textID, "").Code)
 	require.Equal(t, 5, repo.reads)
+	repo.err = nil
+	group.VideoPresentation = map[string]service.VideoModelPresentation{id: {Paused: true}}
+	paused := request("", "")
+	require.Equal(t, http.StatusOK, paused.Code)
+	require.NotContains(t, paused.Body.String(), strconv.Quote(id))
+	require.Contains(t, paused.Body.String(), strconv.Quote(textID))
+	require.Equal(t, http.StatusNotFound, request(id, "").Code)
 }
 
 func TestOpenAIModelCatalogPinnedUsesFinishedVideoETag(t *testing.T) {
@@ -170,6 +178,12 @@ func TestOpenAIModelCatalogPinnedUsesFinishedVideoETag(t *testing.T) {
 	require.Equal(t, http.StatusOK, adjusted.Code, adjusted.Body.String())
 	require.Contains(t, adjusted.Body.String(), `"amount":0.6095`)
 	require.NotEqual(t, etag, adjusted.Header().Get("ETag"))
+	group.VideoPresentation = map[string]service.VideoModelPresentation{videoID: {Paused: true}}
+	paused := performOrdinaryPinnedModelsRequest(t, codex, group, "/v1/models", etag)
+	require.Equal(t, http.StatusOK, paused.Code)
+	require.NotContains(t, paused.Body.String(), videoID)
+	require.Contains(t, paused.Body.String(), "text-model")
+	require.NotEqual(t, etag, paused.Header().Get("ETag"))
 }
 
 type videoCatalogPlazaGroupRepo struct {

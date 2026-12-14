@@ -1555,6 +1555,12 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
+	if route := service.VideoSuccessRoute(&account); route != "" {
+		if metadata.Credentials == nil {
+			metadata.Credentials = map[string]any{}
+		}
+		metadata.Credentials[service.VideoSuccessRouteKey] = route
+	}
 	if projection := service.VideoRelayEvidenceProjection(&account); projection != nil {
 		if metadata.Credentials == nil {
 			metadata.Credentials = map[string]any{}

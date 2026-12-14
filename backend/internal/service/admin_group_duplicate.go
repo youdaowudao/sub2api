@@ -166,7 +166,7 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		RPMLimit:                    source.RPMLimit,
 		MaxReasoningEffort:          source.MaxReasoningEffort,
 		MaxReasoningEffortOverLimit: source.MaxReasoningEffortOverLimit,
-		ReasoningEffortMappings:     append([]ReasoningEffortMapping(nil), source.ReasoningEffortMappings...),
+		ReasoningEffortMappings:     append([]ReasoningEffortMapping(nil), ordinaryEffortRules(source.ReasoningEffortMappings)...),
 	}
 	if len(source.VideoPresentation) > 0 {
 		duplicate.VideoPresentation = make(map[string]VideoModelPresentation, len(source.VideoPresentation))

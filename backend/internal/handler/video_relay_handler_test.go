@@ -616,6 +616,7 @@ func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
 		status                                     int
 		message                                    string
 	}{
+		{name: "paused", model: "public-video", pattern: "public-video", mapped: true, status: http.StatusForbidden, message: service.VideoPausedError().Message},
 		{name: "unknown", model: "unlisted", pattern: "public-video", status: 400, message: unavailable},
 		{name: "non video card", model: "unlisted", pattern: "unlisted", mode: service.BillingModePerRequest, status: 400, message: unavailable},
 		{name: "full width typo", model: "public-video（HD）", pattern: "public-video(HD)", status: 400, message: unavailable + fullWidth},
@@ -642,6 +643,9 @@ func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
 				card.Intervals = []service.PricingInterval{{TierLabel: "720p", PerRequestPrice: &price}}
 			}
 			group := &service.Group{ID: 21, Platform: service.PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 1, ModelPricing: []service.ChannelModelPricing{card}}
+			if tc.name == "paused" {
+				group.VideoPresentation = map[string]service.VideoModelPresentation{tc.model: {Paused: true}}
+			}
 			if tc.free {
 				group.VideoRateIndependent = true
 			}
@@ -693,7 +697,7 @@ func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
 			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user.ID, Concurrency: 1})
 			h.Submit(c)
 			require.Equal(t, tc.status, w.Code, w.Body.String())
-			if strings.HasPrefix(tc.message, unavailable) {
+			if tc.name == "paused" || strings.HasPrefix(tc.message, unavailable) {
 				require.Zero(t, accounts.groupReads, "unavailable models must not enter scheduling")
 				require.Zero(t, slots.acquired)
 			} else {
@@ -702,6 +706,9 @@ func TestVideoRelaySubmitRejectsUnavailableGroupModel(t *testing.T) {
 			slots.assertReleased(t)
 			if tc.status != http.StatusOK {
 				code := "invalid_request_error"
+				if tc.name == "paused" {
+					code = "permission_error"
+				}
 				if tc.status == http.StatusServiceUnavailable {
 					code = "upstream_error"
 				}

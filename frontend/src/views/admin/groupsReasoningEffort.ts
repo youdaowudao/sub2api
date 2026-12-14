@@ -61,7 +61,7 @@ export function reasoningEffortSourceOptionsForPlatform(
   platform: GroupPlatform,
 ) {
   return (supportsReasoningEffortPolicyPlatform(platform)
-    ? openAIReasoningEffortSourceValues
+    ? platform === "anthropic" ? openAIReasoningEffortSourceValues : [...openAIReasoningEffortSourceValues, "disabled"]
     : []
   ).map((value) => ({ value, label: value }));
 }
@@ -94,6 +94,7 @@ export function normalizeReasoningEffortSourceForPlatform(
   value: string | null | undefined,
 ): string {
   const normalized = value?.trim().toLowerCase() ?? "";
+  if (normalized === "disabled" && (platform === "openai" || platform === "composite")) return normalized;
   return supportsReasoningEffortPolicyPlatform(platform) &&
     normalized === "none"
     ? "none"
@@ -293,7 +294,8 @@ export function validateReasoningEffortMappings(
       }
       if (!to) {
         errors[pair.id] = { ...errors[pair.id], to: "toRequired" };
-      } else if (!normalizeReasoningEffortTargetForPlatform(platform, to)) {
+      } else if (!normalizeReasoningEffortTargetForPlatform(platform, to) ||
+        (from === "disabled" && row.model.trim() && (!matchType || matchType === "exact") && to === "minimal")) {
         errors[pair.id] = { ...errors[pair.id], to: "unsupportedTo" };
       }
     });

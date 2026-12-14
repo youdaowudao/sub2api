@@ -2,10 +2,42 @@ import { describe, expect, it } from 'vitest'
 import type { VideoModelCombination as C } from '@/api/modelPlaza'
 import type { VideoCatalogLineCost, VideoCatalogModel } from '@/api/videoModels'
 import { buildUserRows, buildAdminRows, costLevel, formatVideoPrice, materialSummary, missingPriceKey, profitWidth, splitModelName, familyIndex, is480Paused, hasSourceVideo, worstOrderMargin } from '../videoSpecDisplay'
-import { formatOfficialAmount, officialDiscountLabel, officialDraftDiscountMismatch } from '../videoOfficialComparison'
+import { videoImpact } from '../videoImpact'
+import { refreshOfficial, exampleQuote, validOfficialDraft, formatOfficialAmount, officialDiscountLabel, officialDraftDiscountMismatch } from '../videoOfficialComparison'
 const combo=(resolution='720p',seconds:C['seconds']={min:5,max:15},ref=false,amount=1):C=>({resolution,seconds,references:{min_videos:ref?1:0,max_images:2,max_audios:0,max_videos:ref?1:0,max_total:3,allow_first_frame:false,allow_last_frame:false},price:{unit:'per_item',amount}})
 const cost=(id:number,margin:number|null,reference:number|null=null):VideoCatalogLineCost=>({account_id:id,cost:{unit:'per_item',min:1,max:1},margin_percent:margin,reference_margin_percent:reference,reference_cost_per_second:reference===null?null:1})
 describe('official price display',()=>{
+ it('omits examples above the current reference billing cap after saving',()=>{
+  const c=combo('720p',{min:5,max:15},true,3)
+  c.price={...c.price,reference_price_per_second:.45,reference_billing_mode:'reference_seconds'}
+  c.references.upstream_duration_limits={video_total_le_output:true}
+  const key='720p/5/15/true/per_item/reference_seconds'
+  const model={video:{combinations:[c]},official_slots:[{key,combination_index:0}]} as VideoCatalogModel
+  refreshOfficial(model,{[key]:{examples:[5,10].map(reference_seconds=>({output_seconds:5,reference_seconds,amount:10}))}})
+  expect(model.official_contexts?.[0]?.examples).toEqual([{output_seconds:5,reference_seconds:5,amount:10,discount:5.3}])
+ })
+ it('warns on effective routing headers without displaying them or warning about cost alone',()=>{
+  const before={openai_videos:{cost_rules:[1]},header_override_enabled:true,header_overrides:{'X-Region':'old'}}
+  const impact=videoImpact(before,{...before,header_overrides:{'X-Region':'new'}},[1],[1])
+  expect(impact).toEqual({risk:true,groupIDs:[1],models:[]})
+  expect(videoImpact(before,{...before,openai_videos:{cost_rules:[2]}},[1],[1])).toBeUndefined()
+ })
+ it('prices each duration independently and adds the billed reference seconds once',()=>{
+  const c=combo('720p',{min:5,max:15},false,7.2)
+  const short={output_seconds:5,reference_seconds:0,amount:4}
+  expect(exampleQuote(c,short)).toEqual({amount:7.2,discount:18})
+  expect(exampleQuote(c,{...short,output_seconds:15,amount:12})).toEqual({amount:7.2,discount:6})
+  c.price={unit:'per_item',amount:3,reference_price_per_second:.45,reference_billing_mode:'reference_seconds'}
+  const withRef={...short,reference_seconds:5,amount:4.757}
+  expect(exampleQuote(c,withRef).amount).toBe(5.25)
+  c.price={...c.price,unit:'per_output_second',amount:.56,reference_price_per_second:.26}
+  expect(exampleQuote(c,withRef)).toEqual({amount:4.1,discount:8.6})
+  const valid=(examples:typeof short[])=>validOfficialDraft({amount:'',discount:'',examples},'720p/5/15/true/per_output_second/reference_seconds')
+  expect(valid([withRef])).toBe(true)
+  expect(valid([short])).toBe(false)
+  expect(valid([withRef,withRef])).toBe(false)
+  expect(valid([{...withRef,output_seconds:4}])).toBe(false)
+ })
  it('rounds both the decimal discount check and labels consistently',()=>{
   expect(officialDraftDiscountMismatch(.01,{amount:'.40',discount:'.3'})).toBe(false)
   expect(officialDraftDiscountMismatch(.01,{amount:'.40',discount:'.2'})).toBe(true)
@@ -23,6 +55,20 @@ describe('official price display',()=>{
  })
 })
 describe('customer rows A6',()=>{
+ it('does not merge different upstream outcomes across modes or resolutions',()=>{
+  const first=combo(), second=combo('720p',undefined,true), third=combo('1080p')
+  first.upstream_success={scope:'spec',kind:'output',percent:0,start:'a',end:'b',updated_at:'c',expires_at:'d'}
+  second.upstream_success={...first.upstream_success,percent:50}
+  third.upstream_success={...first.upstream_success,percent:90}
+  const combinations=[first,second,third]
+  const model={id:'a',video:{combinations}} as VideoCatalogModel
+  expect(buildAdminRows(model)).toHaveLength(3)
+  const rows=buildUserRows(combinations)
+  expect(rows).toHaveLength(2)
+  expect(rows[0].no?.upstream_success?.percent).toBe(0)
+  expect(rows[0].ref?.upstream_success?.percent).toBe(50)
+  expect(rows[1].no?.upstream_success?.percent).toBe(90)
+ })
  it('merges four resolutions after pairing, retains whole row for material filter and sorts',()=>{
   const cs=['1080p','360p','720p','480p'].flatMap(r=>[combo(r),combo(r,undefined,true)])
   const rows=buildUserRows(cs,{material:'videos'})
@@ -127,4 +173,11 @@ describe('reference pricing display bounds',()=>{
   delete c.references.upstream_duration_limits
   expect(worstOrderMargin(row)).toBeNull()
  })
+})
+
+it('keeps different official prices separate for admin rows',()=>{
+ const model={id:'test',video:{combinations:[combo(),combo('480p')]},official_comparisons:[
+  {combination_index:0,amount:2,discount:5},{combination_index:1,amount:4,discount:2.5}
+ ]} as VideoCatalogModel
+ expect(buildAdminRows(model)).toHaveLength(2)
 })

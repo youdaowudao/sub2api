@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"net/http"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -74,4 +75,36 @@ func (h *ModelPlazaHandler) GetVideoRepairAccounts(c *gin.Context) {
 		return
 	}
 	response.Success(c, result)
+}
+
+func (h *ModelPlazaHandler) VideoSuccessSource(c *gin.Context) {
+	ctx := c.Request.Context()
+	if adminaccess.RestrictedFromContext(ctx) != nil {
+		response.Error(c, http.StatusForbidden, "无权管理统计来源")
+		return
+	}
+	switch c.Request.Method {
+	case http.MethodPut:
+		var input service.VideoSuccessSource
+		raw, err := c.GetRawData()
+		if err != nil || adminaccess.DecodeStrictJSON(raw, &input) != nil {
+			response.BadRequest(c, "统计设置未保存，请核对网址和定时更新选项")
+			return
+		}
+		if err = h.settingService.SaveVideoSuccessSource(ctx, input); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	case http.MethodPost:
+		if err := h.plazaService.RefreshVideoSuccess(ctx); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	config, err := h.settingService.GetVideoSuccessSource()
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, config)
 }

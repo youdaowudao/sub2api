@@ -368,3 +368,54 @@ func TestVideoCatalogIssuesFromRealAdminDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestVideoCatalogKeepsRepairSourcesAndPartialRules(t *testing.T) {
+	row, card, _ := adminCostFixture()
+	bad := videoCatalogTestAccount(8, []string{"m"}, map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 15, "default_seconds": 5, "model_overrides": map[string]any{"private-upstream": map[string]any{"max_seconds": -1}}})
+	good := videoCatalogTestAccount(8, []string{"m"}, map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 15, "default_seconds": 5})
+	good.ID = 2
+	for _, lanes := range [][]*Account{{&bad}, {&bad, &good}} {
+		g := &Group{ID: 8, Platform: PlatformOpenAI, ModelPricing: []ChannelModelPricing{*card}}
+		diag := &videoCatalogDiagnostics{lanes: lanes}
+		rows := videoCatalogCombinationsWithDiag(8, "m", card, lanes, nil, func() float64 { return 1 }, nil, false, diag, nil)
+		var selling []VideoCatalogModel
+		if len(lanes) > 1 {
+			require.NotEmpty(t, rows)
+			selling = []VideoCatalogModel{{ID: "m"}}
+		} else {
+			require.Empty(t, rows)
+		}
+		require.NotContains(t, diag.models["m"].bases, 0)
+		issues := videoCatalogIssues(g, g.ModelPricing, selling, diag)
+		require.Len(t, issues, 1)
+		require.Equal(t, "no_sellable", issues[0].Kind)
+		require.NotEmpty(t, issues[0].Lines)
+		require.Equal(t, bad.ID, issues[0].Lines[0].AccountID)
+	}
+	seg := videoCatalogSegment{row: row, bounds: videoRelaySecondsRange{min: 5, max: 15}}
+	require.False(t, unmatchedVideoRule(*card, []videoCatalogSegment{seg}))
+	card.VideoRules = append(card.VideoRules, videoCatalogTestRule("1080p", 5, 10, false, VideoRelayPricePerSecond, 2))
+	require.True(t, unmatchedVideoRule(*card, []videoCatalogSegment{seg}))
+	other := seg
+	other.row.RequiredAspectRatios = []string{"16:9", "9:16"}
+	require.Len(t, videoCatalogRows([]videoCatalogSegment{seg, other}), 2)
+}
+
+func TestVideoLastPriceRemovalAndDelistingDiffer(t *testing.T) {
+	a := videoCatalogTestAccount(8, []string{"m"}, map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 15, "default_seconds": 5, "model_overrides": map[string]any{"private-upstream": map[string]any{"resolutions": []string{"720p"}}}})
+	repo := &videoAdminCatalogRepo{group: Group{ID: 8, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: "standard", AllowImageGeneration: true, RateMultiplier: 1}}
+	gateway := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: &videoCatalogTestRepo{accounts: []Account{a}}}
+	s := &ModelPlazaService{groupRepo: repo, videoGateway: gateway}
+	read := func() []VideoCatalogIssue {
+		result, err := s.AdminVideoCatalog(context.Background(), 8)
+		require.NoError(t, err)
+		require.True(t, result.Selected.MissingPriceChecked)
+		return result.Selected.Issues
+	}
+	issues := read()
+	require.Len(t, issues, 1)
+	require.Equal(t, "missing_price", issues[0].Kind)
+	repo.group.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{"other"}}
+	require.Empty(t, read())
+	require.Zero(t, repo.calls)
+}

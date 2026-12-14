@@ -313,9 +313,12 @@ func effectiveVideoRelaySpec(defaults, override map[string]any) (map[string]any,
 	}
 	if value, exists := override["reference_format"]; exists {
 		if !validVideoRelayReferenceFormat(value, false) {
-			return nil, fmt.Errorf("model reference_format must be single_video_url or omitted")
+			return nil, fmt.Errorf("model reference_format must be single_video_url, fit_h3 or omitted")
 		}
 		if override["reference_limits"] == nil {
+			if value == VideoRelayReferenceFitH3 {
+				return nil, errFitH3Limits
+			}
 			return nil, errVideoRelaySingleSourceLimits
 		}
 	}
@@ -346,10 +349,23 @@ func parseVideoRelaySpec(raw map[string]any) (OpenAIVideoRelaySettings, error) {
 	}
 	if format, present := raw["reference_format"]; present {
 		v, ok := format.(string)
-		if !ok || (v != VideoRelayReferenceArrays && v != VideoRelayReferenceFrames && v != VideoRelayReferenceSingleVideoURL) {
+		if !ok || !validVideoRelayEffectiveFormat(v) {
 			return result, fmt.Errorf("invalid effective reference_format")
 		}
 		result.ReferenceFormat = v
+	}
+	if result.referenceFormat() == VideoRelayReferenceFitH3 {
+		if result.MaxSeconds > fitH3MaxSeconds {
+			return result, errFitH3Seconds
+		}
+		for _, res := range result.Resolutions {
+			if !fitH3Resolution(res) {
+				return result, errFitH3Resolution
+			}
+		}
+		if raw["reference_limits"] == nil {
+			return result, errFitH3Limits
+		}
 	}
 	if limits, present := raw["reference_limits"]; present {
 		result.ReferenceLimits, err = normalizeVideoRelayReferenceLimits(limits, result)
@@ -637,7 +653,8 @@ func normalizeVideoRelayCredentialsDraft(platform, accountType string, credentia
 			normalizedRow, err := normalizeVideoRelayRow(row, normalized, preview)
 			if err != nil {
 				failure := infraerrors.BadRequest("INVALID_OPENAI_VIDEO_SETTINGS", fmt.Sprintf("%s: %v", name, err))
-				if err == errVideoRelaySingleSourceLimits {
+				switch err {
+				case errVideoRelaySingleSourceLimits, errFitH3Limits, errFitH3Resolution, errFitH3Seconds:
 					// The specification panel can report this fixed, safe cause
 					// without echoing the model name or raw configuration.
 					return failure.WithCause(err)

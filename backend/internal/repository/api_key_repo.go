@@ -995,6 +995,7 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 			modelPricing = nil
 		}
 	}
+	presentation, invalid := service.DecodeVideoPresentationChecked(json.RawMessage(g.VideoPresentation))
 	return &service.Group{
 		ID:                              g.ID,
 		Name:                            g.Name,
@@ -1035,7 +1036,8 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		AudioSTTPricePerHour:            g.AudioSttPricePerHour,
 		LongContextPricingEnabled:       g.LongContextPricingEnabled,
 		ModelPricing:                    modelPricing,
-		VideoPresentation:               service.DecodeVideoPresentation(json.RawMessage(g.VideoPresentation)),
+		VideoPresentation:               presentation,
+		VideoPresentationInvalid:        invalid,
 		DefaultValidityDays:             g.DefaultValidityDays,
 		ClaudeCodeOnly:                  g.ClaudeCodeOnly,
 		FallbackGroupID:                 g.FallbackGroupID,

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -277,6 +278,17 @@ func TestVideoCatalogPlazaDoesNotAttachChannelVideoPriceToTokenRow(t *testing.T)
 	require.NotNil(t, model.Pricing.InputPrice)
 	require.NotNil(t, model.OfficialPricing)
 	require.Nil(t, model.Pricing.PerRequestPrice)
+	group.VideoPresentation = map[string]VideoModelPresentation{"gpt-5.4": {Paused: true}}
+	plaza = newPlazaServiceWithBilling([]Channel{channel}, []Group{group}, map[int64]string{10: PlatformOpenAI}, newStubPricingServiceFromJSON(t, openAILadderCatalogJSON))
+	plaza.videoGateway = &OpenAIGatewayService{accountRepo: &videoCatalogTestRepo{}}
+	result, err = plaza.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	model = plazaModelsByName(result[0].Models)["gpt-5.4"]
+	require.Nil(t, model.Video)
+	require.NotNil(t, model.Pricing)
+	require.Equal(t, BillingModeToken, model.Pricing.BillingMode)
+	require.Nil(t, model.Pricing.PerRequestPrice)
 }
 
 type panelVideoGroupRepo struct {
@@ -318,6 +330,7 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	hidden.ID = 9
 	hidden.IsExclusive = true
 	account := videoCatalogTestAccount(group.ID, []string{"video-a"}, map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 10, "default_seconds": 5})
+	account.Credentials[VideoSuccessRouteKey] = VideoSuccessRoute(&account)
 	cache := &videoCatalogTestCache{hit: true, accounts: []Account{account}}
 	accounts := &videoCatalogTestRepo{accounts: cache.accounts}
 	cfg := &config.Config{}
@@ -347,4 +360,32 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	require.Equal(t, 0, admin.Selected.Models[0].Source.PriceCardIndex)
 	require.Equal(t, "private-upstream", admin.Selected.Models[0].Source.Accounts[0].BaseModel)
 	require.Equal(t, 2, cache.calls)
+	supply := admin.Selected.Models[0].Supply
+	require.Len(t, supply, 64)
+	now := time.Now().UTC().Truncate(time.Second)
+	n, total := 0, 12
+	record := VideoSuccessRecord{Scope: "720p", Kind: "output", Start: now.Add(-time.Hour), End: now, UpdatedAt: now, ExpiresAt: now.Add(time.Hour), RealOnly: true, Successes: &n, Requests: &total}
+	group.VideoPresentation["video-a"] = VideoModelPresentation{Success: &VideoSuccessManual{Supply: supply, Manual: []VideoSuccessRecord{record}}}
+	user, err = service.UserVideoCatalog(ctx, keyService, 1, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 3, cache.calls)
+	group.VideoRateIndependent = true
+	group.VideoRateMultiplier = 2
+	catalog, err := gateway.VideoCatalogForKey(ctx, &APIKey{Group: &group})
+	require.NoError(t, err)
+	require.Equal(t, 4, cache.calls)
+	stat := catalog["video-a"].Combinations[0].UpstreamSuccess
+	require.NotNil(t, stat)
+	require.Zero(t, stat.Percent)
+	require.Equal(t, stat, user[0].Models[0].Video.Combinations[0].UpstreamSuccess)
+	raw, err := json.Marshal(user)
+	require.NoError(t, err)
+	for _, private := range []string{supply, "manual", "private-upstream", "synthetic", "video.example"} {
+		require.NotContains(t, string(raw), private)
+	}
+	cache.accounts[0].Credentials["base_url"] = "https://other.example/v1"
+	cache.accounts[0].Credentials[VideoSuccessRouteKey] = VideoSuccessRoute(&cache.accounts[0])
+	catalog, err = gateway.VideoCatalogForKey(ctx, &APIKey{Group: &group})
+	require.NoError(t, err)
+	require.Nil(t, catalog["video-a"].Combinations[0].UpstreamSuccess)
 }

@@ -144,6 +144,7 @@ type AccountDuplicateRepository interface {
 // AccountBillingSettingsUpdate carries explicit edits to fields shared with the billing probe.
 // Omitted fields retain the values in the locked row.
 type AccountBillingSettingsUpdate struct {
+	SetReasoningEffort                              bool
 	WhitelistRunID, WhitelistScopeRevision          string
 	GeminiMappingProvided                           bool
 	GeminiPreserveMapping                           bool

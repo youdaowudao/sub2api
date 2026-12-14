@@ -52,6 +52,7 @@ type openAIReasoningEffortPolicyContextKey struct{}
 type requestedReasoningEffortContextKey struct{}
 
 type openAIReasoningEffortPolicy struct {
+	retry     *OpenAIWSRetryEffort
 	maxEffort string
 	overLimit string
 	mappings  []ReasoningEffortMapping
@@ -85,7 +86,8 @@ func (e *ReasoningEffortOverLimitError) Error() string {
 // ReasoningEffortMappingDeniedError is returned when a group mapping target is
 // set to deny the explicit reasoning effort on the request.
 type ReasoningEffortMappingDeniedError struct {
-	Requested string
+	Requested   string
+	AccountRule bool
 }
 
 func (e *ReasoningEffortMappingDeniedError) Error() string {
@@ -95,6 +97,9 @@ func (e *ReasoningEffortMappingDeniedError) Error() string {
 	requested := strings.TrimSpace(e.Requested)
 	if requested == "" {
 		return "reasoning effort is denied by this group's mapping policy"
+	}
+	if e.AccountRule {
+		return fmt.Sprintf("reasoning effort %q is denied by this account's mapping policy", requested)
 	}
 	return fmt.Sprintf("reasoning effort %q is denied by this group's mapping policy", requested)
 }
@@ -284,7 +289,7 @@ func selectReasoningEffortMapping(mappings []ReasoningEffortMapping, from, reque
 	}
 	candidates := make([]candidate, 0, len(mappings))
 	for i, mapping := range mappings {
-		if normalizeReasoningEffortMappingSource(mapping.From) != from {
+		if ruleEffortSource(mapping.From) != from {
 			continue
 		}
 		model := strings.TrimSpace(mapping.Model)
@@ -347,7 +352,7 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 	normalized := make([]ReasoningEffortMapping, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))
 	for i, mapping := range raw {
-		from := normalizeReasoningEffortMappingSource(mapping.From)
+		from := ruleEffortSource(mapping.From)
 		to := normalizeReasoningEffortMappingTarget(mapping.To)
 		if from == "" || to == "" {
 			return nil, fmt.Errorf("reasoning effort mapping %d contains an empty or unknown value", i+1)
@@ -355,7 +360,11 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 		if len(from) > maxReasoningEffortValueLen || len(to) > maxReasoningEffortValueLen {
 			return nil, fmt.Errorf("reasoning effort mapping %d values cannot exceed %d characters", i+1, maxReasoningEffortValueLen)
 		}
-		if from != "none" {
+		if from == "disabled" {
+			if platform != PlatformOpenAI && platform != PlatformComposite {
+				return nil, fmt.Errorf("reasoning effort mapping %d: disabled requires OpenAI", i+1)
+			}
+		} else if from != "none" {
 			if _, err := normalizeMaxReasoningEffortForPlatform(platform, from); err != nil {
 				return nil, fmt.Errorf("reasoning effort mapping %d source: %w", i+1, err)
 			}
@@ -385,6 +394,9 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 		matchType, err := normalizeReasoningEffortMatchType(mapping.MatchType, model)
 		if err != nil {
 			return nil, fmt.Errorf("reasoning effort mapping %d: %w", i+1, err)
+		}
+		if from == "disabled" && matchType == domain.ReasoningEffortMatchExact && (openai.GPT63ModelID(model) == "" || to == "minimal") {
+			return nil, fmt.Errorf("reasoning effort mapping %d: disabled requires GPT-6.3 Astra and a supported target", i+1)
 		}
 		key := reasoningEffortMappingDuplicateKey(from, matchType, model)
 		if _, exists := seen[key]; exists {
@@ -524,7 +536,7 @@ func sanitizeGroupReasoningEffortPolicy(group *Group) {
 // Anthropic request field shapes, including Responses input[] configuration_update
 // items used by Codex CLI for mid-session reasoning effort updates.
 func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string, memories ...*wsMaterializer) ([]byte, bool, error) {
-	return applyReasoningEffortPolicy(body, "", maxEffort, mappings, overLimit, false, memories...)
+	return applyReasoningEffortPolicy(body, "", maxEffort, ordinaryEffortRules(mappings), overLimit, false, memories...)
 }
 
 func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, mappings []ReasoningEffortMapping, overLimit string, gpt63PersistentOnly bool, memories ...*wsMaterializer) ([]byte, bool, error) {

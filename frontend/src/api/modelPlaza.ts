@@ -44,7 +44,20 @@ export interface PlazaTimePricing {
   periods: PlazaTimePricingPeriod[]
 }
 
+export interface VideoSuccessDisplay {
+  scope: 'spec' | 'resolution' | 'model'
+  kind: 'output' | 'accepted'
+  start: string
+  end: string
+  updated_at: string
+  expires_at: string
+  successes?: number
+  requests?: number
+  percent: number
+}
 export interface VideoModelCombination {
+  required_aspect_ratios?: string[]
+  upstream_success?: VideoSuccessDisplay
   resolution: string
   seconds: { min: number; max: number; values?: never } | { values: number[]; min?: never; max?: never }
   references: {
@@ -52,6 +65,7 @@ export interface VideoModelCombination {
     max_audios?: number
     max_videos?: number
     max_total?: number
+    single_video_url_required?: boolean
     min_videos: number
     allow_first_frame?: boolean
     allow_last_frame?: boolean
@@ -81,6 +95,8 @@ export interface VideoModelSpec {
 }
 
 export interface PlazaModel {
+  official_comparisons?: import('./videoModels').VideoOfficialOffer[]
+  official_contexts?: import('./videoModels').VideoOfficialContext[]
   name: string
   video?: VideoModelSpec
   platform: string

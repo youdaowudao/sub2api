@@ -80,6 +80,7 @@ type Group struct {
 	LongContextPricingEnabled bool
 	ModelPricing              []ChannelModelPricing
 	VideoPresentation         map[string]VideoModelPresentation
+	VideoPresentationInvalid  bool `json:"-"`
 
 	// Claude Code 客户端限制
 	ClaudeCodeOnly  bool

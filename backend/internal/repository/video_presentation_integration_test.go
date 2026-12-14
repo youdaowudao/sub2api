@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -184,9 +185,10 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 	})
 	adminSvc := newAdminServiceForTest(cfg, nil, groups, accounts, nil, keyRepo, nil, nil, nil, nil, nil, nil, keys, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	ah := adminhandler.NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	gh := adminhandler.NewGroupHandlerWithConfig(adminSvc, nil, nil, cfg)
 	gateway := service.NewOpenAIGatewayService(accounts, nil, nil, users, subs, rates, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	plaza := handler.NewModelPlazaHandler(service.ProvideModelPlazaService(nil, groups, nil, nil, nil, gateway), keys, nil)
+	catalogService := service.ProvideModelPlazaService(nil, groups, nil, nil, nil, gateway)
+	gh := adminhandler.NewGroupHandlerWithVideo(adminSvc, nil, nil, cfg, catalogService)
+	plaza := handler.NewModelPlazaHandler(catalogService, keys, nil)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		if c.Query("restricted") == "1" {
@@ -199,6 +201,20 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 		c.Next()
 	})
 	r.PATCH("/api/v1/admin/groups/:id", gh.PatchScopedGroupPricing)
+	writeOnly := gin.New()
+	writeOnly.Use(func(c *gin.Context) {
+		rule := adminaccess.Rule{Permissions: []string{adminaccess.VideoOfficialWrite}, GroupIDs: []int64{g.ID}, VideoOfficialModels: []string{"video-panel"}}
+		c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{rule}}}))
+	})
+	writeOnly.GET("/api/v1/admin/groups/:id", gh.ScopedAdminKeyGroupModels, func(c *gin.Context) { c.Status(500) })
+	writeOnly.PATCH("/api/v1/admin/groups/:id", gh.PatchScopedGroupPricing)
+	ops := gin.New()
+	ops.Use(func(c *gin.Context) {
+		rule := adminaccess.Rule{Permissions: []string{adminaccess.VideoOfficialRead, adminaccess.VideoOfficialWrite, adminaccess.VideoSaleRead, adminaccess.VideoSaleWrite}, GroupIDs: []int64{g.ID}, Platforms: []string{"openai"}, VideoOfficialModels: []string{"video-panel"}, VideoSaleModels: []string{"video-panel"}}
+		c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{rule}}}))
+	})
+	ops.PATCH("/api/v1/admin/groups/:id", gh.PatchScopedGroupPricing)
+	ops.GET("/api/v1/admin/groups/:id", gh.ScopedAdminKeyGroupModels, func(c *gin.Context) { c.Status(500) })
 	r.PATCH("/api/v1/admin/accounts/:id/video-settings", ah.PatchVideoSettings)
 	r.GET("/api/v1/admin/video-models", plaza.GetAdminVideoCatalog)
 	r.GET("/api/v1/admin/video-models/repair-accounts", plaza.GetVideoRepairAccounts)
@@ -269,6 +285,12 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 	require.NotEmpty(t, selected.Models[0].OfficialSlots)
 	officialPatch := fmt.Sprintf(`{"expected_updated_at":%q,"video_presentation_patch":{"official_comparisons":{"video-panel":{%q:{"amount":2,"discount":4}}}}}`,
 		selected.UpdatedAt.Format(time.RFC3339Nano), selected.Models[0].OfficialSlots[0].Key)
+	view := scopedConfigData(t, scopedConfigHTTPRequest(ops, "GET", groupPath+"?video_view=official", ""))
+	require.Contains(t, string(view["video_models"]), "official_slots")
+	require.Contains(t, string(view["video_models"]), "missing")
+	require.NotContains(t, string(view["video_models"]), "account_id")
+	require.NotContains(t, string(view["video_models"]), "recommended")
+	require.Equal(t, 403, scopedConfigHTTPRequest(ops, "PATCH", groupPath, patch).Code)
 	beforeOfficial, err := keyCache.GetAuthCache(ctx, cacheKey)
 	require.NoError(t, err)
 	w = scopedConfigHTTPRequest(r, "PATCH", groupPath, officialPatch)
@@ -282,6 +304,95 @@ func TestVideoCatalogPanelWritesRealConfigurationAndInvalidatesCaches(t *testing
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"discount":4`)
 	require.NotContains(t, w.Body.String(), `"official_slots"`)
+	// A statistics-only change must invalidate a warm Key without changing
+	// the existing note, price or official comparison.
+	require.NotEmpty(t, selected.Models[0].Supply)
+	now := time.Now().UTC().Truncate(time.Second)
+	percent := 87.5
+	manual := &service.VideoSuccessManual{Supply: selected.Models[0].Supply, Manual: []service.VideoSuccessRecord{{
+		Scope: "720p", Kind: "output", RealOnly: true, Start: now.Add(-time.Hour), End: now,
+		UpdatedAt: now, ExpiresAt: now.Add(time.Hour), Percent: &percent,
+	}}}
+	for _, value := range []*service.VideoSuccessManual{manual, nil} {
+		raw, marshalErr := json.Marshal(value)
+		require.NoError(t, marshalErr)
+		body := fmt.Sprintf(`{"expected_updated_at":%s,"video_presentation_patch":{"success":{"video-panel":%s}}}`, data["updated_at"], raw)
+		w = scopedConfigHTTPRequest(r, "PATCH", groupPath, body)
+		data = scopedConfigData(t, w)
+		require.Equal(t, 3, scopedConfigSQLCount(t, w))
+		require.Contains(t, string(data["video_presentation"]), "official_comparisons")
+		_, err = keyCache.GetAuthCache(ctx, cacheKey)
+		require.Error(t, err)
+		latest, err = keys.GetByKey(ctx, key.Key)
+		require.NoError(t, err)
+		require.Equal(t, "recommended", latest.Group.VideoPresentation["video-panel"].Note)
+		require.Equal(t, value, latest.Group.VideoPresentation["video-panel"].Success)
+		catalog, catalogErr := gateway.VideoCatalogForKey(ctx, latest)
+		require.NoError(t, catalogErr)
+		require.NotNil(t, catalog["video-panel"])
+		row := catalog["video-panel"].Combinations[0]
+		require.Equal(t, 0.8, row.Price.Amount)
+		if value != nil {
+			require.NotNil(t, row.UpstreamSuccess)
+			require.Equal(t, percent, row.UpstreamSuccess.Percent)
+		} else {
+			require.Nil(t, row.UpstreamSuccess)
+		}
+		_, err = keyCache.GetAuthCache(ctx, cacheKey)
+		require.NoError(t, err)
+	}
+	version := data["updated_at"]
+	op := func(action string) string {
+		return fmt.Sprintf(`{"expected_updated_at":%s,"video_sale_patch":{"model":"video-panel","action":%q}}`, version, action)
+	}
+	require.Equal(t, 403, scopedConfigHTTPRequest(ops, "PATCH", groupPath, op("delist")).Code)
+	require.Equal(t, 409, scopedConfigHTTPRequest(ops, "PATCH", groupPath, officialPatch).Code)
+	for _, action := range []string{"pause", "resume"} {
+		saved := scopedConfigData(t, scopedConfigHTTPRequest(ops, "PATCH", groupPath, op(action)))
+		version = saved["updated_at"]
+		require.NotContains(t, saved, "video_presentation")
+		refreshed, e := keys.GetByKey(ctx, key.Key)
+		require.NoError(t, e)
+		require.Equal(t, action == "pause", refreshed.Group.VideoPaused("video-panel"))
+		forKey, e := gateway.VideoCatalogForKey(ctx, refreshed)
+		require.NoError(t, e)
+		require.Equal(t, action == "resume", forKey["video-panel"] != nil)
+		status := scopedConfigData(t, scopedConfigHTTPRequest(ops, "GET", groupPath+"?video_view=sale", ""))
+		require.Contains(t, string(status["video_models"]), map[string]string{"pause": "paused", "resume": "selling"}[action])
+	}
+	versionOnly := scopedConfigData(t, scopedConfigHTTPRequest(writeOnly, "GET", groupPath, ""))
+	require.Len(t, versionOnly, 2)
+	require.Contains(t, versionOnly, "id")
+	version = versionOnly["updated_at"]
+	require.Equal(t, 404, scopedConfigHTTPRequest(writeOnly, "GET", groupPath+"?video_view=official", "").Code)
+	for i, v := range []string{`{"unavailable":true}`, `{"unavailable":true}`, "null"} {
+		body := fmt.Sprintf(`{"expected_updated_at":%s,"video_presentation_patch":{"official_comparisons":{"video-panel":{%q:%s}}}}`, version, selected.Models[0].OfficialSlots[0].Key, v)
+		saved := scopedConfigData(t, scopedConfigHTTPRequest(writeOnly, "PATCH", groupPath, body))
+		require.Len(t, saved, 2)
+		require.Contains(t, saved, "id")
+		if i == 1 {
+			require.Equal(t, version, saved["updated_at"], "same value must not advance the version")
+		}
+		version = saved["updated_at"]
+		require.NotContains(t, saved, "video_presentation")
+		projected := scopedConfigData(t, scopedConfigHTTPRequest(ops, "GET", groupPath+"?video_view=official", ""))
+		require.Len(t, projected, 3)
+		var models map[string]map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(projected["video_models"], &models))
+		require.Len(t, models, 1)
+		require.Len(t, models["video-panel"], 5)
+		for _, name := range []string{"official_comparisons", "official_slots", "preview", "unmatched_keys", "price_basis"} {
+			require.Contains(t, models["video-panel"], name)
+		}
+		for _, hidden := range []string{"recommended", "account_id", "sources", "model_pricing", "price_cards", "cost_rules", "supply", "rank"} {
+			require.NotContains(t, string(projected["video_models"]), hidden)
+		}
+		var savedAt, readAt time.Time
+		require.NoError(t, json.Unmarshal(version, &savedAt))
+		require.NoError(t, json.Unmarshal(projected["updated_at"], &readAt))
+		require.True(t, savedAt.Equal(readAt))
+		require.Equal(t, v != "null", strings.Contains(string(projected["video_models"]), `"unavailable":true`))
+	}
 	// A stopped/erroneous account is editable through the repair read and
 	// must remain erroneous and schedulable after the narrow write.
 	_, err = client.Account.UpdateOneID(a.ID).SetStatus(service.StatusError).Save(ctx)

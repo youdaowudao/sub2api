@@ -253,25 +253,27 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 
 // listConfiguredVideoAccounts reads a group's configured pool without live
 // scheduling filters, hydration or a cache write on a database fallback.
-func (s *SchedulerSnapshotService) listConfiguredVideoAccounts(ctx context.Context, groupID int64) ([]Account, error) {
+// The bool distinguishes projected metadata from complete database accounts.
+func (s *SchedulerSnapshotService) listConfiguredVideoAccounts(ctx context.Context, groupID int64) ([]Account, bool, error) {
 	bucket := s.bucketFor(&groupID, PlatformOpenAI, SchedulerModeSingle)
 	if reader, ok := s.cache.(interface {
 		GetConfiguredSnapshotValues(context.Context, SchedulerBucket) ([]Account, bool, error)
 	}); ok {
 		accounts, hit, err := reader.GetConfiguredSnapshotValues(ctx, bucket)
 		if err == nil && hit {
-			return accounts, nil
+			return accounts, true, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := s.guardFallback(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	fallbackCtx, cancel := s.withFallbackTimeout(ctx)
 	defer cancel()
-	return s.loadAccountsFromDB(fallbackCtx, bucket, false)
+	accounts, err := s.loadAccountsFromDB(fallbackCtx, bucket, false)
+	return accounts, false, err
 }
 
 // readSnapshotAccounts 读取 bucket 快照，只返回当前可调度的账号；缓存实现能直接返回值切片时直接使用该切片。

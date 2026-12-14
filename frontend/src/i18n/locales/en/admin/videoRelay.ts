@@ -146,6 +146,8 @@ export default {
     "referenceArrays": "Material arrays (images, videos, audios)",
     "referenceFrames": "Reference images or first/last frames",
     "referenceInheritAccount": "Use account settings",
+    "submitFormat": "Submission format",
+    "fitH3Help": "FIT H3 supports 1–15 seconds at 480p or 768p in 16:9 or 9:16. Use text alone or up to 9 image links. Set custom reference limits for this model.",
     "referenceSingleVideo": "Single source video (one video link only)",
     "referenceSingleVideoHelp": "Single source video must allow exactly one video and no other materials. Set a custom block of reference material limits: set video and total limits to 1, require an image or video, disable other materials and options, set byte limits to 0, and select at least one supported reference resolution. Invalid settings cannot be saved.",
     "referenceLimits": "Reference material limits",

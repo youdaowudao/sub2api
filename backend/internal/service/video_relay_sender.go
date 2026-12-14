@@ -58,7 +58,7 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 	if !ok || sec != claim.Seconds || res != claim.Resolution || finalModel != claim.UpstreamModel || !videoRelayPermitted(lookup, g.ID, claim.Model, mapped, base, finalModel) {
 		return nil, ErrVideoRelayQueuePermission
 	}
-	if settings.referenceFormat() != payload.Format || ValidateVideoRelayReferences(payload.Summary, settings, res) != nil {
+	if settings.referenceFormat() != payload.Format || validateVideoRelaySubmission(payload.Summary, settings, res, payload.AspectRatio) != nil {
 		if claim.HasDynamicBilling() {
 			return nil, ErrVideoRelayQueueBillingConfig
 		}

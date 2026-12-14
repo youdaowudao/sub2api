@@ -93,6 +93,9 @@ func RegisterAdminRoutes(
 		registerUsageRoutes(admin, h)
 		accountAdmin.mount(http.MethodGet, "/video-tasks", h.Admin.VideoTask.List, h.Admin.VideoTask.List)
 		if h.ModelPlaza != nil {
+			admin.GET("/video-success", h.ModelPlaza.VideoSuccessSource)
+			admin.PUT("/video-success", h.ModelPlaza.VideoSuccessSource)
+			admin.POST("/video-success/refresh", h.ModelPlaza.VideoSuccessSource)
 			accountAdmin.mount(http.MethodGet, "/video-models", h.ModelPlaza.GetAdminVideoCatalog, h.ModelPlaza.GetAdminVideoCatalog)
 			accountAdmin.mount(http.MethodGet, "/video-models/repair-accounts", h.ModelPlaza.GetVideoRepairAccounts, h.ModelPlaza.GetVideoRepairAccounts)
 		}

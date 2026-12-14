@@ -1662,6 +1662,7 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
+	ReasoningProbe  json.RawMessage `json:"reasoning_probe"`
 	MappingTarget   json.RawMessage `json:"mapping_target"`
 	PreviewModel    json.RawMessage `json:"preview_model"`
 	PreviewProtocol string          `json:"preview_protocol"`
@@ -1735,6 +1736,14 @@ func (h *AccountHandler) testAccount(c *gin.Context, previewOnly bool) {
 			req.PreviewModel, req.PreviewProtocol = preview.Model, preview.Protocol
 		}
 	}
+	var probe string
+	if req.ReasoningProbe != nil && (json.Unmarshal(req.ReasoningProbe, &probe) != nil || !service.ValidReasoningProbe(probe) ||
+		strings.TrimSpace(req.ModelID) == "" || req.Mode != "" && req.Mode != service.AccountTestModeDefault ||
+		req.TestConcurrency != nil || req.MappingTarget != nil || req.PreviewModel != nil || req.PreviewProtocol != "" ||
+		req.ImageDataURL != "" || req.AudioDataURL != "" || req.Prompt != "") {
+		response.BadRequest(c, "推理测试只支持单个普通文本模型，请检查档位并移除其他测试参数后重试")
+		return
+	}
 	if previewOnly && req.PreviewModel == nil {
 		response.BadRequest(c, "请先指定要测试的白名单候选模型")
 		return
@@ -1783,6 +1792,7 @@ func (h *AccountHandler) testAccount(c *gin.Context, previewOnly bool) {
 	}
 
 	opts := service.AccountTestOptions{
+		ReasoningProbe:  probe,
 		MappingTarget:   mappingTarget,
 		PreviewModel:    previewModel,
 		PreviewProtocol: req.PreviewProtocol,
@@ -1796,7 +1806,7 @@ func (h *AccountHandler) testAccount(c *gin.Context, previewOnly bool) {
 		return
 	}
 
-	if !alphaSearchMode && mappingTarget == "" && previewModel == "" && h.rateLimitService != nil {
+	if probe == "" && !alphaSearchMode && mappingTarget == "" && previewModel == "" && h.rateLimitService != nil {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}

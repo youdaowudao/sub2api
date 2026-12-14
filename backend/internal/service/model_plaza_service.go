@@ -23,11 +23,13 @@ type PlazaOfficialPricing struct {
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价 + 官方参考价。
 type PlazaModel struct {
-	Name            string
-	Video           *VideoModelSpec
-	Platform        string
-	Pricing         *ChannelModelPricing
-	OfficialPricing *PlazaOfficialPricing
+	OfficialComparisons []VideoOfficialOffer
+	OfficialContexts    []VideoOfficialContext
+	Name                string
+	Video               *VideoModelSpec
+	Platform            string
+	Pricing             *ChannelModelPricing
+	OfficialPricing     *PlazaOfficialPricing
 	// LongContextBasis 多档时的计价基准（整单 / 仅超出部分），单档为空。
 	LongContextBasis ContextPricingBasis
 	// TimePricing 计费会生效的分时倍率时段；无分时为 nil。
@@ -263,9 +265,14 @@ func (s *ModelPlazaService) ListGroupsForViewer(
 			}
 			return pg.Models[i].Platform < pg.Models[j].Platform
 		})
+		visibleModels := pg.Models[:0]
 		for j := range pg.Models {
 			model := &pg.Models[j]
 			if model.Video != nil {
+				saved := g.VideoPresentation[model.Name].OfficialComparisons
+				model.OfficialComparisons = videoOfficialOffers(model.Video.Combinations, saved)
+				model.OfficialContexts = videoOfficialContexts(model.Video.Combinations, saved)
+				visibleModels = append(visibleModels, *model)
 				continue
 			}
 			relayPrice := false
@@ -273,6 +280,10 @@ func (s *ModelPlazaService) ListGroupsForViewer(
 				card := matchGroupModelPricingForRelay(g, model.Name, true)
 				relayPrice = card != nil && card.BillingMode == BillingModeVideo
 			}
+			hiddenVideo := g.Platform == PlatformOpenAI && model.Platform == PlatformOpenAI &&
+				(g.VideoPaused(model.Name) || !g.ModelAllowlist.Allows(model.Name)) &&
+				(relayPrice || (model.Pricing != nil && model.Pricing.BillingMode == BillingModeVideo))
+			relayPrice = relayPrice || hiddenVideo
 			// A normal token schedule may preserve PerRequestPrice from the
 			// input. Strip a channel video offer before that projection.
 			if relayPrice && model.Pricing != nil && model.Pricing.BillingMode == BillingModeVideo {
@@ -281,11 +292,17 @@ func (s *ModelPlazaService) ListGroupsForViewer(
 			s.fillDisplayPricing(ctx, model, g)
 			if relayPrice && model.Pricing != nil && model.Pricing.BillingMode == BillingModeVideo {
 				model.Pricing = nil
-				continue
+			} else {
+				model.OfficialPricing = s.lookupOfficialPricing(ctx, model.Name, officialMemo)
 			}
-			model.OfficialPricing = s.lookupOfficialPricing(ctx, model.Name, officialMemo)
+			if !hiddenVideo || model.Pricing != nil {
+				visibleModels = append(visibleModels, *model)
+			}
 		}
-		out = append(out, *pg)
+		pg.Models = visibleModels
+		if len(pg.Models) > 0 || pg.VideoCatalog != "" {
+			out = append(out, *pg)
+		}
 	}
 
 	return out, nil

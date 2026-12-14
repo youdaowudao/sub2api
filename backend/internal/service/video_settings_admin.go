@@ -273,6 +273,11 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 	}
 	candidate[OpenAIVideoRelayCredentialsKey] = candidateCopy
 	if err := NormalizeOpenAIVideoRelayCredentials(a.Platform, a.Type, candidate); err != nil {
+		for _, reason := range []error{errFitH3Limits, errFitH3Seconds, errFitH3Resolution} {
+			if errors.Is(err, reason) {
+				return nil, false, infraerrors.BadRequest("VIDEO_SETTINGS_INVALID", reason.Error())
+			}
+		}
 		if errors.Is(err, errVideoRelaySingleSourceLimits) {
 			return nil, false, infraerrors.BadRequest("VIDEO_SETTINGS_INVALID", "单段源视频必须恰好允许一段视频且不能混用其他素材，本次未保存，请核对素材设置")
 		}

@@ -120,6 +120,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/VideoBillingEvidenceProfileField.spec.ts \
 	src/components/account/__tests__/AccountQuickModelTest.spec.ts \
 	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \
+	src/components/admin/group/__tests__/ReasoningEffortPolicyFields.spec.ts \
+	src/views/admin/__tests__/groupsReasoningEffort.spec.ts \
 	src/components/admin/account/__tests__/AccountTestModal.spec.ts \
 	src/components/admin/account/__tests__/AccountActionMenu.spark_shadow.spec.ts \
 	src/components/admin/account/__tests__/ScheduledTestsPanel.results.spec.ts \

@@ -213,6 +213,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		imageSizeTier            string
 		imageInputSize           string
 		payloadBytes             int
+		mappedEffort             effortHit
 		requestedReasoningEffort *string
 		responsesLite            bool
 		windowID                 string
@@ -346,6 +347,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				fmt.Sprintf("unsupported websocket request type: %s", eventType),
 				nil,
 			)
+		}
+		originalEffortFrame := normalized
+		if wsSelectedPolicy(hooks).selectedRules(account) {
+			effortOwner := memory.normalized.Hold()
+			defer effortOwner.Drop()
 		}
 		effortMemory := newWSMaterializer(ctx)
 		requestedReasoningEffort := canonicalRequestedReasoningEffortWithMemory(normalized, effortMemory, strings.TrimSpace(values[1].String()))
@@ -582,8 +588,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			normalized = next
 		}
+		var selectedHit effortHit
 		if next, policyErr := transform(normalized, func(mem *wsMaterializer) ([]byte, error) {
-			return enforceOpenAIWSGPT63PersistentCeiling(normalized, upstreamModel, hooks, mem)
+			next, hit, err := applyWSSelectedEffort(originalEffortFrame, normalized, originalModel, upstreamModel, account, hooks, mem, turn == 1)
+			selectedHit = hit
+			return next, err
 		}); policyErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 		} else {
@@ -725,10 +734,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			imageSizeTier:            imageSizeTier,
 			imageInputSize:           imageInputSize,
 			payloadBytes:             len(normalized),
-			requestedReasoningEffort: requestedReasoningEffort,
-			responsesLite:            responsesLite,
-			windowID:                 windowID,
-			memory:                   memory,
+			mappedEffort:             selectedHit, requestedReasoningEffort: requestedReasoningEffort,
+			responsesLite: responsesLite,
+			windowID:      windowID,
+			memory:        memory,
 		}, nil
 	}
 
@@ -1116,6 +1125,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if result != nil {
 				// The HTTP payload can contain a policy rewrite or replayed configuration from an earlier turn.
 				result.RequestedReasoningEffort = currentBridgePayload.requestedReasoningEffort
+				currentBridgePayload.mappedEffort.stamp(result)
 			}
 			if bridgeErr != nil && isOpenAIWSSessionPreempted(ctx) {
 				if result != nil && result.WSBridgeMeteredError && hooks != nil && hooks.AfterTurn != nil {
@@ -1131,6 +1141,22 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				result.releaseWSReplayMemory()
 				var failoverErr *UpstreamFailoverError
 				if turn > 1 && errors.As(bridgeErr, &failoverErr) && failoverErr != nil {
+					source, sourceErr := wsRetrySource(ctx, currentBridgePayload.rawForHash, hooks)
+					if sourceErr != nil {
+						return NewOpenAIWSBodyMemoryCloseError(sourceErr)
+					}
+					if currentBridgePayload.mappedEffort.rewroteUpdates {
+						// This is the terminal failover branch. Borrow the client's updates only
+						// until buildWSOwnedRetryPayload serializes them into the new request.
+						original, extractErr := extractWSMemoryReplay(ctx, currentBridgePayload.rawForHash, currentBridgePayload.memory.raw)
+						if extractErr != nil {
+							return NewOpenAIWSBodyMemoryCloseError(extractErr)
+						}
+						defer original.drop()
+						if err := restoreWSRetryUpdates(ctx, turnReplayInput, original.items); err != nil {
+							return fmt.Errorf("restore websocket effort for retry: %w", err)
+						}
+					}
 					retryPayload, retryOwner, retrySafe, retryPayloadErr := buildWSOwnedRetryPayload(ctx, currentBridgePayload.accountIdentitySourceRaw, turnReplayInput, turnReplayInputExists, currentBridgePayload.originalModel)
 					if retryPayloadErr != nil {
 						return fmt.Errorf("build websocket current-turn failover payload: %w", retryPayloadErr)
@@ -1140,10 +1166,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						retryPayload = nil
 						retryOwner = nil
 					}
-					if memoryEnabled {
-						return &openAIWSCurrentTurnFailoverError{cause: bridgeErr, retryPayload: retryPayload, retryOwner: retryOwner}
+					if !memoryEnabled {
+						retryPayload = append([]byte(nil), retryPayload...)
 					}
-					return newOpenAIWSCurrentTurnFailoverError(bridgeErr, retryPayload)
+					return &openAIWSCurrentTurnFailoverError{cause: bridgeErr, retryPayload: retryPayload, retryOwner: retryOwner, effort: source}
 				}
 				return bridgeErr
 			}
@@ -1759,6 +1785,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	currentImageSizeTier := firstPayload.imageSizeTier
 	currentImageInputSize := firstPayload.imageInputSize
 	currentPayloadBytes := firstPayload.payloadBytes
+	currentMappedEffort := firstPayload.mappedEffort
 	currentRequestedReasoningEffort := firstPayload.requestedReasoningEffort
 	isStrictAffinityTurn := func(payload []byte) bool {
 		if !storeDisabled {
@@ -2430,6 +2457,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return nativeOps.err
 		}
 		result, relayErr := sendAndRelay(turn, sessionLease, currentPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize, currentRequestedReasoningEffort, allowPrevResponseRecovery)
+		currentMappedEffort.stamp(result)
 		if relayErr != nil {
 			result.releaseWSReplayMemory()
 			lastTurnClean = false
@@ -2664,6 +2692,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		currentImageSizeTier = nextPayload.imageSizeTier
 		currentImageInputSize = nextPayload.imageInputSize
 		currentPayloadBytes = nextPayload.payloadBytes
+		currentMappedEffort = nextPayload.mappedEffort
 		currentRequestedReasoningEffort = nextPayload.requestedReasoningEffort
 		currentWindowID = nextPayload.windowID
 		rejectedFieldRetryState = newOpenAIWSRejectedFieldRetryState(ctx, currentPayload)

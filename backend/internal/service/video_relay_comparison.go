@@ -880,7 +880,7 @@ func (specs *videoRelaySelectionSpecs) collectOptions(settings OpenAIVideoRelayS
 	}
 	withVideo := specs.references.HasReferenceVideo()
 	for _, resolution := range settings.Resolutions {
-		if ValidateVideoRelayReferences(specs.references, settings, resolution) != nil {
+		if validateVideoRelaySubmission(specs.references, settings, resolution, specs.aspectRatio) != nil {
 			continue
 		}
 		for _, segment := range videoRelaySegmentsForReference(settings, specs.pricing.VideoRules, nil, withVideo) {

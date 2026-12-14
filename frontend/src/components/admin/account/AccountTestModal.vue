@@ -98,6 +98,33 @@
         />
       </div>
 
+      <div v-if="showProbe" class="space-y-2">
+        <label class="input-label">{{ probeText('effort') }}</label>
+        <Select v-model="probeChoice" data-testid="reasoning-probe" :options="probeOptions" :disabled="requestInFlight" />
+        <p v-if="probeChoice" class="input-hint">{{ probeText('cost') }}</p>
+        <div v-if="canCompare" class="flex flex-wrap items-center gap-2">
+          <button type="button" class="btn btn-secondary btn-sm" data-testid="compare-effort" :disabled="!canStartTest" @click="startTest(true)">
+            {{ probeText('compare') }}
+          </button>
+          <span class="input-hint">{{ probeText('compareCost') }}</span>
+        </div>
+        <p class="input-hint">{{ probeText('check') }}</p>
+        <button v-if="probeRunning" type="button" class="btn btn-secondary btn-sm" data-testid="stop-probe" @click="stopProbe(true)">
+          {{ probeText('stop') }}
+        </button>
+        <p v-if="probeStopped" role="status" class="text-sm text-amber-600">{{ probeText('stopped') }}</p>
+        <div v-for="row in probeRows" :key="row.probe" class="break-words rounded-lg border p-3 text-sm dark:border-dark-600">
+          <strong>{{ probeLabel(row.probe) }} · {{ probeText(row.status) }}</strong>
+          <p>{{ account?.name }} · {{ selectedModelId }} → {{ row.model }} · {{ row.sent }}</p>
+          <p v-if="row.status !== 'skipped'">
+            {{ probeText('model') }} {{ row.returned || probeText('missing') }} ·
+            {{ probeText('receipt') }} {{ row.effort || probeText('missing') }}
+          </p>
+          <p v-if="row.deadline">{{ probeText('deadline') }} {{ row.deadline }}</p>
+          <p v-if="row.detail" class="text-amber-600">{{ row.detail }}</p>
+        </div>
+      </div>
+
       <div v-if="isAlphaSearchTest" class="space-y-1.5">
         <label for="alpha-search-test-model" class="text-sm font-medium text-gray-700 dark:text-gray-300">
           {{ t('admin.accounts.openai.alphaSearchTestModel') }}
@@ -381,7 +408,8 @@
         </button>
         <button
           v-if="!batchActive"
-          @click="startTest"
+          data-testid="start-account-test"
+          @click="startTest()"
           :disabled="!canStartTest"
           :class="[
             'flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-all',
@@ -407,6 +435,7 @@
             {{
               status === 'connecting'
                 ? t('admin.accounts.testing')
+                : showProbe && probeChoice ? probeText('start')
                 : status === 'idle'
                   ? t('admin.accounts.startTest')
                   : t('admin.accounts.retry')
@@ -430,10 +459,10 @@ import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
 import type { Account, ClaudeModel } from '@/types'
-import { isTextTestModel, type DetailedAccountTestMode } from '@/utils/accountQuickModelTest'
+import { isConcreteTextTestModel, mappedTextTestModel, isTextTestModel, type DetailedAccountTestMode } from '@/utils/accountQuickModelTest'
 import AccountTextBatchPanel from './AccountTextBatchPanel.vue'
 import type { QuickDetailedSnapshot } from '@/composables/useAccountQuickTestSession'
-import { isOrdinaryOpenAIAlphaSearchAccount, normalizeOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
+import { readNonVideoCapabilities, isOrdinaryOpenAIAlphaSearchAccount, normalizeOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
@@ -995,7 +1024,75 @@ const resetState = () => {
   previewImageUrl.value = ''
 }
 
+type ProbeRow = {
+  probe: string; status: string; model: string; sent: string
+  returned?: string; effort?: string; deadline?: string; detail?: string
+}
+const probeChoice = ref('')
+const probeRunning = ref(false)
+const probeStopped = ref(false)
+const probeRows = ref<ProbeRow[]>([])
+const probeText = (key: string) => t('admin.accounts.openai.probe.' + key)
+const probeLabel = (key: string) => key.includes('_') ? probeText(key) : key
+const probeChat = computed(() => {
+  const extra = props.account?.extra
+  return props.account?.type === 'apikey' && (extra?.openai_responses_mode === 'force_chat_completions' ||
+    (extra?.openai_responses_mode !== 'force_responses' && extra?.openai_responses_supported === false))
+})
+const probeTarget = computed(() => {
+  const a = props.account
+  if (!probeChat.value && (a?.extra?.openai_passthrough === true || a?.extra?.openai_oauth_passthrough === true)) return selectedModelId.value
+  return mappedTextTestModel(a, selectedModelId.value)
+})
+const showProbe = computed(() => {
+  const a = props.account
+  return !batchActive.value && !props.quickSelection && a?.platform === 'openai' && testMode.value === 'default' &&
+    (a.type === 'oauth' || a.type === 'apikey') && a.extra?.synthetic_ui_test !== true && a.credentials?.auth_mode !== 'agent_identity' &&
+    readNonVideoCapabilities(a.credentials).includes('chat_completions') && a.extra?.openai_alpha_search_mode !== 'only' &&
+    isConcreteTextTestModel(a, selectedModelId.value) && isConcreteTextTestModel(a, probeTarget.value)
+})
+const canCompare = computed(() => showProbe.value && !probeChat.value && /(?:^|\/)gpt-6[.]3-astra(?:-|$)/i.test(probeTarget.value))
+const probeOptions = computed(() => {
+  const strict = /gpt-6[.](?:1-sol|2-(?:sol|astra)|3-astra)(?:-|$)/i.test(probeTarget.value)
+  let values = ['low', 'medium', 'high', 'xhigh', 'max']
+  if (!strict) {
+    if (!/gpt-6[.]1-terra/i.test(probeTarget.value)) values.unshift('minimal')
+    values.unshift('none')
+  }
+  const metadata = props.account?.extra?.upstream_model_metadata as { models?: Record<string, { reasoning?: boolean; supported_reasoning_levels?: string[] }> } | undefined
+  const capability = metadata?.models?.[probeTarget.value]
+  const levels = capability?.reasoning === false ? ['none'] : capability?.supported_reasoning_levels
+  if (Array.isArray(levels) && levels.length) values = values.filter(level => levels.includes(level))
+  if (canCompare.value) {
+    values.push('codex_direct', 'codex_update')
+    if (props.account?.type === 'apikey') values.push('api_persistent')
+  }
+  return [{ value: '', label: probeText('default') }, ...values.map(value => ({ value, label: probeLabel(value) }))]
+})
+let activeProbe: { controller: AbortController; id: number; reader?: ReadableStreamDefaultReader<Uint8Array> } | undefined
+function stopProbe(manual = false) {
+  const active = activeProbe
+  if (!active) return
+  testGeneration++
+  activeProbe = undefined
+  inFlightAccounts.delete(active.id)
+  probeRunning.value = false
+  probeStopped.value = manual
+  active.controller.abort()
+  void active.reader?.cancel().catch(() => undefined)
+  resetState()
+}
+function resetProbe() {
+  stopProbe()
+  if (probeRows.value.length || probeStopped.value || probeChoice.value) resetState()
+  probeRows.value = []
+  probeStopped.value = false
+  probeChoice.value = ''
+}
+watch([selectedModelId, testMode, batchActive, () => props.account?.id, () => props.show], resetProbe, { flush: 'sync' })
+
 const handleClose = () => {
+  resetProbe()
   batchPanel.value?.stop()
   publishQuickSnapshot()
   emit('close')
@@ -1014,11 +1111,12 @@ const scrollToBottom = async () => {
 }
 
 onBeforeUnmount(() => {
+  stopProbe()
   modelLoadGeneration++
   testGeneration++
 })
 
-const startTest = async () => {
+const startTest = async (compare = false) => {
   if (!props.account || !canStartTest.value) return
   quickStarted = performance.now()
   quickActualModel.value = ''
@@ -1038,7 +1136,15 @@ const startTest = async () => {
   const current = testGeneration
   const alphaSearch = isAlphaSearchTest.value
   const accountId = props.account.id
-  const stopOnTerminal = alphaSearch || !!props.quickSelection
+  const probe = showProbe.value ? (compare && canCompare.value ? 'compare' : probeChoice.value) : ''
+  const controller = probe ? new AbortController() : undefined
+  probeRows.value = []
+  probeStopped.value = false
+  if (controller) {
+    activeProbe = { controller, id: accountId }
+    probeRunning.value = true
+  }
+  const stopOnTerminal = !!probe || alphaSearch || !!props.quickSelection
   const requestSession = props.quickSelection?.session
   inFlightAccounts.add(accountId)
   if (requestSession !== undefined) emit('quick-busy', requestSession, true)
@@ -1048,7 +1154,8 @@ const startTest = async () => {
     const requestBody: {
       model_id: string
       mapping_target?: string
-      prompt: string
+      reasoning_probe?: string
+      prompt?: string
       mode?: string
       image_data_url?: string
       audio_data_url?: string
@@ -1084,6 +1191,10 @@ const startTest = async () => {
       requestBody.mapping_target = props.quickSelection.target
     }
 
+    if (probe) {
+      delete requestBody.prompt
+      requestBody.reasoning_probe = probe
+    }
     inputSummary.value = [requestBody.model_id, requestBody.mode, requestBody.prompt].filter(Boolean).join(' · ')
     // Use the configured API base; EventSource does not support POST.
     const url = buildApiUrl(`/admin/accounts/${props.account.id}/test`)
@@ -1096,6 +1207,7 @@ const startTest = async () => {
         'Content-Type': 'application/json',
         [ADMIN_UI_REQUEST_HEADER]: '1'
       },
+      ...(controller ? { signal: controller.signal } : {}),
       body: JSON.stringify(requestBody)
     })
 
@@ -1109,12 +1221,20 @@ const startTest = async () => {
       throw new Error(t('admin.accounts.grok.noResponseBody'))
     }
 
+    if (controller) {
+      if (stale()) {
+        void reader.cancel().catch(() => undefined)
+        return
+      }
+      if (activeProbe) activeProbe.reader = reader
+    }
     const decoder = new TextDecoder()
     let buffer = ''
     let terminalSeen = false
 
     while (true) {
       const { done, value } = await reader.read()
+      if (controller && stale()) return
       if (stale() && !stopOnTerminal) {
         // Drain detached ordinary tests so account recovery can finish.
         if (done) return
@@ -1163,13 +1283,18 @@ const startTest = async () => {
     if (props.quickSelection) emit('quick-result', { success: false, elapsed: performance.now() - quickStarted, error: msg, model: quickActualModel.value, session: props.quickSelection.session })
     addLine(t('admin.accounts.errorPrefix', { message: msg }), 'text-red-400')
   } finally {
-    inFlightAccounts.delete(accountId)
+    if (!controller || activeProbe?.controller === controller) inFlightAccounts.delete(accountId)
+    if (controller && activeProbe?.controller === controller) {
+      activeProbe = undefined
+      probeRunning.value = false
+    }
     if (requestSession !== undefined) emit('quick-busy', requestSession, false)
     if (current === testGeneration) publishQuickSnapshot()
   }
 }
 
 const handleEvent = (event: {
+  data?: ProbeRow
   type: string
   text?: string
   model?: string
@@ -1181,6 +1306,9 @@ const handleEvent = (event: {
   mime_type?: string
 }) => {
   switch (event.type) {
+    case 'reasoning_probe_result':
+      if (probeRunning.value && event.data) probeRows.value.push(event.data)
+      break
     case 'test_start':
       if (isAlphaSearchTest.value) {
         if (event.model) addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-cyan-400')
@@ -1273,7 +1401,7 @@ const handleEvent = (event: {
         status.value = 'success'
       } else {
         status.value = 'error'
-        errorMessage.value = event.error || t('admin.accounts.testFailed')
+        errorMessage.value = event.error || (probeRows.value.length ? probeText('partial') : t('admin.accounts.testFailed'))
       }
       if (props.quickSelection) emit('quick-result', { success: !!event.success, elapsed: performance.now() - quickStarted, error: errorMessage.value, model: quickActualModel.value, session: props.quickSelection.session })
       break

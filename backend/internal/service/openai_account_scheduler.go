@@ -2685,6 +2685,10 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 	if account == nil {
 		return false
 	}
+	var local *localEffortError
+	if !success && len(observedErr) > 0 && errors.As(observedErr[0], &local) {
+		return false
+	}
 	accountID := account.ID
 	healthTripped := false
 	if s != nil && s.rateLimitService != nil {

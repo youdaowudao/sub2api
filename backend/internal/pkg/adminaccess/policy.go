@@ -6,18 +6,23 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // AccountFullPermission grants all ordinary account operations within one rule only.
 const AccountFullPermission = "accounts.full"
 
 type Rule struct {
-	Permissions      []string `json:"permissions"`
-	GroupIDs         []int64  `json:"group_ids"`
-	AllGroups        bool     `json:"all_groups"`
-	IncludeUngrouped bool     `json:"include_ungrouped"`
-	AccountTypes     []string `json:"account_types"`
-	Platforms        []string `json:"platforms"`
+	VideoOfficialModels []string `json:"video_official_models,omitempty"`
+	VideoSaleModels     []string `json:"video_sale_models,omitempty"`
+	VideoNoteModels     []string `json:"video_note_models,omitempty"`
+	Permissions         []string `json:"permissions"`
+	GroupIDs            []int64  `json:"group_ids"`
+	AllGroups           bool     `json:"all_groups"`
+	IncludeUngrouped    bool     `json:"include_ungrouped"`
+	AccountTypes        []string `json:"account_types"`
+	Platforms           []string `json:"platforms"`
 }
 
 type Policy struct {
@@ -185,6 +190,68 @@ func (p Policy) AllowsGroupConfig(permission string, id int64, platform string) 
 	return false
 }
 
+const VideoNotesPermission = "groups.video_notes.write"
+
+func (p Policy) VideoNoteModels(id int64, platform string) map[string]bool {
+	allowed := map[string]bool{}
+	for _, r := range p.RulesFor(VideoNotesPermission) {
+		if id > 0 && (r.AllGroups || slices.Contains(r.GroupIDs, id)) && (len(r.Platforms) == 0 || slices.Contains(r.Platforms, platform)) {
+			for _, model := range r.VideoNoteModels {
+				allowed[model] = true
+			}
+		}
+	}
+	return allowed
+}
+
+const (
+	VideoOfficialRead  = "groups.video_official.read"
+	VideoOfficialWrite = "groups.video_official.write"
+	VideoSaleRead      = "groups.video_sale.read"
+	VideoSaleWrite     = "groups.video_sale.write"
+	VideoSaleDelist    = "groups.video_sale.delist"
+)
+
+func (p Policy) VideoModels(permission string, id int64, platform string) map[string]bool {
+	models := map[string]bool{}
+	if platform != "openai" || id <= 0 {
+		return models
+	}
+	for _, r := range p.RulesFor(permission) {
+		if r.AllGroups || !slices.Contains(r.GroupIDs, id) || (len(r.Platforms) > 0 && !slices.Contains(r.Platforms, platform)) {
+			continue
+		}
+		var list []string
+		switch permission {
+		case VideoOfficialRead, VideoOfficialWrite:
+			list = r.VideoOfficialModels
+		case VideoSaleRead, VideoSaleWrite, VideoSaleDelist:
+			list = r.VideoSaleModels
+		}
+		for _, name := range list {
+			models[name] = true
+		}
+	}
+	return models
+}
+
+func (p Policy) HasVideoOperations() bool {
+	for _, permission := range []string{VideoOfficialRead, VideoOfficialWrite, VideoSaleRead, VideoSaleWrite, VideoSaleDelist} {
+		if len(p.RulesFor(permission)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+func (p Policy) CanAccessVideoGroup(id int64, platform string) bool {
+	for _, permission := range []string{VideoOfficialRead, VideoOfficialWrite, VideoSaleRead, VideoSaleWrite, VideoSaleDelist} {
+		if len(p.VideoModels(permission, id, platform)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func ValidatePolicy(p Policy) error {
 	if p.AccountFullAccess {
 		return fmt.Errorf("旧版全局账号全权已停用，请在指定资源规则内选择账号管理权限")
@@ -205,7 +272,30 @@ func ValidatePolicy(p Policy) error {
 		if slices.Contains(r.Permissions, AccountFullPermission) && (len(r.AccountTypes) == 0 || (!r.AllGroups && !r.IncludeUngrouped && len(r.GroupIDs) == 0)) {
 			return fmt.Errorf("账号管理全权必须选择分组范围及账号类型")
 		}
-		if len(r.Permissions) > 64 || len(r.GroupIDs) > 1000 || len(r.AccountTypes) > 32 || len(r.Platforms) > 64 {
+		for _, perm := range r.Permissions {
+			switch perm {
+			case VideoOfficialRead, VideoOfficialWrite, VideoSaleRead, VideoSaleWrite, VideoSaleDelist:
+				if len(r.GroupIDs) == 0 || r.AllGroups {
+					return fmt.Errorf("视频运营权限必须指定分组")
+				}
+			}
+		}
+		for _, list := range [][]string{r.VideoOfficialModels, r.VideoSaleModels} {
+			if len(list) > 1000 {
+				return fmt.Errorf("授权范围超过限制")
+			}
+			for _, m := range list {
+				if m == "" || strings.TrimSpace(m) != m || strings.Contains(m, "*") || utf8.RuneCountInString(m) > 100 || strings.IndexFunc(m, unicode.IsControl) >= 0 {
+					return fmt.Errorf("视频授权须填写完整型号，不能使用通配符")
+				}
+			}
+		}
+		for _, model := range r.VideoNoteModels {
+			if model == "" || strings.TrimSpace(model) != model || strings.Contains(model, "*") || utf8.RuneCountInString(model) > 100 || strings.IndexFunc(model, unicode.IsControl) >= 0 {
+				return fmt.Errorf("视频说明授权须填写完整型号，每行一个，不能使用通配符")
+			}
+		}
+		if len(r.VideoNoteModels) > 1000 || len(r.Permissions) > 64 || len(r.GroupIDs) > 1000 || len(r.AccountTypes) > 32 || len(r.Platforms) > 64 {
 			return fmt.Errorf("授权范围超过限制")
 		}
 		for _, permission := range r.Permissions {

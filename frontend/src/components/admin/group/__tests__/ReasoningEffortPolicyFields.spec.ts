@@ -44,6 +44,9 @@ describe("ReasoningEffortPolicyFields", () => {
         .findAll("[data-value]")
         .map((option) => option.attributes("data-value"));
 
+    expect(optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-from`)).toContain("disabled");
+    expect(optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-to`)).not.toContain("disabled");
+    expect(optionValues("edit-group-reasoning-max-effort")).not.toContain("disabled");
     expect(optionValues("edit-group-reasoning-max-effort")).not.toContain(
       "none",
     );

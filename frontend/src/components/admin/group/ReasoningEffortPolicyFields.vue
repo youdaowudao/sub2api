@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-4">
-    <div>
+    <div v-if="!accountOnly">
       <label :for="`${idPrefix}-max-effort`" class="input-label">
         {{ t("admin.groups.form.maxReasoningEffort") }}
       </label>
@@ -17,7 +17,7 @@
       <p class="input-hint">{{ t("admin.groups.form.maxReasoningEffortHint") }}</p>
     </div>
 
-    <div>
+    <div v-if="!accountOnly">
       <label :for="`${idPrefix}-over-limit`" class="input-label">
         {{ t("admin.groups.form.maxReasoningEffortOverLimit") }}
       </label>
@@ -41,6 +41,10 @@
           </label>
           <p class="input-hint mb-0">
             {{ t("admin.groups.form.reasoningEffortMappingsHint") }}
+            <span v-if="platform === 'openai' || platform === 'composite'" class="mt-1 block">
+              {{ t(accountOnly ? "admin.groups.form.accountEffortScope" : "admin.groups.form.groupEffortScope") }}
+              {{ t("admin.groups.form.persistentEffortHint") }}
+            </span>
           </p>
         </div>
         <button
@@ -228,6 +232,7 @@ import {
 } from "@/views/admin/groupsReasoningEffort";
 
 const props = defineProps<{
+  accountOnly?: boolean;
   idPrefix: string;
   platform: GroupPlatform;
   maxEffort: string;
@@ -247,7 +252,9 @@ const reasoningEffortOptions = computed(() =>
   reasoningEffortOptionsForPlatform(props.platform),
 );
 const reasoningEffortSourceOptions = computed(() =>
-  reasoningEffortSourceOptionsForPlatform(props.platform),
+  reasoningEffortSourceOptionsForPlatform(props.platform).map((option) =>
+    option.value === "disabled" ? { ...option, label: t("admin.groups.form.persistentEffort") } : option,
+  ),
 );
 const reasoningEffortTargetOptions = computed(() =>
   reasoningEffortTargetOptionsForPlatform(props.platform).map((option) =>
