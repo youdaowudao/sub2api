@@ -47,7 +47,7 @@ export interface PlazaTimePricing {
 export interface VideoSuccessDisplay {
   source?: 'feed' | 'manual'
   scope: 'spec' | 'resolution' | 'model'
-  kind: 'output' | 'accepted'
+  kind: 'output' | 'accepted' | 'success'
   start: string
   end: string
   updated_at: string

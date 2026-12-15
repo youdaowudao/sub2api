@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/service/videostats"
 	"github.com/stretchr/testify/require"
 )
 
@@ -335,7 +336,8 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	cache := &videoCatalogTestCache{hit: true, accounts: []Account{account}}
 	accounts := &videoCatalogTestRepo{accounts: cache.accounts}
 	cfg := &config.Config{}
-	gateway := &OpenAIGatewayService{cfg: cfg, schedulerSnapshot: &SchedulerSnapshotService{cfg: cfg, cache: cache, accountRepo: accounts}, accountRepo: accounts}
+	settings := NewSettingService(newMockSettingRepo(), cfg)
+	gateway := &OpenAIGatewayService{cfg: cfg, settingService: settings, schedulerSnapshot: &SchedulerSnapshotService{cfg: cfg, cache: cache, accountRepo: accounts}, accountRepo: accounts}
 	groups := &panelVideoGroupRepo{groups: []Group{group, hidden}}
 	service := &ModelPlazaService{videoGateway: gateway, groupRepo: groups}
 	sub := &panelVideoSubscriptionRepo{}
@@ -378,6 +380,8 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	stat := catalog["video-a"].Combinations[0].UpstreamSuccess
 	require.NotNil(t, stat)
 	require.Zero(t, stat.Percent)
+	require.Nil(t, stat.Successes)
+	require.Nil(t, stat.Requests)
 	require.Equal(t, stat, user[0].Models[0].Video.Combinations[0].UpstreamSuccess)
 	raw, err := json.Marshal(user)
 	require.NoError(t, err)
@@ -385,6 +389,29 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	for _, private := range []string{supply, `"manual":`, "private-upstream", "synthetic", "video.example"} {
 		require.NotContains(t, string(raw), private)
 	}
+	require.NotContains(t, string(raw), `"requests":`)
+	admin, err = service.AdminVideoCatalog(ctx, 8)
+	require.NoError(t, err)
+	require.Equal(t, &total, admin.Selected.Models[0].Video.Combinations[0].UpstreamSuccess.Requests)
+	require.NoError(t, settings.SaveVideoSuccessSource(ctx, VideoSuccessSource{ShowCounts: true}))
+	catalog, err = gateway.VideoCatalogForKey(ctx, &APIKey{Group: &group})
+	require.NoError(t, err)
+	require.Equal(t, &total, catalog["video-a"].Combinations[0].UpstreamSuccess.Requests)
+	require.NoError(t, settings.SaveVideoSuccessSource(ctx, VideoSuccessSource{Sites: []VideoStatsSiteInput{{Host: "video.example", Metric: "output"}}}))
+	builtIn := settings.videoSuccessSnapshot()
+	successes, requests := 891, 1086
+	builtIn.sites = map[string]videoStatsResult{"video.example": {
+		at: now, expires: now.Add(time.Hour),
+		models: map[string]videostats.Result{"private-upstream": {Successes: &successes, Requests: &requests}},
+	}}
+	settings.videoSuccess.current.Store(&builtIn)
+	catalog, err = gateway.VideoCatalogForKey(ctx, &APIKey{Group: &group})
+	require.NoError(t, err)
+	display := catalog["video-a"].Combinations[0].UpstreamSuccess
+	require.NotNil(t, display)
+	require.Equal(t, 82.04, display.Percent)
+	require.Equal(t, "feed", display.Source)
+	require.Nil(t, display.Requests)
 	cache.accounts[0].Credentials["base_url"] = "https://other.example/v1"
 	cache.accounts[0].Credentials[VideoSuccessRouteKey] = VideoSuccessRoute(&cache.accounts[0])
 	catalog, err = gateway.VideoCatalogForKey(ctx, &APIKey{Group: &group})

@@ -12,7 +12,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-var errVideoSuccessInvalid = infraerrors.BadRequest("VIDEO_SUCCESS_INVALID", "统计未保存，请核对统计范围、时间、真实样本和成功数")
+var errVideoSuccessInvalid = infraerrors.BadRequest("VIDEO_SUCCESS_INVALID", "统计未保存，请核对范围、时间和成功率或样本数")
 
 type VideoSuccessManual struct {
 	Supply string               `json:"supply"`
@@ -47,7 +47,7 @@ type VideoSuccessDisplay struct {
 }
 
 func (r VideoSuccessRecord) display(scope string, now time.Time) *VideoSuccessDisplay {
-	if !r.RealOnly || r.Scope == "" || (r.Kind != "output" && r.Kind != "accepted") ||
+	if r.Scope == "" || (r.Kind != "output" && r.Kind != "accepted") ||
 		r.Start.IsZero() || !r.Start.Before(r.End) || r.End.After(r.UpdatedAt) || r.UpdatedAt.After(now) || !now.Before(r.ExpiresAt) ||
 		(r.Scope == "model" && r.End.Sub(r.Start) != 7*24*time.Hour) {
 		return nil
@@ -105,9 +105,11 @@ func applyVideoSuccess(rows []VideoModelCombination, records []VideoSuccessRecor
 
 // Capture the actual sale segments before equivalent rows from different lanes merge.
 type videoSuccessSupply struct {
-	snapshot   bool
-	parts      []string
-	incomplete bool
+	snapshot      bool
+	collectStats  bool
+	statsSegments []videoStatsSegment
+	parts         []string
+	incomplete    bool
 }
 
 const VideoSuccessRouteKey = "video_success_route_digest"
@@ -141,9 +143,21 @@ func (parts *videoSuccessSupply) add(account *Account, base string, settings Ope
 		parts.incomplete = true
 		return
 	}
+	var host string
+	if parts.collectStats {
+		if collection, err := canonicalVideoRelayCollectionURL(strings.TrimSpace(account.GetCredential("base_url"))); err == nil &&
+			collection.Scheme == "https" && collection.Port() == "" {
+			host = collection.Hostname()
+		}
+	}
 	for _, seg := range segments {
+		model := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, seg.bounds.min)
+		if parts.collectStats {
+			parts.statsSegments = append(parts.statsSegments, videoStatsSegment{host: host, model: model, bounds: seg.bounds,
+				resolution: seg.row.Resolution, withVideo: seg.row.References.MinVideos > 0})
+		}
 		parts.parts = append(parts.parts, videoRelayFingerprint(strconv.FormatInt(account.ID, 10), route, base,
-			VideoRelayModelForSeconds(base, settings.ModelsBySeconds, seg.bounds.min), seg.row.Resolution,
+			model, seg.row.Resolution,
 			strconv.Itoa(seg.bounds.min), strconv.Itoa(seg.bounds.max), strconv.FormatBool(seg.row.References.MinVideos > 0)))
 	}
 }
@@ -161,4 +175,73 @@ type videoSuccessCatalogKey struct{}
 
 func withVideoSuccess(ctx context.Context, manage bool) context.Context {
 	return context.WithValue(ctx, videoSuccessCatalogKey{}, manage)
+}
+
+type videoStatsSegment struct {
+	host, model string
+	resolution  string
+	withVideo   bool
+	bounds      videoRelaySecondsRange
+}
+
+func (s videoStatsSegment) matches(c VideoModelCombination) bool {
+	if s.resolution != c.Resolution || s.withVideo != (c.References.MinVideos > 0) {
+		return false
+	}
+	if len(c.Seconds.Values) == 0 {
+		return c.Seconds.Min <= s.bounds.max && c.Seconds.Max >= s.bounds.min
+	}
+	return slices.ContainsFunc(c.Seconds.Values, func(seconds int) bool {
+		return seconds >= s.bounds.min && seconds <= s.bounds.max
+	})
+}
+
+func applyBuiltinVideoStats(rows []VideoModelCombination, segments []videoStatsSegment, sites map[string]videoStatsResult, now time.Time) {
+	if len(segments) == 0 {
+		return
+	}
+	for i := range rows {
+		host, model := videoStatsCombinationSource(rows[i], segments)
+		result := sites[host]
+		sample, ok := result.models[model]
+		if !ok {
+			continue
+		}
+		record := VideoSuccessRecord{
+			Kind: "output", Scope: "model", Start: result.at.Add(-7 * 24 * time.Hour), End: result.at,
+			UpdatedAt: result.at, ExpiresAt: result.expires,
+			Successes: sample.Successes, Requests: sample.Requests, Percent: sample.Percent,
+		}
+		if display := record.display("model", now); display != nil {
+			display.Source = "feed"
+			if sample.Percent != nil {
+				display.Kind = "success"
+			}
+			rows[i].UpstreamSuccess = display
+		}
+	}
+}
+
+// A price row may combine multiple routes or several discrete durations.
+func videoStatsCombinationSource(row VideoModelCombination, segments []videoStatsSegment) (host, model string) {
+	for _, segment := range segments {
+		if !segment.matches(row) {
+			continue
+		}
+		if segment.host == "" || model != "" && (host != segment.host || model != segment.model) {
+			return "", ""
+		}
+		host, model = segment.host, segment.model
+	}
+	return host, model
+}
+
+func hideVideoSuccessCounts(rows []VideoModelCombination) {
+	for i := range rows {
+		if value := rows[i].UpstreamSuccess; value != nil && value.Requests != nil {
+			display := *value
+			display.Successes, display.Requests = nil, nil
+			rows[i].UpstreamSuccess = &display
+		}
+	}
 }

@@ -36,7 +36,6 @@ func TestVideoSuccessPrecedenceAndFreshness(t *testing.T) {
 	require.Equal(t, "spec", get(model, exact, res).Scope)
 	require.Equal(t, "output", get(exact).Kind)
 	for _, change := range []func(*VideoSuccessRecord){
-		func(r *VideoSuccessRecord) { r.RealOnly = false },
 		func(r *VideoSuccessRecord) { r.ExpiresAt = now },
 		func(r *VideoSuccessRecord) { r.Requests = new(int) },
 		func(r *VideoSuccessRecord) { r.UpdatedAt = now.Add(time.Second) },
@@ -123,7 +122,7 @@ func TestVideoSuccessManualPatch(t *testing.T) {
 	row["video_presentation"] = json.RawMessage(`{"a":{"rank":1,"note":"keep"}}`)
 	now := time.Now().UTC().Truncate(time.Second)
 	percent := 50.0
-	sample := VideoSuccessRecord{Scope: "720p", Kind: "output", RealOnly: true, Start: now.Add(-time.Hour), End: now, UpdatedAt: now, ExpiresAt: now.Add(time.Hour), Percent: &percent}
+	sample := VideoSuccessRecord{Scope: "720p", Kind: "output", Start: now.Add(-time.Hour), End: now, UpdatedAt: now, ExpiresAt: now.Add(time.Hour), Percent: &percent}
 	config := VideoSuccessManual{Supply: strings.Repeat("a", 64), Manual: []VideoSuccessRecord{sample}}
 	patch := ScopedGroupPriceRow{"expected_updated_at": row["updated_at"]}
 	patch.Set("video_presentation_patch", map[string]any{"success": map[string]any{"a": config}})
@@ -132,6 +131,13 @@ func TestVideoSuccessManualPatch(t *testing.T) {
 	entries := DecodeVideoPresentation(changes["video_presentation"])
 	require.Equal(t, &config, VideoPresentationForAuth(entries)["a"].Success)
 	require.Nil(t, projectVideoPresentation(entries, false)["a"].Success)
+	explicitFalse := string(patch["video_presentation_patch"])
+	require.Contains(t, explicitFalse, `,"real_only":false`)
+	patch["video_presentation_patch"] = json.RawMessage(strings.Replace(explicitFalse, `,"real_only":false`, "", 1))
+	require.NotContains(t, string(patch["video_presentation_patch"]), "real_only")
+	withoutDeclaration, err := ApplyScopedGroupPricePatch(row, patch, nil, 8)
+	require.NoError(t, err)
+	require.JSONEq(t, string(changes["video_presentation"]), string(withoutDeclaration["video_presentation"]))
 	row["video_presentation"] = changes["video_presentation"]
 	patch["video_presentation_patch"] = json.RawMessage(`{"success":{"a":null}}`)
 	changes, err = ApplyScopedGroupPricePatch(row, patch, nil, 8)
@@ -184,7 +190,7 @@ func TestVideoSuccessPerCombinationFallback(t *testing.T) {
 	expired.Scope = "1080p"
 	expired.ExpiresAt = now
 	saved := &VideoSuccessManual{Supply: "a", Manual: []VideoSuccessRecord{manual}}
-	snapshot := videoSuccessSnapshot{config: VideoSuccessSource{URL: "https://public.example.test/feed"}, feed: map[string][]VideoSuccessRecord{"a": {active, expired}}}
+	snapshot := videoSuccessSnapshot{config: videoSuccessStored{URL: "https://public.example.test/feed"}, feed: map[string][]VideoSuccessRecord{"a": {active, expired}}}
 	rows := []VideoModelCombination{{Resolution: "720p"}, {Resolution: "1080p"}, {Resolution: "480p"}}
 	feed, fallback := snapshot.records("a", saved)
 	applyVideoSuccess(rows, feed, now, "feed")

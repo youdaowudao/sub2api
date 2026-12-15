@@ -42,6 +42,7 @@ type VideoCatalogGroup struct {
 	VideoCatalog string              `json:"video_catalog,omitempty"`
 }
 type AdminVideoCatalogGroup struct {
+	ShowCountsToUsers   bool                               `json:"show_counts_to_users,omitempty"`
 	PausedModels        []VideoCatalogModel                `json:"paused_models,omitempty"`
 	BeforePause         map[string][]VideoModelCombination `json:"before_pause,omitempty"`
 	MissingPriceChecked bool                               `json:"missing_price_checked,omitempty"`
@@ -243,6 +244,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		PriceCards: []ChannelModelPricing{}, ModelCosts: map[string]VideoCatalogModelCost{}, Issues: []VideoCatalogIssue{}, PriceWarningMarginPercent: 50,
 	}
 	out.Selected = selected
+	selected.ShowCountsToUsers = s.videoGateway.settingService.videoSuccessSnapshot().config.ShowCounts
 	selected.PresentationInvalid = canMaintainOfficial && g.VideoPresentationInvalid
 	for _, card := range g.ModelPricing {
 		if card.BillingMode == BillingModeVideo {
