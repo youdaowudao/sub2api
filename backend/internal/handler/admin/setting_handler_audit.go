@@ -480,6 +480,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.EnableFingerprintUnification != after.EnableFingerprintUnification {
 		changed = append(changed, "enable_fingerprint_unification")
 	}
+	if before.GeminiImageResponseReadMaxMiB != after.GeminiImageResponseReadMaxMiB {
+		changed = append(changed, service.SettingKeyGeminiImageResponseReadMaxMiB)
+	}
 	if before.OpenAINativeTPMStreamRecoveryEnabled != after.OpenAINativeTPMStreamRecoveryEnabled {
 		changed = append(changed, service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled)
 	}

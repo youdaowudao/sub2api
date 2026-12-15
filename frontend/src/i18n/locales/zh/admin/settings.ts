@@ -693,6 +693,8 @@ export default {
         saveFailed: '保存 OpenCode Go 用量刷新设置失败'
       },
       gatewayForwarding: {
+        geminiImageLimit: 'Gemini 原生图片响应读取上限',
+        geminiImageLimitHint: '0 表示不放宽，只对 Gemini 原生出图生效。',
         title: '请求转发行为',
         description: '控制请求转发到上游 OAuth 账号时的行为',
         grokDefaultTextModel: '默认 Grok 文本模型',

@@ -174,6 +174,7 @@ func TestNativeTPMRecoverySettingStalePartialRefreshCannotUndoSave(t *testing.T)
 	require.True(t, enabled)
 	next := *old
 	next.OpenAINativeTPMStreamRecoveryEnabled = false
+	next.GeminiImageResponseReadMaxMiB = 314
 	repo.started, repo.release = make(chan struct{}), make(chan struct{})
 	finished := make(chan error, 1)
 	go func() {
@@ -184,6 +185,7 @@ func TestNativeTPMRecoverySettingStalePartialRefreshCannotUndoSave(t *testing.T)
 	close(repo.release)
 	require.NoError(t, err)
 	require.NoError(t, <-finished)
+	require.Equal(t, 314, svc.GetGeminiImageResponseReadMaxMiB(ctx))
 	_, enabled = svc.GetOpenAINativeHTTPStreamSettings(ctx)
 	require.False(t, enabled)
 	require.Equal(t, "false", repo.data[SettingKeyOpenAINativeTPMStreamRecoveryEnabled])

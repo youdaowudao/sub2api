@@ -66,7 +66,7 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaults(ctx context.Contex
 // UpdateSettingsWithAuthSourceDefaultsOmitting persists system settings and
 // auth-source defaults in a single write, leaving the keys in omitted at their
 // stored value.
-func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx context.Context, settings *SystemSettings, authDefaults *AuthSourceDefaultSettings, omitted OmittedSettingKeys) error {
+func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx context.Context, settings *SystemSettings, authDefaults *AuthSourceDefaultSettings, omitted OmittedSettingKeys, previous ...*SystemSettings) error {
 	if err := s.validateQuickImportImageGroupSetting(ctx, settings.QuickImportImageGroupID, omitted); err != nil {
 		return err
 	}
@@ -90,6 +90,16 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
 		return err
 	}
+	// A complete pre-image-limit form already has a snapshot of its only missing
+	// value. Keep the key out of the write and avoid a second full settings read.
+	if _, skip := omitted[SettingKeyGeminiImageResponseReadMaxMiB]; skip && len(omitted) == 1 && len(previous) > 0 && previous[0] != nil {
+		epoch := publishGatewayForwardingWrite(settings, omitted)
+		epoch.image = previous[0].geminiImageLimitReadEpoch
+		snapshot := *settings
+		snapshot.GeminiImageResponseReadMaxMiB = previous[0].GeminiImageResponseReadMaxMiB
+		s.refreshCachedSettings(&snapshot, epoch)
+		return nil
+	}
 	s.refreshCachedSettingsAfterWrite(ctx, settings, omitted)
 	return nil
 }
@@ -99,10 +109,7 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 // it omitted, so in that case the caches are rebuilt from storage rather than
 // from the request struct.
 func (s *SettingService) refreshCachedSettingsAfterWrite(ctx context.Context, settings *SystemSettings, omitted OmittedSettingKeys) {
-	epoch := gatewayForwardingRecoveryEpoch.Load()
-	if _, skipped := omitted[SettingKeyOpenAINativeTPMStreamRecoveryEnabled]; !skipped {
-		epoch = publishNativeTPMRecoveryToggle(settings.OpenAINativeTPMStreamRecoveryEnabled)
-	}
+	epoch := publishGatewayForwardingWrite(settings, omitted)
 	if len(omitted) == 0 {
 		s.refreshCachedSettings(settings, epoch)
 		return
@@ -533,6 +540,10 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, fmt.Errorf("%s must be one of: %s/%s", SettingKeyOpenAITTFTMode, OpenAITTFTModeSemantic, OpenAITTFTModeVisible)
 	}
 	updates[SettingKeyOpenAITTFTMode] = mode
+	if settings.GeminiImageResponseReadMaxMiB < 0 {
+		return nil, infraerrors.BadRequest("GEMINI_IMAGE_RESPONSE_READ_MAX_INVALID", "Gemini image response limit must be a non-negative integer in MiB")
+	}
+	updates[SettingKeyGeminiImageResponseReadMaxMiB] = strconv.Itoa(settings.GeminiImageResponseReadMaxMiB)
 	updates[SettingKeyOpenAINativeTPMStreamRecoveryEnabled] = strconv.FormatBool(settings.OpenAINativeTPMStreamRecoveryEnabled)
 	updates[SettingKeyEnableFingerprintUnification] = strconv.FormatBool(settings.EnableFingerprintUnification)
 	updates[SettingKeyEnableMetadataPassthrough] = strconv.FormatBool(settings.EnableMetadataPassthrough)
@@ -766,8 +777,8 @@ func (s *SettingService) buildAuthSourceDefaultUpdates(ctx context.Context, sett
 // The write path supplies the epoch captured before reading the candidate.
 // Direct refreshes of known settings (e.g. existing test fixtures) use the
 // current epoch without creating a separate publishing path.
-func (s *SettingService) refreshCachedSettings(settings *SystemSettings, capturedEpoch ...uint64) {
-	epoch := gatewayForwardingRecoveryEpoch.Load()
+func (s *SettingService) refreshCachedSettings(settings *SystemSettings, capturedEpoch ...gatewayForwardingEpoch) {
+	epoch := currentGatewayForwardingEpoch()
 	if len(capturedEpoch) != 0 {
 		epoch = capturedEpoch[0]
 	}
@@ -789,6 +800,7 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings, capture
 	})
 	gatewayForwardingSF.Forget("gateway_forwarding")
 	publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
+		geminiImageResponseReadMaxMiB:        settings.GeminiImageResponseReadMaxMiB,
 		openAINativeTPMStreamRecoveryEnabled: settings.OpenAINativeTPMStreamRecoveryEnabled,
 		openAITTFTMode:                       normalizeOpenAITTFTMode(settings.OpenAITTFTMode),
 		fingerprintUnification:               settings.EnableFingerprintUnification,
@@ -987,8 +999,8 @@ func (s *SettingService) validateQuickImportImageGroupSetting(ctx context.Contex
 	if err != nil && !errors.Is(err, ErrGroupNotFound) {
 		return fmt.Errorf("validate quick import image group: %w", err)
 	}
-	if group == nil || !group.IsActive() || group.Platform != PlatformOpenAI {
-		return infraerrors.BadRequest("QUICK_IMPORT_IMAGE_GROUP_INVALID", "Choose an active OpenAI group for image import")
+	if group == nil || !group.IsActive() || (group.Platform != PlatformOpenAI && group.Platform != PlatformComposite) {
+		return infraerrors.BadRequest("QUICK_IMPORT_IMAGE_GROUP_INVALID", "Choose an active OpenAI or composite group for image import")
 	}
 	return nil
 }

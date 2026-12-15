@@ -5341,6 +5341,27 @@
             <div class="space-y-5 p-6">
               <div class="flex items-center justify-between gap-5">
                 <div>
+                  <label for="gemini-image-response-limit" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.gatewayForwarding.geminiImageLimit") }} (MiB)
+                  </label>
+                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.gatewayForwarding.geminiImageLimitHint") }}
+                  </p>
+                </div>
+                <input
+                  id="gemini-image-response-limit"
+                  v-model.number="form.gemini_image_response_read_max_mib"
+                  type="number"
+                  min="0"
+                  step="1"
+                  required
+                  class="input w-28"
+                  :disabled="loadFailed || saving"
+                  data-testid="gemini-image-response-limit"
+                />
+              </div>
+              <div class="flex items-center justify-between gap-5">
+                <div>
                   <label id="rule-balance" tabindex="-1" class="scroll-mt-40 text-sm font-medium text-gray-700 dark:text-gray-300">
                     {{ t("admin.settings.gatewayForwarding.upstreamBalanceAutoPause") }}
                   </label>
@@ -10273,6 +10294,7 @@ const form = reactive<SettingsForm>({
   openai_advanced_scheduler_weight_session_sticky: "",
   // Gateway forwarding behavior
   openai_ttft_mode: "semantic",
+  gemini_image_response_read_max_mib: 200,
   openai_native_tpm_stream_recovery_enabled: true,
   enable_fingerprint_unification: true,
   enable_metadata_passthrough: false,
@@ -10748,7 +10770,7 @@ const savedQuickImportGPTGroupIds = ref<number[]>([]);
 const savedQuickImportTextModelId = ref("");
 const savedUserAccountBlockDuration = ref(DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS);
 const quickImportImageGroups = computed(() =>
-  sortGroupsForDisplay(eligibleGroups.value.filter((group) => group.platform === "openai")),
+  sortGroupsForDisplay(eligibleGroups.value.filter((group) => group.platform === "openai" || group.platform === "composite")),
 );
 const quickImportImageGroupUnavailable = computed(() => {
   const id = form.quick_import_image_group_id ?? 0;
@@ -12027,6 +12049,7 @@ async function saveSettings() {
       allow_ungrouped_key_scheduling: form.allow_ungrouped_key_scheduling,
       openai_ttft_mode:
         form.openai_ttft_mode === "visible" ? "visible" : "semantic",
+      gemini_image_response_read_max_mib: form.gemini_image_response_read_max_mib,
       ...(nativeTPMRecoverySupported.value
         ? { openai_native_tpm_stream_recovery_enabled: form.openai_native_tpm_stream_recovery_enabled }
         : {}),

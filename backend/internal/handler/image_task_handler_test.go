@@ -355,3 +355,81 @@ func TestAsyncImageHandlerStorageBindingSurvivesDisable(t *testing.T) {
 	_, err = tasks.Get(context.Background(), service.ImageTaskOwner{UserID: 7, APIKeyID: 10}, task.ID)
 	require.ErrorIs(t, err, service.ErrImageTaskNotFound)
 }
+
+func TestAsyncImageCompositeOpenAI(t *testing.T) {
+	checkAsyncImageRoute(t, service.PlatformComposite, service.PlatformOpenAI, "generations", "gpt-image-2", http.StatusAccepted)
+}
+
+func TestAsyncImageRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name, group, target, action, model string
+		status                             int
+	}{
+		{"edit", "composite", "openai", "edits", "gpt-image-2", 202},
+		{"grok via openai", "composite", "openai", "generations", "grok-imagine", 202},
+		{"grok", "composite", "grok", "generations", "grok-imagine", 202},
+		{"ordinary grok", "grok", "", "generations", "grok-imagine", 202},
+		{"ordinary openai", "openai", "", "generations", "gpt-image-2", 202},
+		{"gemini", "composite", "gemini", "generations", "nano-banana-3", 404},
+		{"unsupported alias", "composite", "openai", "generations", "nano-banana-3", 400},
+		{"compatible", "composite", "openai", "generations", "gemini-3-pro-image", 202},
+		{"unresolved", "composite", "", "generations", "unknown", 404},
+		{"no model", "composite", "", "generations", "", 404},
+		{"multiple candidates", "composite", "pool", "generations", "gpt-image-2", 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkAsyncImageRoute(t, tc.group, tc.target, tc.action, tc.model, tc.status) })
+	}
+}
+
+func checkAsyncImageRoute(t *testing.T, group, target, action, model string, status int) {
+	t.Helper()
+	store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
+	tasks := service.NewImageTaskServiceWithUploader(store, nil, time.Hour, time.Minute)
+	h := &AsyncImageHandler{tasks: tasks, openAI: &OpenAIGatewayHandler{gatewayService: &service.OpenAIGatewayService{}}}
+	h.execute = func(platform string, c *gin.Context) {
+		resolved, _ := service.ResolvedTargetPlatformFromContext(c.Request.Context())
+		if resolved != target || (platform != target && group == service.PlatformComposite) || (group != service.PlatformComposite && platform != group) {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"created": 123, "data": []gin.H{{"url": "https://example.test/image.png"}}})
+	}
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		id := int64(3)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 9, UserID: 7, GroupID: &id, Group: &service.Group{ID: id, Platform: group, AllowImageGeneration: true}})
+	})
+	path := "/v1/images/" + action + "/async"
+	router.POST(path, h.Submit)
+	router.GET("/v1/images/tasks/:task_id", h.Get)
+	body := gin.H{"prompt": "cat"}
+	if model != "" {
+		body["model"] = model
+	}
+	if action == "edits" {
+		body["images"] = []gin.H{{"image_url": "https://example.test/source.png"}}
+	}
+	payload, err := json.Marshal(body)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(payload)))
+	req.Header.Set("Content-Type", "application/json")
+	if target == "pool" {
+		req = req.WithContext(service.WithCompositeCandidatePlatforms(req.Context(), []string{service.PlatformOpenAI, service.PlatformGrok}))
+	} else if target != "" {
+		req = req.WithContext(service.WithResolvedTargetPlatform(req.Context(), target))
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, status, w.Code, w.Body.String())
+	if status != http.StatusAccepted {
+		return
+	}
+	poll := w.Header().Get("Location")
+	require.NotEmpty(t, poll)
+	require.Eventually(t, func() bool {
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, httptest.NewRequest(http.MethodGet, poll, nil))
+		return out.Code == http.StatusOK && strings.Contains(out.Body.String(), `"status":"completed"`) && strings.Contains(out.Body.String(), "https://example.test/image.png")
+	}, time.Second, 10*time.Millisecond)
+}

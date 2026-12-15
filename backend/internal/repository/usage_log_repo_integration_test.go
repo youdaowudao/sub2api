@@ -514,6 +514,27 @@ func (s *UsageLogRepoSuite) TestGetByID() {
 	s.Require().Equal(10, got.InputTokens)
 }
 
+func (s *UsageLogRepoSuite) TestImage8KRoundTrip() {
+	user := mustCreateUser(s.T(), s.client, &service.User{Email: "image8k@test.com"})
+	key := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID, Key: "sk-image8k", Name: "k"})
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "image8k"})
+	mode, size, source := "image", "8K", "input"
+	log := &service.UsageLog{
+		UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID,
+		RequestID: uuid.New().String(), Model: "nano-banana-3", CreatedAt: time.Now(),
+		BillingMode: &mode, VideoCount: 0, ImageCount: 1,
+		ImageSize: &size, ImageInputSize: &size, ImageSizeSource: &source,
+	}
+	_, err := s.repo.Create(s.ctx, log)
+	s.Require().NoError(err)
+	got, err := s.repo.GetByID(s.ctx, log.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(&mode, got.BillingMode)
+	s.Require().Equal(1, got.ImageCount)
+	s.Require().Equal(&size, got.ImageSize)
+	s.Require().Equal(&source, got.ImageSizeSource)
+}
+
 func (s *UsageLogRepoSuite) TestGetByID_NotFound() {
 	_, err := s.repo.GetByID(s.ctx, 999999)
 	s.Require().Error(err, "expected error for non-existent ID")

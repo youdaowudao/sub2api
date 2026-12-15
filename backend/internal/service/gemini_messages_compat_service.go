@@ -1167,8 +1167,20 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		return nil, s.writeGoogleError(c, http.StatusBadRequest, ImageGenerationPermissionMessage())
 	}
 
+	useUpstreamStream := stream
+	upstreamAction := action
+	if account.Type == AccountTypeOAuth && !stream && action == "generateContent" && strings.TrimSpace(account.GetCredential("project_id")) != "" {
+		// Code Assist's non-streaming generateContent may return no content; use streaming upstream and aggregate.
+		useUpstreamStream = true
+		upstreamAction = "streamGenerateContent"
+	}
+
 	fallbackTargets, fallbackActive := account.geminiFallbackAvailable(ctx, originalModel)
-	fallbackActive = fallbackActive && s.rateLimitService != nil && (action == "generateContent" || action == "streamGenerateContent") && !geminiCachedContentBoundFromContext(ctx) && !isGeminiImageGenerationIntent(body, originalModel, mappedModel)
+	fallbackActive = fallbackActive && s.rateLimitService != nil && (action == "generateContent" || action == "streamGenerateContent") && !geminiCachedContentBoundFromContext(ctx)
+	// 在回退选择改写型号之前判断。只为原有回退或原生非流图片读取解析意图。
+	checkImageLimit := account.Platform == PlatformGemini && action == "generateContent" && !useUpstreamStream
+	imageIntent := (checkImageLimit || fallbackActive) && isGeminiImageGenerationIntent(body, originalModel, mappedModel)
+	fallbackActive = fallbackActive && !imageIntent
 	var fallbackKey geminiFallbackPreferenceKey
 	var fallbackEpoch uint64
 	var completion *geminiFallbackCompletion
@@ -1196,13 +1208,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		proxyURL = account.Proxy.URL()
 	}
 
-	useUpstreamStream := stream
-	upstreamAction := action
-	if account.Type == AccountTypeOAuth && !stream && action == "generateContent" && strings.TrimSpace(account.GetCredential("project_id")) != "" {
-		// Code Assist's non-streaming generateContent may return no content; use streaming upstream and aggregate.
-		useUpstreamStream = true
-		upstreamAction = "streamGenerateContent"
-	}
 	forceAIStudio := action == "countTokens"
 
 	var requestIDHeader string
@@ -1716,7 +1721,13 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			c.Data(http.StatusOK, "application/json", b)
 			usage = usageObj
 		} else {
-			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, account, requestID, completion)
+			opts := geminiNativeResponseOptions{completion: completion}
+			if checkImageLimit && imageIntent {
+				if read, ok := ctx.Value(geminiImageLimitKey{}).(func(context.Context) int); ok && read != nil {
+					opts.imageMaxMiB = read(ctx)
+				}
+			}
+			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, account, requestID, opts)
 			if err != nil {
 				return nil, err
 			}
@@ -1730,7 +1741,12 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 	// 图片生成计费
 	imageInputSize := s.extractImageInputSize(body)
-	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
+	var imageSize string
+	if account.Platform == PlatformGemini && strings.EqualFold(imageInputSize, ImageBillingSize8K) && observedGeminiImageOutputs(c) > 0 {
+		imageSize, imageInputSize = ImageBillingSize8K, ImageBillingSize8K
+	} else {
+		imageSize = normalizeOpenAIImageSizeTier(imageInputSize)
+	}
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
 	// 客户端在收到结束分片前断开时只计已送达的图片。
 	if clientDisconnect && !streamFinished {
@@ -3070,7 +3086,24 @@ type UpstreamHTTPResult struct {
 	Body       []byte
 }
 
-func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Context, resp *http.Response, isOAuth bool, account *Account, upstreamRequestID string, completion ...*geminiFallbackCompletion) (*ClaudeUsage, error) {
+type geminiImageLimitKey struct{}
+
+// WithGeminiImageResponseReadMaxMiB defers the settings lookup until a native image response is read.
+func WithGeminiImageResponseReadMaxMiB(ctx context.Context, read func(context.Context) int) context.Context {
+	return context.WithValue(ctx, geminiImageLimitKey{}, read)
+}
+
+type geminiNativeResponseOptions struct {
+	completion  *geminiFallbackCompletion
+	imageMaxMiB int
+}
+
+func geminiImageReadLimit(global int64, imageMaxMiB int) int64 {
+	// Keep room for the one-byte overflow probe in the shared reader.
+	return max(global, min(int64(imageMaxMiB), int64(math.MaxInt64>>20))<<20)
+}
+
+func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Context, resp *http.Response, isOAuth bool, account *Account, upstreamRequestID string, options ...geminiNativeResponseOptions) (*ClaudeUsage, error) {
 	if s.cfg != nil && s.cfg.Gateway.GeminiDebugResponseHeaders {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========== Response Headers ==========")
 		for key, values := range resp.Header {
@@ -3081,7 +3114,12 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========================================")
 	}
 
-	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	var opts geminiNativeResponseOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	limit := geminiImageReadLimit(resolveUpstreamResponseReadLimit(s.cfg), opts.imageMaxMiB)
+	respBody, err := readUpstreamResponseBodyWithLimit(resp.Body, limit, c, openAITooLargeError)
 	if err != nil {
 		return nil, err
 	}
@@ -3096,8 +3134,8 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
-	if len(completion) > 0 && completion[0] != nil {
-		completion[0].observe(respBody)
+	if opts.completion != nil {
+		opts.completion.observe(respBody)
 	}
 	observer.ObserveGemini(respBody)
 	observeGeminiImageOutputs(c, respBody)

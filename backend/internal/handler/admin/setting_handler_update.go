@@ -251,6 +251,7 @@ type UpdateSettingsRequest struct {
 
 	// Gateway forwarding behavior
 	OpenAITTFTMode                         *string `json:"openai_ttft_mode"`
+	GeminiImageResponseReadMaxMiB          *int    `json:"gemini_image_response_read_max_mib"`
 	OpenAINativeTPMStreamRecoveryEnabled   *bool   `json:"openai_native_tpm_stream_recovery_enabled"`
 	EnableFingerprintUnification           *bool   `json:"enable_fingerprint_unification"`
 	EnableMetadataPassthrough              *bool   `json:"enable_metadata_passthrough"`
@@ -539,6 +540,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		delete(sentFields, service.SettingKeyQuickImportTextModelID)
 	}
 	omitted := omittedSettingKeys(sentFields)
+	if req.GeminiImageResponseReadMaxMiB == nil {
+		omitted[service.SettingKeyGeminiImageResponseReadMaxMiB] = struct{}{}
+	}
 	if req.OpenAINativeTPMStreamRecoveryEnabled == nil {
 		omitted[service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled] = struct{}{}
 	}
@@ -552,6 +556,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	passwordResetEnabled := req.PasswordResetEnabled
 	if _, skipped := omitted[service.SettingKeyPasswordResetEnabled]; skipped {
 		passwordResetEnabled = previousSettings.PasswordResetEnabled
+	}
+	geminiImageResponseReadMaxMiB := previousSettings.GeminiImageResponseReadMaxMiB
+	if req.GeminiImageResponseReadMaxMiB != nil {
+		geminiImageResponseReadMaxMiB = *req.GeminiImageResponseReadMaxMiB
 	}
 	quickImportImageGroupID := req.QuickImportImageGroupID
 	if _, skipped := omitted[service.SettingKeyQuickImportImageGroupID]; skipped {
@@ -1824,6 +1832,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.EnableFingerprintUnification
 		}(),
+		GeminiImageResponseReadMaxMiB: geminiImageResponseReadMaxMiB,
 		OpenAINativeTPMStreamRecoveryEnabled: func() bool {
 			if req.OpenAINativeTPMStreamRecoveryEnabled != nil {
 				return *req.OpenAINativeTPMStreamRecoveryEnabled
@@ -2244,7 +2253,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		},
 		ForceEmailOnThirdPartySignup: boolValueOrDefault(req.ForceEmailOnThirdPartySignup, previousAuthSourceDefaults.ForceEmailOnThirdPartySignup),
 	}
-	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted); err != nil {
+	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted, previousSettings); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -2499,6 +2508,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AllowUngroupedKeyScheduling:                            updatedSettings.AllowUngroupedKeyScheduling,
 		BackendModeEnabled:                                     updatedSettings.BackendModeEnabled,
 		EnableFingerprintUnification:                           updatedSettings.EnableFingerprintUnification,
+		GeminiImageResponseReadMaxMiB:                          updatedSettings.GeminiImageResponseReadMaxMiB,
 		OpenAINativeTPMStreamRecoveryEnabled:                   updatedSettings.OpenAINativeTPMStreamRecoveryEnabled,
 		EnableMetadataPassthrough:                              updatedSettings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       updatedSettings.EnableCCHSigning,

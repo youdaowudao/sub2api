@@ -47,7 +47,10 @@ type TooLargeWriter func(c *gin.Context)
 // ReadUpstreamResponseBody 读取上游非流式响应体。
 // 超限时自动记录 ops error 并调用 onTooLarge 向客户端写错误。
 func ReadUpstreamResponseBody(reader io.Reader, cfg *config.Config, c *gin.Context, onTooLarge TooLargeWriter) ([]byte, error) {
-	maxBytes := resolveUpstreamResponseReadLimit(cfg)
+	return readUpstreamResponseBodyWithLimit(reader, resolveUpstreamResponseReadLimit(cfg), c, onTooLarge)
+}
+
+func readUpstreamResponseBodyWithLimit(reader io.Reader, maxBytes int64, c *gin.Context, onTooLarge TooLargeWriter) ([]byte, error) {
 	body, err := readUpstreamResponseBodyLimited(reader, maxBytes)
 	if err != nil {
 		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {

@@ -303,9 +303,11 @@ func TestGatewayServiceRecordUsage_PeakRateAffectsTokenModeImageOutputTokens(t *
 
 	err := svc.RecordUsage(context.Background(), &RecordUsageInput{
 		Result: &ForwardResult{
-			RequestID:  "gateway_peak_image_tokens",
-			Model:      "gemini-image",
-			ImageCount: 1,
+			ImageSize:      "8K",
+			ImageInputSize: "8K",
+			RequestID:      "gateway_peak_image_tokens",
+			Model:          "gemini-image",
+			ImageCount:     1,
 			Usage: ClaudeUsage{
 				InputTokens:       1000,
 				OutputTokens:      600,
@@ -336,6 +338,8 @@ func TestGatewayServiceRecordUsage_PeakRateAffectsTokenModeImageOutputTokens(t *
 	require.NotNil(t, usageRepo.lastLog)
 	require.NotNil(t, usageRepo.lastLog.BillingMode)
 	require.Equal(t, string(BillingModeToken), *usageRepo.lastLog.BillingMode)
+	require.Equal(t, "8K", *usageRepo.lastLog.ImageSize)
+	require.Equal(t, "input", *usageRepo.lastLog.ImageSizeSource)
 	require.Equal(t, 3.0, usageRepo.lastLog.RateMultiplier)
 
 	textInput := 1000 * 3e-6

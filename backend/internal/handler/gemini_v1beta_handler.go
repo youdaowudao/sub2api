@@ -835,6 +835,9 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 				service.WithForwardGeminiSession(sessionGroupID, sessionKey),
 			)
 		} else {
+			if h.settingService != nil {
+				requestCtx = service.WithGeminiImageResponseReadMaxMiB(requestCtx, h.settingService.GetGeminiImageResponseReadMaxMiB)
+			}
 			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, body)
 		}
 		if fallbackEligible && !usedFallback {

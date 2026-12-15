@@ -697,6 +697,7 @@ export interface SystemSettings {
 
   // Gateway forwarding behavior
   openai_ttft_mode: string;
+  gemini_image_response_read_max_mib: number;
   openai_native_tpm_stream_recovery_enabled: boolean;
   enable_fingerprint_unification: boolean;
   enable_metadata_passthrough: boolean;
@@ -1089,6 +1090,7 @@ export interface UpdateSettingsRequest {
   max_claude_code_version?: string;
   allow_ungrouped_key_scheduling?: boolean;
   openai_ttft_mode?: string;
+  gemini_image_response_read_max_mib?: number;
   openai_native_tpm_stream_recovery_enabled?: boolean;
   enable_fingerprint_unification?: boolean;
   enable_metadata_passthrough?: boolean;

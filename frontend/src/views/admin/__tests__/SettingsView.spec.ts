@@ -929,6 +929,25 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("offers active composite drawing groups and saves the choice", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 0 });
+    getGroups.mockResolvedValueOnce([
+      { id: 48, name: "Composite", platform: "composite", status: "active" },
+      { id: 49, name: "Disabled", platform: "composite", status: "inactive" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    const selector = wrapper.get('[data-testid="quick-import-image-group"]');
+    expect(selector.find('option[value="48"]').exists()).toBe(true);
+    expect(selector.find('option[value="49"]').exists()).toBe(false);
+    const picker = wrapper.findAllComponents(SelectStub).find(component => component.element === selector.element);
+    picker!.vm.$emit("update:modelValue", 48);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("quick_import_image_group_id", 48);
+    wrapper.unmount();
+  });
+
   it("offers active OpenAI groups and only saves an explicit image group change", async () => {
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 0 });
     getGroups.mockResolvedValueOnce([
@@ -2132,6 +2151,22 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ upstream_balance_auto_pause_enabled: false }));
     expect(showError).toHaveBeenCalled();
     expect(showSuccess).not.toHaveBeenCalled();
+  });
+
+  it("loads and saves the Gemini response limit in MiB including zero", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, gemini_image_response_read_max_mib: 285 });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const input = wrapper.get<HTMLInputElement>('[data-testid="gemini-image-response-limit"]');
+    expect(input.element.value).toBe("285");
+    for (const value of [0, 216]) {
+      await input.setValue(String(value));
+      await wrapper.get("form").trigger("submit");
+      await flushPromises();
+      expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("gemini_image_response_read_max_mib", value);
+    }
+    wrapper.unmount();
   });
 
   it("persists the native TPM recovery toggle and displays actual values after reload", async () => {

@@ -55,6 +55,7 @@ const backendModeDBTimeout = 5 * time.Second
 
 // cachedGatewayForwardingSettings 缓存网关转发行为设置（进程内缓存，60s TTL）
 type cachedGatewayForwardingSettings struct {
+	geminiImageResponseReadMaxMiB        int
 	openAINativeTPMStreamRecoveryEnabled bool
 	openAITTFTMode                       string
 	fingerprintUnification               bool
@@ -73,6 +74,16 @@ type cachedGatewayForwardingSettings struct {
 var gatewayForwardingCache atomic.Value // *cachedGatewayForwardingSettings
 var gatewayForwardingSF singleflight.Group
 var gatewayForwardingRecoveryEpoch atomic.Uint64
+var gatewayForwardingImageEpoch atomic.Uint64
+
+type gatewayForwardingEpoch struct {
+	recovery, image uint64
+}
+
+func currentGatewayForwardingEpoch() gatewayForwardingEpoch {
+	return gatewayForwardingEpoch{recovery: gatewayForwardingRecoveryEpoch.Load(), image: gatewayForwardingImageEpoch.Load()}
+}
+
 var gatewayForwardingPublishMu sync.Mutex
 
 const gatewayForwardingCacheTTL = 60 * time.Second
@@ -862,6 +873,7 @@ func (s *SettingService) IsBackendModeEnabled(ctx context.Context) bool {
 }
 
 type gatewayForwardingSettingsResult struct {
+	geminiImageResponseReadMaxMiB                                                         int
 	openAINativeTPMStreamRecoveryEnabled                                                  bool
 	openAITTFTMode                                                                        string
 	fp, mp, cch, claudeOAuthSystemPromptInjection, cacheTTL1h, rewriteMessageCacheControl bool
@@ -872,6 +884,7 @@ type gatewayForwardingSettingsResult struct {
 
 func (cached *cachedGatewayForwardingSettings) forwardingResult() gatewayForwardingSettingsResult {
 	return gatewayForwardingSettingsResult{
+		geminiImageResponseReadMaxMiB:        cached.geminiImageResponseReadMaxMiB,
 		openAINativeTPMStreamRecoveryEnabled: cached.openAINativeTPMStreamRecoveryEnabled,
 		openAITTFTMode:                       cached.openAITTFTMode,
 		fp:                                   cached.fingerprintUnification,
@@ -888,13 +901,19 @@ func (cached *cachedGatewayForwardingSettings) forwardingResult() gatewayForward
 }
 
 // Publish only under a short lock; never hold the lock during storage I/O.
-// A read started before an explicit save must not resurrect the old switch.
-func publishGatewayForwardingSettings(epoch uint64, candidate *cachedGatewayForwardingSettings) *cachedGatewayForwardingSettings {
+// Preserve only fields saved since the read began. A cold cache has no valid snapshot of the other field.
+func publishGatewayForwardingSettings(epoch gatewayForwardingEpoch, candidate *cachedGatewayForwardingSettings) *cachedGatewayForwardingSettings {
 	gatewayForwardingPublishMu.Lock()
 	defer gatewayForwardingPublishMu.Unlock()
-	if epoch != gatewayForwardingRecoveryEpoch.Load() {
+	latest := currentGatewayForwardingEpoch()
+	if epoch != latest {
 		if current, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && current != nil {
-			candidate.openAINativeTPMStreamRecoveryEnabled = current.openAINativeTPMStreamRecoveryEnabled
+			if epoch.image != latest.image {
+				candidate.geminiImageResponseReadMaxMiB = current.geminiImageResponseReadMaxMiB
+			}
+			if epoch.recovery != latest.recovery {
+				candidate.openAINativeTPMStreamRecoveryEnabled = current.openAINativeTPMStreamRecoveryEnabled
+			}
 			if current.expiresAt < candidate.expiresAt {
 				candidate.expiresAt = current.expiresAt
 			}
@@ -906,18 +925,47 @@ func publishGatewayForwardingSettings(epoch uint64, candidate *cachedGatewayForw
 
 // Called after the existing settings write commits, before a potentially
 // failing partial-write refresh. It does not make an expired cache fresh.
-func publishNativeTPMRecoveryToggle(enabled bool) uint64 {
+func publishGatewayForwardingWrite(settings *SystemSettings, omitted OmittedSettingKeys) gatewayForwardingEpoch {
+	_, skipTPM := omitted[SettingKeyOpenAINativeTPMStreamRecoveryEnabled]
+	_, skipImageLimit := omitted[SettingKeyGeminiImageResponseReadMaxMiB]
+	if skipTPM && skipImageLimit {
+		return currentGatewayForwardingEpoch()
+	}
 	gatewayForwardingPublishMu.Lock()
-	epoch := gatewayForwardingRecoveryEpoch.Add(1)
 	candidate := &cachedGatewayForwardingSettings{expiresAt: time.Now().UnixNano()}
 	if current, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && current != nil {
 		*candidate = *current
 	}
-	candidate.openAINativeTPMStreamRecoveryEnabled = enabled
+	if !skipTPM {
+		gatewayForwardingRecoveryEpoch.Add(1)
+		candidate.openAINativeTPMStreamRecoveryEnabled = settings.OpenAINativeTPMStreamRecoveryEnabled
+	}
+	if !skipImageLimit {
+		gatewayForwardingImageEpoch.Add(1)
+		candidate.geminiImageResponseReadMaxMiB = settings.GeminiImageResponseReadMaxMiB
+	}
 	gatewayForwardingCache.Store(candidate)
+	epoch := currentGatewayForwardingEpoch()
 	gatewayForwardingPublishMu.Unlock()
 	gatewayForwardingSF.Forget("gateway_forwarding")
 	return epoch
+}
+
+const defaultGeminiImageResponseReadMaxMiB = 200
+
+func parseGeminiImageResponseReadMaxMiB(values map[string]string) int {
+	n, err := strconv.Atoi(values[SettingKeyGeminiImageResponseReadMaxMiB])
+	if err != nil || n < 0 {
+		return defaultGeminiImageResponseReadMaxMiB
+	}
+	return n
+}
+
+func (s *SettingService) GetGeminiImageResponseReadMaxMiB(ctx context.Context) int {
+	if s == nil || s.settingRepo == nil {
+		return 0
+	}
+	return s.getGatewayForwardingSettingsCached(ctx).geminiImageResponseReadMaxMiB
 }
 
 func parseOpenAINativeTPMStreamRecoveryEnabled(values map[string]string) bool {
@@ -946,11 +994,12 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 				return cached.forwardingResult(), nil
 			}
 		}
-		epoch := gatewayForwardingRecoveryEpoch.Load()
+		epoch := currentGatewayForwardingEpoch()
 		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gatewayForwardingDBTimeout)
 		defer cancel()
 		values, err := s.settingRepo.GetMultiple(dbCtx, []string{
 			SettingKeyOpenAITTFTMode,
+			SettingKeyGeminiImageResponseReadMaxMiB,
 			SettingKeyOpenAINativeTPMStreamRecoveryEnabled,
 			SettingKeyEnableFingerprintUnification,
 			SettingKeyEnableMetadataPassthrough,
@@ -966,6 +1015,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 		if err != nil {
 			slog.Warn("failed to get gateway forwarding settings", "error", err)
 			published := publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
+				geminiImageResponseReadMaxMiB:    defaultGeminiImageResponseReadMaxMiB,
 				openAITTFTMode:                   OpenAITTFTModeSemantic,
 				fingerprintUnification:           true,
 				metadataPassthrough:              false,
@@ -1002,6 +1052,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 			clientDatelineNormalization = v == "true"
 		}
 		published := publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
+			geminiImageResponseReadMaxMiB:        parseGeminiImageResponseReadMaxMiB(values),
 			openAINativeTPMStreamRecoveryEnabled: parseOpenAINativeTPMStreamRecoveryEnabled(values),
 			openAITTFTMode:                       ttftMode,
 			fingerprintUnification:               fp,
@@ -1021,7 +1072,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 	if r, ok := val.(gatewayForwardingSettingsResult); ok {
 		return r
 	}
-	return gatewayForwardingSettingsResult{fp: true, claudeOAuthSystemPromptInjection: true, clientDatelineNormalization: true}
+	return gatewayForwardingSettingsResult{geminiImageResponseReadMaxMiB: defaultGeminiImageResponseReadMaxMiB, fp: true, claudeOAuthSystemPromptInjection: true, clientDatelineNormalization: true}
 }
 
 // GetOpenAITTFTMode 返回 Responses first_token_ms 的统计口径。

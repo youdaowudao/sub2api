@@ -177,6 +177,18 @@ describe('canvas key using the existing panel API', () => {
     expect(identity.isCurrent(login)).toBe(false)
   })
 
+  it.each([true, false])('connects a composite group with an existing key: %s', async existing => {
+    const item = key(2)
+    item.group.platform = 'composite'
+    const adapter = vi.fn(async (cfg: InternalAxiosRequestConfig) => {
+      if (cfg.method === 'post') return response(cfg, item)
+      return response(cfg, cfg.url === '/groups/available' ? [item.group] : page(existing ? [item] : []))
+    })
+    apiClient.defaults.adapter = adapter
+    await expect(resolveCanvasKey(context)).resolves.toBe(item.key)
+    expect(adapter).toHaveBeenCalledTimes(existing ? 1 : 3)
+  })
+
   it('selects the newest valid key from the configured group on an initial import', async () => {
     const adapter = vi.fn(async (cfg: InternalAxiosRequestConfig) => response(cfg, page([key(6, 'inactive'), key(5), key(4)])))
     apiClient.defaults.adapter = adapter
