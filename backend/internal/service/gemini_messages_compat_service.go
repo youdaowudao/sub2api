@@ -1132,6 +1132,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	beginUpstreamResponseModelObservation(c)
 	beginGeminiImageOutputObservation(c)
 	startTime := time.Now()
+	async := geminiImageTaskResponseFromContext(ctx)
 
 	if strings.TrimSpace(originalModel) == "" {
 		return nil, s.writeGoogleError(c, http.StatusBadRequest, "Missing model in URL")
@@ -1169,7 +1170,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 	useUpstreamStream := stream
 	upstreamAction := action
-	if account.Type == AccountTypeOAuth && !stream && action == "generateContent" && strings.TrimSpace(account.GetCredential("project_id")) != "" {
+	if geminiNativeUsesCodeAssistStream(account, action, stream) {
 		// Code Assist's non-streaming generateContent may return no content; use streaming upstream and aggregate.
 		useUpstreamStream = true
 		upstreamAction = "streamGenerateContent"
@@ -1180,7 +1181,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	// 在回退选择改写型号之前判断。只为原有回退或原生非流图片读取解析意图。
 	checkImageLimit := account.Platform == PlatformGemini && action == "generateContent" && !useUpstreamStream
 	imageIntent := (checkImageLimit || fallbackActive) && isGeminiImageGenerationIntent(body, originalModel, mappedModel)
-	fallbackActive = fallbackActive && !imageIntent
+	fallbackActive = fallbackActive && !imageIntent && async == nil
 	var fallbackKey geminiFallbackPreferenceKey
 	var fallbackEpoch uint64
 	var completion *geminiFallbackCompletion
@@ -1201,6 +1202,13 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			}
 			c.Set(geminiFallbackOpsURLKey, "")
 		}()
+	}
+
+	if async != nil {
+		if !GeminiImageTaskAccountEligible(account) || action != "generateContent" || useUpstreamStream {
+			return nil, s.writeGoogleError(c, http.StatusBadRequest, "Gemini image task requires a native non-streaming account")
+		}
+		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
 	}
 
 	proxyURL := ""
@@ -1347,6 +1355,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	if fallbackActive {
 		maxAttempts = 2
 	}
+	if async != nil {
+		maxAttempts = 1
+	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		checkedPolicy = nil
 		originalBodyComplete = true // Reset on each new upstream response.
@@ -1376,9 +1387,26 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		} else {
 			ObserveRunningUpstreamModel(ctx, mappedModel)
 		}
+		if async != nil {
+			imageMaxMiB := 0
+			if read, ok := ctx.Value(geminiImageLimitKey{}).(func(context.Context) int); ok && read != nil && imageIntent {
+				imageMaxMiB = read(ctx)
+			}
+			limit := geminiImageReadLimit(resolveUpstreamResponseReadLimit(s.cfg), imageMaxMiB)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := async.reserve(ctx, limit); err != nil {
+				return nil, s.writeGoogleError(c, http.StatusServiceUnavailable, "The image task could not reserve response memory; no image request was sent. Please try again later.")
+			}
+			async.Dispatched = true
+		}
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		responseProof = captureAutoCooldownHTTPProof(ctx)
 		if err != nil {
+			if async != nil && async.Unsent {
+				return nil, s.writeGoogleError(c, http.StatusServiceUnavailable, "The gateway could not prepare the upstream connection; no image request was sent. Please try again later.")
+			}
 			transportErr := s.handleUpstreamTransportError(ctx, c, account, err)
 			// countTokens 不因上游链路故障而失败：本地估算兜底，不换号。
 			var failoverErr *UpstreamFailoverError
@@ -1540,6 +1568,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 	isOAuth := account.Type == AccountTypeOAuth
 
+	if async != nil && (resp.StatusCode < http.StatusOK || (resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest)) {
+		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Gemini returned a non-success response before delivering the original image")
+	}
 	if resp.StatusCode >= 400 {
 		respBody, complete := s.readUpstreamErrorBody(resp)
 		// 引用缓存不存在是请求问题：统一返回 403，不改账号状态、不换号。
@@ -1720,6 +1751,12 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			observeGeminiImageOutputs(c, b)
 			c.Data(http.StatusOK, "application/json", b)
 			usage = usageObj
+		} else if async != nil {
+			var err error
+			usage, err = async.read(c, resp, account, requestID, s)
+			if err != nil {
+				return nil, err
+			}
 		} else {
 			opts := geminiNativeResponseOptions{completion: completion}
 			if checkImageLimit && imageIntent {
@@ -3420,7 +3457,10 @@ func isValidBase64(data string) bool {
 }
 
 func extractGeminiUsage(data []byte) *ClaudeUsage {
-	usage := gjson.GetBytes(data, "usageMetadata")
+	return extractGeminiUsageResult(gjson.GetBytes(data, "usageMetadata"))
+}
+
+func extractGeminiUsageResult(usage gjson.Result) *ClaudeUsage {
 	if !usage.IsObject() {
 		return nil
 	}

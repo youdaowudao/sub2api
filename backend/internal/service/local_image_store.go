@@ -35,7 +35,7 @@ const (
 
 var (
 	localImageTaskID         = regexp.MustCompile(`^imgtask_[0-9a-f]{32}$`)
-	localImageFile           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(png|jpg|webp|gif)$`)
+	localImageFile           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(png|jpg|webp|gif|svg)$`)
 	localImageTemp           = regexp.MustCompile(`^\.image-[0-9]+$`)
 	errLocalImageUnavailable = errors.New("local image storage is unavailable")
 	localImageDomainProfile  = idna.New(idna.MapForLookup(), idna.CheckHyphens(false))
@@ -499,6 +499,10 @@ func (w *localImageWriter) Save(ctx context.Context, _ string, contentType strin
 	if !validLocalImage(data, contentType) {
 		return "", errors.New("generated image is empty, unsupported or incomplete")
 	}
+	return w.saveValidated(ctx, contentType, data)
+}
+
+func (w *localImageWriter) saveValidated(ctx context.Context, contentType string, data []byte) (string, error) {
 	if ctx.Err() != nil {
 		return "", errLocalImageUnavailable
 	}
@@ -596,7 +600,7 @@ func (s *LocalImageStore) openResult(id string, index int, ref LocalImageReferen
 		return nil, errLocalImageUnavailable
 	}
 	switch ref.ContentType {
-	case "image/png", "image/jpeg", "image/webp", "image/gif":
+	case "image/png", "image/jpeg", "image/webp", "image/gif", ImageSVGContentType:
 	default:
 		return nil, errLocalImageUnavailable
 	}

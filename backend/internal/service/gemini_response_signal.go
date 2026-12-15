@@ -68,11 +68,14 @@ func detectGeminiResponseSignal(payload []byte) (geminiResponseSignal, bool) {
 	if len(payload) == 0 || !geminiPayloadMayCarrySignal(payload) || !gjson.ValidBytes(payload) {
 		return geminiResponseSignal{}, false
 	}
-	if inner := gjson.GetBytes(payload, "response"); inner.Exists() && inner.IsObject() {
-		payload = []byte(inner.Raw)
-	}
+	return detectGeminiResponseObjectSignal(gjson.ParseBytes(payload))
+}
 
-	if errObj := gjson.GetBytes(payload, "error"); errObj.Exists() && errObj.IsObject() {
+func detectGeminiResponseObjectSignal(root gjson.Result) (geminiResponseSignal, bool) {
+	if inner := root.Get("response"); inner.IsObject() {
+		root = inner
+	}
+	if errObj := root.Get("error"); errObj.IsObject() {
 		googleStatus := strings.ToUpper(strings.TrimSpace(errObj.Get("status").String()))
 		status := int(errObj.Get("code").Int())
 		if status < 400 || status > 599 {
@@ -91,11 +94,11 @@ func detectGeminiResponseSignal(payload []byte) (geminiResponseSignal, bool) {
 			Reason:  reason,
 			Message: message,
 			Status:  status,
-			Detail:  truncateString(string(payload), 2048),
+			Detail:  strings.Clone(truncateString(root.Raw, 2048)),
 		}, true
 	}
 
-	blockReason := strings.ToUpper(strings.TrimSpace(gjson.GetBytes(payload, "promptFeedback.blockReason").String()))
+	blockReason := strings.ToUpper(strings.TrimSpace(root.Get("promptFeedback.blockReason").String()))
 	switch blockReason {
 	case "", "BLOCKED_REASON_UNSPECIFIED":
 	default:
@@ -107,7 +110,7 @@ func detectGeminiResponseSignal(payload []byte) (geminiResponseSignal, bool) {
 		}, true
 	}
 
-	candidate := geminiPrimaryCandidate(payload)
+	candidate := geminiPrimaryCandidateFromParts(root.Get("candidates"))
 	finishReason := strings.ToUpper(strings.TrimSpace(candidate.Get("finishReason").String()))
 	if !isGeminiContentFilterFinishReason(finishReason) {
 		return geminiResponseSignal{}, false
@@ -127,7 +130,10 @@ func detectGeminiResponseSignal(payload []byte) (geminiResponseSignal, bool) {
 
 // geminiPrimaryCandidate 返回首候选：index 缺省或为 0 的候选。多候选流里其它 index 的候选不参与判定。
 func geminiPrimaryCandidate(payload []byte) gjson.Result {
-	candidates := gjson.GetBytes(payload, "candidates")
+	return geminiPrimaryCandidateFromParts(gjson.GetBytes(payload, "candidates"))
+}
+
+func geminiPrimaryCandidateFromParts(candidates gjson.Result) gjson.Result {
 	if !candidates.IsArray() {
 		return gjson.Result{}
 	}

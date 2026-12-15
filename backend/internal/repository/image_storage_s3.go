@@ -53,17 +53,27 @@ func NewS3ImageStorage(ctx context.Context, cfg *config.ImageStorageConfig) (*S3
 // Save 上传图片字节，返回可访问 URL：配了 public_base_url 则返回公开直链，否则返回 presigned 临时链接。
 func (s *S3ImageStorage) Save(ctx context.Context, key, contentType string, data []byte) (string, error) {
 	finish := servertiming.ObserveDependency(ctx, "s3")
-	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+	input := &s3.PutObjectInput{
 		Bucket:      &s.bucket,
 		Key:         &key,
 		Body:        bytes.NewReader(data),
 		ContentType: &contentType,
-	})
+	}
+	if contentType == service.ImageSVGContentType {
+		attachment := `attachment; filename="image.svg"`
+		input.ContentDisposition = &attachment
+	}
+	_, err := s.client.PutObject(ctx, input)
 	finish()
 	if err != nil {
 		return "", fmt.Errorf("S3 PutObject: %w", err)
 	}
 
+	return s.DownloadURL(ctx, key)
+}
+
+// DownloadURL derives the URL without fetching the object.
+func (s *S3ImageStorage) DownloadURL(ctx context.Context, key string) (string, error) {
 	if s.publicBaseURL != "" {
 		return s.publicBaseURL + "/" + strings.TrimLeft(key, "/"), nil
 	}

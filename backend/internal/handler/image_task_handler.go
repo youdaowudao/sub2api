@@ -104,21 +104,33 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		return
 	}
 
+	handedOff = h.startTask(c, body, service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID}, binding,
+		func(id string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
+			h.run(id, platform, taskCtx, recorder, cancel, binding)
+		})
+}
+
+func (h *AsyncImageHandler) startTask(c *gin.Context, body []byte, owner service.ImageTaskOwner, binding service.ImageTaskBinding,
+	run func(string, *gin.Context, *httptest.ResponseRecorder, context.CancelFunc),
+) bool {
 	taskCtx, recorder, cancel, err := newAsyncImageContext(c, body, h.tasks.ExecutionTimeout())
 	if err != nil {
 		if !middleware2.RejectRequestBodyMemoryOverload(c, err) {
 			imageTaskError(c, service.ErrImageTaskUnavailable)
 		}
-		return
+		return false
 	}
-	task, err := h.tasks.CreateBound(c.Request.Context(), service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID}, binding)
+	task, err := h.tasks.CreateBound(c.Request.Context(), owner, binding)
 	if err != nil {
 		cancel()
 		imageTaskError(c, err)
-		return
+		return false
 	}
 
 	pollURL := imageTaskPollURL(c.Request.URL.Path, task.ID)
+	if binding.IsGemini() {
+		pollURL = "/v1/images/tasks/" + task.ID
+	}
 	c.Header("Cache-Control", "no-store")
 	c.Header("Location", pollURL)
 	c.Header("Retry-After", "3")
@@ -132,8 +144,8 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		"poll_url":   pollURL,
 	})
 
-	handedOff = true
-	go h.run(task.ID, platform, taskCtx, recorder, cancel, binding)
+	go run(task.ID, taskCtx, recorder, cancel)
+	return true
 }
 
 func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, platform string, body []byte) bool {
@@ -370,9 +382,15 @@ func writeLocalImageDownload(c *gin.Context, download *service.LocalImageDownloa
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Type", download.ContentType)
 	c.Header("Content-Length", strconv.FormatInt(download.SizeBytes, 10))
+	if download.ContentType == service.ImageSVGContentType {
+		c.Header("Content-Disposition", `attachment; filename="image.svg"`)
+		c.Header("Content-Security-Policy", "sandbox; default-src 'none'")
+	}
 	if download.Expired() {
 		c.Writer.Header().Del("Content-Length")
 		c.Writer.Header().Del("Content-Type")
+		c.Writer.Header().Del("Content-Disposition")
+		c.Writer.Header().Del("Content-Security-Policy")
 		imageTaskError(c, service.ErrImageResultExpired)
 		return
 	}

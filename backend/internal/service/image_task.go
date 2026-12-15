@@ -25,17 +25,19 @@ const (
 	ImageTaskStatusCompleted  = "completed"
 	ImageTaskStatusFailed     = "failed"
 
+	imageTaskStorageGeminiS3         = "gemini_s3"
 	defaultImageTaskTTL              = 24 * time.Hour
 	defaultImageTaskExecutionTimeout = 30 * time.Minute
 )
 
 var (
-	ErrImageTasksDisabled     = infraerrors.New(http.StatusNotFound, "not_found_error", "async image tasks are not enabled")
-	ErrImageResultExpired     = infraerrors.New(http.StatusGone, "image_result_expired", "image result has expired")
-	ErrImageResultUnavailable = infraerrors.New(http.StatusServiceUnavailable, "image_result_unavailable", "image result is temporarily unavailable; retry the original link before it expires")
-	ErrImageTaskNotFound      = infraerrors.New(http.StatusNotFound, "IMAGE_TASK_NOT_FOUND", "image task not found")
-	ErrImageTaskForbidden     = infraerrors.New(http.StatusForbidden, "IMAGE_TASK_FORBIDDEN", "image task does not belong to this API key")
-	ErrImageTaskUnavailable   = infraerrors.New(http.StatusServiceUnavailable, "IMAGE_TASK_UNAVAILABLE", "image task storage is unavailable")
+	ErrGeminiSVGDownloadUnavailable = infraerrors.New(http.StatusServiceUnavailable, "IMAGE_RESULT_UNAVAILABLE", "The original SVG requires a separate HTTPS download address")
+	ErrImageTasksDisabled           = infraerrors.New(http.StatusNotFound, "not_found_error", "async image tasks are not enabled")
+	ErrImageResultExpired           = infraerrors.New(http.StatusGone, "image_result_expired", "image result has expired")
+	ErrImageResultUnavailable       = infraerrors.New(http.StatusServiceUnavailable, "image_result_unavailable", "image result is temporarily unavailable; retry the original link before it expires")
+	ErrImageTaskNotFound            = infraerrors.New(http.StatusNotFound, "IMAGE_TASK_NOT_FOUND", "image task not found")
+	ErrImageTaskForbidden           = infraerrors.New(http.StatusForbidden, "IMAGE_TASK_FORBIDDEN", "image task does not belong to this API key")
+	ErrImageTaskUnavailable         = infraerrors.New(http.StatusServiceUnavailable, "IMAGE_TASK_UNAVAILABLE", "image task storage is unavailable")
 )
 
 // ImageTaskRecord is the private Redis representation of an asynchronous image
@@ -92,8 +94,10 @@ type ImageStorageResolver func() (uploader *ImageResultUploader, enabled bool)
 // ImageTaskBinding captures the effective uploader at acceptance. Already
 // accepted work keeps its binding even if an administrator disables submissions.
 type ImageTaskBinding struct {
-	uploader *ImageResultUploader
-	release  func()
+	uploader     *ImageResultUploader
+	release      func()
+	gemini       bool
+	downloadHost string
 }
 
 func (b ImageTaskBinding) Release() {
@@ -228,6 +232,8 @@ func (s *ImageTaskService) CreateBound(ctx context.Context, owner ImageTaskOwner
 	}
 	if binding.IsLocal() {
 		task.StorageKind = "local"
+	} else if binding.IsGemini() {
+		task.StorageKind = imageTaskStorageGeminiS3
 	}
 	if err := s.store.Save(ctx, task, s.ttl); err != nil {
 		return nil, ErrImageTaskUnavailable.WithCause(err)
@@ -251,7 +257,7 @@ func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id str
 		return nil, ErrImageTaskNotFound
 	}
 	view := imageTaskToPublic(task)
-	if task.StorageKind == "local" && task.Status == ImageTaskStatusProcessing &&
+	if (task.StorageKind == "local" || task.StorageKind == imageTaskStorageGeminiS3) && task.Status == ImageTaskStatusProcessing &&
 		time.Now().Unix() >= task.CreatedAt+int64((defaultImageTaskExecutionTimeout+5*time.Minute)/time.Second) {
 		view.Status = "unknown"
 		view.Error = imageTaskErrorJSON("result_unknown", "The final result of the original task is not confirmed; do not resubmit the generation.")
@@ -391,7 +397,7 @@ func imageTaskErrorJSON(errorType, message string) json.RawMessage {
 // FailBound records the outcome of an already accepted task. Local completion
 // retries only the final record write, never the upstream request.
 func (s *ImageTaskService) FailBound(ctx context.Context, id string, statusCode int, taskErr json.RawMessage, binding ImageTaskBinding) error {
-	if !binding.IsLocal() {
+	if !binding.IsLocal() && !binding.IsGemini() {
 		return s.Fail(ctx, id, statusCode, taskErr)
 	}
 	return s.finishRecord(ctx, id, ImageTaskStatusFailed, statusCode, nil, taskErr, time.Now().UTC(), nil, "", true)
