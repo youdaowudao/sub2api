@@ -96,9 +96,13 @@ func geminiTaskInline(contentType, encoded string) string {
 	return fmt.Sprintf(`{"mimeType":%q,"data":%q}`, contentType, encoded)
 }
 
-func geminiTaskPayload(parts string) *GeminiImageTaskResponse {
+func geminiTaskPayload(parts string, includeRejected bool) *GeminiImageTaskResponse {
+	candidates := `{"finishReason":"STOP","content":{"parts":[` + parts + `]}}`
+	if includeRejected {
+		candidates = `{"finishReason":"IMAGE_SAFETY","content":{"parts":[` + parts + `]}},` + candidates
+	}
 	return &GeminiImageTaskResponse{SVG: true, status: http.StatusOK, originalMax: geminiTaskMaxOriginalBytes,
-		body: gjson.Parse(`{"candidates":[{"index":0,"finishReason":"IMAGE_SAFETY","content":{"parts":[` + parts + `]}},{"index":1,"finishReason":"STOP","content":{"parts":[` + parts + `]}}]}`)}
+		body: gjson.Parse(`{"candidates":[` + candidates + `]}`)}
 }
 
 func TestGeminiImageTaskRetainsSVGOriginalsAndRecoversLocal(t *testing.T) {
@@ -118,7 +122,7 @@ func TestGeminiImageTaskRetainsSVGOriginalsAndRecoversLocal(t *testing.T) {
 	second := geminiTaskInline(ImageSVGContentType, base64.StdEncoding.EncodeToString([]byte(svg2)))
 	preview := geminiTaskInline("image/png", base64.StdEncoding.EncodeToString(localTestPNG(t)))
 	parts := `{"thought":true,"inlineData":` + svg1 + `},{"inlineData":` + preview + `},{"inlineData":` + svg1 + `,"inline_data":` + second + `},{"inlineData":` + geminiTaskInline(ImageSVGContentType, "bad!") + `,"inline_data":` + second + `}`
-	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(parts), binding))
+	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(parts, true), binding))
 
 	reopened := localTestTaskService(store, local, nil)
 	finished, err := reopened.Get(ctx, owner, task.ID)
@@ -200,7 +204,7 @@ func TestGeminiImageTaskS3SafetyPartialSuccessAndUnknown(t *testing.T) {
 	require.Equal(t, ImageTaskStatusProcessing, store.task.Status)
 	encoded := geminiTaskInline(ImageSVGContentType, base64.StdEncoding.EncodeToString([]byte(geminiTaskSVG)))
 	parts := `{"inlineData":` + encoded + `},{"inlineData":` + encoded + `}`
-	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(parts), binding))
+	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(parts, false), binding))
 	finished, err := svc.Get(ctx, owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, ImageTaskStatusCompleted, finished.Status)
@@ -213,7 +217,7 @@ func TestGeminiImageTaskS3SafetyPartialSuccessAndUnknown(t *testing.T) {
 	require.NoError(t, err)
 	dtd := geminiTaskInline(ImageSVGContentType, base64.StdEncoding.EncodeToString([]byte(`<!DOCTYPE svg>`+geminiTaskSVG)))
 	preview := geminiTaskInline("image/png", base64.StdEncoding.EncodeToString(localTestPNG(t)))
-	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(`{"inlineData":`+dtd+`},{"inlineData":`+preview+`}`), binding))
+	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(`{"inlineData":`+dtd+`},{"inlineData":`+preview+`}`, false), binding))
 	failed, err := svc.Get(ctx, owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, ImageTaskStatusFailed, failed.Status)

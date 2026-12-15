@@ -203,7 +203,7 @@ func geminiTaskOriginal(part gjson.Result, svg bool, maxOriginal int64) ([]byte,
 			mime = item.Get("mime_type")
 		}
 		contentType := strings.ToLower(strings.TrimSpace(mime.String()))
-		if !isGeminiInlineImageMIMEType(contentType) && !(svg && contentType == ImageSVGContentType) {
+		if !isGeminiInlineImageMIMEType(contentType) && (!svg || contentType != ImageSVGContentType) {
 			continue
 		}
 		encoded := item.Get("data")

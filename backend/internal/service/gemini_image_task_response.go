@@ -58,7 +58,7 @@ func MarkGeminiImageTaskUnsent(ctx context.Context) {
 func ValidateGeminiImageTaskRequest(body []byte) (svg bool, err error) {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 || body[0] != '{' || !gjson.ValidBytes(body) {
-		return false, errors.New("Gemini image task requires a valid JSON object")
+		return false, errors.New("request body must be a valid JSON object for a Gemini image task")
 	}
 	if gjson.GetBytes(body, "stream").Bool() {
 		return false, errors.New("streaming cannot be submitted as a Gemini image task")
@@ -126,11 +126,11 @@ func (a *GeminiImageTaskResponse) read(c *gin.Context, resp *http.Response, acco
 	}
 	payload := string(buf[:n])
 	if !gjson.Valid(payload) {
-		return nil, errors.New("Gemini upstream returned an incomplete or invalid JSON response")
+		return nil, errors.New("upstream Gemini returned an incomplete or invalid JSON response")
 	}
 	root := gjson.Parse(payload)
 	if !root.IsObject() {
-		return nil, errors.New("Gemini upstream returned an invalid image response object")
+		return nil, errors.New("upstream Gemini returned an invalid image response object")
 	}
 	if account.Type == AccountTypeOAuth {
 		if inner := root.Get("response"); inner.IsObject() {
