@@ -84,7 +84,7 @@ func writeVideoPricingPreviewError(c *gin.Context, err error) {
 func (h *AccountHandler) previewScopedVideoPricing(c *gin.Context) {
 	ctx := c.Request.Context()
 	p := adminaccess.AccountRestrictedFromContext(ctx)
-	if p == nil || h.isSimpleMode() || len(p.Policy.RulesFor("accounts.video_cost.preview")) == 0 {
+	if p == nil || h.isSimpleMode() || !p.Policy.HasVideoFull() && len(p.Policy.RulesFor("accounts.video_cost.preview")) == 0 {
 		response.Forbidden(c, "未授权或当前模式不支持视频成本预览")
 		return
 	}
@@ -95,7 +95,7 @@ func (h *AccountHandler) previewScopedVideoPricing(c *gin.Context) {
 		return
 	}
 	account, err := h.adminService.GetAccount(ctx, req.AccountID)
-	if err != nil || account == nil || !p.Policy.AllowsAccount("accounts.video_cost.preview", adminaccess.Account{ID: account.ID, Type: account.Type, Platform: account.Platform, GroupIDs: account.GroupIDs}) {
+	if err != nil || account == nil || (!p.Policy.HasVideoFull() || !service.VideoCostAccount(account)) && !p.Policy.AllowsAccount("accounts.video_cost.preview", adminaccess.Account{ID: account.ID, Type: account.Type, Platform: account.Platform, GroupIDs: account.GroupIDs}) {
 		response.NotFound(c, "账户不存在")
 		return
 	}

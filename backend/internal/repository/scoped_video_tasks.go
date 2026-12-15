@@ -22,7 +22,18 @@ func scopedVideoTaskPredicate(ctx context.Context, alias, permission string, arg
 		return "FALSE"
 	}
 	terms := []string{}
+	original := []string{}
 	for _, r := range service.VideoTaskOperationRules(ctx, permission) {
+		if r.GroupFull() {
+			*args = append(*args, pq.Array(r.GroupIDs))
+			group := fmt.Sprintf("%s.group_id=ANY($%d)", alias, len(*args))
+			if permission == "video_tasks.charge_check" {
+				terms = append(terms, group)
+			} else {
+				original = append(original, group)
+			}
+			continue
+		}
 		if len(r.AccountTypes) == 0 || !r.AllGroups && len(r.GroupIDs) == 0 {
 			continue
 		}
@@ -38,10 +49,13 @@ func scopedVideoTaskPredicate(ctx context.Context, alias, permission string, arg
 		}
 		terms = append(terms, "("+clause+")")
 	}
-	if len(terms) == 0 {
+	if len(terms) > 0 {
+		original = append(original, "EXISTS (SELECT 1 FROM accounts a JOIN account_groups ag ON ag.account_id=a.id JOIN groups g ON g.id=ag.group_id WHERE a.id="+alias+".account_id AND ag.group_id="+alias+".group_id AND a.deleted_at IS NULL AND g.deleted_at IS NULL AND ("+strings.Join(terms, " OR ")+"))")
+	}
+	if len(original) == 0 {
 		return "FALSE"
 	}
-	return "EXISTS (SELECT 1 FROM accounts a JOIN account_groups ag ON ag.account_id=a.id JOIN groups g ON g.id=ag.group_id WHERE a.id=" + alias + ".account_id AND ag.group_id=" + alias + ".group_id AND a.deleted_at IS NULL AND g.deleted_at IS NULL AND (" + strings.Join(terms, " OR ") + "))"
+	return "(" + strings.Join(original, " OR ") + ")"
 }
 
 const videoRelayScopedChargeEligibleSQL = `( ` + videoRelayRefundRiskSQL + ` OR (sent_at IS NOT NULL AND (billing_state='charged' OR (billing_state='refunded' AND failure_reason='upstream_failed'))))`
@@ -50,9 +64,13 @@ func scopedVideoChargeFilter(ctx context.Context, args *[]any) string {
 	if adminaccess.RestrictedFromContext(ctx) == nil {
 		return videoRelayRefundRiskSQL
 	}
-	return videoRelayScopedChargeEligibleSQL + " AND " + scopedVideoTaskPredicate(ctx, "t", "video_tasks.charge_check", args)
+	extra := videoRelayScopedChargeEligibleSQL + " AND " + scopedVideoTaskPredicate(ctx, "t", "video_tasks.charge_check", args)
+	if adminaccess.GlobalVideo(ctx) {
+		return "(" + videoRelayRefundRiskSQL + " OR (" + extra + "))"
+	}
+	return extra
 }
-func scopedVideoTaskSelect(chargeScope string) string {
+func scopedVideoTaskSelect(chargeScope, diagnostic string) string {
 	return `SELECT t.task_id,t.account_id,t.group_id,t.model,t.upstream_model,t.seconds,t.resolution,
  t.upstream_task_id,t.upstream_request_id,t.status,t.billing_state,` + videoRelayAdminDisplayStatusSQL + `,t.progress,t.hold_amount::text,t.charged_amount::text,t.created_at,t.settled_at,t.sent_at,t.failure_reason,t.error_message,t.upstream_cost,
  COALESCE((SELECT a.name FROM accounts a WHERE a.id=t.account_id),''),COALESCE((SELECT g.name FROM groups g WHERE g.id=t.group_id),''),
@@ -64,14 +82,14 @@ func scopedVideoTaskSelect(chargeScope string) string {
  CASE WHEN NOT $2 THEN ` + videoRelayBillingCheckStateSQL + ` ELSE 'not_due' END,
  COALESCE(NOT $2 AND ` + videoRelayNetEligibleSQL + ` AND ` + chargeScope + `,false),
  t.upstream_cost::text, CASE WHEN NOT $2 THEN ` + videoRelayBillingFlagsSQL + ` ELSE '[]'::jsonb END
- FROM video_relay_tasks t`
+, ` + diagnostic + ` FROM video_relay_tasks t`
 }
 
 func (r *videoRelayRepository) GetScopedVideoTask(ctx context.Context, taskID string, hideCharge bool) (*service.ScopedVideoTaskRow, error) {
 	args := []any{taskID, hideCharge}
 	scope := scopedVideoTaskPredicate(ctx, "t", "video_tasks.read", &args)
 	chargeScope := scopedVideoTaskPredicate(ctx, "t", "video_tasks.charge_check", &args)
-	return scanScopedVideoTaskRow(r.db.QueryRowContext(ctx, scopedVideoTaskSelect(chargeScope)+" WHERE t.task_id=$1 AND "+scope, args...), hideCharge)
+	return scanScopedVideoTaskRow(r.db.QueryRowContext(ctx, scopedVideoTaskSelect(chargeScope, "NULL::text")+" WHERE t.task_id=$1 AND "+scope, args...), hideCharge)
 }
 
 func scanScopedVideoTaskRow(scanner scannable, hideCharge bool) (*service.ScopedVideoTaskRow, error) {
@@ -82,13 +100,19 @@ func scanScopedVideoTaskRow(scanner scannable, hideCharge bool) (*service.Scoped
 	var canNetReview bool
 	var risk bool
 	var storageError *string
+	var diagnostic sql.NullString
 	err := scanner.Scan(&row.TaskID, &row.AccountID, &row.GroupID, &row.Model, &row.UpstreamModel, &row.Seconds, &row.Resolution,
-		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &row.Status, &row.Progress, &task.HoldAmountText, &task.ChargedAmountText, &row.CreatedAt, &row.SettledAt, &task.SentAt, &task.FailureReason, &task.ErrorMessage, &row.UpstreamCost, &row.AccountName, &row.GroupName, &statusIDs, &risk, &evidence, &row.StorageState, &row.StorageDueAt, &row.StorageSize, &row.StorageAttempts, &storageError, &row.StorageVersioned, &row.RetentionExpiresAt, &row.StorageExpired, &task.BillingSnapshotPresent, &task.BillingCompletionObservedAt, &task.BillingBasis, &task.BillingReferenceSeconds, &task.BillingReconciliationRaw, &reviewRaw, &checkState, &canNetReview, &task.UpstreamCostText, &checkFlags)
+		&task.UpstreamTaskID, &task.UpstreamRequestID, &task.Status, &task.BillingState, &row.Status, &row.Progress, &task.HoldAmountText, &task.ChargedAmountText, &row.CreatedAt, &row.SettledAt, &task.SentAt, &task.FailureReason, &task.ErrorMessage, &row.UpstreamCost, &row.AccountName, &row.GroupName, &statusIDs, &risk, &evidence, &row.StorageState, &row.StorageDueAt, &row.StorageSize, &row.StorageAttempts, &storageError, &row.StorageVersioned, &row.RetentionExpiresAt, &row.StorageExpired, &task.BillingSnapshotPresent, &task.BillingCompletionObservedAt, &task.BillingBasis, &task.BillingReferenceSeconds, &task.BillingReconciliationRaw, &reviewRaw, &checkState, &canNetReview, &task.UpstreamCostText, &checkFlags, &diagnostic)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoRelayNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if diagnostic.Valid {
+		row.HasUpstreamDiagnostic = true
+		row.UpstreamDiagnostic = service.DecodeVideoRelayUpstreamDiagnostic(diagnostic.String)
+		row.UpstreamDiagnosticUnreadable = row.UpstreamDiagnostic == nil
 	}
 	row.SentAt = task.SentAt
 	row.BillingState = task.BillingState
@@ -168,7 +192,16 @@ func scanScopedVideoTaskRow(scanner scannable, hideCharge bool) (*service.Scoped
 // scoped projection/scanner. No full administrator DTO or per-task lookup.
 func (r *videoRelayRepository) ListScopedVideoTasks(ctx context.Context, f service.VideoRelayAdminFilter, offset, limit int) ([]service.ScopedVideoTaskRow, int64, error) {
 	args := []any{f.TaskID, f.HideChargeCheck}
-	scope := scopedVideoTaskPredicate(ctx, "t", adminaccess.AccountFullPermission, &args)
+	permission := adminaccess.AccountFullPermission
+	diagnostic := "NULL::text"
+	if f.IncludeUpstreamDiagnostic {
+		if !service.ValidVideoRelayTaskID(f.TaskID) || offset != 0 || limit != 20 {
+			return nil, 0, service.ErrVideoRelayNotFound
+		}
+		permission = adminaccess.GroupFullPermission
+		diagnostic = "t.upstream_diagnostic"
+	}
+	scope := scopedVideoTaskPredicate(ctx, "t", permission, &args)
 	where := " WHERE ($1::text='' OR t.task_id=$1) AND " + scope
 	add := func(expr string, v any) { args = append(args, v); where += " AND " + fmt.Sprintf(expr, len(args)) }
 	if f.AccountID > 0 {
@@ -196,7 +229,7 @@ func (r *videoRelayRepository) ListScopedVideoTasks(ctx context.Context, f servi
 		add("t.created_at < $%d", *f.EndAt)
 	}
 	if f.SendState == "pending" {
-		where += " AND t.billing_state='held' AND t.status='submitting' AND t.sent_at IS NULL AND t.upstream_task_id='' AND t.upstream_request_id=''"
+		where += " AND " + videoTaskPendingSQL
 	}
 	if f.RiskOnly {
 		where += " AND " + videoRelayRefundRiskSQL
@@ -215,7 +248,7 @@ func (r *videoRelayRepository) ListScopedVideoTasks(ctx context.Context, f servi
 	charge := scopedVideoTaskPredicate(ctx, "t", "video_tasks.charge_check", &selectArgs)
 	pagination := fmt.Sprintf(" ORDER BY t.created_at DESC,t.task_id DESC LIMIT $%d OFFSET $%d", len(selectArgs)+1, len(selectArgs)+2)
 	queryArgs := append(selectArgs, limit, offset)
-	rows, err := r.db.QueryContext(ctx, scopedVideoTaskSelect(charge)+where+pagination, queryArgs...)
+	rows, err := r.db.QueryContext(ctx, scopedVideoTaskSelect(charge, diagnostic)+where+pagination, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}

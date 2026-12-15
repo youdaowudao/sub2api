@@ -210,7 +210,7 @@ func (s *VideoRelayService) CheckUpstreamNetCharge(ctx context.Context, taskID s
 	if err != nil {
 		return unverified("profile_invalid")
 	}
-	account, err := s.videoRelayChargeAccount(ctx, task)
+	account, err := s.videoRelayChargeAccount(ctx, task, true)
 	if errors.Is(err, ErrAccountNotFound) || account == nil && err == nil {
 		return unverified("account_unavailable")
 	}
@@ -267,6 +267,6 @@ func (s *VideoRelayService) CheckUpstreamNetCharge(ctx context.Context, taskID s
 	if !saved.ReviewReadable {
 		projectedReview = nil
 	}
-	check := BuildVideoRelayBillingCheck(&projectedTask, projectedReview, saved.State, saved.Flags, adminaccess.RestrictedFromContext(ctx) != nil, true)
+	check := BuildVideoRelayBillingCheck(&projectedTask, projectedReview, saved.State, saved.Flags, adminaccess.RestrictedFromContext(ctx) != nil && !adminaccess.GlobalVideo(ctx), true)
 	return VideoRelayChargeCheckResult{Outcome: saved.Review.LastAttempt.Outcome, Reason: saved.Review.LastAttempt.Reason, Risk: risk, BillingCheck: check}, nil
 }

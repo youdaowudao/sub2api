@@ -27,7 +27,7 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	if groupID > 0 {
 		readPolicy.Rules = nil
 		for _, rule := range principal.Policy.Rules {
-			if (slices.Contains(rule.Permissions, "accounts.read") || slices.Contains(rule.Permissions, "accounts.config.read")) && (rule.AllGroups || slices.Contains(rule.GroupIDs, groupID)) {
+			if (rule.Grants("accounts.read") || rule.Grants("accounts.config.read")) && (rule.AllGroups || slices.Contains(rule.GroupIDs, groupID)) {
 				readPolicy.Rules = append(readPolicy.Rules, rule)
 			}
 		}
@@ -226,6 +226,10 @@ func (r *accountRepository) scopedAdminBindGroups(ctx context.Context, accountID
 func scopedAdminAccountPredicates(policy adminaccess.Policy, permission string) []dbpredicate.Account {
 	alternatives := []dbpredicate.Account{}
 	for _, rule := range policy.RulesFor(permission) {
+		if rule.GroupFull() {
+			alternatives = append(alternatives, dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDIn(rule.GroupIDs...)))
+			continue
+		}
 		if len(rule.AccountTypes) == 0 {
 			continue
 		}

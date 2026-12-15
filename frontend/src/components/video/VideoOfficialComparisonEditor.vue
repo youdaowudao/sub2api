@@ -2,7 +2,7 @@
   <fieldset class="space-y-3" :disabled="disabled">
     <p class="text-sm text-gray-500">{{ t('videoSpecs.officialHint') }}</p>
     <p v-for="key in unmatched" :key="key" class="vm-hint">
-      {{ t('videoSpecs.oldSlot') }} {{ key }}
+      {{ t(pausedKeys?.has(key)?'videoSpecs.paused':'videoSpecs.oldSlot') }} {{ key }}
       <button type="button" class="vm-btn vm-btn-sec" @click="emit('change',key,draftFor())">{{ t('videoSpecs.officialClear') }}</button>
     </p>
     <div v-for="{ slot, combo, draft } in rows" :key="slot.key" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
@@ -22,15 +22,21 @@
       </label>
       <template v-if="draft.examples">
         <div v-for="(e,i) in draft.examples" :key="i" class="mt-2 flex flex-wrap gap-2">
-          <label v-for="field in fields" :key="field" class="text-sm">
+          <label v-for="field in (e.output_unit ? splitFields : fields)" :key="field" class="text-sm">
             {{ t('videoSpecs.'+field) }}
-            <input class="input mt-1 w-28" :type="field==='aspect_ratio'?'text':'number'" step="any" :value="e[field]" :disabled="field==='reference_seconds'&&!combo.price.reference_billing_mode" @input="updateExample(slot.key,draft,i,field,$event)">
+            <input class="input mt-1 w-28" :type="field==='aspect_ratio'?'text':'number'" step="any" :value="e[field]" :disabled="(field==='reference_seconds'||field==='reference_price_per_second')&&!combo.references.min_videos" @input="updateExample(slot.key,draft,i,field,$event)">
           </label>
-          <button type="button" class="vm-btn vm-btn-sec" @click="emit('change',slot.key,{...draft,examples:draft.examples.filter((_,j)=>j!==i)})">{{ t('videoSpecs.removeExample') }}</button>
+          <label class="text-sm"><input type="checkbox" :checked="!!e.output_unit" @change="toggleSplit(slot.key,draft,i,e)" /> {{ t('videoSpecs.splitOfficial') }}</label>
+          <select v-if="e.output_unit" class="vm-select" :value="e.output_unit" @change="updateExample(slot.key,draft,i,'output_unit',$event)">
+            <option value="per_second">{{ t('videoSpecs.unitSecond') }}</option>
+            <option value="per_item">{{ t('videoSpecs.unitItem') }}</option>
+          </select>
+          <span v-if="e.output_unit && officialTotal(e)>0">{{ formatVideoPrice(officialTotal(e)) }}</span>
+          <button type="button" class="vm-btn vm-btn-sec" @click="emit('change',slot.key,{...draft,examples:draft.examples.length===1?undefined:draft.examples.filter((_,j)=>j!==i)})">{{ t('videoSpecs.removeExample') }}</button>
         </div>
         <button type="button" class="vm-btn vm-btn-sec" @click="emit('change',slot.key,{...draft,examples:[...draft.examples,blank(slot,combo)]})">{{ t('videoSpecs.addExample') }}</button>
       </template>
-      <button v-if="draft.examples||draft.unavailable" type="button" class="vm-btn vm-btn-sec" @click="emit('change',slot.key,draftFor())">{{ t('videoSpecs.officialClear') }}</button>
+      <button v-if="draft.unavailable" type="button" class="vm-btn vm-btn-sec" @click="emit('change',slot.key,draftFor())">{{ t('videoSpecs.officialClear') }}</button>
       <div v-else class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
         <label class="min-w-0 text-sm">
           {{ t('videoSpecs.officialAmount') }} {{ unit(combo) }}
@@ -38,14 +44,14 @@
         </label>
         <label class="min-w-0 text-sm">
           {{ t('videoSpecs.officialDiscount') }}
-          <input class="input mt-1 w-full" data-testid="video-official-discount" inputmode="decimal" :value="draft.discount" @input="edit(slot.key, 'discount', $event)" />
+          <input class="input mt-1 w-full" data-testid="video-official-discount" readonly :value="directDiscount(combo.price.amount,Number(draft.amount)) ?? ''" />
         </label>
-        <button type="button" class="vm-btn vm-btn-sec" :disabled="draft.amount === '' && draft.discount === ''" @click="emit('change', slot.key, { amount: '', discount: '' })">
+        <button type="button" class="vm-btn vm-btn-sec" :disabled="!draft.amount && !draft.examples" @click="emit('change', slot.key, { amount: '', discount: '' })">
           {{ t('videoSpecs.officialClear') }}
         </button>
       </div>
       <p v-if="!validOfficialDraft(draft,slot.key)" class="mt-2 vm-hint" role="status">{{ t(draft.examples?'videoSpecs.exampleInvalid':'videoSpecs.officialInvalid') }}</p>
-      <p v-else-if="officialDraftDiscountMismatch(combo.price.amount, draft)" class="mt-2 vm-hint" role="status">{{ t('videoSpecs.officialMismatch') }}</p>
+
     </div>
   </fieldset>
 </template>
@@ -53,11 +59,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { VideoCatalogModel,VideoOfficialSlot } from '@/api/videoModels'
+import type { VideoCatalogModel,VideoOfficialSlot,VideoOfficialExample } from '@/api/videoModels'
 import { durationText, formatVideoPrice, resolutionClass, resolutionLabel, type Combination } from './videoSpecDisplay'
-import { draftFor,officialDraftDiscountMismatch, validOfficialDraft, type OfficialDraft } from './videoOfficialComparison'
+import { draftFor,directDiscount,officialTotal, validOfficialDraft, type OfficialDraft } from './videoOfficialComparison'
 
-const props = defineProps<{ model: VideoCatalogModel; drafts: Record<string, OfficialDraft>; disabled: boolean }>()
+const props = defineProps<{ pausedKeys?:Set<string>; model: VideoCatalogModel; drafts: Record<string, OfficialDraft>; disabled: boolean }>()
 const emit = defineEmits<{ change: [key: string, draft: OfficialDraft] }>()
 const { t } = useI18n()
 const modeLabels = computed(() => ({
@@ -73,6 +79,12 @@ const rows = computed(() => [...new Map((props.model.official_slots ?? []).map(s
     return combo && draft ? [{ slot, combo, draft }] : []
   }))
 
+const splitFields=['output_seconds','reference_seconds','aspect_ratio','output_price','reference_price_per_second'] as const
+function toggleSplit(key:string,draft:OfficialDraft,index:number,e:VideoOfficialExample){
+ const {output_seconds,reference_seconds,aspect_ratio}=e
+ const changed:VideoOfficialExample={output_seconds,reference_seconds,aspect_ratio,...(e.output_unit?{amount:officialTotal(e)}:{output_unit:'per_second' as const,output_price:0,reference_price_per_second:0})}
+ emit('change',key,{...draft,examples:draft.examples?.map((row,i)=>i===index?changed:row)})
+}
 const fields=['output_seconds','reference_seconds','aspect_ratio','amount'] as const
 const unmatched=computed(()=>Object.keys(props.drafts).filter(key=>!props.model.official_slots?.some(s=>s.key===key)&&JSON.stringify(props.drafts[key])!==JSON.stringify(draftFor())))
 function blank(slot:VideoOfficialSlot,c:Combination){
@@ -80,11 +92,11 @@ function blank(slot:VideoOfficialSlot,c:Combination){
 }
 function mode(slot:VideoOfficialSlot,combo:Combination,event:Event){
  const m=(event.target as HTMLSelectElement).value
- emit('change',slot.key,{...draftFor(),examples:m==='examples'?[blank(slot,combo)]:undefined,unavailable:m==='unavailable'||undefined})
+ emit('change',slot.key,{...draftFor(),amount:m==='unavailable'?'':props.drafts[slot.key].amount,examples:m==='examples'?[blank(slot,combo)]:undefined,unavailable:m==='unavailable'||undefined})
 }
-function updateExample(key:string,draft:OfficialDraft,index:number,field:typeof fields[number],event:Event){
+function updateExample(key:string,draft:OfficialDraft,index:number,field:typeof fields[number]|typeof splitFields[number]|'output_unit',event:Event){
  const raw=(event.target as HTMLInputElement).value
- const value=field==='aspect_ratio'?raw.trim()||undefined:raw.trim()?Number(raw):NaN
+ const value=field==='aspect_ratio'||field==='output_unit'?raw.trim()||undefined:raw.trim()?Number(raw):NaN
  emit('change',key,{...draft,examples:draft.examples?.map((e,i)=>i===index?{...e,[field]:value}:e)})
 }
 function unit(combo: Combination) {

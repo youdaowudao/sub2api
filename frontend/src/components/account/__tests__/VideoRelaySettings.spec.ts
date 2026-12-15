@@ -292,3 +292,30 @@ describe('reference material settings',()=>{
     expect(settings.value.model_overrides?.base.reference_limits).toBeUndefined()
   })
 })
+
+it('retains the full continuous range and independent discrete draft when switching back',async()=>{
+ const row=ref({...defaultOpenAIVideoSettings(),min_seconds:5,max_seconds:30,default_seconds:5,models_by_seconds:{'30':'muse-video-30s'}})
+ const w=mount(defineComponent({components:{VideoRelayAdvancedSettings},setup:()=>({row}),template:'<VideoRelayAdvancedSettings v-model="row" spec-only />'}),{global:{plugins:[i18n()]}})
+ await w.get('select').setValue('discrete')
+ await w.get('[placeholder="5, 10, 15"]').setValue('5,10')
+ expect(row.value.max_seconds).toBe(10)
+ await w.get('select').setValue('range')
+ expect(row.value.max_seconds).toBe(30)
+ expect(row.value.models_by_seconds['30']).toBe('muse-video-30s')
+ await w.get('select').setValue('discrete')
+ expect(row.value.allowed_seconds).toEqual([5,10])
+})
+
+it('keeps inherited defaults distinct from explicit duration overrides for each mode',async()=>{
+ const defaults={...defaultOpenAIVideoSettings(),min_seconds:5,max_seconds:30,default_seconds:5}
+ const row=ref<VideoRelayModelOverride>({max_seconds:30,allowed_seconds:[]})
+ const w=mount(defineComponent({components:{VideoRelayAdvancedSettings},setup:()=>({row,defaults}),template:'<VideoRelayAdvancedSettings v-model="row" :defaults="defaults" spec-only />'}),{global:{plugins:[i18n()]}})
+ await w.get('select').setValue('discrete')
+ await w.get('[placeholder="5, 10, 15"]').setValue('10,20')
+ row.value.default_seconds=10
+ await w.get('select').setValue('range')
+ expect(row.value).toEqual({max_seconds:30,allowed_seconds:[]})
+ expect(Object.hasOwn(row.value,'default_seconds')).toBe(false)
+ await w.get('select').setValue('discrete')
+ expect(row.value).toEqual({max_seconds:30,allowed_seconds:[10,20],default_seconds:10})
+})

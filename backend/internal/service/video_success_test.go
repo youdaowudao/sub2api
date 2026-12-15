@@ -26,7 +26,7 @@ func TestVideoSuccessPrecedenceAndFreshness(t *testing.T) {
 	exact.Kind = "output"
 	get := func(records ...VideoSuccessRecord) *VideoSuccessDisplay {
 		rows := []VideoModelCombination{{Resolution: "720p", Seconds: VideoModelSeconds{Min: 5, Max: 10}}}
-		applyVideoSuccess(rows, records, now)
+		applyVideoSuccess(rows, records, now, "feed")
 		return rows[0].UpstreamSuccess
 	}
 	require.Equal(t, "model", get(model).Scope)
@@ -57,7 +57,11 @@ func TestVideoSuccessSourceScheduling(t *testing.T) {
 		settings := NewSettingService(newMockSettingRepo(), nil)
 		config := VideoSuccessSource{URL: "https://public.example.test/rates"}
 		manual := &VideoSuccessManual{Supply: "a", Manual: []VideoSuccessRecord{{Scope: "model"}}}
-		records := func() []VideoSuccessRecord { return settings.videoSuccessSnapshot().records("a", manual) }
+		records := func() []VideoSuccessRecord {
+			feed, fallback := settings.videoSuccessSnapshot().records("a", manual)
+			require.Equal(t, manual.Manual, fallback)
+			return feed
+		}
 		calls := 0
 		body := `{"a":[{"scope":"720p"}]}`
 		gateway := &OpenAIGatewayService{settingService: settings, httpUpstream: videoPricingFixtureTransport{do: func(r *http.Request, proxy string, id int64, limit int) (*http.Response, error) {
@@ -68,7 +72,7 @@ func TestVideoSuccessSourceScheduling(t *testing.T) {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}}}
 		go gateway.runVideoSuccessUpdates(ctx)
-		require.Equal(t, manual.Manual, records())
+		require.Empty(t, records())
 		for _, address := range []string{"http://public.example.test", "https://name@public.example.test", "https://public.example.test/?q=a"} {
 			require.Error(t, settings.SaveVideoSuccessSource(ctx, VideoSuccessSource{URL: address}))
 		}
@@ -89,12 +93,12 @@ func TestVideoSuccessSourceScheduling(t *testing.T) {
 		time.Sleep(time.Second)
 		synctest.Wait()
 		require.Equal(t, 2, calls)
-		require.Empty(t, records(), "no cached or manual fallback")
+		require.Empty(t, records(), "failed refresh discards stale feed")
 		require.NoError(t, settings.SaveVideoSuccessSource(ctx, VideoSuccessSource{}))
 		time.Sleep(4 * time.Hour)
 		synctest.Wait()
 		require.Equal(t, 2, calls)
-		require.Equal(t, manual.Manual, records())
+		require.Empty(t, records())
 	})
 }
 
@@ -168,4 +172,32 @@ func TestVideoSuccessSupplyTracksSegmentOwnership(t *testing.T) {
 
 	delete(metadata.Credentials, VideoSuccessRouteKey)
 	require.Empty(t, supply(metadata, other, true))
+}
+
+func TestVideoSuccessPerCombinationFallback(t *testing.T) {
+	now := time.Now()
+	zero := 0.
+	manual := VideoSuccessRecord{Scope: "model", Kind: "output", RealOnly: true, Start: now.Add(-7 * 24 * time.Hour), End: now, UpdatedAt: now, ExpiresAt: now.Add(time.Hour), Percent: &zero}
+	active := manual
+	active.Scope = "720p"
+	expired := active
+	expired.Scope = "1080p"
+	expired.ExpiresAt = now
+	saved := &VideoSuccessManual{Supply: "a", Manual: []VideoSuccessRecord{manual}}
+	snapshot := videoSuccessSnapshot{config: VideoSuccessSource{URL: "https://public.example.test/feed"}, feed: map[string][]VideoSuccessRecord{"a": {active, expired}}}
+	rows := []VideoModelCombination{{Resolution: "720p"}, {Resolution: "1080p"}, {Resolution: "480p"}}
+	feed, fallback := snapshot.records("a", saved)
+	applyVideoSuccess(rows, feed, now, "feed")
+	applyVideoSuccess(rows, fallback, now, "manual")
+	require.Equal(t, "feed", rows[0].UpstreamSuccess.Source)
+	for _, r := range rows[1:] {
+		require.Equal(t, "manual", r.UpstreamSuccess.Source)
+		require.Zero(t, r.UpstreamSuccess.Percent)
+	}
+	_, other := snapshot.records("b", saved)
+	require.Empty(t, other)
+	snapshot.unavailable = true
+	feed, fallback = snapshot.records("a", saved)
+	require.Empty(t, feed)
+	require.Empty(t, fallback)
 }

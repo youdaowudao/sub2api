@@ -25,6 +25,7 @@
       <p class="text-sm text-gray-500">{{ item.description || t('adminAccessKeys.noDescription') }} · {{ t('adminAccessKeys.expires', { value: item.expires_at || t('adminAccessKeys.never') }) }}</p>
       <p class="text-sm text-gray-500">{{ t('adminAccessKeys.lastUsed', { value: item.last_used_at || t('adminAccessKeys.neverUsed') }) }} {{ item.last_used_ip }}</p>
       <div class="space-y-1 text-sm text-gray-500" :aria-label="t('adminAccessKeys.summaryLabel')">
+        <p v-if="item.policy.global_permissions.includes('video.full')" class="font-semibold">{{ t('adminAccessKeys.permissions.video_dfull.label') }} · {{ t('adminAccessKeys.videoScope') }}</p>
         <p v-if="item.policy.full_access" class="font-semibold text-red-600">{{ t('adminAccessKeys.fullAccessLabel') }}</p>
 
         <p>{{ t('adminAccessKeys.summary', { globals: item.policy.global_permissions.length, rules: item.policy.rules.length }) }}</p>
@@ -59,17 +60,23 @@
         <p v-if="draft.policy.full_access" class="text-sm">{{ t('adminAccessKeys.rulesSuspended') }}</p>
       </div>
       <fieldset :disabled="busy || !!draft.policy.full_access" class="space-y-4">
+      <div class="space-y-2 rounded-lg border border-amber-300 p-3">
+        <label class="flex gap-2 font-semibold"><input v-model="draft.policy.global_permissions" data-test="video-full" type="checkbox" value="video.full" :disabled="!supportsVideoFull" />{{ t('adminAccessKeys.permissions.video_dfull.label') }}</label>
+        <p class="text-sm">{{ t('adminAccessKeys.videoScope') }}</p>
+        <p class="text-sm text-amber-700 dark:text-amber-300">{{ t(supportsVideoFull ? 'adminAccessKeys.videoImpact' : 'adminAccessKeys.unavailable') }}</p>
+      </div>
       <fieldset v-for="(rule, index) in draft.policy.rules" :key="index" class="space-y-3 rounded-lg border border-gray-200 p-3 dark:border-dark-700">
         <legend>{{ t('adminAccessKeys.ruleLegend', { index: index + 1 }) }}</legend>
-        <label class="flex gap-2"><input v-model="rule.all_groups" type="checkbox" />{{ t('adminAccessKeys.allGroups') }}</label>
+        <label class="flex gap-2"><input v-model="rule.all_groups" :disabled="rule.permissions.includes('groups.full')" type="checkbox" />{{ t('adminAccessKeys.allGroups') }}</label>
         <label class="block">{{ t('adminAccessKeys.groups') }}<select v-model="rule.group_ids" :data-test="`groups-${index}`" multiple class="input mt-1" :disabled="rule.all_groups"><optgroup v-for="section in groupedGroups" :key="section.category" :label="t('keys.providers.' + section.category)"><option v-for="group in section.groups" :key="group.id" :value="group.id">{{ group.name }}</option></optgroup></select></label>
+        <label class="flex gap-2 font-semibold"><input v-model="rule.permissions" :data-test="`group-full-${index}`" type="checkbox" value="groups.full" :disabled="!supportsGroupFull || rule.all_groups" />{{ t('adminAccessKeys.permissions.groups_dfull.label') }}</label>
+        <p class="text-sm">{{ t(supportsGroupFull ? 'adminAccessKeys.groupScope' : 'adminAccessKeys.unavailable') }}</p>
+        <p v-if="rule.permissions.includes('groups.full')" class="text-sm text-amber-700 dark:text-amber-300">{{ t('adminAccessKeys.replaceRule') }}</p>
+        <template v-else>
+        <p class="font-medium">{{ t('adminAccessKeys.partial') }}</p>
         <label class="flex gap-2"><input v-model="rule.include_ungrouped" type="checkbox" />{{ t('adminAccessKeys.includeUngrouped') }}</label>
         <div>{{ t('adminAccessKeys.accountTypes') }}<div class="flex flex-wrap gap-4"><label v-for="type in accountTypes" :key="type" class="flex gap-2"><input v-model="rule.account_types" type="checkbox" :value="type" />{{ type }}</label></div></div>
         <label class="block">{{ t('adminAccessKeys.platforms') }}<select v-model="rule.platforms" multiple class="input mt-1"><option v-for="platform in CONCRETE_PLATFORM_OPTIONS" :key="platform.value" :value="platform.value">{{ platform.label }}</option></select></label>
-        <div class="space-y-1">
-          <button type="button" :data-test="`video-ops-preset-${index}`" class="btn btn-secondary btn-sm" :disabled="!videoPresetReady" @click="applyVideoPreset(rule)">{{ t('adminAccessKeys.videoOpsPreset') }}</button>
-          <p class="text-sm text-gray-500">{{ t(videoPresetReady ? 'adminAccessKeys.videoOpsPresetHint' : 'adminAccessKeys.videoOpsPresetUnavailable') }}</p>
-        </div>
         <div>{{ t('adminAccessKeys.accountOperations') }}<div class="grid gap-2 sm:grid-cols-2"><label v-for="permission in accountPermissions" :key="permission.id" class="flex gap-2"><input v-model="rule.permissions" type="checkbox" :value="permission.id" />{{ permissionLabel(permission) }} <span class="text-xs text-gray-500">{{ permission.id }}</span></label></div></div>
         <div v-if="groupPermissions.length" class="space-y-2 rounded border border-amber-300 p-3">
           <p>{{ t('adminAccessKeys.groupOperations') }}</p>
@@ -89,6 +96,7 @@
             <span class="text-xs text-gray-500">{{ t('adminAccessKeys.noteModelsHint') }}</span>
           </label>
         </div>
+        </template>
         <button type="button" class="btn btn-secondary btn-sm" @click="draft.policy.rules.splice(index, 1)">{{ t('adminAccessKeys.removeRule') }}</button>
       </fieldset>
       <button type="button" data-test="add-rule" class="btn btn-secondary btn-sm" @click="draft.policy.rules.push(emptyRule())">{{ t('adminAccessKeys.addRule') }}</button>
@@ -159,29 +167,13 @@ watch(locale, () => {
   cancelFullAccess()
 })
 const accountTypes = ['oauth', 'setup-token', 'apikey', 'upstream', 'bedrock', 'service_account']
-const videoOpsPreset = [
-  'accounts.config.read', 'accounts.model_config.write', 'accounts.videos.write',
-  'groups.video_notes.write', 'groups.pricing.read', 'groups.pricing.write', 'accounts.video_cost.preview',
-  'video_tasks.read', 'video_tasks.charge_check', 'accounts.create', 'accounts.credentials',
-  'accounts.network', 'accounts.status', 'accounts.schedule', 'groups.list.read',
-  'groups.models.read', 'groups.models.write', 'accounts.full',
-]
-const videoPresetReady = computed(() => videoOpsPreset.every(id => permissions.value.some(p => p.id === id && (p.scope === 'account' || p.scope === 'group'))))
-function applyVideoPreset(rule: AccessRule) {
-  if (!videoPresetReady.value || busy.value || draft.value?.policy.full_access) return
-  if (!rule.group_ids.length && !rule.all_groups && !rule.include_ungrouped) {
-    error.value = t('adminAccessKeys.videoOpsPresetScopeRequired')
-    return
-  }
-  error.value = ''
-  if (!rule.account_types.length) rule.account_types = [...accountTypes]
-  rule.permissions = [...new Set([...rule.permissions, ...videoOpsPreset])]
-}
+const supportsGroupFull = computed(() => permissions.value.some(p => p.id === 'groups.full' && p.scope === 'group'))
+const supportsVideoFull = computed(() => permissions.value.some(p => p.id === 'video.full' && p.scope === 'global'))
 const accountPermissions = computed(() => permissions.value.filter(p => p.scope === 'account').sort((a, b) => Number(b.id === 'accounts.full') - Number(a.id === 'accounts.full')))
-const groupPermissions = computed(() => permissions.value.filter(p => p.scope === 'group'))
+const groupPermissions = computed(() => permissions.value.filter(p => p.scope === 'group' && p.id !== 'groups.full'))
 const globalCategories = computed(() => {
   const categories = new Map<string, Permission[]>()
-  for (const permission of permissions.value.filter(p => p.scope === 'global')) {
+  for (const permission of permissions.value.filter(p => p.scope === 'global' && p.id !== 'video.full')) {
     const name = permissionCategory(permission)
     categories.set(name, [...(categories.get(name) || []), permission])
   }
@@ -208,6 +200,7 @@ function setNoteModels(rule: AccessRule, event: Event) {
 }
 function ruleSummary(rule: AccessRule): string {
   const selectedGroups = rule.all_groups ? t('adminAccessKeys.allGroupsSummary') : rule.group_ids.map(id => groups.value.find(group => group.id === id)?.name || t('adminAccessKeys.groupFallback', { id })).join(t('adminAccessKeys.listSeparator')) || t('adminAccessKeys.noGroups')
+  if (rule.permissions.includes('groups.full')) return selectedGroups + ' · ' + t('adminAccessKeys.permissions.groups_dfull.label')
   const groupLabel = selectedGroups + (rule.include_ungrouped ? t('adminAccessKeys.ungroupedSummary') : '')
   const types = rule.account_types.join(t('adminAccessKeys.listSeparator')) || t('adminAccessKeys.noAccountTypes')
   const platforms = rule.platforms.join(t('adminAccessKeys.listSeparator')) || t('adminAccessKeys.anyPlatform')
@@ -246,6 +239,7 @@ function edit(item?: AdminKey) {
   fullAccessConfirmed.value = false
   editingID.value = item?.id || ''
   draft.value = item ? JSON.parse(JSON.stringify({ name: item.name, description: item.description, enabled: item.enabled, expires_at: item.expires_at, allowed_ips: item.allowed_ips, policy: item.policy, expected_updated_at: item.updated_at })) : { name: '', description: '', enabled: true, expires_at: null, allowed_ips: [], policy: { rules: [emptyRule()], global_permissions: [] } }
+  if (draft.value && supportsGroupFull.value && !draft.value.policy.rules.length) draft.value.policy.rules.push(emptyRule())
   const date = item?.expires_at ? new Date(item.expires_at) : null
   expiration.value = date ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
   initialExpiration.value = expiration.value
@@ -282,8 +276,24 @@ async function save() {
   if (!draft.value.name.trim()) { error.value = t('adminAccessKeys.nameRequired'); return }
   const date = expiration.value ? new Date(expiration.value) : null
   if (date && !Number.isFinite(date.getTime())) { error.value = t('adminAccessKeys.expirationInvalid'); return }
-  if (draft.value.policy.rules.some(rule => rule.permissions.includes('accounts.full') && (!rule.account_types.length || (!rule.all_groups && !rule.include_ungrouped && !rule.group_ids.length)))) { error.value = t('adminAccessKeys.accountFullAccessScopeRequired'); return }
   const input: AdminKeyInput = JSON.parse(JSON.stringify(draft.value))
+  if (input.policy.rules.some(rule => rule.permissions.includes('groups.full') && (!rule.group_ids.length || rule.all_groups))) {
+    error.value = t('adminAccessKeys.groupRequired')
+    return
+  }
+  if ((!supportsVideoFull.value && input.policy.global_permissions.includes('video.full')) ||
+      (!supportsGroupFull.value && input.policy.rules.some(rule => rule.permissions.includes('groups.full')))) {
+    error.value = t('adminAccessKeys.unavailable')
+    return
+  }
+  // A blank editor row is not an additional saved group rule.
+  const original = items.value.find(item => item.id === editingID.value)
+  if (supportsGroupFull.value && !original?.policy.rules.length && input.policy.rules.length === 1 &&
+      JSON.stringify(input.policy.rules[0]) === JSON.stringify(emptyRule())) input.policy.rules = []
+  input.policy.rules = input.policy.rules.map(rule => rule.permissions.includes('groups.full')
+    ? { ...emptyRule(), permissions: ['groups.full'], group_ids: rule.group_ids }
+    : rule)
+  if (input.policy.rules.some(rule => rule.permissions.includes('accounts.full') && (!rule.account_types.length || (!rule.all_groups && !rule.include_ungrouped && !rule.group_ids.length)))) { error.value = t('adminAccessKeys.accountFullAccessScopeRequired'); return }
   input.confirm_full_access = !!input.policy.full_access && fullAccessConfirmed.value
   delete input.policy.account_full_access
   input.name = input.name.trim()
@@ -291,7 +301,14 @@ async function save() {
   if (expiration.value !== initialExpiration.value) input.expires_at = date?.toISOString() || null
   input.allowed_ips = ips.value.split(/[\n,]/).map(ip => ip.trim()).filter(Boolean)
   await mutate(async () => {
-    if (editingID.value) replace(await api.update(editingID.value, input))
+    if (editingID.value) {
+      try { replace(await api.update(editingID.value, input)) } catch (e) {
+        const failure = e as { status?: number, code?: string }
+        if (failure?.status === 409) throw new Error(t('adminAccessKeys.stale'))
+        if (failure?.code === 'ERR_NETWORK' || failure?.code === 'ECONNABORTED') throw new Error(t('adminAccessKeys.uncertain'))
+        throw e
+      }
+    }
     else { const result = await api.create(input); replace(result.item); secret.value = result.key }
     draft.value = null
     notice.value = t('adminAccessKeys.saved')

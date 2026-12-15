@@ -248,7 +248,7 @@
             </select>
           </label>
           <VideoPriceRulesField v-if="props.enableVideoRules && entry.billing_mode==='video' && props.platform==='openai' && entry.video_rules!=null"
-            :model-value="entry.video_rules" @update:model-value="updateVideoRules" />
+            :model-value="entry.video_rules" :reset-unit-price="videoOnly" @update:model-value="updateVideoRules" />
           <template v-else>
           <div v-if="isCustomerVideoPricing" class="mt-3 text-xs text-gray-500 dark:text-gray-400">
             <p class="font-medium">{{ t('admin.channels.form.videoPricingGuideTitle') }}</p>

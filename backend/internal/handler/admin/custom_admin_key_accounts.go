@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,6 +89,16 @@ func scopedAdminAccountConfigDTO(a *service.Account, p adminaccess.Policy, detai
 	var out gin.H
 	if old {
 		out = scopedAdminAccountDTO(a, p)
+		if detail && p.MayChangeAllGroups(a.GroupIDs) {
+			if rpm, ok := a.Extra["base_rpm"]; ok {
+				extra, _ := out["extra"].(gin.H)
+				if extra == nil {
+					extra = gin.H{}
+				}
+				extra["base_rpm"] = rpm
+				out["extra"] = extra
+			}
+		}
 	} else {
 		out = gin.H{"id": a.ID, "name": a.Name, "platform": a.Platform, "type": a.Type, "status": a.Status, "schedulable": a.Schedulable}
 	}
@@ -170,8 +182,17 @@ func scopedAdminAccountConfigDTO(a *service.Account, p adminaccess.Policy, detai
 
 // ScopedAdminKeyAccounts 在原处理器前完成独立授权和安全输出。
 func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
+	ctx := c.Request.Context()
+	if p := adminaccess.RestrictedFromContext(ctx); p != nil && adminaccess.IsAccountDomain(ctx) && adminaccess.Domain(ctx) == 0 {
+		if !h.selectOperationsContract(c, p.Policy) {
+			return
+		}
+	}
 	principal := adminaccess.AccountRestrictedFromContext(c.Request.Context())
 	if principal == nil {
+		return
+	}
+	if adminaccess.Domain(c.Request.Context()) == adminaccess.VideoResource && adminaccess.VideoOperator(c.Request.Context()) {
 		return
 	}
 	path := c.FullPath()
@@ -208,7 +229,7 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		response.Error(c, 503, "受限账户服务不可用")
 		return
 	}
-	ctx := c.Request.Context()
+	ctx = c.Request.Context()
 	if path == base && c.Request.Method == "GET" {
 		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 		size, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
@@ -249,6 +270,14 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		resource := adminaccess.Account{ID: id, GroupIDs: accountGroupIDs(a), Type: accountType(a), Platform: accountPlatform(a)}
 		old := principal.Policy.AllowsAccount("accounts.read", resource)
 		config := path == base+"/:id" && principal.Policy.AllowsAccount("accounts.config.read", resource)
+		if err == nil && a != nil && path == base+"/:id" && !config && principal.Policy.HasVideoFull() && service.VideoCostAccount(a) {
+			var out gin.H
+			if old {
+				out = scopedAdminAccountDTO(a, principal.Policy)
+			}
+			writeVideoCostAccount(c, a, out, h.isSimpleMode())
+			return
+		}
 		if err != nil || a == nil || (!old && !config) {
 			response.Error(c, 404, "账户不存在")
 			return
@@ -453,4 +482,104 @@ func (h *AccountHandler) invalidateScopedAccountToken(ctx context.Context, accou
 	service.AfterAccountCommit(ctx, func(committed context.Context) {
 		_ = h.tokenCacheInvalidator.InvalidateToken(committed, account)
 	})
+}
+
+// Decide the contract before Abort. A group-only key may use either the
+// ordinary form or the legacy partial patch without changing request headers.
+func (h *AccountHandler) selectOperationsContract(c *gin.Context, p adminaccess.Policy) bool {
+	ctx := c.Request.Context()
+	const base = "/api/v1/admin/accounts"
+	path := c.FullPath()
+	if !p.HasGroups() && !p.HasVideoFull() {
+		return true
+	}
+	if path == base+"/video-pricing-preview" && adminaccess.AccountFullAccessFromContext(ctx) {
+		raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, videoPricingPreviewBodyLimit))
+		if err != nil {
+			c.Abort()
+			response.Error(c, 413, "无法读取视频价格预览，请减少型号后重试")
+			return false
+		}
+		c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) == nil && fields["account_id"] != nil {
+			c.Request = c.Request.WithContext(adminaccess.WithoutStandardAccountContract(ctx))
+		}
+		return true
+	}
+	if path != base+"/:id" || c.Request.Method != "PUT" {
+		if p.HasGroups() && path == base && c.Request.Method == "POST" && !adminaccess.AccountFullAccessFromContext(ctx) {
+			return h.selectCreateContract(c, p)
+		}
+		return true
+	}
+	raw, err := c.GetRawData()
+	var fields map[string]json.RawMessage
+	if err != nil || adminaccess.DecodeStrictJSON(raw, &fields) != nil || len(fields) == 0 {
+		c.Abort()
+		response.BadRequest(c, "账号参数无效，本次未保存")
+		return false
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	if len(fields) == 1 && fields["group_ids"] != nil && p.HasGroups() && adminaccess.AccountFullAccessFromContext(ctx) {
+		c.Request = c.Request.WithContext(service.WithGroupBindingOnly(ctx))
+		return true
+	}
+	if fields["video_settings_patch"] != nil || fields["model_mapping_patch"] != nil || fields["compact_model_mapping_patch"] != nil || fields["proxy_mode"] != nil || fields["random_proxy"] != nil || fields["schedulable"] != nil || len(fields) == 1 && fields["group_ids"] != nil && !adminaccess.AccountFullAccessFromContext(ctx) {
+		c.Request = c.Request.WithContext(adminaccess.WithoutStandardAccountContract(ctx))
+		return true
+	}
+	if !p.HasGroups() || adminaccess.AccountFullAccessFromContext(ctx) {
+		return true
+	}
+	if c.GetHeader("X-Admin-Account-Contract") == "standard" || ordinaryAccountForm(fields) {
+		c.Request = c.Request.WithContext(adminaccess.WithGroupAccountContract(ctx))
+	}
+	return true
+}
+
+func ordinaryAccountForm(fields map[string]json.RawMessage) bool {
+	for _, name := range []string{"type", "extra", "preserve_model_mapping", "confirm_mixed_channel_risk", "upstream_billing_probe_enabled", "upstream_billing_group_sync_enabled", "upstream_billing_rate_sync_enabled"} {
+		if fields[name] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *AccountHandler) selectCreateContract(c *gin.Context, p adminaccess.Policy) bool {
+	raw, err := c.GetRawData()
+	var fields map[string]json.RawMessage
+	if err != nil || adminaccess.DecodeStrictJSON(raw, &fields) != nil || len(fields) == 0 {
+		c.Abort()
+		response.BadRequest(c, "账号参数无效，本次未保存")
+		return false
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	var targets []int64
+	if json.Unmarshal(fields["group_ids"], &targets) != nil || !p.MayChangeAllGroups(targets) {
+		return true
+	}
+	if fields["video_settings_patch"] == nil && fields["model_mapping_patch"] == nil && fields["compact_model_mapping_patch"] == nil && fields["schedulable"] == nil && fields["proxy_mode"] == nil && fields["random_proxy"] == nil {
+		c.Request = c.Request.WithContext(adminaccess.WithGroupAccountContract(c.Request.Context()))
+	}
+	return true
+}
+
+func writeVideoCostAccount(c *gin.Context, a *service.Account, out gin.H, simple bool) {
+	cfg, safe := service.ScopedVideoConfigMode(a, simple)
+	if !safe {
+		response.Error(c, 409, "现有视频配置无法安全读取")
+		return
+	}
+	if out == nil {
+		out = gin.H{"id": a.ID}
+	}
+	credentials, _ := out["credentials"].(gin.H)
+	if credentials == nil {
+		credentials = gin.H{}
+		out["credentials"] = credentials
+	}
+	credentials["openai_videos"] = cfg
+	response.Success(c, out)
 }

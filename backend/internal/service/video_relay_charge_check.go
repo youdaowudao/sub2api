@@ -228,14 +228,14 @@ func selectVideoRelayCharge(task *VideoRelayTask, previous *VideoRelayChargeEvid
 
 // CheckUpstreamCharge is an isolated administrator action. It never calls
 // submission, tracking, settlement, or ordinary usage/balance mutation methods.
-func (s *VideoRelayService) videoRelayChargeAccount(ctx context.Context, task *VideoRelayTask) (*Account, error) {
+func (s *VideoRelayService) videoRelayChargeAccount(ctx context.Context, task *VideoRelayTask, netCheck bool) (*Account, error) {
 	reader, ok := s.gateway.accountRepo.(videoRelayRouteReader)
 	if !ok {
 		return nil, errors.New("video charge account reader unavailable")
 	}
 	var account *Account
 	var err error
-	if adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.RestrictedFromContext(ctx) != nil && (!adminaccess.GlobalVideo(ctx) || !netCheck && !task.EligibleForChargeCheck()) {
 		scopedReader, ok := s.gateway.accountRepo.(interface {
 			GetScopedVideoRelayAccount(context.Context, int64, int64) (*Account, error)
 		})
@@ -268,7 +268,7 @@ func (s *VideoRelayService) CheckUpstreamCharge(ctx context.Context, taskID stri
 	if task.UpstreamRequestID != "" && !validVideoRelayChargeRequestID(task.UpstreamRequestID) || ids == (videoRelayChargeIDs{}) {
 		return unverified("missing_identifier")
 	}
-	account, err := s.videoRelayChargeAccount(ctx, task)
+	account, err := s.videoRelayChargeAccount(ctx, task, false)
 	if errors.Is(err, ErrAccountNotFound) {
 		return unverified("account_unavailable")
 	}

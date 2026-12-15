@@ -80,7 +80,7 @@ func TestVideoOfficialComparisonPatchKeepsOtherPresentation(t *testing.T) {
 
 	fields["video_presentation_patch"] = json.RawMessage(`{"official_comparisons":{"video-a":{"720p/5/10/false/per_output_second/":{"amount":2}}}}`)
 	_, err = ApplyScopedGroupPricePatch(row, fields, nil, 1)
-	require.ErrorIs(t, err, ErrVideoOfficialComparisonInvalid)
+	require.NoError(t, err)
 	fields["video_presentation_patch"] = json.RawMessage(`{"official_comparisons":{"video-a":{"720p/5/10/false/per_output_second/":{"amount":"2","discount":1}}}}`)
 	_, err = ApplyScopedGroupPricePatch(row, fields, nil, 1)
 	require.ErrorIs(t, err, ErrVideoOfficialComparisonInvalid)
@@ -117,7 +117,7 @@ func TestVideoOfficialOffersUseMatchingTierAndCurrentAmount(t *testing.T) {
 	offers = videoOfficialOffers([]VideoModelCombination{wide}, configured)
 	require.Len(t, offers, 1)
 	require.Equal(t, 1.0, offers[0].Amount)
-	require.Nil(t, offers[0].Discount)
+	require.Equal(t, 5., *offers[0].Discount)
 }
 
 func TestRestrictedVideoNotes(t *testing.T) {
@@ -247,7 +247,12 @@ func TestVideoExamplesAreConditional(t *testing.T) {
 	require.Equal(t, 6., offers[0].Examples[1].Discount)
 	require.Empty(t, videoOfficialOffers([]VideoModelCombination{c}, saved))
 	c.RequiredAspectRatios = []string{"16:9", "9:16"}
-	require.Empty(t, videoOfficialContexts([]VideoModelCombination{c}, saved))
+	mismatch := videoOfficialContexts([]VideoModelCombination{c}, saved)
+	require.Len(t, mismatch, 1)
+	require.Empty(t, mismatch[0].Examples)
+	result, err := json.Marshal(mismatch[0])
+	require.NoError(t, err)
+	require.JSONEq(t, `{"combination_index":0,"mismatch":true}`, string(result))
 	for _, bad := range []VideoOfficialExample{{Output: 16, Amount: 12}, {Output: 5, Amount: 1}, {Output: 8, Amount: 4, Reference: 2}} {
 		require.False(t, (VideoOfficialComparison{Examples: []VideoOfficialExample{examples[0], bad}}).validFor(key))
 	}
@@ -263,4 +268,81 @@ func TestVideoExampleCannotExceedReferenceCap(t *testing.T) {
 	require.Len(t, offers[0].Examples, 1)
 	require.Equal(t, 5., offers[0].Examples[0].Reference)
 	require.Equal(t, 5.3, offers[0].Examples[0].Discount)
+}
+
+func TestOperationsFullVideoWrites(t *testing.T) {
+	group := &adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"groups.full"}, GroupIDs: []int64{8}}}}
+	video := &adminaccess.Policy{GlobalPermissions: []string{"video.full"}}
+	for _, p := range []*adminaccess.Policy{group, video} {
+		row := videoOperationsRow()
+		fields := ScopedGroupPriceRow{"expected_updated_at": row["updated_at"]}
+		for _, patch := range []string{`{"official_comparisons":{"video-a":{"720p/5/10/false/per_output_second/":{"amount":2.5,"discount":0}}}}`, `{"notes":{"video-a":"new","video-b":"future"}}`} {
+			fields["video_presentation_patch"] = json.RawMessage(patch)
+			changes, err := ApplyScopedGroupPricePatch(row, fields, p, 8)
+			require.NoError(t, err)
+			row["video_presentation"] = changes["video_presentation"]
+		}
+		entries := DecodeVideoPresentation(row["video_presentation"])
+		require.Equal(t, 2.5, entries["video-a"].OfficialComparisons["720p/5/10/false/per_output_second/"].Amount)
+		require.Equal(t, "future", entries["video-b"].Note)
+		_, err := ApplyScopedGroupPricePatch(row, fields, group, 9)
+		require.Error(t, err)
+		delete(fields, "video_presentation_patch")
+		for _, action := range []string{"pause", "delist"} {
+			fields.Set("video_sale_patch", map[string]string{"model": "video-a", "action": action})
+			changes, err := ApplyScopedGroupPricePatch(row, fields, p, 8)
+			require.NoError(t, err)
+			row["video_presentation"] = changes["video_presentation"]
+			if action == "pause" {
+				require.True(t, DecodeVideoPresentation(row["video_presentation"])["video-a"].Paused)
+			} else {
+				require.NotContains(t, DecodeVideoPresentation(row["video_presentation"]), "video-a")
+			}
+		}
+	}
+}
+
+func TestVideoFullCannotAddTextPricing(t *testing.T) {
+	row := videoOperationsRow()
+	row["model_pricing"] = json.RawMessage(`[{"platform":"openai","models":["gpt-5.4"],"billing_mode":"video","video_rules":[{"resolution":"720p","min_seconds":5,"max_seconds":10,"unit":"per_item","price":1,"has_reference_video":false}]}]`)
+	policy := &adminaccess.Policy{GlobalPermissions: []string{"video.full"}}
+	var group Group
+	require.NoError(t, json.Unmarshal(row["model_pricing"], &group.ModelPricing))
+	require.Nil(t, matchGroupModelPricingOnce(&group, "gpt-5.4", false))
+	require.NotNil(t, matchGroupModelPricingOnce(&group, "gpt-5.4", true))
+	for _, name := range []string{"gpt-5.4", "gpt-5.5"} {
+		fields := ScopedGroupPriceRow{"expected_updated_at": row["updated_at"]}
+		fields.Set("model_pricing_patch", map[string]any{"upsert": []any{map[string]any{"platform": "openai", "models": []string{name}, "billing_mode": "video", "per_request_price": 2}}})
+		changes, err := ApplyScopedGroupPricePatch(row, fields, policy, 9)
+		require.Error(t, err)
+		require.Nil(t, changes)
+	}
+	require.NoError(t, json.Unmarshal(row["model_pricing"], &group.ModelPricing))
+	require.Nil(t, matchGroupModelPricingOnce(&group, "gpt-5.4", false))
+}
+
+func TestVideoFullCannotChangeOtherPricing(t *testing.T) {
+	row := videoOperationsRow()
+	row["model_pricing"] = json.RawMessage(`[{"models":["image-only"],"billing_mode":"per_request","per_request_price":2},{"models":["video-a"],"billing_mode":"video","per_request_price":1}]`)
+	policy := &adminaccess.Policy{GlobalPermissions: []string{"video.full"}}
+	for _, patch := range []string{
+		`{"upsert":[{"platform":"openai","models":["image-only"],"billing_mode":"video","per_request_price":1}]}`,
+		`{"remove":[{"models":["image-only"]}]}`,
+		`{"upsert":[{"platform":"openai","models":["video-a"],"billing_mode":"per_request","per_request_price":2}]}`,
+	} {
+		_, err := ApplyScopedGroupPricePatch(row, ScopedGroupPriceRow{"expected_updated_at": row["updated_at"], "model_pricing_patch": json.RawMessage(patch)}, policy, 9)
+		require.Error(t, err)
+	}
+	fields := ScopedGroupPriceRow{"expected_updated_at": row["updated_at"], "model_pricing_patch": json.RawMessage(`{"create_only":true,"upsert":[{"platform":"openai","models":["future-video"],"billing_mode":"video","video_rules":[{"resolution":"720p","min_seconds":5,"max_seconds":10,"unit":"per_item","price":2,"has_reference_video":false}]}]}`)}
+	changes, err := ApplyScopedGroupPricePatch(row, fields, policy, 9)
+	require.NoError(t, err)
+	require.Contains(t, string(changes["model_pricing"]), "future-video")
+	row["model_pricing"] = changes["model_pricing"]
+	fields = ScopedGroupPriceRow{"expected_updated_at": row["updated_at"], "video_presentation_patch": json.RawMessage(`{"notes":{"future-video":"available"}}`)}
+	changes, err = ApplyScopedGroupPricePatch(row, fields, policy, 9)
+	require.NoError(t, err)
+	require.Equal(t, "available", DecodeVideoPresentation(changes["video_presentation"])["future-video"].Note)
+	fields.Set("image_price_1k", 2)
+	_, err = ApplyScopedGroupPricePatch(row, fields, policy, 9)
+	require.Error(t, err)
 }

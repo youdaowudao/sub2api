@@ -56,6 +56,12 @@ func TestAccountOpsTaskListAndExactContracts(t *testing.T) {
 	rows, total, err = repo.ListScopedVideoTasks(full, service.VideoRelayAdminFilter{SendState: "pending"}, 0, 20)
 	require.NoError(t, err)
 	require.Len(t, rows, 1, "frozen before queue insertion still counts as pending")
+	global := adminaccess.WithPrincipal(ctx, &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"video.full"}, Rules: adminaccess.FromContext(full).Policy.Rules}})
+	pending := service.VideoRelayAdminFilter{TaskID: task.TaskID, SendState: "pending"}
+	listed, n, e := repo.ListAdmin(global, pending, 0, 1)
+	require.NoError(t, e)
+	require.Len(t, listed, 1)
+	require.EqualValues(t, 1, n)
 	require.EqualValues(t, 1, total)
 	_, err = integrationDB.ExecContext(ctx, `UPDATE video_relay_tasks SET sent_at=NOW() WHERE task_id=$1`, task.TaskID)
 	require.NoError(t, err)
@@ -63,6 +69,10 @@ func TestAccountOpsTaskListAndExactContracts(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, rows)
 	require.Zero(t, total)
+	listed, n, e = repo.ListAdmin(global, pending, 0, 1)
+	require.NoError(t, e)
+	require.Empty(t, listed)
+	require.Zero(t, n)
 	// Preserve a granular grant in a different rule while using standard calls.
 	mixed := accountOpsRepositoryContext(task.GroupID+1000000, "openai")
 	p := adminaccess.FromContext(mixed)
@@ -73,7 +83,21 @@ func TestAccountOpsTaskListAndExactContracts(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, rows, "granular grant does not become a list grant")
 	require.Zero(t, total)
+	groups := adminaccess.WithPrincipal(ctx, &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{
+		{GroupIDs: []int64{task.GroupID + 1}, Permissions: []string{"groups.full"}}, p.Policy.Rules[1],
+	}}})
+	_, err = repo.GetScopedVideoTask(groups, task.TaskID, false)
+	require.NoError(t, err)
+	rows, total, err = repo.ListScopedVideoTasks(groups, service.VideoRelayAdminFilter{}, 0, 20)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	require.Zero(t, total)
 	require.NoError(t, accounts.BindGroups(ctx, task.AccountID, nil))
+	adminaccess.FromContext(groups).Policy.Rules[0].GroupIDs = []int64{task.GroupID}
+	rows, total, err = repo.ListScopedVideoTasks(groups, service.VideoRelayAdminFilter{TaskID: task.TaskID}, 0, 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 1, total)
 	_, err = repo.GetScopedVideoTask(full, task.TaskID, false)
 	require.ErrorIs(t, err, service.ErrVideoRelayNotFound)
 }

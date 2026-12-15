@@ -20,17 +20,18 @@ export function formatVideoPrice(v: number) {
  if ((s.split('.')[1] || '').length < 2) s = v.toFixed(2)
  return '¥' + s
 }
-// The returned amount is already in the site's billing unit; only the visible
-// symbol changes. These two exact products require a source video for editing.
-export function isSourceVideoModel(id: string) {
- return id === 'gemini-omni-1.2-flash-v2v' || id === 'omni-fast-v2v'
+export function hasSourceVideo(c: Combination) {
+ return !!c.references.single_video_url_required
 }
-export function hasSourceVideo(id: string, c: Combination) {
- return isSourceVideoModel(id) && c.references.min_videos === 1 && c.references.max_videos === 1
+export function specLabel(spec:import('@/api/videoModels').VideoSpecPause,t:Translate){
+ return [resolutionLabel(spec.resolution),durationText({seconds:{min:spec.min_seconds,max:spec.max_seconds}},t),t(spec.with_video?'videoSpecs.withVideo':'videoSpecs.withoutVideo')].join(' · ')
 }
-export function is480Paused(id: string, combinations: Combination[]) {
- return id === 'seedance2.0(原生过真人/9图3视频3音频/5-15秒/480P、720P/按秒)' &&
-  combinations.some(c => c.resolution === '720p') && !combinations.some(c => c.resolution === '480p')
+export function specTargets(c:Combination,seconds=c.seconds) {
+ const base={resolution:c.resolution,with_video:c.references.min_videos>0}
+ return seconds.values?seconds.values.map(s=>({...base,min_seconds:s,max_seconds:s})):[{...base,min_seconds:seconds.min,max_seconds:seconds.max}]
+}
+export function noteLines(c?:Combination,seconds=c?.seconds){
+ return Object.entries(c?.notes??{}).filter(([s])=>!Number(s)||seconds?.values?.includes(Number(s))).map(([s,n])=>Number(s)?s+'s · '+n:n)
 }
 export function includedReference(c: Combination | undefined) {
  return !!c && c.references.min_videos > 0 && !c.price.reference_billing_mode
@@ -159,7 +160,7 @@ export function costLevel(costs: VideoCatalogLineCost[], price: Combination['pri
 export function buildAdminRows(model: VideoCatalogModel, filter: DisplayFilter & { cost?: VideoCatalogModelCost; line?: number; costUnavailable?: boolean; onlyLow?: boolean; saved?:Record<string,import('@/api/videoModels').VideoOfficialComparison>;invalid?:boolean;officialFilter?:string } = {}): AdminRow[] {
  const rows: AdminRow[] = []
  const lookup=adminQuotes(model,filter.saved,filter.invalid)
- const constraints=(c:Combination)=>[c.required_aspect_ratios,c.references.single_video_url_required,c.upstream_success]
+ const constraints=(c:Combination)=>[c.required_aspect_ratios,c.references.single_video_url_required,c.upstream_success,c.notes]
  const identity=(r:AdminRow)=>[r.seconds,r.price,r.costs,constraints(r.combinations[0]),quoteKey(r.quote??{})]
  model.video.combinations.forEach((c,i) => {
   const costs = filter.cost?.combinations[i] ?? []

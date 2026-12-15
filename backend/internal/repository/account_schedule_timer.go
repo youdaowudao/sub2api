@@ -8,6 +8,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -68,8 +69,25 @@ func (r *accountRepository) StartAccountScheduleTimer(ctx context.Context, id in
 		return nil, service.ErrScheduleTimerDisabled
 	}
 	resumeAt := state.now.Add(time.Duration(hours) * time.Hour)
-	if _, err := tx.Client().ExecContext(ctx, "UPDATE accounts SET schedule_resume_at = $1 WHERE id = $2", resumeAt, id); err != nil {
+	query := "UPDATE accounts SET schedule_resume_at = $1 WHERE id = $2"
+	args := []any{resumeAt, id}
+	p := adminaccess.StandardAccountPrincipal(ctx)
+	scoped := p != nil && p.Policy.HasGroups()
+	if scoped {
+		query += " AND (" + standardAccountScopeSQL(ctx, "accounts", &args) + ")"
+	}
+	saved, err := tx.Client().ExecContext(ctx, query, args...)
+	if err != nil {
 		return nil, scheduleTimerNotSaved("保存自动开启时间", err)
+	}
+	if scoped {
+		n, e := saved.RowsAffected()
+		if e != nil {
+			return nil, scheduleTimerNotSaved("保存自动开启时间", e)
+		}
+		if n != 1 {
+			return nil, service.ErrAccountNotFound
+		}
 	}
 	if err := r.SetSchedulable(dbent.NewTxContext(ctx, tx), id, false); err != nil {
 		return nil, scheduleTimerNotSaved("关闭账号调度", err)

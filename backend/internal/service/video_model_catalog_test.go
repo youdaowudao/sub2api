@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/stretchr/testify/require"
 )
 
@@ -380,7 +381,8 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	require.Equal(t, stat, user[0].Models[0].Video.Combinations[0].UpstreamSuccess)
 	raw, err := json.Marshal(user)
 	require.NoError(t, err)
-	for _, private := range []string{supply, "manual", "private-upstream", "synthetic", "video.example"} {
+	require.Equal(t, "manual", stat.Source)
+	for _, private := range []string{supply, `"manual":`, "private-upstream", "synthetic", "video.example"} {
 		require.NotContains(t, string(raw), private)
 	}
 	cache.accounts[0].Credentials["base_url"] = "https://other.example/v1"
@@ -388,4 +390,78 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	catalog, err = gateway.VideoCatalogForKey(ctx, &APIKey{Group: &group})
 	require.NoError(t, err)
 	require.Nil(t, catalog["video-a"].Combinations[0].UpstreamSuccess)
+	with := false
+	group.VideoPresentation["video-a"] = VideoModelPresentation{Note: "keep", PausedSpecs: []VideoSpecPause{{"720p", 5, 10, &with}}}
+	admin, err = service.AdminVideoCatalog(ctx, 8)
+	require.NoError(t, err)
+	require.Empty(t, admin.Selected.Models)
+	require.Len(t, admin.Selected.PausedModels, 1)
+	require.Equal(t, "video-a", admin.Selected.PausedModels[0].ID)
+	require.NotEmpty(t, admin.Selected.PausedModels[0].Source.Accounts)
+	catalog, err = gateway.VideoCatalogForKey(ctx, &APIKey{Group: &group})
+	require.NoError(t, err)
+	require.Empty(t, catalog)
+}
+
+func TestOperationsCatalogAndPausedViews(t *testing.T) {
+	ctx := context.Background()
+	p := &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{GroupIDs: []int64{8}, Permissions: []string{"groups.full"}}}}}
+	scoped := adminaccess.WithPrincipal(ctx, p)
+	group := Group{ID: 8, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1,
+		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"video-a"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{videoCatalogTestRule("720p", 5, 10, false, VideoRelayPricePerSecond, 0.5)}}}}
+	other := group
+	other.ID = 9
+	a := videoCatalogTestAccount(8, []string{"video-a"}, map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 10, "default_seconds": 5})
+	a.Credentials[VideoSuccessRouteKey] = VideoSuccessRoute(&a)
+	repo := &videoCatalogTestRepo{accounts: []Account{a}}
+	plaza := &ModelPlazaService{videoGateway: &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: repo}, groupRepo: &panelVideoGroupRepo{groups: []Group{group, other}}}
+	catalog, err := plaza.AdminVideoCatalog(scoped, 0)
+	require.NoError(t, err)
+	require.Len(t, catalog.Groups, 1)
+	require.NotNil(t, catalog.Selected)
+	require.Len(t, catalog.Selected.Models, 1)
+	require.NotEmpty(t, catalog.Selected.Models[0].OfficialSlots)
+	require.NotEmpty(t, catalog.Selected.Models[0].Supply)
+	_, err = plaza.AdminVideoCatalog(scoped, 9)
+	require.ErrorIs(t, err, ErrGroupNotFound)
+	_, err = plaza.WithVideoView(ctx, "official")
+	require.ErrorIs(t, err, ErrGroupNotFound)
+	row := videoOperationsRow()
+	row.Set("model_pricing", group.ModelPricing)
+	fields := ScopedGroupPriceRow{"expected_updated_at": row["updated_at"]}
+	fields.Set("video_sale_patch", map[string]string{"action": "pause", "model": "video-a"})
+	changes, err := ApplyScopedGroupPricePatch(row, fields, &p.Policy, 8)
+	require.NoError(t, err)
+	row["video_presentation"] = changes["video_presentation"]
+	repo.accounts = nil
+	for _, view := range []string{"sale", "official"} {
+		vctx, err := plaza.WithVideoView(scoped, view)
+		require.NoError(t, err)
+		projection, err := VideoViewFromContext(vctx).Project(vctx, 8, row)
+		require.NoError(t, err)
+		require.Contains(t, string(projection["video_models"]), "video-a")
+		if view == "sale" {
+			require.Contains(t, string(projection["video_models"]), "paused")
+		}
+		_, err = VideoViewFromContext(vctx).Project(vctx, 9, row)
+		require.ErrorIs(t, err, ErrGroupNotFound)
+	}
+	fields.Set("video_sale_patch", map[string]string{"action": "resume", "model": "video-a"})
+	_, err = applyVideoSale(row, fields, &p.Policy, 8, &videoResumeSource{})
+	require.Error(t, err)
+	require.True(t, DecodeVideoPresentation(row["video_presentation"])["video-a"].Paused)
+	changes, err = applyVideoSale(row, fields, &p.Policy, 8, &videoResumeSource{lanes: []*Account{&a}})
+	require.NoError(t, err)
+	require.False(t, DecodeVideoPresentation(changes["video_presentation"])["video-a"].Paused)
+	p.Policy.GlobalPermissions = []string{"video.full"}
+	p.Policy.Rules = append(p.Policy.Rules, adminaccess.Rule{Permissions: []string{"accounts.full"}, GroupIDs: []int64{8}, AccountTypes: []string{"apikey"}})
+	both := adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(scoped))
+	a.GroupIDs = []int64{9}
+	repo.accounts = []Account{a}
+	plaza.groupRepo = &panelVideoGroupRepo{groups: []Group{group, other}}
+	catalog, err = plaza.AdminVideoCatalog(both, 9)
+	require.NoError(t, err)
+	require.Len(t, catalog.Groups, 2)
+	require.Len(t, catalog.Selected.Models, 1)
+	require.NotEmpty(t, catalog.Selected.Models[0].OfficialSlots)
 }

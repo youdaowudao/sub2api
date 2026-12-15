@@ -176,7 +176,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			mapping = resolveMapping(lookup, *key.GroupID, input.Model)
 		}
 	}
-	specs := &videoRelaySelectionSpecs{seconds: input.Seconds, resolution: input.Resolution, aspectRatio: input.AspectRatio, pricing: resolved.channelPricing, resolved: resolved, groupID: key.Group.ID, references: summary, dynamicEnabled: videoRelayDynamicBillingAvailable}
+	specs := &videoRelaySelectionSpecs{pauses: key.Group.specPauses(input.Model), seconds: input.Seconds, resolution: input.Resolution, aspectRatio: input.AspectRatio, pricing: resolved.channelPricing, resolved: resolved, groupID: key.Group.ID, references: summary, dynamicEnabled: videoRelayDynamicBillingAvailable}
 	ctx = context.WithValue(ctx, videoRelayChannelModelKey{}, videoRelayChannelModel{
 		bindOnly:  true,
 		requested: input.Model,
@@ -196,6 +196,10 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			if (err == nil || errors.Is(err, ErrNoAvailableAccounts)) && len(rejectedQueues) == 0 && !priced && !specs.dependencyError.Load() && !availabilityUncertain {
 				if specs.dynamicUnavailable.Load() {
 					return nil, nil, nil, videoRelayDynamicUnavailable()
+				}
+				// A route that cannot accept the materials is not an alternative to a paused tier.
+				if specs.paused.Load() && !unpriced {
+					return nil, nil, nil, &VideoRelayError{Status: http.StatusForbidden, Code: "permission_error", Message: "该规格已暂停销售，本次未提交、未扣费，请选择其他在售规格"}
 				}
 				if unpriced {
 					message := VideoResolutionPriceMissingMessage
@@ -259,6 +263,12 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		if failure := validateVideoRelaySubmission(summary, settings, resolution, input.AspectRatio); failure != nil {
 			specs.recordReferenceFailure(account.ID, failure)
 			specs.collectOptions(settings, mapping.MappedModel, input.Model, mapped, lookup)
+			releaseVideoRelaySlot(release)
+			continue
+		}
+		if specs.pauses.contains(resolution, seconds, summary.HasReferenceVideo()) {
+			specs.forgetPrice(account.ID)
+			specs.paused.Store(true)
 			releaseVideoRelaySlot(release)
 			continue
 		}
@@ -350,6 +360,8 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 }
 
 type videoRelaySelectionSpecs struct {
+	pauses                videoPauses
+	paused                atomic.Bool
 	seconds               int
 	resolution            string
 	aspectRatio           string
@@ -402,6 +414,11 @@ func videoRelayCandidateRejection(ctx context.Context, account *Account) string 
 		specs.collectOptions(settings, selection.mapping.MappedModel, selection.requested, base, selection.lookup)
 		return "video_reference_mismatch"
 	}
+	if specs.pauses.contains(resolution, seconds, specs.references.HasReferenceVideo()) {
+		specs.forgetPrice(account.ID)
+		specs.paused.Store(true)
+		return "video_spec_paused"
+	}
 	if !specs.hasPrice(seconds, resolution) {
 		specs.recordPrice(account.ID, false)
 		return "video_price_missing"
@@ -439,7 +456,7 @@ func videoRelayRecordUnavailableCandidate(ctx context.Context, account *Account,
 		return
 	}
 	final := VideoRelayModelForSeconds(base, settings.ModelsBySeconds, seconds)
-	if videoRelayPermitted(selection.lookup, specs.groupID, selection.requested, selection.mapping.MappedModel, base, final) && specs.hasPrice(seconds, resolution) && specs.dynamicEligible(account, base, final, seconds, resolution) {
+	if videoRelayPermitted(selection.lookup, specs.groupID, selection.requested, selection.mapping.MappedModel, base, final) && !specs.pauses.contains(resolution, seconds, specs.references.HasReferenceVideo()) && specs.hasPrice(seconds, resolution) && specs.dynamicEligible(account, base, final, seconds, resolution) {
 		specs.availabilityUncertain.Store(true)
 	}
 }

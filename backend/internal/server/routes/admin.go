@@ -5,12 +5,24 @@ import (
 	"net/http"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+// operations binds authorization metadata before the existing authentication chain.
+// Use this group only for handlers that check the indicated resource scope.
+func operations(base *gin.RouterGroup, domain adminaccess.OperationDomain) *gin.RouterGroup {
+	g := base.Group("")
+	g.Handlers = append(gin.HandlersChain{func(c *gin.Context) {
+		c.Request = c.Request.WithContext(adminaccess.WithOperationDomain(c.Request.Context(), domain))
+		c.Next()
+	}}, g.Handlers...)
+	return g
+}
 
 // RegisterAdminRoutes 注册管理员路由
 func RegisterAdminRoutes(
@@ -91,16 +103,19 @@ func RegisterAdminRoutes(
 
 		// 使用记录管理
 		registerUsageRoutes(admin, h)
-		accountAdmin.mount(http.MethodGet, "/video-tasks", h.Admin.VideoTask.List, h.Admin.VideoTask.List)
+		videoAdmin := accountAdmin
+		videoAdmin.group = operations(accountAdmin.group, adminaccess.VideoResource)
+		videoAdmin.mount(http.MethodGet, "/video-tasks", h.Admin.VideoTask.List, h.Admin.VideoTask.List)
 		if h.ModelPlaza != nil {
-			admin.GET("/video-success", h.ModelPlaza.VideoSuccessSource)
-			admin.PUT("/video-success", h.ModelPlaza.VideoSuccessSource)
-			admin.POST("/video-success/refresh", h.ModelPlaza.VideoSuccessSource)
-			accountAdmin.mount(http.MethodGet, "/video-models", h.ModelPlaza.GetAdminVideoCatalog, h.ModelPlaza.GetAdminVideoCatalog)
-			accountAdmin.mount(http.MethodGet, "/video-models/repair-accounts", h.ModelPlaza.GetVideoRepairAccounts, h.ModelPlaza.GetVideoRepairAccounts)
+			videoGlobal := operations(admin, adminaccess.VideoGlobal)
+			videoGlobal.GET("/video-success", h.ModelPlaza.VideoSuccessSource)
+			videoGlobal.PUT("/video-success", h.ModelPlaza.VideoSuccessSource)
+			videoGlobal.POST("/video-success/refresh", h.ModelPlaza.VideoSuccessSource)
+			videoAdmin.mount(http.MethodGet, "/video-models", h.ModelPlaza.GetAdminVideoCatalog, h.ModelPlaza.GetAdminVideoCatalog)
+			videoAdmin.mount(http.MethodGet, "/video-models/repair-accounts", h.ModelPlaza.GetVideoRepairAccounts, h.ModelPlaza.GetVideoRepairAccounts)
 		}
-		accountAdmin.mount(http.MethodPatch, "/accounts/:id/video-settings", h.Admin.Account.PatchVideoSettings, h.Admin.Account.PatchVideoSettings)
-		accountAdmin.mount(http.MethodPost, "/video-tasks/:task_id/check-upstream-charge", h.Admin.VideoTask.CheckUpstreamCharge, h.Admin.VideoTask.CheckUpstreamCharge)
+		videoAdmin.mount(http.MethodPatch, "/accounts/:id/video-settings", h.Admin.Account.PatchVideoSettings, h.Admin.Account.PatchVideoSettings)
+		videoAdmin.mount(http.MethodPost, "/video-tasks/:task_id/check-upstream-charge", h.Admin.VideoTask.CheckUpstreamCharge, h.Admin.VideoTask.CheckUpstreamCharge)
 
 		// 用户属性管理
 		registerUserAttributeRoutes(admin, h)
@@ -343,13 +358,15 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	groups := admin.Group("/groups")
 	groups.Use(h.Admin.Group.ScopedAdminKeyGroupModels)
+	scoped := operations(groups, adminaccess.GroupResource)
+	collection := operations(groups, adminaccess.GroupCollection)
 	{
 		groups.GET("", h.Admin.Group.List)
 		groups.GET("/all", h.Admin.Group.GetAll)
-		groups.GET("/usage-summary", h.Admin.Group.GetUsageSummary)
+		collection.GET("/usage-summary", h.Admin.Group.GetUsageSummary)
 		groups.GET("/capacity-summary", h.Admin.Group.GetCapacitySummary)
 		groups.GET("/live-capability", h.Admin.Group.GetLiveCapability)
-		groups.PUT("/sort-order", h.Admin.Group.UpdateSortOrder)
+		collection.PUT("/sort-order", h.Admin.Group.UpdateSortOrder)
 		groups.GET("/:id/model-allowlist-candidates", h.Admin.Group.GetGroupModelAllowlistCandidates)
 		groups.GET("/:id/test-models", h.Admin.Group.GroupTestModels(h.Gateway.GroupTestCatalogue))
 		groups.POST("/:id/test", h.Admin.Group.GroupTest(handler.NewGroupProbeExecutor(h.Gateway, h.OpenAIGateway, func(group *service.Group, native bool) gin.HandlerFunc {
@@ -359,11 +376,11 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 			}
 			return compositeTargetPlatformMiddlewareForGroup(resolver, group)
 		})))
-		groups.GET("/:id/composite-routes", h.Admin.Group.ListCompositeRoutes)
-		groups.POST("/:id/composite-routes", h.Admin.Group.CreateCompositeRoute)
-		groups.POST("/:id/composite-routes/preview", h.Admin.Group.PreviewCompositeRoute)
-		groups.PUT("/:id/composite-routes/:route_id", h.Admin.Group.UpdateCompositeRoute)
-		groups.DELETE("/:id/composite-routes/:route_id", h.Admin.Group.DeleteCompositeRoute)
+		scoped.GET("/:id/composite-routes", h.Admin.Group.ListCompositeRoutes)
+		scoped.POST("/:id/composite-routes", h.Admin.Group.CreateCompositeRoute)
+		scoped.POST("/:id/composite-routes/preview", h.Admin.Group.PreviewCompositeRoute)
+		scoped.PUT("/:id/composite-routes/:route_id", h.Admin.Group.UpdateCompositeRoute)
+		scoped.DELETE("/:id/composite-routes/:route_id", h.Admin.Group.DeleteCompositeRoute)
 		groups.GET("/:id", h.Admin.Group.GetByID)
 		groups.POST("", h.Admin.Group.Create)
 		groups.POST("/:id/duplicate", h.Admin.Group.Duplicate)
@@ -371,13 +388,13 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		groups.PATCH("/:id", h.Admin.Group.PatchScopedGroupPricing)
 		groups.DELETE("/:id", h.Admin.Group.Delete)
 		groups.GET("/:id/deletion-preview", h.Admin.Group.GetDeletionPreview)
-		groups.GET("/:id/stats", h.Admin.Group.GetStats)
-		groups.GET("/:id/rate-multipliers", h.Admin.Group.GetGroupRateMultipliers)
-		groups.PUT("/:id/rate-multipliers", h.Admin.Group.BatchSetGroupRateMultipliers)
-		groups.DELETE("/:id/rate-multipliers", h.Admin.Group.ClearGroupRateMultipliers)
-		groups.PUT("/:id/rpm-overrides", h.Admin.Group.BatchSetGroupRPMOverrides)
-		groups.DELETE("/:id/rpm-overrides", h.Admin.Group.ClearGroupRPMOverrides)
-		groups.GET("/:id/api-keys", h.Admin.Group.GetGroupAPIKeys)
+		scoped.GET("/:id/stats", h.Admin.Group.GetStats)
+		scoped.GET("/:id/rate-multipliers", h.Admin.Group.GetGroupRateMultipliers)
+		scoped.PUT("/:id/rate-multipliers", h.Admin.Group.BatchSetGroupRateMultipliers)
+		scoped.DELETE("/:id/rate-multipliers", h.Admin.Group.ClearGroupRateMultipliers)
+		scoped.PUT("/:id/rpm-overrides", h.Admin.Group.BatchSetGroupRPMOverrides)
+		scoped.DELETE("/:id/rpm-overrides", h.Admin.Group.ClearGroupRPMOverrides)
+		scoped.GET("/:id/api-keys", h.Admin.Group.GetGroupAPIKeys)
 	}
 }
 
@@ -535,7 +552,7 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		// 面板 API 限流配置
 		adminSettings.GET("/panel-rate-limit", h.Admin.Setting.GetPanelRateLimitSettings)
 		adminSettings.PUT("/panel-rate-limit", h.Admin.Setting.UpdatePanelRateLimitSettings)
-		adminSettings.PUT("/video-price-warning", h.Admin.Setting.UpdateVideoPriceWarning)
+		operations(adminSettings, adminaccess.VideoGlobal).PUT("/video-price-warning", h.Admin.Setting.UpdateVideoPriceWarning)
 		// 流超时处理配置
 		adminSettings.GET("/stream-timeout", h.Admin.Setting.GetStreamTimeoutSettings)
 		adminSettings.PUT("/stream-timeout", h.Admin.Setting.UpdateStreamTimeoutSettings)
@@ -641,7 +658,7 @@ func registerSubscriptionRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	}
 
 	// 分组下的订阅列表
-	admin.GET("/groups/:id/subscriptions", h.Admin.Subscription.ListByGroup)
+	operations(admin, adminaccess.GroupResource).GET("/groups/:id/subscriptions", h.Admin.Subscription.ListByGroup)
 
 	// 用户下的订阅列表
 	admin.GET("/users/:id/subscriptions", h.Admin.Subscription.ListByUser)

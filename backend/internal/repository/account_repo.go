@@ -345,6 +345,10 @@ func (r *accountRepository) GetScopedVideoRelayAccount(ctx context.Context, id, 
 	}
 	var allowed []dbpredicate.Account
 	for _, rule := range service.VideoTaskOperationRules(ctx, "video_tasks.charge_check") {
+		if rule.GroupFull() && slices.Contains(rule.GroupIDs, groupID) {
+			allowed = append(allowed, dbaccount.IDEQ(id))
+			continue
+		}
 		if len(rule.AccountTypes) == 0 || !rule.AllGroups && !slices.Contains(rule.GroupIDs, groupID) {
 			continue
 		}
@@ -636,6 +640,8 @@ func (r *accountRepository) updateAccount(
 	// 否则网关在 outbox worker 延迟或异常时仍可能读到旧配置。
 	if contextTx == nil {
 		r.syncSchedulerAccountSnapshot(baseCtx, account.ID)
+	} else {
+		service.DeferGroupAccountSnapshot(baseCtx, account.ID, false)
 	}
 	return nil
 }
@@ -766,6 +772,8 @@ func lockAndMergeAccountProbeExtra(
 		whitelistPlatformProjection, whitelistTypeProjection = "platform", "type"
 		whitelistScopeProjection = ", ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=accounts.id)"
 	}
+	args := []any{account.ID, account.Platform, account.Type, string(credentials), proxyID}
+	billingScope := billingShadowScopeSQL(ctx, account.Extra, &args)
 	rows, err := client.QueryContext(ctx, `
 		SELECT
 			platform = $2
@@ -830,9 +838,9 @@ func lockAndMergeAccountProbeExtra(
                  WHEN extra ? 'auto_http_cooldowns' THEN jsonb_build_object('auto_http_cooldowns',extra->'auto_http_cooldowns')
             END`+geminiProjection+whitelistScopeProjection+`
 		FROM accounts
-		WHERE id = $1 AND deleted_at IS NULL
-		FOR NO KEY UPDATE
-	`, account.ID, account.Platform, account.Type, string(credentials), proxyID)
+        WHERE id = $1 AND deleted_at IS NULL`+billingScope+`
+        FOR NO KEY UPDATE
+    `, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1268,6 +1276,8 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 	}
 	if contextTx == nil {
 		r.syncSchedulerAccountSnapshot(baseCtx, id)
+	} else {
+		service.DeferGroupAccountSnapshot(baseCtx, id, false)
 	}
 	return nil
 }
@@ -2172,6 +2182,9 @@ func (r *accountRepository) SyncScheduledWhitelistSnapshot(ctx context.Context, 
 }
 
 func (r *accountRepository) syncSchedulerAccountSnapshot(ctx context.Context, accountID int64) {
+	if service.DeferGroupAccountSnapshot(ctx, accountID, false) {
+		return
+	}
 	if r == nil || r.schedulerCache == nil || accountID <= 0 {
 		return
 	}
@@ -2196,6 +2209,9 @@ func (r *accountRepository) syncSchedulerAccountSnapshotDetached(ctx context.Con
 }
 
 func (r *accountRepository) deleteSchedulerAccountSnapshot(ctx context.Context, accountID int64) {
+	if service.DeferGroupAccountSnapshot(ctx, accountID, true) {
+		return
+	}
 	if r == nil || r.schedulerCache == nil || accountID <= 0 {
 		return
 	}
@@ -3345,11 +3361,18 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	if changes := scheduledWhitelistExtraIdentityChanges(updates, "$1"); len(changes) > 0 {
 		extraExpression = "(" + extraExpression + ") || " + scheduledWhitelistPatchSQL("credentials", "("+strings.Join(changes, " OR ")+")", false)
 	}
-	result, err := client.ExecContext(
-		ctx,
-		"UPDATE accounts SET extra = "+extraExpression+", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL",
-		string(payload), id,
-	)
+	query := "UPDATE accounts SET extra = " + extraExpression + ", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL"
+	args := []any{string(payload), id}
+	if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && p.Policy.HasGroups() {
+		query += " AND (" + standardAccountScopeSQL(ctx, "accounts", &args) + ")"
+		if guard := billingShadowScopeSQL(ctx, updates, &args); guard != "" {
+			if err := lockBillingAccounts(ctx, client, []int64{id}); err != nil {
+				return err
+			}
+			query += guard
+		}
+	}
+	result, err := client.ExecContext(ctx, query, args...)
 
 	if err != nil {
 		return err
@@ -3373,6 +3396,8 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		}
 		if contextTx == nil {
 			r.syncSchedulerAccountSnapshot(baseCtx, id)
+		} else {
+			service.DeferGroupAccountSnapshot(baseCtx, id, false)
 		}
 	} else {
 		// 观测型 extra 字段不需要触发 bucket 重建，但仍同步单账号快照，
@@ -3380,6 +3405,8 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		// 同时避免缓存局部 patch 覆盖掉并发写入的其它账号字段。
 		if dbent.TxFromContext(ctx) == nil {
 			r.syncSchedulerAccountSnapshot(ctx, id)
+		} else {
+			service.DeferGroupAccountSnapshot(ctx, id, false)
 		}
 	}
 	return nil
@@ -3949,6 +3976,14 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				" AND (credentials -> 'base_url') IS NOT DISTINCT FROM (cap_update.entry -> 'Expected' -> 'base_url')"
 		}
 	}
+	principal := adminaccess.StandardAccountPrincipal(ctx)
+	checkGroups := principal != nil && principal.Policy.HasGroups()
+	var billingScope string
+	if checkGroups {
+		whereClause += " AND (" + standardAccountScopeSQL(ctx, "accounts", &args) + ")"
+		billingScope = billingShadowScopeSQL(ctx, updates.Extra, &args)
+		whereClause += billingScope
+	}
 	query := "UPDATE accounts SET " + joinClauses(setClauses, ", ") + capabilityUpdateSource + whereClause
 
 	baseCtx := ctx
@@ -3970,6 +4005,11 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 	}
 
+	if billingScope != "" {
+		if err := lockBillingAccounts(ctx, exec, ids); err != nil {
+			return 0, err
+		}
+	}
 	result, err := exec.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
@@ -3978,7 +4018,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	if err != nil {
 		return 0, err
 	}
-	if updates.ProbeEnabled != nil || updates.ProtectGeminiFallbackMappings || overwriteCapabilities || capabilityUpdateSource != "" {
+	if checkGroups || updates.ProbeEnabled != nil || updates.ProtectGeminiFallbackMappings || overwriteCapabilities || capabilityUpdateSource != "" {
 		expectedRows := int64(0)
 		seenIDs := make(map[int64]struct{}, len(ids))
 		for _, id := range ids {
@@ -3989,6 +4029,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			expectedRows++
 		}
 		if rows != expectedRows {
+			if checkGroups {
+				return 0, service.ErrAccountNotFound
+			}
 			if updates.ProtectGeminiFallbackMappings {
 				return 0, service.ErrGeminiFallbackBulkConflict
 			}
@@ -4009,7 +4052,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			return 0, err
 		}
 	}
-	if rows > 0 && contextTx == nil {
+	if rows > 0 && (contextTx == nil || checkGroups) {
 		shouldSync := false
 		if updates.Status != nil && (*updates.Status == service.StatusError || *updates.Status == service.StatusDisabled) {
 			shouldSync = true
@@ -4018,7 +4061,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			shouldSync = true
 		}
 		if shouldSync {
-			r.syncSchedulerAccountSnapshots(baseCtx, ids)
+			service.AfterAccountCommit(baseCtx, func(committed context.Context) { r.syncSchedulerAccountSnapshots(committed, ids) })
 		}
 	}
 	return rows, nil
@@ -4778,14 +4821,17 @@ func (r *accountRepository) IncrementQuotaUsed(ctx context.Context, id int64, am
 // ResetQuotaUsedAndClearRateLimitCooldown resets all quota dimensions and the
 // account-level cooldown in one statement. Other scheduler blocking state is preserved.
 func (r *accountRepository) ResetQuotaUsedAndClearRateLimitCooldown(ctx context.Context, id int64) error {
-	result, err := r.sql.ExecContext(ctx,
-		`UPDATE accounts SET extra = (
+	query := `UPDATE accounts SET extra = (
 			COALESCE(extra, '{}'::jsonb)
 			|| '{"quota_used": 0, "quota_daily_used": 0, "quota_weekly_used": 0}'::jsonb
 		) - 'quota_daily_start' - 'quota_weekly_start' - 'quota_daily_reset_at' - 'quota_weekly_reset_at',
 		rate_limited_at = NULL, rate_limit_reset_at = NULL, updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL`,
-		id)
+		WHERE id = $1 AND deleted_at IS NULL`
+	args := []any{id}
+	if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && p.Policy.HasGroups() {
+		query += " AND (" + standardAccountScopeSQL(ctx, "accounts", &args) + ")"
+	}
+	result, err := r.sql.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -4808,6 +4854,9 @@ func (r *accountRepository) ResetQuotaUsedAndClearRateLimitCooldown(ctx context.
 // 仅当 proxy_fallback_origin_id IS NOT NULL 时执行更新；
 // 若影响行数为 0，则返回 ErrAccountNotInFallback（账号存在但不在 fallback 状态）。
 func (r *accountRepository) RevertProxyFallback(ctx context.Context, accountID int64) error {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.RevertProxyFallback(ctx, accountID)
+	}
 	// Probe snapshots belong to the network identity; invalidate only on a real proxy change.
 	res, err := r.sql.ExecContext(ctx, `
 		UPDATE accounts SET
@@ -4837,8 +4886,13 @@ func (r *accountRepository) ListShadowsByParent(ctx context.Context, parentID in
 		return scoped.ListShadowsByParent(ctx, parentID)
 	}
 	q := r.client.Account.Query().Where(dbaccount.ParentAccountIDEQ(parentID), dbaccount.QuotaDimensionEQ(dbaccount.QuotaDimensionSpark))
-	scoped := adminaccess.StandardAccountPrincipal(ctx) != nil
-	if scoped {
+	principal := adminaccess.StandardAccountPrincipal(ctx)
+	scoped := principal != nil
+	lockShadows := scoped && principal.Policy.HasGroups() && dbent.TxFromContext(ctx) != nil
+	if lockShadows {
+		// Bindings are locked and read after the account row in authorizedStandardShadows.
+		q.ForUpdate()
+	} else if scoped {
 		q.Where(func(selector *entsql.Selector) {
 			selector.AppendSelectExprAs(entsql.Expr("(SELECT COALESCE(json_agg(ag.group_id),'[]')::text FROM account_groups ag WHERE ag.account_id="+selector.C(dbaccount.FieldID)+")"), "scope_groups")
 		})
@@ -4850,7 +4904,7 @@ func (r *accountRepository) ListShadowsByParent(ctx context.Context, parentID in
 	out := make([]*service.Account, 0, len(rows))
 	for _, m := range rows {
 		account := accountEntityToService(m)
-		if scoped {
+		if scoped && !lockShadows {
 			value, err := m.Value("scope_groups")
 			if err != nil {
 				return nil, err

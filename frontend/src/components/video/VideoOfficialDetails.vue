@@ -1,8 +1,10 @@
 <template>
+ <span v-if="offer.mismatch && !part" class="vm-sub">{{ t('videoSpecs.exampleMismatch') }}</span>
  <span v-if="offer.unavailable" class="vm-sub">{{ t('videoSpecs.noComparable') }}</span>
  <span v-for="(e,i) in offer.examples" :key="i" class="block text-xs">
   {{ t('videoSpecs.exampleTime',{seconds:e.output_seconds}) }} {{ e.aspect_ratio }}
   <template v-if="e.reference_seconds"> · {{ t('videoSpecs.exampleReference',{seconds:e.reference_seconds}) }}</template>
+  <template v-else-if="combo.references.min_videos"> · {{ t('videoSpecs.unknownReference') }}</template>
   <template v-if="part!=='discount'">
    · {{ t('videoSpecs.examplePrice',{amount:formatOfficialAmount(e.amount),site:formatVideoPrice(exampleQuote(combo,e).amount)}) }}
   </template>

@@ -890,8 +890,10 @@ func (specs *videoRelaySelectionSpecs) collectOptions(settings OpenAIVideoRelayS
 				!videoRelayPermitted(lookup, specs.groupID, requested, mapped, base, final) {
 				continue
 			}
-			if !slices.Contains(specs.options[resolution], segment) {
-				specs.options[resolution] = append(specs.options[resolution], segment)
+			for _, part := range specs.pauses.available(resolution, withVideo, segment) {
+				if !slices.Contains(specs.options[resolution], part) {
+					specs.options[resolution] = append(specs.options[resolution], part)
+				}
 			}
 		}
 	}

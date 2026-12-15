@@ -26,7 +26,7 @@ func (h *ModelPlazaHandler) GetUserVideoCatalog(c *gin.Context) {
 	response.Success(c, gin.H{"groups": groups})
 }
 func (h *ModelPlazaHandler) GetAdminVideoCatalog(c *gin.Context) {
-	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil && !adminaccess.VideoOperator(c.Request.Context()) {
 		response.Error(c, 403, "无权查看管理规格")
 		return
 	}
@@ -58,7 +58,7 @@ func (h *ModelPlazaHandler) GetAdminVideoCatalog(c *gin.Context) {
 	response.Success(c, result)
 }
 func (h *ModelPlazaHandler) GetVideoRepairAccounts(c *gin.Context) {
-	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil {
+	if adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil && !adminaccess.VideoOperator(c.Request.Context()) {
 		response.Error(c, 403, "无权查看管理规格")
 		return
 	}
@@ -79,7 +79,7 @@ func (h *ModelPlazaHandler) GetVideoRepairAccounts(c *gin.Context) {
 
 func (h *ModelPlazaHandler) VideoSuccessSource(c *gin.Context) {
 	ctx := c.Request.Context()
-	if adminaccess.RestrictedFromContext(ctx) != nil {
+	if adminaccess.RestrictedFromContext(ctx) != nil && !adminaccess.GlobalVideo(ctx) {
 		response.Error(c, http.StatusForbidden, "无权管理统计来源")
 		return
 	}

@@ -34,6 +34,7 @@ type VideoSuccessRecord struct {
 
 // Only these normalized fields may leave the service in a public catalog.
 type VideoSuccessDisplay struct {
+	Source    string    `json:"source"`
 	Scope     string    `json:"scope"`
 	Kind      string    `json:"kind"`
 	Start     time.Time `json:"start"`
@@ -76,7 +77,7 @@ func videoSuccessScope(c VideoModelCombination) string {
 	return fmt.Sprintf("%s/%s/%t", c.Resolution, seconds, c.References.MinVideos > 0)
 }
 
-func applyVideoSuccess(rows []VideoModelCombination, records []VideoSuccessRecord, now time.Time) {
+func applyVideoSuccess(rows []VideoModelCombination, records []VideoSuccessRecord, now time.Time, source string) {
 	if len(records) == 0 {
 		return
 	}
@@ -87,9 +88,15 @@ func applyVideoSuccess(rows []VideoModelCombination, records []VideoSuccessRecor
 		}
 	}
 	for i, c := range rows {
+		if c.UpstreamSuccess != nil {
+			continue
+		}
 		for j, key := range []string{videoSuccessScope(c), c.Resolution, "model"} {
 			if record, ok := latest[key]; ok {
-				rows[i].UpstreamSuccess = record.display([]string{"spec", "resolution", "model"}[j], now)
+				if d := record.display([]string{"spec", "resolution", "model"}[j], now); d != nil {
+					d.Source = source
+					rows[i].UpstreamSuccess = d
+				}
 				break
 			}
 		}

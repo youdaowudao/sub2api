@@ -1522,7 +1522,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			continue
 		}
 		if compatible, reason := s.isAccountRequestCompatibleReason(ctx, account, req); !compatible {
-			if reason != "video_price_missing" && reason != "video_specs_mismatch" && reason != "video_reference_mismatch" {
+			if reason != "video_price_missing" && reason != "video_spec_paused" && reason != "video_specs_mismatch" && reason != "video_reference_mismatch" {
 				if req.RequiredCapability == OpenAIEndpointCapabilityVideos {
 					videoRelayRecordUnavailableCandidate(ctx, account, req.RequiredCapability, req.RequestedModel)
 				}

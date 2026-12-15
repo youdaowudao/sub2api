@@ -157,10 +157,10 @@ let catalogOfficial=null
 const catalogModels=(admin=false)=>{
  const combo={resolution:'720p',seconds:{min:5,max:15},references:{max_images:9,max_videos:0,max_audios:0,max_total:9,min_videos:0},price:{amount:0.53,unit:'per_output_second'}}
  const model={id:'video-'+ 'long-model-'.repeat(7),video:{protocol:'openai_video_relay',operations:['create','status','download','list'],max_create_body_bytes:67108864,presentation:{note:catalogNote,rank:1},combinations:[combo]}}
- if(admin){model.official_slots=[{combination_index:0,key:catalogOfficialKey}];if(catalogOfficial)model.official_comparisons=[{combination_index:0,...catalogOfficial}]}
+ if(admin){model.official_slots=[{combination_index:0,key:catalogOfficialKey}];if(catalogOfficial)model.official_comparisons=[{combination_index:0,...catalogOfficial,discount:5}]}
  else if(catalogOfficial){
   model.video.combinations.push({...combo,resolution:'1080p',price:{...combo.price,amount:.6}})
-  model.official_comparisons=[{combination_index:0,...catalogOfficial},{combination_index:1,amount:1.1}]
+  model.official_comparisons=[{combination_index:0,...catalogOfficial,discount:5},{combination_index:1,amount:1.1}]
  }
  return [model]
 }
@@ -313,7 +313,7 @@ const server = createServer(async(req,res)=>{
         if(input.video_presentation_patch.notes)catalogNote=Object.values(input.video_presentation_patch.notes)[0]
         if(input.video_presentation_patch.official_comparisons){
          const values=input.video_presentation_patch.official_comparisons[catalogModels()[0].id]
-         assert(JSON.stringify(values)===JSON.stringify({[catalogOfficialKey]:{amount:1.06,discount:5}}),'official comparison must save the two explicit values for this tier')
+         assert(JSON.stringify(values)===JSON.stringify({[catalogOfficialKey]:{amount:1.06}}),'official comparison must save only the official amount for this tier')
          catalogOfficial=values[catalogOfficialKey]
         }
         catalogUpdated=new Date(Date.parse(catalogUpdated)+60_000).toISOString()
@@ -1191,7 +1191,7 @@ try {
   await evaluate(`[...document.querySelectorAll('${specTable} button')].find(b=>b.textContent.trim()==='Manage').click()`)
   await manageClick('Official comparison')
   await setInput('[data-testid="video-official-amount"]','1.06')
-  await setInput('[data-testid="video-official-discount"]','5')
+  assert(await evaluate(`(()=>{const fold=document.querySelector('[data-testid="video-official-discount"]');return fold?.readOnly && fold.value==='5'})()`),'official discount must be calculated from the site price')
   await manageClick('Save')
   await until(()=>evaluate('!document.querySelector("[role=dialog]")'),'official comparison dialog did not close')
   assert(catalogWrites===2&&catalogReads===oldCatalogReads+1,'official comparison save must not re-read catalog')
@@ -1258,7 +1258,7 @@ try {
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
   console.log('PASS A11/A15 admin specifications: sale/cost/margin, same-table management note, pending and 1440/1024/768/390 layouts including fixed column widths and dark dialog')
 
-  // Real built settings page: the existing preset is an explicit draft action.
+  // Real built settings page: the group and video grants are independent, explicit draft actions.
   await navigate('/admin/settings?tab=security','[aria-label="Admin access keys"] [data-test="create"]')
   const operatorRoot='[aria-label="Admin access keys"]'
   const operatorControl=name=>operatorRoot+' [data-test="'+name+'"]'
@@ -1268,37 +1268,42 @@ try {
   await until(()=>evaluate(`!document.querySelector(${JSON.stringify(operatorControl('create'))}).disabled`),'operator configuration still loading')
   await click(operatorControl('create'))
   await chooseOperatorGroup()
-  await click(operatorControl('video-ops-preset-0'))
-  assert(operatorKeyWrites.length===0,'applying a preset must only change the draft')
+  const videoGrant=operatorControl('video-full')
+  const groupGrant=operatorControl('group-full-0')
+  const checked=selector=>evaluate(`document.querySelector(${JSON.stringify(selector)}).checked`)
+  await click(videoGrant)
+  assert(await checked(videoGrant)&&!await checked(groupGrant),'video access must not select group access')
+  await click(groupGrant)
+  assert(operatorKeyWrites.length===0,'selecting permissions must only change the draft')
   await cancelOperator()
   await click(operatorControl('create'))
-  assert(await evaluate(`!document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'canceled preset leaked into a fresh rule')
+  assert(!await checked(videoGrant)&&!await checked(groupGrant)&&operatorKeyWrites.length===0,'canceled grants leaked into a fresh rule')
   await setInput(operatorControl('name'),'Scoped browser operator')
   await chooseOperatorGroup()
-  await click(operatorControl('video-ops-preset-0'))
+  await click(groupGrant)
+  assert(await checked(groupGrant)&&!await checked(videoGrant),'group access must not select video access')
+  await click(videoGrant)
   await click(operatorControl('save'))
   await until(()=>operatorKeyWrites.length===1,'original save did not persist operator rule')
-  const expectedVideoGrants=[
-    'accounts.config.read','accounts.model_config.write','accounts.videos.write','groups.video_notes.write',
-    'groups.pricing.read','groups.pricing.write','accounts.video_cost.preview','video_tasks.read','video_tasks.charge_check',
-    'accounts.create','accounts.credentials','accounts.network','accounts.status','accounts.schedule',
-    'groups.list.read','groups.models.read','groups.models.write','accounts.full'
-  ]
-  const sameGrants=(actual,expected)=>actual.length===expected.length&&expected.every(id=>actual.includes(id))
-  assert(sameGrants(operatorKeyWrites[0].policy.rules[0].permissions,expectedVideoGrants),'preset must contain exactly the video operations grants including notes and full account access')
-  assert(JSON.stringify(operatorKeyWrites[0].policy.rules[0].group_ids)==='[11]'&&operatorKeyWrites[0].policy.rules[0].account_types.length===6&&!operatorKeyWrites[0].policy.full_access,'preset changed scope or global access')
+  const verifyOperatorScope=(policy,video)=>{
+    const [rule]=policy.rules
+    assert(!policy.full_access&&JSON.stringify(policy.global_permissions)===JSON.stringify(video?['video.full']:[]),'unexpected global permissions')
+    assert(policy.rules.length===1&&JSON.stringify(rule.permissions)==='["groups.full"]'&&JSON.stringify(rule.group_ids)==='[11]','group grant scope changed')
+    assert(!rule.all_groups&&!rule.include_ungrouped&&!rule.account_types.length&&!rule.platforms.length,'unexpected account scope')
+  }
+  verifyOperatorScope(operatorKeyWrites[0].policy,true)
   await navigate('/admin/settings?tab=security',operatorControl('create'))
   await editOperator()
-  assert(await evaluate(`document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'saved complete account grant did not survive reload')
-  await click(operatorRoot+' input[value="accounts.full"]')
+  assert(await checked(videoGrant)&&await checked(groupGrant)&&operatorKeyWrites.length===1,'both grants must survive reload after a single save')
+  await click(videoGrant)
   await click(operatorControl('save'))
-  await until(()=>operatorKeyWrites.length===2,'explicit revocation was not saved')
+  await until(()=>operatorKeyWrites.length===2,'explicit video revocation was not saved')
   await navigate('/admin/settings?tab=security',operatorControl('create'))
   await editOperator()
-  assert(await evaluate(`!document.querySelector(${JSON.stringify(operatorRoot+' input[value="accounts.full"]')}).checked`),'remaining old preset items restored revoked account access')
-  assert(sameGrants(operatorKeys[0].policy.rules[0].permissions,expectedVideoGrants.filter(id=>id!=='accounts.full')),'revocation changed unrelated granular grants')
+  assert(!await checked(videoGrant)&&await checked(groupGrant)&&operatorKeyWrites.length===2,'video revocation must preserve group access on reload')
+  verifyOperatorScope(operatorKeys[0].policy,false)
   await cancelOperator()
-  console.log('PASS account operations preset browser: explicit click, cancel, one original save, scope, reload and lasting revocation')
+  console.log('PASS independent operator grants: cancel, single save, group scope, reload and video revocation')
   await navigate('/admin/video-tasks','[data-testid="video-task-data"] [data-row-id]')
 
   console.log('PASS real admin routes: account read/edit/save/reopen, group rule read/edit/save/reopen, persistent warnings, video task cost/profit; matrix '+matrices+'/114')

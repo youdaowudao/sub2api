@@ -12,8 +12,20 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-// Paused controls new video sales. All remaining fields are display metadata.
+type VideoCategory struct {
+	Family  string `json:"family,omitempty"`
+	Variant string `json:"variant,omitempty"`
+}
+
+func (c VideoCategory) valid() bool {
+	return validVideoPresentationNote(c.Family) && validVideoPresentationNote(c.Variant)
+}
+
+// Only explicit sales actions may change Paused or PausedSpecs.
 type VideoModelPresentation struct {
+	VideoCategory
+	SlotNotes           map[string]string                  `json:"slot_notes,omitempty"`
+	PausedSpecs         []VideoSpecPause                   `json:"paused_specs,omitempty"`
 	Paused              bool                               `json:"paused,omitempty"`
 	Success             *VideoSuccessManual                `json:"success,omitempty"`
 	Note                string                             `json:"note,omitempty"`
@@ -57,19 +69,29 @@ func DecodeVideoPresentationChecked(raw json.RawMessage) (map[string]VideoModelP
 		}
 		value = map[string]VideoModelPresentation{}
 		for id, v := range entries {
-			var flag struct {
-				Paused bool `json:"paused"`
-			}
-			if json.Unmarshal(v, &flag) == nil && flag.Paused {
-				value[id] = VideoModelPresentation{Paused: true}
+			entry := recoverVideoPauses(v)
+			if entry.Paused || len(entry.PausedSpecs) > 0 {
+				value[id] = entry
 			}
 		}
 	}
 	for id, entry := range value {
-		if !validVideoPresentationID(id) || !validVideoPresentationNote(entry.Note) || entry.Rank < 0 {
+		bad := !validVideoPresentationID(id) || !validVideoPresentationNote(entry.Note) || entry.Rank < 0 || !entry.valid()
+		for k, n := range entry.SlotNotes {
+			if !validVideoOfficialKey(k) || !validVideoPresentationNote(n) {
+				bad = true
+			}
+		}
+		for _, p := range entry.PausedSpecs {
+			if !p.valid() {
+				bad = true
+			}
+		}
+		if bad {
 			invalid = true
-			if entry.Paused {
-				value[id] = VideoModelPresentation{Paused: true}
+			safe := recoverVideoPauses(mustVideoJSON(entry))
+			if safe.Paused || len(safe.PausedSpecs) > 0 {
+				value[id] = safe
 			} else {
 				delete(value, id)
 			}
@@ -80,10 +102,10 @@ func DecodeVideoPresentationChecked(raw json.RawMessage) (map[string]VideoModelP
 
 func videoCatalogPresentation(group *Group, model string) *VideoModelPresentation {
 	entry, ok := group.VideoPresentation[model]
-	if !ok || (entry.Note == "" && entry.Rank == 0) {
+	if !ok || (entry.Note == "" && entry.Rank == 0 && entry.VideoCategory == (VideoCategory{})) {
 		return nil
 	}
-	return &VideoModelPresentation{Note: entry.Note, Rank: entry.Rank}
+	return &VideoModelPresentation{VideoCategory: entry.VideoCategory, Note: entry.Note, Rank: entry.Rank}
 }
 
 // VideoPresentationForAuth keeps only the fields required to build the Key catalog.
@@ -94,18 +116,21 @@ func VideoPresentationForAuth(entries map[string]VideoModelPresentation) map[str
 func projectVideoPresentation(entries map[string]VideoModelPresentation, internal bool) map[string]VideoModelPresentation {
 	var projected map[string]VideoModelPresentation
 	for id, entry := range entries {
-		if len(entry.OfficialComparisons) == 0 && (internal || (entry.Success == nil && !entry.Paused)) {
+		if len(entry.OfficialComparisons) == 0 && len(entry.SlotNotes) == 0 && entry.VideoCategory == (VideoCategory{}) && (internal || (entry.Success == nil && !entry.Paused && len(entry.PausedSpecs) == 0)) {
 			continue
 		}
 		if projected == nil {
 			projected = maps.Clone(entries)
 		}
 		entry.OfficialComparisons = nil
+		entry.VideoCategory = VideoCategory{}
+		entry.SlotNotes = nil
 		if !internal {
 			entry.Success = nil
 			entry.Paused = false
+			entry.PausedSpecs = nil
 		}
-		if !entry.Paused && entry.Note == "" && entry.Rank == 0 && entry.Success == nil {
+		if !entry.Paused && len(entry.PausedSpecs) == 0 && entry.Note == "" && entry.Rank == 0 && entry.Success == nil {
 			delete(projected, id)
 		} else {
 			projected[id] = entry
@@ -123,12 +148,17 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 		return nil, ErrVideoPresentationInvalid
 	}
 	var input struct {
+		Categories map[string]*struct {
+			Family  *string `json:"family"`
+			Variant *string `json:"variant"`
+		} `json:"categories"`
+		SlotNotes           map[string]map[string]*string  `json:"slot_notes"`
 		Success             map[string]*VideoSuccessManual `json:"success"`
 		Notes               map[string]*string             `json:"notes"`
 		Order               *[]string                      `json:"order"`
 		OfficialComparisons json.RawMessage                `json:"official_comparisons"`
 	}
-	if adminaccess.DecodeStrictJSON(patch, &input) != nil || (input.Success == nil && input.Notes == nil && input.Order == nil && input.OfficialComparisons == nil) {
+	if adminaccess.DecodeStrictJSON(patch, &input) != nil || (input.Categories == nil && input.SlotNotes == nil && input.Success == nil && input.Notes == nil && input.Order == nil && input.OfficialComparisons == nil) {
 		return nil, ErrVideoPresentationInvalid
 	}
 	var officialComparisons map[string]map[string]*VideoOfficialComparison
@@ -150,6 +180,46 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 	matches := func(id string) bool {
 		card := matchGroupModelPricingForRelay(group, id, true)
 		return card != nil && card.BillingMode == BillingModeVideo
+	}
+	for id, c := range input.Categories {
+		if !validVideoPresentationID(id) || c != nil && !matches(id) {
+			return nil, ErrVideoPresentationInvalid
+		}
+		entry := entries[id]
+		if c == nil {
+			entry.VideoCategory = VideoCategory{}
+		} else {
+			if c.Family != nil {
+				entry.Family = strings.TrimSpace(*c.Family)
+			}
+			if c.Variant != nil {
+				entry.Variant = strings.TrimSpace(*c.Variant)
+			}
+			if !entry.valid() {
+				return nil, ErrVideoPresentationInvalid
+			}
+		}
+		entries[id] = entry
+	}
+	for id, notes := range input.SlotNotes {
+		if !validVideoPresentationID(id) || len(notes) == 0 {
+			return nil, ErrVideoPresentationInvalid
+		}
+		entry := entries[id]
+		if entry.SlotNotes == nil {
+			entry.SlotNotes = map[string]string{}
+		}
+		for k, n := range notes {
+			if !validVideoOfficialKey(k) || n != nil && (!matches(id) || !validVideoPresentationNote(*n)) {
+				return nil, ErrVideoPresentationInvalid
+			}
+			if n == nil || strings.TrimSpace(*n) == "" {
+				delete(entry.SlotNotes, k)
+			} else {
+				entry.SlotNotes[k] = strings.TrimSpace(*n)
+			}
+		}
+		entries[id] = entry
 	}
 	for id, config := range input.Success {
 		if !validVideoPresentationID(id) {
@@ -183,7 +253,7 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 	}
 	if input.Order != nil {
 		for id, value := range entries {
-			if value.Paused {
+			if value.Paused || len(value.PausedSpecs) > 0 {
 				continue
 			}
 			value.Rank = 0
@@ -224,7 +294,7 @@ func videoPresentationPatch(row ScopedGroupPriceRow, patch json.RawMessage) (jso
 		entries[id] = value
 	}
 	for id, value := range entries {
-		if !value.Paused && value.Note == "" && value.Rank == 0 && value.Success == nil && len(value.OfficialComparisons) == 0 {
+		if !value.Paused && len(value.PausedSpecs) == 0 && len(value.SlotNotes) == 0 && value.VideoCategory == (VideoCategory{}) && value.Note == "" && value.Rank == 0 && value.Success == nil && len(value.OfficialComparisons) == 0 {
 			delete(entries, id)
 		}
 	}

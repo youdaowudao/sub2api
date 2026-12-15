@@ -42,8 +42,10 @@ type VideoCatalogGroup struct {
 	VideoCatalog string              `json:"video_catalog,omitempty"`
 }
 type AdminVideoCatalogGroup struct {
-	MissingPriceChecked bool `json:"missing_price_checked,omitempty"`
-	PresentationInvalid bool `json:"presentation_invalid,omitempty"`
+	PausedModels        []VideoCatalogModel                `json:"paused_models,omitempty"`
+	BeforePause         map[string][]VideoModelCombination `json:"before_pause,omitempty"`
+	MissingPriceChecked bool                               `json:"missing_price_checked,omitempty"`
+	PresentationInvalid bool                               `json:"presentation_invalid,omitempty"`
 	VideoCatalogGroup
 	UpdatedAt                 time.Time                         `json:"updated_at"`
 	RateMultiplier            float64                           `json:"rate_multiplier"`
@@ -85,7 +87,7 @@ func (s *ModelPlazaService) videoPanelGroups(ctx context.Context, admin bool) ([
 	if err := s.videoPanelAvailable(); err != nil {
 		return nil, err
 	}
-	if admin && adminaccess.AccountRestrictedFromContext(ctx) != nil {
+	if admin && adminaccess.AccountRestrictedFromContext(ctx) != nil && !adminaccess.VideoOperator(ctx) {
 		return nil, infraerrors.Forbidden("VIDEO_CATALOG_FORBIDDEN", "无权查看管理规格")
 	}
 	reader, ok := s.groupRepo.(videoCatalogGroupReader)
@@ -93,11 +95,11 @@ func (s *ModelPlazaService) videoPanelGroups(ctx context.Context, admin bool) ([
 		return nil, infraerrors.ServiceUnavailable("VIDEO_CATALOG_UNAVAILABLE", "视频规格暂不可用")
 	}
 	groups, err := reader.ListVideoCatalogGroups(ctx, admin)
-	if err != nil || !admin || adminaccess.StandardAccountPrincipal(ctx) == nil {
+	if err != nil || !admin || adminaccess.GlobalVideo(ctx) || (adminaccess.StandardAccountPrincipal(ctx) == nil && !adminaccess.VideoOperator(ctx)) {
 		return groups, err
 	}
 	return slices.DeleteFunc(groups, func(g Group) bool {
-		return StandardAccountGroupFilter(ctx, g.ID, PlatformOpenAI, AccountTypeAPIKey) != nil
+		return !videoCatalogGroupAllowed(ctx, g.ID)
 	}), nil
 }
 func videoGroupRef(g *Group) VideoCatalogGroupRef {
@@ -220,12 +222,16 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		return out, nil
 	}
 	principal := adminaccess.StandardAccountPrincipal(ctx)
+	operator := adminaccess.RestrictedFromContext(ctx)
+	if operator != nil && operator.Policy.VideoFullFor(g.ID) {
+		principal = nil
+	}
 	if principal != nil && !principal.Policy.AllowsGroupConfig("groups.pricing.read", g.ID, g.Platform) {
 		out.Selected = &AdminVideoCatalogGroup{VideoCatalogGroup: VideoCatalogGroup{VideoCatalogGroupRef: videoGroupRef(g), Models: []VideoCatalogModel{}, VideoCatalog: VideoCatalogPriceAccessRequired}, UpdatedAt: g.UpdatedAt}
 		return out, nil
 	}
 	rate := resolveVideoRateMultiplier(&APIKey{Group: g}, g.RateMultiplier)
-	canMaintainOfficial := adminaccess.RestrictedFromContext(ctx) == nil
+	canMaintainOfficial := operator == nil || operator.Policy.VideoFullFor(g.ID)
 	presentation := g.VideoPresentation
 	if !canMaintainOfficial {
 		presentation = projectVideoPresentation(presentation, false)
@@ -296,7 +302,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 	videos, err := s.videoGateway.videoCatalogForGroupWithSources(withVideoSuccess(ctx, canMaintainOfficial), g, func() (*channelLookup, error) { return load(g.ID) }, func() float64 { return rate }, func(model string, a *Account, base string) {
 		source, ok := safeAccounts[a.ID]
 		if !ok {
-			source = videoSettingsSource(a, s.videoGateway.cfg)
+			source = videoSourceForGroup(ctx, a, s.videoGateway.cfg, g.ID)
 			safeAccounts[a.ID] = source
 		}
 		source.BaseModel = base
@@ -307,6 +313,17 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		return out, nil
 	}
 	selected.Models = sortedVideoCatalogModels(videos)
+	// Keep the same maintenance and cost inputs as before filtering by tier.
+	// Paused models never become members of the public or on-sale list.
+	activeCount := len(selected.Models)
+	if canMaintainOfficial {
+		selected.BeforePause = diag.beforePause
+		for id, rows := range diag.beforePause {
+			if videos[id] == nil && len(rows) > 0 {
+				selected.Models = append(selected.Models, VideoCatalogModel{ID: id, Video: &VideoModelSpec{Combinations: rows, Presentation: videoCatalogPresentation(g, id)}})
+			}
+		}
+	}
 	for i := range selected.Models {
 		m := &selected.Models[i]
 		if canMaintainOfficial {
@@ -341,7 +358,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 			if !ok {
 				for _, a := range diag.lanes {
 					if a.ID == line.AccountID {
-						source = videoSettingsSource(a, s.videoGateway.cfg)
+						source = videoSourceForGroup(ctx, a, s.videoGateway.cfg, g.ID)
 						safeAccounts[a.ID] = source
 						break
 					}
@@ -352,13 +369,15 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		}
 	}
 	s.videoCatalogAdminCosts(ctx, g, selected, diag, preloaded)
+	selected.PausedModels = selected.Models[activeCount:]
+	selected.Models = selected.Models[:activeCount]
 	return out, nil
 }
 func (s *ModelPlazaService) ListVideoRepairAccounts(ctx context.Context, groupID int64, page, pageSize int) (VideoRepairAccounts, error) {
 	if err := s.videoPanelAvailable(); err != nil {
 		return VideoRepairAccounts{}, err
 	}
-	if adminaccess.AccountRestrictedFromContext(ctx) != nil {
+	if adminaccess.AccountRestrictedFromContext(ctx) != nil && !adminaccess.VideoOperator(ctx) {
 		return VideoRepairAccounts{}, infraerrors.Forbidden("VIDEO_CATALOG_FORBIDDEN", "无权查看管理规格")
 	}
 	reader, ok := s.videoGateway.accountRepo.(videoRepairAccountReader)
@@ -368,7 +387,7 @@ func (s *ModelPlazaService) ListVideoRepairAccounts(ctx context.Context, groupID
 	if groupID <= 0 || page < 1 || pageSize < 1 || pageSize > 100 || page > 100000 {
 		return VideoRepairAccounts{}, infraerrors.BadRequest("VIDEO_CATALOG_INVALID", "分组或分页参数无效")
 	}
-	if err := StandardAccountGroupFilter(ctx, groupID, PlatformOpenAI, AccountTypeAPIKey); err != nil {
+	if !videoCatalogGroupAllowed(ctx, groupID) {
 		return VideoRepairAccounts{}, ErrGroupNotFound
 	}
 	accounts, err := reader.ListVideoRepairAccounts(ctx, groupID, pageSize+1, (page-1)*pageSize)
@@ -377,7 +396,12 @@ func (s *ModelPlazaService) ListVideoRepairAccounts(ctx context.Context, groupID
 	}
 	out := VideoRepairAccounts{HasMore: len(accounts) > pageSize, Accounts: []VideoSettingsSource{}}
 	for i := 0; i < min(pageSize, len(accounts)); i++ {
-		out.Accounts = append(out.Accounts, videoSettingsSource(&accounts[i], s.videoGateway.cfg))
+		out.Accounts = append(out.Accounts, videoSourceForGroup(ctx, &accounts[i], s.videoGateway.cfg, groupID))
 	}
 	return out, nil
+}
+
+func videoCatalogGroupAllowed(ctx context.Context, id int64) bool {
+	p := adminaccess.RestrictedFromContext(ctx)
+	return p == nil || p.Policy.VideoFullFor(id) || adminaccess.StandardAccountPrincipal(ctx) != nil && StandardAccountGroupFilter(ctx, id, PlatformOpenAI, AccountTypeAPIKey) == nil
 }

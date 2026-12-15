@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/shopspring/decimal"
 )
 
@@ -17,6 +18,8 @@ type VideoCatalogModelCost struct {
 	Combinations [][]VideoCatalogLineCost `json:"combinations"`
 }
 type VideoCatalogLine struct {
+	ExpectedCostRevision    string                    `json:"expected_cost_revision,omitempty"`
+	CostExplicit            bool                      `json:"cost_explicit,omitempty"`
 	AccountID               int64                     `json:"account_id"`
 	AccountName             string                    `json:"account_name"`
 	BaseModel               string                    `json:"base_model"`
@@ -50,6 +53,7 @@ type VideoCatalogIssue struct {
 	Sources        []VideoSettingsSource   `json:"sources"`
 }
 type videoCatalogDiagnostics struct {
+	beforePause      map[string][]VideoModelCombination
 	allowed          map[string]bool
 	checkMissingOnly bool
 	lanes            []*Account
@@ -90,8 +94,22 @@ func videoCatalogIssues(g *Group, cards []ChannelModelPricing, models []VideoCat
 			switch {
 			case active != j:
 				issue.Kind = "shadowed"
-			case selling[m]:
-				if !md.invalid && !unmatchedVideoRule(card, md.segments) {
+			case selling[m] || len(diag.beforePause[m]) > 0:
+				segments := md.segments
+				if len(card.Models) > 1 && unmatchedVideoRule(card, segments) {
+					segments = slices.Clone(segments)
+					for _, other := range card.Models {
+						other = strings.TrimSpace(other)
+						if other == m || !selling[other] && len(diag.beforePause[other]) == 0 {
+							continue
+						}
+						match := matchGroupModelPricingForRelay(g, other, true)
+						if match != nil && reflect.DeepEqual(*match, card.Clone()) {
+							segments = append(segments, diag.models[other].segments...)
+						}
+					}
+				}
+				if !md.invalid && !unmatchedVideoRule(card, segments) {
 					continue
 				}
 				issue.Kind = "no_sellable"
@@ -274,6 +292,10 @@ func (s *ModelPlazaService) videoCatalogAdminCosts(ctx context.Context, g *Group
 						invalid[index] = true
 					} else {
 						line.CostRules = append([]VideoRelayPriceRule{}, cost...)
+						p := adminaccess.RestrictedFromContext(ctx)
+						if (p == nil || p.Policy.HasVideoFull() || p.Policy.HasGroupFull(g.ID) && p.Policy.MayChangeAllGroups(account.GroupIDs)) && slices.Contains(account.GroupIDs, g.ID) && videoRelayEqualBindings(a.GroupIDs, account.GroupIDs) {
+							line.ExpectedCostRevision, line.CostExplicit = videoCostRevision(account, base)
+						}
 						rules[index] = cost
 					}
 				} else {

@@ -240,7 +240,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		return created, e
 	}
 	var configBefore *Account
-	result, err := s.scopedAdminTransaction(ctx, id, action == "accounts.delete", func(txctx context.Context) (*Account, error) {
+	result, err := s.scopedAdminTransaction(ctx, id, action == "accounts.delete", nil, func(txctx context.Context) (*Account, error) {
 		a, e := s.accountRepo.GetByID(txctx, id)
 		if e != nil {
 			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
@@ -250,9 +250,14 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		}
 		resource := scopedAccountResource(a)
 		// 先隐藏授权范围外的账户，再区分范围内缺少具体字段权限的情况。
-		inScope := false
+		videoCost := false
+		if principal.Policy.HasVideoFull() && VideoCostAccount(a) && action == "" && len(fields) == 1 && fields["video_settings_patch"] != nil {
+			patch, err := parseScopedVideoPatch(fields["video_settings_patch"])
+			videoCost = err == nil && patch.Enabled == nil
+		}
+		inScope := videoCost
 		for _, rule := range principal.Policy.Rules {
-			if slices.ContainsFunc(rule.Permissions, func(permission string) bool { return strings.HasPrefix(permission, "accounts.") }) && rule.Matches(resource) {
+			if (rule.GroupFull() || slices.ContainsFunc(rule.Permissions, func(permission string) bool { return strings.HasPrefix(permission, "accounts.") })) && rule.Matches(resource) {
 				inScope = true
 				break
 			}
@@ -260,11 +265,17 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		if !inScope {
 			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
-		if action != "" && !principal.Policy.AllowsAccount(action, resource) {
+		// A shared account may change only its selected bindings. Independent
+		// grants keep their own original checks. Video access never changes endpoints.
+		bindingOnly := action == "" && len(fields) == 1 && fields["group_ids"] != nil && principal.Policy.HasGroups() && !principal.Policy.LegacyAllows("accounts.groups", resource)
+		allows := func(permission string) bool {
+			return principal.Policy.LegacyAllows(permission, resource) || principal.Policy.MayChangeAllGroups(resource.GroupIDs) && principal.Policy.AllowsAccount(permission, resource)
+		}
+		if action != "" && !allows(action) {
 			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
 		for _, p := range permissions {
-			if !principal.Policy.AllowsAccount(p, resource) {
+			if !allows(p) && (!videoCost || p != "accounts.videos.write") && (!bindingOnly || !principal.Policy.AllowsAccount("accounts.groups", resource)) {
 				return nil, infraerrors.Forbidden("SCOPED_ACCOUNT_FORBIDDEN", "账户字段未授权")
 			}
 		}
@@ -310,10 +321,19 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		if e = json.Unmarshal(body, &input); e != nil {
 			return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_INPUT", "请求格式无效")
 		}
+		if bindingOnly && input.GroupIDs == nil {
+			return nil, errScopedConfigInvalid
+		}
 		if input.GroupIDs != nil {
 			groups, err := scopedAdminMergeGroups(principal.Policy, resource, a.GroupIDs, *input.GroupIDs)
 			if err != nil {
 				return nil, err
+			}
+			if bindingOnly {
+				return s.bindSelectedGroups(txctx, a, groups)
+			}
+			if len(groups) == 0 && !principal.Policy.LegacyAllows("accounts.groups", resource) {
+				return nil, ErrAccountNotFound
 			}
 			input.GroupIDs = &groups
 		}
@@ -357,37 +377,84 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 	return result, err
 }
 
-// scopedAdminTransaction 锁住账户行，分组更改和外部操作均须在重新验权之后执行。
-func (s *adminServiceImpl) scopedAdminTransaction(ctx context.Context, id int64, deleted bool, run func(context.Context) (*Account, error)) (*Account, error) {
+type groupSnapshotKey struct{}
+
+// DeferGroupAccountSnapshot records only snapshots the original operation
+// requested. An account deleted later in the same transaction must stay deleted.
+func DeferGroupAccountSnapshot(ctx context.Context, id int64, deleted bool) bool {
+	if ctx == nil || dbent.TxFromContext(ctx) == nil {
+		return false
+	}
+	pending, ok := ctx.Value(groupSnapshotKey{}).(map[int64]bool)
+	if ok {
+		pending[id] = deleted || pending[id]
+	}
+	return ok
+}
+
+func (s *adminServiceImpl) accountWriteTransaction(ctx context.Context, run func(context.Context) error) error {
 	if s.entClient == nil {
-		return nil, fmt.Errorf("受限写入需要数据库事务")
+		return fmt.Errorf("受限写入需要数据库事务")
 	}
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	txctx := dbent.NewTxContext(ctx, tx)
-	if err = lockScopedAdminAccount(txctx, tx, id); err != nil {
-		return nil, err
+	pending := make(map[int64]bool)
+	txctx = context.WithValue(txctx, groupSnapshotKey{}, pending)
+	if err := run(txctx); err != nil {
+		return err
 	}
-	if _, err = tx.Client().ExecContext(txctx, "SELECT id FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id); err != nil {
-		return nil, err
-	}
-	if _, err = tx.Client().ExecContext(txctx, "SELECT account_id FROM account_groups WHERE account_id = $1 FOR UPDATE", id); err != nil {
-		return nil, err
-	}
-	result, err := run(txctx)
-	if err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	if repo, ok := s.accountRepo.(interface {
 		ScopedAdminCommitted(context.Context, int64, bool)
 	}); ok {
-		repo.ScopedAdminCommitted(ctx, id, deleted)
+		for id, deleted := range pending {
+			repo.ScopedAdminCommitted(ctx, id, deleted)
+		}
+	}
+	return nil
+}
+
+// scopedAdminTransaction 锁住账户行，分组更改和外部操作均须在重新验权之后执行。
+func (s *adminServiceImpl) scopedAdminTransaction(ctx context.Context, id int64, deleted bool, extra map[string]any, run func(context.Context) (*Account, error)) (*Account, error) {
+	var result *Account
+	err := s.accountWriteTransaction(ctx, func(txctx context.Context) error {
+		tx := dbent.TxFromContext(txctx)
+		if err := lockScopedAdminAccount(txctx, tx, id); err != nil {
+			return err
+		}
+		only, _ := ctx.Value(groupBindingOnlyKey{}).(bool)
+		if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && p.Policy.HasGroups() && !only {
+			_, billing := extra[openAILongContextBillingEnabledKey].(bool)
+			shadows, err := lockGroupAccountResources(txctx, tx, id, p.Policy, deleted, billing)
+			if err != nil {
+				return err
+			}
+			if deleted {
+				// Replace any batch preflight result, including an empty one.
+				txctx = context.WithValue(txctx, scopedDeleteShadowsKey{}, map[int64][]*Account{id: shadows})
+			}
+		} else {
+			if _, err := tx.Client().ExecContext(txctx, "SELECT id FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id); err != nil {
+				return err
+			}
+			if _, err := tx.Client().ExecContext(txctx, "SELECT account_id FROM account_groups WHERE account_id = $1 FOR UPDATE", id); err != nil {
+				return err
+			}
+			// Preserve the original scoped write and binding-only propagation.
+			DeferGroupAccountSnapshot(txctx, id, deleted)
+		}
+		var err error
+		result, err = run(txctx)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -444,4 +511,118 @@ func (s *adminServiceImpl) scopedAdminCreateTransaction(ctx context.Context, inp
 		repo.ScopedAdminCommitted(ctx, account.ID, false)
 	}
 	return account, nil
+}
+
+// VideoCostAccount does not turn a regular account into a video endpoint.
+func VideoCostAccount(a *Account) bool {
+	return a != nil && a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey && a.HasOpenAIVideoRelaySettings()
+}
+
+type groupBindingOnlyKey struct{}
+
+// WithGroupBindingOnly is set only after decoding a single group_ids field.
+func WithGroupBindingOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, groupBindingOnlyKey{}, true)
+}
+
+func (s *adminServiceImpl) bindSelectedGroups(ctx context.Context, a *Account, groups []int64) (*Account, error) {
+	if len(groups) == 0 {
+		return nil, ErrAccountNotFound
+	}
+	if err := s.validateGroupIDsExist(ctx, groups); err != nil {
+		return nil, err
+	}
+	if err := s.ValidateAccountGroupBindings(ctx, groups); err != nil {
+		return nil, err
+	}
+	if err := s.checkMixedChannelRisk(ctx, a.ID, a.Platform, groups); err != nil {
+		return nil, err
+	}
+	if err := s.accountRepo.BindGroups(adminaccess.WithoutStandardAccountContract(ctx), a.ID, groups); err != nil {
+		return nil, err
+	}
+	return &Account{ID: a.ID, Status: a.Status}, nil
+}
+
+// Cascade deletion resolves the live Spark targets in the same locking read
+// as the parent. A preflight list cannot authorize an actual write.
+func lockGroupAccountResources(ctx context.Context, tx *dbent.Tx, id int64, policy adminaccess.Policy, cascade, billing bool) ([]*Account, error) {
+	target := "id=$1"
+	if cascade || billing {
+		target = "(id=$1 OR (parent_account_id=$1 AND quota_dimension='spark'))"
+	}
+	rows, err := tx.Client().QueryContext(ctx, "SELECT id,type,platform FROM accounts WHERE "+target+" AND deleted_at IS NULL ORDER BY id FOR UPDATE", id)
+	if err != nil {
+		return nil, err
+	}
+	var accounts []*Account
+	for rows.Next() {
+		a := &Account{}
+		if err := rows.Scan(&a.ID, &a.Type, &a.Platform); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		accounts = append(accounts, a)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	found := false
+	var shadows []*Account
+	for _, a := range accounts {
+		// Billing propagation is conditional. Lock now, then check only
+		// actually changed rows in the next statement (billingShadowScopeSQL).
+		if !cascade && a.ID != id {
+			continue
+		}
+		if err := lockGroupAccountBindings(ctx, tx, a, policy); err != nil {
+			return nil, err
+		}
+		if a.ID == id {
+			found = true
+		} else {
+			shadows = append(shadows, a)
+		}
+	}
+	if !found {
+		return nil, ErrAccountNotFound
+	}
+	return shadows, nil
+}
+
+// The caller already holds the account row lock. Read the bindings in a
+// separate statement so a concurrent rebind completed during lock wait is seen.
+func lockGroupAccountBindings(ctx context.Context, tx *dbent.Tx, account *Account, policy adminaccess.Policy) error {
+	a := adminaccess.Account{ID: account.ID, Type: account.Type, Platform: account.Platform}
+	rows, err := tx.Client().QueryContext(ctx, "SELECT group_id FROM account_groups WHERE account_id=$1 FOR UPDATE", account.ID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var groupID int64
+		if err = rows.Scan(&groupID); err != nil {
+			return err
+		}
+		a.GroupIDs = append(a.GroupIDs, groupID)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	account.GroupIDs = a.GroupIDs
+	if !policy.AllowsAccount(adminaccess.AccountFullPermission, a) {
+		return ErrAccountNotFound
+	}
+	return nil
+}
+
+// RunGroupAccountWrite keeps the current service operation inside the same
+// authorization transaction, including when invoked by a batch.
+func (s *adminServiceImpl) RunGroupAccountWrite(ctx context.Context, id int64, run func(context.Context) error) error {
+	if p := adminaccess.StandardAccountPrincipal(ctx); p == nil || !p.Policy.HasGroups() || dbent.TxFromContext(ctx) != nil {
+		return run(ctx)
+	}
+	_, err := s.scopedAdminTransaction(ctx, id, false, nil, func(txctx context.Context) (*Account, error) { return nil, run(txctx) })
+	return err
 }

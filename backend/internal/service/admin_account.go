@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -771,6 +772,15 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 }
 
 func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *UpdateAccountInput) (*Account, error) {
+	if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && p.Policy.HasGroups() && dbent.TxFromContext(ctx) == nil {
+		return s.scopedAdminTransaction(ctx, id, false, input.Extra, func(txctx context.Context) (*Account, error) {
+			return s.updateAccount(txctx, id, input)
+		})
+	}
+	return s.updateAccount(ctx, id, input)
+}
+
+func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *UpdateAccountInput) (*Account, error) {
 	if input.WhitelistRunID != "" || input.WhitelistScopeRevision != "" {
 		if adminaccess.AccountRestrictedFromContext(ctx) != nil || input.WhitelistRunID == "" || input.WhitelistScopeRevision == "" {
 			return nil, ErrWhitelistTestStale
@@ -780,11 +790,26 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
 		return nil, err
 	}
-	account, err := loadStandardAccount(ctx, s.accountRepo, id)
+	account, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	if account == nil {
+		return nil, ErrAccountNotFound
+	}
 	originalResource := scopedAccountResource(account)
+	if only, _ := ctx.Value(groupBindingOnlyKey{}).(bool); only {
+		if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && !p.Policy.LegacyAllows(adminaccess.AccountFullPermission, originalResource) {
+			if input.GroupIDs == nil || !p.Policy.AllowsAccount("accounts.groups", originalResource) {
+				return nil, ErrAccountNotFound
+			}
+			groups, err := scopedAdminMergeGroups(p.Policy, originalResource, account.GroupIDs, *input.GroupIDs)
+			if err != nil {
+				return nil, err
+			}
+			return s.bindSelectedGroups(ctx, account, groups)
+		}
+	}
 	if err := standardAccountChangeAccess(ctx, originalResource, "", input.Type, input.GroupIDs); err != nil {
 		return nil, err
 	}
@@ -1711,17 +1736,6 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		repoUpdates.Schedulable = input.Schedulable
 	}
 
-	var authorizedShadows map[int64][]*Account
-	if scopeResources != nil && repoUpdates.ProxyID != nil {
-		authorizedShadows = make(map[int64][]*Account)
-		for _, id := range input.AccountIDs {
-			shadows, err := authorizedStandardShadows(ctx, s.accountRepo, id)
-			if err != nil {
-				return nil, StandardAccountBatchError(ctx, err)
-			}
-			authorizedShadows[id] = shadows
-		}
-	}
 	// B2-③ 保存期无价门禁：批量路径同样不可绕过（评审收口）。先按仓库的同款合并
 	// 语义（JSONB 顶层 key 合并 + 列覆盖）算出每个受影响 ollama_cloud 账号「本次
 	// 请求生效后的状态」，再复用与单账号 UpdateAccount 相同的门禁与触发收窄判定。
@@ -1731,22 +1745,45 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		return nil, err
 	}
 
-	// Run bulk update for column/jsonb fields first.
-	if _, err := s.accountRepo.BulkUpdate(ctx, input.AccountIDs, repoUpdates); err != nil {
-		return nil, err
-	}
-
-	// 将 proxy 变更传播到每个目标账号的 spark 影子账号
-	if repoUpdates.ProxyID != nil {
-		var effectiveProxyID *int64
-		if *repoUpdates.ProxyID != 0 {
-			effectiveProxyID = repoUpdates.ProxyID
-		}
-		for _, accountID := range input.AccountIDs {
-			if err := propagateAuthorizedShadows(ctx, s.accountRepo, accountID, effectiveProxyID, authorizedShadows[accountID]); err != nil {
-				return nil, err
+	// Keep the original bulk transaction open through the linked proxy writes.
+	write := func(ctx context.Context) error {
+		var authorizedShadows map[int64][]*Account
+		if scopeResources != nil && repoUpdates.ProxyID != nil {
+			authorizedShadows = make(map[int64][]*Account)
+			for _, id := range input.AccountIDs {
+				shadows, err := authorizedStandardShadows(ctx, s.accountRepo, id)
+				if err != nil {
+					return StandardAccountBatchError(ctx, err)
+				}
+				authorizedShadows[id] = shadows
 			}
 		}
+		// Run bulk update for column/jsonb fields first.
+		if _, err := s.accountRepo.BulkUpdate(ctx, input.AccountIDs, repoUpdates); err != nil {
+			return err
+		}
+
+		// 将 proxy 变更传播到每个目标账号的 spark 影子账号
+		if repoUpdates.ProxyID != nil {
+			var effectiveProxyID *int64
+			if *repoUpdates.ProxyID != 0 {
+				effectiveProxyID = repoUpdates.ProxyID
+			}
+			for _, accountID := range input.AccountIDs {
+				if err := propagateAuthorizedShadows(ctx, s.accountRepo, accountID, effectiveProxyID, authorizedShadows[accountID]); err != nil {
+					return err
+				}
+			}
+		}
+
+		return nil
+	}
+	if p := adminaccess.StandardAccountPrincipal(ctx); repoUpdates.ProxyID != nil && p != nil && p.Policy.HasGroups() && dbent.TxFromContext(ctx) == nil {
+		if err := s.accountWriteTransaction(ctx, write); err != nil {
+			return nil, err
+		}
+	} else if err := write(ctx); err != nil {
+		return nil, err
 	}
 
 	// Handle group bindings per account (requires individual operations).
@@ -1956,6 +1993,12 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 }
 
 func (s *adminServiceImpl) DeleteAccount(ctx context.Context, id int64) error {
+	if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && p.Policy.HasGroups() && dbent.TxFromContext(ctx) == nil {
+		_, err := s.scopedAdminTransaction(ctx, id, true, nil, func(txctx context.Context) (*Account, error) {
+			return nil, s.DeleteAccount(txctx, id)
+		})
+		return err
+	}
 	// 级联删除 spark 影子账号（先删影子，再删母账号）
 	shadows, err := standardDeleteShadows(ctx, s.accountRepo, id)
 	if err != nil {
@@ -1982,6 +2025,11 @@ func (s *adminServiceImpl) RefreshAccountCredentials(ctx context.Context, id int
 }
 
 func (s *adminServiceImpl) ClearAccountError(ctx context.Context, id int64) (*Account, error) {
+	if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && p.Policy.HasGroups() && dbent.TxFromContext(ctx) == nil {
+		return s.scopedAdminTransaction(ctx, id, false, nil, func(txctx context.Context) (*Account, error) {
+			return s.ClearAccountError(txctx, id)
+		})
+	}
 	current, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -2023,6 +2071,11 @@ func (s *adminServiceImpl) SetAccountError(ctx context.Context, id int64, errorM
 }
 
 func (s *adminServiceImpl) SetAccountSchedulable(ctx context.Context, id int64, schedulable bool) (*Account, error) {
+	if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && p.Policy.HasGroups() && dbent.TxFromContext(ctx) == nil {
+		return s.scopedAdminTransaction(ctx, id, false, nil, func(txctx context.Context) (*Account, error) {
+			return s.SetAccountSchedulable(txctx, id, schedulable)
+		})
+	}
 	// B2-③ 保存期无价门禁：手动启用调度（false→true）与保存路径的「启用」是同一
 	// 调度准入开关，ollama_cloud 账号必须先过门禁，否则存量不合规账号可被一键放量
 	// （评审收口）。判定复用 ollamaCloudSchedulableBySave（active + Schedulable），
@@ -2053,6 +2106,9 @@ func (s *adminServiceImpl) StartAccountScheduleTimer(ctx context.Context, id int
 }
 
 func (s *adminServiceImpl) RevertAccountProxyFallback(ctx context.Context, id int64) error {
+	return s.RunGroupAccountWrite(ctx, id, func(txctx context.Context) error { return s.revertAccountProxyFallback(txctx, id) })
+}
+func (s *adminServiceImpl) revertAccountProxyFallback(ctx context.Context, id int64) error {
 	var shadows []*Account
 	if adminaccess.StandardAccountPrincipal(ctx) != nil {
 		var err error

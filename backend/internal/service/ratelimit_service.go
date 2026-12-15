@@ -2296,13 +2296,16 @@ func (s *RateLimitService) ClearRateLimit(ctx context.Context, accountID int64) 
 	if err := s.accountRepo.ClearTempUnschedulable(ctx, accountID); err != nil {
 		return err
 	}
-	if s.tempUnschedCache != nil {
-		if err := s.tempUnschedCache.DeleteTempUnsched(ctx, accountID); err != nil {
-			slog.Warn("temp_unsched_cache_delete_failed", "account_id", accountID, "error", err)
+	AfterAccountCommit(ctx, func(ctx context.Context) {
+		if s.tempUnschedCache != nil {
+			if err := s.tempUnschedCache.DeleteTempUnsched(ctx, accountID); err != nil {
+				slog.Warn("temp_unsched_cache_delete_failed", "account_id", accountID, "error", err)
+			}
 		}
-	}
-	s.ResetOpenAI403Counter(ctx, accountID)
-	s.notifyAccountSchedulingBlockCleared(accountID)
+		s.ResetOpenAI403Counter(ctx, accountID)
+		s.notifyAccountSchedulingBlockCleared(accountID)
+
+	})
 	return nil
 }
 
@@ -2329,9 +2332,12 @@ func (s *RateLimitService) RecoverAccountState(ctx context.Context, accountID in
 		}
 		result.ClearedError = true
 		if options.InvalidateToken && s.tokenCacheInvalidator != nil && account.IsOAuth() {
-			if invalidateErr := s.tokenCacheInvalidator.InvalidateToken(ctx, account); invalidateErr != nil {
-				slog.Warn("recover_account_state_invalidate_token_failed", "account_id", accountID, "error", invalidateErr)
-			}
+			AfterAccountCommit(ctx, func(ctx context.Context) {
+				if invalidateErr := s.tokenCacheInvalidator.InvalidateToken(ctx, account); invalidateErr != nil {
+					slog.Warn("recover_account_state_invalidate_token_failed", "account_id", accountID, "error", invalidateErr)
+				}
+			})
+
 		}
 	}
 
@@ -2342,10 +2348,13 @@ func (s *RateLimitService) RecoverAccountState(ctx context.Context, accountID in
 		result.ClearedRateLimit = true
 	}
 	if result.ClearedError || result.ClearedRateLimit {
-		s.ResetOpenAI403Counter(ctx, accountID)
-		if result.ClearedError && !result.ClearedRateLimit {
-			s.notifyAccountSchedulingBlockCleared(accountID)
-		}
+		AfterAccountCommit(ctx, func(ctx context.Context) {
+			s.ResetOpenAI403Counter(ctx, accountID)
+			if result.ClearedError && !result.ClearedRateLimit {
+				s.notifyAccountSchedulingBlockCleared(accountID)
+			}
+		})
+
 	}
 
 	return result, nil
@@ -2361,16 +2370,18 @@ func (s *RateLimitService) ClearTempUnschedulable(ctx context.Context, accountID
 	if err := s.accountRepo.ClearTempUnschedulable(ctx, accountID); err != nil {
 		return err
 	}
-	if s.tempUnschedCache != nil {
-		if err := s.tempUnschedCache.DeleteTempUnsched(ctx, accountID); err != nil {
-			slog.Warn("temp_unsched_cache_delete_failed", "account_id", accountID, "error", err)
-		}
-	}
 	// 同时清除模型级别限流
 	if err := s.accountRepo.ClearModelRateLimits(ctx, accountID); err != nil {
 		slog.Warn("clear_model_rate_limits_on_temp_unsched_reset_failed", "account_id", accountID, "error", err)
 	}
-	s.notifyAccountSchedulingBlockCleared(accountID)
+	AfterAccountCommit(ctx, func(ctx context.Context) {
+		if s.tempUnschedCache != nil {
+			if err := s.tempUnschedCache.DeleteTempUnsched(ctx, accountID); err != nil {
+				slog.Warn("temp_unsched_cache_delete_failed", "account_id", accountID, "error", err)
+			}
+		}
+		s.notifyAccountSchedulingBlockCleared(accountID)
+	})
 	return nil
 }
 

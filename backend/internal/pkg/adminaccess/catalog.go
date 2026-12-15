@@ -20,6 +20,8 @@ type permissionDefinition struct {
 // 接口按方法和 Gin 完整路径精确登记；新增接口不会继承同目录权限。
 // 全站权限与账户规则独立，选中分组绝不会隐式授予全站操作。
 var definitions = []permissionDefinition{
+	{Permission{"groups.full", "本分组全部运营权限", "分组", "group"}, nil},
+	{Permission{"video.full", "视频业务全部权限", "视频", "global"}, []string{"GET /groups/:id", "PATCH /groups/:id", "GET /accounts/:id", "PUT /accounts/:id", "POST /accounts/video-pricing-preview"}},
 	{Permission{"accounts.full", "本规则内全部账号管理权限", "账户", "account"}, nil},
 	{Permission{"groups.video_official.read", "读取官方价格和折扣", "分组", "group"}, []string{"GET /groups/:id"}},
 	{Permission{"groups.video_official.write", "维护官方对照", "分组", "group"}, []string{"GET /groups/:id", "PATCH /groups/:id"}},

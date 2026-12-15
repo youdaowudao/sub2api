@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -134,7 +135,7 @@ func TestScopedVideoOpsFullLifecycle(t *testing.T) {
 	price := service.NewAccountTestService(nil, nil, nil, nil, nil, provider, cfg, nil)
 	adminService := service.NewAdminService(cfg, nil, groups, accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	ah := admin.ProvideAccountHandler(cfg, adminService, nil, nil, nil, nil, nil, nil, nil, price, nil, nil, nil, nil, nil, nil)
-	gh := admin.NewGroupHandlerWithConfig(adminService, nil, nil, cfg)
+
 	operator := mustCreateUser(t, client, &service.User{Email: "scoped-video-ops-" + uuid.NewString() + "@example.invalid", Role: service.RoleAdmin})
 	t.Cleanup(func() { cleanupScopedVideoOperator(t, operator.ID) })
 	settings := service.NewSettingService(NewSettingRepository(client), nil)
@@ -142,26 +143,35 @@ func TestScopedVideoOpsFullLifecycle(t *testing.T) {
 	_, err = settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{AdminUserID: operator.ID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})
 	require.NoError(t, err)
 	permissions := []string{"accounts.config.read", "accounts.model_config.write", "accounts.videos.write", "groups.pricing.read", "groups.pricing.write", "accounts.video_cost.preview", "video_tasks.read", "video_tasks.charge_check", "accounts.create", "accounts.credentials", "accounts.network", "accounts.status", "accounts.schedule", "groups.list.read", "groups.models.read", "groups.models.write"}
-	key, _, err := settings.CreateScopedAdminKey(ctx, service.ScopedAdminKeyInput{Name: "video-ops-fixture", Enabled: true, Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: permissions, GroupIDs: []int64{fixture.GroupID}, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"}}}}}, operator.ID)
+	key, item, err := settings.CreateScopedAdminKey(ctx, service.ScopedAdminKeyInput{Name: "video-ops-fixture", Enabled: true, Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: permissions, GroupIDs: []int64{fixture.GroupID}, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"}}}}}, operator.ID)
 	require.NoError(t, err)
 	repo := NewVideoRelayRepository(integrationDB)
 	customer := newVideoRelayAuditRouter(t, integrationDB, repo, provider)
 	relay := service.NewVideoRelayService(repo, customer.gateway, nil)
+	plaza := service.ProvideModelPlazaService(nil, groups, nil, nil, nil, customer.gateway)
+	gh := admin.NewGroupHandlerWithVideo(adminService, nil, nil, cfg, plaza)
 	router := gin.New()
 	audit := service.NewAuditLogService(NewAuditLogRepository(integrationDB), settings)
 	audit.Start()
 	t.Cleanup(audit.Stop)
 	auth := middleware.NewAdminAuthMiddleware(nil, service.NewUserService(NewUserRepository(client, integrationDB), nil, nil, nil), settings, audit)
-	routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: ah, Group: gh, VideoTask: admin.NewVideoTaskHandler(repo, relay, cfg)}}, auth, middleware.NewAuditLogMiddleware(audit), middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), settings, middleware.NewPanelRateLimiter(testRedis(t), settings))
-	call := func(method, path, body string) map[string]json.RawMessage {
+	routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{ModelPlaza: handler.NewModelPlazaHandler(plaza, nil, settings), Admin: &handler.AdminHandlers{Account: ah, Group: gh, VideoTask: admin.NewVideoTaskHandler(repo, relay, cfg)}}, auth, middleware.NewAuditLogMiddleware(audit), middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), settings, middleware.NewPanelRateLimiter(testRedis(t), settings))
+	standard := false
+	request := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "/api/v1/admin"+path, strings.NewReader(body))
 		req.Header.Set("x-api-key", key)
+		if standard {
+			req.Header.Set("X-Admin-Account-Contract", "standard")
+		}
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		require.NotContains(t, w.Body.String(), "fixture-private-upstream")
 		require.NotContains(t, w.Body.String(), "pricing.example.com")
-		return scopedConfigData(t, w)
+		return w
+	}
+	call := func(method, path, body string) map[string]json.RawMessage {
+		return scopedConfigData(t, request(method, path, body))
 	}
 	created := call("POST", "/accounts", fmt.Sprintf(`{"name":"scoped-video-created","platform":"openai","type":"apikey","credentials":{"api_key":"fixture-private-upstream","base_url":"https://pricing.example.com"},"group_ids":[%d],"concurrency":1,"priority":1,"schedulable":false,"model_mapping_patch":{"upsert":{"video-public":"base"},"order":["video-public"]},"video_settings_patch":{"enabled":true,"defaults":{"resolutions":["720p"],"min_seconds":5,"max_seconds":10,"default_seconds":5,"allowed_seconds":[5,10]}}}`, fixture.GroupID))
 	require.NoError(t, json.Unmarshal(created["id"], &id))
@@ -253,6 +263,7 @@ func TestScopedVideoOpsFullLifecycle(t *testing.T) {
 	require.Equal(t, 2, provider.posts)
 	require.Equal(t, 2, provider.logs)
 	require.Equal(t, 2, provider.ratios)
+	// Finish the old granular audit checks before issuing any new management calls.
 	audit.Stop()
 	var audited int
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM audit_logs WHERE actor_user_id=$1 AND action='admin.api_key.request' AND status_code=200`, operator.ID).Scan(&audited))
@@ -282,4 +293,313 @@ func TestScopedVideoOpsFullLifecycle(t *testing.T) {
 		}
 	}
 	require.True(t, pausedAudited)
+
+	t.Run("existing key conversion and revocation", func(t *testing.T) {
+		router = gin.New()
+		auth = middleware.NewAdminAuthMiddleware(nil, service.NewUserService(NewUserRepository(client, integrationDB), nil, nil, nil), settings, nil)
+		routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{ModelPlaza: handler.NewModelPlazaHandler(plaza, nil, settings), Admin: &handler.AdminHandlers{Account: ah, Group: gh, VideoTask: admin.NewVideoTaskHandler(repo, relay, cfg)}}, auth, middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), settings, middleware.NewPanelRateLimiter(testRedis(t), settings))
+		scope := adminaccess.Rule{Permissions: []string{"groups.full"}, GroupIDs: []int64{fixture.GroupID}}
+		update := func(policy adminaccess.Policy) {
+			input := item.ScopedAdminKeyInput
+			input.Policy = policy
+			input.ClientExpectedUpdatedAt = &item.UpdatedAt
+			item, err = settings.UpdateScopedAdminKey(ctx, item.ID, input)
+			require.NoError(t, err)
+			persisted, err := NewScopedAdminKeyRepository(integrationDB).GetScopedAdminKey(ctx, item.ID)
+			require.NoError(t, err)
+			require.Equal(t, policy, persisted.Policy)
+			item = persisted
+		}
+		// Read the database timestamp first, as the edit page would.
+		item, err = NewScopedAdminKeyRepository(integrationDB).GetScopedAdminKey(ctx, item.ID)
+		require.NoError(t, err)
+		update(adminaccess.Policy{Rules: []adminaccess.Rule{scope}, GlobalPermissions: []string{"video.full"}})
+		main := fmt.Sprintf("/video-models?group_id=%d", fixture.GroupID)
+		read := func() map[string]json.RawMessage {
+			var selected map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(call("GET", main, "")["selected"], &selected))
+			return selected
+		}
+		standard = true
+		call("GET", groupPath+"?video_view=official", "")
+		call("GET", groupPath+"?video_view=sale", "")
+		patch := func(field, body string) map[string]json.RawMessage {
+			version := read()["updated_at"]
+			return call("PATCH", groupPath, fmt.Sprintf(`{"expected_updated_at":%s,"%s":%s}`, version, field, body))
+		}
+		saved := patch("video_presentation_patch", `{"notes":{"video-public":"updated"},"official_comparisons":{"video-public":{"720p/5/10/false/per_item/":{"amount":2,"discount":5}}}}`)
+		require.Contains(t, string(saved["video_presentation"]), "updated")
+		require.JSONEq(t, string(saved["video_presentation"]), string(read()["presentation"]))
+		patch("video_sale_patch", `{"action":"pause","model":"video-public"}`)
+		require.Contains(t, string(call("GET", groupPath+"?video_view=sale", "")["video_models"]), "paused")
+		require.Contains(t, string(read()["presentation"]), "paused")
+		patch("video_sale_patch", `{"action":"resume","model":"video-public"}`)
+		require.NotContains(t, string(read()["presentation"]), `"paused":true`)
+		patch("model_pricing_patch", `{"create_only":true,"upsert":[{"platform":"openai","models":["future-video"],"billing_mode":"video","video_rules":[{"resolution":"720p","min_seconds":5,"max_seconds":10,"unit":"per_item","price":2,"has_reference_video":false}]}]}`)
+		patch("video_presentation_patch", `{"notes":{"future-video":"new"}}`)
+		require.Contains(t, string(read()["presentation"]), "future-video")
+		call("PUT", groupPath, `{"model_allowlist":{"enabled":true,"models":["video-public","future-video"]}}`)
+		patch("video_sale_patch", `{"action":"delist","model":"future-video"}`)
+		require.NotContains(t, string(read()["presentation"]), "future-video")
+		require.NotContains(t, string(call("GET", groupPath, "")["model_allowlist"]), "future-video")
+		require.NotEmpty(t, call("GET", "/video-tasks?page=1", "")["items"])
+		standard = false
+		update(adminaccess.Policy{GlobalPermissions: []string{"video.full"}})
+		require.NotEmpty(t, read()["updated_at"])
+		source := func() service.VideoSettingsSource {
+			var sources []service.VideoSettingsSource
+			require.NoError(t, json.Unmarshal(call("GET", fmt.Sprintf("/video-models/repair-accounts?group_id=%d", fixture.GroupID), "")["accounts"], &sources))
+			for _, a := range sources {
+				if a.AccountID == id {
+					return a
+				}
+			}
+			t.Fatal("missing video account")
+			return service.VideoSettingsSource{}
+		}
+		original := source()
+		spec := fmt.Sprintf(`{"group_id":%d,"target":"override","base_model":"base","expected_revision":%q,"spec":{"resolutions":["720p"],"default_seconds":10}}`, fixture.GroupID, original.ExpectedRevision)
+		call("PATCH", path+"/video-settings", spec)
+		fresh := source()
+		require.NotEqual(t, original.ExpectedRevision, fresh.ExpectedRevision)
+		require.EqualValues(t, 10, fresh.Overrides["base"]["default_seconds"])
+		require.Equal(t, 409, request("PATCH", path+"/video-settings", spec).Code)
+		require.Contains(t, string(call("GET", path, "")["credentials"]), "cost_rules")
+		require.Equal(t, 403, request("GET", "/accounts", "").Code)
+		require.GreaterOrEqual(t, request("PATCH", groupPath, `{"image_price_1k":9}`).Code, 400)
+		require.GreaterOrEqual(t, request("PUT", path, `{"name":"blocked"}`).Code, 400)
+		update(adminaccess.Policy{Rules: []adminaccess.Rule{scope}})
+		require.NotEmpty(t, read()["updated_at"])
+		call("PUT", groupPath, `{"allow_image_generation":true,"allow_batch_image_generation":true}`)
+		require.JSONEq(t, "false", string(call("GET", groupPath, "")["allow_batch_image_generation"]))
+		require.GreaterOrEqual(t, request("PUT", groupPath, fmt.Sprintf(`{"fallback_group_id":%d,"allow_image_generation":false}`, fixture.GroupID+1)).Code, 400)
+		require.JSONEq(t, "true", string(call("GET", groupPath, "")["allow_image_generation"]))
+		call("PUT", path, `{"extra":{"base_rpm":45}}`)
+		require.Contains(t, string(call("GET", path, "")["extra"]), `"base_rpm":45`)
+		other := mustCreateGroup(t, client, &service.Group{Name: "other-" + uuid.NewString(), Platform: service.PlatformOpenAI})
+		t.Cleanup(func() {
+			_, e := integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2", id, other.ID)
+			require.NoError(t, e)
+			_, e = integrationDB.ExecContext(ctx, "DELETE FROM groups WHERE id=$1", other.ID)
+			require.NoError(t, e)
+		})
+		batch := fmt.Sprintf(`{"account_ids":[%d]}`, id)
+		require.JSONEq(t, "1", string(call("POST", "/accounts/batch-clear-error", batch)["success"]))
+		// The fixture is an API-key account: reaches the ordinary non-OAuth business error, never an external refresh.
+		require.JSONEq(t, "1", string(call("POST", "/accounts/batch-refresh", batch)["failed"]))
+		extra := mustCreateAccount(t, client, &service.Account{Name: "batch-" + uuid.NewString(), Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI, Status: service.StatusActive})
+		t.Cleanup(func() {
+			for _, q := range []string{"DELETE FROM account_groups WHERE account_id=$1", "DELETE FROM scheduler_outbox WHERE account_id=$1", "DELETE FROM accounts WHERE id=$1"} {
+				_, e := integrationDB.ExecContext(ctx, q, extra.ID)
+				require.NoError(t, e)
+			}
+		})
+		mustBindAccountToGroup(t, client, extra.ID, fixture.GroupID, 2)
+		legacy := adminaccess.Rule{GroupIDs: []int64{other.ID + 1000000}, AccountTypes: []string{"apikey"}, Permissions: []string{"accounts.full"}}
+		update(adminaccess.Policy{Rules: []adminaccess.Rule{scope, legacy}, GlobalPermissions: []string{"video.full"}})
+		standard = true
+		require.Contains(t, string(call("GET", path, "")["credentials"]), "cost_rules")
+		call("POST", "/accounts/video-pricing-preview", fmt.Sprintf(`{"account_id":%d,"models":["base"],"conversion_factor":"1","upstream_group":"default"}`, id))
+		update(adminaccess.Policy{Rules: []adminaccess.Rule{scope, legacy}})
+		call("POST", "/accounts/video-pricing-preview", fmt.Sprintf(`{"account_id":%d,"models":["base"],"conversion_factor":"1","upstream_group":"default"}`, id))
+		// The account was authorized when the first request began, then acquired a second binding.
+		actor := adminaccess.WithPrincipal(ctx, &adminaccess.Principal{Policy: item.Policy})
+		locked := adminaccess.WithAccountFullAccess(adminaccess.WithAccountDomain(actor))
+		require.NoError(t, service.StandardAccountAccess(locked, &service.Account{ID: id, GroupIDs: []int64{fixture.GroupID}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey}))
+		mustBindAccountToGroup(t, client, id, other.ID, 1)
+		writer := adminService.(interface {
+			RunGroupAccountWrite(context.Context, int64, func(context.Context) error) error
+		})
+		entered := false
+		require.ErrorIs(t, writer.RunGroupAccountWrite(locked, id, func(context.Context) error { entered = true; return nil }), service.ErrAccountNotFound)
+		require.False(t, entered)
+		require.ErrorIs(t, adminService.RevertAccountProxyFallback(locked, id), service.ErrAccountNotFound)
+		standard = false
+		mixedBatch := fmt.Sprintf(`{"account_ids":[%d,%d]}`, extra.ID, id)
+		for _, action := range []string{"batch-delete", "batch-refresh", "batch-clear-error"} {
+			require.GreaterOrEqual(t, request("POST", "/accounts/"+action, mixedBatch).Code, 400)
+		}
+		require.NotEmpty(t, call("GET", fmt.Sprintf("/accounts/%d", extra.ID), "")["id"])
+		call("POST", "/accounts/batch-delete", fmt.Sprintf(`{"account_ids":[%d]}`, extra.ID))
+		require.Equal(t, 404, request("GET", fmt.Sprintf("/accounts/%d", extra.ID), "").Code)
+		standard = true
+		_, err = adminService.StartAccountScheduleTimer(locked, id, 1)
+		require.ErrorIs(t, err, service.ErrAccountNotFound)
+		require.GreaterOrEqual(t, request("POST", path+"/schedulable", `{"schedulable":false}`).Code, 400)
+		var enabled bool
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT schedulable AND schedule_resume_at IS NULL FROM accounts WHERE id=$1", id).Scan(&enabled))
+		require.True(t, enabled)
+		require.GreaterOrEqual(t, request("PUT", path, `{"extra":{"base_rpm":99}}`).Code, 400)
+		require.GreaterOrEqual(t, request("DELETE", path, "").Code, 400)
+		require.GreaterOrEqual(t, request("PUT", groupPath, fmt.Sprintf(`{"model_routing":{"test":[%d]}}`, id+10000000)).Code, 400)
+		call("PUT", path, `{"group_ids":[]}`)
+		var remaining, rpm int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT ag.group_id,(a.extra->>'base_rpm')::bigint FROM accounts a JOIN account_groups ag ON ag.account_id=a.id WHERE a.id=$1`, id).Scan(&remaining, &rpm))
+		require.Equal(t, other.ID, remaining)
+		require.EqualValues(t, 45, rpm)
+		require.Equal(t, 404, request("GET", path, "").Code)
+		update(adminaccess.Policy{})
+		require.Equal(t, 403, request("GET", main, "").Code)
+		require.Equal(t, 403, request("GET", groupPath, "").Code)
+	})
+}
+
+func TestGroupAccountCascadeUsesLockedTargetsAndCommittedSnapshots(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	cache := &schedulerCacheRecorder{}
+	accounts := newAccountRepositoryWithSQL(client, integrationDB, cache)
+	groups := NewAdminGroupRepository(client, integrationDB)
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	adminService := service.NewAdminService(cfg, nil, groups, accounts, NewProxyRepository(client, integrationDB), nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	writer := adminService.(interface {
+		PrepareStandardBatchDelete(context.Context, []int64) (context.Context, error)
+		RunGroupAccountWrite(context.Context, int64, func(context.Context) error) error
+	})
+	group := mustCreateGroup(t, client, &service.Group{Name: uuid.NewString(), Platform: service.PlatformOpenAI})
+	other := mustCreateGroup(t, client, &service.Group{Name: uuid.NewString(), Platform: service.PlatformOpenAI})
+	proxy := mustCreateProxy(t, client, &service.Proxy{Name: uuid.NewString()})
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(ctx, "DELETE FROM groups WHERE id IN ($1,$2)", group.ID, other.ID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(ctx, "DELETE FROM proxies WHERE id=$1", proxy.ID)
+		require.NoError(t, err)
+	})
+	create := func(a *service.Account) *service.Account {
+		a.Name, a.Platform = uuid.NewString(), service.PlatformOpenAI
+		a = mustCreateAccount(t, client, a)
+		t.Cleanup(func() {
+			// Bulk updates identify the affected fixtures in payload, not account_id.
+			for _, q := range []string{
+				"DELETE FROM account_groups WHERE account_id=$1",
+				"DELETE FROM scheduler_outbox WHERE account_id=$1 OR payload->'account_ids' @> jsonb_build_array($1::bigint)",
+				"DELETE FROM accounts WHERE id=$1",
+			} {
+				_, err := integrationDB.ExecContext(ctx, q, a.ID)
+				require.NoError(t, err)
+			}
+		})
+		mustBindAccountToGroup(t, client, a.ID, group.ID, 1)
+		return a
+	}
+	parent := create(&service.Account{})
+	actor := adminaccess.WithPrincipal(ctx, &adminaccess.Principal{KeyID: "fixture", Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{GroupIDs: []int64{group.ID}, Permissions: []string{"groups.full"}}}}})
+	scoped := adminaccess.WithGroupAccountContract(adminaccess.WithAccountDomain(actor))
+	ids := []int64{parent.ID}
+	empty, err := writer.PrepareStandardBatchDelete(scoped, ids)
+	require.NoError(t, err)
+	shadow := create(&service.Account{ParentAccountID: &parent.ID, QuotaDimension: "spark"})
+	prepared, err := writer.PrepareStandardBatchDelete(scoped, ids)
+	require.NoError(t, err)
+	mustBindAccountToGroup(t, client, shadow.ID, other.ID, 1)
+	require.NoError(t, client.Account.UpdateOneID(parent.ID).SetProxyFallbackOriginID(proxy.ID).Exec(ctx))
+	for _, preflight := range []context.Context{empty, prepared} {
+		require.ErrorIs(t, adminService.DeleteAccount(preflight, parent.ID), service.ErrAccountNotFound)
+	}
+	require.ErrorIs(t, adminService.RevertAccountProxyFallback(scoped, parent.ID), service.ErrAccountNotFound)
+	_, err = adminService.BulkUpdateAccounts(scoped, &service.BulkUpdateAccountsInput{AccountIDs: ids, ProxyID: &proxy.ID})
+	require.Error(t, err)
+	// Migration 175 also writes the shadow, even for edits without a proxy.
+	const billing = "openai_long_context_billing_enabled"
+	change := func(enabled bool) map[string]any { return map[string]any{billing: enabled} }
+	_, err = adminService.UpdateAccount(scoped, parent.ID, &service.UpdateAccountInput{Extra: change(true)})
+	require.ErrorIs(t, err, service.ErrAccountNotFound)
+	_, err = adminService.BulkUpdateAccounts(scoped, &service.BulkUpdateAccountsInput{AccountIDs: ids, Extra: change(true)})
+	require.ErrorIs(t, err, service.ErrAccountNotFound)
+	require.ErrorIs(t, adminService.UpdateAccountExtra(scoped, parent.ID, change(true)), service.ErrAccountNotFound)
+	for _, id := range []int64{parent.ID, shadow.ID} {
+		current, err := client.Account.Get(ctx, id)
+		require.NoError(t, err)
+		require.Nil(t, current.ProxyID)
+		require.Equal(t, false, current.Extra[billing])
+	}
+	require.Empty(t, cache.setAccounts)
+	// No propagation on an unchanged value; the ordinary group edit still works.
+	require.NoError(t, adminService.UpdateAccountExtra(scoped, parent.ID, change(false)))
+	cache.setAccounts = nil
+	_, err = integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2", shadow.ID, other.ID)
+	require.NoError(t, err)
+	require.NoError(t, writer.RunGroupAccountWrite(scoped, parent.ID, func(context.Context) error { return nil }))
+	rollback := fmt.Errorf("rollback fixture")
+	require.ErrorIs(t, writer.RunGroupAccountWrite(scoped, parent.ID, func(txctx context.Context) error {
+		if err := accounts.SetSchedulable(txctx, parent.ID, false); err != nil {
+			return err
+		}
+		if err := accounts.Delete(txctx, shadow.ID); err != nil {
+			return err
+		}
+		return rollback
+	}), rollback)
+	require.Empty(t, cache.setAccounts)
+	require.Empty(t, cache.deleteIDs)
+
+	// Reverting the parent only enqueues an outbox event. The linked proxy
+	// edit refreshes exactly the shadow, with the committed proxy.
+	require.NoError(t, adminService.RevertAccountProxyFallback(scoped, parent.ID))
+	require.Len(t, cache.setAccounts, 1)
+	require.Equal(t, shadow.ID, cache.setAccounts[0].ID)
+	require.Equal(t, &proxy.ID, cache.setAccounts[0].ProxyID)
+	clear := int64(0)
+	_, err = adminService.BulkUpdateAccounts(scoped, &service.BulkUpdateAccountsInput{AccountIDs: ids, ProxyID: &clear})
+	require.NoError(t, err)
+	require.Len(t, cache.setAccounts, 2)
+	require.Equal(t, shadow.ID, cache.setAccounts[1].ID)
+	require.Nil(t, cache.setAccounts[1].ProxyID)
+	// The writer must acquire the shadow lock *before* the statement that
+	// checks group membership. A statement waiting for a lock retains its
+	// initial snapshot even when the other transaction commits a new binding.
+	for _, tc := range []struct {
+		name  string
+		write func(context.Context) error
+	}{
+		{"edit", func(ctx context.Context) error {
+			_, err := adminService.UpdateAccount(ctx, parent.ID, &service.UpdateAccountInput{Extra: change(true)})
+			return err
+		}},
+		{"bulk", func(ctx context.Context) error {
+			_, err := adminService.BulkUpdateAccounts(ctx, &service.BulkUpdateAccountsInput{AccountIDs: ids, Extra: change(true)})
+			return err
+		}},
+		{"extra", func(ctx context.Context) error { return adminService.UpdateAccountExtra(ctx, parent.ID, change(true)) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raceCtx, cancel := context.WithTimeout(scoped, 15*time.Second)
+			defer cancel()
+			tx, err := integrationDB.BeginTx(raceCtx, nil)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback() }()
+			var blocker int
+			require.NoError(t, tx.QueryRowContext(raceCtx, "SELECT pg_backend_pid() FROM accounts WHERE id=$1 FOR UPDATE", shadow.ID).Scan(&blocker))
+			done := make(chan error, 1)
+			go func() { done <- tc.write(raceCtx) }()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				e := integrationDB.QueryRowContext(raceCtx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))`, blocker).Scan(&waiting)
+				return e == nil && waiting
+			}, 5*time.Second, 10*time.Millisecond)
+			_, err = tx.ExecContext(raceCtx, "INSERT INTO account_groups (account_id,group_id,priority,created_at) VALUES ($1,$2,1,NOW())", shadow.ID, other.ID)
+			require.NoError(t, err)
+			require.NoError(t, tx.Commit())
+			require.ErrorIs(t, <-done, service.ErrAccountNotFound)
+			for _, id := range []int64{parent.ID, shadow.ID} {
+				current, err := client.Account.Get(ctx, id)
+				require.NoError(t, err)
+				require.Equal(t, false, current.Extra[billing])
+			}
+			_, err = integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2", shadow.ID, other.ID)
+			require.NoError(t, err)
+		})
+	}
+	require.Len(t, cache.setAccounts, 2)
+	_, err = adminService.UpdateAccount(scoped, parent.ID, &service.UpdateAccountInput{Extra: change(true)})
+	require.NoError(t, err)
+	for _, id := range []int64{parent.ID, shadow.ID} {
+		current, err := client.Account.Get(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, true, current.Extra[billing])
+	}
+	require.Len(t, cache.setAccounts, 3)
+	require.NoError(t, adminService.DeleteAccount(prepared, parent.ID))
+	require.ElementsMatch(t, []int64{parent.ID, shadow.ID}, cache.deleteIDs)
+	require.Len(t, cache.setAccounts, 3)
 }

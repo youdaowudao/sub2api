@@ -266,6 +266,15 @@ func TestVideoRelayReferencePricingAndCandidateSelection(t *testing.T) {
 				require.InDelta(t, tc.cost, *task.UpstreamCost, 1e-8)
 			}
 			req := VideoRelayRequest{Model: "public", Prompt: "fixture", Seconds: 5, Resolution: "720p", Videos: []string{"https://example.invalid/video"}}
+			with := true
+			group.VideoPresentation = map[string]VideoModelPresentation{"public": {PausedSpecs: []VideoSpecPause{{"720p", 5, 5, &with}}}}
+			_, blocked, unlock, denial := svc.selectRoute(context.Background(), key, req)
+			releaseVideoRelaySlot(unlock)
+			require.Nil(t, blocked)
+			require.NotNil(t, denial)
+			require.Equal(t, http.StatusForbidden, denial.Status)
+			require.Contains(t, denial.Message, "已暂停销售")
+			group.VideoPresentation = nil
 			legacyPrice := 1.0
 			group.ModelPricing[0].VideoRules = nil
 			group.ModelPricing[0].PerRequestPrice = &legacyPrice

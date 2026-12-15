@@ -12,13 +12,31 @@ const { t } = useI18n()
 const discrete = computed(() => (settings.value.allowed_seconds?.length ?? 0) > 0)
 const mode = computed(() => props.defaults && settings.value.allowed_seconds === undefined ? 'inherit' : discrete.value ? 'discrete' : 'range')
 
+const durationFields=['min_seconds','max_seconds','default_seconds','allowed_seconds'] as const
+type DurationDraft=Pick<Partial<VideoRelaySpecFields>,typeof durationFields[number]>
+const durationDrafts=new Map<string,DurationDraft>()
+let mappingDraft:VideoRelaySpecFields['models_by_seconds']
+
 function setMode(value: string) {
-  if (value === 'inherit') {
-    delete settings.value.allowed_seconds
-  } else if (value === 'discrete') {
-    settings.value.allowed_seconds = [settings.value.default_seconds ?? props.defaults?.default_seconds ?? 5]
-  } else {
-    settings.value.allowed_seconds = props.defaults || settings.value.allowed_seconds !== undefined ? [] : undefined
+  const row=settings.value
+  durationDrafts.set(mode.value,{
+    min_seconds:row.min_seconds,max_seconds:row.max_seconds,default_seconds:row.default_seconds,
+    allowed_seconds:row.allowed_seconds?.slice()
+  })
+  const prior=durationDrafts.get(value)
+  if(prior){
+    for(const field of durationFields)delete row[field]
+    for(const [key,v] of Object.entries(prior))if(v!==undefined)Object.assign(row,{[key]:v})
+    return
+  }
+  if(value==='inherit'){
+    delete row.allowed_seconds
+  }else if(value==='discrete'){
+    const first=row.default_seconds??props.defaults?.default_seconds??5
+    row.allowed_seconds=[first]
+    if(!props.defaults)row.min_seconds=row.max_seconds=first
+  }else{
+    row.allowed_seconds=[]
   }
 }
 
@@ -54,8 +72,8 @@ function switchChange(event: Event) {
 }
 
 function toggleSwitch(event:Event) {
- if((event.target as HTMLInputElement).checked) settings.value.models_by_seconds={}
- else delete settings.value.models_by_seconds
+ if((event.target as HTMLInputElement).checked) settings.value.models_by_seconds=mappingDraft??{}
+ else {mappingDraft=settings.value.models_by_seconds;delete settings.value.models_by_seconds}
 }
 function setCostMode(value: string) {
   if (value === 'inherit') delete settings.value.cost_rules

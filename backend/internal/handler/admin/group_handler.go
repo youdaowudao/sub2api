@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1115,6 +1117,15 @@ func (h *GroupHandler) GetUsageSummary(c *gin.Context) {
 		return
 	}
 
+	if p := adminaccess.RestrictedFromContext(c.Request.Context()); p != nil {
+		filtered := results[:0:0]
+		for _, row := range results {
+			if p.Policy.HasGroupFull(row.GroupID) {
+				filtered = append(filtered, row)
+			}
+		}
+		results = filtered
+	}
 	response.Success(c, results)
 }
 
@@ -1154,7 +1165,16 @@ func (h *GroupHandler) GetGroupAPIKeys(c *gin.Context) {
 
 	outKeys := make([]dto.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *dto.APIKeyFromService(&keys[i]))
+		key := dto.APIKeyFromService(&keys[i])
+		if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+			key.Key = ""
+			key.User = nil
+			key.Group = nil
+			key.IPWhitelist = nil
+			key.IPBlacklist = nil
+			key.LastUsedIP = nil
+		}
+		outKeys = append(outKeys, *key)
 	}
 	response.Paginated(c, outKeys, total, page, pageSize)
 }
@@ -1177,6 +1197,12 @@ func (h *GroupHandler) GetGroupRateMultipliers(c *gin.Context) {
 		return
 	}
 
+	if p := adminaccess.RestrictedFromContext(c.Request.Context()); p != nil && !slices.Contains(p.Policy.GlobalPermissions, "groups.read") {
+		for i := range entries {
+			entries[i].UserEmail = ""
+			entries[i].UserNotes = ""
+		}
+	}
 	if entries == nil {
 		entries = []service.UserGroupRateEntry{}
 	}
@@ -1307,6 +1333,10 @@ func (h *GroupHandler) UpdateSortOrder(c *gin.Context) {
 
 	updates := make([]service.GroupSortOrderUpdate, 0, len(req.Updates))
 	for _, u := range req.Updates {
+		if p := adminaccess.RestrictedFromContext(c.Request.Context()); p != nil && !p.Policy.HasGroupFull(u.ID) {
+			response.NotFound(c, "分组不存在")
+			return
+		}
 		updates = append(updates, service.GroupSortOrderUpdate{
 			ID:        u.ID,
 			SortOrder: u.SortOrder,

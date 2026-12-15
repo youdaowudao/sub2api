@@ -158,3 +158,18 @@ func (h *AccountHandler) standardReplay(c *gin.Context, kind string, sourceIDs .
 		return body, nil
 	}
 }
+
+// Existing handlers keep their own operation and response. Only group-scoped
+// writes need to hold membership stable across an external call or several writes.
+func (h *AccountHandler) runGroupAccountWrite(ctx context.Context, id int64, run func(context.Context) error) error {
+	if p := adminaccess.StandardAccountPrincipal(ctx); p == nil || !p.Policy.HasGroups() {
+		return run(ctx)
+	}
+	svc, ok := h.adminService.(interface {
+		RunGroupAccountWrite(context.Context, int64, func(context.Context) error) error
+	})
+	if !ok {
+		return infraerrors.ServiceUnavailable("ACCOUNT_SCOPE_UNAVAILABLE", "账号授权校验暂不可用")
+	}
+	return svc.RunGroupAccountWrite(ctx, id, run)
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -154,6 +155,9 @@ func standardAccountChangeAccess(ctx context.Context, a adminaccess.Account, pla
 	if !p.Policy.AllowsAccount(adminaccess.AccountFullPermission, a) {
 		return ErrAccountNotFound
 	}
+	if groups != nil && len(*groups) == 0 && !p.Policy.LegacyAllows(adminaccess.AccountFullPermission, a) {
+		return ErrAccountNotFound
+	}
 	next := a
 	if platform != "" {
 		next.Platform = platform
@@ -187,6 +191,9 @@ func StandardAccountGroupFilter(ctx context.Context, groupID int64, platform, ki
 		return nil
 	}
 	for _, r := range p.Policy.RulesFor(adminaccess.AccountFullPermission) {
+		if r.GroupFull() && slices.Contains(r.GroupIDs, groupID) {
+			return nil
+		}
 		if (platform != "" && len(r.Platforms) > 0 && !slices.Contains(r.Platforms, platform)) || (kind != "" && !slices.Contains(r.AccountTypes, kind)) {
 			continue
 		}
@@ -247,6 +254,13 @@ func StandardAccountResponse(ctx context.Context, a *Account) *Account {
 		return &result
 	}
 	resource := scopedAccountResource(a)
+	if p.Policy.HasGroups() && !p.Policy.LegacyAllows(adminaccess.AccountFullPermission, resource) {
+		result.Credentials = nil
+		result.Extra = nil
+		if rpm, ok := a.Extra["base_rpm"]; ok {
+			result.Extra = map[string]any{"base_rpm": rpm}
+		}
+	}
 	allowed := func(id int64) bool { return p.Policy.AllowsGroup(adminaccess.AccountFullPermission, resource, id) }
 	result.GroupIDs = nil
 	result.Groups = nil
@@ -275,6 +289,12 @@ func authorizedStandardShadows(ctx context.Context, repo AccountRepository, pare
 		return nil, err
 	}
 	for _, shadow := range shadows {
+		if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && p.Policy.HasGroups() && dbent.TxFromContext(ctx) != nil {
+			if err := lockGroupAccountBindings(ctx, dbent.TxFromContext(ctx), shadow, p.Policy); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err := StandardAccountAccess(ctx, shadow); err != nil {
 			return nil, err
 		}
@@ -366,6 +386,9 @@ func StandardAccountCoversWholeGroup(ctx context.Context, groupID int64) bool {
 		return true
 	}
 	for _, r := range p.Policy.RulesFor(adminaccess.AccountFullPermission) {
+		if r.GroupFull() && slices.Contains(r.GroupIDs, groupID) {
+			return true
+		}
 		if len(r.Platforms) > 0 || (!r.AllGroups && !slices.Contains(r.GroupIDs, groupID)) {
 			continue
 		}

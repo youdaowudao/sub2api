@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"slices"
 	"strconv"
 	"time"
 
@@ -323,7 +325,15 @@ func (h *SubscriptionHandler) ListByGroup(c *gin.Context) {
 
 	out := make([]dto.AdminUserSubscription, 0, len(subscriptions))
 	for i := range subscriptions {
-		out = append(out, *dto.UserSubscriptionFromServiceAdmin(&subscriptions[i]))
+		item := dto.UserSubscriptionFromServiceAdmin(&subscriptions[i])
+		if p := adminaccess.RestrictedFromContext(c.Request.Context()); p != nil && !slices.Contains(p.Policy.GlobalPermissions, "subscriptions.read") {
+			item.User = nil
+			item.Group = nil
+			item.AssignedByUser = nil
+			item.AssignedBy = nil
+			item.Notes = ""
+		}
+		out = append(out, *item)
 	}
 	response.PaginatedWithResult(c, adminSubscriptionResponse(c, out), toResponsePagination(pagination))
 }

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { VideoModelCombination as C } from '@/api/modelPlaza'
 import type { VideoCatalogLineCost, VideoCatalogModel } from '@/api/videoModels'
-import { buildUserRows, buildAdminRows, costLevel, formatVideoPrice, materialSummary, missingPriceKey, profitWidth, splitModelName, familyIndex, is480Paused, hasSourceVideo, worstOrderMargin } from '../videoSpecDisplay'
+import { buildUserRows, buildAdminRows, costLevel, formatVideoPrice, materialSummary, missingPriceKey, profitWidth, splitModelName, familyIndex, hasSourceVideo, worstOrderMargin } from '../videoSpecDisplay'
 import { videoImpact } from '../videoImpact'
-import { refreshOfficial, exampleQuote, validOfficialDraft, formatOfficialAmount, officialDiscountLabel, officialDraftDiscountMismatch } from '../videoOfficialComparison'
+import { refreshOfficial, exampleQuote, validOfficialDraft, formatOfficialAmount, officialDiscountLabel, directDiscount } from '../videoOfficialComparison'
 const combo=(resolution='720p',seconds:C['seconds']={min:5,max:15},ref=false,amount=1):C=>({resolution,seconds,references:{min_videos:ref?1:0,max_images:2,max_audios:0,max_videos:ref?1:0,max_total:3,allow_first_frame:false,allow_last_frame:false},price:{unit:'per_item',amount}})
 const cost=(id:number,margin:number|null,reference:number|null=null):VideoCatalogLineCost=>({account_id:id,cost:{unit:'per_item',min:1,max:1},margin_percent:margin,reference_margin_percent:reference,reference_cost_per_second:reference===null?null:1})
 describe('official price display',()=>{
@@ -38,11 +38,19 @@ describe('official price display',()=>{
   expect(valid([withRef,withRef])).toBe(false)
   expect(valid([{...withRef,output_seconds:4}])).toBe(false)
  })
+ it('retains reference seconds for included fees, independent of official rates',()=>{
+  const c=combo('1080p',{min:5,max:30},true)
+  c.price={unit:'per_output_second',amount:2.62}
+  const example={output_seconds:5,reference_seconds:5,aspect_ratio:'16:9',output_unit:'per_second' as const,output_price:3.472,reference_price_per_second:1}
+  const draft={amount:'4',discount:'',examples:[example]}
+  expect(validOfficialDraft(draft,'1080p/5/30/true/per_output_second/')).toBe(true)
+  expect(validOfficialDraft(draft,'1080p/5/30/false/per_output_second/')).toBe(false)
+  expect(exampleQuote(c,example)).toEqual({amount:13.1,discount:5.9})
+ })
  it('rounds both the decimal discount check and labels consistently',()=>{
-  expect(officialDraftDiscountMismatch(.01,{amount:'.40',discount:'.3'})).toBe(false)
-  expect(officialDraftDiscountMismatch(.01,{amount:'.40',discount:'.2'})).toBe(true)
-  expect(officialDraftDiscountMismatch(0,{amount:'.40',discount:'0'})).toBe(false)
-  expect(officialDraftDiscountMismatch(1e-8,{amount:'.40',discount:'.01'})).toBe(false)
+  expect(directDiscount(.01,.40)).toBe(.3)
+  expect(directDiscount(0,.4)).toBe(0)
+  expect(directDiscount(1e-8,.4)).toBe(.01)
   expect(officialDiscountLabel(10.7)).toEqual({key:'officialMultiple',value:'1.07'})
   expect(officialDiscountLabel(0)).toEqual({key:'officialFold',value:'0'})
   expect(officialDiscountLabel(.01)).toEqual({key:'officialFold',value:'<0.1'})
@@ -145,17 +153,12 @@ describe('admin rows and levels A7',()=>{
 })
 
 describe('reference pricing display bounds',()=>{
- it('does not infer a source-video product from the reference count or a model suffix',()=>{
+ it('uses the configured source video protocol for every model',()=>{
   const c=combo('720p',undefined,true)
   c.references={min_videos:1,max_videos:1}
-  expect(hasSourceVideo('omni-fast-v2v',c)).toBe(true)
-  expect(hasSourceVideo('gemini-omni-1.2-flash-v2v',c)).toBe(true)
-  expect(hasSourceVideo('other-v2v',c)).toBe(false)
-  expect(hasSourceVideo('omni-fast-v2v',{...c,references:{min_videos:0,max_videos:1}})).toBe(false)
-  const id='seedance2.0(原生过真人/9图3视频3音频/5-15秒/480P、720P/按秒)'
-  expect(is480Paused(id,[c])).toBe(true)
-  expect(is480Paused(id,[c,{...c,resolution:'480p'}])).toBe(false)
-  expect(is480Paused('other',[c])).toBe(false)
+  expect(hasSourceVideo(c)).toBe(false)
+  c.references.single_video_url_required=true
+  expect(hasSourceVideo(c)).toBe(true)
  })
  it('calculates the lower bound only for known uniform per-second costs and caps',()=>{
   const c=combo('720p',{min:5,max:15},true,.9)

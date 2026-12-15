@@ -36,12 +36,17 @@ type videoSuccessSnapshot struct {
 	feed        map[string][]VideoSuccessRecord
 }
 
-func (s videoSuccessSnapshot) manual() bool { return !s.unavailable && s.config.URL == "" }
-func (s videoSuccessSnapshot) records(id string, manual *VideoSuccessManual) []VideoSuccessRecord {
-	if s.manual() && manual != nil && manual.Supply == id {
-		return manual.Manual
+func (s videoSuccessSnapshot) records(id string, manual *VideoSuccessManual) (feed, fallback []VideoSuccessRecord) {
+	if id == "" || s.unavailable {
+		return nil, nil
 	}
-	return s.feed[id]
+	if manual != nil && manual.Supply == id {
+		fallback = manual.Manual
+	}
+	if s.config.URL != "" {
+		feed = s.feed[id]
+	}
+	return feed, fallback
 }
 
 type videoSuccessSourceState struct {
@@ -112,7 +117,7 @@ func (s *ModelPlazaService) RefreshVideoSuccess(ctx context.Context) error {
 	return s.videoGateway.refreshVideoSuccess(ctx, false)
 }
 
-var errVideoSuccessRead = infraerrors.ServiceUnavailable("VIDEO_SUCCESS_READ", "上游统计更新失败，当前不展示旧数据，请核对网址和数据格式后重试")
+var errVideoSuccessRead = infraerrors.ServiceUnavailable("VIDEO_SUCCESS_READ", "上游统计更新失败，仅显示匹配的有效手填数据，请核对网址和数据格式后重试")
 
 func (s *OpenAIGatewayService) refreshVideoSuccess(ctx context.Context, scheduled bool) error {
 	v := &s.settingService.videoSuccess

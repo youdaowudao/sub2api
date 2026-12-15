@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -269,6 +270,8 @@ const videoRelayAdminDisplayStatusSQL = `CASE
 const videoRelayAdminRetentionSQL = `CASE WHEN storage_state IS NOT NULL AND settled_at IS NOT NULL THEN floor(EXTRACT(EPOCH FROM settled_at+interval '168 hours'))::bigint END`
 const videoRelayAdminExpiredSQL = `COALESCE(storage_state IS NOT NULL AND settled_at+interval '168 hours'<=now(),false)`
 
+const videoTaskPendingSQL = "billing_state='held' AND status='submitting' AND sent_at IS NULL AND upstream_task_id='' AND upstream_request_id=''"
+
 var videoRelayAdminProjectionSQL = `
 	WITH observed AS (
 		SELECT task_id,user_id,group_id,account_id,model,upstream_model,seconds,resolution,hold_amount,charged_amount,upstream_cost,` + videoRelayBillingListFields + `,
@@ -291,7 +294,7 @@ var videoRelayAdminProjectionSQL = `
 			` + videoRelayAdminRetentionSQL + ` AS retention_expires_at,
 			` + videoRelayAdminExpiredSQL + ` AS storage_expired,
 			` + videoRelayRefundRiskSQL + ` AS original_risk,
-			CASE WHEN NOT $5 AND ` + videoRelayRefundRiskSQL + ` AND ` + videoRelayChargeEvidenceCompatibleSQL + `
+			CASE WHEN NOT $5 AND /* evidence_scope */ AND ` + videoRelayChargeEvidenceCompatibleSQL + `
 				THEN upstream_charge_check ELSE NULL END AS charge_check
 		FROM video_relay_tasks WHERE ($1::bigint=0 OR user_id=$1) AND ($2='' OR task_id=$2)`
 
@@ -312,7 +315,17 @@ func (r *videoRelayRepository) ListAdmin(ctx context.Context, filter service.Vid
 		}
 		projection = strings.Replace(videoRelayAdminProjectionSQL, "/* diagnostic_projection */", "upstream_diagnostic AS diagnostic_body,", 1)
 	}
+	eligible := videoRelayRefundRiskSQL
+	if adminaccess.GlobalVideo(ctx) && !filter.HideChargeCheck {
+		// Preserve evidence previously visible under a separate task grant.
+		access := scopedVideoTaskPredicate(ctx, "video_relay_tasks", "video_tasks.read", &args)
+		eligible = "(" + videoRelayRefundRiskSQL + " OR (" + videoRelayScopedChargeEligibleSQL + " AND " + access + "))"
+	}
+	projection = strings.Replace(projection, "/* evidence_scope */", eligible, 1)
 	add := func(predicate string, v any) { args = append(args, v); projection += fmt.Sprintf(predicate, len(args)) }
+	if filter.SendState == "pending" {
+		projection += " AND " + videoTaskPendingSQL
+	}
 	if filter.AccountID != 0 {
 		add(" AND account_id=$%d", filter.AccountID)
 	}

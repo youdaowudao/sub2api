@@ -54,6 +54,14 @@ func TestAccountOpsCatalogCurrentMembershipAndCostReadReuse(t *testing.T) {
 	require.NotContains(t, string(raw), "OUTSIDE_SCOPE_GROUP")
 	require.NotContains(t, string(raw), "STALE_GROUP_RELATION")
 	require.NotContains(t, string(raw), `"id":99`)
+	// Only the administrator receives the edit revision. All cost data must still match.
+	require.NotContains(t, string(raw), `"expected_cost_revision"`)
+	lines := jwt.Selected.ModelCosts["m"].Lines
+	require.Len(t, lines, 2)
+	for i := range lines {
+		require.NotEmpty(t, lines[i].ExpectedCostRevision)
+		lines[i].ExpectedCostRevision = ""
+	}
 	require.Equal(t, jwt.Selected.ModelCosts, got.Selected.ModelCosts, "preloaded superset must not change the cost calculation")
 	repo.quotes[1].GroupIDs = []int64{99} // scheduler still contains the old group.
 	got, err = plaza.AdminVideoCatalog(ctx, 8)

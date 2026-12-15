@@ -86,16 +86,16 @@ func WithAccountFullAccess(ctx context.Context) context.Context {
 	return context.WithValue(ctx, accountFullAccessContextKey{}, true)
 }
 
-// WithoutStandardAccountContract is for internal identity matching only. It
-// must not be used to execute user-selected operations or present results.
+// WithoutStandardAccountContract retains the restricted principal. The caller
+// must authorize the resolved resource before execution or projection.
 func WithoutStandardAccountContract(ctx context.Context) context.Context {
-	return context.WithValue(ctx, accountFullAccessContextKey{}, false)
+	return context.WithValue(context.WithValue(ctx, groupAccountKey{}, (*Principal)(nil)), accountFullAccessContextKey{}, false)
 }
 
 func AccountFullAccessFromContext(ctx context.Context) bool {
 	authorized, _ := ctx.Value(accountFullAccessContextKey{}).(bool)
 	p := RestrictedFromContext(ctx)
-	return authorized && IsAccountDomain(ctx) && p != nil && p.Policy.HasAccountFullScope()
+	return IsAccountDomain(ctx) && p != nil && (authorized && p.Policy.HasAccountFullScope() || GroupAccountContract(ctx))
 }
 
 // AccountRestrictedFromContext selects the account management contract only.
@@ -109,6 +109,9 @@ func AccountRestrictedFromContext(ctx context.Context) *Principal {
 
 // Matches 保持分组、类型和平台在同一规则中匹配，不拆开合并授权条件。
 func (r Rule) Matches(a Account) bool {
+	if r.GroupFull() {
+		return slices.ContainsFunc(a.GroupIDs, func(id int64) bool { return id > 0 && slices.Contains(r.GroupIDs, id) })
+	}
 	if !slices.Contains(r.AccountTypes, a.Type) || (len(r.Platforms) > 0 && !slices.Contains(r.Platforms, a.Platform)) {
 		return false
 	}
@@ -139,6 +142,9 @@ func (p Policy) HasAccountFullScope() bool {
 // account contract; selecting that contract does not remove resource scope.
 func StandardAccountPrincipal(ctx context.Context) *Principal {
 	if AccountFullAccessFromContext(ctx) {
+		if actor, _ := ctx.Value(groupAccountKey{}).(*Principal); actor != nil {
+			return actor
+		}
 		return FromContext(ctx)
 	}
 	return nil
@@ -147,7 +153,7 @@ func StandardAccountPrincipal(ctx context.Context) *Principal {
 func (p Policy) RulesFor(permission string) []Rule {
 	rules := make([]Rule, 0)
 	for _, r := range p.Rules {
-		if slices.Contains(r.Permissions, permission) {
+		if r.Grants(permission) {
 			rules = append(rules, r)
 		}
 	}
@@ -156,6 +162,9 @@ func (p Policy) RulesFor(permission string) []Rule {
 
 func (p Policy) AllowsAccount(permission string, a Account) bool {
 	for _, r := range p.RulesFor(permission) {
+		if r.GroupFull() && permission != "accounts.read" && permission != "accounts.config.read" && permission != "accounts.groups" && permission != "accounts.video_cost.preview" && !p.MayChangeAllGroups(a.GroupIDs) {
+			continue
+		}
 		if r.Matches(a) {
 			return true
 		}
@@ -236,6 +245,9 @@ func (p Policy) VideoModels(permission string, id int64, platform string) map[st
 }
 
 func (p Policy) HasVideoOperations() bool {
+	if p.HasVideoFull() {
+		return true
+	}
 	for _, permission := range []string{VideoOfficialRead, VideoOfficialWrite, VideoSaleRead, VideoSaleWrite, VideoSaleDelist} {
 		if len(p.RulesFor(permission)) > 0 {
 			return true
@@ -244,6 +256,9 @@ func (p Policy) HasVideoOperations() bool {
 	return false
 }
 func (p Policy) CanAccessVideoGroup(id int64, platform string) bool {
+	if platform == "openai" && p.VideoFullFor(id) {
+		return true
+	}
 	for _, permission := range []string{VideoOfficialRead, VideoOfficialWrite, VideoSaleRead, VideoSaleWrite, VideoSaleDelist} {
 		if len(p.VideoModels(permission, id, platform)) > 0 {
 			return true
@@ -269,6 +284,9 @@ func ValidatePolicy(p Policy) error {
 		}
 	}
 	for _, r := range p.Rules {
+		if slices.Contains(r.Permissions, GroupFullPermission) && (!r.GroupFull() || len(r.Permissions) != 1 || len(r.AccountTypes)+len(r.Platforms)+len(r.VideoNoteModels)+len(r.VideoOfficialModels)+len(r.VideoSaleModels) > 0) {
+			return fmt.Errorf("分组全权只需指定具体分组，请移除本条的细项、类型、平台和型号限制")
+		}
 		if slices.Contains(r.Permissions, AccountFullPermission) && (len(r.AccountTypes) == 0 || (!r.AllGroups && !r.IncludeUngrouped && len(r.GroupIDs) == 0)) {
 			return fmt.Errorf("账号管理全权必须选择分组范围及账号类型")
 		}

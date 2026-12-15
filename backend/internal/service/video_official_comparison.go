@@ -26,8 +26,8 @@ type VideoOfficialComparison struct {
 }
 
 func (c VideoOfficialComparison) valid() bool {
-	return !c.Unavailable && c.Examples == nil && c.Amount > 0 && videoRelayFiniteNonnegative(c.Amount) &&
-		c.Discount != nil && videoRelayFiniteNonnegative(*c.Discount)
+	return !c.Unavailable && c.Amount > 0 && videoRelayFiniteNonnegative(c.Amount) &&
+		(c.Discount == nil || videoRelayFiniteNonnegative(*c.Discount))
 }
 
 type VideoOfficialPosition struct {
@@ -46,6 +46,9 @@ type VideoOfficialOffer struct {
 }
 
 func videoOfficialKey(c VideoModelCombination, seconds int) string {
+	if seconds == 0 && c.originalSlot != "" {
+		return c.originalSlot
+	}
 	minSeconds, maxSeconds := c.Seconds.Min, c.Seconds.Max
 	if seconds > 0 {
 		minSeconds, maxSeconds = seconds, seconds
@@ -92,22 +95,19 @@ func videoOfficialSlots(combinations []VideoModelCombination) []VideoOfficialSlo
 	return slots
 }
 
-func videoOfficialDiscountMatches(amount float64, comparison VideoOfficialComparison) bool {
-	if !comparison.valid() || !videoRelayFiniteNonnegative(amount) {
-		return false
+func officialFold(total decimal.Decimal, amount float64) *float64 {
+	if amount <= 0 || !videoRelayFiniteNonnegative(amount) || total.IsNegative() {
+		return nil
 	}
-	entered := decimal.NewFromFloat(*comparison.Discount)
-	if amount == 0 || entered.IsZero() {
-		return amount == 0 && entered.IsZero()
+	official := decimal.NewFromFloat(amount)
+	d, _ := total.Shift(1).DivRound(official, 1).Float64()
+	if total.IsPositive() && total.Shift(2).LessThan(official) {
+		d = .01
 	}
-	official := decimal.NewFromFloat(comparison.Amount)
-	scaled := decimal.NewFromFloat(amount).Shift(1)
-	actualBelowTenth := scaled.LessThan(official.Shift(-1))
-	enteredBelowTenth := entered.LessThan(decimal.New(1, -1))
-	if actualBelowTenth || enteredBelowTenth {
-		return actualBelowTenth && enteredBelowTenth
+	if !videoRelayFiniteNonnegative(d) {
+		return nil
 	}
-	return scaled.DivRound(official, 1).Equal(entered.Round(1))
+	return &d
 }
 
 func videoOfficialOffers(combinations []VideoModelCombination, configured map[string]VideoOfficialComparison) []VideoOfficialOffer {
@@ -117,44 +117,66 @@ func videoOfficialOffers(combinations []VideoModelCombination, configured map[st
 	var offers []VideoOfficialOffer
 	for _, slot := range videoOfficialSlots(combinations) {
 		comparison, ok := configured[slot.Key]
-		if !ok || !comparison.valid() {
+		if !ok || !comparison.valid() || !comparison.validFor(slot.Key) {
 			continue
 		}
-		if !videoOfficialDiscountMatches(combinations[slot.CombinationIndex].Price.Amount, comparison) {
-			comparison.Discount = nil
-		}
+		comparison.Examples = nil
+		comparison.Discount = officialFold(decimal.NewFromFloat(combinations[slot.CombinationIndex].Price.Amount), comparison.Amount)
 		offers = append(offers, VideoOfficialOffer{VideoOfficialPosition: slot.VideoOfficialPosition, VideoOfficialComparison: comparison})
 	}
 	return offers
 }
 
 type VideoOfficialExample struct {
-	Output    int     `json:"output_seconds"`
-	Reference float64 `json:"reference_seconds"`
-	Aspect    string  `json:"aspect_ratio,omitempty"`
-	Amount    float64 `json:"amount"`
+	Output         int      `json:"output_seconds"`
+	Reference      float64  `json:"reference_seconds"`
+	Aspect         string   `json:"aspect_ratio,omitempty"`
+	Amount         float64  `json:"amount,omitempty"`
+	OutputUnit     string   `json:"output_unit,omitempty"`
+	OutputPrice    *float64 `json:"output_price,omitempty"`
+	ReferencePrice *float64 `json:"reference_price_per_second,omitempty"`
 }
 type VideoExampleOffer struct {
 	VideoOfficialExample
 	Discount float64 `json:"discount"`
 }
 type VideoOfficialContext struct {
+	Mismatch bool `json:"mismatch,omitempty"`
 	VideoOfficialPosition
 	Unavailable bool                `json:"unavailable,omitempty"`
 	Examples    []VideoExampleOffer `json:"examples,omitempty"`
 }
 
-func (c VideoOfficialComparison) validFor(key string) bool {
-	if c.valid() {
-		return true
+func (e VideoOfficialExample) officialTotal(withVideo bool) (float64, bool) {
+	if e.OutputPrice == nil && e.ReferencePrice == nil && e.OutputUnit == "" {
+		return e.Amount, e.Amount > 0 && videoRelayFiniteNonnegative(e.Amount)
 	}
-	if c.Amount != 0 || c.Discount != nil {
+	if e.Amount != 0 || e.OutputPrice == nil || e.ReferencePrice == nil || !videoRelayFiniteNonnegative(*e.OutputPrice) || !videoRelayFiniteNonnegative(*e.ReferencePrice) || (*e.ReferencePrice > 0 && (!withVideo || e.Reference <= 0)) {
+		return 0, false
+	}
+	total := decimal.NewFromFloat(*e.OutputPrice)
+	switch e.OutputUnit {
+	case VideoRelayPricePerSecond:
+		total = total.Mul(decimal.NewFromInt(int64(e.Output)))
+	case VideoRelayPricePerItem:
+	default:
+		return 0, false
+	}
+	value, _ := total.Add(decimal.NewFromFloat(*e.ReferencePrice).Mul(decimal.NewFromFloat(e.Reference))).Float64()
+	return value, value > 0 && videoRelayFiniteNonnegative(value)
+}
+
+func (c VideoOfficialComparison) validFor(key string) bool {
+	if !validVideoOfficialKey(key) {
 		return false
 	}
 	if c.Unavailable {
-		return c.Examples == nil
+		return c.Amount == 0 && c.Discount == nil && c.Examples == nil
 	}
-	if len(c.Examples) == 0 || !validVideoOfficialKey(key) {
+	if c.Examples == nil {
+		return c.valid()
+	}
+	if len(c.Examples) == 0 || ((c.Amount != 0 || c.Discount != nil) && !c.valid()) {
 		return false
 	}
 	parts := strings.Split(key, "/")
@@ -162,7 +184,7 @@ func (c VideoOfficialComparison) validFor(key string) bool {
 	hi, _ := strconv.Atoi(parts[2])
 	seen := map[VideoOfficialExample]bool{}
 	for _, e := range c.Examples {
-		if e.Output < lo || e.Output > hi || e.Amount <= 0 || !videoRelayFiniteNonnegative(e.Amount) || !videoRelayFiniteNonnegative(e.Reference) || (e.Reference > 0) != (parts[5] == VideoRelayReferenceSecondsMode) {
+		if e.Output < lo || e.Output > hi || !videoRelayFiniteNonnegative(e.Reference) || e.Reference > 0 && parts[3] != "true" || e.Reference == 0 && parts[5] == VideoRelayReferenceSecondsMode {
 			return false
 		}
 		if e.Aspect != "" {
@@ -173,7 +195,10 @@ func (c VideoOfficialComparison) validFor(key string) bool {
 				return false
 			}
 		}
-		e.Amount = 0
+		if _, ok := e.officialTotal(parts[3] == "true"); !ok {
+			return false
+		}
+		e.Amount, e.OutputUnit, e.OutputPrice, e.ReferencePrice = 0, "", nil, nil
 		if seen[e] {
 			return false
 		}
@@ -182,7 +207,7 @@ func (c VideoOfficialComparison) validFor(key string) bool {
 	return true
 }
 
-// Reject mixed modes even when a stray property has its zero value.
+// Reject ambiguous comparisons even when a stray property has its zero value.
 func decodeVideoComparisons(raw json.RawMessage) (map[string]map[string]*VideoOfficialComparison, error) {
 	var input map[string]map[string]json.RawMessage
 	if adminaccess.DecodeStrictJSON(raw, &input) != nil || len(input) == 0 {
@@ -207,17 +232,73 @@ func decodeVideoComparisons(raw json.RawMessage) (map[string]map[string]*VideoOf
 				}
 				return nil, ErrVideoOfficialComparisonInvalid
 			}
-			if c.valid() {
-				if len(fields) != 2 || fields["amount"] == nil || fields["discount"] == nil {
-					return nil, ErrVideoOfficialComparisonInvalid
-				}
-			} else if len(fields) != 1 || (fields["examples"] == nil && fields["unavailable"] == nil) {
+
+			if (fields["unavailable"] != nil && (!c.Unavailable || len(fields) != 1)) || (fields["amount"] != nil && !c.valid()) || (fields["discount"] != nil && c.Discount == nil) || (fields["examples"] != nil && c.Examples == nil) {
 				return nil, ErrVideoOfficialComparisonInvalid
+			}
+			if c.Examples != nil {
+				var rows []map[string]json.RawMessage
+				if json.Unmarshal(fields["examples"], &rows) != nil {
+					return nil, errVideoExampleInvalid
+				}
+				for i, r := range rows {
+					split := c.Examples[i].OutputUnit != ""
+					if (r["amount"] != nil) == split || (!split && (r["output_price"] != nil || r["reference_price_per_second"] != nil || r["output_unit"] != nil)) {
+						return nil, errVideoExampleInvalid
+					}
+				}
 			}
 			out[id][key] = &c
 		}
 	}
 	return out, nil
+}
+
+func exampleReferenceAllowed(c VideoModelCombination, e VideoOfficialExample) bool {
+	if e.Reference == 0 {
+		return c.Price.ReferenceBillingMode == ""
+	}
+	r := c.References
+	if r.MinVideos <= 0 {
+		return false
+	}
+	n := videoRelayMaxVideos
+	if r.MaxVideos != nil {
+		n = min(n, *r.MaxVideos)
+	}
+	if r.MaxTotal != nil {
+		n = min(n, *r.MaxTotal)
+	}
+	if n < 1 {
+		return false
+	}
+	l := r.UpstreamDurationLimits
+	ref := decimal.NewFromFloat(e.Reference)
+	if c.Price.ReferenceBillingMode == VideoRelayReferenceSecondsMode {
+		if c.Price.ReferencePricePerSecond == nil || r.MaxVideos == nil || l == nil {
+			return false
+		}
+		cap, err := videoRelayReferenceCap(n, e.Output, (*videoRelayReferenceUpstreamLimits)(l))
+		if err != nil || ref.GreaterThan(cap) {
+			return false
+		}
+	}
+	if l == nil {
+		return true
+	}
+	if l.VideoTotalLEOutput != nil && *l.VideoTotalLEOutput && e.Reference > float64(e.Output) || l.VideoTotalMaxSeconds != nil && e.Reference > *l.VideoTotalMaxSeconds {
+		return false
+	}
+	for i := r.MinVideos; i <= n; i++ {
+		count := decimal.NewFromInt(int64(i))
+		if l.VideoMinSeconds != nil && ref.LessThan(decimal.NewFromFloat(*l.VideoMinSeconds).Mul(count)) {
+			continue
+		}
+		if l.VideoMaxSeconds == nil || !ref.GreaterThan(decimal.NewFromFloat(*l.VideoMaxSeconds).Mul(count)) {
+			return true
+		}
+	}
+	return false
 }
 
 func videoOfficialContexts(combos []VideoModelCombination, saved map[string]VideoOfficialComparison) []VideoOfficialContext {
@@ -227,12 +308,19 @@ func videoOfficialContexts(combos []VideoModelCombination, saved map[string]Vide
 	var out []VideoOfficialContext
 	for _, slot := range videoOfficialSlots(combos) {
 		c, ok := saved[slot.Key]
-		if !ok || c.valid() || !c.validFor(slot.Key) {
+		if !ok {
 			continue
 		}
 		combo := combos[slot.CombinationIndex]
 		context := VideoOfficialContext{VideoOfficialPosition: slot.VideoOfficialPosition, Unavailable: c.Unavailable}
+		if !c.validFor(slot.Key) {
+			out = append(out, VideoOfficialContext{VideoOfficialPosition: slot.VideoOfficialPosition, Mismatch: true})
+			continue
+		}
 		for _, e := range c.Examples {
+			if !combo.Seconds.allowsOfficial(e.Output) || !exampleReferenceAllowed(combo, e) {
+				continue
+			}
 			if len(combo.RequiredAspectRatios) > 0 && !slices.Contains(combo.RequiredAspectRatios, e.Aspect) {
 				continue
 			}
@@ -240,33 +328,27 @@ func videoOfficialContexts(combos []VideoModelCombination, saved map[string]Vide
 			if combo.Price.Unit == "per_output_second" {
 				total = total.Mul(decimal.NewFromInt(int64(e.Output)))
 			}
-			if e.Reference > 0 {
-				r := combo.References
-				if combo.Price.ReferencePricePerSecond == nil || r.UpstreamDurationLimits == nil || r.MaxVideos == nil {
-					continue
-				}
-				n := *r.MaxVideos
-				if r.MaxTotal != nil {
-					n = min(n, *r.MaxTotal)
-				}
-				cap, err := videoRelayReferenceCap(n, e.Output, (*videoRelayReferenceUpstreamLimits)(r.UpstreamDurationLimits))
-				if err != nil || decimal.NewFromFloat(e.Reference).GreaterThan(cap) {
-					continue
-				}
+
+			if combo.Price.ReferenceBillingMode == VideoRelayReferenceSecondsMode {
 				total = total.Add(decimal.NewFromFloat(*combo.Price.ReferencePricePerSecond).Mul(decimal.NewFromFloat(e.Reference)))
 			}
-			fold := total.Shift(1).DivRound(decimal.NewFromFloat(e.Amount), 1)
-			d, _ := fold.Float64()
-			if total.IsPositive() && total.Shift(2).LessThan(decimal.NewFromFloat(e.Amount)) {
-				d = 0.01
-			}
-			if videoRelayFiniteNonnegative(d) {
-				context.Examples = append(context.Examples, VideoExampleOffer{e, d})
+			e.Amount, _ = e.officialTotal(combo.References.MinVideos > 0)
+			e.OutputPrice, e.ReferencePrice, e.OutputUnit = nil, nil, ""
+			if d := officialFold(total, e.Amount); d != nil {
+				context.Examples = append(context.Examples, VideoExampleOffer{e, *d})
 			}
 		}
-		if context.Unavailable || len(context.Examples) > 0 {
+		context.Mismatch = !c.valid() && !c.Unavailable && len(context.Examples) == 0
+		if context.Mismatch || context.Unavailable || len(context.Examples) > 0 {
 			out = append(out, context)
 		}
 	}
 	return out
+}
+
+func (s VideoModelSeconds) allowsOfficial(sec int) bool {
+	if len(s.Values) > 0 {
+		return slices.Contains(s.Values, sec)
+	}
+	return sec >= s.Min && sec <= s.Max
 }

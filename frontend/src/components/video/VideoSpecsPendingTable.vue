@@ -38,7 +38,9 @@ function smalls(i:PendingIssue){
  if(i.kind==='invalid')return [t('videoSpecs.invalidCardHint')]
  if(i.kind==='unverifiable')return [t('videoSpecs.hintUnverifiable')]
  if(i.kind==='stale_note')return [i.note||'']
- return [...(['no_route','no_sellable','disabled','unchecked'].includes(i.kind)&&card(i)?props.cardLines(card(i)):[]),...(['missing_price','no_sellable'].includes(i.kind)||i.kind==='restricted'&&i.restriction==='channel'?i.lines.map(l=>l.account_name+' › '+l.base_model):[])]
+ const blocked=i.kind==='no_sellable'&&card(i)?.video_rules?.some(r=>r.has_reference_video)
+  ?i.sources.filter(a=>a.spec_state==='valid'&&(a.overrides[a.base_model??'']?.reference_limits??a.defaults.reference_limits)?.max_videos===0).map(a=>a.name+' · '+t('videoSpecs.noReferenceCapacity')):[]
+ return [...blocked,...(['no_route','no_sellable','disabled','unchecked'].includes(i.kind)&&card(i)?props.cardLines(card(i)):[]),...(['missing_price','no_sellable'].includes(i.kind)||i.kind==='restricted'&&i.restriction==='channel'?i.lines.map(l=>l.account_name+' › '+l.base_model):[])]
 }
 type Action='delete'|'price'|'new'|'account'|'spec'|'groups'|'channels'|'repair'|'clear'
 function actions(i:PendingIssue):Action[]{return {no_route:['delete','price'],missing_price:['new','account'],no_sellable:['price','spec'],restricted:['price',i.restriction==='allowlist'?'groups':'channels'],shadowed:['groups'],unverifiable:['price','groups'],invalid:['repair'],stale_note:['clear'],disabled:['price','delete'],unchecked:['price','delete']}[i.kind] as Action[]}

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -290,7 +291,20 @@ func authenticateScopedAdminRequest(c *gin.Context, key string, settings *servic
 	c.Set("auth_method", service.AuditAuthMethodAdminAPIKey)
 	c.Set(auditCtxKeySkip, true)
 	accountFullAccess := !item.Policy.FullAccess && item.Policy.HasAccountFullScope() && adminaccess.IsAccountDomain(c.Request.Context()) && c.GetHeader("X-Admin-Account-Contract") == "standard"
-	if strings.Contains(c.FullPath(), "/settings/admin-api-key") || (!accountFullAccess && !adminaccess.RouteAllowed(item.Policy, c.Request.Method, c.FullPath())) {
+	domain := adminaccess.Domain(c.Request.Context())
+	groupID, parseErr := strconv.ParseInt(c.Param("id"), 10, 64)
+	if parseErr != nil {
+		groupID = 0
+	}
+	operationAccess := item.Policy.AllowsDomain(domain, groupID)
+	routeAccess := adminaccess.RouteAllowed(item.Policy, c.Request.Method, c.FullPath())
+	// A registered account operation must resolve an account, never a standalone
+	// credential exchange. Keep existing granular handlers for their own routes.
+	groupAccount := !routeAccess && !item.Policy.FullAccess && item.Policy.HasGroups() && adminaccess.IsAccountDomain(c.Request.Context()) && (domain == 0 && groupID > 0 || domain == adminaccess.AccountBatch)
+	if groupAccount && !accountFullAccess {
+		c.Request = c.Request.WithContext(adminaccess.WithGroupAccountContract(c.Request.Context()))
+	}
+	if strings.Contains(c.FullPath(), "/settings/admin-api-key") || (!operationAccess && !accountFullAccess && !groupAccount && !routeAccess) {
 		c.Set("admin_key_denial_reason", "permission_denied")
 		AbortWithError(c, 403, "FORBIDDEN", "管理密钥未获此操作权限")
 		return

@@ -64,10 +64,24 @@ func (g accountRouteGroup) mountByAccountID(method, path string, execute gin.Han
 // parsed inputs. New explicit-ID operations use mountByAccountID so registration
 // includes the resource check rather than making it the handler's responsibility.
 func registerExistingScopedAccountRoutes(g accountRouteGroup, h *handler.Handlers) {
-	routes := [...]struct {
+	// Batch handlers resolve all supplied account IDs or creation groups before dispatch.
+	batches := g
+	batches.group = operations(g.group, adminaccess.AccountBatch)
+	type accountOperation struct {
 		method, path      string
 		resolveAndExecute gin.HandlerFunc
-	}{
+	}
+	for _, route := range []accountOperation{
+		{http.MethodPost, "/accounts/batch", h.Admin.Account.BatchCreate},
+		{http.MethodPost, "/accounts/batch-update-credentials", h.Admin.Account.BatchUpdateCredentials},
+		{http.MethodPost, "/accounts/batch-refresh-tier", h.Admin.Account.BatchRefreshTier},
+		{http.MethodPost, "/accounts/batch-delete", h.Admin.Account.BatchDelete},
+		{http.MethodPost, "/accounts/batch-clear-error", h.Admin.Account.BatchClearError},
+		{http.MethodPost, "/accounts/batch-refresh", h.Admin.Account.BatchRefresh},
+	} {
+		batches.mount(route.method, route.path, route.resolveAndExecute, route.resolveAndExecute)
+	}
+	routes := [...]accountOperation{
 		{http.MethodGet, "/usage/running", h.Admin.Ops.ListRunningRequests},
 		{http.MethodGet, "/usage/cache-hit-rate", h.Admin.Usage.CacheHitRate},
 		{http.MethodGet, "/accounts", h.Admin.Account.List},
@@ -110,13 +124,7 @@ func registerExistingScopedAccountRoutes(g accountRouteGroup, h *handler.Handler
 		{http.MethodPost, "/accounts/video-pricing-preview", h.Admin.Account.PreviewVideoPricing},
 		{http.MethodGet, "/accounts/:id/models", h.Admin.Account.GetAvailableModels},
 		{http.MethodPost, "/accounts/:id/models/sync-upstream", h.Admin.Account.SyncUpstreamModels},
-		{http.MethodPost, "/accounts/batch", h.Admin.Account.BatchCreate},
-		{http.MethodPost, "/accounts/batch-update-credentials", h.Admin.Account.BatchUpdateCredentials},
-		{http.MethodPost, "/accounts/batch-refresh-tier", h.Admin.Account.BatchRefreshTier},
 		{http.MethodPost, "/accounts/bulk-update", h.Admin.Account.BulkUpdate},
-		{http.MethodPost, "/accounts/batch-delete", h.Admin.Account.BatchDelete},
-		{http.MethodPost, "/accounts/batch-clear-error", h.Admin.Account.BatchClearError},
-		{http.MethodPost, "/accounts/batch-refresh", h.Admin.Account.BatchRefresh},
 		{http.MethodGet, "/accounts/antigravity/default-model-mapping", h.Admin.Account.GetAntigravityDefaultModelMapping},
 		{http.MethodPost, "/accounts/:id/shadow", h.Admin.OpenAIOAuth.CreateShadow},
 		{http.MethodPost, "/accounts/generate-auth-url", h.Admin.OAuth.GenerateAuthURL},
