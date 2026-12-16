@@ -453,7 +453,7 @@
               placement="bottom"
               wrap
               flow
-              class="mt-2.5"
+              class="key-import-reminder mt-2.5"
               data-testid="key-import-reminder"
             />
           </template>
@@ -2279,5 +2279,10 @@ onUnmounted(() => {
 <style scoped>
 .key-action {
   @apply flex flex-col items-center gap-0.5 whitespace-nowrap rounded-lg px-1 py-1 text-[11px] leading-tight text-gray-500 transition-colors;
+}
+
+.key-import-reminder.guide-bubble {
+  width: 100%;
+  contain: inline-size;
 }
 </style>
