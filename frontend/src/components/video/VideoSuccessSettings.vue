@@ -28,13 +28,18 @@
             </label>
           </div>
           <div class="flex flex-wrap items-center gap-3">
+            <button type="button" data-test="refresh-stats-site" class="btn btn-secondary btn-sm"
+              :disabled="changed || !siteInfo(site)" @click="request('refresh', siteInfo(site)?.host)">
+              {{ pendingHost === siteInfo(site)?.host && pendingHost ? t('videoSpecs.statsCollecting') : t('videoSpecs.updateNow') }}
+            </button>
             <label v-if="siteInfo(site)?.secret_configured" class="flex items-center gap-2">
               <input v-model="site.clear_secret" type="checkbox" @change="site.query_secret = ''" />
               {{ t('videoSpecs.statsKeyClear') }}
             </label>
             <button type="button" class="btn btn-secondary btn-sm" @click="sites.splice(index, 1)">{{ t('videoSpecs.removeStats') }}</button>
           </div>
-          <p data-test="stats-status" class="text-xs text-gray-500">{{ siteStatus(site) }}</p>
+          <p data-test="stats-status" role="status" class="text-xs"
+            :class="siteFailed(site) ? 'text-red-600 dark:text-red-400' : 'text-gray-500'">{{ siteStatus(site) }}</p>
         </div>
         <button type="button" data-test="add-stats-site" class="btn btn-secondary btn-sm" @click="sites.push({ host: '', metric: 'success' })">
           {{ t('videoSpecs.statsAddSite') }}
@@ -56,6 +61,7 @@
           </label>
         </div>
         <p v-if="sites.length" class="text-xs text-gray-500">{{ t('videoSpecs.statsScheduleHelp') }}</p>
+        <p v-if="!saved.enabled && hasSource" class="text-xs text-gray-500">{{ t('videoSpecs.statsDisabled') }}</p>
         <p class="text-xs text-gray-500">{{ t('videoSpecs.statsShowCountsHelp') }}</p>
         <div class="flex flex-wrap gap-3">
           <button type="submit" class="btn btn-primary btn-sm" :disabled="!changed">{{ t('common.save') }}</button>
@@ -64,7 +70,8 @@
         </div>
       </fieldset>
     </form>
-    <p v-if="message" role="status" class="mt-2 text-sm">{{ message }}</p>
+    <p v-if="message" data-test="stats-message" role="status" class="mt-2 text-sm">{{ message }}</p>
+    <p v-if="catalogMessage" role="status" class="mt-2 text-sm">{{ catalogMessage }}</p>
   </div>
 </template>
 <script setup lang="ts">
@@ -73,15 +80,21 @@ import { useI18n } from 'vue-i18n'
 import { captureCanvasIdentity } from '@/features/canvas/session'
 import { useAuthStore } from '@/stores/auth'
 import { getAuthToken } from '@/api/auth'
-import { videoModelsAPI, type VideoStatsSiteInput, type VideoSuccessSource, type VideoSuccessSourceInput } from '@/api/videoModels'
+import { videoModelsAPI, type VideoStatsMatch, type VideoStatsSiteInput, type VideoSuccessSource, type VideoSuccessSourceInput } from '@/api/videoModels'
 
 const { t, te } = useI18n()
+const props = defineProps<{
+  groupId?: number
+  matches?: Record<string, VideoStatsMatch>
+  refreshCatalog: (group: number | undefined, includeStats: boolean) => Promise<boolean>
+}>()
 const errorMessages: Record<string, string> = {
   VIDEO_SUCCESS_BUSY: 'statsBusy',
   VIDEO_SUCCESS_CHANGED: 'statsChanged',
   VIDEO_SUCCESS_FREQUENCY: 'statsFrequencyInvalid',
   VIDEO_SUCCESS_MIXED: 'statsMixedSources',
   VIDEO_SUCCESS_NO_URL: 'statsMissingURL',
+  VIDEO_SUCCESS_NO_SITE: 'statsMissingSite',
   VIDEO_SUCCESS_READ: 'updateFailed',
   VIDEO_SUCCESS_SAVE: 'settingsFailed',
   VIDEO_SUCCESS_UNAVAILABLE: 'loadStatsFailed',
@@ -91,6 +104,8 @@ const auth = useAuthStore()
 const guard = captureCanvasIdentity(auth)
 const controller = new AbortController()
 const open = ref(false), busy = ref(false), message = ref('')
+const pendingHost = ref(''), catalogMessage = ref('')
+const siteErrors = ref<Record<string, string>>({})
 const saved = ref<VideoSuccessSource>()
 const draft = ref({ statistics_url: '', enabled: false, daily_runs: 2, show_counts_to_users: false })
 const sites = ref<VideoStatsSiteInput[]>([])
@@ -128,6 +143,7 @@ onUnmounted(() => controller.abort())
 function toggle() {
   open.value = !open.value
   message.value = ''
+  catalogMessage.value = ''
   if (open.value) void request('load')
   else reset()
 }
@@ -140,13 +156,24 @@ function siteInfo(site: VideoStatsSiteInput) {
   return saved.value?.video_stats_sources?.find(row => row.host === site.host.trim().toLowerCase())
 }
 function siteStatus(site: VideoStatsSiteInput) {
+  const host = site.host.trim().toLowerCase()
+  if (host && pendingHost.value === host) return t('videoSpecs.statsCollecting')
+  if (siteErrors.value[host]) return siteErrors.value[host]
   const info = siteInfo(site)
-  if (!saved.value?.enabled) return t('videoSpecs.statsDisabled')
   if (!info?.last_at) return t('videoSpecs.statsNotChecked')
   const reason = 'videoSpecs.statsFailure.' + info.last_reason
-  const outcome = info.last_result === 'success' ? t('videoSpecs.statsChecked')
-    : t(te(reason) ? reason : 'videoSpecs.statsFailure.request', { status: info.http_status })
-  return new Date(info.last_at).toLocaleString() + ' · ' + outcome
+  const match = props.matches?.[host]
+  let outcome = t('videoSpecs.statsChecked')
+  if (info.last_result === 'failed') {
+    outcome = t(te(reason) ? reason : 'videoSpecs.statsFailure.request', { status: info.http_status })
+  } else if (match?.collected_at === info.last_at) {
+    outcome = t('videoSpecs.statsMatched', { total: match.total, matched: match.matched, missing: match.total - match.matched })
+  }
+  const metric = t(info.metric === 'output' ? 'videoSpecs.outputRate' : 'videoSpecs.statsPercentOnly')
+  return [new Date(info.last_at).toLocaleString(), metric, outcome].join(' · ')
+}
+function siteFailed(site: VideoStatsSiteInput) {
+  return !!siteErrors.value[site.host.trim().toLowerCase()] || siteInfo(site)?.last_result === 'failed'
 }
 function payload(): VideoSuccessSourceInput {
   const value: VideoSuccessSourceInput = { statistics_url: draft.value.statistics_url, enabled: draft.value.enabled }
@@ -161,30 +188,87 @@ function payload(): VideoSuccessSourceInput {
   }
   return value
 }
-async function request(action: 'load' | 'save' | 'refresh') {
-  if (busy.value || !guard.isCurrent(getAuthToken())) return
+function currentSession() {
+  return !controller.signal.aborted && guard.isCurrent(getAuthToken())
+}
+function errorText(error: unknown, fallback: string) {
+  const detail = error as { reason?: string; metadata?: { row?: string; field?: string } } | null
+  const field = 'videoSpecs.statsInput.' + detail?.metadata?.field
+  if (detail?.reason === 'VIDEO_SUCCESS_SITE' && te(field)) return t(field, { row: detail.metadata?.row })
+  const key = detail?.reason && errorMessages[detail.reason]
+  return t('videoSpecs.' + (key || fallback))
+}
+async function request(action: 'load' | 'save' | 'refresh', host?: string) {
+  if (busy.value || !currentSession()) return
   busy.value = true
   message.value = ''
+  catalogMessage.value = ''
+  const group = props.groupId
+  const previous = saved.value
   const options = { sessionGuard: guard.isCurrent, signal: controller.signal }
-  try {
-    const data = action === 'load' ? await videoModelsAPI.getSource(options)
-      : action === 'save' ? await videoModelsAPI.saveSource(payload(), options)
-        : await videoModelsAPI.refreshSource(options)
-    if (!guard.isCurrent(getAuthToken()) || controller.signal.aborted) return
-    saved.value = data
-    reset(data)
-    if (action !== 'load') message.value = t(action === 'save' ? 'videoSpecs.sourceSaved' : 'videoSpecs.sourceRefreshed')
-  } catch (error) {
-    if (!guard.isCurrent(getAuthToken()) || controller.signal.aborted) return
-    if (action === 'load') { saved.value = undefined; open.value = false; reset() }
-    const detail = error as { reason?: string; metadata?: { row?: string; field?: string } } | null
-    const field = 'videoSpecs.statsInput.' + detail?.metadata?.field
-    if (detail?.reason === 'VIDEO_SUCCESS_SITE' && te(field)) {
-      message.value = t(field, { row: detail.metadata?.row })
-    } else {
-      const key = detail?.reason && errorMessages[detail.reason]
-      message.value = t('videoSpecs.' + (key || (action === 'refresh' ? 'updateFailed' : action === 'save' ? 'settingsFailed' : 'loadStatsFailed')))
+  let catalogChanged = false
+  let includeStats = false
+  const collect = async (target?: string) => {
+    if (!currentSession()) return
+    pendingHost.value = target ?? ''
+    if (target) delete siteErrors.value[target]
+    try {
+      const data = await videoModelsAPI.refreshSource(options, target)
+      if (!currentSession()) return
+      saved.value = data
+      reset(data)
+      catalogChanged = true
+      if (target) includeStats ||= data.video_stats_sources?.some(row => row.host === target && row.last_result === 'success') ?? false
+      else if (action === 'refresh') message.value = t('videoSpecs.sourceRefreshed')
+      else message.value = t('videoSpecs.statsSavedAndFetched')
+    } catch (error) {
+      if (!currentSession()) return
+      const result = errorText(error, 'updateFailed')
+      if (target) siteErrors.value[target] = result
+      else {
+        message.value = action === 'save' ? t('videoSpecs.statsSavedButFailed', { reason: result }) : result
+        catalogChanged ||= (error as { reason?: string } | null)?.reason === 'VIDEO_SUCCESS_READ'
+      }
+    } finally {
+      pendingHost.value = ''
     }
+  }
+  try {
+    if (action === 'refresh') {
+      await collect(host)
+    } else {
+      const input = action === 'save' ? payload() : undefined
+      const data = input ? await videoModelsAPI.saveSource(input, options) : await videoModelsAPI.getSource(options)
+      if (!currentSession()) return
+      saved.value = data
+      reset(data)
+      siteErrors.value = {}
+      if (input && previous) {
+        message.value = t('videoSpecs.sourceSaved')
+        const priorSites = new Map(previous.video_stats_sources?.map(site => [site.host, site]))
+        const editedKeys = new Set(input.video_stats_sources?.filter(site => site.query_secret || site.clear_secret)
+          .map(site => site.host.toLowerCase()))
+        const nextSites = data.video_stats_sources ?? []
+        const enabledNow = data.enabled && !previous.enabled
+        const affected = nextSites.filter(site => priorSites.get(site.host)?.metric !== site.metric || editedKeys.has(site.host))
+        catalogChanged = affected.length > 0 || priorSites.size > nextSites.length
+          || previous.statistics_url !== data.statistics_url || !!previous.show_counts_to_users !== !!data.show_counts_to_users
+        if (data.statistics_url && (enabledNow || previous.statistics_url !== data.statistics_url)) {
+          await collect()
+        } else {
+          for (const site of enabledNow ? nextSites : affected) await collect(site.host)
+        }
+      }
+    }
+    if (catalogChanged && currentSession()) {
+      const refreshed = await props.refreshCatalog(group, includeStats)
+      if (!currentSession()) return
+      if (!refreshed && group !== undefined) catalogMessage.value = t('videoSpecs.statsCatalogPending')
+    }
+  } catch (error) {
+    if (!currentSession()) return
+    if (action === 'load') { saved.value = undefined; open.value = false; reset() }
+    message.value = errorText(error, action === 'save' ? 'settingsFailed' : 'loadStatsFailed')
   } finally {
     if (action === 'save') for (const site of sites.value) site.query_secret = ''
     busy.value = false

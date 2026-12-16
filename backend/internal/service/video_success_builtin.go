@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,21 +181,39 @@ func videoStatsReadFailure(ctx context.Context, err error) string {
 	return "request"
 }
 
-func (s *OpenAIGatewayService) refreshBuiltinVideoStats(ctx context.Context, config videoSuccessStored, index int) {
-	settings := s.settingService
-	v := &settings.videoSuccess
+func (s *OpenAIGatewayService) refreshVideoSuccessSite(ctx context.Context, host string) error {
+	v := &s.settingService.videoSuccess
 	if !v.refreshing.TryLock() {
-		return
+		return errVideoSuccessBusy
 	}
 	defer v.refreshing.Unlock()
 	state := v.current.Load()
-	if state == nil || !state.config.Enabled || !sameVideoSuccessSchedule(state.config, config) {
+	if state != nil {
+		i := slices.IndexFunc(state.config.Sites, func(site videoStatsSite) bool { return site.Host == host })
+		if i >= 0 {
+			return s.collectBuiltinVideoStats(ctx, state, state.config.Sites[i])
+		}
+	}
+	return infraerrors.BadRequest("VIDEO_SUCCESS_NO_SITE", "未更新，请先保存该统计域名")
+}
+
+func (s *OpenAIGatewayService) refreshBuiltinVideoStats(ctx context.Context, config videoSuccessStored, index int, windowEnd time.Time) {
+	v := &s.settingService.videoSuccess
+	v.refreshing.Lock()
+	defer v.refreshing.Unlock()
+	state := v.current.Load()
+	if ctx.Err() != nil || !time.Now().Before(windowEnd) || state == nil ||
+		!state.config.Enabled || !sameVideoSuccessSchedule(state.config, config) {
 		return
 	}
-	site := state.config.Sites[index]
-	result := s.fetchBuiltinVideoStats(ctx, site, config.period())
+	_ = s.collectBuiltinVideoStats(ctx, state, state.config.Sites[index])
+}
+
+func (s *OpenAIGatewayService) collectBuiltinVideoStats(ctx context.Context, state *videoSuccessSnapshot, site videoStatsSite) error {
+	v := &s.settingService.videoSuccess
+	result := s.fetchBuiltinVideoStats(ctx, site, state.config.period())
 	if ctx.Err() != nil {
-		return
+		return ctx.Err()
 	}
 	next := *state
 	next.sites = maps.Clone(state.sites)
@@ -202,7 +221,10 @@ func (s *OpenAIGatewayService) refreshBuiltinVideoStats(ctx context.Context, con
 		next.sites = make(map[string]videoStatsResult)
 	}
 	next.sites[site.Host] = result
-	v.current.CompareAndSwap(state, &next)
+	if !v.current.CompareAndSwap(state, &next) {
+		return errVideoSuccessChanged
+	}
+	return nil
 }
 
 func (s *OpenAIGatewayService) fetchBuiltinVideoStats(ctx context.Context, site videoStatsSite, period time.Duration) (result videoStatsResult) {

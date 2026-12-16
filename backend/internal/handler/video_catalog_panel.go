@@ -39,7 +39,7 @@ func (h *ModelPlazaHandler) GetAdminVideoCatalog(c *gin.Context) {
 			return
 		}
 	}
-	result, err := h.plazaService.AdminVideoCatalog(c.Request.Context(), id)
+	result, err := h.plazaService.AdminVideoCatalog(c.Request.Context(), id, c.Query("stats_match") == "1")
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -96,7 +96,20 @@ func (h *ModelPlazaHandler) VideoSuccessSource(c *gin.Context) {
 			return
 		}
 	case http.MethodPost:
-		if err := h.plazaService.RefreshVideoSuccess(ctx); err != nil {
+		var input struct {
+			Host string `json:"host"`
+		}
+		raw, err := c.GetRawData()
+		if err != nil || (len(raw) > 0 && adminaccess.DecodeStrictJSON(raw, &input) != nil) {
+			response.BadRequest(c, "未更新，请选择已保存的统计来源")
+			return
+		}
+		if input.Host == "" {
+			err = h.plazaService.RefreshVideoSuccess(ctx)
+		} else {
+			err = h.plazaService.RefreshVideoSuccessSite(ctx, input.Host)
+		}
+		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}

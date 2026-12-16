@@ -7,7 +7,6 @@
     <VideoModelSpecsTable v-if="activeTab==='models' && !authStore.isSimpleMode" ref="specTable" admin />
     <TablePageLayout v-else>
       <template #filters>
-        <VideoSuccessSettings v-if="!authStore.isSimpleMode" />
         <div class="card min-w-0 space-y-4 p-4 sm:p-6">
           <div class="flex min-w-0 flex-wrap items-end gap-3" data-testid="video-time-filter">
             <div v-if="rangeMode === 'today' || rangeMode === 'dates'" class="video-task-date-picker min-w-0 w-full sm:w-auto">
@@ -261,7 +260,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
-import VideoSuccessSettings from '@/components/video/VideoSuccessSettings.vue'
 import VideoModelSpecsTable from '@/components/video/VideoModelSpecsTable.vue'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'

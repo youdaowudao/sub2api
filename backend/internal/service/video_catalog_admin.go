@@ -53,6 +53,7 @@ type VideoCatalogIssue struct {
 	Sources        []VideoSettingsSource   `json:"sources"`
 }
 type videoCatalogDiagnostics struct {
+	statsMatches     map[string]VideoStatsMatch
 	beforePause      map[string][]VideoModelCombination
 	allowed          map[string]bool
 	checkMissingOnly bool

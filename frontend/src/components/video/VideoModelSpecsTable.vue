@@ -25,6 +25,7 @@
    <p v-else-if="!catalog||!catalog.models.length" class="vm-hint">{{ t('videoSpecs.empty') }}</p>
    <p v-else-if="!admin&&!userHasRows" class="vm-hint">{{ t('videoSpecs.noMatch') }}</p>
   </div>
+  <VideoSuccessSettings v-if="admin" :group-id="groupId" :matches="selected?.stats_matches" :refresh-catalog="refreshStatsCatalog" />
     <div v-if="sorting" class="vm-card space-y-3 p-4">
       <p class="text-sm text-gray-500">{{ t('videoSpecs.sortHint') }}</p>
       <VueDraggable v-model="sortDraft" handle=".video-sort-handle" :disabled="saving" class="space-y-2">
@@ -263,6 +264,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { captureCanvasIdentity } from '@/features/canvas/session'
 import { getAuthToken } from '@/api/auth'
+import VideoSuccessSettings from './VideoSuccessSettings.vue'
 
 const props=defineProps<{admin?:boolean}>()
 const {t}=useI18n()
@@ -373,13 +375,14 @@ function isPermissionError(e:unknown){const status=(e as {status?:number}|null)?
 function resetDrafts(){sheet.value=false;sheetDirty.value=false;sheetModels.value=[];preview.value=false;costDraft.value=[];noteDraft.value='';successDraft.value=[];priceDraft.value=null;originalPrice.value=null;defaultSpecDraft.value={};overrideSpecDraft.value={};finishImpact(false);saleDraft.value=null;manageId.value='';removeDraft.value=null;noteId.value='';officialDraft.value={};sorting.value=false;dialog.value='';dialogError.value='';sources.value=[]}
 function validGroupId(id:unknown):id is number{return typeof id==='number'&&Number.isSafeInteger(id)&&id>0}
 function groupPreferenceKey(accountId:number){return 'admin-video-model-group:'+accountId}
-async function loadAdminCatalog(group:number|undefined,req:AbortController,guard:ReturnType<typeof captureCanvasIdentity>){
+async function loadAdminCatalog(group:number|undefined,req:AbortController,guard:ReturnType<typeof captureCanvasIdentity>,includeStats?:boolean){
   const checkCurrent=()=>{
     if(!mounted||req.signal.aborted||identity!==guard||!guard.isCurrent(getAuthToken()))throw new Error('stale')
   }
   const request=(id?:number)=>{
     checkCurrent()
-    return videoModelsAPI.admin(id,{signal:req.signal,sessionGuard:guard.isCurrent})
+    const options={signal:req.signal,sessionGuard:guard.isCurrent}
+    return includeStats?videoModelsAPI.admin(id,options,true):videoModelsAPI.admin(id,options)
   }
   if(group!==undefined)return request(group)
   const key=groupPreferenceKey(guard.accountId)
@@ -408,19 +411,20 @@ async function loadAdminCatalog(group:number|undefined,req:AbortController,guard
   }
   return request()
 }
-async function load(group?:number, confirmation?:{groupTime?:string;account?:number;revision?:string;costRevision?:string;base?:string}){
+async function load(group?:number, confirmation?:{groupTime?:string;account?:number;revision?:string;costRevision?:string;base?:string}, statsRefresh?:{includeStats:boolean}){
   if(!identityCurrent()){clearCatalog('videoSpecs.identityChanged');return false}
   const guard=identity
   controller?.abort();const req=new AbortController();controller=req
+  const previousLine=lineDraft.value
   loading.value=true;error.value=''
   try{
     if(props.admin){
-      const data=await loadAdminCatalog(group,req,guard)
+      const data=await loadAdminCatalog(group,req,guard,statsRefresh?.includeStats)
       if(!mounted||req.signal.aborted||identity!==guard)return false
       if(!guard.isCurrent(getAuthToken())){clearCatalog('videoSpecs.identityChanged');return false}
       groups.value=data.groups;selected.value=data.selected;groupId.value=data.selected?.id
-      lineDraft.value=data.selected?.price_warning_margin_percent??50
-      ++resetKey.value
+      if(!statsRefresh||lineDraft.value===previousLine)lineDraft.value=data.selected?.price_warning_margin_percent??50
+      if(!statsRefresh)++resetKey.value
       if(confirmation&&data.selected?.video_catalog)throw new Error('unavailable')
       if(confirmation?.groupTime&&data.selected?.updated_at!==confirmation.groupTime)throw new Error('stale')
       if(confirmation?.costRevision){
@@ -438,7 +442,7 @@ async function load(group?:number, confirmation?:{groupTime?:string;account?:num
       groupId.value=data.groups.some(g=>g.id===groupId.value)?groupId.value:data.groups[0]?.id
     }
     stale.value=false
-    if(props.admin){const g=selected.value;checkFilter.value='';activeTab.value=g?.video_catalog||!g?.enabled&&!g?.missing_price_checked||!g?.models.length&&pendingIssues.value.length?'pending':!g?.models.length&&pausedCount.value?'paused':'sale'}
+    if(props.admin&&!statsRefresh){const g=selected.value;checkFilter.value='';activeTab.value=g?.video_catalog||!g?.enabled&&!g?.missing_price_checked||!g?.models.length&&pendingIssues.value.length?'pending':!g?.models.length&&pausedCount.value?'paused':'sale'}
     return true
   }catch(e){
     if(!req.signal.aborted&&mounted){
@@ -448,6 +452,14 @@ async function load(group?:number, confirmation?:{groupTime?:string;account?:num
     }
     return false
   }finally{if(controller===req){loading.value=false;controller=undefined}}
+}
+async function refreshStatsCatalog(expectedGroup:number|undefined,includeStats:boolean){
+  if(expectedGroup===undefined||expectedGroup!==groupId.value||loading.value||saving.value
+    ||dialog.value||sheet.value||sorting.value||preview.value||saleDraft.value||removeDraft.value
+    ||impactMessage.value||!selected.value||!lineValid.value
+    ||Number(lineDraft.value)!==selected.value.price_warning_margin_percent)return false
+  return await load(expectedGroup,undefined,{includeStats})
+    &&selected.value?.id===expectedGroup&&!selected.value.video_catalog
 }
 function refresh(){if(!canLeave())return;resetDrafts();notice.value='';if(!identityCurrent())identity=captureCanvasIdentity(authStore);void load(groupId.value)}
 async function changeGroup(event:Event){
