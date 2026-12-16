@@ -10,9 +10,11 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	"fmt"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
 	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/gin-gonic/gin"
 	"github.com/lib/pq"
 	"net/http/httptest"
@@ -314,6 +316,182 @@ type scopedConfigAuditCapture struct {
 	service.AuditLogRepository
 	mu    sync.Mutex
 	items []*service.AuditLog
+}
+
+func TestGroupFullMultiEndpointConfigWrite(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
+	group := mustCreateGroup(t, client, &service.Group{Name: "multi-first-" + suffix, Platform: service.PlatformOpenAI})
+	other := mustCreateGroup(t, client, &service.Group{Name: "multi-shared-" + suffix, Platform: service.PlatformOpenAI})
+	users := NewUserRepository(client, integrationDB)
+	user := mustCreateUser(t, client, &service.User{Email: "multi-config-" + suffix + "@example.invalid", Role: service.RoleAdmin})
+	cache := &schedulerCacheRecorder{}
+	repo := newAccountRepositoryWithSQL(client, integrationDB, cache)
+	account := &service.Account{Name: "multi-config-" + suffix, Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{
+		"api_key": "synthetic-group-key", "base_url": "https://synthetic-group.example.invalid",
+		"openai_capabilities": []string{"media_multi_endpoint", "chat_completions", "videos", "images", "audio_speech"},
+		"model_mapping":       map[string]any{"first": "before", "retained": "base"},
+		"openai_videos": map[string]any{
+			"resolutions": []string{"720p"}, "min_seconds": 2, "max_seconds": 8, "default_seconds": 5,
+			"model_overrides": map[string]any{"retained": map[string]any{"default_seconds": 6}},
+		},
+	}}
+	require.NoError(t, repo.Create(ctx, account))
+	t.Cleanup(func() {
+		for _, row := range []struct {
+			query string
+			id    int64
+		}{
+			{"DELETE FROM scoped_admin_api_keys WHERE created_by=$1", user.ID},
+			{"DELETE FROM account_groups WHERE account_id=$1", account.ID},
+			{"DELETE FROM scheduler_outbox WHERE account_id=$1", account.ID},
+			{"DELETE FROM accounts WHERE id=$1", account.ID},
+			{"DELETE FROM groups WHERE id=$1", group.ID},
+			{"DELETE FROM groups WHERE id=$1", other.ID},
+			{"DELETE FROM users WHERE id=$1", user.ID},
+		} {
+			_, err := integrationDB.ExecContext(ctx, row.query, row.id)
+			require.NoError(t, err)
+		}
+	})
+	mustBindAccountToGroup(t, client, account.ID, group.ID, 1)
+	settings := service.NewSettingService(nil, nil)
+	settings.SetScopedAdminKeyRepository(NewScopedAdminKeyRepository(integrationDB))
+	makeKey := func(groups ...int64) string {
+		t.Helper()
+		rules := make([]adminaccess.Rule, 0, len(groups))
+		for _, groupID := range groups {
+			rules = append(rules, adminaccess.Rule{Permissions: []string{"groups.full"}, GroupIDs: []int64{groupID}})
+		}
+		key, _, err := settings.CreateScopedAdminKey(ctx, service.ScopedAdminKeyInput{Name: "group config", Enabled: true, Policy: adminaccess.Policy{Rules: rules}}, user.ID)
+		require.NoError(t, err)
+		return key
+	}
+	localKey := makeKey(group.ID)
+	sharedKey := makeKey(group.ID, other.ID)
+	admin := newAdminServiceForTest(nil, nil, NewAdminGroupRepository(client, integrationDB), repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := adminhandler.NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	capture := &scopedConfigAuditCapture{}
+	audit := service.NewAuditLogService(capture, nil)
+	audit.Start()
+	t.Cleanup(audit.Stop)
+	r := gin.New()
+	auth := middleware.NewAdminAuthMiddleware(nil, service.NewUserService(users, nil, nil, nil), settings, audit)
+	routes.RegisterAdminRoutes(r.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: h}}, auth,
+		middleware.NewAuditLogMiddleware(audit), middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), nil, nil)
+	path := fmt.Sprintf("/api/v1/admin/accounts/%d", account.ID)
+	request := func(ctx context.Context, method, key, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-api-key", key)
+		r.ServeHTTP(w, req)
+		return w
+	}
+	call := func(method, key, body string, status int) string {
+		t.Helper()
+		w := request(ctx, method, key, body)
+		require.Equal(t, status, w.Code, w.Body.String())
+		for _, secret := range []string{"synthetic-group-key", "https://synthetic-group.example.invalid", "synthetic-nested-value"} {
+			require.NotContains(t, w.Body.String(), secret)
+		}
+		return w.Body.String()
+	}
+	stored := func() *service.Account {
+		t.Helper()
+		a, err := repo.GetByID(ctx, account.ID)
+		require.NoError(t, err)
+		return a
+	}
+
+	// Exercise the old failing PUT before depending on the separate detail fix.
+	before := stored()
+	call("PUT", localKey, `{"model_mapping_patch":{"upsert":{"first":"patched"}},"compact_model_mapping_patch":{"upsert":{"first":"compact-patched"}}}`, 200)
+	current := stored()
+	require.Equal(t, "patched", current.GetModelMapping()["first"])
+	require.Equal(t, before.Credentials["openai_capabilities"], current.Credentials["openai_capabilities"])
+	require.Equal(t, before.Credentials["openai_videos"], current.Credentials["openai_videos"])
+	require.Equal(t, before.Credentials["api_key"], current.Credentials["api_key"])
+	require.Contains(t, call("GET", localKey, "", 200), `"compact_model_mapping":{"first":"compact-patched"}`)
+	// Extra selects the ordinary form using the same key.
+	call("PUT", localKey, `{"extra":{"base_rpm":45}}`, 200)
+	require.Contains(t, call("GET", localKey, "", 200), `"base_rpm":45`)
+
+	before = stored()
+	notifications := len(cache.setAccounts)
+	t.Run("binding committed while the write waits", func(t *testing.T) {
+		raceCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		tx, err := integrationDB.BeginTx(raceCtx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		var blocker int
+		require.NoError(t, tx.QueryRowContext(raceCtx, "SELECT pg_backend_pid() FROM accounts WHERE id=$1 FOR UPDATE", account.ID).Scan(&blocker))
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- request(raceCtx, "PUT", localKey, `{"video_settings_patch":{"enabled":false}}`) }()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			err := integrationDB.QueryRowContext(raceCtx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))`, blocker).Scan(&waiting)
+			return err == nil && waiting
+		}, 5*time.Second, 10*time.Millisecond)
+		_, err = tx.ExecContext(raceCtx, "INSERT INTO account_groups (account_id,group_id,priority,created_at) VALUES ($1,$2,2,NOW())", account.ID, other.ID)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit())
+		response := <-done
+		require.Equal(t, 403, response.Code, response.Body.String())
+	})
+	require.Equal(t, before.Credentials, stored().Credentials)
+	require.Len(t, cache.setAccounts, notifications)
+	call("PUT", sharedKey, `{"video_settings_patch":{"enabled":false,"defaults":{"resolutions":["720p"],"min_seconds":2,"max_seconds":8,"default_seconds":4}}}`, 200)
+	disabled := stored()
+	require.False(t, disabled.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityVideos))
+	for _, endpoint := range []service.OpenAIEndpointCapability{service.OpenAIEndpointCapabilityChatCompletions, service.OpenAIEndpointCapabilityImages, service.OpenAIEndpointCapabilityAudioSpeech} {
+		require.True(t, disabled.SupportsOpenAIEndpointCapability(endpoint), endpoint)
+	}
+	require.Equal(t, before.Credentials["api_key"], disabled.Credentials["api_key"])
+	require.Equal(t, before.Credentials["openai_videos"].(map[string]any)["model_overrides"], disabled.Credentials["openai_videos"].(map[string]any)["model_overrides"])
+	require.Equal(t, disabled.Credentials, cache.accounts[account.ID].Credentials)
+	call("PUT", sharedKey, `{"video_settings_patch":{"enabled":true}}`, 200)
+	require.True(t, stored().SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityVideos))
+	detail := call("GET", localKey, "", 200)
+	require.Contains(t, detail, fmt.Sprintf(`"group_ids":[%d]`, group.ID))
+	require.Contains(t, detail, `"default_seconds":4`)
+
+	// A projected default row omits unknown data. Sending it back must not
+	// silently replace a stored row that still has an unprojectable field.
+	unsafe := stored()
+	unsafe.Credentials["openai_videos"].(map[string]any)["hidden"] = "synthetic-nested-value"
+	require.NoError(t, client.Account.UpdateOneID(account.ID).SetCredentials(unsafe.Credentials).Exec(ctx))
+	partial := call("GET", sharedKey, "", 200)
+	require.Contains(t, partial, `"video_settings_valid":false`)
+	require.Contains(t, partial, `"default_seconds":4`)
+	notifications = len(cache.setAccounts)
+	conflict := call("PUT", sharedKey, `{"video_settings_patch":{"defaults":{"resolutions":["720p"],"min_seconds":2,"max_seconds":8,"default_seconds":4}}}`, 409)
+	require.Contains(t, conflict, "本次未保存")
+	require.Equal(t, unsafe.Credentials, stored().Credentials)
+	require.Len(t, cache.setAccounts, notifications)
+	call("PUT", sharedKey, `{"model_mapping_patch":{"upsert":{"first":"after-partial"}}}`, 200)
+	require.Equal(t, unsafe.Credentials["openai_videos"], stored().Credentials["openai_videos"])
+	call("PUT", sharedKey, `{"video_settings_patch":{"enabled":false}}`, 200)
+	disabled = stored()
+	require.Equal(t, unsafe.Credentials["openai_videos"], disabled.Credentials["openai_videos"])
+	require.False(t, disabled.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityVideos))
+	call("PUT", sharedKey, `{"video_settings_patch":{"enabled":true}}`, 400)
+	require.Equal(t, disabled.Credentials, stored().Credentials)
+
+	call("PUT", localKey, `{"group_ids":[]}`, 200)
+	require.Equal(t, []int64{other.ID}, stored().GroupIDs)
+	call("GET", localKey, "", 404)
+	audit.Stop()
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	encoded, err := json.Marshal(capture.items)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "synthetic-nested-value")
+	require.NotContains(t, string(encoded), "synthetic-group-key")
+	require.Contains(t, string(encoded), `"field":"openai_videos"`)
+	require.Contains(t, string(encoded), `"field":"videos_enabled"`)
 }
 
 func (a *scopedConfigAuditCapture) BatchInsert(_ context.Context, logs []*service.AuditLog) (int64, error) {

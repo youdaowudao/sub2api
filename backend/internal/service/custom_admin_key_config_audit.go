@@ -154,7 +154,7 @@ func ScopedGroupConfigChange(id int64, before, after ScopedGroupPriceRow) Scoped
 	change.NoChange = len(change.Fields) == 0
 	return change
 }
-func scopedAccountConfigChange(before, after *Account, fields map[string]json.RawMessage) ScopedConfigAuditChange {
+func scopedAccountConfigChange(before, after *Account, fields map[string]json.RawMessage, groupFull ...bool) ScopedConfigAuditChange {
 	change := ScopedConfigAuditChange{ID: before.ID}
 	add := func(key string, b, a any) {
 		if f, changed := scopedAuditField(key, b, a); changed {
@@ -188,8 +188,12 @@ func scopedAccountConfigChange(before, after *Account, fields map[string]json.Ra
 		add("compact_model_mapping_order", before.Credentials["compact_model_mapping_order"], after.Credentials["compact_model_mapping_order"])
 	}
 	if fields["video_settings_patch"] != nil {
-		b, _ := ScopedVideoConfig(before)
-		a, _ := ScopedVideoConfig(after)
+		project := ScopedVideoConfig
+		if len(groupFull) > 0 && groupFull[0] {
+			project = func(account *Account) (map[string]any, bool) { return ScopedGroupVideoConfig(account, false) }
+		}
+		b, _ := project(before)
+		a, _ := project(after)
 		add("openai_videos", b, a)
 		add("videos_enabled", ScopedVideoEnabled(before), ScopedVideoEnabled(after))
 	}

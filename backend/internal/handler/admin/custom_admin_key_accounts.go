@@ -116,8 +116,21 @@ func scopedAdminAccountConfigDTO(a *service.Account, p adminaccess.Policy, detai
 	if credentials == nil {
 		credentials = gin.H{}
 	}
+	groupDetail := detail && slices.ContainsFunc(a.GroupIDs, p.HasGroupFull)
 	for _, key := range []string{"model_mapping", "compact_model_mapping"} {
 		if key == "compact_model_mapping" && !detail {
+			continue
+		}
+		if groupDetail {
+			mapping, order := service.ScopedGroupModelMapping(a.Credentials[key], a.Credentials[key+"_order"])
+			if mapping != nil {
+				credentials[key] = mapping
+			} else {
+				delete(credentials, key)
+			}
+			if order != nil {
+				credentials[key+"_order"] = order
+			}
 			continue
 		}
 		mapping := map[string]string{}
@@ -140,37 +153,50 @@ func scopedAdminAccountConfigDTO(a *service.Account, p adminaccess.Policy, detai
 			}
 		}
 		credentials[key] = mapping
-	}
-	if detail {
-		for key, value := range map[string]any{"concurrency": a.Concurrency, "priority": a.Priority, "load_factor": a.LoadFactor, "expires_at": a.ExpiresAt, "auto_pause_on_expired": a.AutoPauseOnExpired, "rate_limit_reset_at": a.RateLimitResetAt, "overload_until": a.OverloadUntil, "temp_unschedulable_until": a.TempUnschedulableUntil} {
-			out[key] = value
-		}
-		for _, key := range []string{"model_mapping_order", "compact_model_mapping_order"} {
-			if value, present := a.Credentials[key]; present {
+		if detail {
+			if value, present := a.Credentials[key+"_order"]; present {
 				b, e := json.Marshal(value)
 				var order []string
 				if e != nil || adminaccess.DecodeStrictJSON(b, &order) != nil {
 					return nil, false
 				}
-				credentials[key] = order
+				credentials[key+"_order"] = order
 			}
+		}
+	}
+	if detail {
+		for key, value := range map[string]any{"concurrency": a.Concurrency, "priority": a.Priority, "load_factor": a.LoadFactor, "expires_at": a.ExpiresAt, "auto_pause_on_expired": a.AutoPauseOnExpired, "rate_limit_reset_at": a.RateLimitResetAt, "overload_until": a.OverloadUntil, "temp_unschedulable_until": a.TempUnschedulableUntil} {
+			out[key] = value
 		}
 		out["rate_multiplier"] = a.BillingRateMultiplier()
 		out["openai_passthrough_model_filter"] = a.IsOpenAIPassthroughModelFilterEnabled()
 		if a.Platform == service.PlatformOpenAI && a.Type == service.AccountTypeAPIKey {
-			cfg, safe := service.ScopedVideoConfigMode(a, len(simpleMode) > 0 && simpleMode[0])
-			if !safe {
-				return nil, false
-			}
-			credentials["openai_videos"] = cfg
-			enabled := service.ScopedVideoEnabled(a)
-			endpoints := []string{}
-			if enabled {
-				endpoints = append(endpoints, "videos")
-			}
-			credentials["openai_capabilities"] = endpoints
+			simple := len(simpleMode) > 0 && simpleMode[0]
 			out["video_dedicated"] = a.HasOpenAIVideoRelaySettings()
 			_, valid := a.OpenAIVideoRelaySettings()
+			if groupDetail {
+				cfg, safe := service.ScopedGroupVideoConfig(a, simple)
+				endpoints, endpointsSafe := service.ScopedGroupVideoCapabilities(a)
+				if safe || len(cfg) > 0 {
+					credentials["openai_videos"] = cfg
+				}
+				if endpointsSafe {
+					credentials["openai_capabilities"] = endpoints
+				}
+				valid = valid && safe && endpointsSafe
+				out["video_dedicated"] = a.IsOpenAIVideoRelayDedicated()
+			} else {
+				cfg, safe := service.ScopedVideoConfigMode(a, simple)
+				if !safe {
+					return nil, false
+				}
+				credentials["openai_videos"] = cfg
+				endpoints := []string{}
+				if service.ScopedVideoEnabled(a) {
+					endpoints = append(endpoints, "videos")
+				}
+				credentials["openai_capabilities"] = endpoints
+			}
 			out["video_settings_valid"] = valid
 			out["video_supported"] = a.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityVideos)
 			out["video_base_url_configured"] = strings.TrimSpace(a.GetCredential("base_url")) != ""
@@ -401,6 +427,8 @@ func scopedAdminAccountErrorDetails(err error) (int, string) {
 			message = "视频规格无效或成本规则无效，请核对规格、继承关系及价格区间；本次未保存"
 		case "INVALID_OPENAI_VIDEO_ACCOUNT":
 			message = "视频端点仅适用于已配置接入地址的 OpenAI API Key 账号；本次未保存"
+		case "VIDEO_SETTINGS_UNSUPPORTED_MODE":
+			message = "当前运行模式不支持修改多端点视频配置，本次未保存"
 		}
 	case 403:
 		message = "操作未授权"
@@ -409,7 +437,7 @@ func scopedAdminAccountErrorDetails(err error) (int, string) {
 	case 409:
 		message = "账户正在处理，请稍后重试"
 		if infraerrors.Reason(err) == "SCOPED_ACCOUNT_CONFIG_STORED" {
-			message = "现有配置包含无法安全保留的字段，请由管理员修正后重试"
+			message = "现有配置包含无法安全保留的字段，本次未保存。请由管理员修正后重试"
 		}
 	case 502:
 		message = "上游刷新失败"
