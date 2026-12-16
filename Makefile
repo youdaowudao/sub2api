@@ -146,6 +146,9 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/ProfileView.spec.ts \
 	src/components/user/profile/__tests__/ProfileIdentityBindingsSection.spec.ts \
 	src/views/admin/__tests__/SettingsView.spec.ts \
+	src/views/auth/__tests__/MCPLoginRedirect.spec.ts \
+	src/views/user/__tests__/AutoConnectView.spec.ts \
+	src/router/__tests__/auto-connect.spec.ts \
 	src/views/admin/settings/__tests__/UserAccountBlockSettings.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsErrorLogTable.blockAccount.spec.ts \
 	src/components/admin/usage/__tests__/UsageTable.spec.ts \

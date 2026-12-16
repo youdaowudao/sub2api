@@ -10,6 +10,20 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+func (r *groupRepository) ListAutoConnectGroupPlatforms(ctx context.Context, ids []int64) (map[int64]string, error) {
+	rows, err := r.client.Group.Query().
+		Where(group.IDIn(ids...), group.StatusEQ(service.StatusActive)).
+		Select(group.FieldID, group.FieldPlatform).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	platforms := make(map[int64]string, len(rows))
+	for _, row := range rows {
+		platforms[row.ID] = row.Platform
+	}
+	return platforms, nil
+}
+
 func (r *groupRepository) ListGroupOptions(ctx context.Context, request service.GroupOptionsQuery) ([]service.GroupOption, int64, error) {
 	// No joins: projection and scalar ordering need no distinct operation.
 	q := r.client.Group.Query().Unique(false)
@@ -48,7 +62,7 @@ func (r *groupRepository) ListGroupOptions(ctx context.Context, request service.
 	for _, order := range groupListOrder(params) {
 		q.Order(order)
 	}
-	fields := []string{group.FieldID, group.FieldName, group.FieldDescription, group.FieldPlatform, group.FieldStatus, group.FieldSortOrder, group.FieldDisplayIcon, group.FieldDisplayCategory}
+	fields := []string{group.FieldID, group.FieldName, group.FieldDescription, group.FieldPlatform, group.FieldStatus, group.FieldSortOrder, group.FieldDisplayIcon, group.FieldDisplayCategory, group.FieldAllowImageGeneration}
 	if !request.SimpleMode {
 		fields = append(fields, group.FieldSubscriptionType, group.FieldIsExclusive, group.FieldRateMultiplier, group.FieldPeakRateEnabled, group.FieldPeakStart, group.FieldPeakEnd, group.FieldPeakRateMultiplier, group.FieldLongContextPricingEnabled, group.FieldDailyLimitUsd, group.FieldWeeklyLimitUsd, group.FieldMonthlyLimitUsd)
 	}
@@ -64,7 +78,7 @@ func (r *groupRepository) ListGroupOptions(ctx context.Context, request service.
 		}
 		opt := service.GroupOption{
 			ID: row.ID, Name: row.Name, Description: derefString(row.Description), Platform: row.Platform,
-			Status: row.Status, SortOrder: row.SortOrder, DisplayIcon: row.DisplayIcon, DisplayCategory: row.DisplayCategory,
+			Status: row.Status, SortOrder: row.SortOrder, DisplayIcon: row.DisplayIcon, DisplayCategory: row.DisplayCategory, AllowImageGeneration: row.AllowImageGeneration,
 		}
 		if !request.SimpleMode {
 			opt.GroupOptionCommercial = &service.GroupOptionCommercial{

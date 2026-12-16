@@ -6,6 +6,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
+import { requestAccessToken } from '@/api/client'
+import { sessionIdentity } from '@/utils/authSessionIdentity'
 import type {
   User,
   LoginRequest,
@@ -109,7 +111,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Call this on app startup to restore session
    * Also starts auto-refresh and immediately fetches latest user data
    */
-  function checkAuth(): void {
+  function checkAuth(guardInitialProfile = false): void {
     const savedToken = localStorage.getItem(AUTH_TOKEN_KEY)
     const savedUser = localStorage.getItem(AUTH_USER_KEY)
     const savedRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
@@ -124,7 +126,7 @@ export const useAuthStore = defineStore('auth', () => {
         tokenExpiresAt.value = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
 
         // Immediately refresh user data from backend (async, don't block)
-        refreshUser().catch((error) => {
+        refreshUser(guardInitialProfile).catch((error) => {
           console.error('Failed to refresh user on init:', error)
         })
 
@@ -445,14 +447,27 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user.value))
   }
 
-  async function refreshUser(): Promise<User> {
+  async function refreshUser(guardProfile = false): Promise<User> {
     if (!token.value) {
       throw new Error('Not authenticated')
     }
 
     const requestBalanceSeq = balanceSeq
+    const accountID = user.value?.id ?? 0
+    const generation = logoutVersion.value
+    const startedToken = localStorage.getItem(AUTH_TOKEN_KEY)
+    const identity = sessionIdentity(startedToken, accountID)
+    const isCurrent = (current: string | null) => generation === logoutVersion.value &&
+      !isLoggingOut.value && user.value?.id === accountID &&
+      !!current && (current === startedToken || (identity !== null && sessionIdentity(current, accountID) === identity))
     try {
-      const response = await authAPI.getCurrentUser()
+      const response = guardProfile ? await authAPI.getCurrentUser({ sessionGuard: isCurrent }) : await authAPI.getCurrentUser()
+      if (guardProfile) {
+        const current = localStorage.getItem(AUTH_TOKEN_KEY)
+        if (!isCurrent(current) || requestAccessToken(response.config) !== current || response.data.id !== accountID) {
+          throw new Error('Authentication session changed before the profile returned')
+        }
+      }
       if (response.data.run_mode) {
         runMode.value = response.data.run_mode
       }
@@ -467,8 +482,8 @@ export const useAuthStore = defineStore('auth', () => {
 
       return userData
     } catch (error) {
-      // If refresh fails with 401, clear auth state
-      if ((error as { status?: number }).status === 401) {
+      // For a guarded startup, the client owns terminal 401 handling with the actual sent token.
+      if (!guardProfile && (error as { status?: number }).status === 401) {
         clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       }
       throw error

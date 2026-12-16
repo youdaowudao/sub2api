@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { enterAutoConnect, readRequest, type ConnectRequest } from '@/features/brand/autoConnectRequest'
 import { handoff } from '@/features/brand/autoConnect'
+import { clearAutoConnect, handleAutoConnectAuthFailure, trackAutoConnect, useAutoConnectLoginBridge } from '@/features/brand/autoConnectSession'
 import AutoConnectView from '../AutoConnectView.vue'
 
 const { list, create, groups, auth, router } = vi.hoisted(() => ({
@@ -11,10 +12,9 @@ const { list, create, groups, auth, router } = vi.hoisted(() => ({
   router: { currentRoute: { value: { hash: '' } }, replace: vi.fn() }
 }))
 vi.mock('@/api/keys', () => ({ keysAPI: { list, createWithIdempotency: create } }))
-vi.mock('@/api/groups', () => ({ userGroupsAPI: { getAvailable: groups } }))
+vi.mock('@/api/groups', () => ({ userGroupsAPI: { getAutoConnectGroups: groups } }))
 vi.mock('@/api/auth', () => ({ getAuthToken: () => localStorage.getItem('auth_token') }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: { quick_import_image_group_id: 11 } }) }))
 vi.mock('@/components/layout', () => ({ AuthLayout: { template: '<div><slot/></div>' } }))
 vi.mock('vue-router', () => ({ useRouter: () => router }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -48,7 +48,7 @@ beforeEach(() => {
   sessionStorage.clear()
   localStorage.setItem('auth_token', 'test.' + btoa(JSON.stringify({ user_id: 7, sid: 'test' })) + '.test')
   rows = []
-  groups.mockResolvedValue([group(8), group(4), group(11), group(2, 'anthropic')])
+  groups.mockResolvedValue({ codex: group(8), image: group(11), claude: group(2, 'anthropic'), antigravity: null })
   list.mockImplementation(async (page, size, filters) => {
     const all = rows.filter(k => k.group_id === filters.group_id)
     return { page, page_size: size, pages: Math.max(1, Math.ceil(all.length / size)), total: all.length,
@@ -62,40 +62,41 @@ beforeEach(() => {
   let tail = Promise.resolve()
   const locks = { request: vi.fn((_name, _opts, run) => (tail = tail.then(run, run))) }
   vi.stubGlobal('navigator', { locks })
-  vi.stubGlobal('location', { hash: fragment(), replace })
+  vi.stubGlobal('location', { hash: fragment(), pathname: '/auto-connect', replace })
   router.currentRoute.value.hash = fragment()
   vi.spyOn(document, 'referrer', 'get').mockReturnValue(origin)
 })
 afterEach(() => {
+  clearAutoConnect()
   localStorage.clear()
   sessionStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
-async function decrypt(url: string) {
-  expect(url.split('#')[0]).toBe(origin + 'return')
+async function decrypt(url: string, stage = false) {
+  expect(url.split('#')[0]).toBe(origin + (stage ? 'login-required' : 'return'))
   expect(url).not.toContain('synthetic')
   const bytes = Buffer.from(url.split('#')[1], 'base64url')
   const peer = await crypto.subtle.importKey('raw', bytes.subarray(0, 65), ec, false, [])
   const raw = await crypto.subtle.deriveBits({ name: 'ECDH', public: peer }, pair.privateKey, 256)
   const digest = await crypto.subtle.digest('SHA-256', Buffer.concat([Buffer.from(raw), Buffer.from(request.id)]))
   const key = await crypto.subtle.importKey('raw', digest, 'AES-GCM', false, ['decrypt'])
-  const additionalData = Buffer.from('usegoodai:1:35701:' + request.id)
+  const additionalData = Buffer.from('usegoodai:1:35701:' + request.id + (stage ? ':login-required' : ''))
   const body = await crypto.subtle.decrypt({ name: 'AES-GCM', additionalData, iv: bytes.subarray(65, 77) }, key, bytes.subarray(77))
   const result = JSON.parse(Buffer.from(body).toString())
   expect(result).toMatchObject({ id: request.id, port: 35701, v: 1 })
-  return result.items
+  return stage ? result.stage : result.items
 }
 
 async function collect(apps = request.apps) {
-  const result = await handoff({ ...request, apps }, session, 11, 0)
+  const result = await handoff({ ...request, apps }, session, 0)
   return decrypt(result.url)
 }
 
 it('rejects malformed, expired, foreign, repeated and unsolicited requests before lookup', async () => {
   for (const changes of [{ v: 2 }, { id: 'wrong' }, { port: 80 }, { port: 65536 }, { expires: 1 },
-    { expires: Date.now() + 3600000 }, { apps: [] }, { apps: ['image', 'image'] }, { automatic: true }]) {
+    { expires: Date.now() + 3600000 }, { apps: [] }, { apps: ['image', 'image'] }, { automatic: true }, { login_required: false }, { login_required: "true" }]) {
     expect(readRequest(fragment(changes), origin)).toBeNull()
   }
   for (const source of ['https://example.com/', origin + 'wrong', 'http://127.0.0.1:1234/']) {
@@ -148,11 +149,11 @@ it('does not hand off a direct visit or a signed-out request', async () => {
   expect(replace).not.toHaveBeenCalled()
 })
 
-it('uses the first matching group and latest eligible key, including quotas and IP lists, with isolated failures', async () => {
+it('uses the selected group and latest eligible key, including quotas and IP lists, with isolated failures', async () => {
   rows = [row(8, { id: 15, status: 'disabled' }), row(8, { id: 13, deleted_at: '2026-01-01' }),
     row(8, { id: 12, expires_at: '2025-01-01' }), row(8, { id: 10, status: 'quota_exhausted', ip_whitelist: ['192.0.2.1'] }),
     row(8, { id: 9, key: 'older_synthetic_key' }), row(4), row(2, { key: 'masked***' })]
-  const result = await handoff({ ...request, apps: ['codex', 'image', 'claude', 'antigravity'] }, session, 11, 0)
+  const result = await handoff({ ...request, apps: ['codex', 'image', 'claude', 'antigravity'] }, session, 0)
   expect(result.ipRestricted).toBe(true)
   expect(await decrypt(result.url)).toEqual([
     { app: 'codex', key: row(8).key, name: 'key-8', notice: 'API_KEY_QUOTA_EXHAUSTED' },
@@ -218,7 +219,8 @@ it('does not create or navigate after the page closes during lookup', async () =
   expect(replace).not.toHaveBeenCalled()
 })
 
-it('does not guess an OpenAI group without a configured mapping', async () => {
+it('does not look up keys for unavailable selected groups', async () => {
+  groups.mockResolvedValueOnce({ codex: null, image: null, claude: null, antigravity: null })
   const { url } = await handoff({ ...request, apps: ['codex', 'image'] }, session, 0)
   expect(await decrypt(url)).toEqual([{ app: 'codex', error: 'NO_GROUP' }, { app: 'image', error: 'NO_GROUP' }])
   expect(list).not.toHaveBeenCalled()
@@ -240,10 +242,46 @@ it('stops on a failed recheck and never retries a third time', async () => {
 
 it.each([0, 20])('prioritizes actual quota exhaustion even when the key is still active (balance %s)', async balance => {
   rows = [row(8, { quota: 10, quota_used: 10 })]
-  const result = await handoff(request, session, 11, balance)
+  const result = await handoff(request, session, balance)
   expect(await decrypt(result.url)).toEqual([
     { app: 'codex', key: row(8).key, name: 'key-8', notice: 'API_KEY_QUOTA_EXHAUSTED' }
   ])
   expect(create).not.toHaveBeenCalled()
   expect(list).toHaveBeenCalledOnce()
+})
+
+it('shares one lookup and creation when two apps select the same group', async () => {
+  groups.mockResolvedValueOnce({ codex: group(8), image: group(8), claude: null, antigravity: null })
+  const items = await collect(['codex', 'image'])
+  expect(items.map((item: { app: string }) => item.app)).toEqual(['codex', 'image'])
+  expect(items.map((item: { key: string }) => item.key)).toEqual([row(8).key, row(8).key])
+  expect(list).toHaveBeenCalledOnce()
+  expect(create).toHaveBeenCalledOnce()
+})
+
+it('sends an encrypted login notice and restores the same batch through the bridge', async () => {
+  const launch = readRequest(fragment({ login_required: true }), origin)!
+  expect(useAutoConnectLoginBridge(launch)).toBe(true)
+  await vi.waitFor(() => expect(replace).toHaveBeenCalledOnce())
+  expect(await decrypt(replace.mock.calls[0][0], true)).toBe('LOGIN_REQUIRED')
+  expect(enterAutoConnect('', '/', true, true, true)).toEqual({ ...launch, bridge: true })
+  expect(enterAutoConnect('', '/', true, true, true)).toBeNull()
+  expect(groups).not.toHaveBeenCalled()
+})
+
+it('handles one current-session 401 and ignores superseded and duplicate responses', async () => {
+  const launch = readRequest(fragment({ login_required: true }), origin)!
+  const attempt = trackAutoConnect(launch)
+  const clearSession = vi.fn(() => localStorage.removeItem('auth_token'))
+  const access = localStorage.getItem('auth_token')
+  expect(handleAutoConnectAuthFailure('previous-session', clearSession)).toBe(true)
+  expect(clearSession).not.toHaveBeenCalled()
+  expect(attempt.controller.signal.aborted).toBe(false)
+  expect(handleAutoConnectAuthFailure(access, clearSession)).toBe(true)
+  expect(handleAutoConnectAuthFailure(access, clearSession)).toBe(true)
+  expect(clearSession).toHaveBeenCalledOnce()
+  expect(attempt.controller.signal.aborted).toBe(true)
+  await vi.waitFor(() => expect(replace).toHaveBeenCalledOnce())
+  expect(await decrypt(replace.mock.calls[0][0], true)).toBe('LOGIN_REQUIRED')
+  expect(enterAutoConnect('', '/login', false, true)).toEqual({ ...launch, bridge: true })
 })

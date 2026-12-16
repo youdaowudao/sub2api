@@ -13,7 +13,8 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
-import { autoConnectPath, enterAutoConnect } from '@/features/brand/autoConnectRequest'
+import { autoConnectPath, enterAutoConnect, readAutoConnectLoginBridge, readRequest } from '@/features/brand/autoConnectRequest'
+import { clearAutoConnect, isAutoConnectSigningIn, trackAutoConnect, useAutoConnectLoginBridge } from '@/features/brand/autoConnectSession'
 import { CANVAS_IMPORT_PATH } from '@/features/canvas/menu'
 
 /**
@@ -875,16 +876,40 @@ router.beforeEach(async (to, _from, next) => {
   navigationLoading.startNavigation()
 
   const authStore = useAuthStore()
+  const initial = (to.name === 'AutoConnect' || to.name === 'Login') && _from === START_LOCATION
+  const originalLaunch = initial && to.name === 'AutoConnect' && to.hash === location.hash
+    ? readRequest(to.hash, document.referrer)
+    : null
+  const bridgeLogin = initial && to.name === 'Login' && to.query.redirect === autoConnectPath
+    ? readAutoConnectLoginBridge()
+    : null
+  if (originalLaunch) trackAutoConnect(originalLaunch)
+  if (bridgeLogin) trackAutoConnect(bridgeLogin)
 
   // Restore auth state from localStorage on first navigation (page refresh)
   if (!authInitialized) {
-    authStore.checkAuth()
+    if (originalLaunch || bridgeLogin) authStore.checkAuth(true)
+    else authStore.checkAuth()
     authInitialized = true
   }
 
   if (to.name === 'AutoConnect') {
-    to.meta.launch = enterAutoConnect(to.hash, _from.path, _from === START_LOCATION, authStore.isAuthenticated)
+    if (isAutoConnectSigningIn()) {
+      next(false)
+      return
+    }
+    const isBridgeReturn = initial && to.redirectedFrom?.name === 'Login' &&
+      to.redirectedFrom.query.redirect === autoConnectPath && !!readAutoConnectLoginBridge()
+    const clearingLaunchFragment = !to.hash && _from.name === 'AutoConnect' && !!_from.hash
+    const launch = clearingLaunchFragment ? _from.meta.launch :
+      enterAutoConnect(to.hash, _from.path, initial, authStore.isAuthenticated, isBridgeReturn)
+    to.meta.launch = launch
+    if (launch) trackAutoConnect(launch)
     if (!authStore.isAuthenticated) {
+      if (originalLaunch && useAutoConnectLoginBridge(originalLaunch)) {
+        next(false)
+        return
+      }
       next({ path: '/login', query: { redirect: autoConnectPath }, replace: true })
       return
     }
@@ -923,6 +948,10 @@ router.beforeEach(async (to, _from, next) => {
       // (they are blocked from all protected routes, so redirecting would cause a loop)
       if (appStore.backendModeEnabled && !authStore.isAdmin) {
         next()
+        return
+      }
+      if (bridgeLogin) {
+        next({ path: autoConnectPath, replace: true })
         return
       }
       // Admin users go to admin dashboard, regular users go to user dashboard
@@ -1090,7 +1119,8 @@ router.beforeEach(async (to, _from, next) => {
 /**
  * Navigation guard: End loading and trigger prefetch
  */
-router.afterEach((to) => {
+router.afterEach((to, _from, failure) => {
+  if (!failure && to.name !== 'AutoConnect') clearAutoConnect()
   // 结束导航加载状态
   navigationLoading.endNavigation()
 

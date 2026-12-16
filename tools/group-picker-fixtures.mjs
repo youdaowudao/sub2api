@@ -18,7 +18,7 @@ export function groupPickerFixtures() {
     ...extra,
   })
   const groups = [
-    group(11, 'openai', { is_exclusive: true, peak_rate_enabled: true }),
+    group(11, 'openai', { is_exclusive: true, peak_rate_enabled: true, allow_image_generation: true }),
     group(12, 'openai', { subscription_type: 'subscription' }),
     group(13, 'anthropic', { claude_code_only: true, fallback_group_id: 14, is_exclusive: true }),
     group(14, 'anthropic', { peak_rate_enabled: true }), group(31, 'gemini', { name: longName + ' 🤖🚀 31', allow_batch_image_generation: true }),

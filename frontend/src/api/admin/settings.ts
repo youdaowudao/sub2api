@@ -555,6 +555,9 @@ export interface SystemSettings {
   compact_home_enabled: boolean;
   hide_ccs_import_button: boolean;
   quick_import_image_group_id?: number;
+  auto_connect_codex_group_id?: number;
+  auto_connect_claude_group_id?: number;
+  auto_connect_antigravity_group_id?: number;
   quick_import_gpt_group_ids?: number[];
   quick_import_text_model_id?: string;
   table_default_page_size: number;
@@ -972,6 +975,9 @@ export interface UpdateSettingsRequest {
   compact_home_enabled?: boolean;
   hide_ccs_import_button?: boolean;
   quick_import_image_group_id?: number;
+  auto_connect_codex_group_id?: number;
+  auto_connect_claude_group_id?: number;
+  auto_connect_antigravity_group_id?: number;
   quick_import_gpt_group_ids?: number[];
   quick_import_text_model_id?: string;
   table_default_page_size?: number;

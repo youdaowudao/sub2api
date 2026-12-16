@@ -45,6 +45,9 @@ func (s *SettingService) UpdateSettingsOmitting(ctx context.Context, settings *S
 	if err := validateQuickImportGPTGroupSetting(settings.QuickImportGPTGroupIDs, settings.QuickImportImageGroupID, omitted); err != nil {
 		return err
 	}
+	if err := s.validateAutoConnectGroups(ctx, settings, omitted); err != nil {
+		return err
+	}
 	updates, err := s.buildSystemSettingsUpdates(ctx, settings)
 	if err != nil {
 		return err
@@ -73,6 +76,9 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 	if err := validateQuickImportGPTGroupSetting(settings.QuickImportGPTGroupIDs, settings.QuickImportImageGroupID, omitted); err != nil {
 		return err
 	}
+	if err := s.validateAutoConnectGroups(ctx, settings, omitted); err != nil {
+		return err
+	}
 	updates, err := s.buildSystemSettingsUpdates(ctx, settings)
 	if err != nil {
 		return err
@@ -92,7 +98,7 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 	}
 	// A complete pre-image-limit form already has a snapshot of its only missing
 	// value. Keep the key out of the write and avoid a second full settings read.
-	if _, skip := omitted[SettingKeyGeminiImageResponseReadMaxMiB]; skip && len(omitted) == 1 && len(previous) > 0 && previous[0] != nil {
+	if _, skip := omitted[SettingKeyGeminiImageResponseReadMaxMiB]; skip && cachedSettingOmissions(omitted) == 1 && len(previous) > 0 && previous[0] != nil {
 		epoch := publishGatewayForwardingWrite(settings, omitted)
 		epoch.image = previous[0].geminiImageLimitReadEpoch
 		snapshot := *settings
@@ -110,7 +116,7 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 // from the request struct.
 func (s *SettingService) refreshCachedSettingsAfterWrite(ctx context.Context, settings *SystemSettings, omitted OmittedSettingKeys) {
 	epoch := publishGatewayForwardingWrite(settings, omitted)
-	if len(omitted) == 0 {
+	if cachedSettingOmissions(omitted) == 0 {
 		s.refreshCachedSettings(settings, epoch)
 		return
 	}
@@ -400,6 +406,9 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, infraerrors.BadRequest("QUICK_IMPORT_TEXT_MODEL_INVALID", "Choose a valid canvas text model ID")
 	}
 	updates[SettingKeyQuickImportTextModelID] = textModelID
+	updates[SettingKeyAutoConnectCodexGroupID] = strconv.FormatInt(settings.AutoConnectCodexGroupID, 10)
+	updates[SettingKeyAutoConnectClaudeGroupID] = strconv.FormatInt(settings.AutoConnectClaudeGroupID, 10)
+	updates[SettingKeyAutoConnectAntigravityGroupID] = strconv.FormatInt(settings.AutoConnectAntigravityGroupID, 10)
 	if hours := settings.UserAccountBlockDurationHours; hours != nil {
 		if !ValidUserAccountBlockDuration(*hours) {
 			return nil, ErrUserAccountBlockInvalidDuration

@@ -932,7 +932,7 @@ describe("admin SettingsView payment visible method controls", () => {
   it("offers active composite drawing groups and saves the choice", async () => {
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 0 });
     getGroups.mockResolvedValueOnce([
-      { id: 48, name: "Composite", platform: "composite", status: "active" },
+      { id: 48, name: "Composite", platform: "composite", status: "active", allow_image_generation: true },
       { id: 49, name: "Disabled", platform: "composite", status: "inactive" },
     ]);
     const wrapper = mountView();
@@ -951,7 +951,7 @@ describe("admin SettingsView payment visible method controls", () => {
   it("offers active OpenAI groups and only saves an explicit image group change", async () => {
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 0 });
     getGroups.mockResolvedValueOnce([
-      { id: 34, name: "专门画图分组", platform: "openai", status: "active" },
+      { id: 34, name: "专门画图分组", platform: "openai", status: "active", allow_image_generation: true },
       { id: 35, name: "Inactive", platform: "openai", status: "inactive" },
       { id: 36, name: "Claude", platform: "anthropic", status: "active" },
     ]);
@@ -982,19 +982,23 @@ describe("admin SettingsView payment visible method controls", () => {
 
   it("saves the ordered GPT group list, clears it, and does not change the image group", async () => {
     const groups = [
-      { id: 47, name: "Image", platform: "openai", status: "active" },
-      { id: 48, name: "First", platform: "openai", status: "active" },
-      { id: 49, name: "Second", platform: "composite", status: "active" },
+      { id: 47, name: "Image", platform: "openai", status: "active", allow_image_generation: true },
+      { id: 48, name: "First", platform: "openai", status: "active", allow_image_generation: true },
+      { id: 49, name: "Second", platform: "composite", status: "active", allow_image_generation: true },
     ];
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_gpt_group_ids: [] });
     getGroups.mockResolvedValueOnce(groups);
     const wrapper = mountView();
     await flushPromises();
-    expect(wrapper.get('[data-testid="gpt-check-47"]').attributes("disabled")).toBeDefined();
     expect(getGroups).toHaveBeenCalledWith();
-    await wrapper.get('[data-testid="gpt-check-48"]').setValue(true);
-    await wrapper.get('[data-testid="gpt-check-49"]').setValue(true);
-    await wrapper.get('[data-testid="gpt-selected-49"]').findAll('button')[0].trigger('click');
+    const picker = wrapper.get('[data-testid="quick-import-gpt-add"]');
+    expect(picker.find('option[value="47"]').exists()).toBe(false);
+    const add = wrapper.findAllComponents(SelectStub).find(component => component.element === picker.element)!;
+    add.vm.$emit("update:modelValue", 48);
+    await flushPromises();
+    add.vm.$emit("update:modelValue", 49);
+    await flushPromises();
+    await wrapper.get('[data-testid="gpt-move-up-49"]').trigger("click");
     updateSettings.mockImplementationOnce(async payload => ({ ...baseSettingsResponse, ...payload }));
     await wrapper.get("form").trigger("submit");
     await flushPromises();
@@ -1007,8 +1011,8 @@ describe("admin SettingsView payment visible method controls", () => {
     const reopened = mountView();
     await flushPromises();
     expect(reopened.findAll('[data-testid^="gpt-selected-"]').map(row => row.attributes("data-testid"))).toEqual(["gpt-selected-49","gpt-selected-48"]);
-    await reopened.get('[data-testid="gpt-check-49"]').setValue(false);
-    await reopened.get('[data-testid="gpt-check-48"]').setValue(false);
+    await reopened.get('[data-testid="gpt-remove-49"]').trigger("click");
+    await reopened.get('[data-testid="gpt-remove-48"]').trigger("click");
     updateSettings.mockImplementationOnce(async payload => ({ ...baseSettingsResponse, ...payload }));
     await reopened.get("form").trigger("submit");
     await flushPromises();
@@ -1019,8 +1023,8 @@ describe("admin SettingsView payment visible method controls", () => {
   it("rejects a change that makes the image group overlap with GPT groups", async () => {
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 47, quick_import_gpt_group_ids: [48] });
     getGroups.mockResolvedValueOnce([
-      { id: 47, name: "Image", platform: "openai", status: "active" },
-      { id: 48, name: "Text", platform: "openai", status: "active" },
+      { id: 47, name: "Image", platform: "openai", status: "active", allow_image_generation: true },
+      { id: 48, name: "Text", platform: "openai", status: "active", allow_image_generation: true },
     ]);
     const wrapper = mountView();
     await flushPromises();
@@ -1029,6 +1033,35 @@ describe("admin SettingsView payment visible method controls", () => {
     await wrapper.get("form").trigger("submit");
     await flushPromises();
     expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("saves and clears assistant group choices without submitting unrelated groups", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, auto_connect_claude_group_id: 37 });
+    getGroups.mockResolvedValueOnce([
+      { id: 35, name: "Codex", platform: "openai", status: "active" },
+      { id: 36, name: "Antigravity", platform: "gemini", status: "active" },
+      { id: 37, name: "Claude", platform: "anthropic", status: "active" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    const choose = (app: string, id: number) => {
+      const element = wrapper.get(`[data-testid="auto-connect-${app}-group"]`).element;
+      wrapper.findAllComponents(SelectStub).find(component => component.element === element)!.vm.$emit("update:modelValue", id);
+    };
+    choose("codex", 35);
+    choose("claude", 0);
+    updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse, auto_connect_codex_group_id: 35 });
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    const payload = updateSettings.mock.lastCall?.[0];
+    expect(payload).toHaveProperty("auto_connect_codex_group_id", 35);
+    expect(payload).toHaveProperty("auto_connect_claude_group_id", 0);
+    expect(payload).not.toHaveProperty("auto_connect_antigravity_group_id");
+    expect(payload).not.toHaveProperty("quick_import_image_group_id");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("auto_connect_claude_group_id");
     wrapper.unmount();
   });
 

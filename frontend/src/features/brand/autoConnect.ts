@@ -1,36 +1,21 @@
 import { getAuthToken } from '@/api/auth'
-import { userGroupsAPI } from '@/api/groups'
+import { userGroupsAPI, type AutoConnectGroup } from '@/api/groups'
 import { keysAPI } from '@/api/keys'
-import type { ApiKey, Group } from '@/types'
+import type { ApiKey } from '@/types'
 import { readGroupKeyPage, withGroupLock, type CanvasKeyContext, type KeyPage } from '@/features/canvas/key'
-import { importAppForGroup } from './config'
+import type { ImportApp } from './config'
 import { isFullKey, isImportableKey, isImportNetworkError } from './quickKey'
-import { decode, encode, type ConnectRequest } from './autoConnectRequest'
+import type { ConnectRequest } from './autoConnectRequest'
+import { importConnectKey, sealConnectMessage } from './autoConnectCrypto'
 
 type Item =
   | { app: string; key: string; name: string; notice?: string }
   | { app: string; error: 'NO_GROUP' | 'NO_KEY' | 'CREATE_FAILED' | 'OFFLINE' | 'UNSUPPORTED' }
 type Session = Omit<CanvasKeyContext, 'groupId'>
-const algorithm = { name: 'ECDH', namedCurve: 'P-256' }
-const utf8 = new TextEncoder()
-
-async function seal(req: ConnectRequest, peer: CryptoKey, items: Item[]) {
-  const site = await crypto.subtle.generateKey(algorithm, false, ['deriveBits'])
-  const raw = await crypto.subtle.deriveBits({ name: 'ECDH', public: peer }, site.privateKey, 256)
-  const digest = await crypto.subtle.digest('SHA-256', new Uint8Array([...new Uint8Array(raw), ...utf8.encode(req.id)]))
-  const key = await crypto.subtle.importKey('raw', digest, 'AES-GCM', false, ['encrypt'])
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const additionalData = utf8.encode(`usegoodai:1:${req.port}:${req.id}`)
-  const body = utf8.encode(JSON.stringify({ v: 1, port: req.port, id: req.id, items }))
-  const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, body)
-  const pub = await crypto.subtle.exportKey('raw', site.publicKey)
-  const result = encode(new Uint8Array([...new Uint8Array(pub), ...iv, ...new Uint8Array(sealed)]))
-  if (result.length > 32768) throw Error('TOO_LARGE')
-  return `http://127.0.0.1:${req.port}/return#${result}`
-}
+const supportedApps: readonly ImportApp[] = ['codex', 'image', 'claude', 'antigravity']
 
 // The API orders by created_at DESC, id DESC. Only an exhaustive, valid search permits creation.
-async function latest(ctx: CanvasKeyContext, group: Group) {
+async function latest(ctx: CanvasKeyContext, group: AutoConnectGroup) {
   let page: KeyPage | undefined
   do {
     page = await readGroupKeyPage(ctx, page?.next ?? 1, page)
@@ -46,7 +31,7 @@ async function latest(ctx: CanvasKeyContext, group: Group) {
   return null
 }
 
-function resolveKey(req: ConnectRequest, app: string, group: Group, ctx: CanvasKeyContext) {
+function resolveKey(req: ConnectRequest, app: string, group: AutoConnectGroup, ctx: CanvasKeyContext) {
   return withGroupLock(ctx, async canCreate => {
     const existing = await latest(ctx, group)
     if (existing || !canCreate) return existing
@@ -76,22 +61,30 @@ function notice(key: ApiKey, balance?: number) {
   if (balance === 0) return 'INSUFFICIENT_BALANCE'
 }
 
-export async function handoff(req: ConnectRequest, session: Session, imageGroupId?: number, balance?: number) {
+export async function handoff(req: ConnectRequest, session: Session, balance?: number) {
   const isCurrent = (token: string | null) =>
     !session.signal.aborted && req.expires > Date.now() && session.isCurrent(token)
   if (!isCurrent(getAuthToken())) throw Error('EXPIRED')
   // Reject invalid curve points before any authenticated lookup or creation.
-  const peer = await crypto.subtle.importKey('raw', decode(req.public), algorithm, false, [])
-  const groups = await userGroupsAPI.getAvailable({ signal: session.signal, sessionGuard: isCurrent }).catch(() => null)
+  const peer = await importConnectKey(req)
+  if (!isCurrent(getAuthToken())) throw Error('EXPIRED')
+  const groups = await userGroupsAPI.getAutoConnectGroups({ signal: session.signal, sessionGuard: isCurrent }).catch(() => null)
+  if (!isCurrent(getAuthToken())) throw Error('EXPIRED')
+  const keyByGroup = new Map<number, Promise<ApiKey | null>>()
   let ipRestricted = false
   const items = await Promise.all(req.apps.map(async (app): Promise<Item> => {
-    if (!['codex', 'image', 'claude', 'antigravity'].includes(app)) return { app, error: 'UNSUPPORTED' }
-    if (!Array.isArray(groups)) return { app, error: 'OFFLINE' }
+    if (!supportedApps.some(supported => supported === app)) return { app, error: 'UNSUPPORTED' }
+    if (!groups || typeof groups !== 'object' || Array.isArray(groups)) return { app, error: 'OFFLINE' }
     try {
-      const group = groups.find(g => g.status === 'active' && importAppForGroup(g, imageGroupId) === app)
-      if (!group) return { app, error: 'NO_GROUP' }
-      if (!Number.isSafeInteger(group.id) || group.id <= 0 || !group.name) return { app, error: 'OFFLINE' }
-      const key = await resolveKey(req, app, group, { ...session, groupId: group.id, isCurrent })
+      const group = groups[app as ImportApp]
+      if (group === null) return { app, error: 'NO_GROUP' }
+      if (!group || !Number.isSafeInteger(group.id) || group.id <= 0 || !group.name || !group.platform) return { app, error: 'OFFLINE' }
+      let inFlight = keyByGroup.get(group.id)
+      if (!inFlight) {
+        inFlight = resolveKey(req, app, group, { ...session, groupId: group.id, isCurrent })
+        keyByGroup.set(group.id, inFlight)
+      }
+      const key = await inFlight
       if (!key || !isFullKey(key.key)) return { app, error: 'NO_KEY' }
       if (key.ip_whitelist?.length || key.ip_blacklist?.length) ipRestricted = true
       return { app, key: key.key, name: (key.name || group.name).slice(0, 100), notice: notice(key, balance) }
@@ -99,7 +92,8 @@ export async function handoff(req: ConnectRequest, session: Session, imageGroupI
       return { app, error: error instanceof Error && error.message === 'CREATE_FAILED' ? 'CREATE_FAILED' : 'OFFLINE' }
     }
   }))
-  const url = await seal(req, peer, items)
+  if (!isCurrent(getAuthToken())) throw Error('EXPIRED')
+  const url = await sealConnectMessage(req, peer, { items })
   if (!isCurrent(getAuthToken())) throw Error('EXPIRED')
   return { url, ipRestricted }
 }

@@ -185,6 +185,49 @@ describe('useAuthStore', () => {
       expect(store.isAuthenticated).toBe(false)
     })
 
+    it.each([true, false])('接入启动时忽略已替换会话的资料响应（401：%s）', async denied => {
+      localStorage.setItem('auth_token', 'previous-profile')
+      localStorage.setItem('auth_user', JSON.stringify(fakeUser))
+      const warning = vi.spyOn(console, 'error').mockImplementation(() => {})
+      let finish!: () => void
+      mockGetCurrentUser.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => denied ? reject({ status: 401, code: 'AUTH_SESSION_CHANGED' }) :
+          resolve({ data: { ...fakeUser, balance: -1 }, config: { headers: { Authorization: 'Bearer previous-profile' } } })
+      }))
+      const store = useAuthStore()
+      store.checkAuth(true)
+      expect(mockGetCurrentUser.mock.calls[0][0].sessionGuard('previous-profile')).toBe(true)
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, user: fakeAdminUser })
+      await store.login({ email: fakeAdminUser.email, password: 'fixture-password' })
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.user).toEqual(fakeAdminUser)
+      expect(localStorage.getItem('auth_token')).toBe(fakeAuthResponse.access_token)
+      warning.mockRestore()
+    })
+
+    it('接入资料的迟到 401 不重复清理已轮换令牌的会话', async () => {
+      const claims = btoa(JSON.stringify({ user_id: fakeUser.id, sid: 'fixture-session' }))
+      const previous = `fixture.${claims}.old`
+      const current = `fixture.${claims}.new`
+      localStorage.setItem('auth_token', previous)
+      localStorage.setItem('auth_user', JSON.stringify(fakeUser))
+      const warning = vi.spyOn(console, 'error').mockImplementation(() => {})
+      let deny!: (error: unknown) => void
+      mockGetCurrentUser.mockImplementationOnce(() => new Promise((_resolve, reject) => { deny = reject }))
+      const store = useAuthStore()
+      store.checkAuth(true)
+      localStorage.setItem('auth_token', current)
+      expect(mockGetCurrentUser.mock.calls[0][0].sessionGuard(current)).toBe(true)
+
+      deny({ status: 401, code: 'TOKEN_EXPIRED' })
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(localStorage.getItem('auth_token')).toBe(current)
+      expect(store.user).toEqual(fakeUser)
+      warning.mockRestore()
+    })
+
     it('localStorage 中用户数据损坏时清除状态', () => {
       localStorage.setItem('auth_token', 'saved-token')
       localStorage.setItem('auth_user', 'invalid-json{{{')

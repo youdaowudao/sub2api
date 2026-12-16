@@ -5,6 +5,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -265,6 +266,47 @@ func (groups quickImportGroupReader) GetByID(_ context.Context, id int64) (*serv
 		return nil, service.ErrGroupNotFound
 	}
 	return group, nil
+}
+
+func (groups quickImportGroupReader) ListAutoConnectGroupPlatforms(_ context.Context, ids []int64) (map[int64]string, error) {
+	platforms := make(map[int64]string, len(ids))
+	for _, id := range ids {
+		if group := groups[id]; group != nil && group.IsActive() {
+			platforms[id] = group.Platform
+		}
+	}
+	return platforms, nil
+}
+
+func TestUpdateSettingsAssistantGroupsAreIndependentAndPrivate(t *testing.T) {
+	const codex = service.SettingKeyAutoConnectCodexGroupID
+	const claude = service.SettingKeyAutoConnectClaudeGroupID
+	const antigravity = service.SettingKeyAutoConnectAntigravityGroupID
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{claude: "5", service.SettingKeyQuickImportImageGroupID: "4"})
+	h.settingService.SetDefaultSubscriptionGroupReader(quickImportGroupReader{
+		4: {ID: 4, Platform: service.PlatformOpenAI, Status: service.StatusActive},
+		5: {ID: 5, Platform: service.PlatformAnthropic, Status: service.StatusActive},
+		7: {ID: 7, Platform: service.PlatformOpenAI, Status: service.StatusActive},
+		8: {ID: 8, Platform: service.PlatformGemini, Status: service.StatusActive},
+	})
+	rec := doUpdateSettings(t, h, map[string]any{codex: 7, claude: nil, antigravity: 8}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "7", repo.values[codex])
+	require.Equal(t, "5", repo.values[claude])
+	require.Equal(t, "8", repo.values[antigravity])
+	require.Contains(t, rec.Body.String(), `"auto_connect_codex_group_id":7`)
+	rec = doUpdateSettings(t, h, map[string]any{codex: 4, antigravity: 0}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "8", repo.values[antigravity])
+	rec = doUpdateSettings(t, h, map[string]any{antigravity: 0}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "0", repo.values[antigravity])
+
+	public, err := h.settingService.GetPublicSettingsForInjection(context.Background())
+	require.NoError(t, err)
+	encoded, err := json.Marshal(public)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "auto_connect_")
 }
 
 func TestUpdateSettingsQuickImportImageGroupAcceptsActiveOpenAIOrComposite(t *testing.T) {

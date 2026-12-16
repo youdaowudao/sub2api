@@ -23,6 +23,7 @@ describe('API Client', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
   })
 
   // --- 请求拦截器 ---
@@ -507,6 +508,29 @@ describe('API Client', () => {
       expect(localStorage.getItem('refresh_token')).toBe('user-b-refresh')
       expect(localStorage.getItem('auth_user')).toBe(JSON.stringify({ id: 8 }))
       expect(window.location.pathname).toBe('/')
+    })
+
+    it.each([false, true])('接入页在启动公告失败时保留原批次（已重试：%s）', async (retried) => {
+      const replace = vi.fn()
+      vi.stubGlobal('location', { pathname: '/auto-connect', replace })
+      localStorage.setItem('auth_token', 'fixture-expired-token')
+      const { trackAutoConnect, clearAutoConnect } = await import('@/features/brand/autoConnectSession')
+      const attempt = trackAutoConnect({
+        automatic: true,
+        req: { v: 1, id: 'fixture-id', port: 30112, public: 'fixture-public', apps: ['codex'], expires: Date.now() + 60000 }
+      })
+      apiClient.defaults.adapter = vi.fn().mockRejectedValue({
+        config: { url: '/announcements', headers: { Authorization: 'Bearer fixture-expired-token' }, _retry: retried },
+        response: { status: 401, data: { code: 'TOKEN_EXPIRED' } }
+      })
+
+      await expect(apiClient.get('/announcements')).rejects.toMatchObject({ status: 401 })
+      expect(attempt.controller.signal.aborted).toBe(true)
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(sessionStorage.getItem('usegoodai:auto-connect:pending')).toContain('"automatic":true')
+      expect(replace).toHaveBeenCalledTimes(1)
+      expect(replace).toHaveBeenCalledWith('/login?redirect=%2Fauto-connect')
+      clearAutoConnect()
     })
   })
 
