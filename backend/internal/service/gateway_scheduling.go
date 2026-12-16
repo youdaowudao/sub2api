@@ -1347,6 +1347,9 @@ func (s *GatewayService) isAccountSchedulableForSelection(account *Account) bool
 }
 
 func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Context, account *Account, requestedModel string) bool {
+	if geminiImageTaskResponseFromContext(ctx) != nil && !GeminiImageTaskAccountEligible(account) {
+		return false
+	}
 	if account == nil {
 		return false
 	}

@@ -272,6 +272,18 @@ describe('production data adapter and ordered GPT selection', () => {
     expect(create.mock.calls.slice(2).map(([, ,op]) => op)).toEqual([pendingId,pendingId])
   })
 
+  it('recognizes a configured composite image group without creating a second key', async () => {
+    const signal = new AbortController().signal
+    groups = [{ ...group(47), platform: 'composite' }]
+    keys = [key(3, 47, { group: groups[0] })]
+    const snapshot = await data.groups('7', signal)
+    const imageKeys = await data.keys('7', signal, '47')
+    const selected = await resolveCanvasImage(data, '7', config,
+      { ...snapshot, groups: snapshot.groups.map(g => ({ ...g, keys: imageKeys })) }, signal, true, false, () => true)
+    expect(selected?.key.keyId).toBe('3')
+    expect(create).not.toHaveBeenCalled()
+  })
+
   it('keeps the existing image behavior: invalid keys do not create, and creation without a lock is refused', async () => {
     const signal = new AbortController().signal
     const imageGroup = (await data.groups('7',signal)).groups.find(group=>group.groupId==='47')!

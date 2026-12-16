@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
@@ -342,7 +343,22 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	h.geminiV1BetaModelsForActor(c, customerTextActor(apiKey, authSubject))
 }
 
+type preparedGeminiRequest struct {
+	modelName, action, requestedModel, urlModel string
+	stream, svg                                 bool
+	body                                        []byte
+	pricingAt                                   time.Time
+	channelMapping                              service.ChannelMappingResult
+	log                                         *zap.Logger
+}
+
 func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewayTextActor) {
+	if prepared := h.prepareGeminiRequest(c, actor, false); prepared != nil {
+		h.executeGeminiRequest(c, actor, prepared, nil)
+	}
+}
+
+func (h *GatewayHandler) prepareGeminiRequest(c *gin.Context, actor gatewayTextActor, async bool) *preparedGeminiRequest {
 	apiKey, authSubject := actor.key, actor.subject
 	groupID, group := actor.groupID, actor.group
 	reqLog := requestLogger(
@@ -357,24 +373,31 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 		if effectivePlatform != service.PlatformGemini &&
 			(group == nil || group.Platform != service.PlatformComposite || effectivePlatform != service.PlatformAntigravity) {
 			googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
-			return
+			return nil
 		}
 	}
 
 	modelName, action, err := parseGeminiModelAction(strings.TrimPrefix(c.Param("modelAction"), "/"))
 	if err != nil {
 		googleError(c, http.StatusNotFound, err.Error())
-		return
+		return nil
+	}
+	if async {
+		if action != "generateContent/async" || strings.EqualFold(strings.TrimSpace(c.Query("alt")), "sse") {
+			googleError(c, http.StatusBadRequest, "Asynchronous Gemini images require non-streaming generateContent")
+			return nil
+		}
+		action = "generateContent"
 	}
 	// URL 里的模型名最终会被拼进上游 /v1beta/models/{model}:{action}，
 	// 先在入口校验片段合规性，见 service/upstream_path_guard.go。
 	if actor.probe != nil && action != "generateContent" {
 		googleError(c, http.StatusBadRequest, "A group probe only supports ordinary text generation")
-		return
+		return nil
 	}
 	if !service.IsSafeGeminiModelPathSegment(modelName) {
 		googleError(c, http.StatusBadRequest, "Invalid model in URL")
-		return
+		return nil
 	}
 	urlModel := modelName
 	if resolvedModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context()); ok && strings.TrimSpace(resolvedModel) != "" {
@@ -382,7 +405,7 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 	}
 	if !middleware.HasForcePlatform(c) && (group != nil && group.Platform == service.PlatformComposite && effectivePlatform == service.PlatformAntigravity) && !isAntigravityGeminiModel(modelName) {
 		googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
-		return
+		return nil
 	}
 
 	stream := action == "streamGenerateContent"
@@ -391,15 +414,24 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 	body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
 	if err != nil {
 		if handleRequestBodyReadError(c, reqLog, err) {
-			return
+			return nil
 		}
 		status, message := requestBodyReadFailure(reqLog, c.Request, err)
 		googleErrorWithType(c, status, "invalid_request_error", "", message)
-		return
+		return nil
 	}
 	if len(body) == 0 {
 		googleError(c, http.StatusBadRequest, "Request body is empty")
-		return
+		return nil
+	}
+
+	var svg bool
+	if async {
+		svg, err = service.ValidateGeminiImageTaskRequest(body)
+		if err != nil {
+			googleError(c, http.StatusBadRequest, err.Error())
+			return nil
+		}
 	}
 
 	setOpsRequestContext(c, modelName, stream)
@@ -412,27 +444,41 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 	reqModel := modelName // 保存映射前的原始模型名
 	if action != "countTokens" && geminiImageGenerationRejectedForGroup(c, group, body, urlModel, reqModel, channelMapping.MappedModel) {
 		googleError(c, http.StatusBadRequest, service.ImageGenerationPermissionMessage())
-		return
+		return nil
 	}
 
 	if actor.probe != nil {
 		if !actor.checkProbeAudit(c, h.securityAuditCoordinator, h.contentModerationService, reqModel) {
 			googleError(c, http.StatusForbidden, groupProbeAuditUnavailableMessage)
-			return
+			return nil
 		}
 		if !actor.checkProbeModel(c, urlModel, reqModel, channelMapping.MappedModel) {
 			googleError(c, http.StatusBadRequest, "The selected model is not an ordinary text model")
-			return
+			return nil
 		}
 	} else {
 		if decision := h.checkSecurityAudit(c, reqLog, apiKey, authSubject, service.ContentModerationProtocolGemini, reqModel, body); decision != nil && !decision.AllowNextStage {
 			googleSecurityAuditError(c, decision)
-			return
+			return nil
 		}
 	}
 
 	if channelMapping.Mapped {
 		modelName = channelMapping.MappedModel
+	}
+
+	return &preparedGeminiRequest{modelName: modelName, action: action, requestedModel: reqModel, urlModel: urlModel, stream: stream,
+		svg: svg, body: body, pricingAt: pricingAt, channelMapping: channelMapping, log: reqLog}
+}
+
+func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextActor, prepared *preparedGeminiRequest, async *service.GeminiImageTaskResponse) {
+	apiKey, authSubject := actor.key, actor.subject
+	groupID, group := actor.groupID, actor.group
+	modelName, action, reqModel, urlModel := prepared.modelName, prepared.action, prepared.requestedModel, prepared.urlModel
+	stream, body := prepared.stream, prepared.body
+	pricingAt, channelMapping, reqLog := prepared.pricingAt, prepared.channelMapping, prepared.log
+	if async != nil {
+		c.Request = c.Request.WithContext(service.WithGeminiImageTaskResponse(c.Request.Context(), async))
 	}
 
 	// 引用显式缓存的请求只能发往持有该缓存的账号，且不参与会话粘性与换号。
@@ -619,6 +665,7 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 		maxAccountSwitches = 0
 		sessionBoundAccountID = cachedContentBinding.AccountID
 		c.Request = c.Request.WithContext(service.WithGeminiCachedContentBound(c.Request.Context()))
+		var err error
 		cachedContentExclusions, err = h.gatewayService.GeminiExplicitCacheExclusions(c.Request.Context(), groupID, cachedContentBinding.AccountID)
 		if err != nil {
 			reqLog.Warn("gemini.cached_content.list_accounts_failed", zap.Error(err))
@@ -784,6 +831,13 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 			}
 			continue
 		}
+		if async != nil && !service.GeminiImageTaskAccountEligible(latest) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			googleError(c, http.StatusServiceUnavailable, "No available Gemini account for a non-streaming image task; no image request was sent")
+			return
+		}
 		account = latest
 		selection.Account = latest
 		if !actor.checkProbeDispatchGroup(c, h.securityAuditCoordinator, h.contentModerationService, reqModel) {
@@ -835,6 +889,9 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 				service.WithForwardGeminiSession(sessionGroupID, sessionKey),
 			)
 		} else {
+			if h.settingService != nil {
+				requestCtx = service.WithGeminiImageResponseReadMaxMiB(requestCtx, h.settingService.GetGeminiImageResponseReadMaxMiB)
+			}
 			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, body)
 		}
 		if fallbackEligible && !usedFallback {
@@ -855,6 +912,10 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 			actor.probe.trace.CompleteForward(account.ID, actual, err)
 		}
 		if err != nil {
+			if async != nil && async.Dispatched {
+				async.ForwardError = err
+				return
+			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)

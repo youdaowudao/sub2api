@@ -267,21 +267,26 @@ func (groups quickImportGroupReader) GetByID(_ context.Context, id int64) (*serv
 	return group, nil
 }
 
-func TestUpdateSettingsQuickImportImageGroupOnlyAcceptsActiveOpenAI(t *testing.T) {
+func TestUpdateSettingsQuickImportImageGroupAcceptsActiveOpenAIOrComposite(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
 	h.settingService.SetDefaultSubscriptionGroupReader(quickImportGroupReader{
 		4: {ID: 4, Platform: service.PlatformOpenAI, Status: service.StatusActive},
 		5: {ID: 5, Platform: service.PlatformOpenAI, Status: service.StatusDisabled},
 		6: {ID: 6, Platform: service.PlatformAnthropic, Status: service.StatusActive},
+		8: {ID: 8, Platform: service.PlatformComposite, Status: service.StatusActive},
+		9: {ID: 9, Platform: service.PlatformComposite, Status: service.StatusDisabled},
 	})
 	key := service.SettingKeyQuickImportImageGroupID
 	rec := doUpdateSettings(t, h, map[string]any{key: 4}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "4", repo.values[key])
-	for _, id := range []int64{5, 6, 7} {
+	rec = doUpdateSettings(t, h, map[string]any{key: 8}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "8", repo.values[key])
+	for _, id := range []int64{5, 6, 7, 9} {
 		rec = doUpdateSettings(t, h, map[string]any{key: id}, nil)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
-		require.Equal(t, "4", repo.values[key])
+		require.Equal(t, "8", repo.values[key])
 	}
 }
 

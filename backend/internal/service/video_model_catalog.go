@@ -251,8 +251,8 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 		}
 		manual := group.VideoPresentation[model].Success
 		var supply *videoSuccessSupply
-		if showSuccess && (manage || snapshot.feed != nil || (!snapshot.unavailable && manual != nil)) {
-			supply = &videoSuccessSupply{snapshot: fromSnapshot}
+		if showSuccess && (manage || snapshot.feed != nil || len(snapshot.sites) > 0 || (!snapshot.unavailable && manual != nil)) {
+			supply = &videoSuccessSupply{snapshot: fromSnapshot, collectStats: len(snapshot.sites) > 0}
 		}
 		var combinations []VideoModelCombination
 		if diag == nil && supply == nil {
@@ -302,8 +302,12 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 				}
 				feed, fallback := snapshot.records(id, manual)
 				now := time.Now()
+				applyBuiltinVideoStats(combinations, supply.statsSegments, snapshot.sites, now)
 				applyVideoSuccess(combinations, feed, now, "feed")
 				applyVideoSuccess(combinations, fallback, now, "manual")
+				if !manage && !snapshot.config.ShowCounts {
+					hideVideoSuccessCounts(combinations)
+				}
 			}
 		}
 	}

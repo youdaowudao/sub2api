@@ -20,11 +20,14 @@ type promptAuditOrderCase struct {
 }
 
 func TestPromptAuditGatePrecedesAccountBillingAndUpstreamSideEffects(t *testing.T) {
+	const geminiPreparation = "prepareGeminiRequest"
 	tests := []promptAuditOrderCase{
 		{file: "gateway_handler.go", function: "Messages", sharedFunction: "messagesForActor", auditToken: "checkSecurityAudit"},
 		{file: "gateway_handler_chat_completions.go", function: "ChatCompletions", sharedFunction: "chatCompletionsForActor", auditToken: "checkSecurityAudit"},
 		{file: "gateway_handler_responses.go", function: "Responses", sharedFunction: "responsesForActor", auditToken: "checkSecurityAudit"},
-		{file: "gemini_v1beta_handler.go", function: "GeminiV1BetaModels", sharedFunction: "geminiV1BetaModelsForActor", auditToken: "checkSecurityAudit"},
+		{file: "gemini_v1beta_handler.go", function: "GeminiV1BetaModels", sharedFunction: "geminiV1BetaModelsForActor", auditToken: geminiPreparation + "("},
+		{file: "gemini_v1beta_handler.go", function: geminiPreparation, auditToken: "checkSecurityAudit"},
+		{file: "image_task_gemini.go", function: "SubmitGemini", auditToken: geminiPreparation + "("},
 		{file: "gemini_cached_contents_handler.go", function: "GeminiCachedContentsCreate", auditToken: "checkSecurityAudit"},
 		{file: "openai_gateway_handler.go", function: "Responses", sharedFunction: "responsesForActor", auditToken: "checkSecurityAudit"},
 		{file: "openai_gateway_handler.go", function: "Messages", sharedFunction: "messagesForActor", auditToken: "checkSecurityAudit"},
@@ -40,12 +43,18 @@ func TestPromptAuditGatePrecedesAccountBillingAndUpstreamSideEffects(t *testing.
 		"CheckBillingEligibility(", "SelectAccount", ".Forward", "acquireResponsesUserSlot(",
 		"AcquireUserSlot", "TryAcquireUserSlot", "acquireImageGenerationSlot(",
 		"h.tasks.Create(", "h.tasks.CreateBound(", "h.service.Submit(",
+		"h.startTask(", "h.runGemini(", "h.executeGeminiRequest(", "return &preparedGeminiRequest{",
 	}
 	for _, tt := range tests {
 		t.Run(tt.file+"/"+tt.function, func(t *testing.T) {
 			functionSource := stripGoComments(goFunctionSource(t, tt.file, tt.function))
 			tokens := sideEffectTokens
 			probeAuditIndex := -1
+			if tt.sharedFunction != "" || tt.function == geminiPreparation {
+				tokens = append(append([]string(nil), sideEffectTokens...),
+					"reserveInflightBalance(", "IncrementUserWaitCount(", "AcquireAccountSlot", "TryAcquireAccountSlot",
+					"acquireResponsesAccountSlot(", "BindStickySession")
+			}
 			if tt.sharedFunction != "" {
 				// The public endpoint must construct its customer actor after
 				// both original authentication checks and delegate to the real
@@ -57,13 +66,12 @@ func TestPromptAuditGatePrecedesAccountBillingAndUpstreamSideEffects(t *testing.
 					require.NotEqual(t, -1, index, "missing customer authentication")
 					require.Less(t, index, dispatch)
 				}
-				tokens = append(append([]string(nil), sideEffectTokens...),
-					"reserveInflightBalance(", "IncrementUserWaitCount(", "AcquireAccountSlot", "TryAcquireAccountSlot",
-					"acquireResponsesAccountSlot(", "BindStickySession")
 				for _, sideEffect := range tokens {
 					require.NotContains(t, functionSource, sideEffect, "side effects must stay inside audited shared core")
 				}
 				functionSource = stripGoComments(goFunctionSource(t, tt.file, tt.sharedFunction))
+			}
+			if tt.function == geminiPreparation || (tt.sharedFunction != "" && tt.auditToken != geminiPreparation+"(") {
 				probeAuditIndex = strings.Index(functionSource, "actor.checkProbeAudit(")
 				require.NotEqual(t, -1, probeAuditIndex, "missing management probe audit applicability gate")
 			}

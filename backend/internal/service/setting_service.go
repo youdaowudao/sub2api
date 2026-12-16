@@ -389,12 +389,15 @@ func (s *SettingService) loadStartupSettings(ctx context.Context, includeVideo b
 
 // GetAllSettings 获取所有系统设置
 func (s *SettingService) GetAllSettings(ctx context.Context) (*SystemSettings, error) {
+	epoch := gatewayForwardingImageEpoch.Load()
 	settings, err := s.settingRepo.GetAll(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get all settings: %w", err)
 	}
 
-	return s.parseSettings(settings), nil
+	result := s.parseSettings(settings)
+	result.geminiImageLimitReadEpoch = epoch
+	return result, nil
 }
 
 // SetOnUpdateCallback sets a callback function to be called when settings are updated

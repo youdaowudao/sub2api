@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,12 +18,22 @@ import (
 const videoSuccessSettingKey = "video_success_source"
 const videoSuccessInterval = 3 * time.Hour
 
-type VideoSuccessSource struct {
-	URL     string `json:"statistics_url"`
-	Enabled bool   `json:"enabled"`
+type videoSuccessConfig[Site any] struct {
+	URL        string `json:"statistics_url"`
+	Enabled    bool   `json:"enabled"`
+	DailyRuns  int    `json:"daily_runs,omitempty"`
+	ShowCounts bool   `json:"show_counts_to_users,omitempty"`
+	Sites      []Site `json:"video_stats_sources,omitempty"`
 }
 
-func (c VideoSuccessSource) valid() bool {
+type VideoSuccessSource = videoSuccessConfig[VideoStatsSiteInput]
+type videoSuccessStored = videoSuccessConfig[videoStatsSite]
+type VideoSuccessSourceView = videoSuccessConfig[VideoStatsSiteView]
+
+func (c videoSuccessConfig[Site]) valid() bool {
+	if len(c.Sites) > 0 {
+		return c.URL == "" && c.DailyRuns >= 0 && c.DailyRuns <= 3
+	}
 	if c.URL == "" {
 		return !c.Enabled
 	}
@@ -30,10 +41,19 @@ func (c VideoSuccessSource) valid() bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(c.URL, "?#")
 }
 
+func (c videoSuccessConfig[Site]) period() time.Duration {
+	runs := c.DailyRuns
+	if runs == 0 {
+		runs = 2
+	}
+	return 24 * time.Hour / time.Duration(runs)
+}
+
 type videoSuccessSnapshot struct {
-	config      VideoSuccessSource
+	config      videoSuccessStored
 	unavailable bool
 	feed        map[string][]VideoSuccessRecord
+	sites       map[string]videoStatsResult
 }
 
 func (s videoSuccessSnapshot) records(id string, manual *VideoSuccessManual) (feed, fallback []VideoSuccessRecord) {
@@ -54,6 +74,7 @@ type videoSuccessSourceState struct {
 	save       sync.Mutex
 	refreshing sync.Mutex
 	wake       chan struct{}
+	encryptor  SecretEncryptor
 }
 
 func (s *SettingService) videoSuccessSnapshot() videoSuccessSnapshot {
@@ -67,45 +88,96 @@ func (s *SettingService) videoSuccessSnapshot() videoSuccessSnapshot {
 
 func (s *SettingService) loadVideoSuccessSource(raw string, readFailed bool) {
 	state := &videoSuccessSnapshot{}
-	state.unavailable = readFailed || (raw != "" && (adminaccess.DecodeStrictJSON([]byte(raw), &state.config) != nil || !state.config.valid()))
+	state.unavailable = readFailed || (raw != "" && (adminaccess.DecodeStrictJSON([]byte(raw), &state.config) != nil || !state.config.valid() || !validStoredVideoStatsSites(state.config.Sites)))
 	if state.unavailable {
-		state.config = VideoSuccessSource{}
+		state.config = videoSuccessStored{}
 	}
 	s.videoSuccess.current.Store(state)
 }
 
-func (s *SettingService) GetVideoSuccessSource() (VideoSuccessSource, error) {
+func (s *SettingService) GetVideoSuccessSource() (VideoSuccessSourceView, error) {
 	state := s.videoSuccessSnapshot()
 	if state.unavailable {
-		return VideoSuccessSource{}, infraerrors.ServiceUnavailable("VIDEO_SUCCESS_UNAVAILABLE", "未能加载统计设置，当前不展示统计，请检查配置后重试")
+		return VideoSuccessSourceView{}, infraerrors.ServiceUnavailable("VIDEO_SUCCESS_UNAVAILABLE", "未能加载统计设置，当前不展示统计，请检查配置后重试")
 	}
-	return state.config, nil
+	c := state.config
+	view := VideoSuccessSourceView{URL: c.URL, Enabled: c.Enabled, DailyRuns: c.DailyRuns, ShowCounts: c.ShowCounts}
+	for _, site := range c.Sites {
+		result := state.sites[site.Host]
+		entry := VideoStatsSiteView{Host: site.Host, Metric: site.Metric, SecretConfigured: site.Ciphertext != ""}
+		if !result.at.IsZero() {
+			entry.LastAt = &result.at
+			entry.LastResult = "success"
+			if result.reason != "" {
+				entry.LastResult = "failed"
+				entry.LastReason = result.reason
+				entry.HTTPStatus = result.status
+			}
+		}
+		view.Sites = append(view.Sites, entry)
+	}
+	return view, nil
 }
 
-func (s *SettingService) SaveVideoSuccessSource(ctx context.Context, c VideoSuccessSource) error {
-	c.URL = strings.TrimSpace(c.URL)
-	if !c.valid() {
+func (s *SettingService) SaveVideoSuccessSource(ctx context.Context, input VideoSuccessSource) error {
+	input.URL = strings.TrimSpace(input.URL)
+	if input.URL != "" && len(input.Sites) > 0 {
+		return infraerrors.BadRequest("VIDEO_SUCCESS_MIXED", "设置未保存，统计网址和统计域名不能混填")
+	}
+	if !input.valid() {
+		if len(input.Sites) > 0 {
+			return infraerrors.BadRequest("VIDEO_SUCCESS_FREQUENCY", "设置未保存，每家每天只能更新 1、2 或 3 次")
+		}
 		return infraerrors.BadRequest("VIDEO_SUCCESS_URL", "设置未保存，请填写不含认证信息、查询参数或片段的公开 HTTPS 网址，或清空网址并关闭定时更新")
 	}
 	v := &s.videoSuccess
 	v.save.Lock()
 	defer v.save.Unlock()
 	old := s.videoSuccessSnapshot()
-	if !old.unavailable && old.config == c {
+	sites, err := s.prepareVideoStatsSites(input.Sites, old.config.Sites)
+	if err != nil {
+		return err
+	}
+	c := videoSuccessStored{URL: input.URL, Enabled: input.Enabled, ShowCounts: input.ShowCounts, Sites: sites}
+	if len(sites) > 0 {
+		c.DailyRuns = input.DailyRuns
+	}
+	if !old.unavailable && sameVideoSuccessSchedule(old.config, c) &&
+		old.config.ShowCounts == c.ShowCounts && slices.Equal(old.config.Sites, c.Sites) {
 		return nil
 	}
-	raw, _ := json.Marshal(c)
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
 	if err := s.settingRepo.Set(ctx, videoSuccessSettingKey, string(raw)); err != nil {
 		return infraerrors.ServiceUnavailable("VIDEO_SUCCESS_SAVE", "统计设置未保存，请稍后重试")
 	}
-	next := &videoSuccessSnapshot{config: c}
-	if old.config.URL == c.URL {
-		next.feed = s.videoSuccessSnapshot().feed
+	for {
+		current := v.current.Load()
+		next := &videoSuccessSnapshot{config: c}
+		if current != nil {
+			if current.config.URL == c.URL {
+				next.feed = current.feed
+			}
+			for _, site := range c.Sites {
+				if result, ok := current.sites[site.Host]; ok && slices.Contains(current.config.Sites, site) {
+					if next.sites == nil {
+						next.sites = make(map[string]videoStatsResult)
+					}
+					next.sites[site.Host] = result
+				}
+			}
+		}
+		if v.current.CompareAndSwap(current, next) {
+			break
+		}
 	}
-	v.current.Store(next)
-	select {
-	case v.wake <- struct{}{}:
-	default:
+	if !sameVideoSuccessSchedule(old.config, c) {
+		select {
+		case v.wake <- struct{}{}:
+		default:
+		}
 	}
 	return nil
 }
@@ -117,7 +189,7 @@ func (s *ModelPlazaService) RefreshVideoSuccess(ctx context.Context) error {
 	return s.videoGateway.refreshVideoSuccess(ctx, false)
 }
 
-var errVideoSuccessRead = infraerrors.ServiceUnavailable("VIDEO_SUCCESS_READ", "上游统计更新失败，仅显示匹配的有效手填数据，请核对网址和数据格式后重试")
+var errVideoSuccessRead = infraerrors.ServiceUnavailable("VIDEO_SUCCESS_READ", "统计更新失败，仅显示匹配的有效手填数据，请核对网址和数据格式后重试")
 
 func (s *OpenAIGatewayService) refreshVideoSuccess(ctx context.Context, scheduled bool) error {
 	v := &s.settingService.videoSuccess
@@ -140,50 +212,85 @@ func (s *OpenAIGatewayService) refreshVideoSuccess(ctx context.Context, schedule
 }
 
 func (s *OpenAIGatewayService) fetchVideoSuccess(ctx context.Context, address string) map[string][]VideoSuccessRecord {
-	if s.httpUpstream == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if _, err := s.validateOutboundURL(address); err != nil {
-		return nil
-	}
-	ctx = context.WithValue(ctx, httpUpstreamProfileContextKey{}, HTTPUpstreamProfileDefault)
-	ctx = WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(ctx))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := s.httpUpstream.Do(req, "", 0, 0)
-	if err != nil || resp == nil || resp.Body == nil {
-		return nil
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
-	raw, err := readVideoRelayBody(resp.Body, videoRelayResponseLimit)
+	raw, _, _ := s.readVideoStats(ctx, address, "")
 	var feed map[string][]VideoSuccessRecord
-	if err != nil || ctx.Err() != nil || adminaccess.DecodeStrictJSON(raw, &feed) != nil || len(feed) == 0 {
+	if raw == nil || adminaccess.DecodeStrictJSON(raw, &feed) != nil || len(feed) == 0 {
 		return nil
 	}
 	return feed
 }
 
+func (s *OpenAIGatewayService) readVideoStats(ctx context.Context, address, secret string) ([]byte, string, int) {
+	if s.httpUpstream == nil {
+		return nil, "request", 0
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := s.validateOutboundURL(address); err != nil {
+		return nil, "address", 0
+	}
+	ctx = context.WithValue(ctx, httpUpstreamProfileContextKey{}, HTTPUpstreamProfileDefault)
+	ctx = WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(ctx))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, "address", 0
+	}
+	req.Header.Set("Accept", "application/json")
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	resp, err := s.httpUpstream.Do(req, "", 0, 0)
+	if err != nil || resp == nil || resp.Body == nil {
+		return nil, videoStatsReadFailure(ctx, err), 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "http", resp.StatusCode
+	}
+	raw, err := readVideoRelayBody(resp.Body, videoRelayResponseLimit)
+	if err != nil || ctx.Err() != nil {
+		return nil, videoStatsReadFailure(ctx, err), 0
+	}
+	return raw, "", 0
+}
+
 func (s *OpenAIGatewayService) runVideoSuccessUpdates(ctx context.Context) {
+	settings := s.settingService
+	var previous videoSuccessStored
+	var earliest time.Time
 	for ctx.Err() == nil {
+		config := settings.videoSuccessSnapshot().config
+		now := time.Now()
+		if !sameVideoSuccessSchedule(previous, config) {
+			earliest = nextVideoStatsWindow(now)
+			previous = config
+		}
 		var tick <-chan time.Time
 		var timer *time.Timer
-		if s.settingService.videoSuccessSnapshot().config.Enabled {
-			timer = time.NewTimer(videoSuccessInterval)
+		var site int
+		var at time.Time
+		if config.Enabled {
+			delay := videoSuccessInterval
+			if len(config.Sites) > 0 {
+				at, site = nextVideoStatsTime(now, earliest, config)
+				delay = at.Sub(now)
+			}
+			timer = time.NewTimer(delay)
 			tick = timer.C
 		}
 		select {
 		case <-ctx.Done():
-		case <-s.settingService.videoSuccess.wake:
+		case <-settings.videoSuccess.wake:
 		case <-tick:
-			_ = s.refreshVideoSuccess(ctx, true)
+			if ctx.Err() == nil {
+				if len(config.Sites) == 0 {
+					if sameVideoSuccessSchedule(settings.videoSuccessSnapshot().config, config) {
+						_ = s.refreshVideoSuccess(ctx, true)
+					}
+				} else if time.Now().Before(nextVideoStatsWindow(at)) {
+					s.refreshBuiltinVideoStats(ctx, config, site)
+				}
+			}
 		}
 		if timer != nil {
 			timer.Stop()

@@ -212,8 +212,9 @@ describe('UseGoodAI v3 host', () => {
     expect(peer.last('identity')).toMatchObject({ accountId: '8', sessionId: third.sessionId })
   })
 
-  it('delivers each automatic group once with a distinct ID, exact route and original name', async () => {
+  it.each(['openai', 'composite'])('delivers each automatic group once with a distinct ID, exact route and original name (%s)', async platform => {
     const peer = embed(true, true, '47')
+    peer.entries[0].platform = platform
     peer.ready()
     peer.ack('capabilities')
     peer.ack('identity')

@@ -37,7 +37,6 @@
         </div>
         <label v-else class="block">{{ t('videoSpecs.percent') }}<input v-model.number="row.percent" data-test="percent" type="number" min="0" max="100" step="any" required class="input" /></label>
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <label class="flex gap-2"><input v-model="row.real_only" data-test="real-only" type="checkbox" required />{{ t('videoSpecs.realOnly') }}</label>
           <button type="button" class="btn btn-secondary btn-sm" @click="rows.splice(i,1)">{{ t('videoSpecs.removeStats') }}</button>
         </div>
       </div>
@@ -80,17 +79,17 @@ function switchCounts(row: VideoSuccessRecord) {
 function newRow(): VideoSuccessRecord {
   const now = Math.floor(Date.now() / 1000) * 1000
   const time = (hours: number) => new Date(now + hours * 3600000).toISOString()
-  return {scope:'model',kind:'output',real_only:false,start:time(-168),end:time(0),updated_at:time(0),expires_at:time(3)}
+  return {scope:'model',kind:'output',start:time(-168),end:time(0),updated_at:time(0),expires_at:time(3)}
 }
 const example = computed(() => {
   const sample = newRow()
   delete sample.percent
-  return JSON.stringify({[props.model.supply!]: [{...sample,real_only:true,successes:90,requests:100}]}, null, 2)
+  return JSON.stringify({[props.model.supply!]: [{...sample,successes:90,requests:100}]}, null, 2)
 })
 function save() {
   invalid.value = rows.value.some(row => {
     const [start, end, updated, expires] = times.map(key => Date.parse(row[key]))
-    return !row.real_only || !(start < end && end <= updated && updated <= Date.now() && expires > Date.now()) ||
+    return !(start < end && end <= updated && updated <= Date.now() && expires > Date.now()) ||
       (row.scope === 'model' && end - start !== 604800000)
   })
   if (!invalid.value) emit('save')

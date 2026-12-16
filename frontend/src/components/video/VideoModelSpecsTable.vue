@@ -86,7 +86,7 @@
   <VideoSpecSheet v-if="sheet&&selected" :group="selected" :models="sheetModels" :locked="!canEdit" :save-error="error"
     @dirty="sheetDirty=$event" @close="closeSheet" @presentation="savePresentation" @prices="saveSheetPrices" />
   <BaseDialog v-if="preview&&selected" :show="true" :title="t('videoSpecs.preview')" width="extra-wide" @close="preview=false">
-   <div class="vm"><VideoSpecsUserTable :models="searchedModels" :filter="displayFilter" :reset-key="resetKey"/></div>
+   <div class="vm"><VideoSpecsUserTable :models="previewModels" :filter="displayFilter" :reset-key="resetKey"/></div>
   </BaseDialog>
   <BaseDialog :show="!!dialog" :title="manageId?t('videoSpecs.manageTitle',{model:splitModelName(manageId).main}):t(dialog==='price'?(newPrice?'videoSpecs.addPrice':'videoSpecs.editPrice'):'videoSpecs.editSpec')" :width="manageId?'extra-wide':'wide'" :show-close-button="!saving" @close="closeDialog">
    <div class="vm">
@@ -294,6 +294,16 @@ const searchedModels=computed(()=>(catalog.value?.models||[]).filter(m=>{
  const lines=props.admin?selected.value?.model_costs[m.id]?.lines:[]
  return !search.value||(m.id+' '+(m.video.presentation?.note||'')+' '+(lines||[]).map(l=>l.account_name+' '+l.base_model).join(' ')).toLowerCase().includes(search.value.toLowerCase())
 }))
+const previewModels=computed(()=>selected.value?.show_counts_to_users ? searchedModels.value : searchedModels.value.map(model=>({
+ ...model,
+ video:{...model.video, combinations:model.video.combinations.map(combination=>{
+  if(!combination.upstream_success)return combination
+  const success={...combination.upstream_success}
+  delete success.successes
+  delete success.requests
+  return {...combination,upstream_success:success}
+ })}
+})))
 const userHasRows=computed(()=>searchedModels.value.some(m=>buildUserRows(m.video.combinations,displayFilter.value).length))
 const resetKey=ref(0),onlyLow=ref(false),activeTab=ref<'sale'|'pending'|'paused'>('sale')
 const mainCard=ref<HTMLElement|null>(null)
@@ -642,7 +652,7 @@ const supplyChanged=computed(()=>!!savedSuccess.value && savedSuccess.value.supp
 function saveSuccess(){
  const supply=managedModel.value?.supply
  if(!supply)return
- return savePresentation({success:{[manageId.value]:successDraft.value.length?{supply,manual:successDraft.value}:null}},true)
+ return savePresentation({success:{[manageId.value]:successDraft.value.length?{supply,manual:successDraft.value.map(row=>{const record={...row};delete record.real_only;return record})}:null}},true)
 }
 const pausedOfficialKeys=computed(()=>new Set((selected.value?.before_pause?.[manageId.value]??[]).flatMap(c=>specTargets(c).map(s=>[s.resolution,s.min_seconds,s.max_seconds,s.with_video,c.price.unit,c.price.reference_billing_mode??''].join('/')))))
 const savedOfficial=computed(()=>selected.value?.presentation?.[manageId.value]?.official_comparisons)

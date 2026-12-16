@@ -9,9 +9,20 @@ export interface VideoOfficialContext extends VideoOfficialPosition { mismatch?:
 export interface VideoOfficialPosition { combination_index: number; seconds?: number }
 export interface VideoOfficialSlot extends VideoOfficialPosition { key: string }
 export interface VideoOfficialOffer extends VideoOfficialPosition { amount: number; discount?: number }
-export type VideoSuccessRecord = Omit<VideoSuccessDisplay, 'scope' | 'percent' | 'source'> & { scope: string; real_only: boolean; percent?: number }
+export type VideoSuccessRecord = Omit<VideoSuccessDisplay, 'scope' | 'percent' | 'source' | 'kind'> & { scope: string; kind: 'output' | 'accepted'; real_only?: boolean; percent?: number }
 export type VideoSuccessManual = { supply: string; manual: VideoSuccessRecord[] }
-export type VideoSuccessSource = { statistics_url: string; enabled: boolean }
+type VideoStatsSite = { host: string; metric: 'output' | 'success' }
+export type VideoStatsSiteInput = VideoStatsSite & { query_secret?: string; clear_secret?: boolean }
+export type VideoStatsSiteView = VideoStatsSite & {
+  secret_configured: boolean
+  last_at?: string
+  last_result?: 'success' | 'failed'
+  last_reason?: string
+  http_status?: number
+}
+type VideoSuccessSettings = { statistics_url: string; enabled: boolean; daily_runs?: number; show_counts_to_users?: boolean }
+export type VideoSuccessSource = VideoSuccessSettings & { video_stats_sources?: VideoStatsSiteView[] }
+export type VideoSuccessSourceInput = VideoSuccessSettings & { video_stats_sources?: VideoStatsSiteInput[] }
 export type VideoSpecPause = { resolution:string; min_seconds:number; max_seconds:number; with_video:boolean }
 export type VideoCategory = { family?: string; variant?: string }
 export type VideoPresentation = VideoCategory & { paused_specs?:VideoSpecPause[]; slot_notes?:Record<string,string>; paused?:boolean; success?: VideoSuccessManual; note?: string; rank?: number; official_comparisons?: Record<string, VideoOfficialComparison> }
@@ -74,6 +85,7 @@ export interface VideoCatalogIssue {
  lines: Pick<VideoCatalogLine, 'account_id' | 'account_name' | 'base_model'>[]; sources: VideoSettingsSource[]
 }
 export interface AdminVideoCatalogGroup extends VideoCatalogGroup {
+  show_counts_to_users?: boolean
   paused_models?:VideoCatalogModel[]
   before_pause?:Record<string,VideoModelCombination[]>
   price_warning_margin_percent: number
@@ -102,7 +114,7 @@ export const videoModelsAPI = {
   async getSource(options?: SessionRequestOptions) {
     return (await apiClient.get<VideoSuccessSource>('/admin/video-success', options)).data
   },
-  async saveSource(source: VideoSuccessSource, options?: SessionRequestOptions) {
+  async saveSource(source: VideoSuccessSourceInput, options?: SessionRequestOptions) {
     return (await apiClient.put<VideoSuccessSource>('/admin/video-success', source, options)).data
   },
   async refreshSource(options?: SessionRequestOptions) {

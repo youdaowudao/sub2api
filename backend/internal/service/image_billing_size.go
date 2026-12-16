@@ -10,6 +10,7 @@ const (
 	ImageBillingSize1K = "1K"
 	ImageBillingSize2K = "2K"
 	ImageBillingSize4K = "4K"
+	ImageBillingSize8K = "8K"
 
 	ImageSizeSourceOutput  = "output"
 	ImageSizeSourceInput   = "input"
@@ -137,6 +138,15 @@ func ApplyOpenAIImageBillingResolution(result *OpenAIForwardResult) {
 
 func ApplyForwardImageBillingResolution(result *ForwardResult) {
 	if result == nil || result.ImageCount <= 0 {
+		return
+	}
+	// 仅原生 Gemini 观测到图片时标记 8K，兼容入口也可能带原始 8K 输入。
+	if result.ImageSize == ImageBillingSize8K {
+		applyImageBillingResolution(
+			&result.ImageSize, &result.ImageInputSize, &result.ImageOutputSize,
+			&result.ImageSizeSource, &result.ImageSizeBreakdown,
+			ImageBillingSizeResolution{BillingSize: ImageBillingSize8K, InputSize: ImageBillingSize8K, Source: ImageSizeSourceInput},
+		)
 		return
 	}
 	inputSize := strings.TrimSpace(result.ImageInputSize)

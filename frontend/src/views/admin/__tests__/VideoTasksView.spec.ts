@@ -15,10 +15,29 @@ vi.mock('@/stores/auth', async () => {
   return { useAuthStore: () => auth }
 })
 vi.mock('@/api/admin', () => ({ adminAPI: { videoTasks: { list, checkUpstreamCharge } } }))
-vi.mock('vue-i18n', async (importOriginal) => ({
-  ...await importOriginal<typeof import('vue-i18n')>(),
-  useI18n: () => ({ te: () => true, locale: { value: 'en' }, t: (key: string, values?: Record<string, unknown>) => values ? `${key} ${Object.values(values).join(' ')}` : key })
-}))
+const statsLocale = vi.hoisted(() => ({ value: '' }))
+vi.mock('vue-i18n', async (importOriginal) => {
+  const original = await importOriginal<typeof import('vue-i18n')>()
+  const messages = {
+    en: { videoSpecs: (await import('@/i18n/locales/en/videoSpecs')).default },
+    zh: { videoSpecs: (await import('@/i18n/locales/zh/videoSpecs')).default },
+  }
+  const i18n = original.createI18n({ legacy: false, locale: 'en', messages })
+  return {
+    ...original,
+    useI18n: () => ({
+      te: () => true,
+      locale: { value: 'en' },
+      t: (key: string, values?: Record<string, unknown>) => {
+        if (statsLocale.value && key.startsWith('videoSpecs.')) {
+          i18n.global.locale.value = statsLocale.value as 'en' | 'zh'
+          return i18n.global.t(key, values ?? {})
+        }
+        return values ? `${key} ${Object.values(values).join(' ')}` : key
+      },
+    }),
+  }
+})
 
 enableAutoUnmount(afterEach)
 
@@ -62,6 +81,10 @@ describe('VideoTasksView', () => {
   beforeEach(() => {
     list.mockReset()
     checkUpstreamCharge.mockReset()
+    source.getSource.mockReset()
+    source.saveSource.mockReset()
+    source.refreshSource.mockReset()
+    statsLocale.value = ''
     mode.simple=false
     localStorage.clear()
     vi.stubGlobal('matchMedia', () => ({
@@ -97,14 +120,62 @@ describe('VideoTasksView', () => {
     await panel.get('[data-test="refresh-success"]').trigger('click')
     await flushPromises()
     expect(source.refreshSource).toHaveBeenCalledTimes(1)
-    for (const [reason,message] of [['VIDEO_SUCCESS_BUSY','统计正在更新，请稍后再试'],['VIDEO_SUCCESS_READ','上游统计更新失败，当前不展示旧数据，请核对网址和数据格式后重试']]) {
-      source.refreshSource.mockRejectedValueOnce({reason,message})
+    statsLocale.value = 'en'
+    for (const [reason, message] of [
+      ['VIDEO_SUCCESS_BUSY', 'Statistics are being updated. Try again shortly.'],
+      ['VIDEO_SUCCESS_READ', 'Update failed. Check the URL and data format and try again.'],
+    ]) {
+      source.refreshSource.mockRejectedValueOnce({ reason, message: '原始错误' })
       await panel.get('[data-test="refresh-success"]').trigger('click')
       await flushPromises()
       expect(view.get('[role="status"]').text()).toBe(message)
       expect(view.text()).not.toContain('videoSpecs.sourceRefreshed')
     }
+    await panel.get('input[type="url"]').setValue('http://public.example.test')
+    source.saveSource.mockRejectedValueOnce({reason:'VIDEO_SUCCESS_URL',message:'原始错误'})
+    await panel.trigger('submit')
+    await flushPromises()
+    expect(view.get('[role="status"]').text()).toContain('public HTTPS URL')
     expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps query keys bound to the edited domain and reports scheduled failures', async () => {
+    list.mockResolvedValue(page([]))
+    localStorage.setItem('auth_token', 'fixture.' + btoa(JSON.stringify({ user_id: 12, sid: 'video-session' })) + '.synthetic')
+    statsLocale.value = 'zh'
+    const saved = {
+      statistics_url: '', enabled: true, daily_runs: 2,
+      video_stats_sources: [{ host: 'old.example.test', metric: 'success', secret_configured: true,
+        last_at: '2026-12-15T00:00:00Z', last_result: 'failed', last_reason: 'denied', http_status: 401 }],
+    }
+    source.getSource.mockResolvedValue(saved)
+    const view = render()
+    await flushPromises()
+    await view.get('[data-test="success-settings"]').trigger('click')
+    await flushPromises()
+    const panel = view.get('[data-test="success-form"]')
+    expect(panel.get('[data-test="stats-status"]').text()).toContain('查询被拒绝（401），请核对查询权限')
+    expect(panel.find('[data-test="refresh-success"]').exists()).toBe(false)
+    expect(panel.text()).toContain('不要填视频生成密钥')
+    expect(panel.text()).toContain('更换域名时不会沿用原密钥')
+    const password = panel.get<HTMLInputElement>('[data-test="stats-key"]')
+    expect(password.element.value).toBe('')
+    await password.setValue('synthetic-read-key')
+    await panel.get('[data-test="stats-host"]').setValue('new.example.test')
+    expect(password.element.value).toBe('')
+    await panel.get('[data-test="stats-counts"]').setValue(true)
+    await panel.get('[data-test="stats-daily-runs"]').setValue(3)
+    source.saveSource.mockResolvedValue({
+      statistics_url: '', enabled: true, daily_runs: 3, show_counts_to_users: true,
+      video_stats_sources: [{ host: 'new.example.test', metric: 'success', secret_configured: false }],
+    })
+    await panel.trigger('submit')
+    await flushPromises()
+    expect(source.saveSource).toHaveBeenCalledWith({
+      statistics_url: '', enabled: true, daily_runs: 3, show_counts_to_users: true,
+      video_stats_sources: [{ host: 'new.example.test', metric: 'success' }],
+    }, expect.anything())
+    expect(source.refreshSource).not.toHaveBeenCalled()
   })
 
   it('keeps new net evidence independent of legacy risk and refreshes only a changed filter membership', async () => {

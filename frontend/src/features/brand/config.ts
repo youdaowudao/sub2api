@@ -63,7 +63,7 @@ export function importAppForGroup(group?: ImportGroup | null, imageGroupId = 0):
   // Antigravity App 只使用 Gemini 原生协议，不依赖 OpenAI 画图分组设置。
   if (group.platform === 'gemini') return 'antigravity'
   if (imageGroupId > 0 && group.id === imageGroupId) {
-    return group.platform === 'openai' && group.status === 'active' ? 'image' : null
+    return (group.platform === 'openai' || group.platform === 'composite') && group.status === 'active' ? 'image' : null
   }
   if (group.platform === 'anthropic') return 'claude'
   if (group.platform === 'openai' && isCodingImportConfigured(imageGroupId)) return 'codex'

@@ -17,6 +17,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -191,11 +192,8 @@ func TestGrokImagesPreservesUpstreamErrorOnSyncAndAsyncRoutes(t *testing.T) {
 		if oauth {
 			accountType = "oauth"
 		}
-		for _, async := range []bool{false, true} {
-			route := "sync"
-			if async {
-				route = "async"
-			}
+		for _, route := range []string{"sync", "async", "composite-async"} {
+			async := route != "sync"
 			t.Run(accountType+"/"+route, func(t *testing.T) {
 				h, slots, _, upstream := newGrokMediaSlotHandler(t, oauth, false)
 				h.grokMediaEligibilityProber = grokMediaSlotProber(func(context.Context, int64) (bool, string, error) {
@@ -217,6 +215,12 @@ func TestGrokImagesPreservesUpstreamErrorOnSyncAndAsyncRoutes(t *testing.T) {
 				c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"grok-imagine-image","prompt":"test","image":{"url":"https://example.test/input.png"}}`))
 				c.Request.Header.Set("Content-Type", "application/json")
 
+				if route == "composite-async" {
+					key, ok := middleware2.GetAPIKeyFromContext(c)
+					require.True(t, ok)
+					key.Group.Platform = service.PlatformComposite
+					c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformGrok))
+				}
 				var responseBody []byte
 				if async {
 					store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}

@@ -700,6 +700,8 @@ export default {
         saveFailed: 'Failed to save OpenCode Go usage refresh settings'
       },
       gatewayForwarding: {
+        geminiImageLimit: 'Gemini native image response read limit',
+        geminiImageLimitHint: 'Set to 0 to keep the global limit. Only applies to native Gemini image generation.',
         title: 'Request Forwarding',
         description: 'Control how requests are forwarded to upstream OAuth accounts',
         grokDefaultTextModel: 'Default Grok text model',

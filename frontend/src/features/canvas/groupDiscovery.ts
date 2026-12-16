@@ -55,7 +55,7 @@ export function isGPTGroup(group: CanvasGroupData, config: CanvasConfig) {
 }
 
 export function isImageGroup(group: CanvasGroupData, config: CanvasConfig) {
-  return group.active && group.bindable && group.platform === 'openai' && group.groupId === config.imageGroupId
+  return group.active && group.bindable && (group.platform === 'openai' || group.platform === 'composite') && group.groupId === config.imageGroupId
 }
 
 export async function withCanvasLock<T>(accountId: string, signal: AbortSignal, run: (mayCreate: boolean) => Promise<T>) {

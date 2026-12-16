@@ -390,6 +390,8 @@ func detectedImageContentType(data []byte) string {
 
 func extensionForContentType(ct string) string {
 	switch {
+	case ct == ImageSVGContentType:
+		return ".svg"
 	case strings.Contains(ct, "png"):
 		return ".png"
 	case strings.Contains(ct, "jpeg"), strings.Contains(ct, "jpg"):

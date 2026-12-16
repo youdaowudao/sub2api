@@ -223,9 +223,13 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	}
 	applyGrokCLIProxyHeaders(req)
 	if err := s.validateRequestHost(req); err != nil {
+		if req != nil {
+			service.MarkGeminiImageTaskUnsent(req.Context())
+		}
 		return nil, groupProbePreDispatchError(req, err, "The upstream address failed local safety validation; request not sent")
 	}
 	if err := service.ValidateWhitelistTestRequest(req, accountID, proxyURL); err != nil {
+		service.MarkGeminiImageTaskUnsent(req.Context())
 		return nil, err
 	}
 	profile := service.HTTPUpstreamProfileDefault
@@ -239,6 +243,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	// 获取或创建对应的客户端，并标记请求占用
 	entry, err := s.getClientEntry(proxyURL, accountID, accountConcurrency, profile, true, true, service.AccountTestPoolBudget(req.Context()))
 	if err != nil {
+		service.MarkGeminiImageTaskUnsent(req.Context())
 		return nil, groupProbePreDispatchError(req, accountTestPoolError(req, err), "The upstream client could not be prepared locally; request not sent")
 	}
 

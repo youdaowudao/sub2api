@@ -658,6 +658,14 @@ describe('buildQuickConnectLink', () => {
     expect(canQuickImport(null)).toBe(false)
   })
 
+  it('only imports the designated active composite drawing group', () => {
+    const group = { id: 47, platform: 'composite', status: 'active' }
+    expect(importAppForGroup(group, 47)).toBe('image')
+    expect(importAppForGroup(group, 48)).toBeNull()
+    expect(importAppForGroup({ ...group, status: 'disabled' }, 47)).toBeNull()
+    expect(buildQuickConnectLink('synthetic', undefined, importAppForGroup(group, 47)!)).toContain('app=image')
+  })
+
   it('matches the helper link format', () => {
     expect(buildQuickConnectLink('sk-a+b', '测试')).toBe('usegoodai://import?v=2&app=codex&key=sk-a%2Bb&name=%E6%B5%8B%E8%AF%95')
     expect(buildQuickConnectLink('sk-x')).toBe('usegoodai://import?v=2&app=codex&key=sk-x')

@@ -55,7 +55,7 @@ function usable(key: ApiKey, ctx: CanvasKeyContext, fromCreation = false) {
     && Number.isFinite(key.quota) && Number.isFinite(key.quota_used)
     && (key.quota === 0 || key.quota > key.quota_used)
     && (key.expires_at === null || Date.parse(key.expires_at) > Date.now())
-    && (fromCreation && !key.group || (key.group?.id === ctx.groupId && key.group.status === 'active' && key.group.platform === 'openai'))
+    && (fromCreation && !key.group || (key.group?.id === ctx.groupId && key.group.status === 'active' && (key.group.platform === 'openai' || key.group.platform === 'composite')))
 }
 
 export async function readGroupKeyPage(
@@ -157,7 +157,7 @@ async function createIfEmpty(ctx: CanvasKeyContext, name: string, canRetry: () =
     throw readError(error, 'groupCheckFailed')
   })
   ensureCurrent(ctx)
-  if (!Array.isArray(groups) || !groups.some((g) => g.id === ctx.groupId && g.status === 'active' && g.platform === 'openai')) {
+  if (!Array.isArray(groups) || !groups.some((g) => g.id === ctx.groupId && g.status === 'active' && (g.platform === 'openai' || g.platform === 'composite'))) {
     throw new CanvasKeyError('groupUnavailable')
   }
 

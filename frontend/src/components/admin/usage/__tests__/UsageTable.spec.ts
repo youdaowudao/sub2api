@@ -114,7 +114,7 @@ const DataTableStub = {
         <slot name="cell-model" :row="row" :value="row.model" />
         <slot name="cell-reasoning_effort" :row="row" :value="row.reasoning_effort" />
         <slot name="cell-billing_mode" :row="row" />
-        <slot name="cell-tokens" :row="row" />
+        <div data-testid="usage-cell"><slot name="cell-tokens" :row="row" /></div>
         <slot name="cell-latency" :row="row" />
         <slot name="cell-cost" :row="row" />
         <slot name="cell-request_id" :row="row" />
@@ -151,6 +151,46 @@ const baseImageRow = {
   image_size_source: null,
   image_size_breakdown: null,
 }
+
+describe('native image billing', () => {
+  const row = { ...baseImageRow, inbound_endpoint: ' /v1beta/models ', stream: false, image_count: 0, image_input_size: '8K' }
+  const render = (changes: object) => mount(UsageTable, {
+    props: { data: [{ ...row, ...changes }] as never, loading: false, columns: [{ key: 'tokens', label: 'Usage' }, { key: 'cost', label: 'Cost' }] },
+    global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+  })
+
+  it('displays the exact 8K tier and breakdown for counted images', async () => {
+    const wrapper = render({ image_count: 1, image_size: '8K', image_size_breakdown: { '8K': 1 } })
+    const cell = wrapper.get('[data-testid="usage-cell"]')
+    expect(cell.findAll('span').some(span => span.text() === '(8K)')).toBe(true)
+    expect(cell.text()).not.toContain('usage.zeroImageCount')
+    await wrapper.get('.group.relative').trigger('mouseenter')
+    expect(wrapper.text()).toContain('8K x 1')
+  })
+
+  it.each([0.4, 0])('identifies zero images and flags only positive costs (%s)', async actual_cost => {
+    const wrapper = render({ actual_cost })
+    const cell = wrapper.get('[data-testid="usage-cell"]').text()
+    expect(cell).toContain('usage.zeroImageCount')
+    expect(cell.includes('usage.zeroImageCharge')).toBe(actual_cost > 0)
+    expect(cell.includes(row.request_id)).toBe(actual_cost > 0)
+    await wrapper.get('.group.relative').trigger('mouseenter')
+    expect(wrapper.text()).toContain('usage.imageRequestSize')
+    expect(wrapper.text()).toContain('8K')
+    expect(wrapper.text()).not.toContain('Billing size')
+    expect(wrapper.text()).not.toContain('Per-image price')
+    expect(wrapper.text()).not.toContain('usage.unitPrice')
+    expect(wrapper.text()).toContain('User billed')
+  })
+
+  it.each([{ billing_mode: 'per_request' }, { stream: true }, { inbound_endpoint: '/v1/chat/completions' }])(
+    'preserves other rows (%o)', changes => {
+      const cell = render({ ...changes, input_tokens: 123 }).get('[data-testid="usage-cell"]').text()
+      expect(cell).toContain('123')
+      expect(cell).not.toContain('usage.zeroImageCount')
+    },
+  )
+})
 
 describe('admin UsageTable account blocking', () => {
   const row = { ...baseImageRow, user_id: 17, account_id: 9, user: { email: 'fixture@example.test' }, account: { id: 9, name: 'upstream' } }

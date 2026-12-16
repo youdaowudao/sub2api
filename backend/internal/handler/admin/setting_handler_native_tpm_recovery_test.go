@@ -55,3 +55,31 @@ func TestUpdateSettingsNativeTPMRecovery(t *testing.T) {
 		require.Equal(t, "false", repo.values[key])
 	}
 }
+
+func TestGeminiImageLimitAdminRoundTrip(t *testing.T) {
+	const key = service.SettingKeyGeminiImageResponseReadMaxMiB
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	for _, value := range []int{0, 310} {
+		rec := doUpdateSettings(t, h, map[string]any{key: value}, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, strconv.Itoa(value), repo.values[key])
+		require.Contains(t, rec.Body.String(), `"`+key+`":`+strconv.Itoa(value))
+		for _, form := range []map[string]any{{key: nil}, {"site_name": "test"}} {
+			rec = doUpdateSettings(t, h, form, nil)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.NotContains(t, repo.lastUpdates, key)
+			require.Equal(t, strconv.Itoa(value), repo.values[key])
+		}
+		get := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(get)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings", nil)
+		h.GetSettings(c)
+		require.Equal(t, http.StatusOK, get.Code)
+		require.Contains(t, get.Body.String(), `"`+key+`":`+strconv.Itoa(value))
+	}
+	for _, invalid := range []any{-1, 2.5, "1"} {
+		rec := doUpdateSettings(t, h, map[string]any{key: invalid}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, "310", repo.values[key])
+	}
+}
