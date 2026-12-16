@@ -237,6 +237,8 @@ export default {
     importToAntigravity: '一键导入 Antigravity',
     importImageApp: '生图工具',
     importAssistantHint: '先从群文件下载并打开接入助手，再点此导入{app}。',
+    importDesktopOnly: '一键导入需在电脑上操作。',
+    importOpenAssistantFirst: '请先打开接入助手。',
     importAntigravityAssistantHint: '请从群文件下载并打开新版接入助手，再导入 Antigravity（App 2.15 或更高版本）。',
     importChanged: '密钥或导入目标已变化，本次未打开助手。请刷新页面，确认目标后重试。',
     importCheckFailed: '暂时无法核对密钥和导入目标，本次未打开助手。请刷新页面后重试。',

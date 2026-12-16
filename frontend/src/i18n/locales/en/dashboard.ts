@@ -237,6 +237,8 @@ export default {
     importToAntigravity: 'Import to Antigravity',
     importImageApp: 'Image Tool',
     importAssistantHint: 'Download and open the helper from the group files, then click to import to {app}.',
+    importDesktopOnly: 'One-click import requires a computer.',
+    importOpenAssistantFirst: 'Open the setup helper first.',
     importAntigravityAssistantHint: 'Download and open the latest helper from the group files, then import to Antigravity (App 2.15 or later).',
     importChanged: 'The key or import destination changed. The helper was not opened. Refresh the page and confirm the destination before retrying.',
     importCheckFailed: 'The key and destination could not be verified, so the helper was not opened. Refresh the page and try again.',

@@ -115,6 +115,8 @@ vi.mock('@/stores/app', () => ({
   }),
 }))
 
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 1 } }) }))
+
 vi.mock('@/stores/onboarding', () => ({
   useOnboardingStore: () => ({
     isCurrentStep,
@@ -667,6 +669,31 @@ describe('user KeysView column settings', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('shows a one-click import reminder on each eligible row until any loaded key confirms use', async () => {
+    const group = { id: 2, platform: 'openai', status: 'active' as const, name: 'GPT' }
+    const first = { ...createApiKey(), group_id: group.id, group }
+    const second = { ...first, id: 2 }
+    const unused = { items: [first, second, { ...createApiKey(), id: 3 }], total: 5, page: 1, page_size: 3, pages: 2 }
+    const used = { ...unused, items: [first, { ...second, status: 'inactive', last_used_at: '2026-06-28T00:00:00Z' }], page: 2 }
+    listKeys.mockResolvedValueOnce(unused).mockResolvedValueOnce(used).mockResolvedValue(unused)
+    const wrapper = await mountView()
+    const selector = '[data-testid="key-import-reminder"]'
+    expect(wrapper.findAll(selector)).toHaveLength(2)
+    expect(wrapper.get(selector).text()).toContain('keys.importDesktopOnly')
+    expect(listKeys).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-test="page-2"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll(selector)).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="codex-import"]')).toHaveLength(1)
+    wrapper.unmount()
+
+    const reopened = await mountView()
+    expect(reopened.findAll('[data-testid="codex-import"]')).toHaveLength(2)
+    expect(reopened.findAll(selector)).toHaveLength(0)
+    reopened.unmount()
   })
 
   it('passes the real platform to the key tutorial with a different display icon and category', async () => {

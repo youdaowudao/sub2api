@@ -3,7 +3,7 @@
   <span
     role="tooltip"
     class="guide-bubble"
-    :class="[`gb-${placement}`, `gb-align-${align}`, xl ? `gb-xl-${xl}` : '', wrap ? 'gb-wrap' : '']"
+    :class="[`gb-${placement}`, `gb-align-${align}`, xl ? `gb-xl-${xl}` : '', { 'gb-wrap': wrap, 'gb-flow': flow }]"
     data-testid="guide-bubble"
     :data-placement="placement"
   >
@@ -25,6 +25,8 @@ withDefaults(
     align?: 'start' | 'center' | 'end'
     /** 允许换行：最宽不超过 --gb-max-width（由使用方按可用空间给出），放不下就折成多行 */
     wrap?: boolean
+    /** 放在按钮下方并占据布局空间，避免遮挡相邻内容 */
+    flow?: boolean
   }>(),
   { placement: 'top', align: 'start', xl: undefined, wrap: false }
 )
@@ -190,5 +192,14 @@ withDefaults(
   .guide-bubble {
     animation: none;
   }
+}
+
+.guide-bubble.gb-flow {
+  position: relative;
+  inset: auto;
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  animation: none;
 }
 </style>
