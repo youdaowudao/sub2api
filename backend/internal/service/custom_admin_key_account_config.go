@@ -38,10 +38,11 @@ type scopedVideoPatch struct {
 	Overrides *scopedVideoOverrides `json:"overrides"`
 }
 
-// Internal selection used only by the scoped save path. All rows are validated
-// with the original normalizer; only the submitted rows are canonicalized on disk.
+// Internal selection used only by the scoped save path. When validation is
+// required, use the original normalizer and canonicalize only submitted rows.
 type scopedVideoSelection struct {
 	defaults, simple bool
+	preserveUnedited bool
 	upsert           map[string]bool
 }
 
@@ -65,7 +66,7 @@ func parseScopedMappingPatch(raw json.RawMessage) (scopedMappingPatch, error) {
 	}
 	seen := map[string]bool{}
 	for source, target := range p.Upsert {
-		if strings.TrimSpace(source) == "" || strings.TrimSpace(target) == "" {
+		if !validScopedMappingEntry(source, target) {
 			return p, errScopedConfigInvalid
 		}
 		seen[source] = true
@@ -77,6 +78,57 @@ func parseScopedMappingPatch(raw json.RawMessage) (scopedMappingPatch, error) {
 		seen[source] = true
 	}
 	return p, nil
+}
+
+func validScopedMappingEntry(source, target string) bool {
+	return strings.TrimSpace(source) != "" && strings.TrimSpace(target) != ""
+}
+
+// ScopedGroupModelMapping retains usable entries and returns an order only
+// when it describes the complete mapping and can be submitted as-is.
+func ScopedGroupModelMapping(raw, rawOrder any) (map[string]string, []string) {
+	mapping := map[string]string{}
+	complete := true
+	add := func(source string, value any) {
+		target, ok := value.(string)
+		if !ok || !validScopedMappingEntry(source, target) {
+			complete = false
+			return
+		}
+		mapping[source] = target
+	}
+	switch values := raw.(type) {
+	case nil:
+	case map[string]string:
+		for source, value := range values {
+			add(source, value)
+		}
+	case map[string]any:
+		for source, value := range values {
+			add(source, value)
+		}
+	default:
+		return nil, nil
+	}
+	if !complete {
+		if len(mapping) == 0 {
+			return nil, nil
+		}
+		return mapping, nil
+	}
+	if rawOrder == nil {
+		return mapping, nil
+	}
+	b, err := json.Marshal(rawOrder)
+	var order []string
+	if err != nil || adminaccess.DecodeStrictJSON(b, &order) != nil || order == nil {
+		return mapping, nil
+	}
+	order, err = scopedMappingOrder(mapping, nil, &order)
+	if err != nil {
+		return mapping, nil
+	}
+	return mapping, order
 }
 
 // Validate the exact public shape separately from the common business
@@ -92,87 +144,95 @@ func scopedVideoRowSafe(row map[string]any, root, stored bool) bool {
 			}
 		}
 	}
-	for k, value := range row {
-		b, e := json.Marshal(value)
-		if e != nil {
+	for key, value := range row {
+		if !scopedVideoFieldSafe(key, value, root, stored) {
 			return false
 		}
-		if string(b) == "null" && k != "expected_minutes" && k != "longest_observed_minutes" {
+	}
+	return true
+}
+
+func scopedVideoFieldSafe(k string, value any, root, stored bool) bool {
+	b, e := json.Marshal(value)
+	if e != nil {
+		return false
+	}
+	if string(b) == "null" && k != "expected_minutes" && k != "longest_observed_minutes" {
+		return false
+	}
+	var target any
+	switch k {
+	case "resolutions":
+		target = new([]string)
+	case "min_seconds", "max_seconds", "default_seconds":
+		target = new(int)
+	case "allowed_seconds":
+		target = new([]int)
+	case "models_by_seconds":
+		target = new(map[string]string)
+	case "cost_rules":
+		target = new([]VideoRelayPriceRule)
+	case "expected_minutes", "longest_observed_minutes":
+		target = new(*int)
+	case "timing_note":
+		target = new(string)
+	case "reference_limits":
+		target = new(VideoRelayReferenceLimits)
+	case "reference_upstream_limits":
+		target = new(videoRelayReferenceUpstreamLimits)
+	case "reference_format":
+		target = new(string)
+	case "status_identity":
+		if !root {
 			return false
 		}
-		var target any
-		switch k {
-		case "resolutions":
-			target = new([]string)
-		case "min_seconds", "max_seconds", "default_seconds":
-			target = new(int)
-		case "allowed_seconds":
-			target = new([]int)
-		case "models_by_seconds":
-			target = new(map[string]string)
-		case "cost_rules":
-			target = new([]VideoRelayPriceRule)
-		case "expected_minutes", "longest_observed_minutes":
-			target = new(*int)
-		case "timing_note":
-			target = new(string)
-		case "reference_limits":
-			target = new(VideoRelayReferenceLimits)
-		case "reference_upstream_limits":
-			target = new(videoRelayReferenceUpstreamLimits)
-		case "reference_format":
-			target = new(string)
-		case "status_identity":
-			if !root {
-				return false
-			}
-			target = new(string)
-		case "model_overrides":
-			if !root || !stored {
-				return false
-			}
-			rows, ok := videoRelayObject(value)
-			if !ok {
-				return false
-			}
-			for name, v := range rows {
-				r, ok := videoRelayObject(v)
-				if !ok || !validScopedVideoModel(name) || !scopedVideoRowSafe(r, false, true) {
-					return false
-				}
-			}
-			continue
-		default:
+		target = new(string)
+	case "model_overrides":
+		if !root || !stored {
 			return false
 		}
-		if adminaccess.DecodeStrictJSON(b, target) != nil {
+		rows, ok := videoRelayObject(value)
+		if !ok {
 			return false
 		}
-		switch k {
-		case "status_identity":
-			v, ok := target.(*string)
-			if !ok || (*v != VideoRelayStatusIdentityStrict && *v != VideoRelayStatusIdentityPathBound) {
+		for name, v := range rows {
+			r, ok := videoRelayObject(v)
+			if !ok || !validScopedVideoModel(name) || !scopedVideoRowSafe(r, false, true) {
 				return false
 			}
-		case "reference_format":
-			v, ok := target.(*string)
-			if !ok || !validVideoRelayReferenceFormat(*v, root) {
+		}
+		return true
+	default:
+		return false
+	}
+	if adminaccess.DecodeStrictJSON(b, target) != nil {
+		return false
+	}
+	switch k {
+	case "status_identity":
+		v, ok := target.(*string)
+		if !ok || (*v != VideoRelayStatusIdentityStrict && *v != VideoRelayStatusIdentityPathBound) {
+			return false
+		}
+	case "reference_format":
+		v, ok := target.(*string)
+		if !ok || !validVideoRelayReferenceFormat(*v, root) {
+			return false
+		}
+	case "cost_rules":
+		rules, ok := target.(*[]VideoRelayPriceRule)
+		if !ok {
+			return false
+		}
+		for _, rule := range *rules {
+			if rule.Price == nil || (rule.Unit != VideoRelayPricePerItem && rule.Unit != VideoRelayPricePerSecond) {
 				return false
-			}
-		case "cost_rules":
-			rules, ok := target.(*[]VideoRelayPriceRule)
-			if !ok {
-				return false
-			}
-			for _, rule := range *rules {
-				if rule.Price == nil || (rule.Unit != VideoRelayPricePerItem && rule.Unit != VideoRelayPricePerSecond) {
-					return false
-				}
 			}
 		}
 	}
 	return true
 }
+
 func validScopedVideoModel(name string) bool {
 	return name == strings.TrimSpace(name) && name != "" && utf8.RuneCountInString(name) <= 100
 }
@@ -243,6 +303,82 @@ func ScopedVideoConfigMode(a *Account, simple bool) (map[string]any, bool) {
 	return row, true
 }
 
+// ScopedGroupVideoConfig projects known fields without losing the usable parts
+// of a group account's configuration when another field cannot be represented.
+func ScopedGroupVideoConfig(a *Account, simple bool) (map[string]any, bool) {
+	raw, present := a.Credentials[OpenAIVideoRelayCredentialsKey]
+	if !present {
+		return nil, true
+	}
+	row, ok := videoRelayObject(raw)
+	if !ok {
+		return nil, false
+	}
+	if simple {
+		row = pickVideoRelaySettings(row, nil, videoRelaySpecKeys[:4])
+	}
+	return projectScopedVideoRow(row, true)
+}
+
+func projectScopedVideoRow(row map[string]any, root bool) (map[string]any, bool) {
+	out := make(map[string]any, len(row))
+	complete := true
+	for key, value := range row {
+		if root && key == "model_overrides" {
+			rows, ok := videoRelayObject(value)
+			if !ok {
+				complete = false
+				continue
+			}
+			overrides := make(map[string]any, len(rows))
+			for name, raw := range rows {
+				override, ok := videoRelayObject(raw)
+				if !ok || !validScopedVideoModel(name) {
+					complete = false
+					continue
+				}
+				projected, safe := projectScopedVideoRow(override, false)
+				complete = complete && safe
+				if safe || len(projected) > 0 {
+					overrides[name] = projected
+				}
+			}
+			if len(rows) == 0 || len(overrides) > 0 {
+				out[key] = overrides
+			}
+			continue
+		}
+		if !scopedVideoFieldSafe(key, value, root, true) {
+			complete = false
+			continue
+		}
+		out[key] = value
+	}
+	if root {
+		for _, key := range videoRelaySpecKeys[:4] {
+			if _, ok := out[key]; !ok {
+				complete = false
+			}
+		}
+	}
+	return out, complete
+}
+
+// ScopedGroupVideoCapabilities exposes validated multi-endpoint choices. The
+// legacy video flag also accepts accounts that store their choice as an object.
+func ScopedGroupVideoCapabilities(a *Account) ([]string, bool) {
+	if hasMediaMultiEndpointMarker(a.Credentials) {
+		if !a.IsOpenAIMediaMultiEndpoint() {
+			return nil, false
+		}
+		return mediaMultiEndpointArray(a.Credentials[openAIEndpointCapabilitiesCredentialKey])
+	}
+	if ScopedVideoEnabled(a) {
+		return []string{string(OpenAIEndpointCapabilityVideos)}, true
+	}
+	return []string{}, true
+}
+
 // JS Array.sort uses UTF-16 code units; match the existing UI order fallback.
 func scopedMappingKeyLess(a, b string) bool {
 	return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b))) < 0
@@ -281,13 +417,19 @@ func scopedMappingOrder(mapping map[string]string, old any, requested *[]string)
 	return append(result, rest...), nil
 }
 func applyScopedAccountConfigMode(a *Account, credentials map[string]any, fields map[string]json.RawMessage, simple bool) (map[string]any, *scopedVideoSelection, error) {
+	return applyScopedAccountConfigPatch(a, credentials, fields, simple, false)
+}
+
+func applyScopedAccountConfigPatch(a *Account, credentials map[string]any, fields map[string]json.RawMessage, simple, groupFull bool) (map[string]any, *scopedVideoSelection, error) {
 	if !hasScopedConfigPatch(fields) {
 		return credentials, nil, nil
 	}
-	if hasMediaMultiEndpointMarker(a.Credentials) {
-		return nil, nil, errScopedConfigStored
-	}
-	if _, safe := ScopedVideoConfig(a); !safe && (fields["video_settings_patch"] != nil || !HasVideoRelayAdminExtensions(a.Credentials)) {
+	mixed := hasMediaMultiEndpointMarker(a.Credentials)
+	if mixed {
+		if !groupFull || !a.IsOpenAIMediaMultiEndpoint() {
+			return nil, nil, errScopedConfigStored
+		}
+	} else if _, safe := ScopedVideoConfig(a); !safe && (fields["video_settings_patch"] != nil || !HasVideoRelayAdminExtensions(a.Credentials)) {
 		return nil, nil, errScopedConfigStored
 	}
 	merged := maps.Clone(a.Credentials)
@@ -330,6 +472,9 @@ func applyScopedAccountConfigMode(a *Account, credentials map[string]any, fields
 	}
 	raw, present := fields["video_settings_patch"]
 	if !present {
+		if mixed {
+			return merged, &scopedVideoSelection{preserveUnedited: true}, nil
+		}
 		return merged, nil, nil
 	}
 	p, e := parseScopedVideoPatch(raw)
@@ -346,6 +491,9 @@ func applyScopedAccountConfigMode(a *Account, credentials map[string]any, fields
 		return nil, nil, errScopedConfigInvalid
 	}
 	if simple {
+		if mixed {
+			return nil, nil, infraerrors.BadRequest("VIDEO_SETTINGS_UNSUPPORTED_MODE", "当前运行模式不支持修改多端点视频配置，本次未保存")
+		}
 		if p.Overrides != nil {
 			return nil, nil, errScopedConfigInvalid
 		}
@@ -368,12 +516,16 @@ func applyScopedAccountConfigMode(a *Account, credentials map[string]any, fields
 	if !dedicated && p.Enabled != nil && *p.Enabled && p.Defaults == nil {
 		return nil, nil, errScopedConfigInvalid
 	}
-	old, _ := videoRelayObject(merged[OpenAIVideoRelayCredentialsKey])
+	old, ok := videoRelayObject(merged[OpenAIVideoRelayCredentialsKey])
+	if mixed && (!ok || !canApplyGroupVideoPatch(old, p)) {
+		return nil, nil, errScopedConfigStored
+	}
 	row := maps.Clone(old)
 	if row == nil {
 		row = map[string]any{}
 	}
 	sel := &scopedVideoSelection{defaults: p.Defaults != nil, simple: simple, upsert: map[string]bool{}}
+	sel.preserveUnedited = mixed && p.Defaults == nil && p.Overrides == nil
 	if p.Defaults != nil {
 		if simple {
 			for _, k := range videoRelaySpecKeys[:4] {
@@ -421,13 +573,52 @@ func applyScopedAccountConfigMode(a *Account, credentials map[string]any, fields
 		merged[OpenAIVideoRelayCredentialsKey] = row
 	}
 	if p.Enabled != nil {
-		if *p.Enabled {
+		if mixed {
+			values, _ := mediaMultiEndpointArray(a.Credentials[openAIEndpointCapabilitiesCredentialKey])
+			video := string(OpenAIEndpointCapabilityVideos)
+			if !*p.Enabled {
+				values = slices.DeleteFunc(slices.Clone(values), func(value string) bool { return value == video })
+			} else if !slices.Contains(values, video) {
+				values = append(slices.Clone(values), video)
+			}
+			merged[openAIEndpointCapabilitiesCredentialKey] = values
+		} else if *p.Enabled {
 			merged[openAIEndpointCapabilitiesCredentialKey] = []string{string(OpenAIEndpointCapabilityVideos)}
 		} else {
 			delete(merged, openAIEndpointCapabilitiesCredentialKey)
 		}
 	}
 	return merged, sel, nil
+}
+
+// A whole-row replacement cannot safely round-trip fields missing from the
+// group projection. Untouched rows and explicitly removed overrides keep
+// their existing semantics.
+func canApplyGroupVideoPatch(old map[string]any, p scopedVideoPatch) bool {
+	if p.Defaults != nil {
+		defaults := maps.Clone(old)
+		delete(defaults, "model_overrides")
+		if !scopedVideoRowSafe(defaults, true, true) {
+			return false
+		}
+	}
+	if p.Overrides != nil {
+		if raw, present := old["model_overrides"]; present {
+			overrides, ok := videoRelayObject(raw)
+			if !ok {
+				return false
+			}
+			for name := range p.Overrides.Upsert {
+				if raw, exists := overrides[name]; exists {
+					override, ok := videoRelayObject(raw)
+					if !ok || !scopedVideoRowSafe(override, false, true) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
 }
 
 // ScopedVideoEnabled reports just the configured video capability, never an address.
