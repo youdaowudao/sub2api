@@ -316,7 +316,7 @@ func validateVideoGroupPatchTime(row, fields ScopedGroupPriceRow, policy *admina
 		json.Unmarshal(row["updated_at"], &current) != nil {
 		return ErrVideoPresentationInvalid
 	}
-	if row.Text("platform") != PlatformOpenAI || row.Text("subscription_type") != "standard" {
+	if !isVideoRelayGroupPlatform(row.Text("platform")) || row.Text("subscription_type") != "standard" {
 		return ErrVideoPresentationInvalid
 	}
 	if !expected.Equal(current) {

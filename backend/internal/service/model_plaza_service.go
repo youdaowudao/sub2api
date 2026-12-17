@@ -150,7 +150,7 @@ func (s *ModelPlazaService) ListGroupsForViewer(
 	for i := range groups {
 		g := &groups[i]
 		if (visible == nil || visible(g.ID, g.IsExclusive)) && s.videoGateway.VideoCatalogEnabled(g) {
-			videoGroups[g.ID] = g.Platform
+			videoGroups[g.ID] = PlatformOpenAI
 		}
 	}
 	var videoChannels *channelCache
@@ -280,7 +280,7 @@ func (s *ModelPlazaService) ListGroupsForViewer(
 				card := matchGroupModelPricingForRelay(g, model.Name, true)
 				relayPrice = card != nil && card.BillingMode == BillingModeVideo
 			}
-			hiddenVideo := g.Platform == PlatformOpenAI && model.Platform == PlatformOpenAI &&
+			hiddenVideo := VideoRelayGroup(g.Platform, g.ModelPricing) && model.Platform == PlatformOpenAI &&
 				(g.VideoPaused(model.Name) || !g.ModelAllowlist.Allows(model.Name)) &&
 				(relayPrice || (model.Pricing != nil && model.Pricing.BillingMode == BillingModeVideo))
 			relayPrice = relayPrice || hiddenVideo

@@ -97,8 +97,14 @@ func (s *ModelPlazaService) videoPanelGroups(ctx context.Context, admin bool) ([
 		return nil, infraerrors.ServiceUnavailable("VIDEO_CATALOG_UNAVAILABLE", "视频规格暂不可用")
 	}
 	groups, err := reader.ListVideoCatalogGroups(ctx, admin)
-	if err != nil || !admin || adminaccess.GlobalVideo(ctx) || (adminaccess.StandardAccountPrincipal(ctx) == nil && !adminaccess.VideoOperator(ctx)) {
+	if err != nil {
 		return groups, err
+	}
+	groups = slices.DeleteFunc(groups, func(g Group) bool {
+		return !VideoRelayGroup(g.Platform, g.ModelPricing)
+	})
+	if !admin || adminaccess.GlobalVideo(ctx) || (adminaccess.StandardAccountPrincipal(ctx) == nil && !adminaccess.VideoOperator(ctx)) {
+		return groups, nil
 	}
 	return slices.DeleteFunc(groups, func(g Group) bool {
 		return !videoCatalogGroupAllowed(ctx, g.ID)
@@ -149,7 +155,7 @@ func (s *ModelPlazaService) videoPanelChannelLoader(ctx context.Context) func(in
 		if err != nil || c == nil {
 			return nil, err
 		}
-		return c.lookupGroupChannel(ctx, id), nil
+		return c.lookupGroupChannel(WithResolvedTargetPlatform(ctx, PlatformOpenAI), id), nil
 	}
 }
 func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *APIKeyService, userID int64, allowedGroups []int64, restrict bool) ([]VideoCatalogGroup, error) {

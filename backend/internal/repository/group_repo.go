@@ -1367,7 +1367,7 @@ func (r *groupRepository) UpdateSortOrders(ctx context.Context, updates []servic
 // ListVideoCatalogGroups reads the existing groups in display order without
 // querying account counts (not used by the specifications page).
 func (r *groupRepository) ListVideoCatalogGroups(ctx context.Context, includeInactive bool) ([]service.Group, error) {
-	q := r.client.Group.Query().Where(group.PlatformEQ(service.PlatformOpenAI), group.SubscriptionTypeEQ("standard"))
+	q := r.client.Group.Query().Where(group.PlatformIn(service.PlatformOpenAI, service.PlatformComposite), group.SubscriptionTypeEQ("standard"))
 	if !includeInactive {
 		q.Where(group.StatusEQ(service.StatusActive))
 	}

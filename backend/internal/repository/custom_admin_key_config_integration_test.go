@@ -10,6 +10,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	"fmt"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
@@ -729,4 +730,101 @@ func TestScopedGroupVideoNotesIntegration(t *testing.T) {
 	current := read()
 	require.JSONEq(t, `{"a":{"note":"new"}}`, string(current["video_presentation"]))
 	require.Equal(t, 403, scopedConfigHTTPRequest(r, "PATCH", path, fmt.Sprintf(`{"expected_updated_at":%s,"video_presentation_patch":{"notes":{"b":""}}}`, current["updated_at"])).Code)
+}
+
+func TestScopedCompositeVideoOperationsUseLockedGroupPlatform(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	repo := newGroupRepositoryWithSQL(client, integrationDB)
+	price := 1.0
+	g := &service.Group{Name: fmt.Sprintf("scoped-composite-video-%d", time.Now().UnixNano()), Platform: service.PlatformComposite,
+		Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1,
+		ModelPricing: []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{"video-a"}, BillingMode: service.BillingModeVideo,
+			VideoRules: []service.VideoRelayPriceRule{{Resolution: "720p", MinSeconds: 5, MaxSeconds: 10, Unit: service.VideoRelayPricePerItem, Price: &price}}}},
+	}
+	require.NoError(t, repo.Create(ctx, g))
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM scheduler_outbox WHERE group_id=$1", g.ID)
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM groups WHERE id=$1", g.ID)
+	})
+	scoped := func(rule adminaccess.Rule) context.Context {
+		rule.GroupIDs = []int64{g.ID}
+		return adminaccess.WithPrincipal(ctx, &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{rule}}})
+	}
+	full := scoped(adminaccess.Rule{Permissions: []string{adminaccess.GroupFullPermission}})
+	notes := scoped(adminaccess.Rule{Permissions: []string{adminaccess.VideoNotesPermission}, VideoNoteModels: []string{"video-a"}})
+	official := scoped(adminaccess.Rule{Permissions: []string{adminaccess.VideoOfficialRead, adminaccess.VideoOfficialWrite}, VideoOfficialModels: []string{"video-a"}})
+	sale := scoped(adminaccess.Rule{Permissions: []string{adminaccess.VideoSaleRead, adminaccess.VideoSaleWrite}, VideoSaleModels: []string{"video-a"}})
+	read := func(principal context.Context) service.ScopedGroupPriceRow {
+		t.Helper()
+		row, _, err := repo.ScopedAdminReadGroupPricing(principal, g.ID, false, false)
+		require.NoError(t, err)
+		return row
+	}
+	patch := service.ScopedGroupPriceRow{"expected_updated_at": read(notes)["updated_at"],
+		"video_presentation_patch": json.RawMessage(`{"notes":{"video-a":"fixture note"}}`)}
+	_, changed, err := repo.ScopedAdminPatchGroupPricing(notes, g.ID, patch)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "fixture note", service.DecodeVideoPresentation(read(full)["video_presentation"])["video-a"].Note)
+	for _, principal := range []context.Context{official, sale} {
+		_, _, err := repo.ScopedAdminReadGroupPricing(principal, g.ID, false, false)
+		require.ErrorIs(t, err, service.ErrGroupNotFound)
+	}
+	patch["expected_updated_at"] = read(full)["updated_at"]
+	patch["video_presentation_patch"] = json.RawMessage(`{"official_comparisons":{"video-a":{"720p/5/10/false/per_item/":{"amount":2}}}}`)
+	_, _, err = repo.ScopedAdminPatchGroupPricing(official, g.ID, patch)
+	require.ErrorIs(t, err, service.ErrGroupNotFound)
+	_, changed, err = repo.ScopedAdminPatchGroupPricing(full, g.ID, patch)
+	require.NoError(t, err)
+	require.True(t, changed)
+	delete(patch, "video_presentation_patch")
+	patch["video_sale_patch"] = json.RawMessage(`{"model":"video-a","action":"pause"}`)
+	patch.Set("expected_updated_at", "2026-01-01T00:00:00Z")
+	_, _, err = repo.ScopedAdminPatchGroupPricing(sale, g.ID, patch)
+	require.ErrorContains(t, err, "销售操作未授权")
+	patch["expected_updated_at"] = read(full)["updated_at"]
+	_, changed, err = repo.ScopedAdminPatchGroupPricing(ctx, g.ID, patch)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.True(t, service.DecodeVideoPresentation(read(full)["video_presentation"])["video-a"].Paused)
+
+	accounts := NewAccountRepository(client, integrationDB, nil)
+	account := mustCreateAccount(t, client, &service.Account{Name: g.Name, Platform: service.PlatformOpenAI,
+		Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+		Credentials: map[string]any{
+			"api_key": "synthetic", "base_url": "https://fixture.invalid/v1", "openai_capabilities": []string{"videos"},
+			"model_mapping": map[string]any{"openai-alias": "provider-video"},
+			"openai_videos": map[string]any{"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 10, "default_seconds": 5},
+		},
+	})
+	require.NoError(t, accounts.BindGroups(ctx, account.ID, []int64{g.ID}))
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM scheduler_outbox WHERE account_id=$1", account.ID)
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id=$1", account.ID)
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM accounts WHERE id=$1", account.ID)
+	})
+	channels := NewChannelRepository(integrationDB)
+	channel := &service.Channel{Name: g.Name, Status: service.StatusActive, GroupIDs: []int64{g.ID}, ModelMapping: map[string]map[string]string{
+		service.PlatformGemini: {"video-a": "gemini-alias"}, // Composite lookup would prefer this unusable alias.
+		service.PlatformOpenAI: {"video-a": "openai-alias"},
+	}}
+	require.NoError(t, channels.Create(ctx, channel))
+	t.Cleanup(func() { require.NoError(t, channels.Delete(ctx, channel.ID)) })
+	channelService := service.NewChannelService(channels, repo, nil, nil, nil)
+	gateway := service.NewOpenAIGatewayService(accounts, nil, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard},
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, channelService, nil, nil, nil)
+	catalog := service.ProvideModelPlazaService(channels, repo, nil, nil, nil, gateway)
+	view, err := catalog.WithVideoView(full, "sale")
+	require.NoError(t, err)
+	before := read(view)
+	require.Contains(t, string(before["video_models"]), `"paused"`)
+	patch["expected_updated_at"] = before["updated_at"]
+	patch["video_sale_patch"] = json.RawMessage(`{"model":"video-a","action":"resume"}`)
+	prepared, err := catalog.PrepareVideoSale(full, g.ID, patch)
+	require.NoError(t, err)
+	_, changed, err = repo.ScopedAdminPatchGroupPricing(prepared, g.ID, patch)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Contains(t, string(read(view)["video_models"]), `"selling"`)
 }

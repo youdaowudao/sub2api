@@ -256,7 +256,7 @@ func (p Policy) HasVideoOperations() bool {
 	return false
 }
 func (p Policy) CanAccessVideoGroup(id int64, platform string) bool {
-	if platform == "openai" && p.VideoFullFor(id) {
+	if (platform == "openai" || platform == "composite") && p.VideoFullFor(id) {
 		return true
 	}
 	for _, permission := range []string{VideoOfficialRead, VideoOfficialWrite, VideoSaleRead, VideoSaleWrite, VideoSaleDelist} {

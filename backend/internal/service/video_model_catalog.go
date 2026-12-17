@@ -155,7 +155,7 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithRate(ctx context.Context,
 		if cache.loadFailed {
 			return nil, errors.New("channel configuration unavailable")
 		}
-		return cache.lookupGroupChannel(ctx, group.ID), nil
+		return cache.lookupGroupChannel(WithResolvedTargetPlatform(ctx, PlatformOpenAI), group.ID), nil
 	}
 	return s.videoCatalogForGroup(ctx, group, loadChannel, effectiveRate)
 }

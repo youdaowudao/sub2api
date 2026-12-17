@@ -129,8 +129,8 @@ func (group VideoRelayQuoteGroup) lookup() *channelLookup {
 	}
 	ch := Channel{ID: group.Channel.ID, Status: StatusActive, GroupIDs: []int64{group.ID}, ModelMapping: group.Channel.Mapping,
 		BillingModelSource: group.Channel.BillingModelSource, RestrictModels: group.Channel.RestrictModels, ModelPricing: group.Channel.Pricing}
-	cache := populateChannelCache([]Channel{ch}, map[int64]string{group.ID: group.Platform})
-	return &channelLookup{cache: cache, channel: cache.channelByGroupID[group.ID], platform: group.Platform}
+	cache := populateChannelCache([]Channel{ch}, map[int64]string{group.ID: PlatformOpenAI})
+	return &channelLookup{cache: cache, channel: cache.channelByGroupID[group.ID], platform: PlatformOpenAI}
 }
 func (account VideoRelayQuoteAccount) account() *Account {
 	return &Account{ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type, GroupIDs: account.GroupIDs, Credentials: account.Credentials, Extra: account.Extra}
@@ -691,6 +691,9 @@ func (state *VideoRelayComparison) RecordAccount(account *Account) {
 	}
 }
 func HasVideoRelayGroupPrice(platform string, cards []ChannelModelPricing) bool {
+	if platform == PlatformComposite {
+		return groupHasVideoRules(cards)
+	}
 	if platform != PlatformOpenAI {
 		return false
 	}
@@ -715,10 +718,10 @@ func (state *VideoRelayComparison) PrepareGroupRead(group VideoRelayQuoteGroup) 
 	if state.GroupPricingUpdate != nil {
 		pricing = *state.GroupPricingUpdate
 	}
-	state.CollectGroupAccounts = platform == PlatformOpenAI && (state.PreviousGroupHadVideo || HasVideoRelayGroupPrice(platform, pricing))
+	state.CollectGroupAccounts = isVideoRelayGroupPlatform(platform) && (state.PreviousGroupHadVideo || HasVideoRelayGroupPrice(platform, pricing))
 }
 func (state *VideoRelayComparison) RecordGroup(group *Group, ids []int64, copied bool) {
-	if state != nil && group.Platform == PlatformOpenAI && (state.PreviousGroupHadVideo || HasVideoRelayGroupPrice(group.Platform, group.ModelPricing)) {
+	if state != nil && isVideoRelayGroupPlatform(group.Platform) && (state.PreviousGroupHadVideo || HasVideoRelayGroupPrice(group.Platform, group.ModelPricing)) {
 		state.TargetGroup = group
 		state.TargetGroupAccountIDs = ids
 		state.TargetGroupUseCopy = copied
@@ -730,7 +733,7 @@ func (state *VideoRelayComparison) ReadGroups(ids []int64) []VideoRelayQuoteGrou
 	}
 	var result []VideoRelayQuoteGroup
 	for _, id := range ids {
-		if g, ok := state.Groups[id]; ok && g.Platform == PlatformOpenAI {
+		if g, ok := state.Groups[id]; ok && VideoRelayGroup(g.Platform, g.ModelPricing) {
 			result = append(result, g)
 		}
 	}

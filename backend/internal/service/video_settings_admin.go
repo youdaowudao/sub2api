@@ -249,7 +249,7 @@ func applyVideoSettingsPatch(a *Account, patch VideoSettingsPatch, cfg *config.C
 	}
 	groupOK := false
 	for _, g := range a.Groups {
-		if g != nil && g.ID == patch.GroupID && g.Platform == PlatformOpenAI && !g.IsSubscriptionType() {
+		if g != nil && g.ID == patch.GroupID && isVideoRelayGroupPlatform(g.Platform) && !g.IsSubscriptionType() {
 			groupOK = true
 			break
 		}

@@ -492,3 +492,45 @@ func TestOperationsCatalogAndPausedViews(t *testing.T) {
 	require.Len(t, catalog.Selected.Models, 1)
 	require.NotEmpty(t, catalog.Selected.Models[0].OfficialSlots)
 }
+
+func TestCompositeVideoCatalogIncludesOnlyRuleGroupsAndPreservesSpecs(t *testing.T) {
+	ctx := context.Background()
+	group := Group{ID: 8, Name: "fixture video", Platform: PlatformOpenAI, Status: StatusActive,
+		SubscriptionType: SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1,
+		ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"video-a"}, BillingMode: BillingModeVideo,
+			VideoRules: []VideoRelayPriceRule{videoCatalogTestRule("720p", 5, 10, false, VideoRelayPricePerSecond, 0.5)}}},
+	}
+	account := videoCatalogTestAccount(group.ID, []string{"video-a"}, map[string]any{
+		"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 10, "default_seconds": 5,
+		"reference_limits": map[string]any{"max_images": 2},
+	})
+	accounts := &videoCatalogTestRepo{accounts: []Account{account}}
+	cfg := &config.Config{}
+	gateway := &OpenAIGatewayService{cfg: cfg, settingService: NewSettingService(newMockSettingRepo(), cfg), accountRepo: accounts}
+	groups := &panelVideoGroupRepo{groups: []Group{group}}
+	plaza := &ModelPlazaService{videoGateway: gateway, groupRepo: groups}
+	before, err := plaza.AdminVideoCatalog(ctx, group.ID)
+	require.NoError(t, err)
+	require.NotNil(t, before.Selected)
+	require.Len(t, before.Selected.Models, 1)
+
+	group.Platform = PlatformComposite
+	plainComposite := Group{ID: 9, Platform: PlatformComposite, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard}
+	noPriceOpenAI := Group{ID: 10, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard}
+	groups.groups = []Group{group, plainComposite, noPriceOpenAI}
+	after, err := plaza.AdminVideoCatalog(ctx, group.ID)
+	require.NoError(t, err)
+	require.NotNil(t, after.Selected)
+	require.Len(t, after.Selected.Models, 1)
+	require.Equal(t, before.Selected.Models[0].Video.Combinations, after.Selected.Models[0].Video.Combinations)
+	require.Len(t, after.Groups, 2)
+	require.Equal(t, int64(8), after.Groups[0].ID)
+	require.Equal(t, int64(10), after.Groups[1].ID)
+
+	groups.groups = []Group{group, plainComposite}
+	keyService := &APIKeyService{userSubRepo: &panelVideoSubscriptionRepo{}, userGroupRateRepo: &panelVideoRateRepo{}}
+	user, err := plaza.UserVideoCatalog(ctx, keyService, 1, nil, false)
+	require.NoError(t, err)
+	require.Len(t, user, 1)
+	require.Equal(t, group.ID, user[0].ID)
+}

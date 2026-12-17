@@ -52,7 +52,7 @@ func validSpeechBillingAmount(amount float64) bool {
 // same request time and resolved user multiplier from this quote.
 func (s *OpenAIGatewayService) PrepareOpenAISpeechQuote(ctx context.Context, key *APIKey, model string, pricingAt time.Time) (context.Context, *OpenAISpeechQuote, error) {
 	if !s.speechBillingReady() || key == nil || key.ID <= 0 || key.User == nil || key.User.ID <= 0 ||
-		key.GroupID == nil || !IsGroupContextValid(key.Group) || key.Group.ID != *key.GroupID || key.Group.Platform != PlatformOpenAI ||
+		key.GroupID == nil || !IsGroupContextValid(key.Group) || key.Group.ID != *key.GroupID || !isVideoRelayGroupPlatform(key.Group.Platform) ||
 		(key.UserID != 0 && key.UserID != key.User.ID) {
 		return ctx, nil, ErrBillingServiceUnavailable
 	}
@@ -124,7 +124,7 @@ func isOpenAISpeechUsageEndpoint(endpoint string) bool {
 
 func (q *OpenAISpeechQuote) matchesUsage(in *OpenAIRecordUsageInput) bool {
 	if q == nil || !videoRelayFiniteNonnegative(q.baseMultiplier) || in == nil || in.APIKey == nil || in.User == nil || in.Result == nil || in.APIKey.GroupID == nil ||
-		in.APIKey.Group == nil || in.APIKey.Group.ID != q.groupID || in.APIKey.Group.Platform != PlatformOpenAI || in.APIKey.ID != q.keyID || in.User.ID != q.userID ||
+		in.APIKey.Group == nil || in.APIKey.Group.ID != q.groupID || !isVideoRelayGroupPlatform(in.APIKey.Group.Platform) || in.APIKey.ID != q.keyID || in.User.ID != q.userID ||
 		*in.APIKey.GroupID != q.groupID || in.Result.Model != q.model ||
 		(in.OriginalModel != "" && in.OriginalModel != q.model) ||
 		(!isOpenAISpeechUsageEndpoint(in.InboundEndpoint) && !isOpenAISpeechUsageEndpoint(in.UpstreamEndpoint)) ||

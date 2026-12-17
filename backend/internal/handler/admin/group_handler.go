@@ -630,7 +630,7 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 	outGroups := make([]dto.AdminGroup, 0, len(groups))
 	for i := range groups {
 		out := dto.GroupFromServiceAdmin(&groups[i])
-		if state != nil && groups[i].Platform == service.PlatformOpenAI {
+		if state != nil && service.VideoRelayGroup(groups[i].Platform, groups[i].ModelPricing) {
 			if q, ok := state.Groups[groups[i].ID]; ok {
 				out.VideoPricingComparison = &q
 			}

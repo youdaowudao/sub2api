@@ -159,7 +159,7 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
             AND k.deleted_at IS NULL AND k.status IN ('active','quota_exhausted') AND (k.expires_at IS NULL OR k.expires_at>stamp.at)
             AND COALESCE(NULLIF(k.ip_whitelist,'null'::jsonb),'[]'::jsonb)=$12::jsonb
             AND COALESCE(NULLIF(k.ip_blacklist,'null'::jsonb),'[]'::jsonb)=$13::jsonb
-            AND g.deleted_at IS NULL AND g.status='active' AND g.platform='openai' AND g.allow_image_generation
+            AND g.deleted_at IS NULL AND g.status='active' AND g.platform IN ('openai','composite') AND g.allow_image_generation
             AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id))
             AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=t.account_id AND ag.group_id=g.id))
         RETURNING `+videoRelayColumns, claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID,

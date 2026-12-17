@@ -1404,3 +1404,61 @@ func TestVideoRelayQueueRealAdmissionReselectsPricedRouteAndExhaustionIs503(t *t
 	_, _, err = underlying.Settle(ctx, marked, service.VideoRelaySettlement{FailureReason: service.VideoRelayNotSent})
 	require.NoError(t, err)
 }
+
+func TestVideoRelayQueueCompositeAndOpenAIFixedChargeParity(t *testing.T) {
+	ctx := context.Background()
+	for _, platform := range []string{service.PlatformOpenAI, service.PlatformComposite} {
+		t.Run(platform, func(t *testing.T) {
+			upstreamID := "fixture-fixed-video-" + platform
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					_, _ = fmt.Fprintf(w, `{"id":%q,"status":"queued"}`, upstreamID)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"id":%q,"status":"completed","delivery_status":"ready"}`, upstreamID)
+			}))
+			defer provider.Close()
+			fixture := newVideoRelayTask(t, 10, 0.5)
+			setupVideoRelayAuditRoute(t, fixture, provider.URL, "fixture-fixed-"+platform)
+			groups := NewGroupRepository(testEntClient(t), integrationDB)
+			g, err := groups.GetByID(ctx, fixture.GroupID)
+			require.NoError(t, err)
+			g.Platform = platform
+			price := 0.1
+			g.ModelPricing[0].PerRequestPrice = nil
+			g.ModelPricing[0].VideoRules = []service.VideoRelayPriceRule{{
+				Resolution: "480p", MinSeconds: 5, MaxSeconds: 30,
+				Unit: service.VideoRelayPricePerSecond, Price: &price,
+			}}
+			require.NoError(t, groups.Update(ctx, g))
+			key, err := NewAPIKeyRepository(testEntClient(t), integrationDB).GetByID(ctx, fixture.APIKeyID)
+			require.NoError(t, err)
+			repo := NewVideoRelayRepository(integrationDB)
+			h := newVideoRelayAuditRouter(t, integrationDB, repo)
+			accepted := videoRelayAuditRequest(h, key.Key, http.MethodPost, "/v1/videos", videoRelayQueueFixtureBody)
+			fixture.TaskID = inlineAcceptedID(t, accepted)
+			current, err := repo.Get(ctx, fixture.TaskID, fixture.UserID, fixture.APIKeyID)
+			require.NoError(t, err)
+			require.Equal(t, "0.50000000", current.HoldAmountText)
+			assertVideoRelayFunds(t, integrationDB, fixture, 9.5, 0.5, 0)
+
+			h.sendAccepted(t, accepted)
+			current, err = repo.Get(ctx, fixture.TaskID, fixture.UserID, fixture.APIKeyID)
+			require.NoError(t, err)
+			require.NotNil(t, current.SentAt)
+			makeVideoRelayTaskDue(t, integrationDB, current.TaskID)
+			claim, err := repo.ClaimDue(ctx)
+			require.NoError(t, err)
+			require.NotNil(t, claim)
+			require.Equal(t, current.TaskID, claim.TaskID)
+			h.tracker.ProcessClaim(ctx, claim)
+			current, err = repo.Get(ctx, fixture.TaskID, fixture.UserID, fixture.APIKeyID)
+			require.NoError(t, err)
+			require.Equal(t, service.VideoRelayCharged, current.BillingState)
+			require.NotNil(t, current.ChargedAmountText)
+			require.Equal(t, "0.50000000", *current.ChargedAmountText)
+			assertVideoRelayFunds(t, integrationDB, fixture, 9.5, 0, 1)
+		})
+	}
+}

@@ -61,7 +61,7 @@ func (r *accountRepository) ListVideoRepairAccounts(ctx context.Context, groupID
 		WHERE ag.group_id=g.id AND ac.deleted_at IS NULL AND ac.platform='openai' AND ac.type='apikey'
 		ORDER BY ac.id LIMIT $2 OFFSET $3
 	) a ON TRUE
-	WHERE g.id=$1 AND g.deleted_at IS NULL AND g.platform='openai' AND g.subscription_type='standard'`, groupID, limit, offset)
+	WHERE g.id=$1 AND g.deleted_at IS NULL AND g.platform IN ('openai','composite') AND g.subscription_type='standard'`, groupID, limit, offset)
 	if err != nil {
 		return nil, err
 	}

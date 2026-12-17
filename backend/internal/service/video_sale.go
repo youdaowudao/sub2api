@@ -24,7 +24,7 @@ func VideoPausedError() *VideoRelayError {
 }
 
 func (g *Group) HasPausedVideo() bool {
-	if g == nil || g.Platform != PlatformOpenAI {
+	if g == nil || !VideoRelayGroup(g.Platform, g.ModelPricing) {
 		return false
 	}
 	for _, v := range g.VideoPresentation {
@@ -36,7 +36,7 @@ func (g *Group) HasPausedVideo() bool {
 }
 
 func (g *Group) VideoPaused(model string) bool {
-	if g == nil || g.Platform != PlatformOpenAI || len(g.VideoPresentation) == 0 {
+	if g == nil || !VideoRelayGroup(g.Platform, g.ModelPricing) || len(g.VideoPresentation) == 0 {
 		return false
 	}
 	check := func(id string) bool {
@@ -167,6 +167,9 @@ func applyVideoSale(row, fields ScopedGroupPriceRow, policy *adminaccess.Policy,
 	if err != nil {
 		return nil, err
 	}
+	if policy != nil && !policy.VideoFullFor(id) && row.Text("platform") != PlatformOpenAI {
+		return nil, infraerrors.Forbidden("SCOPED_GROUP_FORBIDDEN", "销售操作未授权")
+	}
 	if err = validateVideoGroupPatchTime(row, fields, nil); err != nil {
 		return nil, err
 	}
@@ -266,7 +269,7 @@ func applyVideoSale(row, fields ScopedGroupPriceRow, policy *adminaccess.Policy,
 func mustVideoJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 
 func videoGroupFromRow(row ScopedGroupPriceRow, id int64) (*Group, error) {
-	if row.Text("platform") != PlatformOpenAI || row.Text("subscription_type") != "standard" {
+	if !isVideoRelayGroupPlatform(row.Text("platform")) || row.Text("subscription_type") != "standard" {
 		return nil, ErrGroupNotFound
 	}
 	_, cards, err := decodeScopedPriceCards(row["model_pricing"], PlatformOpenAI)
@@ -277,7 +280,7 @@ func videoGroupFromRow(row ScopedGroupPriceRow, id int64) (*Group, error) {
 	if invalid {
 		return nil, ErrVideoPresentationInvalid
 	}
-	g := &Group{ID: id, Platform: PlatformOpenAI, Status: row.Text("status"), SubscriptionType: "standard", ModelPricing: cards,
+	g := &Group{ID: id, Platform: row.Text("platform"), Status: row.Text("status"), SubscriptionType: "standard", ModelPricing: cards,
 		RequirePrivacySet: row.Bool("require_privacy_set"), AllowImageGeneration: row.Bool("allow_image_generation"), RateMultiplier: row.Number("rate_multiplier"), VideoRateIndependent: row.Bool("video_rate_independent"), VideoRateMultiplier: row.Number("video_rate_multiplier"), VideoPresentation: presentation}
 	if len(row["model_allowlist"]) > 0 && json.Unmarshal(row["model_allowlist"], &g.ModelAllowlist) != nil {
 		return nil, ErrScopedGroupPricingStored

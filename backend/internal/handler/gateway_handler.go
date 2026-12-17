@@ -1527,20 +1527,22 @@ func (h *GatewayHandler) modelsForGroup(c *gin.Context, group *service.Group, vi
 	}
 
 	if platform == service.PlatformComposite {
-		availableModels := h.compositeAvailableModels(c.Request.Context(), groupID, "", true)
-		if group != nil && group.ModelAllowlistEnabled() {
-			source := availableModels
-			if len(source) == 0 {
-				source = defaultModelIDsForPlatform(service.PlatformComposite)
-			}
-			writeAllowlistedModelsList(c, service.PlatformComposite, group.ModelAllowlist.FilterForListing(source))
-			return
+		models := h.compositeAvailableModels(c.Request.Context(), groupID, "", true)
+		if len(models) == 0 {
+			models = defaultModelIDsForPlatform(service.PlatformComposite)
 		}
-		if len(availableModels) > 0 {
-			writeModelsList(c, service.PlatformComposite, availableModels)
-			return
+		allowlisted := group != nil && group.ModelAllowlistEnabled()
+		if allowlisted {
+			models = group.ModelAllowlist.FilterForListing(models)
 		}
-		writeModelsList(c, service.PlatformComposite, defaultModelIDsForPlatform(service.PlatformComposite))
+		switch {
+		case group != nil && (h.openAIGatewayService.VideoCatalogEnabled(group) || group.HasPausedVideo()):
+			h.writeVideoAwareModelList(c, group, videoCatalog, openAIModelsList(models))
+		case allowlisted:
+			writeAllowlistedModelsList(c, service.PlatformComposite, models)
+		default:
+			writeModelsList(c, service.PlatformComposite, models)
+		}
 		return
 	}
 
@@ -1569,12 +1571,7 @@ func (h *GatewayHandler) modelsForGroup(c *gin.Context, group *service.Group, vi
 		default:
 			models = openai.DefaultModels
 		}
-		body, err := json.Marshal(gin.H{"object": "list", "data": models})
-		if err != nil {
-			writeOpenAIModelsError(c, http.StatusInternalServerError, "api_error", "Failed to encode model catalogue")
-			return
-		}
-		h.writeVideoAwareOpenAIModelsForGroup(c, group, videoCatalog, &service.OpenAIModelsResponse{Body: body}, false)
+		h.writeVideoAwareModelList(c, group, videoCatalog, models)
 		return
 	}
 
@@ -1616,6 +1613,15 @@ func (h *GatewayHandler) modelsForGroup(c *gin.Context, group *service.Group, vi
 	}
 
 	writeModelsListResponse(c, claude.DefaultModels)
+}
+
+func (h *GatewayHandler) writeVideoAwareModelList(c *gin.Context, group *service.Group, videoCatalog func() (map[string]*service.VideoModelSpec, error), models []openai.Model) {
+	body, err := json.Marshal(gin.H{"object": "list", "data": models})
+	if err != nil {
+		writeOpenAIModelsError(c, http.StatusInternalServerError, "api_error", "Failed to encode model catalogue")
+		return
+	}
+	h.writeVideoAwareOpenAIModelsForGroup(c, group, videoCatalog, &service.OpenAIModelsResponse{Body: body}, false)
 }
 
 // CodexModels returns the effective group model list using the manifest shape

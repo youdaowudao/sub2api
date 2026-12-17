@@ -86,7 +86,10 @@ export function collectVideoRelayQuoteCandidates(
     const concrete: VideoRelayQuoteCandidate[] = []
     const unknown: string[] = []
     const cards = group.model_pricing ?? []
-    if (group.platform !== 'openai' || !cards.some(card => card.billing_mode === 'video')) return { group, concrete, unknown }
+    const hasRelayPrice = group.platform === 'composite'
+      ? cards.some(card => card.video_rules != null)
+      : group.platform === 'openai' && cards.some(card => card.billing_mode === 'video')
+    if (!hasRelayPrice) return { group, concrete, unknown }
     const channelMapping = group.channel?.mapping?.openai ?? {}
     const exact = new Set<string>()
     const patterns = new Set<string>()

@@ -677,3 +677,36 @@ func TestVideoPriceWarningThresholdAndLazyRead(t *testing.T) {
 		require.Zero(t, repo.getValueCalls, "ordinary group save has no video pair")
 	}
 }
+
+func TestCompositeVideoRelayRulesAndGroupPricing(t *testing.T) {
+	rules := []VideoRelayPriceRule{relayRule("720p", VideoRelayPricePerItem, 5, 10, 1)}
+	price := 0.125
+	ordinary := ChannelModelPricing{Platform: PlatformOpenAI, BillingMode: BillingModePerRequest, PerRequestPrice: &price, Models: []string{"speech"}}
+	for _, platform := range []string{"", PlatformComposite, PlatformOpenAI} {
+		cards, err := normalizeGroupModelPricing(PlatformComposite, []ChannelModelPricing{
+			{Platform: platform, Models: []string{"video-model"}, BillingMode: BillingModeVideo, VideoRules: rules},
+			ordinary,
+		})
+		require.NoError(t, err)
+		require.Equal(t, PlatformOpenAI, cards[0].Platform)
+		require.Equal(t, rules, cards[0].VideoRules)
+		require.Equal(t, ordinary.Platform, cards[1].Platform)
+		key := &APIKey{Group: &Group{Platform: PlatformComposite, ModelPricing: cards}}
+		require.True(t, IsOpenAIVideoRelayRoute(key, "POST", "/v1/videos"))
+		require.True(t, IsOpenAIVideoRelayRoute(key, "GET", "/videos/:request_id/content"))
+		require.False(t, IsOpenAIVideoRelayRoute(key, "POST", "/v1/videos/generations"))
+		require.True(t, HasVideoRelayGroupPrice(key.Group.Platform, cards))
+		_, err = normalizeGroupModelPricing(PlatformOpenAI, cards)
+		require.NoError(t, err)
+	}
+	_, err := normalizeGroupModelPricing(PlatformComposite, []ChannelModelPricing{
+		{Platform: PlatformGemini, Models: []string{"video-model"}, BillingMode: BillingModeVideo, VideoRules: rules},
+	})
+	require.ErrorContains(t, err, "INVALID_VIDEO_RULES")
+	for _, platform := range []string{PlatformComposite, PlatformGrok} {
+		key := &APIKey{Group: &Group{Platform: platform, ModelPricing: []ChannelModelPricing{{BillingMode: BillingModeVideo}}}}
+		require.False(t, IsOpenAIVideoRelayRoute(key, "POST", "/v1/videos"))
+		require.False(t, HasVideoRelayGroupPrice(platform, key.Group.ModelPricing))
+	}
+	require.True(t, IsOpenAIVideoRelayRoute(&APIKey{Group: &Group{Platform: PlatformOpenAI}}, "POST", "/v1/videos"))
+}

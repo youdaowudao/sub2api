@@ -47,9 +47,9 @@ func (h *OpenAIGatewayHandler) Speech(c *gin.Context) {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
-	if apiKey.Group == nil || apiKey.Group.Platform != service.PlatformOpenAI {
+	if apiKey.Group == nil || (apiKey.Group.Platform != service.PlatformOpenAI && apiKey.Group.Platform != service.PlatformComposite) {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
-		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Speech requires an OpenAI group（语音合成仅支持 OpenAI 分组）")
+		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Speech requires an OpenAI or Composite group（语音合成仅支持 OpenAI 或组合分组）")
 		return
 	}
 	if h.cfg != nil && h.cfg.RunMode != config.RunModeStandard {

@@ -103,3 +103,16 @@ describe('customer video pricing', () => {
     expect(channelCards.find(card => card.includes('rule.pricing'))).not.toContain('customer-video-pricing')
   })
 })
+
+it('allows opening and editing a video rule card on a Composite group', async () => {
+  const wrapper = mountCard()
+  await wrapper.setProps({ platform: 'composite', enableVideoRules: true })
+  const option = wrapper.get<HTMLOptionElement>('option[value="rules"]')
+  expect(option.element.disabled).toBe(false)
+  await wrapper.get('select:has(option[value="rules"])').setValue('rules')
+  const rulesEntry = wrapper.emitted('update')!.at(-1)![0] as PricingFormEntry
+  expect(rulesEntry.video_rules).toHaveLength(1)
+  expect(rulesEntry.per_request_price).toBeNull()
+  await wrapper.setProps({ entry: rulesEntry })
+  expect(wrapper.findComponent({ name: 'VideoPriceRulesField' }).exists()).toBe(true)
+})

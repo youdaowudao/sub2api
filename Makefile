@@ -201,6 +201,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/channel-monitor-v2/__tests__/monitorFormat.spec.ts \
 	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.modelDefaultPrice.spec.ts \
+	src/views/admin/__tests__/GroupsView.compositePlatforms.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.videoMode.spec.ts \
 	src/components/admin/channel/__tests__/VideoRelayRules.spec.ts \
 	src/components/account/__tests__/VideoRelaySettings.spec.ts \
