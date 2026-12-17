@@ -217,7 +217,7 @@ func patchScopedCards(raw, patch json.RawMessage, platform string, videoOnly boo
 		return nil, scopedGroupPricingValidationError(err)
 	}
 	if input.CreateOnly != nil {
-		if !*input.CreateOnly || platform != PlatformOpenAI || len(newCards) != 1 || len(input.Remove) != 0 ||
+		if !*input.CreateOnly || !isVideoRelayGroupPlatform(platform) || len(newCards) != 1 || len(input.Remove) != 0 ||
 			newCards[0].BillingMode != BillingModeVideo || newCards[0].Platform != PlatformOpenAI ||
 			len(newCards[0].Models) != 1 || !validVideoPresentationID(newCards[0].Models[0]) {
 			return nil, ErrVideoPresentationInvalid

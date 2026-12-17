@@ -602,6 +602,9 @@ func parseOpenAIImageDimensions(_ textproto.MIMEHeader) (int, int) {
 	return 0, 0
 }
 
+// CompositeOpenAIImagesDefaultModel is used when an Images request omits its model.
+const CompositeOpenAIImagesDefaultModel = "gpt-image-2.6-sunburst"
+
 func applyOpenAIImagesDefaults(req *OpenAIImagesRequest) {
 	if req == nil {
 		return

@@ -3,9 +3,11 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -2273,4 +2275,78 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingDrainsAfterClientDiscon
 	require.Equal(t, 5, result.Usage.InputTokens)
 	require.Equal(t, 9, result.Usage.OutputTokens)
 	require.Equal(t, 4, result.Usage.ImageOutputTokens)
+}
+
+func TestCompositeImagesDefaultUsesTheSameUpstreamModelAsExplicit(t *testing.T) {
+	const defaultModel = "gpt-image-2.6-sunburst"
+	for _, mapped := range []string{defaultModel, "gpt-image-mapped"} {
+		for _, upload := range []bool{false, true} {
+			for _, explicit := range []bool{false, true} {
+				model := ""
+				if explicit {
+					model = defaultModel
+				}
+				var body bytes.Buffer
+				path := "/v1/images/generations"
+				contentType := "application/json"
+				if upload {
+					path = "/v1/images/edits"
+					writer := multipart.NewWriter(&body)
+					require.NoError(t, writer.WriteField("prompt", "fixture"))
+					if explicit {
+						require.NoError(t, writer.WriteField("model", model))
+					}
+					file, err := writer.CreateFormFile("image", "fixture.png")
+					require.NoError(t, err)
+					_, err = io.WriteString(file, "fixture image")
+					require.NoError(t, err)
+					require.NoError(t, writer.Close())
+					contentType = writer.FormDataContentType()
+				} else {
+					require.NoError(t, json.NewEncoder(&body).Encode(map[string]string{"prompt": "fixture", "model": model}))
+				}
+				upstream := &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"created":123,"data":[{"b64_json":"aGVsbG8="}]}`)),
+				}}
+				svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx := WithCompositeRouteDecision(context.Background(), CompositeRouteDecision{
+					Matched: true, TargetPlatform: PlatformOpenAI,
+					PublicModel: defaultModel, UpstreamModel: defaultModel,
+				})
+				c.Request = httptest.NewRequest(http.MethodPost, path, &body).WithContext(ctx)
+				c.Request.Header.Set("Content-Type", contentType)
+
+				parsed, err := svc.ParseOpenAIImagesRequest(c, body.Bytes())
+				require.NoError(t, err)
+				require.Equal(t, defaultModel, parsed.Model)
+				account := &Account{ID: 7, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Credentials: map[string]any{
+					"base_url": "https://fixture.invalid/v1", "api_key": "synthetic",
+					"model_mapping": map[string]any{defaultModel: mapped},
+				}}
+				result, err := svc.ForwardImages(ctx, c, account, body.Bytes(), parsed, "")
+				require.NoError(t, err)
+				require.Equal(t, mapped, result.UpstreamModel)
+				if !upload {
+					require.Equal(t, mapped, gjson.GetBytes(upstream.lastBody, "model").String())
+					continue
+				}
+				_, params, err := mime.ParseMediaType(upstream.lastReq.Header.Get("Content-Type"))
+				require.NoError(t, err)
+				parts, err := multipart.NewReader(bytes.NewReader(upstream.lastBody), params["boundary"]).ReadForm(64 << 10)
+				require.NoError(t, err)
+				require.Equal(t, []string{mapped}, parts.Value["model"])
+				require.Len(t, parts.File["image"], 1)
+				original, err := parts.File["image"][0].Open()
+				require.NoError(t, err)
+				content, err := io.ReadAll(original)
+				require.NoError(t, err)
+				require.NoError(t, original.Close())
+				require.NoError(t, parts.RemoveAll())
+				require.Equal(t, "fixture image", string(content))
+			}
+		}
+	}
 }

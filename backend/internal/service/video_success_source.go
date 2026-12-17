@@ -189,12 +189,21 @@ func (s *ModelPlazaService) RefreshVideoSuccess(ctx context.Context) error {
 	return s.videoGateway.refreshVideoSuccess(ctx, false)
 }
 
+func (s *ModelPlazaService) RefreshVideoSuccessSite(ctx context.Context, host string) error {
+	if s == nil || s.videoGateway == nil || s.videoGateway.settingService == nil {
+		return errVideoSuccessRead
+	}
+	return s.videoGateway.refreshVideoSuccessSite(ctx, host)
+}
+
 var errVideoSuccessRead = infraerrors.ServiceUnavailable("VIDEO_SUCCESS_READ", "统计更新失败，仅显示匹配的有效手填数据，请核对网址和数据格式后重试")
+var errVideoSuccessBusy = infraerrors.Conflict("VIDEO_SUCCESS_BUSY", "统计正在更新，请稍后再试")
+var errVideoSuccessChanged = infraerrors.Conflict("VIDEO_SUCCESS_CHANGED", "统计设置已变更，本次结果已丢弃，请重新更新")
 
 func (s *OpenAIGatewayService) refreshVideoSuccess(ctx context.Context, scheduled bool) error {
 	v := &s.settingService.videoSuccess
 	if !v.refreshing.TryLock() {
-		return infraerrors.Conflict("VIDEO_SUCCESS_BUSY", "统计正在更新，请稍后再试")
+		return errVideoSuccessBusy
 	}
 	defer v.refreshing.Unlock()
 	state := v.current.Load()
@@ -203,7 +212,7 @@ func (s *OpenAIGatewayService) refreshVideoSuccess(ctx context.Context, schedule
 	}
 	feed := s.fetchVideoSuccess(ctx, state.config.URL)
 	if !v.current.CompareAndSwap(state, &videoSuccessSnapshot{config: state.config, feed: feed}) {
-		return infraerrors.Conflict("VIDEO_SUCCESS_CHANGED", "统计设置已变更，本次结果已丢弃，请重新更新")
+		return errVideoSuccessChanged
 	}
 	if feed == nil {
 		return errVideoSuccessRead
@@ -288,7 +297,7 @@ func (s *OpenAIGatewayService) runVideoSuccessUpdates(ctx context.Context) {
 						_ = s.refreshVideoSuccess(ctx, true)
 					}
 				} else if time.Now().Before(nextVideoStatsWindow(at)) {
-					s.refreshBuiltinVideoStats(ctx, config, site)
+					s.refreshBuiltinVideoStats(ctx, config, site, nextVideoStatsWindow(at))
 				}
 			}
 		}

@@ -26,7 +26,7 @@ func (p VideoSpecPause) matches(res string, with bool) bool {
 type videoPauses []VideoSpecPause
 
 func (g *Group) specPauses(model string) videoPauses {
-	if g == nil || g.Platform != PlatformOpenAI || len(g.VideoPresentation) == 0 {
+	if g == nil || !VideoRelayGroup(g.Platform, g.ModelPricing) || len(g.VideoPresentation) == 0 {
 		return nil
 	}
 	lookup := func(name string) videoPauses {

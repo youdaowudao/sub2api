@@ -8,11 +8,13 @@ export interface ConnectRequest {
   public: string
   expires: number
   apps: string[]
+  login_required?: true
 }
 
 export interface Launch {
   req: ConnectRequest
   automatic: boolean
+  bridge?: true
 }
 
 export function decode(text: string) {
@@ -36,7 +38,8 @@ export function readRequest(fragment: string, referrer: string): Launch | null {
         !Array.isArray(req.apps) || !req.apps.length || req.apps.length > 4 ||
         req.apps.some(app => typeof app !== 'string' || !/^[a-z]{1,32}$/.test(app)) ||
         new Set(req.apps).size !== req.apps.length ||
-        Object.keys(req).some(k => !['v', 'id', 'public', 'port', 'expires', 'apps'].includes(k))) return null
+        ('login_required' in req && req.login_required !== true) ||
+        Object.keys(req).some(k => !['v', 'id', 'public', 'port', 'expires', 'apps', 'login_required'].includes(k))) return null
     const automatic = referrer === 'http://127.0.0.1:' + req.port + '/'
     return !referrer || automatic ? { req, automatic } : null
   } catch {
@@ -44,8 +47,37 @@ export function readRequest(fragment: string, referrer: string): Launch | null {
   }
 }
 
+export function saveAutoConnectForLogin(launch: Launch, bridge = launch.bridge === true) {
+  try {
+    const fragment = '#' + encode(new TextEncoder().encode(JSON.stringify(launch.req)))
+    sessionStorage.setItem(pending, JSON.stringify({ fragment, automatic: launch.automatic, ...(bridge ? { bridge } : {}) }))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readSavedLaunch(raw: string | null): Launch | null {
+  if (!raw) return null
+  const saved = JSON.parse(raw)
+  const launch = readRequest(saved.fragment, '')
+  if (!launch) return null
+  const automatic = saved.automatic === true
+  const bridge = automatic && saved.bridge === true && launch.req.login_required === true
+  return { req: launch.req, automatic, ...(bridge ? { bridge: true as const } : {}) }
+}
+
+export function readAutoConnectLoginBridge(): Launch | null {
+  try {
+    const launch = readSavedLaunch(sessionStorage.getItem(pending))
+    return launch?.bridge ? launch : null
+  } catch {
+    return null
+  }
+}
+
 // Keep only the public launch fragment across login. A direct visit cannot resume an abandoned login.
-export function enterAutoConnect(fragment: string, from: string, initial: boolean, loggedIn: boolean): Launch | null {
+export function enterAutoConnect(fragment: string, from: string, initial: boolean, loggedIn: boolean, bridgeReturn = false): Launch | null {
   try {
     const saved = sessionStorage.getItem(pending)
     sessionStorage.removeItem(pending)
@@ -57,11 +89,15 @@ export function enterAutoConnect(fragment: string, from: string, initial: boolea
       }
       return loggedIn ? launch : null
     }
-    if (!saved || !loggedIn || initial ||
-        !(['/login', '/register', '/email-verify'].includes(from) || from.startsWith('/auth/'))) return null
-    const data = JSON.parse(saved)
-    const launch = readRequest(data.fragment, '')
-    return launch && { req: launch.req, automatic: data.automatic === true }
+    if (!saved || !loggedIn) return null
+    if (bridgeReturn) {
+      const launch = readSavedLaunch(saved)
+      return launch?.bridge ? launch : null
+    }
+    if (initial || !(['/login', '/register', '/email-verify'].includes(from) || from.startsWith('/auth/'))) {
+      return null
+    }
+    return readSavedLaunch(saved)
   } catch {
     return null
   }

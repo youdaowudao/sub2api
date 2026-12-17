@@ -159,18 +159,23 @@ type SystemSettings struct {
 	GoogleOAuthRedirectURL            string
 	GoogleOAuthFrontendRedirectURL    string
 
-	SiteName                    string
-	SiteLogo                    string
-	SiteSubtitle                string
-	APIBaseURL                  string
-	ContactInfo                 string
-	DocURL                      string
-	HomeContent                 string
-	CompactHomeEnabled          bool
-	HideCcsImportButton         bool
-	QuickImportImageGroupID     int64
-	QuickImportGPTGroupIDs      []int64
-	QuickImportTextModelID      string
+	SiteName                string
+	SiteLogo                string
+	SiteSubtitle            string
+	APIBaseURL              string
+	ContactInfo             string
+	DocURL                  string
+	HomeContent             string
+	CompactHomeEnabled      bool
+	HideCcsImportButton     bool
+	QuickImportImageGroupID int64
+	QuickImportGPTGroupIDs  []int64
+	QuickImportTextModelID  string
+
+	AutoConnectCodexGroupID       int64
+	AutoConnectClaudeGroupID      int64
+	AutoConnectAntigravityGroupID int64
+
 	PurchaseSubscriptionEnabled bool
 	PurchaseSubscriptionURL     string
 	TableDefaultPageSize        int

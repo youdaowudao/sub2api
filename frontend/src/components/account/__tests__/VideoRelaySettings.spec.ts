@@ -319,3 +319,24 @@ it('keeps inherited defaults distinct from explicit duration overrides for each 
  await w.get('select').setValue('discrete')
  expect(row.value).toEqual({max_seconds:30,allowed_seconds:[10,20],default_seconds:10})
 })
+
+it('offers a newly selected Composite group only when it has a relay rule card', () => {
+  const legacy = { ...videoGroup(['legacy-model']), id: 2, platform: 'composite' }
+  const relay = {
+    ...videoGroup(['public-model']),
+    id: 3,
+    platform: 'composite',
+    model_pricing: [{
+      ...videoGroup(['public-model']).model_pricing[0],
+      platform: 'openai',
+      video_rules: [{ resolution: '720p', min_seconds: 5, max_seconds: 10, unit: 'per_item', price: 0.7, has_reference_video: false }],
+    }],
+  }
+  const [legacyCandidates, relayCandidates] = collectVideoRelayQuoteCandidates(
+    [legacy, relay], [{ from: 'public-model', to: 'base-model' }], [],
+  )
+  expect(legacyCandidates.concrete).toEqual([])
+  expect(relayCandidates.concrete).toEqual([
+    { name: 'public-model', base: 'base-model', card: relay.model_pricing[0], restricted: false },
+  ])
+})

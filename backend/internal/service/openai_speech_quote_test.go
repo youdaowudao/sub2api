@@ -155,3 +155,24 @@ func TestOpenAISpeechFinalChannelRestrictionUsesActualMappedAccount(t *testing.T
 		require.Equal(t, source == BillingModelSourceRequested, OpenAISpeechAccountRoutingAllowed(routeCtx, account, "intermediate"))
 	}
 }
+
+func TestCompositeSpeechQuoteUsesOriginalPriceAndUsage(t *testing.T) {
+	svc, key, ctx, usage, billing, rates := speechQuoteFixture(0.125, 2)
+	key.Group.Platform = PlatformComposite
+	key.Group.ProfitControlEnabled = false
+	key.Group.ModelPricing[0].Platform = PlatformOpenAI
+	ctx = WithResolvedTargetPlatform(ctx, PlatformOpenAI)
+	ctx, quote, err := svc.PrepareOpenAISpeechQuote(ctx, key, "public-speech", time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 0.25, quote.ReservationAmount())
+	account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"base_url": "https://fixture.invalid", "openai_capabilities": []string{"audio_speech"}}}
+	require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{RequestID: "openai_speech:composite-fixture", Model: "public-speech", UpstreamModel: "private-mapped"},
+		APIKey: key, User: key.User, Account: account, SpeechQuote: quote, QuotaPlatform: QuotaPlatform(ctx, key),
+		InboundEndpoint: "/v1/audio/speech", UpstreamEndpoint: "/v1/audio/speech",
+	}))
+	require.Equal(t, 1, rates.calls)
+	require.Equal(t, 0.25, billing.lastCmd.BalanceCost)
+	require.Equal(t, 0.25, usage.lastLog.ActualCost)
+}

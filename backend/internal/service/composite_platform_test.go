@@ -344,3 +344,71 @@ func TestCompositeConcretePlatformsIncludeOllamaCloud(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, PlatformOllamaCloud, route.TargetPlatform)
 }
+
+func TestArtworkGroupExactMappingsResolveToOpenAI(t *testing.T) {
+	// Public names and account memberships from the approved group snapshot.
+	// Only the presence of a nonempty mapping is relevant to ownership.
+	claims := []struct {
+		model    string
+		accounts []int64
+	}{
+		{"gemini-nano-banana-3", []int64{137, 616}},
+		{"gpt-image-1k-th", []int64{136}},
+		{"gpt-image-2", []int64{136, 250}},
+		{"gpt-image-2.5-flare", []int64{136, 250}},
+		{"gpt-image-2.5-sunburst", []int64{136, 250}},
+		{"gpt-image-2.6-flare", []int64{136, 250}},
+		{"gpt-image-2.6-sunburst", []int64{136, 250}},
+		{"grok-imagine-image-2.0", []int64{626}},
+		{"grok-imagine-video-1.5", []int64{570}},
+		{"happywan(30图10视频10音频/2-45秒/480P-720P-1080P/按秒)", []int64{558}},
+		{"minimax-h3(9图3视频3音频/5-15秒/768P/按秒)", []int64{558}},
+		{"muse-tts", []int64{569, 571}},
+		{"muse-video", []int64{569, 571}},
+		{"nano-banana-2", []int64{136, 137, 246, 616}},
+		{"nano-banana-2.1", []int64{136, 137, 616}},
+		{"nano-banana-3", []int64{137, 616}},
+		{"nano-banana-pro", []int64{136, 137, 246, 616}},
+		{"seedance2.0-fast(9图/5秒、10秒、15秒/720P/按次)", []int64{558}},
+		{"seedance2.0-fast(9图/无视频/5-15秒/480P-720P/按次)", []int64{611}},
+		{"seedance2.0-fast(9图3视频3音频/4-15秒/480P-720P/按秒)", []int64{558}},
+		{"seedance2.0-fast(9图3视频3音频/4-15秒/720P/按秒)", []int64{558}},
+		{"seedance2.0-mini(9图/无视频/5-15秒/480P-720P/按秒)", []int64{611}},
+		{"seedance2.0-mini(全参/9图3视频3音频/5-12秒/480P/按秒)", []int64{558}},
+		{"seedance2.5(30图10视频10音频/4-30秒/480P-720P-1080P/按秒)", []int64{558}},
+		{"seedance2.5(全参过人脸/30图10视频10音频/4-30秒/720P/按次)", []int64{558}},
+		{"seedance2.5-pro(过人脸/30图10音频/4-30秒/720P/按秒)", []int64{558}},
+		{"vidu-q4(15图/无视频/5-10秒/720P-1080P/按次)", []int64{611}},
+		{"wan3.0(10图5音频/2-30秒/480P-720P-1080P/按秒)", []int64{611}},
+	}
+	mappings := make(map[int64]map[string]any)
+	for _, claim := range claims {
+		for _, id := range claim.accounts {
+			if mappings[id] == nil {
+				mappings[id] = map[string]any{}
+			}
+			mappings[id][claim.model] = claim.model
+		}
+	}
+	repo := &compositeOwnershipAccountRepo{}
+	for id, mapping := range mappings {
+		repo.accounts = append(repo.accounts, Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+			Credentials: map[string]any{"model_mapping": mapping}})
+	}
+	gateway := &GatewayService{accountRepo: repo}
+	resolver := NewCompositeRouteResolver(nil)
+	resolver.SetModelOwnershipResolver(gateway.resolveCompositeModelOwnership)
+	for _, claim := range claims {
+		for _, endpoint := range []string{
+			CompositeRouteEndpointImages, CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions,
+		} {
+			decision, err := resolver.Resolve(context.Background(), 8, claim.model, endpoint)
+			require.NoError(t, err, "%s %s", endpoint, claim.model)
+			require.True(t, decision.Matched, "%s %s", endpoint, claim.model)
+			require.Equal(t, PlatformOpenAI, decision.TargetPlatform, "%s %s", endpoint, claim.model)
+			require.Equal(t, CompositeRouteSourceAccount, decision.Source, "%s %s", endpoint, claim.model)
+			require.Equal(t, CompositeClaimExplicit, decision.RequiredClaimStrength)
+			require.Empty(t, decision.CandidatePlatforms)
+		}
+	}
+}

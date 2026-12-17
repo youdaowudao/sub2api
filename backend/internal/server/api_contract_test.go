@@ -920,6 +920,9 @@ func TestAPIContracts(t *testing.T) {
 						"home_content": "",
 					"hide_ccs_import_button": false,
 					"quick_import_image_group_id": 0,
+					"auto_connect_codex_group_id": 0,
+					"auto_connect_claude_group_id": 0,
+					"auto_connect_antigravity_group_id": 0,
 					"quick_import_gpt_group_ids": [],
 					"quick_import_text_model_id": "",
 					"user_account_block_duration_hours": 24,
@@ -1252,6 +1255,9 @@ func TestAPIContracts(t *testing.T) {
 					"home_content": "",
 					"hide_ccs_import_button": false,
 					"quick_import_image_group_id": 0,
+					"auto_connect_codex_group_id": 0,
+					"auto_connect_claude_group_id": 0,
+					"auto_connect_antigravity_group_id": 0,
 					"quick_import_gpt_group_ids": [],
 					"quick_import_text_model_id": "",
 					"user_account_block_duration_hours": 24,
@@ -1642,7 +1648,7 @@ func newContractDeps(t *testing.T) *contractDeps {
 	v1Keys.Use(jwtAuth)
 	v1Keys.GET("/keys", apiKeyHandler.List)
 	v1Keys.POST("/keys", apiKeyHandler.Create)
-	v1Keys.GET("/groups/available", apiKeyHandler.GetAvailableGroups)
+	v1Keys.GET("/groups/available", func(c *gin.Context) { apiKeyHandler.GetAvailableGroups(c, settingService) })
 
 	v1Usage := v1.Group("")
 	v1Usage.Use(jwtAuth)

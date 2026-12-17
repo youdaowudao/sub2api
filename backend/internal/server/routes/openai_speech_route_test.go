@@ -31,7 +31,7 @@ func TestOpenAISpeechRoutesUseOriginalIngressChecks(t *testing.T) {
 				{"allowlist", service.PlatformOpenAI, `{"model":"blocked","input":"hello","voice":"nova"}`, true, 404},
 				{"conflicting_input", service.PlatformOpenAI, `{"model":"public","input":"secret","input":"other","voice":"nova"}`, true, 400},
 				{"duplicate_model", service.PlatformOpenAI, `{"model":"public","model":"public","input":"hello","voice":"nova"}`, true, 400},
-				{"composite", service.PlatformComposite, `{"model":"public","input":"hello","voice":"nova"}`, true, 404},
+				{"composite", service.PlatformComposite, `{"model":"public","input":"hello","voice":"nova"}`, true, 500},
 				{"grok", service.PlatformGrok, `{"model":"public","input":"hello","voice":"nova"}`, true, 404},
 				{"gemini", service.PlatformGemini, `{"model":"public","input":"hello","voice":"nova"}`, true, 404},
 			} {

@@ -1,13 +1,15 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PaginatedResponse } from '@/types'
+import type { VideoSuccessSource } from '@/api/videoModels'
 import type { ChargeCheckResult, VideoTask, VideoBillingCheck, VideoBillingCheckEntry } from '@/api/admin/videoTasks'
 import VideoTasksView from '../VideoTasksView.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const { list, checkUpstreamCharge } = vi.hoisted(() => ({ list: vi.fn(), checkUpstreamCharge: vi.fn() }))
-const source = vi.hoisted(()=>({getSource:vi.fn(),saveSource:vi.fn(),refreshSource:vi.fn()}))
+const source = vi.hoisted(()=>({getSource:vi.fn(),saveSource:vi.fn(),refreshSource:vi.fn(),admin:vi.fn()}))
 vi.mock('@/api/videoModels',()=>({videoModelsAPI:source}))
+vi.mock('@/stores/app',()=>({useAppStore:()=>({cachedPublicSettings:{}})}))
 const {mode}=vi.hoisted(()=>({mode:{simple:false}}))
 vi.mock('@/stores/auth', async () => {
   const { reactive } = await import('vue')
@@ -84,6 +86,7 @@ describe('VideoTasksView', () => {
     source.getSource.mockReset()
     source.saveSource.mockReset()
     source.refreshSource.mockReset()
+    source.admin.mockReset().mockResolvedValue({groups:[],selected:null})
     statsLocale.value = ''
     mode.simple=false
     localStorage.clear()
@@ -95,13 +98,15 @@ describe('VideoTasksView', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
-  it('loads statistics settings only on demand and updates only on command', async()=>{
+  it('opens statistics settings in the model list and refreshes a newly saved URL', async()=>{
     list.mockResolvedValue(page([]))
     localStorage.setItem('auth_token','fixture.'+btoa(JSON.stringify({user_id:12,sid:'video-session'}))+'.synthetic')
     source.getSource.mockResolvedValue({statistics_url:'',enabled:false})
     const view=render()
     await flushPromises()
     expect(source.getSource).not.toHaveBeenCalled()
+    expect(view.find('[data-test="success-settings"]').exists()).toBe(false)
+    await view.get('[data-testid="video-models-tab"]').trigger('click')
     await view.get('[data-test="success-settings"]').trigger('click')
     await flushPromises()
     const panel=view.get('[data-test="success-form"]')
@@ -110,16 +115,16 @@ describe('VideoTasksView', () => {
     expect(panel.get('[data-test="refresh-success"]').attributes('disabled')).toBeDefined()
     const saved={statistics_url:'https://statistics.example.test/feed',enabled:true}
     source.saveSource.mockResolvedValue(saved)
+    source.refreshSource.mockResolvedValue(saved)
     await panel.get('input[type="url"]').setValue(saved.statistics_url)
     await toggle.setValue(true)
     await panel.trigger('submit')
     await flushPromises()
     expect(source.saveSource).toHaveBeenCalledWith(saved,expect.anything())
-    expect(source.refreshSource).not.toHaveBeenCalled()
-    source.refreshSource.mockResolvedValue(saved)
+    expect(source.refreshSource).toHaveBeenCalledTimes(1)
     await panel.get('[data-test="refresh-success"]').trigger('click')
     await flushPromises()
-    expect(source.refreshSource).toHaveBeenCalledTimes(1)
+    expect(source.refreshSource).toHaveBeenCalledTimes(2)
     statsLocale.value = 'en'
     for (const [reason, message] of [
       ['VIDEO_SUCCESS_BUSY', 'Statistics are being updated. Try again shortly.'],
@@ -128,14 +133,15 @@ describe('VideoTasksView', () => {
       source.refreshSource.mockRejectedValueOnce({ reason, message: '原始错误' })
       await panel.get('[data-test="refresh-success"]').trigger('click')
       await flushPromises()
-      expect(view.get('[role="status"]').text()).toBe(message)
+      expect(view.get('[data-test="stats-message"]').text()).toBe(message)
       expect(view.text()).not.toContain('videoSpecs.sourceRefreshed')
     }
     await panel.get('input[type="url"]').setValue('http://public.example.test')
     source.saveSource.mockRejectedValueOnce({reason:'VIDEO_SUCCESS_URL',message:'原始错误'})
     await panel.trigger('submit')
     await flushPromises()
-    expect(view.get('[role="status"]').text()).toContain('public HTTPS URL')
+    expect(view.get('[data-test="stats-message"]').text()).toContain('public HTTPS URL')
+    expect(source.refreshSource).toHaveBeenCalledTimes(4)
     expect(list).toHaveBeenCalledTimes(1)
   })
 
@@ -151,6 +157,7 @@ describe('VideoTasksView', () => {
     source.getSource.mockResolvedValue(saved)
     const view = render()
     await flushPromises()
+    await view.get('[data-testid="video-models-tab"]').trigger('click')
     await view.get('[data-test="success-settings"]').trigger('click')
     await flushPromises()
     const panel = view.get('[data-test="success-form"]')
@@ -169,13 +176,126 @@ describe('VideoTasksView', () => {
       statistics_url: '', enabled: true, daily_runs: 3, show_counts_to_users: true,
       video_stats_sources: [{ host: 'new.example.test', metric: 'success', secret_configured: false }],
     })
+    source.refreshSource.mockResolvedValue({
+      statistics_url: '', enabled: true, daily_runs: 3, show_counts_to_users: true,
+      video_stats_sources: [{ host: 'new.example.test', metric: 'success', last_at: '2026-12-15T01:00:00Z', last_result: 'success' }],
+    })
     await panel.trigger('submit')
     await flushPromises()
     expect(source.saveSource).toHaveBeenCalledWith({
       statistics_url: '', enabled: true, daily_runs: 3, show_counts_to_users: true,
       video_stats_sources: [{ host: 'new.example.test', metric: 'success' }],
     }, expect.anything())
-    expect(source.refreshSource).not.toHaveBeenCalled()
+    expect(source.refreshSource).toHaveBeenCalledTimes(1)
+    expect(source.refreshSource).toHaveBeenCalledWith(expect.anything(), 'new.example.test')
+  })
+
+  it('updates only the requested saved domain with scheduling off and shows its model matches', async () => {
+    list.mockResolvedValue(page([]))
+    localStorage.setItem('auth_token', 'fixture.' + btoa(JSON.stringify({ user_id: 12, sid: 'video-session' })) + '.synthetic')
+    const group = {id:15,name:'Video',enabled:true,models:[],issues:[],price_cards:[],model_costs:{},presentation:{},price_warning_margin_percent:50}
+    const other = {...group,id:16,name:'Other'}
+    const groups = [group,other]
+    const lastAt = '2026-12-15T01:00:00Z'
+    source.admin.mockResolvedValueOnce({groups,selected:group}).mockResolvedValueOnce({
+      groups, selected: {...group, stats_matches: {'one.example.test': {total:9, matched:8, collected_at:lastAt}}},
+    }).mockResolvedValueOnce({groups,selected:other}).mockResolvedValueOnce({groups,selected:group})
+    const sites = [{host:'one.example.test',metric:'output'}, {host:'two.example.test',metric:'success'}]
+    source.getSource.mockResolvedValue({statistics_url:'',enabled:false,video_stats_sources:sites})
+    source.refreshSource.mockResolvedValue({statistics_url:'',enabled:false,
+      video_stats_sources:[{...sites[0],last_at:lastAt,last_result:'success'},sites[1]]})
+    const view = render()
+    await view.get('[data-testid="video-models-tab"]').trigger('click')
+    await view.get('[data-test="success-settings"]').trigger('click')
+    await flushPromises()
+    const rows = view.findAll('[data-test="stats-site"]')
+    await rows[0].get('[data-test="refresh-stats-site"]').trigger('click')
+    await flushPromises()
+    expect(source.refreshSource).toHaveBeenCalledTimes(1)
+    expect(source.refreshSource).toHaveBeenCalledWith(expect.anything(), 'one.example.test')
+    expect(source.admin).toHaveBeenCalledTimes(2)
+    expect(source.admin).toHaveBeenLastCalledWith(15,expect.anything(),true)
+    expect(rows[0].get('[data-test="stats-status"]').text()).toContain('videoSpecs.statsMatched 9 8 1')
+    expect(rows[1].get('[data-test="stats-status"]').text()).toContain('videoSpecs.statsNotChecked')
+    const groupSelect = view.get('[data-testid="video-catalog-group"]')
+    await groupSelect.setValue(16)
+    await flushPromises()
+    await groupSelect.setValue(15)
+    await flushPromises()
+    expect(rows[0].get('[data-test="stats-status"]').text()).not.toContain('videoSpecs.statsMatched')
+    expect(source.admin).toHaveBeenCalledTimes(4)
+  })
+
+  it('checks each source once on first enable, reports a partial failure and skips frequency-only changes', async () => {
+    list.mockResolvedValue(page([]))
+    localStorage.setItem('auth_token', 'fixture.' + btoa(JSON.stringify({ user_id: 12, sid: 'video-session' })) + '.synthetic')
+    statsLocale.value = 'zh'
+    const sites: NonNullable<VideoSuccessSource['video_stats_sources']> = [
+      { host: 'one.example.test', metric: 'output', secret_configured: false },
+      { host: 'two.example.test', metric: 'success', secret_configured: true },
+    ]
+    const initial = { statistics_url: '', enabled: false, daily_runs: 2, video_stats_sources: sites }
+    const enabled = { ...initial, enabled: true }
+    const lastAt = '2026-12-15T01:00:00Z'
+    const denied = { ...sites[0], last_at: lastAt, last_result: 'failed', last_reason: 'denied', http_status: 403 }
+    const refreshed = { ...enabled, video_stats_sources: [denied, {...sites[1],last_at:lastAt,last_result:'success'}] }
+    source.getSource.mockResolvedValue(initial)
+    source.saveSource.mockResolvedValueOnce(enabled).mockResolvedValueOnce({...refreshed,daily_runs:3})
+    source.refreshSource.mockResolvedValueOnce({...enabled,video_stats_sources:[denied,sites[1]]}).mockResolvedValueOnce(refreshed)
+    const view = render()
+    await view.get('[data-testid="video-models-tab"]').trigger('click')
+    await view.get('[data-test="success-settings"]').trigger('click')
+    await flushPromises()
+    const panel = view.get('[data-test="success-form"]')
+    await panel.get('[data-test="stats-enabled"]').setValue(true)
+    await panel.trigger('submit')
+    await flushPromises()
+    expect(source.refreshSource.mock.calls.map(([,host])=>host)).toEqual(['one.example.test','two.example.test'])
+    const rows = panel.findAll('[data-test="stats-status"]')
+    expect(rows[0].text()).toContain('查询被拒绝（403）')
+    expect(rows[1].text()).toContain('已读取型号汇总')
+    await panel.get('[data-test="stats-daily-runs"]').setValue(3)
+    await panel.trigger('submit')
+    await flushPromises()
+    expect(source.refreshSource).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['before refresh','during refresh','during group change','with the zero threshold field cleared'])('preserves the model-list context %s', async (timing) => {
+    list.mockResolvedValue(page([]))
+    localStorage.setItem('auth_token', 'fixture.' + btoa(JSON.stringify({ user_id: 12, sid: 'video-session' })) + '.synthetic')
+    const cleared = timing === 'with the zero threshold field cleared'
+    const first = {id:15,name:'First',enabled:true,models:[],issues:[],price_cards:[],model_costs:{},presentation:{},price_warning_margin_percent:cleared?0:50}
+    const second = {...first,id:16,name:'Second'}
+    const groups = [first,second]
+    let finishCatalog!: (value: {groups: typeof groups; selected: typeof first}) => void
+    const pendingCatalog = new Promise<{groups: typeof groups; selected: typeof first}>(resolve => { finishCatalog = resolve })
+    source.admin.mockResolvedValueOnce({groups,selected:first}).mockReturnValueOnce(pendingCatalog)
+    const initial: VideoSuccessSource = {statistics_url:'',enabled:true,video_stats_sources:[{host:'one.example.test',metric:'success',secret_configured:false}]}
+    let finishRefresh!: (data: VideoSuccessSource) => void
+    source.getSource.mockResolvedValue(initial)
+    source.refreshSource.mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve }))
+    const view = render()
+    await view.get('[data-testid="video-models-tab"]').trigger('click')
+    await view.get('[data-test="success-settings"]').trigger('click')
+    await flushPromises()
+    const line = view.get<HTMLInputElement>('input[aria-label="videoSpecs.lineTitle"]')
+    await view.get('[data-test="refresh-stats-site"]').trigger('click')
+    if (timing === 'before refresh') await line.setValue(65)
+    if (cleared) await line.setValue('')
+    if (timing === 'during group change') await view.get('[data-testid="video-catalog-group"]').setValue(16)
+    finishRefresh({...initial,video_stats_sources:[{...initial.video_stats_sources![0],last_at:'2026-12-15T01:00:00Z',last_result:'success'}]})
+    await flushPromises()
+    if (timing === 'during refresh') await line.setValue(65)
+    finishCatalog({groups,selected:timing === 'during group change' ? second : first})
+    await flushPromises()
+    expect(source.admin).toHaveBeenCalledTimes(timing === 'before refresh' || cleared ? 1 : 2)
+    if (timing === 'during group change') {
+      expect(source.admin).toHaveBeenLastCalledWith(16,expect.anything())
+      expect(view.get<HTMLSelectElement>('[data-testid="video-catalog-group"]').element.value).toBe('16')
+    } else {
+      expect(line.element.value).toBe(cleared?'':'65')
+    }
+    expect(view.get('[data-test="stats-status"]').text()).toContain('videoSpecs.statsChecked')
   })
 
   it('keeps new net evidence independent of legacy risk and refreshes only a changed filter membership', async () => {

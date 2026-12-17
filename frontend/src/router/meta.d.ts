@@ -4,9 +4,11 @@
  */
 
 import 'vue-router'
+import type { Launch } from '@/features/brand/autoConnectRequest'
 
 declare module 'vue-router' {
   interface RouteMeta {
+    launch?: Launch | null
     /**
      * Whether this route requires authentication
      * @default true

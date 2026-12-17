@@ -142,3 +142,18 @@ func TestScopedAdminGroupModelsAreExplicitAndScoped(t *testing.T) {
 	require.False(t, RouteAllowed(p, "DELETE", "/api/v1/admin/groups/:id"))
 	require.Error(t, ValidatePolicy(Policy{GlobalPermissions: []string{"groups.models.write"}}))
 }
+
+func TestCompositeVideoAccessKeepsFineGrainedScope(t *testing.T) {
+	full := Policy{Rules: []Rule{{Permissions: []string{GroupFullPermission}, GroupIDs: []int64{8}}}}
+	require.True(t, full.CanAccessVideoGroup(8, "composite"))
+	require.False(t, full.CanAccessVideoGroup(9, "composite"))
+
+	for _, permission := range []string{VideoOfficialRead, VideoOfficialWrite, VideoSaleRead, VideoSaleWrite, VideoSaleDelist} {
+		scoped := Policy{Rules: []Rule{{
+			Permissions: []string{permission}, GroupIDs: []int64{8},
+			VideoOfficialModels: []string{"fixture"}, VideoSaleModels: []string{"fixture"},
+		}}}
+		require.False(t, scoped.CanAccessVideoGroup(8, "composite"))
+		require.True(t, scoped.CanAccessVideoGroup(8, "openai"))
+	}
+}

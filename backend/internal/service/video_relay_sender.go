@@ -20,7 +20,7 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 	u, k, g, a := sources.User, sources.Key, sources.Group, sources.Account
 	if u == nil || k == nil || g == nil || a == nil || !u.IsActive() || k.UserID != claim.UserID || k.GroupID == nil || *k.GroupID != claim.GroupID ||
 		k.Status != StatusActive && k.Status != StatusAPIKeyQuotaExhausted || k.ExpiresAt != nil && !sources.Now.Before(*k.ExpiresAt) ||
-		!g.IsActive() || g.Platform != PlatformOpenAI || !GroupAllowsImageGeneration(g) || s.CheckSubmitMode(k) != nil ||
+		!g.IsActive() || !isVideoRelayGroupPlatform(g.Platform) || !GroupAllowsImageGeneration(g) || s.CheckSubmitMode(k) != nil ||
 		!u.CanBindGroup(g.ID, g.IsExclusive) || !sources.BoundAccount || a.ID != claim.AccountID || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey ||
 		g.RequirePrivacySet && !a.IsPrivacySet() || !a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
 		return nil, ErrVideoRelayQueuePermission
@@ -43,9 +43,9 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 	if ch := sources.Channel; ch != nil && ch.IsActive() {
 		ch.normalizeBillingModelSource()
 		cache := newEmptyChannelCache()
-		expandMappingToCache(cache, ch, g.ID, g.Platform)
-		expandPricingToCache(cache, ch, g.ID, g.Platform)
-		lookup = &channelLookup{cache: cache, channel: ch, platform: g.Platform}
+		expandMappingToCache(cache, ch, g.ID, PlatformOpenAI)
+		expandPricingToCache(cache, ch, g.ID, PlatformOpenAI)
+		lookup = &channelLookup{cache: cache, channel: ch, platform: PlatformOpenAI}
 		mapped = resolveMapping(lookup, g.ID, claim.Model).MappedModel
 	}
 	base := strings.TrimSpace(a.GetMappedModel(mapped))

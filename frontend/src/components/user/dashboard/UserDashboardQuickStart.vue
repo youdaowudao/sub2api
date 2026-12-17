@@ -117,9 +117,9 @@
               <Icon name="chevronDown" size="xs" class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-gray-400" />
             </div>
               <!-- 还没有可导入的密钥时，选择编程分组自动创建测试密钥 -->
-              <span class="import-btn-wrap relative flex">
-                <CodexImportButton :api-key="selectedKey ?? undefined" :app="importApp" :disabled="creatingKey || (!selectedKey && !canCreateTestKey)" class="import-big w-full" data-testid="quick-start-import" @missing-key="createKeyAndImport" />
-                <GuideBubble v-if="showImportGuide" :text="t('dashboard.quickStart.guide.import', { app: appLabel })" placement="bottom" xl="right" />
+              <span class="import-btn-wrap relative flex flex-col gap-2">
+                <CodexImportButton :api-key="selectedKey ?? undefined" :app="importApp" :disabled="!canLaunchImport" class="import-big w-full" data-testid="quick-start-import" @missing-key="createKeyAndImport" />
+                <GuideBubble v-if="canLaunchImport && !hasUsedImport" :text="importReminder" placement="bottom" wrap flow class="import-reminder" />
               </span>
             </div>
           </div>
@@ -241,6 +241,7 @@ import CodexImportButton from '@/features/brand/components/CodexImportButton.vue
 import CreateKeyGuideDialog from './CreateKeyGuideDialog.vue'
 import GuideBubble from '@/features/brand/components/GuideBubble.vue'
 import { isImportableKey, getCurrentQuickImport, nextTestKeyName, pickFirstGptGroup } from '@/features/brand/quickKey'
+import { hasUsedQuickImportKey, useQuickImportUsage } from '@/features/brand/useQuickImportUsage'
 import { keysAPI } from '@/api/keys'
 import { getPublicSettings } from '@/api/auth'
 import { userGroupsAPI } from '@/api/groups'
@@ -250,6 +251,8 @@ import { useClipboard } from '@/composables/useClipboard'
 import type { ApiKey } from '@/types'
 
 const props = defineProps<{
+  accountId?: number
+  statsAccountId?: number
   totalApiKeys: number
   totalRequests: number
   balance: number
@@ -271,6 +274,10 @@ const tip = quickStartTips[currentTipIndex()]
 const hasKey = computed(() => props.totalApiKeys > 0 || keys.value.length > 0)
 const hasBalance = computed(() => props.balance > 0)
 const hasUsage = computed(() => props.totalRequests > 0)
+const accountId = computed(() => props.accountId)
+const hasUsedImport = useQuickImportUsage(accountId, computed(() => (
+  (props.statsAccountId === props.accountId && hasUsage.value) || hasUsedQuickImportKey(keys.value, accountId.value)
+)))
 
 const rechargePath = computed(() => {
   const settings = appStore.cachedPublicSettings
@@ -368,9 +375,16 @@ function markDownloaded() {
 }
 onUnmounted(() => clearTimeout(importHintTimer))
 const showImportGuide = computed(() => guideStep.value === 3 && importHintReady.value)
+const importReminder = computed(() => {
+  const nextStep = showImportGuide.value
+    ? t('dashboard.quickStart.guide.import', { app: appLabel.value })
+    : t('keys.importOpenAssistantFirst')
+  return `${t('keys.importDesktopOnly')} ${nextStep}`
+})
 
 /** 第三步没有可导入的密钥时：自动建一把 GPT 第一个分组的「测试」密钥，选中后继续导入 */
 const creatingKey = ref(false)
+const canLaunchImport = computed(() => !creatingKey.value && (!!selectedKey.value || canCreateTestKey.value))
 async function createKeyAndImport() {
   if (creatingKey.value || !canCreateTestKey.value || selectedKey.value) return
   creatingKey.value = true
@@ -572,12 +586,20 @@ const StepHead = defineComponent({
   @apply flex flex-col gap-2.5 whitespace-nowrap;
 }
 
+.import-reminder.guide-bubble {
+  width: 100%;
+  contain: inline-size;
+}
+
 /* 电脑上同一行：下拉框原本 10rem，卡片窄时最窄缩到 5.5rem；连这样都放不下就保持上下排 */
 @media (min-width: 640px) {
   @container step3 (min-width: 274px) {
     .import-row {
       flex-direction: row;
       align-items: center;
+    }
+    .import-row:where(:has(.import-reminder)) {
+      align-items: flex-start;
     }
     .import-select {
       flex: 0 1 10rem;

@@ -4,21 +4,26 @@ import { ref } from 'vue'
 import DashboardView from '../DashboardView.vue'
 import Charts from '@/components/user/dashboard/DashboardTrendCard.vue'
 import Recent from '@/components/user/dashboard/UserDashboardRecentUsage.vue'
+import QuickStart from '@/components/user/dashboard/UserDashboardQuickStart.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
-const { trend, models, recent, stats } = vi.hoisted(() => ({ trend: vi.fn(), models: vi.fn(), recent: vi.fn(), stats: vi.fn() }))
+const { trend, models, recent, stats, refreshUser } = vi.hoisted(() => ({ trend: vi.fn(), models: vi.fn(), recent: vi.fn(), stats: vi.fn(), refreshUser: vi.fn() }))
+const testUser = { id: 7 }
+const testSession = (id: number) => `test.${btoa(JSON.stringify({ user_id: id, sid: `session-${id}` })).replace(/=+$/, '')}.test`
 vi.mock('@/api/usage', () => ({ usageAPI: { getDashboardStats: stats, getDashboardTrend: trend, getDashboardModels: models, getByDateRange: recent } }))
 vi.mock('@/api/checkin', () => ({ checkinAPI: { get: vi.fn().mockResolvedValue({enabled:false}) } }))
 vi.mock('@/api/user', () => ({ getMyPlatformQuotas: vi.fn().mockResolvedValue({ platform_quotas: [] }) }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: null, contactInfo: '' }) }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: {}, isSimpleMode: false, refreshUser: vi.fn() }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: testUser, isSimpleMode: false, isAuthenticated: true, isLoggingOut: false, logoutVersion: 0, refreshUser }) }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (k: string) => k, locale: ref('en') }) }))
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 25, 12))
   vi.clearAllMocks()
+  localStorage.setItem('auth_token', testSession(testUser.id))
+  refreshUser.mockReset().mockResolvedValue(testUser)
   stats.mockResolvedValue({}); trend.mockResolvedValue({ trend: [] }); models.mockResolvedValue({ models: [] }); recent.mockResolvedValue({ items: [] })
 })
-afterEach(() => vi.useRealTimers())
+afterEach(() => { vi.useRealTimers(); localStorage.removeItem('auth_token') })
 const log = (id: number) => ({ id, model: `model-${id}`, created_at: '2026-10-25', actual_cost: 0, total_cost: 0, input_tokens: 1, output_tokens: 1 })
 async function view() {
   const w = mount(DashboardView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, UserDashboardStats: true, UserDashboardQuickActions: true, UserDashboardQuickStart: true, Doughnut: true, TokenUsageTrend: true, Icon: true, RouterLink: { template: '<a><slot /></a>' } } } })
@@ -33,6 +38,35 @@ async function range(w: ReturnType<typeof mount>, start: string, end: string) {
 }
 function deferred<T>() { let resolve!: (v: T) => void; let reject!: (e: Error) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b }); return { promise, resolve, reject } }
 describe('user dashboard applied range', () => {
+  it('binds usage totals to the account that requested them', async () => {
+    stats.mockResolvedValueOnce({ total_requests: 3 })
+    const w = await view()
+    expect(w.getComponent(QuickStart).props('statsAccountId')).toBe(7)
+    expect(stats.mock.calls[0][0].sessionGuard(testSession(7))).toBe(true)
+    expect(stats.mock.calls[0][0].sessionGuard(testSession(8))).toBe(false)
+  })
+
+  it('drops the old statistics load when another account signs in during profile refresh', async () => {
+    const profile = deferred<typeof testUser>()
+    refreshUser.mockReturnValueOnce(profile.promise)
+    const w = await view()
+    localStorage.setItem('auth_token', testSession(8))
+    profile.resolve(testUser)
+    await flushPromises()
+    expect(stats).not.toHaveBeenCalled()
+    expect(w.findComponent(QuickStart).exists()).toBe(false)
+  })
+
+  it('does not publish usage totals that arrive after another account signs in', async () => {
+    const result = deferred<{ total_requests: number }>()
+    stats.mockReturnValueOnce(result.promise)
+    const w = await view()
+    expect(stats).toHaveBeenCalledTimes(1)
+    localStorage.setItem('auth_token', testSession(8))
+    result.resolve({ total_requests: 3 })
+    await flushPromises()
+    expect(w.findComponent(QuickStart).exists()).toBe(false)
+  })
   it('requests today with hourly charts and changes recent usage and granularity together', async () => {
     const w = await view()
     expect(trend).toHaveBeenLastCalledWith({ start_date: '2026-10-25', end_date: '2026-10-25', granularity: 'hour' })

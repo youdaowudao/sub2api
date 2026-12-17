@@ -405,7 +405,7 @@
               <!-- 没有可导入目标的行保留同宽空位，各行按钮对齐 -->
               <div class="mr-0.5 flex w-[4.75rem] flex-none items-center">
                 <CodexImportButton
-                  v-if="canQuickImport(row.group, publicSettings?.quick_import_image_group_id) && isImportableKey(row)"
+                  v-if="canImportKey(row)"
                   :api-key="row"
                   :app="importAppForGroup(row.group, publicSettings?.quick_import_image_group_id) ?? undefined"
                   stacked
@@ -447,6 +447,15 @@
                   <span>{{ t('common.delete') }}</span>
                 </button>
             </div>
+            <GuideBubble
+              v-if="!hasUsedImport && canImportKey(row)"
+              :text="importReminder"
+              placement="bottom"
+              wrap
+              flow
+              class="key-import-reminder mt-2.5"
+              data-testid="key-import-reminder"
+            />
           </template>
 
           <template #empty>
@@ -1284,6 +1293,8 @@ import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
 import { useRoute, useRouter } from 'vue-router'
 import GuideBubble from '@/features/brand/components/GuideBubble.vue'
 import { isImportableKey, nextTestKeyName, pickFirstGptGroup } from '@/features/brand/quickKey'
+import { hasUsedQuickImportKey, useQuickImportUsage } from '@/features/brand/useQuickImportUsage'
+import { useAuthStore } from '@/stores/auth'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
@@ -1337,6 +1348,7 @@ interface GroupOption {
 }
 
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const onboardingStore = useOnboardingStore()
 const { copyToClipboard: clipboardCopy } = useClipboard()
 
@@ -1436,6 +1448,14 @@ const columns = computed<Column[]>(() =>
 )
 
 const apiKeys = ref<ApiKey[]>([])
+const accountId = computed(() => authStore.user?.id)
+const hasUsedImport = useQuickImportUsage(accountId, computed(() => hasUsedQuickImportKey(apiKeys.value, accountId.value)))
+const importReminder = computed(() => `${t('keys.importDesktopOnly')} ${t('keys.importOpenAssistantFirst')}`)
+
+function canImportKey(key: ApiKey) {
+  return canQuickImport(key.group, publicSettings.value?.quick_import_image_group_id) && isImportableKey(key)
+}
+
 const selectedIds = ref<number[]>([])
 const showBulkEditModal = ref(false)
 const selectedApiKeys = computed(() => apiKeys.value.filter((key) => selectedIds.value.includes(key.id)))
@@ -2259,5 +2279,10 @@ onUnmounted(() => {
 <style scoped>
 .key-action {
   @apply flex flex-col items-center gap-0.5 whitespace-nowrap rounded-lg px-1 py-1 text-[11px] leading-tight text-gray-500 transition-colors;
+}
+
+.key-import-reminder.guide-bubble {
+  width: 100%;
+  contain: inline-size;
 }
 </style>

@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
-import type { AdminVideoCatalogGroup, VideoCatalogModel, VideoSettingsSource } from '@/api/videoModels'
+import type { AdminVideoCatalogGroup, VideoCatalogModel, VideoSettingsSource, VideoSuccessSource } from '@/api/videoModels'
 import VideoModelSpecsTable from '../VideoModelSpecsTable.vue'
 import type { ChannelModelPricing } from '@/api/admin/channels'
 
@@ -9,7 +9,7 @@ const auth=reactive({user:{id:1},isAuthenticated:true,isLoggingOut:false,logoutV
 vi.mock('@/stores/auth',()=>({useAuthStore:()=>auth}))
 const app=reactive({cachedPublicSettings:{quick_import_image_group_id:0} as {quick_import_image_group_id?:number}|null,fetchPublicSettings:vi.fn()})
 vi.mock('@/stores/app',()=>({useAppStore:()=>app}))
-const api=vi.hoisted(()=>({user:vi.fn(),admin:vi.fn(),saveGroup:vi.fn(),saveSpec:vi.fn(),repairAccounts:vi.fn()}))
+const api=vi.hoisted(()=>({user:vi.fn(),admin:vi.fn(),saveGroup:vi.fn(),saveSpec:vi.fn(),repairAccounts:vi.fn(),getSource:vi.fn(),refreshSource:vi.fn()}))
 vi.mock('@/api/videoModels',()=>({videoModelsAPI:api}))
 const settings=vi.hoisted(()=>({updateVideoPriceWarning:vi.fn()}))
 vi.mock('@/api/admin/settings',()=>settings)
@@ -98,6 +98,32 @@ describe('VideoModelSpecsTable',()=>{
     expect(button(wrapper,'videoSpecs.resume')).toBeTruthy()
     await button(wrapper,'videoSpecs.delist').trigger('click')
     expect(api.saveGroup).toHaveBeenCalledTimes(1)
+  })
+  it('lets an open sale confirmation complete when an upstream refresh finishes', async () => {
+    const site = {host:'upstream.example.test',metric:'success',secret_configured:false} as const
+    const initial: VideoSuccessSource = {statistics_url:'',enabled:true,video_stats_sources:[site]}
+    let finishRefresh!: (value: VideoSuccessSource) => void
+    api.getSource.mockResolvedValueOnce(initial)
+    api.refreshSource.mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve }))
+    const wrapper = mount(VideoModelSpecsTable,{props:{admin:true},global:{stubs:{Teleport:true}}})
+    await flushPromises()
+    await wrapper.get('[data-test="success-settings"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-test="refresh-stats-site"]').trigger('click')
+    await button(wrapper,'videoSpecs.pause').trigger('click')
+    finishRefresh({...initial,video_stats_sources:[{...site,last_at:'2026-12-15T01:00:00Z',last_result:'success'}]})
+    await flushPromises()
+    expect(api.admin).toHaveBeenCalledTimes(1)
+    const updated = groupFixture()
+    updated.updated_at='2026-12-02T04:01:00Z'
+    updated.models.shift()
+    updated.presentation!['video-a'].paused=true
+    api.admin.mockResolvedValueOnce({groups:[group],selected:updated})
+    await wrapper.findAll('button').filter(b=>b.text()==='videoSpecs.pause').at(-1)!.trigger('click')
+    await flushPromises()
+    expect(api.saveGroup).toHaveBeenCalledWith(7,{expected_updated_at:'2026-12-02T04:00:00Z',video_sale_patch:{model:'video-a',action:'pause'}},expect.anything())
+    expect(wrapper.get('[data-check="paused"] .vm-stat-n').text()).toBe('1')
+    expect(api.admin).toHaveBeenCalledTimes(2)
   })
   it('places one availability notice above each sale table, never in pending items',async()=>{
     for(const admin of [false,true]){

@@ -47,9 +47,9 @@ async function collapsedPanel() {
   return w
 }
 
-async function panel(props: { totalApiKeys?: number; totalRequests?: number; balance?: number } = {}) {
+async function panel(props: { totalApiKeys?: number; totalRequests?: number; balance?: number; accountId?: number; statsAccountId?: number } = {}) {
   const w = mount(UserDashboardQuickStart, {
-    props: { totalApiKeys: 0, totalRequests: 0, balance: 0, ...props },
+    props: { totalApiKeys: 0, totalRequests: 0, balance: 0, accountId: 7, statsAccountId: 7, ...props },
     global: { stubs: { Icon: true, QqGroupDialog: true, CreateKeyGuideDialog: true, RouterLink: { props: ['to'], template: '<a :data-to="typeof to === \'string\' ? to : JSON.stringify(to)"><slot /></a>' } } }
   })
   await flushPromises()
@@ -411,8 +411,8 @@ describe('newcomer guidance', () => {
   it('lights up the next unfinished step and points a bubble at what to click', async () => {
     const fresh = await panel()
     expect(guided(fresh)).toEqual([1])
-    expect(fresh.findAll('[data-testid="guide-bubble"]')).toHaveLength(1)
     expect(bubbleIn(fresh, '[data-testid="quick-start-create"]')?.textContent).toContain('dashboard.quickStart.guide.step1')
+    expect(bubbleIn(fresh, '[data-testid="quick-start-import"]')?.textContent).toContain(zh.keys.importDesktopOnly)
 
     const noBalance = await panel({ totalApiKeys: 1 })
     expect(guided(noBalance)).toEqual([2])
@@ -433,15 +433,16 @@ describe('newcomer guidance', () => {
     try {
       const w = await panel({ totalApiKeys: 1, balance: 3 })
       expect(guided(w)).toEqual([3])
-      expect(w.find('[data-testid="guide-bubble"]').exists()).toBe(false)
+      expect(bubbleIn(w, '[data-testid="quick-start-import"]')?.textContent).toContain(zh.keys.importOpenAssistantFirst)
       await w.get('[data-testid="quick-start-helper-command"]').trigger('click')
       await flushPromises()
       vi.advanceTimersByTime(9_000)
       await flushPromises()
-      expect(w.find('[data-testid="guide-bubble"]').exists()).toBe(false)
+      expect(bubbleIn(w, '[data-testid="quick-start-import"]')?.textContent).toContain(zh.keys.importOpenAssistantFirst)
       vi.advanceTimersByTime(1_000)
       await flushPromises()
       expect(bubbleIn(w, '[data-testid="quick-start-import"]')?.textContent).toContain('guide.import')
+      expect(w.findAll('[data-testid="guide-bubble"]')).toHaveLength(1)
 
       // 刷新后直接指一键导入
       const again = await panel({ totalApiKeys: 1, balance: 3 })
@@ -449,6 +450,21 @@ describe('newcomer guidance', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('recognizes a used key from the existing list even with zero recorded requests', async () => {
+    list.mockResolvedValue({ items: [{ ...key(8, 'Used', 'openai'), user_id: 7, last_used_at: '2026-06-28T00:00:00Z' }] })
+    const used = await panel({ totalApiKeys: 1, balance: 3 })
+    expect(bubbleIn(used, '[data-testid="quick-start-import"]')).toBeNull()
+    expect(list).toHaveBeenCalledTimes(1)
+
+    list.mockResolvedValue({ items: [{ ...key(9, 'Unused', 'openai'), user_id: 7, last_used_at: null }] })
+    const reopened = await panel({ totalApiKeys: 1, balance: 3 })
+    expect(bubbleIn(reopened, '[data-testid="quick-start-import"]')).toBeNull()
+
+    list.mockResolvedValue({ items: [{ ...key(9, 'Unused', 'openai'), user_id: 10, last_used_at: null }] })
+    const other = await panel({ accountId: 10, statsAccountId: 10, totalApiKeys: 1, balance: 3 })
+    expect(bubbleIn(other, '[data-testid="quick-start-import"]')?.textContent).toContain(zh.keys.importDesktopOnly)
   })
 
   it('step 1 opens the keys page with the create dialog', async () => {

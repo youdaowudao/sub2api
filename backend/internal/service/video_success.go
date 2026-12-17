@@ -196,12 +196,25 @@ func (s videoStatsSegment) matches(c VideoModelCombination) bool {
 	})
 }
 
-func applyBuiltinVideoStats(rows []VideoModelCombination, segments []videoStatsSegment, sites map[string]videoStatsResult, now time.Time) {
+type VideoStatsMatch struct {
+	Total       int       `json:"total"`
+	Matched     int       `json:"matched"`
+	CollectedAt time.Time `json:"collected_at"`
+}
+
+func applyBuiltinVideoStats(rows []VideoModelCombination, segments []videoStatsSegment, sites map[string]videoStatsResult, now time.Time, matches map[string]VideoStatsMatch) {
 	if len(segments) == 0 {
 		return
 	}
+	var modelMatches map[string]bool
 	for i := range rows {
 		host, model := videoStatsCombinationSource(rows[i], segments)
+		if _, tracked := matches[host]; tracked && !modelMatches[host] {
+			if modelMatches == nil {
+				modelMatches = make(map[string]bool)
+			}
+			modelMatches[host] = false
+		}
 		result := sites[host]
 		sample, ok := result.models[model]
 		if !ok {
@@ -218,7 +231,18 @@ func applyBuiltinVideoStats(rows []VideoModelCombination, segments []videoStatsS
 				display.Kind = "success"
 			}
 			rows[i].UpstreamSuccess = display
+			if _, tracked := modelMatches[host]; tracked {
+				modelMatches[host] = true
+			}
 		}
+	}
+	for host, matched := range modelMatches {
+		total := matches[host]
+		total.Total++
+		if matched {
+			total.Matched++
+		}
+		matches[host] = total
 	}
 }
 

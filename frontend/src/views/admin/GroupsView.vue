@@ -2187,11 +2187,11 @@
           }}</label>
           <Select
             v-model="editForm.platform"
-            :options="platformOptions"
-            :disabled="true"
+            :options="editPlatformOptions"
+            :disabled="!canSwitchEditPlatform"
             data-tour="group-form-platform"
           />
-          <p class="input-hint">{{ t("admin.groups.platformNotEditable") }}</p>
+          <p class="input-hint">{{ t(canSwitchEditPlatform ? "admin.groups.platformSwitchHint" : "admin.groups.platformNotEditable") }}</p>
         </div>
         <div>
           <label class="input-label" for="edit-group-display-icon">{{ t("admin.groups.form.displayIcon") }}</label>
@@ -4442,6 +4442,7 @@ const groupPricingFromAPI = (
   pricing: ChannelModelPricing[] | undefined,
 ): PricingFormEntry[] =>
   (pricing || []).map((entry) => ({
+    platform: entry.platform,
     models: entry.models || [],
     billing_mode: entry.billing_mode || "token",
     input_price: perTokenToMTok(entry.input_price),
@@ -4468,7 +4469,7 @@ const groupPricingToAPI = (
   pricing
     .filter((entry) => entry.models.length > 0)
     .map((entry) => ({
-      platform,
+      platform: entry.platform || platform,
       models: entry.models,
       billing_mode: entry.billing_mode,
       input_price: mTokToPerToken(entry.input_price),
@@ -4736,6 +4737,19 @@ const platformOptions = computed(() =>
   GROUP_PLATFORM_OPTIONS.filter(
     (option) => !authStore.isSimpleMode || option.value !== "composite",
   ),
+);
+
+function supportsGroupPlatformSwitch(platform?: string): boolean {
+  return platform === "openai" || platform === "composite";
+}
+
+const canSwitchEditPlatform = computed(
+  () => !authStore.isSimpleMode && supportsGroupPlatformSwitch(editingGroup.value?.platform),
+);
+const editPlatformOptions = computed(() =>
+  canSwitchEditPlatform.value
+    ? platformOptions.value.filter((option) => supportsGroupPlatformSwitch(option.value))
+    : platformOptions.value,
 );
 
 const followPlatformOption = computed(() => ({
@@ -7161,13 +7175,16 @@ watch(
       newVal,
     );
     editReasoningEffortPolicyRef.value?.resetValidation();
-    if (!["openai", "antigravity", "anthropic", "gemini"].includes(newVal)) {
+    const preservePlatformSettings = canSwitchEditPlatform.value && supportsGroupPlatformSwitch(newVal);
+    if (!preservePlatformSettings && !["openai", "antigravity", "anthropic", "gemini"].includes(newVal)) {
       editForm.require_oauth_only = false;
       editForm.require_privacy_set = false;
     }
     resetDisabledBatchImagePricing(editForm);
     if (editingGroup.value) {
-      resetModelAllowlistState(editModelAllowlistState, editForm.platform === editingGroup.value.platform ? editingGroup.value.model_allowlist : undefined);
+      if (!preservePlatformSettings) {
+        resetModelAllowlistState(editModelAllowlistState, newVal === editingGroup.value.platform ? editingGroup.value.model_allowlist : undefined);
+      }
       loadModelAllowlistCandidates("edit", editingGroup.value.id, newVal);
     }
   },

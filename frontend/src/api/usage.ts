@@ -4,7 +4,7 @@ import type { CacheHitRateResult } from '@/types'
  * Handles usage logs and statistics retrieval
  */
 
-import { apiClient } from './client'
+import { apiClient, type SessionRequestOptions } from './client'
 import type {
   UsageLog,
   UsageQueryParams,
@@ -258,8 +258,8 @@ export async function getById(id: number): Promise<UsageLog> {
  * Get user dashboard statistics
  * @returns Dashboard statistics for current user
  */
-export async function getDashboardStats(): Promise<UserDashboardStats> {
-  const { data } = await apiClient.get<UserDashboardStats>('/usage/dashboard/stats')
+export async function getDashboardStats(options?: SessionRequestOptions): Promise<UserDashboardStats> {
+  const { data } = await apiClient.get<UserDashboardStats>('/usage/dashboard/stats', options)
   return data
 }
 

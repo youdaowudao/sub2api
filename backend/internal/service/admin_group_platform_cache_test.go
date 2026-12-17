@@ -85,3 +85,32 @@ func TestUpdateGroupWithoutChannelCacheInvalidator(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, PlatformOpenAI, got.Platform)
 }
+
+func TestVideoPricingSurvivesOpenAICompositeRoundTrip(t *testing.T) {
+	price := 0.125
+	cards := []ChannelModelPricing{
+		{Platform: PlatformOpenAI, Models: []string{"speech"}, BillingMode: BillingModePerRequest, PerRequestPrice: &price},
+		{Platform: PlatformOpenAI, Models: []string{"video"}, BillingMode: BillingModeVideo,
+			VideoRules: []VideoRelayPriceRule{{Resolution: "720p", MinSeconds: 5, MaxSeconds: 10, Unit: VideoRelayPricePerSecond, Price: &price}}},
+	}
+	for _, tc := range []struct {
+		name  string
+		cards *[]ChannelModelPricing
+	}{
+		{"platform only", nil}, {"with price cards", &cards},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &groupPlatformRepoStub{group: &Group{ID: 7, Name: "g", Platform: PlatformOpenAI, ModelPricing: cards, RequirePrivacySet: true, RequireOAuthOnly: true}}
+			svc := &adminServiceImpl{groupRepo: repo}
+			for _, platform := range []string{PlatformComposite, PlatformOpenAI} {
+				updated, err := svc.UpdateGroup(context.Background(), 7, &UpdateGroupInput{Platform: platform, ModelPricing: tc.cards})
+				require.NoError(t, err)
+				require.Equal(t, platform, updated.Platform)
+				require.True(t, updated.RequirePrivacySet)
+				require.True(t, updated.RequireOAuthOnly)
+				require.Equal(t, cards, updated.ModelPricing)
+				repo.group = updated
+			}
+		})
+	}
+}

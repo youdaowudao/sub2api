@@ -1209,6 +1209,7 @@ export default {
       optionalDescription: 'Optional description',
       platformHint: 'Select the platform this group is associated with',
       platformNotEditable: 'Platform cannot be changed after creation',
+      platformSwitchHint: 'Can only switch between OpenAI and Composite. Settings that only apply to OpenAI groups stop taking effect after switching.',
       saving: 'Saving...',
       noGroups: 'No groups yet',
       noGroupsDescription: 'Create a group to better manage API keys and rates.',

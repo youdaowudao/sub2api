@@ -155,7 +155,7 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithRate(ctx context.Context,
 		if cache.loadFailed {
 			return nil, errors.New("channel configuration unavailable")
 		}
-		return cache.lookupGroupChannel(ctx, group.ID), nil
+		return cache.lookupGroupChannel(WithResolvedTargetPlatform(ctx, PlatformOpenAI), group.ID), nil
 	}
 	return s.videoCatalogForGroup(ctx, group, loadChannel, effectiveRate)
 }
@@ -237,6 +237,16 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 	getRate := sync.OnceValue(effectiveRate)
 	manage, showSuccess := ctx.Value(videoSuccessCatalogKey{}).(bool)
 	snapshot := s.settingService.videoSuccessSnapshot()
+	var statsMatches map[string]VideoStatsMatch
+	if diag != nil && diag.statsMatches != nil {
+		statsMatches = diag.statsMatches
+		now := time.Now()
+		for host, result := range snapshot.sites {
+			if result.reason == "" && now.Before(result.expires) {
+				statsMatches[host] = VideoStatsMatch{CollectedAt: result.at}
+			}
+		}
+	}
 
 	for _, model := range slices.Sorted(maps.Keys(modelIDs)) {
 		if err := ctx.Err(); err != nil {
@@ -302,7 +312,7 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 				}
 				feed, fallback := snapshot.records(id, manual)
 				now := time.Now()
-				applyBuiltinVideoStats(combinations, supply.statsSegments, snapshot.sites, now)
+				applyBuiltinVideoStats(combinations, supply.statsSegments, snapshot.sites, now, statsMatches)
 				applyVideoSuccess(combinations, feed, now, "feed")
 				applyVideoSuccess(combinations, fallback, now, "manual")
 				if !manage && !snapshot.config.ShowCounts {

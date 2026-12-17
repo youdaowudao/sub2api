@@ -12,7 +12,7 @@
       <div class="page">
         <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
         <template v-else-if="stats">
-          <UserDashboardQuickStart :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />
+          <UserDashboardQuickStart :account-id="user?.id" :stats-account-id="statsAccountId" :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />
           <DashboardOverview :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" />
           <div class="ana ci" :class="{ 'no-platform': !showPlatforms }">
             <div class="sec-h">
@@ -56,6 +56,8 @@ import { insightMessage } from '@/utils/dashboardMetrics'
 import { fusePlatformCards } from '@/utils/dashboardPlatforms'
 import type { UsageLog, TrendDataPoint, ModelStat, PlatformQuotaItem } from '@/types'
 import { getMyPlatformQuotas } from '@/api/user'
+import { getAuthToken } from '@/api/auth'
+import { captureCanvasIdentity } from '@/features/canvas/session'
 import { getTodayRangeDates, getGranularityForDateRange } from '@/utils/dateRange'
 
 const { t } = useI18n()
@@ -65,6 +67,7 @@ const headerDisabled = computed(() => !checkinCard.value || checkin.loading || c
 const chartRef = ref<InstanceType<typeof DashboardTrendCard> | null>(null)
 const authStore = useAuthStore(); const user = computed(() => authStore.user)
 const stats = ref<UserStatsType | null>(null); const loading = ref(false); const loadingUsage = ref(false); const loadingCharts = ref(false)
+const statsAccountId = ref<number>()
 const trendData = ref<TrendDataPoint[]>([]); const modelStats = ref<ModelStat[]>([]); const recentUsage = ref<UsageLog[]>([])
 const platformQuotas = ref<PlatformQuotaItem[] | null>(null)
 
@@ -82,7 +85,24 @@ function setGranularity(value: 'day' | 'hour') { if (granularity.value !== value
 let chartsSeq = 0
 let recentSeq = 0
 
-const loadStats = async () => { loading.value = true; try { await authStore.refreshUser(); stats.value = await usageAPI.getDashboardStats() } catch (error) { console.error('Failed to load dashboard stats:', error) } finally { loading.value = false } }
+const loadStats = async () => {
+  loading.value = true
+  try {
+    const identity = captureCanvasIdentity(authStore)
+    const canBindStats = identity.isCurrent(getAuthToken())
+    await authStore.refreshUser()
+    if (canBindStats && !identity.isCurrent(getAuthToken())) return
+
+    const result = await usageAPI.getDashboardStats(canBindStats ? { sessionGuard: identity.isCurrent } : undefined)
+    if (canBindStats && !identity.isCurrent(getAuthToken())) return
+    statsAccountId.value = canBindStats ? identity.accountId : undefined
+    stats.value = result
+  } catch (error) {
+    console.error('Failed to load dashboard stats:', error)
+  } finally {
+    loading.value = false
+  }
+}
 const loadCharts = async () => {
   const seq = ++chartsSeq
   const start = startDate.value, end = endDate.value, grain = granularity.value

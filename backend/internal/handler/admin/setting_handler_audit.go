@@ -360,6 +360,15 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.QuickImportImageGroupID != after.QuickImportImageGroupID {
 		changed = append(changed, service.SettingKeyQuickImportImageGroupID)
 	}
+	if before.AutoConnectCodexGroupID != after.AutoConnectCodexGroupID {
+		changed = append(changed, service.SettingKeyAutoConnectCodexGroupID)
+	}
+	if before.AutoConnectClaudeGroupID != after.AutoConnectClaudeGroupID {
+		changed = append(changed, service.SettingKeyAutoConnectClaudeGroupID)
+	}
+	if before.AutoConnectAntigravityGroupID != after.AutoConnectAntigravityGroupID {
+		changed = append(changed, service.SettingKeyAutoConnectAntigravityGroupID)
+	}
 	if !reflect.DeepEqual(before.QuickImportGPTGroupIDs, after.QuickImportGPTGroupIDs) {
 		changed = append(changed, service.SettingKeyQuickImportGPTGroupIDs)
 	}

@@ -1129,11 +1129,32 @@ async function groupScenarios(c) {
     await press('Group', redeemDialog + ' label')
   }, () => selectCheck(['S24'], redeemDialog + ' .select-trigger-group', f.groups[1].name))
 
-  await scenario(['S29', 'S44'], '/admin/settings', null, async () => {
-    await selectCheck(['S29'], '[data-testid="quick-import-image-group"] .select-trigger', long)
-    await record(['S44'], '[data-testid="gpt-selected-12"]', { text: f.groups[1].name, boundary: '[data-testid="gpt-selected-12"]', clippingBoundary: '[data-testid="quick-import-gpt-groups"]', requiredControls: ['button[aria-label="Move up"]', 'button[aria-label="Move down"]', 'button[aria-label="Remove"]'] })
-    await record(['S44'], 'label:has([data-testid="gpt-check-12"])', { text: f.groups[1].name, boundary: 'label', clippingBoundary: '[data-testid="quick-import-gpt-groups"]', requiredControls: ['input[type="checkbox"]'] })
-  })
+  await scenario(['S29'], '/admin/settings', null, () =>
+    selectCheck(['S29'], '[data-testid="quick-import-image-group"] .select-trigger', long))
+  for (const width of [1366, 390]) {
+    await scenario(['S44'], '/admin/settings', null, async () => {
+      const rows = '[data-testid="quick-import-gpt-groups"]'
+      const picker = '[data-testid="quick-import-gpt-add"] .select-trigger'
+      const selected = () => evaluate(`Array.from(document.querySelectorAll('${rows} > li'), row => row.dataset.testid)`)
+      const added = f.groups[2]
+      await click(picker)
+      const optionNames = await evaluate('Array.from(document.querySelectorAll(".select-dropdown-portal [role=option]:not(.select-option-group)"), option => option.textContent.trim())')
+      assert(!optionNames.includes(long) && !optionNames.includes(f.groups[1].name), 'Image and already selected groups must be excluded')
+      await input('.select-dropdown-portal input[type="text"]', added.name)
+      await record(['S44'], '[role="option"]:not(.select-option-group)', { text: added.name, boundary: '[role="option"]', clippingBoundary: '.select-dropdown-portal[role="listbox"]', rule: 'V3-canvas-add' })
+      await click('[role="option"]:not(.select-option-group)', added.name)
+      assert.deepEqual(await selected(), ['gpt-selected-12', 'gpt-selected-13'])
+      await click('[data-testid="gpt-move-up-13"]')
+      assert.deepEqual(await selected(), ['gpt-selected-13', 'gpt-selected-12'])
+      const row = '[data-testid="gpt-selected-12"]'
+      await record(['S44'], row, { text: f.groups[1].name, boundary: row, clippingBoundary: rows,
+        requiredControls: ['[data-testid="gpt-move-up-12"]', '[data-testid="gpt-move-down-12"]', '[data-testid="gpt-remove-12"]'], rule: 'V4-canvas-ordered-row' })
+      await click('[data-testid="gpt-move-down-13"]')
+      assert.deepEqual(await selected(), ['gpt-selected-12', 'gpt-selected-13'])
+      await click('[data-testid="gpt-remove-13"]')
+      assert.deepEqual(await selected(), ['gpt-selected-12'])
+    }, { width })
+  }
   await scenario(['S27', 'S28'], '/admin/settings', () => press('User', '[role="tab"]'), async () => {
     await selectCheck(['S27'], '.default-sub-group-select .select-trigger', f.groups[1].name)
     await selectCheck(['S28'], '[data-testid="auth-source-email-panel"] .default-sub-group-select .select-trigger', f.groups[1].name)

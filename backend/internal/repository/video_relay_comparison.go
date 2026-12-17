@@ -29,7 +29,7 @@ func videoQuoteGroupSQL(alias string) string {
 	return fmt.Sprintf(`jsonb_build_object('id',%[1]s.id,'name',%[1]s.name,'platform',%[1]s.platform,
 		'rate_multiplier',%[1]s.rate_multiplier,'video_rate_independent',%[1]s.video_rate_independent,
 		'video_rate_multiplier',%[1]s.video_rate_multiplier,'model_pricing',%[1]s.model_pricing,
-		'channel',CASE WHEN %[1]s.platform='openai' THEN %[2]s ELSE NULL END)`, alias, videoQuoteChannelSQL(alias+".id"))
+		'channel',CASE WHEN %[1]s.platform IN ('openai','composite') THEN %[2]s ELSE NULL END)`, alias, videoQuoteChannelSQL(alias+".id"))
 }
 
 // Only the presence of a base address, and the actual model/settings and
@@ -62,8 +62,8 @@ func withVideoQuoteGroup(ctx context.Context, q *dbent.GroupQuery) *dbent.GroupQ
 		return q
 	}
 	return q.Where(func(sel *entsql.Selector) {
-		expr := fmt.Sprintf("CASE WHEN %s='openai' THEN %s ELSE NULL END", sel.C("platform"), videoQuoteChannelSQL(sel.C("id")))
-		if state := service.VideoRelayComparisonFromContext(ctx); state != nil && state.ForGroup && state.GroupPlatformUpdate == service.PlatformOpenAI {
+		expr := fmt.Sprintf("CASE WHEN %s IN ('openai','composite') THEN %s ELSE NULL END", sel.C("platform"), videoQuoteChannelSQL(sel.C("id")))
+		if state := service.VideoRelayComparisonFromContext(ctx); state != nil && state.ForGroup && (state.GroupPlatformUpdate == service.PlatformOpenAI || state.GroupPlatformUpdate == service.PlatformComposite) {
 			expr = videoQuoteChannelSQL(sel.C("id"))
 		}
 		sel.AppendSelectExprAs(entsql.Expr(expr), videoQuoteColumn)

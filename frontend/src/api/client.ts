@@ -15,6 +15,7 @@ import {
 } from './adminUIRequest'
 import { refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
+import { handleAutoConnectAuthFailure } from '@/features/brand/autoConnectSession'
 export { buildApiUrl, buildGatewayUrl } from './url'
 
 // ==================== Axios Instance Configuration ====================
@@ -112,6 +113,26 @@ const parseRetryAfterSeconds = (headers: unknown): number | undefined => {
   const raw = headers instanceof AxiosHeaders ? headers.get('Retry-After') : (headers as Record<string, unknown> | undefined)?.['retry-after']
   if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) return undefined
   return Number(raw.trim())
+}
+
+export function requestAccessToken(config: AxiosRequestConfig | undefined) {
+  const headers = config?.headers as Record<string, unknown> | undefined
+  const value = headers?.Authorization ?? headers?.authorization
+  return typeof value === 'string' && value.startsWith('Bearer ') ? value.slice(7) : null
+}
+
+function clearExpiredSession(markExpired: boolean) {
+  localStorage.removeItem('auth_token')
+  localStorage.removeItem('refresh_token')
+  localStorage.removeItem('auth_user')
+  localStorage.removeItem('token_expires_at')
+  if (markExpired) sessionStorage.setItem('auth_expired', '1')
+}
+
+function redirectForExpiredSession(config: AxiosRequestConfig | undefined, markExpired: boolean) {
+  if (handleAutoConnectAuthFailure(requestAccessToken(config), () => clearExpiredSession(markExpired))) return
+  clearExpiredSession(markExpired)
+  if (!window.location.pathname.includes('/login')) window.location.href = '/login'
 }
 
 apiClient.interceptors.response.use(
@@ -218,13 +239,7 @@ apiClient.interceptors.response.use(
           originalRequest._retry = true
 
           try {
-            const headers = originalRequest.headers as Record<string, unknown> | undefined
-            const authHeader = headers?.Authorization ?? headers?.authorization
-            const failedAccessToken =
-              typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-                ? authHeader.slice('Bearer '.length)
-                : null
-            const tokens = await refreshAuthTokens({ failedAccessToken })
+            const tokens = await refreshAuthTokens({ failedAccessToken: requestAccessToken(originalRequest) })
             if (originalRequest.sessionGuard && !current()) {
               return Promise.reject(new axios.CanceledError('SESSION_CHANGED'))
             }
@@ -262,16 +277,7 @@ apiClient.interceptors.response.use(
               }
             }
 
-            // Clear tokens and redirect to login
-            localStorage.removeItem('auth_token')
-            localStorage.removeItem('refresh_token')
-            localStorage.removeItem('auth_user')
-            localStorage.removeItem('token_expires_at')
-            sessionStorage.setItem('auth_expired', '1')
-
-            if (!window.location.pathname.includes('/login')) {
-              window.location.href = '/login'
-            }
+            redirectForExpiredSession(originalRequest, true)
 
             return Promise.reject({
               status: 401,
@@ -292,17 +298,9 @@ apiClient.interceptors.response.use(
               ? authHeader.length > 0
               : !!authHeader
 
-        localStorage.removeItem('auth_token')
-        localStorage.removeItem('refresh_token')
-        localStorage.removeItem('auth_user')
-        localStorage.removeItem('token_expires_at')
-        if ((hasToken || sentAuth) && !isAuthEndpoint) {
-          sessionStorage.setItem('auth_expired', '1')
-        }
-        // Only redirect if not already on login page
-        if (!window.location.pathname.includes('/login')) {
-          window.location.href = '/login'
-        }
+        redirectForExpiredSession(originalRequest, (hasToken || sentAuth) && !isAuthEndpoint)
+      } else if (status === 401 && originalRequest?._retry) {
+        handleAutoConnectAuthFailure(requestAccessToken(originalRequest), () => clearExpiredSession(true))
       }
 
       // Return structured error

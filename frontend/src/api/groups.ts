@@ -5,6 +5,9 @@
 
 import { apiClient, type SessionRequestOptions } from './client'
 import type { Group } from '@/types'
+import type { ImportApp } from '@/features/brand/config'
+
+export type AutoConnectGroup = Pick<Group, 'id' | 'name' | 'platform'>
 
 /**
  * Get available groups that the current user can bind to API keys
@@ -15,6 +18,14 @@ import type { Group } from '@/types'
  */
 export async function getAvailable(options?: SessionRequestOptions): Promise<Group[]> {
   const { data } = await apiClient.get<Group[]>('/groups/available', options)
+  return data
+}
+
+export async function getAutoConnectGroups(options?: SessionRequestOptions): Promise<Record<ImportApp, AutoConnectGroup | null>> {
+  const { data } = await apiClient.get<Record<ImportApp, AutoConnectGroup | null>>('/groups/available', {
+    ...options,
+    params: { view: 'auto-connect' }
+  })
   return data
 }
 
@@ -29,6 +40,7 @@ export async function getUserGroupRates(): Promise<Record<number, number>> {
 
 export const userGroupsAPI = {
   getAvailable,
+  getAutoConnectGroups,
   getUserGroupRates
 }
 

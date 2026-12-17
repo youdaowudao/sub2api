@@ -346,3 +346,61 @@ func TestVideoFullCannotChangeOtherPricing(t *testing.T) {
 	_, err = ApplyScopedGroupPricePatch(row, fields, policy, 9)
 	require.Error(t, err)
 }
+
+func TestCompositeGroupVideoPriceCreationAndScopedOperations(t *testing.T) {
+	row := videoOperationsRow()
+	row.Set("platform", PlatformComposite)
+	row["model_pricing"] = json.RawMessage(`[{"platform":"openai","models":["video-a"],"billing_mode":"video","video_rules":[{"resolution":"720p","min_seconds":5,"max_seconds":10,"unit":"per_item","price":1}]}]`)
+	full := &adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{adminaccess.GroupFullPermission}, GroupIDs: []int64{8}}}}
+	notes := &adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{adminaccess.VideoNotesPermission}, GroupIDs: []int64{8}, VideoNoteModels: []string{"video-a"}}}}
+	official := &adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{adminaccess.VideoOfficialWrite}, GroupIDs: []int64{8}, VideoOfficialModels: []string{"video-a"}}}}
+	sale := &adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{adminaccess.VideoSaleWrite}, GroupIDs: []int64{8}, VideoSaleModels: []string{"video-a"}}}}
+
+	for _, platform := range []string{"", PlatformComposite, PlatformOpenAI, PlatformGemini} {
+		price := ScopedGroupPriceRow{"expected_updated_at": row["updated_at"], "model_pricing_patch": json.RawMessage(
+			`{"create_only":true,"upsert":[{"platform":"` + platform + `","models":["video-new"],"billing_mode":"video","video_rules":[{"resolution":"720p","min_seconds":5,"max_seconds":10,"unit":"per_item","price":1}]}]}`,
+		)}
+		changed, err := ApplyScopedGroupPricePatch(row, price, full, 8)
+		if platform == PlatformGemini {
+			require.Error(t, err)
+			continue
+		}
+		require.NoError(t, err)
+		_, cards, err := decodeScopedPriceCards(changed["model_pricing"], PlatformComposite)
+		require.NoError(t, err)
+		require.Len(t, cards, 2)
+		require.Equal(t, PlatformOpenAI, cards[1].Platform)
+		require.Equal(t, []string{"video-new"}, cards[1].Models)
+	}
+	fields := ScopedGroupPriceRow{"expected_updated_at": row["updated_at"], "video_presentation_patch": json.RawMessage(`{"notes":{"video-a":"fixture note"}}`)}
+	changed, err := ApplyScopedGroupPricePatch(row, fields, notes, 8)
+	require.NoError(t, err)
+	require.Equal(t, "fixture note", DecodeVideoPresentation(changed["video_presentation"])["video-a"].Note)
+	_, err = ApplyScopedGroupPricePatch(row, fields, notes, 9)
+	require.Error(t, err)
+
+	fields["video_presentation_patch"] = json.RawMessage(`{"official_comparisons":{"video-a":{"720p/5/10/false/per_item/":{"amount":2}}}}`)
+	_, err = ApplyScopedGroupPricePatch(row, fields, official, 8)
+	require.Error(t, err)
+	_, err = ApplyScopedGroupPricePatch(row, fields, notes, 8)
+	require.Error(t, err)
+	_, err = ApplyScopedGroupPricePatch(row, fields, full, 8)
+	require.NoError(t, err)
+
+	delete(fields, "video_presentation_patch")
+	fields.Set("video_sale_patch", saleRequest{Model: "video-a", Action: "pause"})
+	fields.Set("expected_updated_at", "2026-12-01T01:00:00Z")
+	_, err = ApplyScopedGroupPricePatch(row, fields, sale, 8)
+	require.ErrorContains(t, err, "销售操作未授权")
+	_, err = ApplyScopedGroupPricePatch(row, fields, full, 8)
+	require.ErrorIs(t, err, ErrVideoPresentationConflict)
+	fields["expected_updated_at"] = row["updated_at"]
+	changed, err = ApplyScopedGroupPricePatch(row, fields, full, 8)
+	require.NoError(t, err)
+	row["video_presentation"] = changed["video_presentation"]
+	group, err := videoGroupFromRow(row, 8)
+	require.NoError(t, err)
+	require.True(t, group.HasPausedVideo())
+	require.True(t, group.VideoPaused("video-a"))
+	require.False(t, canCheckMissingVideoPrice(group))
+}

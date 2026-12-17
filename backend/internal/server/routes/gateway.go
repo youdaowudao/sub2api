@@ -795,20 +795,25 @@ func compositeTargetPlatformMiddlewareForGroup(resolver *service.CompositeRouteR
 		resolver = service.NewCompositeRouteResolver(nil)
 	}
 	return func(c *gin.Context) {
-		// Speech uses a real OpenAI group only; composite resolution must not
-		// rewrite the request or select an account on another platform.
-		if handler.IsOpenAISpeechPath(c.FullPath()) && group != nil && group.Platform != service.PlatformOpenAI {
+		speech := handler.IsOpenAISpeechPath(c.FullPath())
+		if speech && group != nil && group.Platform != service.PlatformOpenAI && group.Platform != service.PlatformComposite {
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
 			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": gin.H{
-				"type": "not_found_error", "message": "Speech requires an OpenAI group（语音合成仅支持 OpenAI 分组）",
+				"type": "not_found_error", "message": "Speech requires an OpenAI or Composite group（语音合成仅支持 OpenAI 或组合分组）",
 			}})
 			return
 		}
-		if group == nil || group.Platform != service.PlatformComposite {
+		if group == nil || group.Platform != service.PlatformComposite || c.Request == nil {
 			c.Next()
 			return
 		}
-		if c.Request == nil || c.Request.Method == http.MethodGet {
+		key, _ := middleware.GetAPIKeyFromContext(c)
+		if speech || service.IsOpenAIVideoRelayRoute(key, c.Request.Method, c.FullPath()) {
+			c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformOpenAI))
+			c.Next()
+			return
+		}
+		if c.Request.Method == http.MethodGet {
 			c.Next()
 			return
 		}
@@ -826,6 +831,19 @@ func compositeTargetPlatformMiddlewareForGroup(resolver *service.CompositeRouteR
 		// 解析保持一致），避免顶层 model 别名与 session 模型不一致时改错对象。
 		routePath := c.FullPath()
 		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
+		if model == "" && c.Request.Method == http.MethodPost && isCompositeImagesSubmitRoute(routePath) {
+			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), service.CompositeRouteDecision{
+				Matched:        true,
+				GroupID:        group.ID,
+				Endpoint:       service.CompositeRouteEndpointImages,
+				TargetPlatform: service.PlatformOpenAI,
+				PublicModel:    service.CompositeOpenAIImagesDefaultModel,
+				UpstreamModel:  service.CompositeOpenAIImagesDefaultModel,
+			}))
+			requestmodel.ResetRequestBody(c.Request, body)
+			c.Next()
+			return
+		}
 		if model != "" {
 			decision, err := resolver.Resolve(c.Request.Context(), group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
 			if err != nil {
@@ -1063,6 +1081,15 @@ func compositeRouteResolutionRequired(path string) bool {
 	return strings.Contains(path, "/messages") ||
 		strings.Contains(path, "/responses") ||
 		strings.Contains(path, "/chat/completions")
+}
+
+func isCompositeImagesSubmitRoute(path string) bool {
+	switch strings.TrimPrefix(path, "/v1") {
+	case "/images/generations", "/images/edits", "/images/generations/async", "/images/edits/async":
+		return true
+	default:
+		return false
+	}
 }
 
 func compositeRouteEndpointForPath(path string) string {

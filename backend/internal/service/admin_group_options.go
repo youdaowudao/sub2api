@@ -19,6 +19,8 @@ type GroupOption struct {
 	SortOrder       int    `json:"sort_order"`
 	DisplayIcon     string `json:"display_icon"`
 	DisplayCategory string `json:"display_category"`
+
+	AllowImageGeneration bool `json:"allow_image_generation"`
 	*GroupOptionCommercial
 	AccountCount *int64 `json:"account_count,omitempty"`
 }

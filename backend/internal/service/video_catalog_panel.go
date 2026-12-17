@@ -42,6 +42,7 @@ type VideoCatalogGroup struct {
 	VideoCatalog string              `json:"video_catalog,omitempty"`
 }
 type AdminVideoCatalogGroup struct {
+	StatsMatches        map[string]VideoStatsMatch         `json:"stats_matches,omitempty"`
 	ShowCountsToUsers   bool                               `json:"show_counts_to_users,omitempty"`
 	PausedModels        []VideoCatalogModel                `json:"paused_models,omitempty"`
 	BeforePause         map[string][]VideoModelCombination `json:"before_pause,omitempty"`
@@ -96,8 +97,14 @@ func (s *ModelPlazaService) videoPanelGroups(ctx context.Context, admin bool) ([
 		return nil, infraerrors.ServiceUnavailable("VIDEO_CATALOG_UNAVAILABLE", "视频规格暂不可用")
 	}
 	groups, err := reader.ListVideoCatalogGroups(ctx, admin)
-	if err != nil || !admin || adminaccess.GlobalVideo(ctx) || (adminaccess.StandardAccountPrincipal(ctx) == nil && !adminaccess.VideoOperator(ctx)) {
+	if err != nil {
 		return groups, err
+	}
+	groups = slices.DeleteFunc(groups, func(g Group) bool {
+		return !VideoRelayGroup(g.Platform, g.ModelPricing)
+	})
+	if !admin || adminaccess.GlobalVideo(ctx) || (adminaccess.StandardAccountPrincipal(ctx) == nil && !adminaccess.VideoOperator(ctx)) {
+		return groups, nil
 	}
 	return slices.DeleteFunc(groups, func(g Group) bool {
 		return !videoCatalogGroupAllowed(ctx, g.ID)
@@ -148,7 +155,7 @@ func (s *ModelPlazaService) videoPanelChannelLoader(ctx context.Context) func(in
 		if err != nil || c == nil {
 			return nil, err
 		}
-		return c.lookupGroupChannel(ctx, id), nil
+		return c.lookupGroupChannel(WithResolvedTargetPlatform(ctx, PlatformOpenAI), id), nil
 	}
 }
 func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *APIKeyService, userID int64, allowedGroups []int64, restrict bool) ([]VideoCatalogGroup, error) {
@@ -203,7 +210,7 @@ func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *AP
 	}
 	return out, nil
 }
-func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (AdminVideoCatalog, error) {
+func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64, includeStats ...bool) (AdminVideoCatalog, error) {
 	groups, err := s.videoPanelGroups(ctx, true)
 	if err != nil {
 		return AdminVideoCatalog{}, err
@@ -258,6 +265,9 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		selected.MissingPriceChecked = true
 	}
 	diag := &videoCatalogDiagnostics{checkMissingOnly: selected.MissingPriceChecked}
+	if len(includeStats) > 0 && includeStats[0] && selected.Enabled && (operator == nil || adminaccess.GlobalVideo(ctx)) {
+		diag.statsMatches = make(map[string]VideoStatsMatch)
+	}
 	sources := map[string][]VideoSettingsSource{}
 	safeAccounts := map[int64]VideoSettingsSource{}
 	var preloaded *videoCatalogCostInputs
@@ -315,6 +325,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64) (Ad
 		return out, nil
 	}
 	selected.Models = sortedVideoCatalogModels(videos)
+	selected.StatsMatches = diag.statsMatches
 	// Keep the same maintenance and cost inputs as before filtering by tier.
 	// Paused models never become members of the public or on-sale list.
 	activeCount := len(selected.Models)

@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,6 +37,15 @@ func (p *videoQuoteSQLProbe) QueryContext(ctx context.Context, q string, args ..
 }
 
 func TestVideoRelayComparisonUsesExistingGroupAndMembershipReads(t *testing.T) {
+	verifyVideoRelayComparisonGroupProjection(t, service.PlatformOpenAI)
+}
+
+func TestCompositeRelayComparisonUsesExistingGroupAndMembershipReads(t *testing.T) {
+	verifyVideoRelayComparisonGroupProjection(t, service.PlatformComposite)
+}
+
+func verifyVideoRelayComparisonGroupProjection(t *testing.T, platform string) {
+	t.Helper()
 	ctx := context.Background()
 	task := newVideoRelayTask(t, 10, 1)
 	client := testEntClient(t)
@@ -57,6 +67,7 @@ func TestVideoRelayComparisonUsesExistingGroupAndMembershipReads(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, probe.queries)
 	price := 0.14
+	g.Platform = platform
 	g.RateMultiplier = 1
 	g.VideoRateIndependent = false
 	g.ModelPricing = []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{"public-video"}, BillingMode: service.BillingModeVideo,
@@ -75,6 +86,7 @@ func TestVideoRelayComparisonUsesExistingGroupAndMembershipReads(t *testing.T) {
 	quote, ok := state.Groups[g.ID]
 	require.True(t, ok, "actual group projection decoded")
 	require.Equal(t, g.ID, quote.ID)
+	require.Equal(t, platform, quote.Platform)
 	require.NotNil(t, quote.Channel)
 	require.Equal(t, service.BillingModelSourceUpstream, quote.Channel.BillingModelSource)
 	require.Equal(t, []string{"provider-video"}, quote.Channel.Pricing[0].Models)
@@ -105,6 +117,44 @@ func TestVideoRelayComparisonUsesExistingGroupAndMembershipReads(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "fixture-only")
 	require.NotContains(t, string(encoded), "https://fixture.example.invalid")
+
+	catalogGroups, err := groups.ListVideoCatalogGroups(ctx, false)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(catalogGroups, func(candidate service.Group) bool {
+		return candidate.ID == g.ID && candidate.Platform == platform
+	}))
+
+	if platform == service.PlatformComposite {
+		plain, err := groups.GetByID(ctx, newVideoRelayTask(t, 10, 1).GroupID)
+		require.NoError(t, err)
+		plain.Platform = service.PlatformComposite
+		plain.ModelPricing = nil
+		require.NoError(t, groups.Update(ctx, plain))
+
+		cfg := &config.Config{RunMode: config.RunModeStandard}
+		svc := newAdminServiceForTest(cfg, nil, groups, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		handler := admin.NewGroupHandlerWithConfig(svc, nil, nil, cfg)
+		router := gin.New()
+		router.GET("/groups/all", handler.GetAll)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/groups/all?include_video_pricing_comparison=true", nil))
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var payload struct {
+			Data []struct {
+				ID    int64                         `json:"id"`
+				Quote *service.VideoRelayQuoteGroup `json:"video_pricing_comparison"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+		seen := make(map[int64]*service.VideoRelayQuoteGroup)
+		for _, entry := range payload.Data {
+			seen[entry.ID] = entry.Quote
+		}
+		require.NotNil(t, seen[g.ID])
+		require.Equal(t, platform, seen[g.ID].Platform)
+		require.Contains(t, seen, plain.ID)
+		require.Nil(t, seen[plain.ID])
+	}
 }
 
 func TestVideoRelayGroupComparisonReadsVideoAccountsOnlyForRelevantSave(t *testing.T) {

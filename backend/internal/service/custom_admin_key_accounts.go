@@ -240,6 +240,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		return created, e
 	}
 	var configBefore *Account
+	var groupFull bool
 	result, err := s.scopedAdminTransaction(ctx, id, action == "accounts.delete", nil, func(txctx context.Context) (*Account, error) {
 		a, e := s.accountRepo.GetByID(txctx, id)
 		if e != nil {
@@ -268,8 +269,9 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		// A shared account may change only its selected bindings. Independent
 		// grants keep their own original checks. Video access never changes endpoints.
 		bindingOnly := action == "" && len(fields) == 1 && fields["group_ids"] != nil && principal.Policy.HasGroups() && !principal.Policy.LegacyAllows("accounts.groups", resource)
+		groupFull = principal.Policy.MayChangeAllGroups(resource.GroupIDs)
 		allows := func(permission string) bool {
-			return principal.Policy.LegacyAllows(permission, resource) || principal.Policy.MayChangeAllGroups(resource.GroupIDs) && principal.Policy.AllowsAccount(permission, resource)
+			return principal.Policy.LegacyAllows(permission, resource) || groupFull && principal.Policy.AllowsAccount(permission, resource)
 		}
 		if action != "" && !allows(action) {
 			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
@@ -350,7 +352,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		// 受限更新按已授权字段补丁合并，避免上游完整编辑语义删除未授予的连接配置。
 		var selection *scopedVideoSelection
 		if hasScopedConfigPatch(fields) {
-			input.Credentials, selection, e = applyScopedAccountConfigMode(a, input.Credentials, fields, simple)
+			input.Credentials, selection, e = applyScopedAccountConfigPatch(a, input.Credentials, fields, simple, groupFull)
 			if e != nil {
 				return nil, e
 			}
@@ -372,7 +374,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		return updated, nil
 	})
 	if err == nil && result != nil && configBefore != nil && scopedAccountHasAuditFields(fields) {
-		RecordScopedConfigAudit(ctx, scopedAccountConfigChange(configBefore, result, fields))
+		RecordScopedConfigAudit(ctx, scopedAccountConfigChange(configBefore, result, fields, groupFull))
 	}
 	return result, err
 }

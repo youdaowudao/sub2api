@@ -152,8 +152,17 @@ func ValidVideoRelayTaskID(id string) bool {
 	return true
 }
 
+// VideoRelayGroup identifies groups whose video endpoints use the OpenAI relay.
+func VideoRelayGroup(platform string, cards []ChannelModelPricing) bool {
+	return platform == PlatformOpenAI || platform == PlatformComposite && groupHasVideoRules(cards)
+}
+
+func isVideoRelayGroupPlatform(platform string) bool {
+	return platform == PlatformOpenAI || platform == PlatformComposite
+}
+
 func IsOpenAIVideoRelayRoute(key *APIKey, method, template string) bool {
-	if key == nil || key.Group == nil || key.Group.Platform != PlatformOpenAI {
+	if key == nil || key.Group == nil || !VideoRelayGroup(key.Group.Platform, key.Group.ModelPricing) {
 		return false
 	}
 	switch template {

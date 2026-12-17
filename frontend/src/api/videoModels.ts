@@ -23,6 +23,7 @@ export type VideoStatsSiteView = VideoStatsSite & {
 type VideoSuccessSettings = { statistics_url: string; enabled: boolean; daily_runs?: number; show_counts_to_users?: boolean }
 export type VideoSuccessSource = VideoSuccessSettings & { video_stats_sources?: VideoStatsSiteView[] }
 export type VideoSuccessSourceInput = VideoSuccessSettings & { video_stats_sources?: VideoStatsSiteInput[] }
+export type VideoStatsMatch = { total: number; matched: number; collected_at: string }
 export type VideoSpecPause = { resolution:string; min_seconds:number; max_seconds:number; with_video:boolean }
 export type VideoCategory = { family?: string; variant?: string }
 export type VideoPresentation = VideoCategory & { paused_specs?:VideoSpecPause[]; slot_notes?:Record<string,string>; paused?:boolean; success?: VideoSuccessManual; note?: string; rank?: number; official_comparisons?: Record<string, VideoOfficialComparison> }
@@ -85,6 +86,7 @@ export interface VideoCatalogIssue {
  lines: Pick<VideoCatalogLine, 'account_id' | 'account_name' | 'base_model'>[]; sources: VideoSettingsSource[]
 }
 export interface AdminVideoCatalogGroup extends VideoCatalogGroup {
+  stats_matches?: Record<string, VideoStatsMatch>
   show_counts_to_users?: boolean
   paused_models?:VideoCatalogModel[]
   before_pause?:Record<string,VideoModelCombination[]>
@@ -117,14 +119,15 @@ export const videoModelsAPI = {
   async saveSource(source: VideoSuccessSourceInput, options?: SessionRequestOptions) {
     return (await apiClient.put<VideoSuccessSource>('/admin/video-success', source, options)).data
   },
-  async refreshSource(options?: SessionRequestOptions) {
-    return (await apiClient.post<VideoSuccessSource>('/admin/video-success/refresh', {}, options)).data
+  async refreshSource(options?: SessionRequestOptions, host?: string) {
+    return (await apiClient.post<VideoSuccessSource>('/admin/video-success/refresh', host ? { host } : {}, options)).data
   },
   async user(options?: SessionRequestOptions) {
     return (await apiClient.get<{ groups: VideoCatalogGroup[] }>('/user/video-models', options)).data
   },
-  async admin(groupId?: number, options?: SessionRequestOptions) {
-    return (await apiClient.get<{ groups: VideoGroupRef[]; selected: AdminVideoCatalogGroup | null }>('/admin/video-models', { params: groupId ? { group_id: groupId } : {}, ...options })).data
+  async admin(groupId?: number, options?: SessionRequestOptions, includeStats?: boolean) {
+    const params = { ...(groupId ? { group_id: groupId } : {}), ...(includeStats ? { stats_match: 1 } : {}) }
+    return (await apiClient.get<{ groups: VideoGroupRef[]; selected: AdminVideoCatalogGroup | null }>('/admin/video-models', { params, ...options })).data
   },
   async repairAccounts(groupId: number, page: number, options?: SessionRequestOptions) {
     return (await apiClient.get<{ accounts: VideoSettingsSource[]; has_more: boolean }>('/admin/video-models/repair-accounts', { params: { group_id: groupId, page, page_size: 20 }, ...options })).data

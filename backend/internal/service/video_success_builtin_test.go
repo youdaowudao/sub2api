@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/videostats"
 	"github.com/stretchr/testify/require"
 )
 
@@ -84,13 +86,14 @@ func TestBuiltinVideoStatsSaveAndRefresh(t *testing.T) {
 	require.Error(t, gateway.refreshVideoSuccess(ctx, false))
 	require.Empty(t, hosts)
 	config := settings.videoSuccessSnapshot().config
-	gateway.refreshBuiltinVideoStats(ctx, config, 0)
-	gateway.refreshBuiltinVideoStats(ctx, config, 1)
+	windowEnd := nextVideoStatsWindow(time.Now())
+	gateway.refreshBuiltinVideoStats(ctx, config, 0, windowEnd)
+	gateway.refreshBuiltinVideoStats(ctx, config, 1, windowEnd)
 	require.Equal(t, []string{"count.example.test", "private.example.test"}, hosts)
 	require.Equal(t, 8, *settings.videoSuccessSnapshot().sites["count.example.test"].models["video"].Successes)
 	require.Equal(t, 90.0, *settings.videoSuccessSnapshot().sites["private.example.test"].models["video"].Percent)
 	deny = true
-	gateway.refreshBuiltinVideoStats(ctx, config, 1)
+	gateway.refreshBuiltinVideoStats(ctx, config, 1, windowEnd)
 	view, err = settings.GetVideoSuccessSource()
 	require.NoError(t, err)
 	require.Equal(t, "failed", view.Sites[1].LastResult)
@@ -98,7 +101,7 @@ func TestBuiltinVideoStatsSaveAndRefresh(t *testing.T) {
 	require.Equal(t, "success", view.Sites[0].LastResult)
 	require.Empty(t, settings.videoSuccessSnapshot().sites["private.example.test"].models)
 	cipher.decryptErr = errors.New("cannot decrypt")
-	gateway.refreshBuiltinVideoStats(ctx, config, 1)
+	gateway.refreshBuiltinVideoStats(ctx, config, 1, windowEnd)
 	require.Len(t, hosts, 3)
 	require.Equal(t, "secret", settings.videoSuccessSnapshot().sites["private.example.test"].reason)
 	cipher.decryptErr = nil
@@ -122,12 +125,68 @@ func TestBuiltinVideoStatsSaveAndRefresh(t *testing.T) {
 	input.Sites[0].ClearSecret = true
 	require.NoError(t, settings.SaveVideoSuccessSource(ctx, input))
 	deny, privateIsPublic = false, true
-	gateway.refreshBuiltinVideoStats(ctx, settings.videoSuccessSnapshot().config, 0)
+	gateway.refreshBuiltinVideoStats(ctx, settings.videoSuccessSnapshot().config, 0, windowEnd)
 	require.Len(t, hosts, 4)
 	view, err = settings.GetVideoSuccessSource()
 	require.NoError(t, err)
 	require.False(t, view.Sites[0].SecretConfigured)
 	require.Equal(t, "success", view.Sites[0].LastResult)
+}
+
+func TestBuiltinVideoStatsScheduleSurvivesManualRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		settings := NewSettingService(newMockSettingRepo(), nil)
+		require.NoError(t, settings.SaveVideoSuccessSource(ctx, VideoSuccessSource{Enabled: true, Sites: []VideoStatsSiteInput{
+			{Host: "manual.example.test", Metric: "success"}, {Host: "scheduled.example.test", Metric: "success"},
+		}}))
+		calls := make(chan string, 2)
+		resume := make(chan struct{})
+		gateway := &OpenAIGatewayService{settingService: settings, httpUpstream: videoPricingFixtureTransport{
+			do: func(r *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+				host := r.URL.Hostname()
+				calls <- host
+				if host == "manual.example.test" {
+					<-resume
+				}
+				const body = `{"success":true,"data":{"models":[{"model_name":"video","success_rate":90}]}}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			},
+		}}
+		manual := make(chan error, 1)
+		go func() { manual <- gateway.refreshVideoSuccessSite(ctx, "manual.example.test") }()
+		first := <-calls
+		config := settings.videoSuccessSnapshot().config
+		go gateway.refreshBuiltinVideoStats(ctx, config, 1, nextVideoStatsWindow(time.Now()))
+		close(resume)
+		require.NoError(t, <-manual)
+		synctest.Wait()
+		require.Equal(t, "manual.example.test", first)
+		require.Len(t, calls, 1)
+		require.Equal(t, "scheduled.example.test", <-calls)
+	})
+}
+
+func TestBuiltinVideoStatsMatchCountsModelsOnce(t *testing.T) {
+	now := time.Now()
+	pct := 90.0
+	sites := map[string]videoStatsResult{"one.example.test": {
+		at: now, expires: now.Add(time.Hour), models: map[string]videostats.Result{"sample": {Percent: &pct}},
+	}}
+	matches := map[string]VideoStatsMatch{"one.example.test": {CollectedAt: now}}
+	spec := VideoModelCombination{Resolution: "720p", Seconds: VideoModelSeconds{Min: 5, Max: 5}}
+	seg := videoStatsSegment{host: "one.example.test", model: "sample", resolution: "720p", bounds: videoRelaySecondsRange{min: 5, max: 5}}
+	rows := []VideoModelCombination{spec, spec}
+	applyBuiltinVideoStats(rows, []videoStatsSegment{seg}, sites, now, matches)
+	require.NotNil(t, rows[0].UpstreamSuccess)
+	seg.model = "without-sample"
+	rows = []VideoModelCombination{spec}
+	applyBuiltinVideoStats(rows, []videoStatsSegment{seg}, sites, now, matches)
+	require.Nil(t, rows[0].UpstreamSuccess)
+	seg.host = "two.example.test"
+	applyBuiltinVideoStats(rows, []videoStatsSegment{seg}, sites, now, matches)
+	require.Equal(t, VideoStatsMatch{Total: 2, Matched: 1, CollectedAt: now}, matches["one.example.test"])
+	require.Len(t, matches, 1)
 }
 
 func TestBuiltinVideoStatsScheduling(t *testing.T) {

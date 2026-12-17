@@ -1305,7 +1305,10 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 			out[i].Platform = platform
 		}
 		if out[i].VideoRules != nil {
-			if platform != PlatformOpenAI || out[i].Platform != PlatformOpenAI || out[i].BillingMode != BillingModeVideo ||
+			if platform == PlatformComposite && out[i].Platform == PlatformComposite {
+				out[i].Platform = PlatformOpenAI
+			}
+			if !isVideoRelayGroupPlatform(platform) || out[i].Platform != PlatformOpenAI || out[i].BillingMode != BillingModeVideo ||
 				out[i].PerRequestPrice != nil || len(out[i].Intervals) != 0 {
 				return nil, infraerrors.BadRequest("INVALID_VIDEO_RULES", "video rules require OpenAI group video pricing and cannot be combined with old prices")
 			}

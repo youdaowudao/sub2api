@@ -6851,67 +6851,92 @@
                 </div>
                 <Toggle v-model="form.hide_ccs_import_button" />
               </div>
-              <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
-                <label class="mb-2 block font-medium text-gray-900 dark:text-white">
-                  {{ t("admin.settings.site.quickImportImageGroup") }}
-                </label>
-                <Select
-                  v-model="form.quick_import_image_group_id"
-                  expand-groups
-                  :options="quickImportImageGroupOptions"
-                  :disabled="!groupListLoaded || loading || saving"
-                  :aria-label="t('admin.settings.site.quickImportImageGroup')"
-                  data-testid="quick-import-image-group"
-                />
-                <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.site.quickImportImageGroupHint") }}
+              <section class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700">
+                <h3 class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.site.autoConnectTitle") }}</h3>
+                <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.site.autoConnectHint") }}</p>
+                <div v-if="groupListFailed" role="alert" class="flex flex-wrap items-center gap-2 text-sm text-red-600 dark:text-red-400">
+                  <span>{{ t("admin.settings.site.quickImportImageGroupLoadFailed") }}</span>
+                  <button type="button" class="btn btn-ghost btn-sm" :disabled="groupsLoading" @click="loadSettingsGroups">{{ t("common.tryAgain") }}</button>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <div v-for="field in autoConnectGroupFields" :key="field.key" class="min-w-0">
+                    <label :for="field.key" class="mb-1 block text-sm font-medium">{{ field.label }}</label>
+                    <Select
+                      :id="field.key"
+                      :model-value="form[field.key]"
+                      @update:model-value="setAutoConnectGroup(field.key, $event)"
+                      expand-groups
+                      :options="autoConnectGroupOptions[field.key]"
+                      :disabled="!groupListLoaded || loading || saving"
+                      :aria-label="field.label"
+                      :data-testid="field.testId"
+                    />
+                  </div>
+                </div>
+                <p v-if="codexImageGroupOverlap" role="alert" class="text-sm text-red-600 dark:text-red-400">
+                  {{ t("admin.settings.site.autoConnectGroupOverlap") }}
                 </p>
-                <p v-if="groupListFailed" class="mt-1.5 text-sm text-red-600 dark:text-red-400">
-                  {{ t("admin.settings.site.quickImportImageGroupLoadFailed") }}
+              </section>
+              <section class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700">
+                <h3 class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.site.canvasConnectionTitle") }}</h3>
+                <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.site.canvasImageGroupHint") }}</p>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h4 class="text-sm font-medium text-gray-900 dark:text-white">{{ t("admin.settings.site.quickImportGPTGroups") }}</h4>
+                  <Select
+                    :model-value="null"
+                    expand-groups
+                    searchable
+                    :options="canvasGroupOptions"
+                    :disabled="!groupListLoaded || loading || saving || !canvasGroupOptions.length"
+                    :placeholder="t('admin.settings.site.quickImportGPTAdd')"
+                    :aria-label="t('admin.settings.site.quickImportGPTAdd')"
+                    data-testid="quick-import-gpt-add"
+                    @update:model-value="addGPTGroup"
+                  />
+                </div>
+                <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.site.quickImportGPTGroupsHint") }}</p>
+                <p v-if="!form.quick_import_gpt_group_ids?.length" class="text-sm text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.site.quickImportGPTEmpty") }}
                 </p>
-                <button v-if="groupListFailed" type="button" class="text-xs text-amber-600" @click="loadSettingsGroups">{{ t("admin.accounts.groupOptionsRetry") }}</button>
-                <p v-else-if="quickImportImageGroupUnavailable" class="mt-1.5 text-sm text-red-600 dark:text-red-400">
-                  {{ t("admin.settings.site.quickImportImageGroupUnavailable") }}
-                </p>
-              </div>
-              <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
-                <label class="mb-2 block font-medium text-gray-900 dark:text-white">
-                  {{ t("admin.settings.site.quickImportGPTGroups") }}
-                </label>
-                <div class="space-y-2" data-testid="quick-import-gpt-groups">
-                  <div v-for="(id, index) in form.quick_import_gpt_group_ids" :key="id"
-                    class="flex items-center gap-2 rounded-lg border border-gray-200 p-2 dark:border-dark-600"
+                <ol class="space-y-2" data-testid="quick-import-gpt-groups">
+                  <li v-for="(id, index) in form.quick_import_gpt_group_ids" :key="id"
+                    class="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 p-2 dark:border-dark-600"
                     :data-testid="'gpt-selected-' + id">
                     <span class="shrink-0 text-sm text-gray-500">{{ index + 1 }}.</span>
-                    <span class="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere] text-sm">{{ eligibleGroups.find(group => group.id === id)?.name ?? t("admin.accounts.groupIdLabel", { id }) }}</span>
-                    <button type="button" class="btn btn-ghost btn-sm shrink-0" :disabled="saving || index === 0"
-                      :aria-label="t('admin.settings.site.quickImportGPTMoveUp')" @click="moveGPTGroup(index, -1)"><Icon name="arrowUp" size="xs" /></button>
-                    <button type="button" class="btn btn-ghost btn-sm shrink-0" :disabled="saving || index === (form.quick_import_gpt_group_ids?.length ?? 0) - 1"
-                      :aria-label="t('admin.settings.site.quickImportGPTMoveDown')" @click="moveGPTGroup(index, 1)"><Icon name="arrowDown" size="xs" /></button>
-                    <button type="button" class="btn btn-ghost btn-sm shrink-0" :disabled="saving"
-                      :aria-label="t('common.remove')" @click="toggleGPTGroup(id, false)"><Icon name="x" size="xs" /></button>
-                  </div>
-                  <label v-for="group in quickImportGPTGroups" :key="group.id"
-                    class="flex min-w-0 max-w-full items-center gap-2 text-sm">
-                    <input type="checkbox" class="shrink-0" :checked="form.quick_import_gpt_group_ids?.includes(group.id)"
-                      :disabled="!groupListLoaded || loading || saving || group.id === form.quick_import_image_group_id"
-                      :data-testid="'gpt-check-' + group.id"
-                      @change="toggleGPTGroup(group.id, ($event.target as HTMLInputElement).checked)" />
-                    <span class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{{ group.name }}</span>
+                    <div class="min-w-0 flex-1 break-words text-sm">
+                      {{ settingsGroupLabel(id) }}
+                      <span v-if="groupListLoaded && !eligibleGroups.some(group => group.id === id)" class="text-red-600 dark:text-red-400">
+                        {{ t("admin.settings.site.quickImportGroupUnavailable") }}
+                      </span>
+                      <span v-else-if="id === form.quick_import_image_group_id" class="text-red-600 dark:text-red-400">
+                        {{ t("admin.settings.site.quickImportGPTGroupOverlap") }}
+                      </span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1">
+                      <button type="button" class="btn btn-ghost btn-sm" :disabled="loading || saving || index === 0"
+                        :data-testid="'gpt-move-up-' + id"
+                        :aria-label="t('admin.settings.site.quickImportGPTMoveUpFor', { name: settingsGroupLabel(id) })"
+                        @click="moveGPTGroup(index, -1)">{{ t("admin.settings.site.quickImportGPTMoveUp") }}</button>
+                      <button type="button" class="btn btn-ghost btn-sm" :disabled="loading || saving || index === (form.quick_import_gpt_group_ids?.length ?? 0) - 1"
+                        :data-testid="'gpt-move-down-' + id"
+                        :aria-label="t('admin.settings.site.quickImportGPTMoveDownFor', { name: settingsGroupLabel(id) })"
+                        @click="moveGPTGroup(index, 1)">{{ t("admin.settings.site.quickImportGPTMoveDown") }}</button>
+                      <button type="button" class="btn btn-ghost btn-sm" :disabled="loading || saving"
+                        :data-testid="'gpt-remove-' + id"
+                        :aria-label="t('admin.settings.site.quickImportGPTRemoveFor', { name: settingsGroupLabel(id) })"
+                        @click="removeGPTGroup(id)">{{ t("common.remove") }}</button>
+                    </div>
+                  </li>
+                </ol>
+                <div>
+                  <label for="canvas-text-model" class="mb-1 block text-sm font-medium">
+                    {{ t("admin.settings.site.quickImportTextModel") }}
                   </label>
+                  <input id="canvas-text-model" v-model="form.quick_import_text_model_id" class="input" type="text"
+                    :disabled="loading || saving" data-testid="quick-import-text-model" />
+                  <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.site.quickImportTextModelHint") }}</p>
                 </div>
-                <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.site.quickImportGPTGroupsHint") }}</p>
-                <p v-if="gptGroupOverlap" class="mt-1.5 text-sm text-red-600 dark:text-red-400">{{ t("admin.settings.site.quickImportGPTGroupOverlap") }}</p>
-              </div>
-              <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
-                <label class="mb-2 block font-medium text-gray-900 dark:text-white">
-                  {{ t("admin.settings.site.quickImportTextModel") }}
-                </label>
-                <input v-model="form.quick_import_text_model_id" class="input" type="text"
-                  :disabled="loading || saving" :aria-label="t('admin.settings.site.quickImportTextModel')"
-                  data-testid="quick-import-text-model" />
-                <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.site.quickImportTextModelHint") }}</p>
-              </div>
+              </section>
             </div>
           </div>
 
@@ -9209,7 +9234,6 @@ import { adminCheckinAPI, type CheckinConfigSnapshot } from '@/api/admin/checkin
 import type { CaptchaScene, CaptchaScenePolicy } from '@/utils/captchaScenes';
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
-import { sortGroupsForDisplay } from "@/utils/groupDisplayOrder";
 import GuideSettingsCard from '@/features/guide/components/GuideSettingsCard.vue';
 import { ref, reactive, computed, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
@@ -10092,6 +10116,9 @@ const form = reactive<SettingsForm>({
   backend_mode_enabled: false,
   hide_ccs_import_button: false,
   quick_import_image_group_id: 0,
+  auto_connect_codex_group_id: 0,
+  auto_connect_claude_group_id: 0,
+  auto_connect_antigravity_group_id: 0,
   quick_import_gpt_group_ids: [],
   quick_import_text_model_id: "",
   user_account_block_duration_hours: DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS,
@@ -10765,38 +10792,71 @@ async function saveWebSearchConfig(): Promise<boolean> {
   }
 }
 
-const savedQuickImportImageGroupId = ref(0);
 const savedQuickImportGPTGroupIds = ref<number[]>([]);
 const savedQuickImportTextModelId = ref("");
 const savedUserAccountBlockDuration = ref(DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS);
-const quickImportImageGroups = computed(() =>
-  sortGroupsForDisplay(eligibleGroups.value.filter((group) => group.platform === "openai" || group.platform === "composite")),
-);
-const quickImportImageGroupUnavailable = computed(() => {
-  const id = form.quick_import_image_group_id ?? 0;
-  return groupListLoaded.value && id > 0 && !quickImportImageGroups.value.some((group) => group.id === id);
+const autoConnectGroupFields = computed(() => [
+  { key: "auto_connect_codex_group_id", label: "Codex", platform: "openai", testId: "auto-connect-codex-group" },
+  { key: "quick_import_image_group_id", label: t("admin.settings.site.quickImportImageGroup"), platform: "image", testId: "quick-import-image-group" },
+  { key: "auto_connect_claude_group_id", label: "Claude", platform: "anthropic", testId: "auto-connect-claude-group" },
+  { key: "auto_connect_antigravity_group_id", label: "Antigravity", platform: "gemini", testId: "auto-connect-antigravity-group" },
+] as const);
+type AutoConnectGroupField = (typeof autoConnectGroupFields.value)[number]["key"];
+const savedAutoConnectGroupIds = reactive<Record<AutoConnectGroupField, number>>({
+  auto_connect_codex_group_id: 0,
+  quick_import_image_group_id: 0,
+  auto_connect_claude_group_id: 0,
+  auto_connect_antigravity_group_id: 0,
 });
-const quickImportImageGroupOptions = computed(() => [
-  { value: 0, label: t("admin.settings.site.quickImportImageGroupUnset") },
-  { value: -1, label: t("admin.settings.site.quickImportImageGroupNone") },
-  ...buildAdminGroupSelectOptions(quickImportImageGroups.value, (group) => ({ value: group.id, label: group.name }), t),
-  ...((form.quick_import_image_group_id ?? 0) > 0 && !quickImportImageGroups.value.some(group => group.id === form.quick_import_image_group_id) ? [{
-    value: form.quick_import_image_group_id ?? 0,
-    label: groupListLoaded.value ? t("admin.settings.site.quickImportImageGroupUnavailable") : t("admin.accounts.groupIdLabel", { id: form.quick_import_image_group_id }),
-    disabled: true,
-  }] : []),
-]);
 
-const quickImportGPTGroups = computed(() => sortGroupsForDisplay(eligibleGroups.value));
+function setAutoConnectGroup(key: AutoConnectGroupField, value: string | number | boolean | null) {
+  if (typeof value === "number") form[key] = value;
+}
+
+function settingsGroupLabel(id: number) {
+  return eligibleGroups.value.find(group => group.id === id)?.name ?? t("admin.accounts.groupIdLabel", { id });
+}
+
+const autoConnectGroupOptions = computed(() => Object.fromEntries(autoConnectGroupFields.value.map(field => {
+  const candidates = eligibleGroups.value.filter(group => {
+    if (field.platform === "image") {
+      return (group.platform === "openai" || group.platform === "composite") && group.allow_image_generation;
+    }
+    return group.platform === field.platform && (field.platform !== "openai" || group.id !== form.quick_import_image_group_id);
+  });
+  const options = buildAdminGroupSelectOptions(candidates, group => ({ value: group.id, label: group.name, disabled: false }), t);
+  const id = form[field.key] ?? 0;
+  return [field.key, [
+    { value: 0, label: t("admin.settings.site.quickImportImageGroupUnset") },
+    ...(field.platform === "image" ? [{ value: -1, label: t("admin.settings.site.quickImportImageGroupNone") }] : []),
+    ...options,
+    ...(id > 0 && !candidates.some(group => group.id === id) ? [{
+      value: id,
+      label: groupListLoaded.value ? t("admin.settings.site.quickImportSavedGroupUnavailable", { group: settingsGroupLabel(id) }) : settingsGroupLabel(id),
+      disabled: true,
+    }] : []),
+  ]];
+})));
+
+const canvasGroupOptions = computed(() => buildAdminGroupSelectOptions(
+  eligibleGroups.value.filter(group =>
+    group.id !== form.quick_import_image_group_id && !(form.quick_import_gpt_group_ids ?? []).includes(group.id)
+  ),
+  group => ({ value: group.id, label: group.name }),
+  t,
+));
 const gptGroupOverlap = computed(() => (form.quick_import_gpt_group_ids ?? []).includes(form.quick_import_image_group_id ?? 0));
+const codexImageGroupOverlap = computed(() =>
+  (form.quick_import_image_group_id ?? 0) > 0 && form.quick_import_image_group_id === form.auto_connect_codex_group_id
+);
 
-function toggleGPTGroup(id: number, checked: boolean) {
-  const ids = form.quick_import_gpt_group_ids ?? [];
-  if (checked && id !== form.quick_import_image_group_id && !ids.includes(id)) {
-    form.quick_import_gpt_group_ids = [...ids, id];
-  } else if (!checked) {
-    form.quick_import_gpt_group_ids = ids.filter(value => value !== id);
-  }
+function addGPTGroup(value: string | number | boolean | null) {
+  if (typeof value !== "number" || !canvasGroupOptions.value.some(option => option.value === value)) return;
+  form.quick_import_gpt_group_ids = [...(form.quick_import_gpt_group_ids ?? []), value];
+}
+
+function removeGPTGroup(id: number) {
+  form.quick_import_gpt_group_ids = (form.quick_import_gpt_group_ids ?? []).filter(value => value !== id);
 }
 
 function moveGPTGroup(index: number, direction: -1 | 1) {
@@ -11404,8 +11464,9 @@ async function loadSettings() {
     form.registration_overseas_email_verify_enabled = settings.registration_overseas_email_verify_enabled ?? false;
     form.registration_repeat_ip_verify_enabled = settings.registration_repeat_ip_verify_enabled ?? true;
     form.registration_risk_settings_invalid = settings.registration_risk_settings_invalid === true;
-    savedQuickImportImageGroupId.value = settings.quick_import_image_group_id ?? 0;
-    form.quick_import_image_group_id = savedQuickImportImageGroupId.value;
+    for (const { key } of autoConnectGroupFields.value) {
+      savedAutoConnectGroupIds[key] = form[key] = settings[key] ?? 0;
+    }
     savedQuickImportGPTGroupIds.value = [...(settings.quick_import_gpt_group_ids ?? [])];
     form.quick_import_gpt_group_ids = [...savedQuickImportGPTGroupIds.value];
     savedQuickImportTextModelId.value = settings.quick_import_text_model_id ?? "";
@@ -11687,7 +11748,15 @@ async function saveSettings() {
   if (loading.value || loadFailed.value || checkinToggleSaving.value) return;
   saving.value = true;
   try {
-    if (gptGroupOverlap.value) {
+    const changedAutoConnectGroups = Object.fromEntries(autoConnectGroupFields.value.flatMap(({ key }) =>
+      form[key] !== savedAutoConnectGroupIds[key] ? [[key, form[key]]] : []
+    ));
+    const changedCanvasGroups = JSON.stringify(form.quick_import_gpt_group_ids ?? []) !== JSON.stringify(savedQuickImportGPTGroupIds.value);
+    if (codexImageGroupOverlap.value && ("quick_import_image_group_id" in changedAutoConnectGroups || "auto_connect_codex_group_id" in changedAutoConnectGroups)) {
+      appStore.showError(t("admin.settings.site.autoConnectGroupOverlap"));
+      return;
+    }
+    if (gptGroupOverlap.value && (changedCanvasGroups || "quick_import_image_group_id" in changedAutoConnectGroups)) {
       appStore.showError(t("admin.settings.site.quickImportGPTGroupOverlap"));
       return;
     }
@@ -11899,10 +11968,8 @@ async function saveSettings() {
       compact_home_enabled: form.compact_home_enabled,
       backend_mode_enabled: form.backend_mode_enabled,
       hide_ccs_import_button: form.hide_ccs_import_button,
-      ...(form.quick_import_image_group_id !== savedQuickImportImageGroupId.value
-        ? { quick_import_image_group_id: form.quick_import_image_group_id }
-        : {}),
-      ...(JSON.stringify(form.quick_import_gpt_group_ids ?? []) !== JSON.stringify(savedQuickImportGPTGroupIds.value)
+      ...changedAutoConnectGroups,
+      ...(changedCanvasGroups
         ? { quick_import_gpt_group_ids: form.quick_import_gpt_group_ids ?? [] }
         : {}),
       ...((form.quick_import_text_model_id ?? "").trim() !== savedQuickImportTextModelId.value
@@ -12253,8 +12320,10 @@ async function saveSettings() {
     if (updated.user_account_block_duration_hours !== undefined) {
       savedUserAccountBlockDuration.value = updated.user_account_block_duration_hours;
     }
-    if (updated.quick_import_image_group_id !== undefined) {
-      savedQuickImportImageGroupId.value = updated.quick_import_image_group_id;
+    for (const { key } of autoConnectGroupFields.value) {
+      if (updated[key] !== undefined || key in changedAutoConnectGroups) {
+        savedAutoConnectGroupIds[key] = form[key] = updated[key] ?? 0;
+      }
     }
     if (updated.quick_import_gpt_group_ids !== undefined) {
       savedQuickImportGPTGroupIds.value = [...updated.quick_import_gpt_group_ids];

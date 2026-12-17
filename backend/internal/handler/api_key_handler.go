@@ -319,7 +319,7 @@ func (h *APIKeyHandler) Delete(c *gin.Context) {
 
 // GetAvailableGroups 获取用户可以绑定的分组列表
 // GET /api/v1/groups/available
-func (h *APIKeyHandler) GetAvailableGroups(c *gin.Context) {
+func (h *APIKeyHandler) GetAvailableGroups(c *gin.Context, settings *service.SettingService) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
@@ -329,6 +329,30 @@ func (h *APIKeyHandler) GetAvailableGroups(c *gin.Context) {
 	groups, err := h.apiKeyService.GetAvailableGroups(c.Request.Context(), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+
+	if c.Query("view") == "auto-connect" {
+		choices, err := settings.SelectAutoConnectGroups(c.Request.Context(), groups)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		type groupChoice struct {
+			ID       int64  `json:"id"`
+			Name     string `json:"name"`
+			Platform string `json:"platform"`
+		}
+		out := make(map[string]*groupChoice, len(choices))
+		for app, group := range choices {
+			out[app] = nil
+			if group != nil {
+				out[app] = &groupChoice{
+					ID: group.ID, Name: group.I18n.LocalizeName(c.GetHeader("Accept-Language"), group.Name), Platform: group.Platform,
+				}
+			}
+		}
+		response.Success(c, out)
 		return
 	}
 

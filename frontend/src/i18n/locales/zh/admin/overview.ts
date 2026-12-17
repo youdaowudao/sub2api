@@ -1278,6 +1278,7 @@ export default {
       optionalDescription: '可选描述',
       platformHint: '选择此分组关联的平台',
       platformNotEditable: '创建后不可更改平台',
+      platformSwitchHint: '只能在 OpenAI 和组合分组之间切换。切换后，只属于 OpenAI 分组的设置不再生效。',
       noGroupsYet: '暂无分组',
       createFirstGroup: '创建您的第一个分组来组织 API 密钥。',
       creating: '创建中...',

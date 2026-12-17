@@ -146,6 +146,9 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/ProfileView.spec.ts \
 	src/components/user/profile/__tests__/ProfileIdentityBindingsSection.spec.ts \
 	src/views/admin/__tests__/SettingsView.spec.ts \
+	src/views/auth/__tests__/MCPLoginRedirect.spec.ts \
+	src/views/user/__tests__/AutoConnectView.spec.ts \
+	src/router/__tests__/auto-connect.spec.ts \
 	src/views/admin/settings/__tests__/UserAccountBlockSettings.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsErrorLogTable.blockAccount.spec.ts \
 	src/components/admin/usage/__tests__/UsageTable.spec.ts \
@@ -198,6 +201,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/channel-monitor-v2/__tests__/monitorFormat.spec.ts \
 	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.modelDefaultPrice.spec.ts \
+	src/views/admin/__tests__/GroupsView.compositePlatforms.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.videoMode.spec.ts \
 	src/components/admin/channel/__tests__/VideoRelayRules.spec.ts \
 	src/components/account/__tests__/VideoRelaySettings.spec.ts \

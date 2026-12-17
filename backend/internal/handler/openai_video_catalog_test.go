@@ -132,6 +132,19 @@ func TestOpenAIModelCatalogVideoAndDegradation(t *testing.T) {
 	require.NotContains(t, paused.Body.String(), strconv.Quote(id))
 	require.Contains(t, paused.Body.String(), strconv.Quote(textID))
 	require.Equal(t, http.StatusNotFound, request(id, "").Code)
+
+	t.Run("in-place switch to composite", func(t *testing.T) {
+		group.Platform = service.PlatformComposite
+		group.VideoPresentation = nil
+		switched := request("", "")
+		require.Equal(t, http.StatusOK, switched.Code, switched.Body.String())
+		require.JSONEq(t, list.Body.String(), switched.Body.String())
+
+		group.VideoPresentation = map[string]service.VideoModelPresentation{id: {Paused: true}}
+		switched = request("", "")
+		require.Equal(t, http.StatusOK, switched.Code, switched.Body.String())
+		require.JSONEq(t, paused.Body.String(), switched.Body.String())
+	})
 }
 
 func TestOpenAIModelCatalogPinnedUsesFinishedVideoETag(t *testing.T) {

@@ -966,11 +966,13 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 	configured, _ := account.openAIEndpointCapabilitySet()
 	enablingVideo := configured[string(OpenAIEndpointCapabilityVideos)] && !previousCapabilities[string(OpenAIEndpointCapabilityVideos)]
 	enablingMixed := configured[openAIMediaMultiEndpointMarker] && !previousCapabilities[openAIMediaMultiEndpointMarker]
-	if input.scopedVideoSelection == nil && hadVideoExtensions && !enablingVideo && !enablingMixed && previousVideoType == account.Type && reflect.DeepEqual(previousVideoSettings, account.Credentials[OpenAIVideoRelayCredentialsKey]) {
+	selection := input.scopedVideoSelection
+	preserveVideoSettings := selection == nil && hadVideoExtensions || selection != nil && selection.preserveUnedited
+	if preserveVideoSettings && !enablingVideo && !enablingMixed && previousVideoType == account.Type && reflect.DeepEqual(previousVideoSettings, account.Credentials[OpenAIVideoRelayCredentialsKey]) {
 		if configured[string(OpenAIEndpointCapabilityVideos)] && (account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey || strings.TrimSpace(account.GetCredential("base_url")) == "") {
 			return nil, infraerrors.BadRequest("INVALID_OPENAI_VIDEO_ACCOUNT", "Enable video only for an OpenAI API Key account with a base URL.")
 		}
-	} else if err := normalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials, input.scopedVideoSelection); err != nil {
+	} else if err := normalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials, selection); err != nil {
 		return nil, err
 	}
 	if len(input.Credentials) > 0 {

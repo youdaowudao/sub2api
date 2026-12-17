@@ -241,13 +241,13 @@
 
         <!-- Image/video mode -->
         <div v-else-if="entry.billing_mode === 'image' || entry.billing_mode === 'video'">
-          <label v-if="!videoOnly && props.enableVideoRules && entry.billing_mode==='video' && (props.platform==='openai'||entry.video_rules!=null)" class="mt-3 block text-sm">{{ t('admin.videoRelay.priceMode') }}
+          <label v-if="!videoOnly && props.enableVideoRules && entry.billing_mode==='video' && (supportsVideoRules || entry.video_rules != null)" class="mt-3 block text-sm">{{ t('admin.videoRelay.priceMode') }}
             <select class="input mt-1" :value="entry.video_rules!=null?'rules':'legacy'" @change="setVideoPriceMode(($event.target as HTMLSelectElement).value)">
               <option value="legacy">{{ t('admin.videoRelay.legacyPrice') }}</option>
-              <option value="rules" :disabled="props.platform!=='openai'">{{ t('admin.videoRelay.rulesPrice') }}</option>
+              <option value="rules" :disabled="!supportsVideoRules">{{ t('admin.videoRelay.rulesPrice') }}</option>
             </select>
           </label>
-          <VideoPriceRulesField v-if="props.enableVideoRules && entry.billing_mode==='video' && props.platform==='openai' && entry.video_rules!=null"
+          <VideoPriceRulesField v-if="props.enableVideoRules && entry.billing_mode==='video' && supportsVideoRules && entry.video_rules!=null"
             :model-value="entry.video_rules" :reset-unit-price="videoOnly" @update:model-value="updateVideoRules" />
           <template v-else>
           <div v-if="isCustomerVideoPricing" class="mt-3 text-xs text-gray-500 dark:text-gray-400">
@@ -379,6 +379,7 @@ const emit = defineEmits<{
 // Collapse state: entries with existing models default to collapsed
 const collapsed = ref(props.entry.models.length > 0)
 
+const supportsVideoRules = computed(() => props.platform === 'openai' || props.platform === 'composite')
 const isCustomerVideoPricing = computed(() => props.customerVideoPricing && props.entry.billing_mode === 'video')
 
 function setVideoPriceMode(mode:string){
