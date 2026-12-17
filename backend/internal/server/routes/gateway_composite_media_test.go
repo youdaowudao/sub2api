@@ -187,11 +187,11 @@ func (s *mediaImagesTaskStore) Save(_ context.Context, task *service.ImageTaskRe
 }
 
 func (s *mediaImagesTaskStore) Get(_ context.Context, id string) (*service.ImageTaskRecord, error) {
-	value, ok := s.tasks.Load(id)
+	value, _ := s.tasks.Load(id)
+	task, ok := value.(service.ImageTaskRecord)
 	if !ok {
 		return nil, service.ErrImageTaskNotFound
 	}
-	task := value.(service.ImageTaskRecord)
 	return &task, nil
 }
 
@@ -271,9 +271,11 @@ func TestCompositeImageDefaultThroughAsyncGateway(t *testing.T) {
 						require.NoError(t, writer.Close())
 						contentType = writer.FormDataContentType()
 					} else if explicit {
-						body.WriteString(`{"prompt":"fixture","model":"` + model + `"}`)
+						_, err := body.WriteString(`{"prompt":"fixture","model":"` + model + `"}`)
+						require.NoError(t, err)
 					} else {
-						body.WriteString(`{"prompt":"fixture"}`)
+						_, err := body.WriteString(`{"prompt":"fixture"}`)
+						require.NoError(t, err)
 					}
 					before := routes.reads
 					req := httptest.NewRequest(http.MethodPost, path+"/async", &body)

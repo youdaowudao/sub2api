@@ -502,7 +502,7 @@ func TestCompositeVideoCatalogIncludesOnlyRuleGroupsAndPreservesSpecs(t *testing
 	}
 	account := videoCatalogTestAccount(group.ID, []string{"video-a"}, map[string]any{
 		"resolutions": []string{"720p"}, "min_seconds": 5, "max_seconds": 10, "default_seconds": 5,
-		"reference_limits": map[string]any{"max_images": 2},
+		"reference_limits": map[string]any{"max_images": 2, "max_total": 2, "reference_resolutions": []string{"720p"}},
 	})
 	accounts := &videoCatalogTestRepo{accounts: []Account{account}}
 	cfg := &config.Config{}
