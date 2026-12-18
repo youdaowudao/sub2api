@@ -37,6 +37,12 @@ vi.mock('vue-i18n', async (importOriginal) => {
         const value = (zhOps.ops.errorExplanation as Record<string, unknown>)[name]
         if (typeof value === 'string') return value.replace('{seconds}', String(params?.seconds ?? ''))
       }
+      if (key === 'admin.ops.errorExplanation.messages.uploadInterrupted') {
+        return zhOps.ops.errorExplanation.messages.uploadInterrupted
+      }
+      if (key === 'admin.ops.errorDetail.payloads.upload' || key === 'admin.ops.errorDetail.payloads.client') {
+        return zhOps.ops.errorDetail.payloads[key.endsWith('.upload') ? 'upload' : 'client']
+      }
       return key
     } })
   }
@@ -47,6 +53,40 @@ describe('OpsErrorDetailModal', () => {
     mocks.getRequestErrorDetail.mockReset()
     mocks.listRequestErrorUpstreamErrors.mockReset()
     mocks.listRequestErrorUpstreamErrors.mockResolvedValue({ items: [] })
+  })
+
+  const uploadInterruption = 'Client closed the connection before the request body was received 上传中断：请求体还没传完，客户端已断开连接。'
+  const uploadProgress = '请求约 4.3 MB，31 秒内只收到 0.7 MB，随后连接断开。'
+  it.each([
+    { status: 499, message: uploadInterruption, body: uploadProgress, upload: true },
+    { status: 499, message: 'Client closed request', body: 'Existing response', upload: false },
+    { status: 499, message: 'Client closed the connection before the request body was received', body: 'Existing response', upload: false },
+    { status: 408, message: 'Timed out reading request body', body: '{"error":{"message":"上传超时"}}', upload: false }
+  ])('labels the diagnostic payload for $status with message "$message"', async ({ status, message, body, upload }) => {
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 92, created_at: '2026-12-18T00:00:00Z', phase: 'request', type: 'invalid_request_error',
+      error_owner: 'client', error_source: 'client_request', status_code: status, message, error_body: body
+    })
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 92, errorType: 'request' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(upload ? '上传情况' : '客户端响应')
+    expect(wrapper.text()).not.toContain(upload ? '客户端响应' : '上传情况')
+    const displayedPayload = wrapper.get('pre').text()
+    if (status === 408) {
+      expect(JSON.parse(displayedPayload)).toEqual(JSON.parse(body))
+    } else {
+      expect(displayedPayload).toBe(body)
+    }
+    if (upload) {
+      expect(wrapper.get('[data-testid="admin-error-explanation"]').text()).toContain('客户端在上传请求体途中断开连接')
+    } else {
+      expect(wrapper.text()).not.toContain('客户端在上传请求体途中断开连接')
+    }
+    wrapper.unmount()
   })
 
   it('explains the recorded upstream 524 and final 499 without losing diagnostic text', async () => {

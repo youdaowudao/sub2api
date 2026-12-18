@@ -122,3 +122,38 @@ func TestRequestBodyReadFailureLogFieldsArePayloadFree(t *testing.T) {
 		t.Fatalf("log fields leaked error text: %v", fields)
 	}
 }
+
+func TestRequestBodyReadFailureUploadProgress(t *testing.T) {
+	const kb = 1024
+	const mb = 1024 * kb
+	for _, tc := range []struct {
+		name    string
+		total   int64
+		read    int64
+		cause   error
+		elapsed time.Duration
+		want    string
+	}{
+		{"unknown size", -1, 0, os.ErrDeadlineExceeded, 900 * time.Millisecond, "0 秒内只收到 0 字节"},
+		{"bytes", kb - 1, 12, os.ErrDeadlineExceeded, 3900 * time.Millisecond, "请求约 1023 字节，3 秒内只收到 12 字节"},
+		{"kilobytes", 42*kb + 900, kb, context.Canceled, 5 * time.Second, "请求约 42 KB，5 秒内只收到 1 KB"},
+		{"megabytes", 5*mb + 800*kb, mb, os.ErrDeadlineExceeded, 186 * time.Second, "请求约 5.8 MB，186 秒内只收到 1.0 MB"},
+		{"other failure", 100, 12, io.ErrUnexpectedEOF, time.Second, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &http.Request{ContentLength: tc.total}
+			failure := DescribeRequestBodyReadFailure(req, &RequestBodyReadError{Err: tc.cause, BytesRead: tc.read, Elapsed: tc.elapsed})
+			got, ok := failure.UploadProgress()
+			if got != tc.want || ok != (tc.want != "") {
+				t.Fatalf("UploadProgress() = (%q, %t), want %q", got, ok, tc.want)
+			}
+		})
+	}
+
+	for _, err := range []error{context.Canceled, os.ErrDeadlineExceeded} {
+		failure := DescribeRequestBodyReadFailure(nil, err)
+		if got, ok := failure.UploadProgress(); got != "" || ok {
+			t.Fatalf("error without read counters reported progress: (%q, %t)", got, ok)
+		}
+	}
+}

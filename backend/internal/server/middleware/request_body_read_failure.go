@@ -28,6 +28,7 @@ func AbortWithRequestBodyReadFailure(c *gin.Context, component string, err error
 }
 
 const responsesUploadOriginalKey = "responses_upload_original_error"
+const requestBodyUploadFailureKey = "request_body_upload_failure"
 
 type responsesUploadOriginal struct {
 	status  int
@@ -40,7 +41,13 @@ func ResponsesUploadFailureMessage(c *gin.Context, status int, message string) s
 	if c.Request.Method != http.MethodPost || !httputil.IsResponsesUploadAdvicePath(c.FullPath()) {
 		return message
 	}
-	display := httputil.ResponsesUploadFailureMessage(status, message)
+	var progress string
+	if status == http.StatusRequestTimeout {
+		if failure, ok := RequestBodyUploadFailure(c); ok {
+			progress, _ = failure.UploadProgress()
+		}
+	}
+	display := httputil.ResponsesUploadFailureMessageWithProgress(status, message, progress)
 	if display != message {
 		c.Set(responsesUploadOriginalKey, responsesUploadOriginal{status: status, message: message})
 	}
@@ -55,7 +62,22 @@ func OriginalResponsesUploadFailureMessage(c *gin.Context, status int) (string, 
 	return original.message, ok && original.status == status
 }
 
+// RecordRequestBodyUploadFailure retains progress for this request's response and Ops record.
+func RecordRequestBodyUploadFailure(c *gin.Context, failure httputil.RequestBodyReadFailure) {
+	if _, ok := failure.UploadProgress(); ok {
+		c.Set(requestBodyUploadFailureKey, failure)
+	}
+}
+
+// RequestBodyUploadFailure returns a failure that occurred while reading the upload.
+func RequestBodyUploadFailure(c *gin.Context) (httputil.RequestBodyReadFailure, bool) {
+	value, _ := c.Get(requestBodyUploadFailureKey)
+	failure, ok := value.(httputil.RequestBodyReadFailure)
+	return failure, ok
+}
+
 func logRequestBodyReadFailure(c *gin.Context, component string, failure httputil.RequestBodyReadFailure) {
+	RecordRequestBodyUploadFailure(c, failure)
 	fields := append([]zap.Field{zap.String("component", component)}, failure.LogFields()...)
 	logger.FromContext(c.Request.Context()).Warn("read request body failed", fields...)
 }

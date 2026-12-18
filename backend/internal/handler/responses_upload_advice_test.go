@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -61,6 +62,7 @@ func TestResponsesUploadFailureNormalizedBodyLimit(t *testing.T) {
 func TestResponsesUploadFailureOpsMessage(t *testing.T) {
 	const timedOut = "Timed out reading request body"
 	const bilingual = timedOut + " 上传超时。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。"
+	const withProgress = timedOut + ` 上传超时：请求约 2 字节，[0-9]+ 秒内只收到 0 字节。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。`
 
 	for _, ignore := range []bool{false, true} {
 		name, settings := "record-client-close", "{\"ignore_context_canceled\":false}"
@@ -103,7 +105,7 @@ func TestResponsesUploadFailureOpsMessage(t *testing.T) {
 			rec = httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
 			require.Equal(t, http.StatusRequestTimeout, rec.Code)
-			require.Contains(t, rec.Body.String(), bilingual)
+			require.Regexp(t, withProgress, rec.Body.String())
 			require.Equal(t, 1, len(opsErrorLogQueue))
 			entry := (<-opsErrorLogQueue).entry
 			timeoutID := rec.Header().Get("X-Request-ID")
@@ -154,9 +156,105 @@ func TestResponsesUploadFailureOpsMessage(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 		require.Equal(t, int64(1), OpsErrorLogQueueLength())
-		require.Equal(t, bilingual, (<-opsErrorLogQueue).entry.ErrorMessage)
+		require.Regexp(t, "^"+withProgress+"$", (<-opsErrorLogQueue).entry.ErrorMessage)
 	})
 }
+
+func TestResponsesUploadProgressOpsRecord(t *testing.T) {
+	const interruption = "Client closed the connection before the request body was received 上传中断：请求体还没传完，客户端已断开连接。"
+	const timeout = "Timed out reading request body"
+	const progress = `请求约 16 字节，[0-9]+ 秒内只收到 7 字节`
+
+	for _, tc := range []struct {
+		name   string
+		path   string
+		status int
+		ignore bool
+	}{
+		{name: "timeout", path: "/v1/responses", status: http.StatusRequestTimeout},
+		{name: "client_disconnect", path: "/responses", status: statusClientClosedRequest},
+		{name: "speech_client_disconnect", path: "/v1/audio/speech", status: statusClientClosedRequest},
+		{name: "ignored_client_disconnect", path: "/responses", status: statusClientClosedRequest, ignore: true},
+		{name: "other_route_timeout", path: "/v1/images/edits", status: http.StatusRequestTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupOpsErrorLogTestQueue(t, 1)
+			settings := `{"ignore_context_canceled":false}`
+			if tc.ignore {
+				settings = "{}"
+			}
+			ops := service.NewOpsService(nil, &opsAdvancedSettingsRepoStub{advanced: settings}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			router := gin.New()
+			router.Use(OpsErrorLoggerMiddleware(ops))
+			router.POST(tc.path, middleware.RejectConflictingRequestFields(), func(c *gin.Context) {
+				c.Status(http.StatusNoContent)
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req := httptest.NewRequest(http.MethodPost, tc.path, nil).WithContext(ctx)
+			req.ContentLength = 16
+			body := &failingUploadBody{partial: strings.NewReader("partial"), err: context.DeadlineExceeded}
+			if tc.status == statusClientClosedRequest {
+				body.err = context.Canceled
+				body.cancel = cancel
+			}
+			req.Body = body
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, tc.status, rec.Code)
+			if tc.status == statusClientClosedRequest {
+				require.Empty(t, rec.Body.String())
+			}
+			if tc.ignore {
+				require.Empty(t, opsErrorLogQueue)
+				return
+			}
+
+			require.Len(t, opsErrorLogQueue, 1)
+			entry := (<-opsErrorLogQueue).entry
+			require.Equal(t, tc.status, entry.StatusCode)
+			require.Equal(t, "request", entry.ErrorPhase)
+			require.Equal(t, "invalid_request_error", entry.ErrorType)
+			require.Equal(t, "client", entry.ErrorOwner)
+			require.Equal(t, "client_request", entry.ErrorSource)
+			require.Equal(t, "P3", entry.Severity)
+			switch tc.name {
+			case "timeout":
+				require.Regexp(t, timeout+" 上传超时："+progress+"。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。", rec.Body.String())
+				require.Equal(t, timeout, entry.ErrorMessage)
+				require.Equal(t, rec.Body.String(), entry.ErrorBody)
+			case "client_disconnect", "speech_client_disconnect":
+				require.Equal(t, interruption, entry.ErrorMessage)
+				require.Regexp(t, "^"+progress+"，随后连接断开。$", entry.ErrorBody)
+			case "other_route_timeout":
+				require.JSONEq(t, `{"error":{"type":"invalid_request_error","message":"Timed out reading request body"}}`, rec.Body.String())
+				require.Equal(t, timeout, entry.ErrorMessage)
+				require.Equal(t, rec.Body.String(), entry.ErrorBody)
+			}
+		})
+	}
+}
+
+type failingUploadBody struct {
+	partial *strings.Reader
+	err     error
+	cancel  context.CancelFunc
+}
+
+func (b *failingUploadBody) Read(p []byte) (int, error) {
+	n, err := b.partial.Read(p)
+	if err == io.EOF {
+		if b.cancel != nil {
+			b.cancel()
+		}
+		return 0, b.err
+	}
+	return n, err
+}
+
+func (*failingUploadBody) Close() error { return nil }
 
 type timeoutUploadBody struct{}
 

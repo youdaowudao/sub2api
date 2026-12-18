@@ -2,6 +2,8 @@ import type { OpsAdminDiagnostic, OpsErrorDetail, OpsErrorLog, OpsErrorRecord, O
 
 type Translate = (key: string) => string
 const ns = 'admin.ops.errorExplanation.'
+const uploadInterruptedPrefix = 'client closed the connection before the request body was received'
+const uploadInterruptedMessage = uploadInterruptedPrefix + ' 上传中断：请求体还没传完，客户端已断开连接。'
 const routingMessage = 'Service temporarily unavailable（服务暂时不可用，请稍后重试）'
 const genericMessages = new Set([
   'upstream request failed', 'upstream request failed after retries', 'upstream gateway error',
@@ -23,6 +25,10 @@ export function excludedAdminError(row: Partial<OpsErrorDetail>, record?: OpsErr
   return codes.some(code => code === 499 || code === 524)
     || [row.request_path, row.inbound_endpoint].some(path => /\/(?:alpha\/search|web_search)(?:\/|$)/i.test(path || ''))
     || String(row.type || '').startsWith('cyber_policy')
+}
+
+export function isUploadInterrupted(detail: OpsErrorDetail): boolean {
+  return detail.status_code === 499 && (detail.message || '').toLowerCase() === uploadInterruptedMessage
 }
 
 function meaningful(raw: unknown): string {
@@ -116,6 +122,7 @@ function describe(raw: string, source: 'local' | 'upstream' | 'unknown', t: Tran
   if (/encrypted.{0,100}(?:could not be decrypted|cannot be decrypted|decrypt|decoded|verify)/i.test(raw)) return described('encrypted', raw, t)
   if (/previous_response_id.*(?:not supported|requires|cannot|not available)|cannot resume previous_response_id/i.test(raw)) return described('continuation', raw, t)
   if (value === 'timed out reading request body') return described('uploadTimeout', raw, t)
+  if (value.startsWith(uploadInterruptedPrefix)) return described('uploadInterrupted', raw, t)
   if (generic(raw) && upstream && /upstream (?:request failed|service temporarily unavailable|gateway error)|request could not be completed/i.test(raw)) return described('upstreamFailed', raw, t)
   if (/context deadline exceeded/i.test(raw)) return described('recordedTimeout', raw, t)
   // Existing specific business/parameter/bilingual messages remain exactly

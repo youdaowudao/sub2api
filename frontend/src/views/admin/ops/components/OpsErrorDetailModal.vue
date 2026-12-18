@@ -315,7 +315,7 @@ import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
 import { recoveryLabel } from '../errorRecoveryPresentation'
 import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
-import { excludedAdminError, explainAdminError, explainAdminUpstreamTimeout } from '../utils/adminErrorExplanation'
+import { excludedAdminError, explainAdminError, explainAdminUpstreamTimeout, isUploadInterrupted } from '../utils/adminErrorExplanation'
 
 interface Props {
   show: boolean
@@ -350,7 +350,7 @@ const explanation = computed(() => {
   const current = detail.value
   if (!current) return null
   return explainAdminUpstreamTimeout(current, props.record, t) ??
-    (!excludedAdminError(current, props.record) ? explainAdminError(current, props.record, t) : null)
+    (isUploadInterrupted(current) || !excludedAdminError(current, props.record) ? explainAdminError(current, props.record, t) : null)
 })
 
 const rootCauseMessage = computed(() => {
@@ -392,6 +392,9 @@ function meaningfulPayload(candidate: unknown): string {
 }
 
 function diagnosticPayloadLabel(key: DiagnosticPayloadKey): string {
+  if (key === 'client' && detail.value && isUploadInterrupted(detail.value)) {
+    return t('admin.ops.errorDetail.payloads.upload')
+  }
   return t(`admin.ops.errorDetail.payloads.${key}`)
 }
 
