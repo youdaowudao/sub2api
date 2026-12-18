@@ -45,7 +45,7 @@ type openAIAccountModelTransientDecision struct {
 }
 
 type openAIAccountModelTransientState struct {
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	entries    map[openAIAccountModelKey]openAIAccountModelTransientEntry
 	maxEntries int
 }
