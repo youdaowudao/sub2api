@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -930,6 +931,28 @@ func TestCodexVideoReadBridgeChannelErrorFailsClosedAndRateLimitPreservesOptIn(t
 }
 
 func TestCodexVideoReadBridgeIncrementalSSEDefaultReasoningAndClientModel(t *testing.T) {
+	testCodexVideoReadBridgeIncrementalSSE(t, "public-video-alias", "gpt-5.4")
+}
+
+func TestVideoReadRestoresPublicModelFromUpstreamSnapshot(t *testing.T) {
+	testCodexVideoReadBridgeIncrementalSSE(t, "gpt-5.4", "gpt-5.4-2026-03-05")
+}
+
+type videoReadFirstReadBody struct {
+	io.ReadCloser
+	onFirstRead func()
+}
+
+func (b *videoReadFirstReadBody) Read(p []byte) (int, error) {
+	if b.onFirstRead != nil {
+		b.onFirstRead()
+		b.onFirstRead = nil
+	}
+	return b.ReadCloser.Read(p)
+}
+
+func testCodexVideoReadBridgeIncrementalSSE(t *testing.T, clientModel, responseModel string) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	const stagedFileID = "file-00112233445566778899ccdd"
 	const remoteFileID = "file_remote_inc_1"
@@ -938,21 +961,37 @@ func TestCodexVideoReadBridgeIncrementalSSEDefaultReasoningAndClientModel(t *tes
 	var codexTurn int
 	var codexBodies [][]byte
 	var mu sync.Mutex
+	store := openaivideo.NewStore()
+	lease := store.NewWorkingLease()
+	defer lease.ReleaseAll()
+	type responseMemory struct {
+		used, minimum int64
+	}
+	var responseMemorySamples []responseMemory
 
-	newOpenEndedSSEResponse := func(ssePayload string, reqID string) *http.Response {
+	newOpenEndedSSEResponse := func(ssePayload, reqID string, preparedBytes int) *http.Response {
 		pr, pw := io.Pipe()
 		go func() {
 			_, _ = pw.Write([]byte(ssePayload))
 			// Intentionally keep pw open until reader closes pr, verifying that
 			// readOpenAIVideoTurnResponseBody stops immediately on terminal SSE event.
 		}()
+		beforeRead := max(store.WorkingUsed(), int64(preparedBytes))
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header: http.Header{
 				"Content-Type": []string{"text/event-stream; charset=utf-8"},
 				"X-Request-Id": []string{reqID},
 			},
-			Body: pr,
+			Body: &videoReadFirstReadBody{
+				ReadCloser: pr,
+				onFirstRead: func() {
+					responseMemorySamples = append(responseMemorySamples, responseMemory{
+						used:    store.WorkingUsed(),
+						minimum: beforeRead + videoTurnInitialBufferBytes,
+					})
+				},
+			},
 		}
 	}
 
@@ -981,12 +1020,12 @@ func TestCodexVideoReadBridgeIncrementalSSEDefaultReasoningAndClientModel(t *tes
 				mu.Unlock()
 				if turn == 1 {
 					sse := "event: response.completed\n" +
-						`data: {"type":"response.completed","response":{"id":"resp_inc_1","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"rs_1","type":"reasoning","encrypted_content":"enc_default_1","summary":[]},{"id":"fc_1","type":"function_call","call_id":"call_vr_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}` + "\n\n"
-					return newOpenEndedSSEResponse(sse, "req-inc-1"), nil
+						`data: {"type":"response.completed","response":{"id":"resp_inc_1","object":"response","status":"completed","model":"` + responseModel + `","output":[{"id":"rs_1","type":"reasoning","encrypted_content":"enc_default_1","summary":[]},{"id":"fc_1","type":"function_call","call_id":"call_vr_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}` + "\n\n"
+					return newOpenEndedSSEResponse(sse, "req-inc-1", len(body)), nil
 				}
 				sse := "event: response.completed\n" +
-					`data: {"type":"response.completed","response":{"id":"resp_inc_2","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":200,"output_tokens":25,"total_tokens":225}}}` + "\n\n"
-				return newOpenEndedSSEResponse(sse, "req-inc-2"), nil
+					`data: {"type":"response.completed","response":{"id":"resp_inc_2","object":"response","status":"completed","model":"` + responseModel + `","parallel_tool_calls":false,"tool_choice":"none","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":200,"output_tokens":25,"total_tokens":225}}}` + "\n\n"
+				return newOpenEndedSSEResponse(sse, "req-inc-2", len(body)), nil
 			case req.URL.String() == "https://chatgpt.com/backend-api/ps/mcp":
 				if req.Method == http.MethodDelete {
 					return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
@@ -1030,8 +1069,7 @@ func TestCodexVideoReadBridgeIncrementalSSEDefaultReasoningAndClientModel(t *tes
 		},
 	}
 
-	// Body omits "reasoning", carries existing "include", and has channel-mapped model "gpt-5.4"
-	// while client originally requested "public-video-alias".
+	// Body omits reasoning and carries an existing include with the resolved request model.
 	reqBody := []byte(`{
 		"model": "gpt-5.4",
 		"include": ["web_search_call.action.sources"],
@@ -1045,7 +1083,8 @@ func TestCodexVideoReadBridgeIncrementalSSEDefaultReasoningAndClientModel(t *tes
 	c, _ := gin.CreateTestContext(rec)
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
 	ctx := openaivideo.WithFile(req.Context(), stagedFileID, videoBytes)
-	ctx = openaivideo.WithClientModel(ctx, "public-video-alias")
+	ctx = openaivideo.WithClientModel(ctx, clientModel)
+	ctx = openaivideo.WithWorkingLease(ctx, lease)
 	c.Request = req.WithContext(ctx)
 
 	doneCh := make(chan struct{})
@@ -1065,15 +1104,23 @@ func TestCodexVideoReadBridgeIncrementalSSEDefaultReasoningAndClientModel(t *tes
 	require.NoError(t, forwardErr)
 	require.NotNil(t, result)
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "public-video-alias", gjson.GetBytes(rec.Body.Bytes(), "model").String())
+	require.Equal(t, clientModel, gjson.GetBytes(rec.Body.Bytes(), "model").String())
+	require.Equal(t, responseModel, result.UpstreamResponseModel)
+	require.True(t, gjson.GetBytes(rec.Body.Bytes(), "parallel_tool_calls").Bool())
+	require.Equal(t, "auto", gjson.GetBytes(rec.Body.Bytes(), "tool_choice").String())
 	require.Len(t, result.TurnUsages, 2)
 	require.Equal(t, 100, result.TurnUsages[0].InputTokens)
 	require.Equal(t, 200, result.TurnUsages[1].InputTokens)
+	require.Len(t, responseMemorySamples, 2)
+	for _, sample := range responseMemorySamples {
+		require.GreaterOrEqual(t, sample.used, sample.minimum, "prepared request must remain reserved during SSE reads")
+	}
 
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, codexBodies, 2)
 	for i, b := range codexBodies {
+		require.Equal(t, "gpt-5.4", gjson.GetBytes(b, "model").String())
 		var includes []string
 		for _, item := range gjson.GetBytes(b, "include").Array() {
 			includes = append(includes, item.String())
@@ -1381,6 +1428,63 @@ func TestVideoReadStalledSSEEnforcesIdleTimeout(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 	require.Less(t, time.Since(start), 3*time.Second)
+}
+
+func TestVideoReadConfiguredZeroDisablesIdleTimeout(t *testing.T) {
+	require.Equal(t, openaivideo.DefaultIdleReadTimeout, resolveOpenAIVideoStreamIdleTimeout(nil))
+	cfg := &config.Config{}
+	require.Zero(t, resolveOpenAIVideoStreamIdleTimeout(cfg))
+	cfg.Gateway.StreamDataIntervalTimeout = 45
+	require.Equal(t, 45*time.Second, resolveOpenAIVideoStreamIdleTimeout(cfg))
+}
+
+func TestVideoReadConcurrentOptInCacheMissesShareLoad(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var cache openAIVideoGroupOptInCache
+		var loaderCalls atomic.Int32
+		key := openAIVideoOptInCacheKey{groupID: 766, hasGroup: true}
+		release := make(chan struct{})
+		results := make(chan bool, 8)
+
+		for range cap(results) {
+			go func() {
+				results <- cache.getOrLoad(key, func() (bool, bool) {
+					loaderCalls.Add(1)
+					<-release
+					return true, true
+				})
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		for range cap(results) {
+			require.True(t, <-results)
+		}
+		require.Equal(t, int32(1), loaderCalls.Load(), "concurrent cache misses must share one loader execution")
+	})
+}
+
+func TestVideoReadMultilineSSEReservesJoinBuffer(t *testing.T) {
+	const sse = "event: response.completed\n" +
+		"data: {\n" +
+		`data: "type":"response.completed","response":{"id":"r_ml","status":"completed"}` + "\n" +
+		"data: }\n\n"
+	store := openaivideo.NewStore()
+	lease := store.NewWorkingLease()
+	defer lease.ReleaseAll()
+
+	raw, err := readOpenAIVideoTurnResponseBody(strings.NewReader(sse), true, 1<<20, lease)
+	require.NoError(t, err)
+	require.Equal(t, sse, string(raw))
+	require.Equal(t, int64(cap(raw)), store.WorkingUsed())
+	lease.ReleaseAll()
+
+	held := store.NewWorkingLease()
+	defer held.ReleaseAll()
+	require.NoError(t, held.SetDocBytes(openaivideo.DefaultMaxWorkingBytes-videoTurnInitialBufferBytes))
+	_, err = readOpenAIVideoTurnResponseBody(strings.NewReader(sse), true, 1<<20, lease)
+	var limitErr openaivideo.MemoryLimitError
+	require.ErrorAs(t, err, &limitErr)
 }
 
 func TestVideoReadStripsStatelessTurnHeaders(t *testing.T) {
@@ -2058,6 +2162,73 @@ func TestVideoReadReservationIncludesTierAndLongContext(t *testing.T) {
 	})
 	require.True(t, ok)
 	require.Greater(t, longCtxEst, forcedFastEst*2, "crossing 272k tokens on follow-up turns must trigger long-context reservation ladder")
+}
+
+func TestOpenAIInflightReservationUsesFrozenChannelTimePrice(t *testing.T) {
+	const multiplier = 2.5
+	gid := int64(766)
+	inPrice, outPrice := 2.5e-6, 15e-6
+	channelRepo := &videoBridgeTestChannelRepo{
+		channels: []Channel{{
+			ID:       1,
+			Status:   StatusActive,
+			GroupIDs: []int64{gid},
+			ModelPricing: []ChannelModelPricing{{
+				Platform:    PlatformOpenAI,
+				Models:      []string{"gpt-5.4"},
+				BillingMode: BillingModeToken,
+				InputPrice:  &inPrice,
+				OutputPrice: &outPrice,
+				TimePricing: &ChannelTimePricing{
+					Timezone: "UTC",
+					Periods: []ChannelTimePricingPeriod{{
+						StartTime:  "10:00",
+						EndTime:    "12:00",
+						Multiplier: multiplier,
+					}},
+				},
+			}},
+		}},
+		platforms: map[int64]string{gid: PlatformOpenAI},
+	}
+	svc := newOpenAIRecordUsageServiceForTest(&openAIRecordUsageLogRepoStub{inserted: true}, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+	svc.channelService = NewChannelService(channelRepo, nil, nil, nil, nil)
+	svc.resolver = NewModelPricingResolver(svc.channelService, svc.billingService)
+	svc.cfg.Billing.InflightReservation.Enabled = true
+	svc.cfg.Billing.InflightReservation.DefaultMaxTokens = 8192
+	apiKey := &APIKey{
+		ID:      1,
+		GroupID: &gid,
+		Group:   &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1},
+		User:    &User{ID: 2, Balance: 100},
+	}
+	req := InflightEstimateRequest{
+		Model:              "gpt-5.4",
+		BodyBytes:          1024,
+		Kind:               InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+	}
+	offPeak := context.WithValue(t.Context(), openAIPricingAtCtxKey{}, time.Date(2026, 8, 17, 8, 0, 0, 0, time.UTC))
+	peak := context.WithValue(t.Context(), openAIPricingAtCtxKey{}, time.Date(2026, 8, 17, 11, 0, 0, 0, time.UTC))
+
+	for _, tt := range []struct {
+		name string
+		req  InflightEstimateRequest
+	}{
+		{name: "video_multi_turn", req: req},
+		{name: "ordinary_single_turn", req: InflightEstimateRequest{
+			Model: "gpt-5.4", BodyBytes: 1024, Kind: InflightEstimateToken,
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			offPeakEstimate, ok := svc.EstimateInflightReservation(offPeak, apiKey, tt.req)
+			require.True(t, ok)
+			peakEstimate, ok := svc.EstimateInflightReservation(peak, apiKey, tt.req)
+			require.True(t, ok)
+			require.InDelta(t, offPeakEstimate*multiplier, peakEstimate, 1e-6, "reservation must apply channel TimePricing at frozen PricingAt")
+		})
+	}
 }
 
 func TestVideoReadMixedTierSettlementPreservesAccountStats(t *testing.T) {

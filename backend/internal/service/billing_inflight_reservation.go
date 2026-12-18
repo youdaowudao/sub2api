@@ -613,10 +613,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	}
 	useUnifiedTurnPricing := req.Turns > 1 || req.ExtraTurnBodyBytes > 0 || effectiveTier != "" || req.ReasoningEffort != ""
 	pricingAt := inflightPricingAt(ctx)
-	channelTimeMultiplier := 1.0
-	if req.Turns > 1 || req.ExtraTurnBodyBytes > 0 {
-		channelTimeMultiplier = resolvedChannelTimeMultiplier(resolved, pricingAt)
-	}
+	channelTimeMultiplier := resolvedChannelTimeMultiplier(resolved, pricingAt)
 	tokenCostForTurn := func(inTok, outTok int) float64 {
 		var baseCost float64
 		var pricing *ModelPricing
@@ -759,10 +756,7 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 非计量请求（媒体状态查询、custom-voices 等）：无需预留，也不算「无法定价」。
 		return 0, true
 	}
-	pricingAt := timezone.Now()
-	if req.Turns > 1 || req.ExtraTurnBodyBytes > 0 {
-		pricingAt = inflightPricingAt(ctx)
-	}
+	pricingAt := inflightPricingAt(ctx)
 	textRate, imageRate := d.rates(ctx, apiKey, pricingAt)
 	if textRate <= 0 && imageRate <= 0 {
 		// 免费分组：不计费，也无需预留。

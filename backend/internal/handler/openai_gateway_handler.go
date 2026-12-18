@@ -738,6 +738,13 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			return
 		}
 
+		// 普通 Responses 与视频一样，在预留前固定定价时点，供利润准入和最终计费共用。
+		if !videoRead {
+			var pricingCtx context.Context
+			pricingCtx, pricingAt = h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), groupID)
+			c.Request = c.Request.WithContext(pricingCtx)
+		}
+
 		// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 		var inflightEstimate service.InflightEstimateRequest
 		if h.billingCacheService != nil && h.billingCacheService.InflightReservationEnabled() {
@@ -813,11 +820,8 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 		c.Request = c.Request.WithContext(service.WithOpenAIImageSizeRouting(c.Request.Context(), imageSize))
 	}
 
-	// 分组利润控制：请求级装配定价上下文——pricingAt 固定本请求的
-	// D 与计费高峰因子，选号、槽位终检与全部 failover 重入共用同一门与阈值。
-	// 生图意图只影响能力路由与图片计费，不关门：混合 /v1/responses 请求的
-	// token 计费部分仍受利润门保护，独立图片/视频端点才在门外。
-	if !videoRead {
+	// 管理员探测沿原分组在选号前装配利润准入。
+	if actor.probe != nil {
 		var pricingCtx context.Context
 		pricingCtx, pricingAt = h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), groupID)
 		c.Request = c.Request.WithContext(pricingCtx)
@@ -1352,7 +1356,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
 					continue
 				}
-				if !videoRead || !shouldSkipOpenAIAccountFailureReport(c, err) {
+				if !shouldSkipOpenAIAccountFailureReport(c, err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
