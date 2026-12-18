@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -77,7 +79,7 @@ func RegisterGatewayRoutes(
 	clientRequestID := middleware.ClientRequestID()
 	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
 	endpointNorm := handler.InboundEndpointMiddleware()
-	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver)
+	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver, h.OpenAIGateway.IsVideoReadBridgeEnabledForAPIKey)
 	compositeGeminiTarget := compositeGeminiTargetPlatformMiddleware(compositeResolver)
 
 	// 未分组 Key 拦截中间件（按协议格式区分错误响应）
@@ -780,7 +782,10 @@ func dispatchOpenAICompatibleCountTokens(c *gin.Context, compatibleHandler, grok
 	}
 }
 
-func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver) gin.HandlerFunc {
+func compositeTargetPlatformMiddleware(
+	resolver *service.CompositeRouteResolver,
+	videoReadEnabled ...func(context.Context, *service.APIKey) bool,
+) gin.HandlerFunc {
 	if resolver == nil {
 		resolver = service.NewCompositeRouteResolver(nil)
 	}
@@ -790,13 +795,21 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 		if ok && apiKey != nil {
 			group = apiKey.Group
 		}
-		compositeTargetPlatformMiddlewareForGroup(resolver, group)(c)
+		compositeTargetPlatformMiddlewareForGroup(resolver, group, videoReadEnabled...)(c)
 	}
 }
 
-func compositeTargetPlatformMiddlewareForGroup(resolver *service.CompositeRouteResolver, group *service.Group) gin.HandlerFunc {
+func compositeTargetPlatformMiddlewareForGroup(
+	resolver *service.CompositeRouteResolver,
+	group *service.Group,
+	videoReadEnabled ...func(context.Context, *service.APIKey) bool,
+) gin.HandlerFunc {
 	if resolver == nil {
 		resolver = service.NewCompositeRouteResolver(nil)
+	}
+	var isVideoReadEnabled func(context.Context, *service.APIKey) bool
+	if len(videoReadEnabled) > 0 {
+		isVideoReadEnabled = videoReadEnabled[0]
 	}
 	return func(c *gin.Context) {
 		speech := handler.IsOpenAISpeechPath(c.FullPath())
@@ -901,6 +914,14 @@ func compositeTargetPlatformMiddlewareForGroup(resolver *service.CompositeRouteR
 				decision.CandidatePlatforms = openAICompatibleCandidatePlatforms(decision.CandidatePlatforms)
 				if len(decision.CandidatePlatforms) == 0 {
 					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI-compatible account in this composite group to support /responses/input_tokens", model))
+					return
+				}
+			} else if isVideoReadEnabled != nil && isCompositePoolResponsesVideoRead(c, decision, body) && isVideoReadEnabled(c.Request.Context(), apiKey) {
+				// 服务端 video_read 桥接仅支持直连 OpenAI OAuth 账号：跨族候选池收窄到 openai，
+				// 避免落入通用网关或其他不具备服务端视频抽帧能力的平台。
+				decision.CandidatePlatforms = openAIOnlyCandidatePlatforms(decision.CandidatePlatforms)
+				if len(decision.CandidatePlatforms) == 0 {
+					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI account in this composite group to support video_read", model))
 					return
 				}
 			}
@@ -1067,6 +1088,34 @@ func isCompositePoolResponsesInputTokens(c *gin.Context, decision service.Compos
 		return false
 	}
 	return service.IsOpenAIResponsesInputTokensRequestPath(c)
+}
+
+func isCompositePoolResponsesVideoRead(c *gin.Context, decision service.CompositeRouteDecision, body []byte) bool {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return false
+	}
+	if strings.TrimSpace(decision.TargetPlatform) != "" || len(decision.CandidatePlatforms) == 0 {
+		return false
+	}
+	path := strings.TrimRight(c.Request.URL.Path, "/")
+	if path != "/v1/responses" && path != "/responses" && path != "/backend-api/codex/responses" {
+		return false
+	}
+	if !openaivideo.MayContainVideoReference(body) {
+		return false
+	}
+	_, matched, _ := openaivideo.Reference(body)
+	return matched
+}
+
+func openAIOnlyCandidatePlatforms(candidates []string) []string {
+	out := make([]string, 0, 1)
+	for _, platform := range candidates {
+		if platform == service.PlatformOpenAI {
+			out = append(out, platform)
+		}
+	}
+	return out
 }
 
 // openAICompatibleCandidatePlatforms 返回候选平台中经 OpenAI 网关转发的平台（保持顺序）。

@@ -1849,3 +1849,434 @@ func TestVideoReadLegacySchedulerFiltersIneligibleAccounts(t *testing.T) {
 	require.NotNil(t, selected)
 	require.Equal(t, int64(3), selected.ID, "legacy selection entrypoint must skip both unconfigured and Spark-mapped accounts")
 }
+
+func TestCodexVideoReadBridgePerTurnLongContextPricing(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	subRepo := &openAIRecordUsageSubRepoStub{}
+	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+	swapInOpenAILadderCatalog(t, svc)
+
+	apiKey := openAIRecordUsageAPIKeyWithGroup(svc, 11, true)
+	user := &User{ID: 20}
+	account := &Account{
+		ID:       30,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Extra:    map[string]any{openAILongContextBillingEnabledKey: true},
+	}
+
+	// Single turn of 150k input tokens (below 272k GPT-5.4 long-context threshold).
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:     "resp_single_150k",
+			Model:         "gpt-5.4",
+			BillingModel:  "gpt-5.4",
+			UpstreamModel: "gpt-5.4",
+			Usage:         OpenAIUsage{InputTokens: 150000, OutputTokens: 1000},
+		},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	single150kLog := usageRepo.lastLog
+	require.NotNil(t, single150kLog)
+	require.False(t, single150kLog.LongContextBillingApplied)
+
+	// Single turn of 300k input tokens (crosses >272k long-context tier).
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:     "resp_single_300k",
+			Model:         "gpt-5.4",
+			BillingModel:  "gpt-5.4",
+			UpstreamModel: "gpt-5.4",
+			Usage:         OpenAIUsage{InputTokens: 300000, OutputTokens: 2000},
+		},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	single300kLog := usageRepo.lastLog
+	require.NotNil(t, single300kLog)
+	require.True(t, single300kLog.LongContextBillingApplied)
+	require.Greater(t, single300kLog.TotalCost, 2*single150kLog.TotalCost)
+
+	// Two video_read turns of 150k input tokens each: aggregate tokens are 300k,
+	// but neither turn exceeded the 272k threshold so cost must equal 2 * single150k.
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:     "resp_video_two_turns_150k",
+			Model:         "gpt-5.4",
+			BillingModel:  "gpt-5.4",
+			UpstreamModel: "gpt-5.4",
+			Usage:         OpenAIUsage{InputTokens: 300000, OutputTokens: 2000},
+			TurnUsages: []OpenAIUsage{
+				{InputTokens: 150000, OutputTokens: 1000},
+				{InputTokens: 150000, OutputTokens: 1000},
+			},
+		},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	multiTurnLog := usageRepo.lastLog
+	require.NotNil(t, multiTurnLog)
+	require.Equal(t, 300000, multiTurnLog.InputTokens)
+	require.Equal(t, 2000, multiTurnLog.OutputTokens)
+	require.False(t, multiTurnLog.LongContextBillingApplied)
+	require.InDelta(t, 2*single150kLog.TotalCost, multiTurnLog.TotalCost, 1e-9)
+}
+
+func TestVideoReadReservationAccountsForFrameBudget(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	subRepo := &openAIRecordUsageSubRepoStub{}
+	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+	swapInOpenAILadderCatalog(t, svc)
+	svc.cfg.Billing.InflightReservation.Enabled = true
+	svc.cfg.Billing.InflightReservation.DefaultMaxTokens = 8192
+	svc.cfg.Billing.InflightReservation.MaxInputTokens = 200000
+	svc.cfg.Billing.InflightReservation.MaxOutputTokens = 128000
+
+	gid := int64(710)
+	apiKey := &APIKey{
+		ID:      1,
+		GroupID: &gid,
+		Group:   &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1.0},
+		User:    &User{ID: 2, Balance: 50},
+	}
+
+	singleEst, ok := svc.EstimateInflightReservation(context.Background(), apiKey, InflightEstimateRequest{
+		Model:     "gpt-5.4",
+		BodyBytes: 1024,
+		Kind:      InflightEstimateToken,
+	})
+	require.True(t, ok)
+
+	videoEst, ok := svc.EstimateInflightReservation(context.Background(), apiKey, InflightEstimateRequest{
+		Model:              "gpt-5.4",
+		BodyBytes:          1024,
+		Kind:               InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+	})
+	require.True(t, ok)
+	require.Greater(t, videoEst, singleEst*5, "multi-turn + frame budget reservation must account for 5 turns and extracted frames")
+
+	// Uncapped MaxInputTokens==0 / MaxOutputTokens==0 must neither inflate 16 MiB base64 into 16.86M tokens
+	// nor overflow signed int when a huge MaxTokens value is supplied.
+	svc.cfg.Billing.InflightReservation.MaxInputTokens = 0
+	svc.cfg.Billing.InflightReservation.MaxOutputTokens = 0
+	uncappedEst, ok := svc.EstimateInflightReservation(context.Background(), apiKey, InflightEstimateRequest{
+		Model:              "gpt-5.4",
+		BodyBytes:          1024,
+		Kind:               InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+	})
+	require.True(t, ok)
+	require.InDelta(t, videoEst, uncappedEst, 1e-9, "MaxInputTokens==0 must cap synthesized follow-up frame turns to default multi-turn input cap")
+
+	overflowEst, ok := svc.EstimateInflightReservation(context.Background(), apiKey, InflightEstimateRequest{
+		Model:              "gpt-5.4",
+		BodyBytes:          1024,
+		MaxTokens:          1 << 61,
+		Kind:               InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+	})
+	require.True(t, ok)
+	require.Greater(t, overflowEst, uncappedEst, "huge MaxTokens must saturate rather than overflowing turnBody negative")
+}
+
+func TestVideoReadReservationIncludesTierAndLongContext(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	subRepo := &openAIRecordUsageSubRepoStub{}
+	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+	swapInOpenAILadderCatalog(t, svc)
+	svc.cfg.Billing.InflightReservation.Enabled = true
+	svc.cfg.Billing.InflightReservation.DefaultMaxTokens = 8192
+	svc.cfg.Billing.InflightReservation.MaxInputTokens = 16000
+	svc.cfg.Billing.InflightReservation.MaxOutputTokens = 128000
+
+	gid := int64(755)
+	apiKey := &APIKey{
+		ID:      1,
+		GroupID: &gid,
+		Group:   &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1.0},
+		User:    &User{ID: 2, Balance: 100},
+	}
+
+	stdEst, ok := svc.EstimateInflightReservation(context.Background(), apiKey, InflightEstimateRequest{
+		Model:              "gpt-5.4",
+		BodyBytes:          1024,
+		Kind:               InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+	})
+	require.True(t, ok)
+	require.Greater(t, stdEst, 2.0, "small single-turn MaxInputTokens must not crush multi-turn 16 MiB frame budget")
+
+	prioEst, ok := svc.EstimateInflightReservation(context.Background(), apiKey, InflightEstimateRequest{
+		Model:              "gpt-5.4",
+		BodyBytes:          1024,
+		Kind:               InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+		ServiceTier:        "priority",
+	})
+	require.True(t, ok)
+	require.InDelta(t, stdEst*2, prioEst, 1e-6, "priority video_read reservation must include 2x priority tier pricing")
+
+	forcedFastKey := &APIKey{
+		ID:      2,
+		GroupID: &gid,
+		Group:   &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1.0, ForceOpenAIFast: true, LongContextPricingEnabled: true},
+		User:    &User{ID: 2, Balance: 100},
+	}
+	forcedFastEst, ok := svc.EstimateInflightReservation(context.Background(), forcedFastKey, InflightEstimateRequest{
+		Model:              "gpt-5.4",
+		BodyBytes:          1024,
+		Kind:               InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+	})
+	require.True(t, ok)
+	require.InDelta(t, prioEst, forcedFastEst, 1e-6, "group ForceOpenAIFast must reserve 2x priority tier")
+
+	// Large 100k-token prompt (MaxInputTokens raised to 200k) + 200k frame budget crosses >272k long-context ladder.
+	svc.cfg.Billing.InflightReservation.MaxInputTokens = 200000
+	longCtxEst, ok := svc.EstimateInflightReservation(context.Background(), forcedFastKey, InflightEstimateRequest{
+		Model:              "gpt-5.4",
+		BodyBytes:          400000, // 100,000 base input tokens + 200,000 frame budget > 272,000
+		Kind:               InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+	})
+	require.True(t, ok)
+	require.Greater(t, longCtxEst, forcedFastEst*2, "crossing 272k tokens on follow-up turns must trigger long-context reservation ladder")
+}
+
+func TestVideoReadMixedTierSettlementPreservesAccountStats(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	subRepo := &openAIRecordUsageSubRepoStub{}
+	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+	swapInOpenAILadderCatalog(t, svc)
+
+	gid := int64(630)
+	chRepo := &videoBridgeTestChannelRepo{
+		channels:  []Channel{{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}}},
+		platforms: map[int64]string{gid: PlatformOpenAI},
+	}
+	svc.channelService = NewChannelService(chRepo, nil, nil, nil, nil)
+
+	apiKey := &APIKey{ID: 10, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1.0}}
+	user := &User{ID: 20}
+	// APIKey credential trusts upstream observed tier downgrades (priority -> flex).
+	account := &Account{ID: 30, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	tierPriority := "priority"
+	tierFlex := "flex"
+
+	// Reference single-turn priority cost:
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result:  &OpenAIForwardResult{RequestID: "r_prio", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", ServiceTier: &tierPriority, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	prioCost := usageRepo.lastLog.TotalCost
+	require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+	prioStats := *usageRepo.lastLog.AccountStatsCost
+
+	// Reference single-turn flex cost:
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result:  &OpenAIForwardResult{RequestID: "r_flex", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", ServiceTier: &tierFlex, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	flexCost := usageRepo.lastLog.TotalCost
+	require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+	flexStats := *usageRepo.lastLog.AccountStatsCost
+	require.Greater(t, prioCost, flexCost)
+
+	// Mixed 2-turn request: Turn 1 served at priority, Turn 2 downgraded to flex.
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:                   "r_mixed_tiers",
+			Model:                       "gpt-5.4",
+			BillingModel:                "gpt-5.4",
+			UpstreamModel:               "gpt-5.4",
+			ServiceTier:                 &tierPriority,
+			UpstreamResponseServiceTier: "flex",
+			Usage:                       OpenAIUsage{InputTokens: 2000, OutputTokens: 1000},
+			TurnUsages: []OpenAIUsage{
+				{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: "priority", ObservedServiceTier: "priority"},
+				{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: "priority", ObservedServiceTier: "flex"},
+			},
+		},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	mixedLog := usageRepo.lastLog
+	require.InDelta(t, prioCost+flexCost, mixedLog.TotalCost, 1e-9)
+	require.NotNil(t, mixedLog.AccountStatsCost)
+	require.InDelta(t, prioStats+flexStats, *mixedLog.AccountStatsCost, 1e-9)
+
+	// Reference single-turn standard cost:
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result:  &OpenAIForwardResult{RequestID: "r_std", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	stdCost := usageRepo.lastLog.TotalCost
+	require.Less(t, stdCost, prioCost)
+
+	// Turn 1 priority + Turn 2 standard (empty Requested/Observed with HasTurnServiceTier=true)
+	// must NOT inherit result.ServiceTier ("priority") on Turn 2.
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:     "r_prio_then_std",
+			Model:         "gpt-5.4",
+			BillingModel:  "gpt-5.4",
+			UpstreamModel: "gpt-5.4",
+			ServiceTier:   &tierPriority,
+			Usage:         OpenAIUsage{InputTokens: 2000, OutputTokens: 1000},
+			TurnUsages: []OpenAIUsage{
+				{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: "priority", ObservedServiceTier: "priority", HasTurnServiceTier: true},
+				{InputTokens: 1000, OutputTokens: 500, HasTurnServiceTier: true},
+			},
+		},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	require.InDelta(t, prioCost+stdCost, usageRepo.lastLog.TotalCost, 1e-9)
+}
+
+func TestVideoReadPartialSettlementPreservesTierAndFreeFast(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	subRepo := &openAIRecordUsageSubRepoStub{}
+	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+	swapInOpenAILadderCatalog(t, svc)
+
+	gid := int64(740)
+	chRepo := &videoBridgeTestChannelRepo{
+		channels:  []Channel{{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}}},
+		platforms: map[int64]string{gid: PlatformOpenAI},
+	}
+	svc.channelService = NewChannelService(chRepo, nil, nil, nil, nil)
+
+	apiKey := &APIKey{ID: 10, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1.0}}
+	user := &User{ID: 20}
+	account := &Account{ID: 30, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	tierPriority := "priority"
+	tierFlex := "flex"
+
+	// Reference single-turn priority cost:
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result:  &OpenAIForwardResult{RequestID: "r_ref_prio", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", ServiceTier: &tierPriority, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	prioCost := usageRepo.lastLog.TotalCost
+	prioStats := *usageRepo.lastLog.AccountStatsCost
+
+	// Turn 1 succeeded at priority, Turn 2 failed at flex with NO usage (so len(TurnUsages) == 1 while request-level tier says flex).
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:                   "r_one_turn_then_flex_fail",
+			Model:                       "gpt-5.4",
+			BillingModel:                "gpt-5.4",
+			UpstreamModel:               "gpt-5.4",
+			ServiceTier:                 &tierFlex,
+			UpstreamResponseServiceTier: "flex",
+			Usage:                       OpenAIUsage{InputTokens: 1000, OutputTokens: 500},
+			TurnUsages: []OpenAIUsage{
+				{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: "priority", ObservedServiceTier: "priority", HasTurnServiceTier: true},
+			},
+		},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	require.InDelta(t, prioCost, usageRepo.lastLog.TotalCost, 1e-9, "sole billable turn must keep its own priority tier")
+	require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+	require.InDelta(t, prioStats, *usageRepo.lastLog.AccountStatsCost, 1e-9)
+	require.NotNil(t, usageRepo.lastLog.ServiceTier)
+	require.Equal(t, "priority", *usageRepo.lastLog.ServiceTier, "usageLog.ServiceTier must reflect the sole billable turn rather than a usage-less failed turn")
+
+	// Free Fast path with sole billable priority turn followed by usage-less flex failure:
+	// TotalCost stays priority while ActualCost is capped at standard (not flex).
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result:  &OpenAIForwardResult{RequestID: "r_ref_std", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
+		APIKey:  apiKey,
+		User:    user,
+		Account: account,
+	}))
+	stdActualCost := usageRepo.lastLog.ActualCost
+
+	freeFastKey := &APIKey{ID: 11, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1.0, FreeOpenAIFast: true}}
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:                   "r_freefast_one_turn_then_flex_fail",
+			Model:                       "gpt-5.4",
+			BillingModel:                "gpt-5.4",
+			UpstreamModel:               "gpt-5.4",
+			ServiceTier:                 &tierFlex,
+			UpstreamResponseServiceTier: "flex",
+			Usage:                       OpenAIUsage{InputTokens: 1000, OutputTokens: 500},
+			TurnUsages: []OpenAIUsage{
+				{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: "priority", ObservedServiceTier: "priority", HasTurnServiceTier: true},
+			},
+		},
+		APIKey:  freeFastKey,
+		User:    user,
+		Account: account,
+	}))
+	require.InDelta(t, prioCost, usageRepo.lastLog.TotalCost, 1e-9)
+	require.InDelta(t, stdActualCost, usageRepo.lastLog.ActualCost, 1e-9)
+}
+
+func TestVideoReadPerRequestSettlesOnceAtLargestTurn(t *testing.T) {
+	usage := &openAIRecordUsageLogRepoStub{inserted: true}
+	svc := newOpenAIRecordUsageServiceForTest(usage, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+	groupID := int64(710)
+	lowPrice, highPrice := 0.10, 0.30
+	svc.channelService = NewChannelService(&videoBridgeTestChannelRepo{
+		channels: []Channel{{
+			ID: 1, Status: StatusActive, GroupIDs: []int64{groupID},
+			ModelPricing: []ChannelModelPricing{{
+				Platform: PlatformOpenAI, Models: []string{"gpt-5.4"}, BillingMode: BillingModePerRequest,
+				PerRequestPrice: &lowPrice,
+				Intervals:       []PricingInterval{{MinTokens: 200, PerRequestPrice: &highPrice}},
+			}},
+		}},
+		platforms: map[int64]string{groupID: PlatformOpenAI},
+	}, nil, nil, nil, nil)
+	svc.resolver = NewModelPricingResolver(svc.channelService, svc.billingService)
+	group := &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 2}
+	apiKey := &APIKey{ID: 11, GroupID: &groupID, Group: group}
+	result := &OpenAIForwardResult{
+		RequestID: "video-per-request", Model: "gpt-5.4", UpstreamModel: "gpt-5.4",
+		Usage:      OpenAIUsage{InputTokens: 360, OutputTokens: 20},
+		TurnUsages: []OpenAIUsage{{InputTokens: 60, OutputTokens: 5}, {InputTokens: 300, OutputTokens: 15}},
+	}
+	require.NoError(t, svc.RecordUsage(t.Context(), &OpenAIRecordUsageInput{
+		Result: result, APIKey: apiKey, User: &User{ID: 12},
+		Account: &Account{ID: 31, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+	}))
+	require.NotNil(t, usage.lastLog)
+	require.NotNil(t, usage.lastLog.BillingMode)
+	require.Equal(t, string(BillingModePerRequest), *usage.lastLog.BillingMode)
+	require.InDelta(t, 0.30, usage.lastLog.TotalCost, 1e-9)
+	require.InDelta(t, 0.60, usage.lastLog.ActualCost, 1e-9)
+}

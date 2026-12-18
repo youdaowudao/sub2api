@@ -237,9 +237,11 @@ type OpenAIUsage struct {
 	ImageOutputTokens           int `json:"image_output_tokens,omitempty"`
 
 	// Per-turn tiers accompany the authoritative usage reported by a video turn.
-	RequestedServiceTier string `json:"-"`
-	ObservedServiceTier  string `json:"-"`
-	HasTurnServiceTier   bool   `json:"-"`
+	RequestedServiceTier  string `json:"-"`
+	ObservedServiceTier   string `json:"-"`
+	HasTurnServiceTier    bool   `json:"-"`
+	BillingServiceTier    string `json:"-"`
+	HasBillingServiceTier bool   `json:"-"`
 
 	cacheCreationInputTokensPresent bool
 }
