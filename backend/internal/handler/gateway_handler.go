@@ -851,6 +851,9 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			var nextCtx context.Context
 			schedAPIKey, nextCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
 				c, currentAPIKey, schedAPIKey, c.Request.Context(), schedChannelMapping, reqModel, schedReqModel, isPoolRequest, poolDenials, selection)
+			if switchedGroup {
+				selectionGroupID = schedAPIKey.GroupID
+			}
 			if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) {
 				bindOpenAIReasoningEffortPolicyForMessagesRequest(c, schedAPIKey, body)
 				// The previous group may already have remapped output_config.effort.
@@ -1149,7 +1152,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
 			forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
-			if derefGroupID(schedAPIKey.GroupID) != derefGroupID(groupID) {
+			if derefGroupID(selectionGroupID) != derefGroupID(groupID) {
 				forceCacheBilling = fs.ForceCacheBilling
 			}
 			if forceCacheBilling {

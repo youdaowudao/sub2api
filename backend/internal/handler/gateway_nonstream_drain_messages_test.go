@@ -1,4 +1,4 @@
-//go:build unit && !red_old
+//go:build unit
 
 package handler
 
@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,7 +58,14 @@ type blockingMessagesUpstream struct {
 
 const drainMessagesResponse = `{"id":"msg_drain","type":"message","role":"assistant","model":"claude-sonnet-4.5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":321,"output_tokens":45}}`
 
-func (u *blockingMessagesUpstream) DoWithTLS(req *http.Request, _ string, _ int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+func (u *blockingMessagesUpstream) DoWithTLS(req *http.Request, _ string, _ int64, _ int, _ *tlsfingerprint.Profile) (resp *http.Response, err error) {
+	if service.GroupProbeTraceFromContext(req.Context()) != nil {
+		finish, traceErr := service.BeginGroupProbeHTTPAttempt(req, "")
+		if traceErr != nil {
+			return nil, traceErr
+		}
+		defer func() { finish(resp, err) }()
+	}
 	u.calls.Add(1)
 	u.receivedOnce.Do(func() { close(u.received) })
 	select {
@@ -122,7 +130,10 @@ func newDrainMessagesHarnessWith(t *testing.T, opts drainHarnessOptions) *drainM
 	}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Security = config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}
-	cfg.Gateway.NonStreamClientDisconnectTimeout = opts.timeoutSeconds
+	// RED also exercises the original Messages entry point with this fixture.
+	if timeout := reflect.ValueOf(&cfg.Gateway).Elem().FieldByName("NonStreamClientDisconnectTimeout"); timeout.IsValid() {
+		timeout.SetInt(int64(opts.timeoutSeconds))
+	}
 
 	upstream := &blockingMessagesUpstream{failStatus: opts.failStatus, received: make(chan struct{}), release: make(chan struct{})}
 	usageRepo := &compositePoolUsageLogRepo{}
@@ -217,6 +228,20 @@ func runDrainBillsAfterUpstreamFinishes(t *testing.T, passthrough bool) {
 
 func TestGatewayMessagesNonStreamClientDisconnect_BillsAfterUpstreamFinishes(t *testing.T) {
 	runDrainBillsAfterUpstreamFinishes(t, true)
+}
+
+func TestGroupProbeExecutorAnthropicMessagesForwardsWithoutCustomerKey(t *testing.T) {
+	hs := newDrainMessagesHarness(t, 1800)
+	hs.handler.contentModerationService = service.NewContentModerationService(&contentModerationHandlerSettingRepo{values: map[string]string{
+		service.SettingKeyRiskControlEnabled:      "true",
+		service.SettingKeyContentModerationConfig: `{"enabled":false,"mode":"off","all_groups":true}`,
+	}}, &contentModerationHandlerTestRepo{}, nil, nil, nil, nil, nil, nil)
+	close(hs.upstream.release)
+	execute := NewGroupProbeExecutor(hs.handler, &OpenAIGatewayHandler{}, func(*service.Group, bool) gin.HandlerFunc { return func(c *gin.Context) { c.Next() } })
+	result := execute(context.Background(), hs.apiKey.Group, 42, "claude-sonnet-4.5", groupProbeMessages, nil)
+	require.Equal(t, "success", result.Status, result.Error)
+	require.EqualValues(t, 1, hs.upstream.calls.Load())
+	require.Empty(t, hs.usageRepo.snapshot())
 }
 
 // 非 passthrough：走 gateway_forward 的 handleNonStreamingResponse。
