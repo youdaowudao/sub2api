@@ -3376,12 +3376,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		owner *pkghttputil.WSBodyMemoryOwner
 	}
 	var cyberTurnBodiesMu sync.Mutex
-	cyberTurnBodies := map[int]cyberTurnBody{1: {body: firstMessage, owner: firstMessageOwner.Hold()}}
+	cyberTurnBodies := make(map[int]cyberTurnBody)
 	defer func() {
 		for _, held := range cyberTurnBodies {
 			held.owner.Drop()
 		}
 	}()
+	resetCyberTurnBodies := func(body []byte, owner *pkghttputil.WSBodyMemoryOwner) {
+		cyberTurnBodiesMu.Lock()
+		for _, held := range cyberTurnBodies {
+			held.owner.Drop()
+		}
+		clear(cyberTurnBodies)
+		cyberTurnBodies[1] = cyberTurnBody{body: body, owner: owner.Hold()}
+		cyberTurnBodiesMu.Unlock()
+	}
 	setCyberTurnBody := func(turn int, payload []byte) error {
 		body, owner, err := pkghttputil.CloneWSBody(clientLifecycleCtx, payload)
 		if err != nil {
@@ -4238,6 +4247,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnRecordPricingAt = wsTurn.pricingAt
 				}
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
+				nativeV2 := service.HasCompactionTriggerInInput(cyberBlockBody)
 				billingResult := result.UsageSnapshotWithoutWSReplay()
 				task := func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
@@ -4255,6 +4265,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						QuotaPlatform:      quotaPlatform,
 						SessionID:          sessionID,
 						ChannelUsageFields: turnUsageFields,
+						NativeCompactionV2: nativeV2,
 						PricingAt:          turnRecordPricingAt,
 						CyberBlocked:       cyberBlocked,
 					}); err != nil {
@@ -4302,6 +4313,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// WebSocket 首包可能很大，hash 必须在 hooks 外算成字符串，避免 AfterTurn 闭包保活请求体。
 		requestPayloadHash = service.HashUsageRequestPayload(wsFirstMessage)
 		for {
+			resetCyberTurnBodies(wsFirstMessage, wsFirstOwner)
 			hooks.InitialPreviousResponseID = previousResponseID
 			hooks.InitialRetryEffort = retryEffort
 			proxyCtx := pkghttputil.WithWSBodyMemorySource(wsAttemptCtx, wsFirstOwner)
