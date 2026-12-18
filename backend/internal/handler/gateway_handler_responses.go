@@ -215,6 +215,11 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 
+	// 非流式：客户端断开后继续等上游跑完并计费，期间保持并发名额（见 prepareNonStreamDisconnectDrain）
+	slotCtx, nonStreamDrain, cleanupNonStreamDrain := h.prepareNonStreamDisconnectDrain(c, reqLog, reqStream, actor.probe != nil)
+	defer cleanupNonStreamDrain()
+	requestCtx = c.Request.Context() // 后续转发沿用 requestCtx，需带上续跑策略
+
 	if actor.probe == nil {
 		userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted)
 		if err != nil {
@@ -222,7 +227,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			h.handleConcurrencyError(c, err, "user", streamStarted)
 			return
 		}
-		userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+		userReleaseFunc = wrapReleaseOnDone(slotCtx, userReleaseFunc)
 		if userReleaseFunc != nil {
 			defer userReleaseFunc()
 		}
@@ -251,6 +256,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				return
 			}
 			defer inflightRelease()
+			requestCtx = c.Request.Context()
 		}
 	}
 
@@ -559,7 +565,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+		accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
 
 		if account.Platform == service.PlatformGemini && !prepare() {
 			if accountReleaseFunc != nil {
@@ -639,7 +645,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		// 池请求的 attempt 局部 ctx 携带选中平台（不写回 requestCtx，否则下一轮
 		// 选号会被 resolved 平台截断池语义）：forward 内的渠道定价作用域与计费
 		// QuotaPlatform 跟随实际平台，对齐 Messages 池 attempt 语义。
-		attemptCtx := requestCtx
+		attemptCtx := c.Request.Context()
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
@@ -672,6 +678,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		} else {
 			result, err = h.gatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
 		}
+		nonStreamDrain.noteForward(account, result, err)
 
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
@@ -723,6 +730,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				return
 			}
 
+			logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, result)
 			userAgent := c.GetHeader("User-Agent")
 			clientIP := ip.GetClientIP(c)
 			requestPayloadHash := service.HashUsageRequestPayload(body)
