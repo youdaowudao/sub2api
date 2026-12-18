@@ -170,11 +170,13 @@ func TestResponsesUploadProgressOpsRecord(t *testing.T) {
 		path   string
 		status int
 		ignore bool
+		atEOF  bool
 	}{
 		{name: "timeout", path: "/v1/responses", status: http.StatusRequestTimeout},
 		{name: "client_disconnect", path: "/responses", status: statusClientClosedRequest},
 		{name: "speech_client_disconnect", path: "/v1/audio/speech", status: statusClientClosedRequest},
 		{name: "ignored_client_disconnect", path: "/responses", status: statusClientClosedRequest, ignore: true},
+		{name: "client_disconnect_after_eof", path: "/responses", status: statusClientClosedRequest, atEOF: true},
 		{name: "other_route_timeout", path: "/v1/images/edits", status: http.StatusRequestTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -199,6 +201,10 @@ func TestResponsesUploadProgressOpsRecord(t *testing.T) {
 				body.err = context.Canceled
 				body.cancel = cancel
 			}
+			if tc.atEOF {
+				req.ContentLength = -1
+				body.err = io.EOF
+			}
 			req.Body = body
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
@@ -215,6 +221,16 @@ func TestResponsesUploadProgressOpsRecord(t *testing.T) {
 			require.Len(t, opsErrorLogQueue, 1)
 			entry := (<-opsErrorLogQueue).entry
 			require.Equal(t, tc.status, entry.StatusCode)
+			if tc.atEOF {
+				require.Equal(t, "internal", entry.ErrorPhase)
+				require.Equal(t, "api_error", entry.ErrorType)
+				require.Equal(t, "platform", entry.ErrorOwner)
+				require.Equal(t, "gateway", entry.ErrorSource)
+				require.Equal(t, "P2", entry.Severity)
+				require.Empty(t, entry.ErrorMessage)
+				require.Empty(t, entry.ErrorBody)
+				return
+			}
 			require.Equal(t, "request", entry.ErrorPhase)
 			require.Equal(t, "invalid_request_error", entry.ErrorType)
 			require.Equal(t, "client", entry.ErrorOwner)
@@ -245,11 +261,11 @@ type failingUploadBody struct {
 
 func (b *failingUploadBody) Read(p []byte) (int, error) {
 	n, err := b.partial.Read(p)
-	if err == io.EOF {
+	if err == io.EOF || (b.err == io.EOF && b.partial.Len() == 0) {
 		if b.cancel != nil {
 			b.cancel()
 		}
-		return 0, b.err
+		return n, b.err
 	}
 	return n, err
 }

@@ -138,6 +138,7 @@ func TestRequestBodyReadFailureUploadProgress(t *testing.T) {
 		{"bytes", kb - 1, 12, os.ErrDeadlineExceeded, 3900 * time.Millisecond, "请求约 1023 字节，3 秒内只收到 12 字节"},
 		{"kilobytes", 42*kb + 900, kb, context.Canceled, 5 * time.Second, "请求约 42 KB，5 秒内只收到 1 KB"},
 		{"megabytes", 5*mb + 800*kb, mb, os.ErrDeadlineExceeded, 186 * time.Second, "请求约 5.8 MB，186 秒内只收到 1.0 MB"},
+		{"declared size received", 12, 12, context.Canceled, time.Second, ""},
 		{"other failure", 100, 12, io.ErrUnexpectedEOF, time.Second, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,4 +157,33 @@ func TestRequestBodyReadFailureUploadProgress(t *testing.T) {
 			t.Fatalf("error without read counters reported progress: (%q, %t)", got, ok)
 		}
 	}
+}
+
+func TestRequestBodyReadFailureUploadProgressAfterEOF(t *testing.T) {
+	// Chunked uploads have no Content-Length. EOF establishes that the body arrived.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := &http.Request{
+		Body:          io.NopCloser(cancelOnBodyEOF{cancel: cancel}),
+		ContentLength: -1,
+	}
+	req = req.WithContext(ctx)
+
+	_, err := ReadRequestBodyWithPrealloc(req)
+	var readErr *RequestBodyReadError
+	if !errors.As(err, &readErr) || !errors.Is(err, context.Canceled) || readErr.BytesRead != 3 {
+		t.Fatalf("read lost its cancellation or counters: %v", err)
+	}
+	failure := DescribeRequestBodyReadFailure(req, err)
+	if got, ok := failure.UploadProgress(); got != "" || ok {
+		t.Fatalf("completed upload reported progress: (%q, %t)", got, ok)
+	}
+}
+
+type cancelOnBodyEOF struct{ cancel context.CancelFunc }
+
+func (r cancelOnBodyEOF) Read(p []byte) (int, error) {
+	n := copy(p, "abc")
+	r.cancel()
+	return n, io.EOF
 }

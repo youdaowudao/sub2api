@@ -40,6 +40,8 @@ type RequestBodyReadError struct {
 	Err       error
 	BytesRead int64
 	Elapsed   time.Duration
+
+	reachedEOF bool
 }
 
 func (e *RequestBodyReadError) Error() string { return e.Err.Error() }
@@ -61,6 +63,7 @@ type RequestBodyReadFailure struct {
 	chunked         bool
 	bytesRead       int64
 	elapsed         time.Duration
+	reachedEOF      bool
 }
 
 // DescribeRequestBodyReadFailure classifies a request body read error. Timeouts
@@ -83,6 +86,7 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 	if errors.As(err, &readErr) {
 		failure.bytesRead = readErr.BytesRead
 		failure.elapsed = readErr.Elapsed
+		failure.reachedEOF = readErr.reachedEOF
 	}
 
 	switch failure.Kind {
@@ -109,6 +113,11 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 // UploadProgress describes a read timeout or disconnect with recorded progress.
 func (f RequestBodyReadFailure) UploadProgress() (string, bool) {
 	if f.bytesRead < 0 || (f.Kind != RequestBodyReadErrorTimeout && f.Kind != RequestBodyReadErrorClientDisconnect) {
+		return "", false
+	}
+	// A disconnect after the body arrived can still carry read counters.
+	if f.Kind == RequestBodyReadErrorClientDisconnect &&
+		(f.reachedEOF || (f.contentLength >= 0 && f.bytesRead >= f.contentLength)) {
 		return "", false
 	}
 	progress := fmt.Sprintf("%d 秒内只收到 %s", f.elapsed/time.Second, formatUploadSize(f.bytesRead))
