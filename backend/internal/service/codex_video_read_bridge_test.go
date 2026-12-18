@@ -1762,7 +1762,9 @@ func TestVideoReadPartialSSEPreservesAuthoritativeUsage(t *testing.T) {
 }
 
 func TestVideoReadFailedTurnDoesNotReplaceObservedTier(t *testing.T) {
+	const stagedFileID = "file-001122334455667788995501"
 	const remoteFileID = "file_remote_r5_tier"
+	videoBytes := testVideoMP4Bytes()
 	codexTurns := 0
 	upstream := &scriptedVideoUpstream{
 		handler: func(req *http.Request, body []byte, _ int) (*http.Response, error) {
