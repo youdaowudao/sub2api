@@ -276,6 +276,8 @@ func RegisterGatewayRoutes(
 		gateway.GET("/usage", h.Gateway.Usage)
 		gateway.POST("/live", h.OpenAIGateway.Live)
 		gateway.GET("/live/:call_id", h.OpenAIGateway.LiveSideband)
+		gateway.POST("/files", h.OpenAIGateway.UploadVideoFile)
+		gateway.DELETE("/files/:file_id", h.OpenAIGateway.DeleteVideoFile)
 		// OpenAI Responses API: auto-route based on group platform
 		gateway.POST("/responses", func(c *gin.Context) {
 			dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.Responses, h.Gateway.Responses)
@@ -449,6 +451,8 @@ func RegisterGatewayRoutes(
 	}
 	rootRoute(http.MethodPost, "/responses", bodyLimit, responsesHandler)
 	rootRoute(http.MethodPost, "/responses/*subpath", bodyLimit, guardResponsesSubpath(responsesHandler))
+	rootRoute(http.MethodPost, "/files", bodyLimit, h.OpenAIGateway.UploadVideoFile)
+	rootRoute(http.MethodDelete, "/files/:file_id", bodyLimit, h.OpenAIGateway.DeleteVideoFile)
 	rootRoute(http.MethodPost, "/alpha/search", textBodyLimit, h.OpenAIGateway.AlphaSearch)
 	rootRoute(http.MethodGet, "/responses", bodyLimit, func(c *gin.Context) {
 		h.OpenAIGateway.ResponsesWebSocket(c)
@@ -803,7 +807,8 @@ func compositeTargetPlatformMiddlewareForGroup(resolver *service.CompositeRouteR
 			}})
 			return
 		}
-		if group == nil || group.Platform != service.PlatformComposite || c.Request == nil {
+		if group == nil || group.Platform != service.PlatformComposite || c.Request == nil ||
+			middleware.IsStagedFilesUploadRoute(c) || middleware.IsStagedFileDeleteRoute(c) {
 			c.Next()
 			return
 		}

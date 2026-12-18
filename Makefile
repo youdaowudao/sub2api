@@ -61,6 +61,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/__tests__/ChannelsView.exposeResponseModel.spec.ts \
 	src/views/admin/__tests__/ChannelsView.modelSync.spec.ts \
 	src/views/admin/__tests__/ChannelsView.ultrafastPricing.spec.ts \
+	src/views/admin/__tests__/ChannelsView.videoReadBridge.spec.ts \
 	src/views/admin/__tests__/ChannelsView.webSearchEmulation.spec.ts \
 	src/views/admin/__tests__/RedeemView.batchUpdate.spec.ts \
 	src/views/admin/__tests__/RiskControlView.spec.ts \
