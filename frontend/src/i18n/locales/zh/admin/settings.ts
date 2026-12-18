@@ -712,6 +712,8 @@ export default {
         openaiTTFTModeSemantic: '历史兼容（语义事件）',
         openaiTTFTModeVisible: '真实可见输出',
         openaiTTFTModeHint: '默认使用历史兼容口径，首个非预置语义事件即记录 first_token_ms。选择真实可见输出后，仅在首个非空文本、工具参数或图片内容到达时记录。',
+        openaiWSNewAccountDefaultMode: '新建 OpenAI 账号的默认 WS 模式',
+        openaiWSNewAccountDefaultModeHint: '之后新建的 OpenAI 账号默认用这个模式，用其他工具通过接口添加的账号也一样。新建时仍可在账号表单里单独改。已有账号不受影响，要改请用账号列表的批量编辑。',
         openaiNativeTPMRecovery: 'OpenAI 流内 TPM 自动恢复',
         openaiNativeTPMRecoveryHint: '默认开启。输出途中发生 TPM 限流时，短暂等待原上游响应是否继续，避免不必要的重连；不重新生成已输出的内容。关闭并保存后，新请求恢复原错误处理，错误监控仍生效。其他服务实例按现有设置缓存更新。',
         openaiNativeTPMRecoveryUnsupported: '当前服务版本不支持此开关。',

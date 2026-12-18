@@ -10,6 +10,8 @@ import {
 
 const {
   createAccountMock,
+  getSettingsMock,
+  refreshOpenAITokenMock,
   probeUpstreamBillingMock,
   previewUpstreamGroup,
   syncUpstreamModelsMock,
@@ -20,6 +22,8 @@ const {
   authIsSimpleMode,
 } = vi.hoisted(() => ({
   createAccountMock: vi.fn(),
+  getSettingsMock: vi.fn(),
+  refreshOpenAITokenMock: vi.fn(),
   probeUpstreamBillingMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   syncUpstreamModelsMock: vi.fn(),
@@ -51,6 +55,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       create: createAccountMock,
+      refreshOpenAIToken: refreshOpenAITokenMock,
       probeUpstreamBilling: probeUpstreamBillingMock,
       previewUpstreamGroup,
       syncUpstreamModels: syncUpstreamModelsMock,
@@ -64,7 +69,7 @@ vi.mock('@/api/admin', () => ({
     },
     settings: {
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
-      getSettings: vi.fn().mockResolvedValue({}),
+      getSettings: getSettingsMock,
     },
     tlsFingerprintProfiles: {
       list: vi.fn().mockResolvedValue([]),
@@ -152,9 +157,13 @@ const ModelWhitelistSelectorStub = defineComponent({
   >models</button>`,
 })
 
-function mountModal(groups: any[] = [], scheduleMode: 'interval' | 'twice_daily' | null = 'interval') {
+beforeEach(() => {
+  getSettingsMock.mockReset().mockResolvedValue({})
+})
+
+function mountModal(groups: any[] = [], scheduleMode: 'interval' | 'twice_daily' | null = 'interval', show = true) {
   return mount(CreateAccountModal, {
-    props: { show: true, proxies: [], groups, upstreamBillingScheduleMode: scheduleMode ?? undefined },
+    props: { show, proxies: [], groups, upstreamBillingScheduleMode: scheduleMode ?? undefined },
     global: {
       stubs: {
         BaseDialog: BaseDialogStub,
@@ -179,6 +188,15 @@ async function selectButtonByText(wrapper: ReturnType<typeof mountModal>, text: 
   await button?.trigger('click')
 }
 
+async function fillApiKeyAccount(wrapper: ReturnType<typeof mountModal>, platform: 'openai' | 'anthropic') {
+  await selectButtonByText(wrapper, platform === 'openai' ? 'OpenAI' : 'admin.accounts.claudeConsole')
+  if (platform === 'openai') {
+    await selectButtonByText(wrapper, 'API Key')
+  }
+  await wrapper.get('form#create-account-form input[type="text"]').setValue(`${platform} account`)
+  await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+}
+
 async function submitApiKeyAccount(
   platform: 'openai' | 'anthropic',
   enableLongContextBilling = false,
@@ -186,12 +204,7 @@ async function submitApiKeyAccount(
   mode: 'interval' | 'twice_daily' | null = 'interval'
 ) {
   const wrapper = mountModal([], mode)
-  await selectButtonByText(wrapper, platform === 'openai' ? 'OpenAI' : 'admin.accounts.claudeConsole')
-  if (platform === 'openai') {
-    await selectButtonByText(wrapper, 'API Key')
-  }
-  await wrapper.get('form#create-account-form input[type="text"]').setValue(`${platform} account`)
-  await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+  await fillApiKeyAccount(wrapper, platform)
   if (enableLongContextBilling) {
     await wrapper.get('[data-testid="openai-long-context-billing-toggle"]').trigger('click')
   }
@@ -800,6 +813,171 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await flushPromises()
 
     expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.codex_request_compression).toBe(true)
+  })
+
+  describe('new OpenAI account WS default', () => {
+    const wsSection = '[data-testid="create-openai-ws-mode"]'
+    const wsSelect = (wrapper: ReturnType<typeof mountModal>) =>
+      wrapper.getComponent(`${wsSection} select-stub`)
+    const oauthModeKey = 'openai_oauth_responses_websockets_v2_mode'
+    const oauthEnabledKey = 'openai_oauth_responses_websockets_v2_enabled'
+
+    async function openWithHTTPBridgeDefault() {
+      getSettingsMock.mockResolvedValueOnce({ openai_ws_new_account_default_mode: 'http_bridge' })
+      const wrapper = mountModal([], 'interval', false)
+      await flushPromises()
+      await wrapper.setProps({ show: true })
+      return wrapper
+    }
+
+    function delayWSSettings() {
+      type WSSettings = { openai_ws_new_account_default_mode: string }
+      let resolveSettings!: (settings: WSSettings) => void
+      getSettingsMock.mockReturnValueOnce(new Promise<WSSettings>(resolve => { resolveSettings = resolve }))
+      return resolveSettings
+    }
+
+    it('saves the API key default, allows explicit off, and resets the selection without reading again', async () => {
+      const wrapper = await openWithHTTPBridgeDefault()
+      await fillApiKeyAccount(wrapper, 'openai')
+      expect(wsSelect(wrapper).props('modelValue')).toBe('http_bridge')
+      await wrapper.get('#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(createAccountMock).toHaveBeenCalledTimes(1)
+      expect(createAccountMock.mock.lastCall?.[0].extra).toMatchObject({
+        openai_apikey_responses_websockets_v2_mode: 'http_bridge',
+        openai_apikey_responses_websockets_v2_enabled: true,
+      })
+
+      wsSelect(wrapper).vm.$emit('update:modelValue', 'off')
+      await wrapper.get('#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(createAccountMock).toHaveBeenCalledTimes(2)
+      expect(createAccountMock.mock.lastCall?.[0].extra).toMatchObject({
+        openai_apikey_responses_websockets_v2_mode: 'off',
+        openai_apikey_responses_websockets_v2_enabled: false,
+      })
+
+      await wrapper.setProps({ show: false })
+      await wrapper.setProps({ show: true })
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      expect(wsSelect(wrapper).props('modelValue')).toBe('http_bridge')
+      wsSelect(wrapper).vm.$emit('update:modelValue', 'off')
+      await selectButtonByText(wrapper, 'Anthropic')
+      expect(wrapper.find(wsSection).exists()).toBe(false)
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      expect(wsSelect(wrapper).props('modelValue')).toBe('http_bridge')
+      expect(getSettingsMock).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
+    it('saves the OAuth default when creating with a refresh token', async () => {
+      refreshOpenAITokenMock.mockReset().mockResolvedValueOnce({ access_token: 'fixture-access-token' })
+      const wrapper = await openWithHTTPBridgeDefault()
+      await selectButtonByText(wrapper, 'OpenAI')
+      expect(wsSelect(wrapper).props('modelValue')).toBe('http_bridge')
+      await wrapper.get('#create-account-form input[type="text"]').setValue('OAuth fixture')
+      await wrapper.get('#create-account-form').trigger('submit.prevent')
+      wrapper.getComponent(OAuthAuthorizationFlowStub).vm.$emit('validate-refresh-token', 'fixture-refresh-token')
+      await flushPromises()
+      expect(refreshOpenAITokenMock).toHaveBeenCalledTimes(1)
+      expect(createAccountMock).toHaveBeenCalledTimes(1)
+      expect(createAccountMock.mock.lastCall?.[0]).toMatchObject({
+        type: 'oauth', extra: { [oauthModeKey]: 'http_bridge', [oauthEnabledKey]: true },
+      })
+      expect(getSettingsMock).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
+    it('does not overwrite a selection when settings arrive while the modal is open', async () => {
+      const resolveSettings = delayWSSettings()
+      const wrapper = mountModal([], 'interval', false)
+      await wrapper.setProps({ show: true })
+      await selectButtonByText(wrapper, 'OpenAI')
+      expect(wsSelect(wrapper).props('modelValue')).toBe('off')
+      wsSelect(wrapper).vm.$emit('update:modelValue', 'passthrough')
+      resolveSettings({ openai_ws_new_account_default_mode: 'http_bridge' })
+      await flushPromises()
+      expect(wsSelect(wrapper).props('modelValue')).toBe('passthrough')
+      await wrapper.setProps({ show: false })
+      await wrapper.setProps({ show: true })
+      await selectButtonByText(wrapper, 'OpenAI')
+      expect(wsSelect(wrapper).props('modelValue')).toBe('http_bridge')
+      expect(getSettingsMock).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
+    it('uses the loaded default after closing on the initial platform without switching', async () => {
+      const resolveSettings = delayWSSettings()
+      const wrapper = mountModal([], 'interval', false)
+      await wrapper.setProps({ show: true })
+      resolveSettings({ openai_ws_new_account_default_mode: 'http_bridge' })
+      await flushPromises()
+      expect(wrapper.find(wsSection).exists()).toBe(false)
+
+      // Stay on Anthropic through reset so a platform change cannot reset the WS mode for us.
+      await wrapper.setProps({ show: false })
+      await wrapper.setProps({ show: true })
+      await selectButtonByText(wrapper, 'OpenAI')
+      expect(wsSelect(wrapper).props('modelValue')).toBe('http_bridge')
+      expect(getSettingsMock).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
+    it('shows off when the setting is empty', async () => {
+      getSettingsMock.mockResolvedValueOnce({ openai_ws_new_account_default_mode: '' })
+      const wrapper = mountModal([], 'interval', false)
+      await flushPromises()
+      await wrapper.setProps({ show: true })
+      await selectButtonByText(wrapper, 'OpenAI')
+      expect(wsSelect(wrapper).props('modelValue')).toBe('off')
+      expect(getSettingsMock).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
+    it.each(['untouched', 'OAuth', 'API Key'] as const)('sends session import WS keys only for an explicit OAuth choice (%s)', async (choice) => {
+      const wrapper = await openWithHTTPBridgeDefault()
+      await selectButtonByText(wrapper, 'OpenAI')
+      if (choice === 'API Key') {
+        await selectButtonByText(wrapper, 'API Key')
+        wsSelect(wrapper).vm.$emit('update:modelValue', 'off')
+        await selectButtonByText(wrapper, 'OAuth')
+      } else if (choice === 'OAuth') {
+        wsSelect(wrapper).vm.$emit('update:modelValue', 'off')
+      }
+      await wrapper.get('#create-account-form input[type="text"]').setValue('Codex fixture')
+      await wrapper.get('#create-account-form').trigger('submit.prevent')
+      await wrapper.get('[data-testid="import-codex-session"]').trigger('click')
+      await flushPromises()
+      expect(importCodexSessionMock).toHaveBeenCalledTimes(1)
+      const request = importCodexSessionMock.mock.lastCall?.[0]
+      expect(request.update_existing).toBe(true)
+      if (choice === 'OAuth') {
+        expect(request.extra).toMatchObject({ [oauthModeKey]: 'off', [oauthEnabledKey]: false })
+      } else {
+        expect(request.extra ?? {}).not.toHaveProperty(oauthModeKey)
+        expect(request.extra ?? {}).not.toHaveProperty(oauthEnabledKey)
+      }
+      expect(getSettingsMock).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
+    it('sends the selected default when creating from a Codex PAT', async () => {
+      const wrapper = await openWithHTTPBridgeDefault()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await wrapper.get('#create-account-form input[type="text"]').setValue('Codex fixture')
+      await wrapper.get('#create-account-form').trigger('submit.prevent')
+      await wrapper.get('[data-testid="import-codex-pat"]').trigger('click')
+      await flushPromises()
+      expect(createOpenAICodexPATMock).toHaveBeenCalledTimes(1)
+      expect(createOpenAICodexPATMock.mock.lastCall?.[0].extra).toMatchObject({
+        [oauthModeKey]: 'http_bridge', [oauthEnabledKey]: true,
+      })
+      expect(getSettingsMock).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
   })
 
   it('enables upstream billing probes by default for new OpenAI API key accounts', async () => {

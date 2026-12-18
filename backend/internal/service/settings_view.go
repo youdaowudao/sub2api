@@ -257,6 +257,7 @@ type SystemSettings struct {
 
 	// Gateway forwarding behavior
 	OpenAITTFTMode                         string // Responses first_token_ms 统计口径（默认 semantic）
+	OpenAIWSNewAccountDefaultMode          string
 	GeminiImageResponseReadMaxMiB          int
 	geminiImageLimitReadEpoch              uint64 // 本节点读取前的版本，仅用于旧表单沿用上限
 	OpenAINativeTPMStreamRecoveryEnabled   bool

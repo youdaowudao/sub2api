@@ -719,6 +719,8 @@ export default {
         openaiTTFTModeSemantic: 'Legacy-compatible (semantic event)',
         openaiTTFTModeVisible: 'Actual visible output',
         openaiTTFTModeHint: 'The default records first_token_ms at the first non-preamble semantic event. Actual visible output records it only when non-empty text, tool arguments, or image content arrives.',
+        openaiWSNewAccountDefaultMode: 'Default WS mode for new OpenAI accounts',
+        openaiWSNewAccountDefaultModeHint: 'New OpenAI accounts, including those added through the API, use this mode by default. You can choose a different mode when creating an account. Existing accounts are not affected; use bulk edit in the account list to change them.',
         openaiNativeTPMRecovery: 'OpenAI in-stream TPM recovery',
         openaiNativeTPMRecoveryHint: 'Enabled by default. Briefly wait for the original upstream response to continue after an in-stream TPM rate limit, avoiding unnecessary reconnects. Already streamed content is not regenerated. Turning this off and saving restores the previous error handling for new requests; error monitoring stays active. Other service instances update through the existing settings cache.',
         openaiNativeTPMRecoveryUnsupported: 'The current service version does not support this switch.',

@@ -5466,6 +5466,28 @@
                   {{ t("admin.settings.gatewayForwarding.openaiTTFTModeHint") }}
                 </p>
               </div>
+              <div>
+                <label
+                  for="openai-ws-new-account-default-mode"
+                  class="text-sm font-medium text-gray-700 dark:text-gray-300"
+                >
+                  {{ t("admin.settings.gatewayForwarding.openaiWSNewAccountDefaultMode") }}
+                </label>
+                <select
+                  id="openai-ws-new-account-default-mode"
+                  v-model="form.openai_ws_new_account_default_mode"
+                  class="input mt-2 w-full"
+                  data-testid="openai-ws-new-account-default-mode"
+                >
+                  <option value="off">{{ t("admin.accounts.openai.wsModeOff") }}</option>
+                  <option value="ctx_pool">{{ t("admin.accounts.openai.wsModeCtxPool") }}</option>
+                  <option value="passthrough">{{ t("admin.accounts.openai.wsModePassthrough") }}</option>
+                  <option value="http_bridge">{{ t("admin.accounts.openai.wsModeHttpBridge") }}</option>
+                </select>
+                <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.gatewayForwarding.openaiWSNewAccountDefaultModeHint") }}
+                </p>
+              </div>
 
               <!-- Native Responses TPM recovery; independent of the scheduler. -->
               <div class="flex items-center justify-between gap-5 md:col-span-2">
@@ -10321,6 +10343,7 @@ const form = reactive<SettingsForm>({
   openai_advanced_scheduler_weight_session_sticky: "",
   // Gateway forwarding behavior
   openai_ttft_mode: "semantic",
+  openai_ws_new_account_default_mode: "off",
   gemini_image_response_read_max_mib: 200,
   openai_native_tpm_stream_recovery_enabled: true,
   enable_fingerprint_unification: true,
@@ -12116,6 +12139,7 @@ async function saveSettings() {
       allow_ungrouped_key_scheduling: form.allow_ungrouped_key_scheduling,
       openai_ttft_mode:
         form.openai_ttft_mode === "visible" ? "visible" : "semantic",
+      openai_ws_new_account_default_mode: form.openai_ws_new_account_default_mode,
       gemini_image_response_read_max_mib: form.gemini_image_response_read_max_mib,
       ...(nativeTPMRecoverySupported.value
         ? { openai_native_tpm_stream_recovery_enabled: form.openai_native_tpm_stream_recovery_enabled }

@@ -4492,6 +4492,7 @@ import {
   OPENAI_WS_MODE_PASSTHROUGH,
   OPENAI_WS_MODE_HTTP_BRIDGE,
   isOpenAIWSModeEnabled,
+  normalizeOpenAIWSMode,
   resolveOpenAIWSModeHintKey,
   type OpenAIWSMode
 } from '@/utils/openaiWsMode'
@@ -5087,6 +5088,13 @@ const videoQuoteGroups = computed<VideoRelayQuoteGroup[]>(() => (props.groups ??
 const videoQuoteGroupsComplete = computed(() => props.groupsReady !== false && videoQuoteGroupIDs.value.every(id => videoQuoteGroups.value.some(group => group.id === id)))
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
+const openAIWSNewAccountDefaultMode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
+const openAIWSModeTouched = ref(false)
+const resetOpenAIWSModes = () => {
+  openaiOAuthResponsesWebSocketV2Mode.value = openAIWSNewAccountDefaultMode.value
+  openaiAPIKeyResponsesWebSocketV2Mode.value = openAIWSNewAccountDefaultMode.value
+  openAIWSModeTouched.value = false
+}
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
@@ -5120,7 +5128,12 @@ adminAPI.settings.getWebSearchEmulationConfig().then(cfg => {
   webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
 }).catch(() => { webSearchGlobalEnabled.value = false })
 
-loadQuotaNotifyGlobal()
+void loadQuotaNotifyGlobal().then(settings => {
+  openAIWSNewAccountDefaultMode.value = normalizeOpenAIWSMode(settings?.openai_ws_new_account_default_mode) ?? OPENAI_WS_MODE_OFF
+  if (!props.show) {
+    resetOpenAIWSModes()
+  }
+})
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 const allowOverages = ref(false) // For antigravity accounts: enable AI Credits overages
 const antigravityAccountType = ref<'oauth' | 'upstream'>('oauth') // For antigravity: oauth or upstream
@@ -5322,6 +5335,7 @@ const openaiResponsesWebSocketV2Mode = computed({
       return
     }
     openaiOAuthResponsesWebSocketV2Mode.value = mode
+    openAIWSModeTouched.value = true
   }
 })
 
@@ -5612,8 +5626,7 @@ watch(
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
       openAIVideoEnabled.value = false
       openAIVideoSettings.value = defaultOpenAIVideoSettings()
-      openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
-      openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
+      resetOpenAIWSModes()
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
@@ -6094,8 +6107,7 @@ const resetForm = () => {
   openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
   openAIVideoEnabled.value = false
   openAIVideoSettings.value = defaultOpenAIVideoSettings()
-  openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
-  openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
+  resetOpenAIWSModes()
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
@@ -7263,6 +7275,10 @@ const handleOpenAIImportCodexSession = async (content: string) => {
 
   try {
     const extra = buildOpenAICodexImportExtra()
+    if (extra && !openAIWSModeTouched.value) {
+      delete extra.openai_oauth_responses_websockets_v2_mode
+      delete extra.openai_oauth_responses_websockets_v2_enabled
+    }
     const result = await adminAPI.accounts.importCodexSession({
       content: trimmed,
       name: form.name,

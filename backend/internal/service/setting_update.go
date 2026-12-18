@@ -549,6 +549,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, fmt.Errorf("%s must be one of: %s/%s", SettingKeyOpenAITTFTMode, OpenAITTFTModeSemantic, OpenAITTFTModeVisible)
 	}
 	updates[SettingKeyOpenAITTFTMode] = mode
+	wsMode, valid := parseOpenAIWSNewAccountDefaultMode(settings.OpenAIWSNewAccountDefaultMode)
+	if !valid {
+		return nil, infraerrors.BadRequest("INVALID_OPENAI_WS_NEW_ACCOUNT_DEFAULT_MODE", "新建 OpenAI 账号的默认 WS 模式只能选择关闭（off）、上下文池（ctx_pool）、透传（passthrough）或 HTTP 桥接（http_bridge），未保存设置")
+	}
+	updates[SettingKeyOpenAIWSNewAccountDefaultMode] = wsMode
 	if settings.GeminiImageResponseReadMaxMiB < 0 {
 		return nil, infraerrors.BadRequest("GEMINI_IMAGE_RESPONSE_READ_MAX_INVALID", "Gemini image response limit must be a non-negative integer in MiB")
 	}

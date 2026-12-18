@@ -221,6 +221,7 @@ type SystemSettings struct {
 
 	// Gateway forwarding behavior
 	OpenAITTFTMode                         string `json:"openai_ttft_mode"`
+	OpenAIWSNewAccountDefaultMode          string `json:"openai_ws_new_account_default_mode"`
 	GeminiImageResponseReadMaxMiB          int    `json:"gemini_image_response_read_max_mib"`
 	OpenAINativeTPMStreamRecoveryEnabled   bool   `json:"openai_native_tpm_stream_recovery_enabled"`
 	EnableFingerprintUnification           bool   `json:"enable_fingerprint_unification"`

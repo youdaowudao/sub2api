@@ -498,6 +498,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.OpenAITTFTMode != after.OpenAITTFTMode {
 		changed = append(changed, "openai_ttft_mode")
 	}
+	if before.OpenAIWSNewAccountDefaultMode != after.OpenAIWSNewAccountDefaultMode {
+		changed = append(changed, service.SettingKeyOpenAIWSNewAccountDefaultMode)
+	}
 	if before.EnableMetadataPassthrough != after.EnableMetadataPassthrough {
 		changed = append(changed, "enable_metadata_passthrough")
 	}

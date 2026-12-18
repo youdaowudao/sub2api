@@ -700,6 +700,7 @@ const (
 	// Gateway Forwarding Behavior
 	// SettingKeyOpenAITTFTMode 控制 first_token_ms 的统计口径。
 	SettingKeyOpenAITTFTMode                       = "openai_ttft_mode"
+	SettingKeyOpenAIWSNewAccountDefaultMode        = "openai_ws_new_account_default_mode"
 	SettingKeyGeminiImageResponseReadMaxMiB        = "gemini_image_response_read_max_mib"
 	SettingKeyOpenAINativeTPMStreamRecoveryEnabled = "openai_native_tpm_stream_recovery_enabled"
 	OpenAITTFTModeSemantic                         = "semantic"
