@@ -916,7 +916,7 @@ func compositeTargetPlatformMiddlewareForGroup(
 					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI-compatible account in this composite group to support /responses/input_tokens", model))
 					return
 				}
-			} else if isVideoReadEnabled != nil && isCompositePoolResponsesVideoRead(c, decision, body) && isVideoReadEnabled(c.Request.Context(), apiKey) {
+			} else if isVideoReadEnabled != nil && isCompositePoolResponsesVideoRead(c, decision, body) && isVideoReadEnabled(c.Request.Context(), key) {
 				// 服务端 video_read 桥接仅支持直连 OpenAI OAuth 账号：跨族候选池收窄到 openai，
 				// 避免落入通用网关或其他不具备服务端视频抽帧能力的平台。
 				decision.CandidatePlatforms = openAIOnlyCandidatePlatforms(decision.CandidatePlatforms)
