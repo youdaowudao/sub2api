@@ -730,6 +730,7 @@ const (
 	SettingKeyEnableClientDatelineNormalization = "enable_client_dateline_normalization"
 	// SettingKeyUpstreamBalanceAutoPauseEnabled enables temporary scheduling pauses for exhausted upstream wallets.
 	SettingKeyUpstreamBalanceAutoPauseEnabled = "upstream_balance_auto_pause_enabled"
+	SettingKeyUpstreamChargedFailure          = "upstream_charged_failure"
 	// SettingKeyRewriteMessageCacheControl 是否改写 messages[*].content[*].cache_control（默认 false）
 	SettingKeyRewriteMessageCacheControl = "rewrite_message_cache_control"
 	// SettingKeyAntigravityUserAgentVersion Antigravity 上游 User-Agent 版本号（空值使用环境变量/默认值）

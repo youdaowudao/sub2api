@@ -386,6 +386,34 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it.each([
+    ['newapi', 'other', false],
+    ['newapi', 'auto', null],
+    ['auto', 'newapi', true],
+    ['newapi', 'newapi', undefined],
+  ])('sends only changed upstream type (%s to %s)', async (initial, next, expected) => {
+    const account = buildAccount()
+    account.extra.upstream_newapi_detected = account.credentials.base_url
+    if (initial === 'newapi') account.extra.upstream_newapi_manual = true
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      const selection = wrapper.get<HTMLSelectElement>('[data-testid="upstream-newapi-type"]')
+      expect(selection.element.value).toBe(initial)
+      await selection.setValue(next)
+      await wrapper.get('#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+      const extra = updateAccountMock.mock.calls[0][1].extra
+      expect(extra).not.toHaveProperty('upstream_newapi_detected')
+      if (expected === undefined) expect(extra).not.toHaveProperty('upstream_newapi_manual')
+      else expect(extra.upstream_newapi_manual).toBe(expected)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('only sends explicitly edited account effort rules and preserves drafts on failure', async () => {
     const account = buildAccount()
     account.extra.openai_reasoning_effort_mappings = [{ from: 'disabled', to: 'high' }]

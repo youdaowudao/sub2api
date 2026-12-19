@@ -571,6 +571,17 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyEnableAnthropicCacheTTL1hInjection] = strconv.FormatBool(settings.EnableAnthropicCacheTTL1hInjection)
 	updates[SettingKeyRewriteMessageCacheControl] = strconv.FormatBool(settings.RewriteMessageCacheControl)
 	updates[SettingKeyUpstreamBalanceAutoPauseEnabled] = strconv.FormatBool(settings.UpstreamBalanceAutoPauseEnabled)
+	// Legacy internal callers may not carry this settings object at all.
+	if settings.UpstreamChargedFailure != (UpstreamChargedFailureSettings{}) {
+		if err := settings.UpstreamChargedFailure.Validate(); err != nil {
+			return nil, infraerrors.BadRequest("INVALID_UPSTREAM_CHARGED_FAILURE", err.Error())
+		}
+		raw, err := json.Marshal(settings.UpstreamChargedFailure)
+		if err != nil {
+			return nil, err
+		}
+		updates[SettingKeyUpstreamChargedFailure] = string(raw)
+	}
 	updates[SettingKeyEnableClientDatelineNormalization] = strconv.FormatBool(settings.EnableClientDatelineNormalization)
 	updates[SettingKeyAntigravityUserAgentVersion] = antigravity.NormalizeUserAgentVersion(settings.AntigravityUserAgentVersion)
 	updates[SettingKeyOpenAICodexUserAgent] = strings.TrimSpace(settings.OpenAICodexUserAgent)
@@ -826,6 +837,7 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings, capture
 		anthropicCacheTTL1hInjection:         settings.EnableAnthropicCacheTTL1hInjection,
 		rewriteMessageCacheControl:           settings.RewriteMessageCacheControl,
 		upstreamBalanceAutoPauseEnabled:      settings.UpstreamBalanceAutoPauseEnabled,
+		upstreamChargedFailure:               settings.UpstreamChargedFailure,
 		clientDatelineNormalization:          settings.EnableClientDatelineNormalization,
 		expiresAt:                            time.Now().Add(gatewayForwardingCacheTTL).UnixNano(),
 	})

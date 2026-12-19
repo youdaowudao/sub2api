@@ -2179,6 +2179,9 @@ func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 	payload []byte,
 	message string,
 ) string {
+	if kind == "stream_failed_after_output" {
+		noteAfterOutputFailure(c, payload)
+	}
 	event := s.buildOpenAIStreamUpstreamError(account, passthrough, upstreamRequestID, kind, payload, message)
 	appendOpenAIStreamUpstreamError(c, event)
 	return event.Message
@@ -2393,6 +2396,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	var firstTokenMs *int
 	responseID := ""
 	ttftMode := s.openAITTFTMode(ctx)
+	s.noteUpstreamHeader(c, resp.Header)
 	clientDisconnected := false
 	sawDone := false
 	sawTerminalEvent := false
@@ -2788,6 +2792,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	if err := documentScanner.Err(); err != nil {
 		if (sawDone || sawTerminalEvent) && !sawFailedEvent {
 			s.clearOpenAIProxyStreamDisconnect(account)
+			noteUpstreamCompleted(c)
 			return resultWithUsage(), nil
 		}
 		if sawFailedEvent {
@@ -2838,6 +2843,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	}
 	if (sawDone || sawTerminalEvent) && !sawFailedEvent {
 		s.clearOpenAIProxyStreamDisconnect(account)
+		noteUpstreamCompleted(c)
 	}
 	logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, terminalEventType, clientDisconnected)
 

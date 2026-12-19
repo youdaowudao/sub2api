@@ -124,6 +124,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 	var firstTokenMs *int
 	ttftMode, tpmRecoveryEnabled := s.openAINativeHTTPStreamSettings(ctx)
+	s.noteUpstreamHeader(c, resp.Header)
 	nativeTPMAccount := account != nil && account.IsOpenAIApiKey()
 	var tpmRecovery *nativeTPMRecovery
 	tpmClientCancelled := func() bool {
@@ -451,6 +452,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		if sawTerminalEvent && !sawFailedEvent {
 			s.clearOpenAIProxyStreamDisconnect(account)
+			noteUpstreamCompleted(c)
 		}
 		if !sawTerminalEvent && !openAIHTTPStreamRecoveryOutputStarted(c, account, clientOutputStarted) && !eventShouldFlush {
 			return resultWithUsage(), s.newOpenAIStreamFailoverError(
@@ -515,6 +517,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if sawTerminalEvent {
 			if !sawFailedEvent {
 				s.clearOpenAIProxyStreamDisconnect(account)
+				noteUpstreamCompleted(c)
 				logger.LegacyPrintf("service.openai_gateway", "Upstream scan ended after terminal event: %v", scanErr)
 			}
 			result, err := finalizeStream()

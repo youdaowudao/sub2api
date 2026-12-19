@@ -95,7 +95,7 @@ func TestUpstreamBillingProbeSuccessPersistsSanitizedSnapshot(t *testing.T) {
 	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
 	upstream := &httpUpstreamRecorder{resp: &http.Response{
 		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Oneapi-Request-Id": []string{"upstream-test"}},
 		Body: io.NopCloser(strings.NewReader(`{
 			"object":"sub2api.key_billing",
 			"schema_version":1,
@@ -121,6 +121,7 @@ func TestUpstreamBillingProbeSuccessPersistsSanitizedSnapshot(t *testing.T) {
 	snapshot, err := svc.ProbeAccount(context.Background(), account.ID)
 	require.NoError(t, err)
 	require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Status)
+	require.True(t, snapshot.NewAPIDetected)
 	require.Equal(t, 0.9, snapshot.Data["effective_rate_multiplier"])
 	require.NotContains(t, snapshot.Data, "unexpected_secret")
 	require.NotNil(t, snapshot.ReceivedAt)
@@ -1205,4 +1206,34 @@ func TestUpstreamBillingGroupInfoNeverReturnsTextPostgresRejects(t *testing.T) {
 	}
 	got := upstreamBillingGroupInfo([]byte(`{"group_name":"  标准组 🚀 ","group_description":"支持推理模型\r\n第二行"}`))
 	require.Equal(t, BillingGroupInfo{Name: "标准组 🚀", Description: "支持推理模型\r\n第二行"}, got)
+}
+
+func TestBillingProbeRecognizesNewAPIHeaderRegardlessOfResponseStatus(t *testing.T) {
+	for _, status := range []int{200, 401, 404} {
+		for _, header := range []bool{false, true} {
+			for _, invalidBody := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%d/header=%t/invalid=%t", status, header, invalidBody), func(t *testing.T) {
+					account := &Account{ID: 17, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive,
+						Credentials: map[string]any{"api_key": "test-key", "base_url": "https://upstream.example"}}
+					repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{17: account}}
+					body := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":1,"user_rate_multiplier":1,"resolved_rate_multiplier":1,"effective_rate_multiplier":1,"peak_rate_enabled":false,"observed_at":"2026-07-13T01:00:00Z"}`
+					if invalidBody {
+						body = "invalid response"
+					}
+					response := &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+					if header {
+						response.Header.Set("X-Oneapi-Request-Id", "probe-request")
+					}
+					svc := newUpstreamBillingProbeTestService(repo, &httpUpstreamRecorder{resp: response}, &upstreamBillingProbeSettingRepo{values: map[string]string{}})
+					snapshot, err := svc.ProbeAccount(context.Background(), 17)
+					require.NoError(t, err)
+					require.Equal(t, header, snapshot.NewAPIDetected)
+					require.Equal(t, status, snapshot.HTTPStatus)
+					persisted := account.Extra[UpstreamBillingProbeExtraKey].(*UpstreamBillingProbeSnapshot)
+					require.Equal(t, header, persisted.NewAPIDetected)
+					require.Empty(t, repo.updates)
+				})
+			}
+		}
+	}
 }

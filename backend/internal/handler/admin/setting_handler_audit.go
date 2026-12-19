@@ -522,6 +522,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.RewriteMessageCacheControl != after.RewriteMessageCacheControl {
 		changed = append(changed, "rewrite_message_cache_control")
 	}
+	if before.UpstreamChargedFailure != after.UpstreamChargedFailure {
+		changed = append(changed, service.SettingKeyUpstreamChargedFailure)
+	}
 	if before.UpstreamBalanceAutoPauseEnabled != after.UpstreamBalanceAutoPauseEnabled {
 		changed = append(changed, service.SettingKeyUpstreamBalanceAutoPauseEnabled)
 	}

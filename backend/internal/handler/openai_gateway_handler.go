@@ -715,6 +715,14 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 	}
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
+	var conversationGuard *service.OpenAIConversationGuard
+	if actor.probe == nil && !imageIntent && !videoRead {
+		conversationGuard = h.gatewayService.BeginOpenAIConversationGuard(c, subject.UserID, sessionHashBody, forwardModel, previousResponseID != "")
+		if !h.gatewayService.WaitOpenAIConversationGuard(c.Request.Context(), conversationGuard) {
+			failoverClientGone(c)
+			return
+		}
+	}
 	routingStart := time.Now()
 
 	if actor.probe == nil {
@@ -1179,6 +1187,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 		if err == nil && result != nil && result.FirstTokenMs != nil {
 			service.SetOpsLatencyMs(c, service.OpsTimeToFirstTokenMsKey, int64(*result.FirstTokenMs))
 		}
+		h.gatewayService.FinishOpenAIConversationGuard(c.Request.Context(), conversationGuard, account)
 		// #5148 对齐：错误返回携带的部分 result（流中断前上游已计量的 usage）照常
 		// 入账；failover 错误恒定 result=nil，不会重复计费。
 		submitResponsesUsage := func(res *service.OpenAIForwardResult) {

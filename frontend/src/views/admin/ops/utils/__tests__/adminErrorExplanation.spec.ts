@@ -151,3 +151,32 @@ describe('upstream HTTP 524 explanation', () => {
     expect(explainAdminUpstreamTimeout({ ...d, error_source: 'gateway' }, r, translate)).toBeNull()
   })
 })
+
+it.each([
+  ['rate_limit_exceeded', 'chargedRateLimit', 'stream_failed_after_output'],
+  ['invalid_compaction_state', 'chargedConversation', 'stream_failed_after_output'],
+  ['invalid_encrypted_content', 'chargedConversation', 'stream_failed_after_output'],
+  ['codex_response_context_unavailable', 'chargedConversation', 'stream_failed_after_output'],
+  ['upstream_error', 'chargedUnclear', 'stream_failed_after_output'],
+  ['context_length_exceeded', 'contextLength', 'http_error'],
+])('explains explicit upstream failure code %s', (code, key, kind) => {
+  const message = 'upstream original message'
+  const d = detail({ upstream_errors: JSON.stringify([{ kind, detail: JSON.stringify({ response: { error: { code, message } } }) }]) })
+  const result = explainAdminError(d, record(), t)
+  expect(result.summary).toContain(ns + 'messages.' + key)
+  expect(result.summary).toContain(message)
+  expect(result.advice).toBe(ns + 'advice.' + key)
+})
+
+it('keeps the previous explanation for unrelated codes, pre-output failures and truncated payloads', () => {
+  for (const payload of [
+    JSON.stringify({ response: { error: { type: 'upstream_error', code: 'server_error' } } }),
+    JSON.stringify({ response: { error: { type: 'upstream_error' } } }),
+    '{"response":',
+  ]) {
+    const d = detail({ upstream_errors: JSON.stringify([{ kind: 'stream_failed_after_output', detail: payload }]) })
+    expect(explainAdminError(d, record(), t).advice).toBe(ns + 'noReplay')
+  }
+  const preOutput = detail({ upstream_errors: JSON.stringify([{ kind: 'failover', detail: JSON.stringify({ error: { code: 'rate_limit_exceeded' } }) }]) })
+  expect(explainAdminError(preOutput, record(), t).advice).not.toBe(ns + 'advice.chargedRateLimit')
+})

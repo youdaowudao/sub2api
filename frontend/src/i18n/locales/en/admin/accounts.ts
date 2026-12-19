@@ -538,6 +538,16 @@ export default {
           OLLAMA_CLOUD_USAGE_REFRESH_RATE_LIMITED: 'Refresh is limited. Try again in {retry_after_seconds} seconds.'
         }
       },
+      newAPIUpstream: {
+        title: "Upstream type",
+        auto: "Automatic",
+        other: "Not New API",
+        hint: "New API upstreams may charge for failures after output starts. Enable “Reduce repeated charges after mid-stream failures” in system settings to reduce repeated charges for the same conversation.",
+        listHint: "A New API upstream may charge after output starts even if it fails.",
+        group: "Automatic detection: New API (registered upstream group)",
+        header: "Automatic detection: New API (upstream response header)",
+        unknown: "Automatic detection: not yet identified. The next billing probe or mid-stream failure can identify it.",
+      },
       upstreamBilling: {
         newAPITitle: 'New API public group multiplier',
         newAPIGroup: 'Registered group: {value}',

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, UpstreamBillingProbeSnapshot } from '@/types'
-import { billingResponseExtra, captureBillingProjection, mergeBillingEdit, mergeBillingProjection } from '../upstreamBillingProjection'
+import { billingResponseExtra, captureBillingProjection, mergeBillingEdit, mergeBillingProjection, newAPIUpstreamSource } from '../upstreamBillingProjection'
 
 const snapshot = (group: string, time = '2026-12-02T06:00:00Z'): UpstreamBillingProbeSnapshot => ({
   status: 'ok',
@@ -59,4 +59,17 @@ describe('New API billing projection', () => {
     expect(disabled.row.extra?.upstream_newapi_group).toBe('renamed')
     expect(disabled.row.extra?.upstream_billing_probe).toBeUndefined()
   })
+})
+
+it('uses manual selection, group registration, and only the current detected address', () => {
+  const base = { ...row(null), type: 'apikey' as const, credentials: { base_url: 'https://upstream.example' } }
+  expect(newAPIUpstreamSource(base)).toBeNull()
+  const detected = { ...base, extra: { upstream_newapi_detected: 'https://upstream.example' } }
+  expect(newAPIUpstreamSource(detected)).toBe('header')
+  expect(newAPIUpstreamSource({ ...detected, credentials: { base_url: 'https://changed.example' } })).toBeNull()
+  const group = { ...detected, extra: { ...detected.extra, upstream_newapi_group: '' } }
+  expect(newAPIUpstreamSource(group)).toBe('group')
+  expect(newAPIUpstreamSource({ ...group, extra: { ...group.extra, upstream_newapi_manual: false } })).toBeNull()
+  expect(newAPIUpstreamSource({ ...group, extra: { ...group.extra, upstream_newapi_manual: true } })).toBe('manual')
+  expect(newAPIUpstreamSource({ ...group, type: 'oauth' })).toBeNull()
 })

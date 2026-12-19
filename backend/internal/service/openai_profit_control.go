@@ -382,7 +382,11 @@ func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context
 		return nil
 	}
 	if existingAccountID > 0 && existingAccountID != accountID {
-		return nil
+		guard := conversationGuardFromContext(ctx)
+		avoided, _, _ := guard.avoidedAccounts(time.Now(), nil)
+		if _, wasAvoided := avoided[existingAccountID]; !wasAvoided {
+			return nil
+		}
 	}
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
 }

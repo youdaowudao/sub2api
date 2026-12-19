@@ -1236,6 +1236,8 @@ func reconcileCRSUpstreamBillingProbeExtra(
 		UpstreamBillingGroupSyncEnabledExtraKey,
 		UpstreamBillingProbeExtraKey,
 		UpstreamBillingNewAPIGroupExtraKey,
+		UpstreamNewAPIManualExtraKey,
+		UpstreamNewAPIDetectedExtraKey,
 		OllamaCloudUsageSessionExtraKey,
 		OllamaCloudUsageAutoRefreshExtraKey,
 		OllamaCloudUsageSnapshotExtraKey,

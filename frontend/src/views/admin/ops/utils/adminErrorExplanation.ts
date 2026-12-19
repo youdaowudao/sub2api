@@ -152,6 +152,20 @@ export function adminListMessage(row: OpsErrorLog, record: OpsErrorRecord | unde
   return value.length > 200 ? value.slice(0, 200) + '…' : value
 }
 
+function chargedFailureExplanation(event: OpsUpstreamErrorEvent | undefined): string | undefined {
+  if (!event?.detail) return
+  try {
+    const payload = JSON.parse(event.detail)
+    const raw = payload?.response?.error?.code || payload?.error?.code
+    const code = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+    if (code === 'context_length_exceeded' || (!code && payload?.code === 'context_length_exceeded')) return 'contextLength'
+    if (event.kind !== 'stream_failed_after_output') return
+    if (code === 'rate_limit_exceeded') return 'chargedRateLimit'
+    if (code === 'upstream_error') return 'chargedUnclear'
+    if (['invalid_compaction_state', 'invalid_encrypted_content', 'codex_response_context_unavailable'].includes(code)) return 'chargedConversation'
+  } catch { /* The original explanation handles missing or truncated payloads. */ }
+}
+
 function safeEvents(raw?: string): OpsUpstreamErrorEvent[] {
   if (!raw) return []
   try {
@@ -220,7 +234,8 @@ export function explainAdminError(detail: OpsErrorDetail, record: OpsErrorRecord
     if (main.text !== t(ns + 'unknown')) main.text += ' · ' + t(ns + 'unknown')
   }
   const hasUpstream = !!last || !!upstreamRaw || detail.upstream_status_code != null
-  const upstream = hasUpstream ? describe(upstreamRaw, 'upstream', t) : undefined
+  const chargedFailure = chargedFailureExplanation(last)
+  const upstream = hasUpstream ? (chargedFailure ? described(chargedFailure, upstreamRaw, t) : describe(upstreamRaw, 'upstream', t)) : undefined
   if (upstream && upstreamRaw && generic(upstreamRaw) && !upstream.text.includes(t(ns + 'unknown'))) upstream.text += ' · ' + t(ns + 'unknown')
   const noReplay = events.some(event => event.kind === 'stream_failed_after_output' || event.reason === 'upstream_http2_stream_error_after_output')
   let outcome = meta?.client_status_code != null
@@ -229,7 +244,10 @@ export function explainAdminError(detail: OpsErrorDetail, record: OpsErrorRecord
   if (recovered) outcome = t(ns + 'upstreamAttempt') + ' · ' + outcome + ' · ' + t(ns + 'noCompletionProof')
   const routingFailure = isRoutingGeneric(detail, finalText)
   let advice = main.advice
-  if (noReplay) {
+  if (chargedFailure) {
+    main = described(chargedFailure, upstreamRaw, t)
+    advice = main.advice
+  } else if (noReplay) {
     advice = t(ns + 'noReplay')
   } else if (routingFailure) {
     // A previous upstream attempt is not the final selection failure.

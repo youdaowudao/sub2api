@@ -67,6 +67,7 @@ type cachedGatewayForwardingSettings struct {
 	anthropicCacheTTL1hInjection         bool
 	rewriteMessageCacheControl           bool
 	upstreamBalanceAutoPauseEnabled      bool
+	upstreamChargedFailure               UpstreamChargedFailureSettings
 	clientDatelineNormalization          bool
 	expiresAt                            int64 // unix nano
 }
@@ -1017,6 +1018,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 			SettingKeyRewriteMessageCacheControl,
 			SettingKeyEnableClientDatelineNormalization,
 			SettingKeyUpstreamBalanceAutoPauseEnabled,
+			SettingKeyUpstreamChargedFailure,
 		})
 		if err != nil {
 			slog.Warn("failed to get gateway forwarding settings", "error", err)
@@ -1071,6 +1073,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 			rewriteMessageCacheControl:           rewriteMessageCacheControl,
 			clientDatelineNormalization:          clientDatelineNormalization,
 			upstreamBalanceAutoPauseEnabled:      upstreamBalanceAutoPauseEnabled,
+			upstreamChargedFailure:               parseUpstreamChargedFailureSettings(values),
 			expiresAt:                            time.Now().Add(gatewayForwardingCacheTTL).UnixNano(),
 		})
 		return published.forwardingResult(), nil

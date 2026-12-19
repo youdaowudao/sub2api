@@ -2277,6 +2277,46 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	excludedIDs = s.userAccountBlocks.withExcludedAccounts(ctx, excludedIDs)
+	guard := conversationGuardFromContext(ctx)
+	additional, waitAccount, waitUntil := guard.avoidedAccounts(time.Now(), excludedIDs)
+	selectWithExclusions := func(ids map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		return s.selectAccountWithProxyFallback(ctx, groupID, previousResponseID, sessionHash, requestedModel, ids, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+	}
+	if len(additional) == 0 || previousResponseID != "" {
+		return selectWithExclusions(excludedIDs)
+	}
+	for id := range excludedIDs {
+		additional[id] = struct{}{}
+	}
+	selection, decision, err := selectWithExclusions(additional)
+	if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
+		return selection, decision, err
+	}
+	// A request can revisit selection after another account fails. Once the
+	// guard falls back, subsequent attempts use only the original exclusions.
+	guard.fallbackUsed = true
+	if !waitConversationGuard(ctx, waitAccount, waitUntil) {
+		return nil, decision, ctx.Err()
+	}
+	return selectWithExclusions(excludedIDs)
+}
+
+func (s *OpenAIGatewayService) selectAccountWithProxyFallback(
+	ctx context.Context,
+	groupID *int64,
+	previousResponseID string,
+	sessionHash string,
+	requestedModel string,
+	excludedIDs map[int64]struct{},
+	requiredTransport OpenAIUpstreamTransport,
+	requiredCapability OpenAIEndpointCapability,
+	requiredImageCapability OpenAIImagesCapability,
+	requireCompact bool,
+	platform string,
+	previousResponseCanMove bool,
+	useUpstreamTokenCost bool,
+) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+
 	selection, decision, err := s.selectAccountWithSchedulerBySize(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 	if err == nil || openAIProxyStreamQuarantineBypassed(ctx) {
 		return selection, decision, err

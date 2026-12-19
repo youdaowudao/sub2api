@@ -758,6 +758,17 @@ export default {
         anthropicCacheTTL1hInjectionHint: 'When enabled, existing ephemeral cache_control blocks in Anthropic OAuth/Setup Token request bodies are forced to 1h, except Claude Code compaction requests, which use 5m; response usage is billed back as 5m by default, with account-level TTL billing override taking priority.',
         rewriteMessageCacheControl: 'Rewrite Message Cache Breakpoints',
         rewriteMessageCacheControlHint: 'Default off: preserve client cache_control on message content blocks. When enabled, client breakpoints are stripped and proxy breakpoints are injected for clients that do not manage caching themselves.',
+        upstreamChargedFailure: "Reduce repeated charges after mid-stream failures",
+        upstreamChargedFailureHint: "Only handles failures after a New API upstream has started returning content. Only the affected conversation is impacted.",
+        chargedFailureFields: {
+          rate_limit_first_wait_seconds: "Wait after the first rate limit (seconds)",
+          rate_limit_next_wait_seconds: "Wait after subsequent rate limits (seconds)",
+          rate_limit_no_alternative_wait_seconds: "Wait when no other account is available (seconds)",
+          rate_limit_switch_after: "Rate limit failures before switching accounts",
+          rate_limit_avoid_minutes: "Avoid the rate-limited account for (minutes)",
+          unclear_switch_after: "Unexplained upstream failures before switching accounts",
+          avoid_minutes: "Avoid account after an unexplained failure or rejected conversation (minutes)",
+        },
         upstreamBalanceAutoPause: 'Automatically pause scheduling when upstream balance is exhausted',
         upstreamBalanceAutoPauseHint: 'When enabled, pool-mode API Key accounts are paused for 10 minutes only if the upstream explicitly reports an exhausted balance. They become eligible for scheduling again after the pause and are paused again if the balance is still exhausted. Ordinary 403/429 errors and insufficient funds for a single pre-charge do not trigger this. Existing custom rules take priority. Turning this off does not lift existing pauses.',
         clientDatelineNormalization: 'Client Dateline Normalization',
@@ -1310,6 +1321,7 @@ export default {
         usage: 'Usage: Add to request header - x-api-key: <your-admin-api-key>'
       },
       failureRules: {
+        conversation: "Conversation",
         title: 'Upstream error handling',
         intro: 'Check whether a rule affects an account, a model or a route. Several rules can apply at once. Disabling one does not lift the others.',
         refusal: 'Disable scheduling after repeated upstream refusals (403)?',

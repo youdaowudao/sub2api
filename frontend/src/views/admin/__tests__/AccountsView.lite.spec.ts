@@ -231,6 +231,21 @@ describe('admin AccountsView lite account list', () => {
     showWarning.mockReset()
   })
 
+  it('shows a New API label only for the recognized API Key upstream', async () => {
+    listAccounts.mockResolvedValueOnce({ items: [
+      { ...listRow, type: 'apikey', credentials: { base_url: 'https://newapi.example' }, extra: { upstream_newapi_detected: 'https://newapi.example' } },
+      { ...listRow, id: 43, name: 'manual-other', type: 'apikey', extra: { upstream_newapi_group: 'test', upstream_newapi_manual: false } },
+    ], total: 2, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('[title="admin.accounts.newAPIUpstream.listHint"]')).toHaveLength(1)
+      expect(wrapper.get('[title="admin.accounts.newAPIUpstream.listHint"]').text()).toBe('New API')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()

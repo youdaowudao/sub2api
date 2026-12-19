@@ -276,6 +276,8 @@ type UpdateSettingsRequest struct {
 	ClaudeCodeClientVersion                *string `json:"claude_code_client_version"`
 	ClaudeCodeVersionAutoSyncEnabled       *bool   `json:"claude_code_version_auto_sync_enabled"`
 
+	UpstreamChargedFailure service.UpstreamChargedFailureSettings `json:"upstream_charged_failure"`
+
 	// codex_cli_only 加固（global-only）
 	MinCodexVersion                      string `json:"min_codex_version"`
 	MaxCodexVersion                      string `json:"max_codex_version"`
@@ -520,6 +522,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		string(raw) != "true" && string(raw) != "false" {
 		response.BadRequest(c, "upstream_balance_auto_pause_enabled must be true or false")
 		return
+	}
+	if raw, sent := sentFields[service.SettingKeyUpstreamChargedFailure]; sent {
+		if _, err := service.ParseUpstreamChargedFailureSettings(raw); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
 	}
 	var durationHours *int
 	if value, sent := sentFields["user_account_block_duration_hours"]; sent {
@@ -1913,6 +1921,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.RewriteMessageCacheControl
 		}(),
+		UpstreamChargedFailure: func() service.UpstreamChargedFailureSettings {
+			if _, sent := sentFields[service.SettingKeyUpstreamChargedFailure]; sent {
+				return req.UpstreamChargedFailure
+			}
+			return previousSettings.UpstreamChargedFailure
+		}(),
 		UpstreamBalanceAutoPauseEnabled: func() bool {
 			if raw, sent := sentFields[service.SettingKeyUpstreamBalanceAutoPauseEnabled]; sent {
 				return string(raw) == "true"
@@ -2548,6 +2562,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		EnableAnthropicCacheTTL1hInjection:                     updatedSettings.EnableAnthropicCacheTTL1hInjection,
 		RewriteMessageCacheControl:                             updatedSettings.RewriteMessageCacheControl,
 		UpstreamBalanceAutoPauseEnabled:                        updatedSettings.UpstreamBalanceAutoPauseEnabled,
+		UpstreamChargedFailure:                                 updatedSettings.UpstreamChargedFailure,
 		EnableClientDatelineNormalization:                      updatedSettings.EnableClientDatelineNormalization,
 		AntigravityUserAgentVersion:                            updatedSettings.AntigravityUserAgentVersion,
 		OpenAICodexUserAgent:                                   updatedSettings.OpenAICodexUserAgent,

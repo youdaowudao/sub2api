@@ -751,6 +751,17 @@ export default {
         anthropicCacheTTL1hInjectionHint: '开启后，对 Anthropic OAuth/Setup Token 请求体中已有的 ephemeral 缓存块强制写入 1h，Claude Code 压缩请求除外，写入 5m；响应 usage 默认按 5m 回写计费，账号级 TTL 计费设置优先。',
         rewriteMessageCacheControl: '改写消息缓存断点',
         rewriteMessageCacheControlHint: '默认关闭，保留客户端在 messages 内容块中的 cache_control。开启后会清除客户端断点并注入代理断点，适合不自行管理缓存策略的客户端。',
+        upstreamChargedFailure: "减少中途失败的重复扣费",
+        upstreamChargedFailureHint: "只处理 New API 类上游、已经开始返回内容后的失败，只影响失败的那个对话，其他对话照常。",
+        chargedFailureFields: {
+          rate_limit_first_wait_seconds: "第 1 次限流后等待（秒）",
+          rate_limit_next_wait_seconds: "再次限流后等待（秒）",
+          rate_limit_no_alternative_wait_seconds: "没有其他账号可用时等待（秒）",
+          rate_limit_switch_after: "连续限流几次后换账号",
+          rate_limit_avoid_minutes: "限流换账号后，多久不再选原账号（分钟）",
+          unclear_switch_after: "上游没说清楚原因，几次后换账号",
+          avoid_minutes: "没说清楚或旧对话不被认可后，多久不再选原账号（分钟）",
+        },
         upstreamBalanceAutoPause: '上游余额耗尽自动暂停调度',
         upstreamBalanceAutoPauseHint: '开启后，仅当上游明确返回余额已耗尽时，池模式 API Key 账号临时暂停调度10分钟。到期重新参与调度，仍报余额耗尽则再次暂停。普通403/429和单次预扣不足不触发。已有自定义规则优先，关闭不解除已生效的暂停。',
         clientDatelineNormalization: '客户端 dateline 归一化',
@@ -1304,6 +1315,7 @@ export default {
         usage: '使用方法：在请求头中添加 x-api-key: <your-admin-api-key>'
       },
       failureRules: {
+        conversation: "同一对话",
         title: '上游故障处置',
         intro: '先看限制影响整个账号、一个模型还是一条线路。多条规则可同时生效，关掉一条不会自动解除其他限制。',
         refusal: '上游反复拒绝请求时，是否关闭调度（403）',
