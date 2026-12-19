@@ -35,7 +35,10 @@ func TestChargedFailureSettingsOnlyReadExistingCache(t *testing.T) {
 	require.Equal(t, 1, repo.getMultipleCalls)
 
 	expire := func() {
-		cached := *gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
+		cachedPtr, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
+		require.True(t, ok)
+		require.NotNil(t, cachedPtr)
+		cached := *cachedPtr
 		cached.expiresAt = time.Now().Add(-time.Second).UnixNano()
 		gatewayForwardingCache.Store(&cached)
 	}
