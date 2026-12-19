@@ -23,6 +23,10 @@ func TestVideoRelayReferencePriceAndCostSnapshotRealQueueLifecycle(t *testing.T)
 	type wireRequest struct {
 		Model, Prompt, Seconds, Resolution string
 		Videos                             []string
+		PreviousVideo                      *struct {
+			URL string `json:"video_url"`
+		} `json:"previous_video"`
+		MuteVoice *bool `json:"mute_voice"`
 	}
 	bodies := make(chan wireRequest, 3)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +54,8 @@ func TestVideoRelayReferencePriceAndCostSnapshotRealQueueLifecycle(t *testing.T)
 	settings := account.Credentials[service.OpenAIVideoRelayCredentialsKey].(map[string]any)
 	settings["reference_format"] = "arrays"
 	settings["reference_limits"] = map[string]any{
-		"max_videos": 1, "max_total": 1, "reference_resolutions": []string{"480p"},
+		"max_videos": 1, "max_total": 2, "reference_resolutions": []string{"480p"},
+		"allow_previous_video": true, "allow_mute_voice": true,
 	}
 	noReferenceCost, exactReferenceCost, wildcardReferenceCost := 0.0, 0.7, 0.9
 	costRows := []service.VideoRelayPriceRule{
@@ -70,8 +75,8 @@ func TestVideoRelayReferencePriceAndCostSnapshotRealQueueLifecycle(t *testing.T)
 	require.NoError(t, err)
 	repo := NewVideoRelayRepository(integrationDB)
 	h := newVideoRelayAuditRouter(t, integrationDB, repo)
-	const noRef = `{"model":"video-public","prompt":"plain success","seconds":5,"resolution":"480p"}`
-	const ref = `{"model":"video-public","prompt":"reference success","seconds":5,"resolution":"480p","videos":["https://example.invalid/reference.mp4"]}`
+	const noRef = `{"model":"video-public","prompt":"plain success","seconds":5,"resolution":"480p","previous_video":{"video_url":"https://example.invalid/previous.mp4"},"mute_voice":false}`
+	const ref = `{"model":"video-public","prompt":"reference success","seconds":5,"resolution":"480p","videos":["https://example.invalid/reference.mp4"],"previous_video":{"video_url":"https://example.invalid/previous.mp4"},"mute_voice":true}`
 	const failRef = `{"model":"video-public","prompt":"reference failure","seconds":5,"resolution":"480p","videos":["https://example.invalid/reference.mp4"]}`
 	// Old price cards do not become a price for the new true condition.
 	denied := videoRelayAuditRequest(h, key.Key, http.MethodPost, "/v1/videos", ref)
@@ -154,6 +159,16 @@ func TestVideoRelayReferencePriceAndCostSnapshotRealQueueLifecycle(t *testing.T)
 	chargeTransport := &chargeCheckIntegrationHTTP{ratio: `{"success":true,"data":{"quota_per_unit":1,"quota_display_type":"USD"}}`}
 	chargeRelay := service.NewVideoRelayService(freshRepo, newTrackingVideoRelayFixtureGateway(t, accounts, trackingVideoRelayFixtureOptions{upstream: chargeTransport}), nil)
 	for i, c := range cases {
+		if i == 1 {
+			// Changing the ordinary-reference price to dynamic billing after
+			// admission must not alter the frozen continuation order.
+			dynamicReferencePrice := 0.5
+			group.ModelPricing[0].VideoRules = append(group.ModelPricing[0].VideoRules, service.VideoRelayPriceRule{
+				Resolution: "480p", MinSeconds: 5, MaxSeconds: 5, Unit: service.VideoRelayPricePerSecond, Price: &changedPrice,
+				HasReferenceVideo: true, ReferenceBillingMode: service.VideoRelayReferenceSecondsMode, ReferencePrice: &dynamicReferencePrice,
+			})
+			require.NoError(t, groups.Update(ctx, group))
+		}
 		h.sendAccepted(t, c.response)
 		current, err := freshRepo.Get(ctx, c.accepted.TaskID, task.UserID, task.APIKeyID)
 		require.NoError(t, err)
@@ -168,6 +183,15 @@ func TestVideoRelayReferencePriceAndCostSnapshotRealQueueLifecycle(t *testing.T)
 			require.Empty(t, body.Videos)
 		} else {
 			require.Equal(t, []string{"https://example.invalid/reference.mp4"}, body.Videos)
+		}
+		if i < 2 {
+			require.NotNil(t, body.PreviousVideo)
+			require.Equal(t, "https://example.invalid/previous.mp4", body.PreviousVideo.URL)
+			require.NotNil(t, body.MuteVoice)
+			require.Equal(t, i == 1, *body.MuteVoice)
+		} else {
+			require.Nil(t, body.PreviousVideo)
+			require.Nil(t, body.MuteVoice)
 		}
 		if c.result == service.VideoRelayCharged {
 			var cost, actual, total, multiplier float64
@@ -211,6 +235,9 @@ func TestVideoRelayReferencePriceAndCostSnapshotRealQueueLifecycle(t *testing.T)
 		require.JSONEq(t, beforeCheck, chargeCheckBusinessJSON(t, current.TaskID))
 	}
 	require.EqualValues(t, 3, posts.Load())
+	group.ModelPricing[0].VideoRules = group.ModelPricing[0].VideoRules[:1]
+	require.NoError(t, groups.Update(ctx, group))
+	h = newVideoRelayAuditRouter(t, freshDB, freshRepo)
 	denied = videoRelayAuditRequest(h, key.Key, http.MethodPost, "/v1/videos", ref)
 	require.Equal(t, http.StatusBadRequest, denied.Code, denied.Body.String(), "new false-only rules likewise cannot price an actual reference video")
 	require.NoError(t, freshDB.QueryRowContext(ctx, `SELECT count(*) FROM video_relay_tasks WHERE user_id=$1`, task.UserID).Scan(&orderCount))
@@ -389,4 +416,48 @@ func TestVideoRelayReferenceFormatFollowsRealQueueReselection(t *testing.T) {
 			require.EqualValues(t, 1, posts.Load())
 		})
 	}
+}
+
+func TestVideoRelayContinuationRevokedBeforeSendRefundsWithoutPost(t *testing.T) {
+	ctx := context.Background()
+	task := newVideoRelayTask(t, 10, 0)
+	var posts atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		http.Error(w, "unexpected post", http.StatusBadRequest)
+	}))
+	t.Cleanup(provider.Close)
+	setupVideoRelayAuditRoute(t, task, provider.URL, "continuation-fixture")
+	client := testEntClient(t)
+	accounts := NewAccountRepository(client, integrationDB, nil)
+	account, err := accounts.GetByID(ctx, task.AccountID)
+	require.NoError(t, err)
+	settings := account.Credentials[service.OpenAIVideoRelayCredentialsKey].(map[string]any)
+	settings["reference_format"] = "arrays"
+	settings["reference_limits"] = map[string]any{"max_total": 1, "allow_previous_video": true, "reference_resolutions": []string{"480p"}}
+	require.NoError(t, service.NormalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials))
+	require.NoError(t, accounts.Update(ctx, account))
+	key, err := NewAPIKeyRepository(client, integrationDB).GetByID(ctx, task.APIKeyID)
+	require.NoError(t, err)
+	repo := NewVideoRelayRepository(integrationDB)
+	h := newVideoRelayAuditRouter(t, integrationDB, repo)
+	res := videoRelayAuditRequest(h, key.Key, http.MethodPost, "/v1/videos", `{"model":"video-public","prompt":"continue","seconds":5,"resolution":"480p","previous_video":{"video_url":"https://example.invalid/previous.mp4"}}`)
+	task.TaskID = inlineAcceptedID(t, res)
+	accepted, err := repo.Get(ctx, task.TaskID, task.UserID, task.APIKeyID)
+	require.NoError(t, err)
+	require.Equal(t, service.VideoRelayHeld, accepted.BillingState)
+	require.Positive(t, accepted.HoldAmount)
+	require.Zero(t, posts.Load())
+	account, err = accounts.GetByID(ctx, task.AccountID)
+	require.NoError(t, err)
+	account.Credentials[service.OpenAIVideoRelayCredentialsKey].(map[string]any)["reference_limits"] = map[string]any{}
+	require.NoError(t, service.NormalizeOpenAIVideoRelayCredentials(account.Platform, account.Type, account.Credentials))
+	require.NoError(t, accounts.Update(ctx, account))
+	h = newVideoRelayAuditRouter(t, integrationDB, repo)
+	h.sendAccepted(t, res)
+	stored, err := repo.Get(ctx, task.TaskID, task.UserID, task.APIKeyID)
+	require.NoError(t, err)
+	require.Equal(t, service.VideoRelayRefunded, stored.BillingState)
+	require.Zero(t, posts.Load())
+	assertVideoRelayFunds(t, integrationDB, *stored, 10, 0, 0)
 }

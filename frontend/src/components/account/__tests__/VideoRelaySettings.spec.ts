@@ -242,7 +242,7 @@ describe('reference material settings',()=>{
     const root=wrapper.get('[data-testid="video-reference-format"]')
     expect(root.findAll('option').map(o=>o.element.value)).toEqual(['arrays','frame_and_references'])
     const select=wrapper.findAll<HTMLSelectElement>('[data-testid="video-model-reference-format"]')[0]
-    expect(select.findAll('option').map(o=>o.element.value)).toEqual(['','single_video_url','fit_h3'])
+    expect(select.findAll('option').map(o=>o.element.value)).toEqual(['','arrays','frame_and_references','single_video_url','fit_h3'])
     await select.setValue('single_video_url')
     // Selecting a protocol does not manufacture limits or change inherited fields.
     expect(settings.value.model_overrides?.base).toEqual({reference_format:'single_video_url'})
@@ -266,6 +266,24 @@ describe('reference material settings',()=>{
     expect(settings.value.model_overrides?.base).toEqual({reference_limits:explicit})
     await reopened.findAll('[data-testid="video-reference-limits"]')[1].get('[data-testid="video-reference-custom"]').setValue(false)
     expect(settings.value).toEqual(initial)
+  })
+  it('sets general arrays and extended capabilities for one model under a frames account', async () => {
+    const initial: OpenAIVideoSettings = {...defaultOpenAIVideoSettings(), reference_format:'frame_and_references', model_overrides:{old:{},next:{}}}
+    const settings = ref(readOpenAIVideoSettings(initial))
+    const wrapper = mount(defineComponent({components:{OpenAIVideoSettingsField},setup:()=>({settings}),template:'<OpenAIVideoSettingsField v-model="settings" />'}),{global:{plugins:[i18n()]}})
+    await wrapper.findAll<HTMLSelectElement>('[data-testid="video-model-reference-format"]')[1].setValue('arrays')
+    const limits = wrapper.findAll('[data-testid="video-reference-limits"]')[2]
+    await limits.get('[data-testid="video-reference-custom"]').setValue(true)
+    for (const key of ['allow_first_frame','allow_last_frame','allow_frames_with_references','allow_last_frame_without_first','count_frames_as_images','allow_previous_video','allow_mute_voice']) {
+      await limits.get(`[data-testid="video-reference-${key}"]`).setValue(true)
+    }
+    await limits.get('[data-testid="video-reference-max_total"]').setValue(5)
+    const saved = readOpenAIVideoSettings(videoRelaySettingsPayload(settings.value,true))
+    expect(saved.reference_format).toBe('frame_and_references')
+    expect(saved.model_overrides?.old).toEqual({})
+    expect(saved.model_overrides?.next).toMatchObject({reference_format:'arrays',reference_limits:{allow_frames_with_references:true,allow_last_frame_without_first:true,count_frames_as_images:true,allow_previous_video:true,allow_mute_voice:true,max_total:5}})
+    await limits.get('[data-testid="video-reference-allow_mute_voice"]').setValue(false)
+    expect(settings.value.model_overrides?.next.reference_limits).not.toHaveProperty('allow_mute_voice')
   })
   it('saves a complete inherited block, explicit frame-only override and format, then reopens without dropping metadata',async()=>{
     const settings=ref<OpenAIVideoSettings>({...defaultOpenAIVideoSettings(),model_overrides:{base:{}}})

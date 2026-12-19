@@ -54,8 +54,9 @@ func TestVideoRelayReferenceRequestAndWireFormats(t *testing.T) {
 	require.Equal(t, "YWJj", body["last_frame"])
 	require.NotContains(t, body, "images")
 	require.NotContains(t, body, "reference_images")
-	_, err = BuildVideoRelaySubmitBody(frameReq, task, VideoRelayReferenceArrays)
-	require.Error(t, err)
+	raw, err = BuildVideoRelaySubmitBody(frameReq, task, VideoRelayReferenceArrays)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"real-fixture","prompt":"@图片2","seconds":"5","resolution":"720p","image":"https://example.invalid/first.png","last_frame":"YWJj"}`, string(raw))
 	raw, err = BuildVideoRelaySubmitBody(VideoRelayRequest{Prompt: "fixture", Images: []string{"https://example.invalid/first.png"}}, task, VideoRelayReferenceFrames)
 	require.NoError(t, err)
 	body = nil
@@ -82,8 +83,6 @@ func TestVideoRelayReferenceRequestLocalValidation(t *testing.T) {
 		{"newline base64", `,"images":["YQ==\n"]`, "Base64"},
 		{"bad padding", `,"images":["YQ="]`, "Base64"},
 		{"bad mime", `,"images":["data:image/svg+xml;base64,YQ=="]`, "Base64"},
-		{"tail alone", `,"last_frame":"https://example.invalid/a"`, "首帧"},
-		{"frame mixed", `,"first_frame":"YQ==","audios":["https://example.invalid/a"]`, "不能混用"},
 		{"image ordinal zero", `,"images":["YQ=="],"prompt":"@图片0"`, "图片编号"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,7 +204,6 @@ func TestVideoRelayIndependentFirstFrameAndInvalidConfigs(t *testing.T) {
 		{"reference_limits": map[string]any{"max_image": 1}},
 		{"reference_limits": map[string]any{"max_images": 1, "max_total": 1}},
 		{"reference_limits": map[string]any{"max_images": 1, "max_total": 1, "reference_resolutions": []string{"480p"}}},
-		{"reference_limits": map[string]any{"allow_first_frame": true, "max_total": 1, "reference_resolutions": []string{"720p"}}},
 		{"reference_format": "frame_and_references", "reference_limits": map[string]any{"max_videos": 1, "max_total": 1, "reference_resolutions": []string{"720p"}}},
 		{"reference_format": "frame_and_references", "reference_limits": map[string]any{"allow_last_frame": true, "max_total": 2, "reference_resolutions": []string{"720p"}}},
 		{"reference_format": "frame_and_references", "reference_limits": map[string]any{"allow_first_frame": true, "allow_last_frame": true, "max_total": 1, "reference_resolutions": []string{"720p"}}},
@@ -213,7 +211,6 @@ func TestVideoRelayIndependentFirstFrameAndInvalidConfigs(t *testing.T) {
 		{"reference_limits": map[string]any{"max_images": 1, "max_total": 1, "allow_image_base64": true, "base64_total_max_bytes": 100, "reference_resolutions": []string{"720p"}}},
 		{"reference_upstream_limits": map[string]any{"video_min_seconds": 5, "video_max_seconds": 2}},
 		{"reference_upstream_limits": map[string]any{"unknown": 1}},
-		{"model_overrides": map[string]any{"base-video": map[string]any{"reference_format": "arrays"}}},
 	} {
 		a := fixtureVideoRelayReferenceAccount(3, row)
 		require.Error(t, NormalizeOpenAIVideoRelayCredentials(a.Platform, a.Type, a.Credentials), row)

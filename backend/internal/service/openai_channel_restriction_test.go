@@ -358,3 +358,45 @@ func TestOpenAISelectAccountForModelWithExclusions_StickyRestrictedUpstreamFalls
 	require.Equal(t, 1, cache.deletedSessions["openai:sticky-session"])
 	require.Equal(t, int64(2), cache.sessionBindings["openai:sticky-session"])
 }
+
+func TestImagesSchedulerChecksFinalChannelAndAccountMapping(t *testing.T) {
+	for _, mode := range openAIImageSizeSchedulerModes {
+		t.Run(mode.name, func(t *testing.T) {
+			groupID := int64(10)
+			bad := newOpenAIImageSizeTestAccount(81001, 0, "4K")
+			good := newOpenAIImageSizeTestAccount(81002, 5, "1K")
+			oauth := newOpenAIImageSizeTestAccount(81003, 0, "4K")
+			oauth.Type = AccountTypeOAuth
+			for _, a := range []*Account{&bad, &good, &oauth} {
+				a.GroupIDs = []int64{groupID}
+				a.Credentials = map[string]any{"model_mapping": map[string]any{"gpt-image-2": "gpt-image-2", "gpt-image-channel": "seedream-5.5"}}
+			}
+			bad.Credentials["model_mapping"].(map[string]any)["gpt-image-channel"] = "denied-provider"
+			channelSvc := newTestChannelService(makeStandardRepo(Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{groupID}, RestrictModels: true, BillingModelSource: BillingModelSourceUpstream,
+				ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"seedream-5.5"}}},
+				ModelMapping: map[string]map[string]string{PlatformOpenAI: {"gpt-image-2": "gpt-image-channel"}},
+			}, map[int64]string{groupID: PlatformOpenAI}))
+			session := "images-final-mapping"
+			cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{"openai:" + session: bad.ID}}
+			svc := newOpenAIImageSizeSchedulerTestService(mode, []Account{bad, good, oauth}, cache, schedulerTestConcurrencyCache{})
+			svc.channelService = channelSvc
+			mapping := channelSvc.ResolveChannelMapping(context.Background(), groupID, "gpt-image-2")
+			require.Equal(t, "gpt-image-channel", mapping.MappedModel)
+			ctx := WithOpenAIForwardModel(WithOpenAIImagesEndpoint(context.Background()), mapping.MappedModel, false)
+			require.True(t, svc.isUpstreamModelRestrictedByChannel(ctx, groupID, &bad, "gpt-image-2", false))
+			require.False(t, svc.isUpstreamModelRestrictedByChannel(ctx, groupID, &good, "gpt-image-2", false))
+			selection, _, err := svc.SelectAccountWithSchedulerForImages(ctx, &groupID, session, "gpt-image-2", nil, OpenAIImagesCapabilityNative)
+			require.NoError(t, err)
+			require.NotNil(t, selection)
+			require.Equal(t, good.ID, selection.Account.ID)
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			// Only a native-only account with a nonnative actual mapped model
+			// must not manufacture a size-tier diagnosis.
+			svc.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{oauth}}
+			_, unsupported := svc.OpenAIImageSizeTierUnsupported(ctx, &groupID, "gpt-image-2", "1024x1024", OpenAIEndpointCapabilityImages, OpenAIImagesCapabilityNative)
+			require.False(t, unsupported)
+		})
+	}
+}

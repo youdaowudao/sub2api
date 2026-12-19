@@ -100,14 +100,16 @@ type videoRelayManifestMaterial struct {
 	Bytes    int    `json:"bytes,omitempty"`
 }
 type videoRelayManifestRequest struct {
-	Prompt      string                       `json:"prompt"`
-	AspectRatio string                       `json:"aspect_ratio,omitempty"`
-	Images      []videoRelayManifestMaterial `json:"images,omitempty"`
-	Videos      []string                     `json:"videos,omitempty"`
-	Audios      []string                     `json:"audios,omitempty"`
-	FirstFrame  *videoRelayManifestMaterial  `json:"first_frame,omitempty"`
-	LastFrame   *videoRelayManifestMaterial  `json:"last_frame,omitempty"`
-	Summary     VideoRelayReferenceSummary   `json:"summary"`
+	Prompt        string                       `json:"prompt"`
+	AspectRatio   string                       `json:"aspect_ratio,omitempty"`
+	Images        []videoRelayManifestMaterial `json:"images,omitempty"`
+	Videos        []string                     `json:"videos,omitempty"`
+	Audios        []string                     `json:"audios,omitempty"`
+	FirstFrame    *videoRelayManifestMaterial  `json:"first_frame,omitempty"`
+	LastFrame     *videoRelayManifestMaterial  `json:"last_frame,omitempty"`
+	PreviousVideo string                       `json:"previous_video,omitempty"`
+	MuteVoice     *bool                        `json:"mute_voice,omitempty"`
+	Summary       VideoRelayReferenceSummary   `json:"summary"`
 }
 type videoRelayManifestV2 struct {
 	Version         int                       `json:"format"`
@@ -122,7 +124,7 @@ func (p videoRelayQueuePayload) encode(format string) ([]byte, *VideoRelayError)
 	var raw []byte
 	var err error
 	if format == VideoRelayReferenceArrays && p.Summary.Images <= 1 && p.Summary.InlineCount == 0 &&
-		p.Summary.Videos == 0 && p.Summary.Audios == 0 && !p.Summary.FirstFrame && !p.Summary.LastFrame {
+		p.Summary.Videos == 0 && p.Summary.Audios == 0 && !p.Summary.FirstFrame && !p.Summary.LastFrame && !p.Summary.PreviousVideo && !p.Summary.MuteVoiceSet {
 		raw, err = json.Marshal(p)
 	} else {
 		raw, err = json.Marshal(videoRelayManifestV2{Version: 2, ReferenceFormat: format, Request: *p.manifest, Policy: p.IPPolicy})
@@ -165,7 +167,7 @@ func PrepareVideoRelayAdmission(ctx context.Context, key *APIKey, input VideoRel
 	}
 	// Limit unencoded small data before constructing any manifest. The retained
 	// template text and the serialized manifest are distinct representations.
-	size := len(input.Prompt) + len(input.AspectRatio)
+	size := len(input.Prompt) + len(input.AspectRatio) + len(input.PreviousVideo)
 	for _, values := range [][]string{input.Images, input.Videos, input.Audios, {input.FirstFrame, input.LastFrame}} {
 		for _, value := range values {
 			if _, ok := normalizeVideoRelayReferenceURL(value); ok {
@@ -193,7 +195,7 @@ func PrepareVideoRelayAdmission(ctx context.Context, key *APIKey, input VideoRel
 		_, _ = inline.WriteString(value)
 		return videoRelayManifestMaterial{Position: position, Bytes: len(value)}
 	}
-	m := videoRelayManifestRequest{Prompt: input.Prompt, AspectRatio: input.AspectRatio, Videos: input.Videos, Audios: input.Audios, Summary: summary}
+	m := videoRelayManifestRequest{Prompt: input.Prompt, AspectRatio: input.AspectRatio, Videos: input.Videos, Audios: input.Audios, PreviousVideo: input.PreviousVideo, MuteVoice: input.MuteVoice, Summary: summary}
 	p := videoRelayQueuePayload{Prompt: input.Prompt, AspectRatio: input.AspectRatio, IPPolicy: policy, Summary: summary, manifest: &m}
 	for _, image := range input.Images {
 		item := material(image)
@@ -278,9 +280,15 @@ func strictVideoRelayManifestDecode(raw []byte, target any) error {
 func validVideoRelayManifestSummary(m videoRelayManifestRequest, inlineLength int64) bool {
 	s := m.Summary
 	if s.Images != len(m.Images) || s.Videos != len(m.Videos) || s.Audios != len(m.Audios) || s.FirstFrame != (m.FirstFrame != nil) || s.LastFrame != (m.LastFrame != nil) ||
-		s.ImageCount() > 30 || s.Videos > 10 || s.Audios > 10 || s.ImageCount()+s.Videos+s.Audios > 50 || s.LastFrame && !s.FirstFrame || s.FirstFrame && (s.Images+s.Videos+s.Audios > 0) ||
+		s.PreviousVideo != (m.PreviousVideo != "") || s.MuteVoiceSet != (m.MuteVoice != nil) ||
+		s.ImageCount() > videoRelayMaxImages || s.Videos > videoRelayMaxVideos || s.Audios > videoRelayMaxAudios || s.TotalCount() > videoRelayMaxMaterials ||
 		s.InlineCount < 0 || s.InlineCount > s.ImageCount() || s.InlineBytes < 0 || s.MaxImageBytes < 0 || s.MaxImageBytes > 29999999 || s.TotalImageBytes < s.MaxImageBytes || s.TotalImageBytes > 48<<20 {
 		return false
+	}
+	if m.PreviousVideo != "" {
+		if _, ok := normalizeVideoRelayReferenceURL(m.PreviousVideo); !ok {
+			return false
+		}
 	}
 	count, total := 0, 0
 	check := func(item videoRelayManifestMaterial) bool {
@@ -362,6 +370,8 @@ func (p videoRelayQueuePayload) request(inline string) (VideoRelayRequest, error
 		}
 		input.Videos = p.manifest.Videos
 		input.Audios = p.manifest.Audios
+		input.PreviousVideo = p.manifest.PreviousVideo
+		input.MuteVoice = p.manifest.MuteVoice
 		if p.manifest.FirstFrame != nil {
 			input.FirstFrame, err = item(*p.manifest.FirstFrame)
 			if err != nil {

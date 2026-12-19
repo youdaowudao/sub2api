@@ -34,6 +34,8 @@ type VideoRelayReferenceSummary struct {
 	FirstFrame, LastFrame          bool
 	InlineCount, InlineBytes       int
 	MaxImageBytes, TotalImageBytes int
+	PreviousVideo                  bool `json:",omitempty"`
+	MuteVoiceSet                   bool `json:",omitempty"`
 }
 
 func (s VideoRelayReferenceSummary) ImageCount() int {
@@ -46,29 +48,41 @@ func (s VideoRelayReferenceSummary) ImageCount() int {
 	}
 	return count
 }
+func (s VideoRelayReferenceSummary) TotalCount() int {
+	count := s.ImageCount() + s.Videos + s.Audios
+	if s.PreviousVideo {
+		count++
+	}
+	return count
+}
 func (s VideoRelayReferenceSummary) HasReferenceVideo() bool { return s.Videos > 0 }
-func (s VideoRelayReferenceSummary) HasMaterials() bool      { return s.ImageCount()+s.Videos+s.Audios > 0 }
+func (s VideoRelayReferenceSummary) HasMaterials() bool      { return s.TotalCount() > 0 }
 
 func (r VideoRelayRequest) referencesSummary() (VideoRelayReferenceSummary, *VideoRelayError) {
-	if r.References.HasMaterials() {
+	if r.References.HasMaterials() || r.References.MuteVoiceSet {
 		return r.References, nil
 	}
 	return SummarizeVideoRelayReferences(r)
 }
 
 type VideoRelayReferenceLimits struct {
-	MaxImages            int      `json:"max_images"`
-	MaxVideos            int      `json:"max_videos"`
-	MaxAudios            int      `json:"max_audios"`
-	MaxTotal             int      `json:"max_total"`
-	AllowFirstFrame      bool     `json:"allow_first_frame"`
-	AllowLastFrame       bool     `json:"allow_last_frame"`
-	AllowImageBase64     bool     `json:"allow_image_base64"`
-	ImageBase64MaxBytes  int      `json:"image_base64_max_bytes"`
-	Base64TotalMaxBytes  int      `json:"base64_total_max_bytes"`
-	AllowAudioOnly       bool     `json:"allow_audio_only"`
-	RequireImageOrVideo  bool     `json:"require_image_or_video"`
-	ReferenceResolutions []string `json:"reference_resolutions"`
+	MaxImages                  int      `json:"max_images"`
+	MaxVideos                  int      `json:"max_videos"`
+	MaxAudios                  int      `json:"max_audios"`
+	MaxTotal                   int      `json:"max_total"`
+	AllowFirstFrame            bool     `json:"allow_first_frame"`
+	AllowLastFrame             bool     `json:"allow_last_frame"`
+	AllowImageBase64           bool     `json:"allow_image_base64"`
+	ImageBase64MaxBytes        int      `json:"image_base64_max_bytes"`
+	Base64TotalMaxBytes        int      `json:"base64_total_max_bytes"`
+	AllowAudioOnly             bool     `json:"allow_audio_only"`
+	RequireImageOrVideo        bool     `json:"require_image_or_video"`
+	ReferenceResolutions       []string `json:"reference_resolutions"`
+	AllowFramesWithReferences  bool     `json:"allow_frames_with_references,omitempty"`
+	AllowLastFrameWithoutFirst bool     `json:"allow_last_frame_without_first,omitempty"`
+	CountFramesAsImages        bool     `json:"count_frames_as_images,omitempty"`
+	AllowPreviousVideo         bool     `json:"allow_previous_video,omitempty"`
+	AllowMuteVoice             bool     `json:"allow_mute_voice,omitempty"`
 }
 
 type videoRelayReferenceUpstreamLimits struct {
@@ -88,7 +102,7 @@ func validVideoRelayReferenceFormat(value any, root bool) bool {
 	if root {
 		return format == VideoRelayReferenceArrays || format == VideoRelayReferenceFrames
 	}
-	return format == VideoRelayReferenceSingleVideoURL || format == VideoRelayReferenceFitH3
+	return format == VideoRelayReferenceArrays || format == VideoRelayReferenceFrames || format == VideoRelayReferenceSingleVideoURL || format == VideoRelayReferenceFitH3
 }
 
 func validVideoRelayEffectiveFormat(format string) bool {
@@ -124,7 +138,7 @@ func videoRelayDecodeReferenceObject(value any, target any, nullableFields bool)
 	if nullableFields {
 		allowed = []string{"video_min_seconds", "video_max_seconds", "video_total_max_seconds", "video_total_le_output", "audio_total_max_seconds"}
 	} else {
-		allowed = []string{"max_images", "max_videos", "max_audios", "max_total", "allow_first_frame", "allow_last_frame", "allow_image_base64", "image_base64_max_bytes", "base64_total_max_bytes", "allow_audio_only", "require_image_or_video", "reference_resolutions"}
+		allowed = []string{"max_images", "max_videos", "max_audios", "max_total", "allow_first_frame", "allow_last_frame", "allow_image_base64", "image_base64_max_bytes", "base64_total_max_bytes", "allow_audio_only", "require_image_or_video", "reference_resolutions", "allow_frames_with_references", "allow_last_frame_without_first", "count_frames_as_images", "allow_previous_video", "allow_mute_voice"}
 	}
 	for key, raw := range fields {
 		if !slices.Contains(allowed, key) {
@@ -165,20 +179,28 @@ func normalizeVideoRelayReferenceLimits(value any, settings OpenAIVideoRelaySett
 		l.MaxTotal < 0 || l.MaxTotal > videoRelayMaxMaterials {
 		return nil, fmt.Errorf("reference limits exceed the supported material counts")
 	}
-	if l.AllowLastFrame && (!l.AllowFirstFrame || l.MaxTotal < 2) ||
-		l.AllowFirstFrame && l.MaxTotal < 1 {
-		return nil, fmt.Errorf("first and last frame capabilities require enough total material slots")
+	if settings.referenceFormat() != VideoRelayReferenceArrays &&
+		(l.AllowFramesWithReferences || l.AllowLastFrameWithoutFirst || l.CountFramesAsImages || l.AllowPreviousVideo || l.AllowMuteVoice) {
+		return nil, fmt.Errorf("extended material options require the arrays reference format")
 	}
-	if settings.referenceFormat() == VideoRelayReferenceArrays && (l.AllowFirstFrame || l.AllowLastFrame) ||
-		settings.referenceFormat() == VideoRelayReferenceFrames && (l.MaxVideos > 0 || l.MaxAudios > 0) {
+	if (l.AllowFramesWithReferences || l.CountFramesAsImages) && !l.AllowFirstFrame && !l.AllowLastFrame ||
+		l.AllowLastFrameWithoutFirst && !l.AllowLastFrame {
+		return nil, fmt.Errorf("frame options require the corresponding frame capability")
+	}
+	if l.AllowLastFrame && !l.AllowLastFrameWithoutFirst &&
+		(!l.AllowFirstFrame || l.MaxTotal < 2 || l.CountFramesAsImages && l.MaxImages < 2) ||
+		(l.AllowFirstFrame || l.AllowLastFrame) && (l.MaxTotal < 1 || l.CountFramesAsImages && l.MaxImages < 1) {
+		return nil, fmt.Errorf("first and last frame capabilities require enough material slots")
+	}
+	if settings.referenceFormat() == VideoRelayReferenceFrames && (l.MaxVideos > 0 || l.MaxAudios > 0) {
 		return nil, fmt.Errorf("reference material limits conflict with the account reference format")
 	}
-	visual := l.MaxImages > 0 || l.MaxVideos > 0 || l.AllowFirstFrame
+	visual := l.MaxImages > 0 || l.MaxVideos > 0 || l.AllowFirstFrame || l.AllowLastFrame || l.AllowPreviousVideo
 	if l.RequireImageOrVideo && (!visual || l.AllowAudioOnly) {
 		return nil, fmt.Errorf("a required visual reference cannot be combined with audio-only requests")
 	}
 	if l.AllowImageBase64 {
-		if l.MaxImages == 0 && !l.AllowFirstFrame ||
+		if l.MaxImages == 0 && !l.AllowFirstFrame && !l.AllowLastFrame ||
 			l.ImageBase64MaxBytes < 1 || l.ImageBase64MaxBytes > videoRelayMaxImageBytes ||
 			l.Base64TotalMaxBytes < 1 || l.Base64TotalMaxBytes > videoRelayMaxTotalImageBytes {
 			return nil, fmt.Errorf("base64 image support requires valid image byte limits")
@@ -344,12 +366,10 @@ func SummarizeVideoRelayReferences(input VideoRelayRequest) (VideoRelayReference
 }
 
 func summarizeVideoRelayReferences(input *VideoRelayRequest, normalize bool) (VideoRelayReferenceSummary, *VideoRelayError) {
-	s := VideoRelayReferenceSummary{Images: len(input.Images), Videos: len(input.Videos), Audios: len(input.Audios), FirstFrame: input.FirstFrame != "", LastFrame: input.LastFrame != ""}
-	if s.LastFrame && !s.FirstFrame {
-		return s, videoRelayReferenceError("Provide a first frame before a last frame. 请先提供首帧再提供尾帧。")
-	}
-	if s.FirstFrame && s.Images+s.Videos+s.Audios > 0 {
-		return s, videoRelayReferenceError("Use either first/last frames or reference materials, not both. 首尾帧与参考素材不能混用。")
+	s := VideoRelayReferenceSummary{
+		Images: len(input.Images), Videos: len(input.Videos), Audios: len(input.Audios),
+		FirstFrame: input.FirstFrame != "", LastFrame: input.LastFrame != "",
+		PreviousVideo: input.PreviousVideo != "", MuteVoiceSet: input.MuteVoice != nil,
 	}
 	if s.ImageCount() > videoRelayMaxImages {
 		return s, videoRelayReferenceQuantity("images", "图片", s.ImageCount(), videoRelayMaxImages)
@@ -360,8 +380,8 @@ func summarizeVideoRelayReferences(input *VideoRelayRequest, normalize bool) (Vi
 	if s.Audios > videoRelayMaxAudios {
 		return s, videoRelayReferenceQuantity("audio references", "音频", s.Audios, videoRelayMaxAudios)
 	}
-	if s.ImageCount()+s.Videos+s.Audios > videoRelayMaxMaterials {
-		return s, videoRelayReferenceQuantity("reference materials", "参考素材", s.ImageCount()+s.Videos+s.Audios, videoRelayMaxMaterials)
+	if s.TotalCount() > videoRelayMaxMaterials {
+		return s, videoRelayReferenceQuantity("reference materials", "参考素材", s.TotalCount(), videoRelayMaxMaterials)
 	}
 	checkImage := func(value *string) *VideoRelayError {
 		if normalized, ok := normalizeVideoRelayReferenceURL(*value); ok {
@@ -415,6 +435,15 @@ func summarizeVideoRelayReferences(input *VideoRelayRequest, normalize bool) (Vi
 			}
 		}
 	}
+	if s.PreviousVideo {
+		normalized, ok := normalizeVideoRelayReferenceURL(input.PreviousVideo)
+		if !ok {
+			return s, videoRelayReferenceError("The previous_video.video_url must be an HTTP or HTTPS video link. 续写视频请提供有效的HTTP或HTTPS链接。")
+		}
+		if normalize {
+			input.PreviousVideo = normalized
+		}
+	}
 	return s, checkVideoRelayImageReferences(input.Prompt, s.ImageCount())
 }
 
@@ -438,15 +467,19 @@ func ValidateVideoRelayReferences(s VideoRelayReferenceSummary, settings OpenAIV
 	l := settings.referenceLimits()
 	if s.Images < 0 || s.Videos < 0 || s.Audios < 0 || s.InlineCount < 0 || s.InlineBytes < 0 || s.MaxImageBytes < 0 || s.TotalImageBytes < 0 ||
 		s.Images > videoRelayMaxImages || s.Videos > videoRelayMaxVideos || s.Audios > videoRelayMaxAudios || s.ImageCount() > videoRelayMaxImages ||
-		s.ImageCount()+s.Videos+s.Audios > videoRelayMaxMaterials || s.LastFrame && !s.FirstFrame || s.FirstFrame && (s.Images+s.Videos+s.Audios > 0) ||
+		s.TotalCount() > videoRelayMaxMaterials ||
 		s.InlineCount > s.ImageCount() || s.MaxImageBytes > s.TotalImageBytes || s.TotalImageBytes > videoRelayMaxTotalImageBytes ||
 		s.MaxImageBytes > videoRelayMaxImageBytes || s.InlineBytes > videoRelayMaxInlineBytes ||
 		(s.InlineCount == 0) != (s.InlineBytes == 0) || (s.InlineCount == 0) != (s.TotalImageBytes == 0) ||
 		s.InlineCount > 0 && (s.MaxImageBytes == 0 || s.TotalImageBytes > s.InlineCount*s.MaxImageBytes) {
 		return videoRelayReferenceUnavailable()
 	}
-	if s.Images > l.MaxImages {
-		return videoRelayReferenceQuantity("images", "图片", s.Images, l.MaxImages)
+	images := s.Images
+	if l.CountFramesAsImages {
+		images = s.ImageCount()
+	}
+	if images > l.MaxImages {
+		return videoRelayReferenceQuantity("images", "图片", images, l.MaxImages)
 	}
 	if s.Videos > l.MaxVideos {
 		return videoRelayReferenceQuantity("videos", "视频", s.Videos, l.MaxVideos)
@@ -454,13 +487,24 @@ func ValidateVideoRelayReferences(s VideoRelayReferenceSummary, settings OpenAIV
 	if s.Audios > l.MaxAudios {
 		return videoRelayReferenceQuantity("audio references", "音频", s.Audios, l.MaxAudios)
 	}
-	if total := s.ImageCount() + s.Videos + s.Audios; total > l.MaxTotal {
+	if total := s.TotalCount(); total > l.MaxTotal {
 		return videoRelayReferenceQuantity("reference materials", "参考素材", total, l.MaxTotal)
 	}
 	if s.FirstFrame && !l.AllowFirstFrame || s.LastFrame && !l.AllowLastFrame ||
-		settings.referenceFormat() == VideoRelayReferenceArrays && (s.FirstFrame || s.LastFrame) ||
 		settings.referenceFormat() == VideoRelayReferenceFrames && (s.Videos > 0 || s.Audios > 0) {
 		return videoRelayReferenceUnavailable()
+	}
+	if s.LastFrame && !s.FirstFrame && !l.AllowLastFrameWithoutFirst {
+		return videoRelayReferenceError("This model requires a first frame with a last frame. 当前型号不支持单独尾帧，请同时提供首帧。")
+	}
+	if (s.FirstFrame || s.LastFrame) && (s.Images+s.Videos+s.Audios > 0 || s.PreviousVideo) && !l.AllowFramesWithReferences {
+		return videoRelayReferenceError("This model cannot mix frames with reference materials. 当前型号不支持首尾帧与其他素材混用。")
+	}
+	if s.PreviousVideo && (!l.AllowPreviousVideo || settings.referenceFormat() != VideoRelayReferenceArrays) {
+		return videoRelayReferenceError("This model does not support video continuation. 当前型号不支持视频续写。")
+	}
+	if s.MuteVoiceSet && (!l.AllowMuteVoice || settings.referenceFormat() != VideoRelayReferenceArrays) {
+		return videoRelayReferenceError("This model does not support mute_voice. 当前型号不支持人物静音参数。")
 	}
 	if s.InlineCount > 0 && !l.AllowImageBase64 {
 		return videoRelayImageFormatError()
@@ -473,10 +517,11 @@ func ValidateVideoRelayReferences(s VideoRelayReferenceSummary, settings OpenAIV
 			return videoRelayReferenceUnavailable()
 		}
 	}
-	if l.RequireImageOrVideo && s.ImageCount()+s.Videos == 0 {
+	hasVisual := s.ImageCount()+s.Videos > 0 || s.PreviousVideo
+	if l.RequireImageOrVideo && !hasVisual {
 		return videoRelayReferenceError("Provide at least one image or video. 请至少提供一张图或一段视频。")
 	}
-	if s.Audios > 0 && s.ImageCount()+s.Videos == 0 && !l.AllowAudioOnly {
+	if s.Audios > 0 && !hasVisual && !l.AllowAudioOnly {
 		return videoRelayReferenceError("Audio-only reference requests are not supported. 此模型不支持仅使用参考音频。")
 	}
 	if s.HasMaterials() && !slices.Contains(l.ReferenceResolutions, resolution) {
@@ -502,5 +547,7 @@ func videoRelayReferenceConditionPossible(settings OpenAIVideoRelaySettings, res
 		return true
 	}
 	return ValidateVideoRelayReferences(VideoRelayReferenceSummary{Images: 1}, settings, resolution) == nil ||
-		ValidateVideoRelayReferences(VideoRelayReferenceSummary{FirstFrame: true}, settings, resolution) == nil
+		ValidateVideoRelayReferences(VideoRelayReferenceSummary{FirstFrame: true}, settings, resolution) == nil ||
+		ValidateVideoRelayReferences(VideoRelayReferenceSummary{LastFrame: true}, settings, resolution) == nil ||
+		ValidateVideoRelayReferences(VideoRelayReferenceSummary{PreviousVideo: true}, settings, resolution) == nil
 }

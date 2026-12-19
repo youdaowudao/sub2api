@@ -170,6 +170,11 @@ export default {
 
   identityChanged: '登录身份已变化，旧目录和草稿已清除，请刷新。', forbidden: '当前身份没有查看或修改此规格的权限。',
   framesExclusive: '首尾帧不得与参考素材混用。', lastNeedsFirst: '尾帧须配合首帧。',
+  framesWithReferences: '首尾帧可与参考素材混用。',
+  lastFrameAlone: '可单独传尾帧。',
+  framesCountAsImages: '首尾帧占参考图片数量。',
+  previousVideo: '支持视频续写（固定价按是否有普通参考视频区分）',
+  muteVoice: '支持人物静音（保留音效）',
 
   title: '视频模型规格', adminTasks: '视频任务', userTasks: '我的任务',
   adminIntro: '在这里查看和维护各分组真实视频规格、售价与模型说明。修改后，目录与后续任务使用同一套配置。',

@@ -65,7 +65,7 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 		return nil, ErrVideoRelayQueuePermission
 	}
 	if claim.HasDynamicBilling() {
-		if !videoRelayDynamicBillingAvailable {
+		if payload.Summary.PreviousVideo || !videoRelayDynamicBillingAvailable {
 			return nil, ErrVideoRelayQueueBillingConfig
 		}
 		snap, err := claim.DynamicBillingSnapshot()

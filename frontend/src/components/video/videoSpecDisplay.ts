@@ -160,7 +160,7 @@ export function costLevel(costs: VideoCatalogLineCost[], price: Combination['pri
 export function buildAdminRows(model: VideoCatalogModel, filter: DisplayFilter & { cost?: VideoCatalogModelCost; line?: number; costUnavailable?: boolean; onlyLow?: boolean; saved?:Record<string,import('@/api/videoModels').VideoOfficialComparison>;invalid?:boolean;officialFilter?:string } = {}): AdminRow[] {
  const rows: AdminRow[] = []
  const lookup=adminQuotes(model,filter.saved,filter.invalid)
- const constraints=(c:Combination)=>[c.required_aspect_ratios,c.references.single_video_url_required,c.upstream_success,c.notes]
+ const constraints=(c:Combination)=>[c.required_aspect_ratios,c.references.single_video_url_required,c.references.allow_frames_with_references,c.references.allow_last_frame_without_first,c.references.count_frames_as_images,c.references.allow_previous_video,c.references.allow_mute_voice,c.upstream_success,c.notes]
  const identity=(r:AdminRow)=>[r.seconds,r.price,r.costs,constraints(r.combinations[0]),quoteKey(r.quote??{})]
  model.video.combinations.forEach((c,i) => {
   const costs = filter.cost?.combinations[i] ?? []
@@ -203,15 +203,18 @@ export function missingPriceKey(row:UserRow, side:'no'|'ref', combinations:Combi
 export function materialSummary(row:UserRow) {
  const cs = [row.no,row.ref].filter((c):c is Combination => !!c)
  const shared = <K extends keyof Combination['references']>(key:K) => cs.every(c => c.references[key] === cs[0].references[key]) ? cs[0]?.references[key] : undefined
- return { images:shared('max_images'), videos:row.ref?.references.max_videos, audios:shared('max_audios'), first:shared('allow_first_frame'),last:shared('allow_last_frame'),total:shared('max_total'),textOnly:cs.every(c => c.references.max_images === 0 && c.references.max_audios === 0 && (c.references.max_videos === 0 || c.references.max_videos === undefined) && c.references.allow_first_frame === false && c.references.allow_last_frame === false) }
+ return { images:shared('max_images'), videos:row.ref?.references.max_videos, audios:shared('max_audios'), first:shared('allow_first_frame'),last:shared('allow_last_frame'),total:shared('max_total'),textOnly:cs.every(c => c.references.max_images === 0 && c.references.max_audios === 0 && (c.references.max_videos === 0 || c.references.max_videos === undefined) && c.references.allow_first_frame === false && c.references.allow_last_frame === false && !c.references.allow_previous_video) }
 }
 export function referenceDetails(c:Combination,t:Translate,formatBytes:(n:number)=>string) {
  const r=c.references
  const known=(v:number|undefined)=>v===undefined?t('videoSpecs.unknown'):String(v)
  const yn=(v:boolean|undefined)=>v===undefined?t('videoSpecs.unknown'):t(v?'videoSpecs.yes':'videoSpecs.no')
  const info=[t('videoSpecs.firstFrame')+': '+yn(r.allow_first_frame),t('videoSpecs.lastFrame')+': '+yn(r.allow_last_frame),t('videoSpecs.audioOnly')+': '+yn(r.allow_audio_only),t('videoSpecs.imageRequired')+': '+yn(r.require_image_or_video),'Base64: '+yn(r.allow_image_base64),t('videoSpecs.imageBytes')+': '+(r.image_base64_max_bytes===undefined?t('videoSpecs.unknown'):formatBytes(r.image_base64_max_bytes)),t('videoSpecs.totalBytes')+': '+(r.base64_total_max_bytes===undefined?t('videoSpecs.unknown'):formatBytes(r.base64_total_max_bytes))]
- if(r.allow_first_frame||r.allow_last_frame)info.push(t('videoSpecs.framesExclusive'))
- if(r.allow_last_frame)info.push(t('videoSpecs.lastNeedsFirst'))
+ if(r.allow_first_frame||r.allow_last_frame)info.push(t(r.allow_frames_with_references?'videoSpecs.framesWithReferences':'videoSpecs.framesExclusive'))
+ if(r.allow_last_frame)info.push(t(r.allow_last_frame_without_first?'videoSpecs.lastFrameAlone':'videoSpecs.lastNeedsFirst'))
+ if(r.count_frames_as_images)info.push(t('videoSpecs.framesCountAsImages'))
+ if(r.allow_previous_video)info.push(t('videoSpecs.previousVideo'))
+ if(r.allow_mute_voice)info.push(t('videoSpecs.muteVoice'))
  const l=r.upstream_duration_limits
  info.push(t('videoSpecs.videoMin')+': '+known(l?.video_min_seconds),t('videoSpecs.videoMax')+': '+known(l?.video_max_seconds),t('videoSpecs.videoTotal')+': '+known(l?.video_total_max_seconds),t('videoSpecs.withinOutput')+': '+yn(l?.video_total_le_output),t('videoSpecs.audioTotal')+': '+known(l?.audio_total_max_seconds))
  return info

@@ -49,20 +49,25 @@ type VideoModelSeconds struct {
 }
 
 type VideoModelReferences struct {
-	SingleVideoURLRequired bool                      `json:"single_video_url_required,omitempty"`
-	MaxImages              *int                      `json:"max_images,omitempty"`
-	MaxAudios              *int                      `json:"max_audios,omitempty"`
-	MaxVideos              *int                      `json:"max_videos,omitempty"`
-	MaxTotal               *int                      `json:"max_total,omitempty"`
-	MinVideos              int                       `json:"min_videos"`
-	AllowFirstFrame        *bool                     `json:"allow_first_frame,omitempty"`
-	AllowLastFrame         *bool                     `json:"allow_last_frame,omitempty"`
-	AllowImageBase64       *bool                     `json:"allow_image_base64,omitempty"`
-	AllowAudioOnly         *bool                     `json:"allow_audio_only,omitempty"`
-	RequireImageOrVideo    *bool                     `json:"require_image_or_video,omitempty"`
-	ImageBase64MaxBytes    int                       `json:"image_base64_max_bytes,omitempty"`
-	Base64TotalMaxBytes    int                       `json:"base64_total_max_bytes,omitempty"`
-	UpstreamDurationLimits *videoModelDurationLimits `json:"upstream_duration_limits,omitempty"`
+	SingleVideoURLRequired     bool                      `json:"single_video_url_required,omitempty"`
+	MaxImages                  *int                      `json:"max_images,omitempty"`
+	MaxAudios                  *int                      `json:"max_audios,omitempty"`
+	MaxVideos                  *int                      `json:"max_videos,omitempty"`
+	MaxTotal                   *int                      `json:"max_total,omitempty"`
+	MinVideos                  int                       `json:"min_videos"`
+	AllowFirstFrame            *bool                     `json:"allow_first_frame,omitempty"`
+	AllowLastFrame             *bool                     `json:"allow_last_frame,omitempty"`
+	AllowImageBase64           *bool                     `json:"allow_image_base64,omitempty"`
+	AllowAudioOnly             *bool                     `json:"allow_audio_only,omitempty"`
+	RequireImageOrVideo        *bool                     `json:"require_image_or_video,omitempty"`
+	ImageBase64MaxBytes        int                       `json:"image_base64_max_bytes,omitempty"`
+	Base64TotalMaxBytes        int                       `json:"base64_total_max_bytes,omitempty"`
+	UpstreamDurationLimits     *videoModelDurationLimits `json:"upstream_duration_limits,omitempty"`
+	AllowFramesWithReferences  bool                      `json:"allow_frames_with_references,omitempty"`
+	AllowLastFrameWithoutFirst bool                      `json:"allow_last_frame_without_first,omitempty"`
+	CountFramesAsImages        bool                      `json:"count_frames_as_images,omitempty"`
+	AllowPreviousVideo         bool                      `json:"allow_previous_video,omitempty"`
+	AllowMuteVoice             bool                      `json:"allow_mute_voice,omitempty"`
 }
 
 type videoModelDurationLimits struct {
@@ -461,6 +466,16 @@ func videoCatalogCombinationsWithDiag(
 						continue
 					}
 					dynamic := rule.ReferenceBillingMode != ""
+					segmentReferences := references
+					if dynamic && references.AllowPreviousVideo {
+						// The ordinary reference-video price lane remains valid,
+						// but continuation is only offered on fixed-price lanes.
+						fixedLimits := settings.referenceLimits()
+						fixedLimits.AllowPreviousVideo = false
+						ordinary := settings
+						ordinary.ReferenceLimits = &fixedLimits
+						segmentReferences = videoCatalogReferenceSpec(ordinary, resolution, withVideo, upstream)
+					}
 					maxN := min(settings.referenceLimits().MaxVideos, settings.referenceLimits().MaxTotal)
 					if dynamic {
 						if !dynamicAvailable {
@@ -497,7 +512,7 @@ func videoCatalogCombinationsWithDiag(
 					}
 					segment := videoCatalogSegment{
 						row: VideoModelCombination{
-							Resolution: resolution, References: references,
+							Resolution: resolution, References: segmentReferences,
 							Price: VideoModelPrice{Unit: unit, Amount: actual},
 						},
 						bounds: videoRelaySecondsRange{bounds.min, end}, account: index,
@@ -644,6 +659,7 @@ func videoCatalogReferenceSpec(
 			MaxImages: &zero, MaxAudios: &zero, MaxVideos: &zero, MaxTotal: &zero,
 			AllowFirstFrame: &no, AllowLastFrame: &no, AllowImageBase64: &no,
 			AllowAudioOnly: &no, RequireImageOrVideo: &no,
+			AllowMuteVoice: limits.AllowMuteVoice,
 		}
 	}
 	if settings.ReferenceLimits == nil {
@@ -661,25 +677,61 @@ func videoCatalogReferenceSpec(
 	}
 	maxImages := min(limits.MaxImages, limits.MaxTotal-minVideos)
 	maxAudios := min(limits.MaxAudios, limits.MaxTotal-minVideos)
+	maxVideos := min(limits.MaxVideos, limits.MaxTotal)
+	first := !withVideo && limits.AllowFirstFrame
+	last := !withVideo && limits.AllowLastFrame
+	previous := false
+	if settings.referenceFormat() == VideoRelayReferenceArrays {
+		first = ValidateVideoRelayReferences(VideoRelayReferenceSummary{Videos: minVideos, FirstFrame: true}, settings, resolution) == nil
+		last = ValidateVideoRelayReferences(VideoRelayReferenceSummary{Videos: minVideos, FirstFrame: !limits.AllowLastFrameWithoutFirst, LastFrame: true}, settings, resolution) == nil
+		previous = limits.AllowPreviousVideo && ValidateVideoRelayReferences(VideoRelayReferenceSummary{Videos: minVideos, PreviousVideo: true}, settings, resolution) == nil
+	}
+	framesWithReferences := false
+	framesWithAudio := false
+	if limits.AllowFramesWithReferences && (first || last) {
+		frame := VideoRelayReferenceSummary{Videos: minVideos, FirstFrame: first, LastFrame: !first && last}
+		if withVideo {
+			framesWithReferences = true
+		} else {
+			withImage, withAudio, withPrevious := frame, frame, frame
+			withImage.Images = 1
+			withAudio.Audios = 1
+			withPrevious.PreviousVideo = true
+			framesWithAudio = ValidateVideoRelayReferences(withAudio, settings, resolution) == nil
+			framesWithReferences = framesWithAudio || ValidateVideoRelayReferences(withImage, settings, resolution) == nil ||
+				ValidateVideoRelayReferences(withPrevious, settings, resolution) == nil
+		}
+	}
 	if !withVideo && !limits.AllowAudioOnly {
-		if maxImages == 0 {
+		if maxImages == 0 && !previous && !framesWithAudio {
 			maxAudios = 0
 		} else {
 			maxAudios = min(maxAudios, limits.MaxTotal-1)
 		}
 	}
-	maxVideos := min(limits.MaxVideos, limits.MaxTotal)
-	first := !withVideo && limits.AllowFirstFrame
-	last := !withVideo && limits.AllowLastFrame
 	frameCount := 0
-	if first {
+	if first || last {
 		frameCount = 1
 	}
-	if last {
+	if first && last && ValidateVideoRelayReferences(VideoRelayReferenceSummary{Videos: minVideos, FirstFrame: true, LastFrame: true}, settings, resolution) == nil {
 		frameCount = 2
 	}
-	maxTotal := min(limits.MaxTotal, max(maxImages+maxAudios+maxVideos, frameCount))
-	base64 := limits.AllowImageBase64 && (maxImages > 0 || first)
+	ordinaryTotal := maxImages + maxAudios + maxVideos
+	if previous {
+		ordinaryTotal++
+	}
+	maxTotal := max(ordinaryTotal, frameCount)
+	if framesWithReferences {
+		// Frames always use the global image capacity, and can also use the
+		// model's shared image quota. Count only simultaneously usable slots.
+		imagesWithFrames := min(limits.MaxImages, videoRelayMaxImages-frameCount)
+		if limits.CountFramesAsImages {
+			imagesWithFrames = min(limits.MaxImages-frameCount, videoRelayMaxImages-frameCount)
+		}
+		maxTotal = max(maxTotal, ordinaryTotal-maxImages+imagesWithFrames+frameCount)
+	}
+	maxTotal = min(limits.MaxTotal, maxTotal)
+	base64 := limits.AllowImageBase64 && (maxImages > 0 || first || last)
 	audioOnly := !withVideo && maxAudios > 0 && limits.AllowAudioOnly
 	requireVisual := limits.RequireImageOrVideo
 
@@ -687,6 +739,10 @@ func videoCatalogReferenceSpec(
 		MaxImages: &maxImages, MaxAudios: &maxAudios, MaxVideos: &maxVideos, MaxTotal: &maxTotal,
 		MinVideos: minVideos, AllowFirstFrame: &first, AllowLastFrame: &last,
 		AllowImageBase64: &base64, AllowAudioOnly: &audioOnly, RequireImageOrVideo: &requireVisual,
+		AllowFramesWithReferences:  framesWithReferences,
+		AllowLastFrameWithoutFirst: limits.AllowLastFrameWithoutFirst && last,
+		CountFramesAsImages:        limits.CountFramesAsImages && (first || last),
+		AllowPreviousVideo:         previous, AllowMuteVoice: limits.AllowMuteVoice,
 	}
 	if base64 {
 		result.ImageBase64MaxBytes = limits.ImageBase64MaxBytes

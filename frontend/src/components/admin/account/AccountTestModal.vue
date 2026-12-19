@@ -462,7 +462,7 @@ import type { Account, ClaudeModel } from '@/types'
 import { isConcreteTextTestModel, mappedTextTestModel, isTextTestModel, type DetailedAccountTestMode } from '@/utils/accountQuickModelTest'
 import AccountTextBatchPanel from './AccountTextBatchPanel.vue'
 import type { QuickDetailedSnapshot } from '@/composables/useAccountQuickTestSession'
-import { readNonVideoCapabilities, isOrdinaryOpenAIAlphaSearchAccount, normalizeOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
+import { hasVideoRelayCredentials, readNonVideoCapabilities, isOrdinaryOpenAIAlphaSearchAccount, normalizeOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
@@ -524,7 +524,7 @@ const generatedImages = ref<PreviewMedia[]>([])
 const generatedAudios = ref<PreviewMedia[]>([])
 const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
-const testMode = ref<'default' | 'compact' | 'alpha_search'>('default')
+const testMode = ref<'default' | 'compact' | 'alpha_search' | 'images'>('default')
 const grokTestMode = ref<'text' | 'image' | 'video' | 'search' | 'tts' | 'stt' | 'realtime'>('text')
 const uploadImageDataURL = ref('')
 const uploadImagePreview = ref('')
@@ -535,6 +535,12 @@ const imageFileInput = ref<HTMLInputElement | null>(null)
 const audioFileInput = ref<HTMLInputElement | null>(null)
 const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
+const canTestImages = computed(() =>
+  !props.quickSelection && isOpenAIAccount.value && props.account?.type === 'apikey' &&
+  props.account?.extra?.synthetic_ui_test !== true &&
+  normalizeOpenAIAlphaSearchMode(props.account?.extra?.openai_alpha_search_mode) !== 'only' &&
+  (!hasVideoRelayCredentials(props.account?.credentials) || readNonVideoCapabilities(props.account?.credentials).includes('images'))
+)
 const canTestAlphaSearch = computed(() =>
   !props.quickSelection && isOrdinaryOpenAIAlphaSearchAccount(props.account) &&
   props.account?.extra?.synthetic_ui_test !== true
@@ -608,6 +614,7 @@ const promptForMode = computed({
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
   { value: 'compact', label: t('admin.accounts.openai.testModeCompact') },
+  ...(canTestImages.value ? [{ value: 'images', label: t('admin.accounts.openai.testModeImages') }] : []),
   ...(canTestAlphaSearch.value ? [{ value: 'alpha_search', label: t('admin.accounts.openai.testModeAlphaSearch') }] : [])
 ])
 const grokTestModeOptions = computed(() => [
@@ -628,6 +635,7 @@ const supportsGeminiImageTest = computed(() => {
 })
 
 const supportsOpenAIImageTest = computed(() => {
+  if (testMode.value === 'images') return canTestImages.value
   const modelID = selectedModelId.value.toLowerCase()
   if (!modelID.startsWith('gpt-image-')) return false
   return props.account?.platform === 'openai'
@@ -871,6 +879,7 @@ const canStartTest = computed(() => {
   if (props.quickSelection && props.quickCanStart === false) return false
   if (requestInFlight.value || savingAlphaSearchMode.value || status.value === 'connecting' || batchPanel.value?.running) return false
   if (testMode.value === 'alpha_search') return isAlphaSearchTest.value && !!alphaSearchModelId.value.trim() && !!alphaSearchPrompt.value.trim()
+  if (testMode.value === 'images' && !canTestImages.value) return false
   if (props.quickSelection?.mode === 'stt') return !!uploadAudioDataURL.value
   if (isGrokAccount.value) {
     if (

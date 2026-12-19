@@ -452,6 +452,27 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		}
 		return s.testReasoningProbe(c, account, modelID, probe)
 	}
+	if IsImagesAccountTestMode(mode) {
+		if testOpts.MappingTarget != "" || testOpts.PreviewModel != "" || testOpts.PreviewProtocol != "" || testOpts.ImageDataURL != "" || testOpts.AudioDataURL != "" {
+			return s.sendErrorAndEnd(c, "图片生成测试只支持单个已保存模型和提示词")
+		}
+		if account.Type != AccountTypeAPIKey || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityImages) || account.IsSyntheticUITest() {
+			return s.sendErrorAndEnd(c, "图片生成测试需要启用 Images 的 OpenAI API Key 账号")
+		}
+		modelID = strings.TrimSpace(modelID)
+		if modelID == "" || !account.IsModelSupported(modelID) {
+			return s.sendErrorAndEnd(c, "请选择该账号支持的图片模型")
+		}
+		testModelID := strings.TrimSpace(account.GetMappedModel(modelID))
+		if testModelID == "" {
+			return s.sendErrorAndEnd(c, "模型映射目标为空，请检查账号配置")
+		}
+		imagePrompt := strings.TrimSpace(prompt)
+		if imagePrompt == "" {
+			imagePrompt = defaultOpenAIImageTestPrompt
+		}
+		return s.testOpenAIImageAPIKey(c, ctx, account, testModelID, imagePrompt, true)
+	}
 	if alphaSearchMode {
 		if testOpts.MappingTarget != "" || testOpts.ImageDataURL != "" || testOpts.AudioDataURL != "" {
 			return s.sendErrorAndEnd(c, "独立网页搜索只需输入模型和关键词")
@@ -1019,7 +1040,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			imagePrompt = defaultOpenAIImageTestPrompt
 		}
 		if account.Type == "apikey" {
-			return s.testOpenAIImageAPIKey(c, ctx, account, testModelID, imagePrompt)
+			return s.testOpenAIImageAPIKey(c, ctx, account, testModelID, imagePrompt, false)
 		}
 		return s.testOpenAIImageOAuth(c, ctx, account, testModelID, imagePrompt)
 	}
@@ -3315,7 +3336,7 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 }
 
 // testOpenAIImageAPIKey tests OpenAI image generation using an API Key account.
-func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.Context, account *Account, modelID, prompt string) error {
+func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.Context, account *Account, modelID, prompt string, explicitImages bool) error {
 	authToken := account.GetOpenAIApiKey()
 	if authToken == "" {
 		return s.sendErrorAndEnd(c, "No API key available")
@@ -3344,10 +3365,14 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 	payload := map[string]any{
 		"model":  modelID,
 		"prompt": prompt,
-		"n":      1,
 	}
-	if size := account.OpenAIImageTestSize(); size != "" {
-		payload["size"] = size
+	// Explicit compatible-provider tests use the provider's default size
+	// and image count. Native GPT tests keep the configured test size.
+	if !explicitImages || isOpenAIImageModel(modelID) {
+		payload["n"] = 1
+		if size := account.OpenAIImageTestSize(); size != "" {
+			payload["size"] = size
+		}
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
@@ -3382,10 +3407,11 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 		return s.sendErrorAndEnd(c, fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body)))
 	}
 
-	// Parse {"data": [{"b64_json": "...", "revised_prompt": "..."}]}
+	// Parse the standard Images result, including URL responses.
 	var result struct {
 		Data []struct {
 			B64JSON       string `json:"b64_json"`
+			URL           string `json:"url"`
 			RevisedPrompt string `json:"revised_prompt"`
 		} `json:"data"`
 	}
@@ -3398,19 +3424,28 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 	}
 
 	resetQuickTestOutput(c)
+	foundImage := false
 	for _, item := range result.Data {
 		if item.RevisedPrompt != "" && quickAccountTest(c) == nil {
 			s.sendEvent(c, TestEvent{Type: "content", Text: item.RevisedPrompt})
 		}
 		if item.B64JSON != "" {
+			foundImage = true
 			s.sendEvent(c, TestEvent{
 				Type:     "image",
 				ImageURL: "data:image/png;base64," + item.B64JSON,
 				MimeType: "image/png",
 			})
+		} else if explicitImages {
+			if url, valid := normalizeVideoRelayReferenceURL(item.URL); valid {
+				foundImage = true
+				s.sendEvent(c, TestEvent{Type: "image", ImageURL: url})
+			}
 		}
 	}
-
+	if explicitImages && !foundImage {
+		return s.sendErrorAndEnd(c, "No images returned from API")
+	}
 	return s.completeAccountTest(c)
 }
 

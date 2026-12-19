@@ -484,11 +484,16 @@ function videoReferenceSummary(combination: VideoModelCombination): string {
   }
   if (refs.max_images) details.push(t('modelPlaza.video.images', { count: refs.max_images }))
   if (refs.max_audios) details.push(t('modelPlaza.video.audios', { count: refs.max_audios }))
-  if (refs.max_total && refs.max_total < ((refs.max_images ?? 0) + (refs.max_videos ?? 0) + (refs.max_audios ?? 0))) {
+  if (refs.max_total && (refs.allow_previous_video || refs.allow_frames_with_references || refs.max_total < ((refs.max_images ?? 0) + (refs.max_videos ?? 0) + (refs.max_audios ?? 0)))) {
     details.push(t('modelPlaza.video.total', { count: refs.max_total }))
   }
-  if (refs.allow_last_frame) details.push(t('modelPlaza.video.firstLastFrame'))
+  if (refs.allow_last_frame_without_first) details.push(t('videoSpecs.lastFrameAlone'))
+  if (refs.allow_last_frame && !refs.allow_last_frame_without_first) details.push(t('modelPlaza.video.firstLastFrame'))
   else if (refs.allow_first_frame) details.push(t('modelPlaza.video.firstFrame'))
+  if (refs.allow_frames_with_references) details.push(t('videoSpecs.framesWithReferences'))
+  if (refs.count_frames_as_images) details.push(t('videoSpecs.framesCountAsImages'))
+  if (refs.allow_previous_video) details.push(t('videoSpecs.previousVideo'))
+  if (refs.allow_mute_voice) details.push(t('videoSpecs.muteVoice'))
   if (!refs.min_videos && refs.require_image_or_video) details.push(t('modelPlaza.video.requireImage'))
   if (!refs.min_videos && refs.max_audios && refs.allow_audio_only === false) details.push(t('modelPlaza.video.noAudioOnly'))
   if (refs.max_total === 0) details.push(t('modelPlaza.video.textOnly'))

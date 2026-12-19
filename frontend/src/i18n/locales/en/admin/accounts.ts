@@ -1084,6 +1084,7 @@ export default {
           partial: 'Some tests failed. Check individual results. Settings stay unchanged.'
         },
         testModeDefault: 'Default request',
+        testModeImages: 'Image generation (Images)',
         testModeCompact: 'Compact probe',
         modelRestrictionDisabledByPassthrough: 'Automatic passthrough ignores model restrictions by default. Enable "Filter passthrough accounts by model" to use them for account selection only.',
       },

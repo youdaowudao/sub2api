@@ -3189,3 +3189,33 @@ func TestOpenAIGatewayServiceRecordUsage_APIKeyCodexRelayOptInPreservesFreeOpenA
 		require.InDelta(t, flexCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
 	})
 }
+
+func TestOpenAIGatewayServiceRecordUsage_CompatibleImagesUsesActualCountAndBillingSource(t *testing.T) {
+	for _, tc := range []struct{ source, model string }{
+		{BillingModelSourceRequested, "public-image"},
+		{BillingModelSourceChannelMapped, "mapped-image"},
+		{BillingModelSourceUpstream, "muse-image-2.0"},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			groupID := int64(124)
+			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			userRepo := &openAIRecordUsageUserRepoStub{}
+			svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
+			svc.resolver = newOpenAIImageChannelPricingResolverForTest(t, groupID, tc.model, .15)
+			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{RequestID: "fixture", Model: "mapped-image", UpstreamModel: "muse-image-2.0", ImageEndpoint: true, ImageCount: 2, ImageSize: "1K", Duration: time.Second},
+				APIKey: &APIKey{ID: 10, GroupID: i64p(groupID), Group: &Group{ID: groupID, RateMultiplier: 1}}, User: &User{ID: 20}, Account: &Account{ID: 30, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+				ChannelUsageFields: ChannelUsageFields{OriginalModel: "public-image", ChannelMappedModel: "mapped-image", BillingModelSource: tc.source},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, usageRepo.lastLog)
+			require.Equal(t, 2, usageRepo.lastLog.ImageCount)
+			require.InDelta(t, .30, usageRepo.lastLog.ActualCost, 1e-12)
+			require.InDelta(t, .30, userRepo.lastAmount, 1e-12)
+			require.Equal(t, "public-image", usageRepo.lastLog.RequestedModel)
+			require.NotNil(t, usageRepo.lastLog.UpstreamModel)
+			require.Equal(t, "muse-image-2.0", *usageRepo.lastLog.UpstreamModel)
+			require.Equal(t, string(BillingModeImage), *usageRepo.lastLog.BillingMode)
+		})
+	}
+}

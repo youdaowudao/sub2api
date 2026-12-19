@@ -1204,6 +1204,7 @@ export default {
           partial: '部分测试未完成，请查看各项结果。账号配置未修改。'
         },
         testModeDefault: '常规请求',
+        testModeImages: '图片生成（Images）',
         testModeCompact: 'Compact 探测',
         modelRestrictionDisabledByPassthrough: '自动透传默认忽略模型限制；开启“透传时按账号模型筛选”后，模型限制仅用于筛选候选账号。',
       },

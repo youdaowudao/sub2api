@@ -173,8 +173,8 @@
                   <option value="frame_and_references">frame_and_references</option>
                 </select>
               </label>
-              <VideoRelayReferenceSettings v-model="defaultSpecDraft" />
-              <VideoRelayAdvancedSettings :key="source.account_id" v-model="defaultSpecDraft" spec-only />
+              <VideoRelayReferenceSettings :model-value="defaultSpecDraft" />
+              <VideoRelayAdvancedSettings :key="source.account_id" :model-value="defaultSpecDraft" spec-only />
             </template>
           </template>
         </template>

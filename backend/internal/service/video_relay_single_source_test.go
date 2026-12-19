@@ -114,7 +114,6 @@ func TestVideoRelaySingleSourceURLScopes(t *testing.T) {
 		{"root", func(root, _ map[string]any) { root["reference_format"] = singleSourceFixtureFormat }},
 		{"root-null", func(root, _ map[string]any) { root["reference_format"] = nil }},
 		{"override-null", func(_, row map[string]any) { row["reference_format"] = nil }},
-		{"arrays-override", func(_, row map[string]any) { row["reference_format"] = VideoRelayReferenceArrays }},
 		{"frames-override", func(_, row map[string]any) { row["reference_format"] = VideoRelayReferenceFrames }},
 		{"unknown", func(_, row map[string]any) { row["reference_format"] = "unknown" }},
 		{"missing-limits", func(_, row map[string]any) { delete(row, "reference_limits") }},

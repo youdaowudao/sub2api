@@ -358,6 +358,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if result.BillingModel != "" {
 			concreteBillingModel = strings.TrimSpace(result.BillingModel)
 		}
+		// The dedicated compatible Images endpoint can forward a provider
+		// model unrelated to the request name. When upstream pricing is
+		// explicitly selected, use the final provider model in the price lookup.
+		if result.ImageEndpoint && input.BillingModelSource == BillingModelSourceUpstream && account != nil &&
+			account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
+			strings.TrimSpace(result.UpstreamModel) != "" && !isOpenAIImageGenerationModel(result.UpstreamModel) {
+			concreteBillingModel = strings.TrimSpace(result.UpstreamModel)
+		}
 		if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite &&
 			strings.TrimSpace(result.UpstreamModel) != "" &&
 			strings.EqualFold(concreteBillingModel, strings.TrimSpace(result.Model)) &&

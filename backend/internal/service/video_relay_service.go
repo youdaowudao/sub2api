@@ -294,6 +294,10 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 		var snapshot []byte
 		rule := specs.dynamicSale(seconds, resolution)
 		if rule != nil {
+			if summary.PreviousVideo {
+				releaseVideoRelaySlot(release)
+				return nil, nil, nil, videoRelayReferenceError("Video continuation requires fixed pricing. 视频续写仅支持固定价格规格。")
+			}
 			if !videoRelayDynamicBillingAvailable {
 				releaseVideoRelaySlot(release)
 				return nil, nil, nil, videoRelayDynamicUnavailable()
@@ -422,6 +426,11 @@ func videoRelayCandidateRejection(ctx context.Context, account *Account) string 
 	if !specs.hasPrice(seconds, resolution) {
 		specs.recordPrice(account.ID, false)
 		return "video_price_missing"
+	}
+	if specs.references.PreviousVideo && specs.dynamicSale(seconds, resolution) != nil {
+		specs.recordReferenceFailure(account.ID, videoRelayReferenceError("Video continuation requires fixed pricing. 视频续写仅支持固定价格规格。"))
+		specs.collectOptions(settings, selection.mapping.MappedModel, selection.requested, base, selection.lookup)
+		return "video_reference_mismatch"
 	}
 	if (!videoRelayIsSameDBFresh(ctx, account) || !specs.wasPriced(account.ID)) && !specs.dynamicEligible(account, base, final, seconds, resolution) {
 		specs.forgetPrice(account.ID)
@@ -614,7 +623,7 @@ func (specs *videoRelaySelectionSpecs) dynamicEligible(account *Account, base, f
 	if rule == nil {
 		return true
 	}
-	if !specs.dynamicEnabled {
+	if !specs.dynamicEnabled || specs.references.PreviousVideo {
 		return false
 	}
 

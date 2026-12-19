@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { VideoModelCombination as C } from '@/api/modelPlaza'
 import type { VideoCatalogLineCost, VideoCatalogModel } from '@/api/videoModels'
-import { buildUserRows, buildAdminRows, costLevel, formatVideoPrice, materialSummary, missingPriceKey, profitWidth, splitModelName, familyIndex, hasSourceVideo, worstOrderMargin } from '../videoSpecDisplay'
+import { buildUserRows, buildAdminRows, costLevel, formatVideoPrice, materialSummary, missingPriceKey, profitWidth, splitModelName, familyIndex, hasSourceVideo, worstOrderMargin, referenceDetails } from '../videoSpecDisplay'
 import { videoImpact } from '../videoImpact'
 import { refreshOfficial, exampleQuote, validOfficialDraft, formatOfficialAmount, officialDiscountLabel, directDiscount } from '../videoOfficialComparison'
 const combo=(resolution='720p',seconds:C['seconds']={min:5,max:15},ref=false,amount=1):C=>({resolution,seconds,references:{min_videos:ref?1:0,max_images:2,max_audios:0,max_videos:ref?1:0,max_total:3,allow_first_frame:false,allow_last_frame:false},price:{unit:'per_item',amount}})
@@ -63,6 +63,19 @@ describe('official price display',()=>{
  })
 })
 describe('customer rows A6',()=>{
+ it('keeps different continuation and frame capabilities visible by specification',()=>{
+  const old=combo(), extended=combo('1080p')
+  Object.assign(extended.references,{allow_first_frame:true,allow_last_frame:true,allow_frames_with_references:true,allow_last_frame_without_first:true,count_frames_as_images:true,allow_previous_video:true,allow_mute_voice:true})
+  const combinations=[old,extended]
+  expect(buildAdminRows({id:'fixture',video:{combinations}} as VideoCatalogModel)).toHaveLength(2)
+  expect(buildUserRows(combinations)).toHaveLength(2)
+  const details=referenceDetails(extended,k=>k,String)
+  expect(details).toContain('videoSpecs.previousVideo')
+  expect(details).toContain('videoSpecs.muteVoice')
+  expect(details).toContain('videoSpecs.lastFrameAlone')
+  expect(details).not.toContain('videoSpecs.lastNeedsFirst')
+  expect(details).not.toContain('videoSpecs.framesExclusive')
+ })
  it('does not merge different upstream outcomes across modes or resolutions',()=>{
   const first=combo(), second=combo('720p',undefined,true), third=combo('1080p')
   first.upstream_success={scope:'spec',kind:'output',percent:0,start:'a',end:'b',updated_at:'c',expires_at:'d'}

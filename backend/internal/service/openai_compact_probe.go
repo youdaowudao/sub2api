@@ -15,6 +15,7 @@ const (
 	AccountTestModeCompact = "compact"
 	// AccountTestModeAlphaSearch is an explicit fixed-account standalone search test.
 	AccountTestModeAlphaSearch = "alpha_search"
+	AccountTestModeImages      = "images"
 )
 
 func normalizeAccountTestMode(mode string) string {
@@ -23,9 +24,16 @@ func normalizeAccountTestMode(mode string) string {
 		return AccountTestModeCompact
 	case AccountTestModeAlphaSearch:
 		return AccountTestModeAlphaSearch
+	case AccountTestModeImages:
+		return AccountTestModeImages
 	default:
 		return AccountTestModeDefault
 	}
+}
+
+// IsImagesAccountTestMode keeps handler validation and service dispatch aligned.
+func IsImagesAccountTestMode(mode string) bool {
+	return normalizeAccountTestMode(mode) == AccountTestModeImages
 }
 
 // IsAlphaSearchAccountTestMode keeps handler validation and service dispatch aligned.

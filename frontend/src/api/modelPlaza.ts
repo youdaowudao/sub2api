@@ -71,6 +71,11 @@ export interface VideoModelCombination {
     min_videos: number
     allow_first_frame?: boolean
     allow_last_frame?: boolean
+    allow_frames_with_references?: boolean
+    allow_last_frame_without_first?: boolean
+    count_frames_as_images?: boolean
+    allow_previous_video?: boolean
+    allow_mute_voice?: boolean
     allow_image_base64?: boolean
     allow_audio_only?: boolean
     require_image_or_video?: boolean

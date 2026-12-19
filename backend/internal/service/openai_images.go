@@ -277,6 +277,9 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 
 func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 	if modelResult := gjson.GetBytes(body, "model"); modelResult.Exists() {
+		if modelResult.Type != gjson.String && modelResult.Type != gjson.Null {
+			return fmt.Errorf("invalid model field type")
+		}
 		req.Model = strings.TrimSpace(modelResult.String())
 		req.ExplicitModel = req.Model != ""
 	}
@@ -656,19 +659,50 @@ func isGeminiCompatibleImageModel(model string) bool {
 }
 
 func validateCompatibleImagesModel(model string) error {
-	if isGeminiCompatibleImageModel(model) {
-		return nil
+	if strings.TrimSpace(model) == "" {
+		return fmt.Errorf("images endpoint requires an image model")
 	}
-	return validateOpenAIImagesModel(model)
+	return nil
 }
 
 // RequiredCapabilityForModel also applies the API-key-only fence when channel
 // mapping introduces a compatible provider model after request parsing.
 func (req *OpenAIImagesRequest) RequiredCapabilityForModel(model string) OpenAIImagesCapability {
-	if isGeminiCompatibleImageModel(model) {
+	if strings.TrimSpace(model) != "" && !isOpenAIImageGenerationModel(model) {
 		return OpenAIImagesCapabilityAPIKey
 	}
 	return req.RequiredCapability
+}
+
+// imagesForwardModel uses the same channel-mapped input as ForwardImages.
+// The requested model remains the scheduler's existing ownership key.
+func imagesForwardModel(ctx context.Context, requestedModel string) string {
+	if forward, ok := openAIForwardModelFromContext(ctx); ok && strings.TrimSpace(forward.model) != "" {
+		return strings.TrimSpace(forward.model)
+	}
+	return strings.TrimSpace(requestedModel)
+}
+
+func imagesAccountModelSupported(ctx context.Context, account *Account, requestedModel string) bool {
+	if account == nil {
+		return false
+	}
+	inputModel := imagesForwardModel(ctx, requestedModel)
+	if inputModel == "" {
+		return true
+	}
+	upstreamModel := account.GetMappedModel(inputModel)
+	if validateCompatibleImagesModel(upstreamModel) != nil {
+		return false
+	}
+	if account.Type == AccountTypeAPIKey {
+		return true
+	}
+	// OAuth must retain its native model contract, including the final
+	// account mapping. A channel alias cannot turn a compatible provider
+	// request into an OAuth request.
+	return (requestedModel == "" || isOpenAIImageGenerationModel(requestedModel)) &&
+		isOpenAIImageGenerationModel(inputModel) && isOpenAIImageGenerationModel(upstreamModel)
 }
 
 func normalizeOpenAIImagesEndpointPath(path string) string {
@@ -687,7 +721,7 @@ func classifyOpenAIImagesCapability(req *OpenAIImagesRequest) OpenAIImagesCapabi
 	if req == nil {
 		return OpenAIImagesCapabilityNative
 	}
-	if isGeminiCompatibleImageModel(req.Model) {
+	if !isOpenAIImageGenerationModel(req.Model) {
 		return OpenAIImagesCapabilityAPIKey
 	}
 	if req.ExplicitModel || req.ExplicitSize {
@@ -756,7 +790,10 @@ func (s *OpenAIGatewayService) ForwardImages(
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}
-	if account.HasOpenAIVideoRelaySettings() && !account.SupportsOpenAIImageCapability(OpenAIImagesCapabilityBasic) {
+	if account == nil {
+		return nil, fmt.Errorf("selected images account is required")
+	}
+	if !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityImages) {
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalFeatureGate)
 		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": MixedOpenAIImagePermissionMessage}})
 		return nil, errors.New("selected account does not have image generation enabled")

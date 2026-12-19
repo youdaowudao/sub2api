@@ -1,3 +1,5 @@
+//go:build !red_old
+
 package service
 
 import (
@@ -83,7 +85,7 @@ func TestAccountTestService_OpenAIImageAPIKeyUsesConfiguredV1BaseURL(t *testing.
 		},
 	}
 
-	err := svc.testOpenAIImageAPIKey(c, context.Background(), account, "gpt-image-2", "draw a cat")
+	err := svc.testOpenAIImageAPIKey(c, context.Background(), account, "gpt-image-2", "draw a cat", false)
 	require.NoError(t, err)
 	require.NotNil(t, upstream.lastReq)
 	require.Equal(t, HTTPUpstreamProfileOpenAI, HTTPUpstreamProfileFromContext(upstream.lastReq.Context()))
@@ -136,6 +138,52 @@ func TestAccountTestService_OpenAIImageAPIKeyOmitsUnsupportedResponseFormat(t *t
 			require.NotContains(t, payload, "response_format")
 			require.Contains(t, rec.Body.String(), "data:image/png;base64,aGVsbG8=")
 			require.Contains(t, rec.Body.String(), `"success":true`)
+		})
+	}
+}
+
+func TestAccountTestService_ExplicitCompatibleImagesUsesSavedModelAndProviderDefaults(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, typ, model, result string
+		capability               []string
+		wantPost, success        bool
+	}{
+		{"url", AccountTypeAPIKey, "public", `{"data":[{"url":"https://fixture.test/out.png"}]}`, []string{"videos", "images", "media_multi_endpoint"}, true, true},
+		{"base64", AccountTypeAPIKey, "public", `{"data":[{"b64_json":"aGVsbG8="}]}`, []string{"videos", "images", "media_multi_endpoint"}, true, true},
+		{"empty", AccountTypeAPIKey, "public", `{"data":[{}]}`, []string{"videos", "images", "media_multi_endpoint"}, true, false},
+		{"disabled", AccountTypeAPIKey, "public", `{}`, []string{"videos", "chat_completions", "media_multi_endpoint"}, false, false},
+		{"oauth", AccountTypeOAuth, "public", `{}`, []string{"videos", "images", "media_multi_endpoint"}, false, false},
+		{"unmapped", AccountTypeAPIKey, "unsaved", `{}`, []string{"videos", "images", "media_multi_endpoint"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1/test", nil)
+			upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.result))}}
+			account := Account{ID: 1, Platform: PlatformOpenAI, Type: tc.typ, Credentials: map[string]any{"base_url": "https://fixture.test", "api_key": "synthetic-key", OpenAIVideoRelayCredentialsKey: map[string]any{"resolutions": []string{"720p"}, "min_seconds": 4, "max_seconds": 4, "default_seconds": 4}}}
+			account.Credentials["openai_capabilities"] = tc.capability
+			account.Credentials["model_mapping"] = map[string]any{"public": "seedream-5.5"}
+			svc := &AccountTestService{accountRepo: stubOpenAIAccountRepo{accounts: []Account{account}}, httpUpstream: upstream, cfg: &config.Config{}}
+			err := svc.TestAccountConnection(c, account.ID, tc.model, "draw", AccountTestModeImages)
+			if tc.success {
+				require.NoError(t, err)
+				require.Contains(t, rec.Body.String(), `"success":true`)
+				if tc.name == "url" {
+					require.Contains(t, rec.Body.String(), "https://fixture.test/out.png")
+				} else {
+					require.Contains(t, rec.Body.String(), "data:image/png;base64,aGVsbG8=")
+				}
+			} else {
+				require.Error(t, err)
+				require.NotContains(t, rec.Body.String(), `"success":true`)
+			}
+			if tc.wantPost {
+				require.NotNil(t, upstream.lastReq)
+				require.JSONEq(t, `{"model":"seedream-5.5","prompt":"draw"}`, string(upstream.lastBody))
+			} else {
+				require.Empty(t, upstream.requests)
+			}
 		})
 	}
 }
