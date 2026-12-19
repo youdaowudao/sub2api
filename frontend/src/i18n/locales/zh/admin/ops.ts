@@ -446,6 +446,11 @@ export default {
         filterCounts: "已记录筛选计数",
         partial: "仅部分筛选统计",
         messages: {
+          chargedRateLimit: "上游已经开始返回，随后报告限流",
+          chargedConversation: "上游不认可这段对话里的旧内容（压缩内容、加密内容或之前的对话）",
+          chargedUnclear: "上游中途失败，没有说明具体原因",
+          contextLength: "这次输入超过了模型上限",
+
           upstreamFailed: '上游请求未完整完成',
           recordedTimeout: '记录到超时（具体环节以原文为准）',
           routing: "调度未选出可用账号",
@@ -474,6 +479,11 @@ export default {
           wsEmpty: "WebSocket 失败事件报告 input 数组为空；现有记录无法确定空输入来源",
         },
         advice: {
+          chargedRateLimit: "如果是 New API 类上游，这次可能已经扣费。稍等再发，连续出现时检查该线路",
+          chargedConversation: "常见于对话中途换了账号。原样重发通常仍会失败，需要携带完整历史或新开对话",
+          chargedUnclear: "如需追查，请把请求 ID 提供给上游",
+          contextLength: "原样重发仍会失败，需要缩短对话",
+
           upstreamFailed: '检查已记录的上游尝试和诊断原文。',
           recordedTimeout: '检查已有诊断信息，未记录环节时不能确定具体超时位置。',
           routing: "检查该分组的候选账号、调度状态和模型配置。",

@@ -126,6 +126,8 @@ type UpstreamBillingProbeSnapshot struct {
 	// stored snapshot always answers "did this probe move the account rate, and
 	// to what" without a separate history table.
 	SyncedRateMultiplier *float64 `json:"synced_rate_multiplier,omitempty"`
+
+	NewAPIDetected bool `json:"-"`
 }
 
 // A pending marker records eligibility, not an actual attempt.
@@ -687,9 +689,10 @@ func (s *UpstreamBillingProbeService) SetAccountEnabled(ctx context.Context, acc
 }
 
 type upstreamBillingReply struct {
-	body       []byte
-	status     int
-	retryAfter time.Duration
+	body           []byte
+	status         int
+	retryAfter     time.Duration
+	newAPIDetected bool
 }
 
 var errBillingUnsupported = errors.New("unsupported")
@@ -772,7 +775,11 @@ func (s *UpstreamBillingProbeService) doBillingProbeRequest(ctx context.Context,
 	if err != nil {
 		return result, errors.New("request_failed")
 	}
-	if resp == nil || resp.Body == nil {
+	if resp == nil {
+		return result, errors.New("empty_response")
+	}
+	result.newAPIDetected = hasNewAPIResponseHeader(resp.Header)
+	if resp.Body == nil {
 		return result, errors.New("empty_response")
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -871,20 +878,21 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 		return nil, err
 	}
 	if err != nil {
-		return s.persistProbeFailure(ctx, account, schedule, now, reply.status, err.Error(), reply.retryAfter)
+		return s.persistProbeFailure(ctx, account, schedule, now, reply.status, err.Error(), reply.retryAfter, reply.newAPIDetected)
 	}
 	data, err := parseUpstreamBillingProbeResponse(reply.body)
 	if err != nil {
-		return s.persistProbeFailure(ctx, account, schedule, now, reply.status, "invalid_response", reply.retryAfter)
+		return s.persistProbeFailure(ctx, account, schedule, now, reply.status, "invalid_response", reply.retryAfter, reply.newAPIDetected)
 	}
 	snapshot := &UpstreamBillingProbeSnapshot{
-		Status:        UpstreamBillingProbeStatusOK,
-		Data:          data,
-		ReceivedAt:    probeTimePtr(now),
-		FreshUntil:    probeTimePtr(now.Add(2 * time.Duration(intervalMinutes) * time.Minute)),
-		LastAttemptAt: now,
-		NextProbeAt:   schedule.next(now, false, 0),
-		HTTPStatus:    reply.status,
+		Status:         UpstreamBillingProbeStatusOK,
+		Data:           data,
+		ReceivedAt:     probeTimePtr(now),
+		FreshUntil:     probeTimePtr(now.Add(2 * time.Duration(intervalMinutes) * time.Minute)),
+		LastAttemptAt:  now,
+		NextProbeAt:    schedule.next(now, false, 0),
+		HTTPStatus:     reply.status,
+		NewAPIDetected: reply.newAPIDetected,
 	}
 	// 账号级值域与精度只在真要写回时才有影响：只观察上游声明、未开启同步的
 	// 账号不因声明值不适配 accounts.rate_multiplier 而被记成探测失败并进入
@@ -934,6 +942,7 @@ func (s *UpstreamBillingProbeService) persistProbeFailure(
 	statusCode int,
 	reason string,
 	retryAfterDuration time.Duration,
+	newAPIDetected bool,
 ) (*UpstreamBillingProbeSnapshot, error) {
 	previous := decodeUpstreamBillingProbeSnapshot(account.Extra)
 	failureCount := 1
@@ -945,12 +954,13 @@ func (s *UpstreamBillingProbeService) persistProbeFailure(
 		status = UpstreamBillingProbeStatusUnsupported
 	}
 	snapshot := &UpstreamBillingProbeSnapshot{
-		Status:        status,
-		LastAttemptAt: now,
-		NextProbeAt:   schedule.next(now, status == UpstreamBillingProbeStatusUnsupported, retryAfterDuration),
-		FailureCount:  failureCount,
-		HTTPStatus:    statusCode,
-		LastError:     reason,
+		Status:         status,
+		LastAttemptAt:  now,
+		NextProbeAt:    schedule.next(now, status == UpstreamBillingProbeStatusUnsupported, retryAfterDuration),
+		FailureCount:   failureCount,
+		HTTPStatus:     statusCode,
+		LastError:      reason,
+		NewAPIDetected: newAPIDetected,
 	}
 	if previous != nil && (upstreamNewAPIGroupPtr(account) == nil || newAPIBillingDataMatches(previous.Data, *upstreamNewAPIGroupPtr(account))) {
 		snapshot.Data = previous.Data

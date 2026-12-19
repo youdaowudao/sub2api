@@ -82,3 +82,22 @@ it('does not invent defaults or submit a missing or invalid policy', async () =>
   expect(read).not.toHaveBeenCalled()
   expect(write).not.toHaveBeenCalled()
 })
+
+it('locates the conversation charged-failure setting without reading or saving settings', async () => {
+  const target = document.createElement('div')
+  target.id = 'rule-charged-failure'
+  target.tabIndex = -1
+  target.scrollIntoView = vi.fn()
+  document.body.append(target)
+  const w = mount(UpstreamFailureRulesCard, { props: { rules } })
+  try {
+    await w.get('[data-rule-target="charged-failure"]').trigger('click')
+    expect(document.activeElement).toBe(target)
+    expect(target.scrollIntoView).toHaveBeenCalledOnce()
+    expect(read).not.toHaveBeenCalled()
+    expect(write).not.toHaveBeenCalled()
+  } finally {
+    w.unmount()
+    target.remove()
+  }
+})

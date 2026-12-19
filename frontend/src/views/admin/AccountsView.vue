@@ -312,6 +312,7 @@
                   </template>
                 </HelpTooltip>
                 <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+                <span v-if="newAPIUpstreamSource(row)" class="shrink-0 text-xs text-gray-500 dark:text-gray-400" :title="t('admin.accounts.newAPIUpstream.listHint')">New API</span>
                 <button v-if="row.scheduled_test_enabled" type="button" data-testid="scheduled-test-indicator" class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/30" :title="t('admin.scheduledTests.enabledIndicator')" :aria-label="t('admin.scheduledTests.enabledIndicator')" @click.stop="handleSchedule(row)">
                   <Icon name="clock" size="xs" />
                 </button>
@@ -683,7 +684,7 @@ import { useAdminLocalSort } from '@/composables/useAdminLocalSort'
 import RunningCapacityBadge from '@/components/admin/RunningCapacityBadge.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import AccountScheduleTimer from '@/components/account/AccountScheduleTimer.vue'
-import { billingResponseExtra, captureBillingRows, hasNewAPIGroup, mergeBillingProjection, mergeBillingEdit, type BillingProjectionCapture, type BillingEditAction } from '@/utils/upstreamBillingProjection'
+import { billingResponseExtra, captureBillingRows, hasNewAPIGroup, newAPIUpstreamSource, mergeBillingProjection, mergeBillingEdit, type BillingProjectionCapture, type BillingEditAction } from '@/utils/upstreamBillingProjection'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import AccountPriorityCell from '@/components/account/AccountPriorityCell.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'

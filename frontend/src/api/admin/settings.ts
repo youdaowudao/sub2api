@@ -453,6 +453,17 @@ export interface WSIngressConfigView {
   config_error?: string;
 }
 
+export interface UpstreamChargedFailureSettings {
+  enabled: boolean;
+  rate_limit_first_wait_seconds: number;
+  rate_limit_next_wait_seconds: number;
+  rate_limit_no_alternative_wait_seconds: number;
+  rate_limit_switch_after: number;
+  rate_limit_avoid_minutes: number;
+  unclear_switch_after: number;
+  avoid_minutes: number;
+}
+
 export interface SystemSettings {
   auto_upstream_cooldown?: AutoUpstreamCooldownView;
   upstream_failure_rules?: UpstreamFailureRules;
@@ -712,6 +723,7 @@ export interface SystemSettings {
   enable_anthropic_cache_ttl_1h_injection: boolean;
   rewrite_message_cache_control: boolean;
   upstream_balance_auto_pause_enabled: boolean;
+  upstream_charged_failure: UpstreamChargedFailureSettings;
   enable_client_dateline_normalization: boolean;
   antigravity_user_agent_version: string;
   openai_codex_user_agent: string;
@@ -1109,6 +1121,7 @@ export interface UpdateSettingsRequest {
   enable_anthropic_cache_ttl_1h_injection?: boolean;
   rewrite_message_cache_control?: boolean;
   upstream_balance_auto_pause_enabled?: boolean;
+  upstream_charged_failure?: UpstreamChargedFailureSettings;
   enable_client_dateline_normalization?: boolean;
   antigravity_user_agent_version?: string;
   openai_codex_user_agent?: string;

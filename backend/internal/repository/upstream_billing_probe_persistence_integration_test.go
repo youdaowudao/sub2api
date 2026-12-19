@@ -687,3 +687,82 @@ func TestBillingProbeReenablePreservesManualHistoryAndDefersWithoutHistory(t *te
 		}
 	}
 }
+
+func TestNewAPIUpstreamDetectionCASAndManualSelection(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	const first, second = "https://first.example", "https://second.example"
+	account := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name: "newapi-detection", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key", "base_url": first},
+	})
+	stale, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	saved, err := repo.MarkNewAPIUpstreamDetected(ctx, account.ID, first)
+	require.NoError(t, err)
+	require.True(t, saved)
+	saved, err = repo.MarkNewAPIUpstreamDetected(ctx, account.ID, first)
+	require.NoError(t, err)
+	require.False(t, saved)
+	loaded, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.True(t, loaded.IsNewAPIUpstream())
+
+	manual := false
+	require.NoError(t, repo.UpdateWithAccountBillingSettings(ctx, loaded, service.AccountBillingSettingsUpdate{
+		NewAPIManualProvided: true, NewAPIManual: &manual,
+	}))
+	stale.Name = "ordinary-edit"
+	require.NoError(t, repo.Update(ctx, stale))
+	loaded, err = repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.Equal(t, false, loaded.Extra[service.UpstreamNewAPIManualExtraKey])
+	require.Equal(t, first, loaded.Extra[service.UpstreamNewAPIDetectedExtraKey])
+	require.False(t, loaded.IsNewAPIUpstream())
+	saved, err = repo.MarkNewAPIUpstreamDetected(ctx, account.ID, first)
+	require.NoError(t, err)
+	require.False(t, saved)
+
+	loaded.Credentials["base_url"] = second
+	require.NoError(t, repo.Update(ctx, loaded))
+	saved, err = repo.MarkNewAPIUpstreamDetected(ctx, account.ID, second)
+	require.NoError(t, err)
+	require.False(t, saved, "manual false must block detection even on a new address")
+	require.NoError(t, repo.UpdateWithAccountBillingSettings(ctx, loaded, service.AccountBillingSettingsUpdate{NewAPIManualProvided: true}))
+	loaded, err = repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.NotContains(t, loaded.Extra, service.UpstreamNewAPIManualExtraKey)
+	require.False(t, loaded.IsNewAPIUpstream())
+	saved, err = repo.MarkNewAPIUpstreamDetected(ctx, account.ID, first)
+	require.NoError(t, err)
+	require.False(t, saved)
+	saved, err = repo.MarkNewAPIUpstreamDetected(ctx, account.ID, second)
+	require.NoError(t, err)
+	require.True(t, saved)
+	loaded, err = repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.True(t, loaded.IsNewAPIUpstream())
+	require.Equal(t, second, loaded.Extra[service.UpstreamNewAPIDetectedExtraKey])
+}
+
+func TestBillingProbePersistsNewAPIHeaderWithSnapshot(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	const baseURL = "https://probe.example"
+	account := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name: "newapi-probe", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key", "base_url": baseURL},
+	})
+	loaded, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.NoError(t, repo.UpdateUpstreamBillingProbeSnapshot(ctx, loaded, &service.UpstreamBillingProbeSnapshot{
+		Status: service.UpstreamBillingProbeStatusUnsupported, HTTPStatus: 404, NewAPIDetected: true,
+	}, nil, service.BillingGroupInfo{}))
+	loaded, err = repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.True(t, loaded.IsNewAPIUpstream())
+	require.Equal(t, baseURL, loaded.Extra[service.UpstreamNewAPIDetectedExtraKey])
+	require.NotContains(t, loaded.Extra[service.UpstreamBillingProbeExtraKey], "NewAPIDetected")
+}

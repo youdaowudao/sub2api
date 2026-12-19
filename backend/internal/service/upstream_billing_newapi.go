@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -19,6 +20,34 @@ import (
 )
 
 const UpstreamBillingNewAPIGroupExtraKey = "upstream_newapi_group"
+const UpstreamNewAPIManualExtraKey = "upstream_newapi_manual"
+const UpstreamNewAPIDetectedExtraKey = "upstream_newapi_detected"
+
+func (a *Account) IsNewAPIUpstream() bool {
+	if a == nil || a.Type != AccountTypeAPIKey {
+		return false
+	}
+	if manual, ok := a.Extra[UpstreamNewAPIManualExtraKey].(bool); ok {
+		return manual
+	}
+	if HasUpstreamNewAPIGroup(a) {
+		return true
+	}
+	detected, _ := a.Extra[UpstreamNewAPIDetectedExtraKey].(string)
+	return detected != "" && detected == a.GetCredential("base_url")
+}
+
+func hasNewAPIResponseHeader(header http.Header) bool {
+	values := header.Values("X-Oneapi-Request-Id")
+	return len(values) == 1 && strings.TrimSpace(values[0]) != ""
+}
+
+// NewAPIUpstreamMarkerRepository saves an observation only if the account
+// still has the same upstream address and has no authoritative classification.
+type NewAPIUpstreamMarkerRepository interface {
+	MarkNewAPIUpstreamDetected(ctx context.Context, id int64, baseURL string) (bool, error)
+}
+
 const newAPIPublicBillingScope = "newapi_public_group"
 
 var (
@@ -238,13 +267,13 @@ func (s *UpstreamBillingProbeService) probeNewAPIGroup(ctx context.Context, acco
 		return nil, err
 	}
 	if err != nil {
-		return s.persistProbeFailure(ctx, account, schedule, now, reply.status, err.Error(), reply.retryAfter)
+		return s.persistProbeFailure(ctx, account, schedule, now, reply.status, err.Error(), reply.retryAfter, reply.newAPIDetected)
 	}
 	data, err := parseNewAPIPublicGroup(reply.body, group, now)
 	if err != nil {
-		return s.persistProbeFailure(ctx, account, schedule, now, reply.status, err.Error(), reply.retryAfter)
+		return s.persistProbeFailure(ctx, account, schedule, now, reply.status, err.Error(), reply.retryAfter, reply.newAPIDetected)
 	}
-	snapshot := &UpstreamBillingProbeSnapshot{Status: UpstreamBillingProbeStatusOK, Data: data, ReceivedAt: probeTimePtr(now), FreshUntil: probeTimePtr(now.Add(2 * time.Duration(schedule.intervalMinutes) * time.Minute)), LastAttemptAt: now, NextProbeAt: schedule.next(now, false, 0), HTTPStatus: reply.status}
+	snapshot := &UpstreamBillingProbeSnapshot{Status: UpstreamBillingProbeStatusOK, Data: data, ReceivedAt: probeTimePtr(now), FreshUntil: probeTimePtr(now.Add(2 * time.Duration(schedule.intervalMinutes) * time.Minute)), LastAttemptAt: now, NextProbeAt: schedule.next(now, false, 0), HTTPStatus: reply.status, NewAPIDetected: reply.newAPIDetected}
 	if err := s.updateSnapshot(ctx, account, snapshot, nil, BillingGroupInfo{}); err != nil {
 		return nil, err
 	}

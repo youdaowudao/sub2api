@@ -503,6 +503,16 @@ const baseSettingsResponse = {
   enable_anthropic_cache_ttl_1h_injection: false,
   rewrite_message_cache_control: false,
   upstream_balance_auto_pause_enabled: true,
+  upstream_charged_failure: {
+    enabled: true,
+    rate_limit_first_wait_seconds: 15,
+    rate_limit_next_wait_seconds: 30,
+    rate_limit_no_alternative_wait_seconds: 45,
+    rate_limit_switch_after: 3,
+    rate_limit_avoid_minutes: 10,
+    unclear_switch_after: 2,
+    avoid_minutes: 60,
+  },
   enable_client_dateline_normalization: true,
   antigravity_user_agent_version: "",
   openai_codex_user_agent: "",
@@ -2060,6 +2070,28 @@ describe("admin SettingsView payment visible method controls", () => {
     const payload = updateSettings.mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(payload.grok_default_text_model).toBe("grok-custom-text");
     expect(payload.grok_cross_client_model_map_enabled).toBe(false);
+  });
+
+  it("loads and saves charged-failure conversation settings and disables inputs when off", async () => {
+    const settings = { ...baseSettingsResponse.upstream_charged_failure, enabled: false };
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, upstream_charged_failure: settings });
+    updateSettings.mockImplementation(async (payload) => ({ ...baseSettingsResponse, ...payload }));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="upstream-charged-failure-toggle"]');
+    const first = wrapper.get<HTMLInputElement>('[data-testid="charged-failure-rate_limit_first_wait_seconds"]');
+    expect(toggle.element.checked).toBe(false);
+    expect(first.element.closest("fieldset")?.disabled).toBe(true);
+    await toggle.setValue(true);
+    expect(first.element.closest("fieldset")?.disabled).toBe(false);
+    await first.setValue(12);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      upstream_charged_failure: { ...settings, enabled: true, rate_limit_first_wait_seconds: 12 },
+    }));
+    wrapper.unmount();
   });
 
   it("loads and saves the upstream balance auto-pause switch and reloads the persisted value", async () => {

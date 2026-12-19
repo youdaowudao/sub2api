@@ -32,6 +32,18 @@
           {{ t('admin.accounts.upstreamBilling.autoSyncGroupHint') }}
         </p>
       </div>
+      <div v-if="account.type === 'apikey'">
+        <label for="upstream-newapi-type" class="input-label">{{ t('admin.accounts.newAPIUpstream.title') }}</label>
+        <select id="upstream-newapi-type" v-model="newAPIManualSelection" class="input" data-testid="upstream-newapi-type">
+          <option value="auto">{{ t('admin.accounts.newAPIUpstream.auto') }}</option>
+          <option value="newapi">New API</option>
+          <option value="other">{{ t('admin.accounts.newAPIUpstream.other') }}</option>
+        </select>
+        <p class="input-hint">{{ t('admin.accounts.newAPIUpstream.hint') }}</p>
+        <p v-if="newAPIManualSelection === 'auto'" class="input-hint">
+          {{ t('admin.accounts.newAPIUpstream.' + (newAPIUpstreamSource({ ...account, credentials: { ...account.credentials, base_url: editBaseUrl } }, true) || 'unknown')) }}
+        </p>
+      </div>
       <div>
         <label class="input-label">{{ t('admin.accounts.notes') }}</label>
         <textarea
@@ -3762,7 +3774,7 @@ import VideoBillingEvidenceProfileField from '@/components/account/VideoBillingE
 import { MEDIA_MULTI_ENDPOINT, MEDIA_OPENAI_ENDPOINTS, ORDINARY_OPENAI_ENDPOINTS, applyOrdinaryOpenAICapabilities, applyVideoOpenAICapabilities, hasVideoRelayCredentials, hasExplicitMediaCapabilities, readNonVideoCapabilities, readOpenAIEndpointCapabilitySet } from '@/components/account/openAIEndpointCapabilities'
 import { applyOpenAIAlphaSearchMode, isOrdinaryOpenAIAlphaSearchAccount, normalizeOpenAIAlphaSearchMode, type OpenAIAlphaSearchMode } from '@/components/account/openAIEndpointCapabilities'
 import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, videoRelayMappingRows, videoRelaySettingsPayload, type OpenAIVideoSettings } from '@/components/account/openAIVideoSettings'
-import { captureBillingProjection, hasNewAPIGroup, type BillingEditAction } from '@/utils/upstreamBillingProjection'
+import { captureBillingProjection, hasNewAPIGroup, newAPIUpstreamSource, type BillingEditAction } from '@/utils/upstreamBillingProjection'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -4552,6 +4564,9 @@ const upstreamBillingRateSyncEnabled = ref(false)
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const upstreamRequestIdHeader = ref('')
+type NewAPIManualSelection = 'auto' | 'newapi' | 'other'
+const newAPIManualSelection = ref<NewAPIManualSelection>('auto')
+const initialNewAPIManualSelection = ref<NewAPIManualSelection>('auto')
 const readUpstreamRequestIdHeader = (extra: unknown): string => {
   const value = (extra as Record<string, unknown> | undefined)?.upstream_request_id_header
   return typeof value === 'string' ? value : ''
@@ -5377,6 +5392,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
+  initialNewAPIManualSelection.value = extra?.upstream_newapi_manual === true ? 'newapi' : extra?.upstream_newapi_manual === false ? 'other' : 'auto'
+  newAPIManualSelection.value = initialNewAPIManualSelection.value
 	openAIImagesUrlToB64JsonEnabled.value = extra?.images_url_to_b64_json === true
 	openAIImageSizeTiers.value = readOpenAIImageSizeTiers(extra)
 	autoPause5hThreshold.value = typeof extra?.auto_pause_5h_threshold === 'number' ? extra.auto_pause_5h_threshold * 100 : null
@@ -7602,6 +7619,16 @@ const handleSubmit = async () => {
     if (effortEdited.value && props.account.platform === 'openai') {
       const extra = (updatePayload.extra ?? props.account.extra ?? {}) as Record<string, unknown>
       updatePayload.extra = { ...extra, openai_reasoning_effort_mappings: reasoningEffortMappingsToAPI(effortRows.value) }
+    }
+    const newAPISelectionChanged = props.account.type === 'apikey' && newAPIManualSelection.value !== initialNewAPIManualSelection.value
+    if (updatePayload.extra || newAPISelectionChanged) {
+      const extra = { ...((updatePayload.extra ?? props.account.extra ?? {}) as Record<string, unknown>) }
+      delete extra.upstream_newapi_detected
+      delete extra.upstream_newapi_manual
+      if (newAPISelectionChanged) {
+        extra.upstream_newapi_manual = newAPIManualSelection.value === 'auto' ? null : newAPIManualSelection.value === 'newapi'
+      }
+      updatePayload.extra = extra
     }
     if(!authStore.isSimpleMode&&props.account.platform==='openai'&&props.account.type==='apikey'){
       const previous=props.account.credentials??{}

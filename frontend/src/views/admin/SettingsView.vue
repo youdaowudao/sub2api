@@ -5376,6 +5376,25 @@
                   data-testid="upstream-balance-auto-pause-toggle"
                 />
               </div>
+              <div class="space-y-3">
+                <div class="flex items-center justify-between gap-5">
+                  <div>
+                    <label id="rule-charged-failure" tabindex="-1" class="scroll-mt-40 text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.gatewayForwarding.upstreamChargedFailure") }}
+                    </label>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.settings.gatewayForwarding.upstreamChargedFailureHint") }}</p>
+                  </div>
+                  <Toggle v-model="form.upstream_charged_failure.enabled" :disabled="loadFailed || saving"
+                    :aria-label="t('admin.settings.gatewayForwarding.upstreamChargedFailure')" data-testid="upstream-charged-failure-toggle" />
+                </div>
+                <fieldset class="grid gap-3 md:grid-cols-2" :disabled="loadFailed || saving || !form.upstream_charged_failure.enabled">
+                  <label v-for="field in chargedFailureFields" :key="field.key" class="flex items-center justify-between gap-3 text-sm text-gray-700 dark:text-gray-300">
+                    {{ t('admin.settings.gatewayForwarding.chargedFailureFields.' + field.key) }}
+                    <input v-model.number="form.upstream_charged_failure[field.key]" type="number" required step="1"
+                      :min="field.min" :max="field.max" class="input w-24" :data-testid="'charged-failure-' + field.key" />
+                  </label>
+                </fieldset>
+              </div>
               <div class="grid gap-5 border-b border-gray-100 pb-5 dark:border-dark-700 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
                 <div>
                   <label
@@ -10090,6 +10109,16 @@ function platformQuotaRows(map: DefaultPlatformQuotasMap | undefined): string[] 
   return listPlatformIds().filter((platform) => !!map?.[platform]);
 }
 
+const chargedFailureFields = [
+  { key: "rate_limit_first_wait_seconds", min: 0, max: 120 },
+  { key: "rate_limit_next_wait_seconds", min: 0, max: 120 },
+  { key: "rate_limit_no_alternative_wait_seconds", min: 0, max: 120 },
+  { key: "rate_limit_switch_after", min: 1, max: 10 },
+  { key: "rate_limit_avoid_minutes", min: 1, max: 1440 },
+  { key: "unclear_switch_after", min: 1, max: 10 },
+  { key: "avoid_minutes", min: 1, max: 1440 },
+] as const;
+
 const form = reactive<SettingsForm>({
   registration_enabled: true,
   registration_overseas_verify_enabled: true,
@@ -10355,6 +10384,16 @@ const form = reactive<SettingsForm>({
   enable_anthropic_cache_ttl_1h_injection: false,
   rewrite_message_cache_control: false,
   upstream_balance_auto_pause_enabled: true,
+  upstream_charged_failure: {
+    enabled: true,
+    rate_limit_first_wait_seconds: 15,
+    rate_limit_next_wait_seconds: 30,
+    rate_limit_no_alternative_wait_seconds: 45,
+    rate_limit_switch_after: 3,
+    rate_limit_avoid_minutes: 10,
+    unclear_switch_after: 2,
+    avoid_minutes: 60,
+  },
   enable_client_dateline_normalization: true,
   antigravity_user_agent_version: "",
   openai_codex_user_agent: "",
@@ -12157,6 +12196,7 @@ async function saveSettings() {
         form.enable_anthropic_cache_ttl_1h_injection,
       rewrite_message_cache_control: form.rewrite_message_cache_control,
       upstream_balance_auto_pause_enabled: form.upstream_balance_auto_pause_enabled,
+      upstream_charged_failure: { ...form.upstream_charged_failure },
       enable_client_dateline_normalization:
         form.enable_client_dateline_normalization,
       antigravity_user_agent_version:

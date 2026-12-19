@@ -15,6 +15,16 @@ export interface BillingEditAction {
 
 export const hasNewAPIGroup = (extra: Extra) => typeof extra?.upstream_newapi_group === 'string'
 
+export function newAPIUpstreamSource(account: Pick<Account, 'type' | 'extra' | 'credentials'>, ignoreManual = false): 'manual' | 'group' | 'header' | null {
+  if (account.type !== 'apikey') return null
+  if (!ignoreManual && typeof account.extra?.upstream_newapi_manual === 'boolean') {
+    return account.extra.upstream_newapi_manual ? 'manual' : null
+  }
+  if (hasNewAPIGroup(account.extra)) return 'group'
+  const detected = account.extra?.upstream_newapi_detected
+  return typeof detected === 'string' && detected !== '' && detected === account.credentials?.base_url ? 'header' : null
+}
+
 function projection(extra: Extra) {
   const registered = hasNewAPIGroup(extra)
   return {

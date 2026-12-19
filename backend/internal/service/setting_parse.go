@@ -247,6 +247,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyEnableAnthropicCacheTTL1hInjection:                 "false",
 		SettingKeyRewriteMessageCacheControl:                         strconv.FormatBool(s.defaultRewriteMessageCacheControl()),
 		SettingKeyUpstreamBalanceAutoPauseEnabled:                    "true",
+		SettingKeyUpstreamChargedFailure:                             `{"enabled":true,"rate_limit_first_wait_seconds":15,"rate_limit_next_wait_seconds":30,"rate_limit_no_alternative_wait_seconds":45,"rate_limit_switch_after":3,"rate_limit_avoid_minutes":10,"unclear_switch_after":2,"avoid_minutes":60}`,
 		SettingKeyEnableClientDatelineNormalization:                  "true",
 		SettingKeyAntigravityUserAgentVersion:                        "",
 		SettingKeyOpenAICodexUserAgent:                               "",
@@ -918,6 +919,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		result.EnableClientDatelineNormalization = true
 	}
 	result.UpstreamBalanceAutoPauseEnabled = parseUpstreamBalanceAutoPauseEnabled(settings)
+	result.UpstreamChargedFailure = parseUpstreamChargedFailureSettings(settings)
 	result.AntigravityUserAgentVersion = antigravity.NormalizeUserAgentVersion(settings[SettingKeyAntigravityUserAgentVersion])
 	result.OpenAICodexUserAgent = strings.TrimSpace(settings[SettingKeyOpenAICodexUserAgent])
 	result.OpenAICodexClientVersion = NormalizeCodexClientVersion(settings[SettingKeyOpenAICodexClientVersion])

@@ -268,3 +268,23 @@ func TestOpenAIProfitControlAfterAdmissionBindEagerWithoutGate(t *testing.T) {
 	require.NoError(t, svc.BindStickySessionAfterProfitAdmission(context.Background(), &groupID, sessionHash, cheapID))
 	require.Equal(t, cheapID, cache.sessionBindings[cacheKey], "无门时保持既有 eager 绑定行为")
 }
+
+func TestOpenAIProfitControlConversationAvoidanceRebindsAfterAdmission(t *testing.T) {
+	groupID := int64(81)
+	const sessionHash = "charged-failure-sticky"
+	const cacheKey = "openai:" + sessionHash
+	cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{cacheKey: 1}}
+	svc := &OpenAIGatewayService{cache: cache}
+	ctx := context.WithValue(context.Background(), openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{
+		groupID: groupID, platform: PlatformOpenAI, threshold: 0.5,
+	})
+	guard := &OpenAIConversationGuard{
+		settings: DefaultUpstreamChargedFailureSettings(),
+		failures: map[int64]openAIConversationFailure{1: {otherAvoidUntil: time.Now().Add(time.Hour)}},
+	}
+	ctx = context.WithValue(ctx, openAIConversationGuardContextKey{}, guard)
+	require.NoError(t, svc.bindOpenAIStickySessionDuringSelection(ctx, &groupID, sessionHash, 2))
+	require.EqualValues(t, 1, cache.sessionBindings[cacheKey])
+	require.NoError(t, svc.BindStickySessionAfterProfitAdmission(ctx, &groupID, sessionHash, 2))
+	require.EqualValues(t, 2, cache.sessionBindings[cacheKey])
+}

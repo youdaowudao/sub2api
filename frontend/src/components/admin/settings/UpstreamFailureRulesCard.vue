@@ -72,6 +72,7 @@ const links = [
   { id: 'automatic', title: 'autoCooldown.title', scope: 'modelScope' },
   { id: 'timeout', title: 'streamTimeout.title', scope: 'account' },
   { id: 'balance', title: 'gatewayForwarding.upstreamBalanceAutoPause', scope: 'pool' },
+  { id: 'charged-failure', title: 'gatewayForwarding.upstreamChargedFailure', scope: 'conversation' },
   { id: 'usage', title: 'scheduling.accountSchedulingThresholdsTitle', scope: 'window' },
 ]
 

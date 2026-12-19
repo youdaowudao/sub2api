@@ -931,3 +931,42 @@ func TestCreateAccountGroupSyncIsExplicitAndEnablesOnlyTheProbe(t *testing.T) {
 	_, err = buildAccountForCreate(input, nil)
 	require.ErrorIs(t, err, ErrUpstreamBillingGroupSyncRequiresProbe)
 }
+
+func TestNewAPIAccountCreateEditAndManagedUpdateFields(t *testing.T) {
+	ctx := context.Background()
+	repo := &upstreamBillingProbeAccountRepo{}
+	svc := &adminServiceImpl{accountRepo: repo}
+	created, err := svc.CreateAccount(ctx, &CreateAccountInput{
+		Name: "new-api", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, SkipDefaultGroupBind: true,
+		Credentials: map[string]any{"api_key": "test-key", "base_url": "https://upstream.example"},
+		Extra:       map[string]any{UpstreamNewAPIManualExtraKey: true, UpstreamNewAPIDetectedExtraKey: "https://upstream.example"},
+	})
+	require.NoError(t, err)
+	require.True(t, created.IsNewAPIUpstream())
+	require.NotContains(t, created.Extra, UpstreamNewAPIDetectedExtraKey)
+
+	updated, err := svc.UpdateAccount(ctx, created.ID, &UpdateAccountInput{Extra: map[string]any{
+		UpstreamNewAPIManualExtraKey: false, UpstreamNewAPIDetectedExtraKey: "https://fake.example",
+	}})
+	require.NoError(t, err)
+	require.False(t, updated.IsNewAPIUpstream())
+	require.NotContains(t, updated.Extra, UpstreamNewAPIDetectedExtraKey)
+	updated, err = svc.UpdateAccount(ctx, created.ID, &UpdateAccountInput{Extra: map[string]any{"custom": true}})
+	require.NoError(t, err)
+	require.Equal(t, false, updated.Extra[UpstreamNewAPIManualExtraKey])
+	_, err = svc.UpdateAccount(ctx, created.ID, &UpdateAccountInput{Extra: map[string]any{UpstreamNewAPIManualExtraKey: "true"}})
+	require.Error(t, err)
+
+	external := map[string]any{"custom": "value", UpstreamNewAPIManualExtraKey: true, UpstreamNewAPIDetectedExtraKey: "https://fake.example"}
+	require.NoError(t, svc.UpdateAccountExtra(ctx, created.ID, mergeMap(nil, external)))
+	require.Equal(t, false, repo.accounts[created.ID].Extra[UpstreamNewAPIManualExtraKey])
+	require.NotContains(t, repo.accounts[created.ID].Extra, UpstreamNewAPIDetectedExtraKey)
+	_, err = svc.BulkUpdateAccounts(ctx, &BulkUpdateAccountsInput{AccountIDs: []int64{created.ID}, Extra: mergeMap(nil, external)})
+	require.NoError(t, err)
+	require.NotContains(t, repo.bulkUpdates[0].Extra, UpstreamNewAPIManualExtraKey)
+	require.NotContains(t, repo.bulkUpdates[0].Extra, UpstreamNewAPIDetectedExtraKey)
+
+	updated, err = svc.UpdateAccount(ctx, created.ID, &UpdateAccountInput{Extra: map[string]any{UpstreamNewAPIManualExtraKey: nil}})
+	require.NoError(t, err)
+	require.NotContains(t, updated.Extra, UpstreamNewAPIManualExtraKey)
+}

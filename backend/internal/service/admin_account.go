@@ -548,6 +548,14 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 	delete(accountExtra, UpstreamBillingGroupSyncEnabledExtraKey)
 	delete(accountExtra, UpstreamBillingProbeExtraKey)
 	delete(accountExtra, UpstreamBillingNewAPIGroupExtraKey)
+	delete(accountExtra, UpstreamNewAPIDetectedExtraKey)
+	if value, present := accountExtra[UpstreamNewAPIManualExtraKey]; present {
+		if value == nil {
+			delete(accountExtra, UpstreamNewAPIManualExtraKey)
+		} else if _, ok := value.(bool); !ok {
+			return nil, infraerrors.BadRequest("INVALID_UPSTREAM_NEWAPI_MANUAL", "upstream_newapi_manual must be true, false or null")
+		}
+	}
 	delete(accountExtra, OllamaCloudUsageSessionExtraKey)
 	delete(accountExtra, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(accountExtra, OllamaCloudUsageSnapshotExtraKey)
@@ -1007,7 +1015,20 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 	requestedProbeEnabledUpdate := input.ProbeEnabled
 	requestedRateSyncEnabledUpdate := input.RateSyncEnabled
 	groupSyncUpdate := input.GroupSyncEnabled
+	var newAPIManual *bool
+	var newAPIManualProvided bool
 	if input.Extra != nil {
+		raw, provided := normalizedExtra[UpstreamNewAPIManualExtraKey]
+		newAPIManualProvided = provided
+		if provided && raw != nil {
+			value, ok := raw.(bool)
+			if !ok {
+				return nil, infraerrors.BadRequest("INVALID_UPSTREAM_NEWAPI_MANUAL", "upstream_newapi_manual must be true, false or null")
+			}
+			newAPIManual = &value
+		}
+		delete(normalizedExtra, UpstreamNewAPIManualExtraKey)
+		delete(normalizedExtra, UpstreamNewAPIDetectedExtraKey)
 		requestedProbeEnabled, hasRequestedProbeEnabled := normalizedExtra[UpstreamBillingProbeEnabledExtraKey]
 		if hasRequestedProbeEnabled {
 			enabled, ok := requestedProbeEnabled.(bool)
@@ -1074,6 +1095,16 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 			normalizedExtra[OpenAIEffortKey] = current
 		}
 		normalizedExtra = prepareCodexFingerprintExtraForUpdate(account, normalizedExtra)
+		if newAPIManualProvided {
+			if newAPIManual != nil {
+				normalizedExtra[UpstreamNewAPIManualExtraKey] = *newAPIManual
+			}
+		} else if value, ok := account.Extra[UpstreamNewAPIManualExtraKey]; ok {
+			normalizedExtra[UpstreamNewAPIManualExtraKey] = value
+		}
+		if value, ok := account.Extra[UpstreamNewAPIDetectedExtraKey]; ok {
+			normalizedExtra[UpstreamNewAPIDetectedExtraKey] = value
+		}
 		account.Extra = normalizedExtra
 		if account.Platform == PlatformAntigravity && wasOveragesEnabled && !account.IsOveragesEnabled() {
 			delete(account.Extra, "antigravity_credits_overages") // 清理旧版 overages 运行态
@@ -1285,8 +1316,9 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 	if updater != nil {
 		if err := updater.UpdateWithAccountBillingSettings(
 			ctx, account, AccountBillingSettingsUpdate{
-				SetReasoningEffort: editEffort,
-				WhitelistRunID:     input.WhitelistRunID, WhitelistScopeRevision: input.WhitelistScopeRevision,
+				SetReasoningEffort:   editEffort,
+				NewAPIManualProvided: newAPIManualProvided, NewAPIManual: newAPIManual,
+				WhitelistRunID: input.WhitelistRunID, WhitelistScopeRevision: input.WhitelistScopeRevision,
 				ProbeEnabled: requestedProbeEnabledUpdate, RateSyncEnabled: requestedRateSyncEnabledUpdate,
 				GroupSyncEnabled: groupSyncUpdate, RateMultiplier: input.RateMultiplier,
 				SetName: input.Name != "", SetNotes: input.Notes != nil,
@@ -1362,6 +1394,8 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, UpstreamBillingGroupSyncEnabledExtraKey)
 	delete(updates, UpstreamBillingProbeExtraKey)
 	delete(updates, UpstreamBillingNewAPIGroupExtraKey)
+	delete(updates, UpstreamNewAPIManualExtraKey)
+	delete(updates, UpstreamNewAPIDetectedExtraKey)
 	delete(updates, OllamaCloudUsageSessionExtraKey)
 	delete(updates, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
@@ -1465,6 +1499,8 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, UpstreamBillingGroupSyncEnabledExtraKey)
 	delete(input.Extra, UpstreamBillingProbeExtraKey)
 	delete(input.Extra, UpstreamBillingNewAPIGroupExtraKey)
+	delete(input.Extra, UpstreamNewAPIManualExtraKey)
+	delete(input.Extra, UpstreamNewAPIDetectedExtraKey)
 	delete(input.Extra, OllamaCloudUsageSessionExtraKey)
 	delete(input.Extra, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(input.Extra, OllamaCloudUsageSnapshotExtraKey)

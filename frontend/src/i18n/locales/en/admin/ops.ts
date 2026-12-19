@@ -446,6 +446,11 @@ export default {
         filterCounts: "Recorded selection counts",
         partial: "Partial selection statistics",
         messages: {
+          chargedRateLimit: "The upstream started returning content and then reported a rate limit",
+          chargedConversation: "The upstream rejected prior conversation content (compacted content, encrypted content, or earlier responses)",
+          chargedUnclear: "The upstream failed mid-stream without giving a specific reason",
+          contextLength: "The input exceeded the model context limit",
+
           upstreamFailed: 'Upstream request did not complete',
           recordedTimeout: 'A timeout was recorded (stage as stated in the original message)',
           routing: "No eligible account was selected",
@@ -474,6 +479,11 @@ export default {
           wsEmpty: "WebSocket failure reports an empty input array; its origin is not established",
         },
         advice: {
+          chargedRateLimit: "New API upstreams may have charged for this request. Wait before resending and check the route if failures continue.",
+          chargedConversation: "This commonly occurs when an account changes mid-conversation. Resending unchanged often fails. Include the full history or start a new conversation.",
+          chargedUnclear: "Provide the request ID to the upstream for investigation.",
+          contextLength: "Resending unchanged will still fail. Shorten the conversation.",
+
           upstreamFailed: 'Inspect the recorded upstream attempt and diagnostic text.',
           recordedTimeout: 'Inspect the diagnostic text; the timeout stage is unknown if not recorded.',
           routing: "Check the group candidate accounts, scheduling availability and model configuration.",

@@ -382,6 +382,16 @@ export default {
           OLLAMA_CLOUD_USAGE_REFRESH_RATE_LIMITED: '刷新过于频繁，请在 {retry_after_seconds} 秒后重试。'
         }
       },
+      newAPIUpstream: {
+        title: "上游类型",
+        auto: "自动",
+        other: "不是 New API",
+        hint: "New API 类上游开始返回后中途失败也可能扣费。系统设置中开启“减少中途失败的重复扣费”后，主站会减少同一对话的重复扣费。",
+        listHint: "上游是 New API 类站点，开始返回后中途失败也可能扣费",
+        group: "自动识别：是 New API（调度站分组登记）",
+        header: "自动识别：是 New API（上游回复头）",
+        unknown: "自动识别：尚未识别。下次倍率探测或中途失败时会自动识别。",
+      },
       upstreamBilling: {
         newAPITitle: 'New API 公开分组倍率',
         newAPIGroup: '登记分组：{value}',

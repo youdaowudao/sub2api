@@ -832,10 +832,13 @@ func lockAndMergeAccountProbeExtra(
             `+whitelistTypeProjection+`,
             CASE WHEN extra ? 'scheduled_whitelist_test' THEN proxy_id END,
             CASE WHEN extra ? 'scheduled_whitelist_test' THEN extra
-                 WHEN extra ? 'openai_reasoning_effort_mappings'
+                 ELSE COALESCE(CASE WHEN extra ? 'openai_reasoning_effort_mappings'
                  THEN jsonb_build_object('openai_reasoning_effort_mappings',extra->'openai_reasoning_effort_mappings')
                     || CASE WHEN extra ? 'auto_http_cooldowns' THEN jsonb_build_object('auto_http_cooldowns',extra->'auto_http_cooldowns') ELSE '{}'::jsonb END
                  WHEN extra ? 'auto_http_cooldowns' THEN jsonb_build_object('auto_http_cooldowns',extra->'auto_http_cooldowns')
+                    END, '{}'::jsonb)
+                    || CASE WHEN extra ? 'upstream_newapi_manual' THEN jsonb_build_object('upstream_newapi_manual', extra->'upstream_newapi_manual') ELSE '{}'::jsonb END
+                    || CASE WHEN extra ? 'upstream_newapi_detected' THEN jsonb_build_object('upstream_newapi_detected', extra->'upstream_newapi_detected') ELSE '{}'::jsonb END
             END`+geminiProjection+whitelistScopeProjection+`
 		FROM accounts
         WHERE id = $1 AND deleted_at IS NULL`+billingScope+`
@@ -1002,6 +1005,18 @@ func lockAndMergeAccountProbeExtra(
 		service.OpenCodeGoUsageSnapshotExtraKey,
 	} {
 		delete(extra, key)
+	}
+	for _, key := range []string{service.UpstreamNewAPIManualExtraKey, service.UpstreamNewAPIDetectedExtraKey} {
+		delete(extra, key)
+		if value, present := currentManagedExtra[key]; present {
+			extra[key] = value
+		}
+	}
+	if settings.NewAPIManualProvided {
+		delete(extra, service.UpstreamNewAPIManualExtraKey)
+		if settings.NewAPIManual != nil {
+			extra[service.UpstreamNewAPIManualExtraKey] = *settings.NewAPIManual
+		}
 	}
 	probeAccount := service.IsUpstreamBillingProbeIdentity(account.Platform, account.Type)
 	newAPIRegistered := false
@@ -3459,7 +3474,11 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	rateMultiplier *float64,
 	group service.BillingGroupInfo,
 ) error {
-	payload, err := json.Marshal(map[string]any{service.UpstreamBillingProbeExtraKey: snapshot})
+	extraPatch := map[string]any{service.UpstreamBillingProbeExtraKey: snapshot}
+	if baseURL := account.GetCredential("base_url"); snapshot.NewAPIDetected && baseURL != "" {
+		extraPatch[service.UpstreamNewAPIDetectedExtraKey] = baseURL
+	}
+	payload, err := json.Marshal(extraPatch)
 	if err != nil {
 		return err
 	}

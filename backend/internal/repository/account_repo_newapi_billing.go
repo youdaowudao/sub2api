@@ -74,3 +74,30 @@ func (r *accountRepository) updateUpstreamNewAPIGroupInTx(ctx context.Context, a
 	}
 	return enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, nil)
 }
+
+// MarkNewAPIUpstreamDetected records the response header without overriding
+// concurrent administrator decisions or a changed upstream address.
+func (r *accountRepository) MarkNewAPIUpstreamDetected(ctx context.Context, id int64, baseURL string) (bool, error) {
+	if baseURL == "" {
+		return false, nil
+	}
+	result, err := clientFromContext(ctx, r.client).ExecContext(ctx, `
+ UPDATE accounts
+ SET extra = jsonb_set(COALESCE(extra, '{}'::jsonb), '{upstream_newapi_detected}', to_jsonb($2::text), true),
+     updated_at = NOW()
+ WHERE id = $1 AND deleted_at IS NULL AND type = 'apikey'
+   AND credentials ->> 'base_url' = $2
+   AND jsonb_typeof(extra -> 'upstream_newapi_manual') IS DISTINCT FROM 'boolean'
+   AND jsonb_typeof(extra -> 'upstream_newapi_group') IS DISTINCT FROM 'string'
+   AND extra -> 'upstream_newapi_detected' IS DISTINCT FROM to_jsonb($2::text)
+ `, id, baseURL)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil || affected == 0 {
+		return false, err
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
+}
