@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -161,4 +163,36 @@ func TestOpenAIGatewayHandlerResponses_TextRequestIgnoresImageSizeTiers(t *testi
 
 	require.NotEmpty(t, upstream.calls())
 	require.Equal(t, int64(1), upstream.calls()[0])
+}
+
+func TestAsyncCompatibleImagesNoCandidateIsPollableWithoutPost(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := &openAIImagesFailoverHTTPUpstream{}
+	handler := newOpenAIImagesSizeRoutingTestHandler(t, []service.Account{newOpenAIImagesSizeRoutingAccount(1)}, upstream)
+	tasks := service.NewImageTaskServiceWithUploader(&asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}, nil, time.Hour, time.Minute)
+	h := NewAsyncImageHandler(tasks, handler)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		groupID := int64(3)
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 9, UserID: 7, GroupID: &groupID, Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI, AllowImageGeneration: true}, User: &service.User{ID: 7}})
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+		c.Next()
+	})
+	router.POST("/v1/images/generations/async", h.Submit)
+	router.GET("/v1/images/tasks/:task_id", h.Get)
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations/async", bytes.NewBufferString(`{"model":"muse-image-2.0","prompt":"draw"}`))
+	req.Header.Set("Content-Type", "application/json")
+	accepted := httptest.NewRecorder()
+	router.ServeHTTP(accepted, req)
+	require.Equal(t, http.StatusAccepted, accepted.Code, accepted.Body.String())
+	poll := accepted.Header().Get("Location")
+	require.NotEmpty(t, poll)
+	require.Eventually(t, func() bool {
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, httptest.NewRequest(http.MethodGet, poll, nil))
+		message := gjson.GetBytes(out.Body.Bytes(), "error.message").String()
+		return out.Code == http.StatusOK && gjson.GetBytes(out.Body.Bytes(), "status").String() == service.ImageTaskStatusFailed &&
+			(strings.Contains(message, "not supported by any configured account") || strings.Contains(message, "No available compatible accounts"))
+	}, time.Second, 10*time.Millisecond)
+	require.Empty(t, upstream.calls())
 }

@@ -1832,6 +1832,11 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 ) (*OpenAIForwardResult, error) {
 	startTime := time.Now()
 	requestModel := strings.TrimSpace(parsed.Model)
+	if requestModel != "" {
+		if err := validateOpenAIImagesModel(requestModel); err != nil {
+			return nil, err
+		}
+	}
 	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
 		requestModel = mapped
 	}

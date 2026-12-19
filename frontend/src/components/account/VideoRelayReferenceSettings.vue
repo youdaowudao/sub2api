@@ -18,7 +18,14 @@ const quantities = [
   { key: 'max_images', max: 30 }, { key: 'max_videos', max: 10 },
   { key: 'max_audios', max: 10 }, { key: 'max_total', max: 50 }
 ] as const
-const booleans = ['allow_first_frame', 'allow_last_frame', 'allow_image_base64', 'allow_audio_only', 'require_image_or_video'] as const
+const baseFlags = ['allow_first_frame', 'allow_last_frame', 'allow_image_base64', 'allow_audio_only', 'require_image_or_video'] as const
+const extendedFlags = ['allow_frames_with_references', 'allow_last_frame_without_first', 'count_frames_as_images', 'allow_previous_video', 'allow_mute_voice'] as const
+type Flag = typeof baseFlags[number] | typeof extendedFlags[number]
+const format = computed(() => row.value.reference_format ?? props.defaults?.reference_format ?? 'arrays')
+const booleans = computed<Flag[]>(() => [
+  ...baseFlags,
+  ...extendedFlags.filter(key => format.value === 'arrays' || effective.value[key])
+])
 const durations = ['video_min_seconds', 'video_max_seconds', 'video_total_max_seconds', 'audio_total_max_seconds'] as const
 function customLimits(enabled: boolean) {
   if (enabled) row.value.reference_limits = JSON.parse(JSON.stringify(effective.value)) as VideoRelayReferenceLimits
@@ -36,10 +43,15 @@ function updateRelative(event: Event) {
   const value = (event.target as HTMLSelectElement).value
   if (row.value.reference_upstream_limits) row.value.reference_upstream_limits.video_total_le_output = value === '' ? null : value === 'true'
 }
-function toggleFlag(key: typeof booleans[number], event: Event) {
+function toggleFlag(key: Flag, event: Event) {
   const limits = row.value.reference_limits
   if (!limits) return
-  limits[key] = (event.target as HTMLInputElement).checked
+  const checked = (event.target as HTMLInputElement).checked
+  if (extendedFlags.some(flag => flag === key) && !checked) {
+    delete limits[key as typeof extendedFlags[number]]
+  } else {
+    limits[key] = checked
+  }
   if (key === 'allow_image_base64' && !limits[key]) {
     limits.image_base64_max_bytes = 0
     limits.base64_total_max_bytes = 0
@@ -63,6 +75,7 @@ function upstreamText(value: VideoRelayReferenceUpstreamLimits | undefined, key:
       {{ t('admin.videoRelay.max_audios') }}: {{ effective.max_audios }} · {{ t('admin.videoRelay.max_total') }}: {{ effective.max_total }} ·
       {{ t('admin.videoRelay.reference_resolutions') }}: {{ (effective.reference_resolutions || []).join(', ') || '—' }}
       <span v-for="key in booleans.filter(key => effective[key])" :key="key"> · {{ t('admin.videoRelay.' + key) }}</span>
+      <span v-if="effective.allow_last_frame && !effective.allow_last_frame_without_first"> · {{ t('admin.videoRelay.lastFrameRequiresFirst') }}</span>
       <span v-if="effective.allow_image_base64"> · {{ effective.image_base64_max_bytes }} / {{ effective.base64_total_max_bytes }}</span>
     </p>
     <template v-else>
@@ -77,6 +90,7 @@ function upstreamText(value: VideoRelayReferenceUpstreamLimits | undefined, key:
         <input type="checkbox" :checked="row.reference_limits[key]" :data-testid="'video-reference-' + key" @change="toggleFlag(key, $event)" />
         {{ t('admin.videoRelay.' + key) }}
       </label>
+      <p v-if="row.reference_limits.allow_last_frame && !row.reference_limits.allow_last_frame_without_first" class="text-xs text-gray-500">{{ t('admin.videoRelay.lastFrameRequiresFirst') }}</p>
       <div v-if="row.reference_limits.allow_image_base64" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <label class="min-w-0 text-xs">
           {{ t('admin.videoRelay.image_base64_max_bytes') }}

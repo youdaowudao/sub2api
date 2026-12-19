@@ -313,13 +313,15 @@ func effectiveVideoRelaySpec(defaults, override map[string]any) (map[string]any,
 	}
 	if value, exists := override["reference_format"]; exists {
 		if !validVideoRelayReferenceFormat(value, false) {
-			return nil, fmt.Errorf("model reference_format must be single_video_url, fit_h3 or omitted")
+			return nil, fmt.Errorf("model reference_format must be arrays, frame_and_references, single_video_url, fit_h3 or omitted")
 		}
 		if override["reference_limits"] == nil {
-			if value == VideoRelayReferenceFitH3 {
+			switch value {
+			case VideoRelayReferenceFitH3:
 				return nil, errFitH3Limits
+			case VideoRelayReferenceSingleVideoURL:
+				return nil, errVideoRelaySingleSourceLimits
 			}
-			return nil, errVideoRelaySingleSourceLimits
 		}
 	}
 	return pickVideoRelaySettings(defaults, override, videoRelayLocalSpecKeys), nil

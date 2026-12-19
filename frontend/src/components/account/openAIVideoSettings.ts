@@ -4,6 +4,7 @@ export const OPENAI_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'] as const
 export const OPENAI_VIDEO_MAX_SECONDS = 2_147_483_647
 
 export type VideoRelayReferenceFormat = 'arrays' | 'frame_and_references'
+export type VideoRelayModelReferenceFormat = VideoRelayReferenceFormat | 'single_video_url' | 'fit_h3'
 export type VideoRelayStatusIdentity = 'strict' | 'path_bound'
 
 export interface VideoRelayReferenceLimits {
@@ -19,6 +20,11 @@ export interface VideoRelayReferenceLimits {
   allow_audio_only: boolean
   require_image_or_video: boolean
   reference_resolutions: string[]
+  allow_frames_with_references?: boolean
+  allow_last_frame_without_first?: boolean
+  count_frames_as_images?: boolean
+  allow_previous_video?: boolean
+  allow_mute_voice?: boolean
 }
 
 export interface VideoRelayReferenceUpstreamLimits {
@@ -40,13 +46,12 @@ export interface VideoRelaySpecFields {
   expected_minutes?: number | null
   longest_observed_minutes?: number | null
   timing_note?: string
+  reference_format?: VideoRelayModelReferenceFormat
   reference_limits?: VideoRelayReferenceLimits
   reference_upstream_limits?: VideoRelayReferenceUpstreamLimits
 }
 
-export type VideoRelayModelOverride = Partial<VideoRelaySpecFields> & {
-  reference_format?: 'single_video_url' | 'fit_h3'
-}
+export type VideoRelayModelOverride = Partial<VideoRelaySpecFields>
 
 export interface OpenAIVideoSettings extends VideoRelaySpecFields {
   reference_format?: VideoRelayReferenceFormat

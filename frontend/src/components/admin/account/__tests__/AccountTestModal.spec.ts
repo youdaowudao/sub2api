@@ -998,6 +998,29 @@ describe('AccountTestModal', () => {
     wrapper.unmount()
   })
 
+  it('tests an arbitrary mapped provider model using explicit Images mode', async () => {
+    getAvailableModels.mockResolvedValue([{id:'seedream-5.5',display_name:'Seedream'}])
+    global.fetch = vi.fn().mockResolvedValue(createStreamResponse([
+      'data: {"type":"test_start","model":"seedream-5.5"}\n',
+      'data: {"type":"image","image_url":"https://fixture.test/out.png"}\n',
+      'data: {"type":"test_complete","success":true}\n'
+    ])) as any
+    const wrapper = mountModal(alphaAccount)
+    await wrapper.setProps({show:true})
+    await flushPromises()
+    const single = wrapper.find('[data-testid="account-test-single-mode"]')
+    if (single.exists()) await single.trigger('click')
+    await wrapper.get('[data-testid="openai-account-test-mode"]').setValue('images')
+    await wrapper.get('textarea.textarea-stub').setValue('draw fixture')
+    const start = wrapper.findAll('button').find(button => button.isVisible() && button.text().includes('admin.accounts.startTest'))!
+    expect(start.element.disabled).toBe(false)
+    await start.trigger('click')
+    await flushPromises()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    const [, request] = (global.fetch as any).mock.calls[0]
+    expect(JSON.parse(request.body)).toEqual({model_id:'seedream-5.5',prompt:'draw fixture',mode:'images'})
+    wrapper.unmount()
+  })
   it('standalone search tests a manually entered model even with an empty catalog and disabled routing', async () => {
     getAvailableModels.mockResolvedValue([])
     let deliver!: (response: Response) => void

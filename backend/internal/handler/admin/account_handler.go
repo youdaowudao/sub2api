@@ -1788,6 +1788,10 @@ func (h *AccountHandler) testAccount(c *gin.Context, previewOnly bool) {
 			return
 		}
 	}
+	if service.IsImagesAccountTestMode(req.Mode) && (req.TestConcurrency != nil || req.MappingTarget != nil || req.PreviewModel != nil || req.ImageDataURL != "" || req.AudioDataURL != "" || strings.TrimSpace(req.ModelID) == "") {
+		response.BadRequest(c, "图片生成测试只支持单个已保存模型和提示词")
+		return
+	}
 	if req.TestConcurrency != nil {
 		if adminaccess.StandardAccountPrincipal(c.Request.Context()) == nil && (c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil) {
 			response.Error(c, http.StatusForbidden, "仅全权管理员可设置批量测试连接并发")

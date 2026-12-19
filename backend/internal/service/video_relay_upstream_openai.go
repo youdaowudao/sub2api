@@ -38,17 +38,19 @@ func invalidVideoRelayRequest(message string) *VideoRelayError {
 }
 
 type VideoRelayRequest struct {
-	Model       string
-	Prompt      string
-	Seconds     int
-	Resolution  string
-	AspectRatio string
-	Images      []string
-	Videos      []string
-	Audios      []string
-	FirstFrame  string
-	LastFrame   string
-	References  VideoRelayReferenceSummary
+	Model         string
+	Prompt        string
+	Seconds       int
+	Resolution    string
+	AspectRatio   string
+	Images        []string
+	Videos        []string
+	Audios        []string
+	FirstFrame    string
+	LastFrame     string
+	PreviousVideo string
+	MuteVoice     *bool
+	References    VideoRelayReferenceSummary
 }
 
 func (r VideoRelayRequest) ModerationBody() []byte {
@@ -83,6 +85,23 @@ func ParseVideoRelayRequest(contentType string, body []byte) (VideoRelayRequest,
 	for field, value := range in {
 		switch field {
 		case "model", "prompt", "images", "input_reference", "videos", "audios", "first_frame", "last_frame":
+		case "previous_video":
+			fields, err := decodeVideoRelayObjectFields(value, func(key string) error {
+				if key != "video_url" {
+					return errors.New("unknown previous_video field")
+				}
+				return nil
+			})
+			if err != nil || json.Unmarshal(fields["video_url"], &result.PreviousVideo) != nil || strings.TrimSpace(result.PreviousVideo) == "" {
+				return result, videoRelayReferenceError("Provide previous_video as an object containing video_url. 续写参数 previous_video 必须包含视频链接 video_url。")
+			}
+		case "mute_voice":
+			raw := string(bytes.TrimSpace(value))
+			if raw != "true" && raw != "false" {
+				return result, invalidVideoRelayRequest("mute_voice must be a boolean. 人物静音参数必须为 true 或 false。")
+			}
+			mute := raw == "true"
+			result.MuteVoice = &mute
 		case "seconds":
 			result.Seconds = videoRelayPositiveSeconds(value)
 			if result.Seconds == 0 {
@@ -126,7 +145,7 @@ func ParseVideoRelayRequest(contentType string, body []byte) (VideoRelayRequest,
 // original generic decoder used for bounded upstream replies.
 func validateVideoRelayRequestField(field string) error {
 	switch field {
-	case "model", "prompt", "seconds", "resolution", "aspect_ratio", "n", "images", "input_reference", "videos", "audios", "first_frame", "last_frame":
+	case "model", "prompt", "seconds", "resolution", "aspect_ratio", "n", "images", "input_reference", "videos", "audios", "first_frame", "last_frame", "previous_video", "mute_voice":
 		return nil
 	default:
 		return invalidVideoRelayRequest(unsupportedVideoRelayFieldMessage(field))
@@ -504,16 +523,32 @@ func BuildVideoRelaySubmitBody(input VideoRelayRequest, task *VideoRelayTask, fo
 	if task == nil {
 		return nil, errors.New("missing video task")
 	}
+	if format != VideoRelayReferenceArrays && (input.PreviousVideo != "" || input.MuteVoice != nil) {
+		return nil, errors.New("invalid video submission options for reference format")
+	}
 	if format == VideoRelayReferenceFitH3 {
 		return buildFitH3SubmitBody(input, task)
 	}
+	type previousVideo struct {
+		VideoURL string `json:"video_url"`
+	}
+	var previous *previousVideo
+	if input.PreviousVideo != "" {
+		url, valid := normalizeVideoRelayReferenceURL(input.PreviousVideo)
+		if !valid {
+			return nil, errors.New("invalid previous video URL")
+		}
+		previous = &previousVideo{VideoURL: url}
+	}
 	head, err := json.Marshal(struct {
-		Model       string `json:"model"`
-		Prompt      string `json:"prompt"`
-		Seconds     string `json:"seconds"`
-		Resolution  string `json:"resolution"`
-		AspectRatio string `json:"aspect_ratio,omitempty"`
-	}{task.UpstreamModel, input.Prompt, strconv.Itoa(task.Seconds), task.Resolution, input.AspectRatio})
+		Model         string         `json:"model"`
+		Prompt        string         `json:"prompt"`
+		Seconds       string         `json:"seconds"`
+		Resolution    string         `json:"resolution"`
+		AspectRatio   string         `json:"aspect_ratio,omitempty"`
+		PreviousVideo *previousVideo `json:"previous_video,omitempty"`
+		MuteVoice     *bool          `json:"mute_voice,omitempty"`
+	}{task.UpstreamModel, input.Prompt, strconv.Itoa(task.Seconds), task.Resolution, input.AspectRatio, previous, input.MuteVoice})
 	if err != nil {
 		return nil, err
 	}
@@ -525,21 +560,12 @@ func BuildVideoRelaySubmitBody(input VideoRelayRequest, task *VideoRelayTask, fo
 	fields := make([]field, 0, 3)
 	switch format {
 	case VideoRelayReferenceArrays:
-		if input.FirstFrame != "" || input.LastFrame != "" {
-			return nil, errors.New("invalid video reference format")
-		}
 		fields = append(fields, field{"images", input.Images, true}, field{"videos", input.Videos, true}, field{"audios", input.Audios, true})
 	case VideoRelayReferenceFrames:
 		if len(input.Videos) > 0 || len(input.Audios) > 0 || input.LastFrame != "" && input.FirstFrame == "" || input.FirstFrame != "" && len(input.Images) > 0 {
 			return nil, errors.New("invalid video reference format")
 		}
 		fields = append(fields, field{"reference_images", input.Images, true})
-		if input.FirstFrame != "" {
-			fields = append(fields, field{"image", []string{input.FirstFrame}, false})
-		}
-		if input.LastFrame != "" {
-			fields = append(fields, field{"last_frame", []string{input.LastFrame}, false})
-		}
 	case VideoRelayReferenceSingleVideoURL:
 		if len(input.Videos) != 1 || len(input.Images) != 0 || len(input.Audios) != 0 || input.FirstFrame != "" || input.LastFrame != "" {
 			return nil, errors.New("invalid video reference format")
@@ -547,6 +573,12 @@ func BuildVideoRelaySubmitBody(input VideoRelayRequest, task *VideoRelayTask, fo
 		fields = append(fields, field{"video_url", input.Videos, false})
 	default:
 		return nil, errors.New("unknown video reference format")
+	}
+	if input.FirstFrame != "" {
+		fields = append(fields, field{"image", []string{input.FirstFrame}, false})
+	}
+	if input.LastFrame != "" {
+		fields = append(fields, field{"last_frame", []string{input.LastFrame}, false})
 	}
 	// Encode the small URL fields normally (preserving legacy JSON escaping).
 	// For validated inline strings only the quotes are added, not a copy of

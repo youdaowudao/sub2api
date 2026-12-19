@@ -170,6 +170,11 @@ export default {
 
   identityChanged: 'Your login changed. Previous data and drafts were cleared; refresh to continue.', forbidden: 'This session cannot view or change these specifications.',
   framesExclusive: 'First/last frames cannot be combined with reference materials.', lastNeedsFirst: 'A last frame requires a first frame.',
+  framesWithReferences: 'Frames can be combined with reference materials.',
+  lastFrameAlone: 'A last frame can be submitted on its own.',
+  framesCountAsImages: 'Frames count toward the image limit.',
+  previousVideo: 'Video continuation supported (fixed price depends on ordinary reference videos)',
+  muteVoice: 'Voice muting supported (keep sound effects)',
 
   title: 'Video model specifications', adminTasks: 'Video tasks', userTasks: 'My tasks',
   adminIntro: 'Review and maintain the actual video specifications, selling prices and model notes for each group. Changes use the same configuration as the catalogs and future tasks.',

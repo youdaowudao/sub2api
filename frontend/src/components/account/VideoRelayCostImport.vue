@@ -42,7 +42,7 @@ function detach<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T 
 
 const previewFields = ['resolutions', 'min_seconds', 'max_seconds', 'default_seconds', 'allowed_seconds',
   'models_by_seconds', 'cost_rules', 'expected_minutes', 'longest_observed_minutes', 'timing_note'] as const
-function previewRow(row: Partial<VideoRelaySpecFields>): Partial<VideoRelaySpecFields> {
+function previewRow(row: Partial<VideoRelaySpecFields>): Partial<Pick<VideoRelaySpecFields, typeof previewFields[number]>> {
   return Object.fromEntries(previewFields.filter(field => own(row, field)).map(field => [field, row[field]]))
 }
 function buildRequest(): VideoPricingPreviewRequest {

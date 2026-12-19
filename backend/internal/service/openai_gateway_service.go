@@ -757,6 +757,10 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 		}
 		return restricted
 	}
+	if OpenAIImagesEndpointFromContext(ctx) {
+		upstreamModel := strings.TrimSpace(account.GetMappedModel(imagesForwardModel(ctx, requestedModel)))
+		return upstreamModel != "" && s.channelService.IsModelRestricted(ctx, groupID, upstreamModel)
+	}
 	if _, ok := ctx.Value(openAIAlphaSearchChannelRequestedModelKey{}).(string); ok {
 		upstreamModel := resolveOpenAIAlphaSearchUpstreamModel(account, requestedModel)
 		if upstreamModel == "" {

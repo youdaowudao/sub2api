@@ -7,7 +7,7 @@ import Recent from '@/components/user/dashboard/UserDashboardRecentUsage.vue'
 import QuickStart from '@/components/user/dashboard/UserDashboardQuickStart.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 const { trend, models, recent, stats, refreshUser } = vi.hoisted(() => ({ trend: vi.fn(), models: vi.fn(), recent: vi.fn(), stats: vi.fn(), refreshUser: vi.fn() }))
-const testUser = { id: 7 }
+const testUser = { id: 7, created_at: '2026-10-25T00:00:00Z' }
 const testSession = (id: number) => `test.${btoa(JSON.stringify({ user_id: id, sid: `session-${id}` })).replace(/=+$/, '')}.test`
 vi.mock('@/api/usage', () => ({ usageAPI: { getDashboardStats: stats, getDashboardTrend: trend, getDashboardModels: models, getByDateRange: recent } }))
 vi.mock('@/api/checkin', () => ({ checkinAPI: { get: vi.fn().mockResolvedValue({enabled:false}) } }))
@@ -42,6 +42,7 @@ describe('user dashboard applied range', () => {
     stats.mockResolvedValueOnce({ total_requests: 3 })
     const w = await view()
     expect(w.getComponent(QuickStart).props('statsAccountId')).toBe(7)
+    expect(w.getComponent(QuickStart).props('accountCreatedAt')).toBe(testUser.created_at)
     expect(stats.mock.calls[0][0].sessionGuard(testSession(7))).toBe(true)
     expect(stats.mock.calls[0][0].sessionGuard(testSession(8))).toBe(false)
   })

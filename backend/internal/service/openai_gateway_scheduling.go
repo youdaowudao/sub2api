@@ -556,6 +556,7 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 		return "model_not_supported"
 	}
 	if !account.SupportsOpenAIEndpointCapability(requiredCapability) ||
+		(requiredCapability == OpenAIEndpointCapabilityImages && !imagesAccountModelSupported(ctx, account, requestedModel)) ||
 		mixedOpenAIAccountRejectsMappedImageModel(account, requiredCapability, requestedModel, requireCompact) {
 		if account.IsGrok() && requiredCapability == OpenAIEndpointCapabilityGrokMediaGeneration {
 			_, reason := account.GrokMediaGenerationEligibility()

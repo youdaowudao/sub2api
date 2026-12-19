@@ -557,3 +557,24 @@ func TestOpenAIImageSizeTierUnsupported(t *testing.T) {
 	_, unsupported = svc.OpenAIImageSizeTierUnsupported(context.Background(), &groupID, "gpt-5.4", "3840x2160", OpenAIEndpointCapabilityChatCompletions, "")
 	require.False(t, unsupported)
 }
+
+func TestSelectAccountWithSchedulerForImages_GenericActualModelUsesAPIKey(t *testing.T) {
+	for _, mode := range openAIImageSizeSchedulerModes {
+		t.Run(mode.name, func(t *testing.T) {
+			groupID := int64(93001)
+			oauth := newOpenAIImageSizeTestAccount(81001, 0)
+			oauth.Type = AccountTypeOAuth
+			oauth.Credentials = map[string]any{"model_mapping": map[string]any{"gpt-image-2": "seedream-5.5"}}
+			key := newOpenAIImageSizeTestAccount(81002, 5)
+			key.Credentials = map[string]any{"model_mapping": map[string]any{"gpt-image-2": "seedream-5.5"}}
+			svc := newOpenAIImageSizeSchedulerTestService(mode, []Account{oauth, key}, nil, schedulerTestConcurrencyCache{})
+			selection, _, err := svc.SelectAccountWithSchedulerForImages(WithOpenAIImagesEndpoint(context.Background()), &groupID, "", "gpt-image-2", nil, OpenAIImagesCapabilityNative)
+			require.NoError(t, err)
+			require.NotNil(t, selection)
+			require.Equal(t, key.ID, selection.Account.ID)
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+		})
+	}
+}

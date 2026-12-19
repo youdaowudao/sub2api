@@ -663,6 +663,83 @@ describe('user KeysView column settings', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  const antigravityKey = (status = 'active') => ({
+    ...createApiKey(),
+    id: 5,
+    name: 'Gemini',
+    key: 'synthetic_offline_key',
+    group_id: 5,
+    status,
+    group: { id: 5, name: 'Gemini', platform: 'gemini', status: 'active' },
+  })
+
+  it.each(['active', 'quota_exhausted'])('hands the selected %s key to the helper offline, but respects a simultaneous deletion', async status => {
+    const selected = antigravityKey(status)
+    getKeyById.mockReset()
+    listKeys.mockResolvedValueOnce({ items: [selected], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    const button = wrapper.get('[data-testid="codex-import"]')
+    const location = { href: '' }
+    vi.stubGlobal('location', location)
+    try {
+      const offline = { status: 0, code: 'ERR_NETWORK' }
+      getPublicSettings.mockRejectedValue(offline)
+      getKeyById.mockRejectedValueOnce(offline)
+      await button.trigger('click')
+      await flushPromises()
+      expect(location.href).toBe('usegoodai://import?v=2&app=antigravity&key=synthetic_offline_key&name=Gemini')
+      location.href = ''
+      getKeyById.mockRejectedValueOnce({ status: 404 })
+      await button.trigger('click')
+      await flushPromises()
+      expect(location.href).toBe('')
+      expect(showError).toHaveBeenCalledWith('keys.importCheckFailed')
+      expect(keysAPI.create).not.toHaveBeenCalled()
+    } finally {
+      getKeyById.mockReset()
+      vi.unstubAllGlobals()
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['inactive key', 'changed platform', 'changed group', 'rotated key', 'failed check'])(
+    'does not launch Antigravity or create another key after %s',
+    async (failure) => {
+      const selected = antigravityKey()
+      getKeyById.mockReset()
+      listKeys.mockResolvedValueOnce({ items: [selected], total: 1, page: 1, page_size: 20, pages: 1 })
+      const wrapper = await mountView()
+      const button = wrapper.get('[data-testid="codex-import"]')
+      expect(button.attributes('data-app')).toBe('antigravity')
+      if (failure === 'failed check') {
+        getKeyById.mockRejectedValueOnce(new Error('check failed'))
+      } else {
+        const latest = { ...selected, group: { ...selected.group } }
+        if (failure === 'inactive key') latest.status = 'inactive'
+        if (failure === 'changed platform') latest.group.platform = 'openai'
+        if (failure === 'changed group') latest.group_id = latest.group.id = 6
+        if (failure === 'rotated key') latest.key = 'sk-rotated'
+        getKeyById.mockResolvedValueOnce(latest)
+      }
+      const location = { href: '' }
+      vi.stubGlobal('location', location)
+      try {
+        await button.trigger('click')
+        await flushPromises()
+        expect(getKeyById).toHaveBeenCalledTimes(1)
+        expect(getKeyById).toHaveBeenCalledWith(5)
+        expect(getPublicSettings).toHaveBeenCalledTimes(2)
+        expect(location.href).toBe('')
+        expect(showError).toHaveBeenCalledWith(failure === 'failed check' ? 'keys.importCheckFailed' : 'keys.importChanged')
+        expect(keysAPI.create).not.toHaveBeenCalled()
+      } finally {
+        getKeyById.mockReset()
+        vi.unstubAllGlobals()
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('shows the real destination and launches the right protocol for all supported group types', async () => {
     const row = (id: number, platform: string | null, status = 'active', allowImage = false) => ({
       ...createApiKey(),

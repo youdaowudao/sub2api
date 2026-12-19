@@ -102,6 +102,8 @@ func (h *VideoRelayHandler) Submit(c *gin.Context) {
 	input.Audios = nil
 	input.FirstFrame = ""
 	input.LastFrame = ""
+	input.PreviousVideo = ""
+	input.MuteVoice = nil
 	releaseParse()
 	decision := gateway.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIImages, input.Model, input.ModerationBody())
 	if decision != nil && !decision.AllowNextStage {

@@ -939,6 +939,15 @@ describe('video RMB and reference notes in model plaza',()=>{
     expect(w.text()).not.toContain('¥0.123457')
     expect(w.text()).toContain('$3.00') // non-video pricing unchanged
   })
+  it('displays the true combined material limit and independent last frame',()=>{
+    const refs={min_videos:1,max_videos:5,max_images:20,max_audios:5,max_total:30,allow_first_frame:true,allow_last_frame:true,allow_frames_with_references:true,allow_last_frame_without_first:true,count_frames_as_images:true,allow_previous_video:true,allow_mute_voice:true}
+    const w=mountTable([model('extended',{...spec,combinations:[{...fixed,references:refs}]})],1)
+    expect(w.text()).toContain('modelPlaza.video.total')
+    expect(w.text()).toContain('videoSpecs.lastFrameAlone')
+    expect(w.text()).toContain('modelPlaza.video.firstFrame')
+    expect(w.text()).not.toContain('modelPlaza.video.firstLastFrame')
+    expect(w.text()).toContain('videoSpecs.previousVideo')
+  })
   it('keeps source video and temporarily absent 480P distinct from ordinary references',async()=>{
     const source=model('omni-fast-v2v',{...spec,combinations:[{...fixed,references:{min_videos:1,max_videos:1,single_video_url_required:true},price:{unit:'per_item',amount:1.95}}]})
     const real=model(realID,{...spec,sale_notices:[{resolution:'480p',with_video:true,seconds:{min:5,max:15}}]})

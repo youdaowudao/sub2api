@@ -1897,6 +1897,7 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 		return false, "channel_upstream_restricted"
 	}
 	if !accountSupportsOpenAICapabilities(account, req.RequiredCapability, req.RequiredImageCapability) ||
+		(req.RequiredCapability == OpenAIEndpointCapabilityImages && !imagesAccountModelSupported(ctx, account, req.RequestedModel)) ||
 		mixedOpenAIAccountRejectsMappedImageModel(account, req.RequiredCapability, req.RequestedModel, req.RequireCompact) {
 		return false, "capability_mismatch"
 	}

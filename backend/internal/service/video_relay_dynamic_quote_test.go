@@ -341,11 +341,15 @@ func TestVideoRelayDynamicSnapshotLimitSources(t *testing.T) {
 
 func TestVideoRelayDynamicFreshRevocationUsesSelectedValidation(t *testing.T) {
 	sale, cost := dynamicRule("", VideoRelayPricePerItem, 2, .3), dynamicRule("", VideoRelayPricePerItem, 1, .17)
-	a := fixtureVideoRelayReferenceAccount(1, map[string]any{"reference_limits": map[string]any{"max_videos": 1, "max_total": 1, "reference_resolutions": []string{"720p"}}, "reference_upstream_limits": map[string]any{"video_total_le_output": true}, "cost_rules": []VideoRelayPriceRule{cost}})
+	a := fixtureVideoRelayReferenceAccount(1, map[string]any{"reference_limits": map[string]any{"max_videos": 1, "max_total": 2, "allow_previous_video": true, "reference_resolutions": []string{"720p"}}, "reference_upstream_limits": map[string]any{"video_total_le_output": true}, "cost_rules": []VideoRelayPriceRule{cost}})
 	attachVideoRelayProfileFixture(t, &a, map[string][]string{"base-video": {"720p"}})
 	specs := &videoRelaySelectionSpecs{seconds: 5, resolution: "720p", pricing: &ChannelModelPricing{VideoRules: []VideoRelayPriceRule{sale}}, references: VideoRelayReferenceSummary{Videos: 1}, dynamicEnabled: true, groupID: 10}
 	ctx := context.WithValue(context.Background(), videoRelayChannelModelKey{}, videoRelayChannelModel{requested: "public", mapping: ChannelMappingResult{MappedModel: "public"}, specs: specs})
 	require.Empty(t, videoRelayCandidateRejection(ctx, &a))
+	withContinuation := &videoRelaySelectionSpecs{seconds: 5, resolution: "720p", pricing: specs.pricing, references: VideoRelayReferenceSummary{Videos: 1, PreviousVideo: true}, dynamicEnabled: true, groupID: 10}
+	continuationCtx := context.WithValue(context.Background(), videoRelayChannelModelKey{}, videoRelayChannelModel{requested: "public", mapping: ChannelMappingResult{MappedModel: "public"}, specs: withContinuation})
+	require.Equal(t, "video_reference_mismatch", videoRelayCandidateRejection(continuationCtx, &a))
+	require.False(t, withContinuation.dynamicEligible(&a, "base-video", "base-video", 5, "720p"))
 	// Same selected ID, fresh account lacks the formerly qualified cost.
 	a.Credentials[OpenAIVideoRelayCredentialsKey].(map[string]any)["cost_rules"] = []VideoRelayPriceRule{}
 	videoRelayRecordDBFresh(ctx, &a)

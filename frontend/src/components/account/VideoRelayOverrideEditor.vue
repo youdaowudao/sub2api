@@ -11,7 +11,7 @@ const seconds=['min_seconds','default_seconds','max_seconds'] as const
 
 function changeReferenceFormat(event: Event) {
   const value = (event.target as HTMLSelectElement).value
-  if (value === 'single_video_url' || value === 'fit_h3') row.value.reference_format = value
+  if (value === 'arrays' || value === 'frame_and_references' || value === 'single_video_url' || value === 'fit_h3') row.value.reference_format = value
   else delete row.value.reference_format
 }
 
@@ -53,6 +53,8 @@ function toggleSeconds(key: typeof seconds[number],event:Event) {
     <label class="block min-w-0 text-sm">{{ t('admin.videoRelay.submitFormat') }}
       <select :value="row.reference_format ?? ''" class="input mt-1 min-w-0 max-w-full" data-testid="video-model-reference-format" @change="changeReferenceFormat">
         <option value="">{{ t('admin.videoRelay.referenceInheritAccount') }}</option>
+        <option value="arrays">{{ t('admin.videoRelay.referenceArrays') }}</option>
+        <option value="frame_and_references">{{ t('admin.videoRelay.referenceFrames') }}</option>
         <option value="single_video_url">{{ t('admin.videoRelay.referenceSingleVideo') }}</option>
         <option value="fit_h3">FIT H3</option>
       </select>
