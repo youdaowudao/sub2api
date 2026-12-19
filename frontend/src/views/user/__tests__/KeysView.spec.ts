@@ -382,6 +382,56 @@ describe('user KeysView column settings', () => {
   })
 
   it.each([
+    { choice: 'claudeCode', app: 'claude' },
+    { choice: 'codexHttp', app: 'codex' },
+    { choice: 'geminiCli', app: 'gemini' },
+  ])('imports a composite key to CC Switch as $app after choosing $choice', async ({ choice, app }) => {
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Composite group', platform: 'composite' } }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+
+    try {
+      const importButton = wrapper.get('[data-tour="key-ccs"]')
+      await importButton.trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+      expect(open).not.toHaveBeenCalled()
+      const dialogText = wrapper.get('[role="dialog"]').text()
+      expect(dialogText).toContain('keys.ccsClientSelect.claudeCode')
+      expect(dialogText).toContain('keys.ccsClientSelect.codexHttp')
+      expect(dialogText).toContain('keys.ccsClientSelect.geminiCli')
+      expect(dialogText).not.toContain('keys.ccsClientSelect.codexWebSocket')
+
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      expect(open).not.toHaveBeenCalled()
+      await importButton.trigger('click')
+      await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(open).toHaveBeenCalledTimes(1)
+      const params = new URL(open.mock.calls[0][0] as string).searchParams
+      expect(params.get('app')).toBe(app)
+
+      if (app === 'claude' || app === 'gemini') {
+        expect(params.get('endpoint')).toBe(window.location.origin)
+        expect(params.has('config')).toBe(false)
+      } else {
+        const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
+        const [, provider] = config.split('[model_providers.sub2api]\n')
+        expect(provider).toContain('\nsupports_websockets = false\n')
+        expect(provider).toContain(`base_url = "${window.location.origin}"`)
+      }
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
     { platform: 'openai', choice: 'codexHttp', app: 'codex', webSocket: false },
     { platform: 'openai', choice: 'codexWebSocket', app: 'codex', webSocket: true },
     { platform: 'antigravity', choice: 'geminiCli', app: 'gemini', webSocket: undefined },

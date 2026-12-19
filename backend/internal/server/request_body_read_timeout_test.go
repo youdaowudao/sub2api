@@ -167,7 +167,7 @@ func TestHTTPServerResponsesUploadFailureAdvice(t *testing.T) {
 		name, partial, expected string
 		status                  int
 	}{
-		{"timeout", "abc", "Timed out reading request body 上传超时。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。", http.StatusRequestTimeout},
+		{"timeout", "abc", `^Timed out reading request body 上传超时：请求约 1\.0 MB，[0-9]+ 秒内只收到 3 字节。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。$`, http.StatusRequestTimeout},
 		{"limit", "large", "Request body too large, limit is 4B 请求超过大小上限。请保留原会话和截图，在新会话用文字摘要继续。", http.StatusRequestEntityTooLarge},
 		{"client-close", "abc", "", pkghttputil.StatusClientClosedRequest},
 	} {
@@ -207,7 +207,14 @@ func TestHTTPServerResponsesUploadFailureAdvice(t *testing.T) {
 				require.NoError(t, resp.Body.Close())
 				require.NoError(t, err)
 				require.Equal(t, tc.status, resp.StatusCode)
-				require.JSONEq(t, "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\""+tc.expected+"\"}}", string(body))
+				if tc.status == http.StatusRequestTimeout {
+					var payload map[string]map[string]string
+					require.NoError(t, json.Unmarshal(body, &payload))
+					require.Equal(t, "invalid_request_error", payload["error"]["type"])
+					require.Regexp(t, tc.expected, payload["error"]["message"])
+				} else {
+					require.JSONEq(t, "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\""+tc.expected+"\"}}", string(body))
+				}
 			}
 			select {
 			case status := <-tail:

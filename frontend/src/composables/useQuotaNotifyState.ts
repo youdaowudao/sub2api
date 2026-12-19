@@ -20,13 +20,15 @@ export function useQuotaNotifyState() {
   })
 
   function loadGlobalState() {
-    adminAPI.settings
+    return adminAPI.settings
       .getSettings()
       .then((settings) => {
         globalEnabled.value = settings.account_quota_notify_enabled === true
+        return settings
       })
       .catch(() => {
         globalEnabled.value = false
+        return undefined
       })
   }
 

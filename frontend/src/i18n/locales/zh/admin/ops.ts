@@ -470,6 +470,7 @@ export default {
           encrypted: "会话内容无法解密或验证",
           continuation: "上游不支持当前会话续接方式",
           uploadTimeout: "网关读取上传请求体超时",
+          uploadInterrupted: "客户端在上传请求体途中断开连接",
           wsEmpty: "WebSocket 失败事件报告 input 数组为空；现有记录无法确定空输入来源",
         },
         advice: {
@@ -497,6 +498,7 @@ export default {
           encrypted: "核查原会话历史、对应线路及账号，不能仅凭此认定发生换号。",
           continuation: "核查原会话、完整历史和所用线路的续接能力。",
           uploadTimeout: "检查上传网络和请求大小后再提交。",
+          uploadInterrupted: "检查上传网络和请求大小后再提交。",
           wsEmpty: "检查会话请求与中间转换，现有证据不足以归责客户端或本站。",
         },
         diagnostic: {
@@ -570,6 +572,7 @@ export default {
         diagnosticPayloads: '诊断载荷',
         payloads: {
           client: '客户端响应',
+          upload: '上传情况',
           upstream_message: '上游消息',
           upstream_detail: '上游详情',
           upstream_events: '上游事件'

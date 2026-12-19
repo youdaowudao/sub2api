@@ -165,15 +165,34 @@ func TestGeminiScheduledWhitelistPauseAtHydration(t *testing.T) {
 		t.Fatalf("paused full Gemini account admitted or hydration repeated: selected=%t err=%v reads=%d", account != nil, err, cache.reads)
 	}
 
-	// The pause applies only to the same-name saved entry, not aliases or
-	// model-less public directory selection.
+	// The pause applies to the same-name saved entry. The alias remains eligible.
 	account, err = svc.SelectAccountForModel(context.Background(), nil, "", "alias")
 	if err != nil || account != paused || cache.reads != 2 {
 		t.Fatalf("non-identity selection changed: selected=%t err=%v reads=%d", account != nil, err, cache.reads)
 	}
 	account, err = svc.SelectAccountForModelsEndpoints(context.Background(), nil)
-	if err != nil || account != paused || cache.reads != 3 {
-		t.Fatalf("model-less directory selection changed: selected=%t err=%v reads=%d", account != nil, err, cache.reads)
+	if err == nil || account != nil || cache.reads != 2 {
+		t.Fatalf("mapped Gemini account should be skipped before directory hydration: selected=%t err=%v reads=%d", account != nil, err, cache.reads)
+	}
+
+	directoryCandidate := &Account{
+		ID: 2, Platform: PlatformGemini, Type: AccountTypeAPIKey,
+		Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 1,
+	}
+	directoryAccount := *directoryCandidate
+	directoryAccount.Credentials = map[string]any{"api_key": "test-api-key"}
+	directoryCache := &whitelistHydrationSequenceCache{
+		snapshotHydrationCache: snapshotHydrationCache{snapshot: []*Account{directoryCandidate}},
+		fullReads:              []*Account{&directoryAccount},
+	}
+	directorySvc := &GeminiMessagesCompatService{
+		schedulerSnapshot: NewSchedulerSnapshotService(directoryCache, nil, nil, nil, nil),
+		cache:             &mockGatewayCacheForPlatform{},
+		cfg:               testConfig(),
+	}
+	account, err = directorySvc.SelectAccountForModelsEndpoints(context.Background(), nil)
+	if err != nil || account != &directoryAccount || directoryCache.reads != 1 {
+		t.Fatalf("unmapped Gemini account should hydrate once for the directory: selected=%t err=%v reads=%d", account == &directoryAccount, err, directoryCache.reads)
 	}
 }
 

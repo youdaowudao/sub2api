@@ -470,6 +470,7 @@ export default {
           encrypted: "Conversation content could not be decrypted or verified",
           continuation: "Upstream does not support this continuation",
           uploadTimeout: "Gateway timed out reading the request upload",
+          uploadInterrupted: "Client disconnected while uploading the request body",
           wsEmpty: "WebSocket failure reports an empty input array; its origin is not established",
         },
         advice: {
@@ -497,6 +498,7 @@ export default {
           encrypted: "Inspect the original session, history and route; this alone does not prove an account switch.",
           continuation: "Inspect the original session, complete history and route continuation capability.",
           uploadTimeout: "Check network and upload size before resubmitting.",
+          uploadInterrupted: "Check network and upload size before resubmitting.",
           wsEmpty: "Inspect the request and transformation; the evidence does not establish which side produced the empty input.",
         },
         diagnostic: {
@@ -570,6 +572,7 @@ export default {
         diagnosticPayloads: 'Diagnostic Payloads',
         payloads: {
           client: 'Client Response',
+          upload: 'Upload progress',
           upstream_message: 'Upstream Message',
           upstream_detail: 'Upstream Detail',
           upstream_events: 'Upstream Events'

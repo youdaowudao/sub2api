@@ -492,6 +492,7 @@ const baseSettingsResponse = {
   max_claude_code_version: "",
   allow_ungrouped_key_scheduling: false,
   openai_ttft_mode: "semantic",
+  openai_ws_new_account_default_mode: "off",
   openai_native_tpm_stream_recovery_enabled: true,
   enable_fingerprint_unification: true,
   enable_metadata_passthrough: false,
@@ -2286,6 +2287,25 @@ describe("admin SettingsView payment visible method controls", () => {
 
     const payload = updateSettings.mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(payload.openai_ttft_mode).toBe("semantic");
+  });
+
+  it("loads and saves the default WS mode for new OpenAI accounts", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      openai_ws_new_account_default_mode: "http_bridge",
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+
+    const modeSelect = wrapper.get<HTMLSelectElement>('[data-testid="openai-ws-new-account-default-mode"]');
+    expect(modeSelect.element.value).toBe("http_bridge");
+    await modeSelect.setValue("passthrough");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("openai_ws_new_account_default_mode", "passthrough");
+    expect(modeSelect.element.value).toBe("passthrough");
   });
 
   it("loads fail-safe-off Ollama Cloud usage refresh settings and saves an explicit opt-in", async () => {

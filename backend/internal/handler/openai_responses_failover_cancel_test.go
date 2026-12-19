@@ -51,6 +51,11 @@ func (u *openAIResponsesFailoverCancelUpstream) calls() []int64 {
 
 func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUpstream) *OpenAIGatewayHandler {
 	t.Helper()
+	return newOpenAIResponsesFailoverTestHandlerWithSettings(t, upstream, nil)
+}
+
+func newOpenAIResponsesFailoverTestHandlerWithSettings(t *testing.T, upstream service.HTTPUpstream, settings *service.SettingService) *OpenAIGatewayHandler {
+	t.Helper()
 	accounts := []service.Account{
 		{
 			ID:          1,
@@ -98,7 +103,7 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 		nil,
 		nil,
 		nil,
-		nil,
+		settings,
 		nil,
 	)
 	billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
@@ -191,4 +196,35 @@ func TestOpenAIGatewayHandlerResponses_FailoverContinuesForConnectedClient(t *te
 	require.Equal(t, []int64{1, 2}, upstream.calls(), "在线客户端应正常切换账号")
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 	require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+}
+
+func TestOpenAIResponsesFastPolicyRejectionDoesNotReportAccountFailure(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	service.EnableOpenAIAdvancedSchedulerStickyWeightedForTest(t)
+	const denied = "priority denied by local Fast policy"
+	settings := service.NewSettingService(&contentModerationHandlerSettingRepo{}, nil)
+	require.NoError(t, settings.SetOpenAIFastPolicySettings(t.Context(), &service.OpenAIFastPolicySettings{
+		Rules: []service.OpenAIFastPolicyRule{{
+			ServiceTier:  service.OpenAIFastTierPriority,
+			Action:       service.BetaPolicyActionBlock,
+			Scope:        service.BetaPolicyScopeAll,
+			ErrorMessage: denied,
+		}},
+	}))
+	upstream := &openAIResponsesFailoverCancelUpstream{}
+	h := newOpenAIResponsesFailoverTestHandlerWithSettings(t, upstream, settings)
+	c, rec := newOpenAIResponsesFailoverTestContext(t, nil)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(
+		`{"model":"gpt-5.1","stream":false,"input":"hello","service_tier":"priority"}`,
+	))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	h.Responses(c)
+
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Equal(t, denied, gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+	require.Empty(t, upstream.calls())
+	metrics := h.gatewayService.SnapshotOpenAIAccountSchedulerMetrics()
+	require.Positive(t, metrics.SelectTotal, "must exercise the active account scheduler")
+	require.Zero(t, metrics.RuntimeStatsAccountCount, "local Fast rejection must not create an account failure sample")
 }

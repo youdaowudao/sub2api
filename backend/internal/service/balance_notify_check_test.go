@@ -82,6 +82,33 @@ func TestCheckBalanceAfterDeduction_NoCrossingNotFired(t *testing.T) {
 	s.CheckBalanceAfterDeduction(context.Background(), u, 5, 2)
 }
 
+type balanceNotifyCrossingSettings struct {
+	*mockSettingRepo
+	siteReads int
+}
+
+func (s *balanceNotifyCrossingSettings) GetValue(ctx context.Context, key string) (string, error) {
+	if key == SettingKeySiteName {
+		s.siteReads++
+	}
+	return s.mockSettingRepo.GetValue(ctx, key)
+}
+
+func TestNotifyBalanceLowUsesCommittedCrossing(t *testing.T) {
+	notifier, repo := newBalanceNotifyServiceForTest()
+	repo.data[SettingKeyBalanceLowNotifyEnabled] = "true"
+	repo.data[SettingKeyBalanceLowNotifyThreshold] = "10"
+	settings := &balanceNotifyCrossingSettings{mockSettingRepo: repo}
+	notifier.settingRepo = settings
+	committed := 9.99992187
+	// No recipient is configured. Dispatch loads the site name before sending.
+	notifyBalanceLow(context.Background(), &postUsageBillingParams{
+		User: &User{ID: 1, Balance: 10, BalanceNotifyEnabled: true},
+		Cost: &CostBreakdown{ActualCost: 0.000078125},
+	}, &billingDeps{balanceNotifyService: notifier}, &UsageBillingApplyResult{NewBalance: &committed})
+	require.Equal(t, 1, settings.siteReads)
+}
+
 // ---------- nil-service guards on CheckAccountQuotaAfterIncrement ----------
 
 func TestCheckAccountQuotaAfterIncrement_NilAccount(t *testing.T) {

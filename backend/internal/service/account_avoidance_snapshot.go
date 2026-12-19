@@ -74,8 +74,8 @@ func (s *openAIAccountModelTransientState) copyForAvoidance(ids map[int64]struct
 }
 
 func (s *openAIAccountModelTransientState) copyAvoidanceInto(ids map[int64]struct{}, out []avoidanceSample) []avoidanceSample {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for k, e := range s.entries {
 		if _, ok := ids[k.AccountID]; ok {
 			out = append(out, avoidanceSample{k.AccountID, k.Model, e.failureStreak, e.lastFailure, e.blockUntil})

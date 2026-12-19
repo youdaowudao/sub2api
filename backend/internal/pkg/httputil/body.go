@@ -214,7 +214,7 @@ func readRequestBodyChunksWithBudget(ctx context.Context, reader io.Reader, init
 			return requestBodyBuffer{}, &RequestBodyReadError{Err: err, BytesRead: int64(total + n)}
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return requestBodyBuffer{}, &RequestBodyReadError{Err: ctxErr, BytesRead: int64(total + n)}
+			return requestBodyBuffer{}, &RequestBodyReadError{Err: ctxErr, BytesRead: int64(total + n), reachedEOF: err == io.EOF}
 		}
 		if n > 0 {
 			chunks = append(chunks, chunk[:n])

@@ -216,3 +216,44 @@ func TestGetMappedModelResolvesBareGeminiModelForAllEntrypoints(t *testing.T) {
 		require.Empty(t, svc.getMappedModel(account, "gemini-9.9-flash"))
 	})
 }
+
+// AGY Desktop / CC Switch 按教程把档位写进模型 ID（gemini-4-neon-medium、gemini-4-neon-xhigh …），
+// 并在 generationConfig.thinkingConfig 里带上同档位。已带档位后缀的 ID（含 -xhigh）必须原样转发，
+// 不能被当作裸名再次解析或被 body 里的 thinkingConfig 改写到其他档位。
+func TestGetMappedModelKeepsSuffixedGemini4TierIDs(t *testing.T) {
+	svc := &AntigravityGatewayService{}
+	account := newAntigravityAccountWithMapping(map[string]string{
+		"gemini-4-neon-low":       "gemini-4-neon-low",
+		"gemini-4-neon-medium":    "gemini-4-neon-medium",
+		"gemini-4-neon-high":      "gemini-4-neon-high",
+		"gemini-4-neon-xhigh":     "gemini-4-neon-xhigh",
+		"gemini-4-carbon-low":     "gemini-4-carbon-low",
+		"gemini-4-carbon-medium":  "gemini-4-carbon-medium",
+		"gemini-4-carbon-high":    "gemini-4-carbon-high",
+		"gemini-4-hydrogen-xhigh": "gemini-4-hydrogen-xhigh",
+	})
+
+	for _, model := range []string{
+		"gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+		"gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high", "gemini-4-hydrogen-xhigh",
+	} {
+		t.Run(model, func(t *testing.T) {
+			require.True(t, hasGeminiThinkingVariantSuffix(model))
+			for _, body := range []string{
+				``,
+				`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"low"}}}`,
+				`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"high"}}}`,
+				`{"generationConfig":{"thinkingConfig":{"thinkingBudget":-1}}}`,
+			} {
+				require.Equal(t, model,
+					svc.getMappedModelForThinkingLevel(account, model, geminiThinkingLevelFromBody([]byte(body))))
+			}
+		})
+	}
+
+	t.Run("bare neon still resolves through the tier catalog", func(t *testing.T) {
+		require.Equal(t, "gemini-4-neon-medium", svc.getMappedModelForThinkingLevel(account, "gemini-4-neon", "medium"))
+		// 裸名解析不会因为目录里有 -xhigh 而主动升档。
+		require.Equal(t, "gemini-4-neon-high", svc.getMappedModelForThinkingLevel(account, "gemini-4-neon", "high"))
+	})
+}

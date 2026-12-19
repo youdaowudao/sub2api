@@ -130,6 +130,52 @@ func (m *handlerInflightCache) count() int {
 	return len(m.res)
 }
 
+type responsesPricingReservationCache struct {
+	*handlerInflightCache
+	pricingAt time.Time
+}
+
+func (m *responsesPricingReservationCache) ReserveInflightBalance(ctx context.Context, userID int64, id string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
+	m.pricingAt = service.RequestPricingAtFromContext(ctx)
+	return m.handlerInflightCache.ReserveInflightBalance(ctx, userID, id, amount, balance, ttl)
+}
+
+func TestOpenAIResponsesFreezesPricingBeforeBalanceReservation(t *testing.T) {
+	cache := &responsesPricingReservationCache{handlerInflightCache: newHandlerInflightCache(1)}
+	cache.res["existing"] = 1
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Billing.InflightReservation = config.InflightReservationConfig{Enabled: true, TTLSeconds: 60}
+	billingCache := service.NewBillingCacheService(cache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingCache.Stop)
+	billing := service.NewBillingService(cfg, nil)
+	gateway := service.NewOpenAIGatewayService(
+		nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, billing,
+		nil, billingCache, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	h := &OpenAIGatewayHandler{
+		cfg:                 cfg,
+		gatewayService:      gateway,
+		billingCacheService: billingCache,
+		apiKeyService:       &service.APIKeyService{},
+		concurrencyHelper:   NewConcurrencyHelper(service.NewConcurrencyService(nil), SSEPingFormatNone, time.Second),
+	}
+	group := &service.Group{ID: 3, Platform: service.PlatformOpenAI, RateMultiplier: 1}
+	apiKey := &service.APIKey{ID: 9, GroupID: &group.ID, Group: group, User: &service.User{ID: 42, Balance: 1}}
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"gpt-5.4","input":"hello"}`))
+	c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: apiKey.User.ID})
+
+	h.Responses(c)
+
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	require.False(t, cache.pricingAt.IsZero(), "reservation must already carry a fixed pricing time")
+	require.Equal(t, cache.pricingAt, service.RequestPricingAtFromContext(c.Request.Context()))
+	require.Equal(t, 1, cache.count(), "rejected request must not create a reservation")
+}
+
 func TestWrapUsageRecordTaskContext_HandsReservationToBillingTask(t *testing.T) {
 	cache := newHandlerInflightCache(1)
 	cfg := &config.Config{}

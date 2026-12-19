@@ -32,12 +32,16 @@ const (
 // goes away before the server responds.
 const StatusClientClosedRequest = 499
 
+const requestBodyClientClosedMessage = "Client closed the connection before the request body was received"
+
 // RequestBodyReadError annotates a failed request body read with progress
 // counters. It never carries request content.
 type RequestBodyReadError struct {
 	Err       error
 	BytesRead int64
 	Elapsed   time.Duration
+
+	reachedEOF bool
 }
 
 func (e *RequestBodyReadError) Error() string { return e.Err.Error() }
@@ -59,6 +63,7 @@ type RequestBodyReadFailure struct {
 	chunked         bool
 	bytesRead       int64
 	elapsed         time.Duration
+	reachedEOF      bool
 }
 
 // DescribeRequestBodyReadFailure classifies a request body read error. Timeouts
@@ -81,6 +86,7 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 	if errors.As(err, &readErr) {
 		failure.bytesRead = readErr.BytesRead
 		failure.elapsed = readErr.Elapsed
+		failure.reachedEOF = readErr.reachedEOF
 	}
 
 	switch failure.Kind {
@@ -96,7 +102,7 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 		failure.Message = "Timed out reading request body"
 	case RequestBodyReadErrorClientDisconnect:
 		failure.Status = StatusClientClosedRequest
-		failure.Message = "Client closed the connection before the request body was received"
+		failure.Message = requestBodyClientClosedMessage + " 上传中断：请求体还没传完，客户端已断开连接。"
 	default:
 		failure.Status = http.StatusBadRequest
 		failure.Message = "Failed to read request body"
@@ -104,11 +110,44 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 	return failure
 }
 
-// ClientMessage returns the message shown to the client. A size-limit failure
-// names the limit so callers can tell which limit they hit.
+// UploadProgress describes a read timeout or disconnect with recorded progress.
+func (f RequestBodyReadFailure) UploadProgress() (string, bool) {
+	if f.bytesRead < 0 || (f.Kind != RequestBodyReadErrorTimeout && f.Kind != RequestBodyReadErrorClientDisconnect) {
+		return "", false
+	}
+	// A disconnect after the body arrived can still carry read counters.
+	if f.Kind == RequestBodyReadErrorClientDisconnect &&
+		(f.reachedEOF || (f.contentLength >= 0 && f.bytesRead >= f.contentLength)) {
+		return "", false
+	}
+	progress := fmt.Sprintf("%d 秒内只收到 %s", f.elapsed/time.Second, formatUploadSize(f.bytesRead))
+	if f.contentLength < 0 {
+		return progress, true
+	}
+	return "请求约 " + formatUploadSize(f.contentLength) + "，" + progress, true
+}
+
+func formatUploadSize(size int64) string {
+	const kb = 1024
+	const mb = 1024 * kb
+	switch {
+	case size < kb:
+		return fmt.Sprintf("%d 字节", size)
+	case size < mb:
+		return fmt.Sprintf("%d KB", size/kb)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(size)/mb)
+	}
+}
+
+// ClientMessage returns the wire message. Size-limit errors name the limit;
+// disconnects retain the wire text even when a writer still accepts a response.
 func (f RequestBodyReadFailure) ClientMessage() string {
 	if f.Kind == RequestBodyReadErrorMaxBytes {
 		return BodyTooLargeMessage(f.MaxBytesLimit)
+	}
+	if f.Kind == RequestBodyReadErrorClientDisconnect {
+		return requestBodyClientClosedMessage
 	}
 	return f.Message
 }
@@ -130,10 +169,20 @@ func IsResponsesUploadAdvicePath(path string) bool {
 // ResponsesUploadFailureMessage appends advice to the established local error
 // messages. Accept the older unqualified 413 for historical Ops records.
 func ResponsesUploadFailureMessage(status int, message string) string {
+	return ResponsesUploadFailureMessageWithProgress(status, message, "")
+}
+
+// ResponsesUploadFailureMessageWithProgress includes progress in the current
+// upload timeout response. Historical display can use the original formatter.
+func ResponsesUploadFailureMessageWithProgress(status int, message, progress string) string {
 	switch status {
 	case http.StatusRequestTimeout:
 		if message == "Timed out reading request body" {
-			return message + " 上传超时。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。"
+			timeout := message + " 上传超时"
+			if progress != "" {
+				timeout += "：" + progress
+			}
+			return timeout + "。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。"
 		}
 	case http.StatusRequestEntityTooLarge:
 		if message == "Request body is too large" || hasBodyLimitMessage(message) {

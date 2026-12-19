@@ -543,6 +543,33 @@ func TestImportCodexSessionsSameWorkspaceAccountUpdatesAndDifferentUserIsolated(
 	}
 }
 
+func TestImportCodexSessionsKeepsExistingWSModeWhenOmitted(t *testing.T) {
+	const modeKey = "openai_oauth_responses_websockets_v2_mode"
+	const enabledKey = "openai_oauth_responses_websockets_v2_enabled"
+	svc := newCodexImportMemoryAdminService([]service.Account{{
+		ID:          40,
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeOAuth,
+		Status:      service.StatusActive,
+		Credentials: map[string]any{"chatgpt_account_id": "workspace-1", "chatgpt_user_id": "user-1", "refresh_token": "refresh-old"},
+		Extra:       map[string]any{modeKey: "passthrough", enabledKey: true},
+	}})
+	handler := NewAccountHandler(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	req := CodexSessionImportRequest{UpdateExisting: boolPtr(true), SkipDefaultGroupBind: boolPtr(true)}
+	result, err := handler.importCodexSessions(t.Context(), req, []codexImportEntry{
+		{Index: 1, Value: buildCodexRefreshImportValue(t, "workspace-1", "user-1", "refresh-new")},
+	})
+	if err != nil {
+		t.Fatalf("importCodexSessions error = %v", err)
+	}
+	if result.Created != 0 || result.Updated != 1 || result.Failed != 0 || len(svc.updatedAccounts) != 1 {
+		t.Fatalf("result = %+v, want one updated account", result)
+	}
+	if extra := svc.accounts[0].Extra; extra[modeKey] != "passthrough" || extra[enabledKey] != true {
+		t.Fatalf("existing WS settings changed: mode = %v, enabled = %v", extra[modeKey], extra[enabledKey])
+	}
+}
+
 func TestCodexAccountIndexUpsertReplacesSameAccount(t *testing.T) {
 	legacy := service.Account{
 		ID: 40,

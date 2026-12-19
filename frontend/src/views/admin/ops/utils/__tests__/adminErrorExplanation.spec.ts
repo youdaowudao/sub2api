@@ -14,6 +14,17 @@ const record = (value: Partial<OpsErrorRecord> = {}): OpsErrorRecord => ({
 } as OpsErrorRecord)
 
 describe('administrator-only error explanations', () => {
+  it('explains the recorded upload interruption and keeps its fixed message', () => {
+    const message = 'Client closed the connection before the request body was received 上传中断：请求体还没传完，客户端已断开连接。'
+    const d = detail({
+      status_code: 499, error_owner: 'client', message,
+      error_body: '请求约 4.3 MB，31 秒内只收到 0.7 MB，随后连接断开。'
+    })
+    const result = explainAdminError(d, undefined, t)
+    expect(result.summary).toBe(ns + 'messages.uploadInterrupted — ' + message)
+    expect(result.advice).toBe(ns + 'advice.uploadInterrupted')
+  })
+
   it('distinguishes the last upstream model rejection and the recorded final response', () => {
     const d = detail({ upstream_status_code: 404, upstream_error_message: 'Model "m" is not supported by any configured account in this group' })
     const result = explainAdminError(d, record(), t)

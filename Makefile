@@ -22,6 +22,10 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/modelPlaza/__tests__/PlazaModelPricingTable.spec.ts \
 	src/components/modelPlaza/__tests__/PlazaGroupSection.spec.ts \
 	src/components/admin/usage/__tests__/RunningRequestsPanel.spec.ts \
+	src/components/admin/usage/__tests__/UsageCleanupDialog.spec.ts \
+	src/components/admin/usage/__tests__/UsageCleanupPreview.spec.ts \
+	src/views/__tests__/KeyUsageView.spec.ts \
+	src/router/__tests__/payment-result-title.spec.ts \
 	src/views/admin/ops/components/__tests__/OpsConcurrencyCard.running.spec.ts \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.spec.ts \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.i18n.spec.ts \
@@ -57,6 +61,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/__tests__/ChannelsView.exposeResponseModel.spec.ts \
 	src/views/admin/__tests__/ChannelsView.modelSync.spec.ts \
 	src/views/admin/__tests__/ChannelsView.ultrafastPricing.spec.ts \
+	src/views/admin/__tests__/ChannelsView.videoReadBridge.spec.ts \
 	src/views/admin/__tests__/ChannelsView.webSearchEmulation.spec.ts \
 	src/views/admin/__tests__/RedeemView.batchUpdate.spec.ts \
 	src/views/admin/__tests__/RiskControlView.spec.ts \

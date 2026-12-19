@@ -312,6 +312,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AllowUngroupedKeyScheduling:                            settings.AllowUngroupedKeyScheduling,
 		BackendModeEnabled:                                     settings.BackendModeEnabled,
 		OpenAITTFTMode:                                         settings.OpenAITTFTMode,
+		OpenAIWSNewAccountDefaultMode:                          settings.OpenAIWSNewAccountDefaultMode,
 		GeminiImageResponseReadMaxMiB:                          settings.GeminiImageResponseReadMaxMiB,
 		OpenAINativeTPMStreamRecoveryEnabled:                   settings.OpenAINativeTPMStreamRecoveryEnabled,
 		EnableFingerprintUnification:                           settings.EnableFingerprintUnification,
