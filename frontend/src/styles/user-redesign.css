@@ -71,8 +71,8 @@
 .redesign .qs-full-h { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .redesign .qs-full-h h2 { margin: 0; font-size: 18px; font-weight: 700; }
 .redesign .qs-steps { display: grid; gap: 14px; margin-top: 14px; grid-template-columns: 1fr; }
-@container main (min-width: 760px) { .redesign .qs-steps { grid-template-columns: 1fr 1fr; } }
-@container main (min-width: 1180px) { .redesign .qs-steps { grid-template-columns: 1fr 1fr 1.45fr 1fr; } }
+@container main (min-width: 760px) { .redesign .qs-steps { grid-template-columns: 1fr 2fr; } .redesign .qs-steps > :last-child { grid-column: 1 / -1; } }
+@container main (min-width: 1000px) { .redesign .qs-steps { grid-template-columns: minmax(196px, .85fr) minmax(0, 2.1fr) minmax(225px, 1.05fr); } .redesign .qs-steps > :last-child { grid-column: auto; } }
 .redesign .step { border: 1px solid var(--line2); border-radius: 16px; padding: 16px; background: var(--well); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .redesign .step.step-done { background: color-mix(in srgb, var(--ok) 5%, var(--card)); }
 .redesign .step.step-guide { border-color: rgb(var(--p500) / .45); background: rgb(var(--p500) / .05); box-shadow: 0 0 0 3px rgb(var(--p500) / .08); }

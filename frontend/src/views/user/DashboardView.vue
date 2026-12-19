@@ -12,7 +12,7 @@
       <div class="page">
         <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
         <template v-else-if="stats">
-          <UserDashboardQuickStart :account-id="user?.id" :stats-account-id="statsAccountId" :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />
+          <UserDashboardQuickStart :account-id="user?.id" :stats-account-id="statsAccountId" :account-created-at="user?.created_at" :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />
           <DashboardOverview :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" />
           <div class="ana ci" :class="{ 'no-platform': !showPlatforms }">
             <div class="sec-h">

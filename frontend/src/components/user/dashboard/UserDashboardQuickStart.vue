@@ -24,7 +24,7 @@
     <QqGroupDialog :show="showQr" @close="showQr = false" />
   </div>
 
-  <section v-else class="card qs-full" data-testid="quick-start">
+  <section v-else ref="quickStartPanel" class="card qs-full" data-testid="quick-start">
     <div class="qs-full-h">
       <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
         <h2 class="text-lg font-bold text-gray-900 dark:text-white">{{ t('dashboard.quickStart.title') }}</h2>
@@ -42,96 +42,72 @@
       </button>
     </div>
 
-    <!-- 四个步骤做成独立小卡片：已完成 / 当前 / 未开始三种状态一眼区分 -->
+    <!-- 三个步骤做成独立小卡片：已完成 / 当前 / 未开始三种状态一眼区分 -->
     <ol class="quick-start-steps qs-steps">
-      <!-- ① 创建密钥 -->
-      <li class="step" :class="stepClass(1, hasKey)" data-testid="quick-start-step-1">
-        <div class="step-inner">
-          <StepHead :index="1" :done="hasKey" :active="guideStep === 1" :title="t('dashboard.quickStart.step1')" />
-          <p class="step-text">{{ hasKey ? t('dashboard.quickStart.step1Tip') : t('dashboard.quickStart.step1Todo') }}</p>
-          <!-- 示意密钥长什么样：和第四步的对话框呼应 -->
-          <div class="chat-mock" aria-hidden="true">
-            <Icon name="key" size="sm" class="flex-none text-gray-400" />
-            <span class="min-w-0 flex-1 truncate font-mono text-[13px] text-gray-500 dark:text-dark-400">sk-••••••••••••••••</span>
-            <span class="flex-none rounded-md px-1.5 py-0.5 text-xs font-medium" :class="hasKey ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-gray-200/70 text-gray-500 dark:bg-dark-700 dark:text-dark-400'">{{ hasKey ? t('dashboard.quickStart.step1MockReady') : t('dashboard.quickStart.step1MockTodo') }}</span>
-          </div>
-          <!-- 有指引气泡时上方多留空间，气泡不压住上面的内容 -->
-          <div class="step-foot flex-wrap gap-x-3 gap-y-2" :class="{ '!pt-14': guideStep === 1 }">
-            <router-link v-if="hasKey" to="/keys" class="step-link">{{ t('dashboard.quickStart.step1Manage') }} →</router-link>
-            <!-- 带上 create=quick：密钥页直接打开创建窗口，并默认选好 GPT 第一个分组 -->
-            <span v-else class="relative inline-flex">
-              <router-link :to="quickCreateRoute" class="btn" :class="guideStep === 1 ? 'btn-primary' : 'btn-secondary'" data-testid="quick-start-create">{{ t('dashboard.quickStart.step1Action') }}</router-link>
-              <GuideBubble v-if="guideStep === 1" :text="t('dashboard.quickStart.guide.step1')" wrap class="card-bubble" />
-            </span>
-            <button type="button" class="btn btn-secondary whitespace-nowrap" data-testid="quick-start-key-guide" @click="showKeyGuide = true">
-              <Icon name="eye" size="sm" />{{ t('dashboard.quickStart.step1Guide') }}
-            </button>
-          </div>
-        </div>
-      </li>
-
-      <!-- ② 充值 -->
-      <li class="step" :class="stepClass(2, hasBalance)" data-testid="quick-start-step-2">
+      <!-- ① 充值 -->
+      <li class="step" :class="stepClass(1, hasBalance)" data-testid="quick-start-step-1">
         <div class="step-inner step2-inner">
-          <StepHead :index="2" :done="hasBalance" :active="guideStep === 2" :title="t('dashboard.quickStart.step2')" />
+          <StepHead :index="1" :done="hasBalance" :active="guideStep === 1" :title="t('dashboard.quickStart.step2')" />
           <div class="step-body">
             <p class="step-label">{{ t('dashboard.quickStart.step2Label') }}</p>
             <p class="step-value tabular-nums" :class="hasBalance ? 'text-emerald-600 dark:text-emerald-400' : ''" data-testid="quick-start-balance">¥{{ balance.toFixed(2) }}</p>
           </div>
-          <!-- 指引第二步时卡片又窄、一行放不下：「进群领 2 元」排上面、「去充值」排下面，气泡在上方留出的空位里，不压住按钮 -->
-          <div class="step-foot flex-wrap gap-x-3 gap-y-2" :class="{ '!pt-14 step2-foot-guided': guideStep === 2 }">
-            <router-link v-if="rechargePath" :to="rechargePath" class="btn" :class="guideStep === 2 ? 'btn-primary' : 'btn-secondary'" data-testid="quick-start-recharge">{{ t('dashboard.quickStart.step2Action') }}</router-link>
+          <!-- 指引充值时卡片又窄、一行放不下：「进群领 2 元」排上面、「去充值」排下面，气泡在上方留出的空位里，不压住按钮 -->
+          <div class="step-foot flex-wrap gap-x-3 gap-y-2" :class="{ '!pt-14 step2-foot-guided': guideStep === 1 }">
+            <router-link v-if="rechargePath" :to="rechargePath" class="btn" :class="guideStep === 1 ? 'btn-primary' : 'btn-secondary'" data-testid="quick-start-recharge">{{ t('dashboard.quickStart.step2Action') }}</router-link>
             <span class="relative inline-flex">
               <button type="button" class="inline-flex items-center gap-1.5 whitespace-nowrap text-[15px] font-medium text-primary-600 hover:underline dark:text-primary-400" data-testid="quick-start-reward" @click="showQr = true">
                 <img :src="qqGroup.penguinImage" alt="" class="h-4 w-auto" />{{ t('dashboard.quickStart.step2Reward') }}
               </button>
-              <GuideBubble v-if="guideStep === 2" :text="t('dashboard.quickStart.guide.step2')" align="end" wrap class="card-bubble" />
+              <GuideBubble v-if="guideStep === 1" :text="t('dashboard.quickStart.guide.step2')" align="end" wrap class="card-bubble" />
             </span>
           </div>
         </div>
       </li>
 
-      <!-- ③ 连接所选工具 -->
-      <li class="step" :class="stepClass(3, hasUsage)" data-testid="quick-start-step-3">
+      <!-- ② 一键接入 -->
+      <li class="step connect-step" :class="stepClass(2, hasUsage)" data-testid="quick-start-step-2">
         <div class="step-inner step3-inner">
-          <StepHead :index="3" :done="hasUsage" :active="guideStep === 3" :title="t('dashboard.quickStart.step3', { app: appLabel })" :badge="t('dashboard.quickStart.step3Badge')" />
-          <div class="mt-4 flex flex-col gap-3">
-            <p class="step3-lead" data-testid="quick-start-group-lead">
-              {{ t('dashboard.quickStart.step3GroupLead') }}
-              <button type="button" class="step3-group-qq-link" :title="t('community.scanToJoin')" :aria-label="`${t('community.scanToJoin')} ${qqGroup.number}`" data-testid="quick-start-group-join" @click="showQr = true">
-                <img :src="qqGroup.penguinImage" alt="" />
-                <span>{{ t('dashboard.quickStart.step3GroupLabel', { number: qqGroup.number }) }}</span>
-              </button>
-              {{ t('dashboard.quickStart.step3GroupTail') }}
-              <span class="helper-file-name">{{ t('dashboard.quickStart.step3HelperFile') }}</span>
-            </p>
-
-            <p class="step3-lead mt-1" data-testid="quick-start-import-lead">{{ t('dashboard.quickStart.step3ImportLead', { app: appLabel }) }}</p>
-            <!-- 手机上下拉框和一键导入上下排、各占满一行；电脑上同一行，卡片窄时下拉框自动变窄，再窄就上下排，按钮不伸出卡片 -->
-            <div class="import-row -mt-1" :class="{ 'import-row-antigravity': importApp === 'antigravity' }">
-              <div class="import-select relative">
-              <select v-model="selectedKeyId" class="h-11 w-full cursor-pointer appearance-none truncate rounded-xl border border-gray-200 bg-white py-0 pl-3 pr-7 text-[15px] text-gray-900 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/30 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-100" :aria-label="t('dashboard.quickStart.step3KeyLabel')" data-testid="quick-start-key-select">
-                <option v-if="!importKeys.length" :value="null">{{ t('dashboard.quickStart.step3NoKey') }}</option>
-                <option v-for="k in importKeys" :key="k.id" :value="k.id" :title="k.name">{{ k.name }}</option>
-              </select>
-              <Icon name="chevronDown" size="xs" class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-gray-400" />
+          <StepHead :index="2" :done="hasUsage" :active="guideStep === 2" :title="t('dashboard.quickStart.connectTitle')" :badge="t('dashboard.quickStart.step3Badge')" />
+          <div class="mt-4 flex flex-col gap-2.5">
+            <div class="connect-intro">
+              <p class="step3-lead" data-testid="quick-start-install">
+                {{ t('dashboard.quickStart.installAgents') }}
+                <a v-for="app in agentTutorials" :key="app.name" :href="app.href" target="_blank" rel="noopener noreferrer" class="agent-link">{{ app.name }}</a>
+              </p>
+              <p class="step3-lead" data-testid="quick-start-group-lead">
+                {{ t('dashboard.quickStart.step3GroupLead') }}
+                <button type="button" class="step3-group-qq-link" :title="t('community.scanToJoin')" :aria-label="`${t('community.scanToJoin')} ${qqGroup.number}`" data-testid="quick-start-group-join" @click="showQr = true">
+                  <img :src="qqGroup.penguinImage" alt="" />
+                  <span>{{ t('dashboard.quickStart.step3GroupLabel', { number: qqGroup.number }) }}</span>
+                </button>
+                {{ t('dashboard.quickStart.step3GroupTail') }}
+                <span class="helper-file-name">{{ t('dashboard.quickStart.step3HelperFile') }}</span>{{ t('dashboard.quickStart.unpackHelper') }}
+              </p>
+              <img :src="groupFileImage" :alt="t('dashboard.quickStart.step3HelperFile')" width="318" height="218" loading="lazy" draggable="false" class="group-file-shot tutorial-image" />
+              <p class="step3-lead" data-testid="quick-start-import-lead">
+                {{ t('dashboard.quickStart.selectAgents') }}
+                <button type="button" class="connect-summary-link" :aria-expanded="showConnectPictures" aria-controls="quick-start-connect-pictures" data-testid="quick-start-connect-pictures-toggle" @click="showConnectPictures = !showConnectPictures">
+                  <Icon name="chevronRight" size="sm" class="helper-chevron" :class="{ 'rotate-90': showConnectPictures }" />
+                  {{ t('dashboard.quickStart.connectPictures') }}
+                </button>
+              </p>
+              <p class="connect-note text-[13px] text-gray-500 dark:text-dark-400">
+                {{ t('dashboard.quickStart.autoConnectKeys') }}
+              </p>
+              <p class="connect-note flex max-w-md items-start gap-1.5 text-[13px] leading-relaxed text-red-600 dark:text-red-400" data-testid="quick-start-trust">
+                <Icon name="shield" size="sm" class="mt-0.5 flex-none" />
+                <span>{{ t(os === 'mac' ? 'dashboard.quickStart.step3TrustMac' : 'dashboard.quickStart.step3Trust') }}</span>
+              </p>
             </div>
-              <!-- 还没有可导入的密钥时，选择编程分组自动创建测试密钥 -->
-              <span class="import-btn-wrap relative flex flex-col gap-2">
-                <CodexImportButton :api-key="selectedKey ?? undefined" :app="importApp" :disabled="!canLaunchImport" class="import-big w-full" data-testid="quick-start-import" @missing-key="createKeyAndImport" />
-                <GuideBubble v-if="canLaunchImport && !hasUsedImport" :text="importReminder" placement="bottom" wrap flow class="import-reminder" />
-              </span>
+            <div v-if="showConnectPictures" id="quick-start-connect-pictures" class="connect-picture-grid" data-testid="quick-start-connect-pictures">
+              <figure v-for="picture in connectPictures" :key="picture.src" class="min-w-0">
+                <figcaption>{{ picture.caption }}</figcaption>
+                <img :src="picture.src" :alt="picture.caption" :width="picture.width" :height="picture.height" loading="lazy" draggable="false" class="instruction-shot tutorial-image" />
+              </figure>
             </div>
           </div>
-          <p class="mt-3 max-w-md text-[13px] leading-relaxed text-gray-500 dark:text-dark-400" data-testid="quick-start-step3-hint">{{ importApp === 'antigravity' ? t('dashboard.quickStart.step3AntigravityHint') : t('dashboard.quickStart.step3Hint', { app: appLabel }) }}</p>
-          <p v-if="keyListStatus === 'failed'" class="mt-1.5 text-sm text-gray-500">{{ t('keys.failedToLoad') }}</p>
-          <p v-else-if="!selectedKey && !isCodingImportConfigured(imageGroupId)" class="mt-1.5 text-sm text-gray-500">{{ t('dashboard.quickStart.step3ConfigurationNeeded') }}</p>
-          <p v-if="importApp === 'image' && os === 'mac'" class="mt-1.5 text-sm text-gray-500">{{ t('dashboard.quickStart.step3ImageMac') }}</p>
-          <p class="mt-1.5 flex max-w-md items-start gap-1.5 text-[13px] leading-relaxed text-red-600 dark:text-red-400" data-testid="quick-start-trust">
-            <Icon name="shield" size="sm" class="mt-0.5 flex-none" />
-            <span>{{ t(os === 'mac' ? 'dashboard.quickStart.step3TrustMac' : 'dashboard.quickStart.step3Trust') }}</span>
-          </p>
-          <details v-if="os === 'windows'" class="helper-help mt-3" data-testid="quick-start-helper-help">
+          <details v-if="os === 'windows'" class="helper-help mt-2" data-testid="quick-start-helper-help">
             <summary class="helper-summary">
               <Icon name="chevronRight" size="sm" class="helper-chevron" />
               <span>{{ t('dashboard.quickStart.step3HelperTitle') }}</span>
@@ -139,10 +115,7 @@
             <ol class="helper-steps">
               <li>
                 <span class="helper-number" aria-hidden="true">1.</span>
-                <div>
-                  <p class="helper-step-title">{{ t('dashboard.quickStart.step3HelperOpenTitle') }}</p>
-                  <p>{{ t('dashboard.quickStart.step3HelperOpen') }}</p>
-                </div>
+                <p>{{ t('dashboard.quickStart.step3HelperOpen') }}</p>
               </li>
               <li>
                 <span class="helper-number" aria-hidden="true">2.</span>
@@ -161,24 +134,24 @@
               </li>
               <li>
                 <span class="helper-number" aria-hidden="true">3.</span>
-                <div>
-                  <p class="helper-step-title">{{ t('dashboard.quickStart.step3HelperImportTitle') }}</p>
-                  <p>{{ t('dashboard.quickStart.step3HelperImport', { app: appLabel }) }}</p>
-                </div>
+                <p>{{ t('dashboard.quickStart.step3HelperImport') }}</p>
               </li>
             </ol>
           </details>
         </div>
       </li>
 
-      <!-- ④ 发送第一条消息 -->
-      <li class="step" :class="stepClass(4, hasUsage)" data-testid="quick-start-step-4">
+      <!-- ③ 开始使用 -->
+      <li class="step start-step" :class="stepClass(3, hasUsage)" data-testid="quick-start-step-3">
         <div class="step-inner">
-          <StepHead :index="4" :done="hasUsage" :title="t(importApp === 'image' ? 'dashboard.quickStart.step4Image' : 'dashboard.quickStart.step4')" />
-          <p class="step-text">{{ t(step4Hint) }}</p>
+          <StepHead :index="3" :done="hasUsage" :title="t('dashboard.quickStart.startUsing')" />
+          <div class="test-instruction">
+            <p class="step-text">{{ t('dashboard.quickStart.startUsingHint') }}</p>
+            <img :src="chooseModelImage" :alt="t('dashboard.quickStart.chooseModel')" width="322" height="146" loading="lazy" draggable="false" class="model-shot tutorial-image" />
+          </div>
           <!-- 示意要发什么：一个迷你对话输入框 -->
           <div class="chat-mock" aria-hidden="true">
-            <span class="min-w-0 flex-1 truncate">{{ t(importApp === 'image' ? 'dashboard.quickStart.step4SampleImage' : 'dashboard.quickStart.step4Sample') }}</span>
+            <span class="min-w-0 flex-1 truncate">{{ t('dashboard.quickStart.step4Sample') }}</span>
             <span class="chat-send"><Icon name="arrowUp" size="sm" /></span>
           </div>
           <div class="step-foot">
@@ -226,58 +199,107 @@
       </div>
     </div>
     <QqGroupDialog :show="showQr" @close="showQr = false" />
-    <CreateKeyGuideDialog :show="showKeyGuide" @close="showKeyGuide = false" />
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineComponent, h, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
 import QqGroupDialog from '@/features/brand/components/QqGroupDialog.vue'
-import { buildQuickConnectLink, canQuickImport, currentTipIndex, importAppForGroup, isCodingImportConfigured, qqGroup, quickConnect, quickStartTips } from '@/features/brand/config'
-import CodexImportButton from '@/features/brand/components/CodexImportButton.vue'
-import CreateKeyGuideDialog from './CreateKeyGuideDialog.vue'
+import { currentTipIndex, qqGroup, quickConnect, quickStartTips } from '@/features/brand/config'
 import GuideBubble from '@/features/brand/components/GuideBubble.vue'
-import { isImportableKey, getCurrentQuickImport, nextTestKeyName, pickFirstGptGroup } from '@/features/brand/quickKey'
 import { hasUsedQuickImportKey, useQuickImportUsage } from '@/features/brand/useQuickImportUsage'
 import { keysAPI } from '@/api/keys'
-import { getPublicSettings } from '@/api/auth'
-import { userGroupsAPI } from '@/api/groups'
 import { useAppStore } from '@/stores/app'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { useClipboard } from '@/composables/useClipboard'
 import type { ApiKey } from '@/types'
+import groupFileImage from '@/assets/quick-start/group-file.png'
+import chooseAppsImage from '@/assets/quick-start/choose-apps.png'
+import connectedImage from '@/assets/quick-start/connected.png'
+import chooseModelImage from '@/assets/quick-start/choose-model.png'
 
 const props = defineProps<{
   accountId?: number
   statsAccountId?: number
+  accountCreatedAt?: string
   totalApiKeys: number
   totalRequests: number
   balance: number
 }>()
 
 const { t } = useI18n()
-const router = useRouter()
 const appStore = useAppStore()
-
-/** 默认始终展开，不因使用记录自动收起；只有用户手动收起，且只对本次访问有效 */
-const expanded = ref(true)
 const showQr = ref(false)
-const showKeyGuide = ref(false)
+const showConnectPictures = ref(false)
+const quickStartPanel = ref<HTMLElement | null>(null)
 const keys = ref<ApiKey[]>([])
-/** 收起横条的小提示：按时间每 5 小时轮换，打开页面时取一次 */
 const tip = quickStartTips[currentTipIndex()]
 
-// 在这里自动建过密钥也算完成第一步
-const hasKey = computed(() => props.totalApiKeys > 0 || keys.value.length > 0)
 const hasBalance = computed(() => props.balance > 0)
-const hasUsage = computed(() => props.totalRequests > 0)
 const accountId = computed(() => props.accountId)
-const hasUsedImport = useQuickImportUsage(accountId, computed(() => (
-  (props.statsAccountId === props.accountId && hasUsage.value) || hasUsedQuickImportKey(keys.value, accountId.value)
+const hasUsage = useQuickImportUsage(accountId, computed(() => (
+  (props.statsAccountId === props.accountId && props.totalRequests > 0) || hasUsedQuickImportKey(keys.value, accountId.value)
 )))
+
+/** 注册满 24 小时且已有使用记录时默认收起，避免首次使用成功后立刻隐藏指引。 */
+const canAutoCollapse = computed(() => hasUsage.value &&
+  Date.now() - Date.parse(props.accountCreatedAt ?? '') >= 24 * 60 * 60 * 1000
+)
+const manualExpanded = ref<boolean | null>(null)
+const expanded = computed({
+  get: () => manualExpanded.value ?? !canAutoCollapse.value,
+  set: (value: boolean) => { manualExpanded.value = value }
+})
+watch(accountId, () => { manualExpanded.value = null })
+watch(expanded, (value) => { if (!value) showConnectPictures.value = false })
+
+// 看图教程仅在本次查看时展开。整块快速开始离开视口后再收起，避免阅读图片时提前关闭。
+watch([showConnectPictures, quickStartPanel], ([open, panel], _, onCleanup) => {
+  if (!open || !panel) return
+
+  let active = true
+  const closePictures = () => { if (active) showConnectPictures.value = false }
+  const closeWhenHidden = () => {
+    if (document.hidden) closePictures()
+  }
+  const observer = typeof IntersectionObserver === 'undefined' ? undefined : new IntersectionObserver(
+    ([entry]) => { if (entry && !entry.isIntersecting) closePictures() }
+  )
+  observer?.observe(panel)
+  document.addEventListener('visibilitychange', closeWhenHidden)
+  window.addEventListener('pagehide', closePictures)
+
+  onCleanup(() => {
+    active = false
+    observer?.disconnect()
+    document.removeEventListener('visibilitychange', closeWhenHidden)
+    window.removeEventListener('pagehide', closePictures)
+  })
+}, { flush: 'post' })
+
+// 沿用已有密钥使用时间作为辅助证据；当前统计或已用标记足够时可跳过列表请求。
+onMounted(async () => {
+  if (hasUsage.value || props.totalApiKeys <= 0) return
+  const id = accountId.value
+  try {
+    const res = await keysAPI.list(1, 100)
+    if (id === accountId.value) keys.value = res.items || []
+  } catch {
+    // 查询失败时继续使用已确认的账号使用记录。
+  }
+})
+
+const agentTutorials = [
+  { name: 'Codex', href: 'https://docs.usegoodai.com/codex/' },
+  { name: 'Claude', href: 'https://docs.usegoodai.com/claude/desktop' },
+  { name: 'Antigravity', href: 'https://docs.usegoodai.com/clients/antigravity' }
+]
+const connectPictures = computed(() => [
+  { src: chooseAppsImage, width: 524, height: 858, caption: t('dashboard.quickStart.chooseAppsPicture') },
+  { src: connectedImage, width: 524, height: 862, caption: t('dashboard.quickStart.connectedPicture') }
+])
 
 const rechargePath = computed(() => {
   const settings = appStore.cachedPublicSettings
@@ -290,133 +312,15 @@ const os: Os = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navig
 const { copied: helperCommandCopied, copyToClipboard: copyHelperText } = useClipboard()
 
 async function copyHelperCommand() {
-  const copied = await copyHelperText(quickConnect.helperCommand, t('dashboard.quickStart.step3HelperCopied'))
-  if (copied) markDownloaded()
+  await copyHelperText(quickConnect.helperCommand, t('dashboard.quickStart.step3HelperCopied'))
 }
-
-const selectedKeyId = ref<number | null>(null)
-const imageGroupId = ref(0)
-const keyListStatus = ref<'loading' | 'ready' | 'failed'>('loading')
-const canCreateTestKey = computed(() => keyListStatus.value === 'ready' && isCodingImportConfigured(imageGroupId.value))
-const byNewest = (a: ApiKey, b: ApiKey) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id
-/** 能一键导入的密钥，最新的在前 */
-const importKeys = computed(() => keys.value.filter((k) => isImportableKey(k) && canQuickImport(k.group, imageGroupId.value)).sort(byNewest))
-
-onMounted(async () => {
-  restoreDownloaded()
-  try {
-    imageGroupId.value = (await getPublicSettings()).quick_import_image_group_id ?? 0
-  } catch {
-    imageGroupId.value = 0
-  }
-  if (!hasKey.value) {
-    keyListStatus.value = 'ready'
-    return
-  }
-  try {
-    const res = await keysAPI.list(1, 100)
-    keys.value = res.items || []
-    selectedKeyId.value = importKeys.value[0]?.id ?? null
-    keyListStatus.value = 'ready'
-  } catch {
-    keyListStatus.value = 'failed'
-  }
-})
-
-const selectedKey = computed(() => importKeys.value.find((k) => k.id === selectedKeyId.value) ?? importKeys.value[0] ?? null)
-/** 第 3、4 步的软件名和导入目标跟着选中的密钥变 */
-const importApp = computed(() => importAppForGroup(selectedKey.value?.group, imageGroupId.value) ?? 'codex')
-const appLabel = computed(() => importApp.value === 'image' ? t('keys.importImageApp') : importApp.value === 'claude' ? 'Claude' : importApp.value === 'antigravity' ? 'Antigravity' : 'Codex')
-const step4Hint = computed(() => ({
-  image: 'dashboard.quickStart.step4HintImage',
-  claude: 'dashboard.quickStart.step4HintClaude',
-  antigravity: 'dashboard.quickStart.step4HintAntigravity',
-  codex: 'dashboard.quickStart.step4Hint'
-})[importApp.value])
-
-/** 第一步「去创建」：到密钥页并直接打开创建窗口 */
-const quickCreateRoute = { path: '/keys', query: { create: 'quick' } }
 
 /** 步骤卡片的三种状态：已完成、当前（新人指引）、未开始 */
 function stepClass(index: number, done: boolean) {
   return { 'step-done': done, 'step-guide': guideStep.value === index, 'step-todo': !done && guideStep.value !== index }
 }
 
-/** 新人指引：当前该做哪一步（全部完成后不再指引） */
-const guideStep = computed<1 | 2 | 3 | null>(() => (!hasKey.value ? 1 : !hasBalance.value ? 2 : !hasUsage.value ? 3 : null))
-
-// 复用原下载指引记录：复制助手命令成功 10 秒后指「一键导入」。
-const DOWNLOADED_KEY = 'quick-start-helper-downloaded-at'
-const IMPORT_HINT_DELAY = 10_000
-const importHintReady = ref(false)
-let importHintTimer: ReturnType<typeof setTimeout> | undefined
-function scheduleImportHint(downloadedAt: number) {
-  clearTimeout(importHintTimer)
-  const wait = downloadedAt + IMPORT_HINT_DELAY - Date.now()
-  if (wait <= 0) importHintReady.value = true
-  else importHintTimer = setTimeout(() => (importHintReady.value = true), wait)
-}
-function restoreDownloaded() {
-  try {
-    const at = Number(localStorage.getItem(DOWNLOADED_KEY))
-    if (at > 0) scheduleImportHint(at)
-  } catch {
-    // 存储不可用时从头指引
-  }
-}
-function markDownloaded() {
-  const at = Date.now()
-  try {
-    if (!localStorage.getItem(DOWNLOADED_KEY)) localStorage.setItem(DOWNLOADED_KEY, String(at))
-  } catch {
-    // ignore
-  }
-  if (!importHintReady.value) scheduleImportHint(at)
-}
-onUnmounted(() => clearTimeout(importHintTimer))
-const showImportGuide = computed(() => guideStep.value === 3 && importHintReady.value)
-const importReminder = computed(() => {
-  const nextStep = showImportGuide.value
-    ? t('dashboard.quickStart.guide.import', { app: appLabel.value })
-    : t('keys.importOpenAssistantFirst')
-  return `${t('keys.importDesktopOnly')} ${nextStep}`
-})
-
-/** 第三步没有可导入的密钥时：自动建一把 GPT 第一个分组的「测试」密钥，选中后继续导入 */
-const creatingKey = ref(false)
-const canLaunchImport = computed(() => !creatingKey.value && (!!selectedKey.value || canCreateTestKey.value))
-async function createKeyAndImport() {
-  if (creatingKey.value || !canCreateTestKey.value || selectedKey.value) return
-  creatingKey.value = true
-  try {
-    const groups = await userGroupsAPI.getAvailable()
-    imageGroupId.value = (await getPublicSettings()).quick_import_image_group_id ?? 0
-    if (selectedKey.value) return
-    const group = pickFirstGptGroup(groups, imageGroupId.value)
-    if (!group) {
-      router.push('/keys')
-      return
-    }
-    const name = nextTestKeyName(keys.value.map((k) => k.name), t('keys.namePlaceholder'))
-    const created = await keysAPI.create(name, group.id)
-    const withGroup = { ...created, group: created.group ?? group }
-    const latest = await getCurrentQuickImport(withGroup, 'codex').catch(() => null)
-    const changedSelection = selectedKey.value !== null
-    const confirmedKey = latest?.key ?? withGroup
-    keys.value = [confirmedKey, ...keys.value]
-    if (!changedSelection) selectedKeyId.value = confirmedKey.id
-    if (changedSelection || latest?.app !== 'codex' || latest.key.group_id !== group.id || latest.key.key !== created.key) {
-      appStore.showError(t('dashboard.quickStart.autoKeyCreatedNotImported', { name }))
-      return
-    }
-    appStore.showSuccess(t('dashboard.quickStart.autoKeyCreated', { name }))
-    window.location.href = buildQuickConnectLink(latest.key.key, latest.key.name, latest.app)
-  } catch (error) {
-    appStore.showError((error as { message?: string })?.message || t('keys.failedToSave'))
-  } finally {
-    creatingKey.value = false
-  }
-}
+const guideStep = computed<1 | 2 | null>(() => !hasBalance.value ? 1 : !hasUsage.value ? 2 : null)
 
 function copyQq() {
   void useClipboard().copyToClipboard(qqGroup.number, t('community.copied'))
@@ -506,14 +410,6 @@ const StepHead = defineComponent({
   @apply flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-gray-900 text-white dark:bg-white dark:text-gray-900;
 }
 
-/* 第三步的一键导入是整个流程的重点，做大 */
-.import-big {
-  height: 44px !important;
-  padding: 0 20px !important;
-  font-size: 15px !important;
-  border-radius: 12px !important;
-}
-
 .step-body {
   @apply mt-3 min-w-0;
 }
@@ -528,10 +424,6 @@ const StepHead = defineComponent({
 
 .step-foot {
   @apply mt-auto flex items-center pt-5;
-}
-
-.step-link {
-  @apply text-[15px] font-medium text-primary-600 hover:underline dark:text-primary-400;
 }
 
 /* 每张卡片都是尺寸容器：气泡和排法按卡片自身宽度来 */
@@ -564,15 +456,12 @@ const StepHead = defineComponent({
   @apply text-[15px] font-medium text-gray-700 dark:text-dark-200;
 }
 .helper-file-name {
-  display: inline-block;
-  max-width: 100%;
   overflow-wrap: anywhere;
-  vertical-align: top;
 }
 .step3-group-qq-link {
   @apply inline-flex max-w-full items-center gap-1 rounded text-[15px] font-medium text-primary-600 hover:underline dark:text-primary-400;
   overflow-wrap: anywhere;
-  vertical-align: baseline;
+  vertical-align: -0.12em;
 }
 .step3-group-qq-link img {
   @apply h-4 w-auto flex-none;
@@ -581,60 +470,117 @@ const StepHead = defineComponent({
   @apply min-w-0 tabular-nums;
 }
 
-/* 下拉框 + 一键导入：手机上下排、各占满一行 */
-.import-row {
-  @apply flex flex-col gap-2.5 whitespace-nowrap;
+/* 下载说明与实际群文件窗口配图；截图只展示，不承担下载操作。 */
+.agent-link {
+  @apply mr-2 inline-block font-medium text-primary-600 underline-offset-2 hover:underline dark:text-primary-400;
 }
-
-.import-reminder.guide-bubble {
+.connect-intro {
+  @apply flex flex-col gap-2.5;
+}
+.tutorial-image {
+  @apply block h-auto max-w-full rounded-lg border border-gray-200 dark:border-dark-600;
+}
+.group-file-shot {
+  width: min(100%, 240px);
+}
+@container step3 (min-width: 500px) {
+  .connect-intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(180px, 28%, 220px);
+    grid-template-rows: repeat(5, max-content);
+    align-items: start;
+    column-gap: 16px;
+  }
+  .connect-intro > p {
+    grid-column: 1;
+  }
+  .group-file-shot {
+    grid-column: 2;
+    grid-row: 1 / span 5;
+    align-self: start;
+    justify-self: end;
+    width: 100%;
+    max-width: 220px;
+  }
+}
+/* 中卡较窄时，群文件示意与操作步骤并排，两条说明利用下方整行。 */
+@container step3 (min-width: 500px) and (max-width: 659.98px) {
+  .connect-intro .group-file-shot {
+    grid-row: 1 / span 3;
+  }
+  .connect-intro > .connect-note {
+    grid-column: 1 / -1;
+  }
+}
+.instruction-shot {
   width: 100%;
-  contain: inline-size;
 }
-
-/* 电脑上同一行：下拉框原本 10rem，卡片窄时最窄缩到 5.5rem；连这样都放不下就保持上下排 */
-@media (min-width: 640px) {
-  @container step3 (min-width: 274px) {
-    .import-row {
-      flex-direction: row;
-      align-items: center;
-    }
-    .import-row:where(:has(.import-reminder)) {
-      align-items: flex-start;
-    }
-    .import-select {
-      flex: 0 1 10rem;
-      min-width: 5.5rem;
-    }
-    .import-btn-wrap {
-      flex: none;
-    }
-  }
-  /* Antigravity 的按钮文案更长，窄卡片继续使用上下排。 */
-  @container step3 (max-width: 349.98px) {
-    .import-row-antigravity {
-      flex-direction: column;
-      align-items: stretch;
-    }
-    .import-row-antigravity .import-select {
-      flex: none;
-      min-width: 0;
-    }
+.connect-summary-link {
+  @apply ml-2 whitespace-nowrap text-[13px] font-medium text-primary-600 hover:underline dark:text-primary-400;
+}
+.connect-summary-link .helper-chevron {
+  @apply mt-0 inline-block;
+  vertical-align: -2px;
+}
+.connect-picture-grid {
+  @apply mt-2 grid grid-cols-2 gap-3;
+  max-width: 850px;
+}
+.connect-picture-grid figure {
+  max-width: 419px;
+}
+@container step3 (max-width: 500px) {
+  .connect-picture-grid {
+    grid-template-columns: 1fr;
   }
 }
+.connect-picture-grid figcaption {
+  @apply mb-1 text-center text-xs font-medium text-gray-600 dark:text-dark-300;
+}
+.test-instruction {
+  @apply mt-3 flex items-center gap-2.5;
+}
+.test-instruction .step-text {
+  @apply mt-0 min-w-0 flex-1;
+}
+.model-shot {
+  flex: none;
+  width: clamp(100px, 38%, 148px);
+  margin: 0;
+}
+@container main (min-width: 760px) and (max-width: 999.98px) {
+  .start-step .step-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 8px 16px;
+  }
+  .start-step .step-inner > :first-child {
+    grid-column: 1 / -1;
+  }
+  .start-step .test-instruction {
+    grid-row: span 2;
+    margin-top: 0;
+  }
+  .start-step .chat-mock {
+    margin-top: 0;
+  }
+  .start-step .step-foot {
+    margin-top: 0;
+    padding-top: 0;
+  }
+}
 
-/* 展开帮助只增加当前卡片高度；临时隐藏导入气泡，避免遮住三步说明。 */
-.quick-start-steps:has(.helper-help[open]) {
+/* 展开 PowerShell 帮助只增加当前卡片高度。 */
+.quick-start-steps:has(.helper-help[open], .connect-picture-grid) {
   align-items: start;
-}
-.step3-inner:has(.helper-help[open]) .import-btn-wrap :deep(.guide-bubble) {
-  display: none;
 }
 
 .helper-help {
-  @apply min-w-0 border-t border-gray-100 pt-3 dark:border-dark-700;
+  @apply min-w-0 border-t border-gray-100 pt-2 dark:border-dark-700;
 }
 .helper-summary {
-  @apply flex cursor-pointer list-none items-start gap-1.5 rounded text-sm leading-6 text-primary-600 dark:text-primary-400;
+  @apply flex cursor-pointer list-none items-center gap-1.5 rounded text-[12px] leading-5 text-primary-600 dark:text-primary-400;
   overflow-wrap: anywhere;
 }
 .helper-summary::-webkit-details-marker {
@@ -647,7 +593,13 @@ const StepHead = defineComponent({
   transform: rotate(90deg);
 }
 .helper-steps {
-  @apply mt-4 grid gap-4 text-sm leading-6 text-gray-600 dark:text-dark-300;
+  @apply mt-2 grid gap-1.5 text-[12px] leading-5 text-gray-600 dark:text-dark-300;
+}
+.helper-help .helper-steps p {
+  @apply text-[12px] leading-5;
+}
+.helper-help .helper-chevron {
+  @apply mt-0;
 }
 .helper-steps > li {
   display: grid;
@@ -660,13 +612,13 @@ const StepHead = defineComponent({
   @apply font-medium text-gray-800 dark:text-dark-100;
 }
 .helper-copy-row {
-  @apply flex flex-wrap items-start justify-between gap-x-2 gap-y-1;
+  @apply flex flex-wrap items-center gap-x-2 gap-y-1;
 }
 .helper-copy {
-  @apply inline-flex min-w-[88px] flex-none items-center justify-center gap-1 rounded py-0.5 text-[13px] leading-5 text-primary-600 hover:underline dark:text-primary-400;
+  @apply inline-flex flex-none items-center gap-1 rounded text-[12px] leading-5 text-primary-600 hover:underline dark:text-primary-400;
 }
 .helper-command {
-  @apply mt-2 block w-full min-w-0 rounded-md border border-gray-200 bg-gray-50 p-1.5 text-left text-[12px] leading-6 text-gray-800 hover:border-primary-400 dark:border-dark-600 dark:bg-dark-900/60 dark:text-dark-100;
+  @apply mt-1 block w-fit max-w-full min-w-0 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-left text-[12px] leading-5 text-gray-800 hover:border-primary-400 dark:border-dark-600 dark:bg-dark-900/60 dark:text-dark-100;
   white-space: normal;
   overflow-wrap: anywhere;
 }
