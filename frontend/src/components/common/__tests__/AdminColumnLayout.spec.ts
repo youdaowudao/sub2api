@@ -136,6 +136,62 @@ describe('admin table shared layout', () => {
     }
   })
 
+  it('locks a new virtual row using the virtualizer observer size without reading its geometry again', async () => {
+    class TestResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const geometry = vi.spyOn(HTMLTableRowElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => ({ ...rect(0, 600), height: 72 }))
+    const first = { ...row, id: 1 }
+    const second = { ...row, id: 2 }
+    const third = { ...row, id: 3 }
+    const w = mount(DataTable, {
+      attachTo: document.body,
+      props: { columns, data: [first, second], adminLayoutKey: 'accounts', virtualizeThreshold: 1 },
+      global: { plugins: [pinia] }
+    })
+    try {
+      setGeometry(w)
+      drag(w, 'name', 'col-resizer', 100, 200)
+      await flushPromises()
+      const virtualizer = (w.vm as any).virtualizer
+      virtualizer.isScrolling = true
+      await w.setProps({ data: [first, second, third] })
+      await flushPromises()
+      const added = w.get('tr[data-row-id="3"]').element as HTMLTableRowElement
+      expect(added.hasAttribute('data-admin-row-size')).toBe(false)
+      const read = vi.spyOn(added, 'getBoundingClientRect')
+      const entry = { borderBoxSize: [{ blockSize: 92.5, inlineSize: 600 }] } as unknown as ResizeObserverEntry
+      expect(virtualizer.options.measureElement(added, entry, virtualizer)).toBe(93)
+      expect(read).not.toHaveBeenCalled()
+      expect(added.style.getPropertyValue('--admin-row-height')).toBe('92.5px')
+      expect(added.hasAttribute('data-admin-row-size')).toBe(true)
+
+      // The observer may have sampled a row before async statistics replace
+      // its loading content. That actual DOM change must win over the stale
+      // entry scheduled for the next animation frame.
+      await w.setProps({ data: [first, second, third, { ...row, id: 4 }] })
+      await flushPromises()
+      const changed = w.get('tr[data-row-id="4"]').element as HTMLTableRowElement
+      expect(changed.hasAttribute('data-admin-row-size')).toBe(false)
+      vi.spyOn(changed, 'getBoundingClientRect').mockImplementation(() => ({ ...rect(0, 600), height: 110.5 }))
+      const stats = document.createElement('div')
+      stats.textContent = 'Loaded additional statistics'
+      changed.querySelector('.admin-cell-inner')!.append(stats)
+      await flushPromises()
+      expect(changed.style.getPropertyValue('--admin-row-height')).toBe('110.5px')
+      expect(virtualizer.options.measureElement(changed, entry, virtualizer)).toBe(111)
+      expect(changed.style.getPropertyValue('--admin-row-height')).toBe('110.5px')
+    } finally {
+      w.unmount()
+      geometry.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('preserves hidden keys while moving visible fields with fixed slots', () => {
     expect(resolveColumnOrder(['select','first','second','actions'], ['third','second','first'], new Set(['select','actions']))).toEqual(['select','second','first','actions'])
   })

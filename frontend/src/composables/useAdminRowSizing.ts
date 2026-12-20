@@ -12,7 +12,8 @@ export function useAdminRowSizing(
   fixed: Ref<boolean>,
   actionMinimum: Ref<number>,
   onSized?: (rows: HTMLTableRowElement[]) => void,
-  independentRows = false
+  independentRows = false,
+  virtualized?: Ref<boolean>
 ) {
   let bodyObserver: MutationObserver | undefined
   let containerObserver: ResizeObserver | undefined
@@ -20,6 +21,59 @@ export function useAdminRowSizing(
   let disposed = false
   let measureAll = false
   const changedRows = new Set<HTMLTableRowElement>()
+  type CellPadding = { left: string; right: string; horizontal: number }
+  const columnPadding = new Map<string, CellPadding>()
+  let paddingTable: HTMLTableElement | null = null
+
+  function cellPadding(cell: HTMLTableCellElement): CellPadding {
+    const key = cell.dataset.colKey || ''
+    const cached = independentRows && key ? columnPadding.get(key) : undefined
+    if (cached) return cached
+    const style = getComputedStyle(cell)
+    const pixels = (value: string) => parseFloat(value) || 0
+    const padding = {
+      left: style.paddingLeft || '0px',
+      right: style.paddingRight || '0px',
+      horizontal: pixels(style.paddingLeft) + pixels(style.paddingRight) + pixels(style.borderLeftWidth) + pixels(style.borderRightWidth)
+    }
+    if (independentRows && key) columnPadding.set(key, padding)
+    return padding
+  }
+
+  function lockRow(row: HTMLTableRowElement, height: number, cells: { cell: HTMLTableCellElement; padding: CellPadding }[]) {
+    row.style.setProperty('--admin-row-height', `${height}px`)
+    for (const { cell, padding } of cells) {
+      cell.style.setProperty('--admin-cell-padding-left', padding.left)
+      cell.style.setProperty('--admin-cell-padding-right', padding.right)
+    }
+    row.setAttribute('data-admin-row-size', '')
+  }
+
+  // During scrolling TanStack deliberately reads row size in its existing
+  // ResizeObserver/rAF callback. Use that same natural size for new rows
+  // instead of forcing an extra layout in a MutationObserver microtask.
+  function captureVirtualRow(row: HTMLTableRowElement, entry?: ResizeObserverEntry): number | undefined {
+    if (disposed || !enabled.value || !fixed.value || !virtualized?.value ||
+      row.closest('table') !== table.value || table.value?.hasAttribute('data-admin-measuring') ||
+      row.hasAttribute('data-admin-measuring-row')) return
+    if (row.hasAttribute('data-admin-row-size')) {
+      // An entry sampled before a real content update may arrive after the
+      // natural-height batch has locked the newer size.
+      const height = parseFloat(row.style.getPropertyValue('--admin-row-height'))
+      return height > 0 ? Math.round(height) : undefined
+    }
+    if (!columnPadding.size || paddingTable !== table.value) return
+    const height = entry?.borderBoxSize?.[0]?.blockSize ?? row.getBoundingClientRect().height
+    if (height <= 0) return
+    const cells = Array.from(row.cells).map(cell => ({ cell, padding: cellPadding(cell) }))
+    const actions = cells.find(({ cell }) => cell.dataset.colKey === 'actions')
+    const actionWidth = actions?.cell.querySelector('.admin-cell-frame')?.getBoundingClientRect().width
+    if (actions && actionWidth) {
+      actionMinimum.value = Math.min(2000, Math.max(actionMinimum.value, Math.ceil(actionWidth + actions.padding.horizontal)))
+    }
+    lockRow(row, height, cells)
+    return Math.round(height)
+  }
 
   const rowsOf = (element: HTMLTableElement) =>
     Array.from(element.tBodies).flatMap(body => Array.from(body.rows))
@@ -56,7 +110,8 @@ export function useAdminRowSizing(
     else element.setAttribute('data-admin-measuring', '')
     let minimum = 0
     const measured: HTMLTableRowElement[] = []
-    const columnPadding = new Map<string, { left: string; right: string; vertical: string }>()
+    columnPadding.clear()
+    paddingTable = element
     try {
       // Read all geometry before writing it; the temporary natural-layout
       // attribute also disables our clipping/height styles.
@@ -66,26 +121,16 @@ export function useAdminRowSizing(
         }
         const height = row.getBoundingClientRect().height
         const cells = Array.from(row.cells).map(cell => {
-          const key = cell.dataset.colKey || ''
-          const cached = independentRows && key ? columnPadding.get(key) : undefined
-          const style = !cached || key === 'actions' ? getComputedStyle(cell) : undefined
-          const verticalSpace = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'] as const
-          const padding = cached ?? {
-            left: style?.paddingLeft || '0px',
-            right: style?.paddingRight || '0px',
-            vertical: verticalSpace.reduce((sum, key) => sum + (parseFloat(style?.[key] || '0') || 0), 0) + 'px'
-          }
-          if (independentRows && key && !cached) columnPadding.set(key, padding)
+          const padding = cellPadding(cell)
           if (cell.dataset.colKey === 'actions') {
             const buttons = Array.from(cell.querySelectorAll('button, a, [role="button"]'))
               .map(button => button.getBoundingClientRect()).filter(r => r.width > 0 && r.height > 0)
             if (buttons.length) {
               const width = Math.max(...buttons.map(r => r.right)) - Math.min(...buttons.map(r => r.left))
-              const horizontalSpace = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'] as const
-              minimum = Math.max(minimum, Math.ceil(width + horizontalSpace.reduce((sum, key) => sum + (parseFloat(style?.[key] || '0') || 0), 0)))
+              minimum = Math.max(minimum, Math.ceil(width + padding.horizontal))
             }
           }
-          return { cell, ...padding }
+          return { cell, padding }
         })
         return { row, height, cells }
       })
@@ -94,13 +139,7 @@ export function useAdminRowSizing(
           row.removeAttribute('data-admin-row-size')
           continue
         }
-        row.style.setProperty('--admin-row-height', `${height}px`)
-        row.setAttribute('data-admin-row-size', '')
-        for (const { cell, left, right, vertical } of cells) {
-          cell.style.setProperty('--admin-cell-padding-left', left)
-          cell.style.setProperty('--admin-cell-padding-right', right)
-          cell.style.setProperty('--admin-cell-vertical-space', vertical)
-        }
+        lockRow(row, height, cells)
         measured.push(row)
       }
       // Virtual rows may contain different action sets. Keep the largest
@@ -152,6 +191,15 @@ export function useAdminRowSizing(
         // DataTable's natural layout uses min-w-max and nowrap. A new virtual
         // row must be measured, but it cannot change the height of other rows.
         // Keep their fixed geometry and only read the rows whose DOM changed.
+        const refreshAddedRow = (row: HTMLTableRowElement) => {
+          // A virtual row can already have been captured by the ref callback
+          // before its insertion record is delivered. Otherwise the existing
+          // observer will supply its first size; real row-content mutations
+          // below still require a fresh natural-height measurement.
+          if (virtualized?.value &&
+            (row.hasAttribute('data-admin-row-size') || (columnPadding.size && paddingTable === table.value && typeof ResizeObserver !== 'undefined'))) return
+          refresh(row)
+        }
         for (const record of records) {
           if (record.type === 'attributes' && record.target instanceof Element &&
             record.oldValue === record.target.getAttribute(record.attributeName!)) continue
@@ -164,8 +212,8 @@ export function useAdminRowSizing(
           }
           for (const node of record.addedNodes) {
             if (!(node instanceof Element)) continue
-            if (node instanceof HTMLTableRowElement && node.hasAttribute('data-admin-data-row')) refresh(node)
-            else node.querySelectorAll<HTMLTableRowElement>('tr[data-admin-data-row]').forEach(refresh)
+            if (node instanceof HTMLTableRowElement && node.hasAttribute('data-admin-data-row')) refreshAddedRow(node)
+            else node.querySelectorAll<HTMLTableRowElement>('tr[data-admin-data-row]').forEach(refreshAddedRow)
           }
         }
       })
@@ -190,5 +238,5 @@ export function useAdminRowSizing(
     disconnect()
   })
 
-  return { prepare: measure, refresh }
+  return { prepare: measure, refresh, captureVirtualRow }
 }

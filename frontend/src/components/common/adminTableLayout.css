@@ -27,20 +27,26 @@
   height: var(--admin-row-height);
 }
 .admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) > td.admin-sized-cell {
-  --admin-cell-content-height: max(0px, calc(var(--admin-row-height) - var(--admin-cell-vertical-space, 0px)));
   overflow: hidden;
   min-width: 0;
   text-overflow: ellipsis;
-  padding-left: 0 !important;
-  padding-right: 0 !important;
+}
+/* New virtual rows keep their intrinsic height until the existing observer
+   reports it, but must never paint through an adjacent fixed-width cell. */
+.admin-table-layout[data-admin-fixed][data-admin-independent-rows]:not([data-admin-measuring]) > tbody > tr[data-admin-data-row]:not([data-admin-row-size]) > td.admin-sized-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) > td.admin-sized-cell:not(.sticky-col, .sticky) {
+  position: relative;
 }
 .admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) > td > .admin-cell-frame {
-  display: block;
-  /* A bounded in-flow box keeps the table row's normal geometry without
-     creating a separate positioned containing block for every visible cell. */
-  box-sizing: border-box;
-  max-height: var(--admin-cell-content-height);
-  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  position: absolute;
+  inset: 0;
+  padding: inherit;
   padding-left: min(var(--admin-cell-padding-left, 8px), 12%);
   padding-right: min(var(--admin-cell-padding-right, 8px), 12%);
   overflow: hidden;
@@ -49,7 +55,7 @@
   display: block;
   min-width: 0;
   max-width: 100%;
-  max-height: var(--admin-cell-content-height);
+  max-height: 100%;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -113,7 +119,7 @@
 }
 .admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .account-name-stack {
   min-height: 0;
-  max-height: var(--admin-cell-content-height);
+  max-height: 100%;
 }
 .admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .account-name-primary {
   min-height: 0;
