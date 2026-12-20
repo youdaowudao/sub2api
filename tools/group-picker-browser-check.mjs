@@ -106,15 +106,18 @@ async function browserActionPoint(selector, text, index, expectedWidth, validate
 }
 
 async function browserMeasure(selector, text, index, { full, native, boundary, clippingBoundary, neighbors, panel, indexFirst, requiredControls = [] }) {
-  const visible = node => {
-    if (!node?.getClientRects().length) return false
+  const visible = (node, allowContents = false) => {
+    // A display:contents wrapper has no box of its own, while its text
+    // children still have painted Range rectangles. Only permit this for
+    // text traversal; controls and measured targets still need real boxes.
+    if (!node || (!node.getClientRects().length && !(allowContents && getComputedStyle(node).display === 'contents'))) return false
     for (let p = node; p; p = p.parentElement) {
       const style = getComputedStyle(p)
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
     }
     return true
   }
-  const candidates = [...document.querySelectorAll(selector)].filter(visible)
+  const candidates = [...document.querySelectorAll(selector)].filter(node => visible(node))
   const target = indexFirst ? candidates[index] : candidates.filter(node => node.textContent.includes(text))[index]
   if (target && !target.textContent.includes(text)) throw new Error('Selected trigger lost its expected value')
   if (!target) throw new Error('Missing visible measured target')
@@ -154,7 +157,7 @@ async function browserMeasure(selector, text, index, { full, native, boundary, c
   }
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
   if (!native) for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!node.textContent.trim() || !visible(node.parentElement)) continue
+    if (!node.textContent.trim() || !visible(node.parentElement, true)) continue
     if (node.parentElement.closest('.line-clamp-3')) continue // Original description limit, not a name.
     const range = document.createRange()
     range.selectNodeContents(node)

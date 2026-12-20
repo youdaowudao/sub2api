@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -94,6 +94,37 @@ describe('admin table shared layout', () => {
     expect(JSON.parse(localStorage.getItem(key('accounts', 'order'))!)).toEqual([])
     expect(order(w)).toEqual(columns.map(column => column.key))
     w.unmount()
+  })
+
+  it('sizes a newly mounted data row without remeasuring earlier fixed rows', async () => {
+    const first = { ...row, id: 1 }
+    const second = { ...row, id: 2 }
+    const measures: string[] = []
+    const geometry = vi.spyOn(HTMLTableRowElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLTableRowElement) {
+        if (this.hasAttribute('data-admin-measuring-row')) measures.push(this.dataset.rowId || '')
+        return { ...rect(0, 600), height: this.dataset.rowId === '2' ? 92 : 72 }
+      })
+    const w = mount(DataTable, {
+      attachTo: document.body,
+      props: { columns, data: [first], adminLayoutKey: 'accounts' },
+      global: { plugins: [pinia] }
+    })
+    try {
+      setGeometry(w)
+      drag(w, 'name', 'col-resizer', 100, 200)
+      await flushPromises()
+      expect(w.get('tr[data-row-id="1"]').element.getAttribute('style')).toContain('--admin-row-height: 72px')
+      measures.length = 0
+      await w.setProps({ data: [first, second] })
+      await flushPromises()
+      expect(measures).toEqual(['2'])
+      expect(w.get('tr[data-row-id="1"]').element.getAttribute('style')).toContain('--admin-row-height: 72px')
+      expect(w.get('tr[data-row-id="2"]').element.getAttribute('style')).toContain('--admin-row-height: 92px')
+    } finally {
+      w.unmount()
+      geometry.mockRestore()
+    }
   })
 
   it('preserves hidden keys while moving visible fields with fixed slots', () => {

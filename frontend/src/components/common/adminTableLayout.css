@@ -1,5 +1,12 @@
 /* Shared fixed-width administrator tables. Natural layout keeps the original
    slot formatting, including original native header widths. */
+/* A DataTable has a max-content natural width. Restore intrinsic sizing for
+   newly mounted or changed rows inside the fixed table, so scroll-time height
+   measurement does not switch every mounted row and header to natural layout. */
+.admin-table-layout[data-admin-fixed] > tbody > tr[data-admin-measuring-row] > td > .admin-cell-frame {
+  display: block;
+  width: max-content;
+}
 .admin-table-layout .admin-cell-frame,
 .admin-table-layout .admin-cell-inner {
   display: contents;
@@ -15,18 +22,18 @@
   overflow: hidden;
   white-space: nowrap;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) {
   height: var(--admin-row-height);
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] > td.admin-sized-cell {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) > td.admin-sized-cell {
   overflow: hidden;
   min-width: 0;
   text-overflow: ellipsis;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] > td.admin-sized-cell:not(.sticky-col, .sticky) {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) > td.admin-sized-cell:not(.sticky-col, .sticky) {
   position: relative;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] > td > .admin-cell-frame {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) > td > .admin-cell-frame {
   display: flex;
   flex-direction: column;
   justify-content: safe center;
@@ -37,7 +44,7 @@
   padding-right: min(var(--admin-cell-padding-right, 8px), 12%);
   overflow: hidden;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-cell-inner {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-cell-inner {
   display: block;
   min-width: 0;
   max-width: 100%;
@@ -46,11 +53,11 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-text-cell .admin-cell-inner {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-text-cell .admin-cell-inner {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-text-cell .admin-cell-inner :is(.truncate, .admin-wrap-text) {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-text-cell .admin-cell-inner :is(.truncate, .admin-wrap-text) {
   max-width: 100%;
   min-width: 0;
   white-space: normal;
@@ -58,18 +65,18 @@
   text-overflow: clip;
   -webkit-line-clamp: unset;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-expand-to-cell {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-expand-to-cell {
   width: 100%;
   max-width: 100%;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-cell-flex {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-cell-flex {
   min-width: 0;
   max-width: 100%;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-cell-flex > svg {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-cell-flex > svg {
   flex-shrink: 0;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-cell-number {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-cell-number {
   display: inline-block;
   min-width: 0;
   max-width: 100%;
@@ -78,7 +85,7 @@
   text-overflow: ellipsis;
   vertical-align: top;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-sized-cell:not(.admin-text-cell) .admin-cell-inner > :is(span, code):not(.admin-cell-flex) {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-sized-cell:not(.admin-text-cell) .admin-cell-inner > :is(span, code):not(.admin-cell-flex) {
   display: inline-block;
   max-width: 100%;
   overflow: hidden;
@@ -86,32 +93,32 @@
   white-space: nowrap;
   vertical-align: top;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-cell-inner :is(input, select, textarea) {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-cell-inner :is(input, select, textarea) {
   min-width: 0;
   max-width: 100%;
 }
 .admin-fixed-text {
   display: none;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-natural-text {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-natural-text {
   display: none;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-fixed-text {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-fixed-text {
   display: inline;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .admin-cell-inner:has(> .account-name-stack) {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .admin-cell-inner:has(> .account-name-stack) {
   display: flex;
   flex-direction: column;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .account-name-stack {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .account-name-stack {
   min-height: 0;
   max-height: 100%;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .account-name-primary {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .account-name-primary {
   min-height: 0;
   overflow: hidden;
 }
-.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size] .account-name-secondary {
+.admin-table-layout[data-admin-fixed]:not([data-admin-measuring]) > tbody > tr[data-admin-row-size]:not([data-admin-measuring-row]) .account-name-secondary {
   flex-shrink: 0;
   white-space: nowrap;
   overflow: hidden;

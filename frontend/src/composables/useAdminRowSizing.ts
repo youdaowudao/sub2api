@@ -11,12 +11,15 @@ export function useAdminRowSizing(
   enabled: Ref<boolean>,
   fixed: Ref<boolean>,
   actionMinimum: Ref<number>,
-  onSized?: (rows: HTMLTableRowElement[]) => void
+  onSized?: (rows: HTMLTableRowElement[]) => void,
+  independentRows = false
 ) {
   let bodyObserver: MutationObserver | undefined
   let containerObserver: ResizeObserver | undefined
   let scheduled = false
   let disposed = false
+  let measureAll = false
+  const changedRows = new Set<HTMLTableRowElement>()
 
   const rowsOf = (element: HTMLTableElement) =>
     Array.from(element.tBodies).flatMap(body => Array.from(body.rows))
@@ -33,17 +36,23 @@ export function useAdminRowSizing(
     }
   }
 
-  function measure() {
+  function measure(selected?: readonly HTMLTableRowElement[]) {
     const element = table.value
     if (disposed || !element || !enabled.value) return
-    const rows = rowsOf(element)
+    const individual = independentRows && !!selected
+    const rows = individual
+      ? selected.filter(row => row.isConnected && row.closest('table') === element)
+      : rowsOf(element)
+    if (!rows.length) return
     const scroller = findColumnScrollContainer(element)
     const left = scroller?.scrollLeft ?? 0
     const top = scroller?.scrollTop ?? 0
     bodyObserver?.disconnect()
-    element.setAttribute('data-admin-measuring', '')
+    if (individual) rows.forEach(row => row.setAttribute('data-admin-measuring-row', ''))
+    else element.setAttribute('data-admin-measuring', '')
     let minimum = 0
     const measured: HTMLTableRowElement[] = []
+    const columnPadding = new Map<string, { left: string; right: string }>()
     try {
       // Read all geometry before writing it; the temporary natural-layout
       // attribute also disables our clipping/height styles.
@@ -53,17 +62,21 @@ export function useAdminRowSizing(
         }
         const height = row.getBoundingClientRect().height
         const cells = Array.from(row.cells).map(cell => {
-          const style = getComputedStyle(cell)
+          const key = cell.dataset.colKey || ''
+          const cached = independentRows && key ? columnPadding.get(key) : undefined
+          const style = !cached || key === 'actions' ? getComputedStyle(cell) : undefined
+          const padding = cached ?? { left: style?.paddingLeft || '0px', right: style?.paddingRight || '0px' }
+          if (independentRows && key && !cached) columnPadding.set(key, padding)
           if (cell.dataset.colKey === 'actions') {
             const buttons = Array.from(cell.querySelectorAll('button, a, [role="button"]'))
               .map(button => button.getBoundingClientRect()).filter(r => r.width > 0 && r.height > 0)
             if (buttons.length) {
               const width = Math.max(...buttons.map(r => r.right)) - Math.min(...buttons.map(r => r.left))
               const horizontalSpace = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'] as const
-              minimum = Math.max(minimum, Math.ceil(width + horizontalSpace.reduce((sum, key) => sum + (parseFloat(style[key]) || 0), 0)))
+              minimum = Math.max(minimum, Math.ceil(width + horizontalSpace.reduce((sum, key) => sum + (parseFloat(style?.[key] || '0') || 0), 0)))
             }
           }
-          return { cell, left: style.paddingLeft || '0px', right: style.paddingRight || '0px' }
+          return { cell, ...padding }
         })
         return { row, height, cells }
       })
@@ -84,22 +97,29 @@ export function useAdminRowSizing(
       // discovered minimum while a fixed layout is in use.
       actionMinimum.value = Math.min(2000, fixed.value ? Math.max(actionMinimum.value, minimum) : minimum)
     } finally {
-      element.removeAttribute('data-admin-measuring')
+      if (individual) rows.forEach(row => row.removeAttribute('data-admin-measuring-row'))
+      else element.removeAttribute('data-admin-measuring')
       if (scroller) {
-        scroller.scrollLeft = left
-        scroller.scrollTop = top
+        if (scroller.scrollLeft !== left) scroller.scrollLeft = left
+        if (scroller.scrollTop !== top) scroller.scrollTop = top
       }
       observeBody(element)
     }
     if (fixed.value) onSized?.(measured)
   }
 
-  function refresh() {
-    if (scheduled || disposed || !fixed.value || !enabled.value) return
+  function refresh(row?: HTMLTableRowElement) {
+    if (disposed || !fixed.value || !enabled.value) return
+    if (independentRows && row) changedRows.add(row)
+    else measureAll = true
+    if (scheduled) return
     scheduled = true
     queueMicrotask(() => {
       scheduled = false
-      if (fixed.value && enabled.value) measure()
+      const selected = measureAll ? undefined : [...changedRows]
+      measureAll = false
+      changedRows.clear()
+      if (fixed.value && enabled.value) measure(selected)
     })
   }
 
@@ -114,9 +134,28 @@ export function useAdminRowSizing(
     disconnect()
     if (!element || !active || !sized) return
     if (typeof MutationObserver !== 'undefined') {
-      // A width drag updates table/header styles, outside the observed body.
-      // Body class changes can change the natural height too.
-      bodyObserver = new MutationObserver(refresh)
+      bodyObserver = new MutationObserver(records => {
+        if (!independentRows) {
+          refresh()
+          return
+        }
+        // DataTable's natural layout uses min-w-max and nowrap. A new virtual
+        // row must be measured, but it cannot change the height of other rows.
+        // Keep their fixed geometry and only read the rows whose DOM changed.
+        for (const record of records) {
+          const target = record.target instanceof Element ? record.target : record.target.parentElement
+          const row = target?.closest<HTMLTableRowElement>('tr[data-admin-data-row]')
+          if (row) {
+            refresh(row)
+            continue
+          }
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue
+            if (node instanceof HTMLTableRowElement && node.hasAttribute('data-admin-data-row')) refresh(node)
+            else node.querySelectorAll<HTMLTableRowElement>('tr[data-admin-data-row]').forEach(refresh)
+          }
+        }
+      })
       observeBody(element)
     }
     const container = findColumnScrollContainer(element) ?? element.parentElement

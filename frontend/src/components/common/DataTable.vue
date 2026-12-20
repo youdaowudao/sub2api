@@ -1027,7 +1027,7 @@ const virtualPaddingBottom = computed(() => {
 const measureElement = (el: any) => {
   if (el) {
     if (adminLayoutEnabled.value && isFixedLayout.value && !el.hasAttribute('data-admin-row-size')) {
-      adminRowSizing.refresh()
+      adminRowSizing.refresh(el as HTMLTableRowElement)
       return
     }
     rowVirtualizer.value.measureElement(el as Element)
@@ -1035,7 +1035,7 @@ const measureElement = (el: any) => {
 }
 const adminRowSizing = useAdminRowSizing(tableElement, adminLayoutEnabled, isFixedLayout, actionMinimum, rows => {
   if (shouldVirtualize.value) rows.forEach(row => rowVirtualizer.value.measureElement(row))
-})
+}, true)
 
 type RowIdentityToken = string | number | object | symbol
 
