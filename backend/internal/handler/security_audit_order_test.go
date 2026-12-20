@@ -36,7 +36,7 @@ func TestPromptAuditGatePrecedesAccountBillingAndUpstreamSideEffects(t *testing.
 		{file: "grok_media.go", function: "handleGrokMedia", auditToken: "checkSecurityAudit"},
 		{file: "openai_embeddings.go", function: "Embeddings", auditToken: "checkSecurityAudit"},
 		{file: "openai_alpha_search.go", function: "AlphaSearch", auditToken: "checkSecurityAudit"},
-		{file: "image_task_handler.go", function: "Submit", auditToken: "checkSecurityAuditBeforeSubmit"},
+		{file: "image_task_handler.go", function: "SubmitWithFrontendURL", auditToken: "checkSecurityAuditBeforeSubmit"},
 		{file: "batch_image_handler.go", function: "Submit", auditToken: "checkSecurityAuditBeforeSubmit"},
 	}
 	sideEffectTokens := []string{
@@ -45,6 +45,13 @@ func TestPromptAuditGatePrecedesAccountBillingAndUpstreamSideEffects(t *testing.
 		"h.tasks.Create(", "h.tasks.CreateBound(", "h.service.Submit(",
 		"h.startTask(", "h.runGemini(", "h.executeGeminiRequest(", "return &preparedGeminiRequest{",
 	}
+	t.Run("async image wrapper delegates audited submit", func(t *testing.T) {
+		wrapper := stripGoComments(goFunctionSource(t, "image_task_handler.go", "Submit"))
+		require.Contains(t, wrapper, `h.SubmitWithFrontendURL(c, "")`)
+		for _, sideEffect := range sideEffectTokens {
+			require.NotContains(t, wrapper, sideEffect, "side effects must stay inside audited submit")
+		}
+	})
 	for _, tt := range tests {
 		t.Run(tt.file+"/"+tt.function, func(t *testing.T) {
 			functionSource := stripGoComments(goFunctionSource(t, tt.file, tt.function))

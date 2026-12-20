@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -36,10 +37,48 @@ func TestVideoRelayDownloadValidatesPartialMP4AndHeaders(t *testing.T) {
 		"wrong range":      response("video/mp4", "bytes 10-25/32", "", mp4, 16),
 		"out of bounds":    response("video/mp4", "bytes 0-15/15", "", mp4, 16),
 		"compressed":       response("video/mp4", "bytes 0-15/32", "gzip", mp4, 16),
-		"non-video":        response("application/json", "bytes 0-15/32", "", mp4, 16),
 		"fake MP4":         response("video/mp4", "bytes 0-15/32", "", []byte("<html>fixture err"), 16),
 	} {
 		t.Run(name, func(t *testing.T) { _, failed := validateVideoRelayMedia(res, request); require.Error(t, failed) })
+	}
+	mismatch := response("application/octet-stream", "bytes 0-15/32", "", mp4, 16)
+	_, err = validateVideoRelayMedia(mismatch, request)
+	require.Error(t, err)
+	fullTypeBox := append(append([]byte(nil), mp4...), []byte("isommp42")...)
+	fullRange, err := parseVideoRelayRange("bytes=0-23")
+	require.NoError(t, err)
+	for _, declared := range []string{"application/octet-stream", "image/png", ""} {
+		mismatch := response(declared, "bytes 0-23/32", "", fullTypeBox, 24)
+		_, err = validateVideoRelayMedia(mismatch, fullRange)
+		require.NoError(t, err)
+	}
+	avif := append(append([]byte(nil), mp4...), []byte("avifmif1")...)
+	_, err = validateVideoRelayMedia(response("video/mp4", "bytes 0-23/32", "", avif, 24), fullRange)
+	require.Error(t, err)
+	truncated := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"video/mp4"}}, Body: io.NopCloser(bytes.NewReader(mp4)), ContentLength: int64(len(mp4))}
+	_, err = validateVideoRelayMedia(truncated, nil)
+	require.Error(t, err)
+	original, err := os.ReadFile("testdata/media-original/mp4.mp4")
+	require.NoError(t, err)
+	for i, payload := range [][]byte{original, append([]byte(nil), original...)} {
+		if i == 1 {
+			copy(payload[8:12], "newb")
+		} // actual MP4-compatible brands remain.
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/octet-stream"}}, Body: io.NopCloser(bytes.NewReader(payload)), ContentLength: int64(len(payload))}
+		got, err := validateVideoRelayMedia(resp, nil)
+		require.NoError(t, err)
+		body, err := io.ReadAll(got.Reader)
+		require.NoError(t, err)
+		require.Equal(t, payload, body)
+	}
+	audio, err := os.ReadFile("testdata/media-original/m4a.m4a")
+	require.NoError(t, err)
+	copy(audio[8:12], "isom")
+	copy(audio[16:20], "M4A ")
+	for _, declared := range []string{"audio/x-m4a", "application/octet-stream", "video/mp4"} {
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {declared}}, Body: io.NopCloser(bytes.NewReader(audio)), ContentLength: int64(len(audio))}
+		_, err = validateVideoRelayMedia(resp, nil)
+		require.Error(t, err)
 	}
 	inflated := response("video/mp4", "bytes 0-15/32", "", mp4, -1)
 	inflated.Uncompressed = true

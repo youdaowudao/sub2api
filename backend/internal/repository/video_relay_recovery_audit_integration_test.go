@@ -31,7 +31,7 @@ func TestVideoRelayRepoUsageRecoveryAfterLostSubmit(t *testing.T) {
 	release := sync.OnceFunc(func() { close(releaseProvider) })
 	defer release()
 	var posts, statusReads, downloads atomic.Int32
-	media := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
+	media := []byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case req.Method == http.MethodPost && req.URL.Path == "/v1/videos":

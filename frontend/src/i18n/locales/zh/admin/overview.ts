@@ -219,6 +219,8 @@ export default {
         title: '图片与视频对象存储',
         description: '分别设置异步图片保存、可选的视频成片转存和参考素材上传。图片存储方式在保存后用于新提交的任务，旧图片到期前仍可通过原链接下载。',
         imageTitle: '图片存储',
+        maxDownloadMiB: '单张图片下载大小上限（MiB）',
+        maxDownloadHint: '默认200 MiB，适用于异步图片从上游下载，本地与 S3 共用。服务器内存和总容量限制仍生效。',
         method: '图片存储方式',
         local: '本地磁盘',
         localDir: '存储目录',

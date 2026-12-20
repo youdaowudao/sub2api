@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagecontent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -247,7 +249,7 @@ func buildOpenAIImagesStreamPartialPayload(
 	payload, _ = sjson.SetBytes(payload, "partial_image_index", partialImageIndex)
 	payload, _ = sjson.SetBytes(payload, "b64_json", b64)
 	if strings.EqualFold(strings.TrimSpace(responseFormat), "url") {
-		payload, _ = sjson.SetBytes(payload, "url", "data:"+openAIImageOutputMIMEType(meta.OutputFormat)+";base64,"+b64)
+		payload, _ = sjson.SetBytes(payload, "url", "data:"+openAIImageResultMIMEType(meta.OutputFormat, b64)+";base64,"+b64)
 	}
 	if meta.Background != "" {
 		payload, _ = sjson.SetBytes(payload, "background", meta.Background)
@@ -283,7 +285,7 @@ func buildOpenAIImagesStreamCompletedPayload(
 	payload, _ = sjson.SetBytes(payload, "created_at", createdAt)
 	payload, _ = sjson.SetBytes(payload, "b64_json", img.Result)
 	if strings.EqualFold(strings.TrimSpace(responseFormat), "url") {
-		payload, _ = sjson.SetBytes(payload, "url", "data:"+openAIImageOutputMIMEType(img.OutputFormat)+";base64,"+img.Result)
+		payload, _ = sjson.SetBytes(payload, "url", "data:"+openAIImageResultMIMEType(img.OutputFormat, img.Result)+";base64,"+img.Result)
 	}
 	if img.Background != "" {
 		payload, _ = sjson.SetBytes(payload, "background", img.Background)
@@ -313,10 +315,12 @@ func buildOpenAIImagesStreamCompletedPayload(
 
 func openAIImageOutputMIMEType(outputFormat string) string {
 	if outputFormat == "" {
-		return "image/png"
+		return "application/octet-stream"
 	}
-	if strings.Contains(outputFormat, "/") {
-		return outputFormat
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(outputFormat)), "image/") {
+		if kind, _, err := mime.ParseMediaType(outputFormat); err == nil {
+			return kind
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(outputFormat)) {
 	case "png":
@@ -330,17 +334,27 @@ func openAIImageOutputMIMEType(outputFormat string) string {
 	case "svg":
 		return "image/svg+xml"
 	default:
-		return "image/png"
+		return "application/octet-stream"
 	}
+}
+
+func openAIImageResultMIMEType(outputFormat, encoded string) string {
+	if f, ok := imagecontent.DetectBase64(encoded); ok {
+		return f.MIME
+	}
+	return openAIImageOutputMIMEType(outputFormat)
 }
 
 func openAIImageUploadToDataURL(upload OpenAIImagesUpload) (string, error) {
 	if len(upload.Data) == 0 {
 		return "", fmt.Errorf("upload %q is empty", strings.TrimSpace(upload.FileName))
 	}
-	contentType := strings.TrimSpace(upload.ContentType)
+	contentType := detectedImageContentType(upload.Data)
 	if contentType == "" {
-		contentType = http.DetectContentType(upload.Data)
+		contentType = strings.TrimSpace(upload.ContentType)
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
 	}
 	return "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(upload.Data), nil
 }
@@ -1060,7 +1074,7 @@ func buildOpenAIImagesAPIResponse(
 	for _, img := range results {
 		item := []byte(`{}`)
 		if format == "url" {
-			item, _ = sjson.SetBytes(item, "url", "data:"+openAIImageOutputMIMEType(img.OutputFormat)+";base64,"+img.Result)
+			item, _ = sjson.SetBytes(item, "url", "data:"+openAIImageResultMIMEType(img.OutputFormat, img.Result)+";base64,"+img.Result)
 		} else {
 			item, _ = sjson.SetBytes(item, "b64_json", img.Result)
 		}

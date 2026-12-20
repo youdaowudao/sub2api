@@ -82,7 +82,7 @@ func TestVideoRelayReferenceRequestLocalValidation(t *testing.T) {
 		{"malformed base64", `,"images":["Yh=="]`, "Base64"},
 		{"newline base64", `,"images":["YQ==\n"]`, "Base64"},
 		{"bad padding", `,"images":["YQ="]`, "Base64"},
-		{"bad mime", `,"images":["data:image/svg+xml;base64,YQ=="]`, "Base64"},
+		{"bad mime", `,"images":["data:application/json;base64,YQ=="]`, "Base64"},
 		{"image ordinal zero", `,"images":["YQ=="],"prompt":"@图片0"`, "图片编号"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

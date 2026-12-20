@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagecontent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
 	"golang.org/x/net/idna"
@@ -35,7 +35,7 @@ const (
 
 var (
 	localImageTaskID         = regexp.MustCompile(`^imgtask_[0-9a-f]{32}$`)
-	localImageFile           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(png|jpg|webp|gif|svg)$`)
+	localImageFile           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.[a-z0-9]+$`)
 	localImageTemp           = regexp.MustCompile(`^\.image-[0-9]+$`)
 	errLocalImageUnavailable = errors.New("local image storage is unavailable")
 	localImageDomainProfile  = idna.New(idna.MapForLookup(), idna.CheckHyphens(false))
@@ -305,7 +305,7 @@ func (s *LocalImageStore) taskFiles(id string) ([]os.FileInfo, error) {
 	}
 	files := make([]os.FileInfo, 0, len(entries))
 	for _, entry := range entries {
-		if !localImageFile.MatchString(entry.Name()) && !localImageTemp.MatchString(entry.Name()) {
+		if !localImageTemp.MatchString(entry.Name()) && (!localImageFile.MatchString(entry.Name()) || !imagecontent.IsExtension(filepath.Ext(entry.Name()))) {
 			return nil, errLocalImageUnavailable
 		}
 		info, err := entry.Info()
@@ -477,27 +477,10 @@ func (w *localImageWriter) complete(at time.Time) error {
 	return nil
 }
 
-func validLocalImage(data []byte, contentType string) bool {
-	if len(data) == 0 || detectedImageContentType(data) != contentType {
-		return false
-	}
-	switch contentType {
-	case "image/png":
-		return len(data) >= 45 && bytes.HasSuffix(data, []byte{0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82})
-	case "image/jpeg":
-		return len(data) >= 4 && bytes.HasSuffix(data, []byte{0xff, 0xd9})
-	case "image/gif":
-		return len(data) >= 14 && data[len(data)-1] == 0x3b
-	case "image/webp":
-		return len(data) >= 20 && uint64(binary.LittleEndian.Uint32(data[4:8]))+8 == uint64(len(data))
-	default:
-		return false
-	}
-}
-
-func (w *localImageWriter) Save(ctx context.Context, _ string, contentType string, data []byte) (string, error) {
-	if !validLocalImage(data, contentType) {
-		return "", errors.New("generated image is empty, unsupported or incomplete")
+func (w *localImageWriter) Save(ctx context.Context, _ string, _ string, data []byte) (string, error) {
+	_, contentType, err := inspectImageOriginal(ctx, data, defaultImageMaxDownloadBytes)
+	if err != nil {
+		return "", err
 	}
 	return w.saveValidated(ctx, contentType, data)
 }
@@ -520,7 +503,7 @@ func (w *localImageWriter) saveValidated(ctx context.Context, contentType string
 		return "", errLocalImageUnavailable
 	}
 	index := len(w.refs)
-	name := strconv.Itoa(index) + extensionForContentType(contentType)
+	name := filepath.Base(strconv.Itoa(index) + extensionForContentType(contentType))
 	if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
 		return "", errLocalImageUnavailable
 	}
@@ -599,9 +582,7 @@ func (s *LocalImageStore) openResult(id string, index int, ref LocalImageReferen
 		ref.SizeBytes <= 0 || ref.Key != id+"/"+strconv.Itoa(index)+extensionForContentType(ref.ContentType) {
 		return nil, errLocalImageUnavailable
 	}
-	switch ref.ContentType {
-	case "image/png", "image/jpeg", "image/webp", "image/gif", ImageSVGContentType:
-	default:
+	if _, ok := imagecontent.ForMIME(ref.ContentType); !ok {
 		return nil, errLocalImageUnavailable
 	}
 	if _, err := privateImageDirectory(filepath.Join(s.root, id)); err != nil {

@@ -158,6 +158,7 @@ type geminiTaskObjectStorage struct {
 	keys      []string
 	sizes     []int
 	types     []string
+	originals [][]byte
 	failFirst bool
 }
 
@@ -169,6 +170,7 @@ func (s *geminiTaskObjectStorage) Save(_ context.Context, key, contentType strin
 	s.keys = append(s.keys, key)
 	s.sizes = append(s.sizes, len(data))
 	s.types = append(s.types, contentType)
+	s.originals = append(s.originals, append([]byte(nil), data...))
 	if s.failFirst && len(s.keys) == 1 {
 		return "", errors.New("synthetic storage failure")
 	}

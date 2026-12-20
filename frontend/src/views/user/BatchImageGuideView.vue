@@ -638,16 +638,14 @@
               </select>
               <label
                 class="btn btn-secondary h-9 cursor-pointer justify-center text-sm"
-                :class="referenceImageDrafts.length >= selectedModelReferenceLimit ? 'pointer-events-none opacity-60' : ''"
               >
                 <Icon name="upload" size="sm" class="mr-1.5" />
                 {{ t('batchImage.create.referenceImage') }}
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/webp"
+                  accept="image/*"
                   multiple
                   class="hidden"
-                  :disabled="referenceImageDrafts.length >= selectedModelReferenceLimit"
                   @change="handleReferenceImageFiles"
                 />
               </label>
@@ -669,7 +667,7 @@
               </span>
             </div>
             <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('batchImage.create.limitsHint', { maxPerItem: BATCH_IMAGE_MAX_OUTPUTS_PER_ITEM, maxPerJob: BATCH_IMAGE_MAX_OUTPUTS_PER_JOB, refLimit: selectedModelReferenceLimit }) }}
+              {{ t('batchImage.create.limitsHint', { maxPerItem: BATCH_IMAGE_MAX_OUTPUTS_PER_ITEM, maxPerJob: BATCH_IMAGE_MAX_OUTPUTS_PER_JOB }) }}
             </p>
           </div>
           <div v-if="promptRows.length" class="overflow-hidden rounded-lg border border-gray-200 dark:border-dark-700">
@@ -1034,8 +1032,6 @@ const endpointBase = computed(() => {
   return '<你的 Sub2API API 端点>'
 })
 
-const selectedModelReferenceLimit = computed(() => referenceImageLimitForModel(form.model))
-
 const estimatedOutputCount = computed(() =>
   promptRows.value.reduce((sum, row) => sum + normalizeOutputCount(row.output_count), 0),
 )
@@ -1058,13 +1054,6 @@ const parsedItems = computed<BatchImageSubmitItem[]>(() => {
     .filter(item => item.prompt)
 })
 
-function referenceImageLimitForModel(model: string) {
-  const normalized = String(model || '').toLowerCase()
-  if (normalized.includes('pro-image')) return 14
-  if (normalized.includes('flash-image')) return 3
-  return 0
-}
-
 const agentInstruction = computed(() => `---
 name: sub2api-batch-image
 description: 当用户希望用 Gemini/Vertex 批量生成图片、批量跑提示词、下载批量生图结果、重试失败图片时使用。
@@ -1080,7 +1069,7 @@ ${endpointBase.value}
 2. 从用户要求或上下文推断任务名称；没有明确名称时用当前时间生成任务名。
 3. 从用户要求或上下文推断输出目录；如果用户没有说保存到哪里，才询问用户。
 4. 提交前必须先计算 expected_output_count = 所有 item 的 output_count 之和。单个批量任务硬性最多 200 张输出图；超过 200 张必须拆成多组任务，不能提交一个超大任务，也不能把参考图附件上限当成生成张数上限。
-5. 如果用户提供参考图，把参考图按用途绑定到具体 item。参考图只是输入附件，不是输出图数量。模型单条限制必须按模型执行：Gemini 2.5 Flash Image 每条最多 3 张参考图；Gemini 3 Pro Image 每条最多 14 张参考图。不要把后端附件风控理解成 Pro 单条能力：按 output_count 展开后，所有 item 的参考图附件总数还有内部保护阈值 1000 个，inline base64 参考图解码后总量最多 128MB。这个 1000 只是服务器拒绝异常请求的保护阈值，不是推荐规模；参考图很多或总请求体较大时应主动拆分任务。
+5. 如果用户提供参考图，把参考图按用途绑定到具体 item。参考图只是输入附件，不是输出图数量。参考图数量按实际模型支持能力安排：按 output_count 展开后，所有 item 的参考图附件总数还有内部保护阈值 1000 个，inline base64 参考图解码后总量最多 128MB。这个 1000 只是服务器拒绝异常请求的保护阈值，不是推荐规模；参考图很多或总请求体较大时应主动拆分任务。
 6. 参考图会按 output_count 重复消耗输入 token；大量任务、重复复用同一张参考图或参考图总体积较大时，优先使用 gs:// file_uri 或拆分成多组任务。
 7. 选择 API Key 和模型：先获取当前可用的批量生图 Key/模型；如果用户指定模型且该 Key 支持，则使用用户指定模型；否则使用该 Key 可用模型中的默认/第一个。不要展示或询问内部 provider 名称。
 8. 调用批量生图 API 提交、轮询、下载，不要求用户去页面里手填。
@@ -1189,26 +1178,8 @@ async function handleReferenceImageFiles(event: Event) {
   const files = Array.from(input.files || [])
   input.value = ''
   if (files.length === 0) return
-  const limit = selectedModelReferenceLimit.value
-  if (limit <= 0) {
-    appStore.showError(t('batchImage.create.modelNoReferenceImages'))
-    return
-  }
-  const slots = Math.max(0, limit - referenceImageDrafts.value.length)
-  if (slots <= 0) {
-    appStore.showError(t('batchImage.create.refLimitReached', { limit }))
-    return
-  }
-  const accepted = files.slice(0, slots)
-  if (accepted.length < files.length) {
-    appStore.showError(t('batchImage.create.refLimitExceededIgnored', { limit }))
-  }
   const next: ReferenceImageDraft[] = []
-  for (const file of accepted) {
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      appStore.showError(t('batchImage.create.refFormatUnsupported'))
-      continue
-    }
+  for (const file of files) {
     if (file.size > 10 * 1024 * 1024) {
       appStore.showError(t('batchImage.create.refFileTooLarge', { name: file.name }))
       continue
@@ -1614,11 +1585,6 @@ function validateForm(): boolean {
   }
   if (estimatedOutputCount.value > BATCH_IMAGE_MAX_OUTPUTS_PER_JOB) {
     appStore.showError(batchImageText('tooManyOutputImages'))
-    return false
-  }
-  const refLimit = selectedModelReferenceLimit.value
-  if (promptRows.value.some(row => row.reference_images.length > refLimit)) {
-    appStore.showError(batchImageText('tooManyReferenceImages'))
     return false
   }
   return true
@@ -2617,20 +2583,6 @@ watch(
   () => form.apiKeyId,
   () => {
     void loadAvailableModels()
-  },
-)
-
-watch(
-  () => form.model,
-  () => {
-    const limit = selectedModelReferenceLimit.value
-    if (limit <= 0) {
-      referenceImageDrafts.value = []
-      return
-    }
-    if (referenceImageDrafts.value.length > limit) {
-      referenceImageDrafts.value = referenceImageDrafts.value.slice(0, limit)
-    }
   },
 )
 

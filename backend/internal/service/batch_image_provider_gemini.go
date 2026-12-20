@@ -322,7 +322,7 @@ func BuildGeminiBatchJSONL(input BatchImageInput) ([]byte, error) {
 func batchImageGeminiParts(prompt string, refs []BatchImageReference) ([]geminiPart, error) {
 	parts := []geminiPart{{Text: prompt}}
 	for _, ref := range refs {
-		mimeType := normalizeBatchImageReferenceMimeType(ref.MimeType)
+		mimeType := batchImageReferenceContentType(ref.MimeType, ref.Data)
 		if mimeType == "" {
 			return nil, batchImageProviderInputError("reference image mime_type is required")
 		}

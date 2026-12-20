@@ -44,6 +44,10 @@ func (h *AsyncImageHandler) pollable() bool {
 // Submit accepts the same payload as the synchronous Images endpoint and
 // returns before the upstream image generation begins.
 func (h *AsyncImageHandler) Submit(c *gin.Context) {
+	h.SubmitWithFrontendURL(c, "")
+}
+
+func (h *AsyncImageHandler) SubmitWithFrontendURL(c *gin.Context, frontendURL string) {
 	if h == nil {
 		imageTaskError(c, service.ErrImageTasksDisabled)
 		return
@@ -104,6 +108,7 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		return
 	}
 
+	binding = binding.ForOriginalDelivery(c.Request.Host, frontendURL)
 	handedOff = h.startTask(c, body, service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID}, binding,
 		func(id string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
 			h.run(id, platform, taskCtx, recorder, cancel, binding)
@@ -120,6 +125,7 @@ func (h *AsyncImageHandler) startTask(c *gin.Context, body []byte, owner service
 		}
 		return false
 	}
+	taskCtx.Request = taskCtx.Request.WithContext(binding.WithOriginalDeliveryContext(taskCtx.Request.Context()))
 	task, err := h.tasks.CreateBound(c.Request.Context(), owner, binding)
 	if err != nil {
 		cancel()
@@ -272,7 +278,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 	generationReturned = true
 	body := bytes.TrimSpace(recorder.Body.Bytes())
 	if binding.IsLocal() {
-		h.finishLocal(taskID, recorder.Code, body, taskCtx.Request.Context().Err(), binding)
+		h.finishLocal(taskCtx.Request.Context(), taskID, recorder.Code, body, taskCtx.Request.Context().Err(), binding)
 		return
 	}
 	if err := taskCtx.Request.Context().Err(); err != nil && len(body) == 0 {
@@ -288,7 +294,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 			h.failTask(taskID, http.StatusBadGateway, imageTaskErrorPayload("api_error", "upstream returned an invalid image response"))
 			return
 		}
-		if err := h.tasks.CompleteBound(context.Background(), taskID, statusCode, json.RawMessage(body), binding); err != nil {
+		if err := h.tasks.CompleteBound(context.WithoutCancel(taskCtx.Request.Context()), taskID, statusCode, json.RawMessage(body), binding); err != nil {
 			logger.L().Error("image_task.complete_store_failed", zap.String("task_id", taskID), zap.Error(err))
 		}
 		return
@@ -298,8 +304,8 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 
 // Local persistence has its own completion budget, separate from the
 // accepted generation's deadline and from both client connections.
-func (h *AsyncImageHandler) finishLocal(taskID string, status int, body []byte, executionErr error, binding service.ImageTaskBinding) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+func (h *AsyncImageHandler) finishLocal(parent context.Context, taskID string, status int, body []byte, executionErr error, binding service.ImageTaskBinding) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Minute)
 	defer cancel()
 	if status == 0 {
 		status = http.StatusOK

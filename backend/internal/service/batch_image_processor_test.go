@@ -34,12 +34,12 @@ func TestParseBatchImageResultLine_SuccessShapes(t *testing.T) {
 		{
 			name:   "snake_case_inline_data",
 			line:   `{"custom_id":"cover_002","response":{"candidates":[{"content":{"parts":[{"inline_data":{"mime_type":"image/jpeg","data":"` + batchImageTestData + `"}}]}}]}}`,
-			wantID: "cover_002", wantMime: "image/jpeg", wantExt: "jpg", wantCount: 1,
+			wantID: "cover_002", wantMime: "image/png", wantExt: "png", wantCount: 1,
 		},
 		{
 			name:   "vertex_top_level_response",
 			line:   `{"customId":"cover_003","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/webp","data":"` + batchImageTestData + `"}}]}}]}}`,
-			wantID: "cover_003", wantMime: "image/webp", wantExt: "webp", wantCount: 1,
+			wantID: "cover_003", wantMime: "image/png", wantExt: "png", wantCount: 1,
 		},
 		{
 			name:   "top_level_candidates",

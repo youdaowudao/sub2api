@@ -335,7 +335,7 @@ func TestVideoRelayHandlerDownloadRejectsImplicitlyDecompressed206(t *testing.T)
 	streamClosed := make(chan struct{}, 1)
 	var captureRange atomic.Bool
 	observedRanges := make(chan []string, 2)
-	mp4 := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
+	mp4 := []byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
 	var zipped bytes.Buffer
 	writer := gzip.NewWriter(&zipped)
 	_, err := writer.Write(mp4)
@@ -398,7 +398,10 @@ func TestVideoRelayHandlerDownloadRejectsImplicitlyDecompressed206(t *testing.T)
 			w.Header().Set("Content-Range", "bytes 0-15/32")
 			w.WriteHeader(http.StatusPartialContent)
 			if truncated.Load() {
-				body = body[:12]
+				// A beginning Range can end inside the ftyp box. The trusted
+				// MIME allows starting the stream, which must abort on EOF.
+				body = append([]byte(nil), body[:12]...)
+				body[3] = 24
 			}
 		}
 		_, _ = w.Write(body)

@@ -91,7 +91,7 @@ func TestAccountTestService_OpenAIImageAPIKeyUsesConfiguredV1BaseURL(t *testing.
 	require.Equal(t, HTTPUpstreamProfileOpenAI, HTTPUpstreamProfileFromContext(upstream.lastReq.Context()))
 	require.Equal(t, "https://image-upstream.example/v1/images/generations", upstream.lastReq.URL.String())
 	require.Equal(t, "Bearer test-api-key", upstream.lastReq.Header.Get("Authorization"))
-	require.Contains(t, rec.Body.String(), "data:image/png;base64,aGVsbG8=")
+	require.Contains(t, rec.Body.String(), "data:application/octet-stream;base64,aGVsbG8=")
 	require.Contains(t, rec.Body.String(), "\"success\":true")
 }
 
@@ -136,7 +136,7 @@ func TestAccountTestService_OpenAIImageAPIKeyOmitsUnsupportedResponseFormat(t *t
 			require.Equal(t, float64(1), payload["n"])
 			// GPT Image models always return base64 images and reject this legacy parameter.
 			require.NotContains(t, payload, "response_format")
-			require.Contains(t, rec.Body.String(), "data:image/png;base64,aGVsbG8=")
+			require.Contains(t, rec.Body.String(), "data:application/octet-stream;base64,aGVsbG8=")
 			require.Contains(t, rec.Body.String(), `"success":true`)
 		})
 	}
@@ -172,7 +172,7 @@ func TestAccountTestService_ExplicitCompatibleImagesUsesSavedModelAndProviderDef
 				if tc.name == "url" {
 					require.Contains(t, rec.Body.String(), "https://fixture.test/out.png")
 				} else {
-					require.Contains(t, rec.Body.String(), "data:image/png;base64,aGVsbG8=")
+					require.Contains(t, rec.Body.String(), "data:application/octet-stream;base64,aGVsbG8=")
 				}
 			} else {
 				require.Error(t, err)

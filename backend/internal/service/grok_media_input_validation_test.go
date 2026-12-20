@@ -56,13 +56,6 @@ func TestPrepareGrokImageEditSourceLimit(t *testing.T) {
 					body, contentType = buffer.Bytes(), writer.FormDataContentType()
 				}
 				out, outputType, err := prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, body, contentType)
-				if count > 5 {
-					var validationErr *GrokMediaInputValidationError
-					require.ErrorAs(t, err, &validationErr)
-					require.Equal(t, "a maximum of 5 source images is supported for image edits", validationErr.Error())
-					require.Nil(t, out)
-					return
-				}
 				require.NoError(t, err)
 				require.Equal(t, "application/json", outputType)
 				if format == "json" {

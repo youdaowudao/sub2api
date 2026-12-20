@@ -218,6 +218,8 @@ export default {
       imageStorage: {
         title: 'Image and video object storage',
         imageTitle: 'Image storage',
+        maxDownloadMiB: 'Maximum image download size (MiB)',
+        maxDownloadHint: 'Default 200 MiB for asynchronous image downloads, for both local and S3 storage. Server memory and total storage limits still apply.',
         description: 'Configure asynchronous image storage, optional completed video archiving and reference media uploads independently. The selected image storage applies to newly submitted image tasks after saving. Earlier images remain available at their original links until expiry.',
         method: 'Image storage method',
         local: 'Local disk',

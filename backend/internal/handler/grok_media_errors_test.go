@@ -79,15 +79,9 @@ func TestGrokImageEditLocalValidationSyncAndAsync(t *testing.T) {
 						}
 						require.Equal(t, "invalid_request_error", gjson.GetBytes(responseBody, "error.type").String())
 						metrics := h.gatewayService.SnapshotOpenAIAccountSchedulerMetrics()
-						if count > 5 {
-							require.Equal(t, "a maximum of 5 source images is supported for image edits", gjson.GetBytes(responseBody, "error.message").String())
-							require.Zero(t, upstream.calls)
-							require.Zero(t, metrics.RuntimeStatsAccountCount, "local rejection must report neither success nor failure")
-						} else {
-							require.Equal(t, "upstream image rejection", gjson.GetBytes(responseBody, "error.message").String())
-							require.Equal(t, 1, upstream.calls)
-							require.Equal(t, 1, metrics.RuntimeStatsAccountCount, "real upstream failures still report failure")
-						}
+						require.Equal(t, "upstream image rejection", gjson.GetBytes(responseBody, "error.message").String())
+						require.Equal(t, 1, upstream.calls)
+						require.Equal(t, 1, metrics.RuntimeStatsAccountCount, "real upstream failures still report failure")
 						require.Zero(t, metrics.AccountSwitchTotal)
 						slots.assertReleased(t)
 					})
