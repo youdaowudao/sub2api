@@ -99,6 +99,11 @@ func (h *AsyncImageHandler) runGemini(id string, taskCtx *gin.Context, recorder 
 		err = h.tasks.CompleteGeminiBound(ctx, id, response, binding)
 	} else {
 		status, code, detail := geminiImageTaskFailure(recorder, response, taskCtx.Request.Context().Err())
+		if !response.Dispatched && status == http.StatusServiceUnavailable {
+			if _, localCode := service.OpsLocalErrorType(taskCtx); localCode == service.GeminiImageCapabilityErrorCode {
+				code = localCode
+			}
+		}
 		err = h.tasks.FailBound(ctx, id, status, imageTaskErrorPayload(code, detail), binding)
 	}
 	if err != nil {

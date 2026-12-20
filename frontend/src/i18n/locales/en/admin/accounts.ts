@@ -1841,6 +1841,40 @@ export default {
                     failedToValidateRT: 'Failed to validate Refresh Token'
                   }
                 },      // Gemini specific (platform-wide)
+      geminiImageCapabilities: {
+        title: 'Image capabilities',
+        hint: 'Configure the actual upstream model. Unconfigured capabilities follow normal scheduling. Requests requiring a capability marked unsupported skip this account.',
+        model: 'Actual upstream model',
+        noModel: 'Select or add a model',
+        modelPlaceholder: 'Enter actual upstream model',
+        customPlaceholder: 'Custom capability ID',
+        customHint: 'Use lowercase letters, digits, and underscores. The ID can be used in the request header.',
+        add: 'Add',
+        unset: 'Unconfigured',
+        allow: 'Allowed',
+        deny: 'Unsupported',
+        names: {
+          output_4k: 'Standard 4K output',
+          output_8k: 'Standard 8K output',
+          multi_reference: 'Multiple reference images',
+          transparent_generate: 'Transparent text-to-image',
+          transparent_edit: 'Transparent image editing',
+          transparent_cutout: 'Transparent cutout',
+          transparent_recolor: 'Transparent PNG recoloring',
+          upscale: 'Standalone upscaling',
+          upscale_8k: 'Standalone 8K upscaling',
+          mask_edit: 'Native mask editing',
+          svg_from_text: 'SVG from text',
+          svg_from_image: 'SVG from bitmap',
+          mask_8k: '8K mask editing',
+          svg_text_id: 'SVG text with specified IDs',
+          svg_embedded_image_id: 'SVG embedded image ID',
+          svg_image_id: 'Bitmap to SVG with specified IDs',
+          svg_xml_edit: 'Precise SVG source editing',
+          transparent_8k_input: 'Transparent cutout from 8K source',
+          png_layers: 'Separate PNG layers',
+        },
+      },
       gemini: {
         helpButton: 'Help',
         helpDialog: {

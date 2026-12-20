@@ -196,6 +196,25 @@ The same endpoint accepts reference images and edits using ordered `contents[].p
 
 Use the exact camel-case fields shown here. The gateway does not guarantee upstream image size, transparency, mask accuracy, SVG element structure or support for a particular operation. Gemini native synchronous and legacy Responses/Chat clients keep their respective existing protocols.
 
+### Optional image capability routing
+
+Native Gemini image requests can optionally send `X-Image-Capabilities` (for example, `svg_image_id,svg_embedded_image_id`). The header accepts repeated values and comma-separated lowercase IDs. Clients that omit it continue to submit ordinary requests as before. Protocol fields automatically identify known structural capabilities. Administrators can configure account capabilities for each actual upstream model; an explicitly unsupported required capability excludes that account, and the existing account scheduling order applies to the remaining candidates. Missing or unconfigured IDs are allowed. The header does not modify the request body, permissions, upstream headers, or the actual image operation.
+
+| Capability | ID |
+| --- | --- |
+| Standard 4K / 8K output | `output_4k`, `output_8k` |
+| Multiple reference images | `multi_reference` |
+| Transparent generation, edit, cutout, recolor | `transparent_generate`, `transparent_edit`, `transparent_cutout`, `transparent_recolor` |
+| Standalone upscaling / 8K upscaling | `upscale`, `upscale_8k` |
+| Native mask editing / 8K mask editing | `mask_edit`, `mask_8k` |
+| SVG from text / bitmap | `svg_from_text`, `svg_from_image` |
+| SVG text with specified IDs / embedded-image ID / bitmap with specified IDs | `svg_text_id`, `svg_embedded_image_id`, `svg_image_id` |
+| Precise SVG source editing | `svg_xml_edit` |
+| Transparent cutout from an 8K source | `transparent_8k_input` |
+| Separate PNG layers | `png_layers` |
+
+A syntactically invalid header is rejected before task acceptance. If no eligible account can satisfy the requirements before dispatch, the task reports the capability failure without sending an upstream generation request. Use the native protocol's actual operation fields as usual.
+
 ### Task acceptance
 
 The server stores the initial task in Redis and responds with `202 Accepted`:

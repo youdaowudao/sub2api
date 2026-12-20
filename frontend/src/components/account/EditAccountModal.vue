@@ -2501,6 +2501,10 @@
         </button>
       </div>
 
+      <div v-if="show && account?.platform === 'gemini'" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <GeminiImageCapabilitiesField :key="account.id" v-model="geminiImageCapabilities" :models="geminiCapabilityModels" />
+      </div>
+
       <!-- OpenAI images: size tier routing -->
       <div
         v-if="account?.platform === 'openai'"
@@ -3777,6 +3781,8 @@ import { defaultOpenAIVideoSettings, readOpenAIVideoSettings, videoRelayMappingR
 import { captureBillingProjection, hasNewAPIGroup, newAPIUpstreamSource, type BillingEditAction } from '@/utils/upstreamBillingProjection'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
+import GeminiImageCapabilitiesField from '@/components/account/GeminiImageCapabilitiesField.vue'
+import { applyGeminiImageCapabilities, readGeminiImageCapabilities, type GeminiImageCapabilityConfig } from '@/components/account/geminiImageCapabilities'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
   applyOpenAIImageSizeTiersToExtra,
@@ -4647,6 +4653,16 @@ const openAIAlphaSearchMode = ref<OpenAIAlphaSearchMode>('default')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
 const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
+const geminiImageCapabilities = ref<GeminiImageCapabilityConfig>({})
+const geminiCapabilityModels = computed(() => {
+  const oauth = props.account?.type === 'oauth'
+  const { mapping } = buildModelMappingWithOrder('combined', allowedModels.value, modelMappings.value)
+  const targets = Object.entries(mapping ?? {}).map(([from, to]) => oauth ? from : to)
+  const fallbackTargets = props.account?.type === 'apikey'
+    ? Object.values(fallbackRows.value).flatMap(row => row.targets)
+    : []
+  return [...new Set([...targets, ...fallbackTargets].map(name => name.trim()).filter(name => name && !name.includes('*')))]
+})
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openAIVideoEnabled = ref(false)
 const openAIVideoSettings = ref(defaultOpenAIVideoSettings())
@@ -5396,6 +5412,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   newAPIManualSelection.value = initialNewAPIManualSelection.value
 	openAIImagesUrlToB64JsonEnabled.value = extra?.images_url_to_b64_json === true
 	openAIImageSizeTiers.value = readOpenAIImageSizeTiers(extra)
+  geminiImageCapabilities.value = readGeminiImageCapabilities(extra)
 	autoPause5hThreshold.value = typeof extra?.auto_pause_5h_threshold === 'number' ? extra.auto_pause_5h_threshold * 100 : null
 	autoPause7dThreshold.value = typeof extra?.auto_pause_7d_threshold === 'number' ? extra.auto_pause_7d_threshold * 100 : null
 	autoPause5hDisabled.value = extra?.auto_pause_5h_disabled === true
@@ -7599,6 +7616,13 @@ const handleSubmit = async () => {
         delete newExtra.upstream_request_id_header
       }
       updatePayload.extra = newExtra
+    }
+
+    if (props.account.platform === 'gemini' &&
+        JSON.stringify(geminiImageCapabilities.value) !== JSON.stringify(readGeminiImageCapabilities(props.account.extra))) {
+      const extra = { ...((updatePayload.extra ?? props.account.extra ?? {}) as Record<string, unknown>) }
+      applyGeminiImageCapabilities(extra, geminiImageCapabilities.value)
+      updatePayload.extra = extra
     }
 
     // This runtime state is visible for pause diagnostics, not editable.
