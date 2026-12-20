@@ -1,12 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -17,10 +17,13 @@ import (
 	"syscall"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagecontent"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"github.com/tidwall/gjson"
 )
 
-const defaultImageMaxDownloadBytes int64 = 32 << 20 // 32 MiB
+const defaultImageMaxDownloadBytes int64 = 200 << 20 // 200 MiB
 
 // ImageStorage 把图片字节写入对象存储并返回可访问 URL。
 //
@@ -44,6 +47,9 @@ type ImageResultUploader struct {
 	httpClient       *http.Client
 	prefix           string
 	maxDownloadBytes int64
+	accountDownload  imageOriginalDownloader
+	requestHost      string
+	frontendURL      string
 }
 
 // NewImageResultUploader 构造一个 uploader；storage 为 nil 时 Rewrite 直接透传。
@@ -216,19 +222,13 @@ func (u *ImageResultUploader) Rewrite(ctx context.Context, taskID string, result
 		return result, nil
 	}
 	for i, item := range items {
-		data, contentType, err := u.fetchImageBytes(ctx, item)
+		imageCtx, release := pkghttputil.WithRequestBodyMemoryScope(ctx)
+		address, err := u.saveOriginal(imageCtx, taskID, i, item)
+		release()
 		if err != nil {
 			return nil, fmt.Errorf("image %d: %w", i, err)
 		}
-		key := u.buildKey(taskID, i, contentType)
-		url, err := u.storage.Save(ctx, key, contentType, data)
-		if err != nil {
-			if u.localStore != nil {
-				return nil, fmt.Errorf("image %d: save to local storage: %w", i, err)
-			}
-			return nil, fmt.Errorf("image %d: upload to object storage: %w", i, err)
-		}
-		urlRaw, err := json.Marshal(url)
+		urlRaw, err := json.Marshal(address)
 		if err != nil {
 			return nil, fmt.Errorf("image %d: encode url: %w", i, err)
 		}
@@ -248,159 +248,206 @@ func (u *ImageResultUploader) Rewrite(ctx context.Context, taskID string, result
 	return out, nil
 }
 
-func (u *ImageResultUploader) fetchImageBytes(ctx context.Context, item map[string]json.RawMessage) ([]byte, string, error) {
-	if raw, ok := item["b64_json"]; ok {
-		var b64 string
-		if err := json.Unmarshal(raw, &b64); err == nil {
-			if b64 = strings.TrimSpace(b64); b64 != "" {
-				data, err := base64.StdEncoding.DecodeString(b64)
-				if err != nil {
-					return nil, "", fmt.Errorf("decode b64_json: %w", err)
-				}
-				return data, detectImageContentType(data), nil
-			}
-		}
-	}
-	if raw, ok := item["url"]; ok {
-		var rawURL string
-		if err := json.Unmarshal(raw, &rawURL); err == nil {
-			if rawURL = strings.TrimSpace(rawURL); rawURL != "" {
-				if len(rawURL) >= len("data:") && strings.EqualFold(rawURL[:len("data:")], "data:") {
-					return u.decodeImageDataURL(rawURL)
-				}
-				return u.download(ctx, rawURL)
-			}
-		}
-	}
-	return nil, "", errors.New("image item has neither b64_json nor url")
+// imageOriginalDownloader is the already selected account's HTTP download path.
+// It is scoped to one async task and never stores image payloads.
+type imageOriginalDownloader func(context.Context, string, int64) ([]byte, error)
+
+type imageTaskDownloadStrategy struct {
+	fetch imageOriginalDownloader
 }
 
-func (u *ImageResultUploader) decodeImageDataURL(rawURL string) ([]byte, string, error) {
+type imageTaskDownloadContextKey struct{}
+
+func (u *ImageResultUploader) saveOriginal(ctx context.Context, taskID string, index int, item map[string]json.RawMessage) (string, error) {
+	data, contentType, err := u.fetchImageBytes(ctx, item)
+	if err != nil {
+		return "", err
+	}
+	key := u.buildKey(taskID, index, contentType)
+	if writer, ok := u.storage.(*localImageWriter); ok {
+		return writer.saveValidated(ctx, contentType, data)
+	}
+	if contentType == ImageSVGContentType {
+		if err := checkImageSVGStorage(ctx, u.storage, key, u.requestHost, u.frontendURL); err != nil {
+			return "", err
+		}
+	}
+	address, err := u.storage.Save(ctx, key, contentType, data)
+	if err != nil {
+		return "", fmt.Errorf("upload generated image to object storage: %w", err)
+	}
+	if contentType == ImageSVGContentType && !safeImageSVGHost(geminiImageDownloadHost(address), u.requestHost, u.frontendURL) {
+		return "", ErrGeminiSVGDownloadUnavailable
+	}
+	return address, nil
+}
+
+func (u *ImageResultUploader) fetchImageBytes(ctx context.Context, item map[string]json.RawMessage) ([]byte, string, error) {
+	var data []byte
+	var err error
+	var b64 string
+	if raw, ok := item["b64_json"]; ok {
+		_ = json.Unmarshal(raw, &b64)
+	}
+	if b64 = strings.TrimSpace(b64); b64 != "" {
+		data, err = decodeImageOriginalBase64(ctx, b64, 0)
+	} else {
+		var rawURL string
+		_ = json.Unmarshal(item["url"], &rawURL)
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" {
+			return nil, "", errors.New("image item has neither b64_json nor url")
+		}
+		accountDownload := u.accountDownload != nil && strings.TrimSpace(gjson.ParseBytes(item["b64_json"]).String()) == ""
+		if len(rawURL) >= len("data:") && strings.EqualFold(rawURL[:len("data:")], "data:") {
+			limit := u.maxDownloadBytes
+			if accountDownload {
+				// Previously this source was returned as b64_json by the account
+				// backfill and bounded by the upstream response instead.
+				limit = 0
+			}
+			data, err = decodeImageDataURL(ctx, rawURL, limit)
+		} else if accountDownload {
+			data, err = u.accountDownload(ctx, rawURL, u.maxDownloadBytes)
+		} else {
+			data, err = u.downloadBytes(ctx, rawURL)
+		}
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return inspectImageOriginal(ctx, data, defaultImageMaxDownloadBytes)
+}
+
+func decodeImageOriginalBase64(ctx context.Context, payload string, limit int64) ([]byte, error) {
+	payload = strings.TrimSpace(payload)
+	encoding := base64.StdEncoding
+	if !strings.HasSuffix(payload, "=") {
+		encoding = base64.RawStdEncoding
+	}
+	maxDecoded := int64(encoding.DecodedLen(len(payload)))
+	if limit > 0 && maxDecoded > limit {
+		data, err := pkghttputil.ReadBoundedBodyWithMemoryBudget(ctx, base64.NewDecoder(encoding, strings.NewReader(payload)), -1, limit)
+		if err != nil {
+			return nil, fmt.Errorf("decode image base64 (limit %d bytes): %w", limit, err)
+		}
+		return data, nil
+	}
+	if err := pkghttputil.ReserveRequestBodyMemory(ctx, maxDecoded); err != nil {
+		return nil, err
+	}
+	data, err := encoding.DecodeString(payload)
+	if err != nil {
+		return nil, fmt.Errorf("decode image base64: %w", err)
+	}
+	return data, nil
+}
+
+func decodeImageDataURL(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
 	header, payload, ok := strings.Cut(rawURL[len("data:"):], ",")
 	if !ok {
-		return nil, "", errors.New("decode image data URL: missing comma separator")
+		return nil, errors.New("decode image data URL: missing comma separator")
 	}
-
-	parts := strings.Split(header, ";")
-	if strings.TrimSpace(parts[0]) == "" {
-		return nil, "", errors.New("decode image data URL: missing media type")
+	lastSeparator := strings.LastIndexByte(header, ';')
+	if lastSeparator < 0 || !strings.EqualFold(strings.TrimSpace(header[lastSeparator+1:]), "base64") {
+		if strings.Contains(strings.ToLower(header), ";base64;") {
+			return nil, errors.New("decode image data URL: base64 marker must be the final header token")
+		}
+		return nil, errors.New("decode image data URL: payload is not base64 encoded")
 	}
-	base64Index := len(parts) - 1
-	if base64Index < 1 || !strings.EqualFold(strings.TrimSpace(parts[base64Index]), "base64") {
-		for i := 1; i < base64Index; i++ {
-			if strings.EqualFold(strings.TrimSpace(parts[i]), "base64") {
-				return nil, "", errors.New("decode image data URL: base64 marker must be the final header token")
+	mediaHeader := strings.TrimSpace(header[:lastSeparator])
+	if mediaHeader != "" {
+		// A missing media type with parameters has the RFC 2397 text/plain default.
+		if strings.HasPrefix(mediaHeader, ";") {
+			mediaHeader = "text/plain" + mediaHeader
+		}
+		if _, _, err := mime.ParseMediaType(mediaHeader); err != nil {
+			for _, token := range strings.Split(mediaHeader, ";") {
+				if strings.EqualFold(strings.TrimSpace(token), "base64") {
+					return nil, errors.New("decode image data URL: duplicate base64 marker")
+				}
 			}
-		}
-		return nil, "", errors.New("decode image data URL: payload is not base64 encoded")
-	}
-	for i := 1; i < base64Index; i++ {
-		if strings.EqualFold(strings.TrimSpace(parts[i]), "base64") {
-			return nil, "", errors.New("decode image data URL: duplicate base64 marker")
+			return nil, errors.New("decode image data URL: invalid media type")
 		}
 	}
-	mediaTypeHeader := strings.Join(parts[:base64Index], ";")
-	declaredType, _, err := mime.ParseMediaType(mediaTypeHeader)
-	if err != nil {
-		return nil, "", fmt.Errorf("decode image data URL: invalid media type: %w", err)
-	}
-	declaredType = strings.ToLower(declaredType)
-	if !strings.HasPrefix(declaredType, "image/") {
-		return nil, "", fmt.Errorf("decode image data URL: media type %q is not an image", declaredType)
-	}
-
-	limit := u.maxDownloadBytes
-	if limit <= 0 {
-		limit = defaultImageMaxDownloadBytes
-	}
-	decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(payload))
-	data, err := io.ReadAll(io.LimitReader(decoder, limit+1))
-	if err != nil {
-		return nil, "", fmt.Errorf("decode image data URL base64 payload: %w", err)
-	}
-	if int64(len(data)) > limit {
-		return nil, "", fmt.Errorf("decoded image data URL exceeds %d bytes", limit)
-	}
-
-	contentType := detectedImageContentType(data)
-	if u.localStore != nil && contentType != declaredType {
-		return nil, "", errors.New("image data URL content does not match its declared image type")
-	}
-	if contentType == "" {
-		contentType = declaredType
-	}
-	return data, contentType, nil
+	return decodeImageOriginalBase64(ctx, payload, limit)
 }
 
-func (u *ImageResultUploader) download(ctx context.Context, rawURL string) ([]byte, string, error) {
+func (u *ImageResultUploader) downloadBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("build download request: %w", err)
+		return nil, errors.New("build image download request failed")
 	}
 	resp, err := u.httpClient.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("download image: %w", err)
+		return nil, fmt.Errorf("download image: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return readImageDownload(ctx, resp, u.maxDownloadBytes)
+}
+
+func readImageDownload(ctx context.Context, resp *http.Response, limit int64) ([]byte, error) {
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, "", fmt.Errorf("download image: unexpected status %d", resp.StatusCode)
+		return nil, fmt.Errorf("download image: unexpected status %d", resp.StatusCode)
 	}
-	limit := u.maxDownloadBytes
 	if limit <= 0 {
 		limit = defaultImageMaxDownloadBytes
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	data, err := pkghttputil.ReadBoundedBodyWithMemoryBudget(ctx, resp.Body, -1, limit)
 	if err != nil {
-		return nil, "", fmt.Errorf("read image body: %w", err)
+		return nil, fmt.Errorf("read image body (limit %d bytes): %w", limit, err)
 	}
-	if int64(len(data)) > limit {
-		return nil, "", fmt.Errorf("downloaded image exceeds %d bytes", limit)
+	return data, nil
+}
+
+func inspectImageStructure(ctx context.Context, data []byte) (imagecontent.Format, error) {
+	scope, release := pkghttputil.WithRequestBodyMemoryScope(ctx)
+	defer release()
+	return imagecontent.InspectWithWorkspace(data, func(size int64) error {
+		return pkghttputil.ReserveRequestBodyMemory(scope, size)
+	})
+}
+
+func inspectImageOriginal(ctx context.Context, data []byte, workspace int64) ([]byte, string, error) {
+	f, err := inspectImageStructure(ctx, data)
+	if err != nil && !bytes.HasPrefix(bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})), []byte("<")) {
+		return nil, "", err
 	}
-	contentType := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
-	if u.localStore != nil && strings.HasPrefix(contentType, "image/") && contentType != detectedImageContentType(data) {
-		return nil, "", errors.New("downloaded image does not match its declared type")
-	}
-	if !strings.HasPrefix(contentType, "image/") {
-		// 声明与嗅探都不是图片时拒绝，避免把任意响应体（内部接口的 JSON/HTML 等）转存给租户。
-		if contentType = detectedImageContentType(data); contentType == "" {
-			return nil, "", errors.New("download image: content is not an image")
+	if err != nil || f.MIME == ImageSVGContentType {
+		if workspace <= 0 {
+			workspace = defaultImageMaxDownloadBytes
 		}
+		workspace = imageSVGWorkspace(len(data), workspace)
+		scope, release := pkghttputil.WithRequestBodyMemoryScope(ctx)
+		defer release()
+		if err := pkghttputil.ReserveRequestBodyMemory(scope, workspace); err != nil {
+			return nil, "", err
+		}
+		if !validGeminiSVG(data, workspace) {
+			return nil, "", errors.New("content is not a valid image or SVG")
+		}
+		return data, ImageSVGContentType, nil
 	}
-	return data, contentType, nil
+	return data, f.MIME, nil
 }
 
 func (u *ImageResultUploader) buildKey(taskID string, index int, contentType string) string {
 	return u.prefix + taskID + "-" + strconv.Itoa(index) + extensionForContentType(contentType)
 }
 
-func detectImageContentType(data []byte) string {
-	if ct := detectedImageContentType(data); ct != "" {
-		return ct
-	}
-	return "image/png"
-}
-
 func detectedImageContentType(data []byte) string {
-	ct := strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0])
-	if strings.HasPrefix(ct, "image/") {
-		return ct
+	if f, ok := imagecontent.Detect(data); ok {
+		return f.MIME
+	}
+	if imagecontent.DetectSVGRoot(bytes.NewReader(data)) {
+		return ImageSVGContentType
 	}
 	return ""
 }
 
 func extensionForContentType(ct string) string {
-	switch {
-	case ct == ImageSVGContentType:
-		return ".svg"
-	case strings.Contains(ct, "png"):
-		return ".png"
-	case strings.Contains(ct, "jpeg"), strings.Contains(ct, "jpg"):
-		return ".jpg"
-	case strings.Contains(ct, "webp"):
-		return ".webp"
-	case strings.Contains(ct, "gif"):
-		return ".gif"
-	default:
-		return ".png"
+	if f, ok := imagecontent.ForMIME(ct); ok {
+		return f.Extension
 	}
+	return ""
 }

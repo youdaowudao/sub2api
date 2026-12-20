@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagecontent"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -135,4 +136,28 @@ func geminiPartIsImage(part gjson.Result) bool {
 		}
 	}
 	return false
+}
+
+// The async task may deliver formats (or mislabeled inline images) beyond the
+// original declaration-based count. Keep existing counts and only add real,
+// non-thought image candidates using a bounded prefix of the original payload.
+func countGeminiAsyncImageParts(candidates gjson.Result, svgTask bool) int {
+	count := 0
+	candidates.ForEach(func(_, candidate gjson.Result) bool {
+		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
+			if geminiPartIsImage(part) {
+				count++
+			} else if !part.Get("thought").Bool() {
+				for _, key := range []string{"inlineData", "inline_data"} {
+					if format, ok := imagecontent.DetectBase64(part.Get(key + ".data").String()); ok && (!svgTask || format.MIME != ImageSVGContentType) {
+						count++
+						break
+					}
+				}
+			}
+			return true
+		})
+		return true
+	})
+	return count
 }

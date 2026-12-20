@@ -15,7 +15,6 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
-	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -94,10 +93,39 @@ type ImageStorageResolver func() (uploader *ImageResultUploader, enabled bool)
 // ImageTaskBinding captures the effective uploader at acceptance. Already
 // accepted work keeps its binding even if an administrator disables submissions.
 type ImageTaskBinding struct {
-	uploader     *ImageResultUploader
-	release      func()
-	gemini       bool
-	downloadHost string
+	uploader         *ImageResultUploader
+	release          func()
+	gemini           bool
+	downloadHost     string
+	requestHost      string
+	frontendURL      string
+	downloadStrategy *imageTaskDownloadStrategy
+}
+
+// ForOriginalDelivery captures per-task policy before the async callback is
+// formed. The gateway can defer an enabled account's download to completion.
+func (b ImageTaskBinding) ForOriginalDelivery(requestHost, frontendURL string) ImageTaskBinding {
+	b.requestHost, b.frontendURL = requestHost, frontendURL
+	if b.IsLocal() || (b.uploader != nil && b.uploader.storage != nil) {
+		b.downloadStrategy = &imageTaskDownloadStrategy{}
+	}
+	return b
+}
+
+func (b ImageTaskBinding) WithOriginalDeliveryContext(ctx context.Context) context.Context {
+	if b.downloadStrategy == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, imageTaskDownloadContextKey{}, b.downloadStrategy)
+}
+
+func (b ImageTaskBinding) originalUploader() ImageResultUploader {
+	uploader := *b.uploader
+	uploader.requestHost, uploader.frontendURL = b.requestHost, b.frontendURL
+	if b.downloadStrategy != nil {
+		uploader.accountDownload = b.downloadStrategy.fetch
+	}
+	return uploader
 }
 
 func (b ImageTaskBinding) Release() {
@@ -280,12 +308,14 @@ func (s *ImageTaskService) CompleteBound(ctx context.Context, id string, statusC
 	if !json.Valid(result) {
 		return s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "upstream returned a non-JSON image response"))
 	}
-	if uploader := binding.uploader; uploader != nil {
+	if binding.uploader != nil {
+		uploader := binding.originalUploader()
 		rewritten, err := uploader.Rewrite(ctx, id, result)
 		if err != nil {
 			// 转存失败不回退存 base64，避免大 blob 撑爆 Redis：直接把任务标记为失败。
-			logger.L().Error("image_task.offload_failed", zap.String("task_id", id), zap.Error(err))
-			return s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "failed to store generated image to object storage"))
+			reason := safeImageOriginalError(err)
+			logger.L().Error("image_task.offload_failed", zap.String("task_id", id), zap.String("reason", reason))
+			return s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "failed to store generated image to object storage: "+reason+"; do not resubmit the generation."))
 		}
 		result = rewritten
 	}
@@ -403,6 +433,14 @@ func (s *ImageTaskService) FailBound(ctx context.Context, id string, statusCode 
 	return s.finishRecord(ctx, id, ImageTaskStatusFailed, statusCode, nil, taskErr, time.Now().UTC(), nil, "", true)
 }
 
+func safeImageOriginalError(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return "could not obtain usable image bytes (network or URL policy)"
+	}
+	return RedactGeminiImageTaskError(strings.ReplaceAll(err.Error(), "b64_json", "base64 image data"))
+}
+
 func (s *ImageTaskService) completeLocal(ctx context.Context, id string, statusCode int, result json.RawMessage, binding ImageTaskBinding) error {
 	fail := func(code, message string) error {
 		return s.FailBound(ctx, id, http.StatusBadGateway, imageTaskErrorJSON(code, message), binding)
@@ -412,18 +450,14 @@ func (s *ImageTaskService) completeLocal(ctx context.Context, id string, statusC
 	}
 	writer := &localImageWriter{store: binding.uploader.localStore, id: id, baseURL: binding.uploader.localBaseURL}
 	defer writer.end()
-	uploader := *binding.uploader
+	uploader := binding.originalUploader()
 	uploader.storage = writer
 	out, err := uploader.Rewrite(ctx, id, result)
 	if err != nil {
 		if errors.Is(err, errLocalImageUnavailable) {
 			return fail("image_result_unavailable", "Generated images could not be saved: "+err.Error()+".")
 		}
-		reason := "could not obtain usable image bytes"
-		var urlErr *url.Error
-		if !errors.As(err, &urlErr) {
-			reason = logredact.RedactText(SanitizeUpstreamErrorMessage(err.Error()), "token", "api_key", "authorization", "secret_access_key")
-		}
+		reason := safeImageOriginalError(err)
 		return fail("result_unknown", "The original response did not yield all usable images: "+reason+"; do not resubmit the generation.")
 	}
 	if len(writer.refs) == 0 {

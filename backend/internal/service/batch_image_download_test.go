@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"strings"
@@ -28,7 +29,7 @@ func TestBatchImageDownloadService_OpenItemContent(t *testing.T) {
 
 		body, err := io.ReadAll(stream.Reader)
 		require.NoError(t, err)
-		require.Equal(t, []byte("second"), body)
+		require.Equal(t, jpegBytes, body)
 		require.Equal(t, "image/jpeg", stream.ContentType)
 		require.Equal(t, "cover___001.jpg", stream.Filename)
 		require.Equal(t, 1, limiter.acquireCount)
@@ -90,9 +91,9 @@ func TestBatchImageDownloadService_StreamZip(t *testing.T) {
 		require.Equal(t, 1, limiter.releaseCount)
 
 		files := readZipFiles(t, buf.Bytes())
-		require.Equal(t, []byte("first"), files["images/cover___001.png"])
-		require.Equal(t, []byte("second"), files["images/cover___001_2.jpg"])
-		require.Equal(t, []byte("third"), files["images/ok_2.webp"])
+		require.Equal(t, pngBytes, files["images/cover___001.png"])
+		require.Equal(t, jpegBytes, files["images/cover___001_2.jpg"])
+		require.Equal(t, gifBytes, files["images/ok_2.gif"])
 		require.Contains(t, files, "manifest.json")
 		require.Contains(t, files, "errors.json")
 
@@ -158,7 +159,7 @@ func TestExtractBatchImagePartsFromResultLine(t *testing.T) {
 		wantError string
 	}{
 		{name: "inlineData_mimeType_response", line: `{"key":"a","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + batchImageDownloadTestBase64 + `"}}]}}]}}`, wantID: "a", wantMime: "image/png"},
-		{name: "inline_data_mime_type_top_level", line: `{"custom_id":"b","candidates":[{"content":{"parts":[{"inline_data":{"mime_type":"image/jpeg","data":"` + batchImageDownloadTestBase64 + `"}}]}}]}`, wantID: "b", wantMime: "image/jpeg"},
+		{name: "inline_data_mime_type_top_level", line: `{"custom_id":"b","candidates":[{"content":{"parts":[{"inline_data":{"mime_type":"image/jpeg","data":"` + batchImageDownloadTestBase64 + `"}}]}}]}`, wantID: "b", wantMime: "image/png"},
 		{name: "status_failure", line: `{"key":"c","status":{"code":"INVALID_ARGUMENT","message":"bad prompt"}}`, wantID: "c", wantError: "INVALID_ARGUMENT"},
 		{name: "error_failure", line: `{"key":"d","error":{"code":"SAFETY","message":"blocked"}}`, wantID: "d", wantError: "SAFETY_BLOCKED"},
 		{name: "empty_output", line: `{"key":"e","response":{"candidates":[{"content":{"parts":[{"text":"none"}]}}]}}`, wantID: "e", wantError: "EMPTY_IMAGE_OUTPUT"},
@@ -231,13 +232,13 @@ func newTestBatchImageDownloadService() (*BatchImageDownloadService, *fakeBatchI
 	return svc, repo, limiter
 }
 
-const batchImageDownloadTestBase64 = "Zmlyc3Q="
+var batchImageDownloadTestBase64 = base64.StdEncoding.EncodeToString(pngBytes)
 
 func batchImageDownloadResultJSONL() string {
 	return strings.Join([]string{
-		`{"key":"cover/../001","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"Zmlyc3Q="}},{"inlineData":{"mimeType":"image/jpeg","data":"c2Vjb25k"}}]}}]}}`,
+		`{"key":"cover/../001","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + batchImageDownloadTestBase64 + `"}},{"inlineData":{"mimeType":"image/jpeg","data":"` + base64.StdEncoding.EncodeToString(jpegBytes) + `"}}]}}]}}`,
 		`{"key":"bad","error":{"code":"SAFETY","message":"blocked"}}`,
-		`{"key":"ok_2","candidates":[{"content":{"parts":[{"inline_data":{"mime_type":"image/webp","data":"dGhpcmQ="}}]}}]}`,
+		`{"key":"ok_2","candidates":[{"content":{"parts":[{"inline_data":{"mime_type":"image/webp","data":"` + base64.StdEncoding.EncodeToString(gifBytes) + `"}}]}}]}`,
 	}, "\n") + "\n"
 }
 
@@ -297,3 +298,24 @@ func (p *fakeBatchImageDownloadPermit) Release(context.Context) error {
 
 var _ BatchImageDownloadLimiter = (*fakeBatchImageDownloadLimiter)(nil)
 var _ BatchImageDownloadPermit = (*fakeBatchImageDownloadPermit)(nil)
+
+func TestBatchImageHistoricalIndexAndZipUseActualOriginal(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, _ := newTestBatchImageDownloadService()
+	provider, _ := svc.ProviderRegistry.Get(BatchImageProviderGeminiAPI)
+	provider.(*publicBatchImageProvider).result = `{"key":"cover/../001","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"application/octet-stream","data":"` + base64.StdEncoding.EncodeToString(pngBytes) + `"}},{"inlineData":{"mimeType":"image/png","data":"` + base64.StdEncoding.EncodeToString(jpegBytes) + `"}}]}}]}}` + "\n"
+	repo.items["imgbatch_download"][0].ImageCount = 1
+	repo.items["imgbatch_download"] = repo.items["imgbatch_download"][:1]
+	stream, err := svc.OpenItemContent(ctx, testBatchImageOwner(), "imgbatch_download", "cover/../001", 0)
+	require.NoError(t, err)
+	body, err := io.ReadAll(stream.Reader)
+	require.NoError(t, err)
+	require.NoError(t, stream.Reader.Close())
+	require.Equal(t, jpegBytes, body)
+	require.Equal(t, "image/jpeg", stream.ContentType)
+	var zipBuffer bytes.Buffer
+	out, err := svc.StreamZip(ctx, testBatchImageOwner(), "imgbatch_download", BatchImageZipOptions{}, &zipBuffer)
+	require.NoError(t, err)
+	require.Equal(t, 1, out.FileCount)
+	require.Equal(t, jpegBytes, readZipFiles(t, zipBuffer.Bytes())["images/cover___001.jpg"])
+}

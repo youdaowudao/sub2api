@@ -4178,6 +4178,47 @@ describe('EditAccountModal gemini explicit cache upstream switch', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
   })
 
+  it('saves image capability states for the actual mapped model and preserves other Extra', async () => {
+    const account = buildGeminiApiKeyAccount({
+      model_mapping: { 'identity-image': 'identity-image', short: 'actual-image', long: 'actual-image', next: 'next-image' },
+    })
+    account.extra = {
+      upstream_request_id_header: 'x-existing',
+      gemini_image_capabilities: { 'actual-image': { svg_from_image: true, mask_8k: false } },
+    }
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+      const selector = wrapper.get<HTMLSelectElement>('[data-testid="gemini-image-capability-model"]')
+      expect(Array.from(selector.element.options).map(o => o.value)).toEqual(['identity-image', 'actual-image', 'next-image'])
+      await wrapper.get('[data-testid="model-restriction-mapping"]').trigger('click')
+      expect(Array.from(selector.element.options).map(o => o.value)).toEqual(['identity-image', 'actual-image', 'next-image'])
+      await selector.setValue('actual-image')
+      expect(wrapper.get<HTMLSelectElement>('[data-testid="gemini-image-capability-svg_from_image"]').element.value).toBe('allow')
+      expect(wrapper.get<HTMLSelectElement>('[data-testid="gemini-image-capability-mask_8k"]').element.value).toBe('deny')
+      expect(wrapper.get<HTMLSelectElement>('[data-testid="gemini-image-capability-output_4k"]').element.value).toBe('unset')
+      await selector.setValue('next-image')
+      expect(wrapper.get<HTMLSelectElement>('[data-testid="gemini-image-capability-svg_from_image"]').element.value).toBe('unset')
+      await selector.setValue('actual-image')
+      await wrapper.get('[data-testid="gemini-image-capability-svg_from_image"]').setValue('unset')
+      await wrapper.get('[data-testid="gemini-image-capability-output_4k"]').setValue('allow')
+      const custom = wrapper.get('[data-testid="gemini-image-capability-custom-input"]')
+      await custom.setValue('custom_id')
+      await custom.trigger('keydown.enter')
+      await wrapper.get('[data-testid="gemini-image-capability-custom_id"]').setValue('deny')
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+      const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+      expect(extra.upstream_request_id_header).toBe('x-existing')
+      expect(extra.gemini_image_capabilities).toEqual({
+        'actual-image': { mask_8k: false, output_4k: true, custom_id: false },
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('omits unchanged mappings with explicit preserve intent for ordinary Gemini accounts', async () => {
     const account = buildGeminiApiKeyAccount({ model_mapping: { flash: 'channel-A' }, model_mapping_order: ['flash'] })
     updateAccountMock.mockResolvedValue(account)

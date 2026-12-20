@@ -179,14 +179,15 @@ func (u OpenAIImagesUpload) ModerationDataURL() string {
 	if len(u.Data) == 0 {
 		return ""
 	}
-	contentType := strings.TrimSpace(u.ContentType)
+	contentType := detectedImageContentType(u.Data)
 	if contentType == "" {
-		contentType = http.DetectContentType(u.Data)
+		contentType = strings.TrimSpace(u.ContentType)
 	}
-	if !strings.HasPrefix(strings.ToLower(contentType), "image/") {
+	kind, _, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.HasPrefix(kind, "image/") {
 		return ""
 	}
-	return fmt.Sprintf("data:%s;base64,%s", contentType, base64.StdEncoding.EncodeToString(u.Data))
+	return fmt.Sprintf("data:%s;base64,%s", kind, base64.StdEncoding.EncodeToString(u.Data))
 }
 
 func (r *OpenAIImagesRequest) IsEdits() bool {
@@ -344,11 +345,12 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 	}
 	hasExplicitImagesField := false
 	if images := gjson.GetBytes(body, "images"); images.Exists() && images.Type != gjson.Null {
-		hasExplicitImagesField = true
 		if !images.IsArray() {
 			return fmt.Errorf("invalid images field type")
 		}
-		for _, item := range images.Array() {
+		items := images.Array()
+		hasExplicitImagesField = len(items) != 0
+		for _, item := range items {
 			imageURL, err := extractOpenAIImagesJSONInputURL(item, "images[]")
 			if err != nil {
 				return err
@@ -359,10 +361,11 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 		}
 	}
 	if singleImage := gjson.GetBytes(body, "image"); singleImage.Exists() && singleImage.Type != gjson.Null {
-		hasExplicitImagesField = true
 		switch {
 		case singleImage.IsArray():
-			for _, item := range singleImage.Array() {
+			items := singleImage.Array()
+			hasExplicitImagesField = hasExplicitImagesField || len(items) != 0
+			for _, item := range items {
 				imageURL, err := extractOpenAIImagesJSONInputURL(item, "image[]")
 				if err != nil {
 					return err
@@ -372,6 +375,7 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 				}
 			}
 		default:
+			hasExplicitImagesField = true
 			imageURL, err := extractOpenAIImagesJSONInputURL(singleImage, "image")
 			if err != nil {
 				return err

@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"strings"
@@ -150,7 +151,7 @@ func TestBatchImageMVPFlow(t *testing.T) {
 	body, err := io.ReadAll(stream.Reader)
 	require.NoError(t, err)
 	require.NoError(t, stream.Reader.Close())
-	require.Equal(t, []byte("smoke-png"), body)
+	require.Equal(t, pngBytes, body)
 	require.Equal(t, "image/png", stream.ContentType)
 	require.Equal(t, "cover_001.png", stream.Filename)
 
@@ -160,7 +161,7 @@ func TestBatchImageMVPFlow(t *testing.T) {
 	require.Equal(t, 1, zipResult.FileCount)
 	require.Equal(t, 1, zipResult.ErrorCount)
 	zipFiles := readZipFiles(t, zipBuf.Bytes())
-	require.Equal(t, []byte("smoke-png"), zipFiles["images/cover_001.png"])
+	require.Equal(t, pngBytes, zipFiles["images/cover_001.png"])
 	require.Contains(t, zipFiles, "manifest.json")
 	require.Contains(t, zipFiles, "errors.json")
 	requireBatchImagePublicJSONHasNoInternals(t, string(bytes.Join(mapValues(zipFiles), []byte("\n"))))
@@ -192,7 +193,7 @@ func TestBatchImageMVPFlow(t *testing.T) {
 
 func batchImageSmokeResultJSONL() string {
 	return strings.Join([]string{
-		`{"key":"cover_001","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"c21va2UtcG5n"}}]}}]}}`,
+		`{"key":"cover_001","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + base64.StdEncoding.EncodeToString(pngBytes) + `"}}]}}]}}`,
 		`{"key":"cover_002","status":{"code":3,"message":"blocked by safety policy"}}`,
 	}, "\n") + "\n"
 }

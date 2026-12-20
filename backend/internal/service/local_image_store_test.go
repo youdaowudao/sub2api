@@ -541,3 +541,43 @@ func TestLocalImageStoreRejectsLinkedOrInvalidFiles(t *testing.T) {
 	require.Error(t, err)
 	require.FileExists(t, path)
 }
+
+func TestLocalImageStoreRejectsNonImageExtensionInTaskDirectory(t *testing.T) {
+	s := testLocalStore(t, 1<<20)
+	id := "imgtask_" + strings.Repeat("a", 32)
+	dir := filepath.Join(s.root, id)
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	foreign := filepath.Join(dir, "0.db")
+	require.NoError(t, os.WriteFile(foreign, []byte("unrelated"), 0o600))
+	_, err := s.taskFiles(id)
+	require.Error(t, err)
+	s.Stop()
+	_, err = NewLocalImageStore(s.root, s.baseURL, s.maxBytes)
+	require.Error(t, err)
+	require.FileExists(t, foreign)
+}
+
+func TestLocalImageStoreRecognizesOriginalAVIFAfterRestart(t *testing.T) {
+	s := testLocalStore(t, 1<<20)
+	original, err := os.ReadFile("../pkg/imagecontent/testdata/avif.avif")
+	require.NoError(t, err)
+	writer := &localImageWriter{store: s, id: "imgtask_" + strings.Repeat("b", 32)}
+	_, err = writer.Save(context.Background(), "", "image/png", original)
+	require.NoError(t, err)
+	writer.end()
+	require.Len(t, writer.refs, 1)
+	require.Equal(t, "image/avif", writer.refs[0].ContentType)
+	s.Stop()
+	reopened, err := NewLocalImageStore(s.root, s.baseURL, s.maxBytes)
+	require.NoError(t, err)
+	t.Cleanup(reopened.Stop)
+	require.Equal(t, int64(len(original)), reopened.used)
+	download, err := reopened.openResult(writer.id, 0, writer.refs[0], time.Now().Add(time.Hour).Unix())
+	require.NoError(t, err)
+	actual, err := io.ReadAll(download.Reader)
+	require.NoError(t, err)
+	require.NoError(t, download.Reader.Close())
+	require.Equal(t, original, actual)
+	reopened.cleanup(time.Now().Add(2 * time.Hour))
+	require.Zero(t, reopened.used)
+}

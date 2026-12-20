@@ -25,7 +25,7 @@ func TestParseOpenAISpeechRequest(t *testing.T) {
 	got, err := ParseOpenAISpeechRequest(body)
 	require.NoError(t, err)
 	require.Equal(t, OpenAISpeechRequest{Model: "muse-tts", Input: " hello\nworld ", Voice: "fixture", Format: "mp3"}, got)
-	for _, format := range []string{"mp3", "wav", "opus", "aac", "flac", "pcm"} {
+	for _, format := range []string{"mp3", "wav", "opus", "aac", "flac", "pcm", "m4a"} {
 		got, err := ParseOpenAISpeechRequest([]byte(fmt.Sprintf(`{"model":"gemini-fixture","input":"hi","voice":"v","response_format":%q}`, format)))
 		require.NoError(t, err)
 		require.Equal(t, format, got.Format)
@@ -43,7 +43,6 @@ func TestParseOpenAISpeechRequest(t *testing.T) {
 		`{"model":"x","input":"hi","voice":"v","stream":null}`,
 		`{"model":"x","input":"hi","voice":"v","stream":"false"}`,
 		`{"model":"x","input":"hi","voice":"v","response_format":null}`,
-		`{"model":"x","input":"hi","voice":"v","response_format":"mp4"}`,
 		`{"model":"x","Model":"x","input":"hi","voice":"v"}`,
 		`{"model":"x","input":"hi","input":"hi","voice":"v"}`,
 		`{"model":"x","input":"hi","voice":"v","vo\u0069ce":"other"}`,
@@ -165,7 +164,7 @@ func speechFixtureOpus() []byte {
 	return append(page, append([]byte("OpusHead"), make([]byte, 11)...)...)
 }
 
-func TestForwardOpenAISpeechAcceptsOnlyMatchingAudioFormat(t *testing.T) {
+func TestForwardOpenAISpeechUsesActualAudioFormat(t *testing.T) {
 	for _, tc := range []struct {
 		name, format, mime string
 		data               []byte
@@ -179,9 +178,12 @@ func TestForwardOpenAISpeechAcceptsOnlyMatchingAudioFormat(t *testing.T) {
 		{"flac", "flac", "audio/flac", []byte("fLaC_fixture"), true},
 		{"pcm", "pcm", "application/octet-stream", []byte{0, 128, 0, 64}, true},
 		{"pcm_explicit", "pcm", "audio/pcm", []byte{0, 1, 2, 3}, true},
+		{"pcm_coincidental_id3", "pcm", "audio/pcm", []byte{'I', 'D', '3', 0, 0, 0}, true},
+		{"pcm_generic_coincidental_id3", "pcm", "application/octet-stream", []byte{'I', 'D', '3', 0, 0, 0}, true},
 		{"json", "mp3", "application/json", []byte(`{"error":"fixture-only"}`), false},
 		{"json_bad_mime", "mp3", "audio/mpeg", []byte(`{"cached":"fixture-only"}`), false},
-		{"mp3_wrong_mime", "mp3", "application/octet-stream", []byte("ID3fixture"), false},
+		{"wav_declared_mp3", "mp3", "audio/mpeg", []byte{'R', 'I', 'F', 'F', 8, 0, 0, 0, 'W', 'A', 'V', 'E'}, true},
+		{"mp3_wrong_mime", "mp3", "application/octet-stream", []byte("ID3fixture"), true},
 		{"mp3_wrong_signature", "mp3", "audio/mpeg", []byte{0xff, 0xf1, 0x50, 0x80}, false},
 		{"ogg_not_opus", "opus", "audio/ogg", []byte("OggSfixture"), false},
 		{"odd_pcm", "pcm", "audio/pcm", []byte{0, 1, 2}, false},
@@ -198,6 +200,12 @@ func TestForwardOpenAISpeechAcceptsOnlyMatchingAudioFormat(t *testing.T) {
 			if tc.valid {
 				require.NoError(t, err)
 				require.Equal(t, tc.data, out.Audio)
+				if tc.name == "pcm_coincidental_id3" || tc.name == "pcm_generic_coincidental_id3" {
+					require.Equal(t, "audio/pcm", out.ContentType)
+				}
+				if tc.name == "wav_declared_mp3" {
+					require.Equal(t, "audio/wav", out.ContentType)
+				}
 				out.Release()
 			} else {
 				requireSpeechFailure(t, out, err, http.StatusBadGateway, false)

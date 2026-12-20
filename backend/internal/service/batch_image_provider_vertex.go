@@ -519,7 +519,7 @@ func BuildVertexBatchJSONL(input BatchImageInput) ([]byte, error) {
 func vertexBatchImageParts(prompt string, refs []BatchImageReference) ([]any, error) {
 	parts := []any{map[string]any{"text": prompt}}
 	for _, ref := range refs {
-		mimeType := normalizeBatchImageReferenceMimeType(ref.MimeType)
+		mimeType := batchImageReferenceContentType(ref.MimeType, ref.Data)
 		if mimeType == "" {
 			return nil, batchImageProviderInputError("reference image mime_type is required")
 		}

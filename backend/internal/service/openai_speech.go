@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"mime"
 	"net/http"
@@ -82,8 +81,8 @@ func ParseOpenAISpeechRequest(body []byte) (OpenAISpeechRequest, error) {
 	}
 	request.Format = "mp3"
 	if value := root.Get("response_format"); value.Exists() {
-		if value.Type != gjson.String || openAISpeechContentType(value.String()) == "" {
-			return OpenAISpeechRequest{}, errors.New("speech response_format must be mp3, wav, opus, aac, flac, or pcm")
+		if value.Type != gjson.String || strings.TrimSpace(value.String()) == "" {
+			return OpenAISpeechRequest{}, errors.New("speech response_format must be a non-empty string")
 		}
 		request.Format = value.String()
 	}
@@ -154,7 +153,7 @@ func (s *OpenAIGatewayService) ForwardOpenAISpeech(ctx context.Context, c *gin.C
 		return nil, &OpenAISpeechForwardError{StatusCode: http.StatusServiceUnavailable, Retryable: true, message: openAISpeechAccountMessage}
 	}
 	requested := gjson.GetBytes(body, "model")
-	if requested.Type != gjson.String || strings.TrimSpace(requested.String()) == "" || openAISpeechContentType(format) == "" {
+	if requested.Type != gjson.String || strings.TrimSpace(requested.String()) == "" || strings.TrimSpace(format) == "" {
 		return nil, &OpenAISpeechForwardError{StatusCode: http.StatusBadRequest, message: "Invalid speech request. 语音合成请求无效。"}
 	}
 	upstreamModel := resolveOpenAISpeechUpstreamModel(account, requested.String())
@@ -304,7 +303,8 @@ func (s *OpenAIGatewayService) ForwardOpenAISpeech(ctx context.Context, c *gin.C
 		return nil, failure
 	}
 
-	if !validOpenAISpeechAudio(format, resp.Header.Get("Content-Type"), data) {
+	audioType := detectedOpenAISpeechAudio(format, resp.Header.Get("Content-Type"), data)
+	if audioType == "" {
 		failure := &OpenAISpeechForwardError{StatusCode: http.StatusBadGateway, message: openAISpeechFormatMessage}
 		recordOpenAISpeechFailure(c, account, status, failure, "http_error")
 		return nil, failure
@@ -312,7 +312,7 @@ func (s *OpenAIGatewayService) ForwardOpenAISpeech(ctx context.Context, c *gin.C
 	responseOwned = false
 	return &OpenAISpeechResponse{
 		Audio:       data,
-		ContentType: openAISpeechContentType(format),
+		ContentType: audioType,
 		Result: &OpenAIForwardResult{
 			RequestID:       openAISpeechBillingRequestIDPrefix + generateRequestID(),
 			UpstreamHeaders: speechUsageResponseHeaders(account, resp.Header),
@@ -488,68 +488,4 @@ func speechUsageResponseHeaders(account *Account, headers http.Header) http.Head
 		}
 	}
 	return result
-}
-
-func openAISpeechContentType(format string) string {
-	switch format {
-	case "mp3":
-		return "audio/mpeg"
-	case "wav":
-		return "audio/wav"
-	case "opus":
-		return "audio/ogg"
-	case "aac":
-		return "audio/aac"
-	case "flac":
-		return "audio/flac"
-	case "pcm":
-		return "audio/pcm"
-	default:
-		return ""
-	}
-}
-
-func validOpenAISpeechAudio(format, contentType string, data []byte) bool {
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil || len(data) == 0 {
-		return false
-	}
-	switch format {
-	case "mp3":
-		if mediaType != "audio/mpeg" && mediaType != "audio/mp3" && mediaType != "audio/x-mp3" {
-			return false
-		}
-		return bytes.HasPrefix(data, []byte("ID3")) ||
-			(len(data) >= 2 && data[0] == 0xff && data[1]&0xe0 == 0xe0 && data[1]&0x06 == 0x02 && data[1]&0x18 != 0x08)
-	case "wav":
-		if mediaType != "audio/wav" && mediaType != "audio/x-wav" && mediaType != "audio/wave" && mediaType != "audio/vnd.wave" {
-			return false
-		}
-		return len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WAVE"))
-	case "opus":
-		if mediaType != "audio/ogg" && mediaType != "audio/opus" && mediaType != "application/ogg" {
-			return false
-		}
-		// Ogg's first page must actually carry an Opus identification packet;
-		// an Ogg Vorbis or other container is not an Opus response.
-		if len(data) < 28 || !bytes.HasPrefix(data, []byte("OggS")) || data[4] != 0 || data[26] == 0 {
-			return false
-		}
-		offset := 27 + int(data[26])
-		return len(data) >= offset+8 && bytes.Equal(data[offset:offset+8], []byte("OpusHead"))
-	case "aac":
-		return (mediaType == "audio/aac" || mediaType == "audio/aacp") &&
-			len(data) >= 7 && data[0] == 0xff && data[1]&0xf6 == 0xf0
-	case "flac":
-		return (mediaType == "audio/flac" || mediaType == "audio/x-flac") && bytes.HasPrefix(data, []byte("fLaC"))
-	case "pcm":
-		switch mediaType {
-		case "audio/pcm", "audio/x-pcm", "audio/raw", "audio/l16", "application/octet-stream":
-			// Raw signed 16-bit samples have no framing. Reject obvious
-			// error JSON/HTML even when a provider mislabels it as binary.
-			return len(data)%2 == 0 && !json.Valid(data) &&
-				!strings.HasPrefix(http.DetectContentType(data), "text/html")
-		}
-	}
-	return false
 }

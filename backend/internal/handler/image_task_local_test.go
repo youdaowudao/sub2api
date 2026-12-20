@@ -188,7 +188,7 @@ func TestLocalAsyncImageCompletionErrors(t *testing.T) {
 			require.NoError(t, err)
 			task, err := h.tasks.CreateBound(context.Background(), service.ImageTaskOwner{UserID: 7, APIKeyID: 9}, binding)
 			require.NoError(t, err)
-			h.finishLocal(task.ID, tc.status, []byte(tc.body), tc.executionErr, binding)
+			h.finishLocal(context.Background(), task.ID, tc.status, []byte(tc.body), tc.executionErr, binding)
 			got, err := store.Get(context.Background(), task.ID)
 			require.NoError(t, err)
 			require.Equal(t, service.ImageTaskStatusFailed, got.Status)
@@ -295,4 +295,35 @@ func TestLocalAsyncImageSyntheticDeliveryLatency(t *testing.T) {
 		imageDurationPercentile(downloadSamples, 50), imageDurationPercentile(downloadSamples, 95))
 	require.LessOrEqual(t, imageDurationPercentile(deltaSamples, 50), 3*time.Second)
 	require.LessOrEqual(t, imageDurationPercentile(deltaSamples, 95), 5*time.Second)
+}
+
+func TestLocalAsyncImageDataURLUsesActualDownloadMIME(t *testing.T) {
+	data := localAsyncPNG(t, 8)
+	h, _, _, _ := newLocalAsyncFixture(t, 1<<20)
+	var calls atomic.Int32
+	h.execute = func(_ string, c *gin.Context) {
+		calls.Add(1)
+		c.JSON(http.StatusOK, gin.H{"data": []gin.H{{"url": "data:image/webp;base64," + base64.StdEncoding.EncodeToString(data)}}})
+	}
+	router := localAsyncRouter(h)
+	accepted := submitLocalAsync(router, context.Background())
+	require.Equal(t, http.StatusAccepted, accepted.Code)
+	var task service.ImageTask
+	require.NoError(t, json.Unmarshal(accepted.Body.Bytes(), &task))
+	owner := service.ImageTaskOwner{UserID: 7, APIKeyID: 9}
+	var finished *service.ImageTask
+	require.Eventually(t, func() bool {
+		var err error
+		finished, err = h.tasks.Get(context.Background(), owner, task.ID)
+		return err == nil && finished.Status == service.ImageTaskStatusCompleted
+	}, 3*time.Second, 10*time.Millisecond)
+	link, err := url.Parse(finished.ImageURL)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, link.RequestURI(), nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "image/png", recorder.Header().Get("Content-Type"))
+	require.Equal(t, data, recorder.Body.Bytes())
+	require.Equal(t, int32(1), calls.Load())
 }

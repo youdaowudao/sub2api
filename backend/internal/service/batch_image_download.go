@@ -19,6 +19,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagecontent"
 )
 
 const (
@@ -157,19 +158,12 @@ func (s *BatchImageDownloadService) OpenItemContent(ctx context.Context, owner B
 	if strings.TrimSpace(image.Base64Data) == "" {
 		return nil, ErrBatchImageResultMissing
 	}
-	contentType := strings.TrimSpace(image.MimeType)
-	if contentType == "" {
-		contentType = "application/octet-stream"
+	reader, actual, err := batchImageOriginalReader(image)
+	if err != nil {
+		return nil, ErrBatchImageResultMissing.WithCause(err)
 	}
-	extension := strings.TrimSpace(image.Extension)
-	if extension == "" {
-		extension = batchImageFileExtension(contentType)
-	}
-	if extension == "" {
-		extension = "bin"
-	}
-
-	reader := base64.NewDecoder(base64.StdEncoding, strings.NewReader(image.Base64Data))
+	contentType := actual.MIME
+	extension := strings.TrimPrefix(actual.Extension, ".")
 	releasePermit = false
 	return &BatchImageContentStream{
 		Reader:      &batchImagePermitReadCloser{Reader: reader, permit: permit},
@@ -307,18 +301,20 @@ func (s *BatchImageDownloadService) writeZipImages(ctx context.Context, zipWrite
 			zipErrors = append(zipErrors, batchImageZipError{CustomID: images.CustomID, Code: "EMPTY_IMAGE_OUTPUT", Message: "provider response contained no image output"})
 			continue
 		}
-		for idx, image := range images.Images {
-			extension := image.Extension
-			if extension == "" {
-				extension = "bin"
+		// Historical tasks keep the original count and image order.
+		for idx, image := range images.Images[:min(len(images.Images), item.ImageCount)] {
+			reader, actual, err := batchImageOriginalReader(image)
+			if err != nil {
+				zipErrors = append(zipErrors, batchImageZipError{CustomID: item.CustomID, Code: "IMAGE_DECODE_FAILED", Message: "provider image type could not be identified"})
+				continue
 			}
+			extension := strings.TrimPrefix(actual.Extension, ".")
 			filename := batchImageZipImageFilename(item.CustomID, idx, extension)
 			entry, err := zipWriter.CreateHeader(&zip.FileHeader{Name: filename, Method: zip.Deflate})
 			if err != nil {
 				return result, manifestFiles, zipErrors, err
 			}
-			decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(image.Base64Data))
-			if _, err := io.Copy(entry, decoder); err != nil {
+			if _, err := io.Copy(entry, reader); err != nil {
 				zipErrors = append(zipErrors, batchImageZipError{CustomID: item.CustomID, Code: "IMAGE_DECODE_FAILED", Message: "image data could not be decoded"})
 				continue
 			}
@@ -326,7 +322,7 @@ func (s *BatchImageDownloadService) writeZipImages(ctx context.Context, zipWrite
 			manifestFiles = append(manifestFiles, batchImageZipManifestFile{
 				CustomID:   item.CustomID,
 				Filename:   filename,
-				MimeType:   image.MimeType,
+				MimeType:   actual.MIME,
 				ImageIndex: idx,
 			})
 		}
@@ -434,8 +430,7 @@ func ExtractBatchImagePartsFromResultLine(line []byte) (*BatchImageLineImages, e
 		return nil, ErrBatchImageIndexParseFailed.WithCause(fmt.Errorf("missing custom id"))
 	}
 	out := &BatchImageLineImages{CustomID: customID}
-	out.Images = append(out.Images, extractBatchImageInlineImages(batchImageNestedAny(obj, "response", "candidates"))...)
-	out.Images = append(out.Images, extractBatchImageInlineImages(obj["candidates"])...)
+	out.Images = batchImageOriginals(obj)
 	if len(out.Images) > 0 {
 		return out, nil
 	}
@@ -454,12 +449,52 @@ func ExtractBatchImagePartsFromResultLine(line []byte) (*BatchImageLineImages, e
 	return out, nil
 }
 
-func extractBatchImageInlineImages(raw any) []BatchImageInlineImage {
+// batchImageOriginalReader peeks the same decoded stream subsequently returned
+// to the client or ZIP writer, so fetching and full decoding happen once.
+func batchImageOriginalReader(image BatchImageInlineImage) (io.Reader, imagecontent.Format, error) {
+	encoded := strings.TrimSpace(image.Base64Data)
+	encoding := base64.StdEncoding
+	if !strings.HasSuffix(encoded, "=") {
+		encoding = base64.RawStdEncoding
+	}
+	reader := bufio.NewReaderSize(base64.NewDecoder(encoding, strings.NewReader(encoded)), imagecontent.PrefixBytes)
+	prefix, err := reader.Peek(imagecontent.PrefixBytes)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, imagecontent.Format{}, err
+	}
+	if errors.Is(err, io.EOF) {
+		actual, inspectErr := imagecontent.Inspect(prefix)
+		return reader, actual, inspectErr
+	}
+	if actual, ok := imagecontent.Detect(prefix); ok {
+		return reader, actual, nil
+	}
+	if actual, ok := imagecontent.DetectBase64(encoded); ok {
+		return reader, actual, nil
+	}
+	return nil, imagecontent.Format{}, errors.New("content is not a recognized image")
+}
+
+// Keep the order of the historically indexed image declarations, and add
+// newly recognized images at the end. The same enumeration is used for
+// indexing and downloading.
+func batchImageOriginals(obj map[string]any) []BatchImageInlineImage {
+	legacy, extra := batchImageOriginalParts(batchImageNestedAny(obj, "response", "candidates"))
+	if len(legacy) != 0 {
+		return append(legacy, extra...)
+	}
+	topLegacy, topExtra := batchImageOriginalParts(obj["candidates"])
+	if len(extra) != 0 {
+		return append(topLegacy, extra...)
+	}
+	return append(topLegacy, topExtra...)
+}
+
+func batchImageOriginalParts(raw any) (legacy, extra []BatchImageInlineImage) {
 	candidates, ok := raw.([]any)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	var images []BatchImageInlineImage
 	for _, candidateRaw := range candidates {
 		candidate, ok := candidateRaw.(map[string]any)
 		if !ok {
@@ -479,18 +514,27 @@ func extractBatchImageInlineImages(raw any) []BatchImageInlineImage {
 				continue
 			}
 			data := strings.TrimSpace(batchImageMapString(inline, "data"))
-			mime := strings.TrimSpace(batchImageFirstNonEmptyString(batchImageMapString(inline, "mimeType"), batchImageMapString(inline, "mime_type")))
-			if data == "" || !strings.HasPrefix(strings.ToLower(mime), "image/") {
+			if data == "" {
 				continue
 			}
-			images = append(images, BatchImageInlineImage{
-				MimeType:   mime,
-				Extension:  batchImageFileExtension(mime),
-				Base64Data: data,
-			})
+			declared := strings.TrimSpace(batchImageFirstNonEmptyString(batchImageMapString(inline, "mimeType"), batchImageMapString(inline, "mime_type")))
+			image := BatchImageInlineImage{Base64Data: data}
+			if f, ok := imagecontent.DetectBase64(data); ok {
+				image.MimeType, image.Extension = f.MIME, strings.TrimPrefix(f.Extension, ".")
+			}
+			if strings.HasPrefix(strings.ToLower(declared), "image/") {
+				// Preserve legacy positions and the original index count even if
+				// the provider's data is corrupt. The download rejects bad bytes.
+				if image.MimeType == "" {
+					image.MimeType, image.Extension = declared, batchImageFileExtension(declared)
+				}
+				legacy = append(legacy, image)
+			} else if image.MimeType != "" {
+				extra = append(extra, image)
+			}
 		}
 	}
-	return images
+	return legacy, extra
 }
 
 func findBatchImageLineImages(r io.Reader, customID string) (*BatchImageLineImages, error) {

@@ -350,6 +350,7 @@ type preparedGeminiRequest struct {
 	pricingAt                                   time.Time
 	channelMapping                              service.ChannelMappingResult
 	log                                         *zap.Logger
+	capabilities                                *service.GeminiImageCapabilities
 }
 
 func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewayTextActor) {
@@ -447,6 +448,18 @@ func (h *GatewayHandler) prepareGeminiRequest(c *gin.Context, actor gatewayTextA
 		return nil
 	}
 
+	if channelMapping.Mapped {
+		modelName = channelMapping.MappedModel
+	}
+	var capabilities *service.GeminiImageCapabilities
+	if actor.probe == nil && effectivePlatform == service.PlatformGemini && !middleware.HasForcePlatform(c) && (action == "generateContent" || action == "streamGenerateContent") {
+		capabilities, err = service.ParseGeminiImageCapabilities(c.Request.Header.Values(service.GeminiImageCapabilitiesHeader), body, modelName, urlModel, reqModel)
+		if err != nil {
+			googleError(c, http.StatusBadRequest, err.Error())
+			return nil
+		}
+	}
+
 	if actor.probe != nil {
 		if !actor.checkProbeAudit(c, h.securityAuditCoordinator, h.contentModerationService, reqModel) {
 			googleError(c, http.StatusForbidden, groupProbeAuditUnavailableMessage)
@@ -463,12 +476,8 @@ func (h *GatewayHandler) prepareGeminiRequest(c *gin.Context, actor gatewayTextA
 		}
 	}
 
-	if channelMapping.Mapped {
-		modelName = channelMapping.MappedModel
-	}
-
 	return &preparedGeminiRequest{modelName: modelName, action: action, requestedModel: reqModel, urlModel: urlModel, stream: stream,
-		svg: svg, body: body, pricingAt: pricingAt, channelMapping: channelMapping, log: reqLog}
+		svg: svg, body: body, pricingAt: pricingAt, channelMapping: channelMapping, log: reqLog, capabilities: capabilities}
 }
 
 func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextActor, prepared *preparedGeminiRequest, async *service.GeminiImageTaskResponse) {
@@ -477,6 +486,7 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 	modelName, action, reqModel, urlModel := prepared.modelName, prepared.action, prepared.requestedModel, prepared.urlModel
 	stream, body := prepared.stream, prepared.body
 	pricingAt, channelMapping, reqLog := prepared.pricingAt, prepared.channelMapping, prepared.log
+	c.Request = c.Request.WithContext(service.WithGeminiImageCapabilities(c.Request.Context(), prepared.capabilities))
 	if async != nil {
 		c.Request = c.Request.WithContext(service.WithGeminiImageTaskResponse(c.Request.Context(), async))
 	}
@@ -559,7 +569,8 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 	} else if cachedContentBinding == nil {
 		sessionHash = extractGeminiCLISessionHash(c, body)
 	}
-	if actor.probe == nil && sessionHash == "" && cachedContentBinding == nil {
+	independentImage := async != nil && prepared.capabilities.Independent() && sessionHash == "" && cachedContentBinding == nil && actor.probe == nil
+	if actor.probe == nil && sessionHash == "" && cachedContentBinding == nil && !independentImage {
 		// 其他客户端：按 API Key + 模型 + tools + systemInstruction + 第一条 user contents 的 parts 生成内容哈希
 		sessionHash = service.GenerateGeminiContentSessionHash(apiKey.ID, reqModel, body)
 	}
@@ -589,7 +600,7 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 	var geminiPrefixHash string
 	var geminiSessionUUID string
 	var matchedDigestChain string
-	useDigestFallback := actor.probe == nil && sessionBoundAccountID == 0 && cachedContentBinding == nil
+	useDigestFallback := actor.probe == nil && sessionBoundAccountID == 0 && cachedContentBinding == nil && !independentImage
 
 	if useDigestFallback {
 		// 解析 Gemini 请求体
@@ -698,6 +709,11 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 				reqLog.Info("gemini.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
+			capabilityError := errors.Is(err, service.ErrGeminiImageCapabilityUnavailable)
+			if capabilityError && (fs.LastFailoverErr == nil || err == service.ErrGeminiImageCapabilityUnavailable) {
+				h.handleGeminiCapabilityUnavailable(c, prepared, fs, cachedContentBinding != nil)
+				return
+			}
 			if cachedContentBinding != nil {
 				if fs.LastFailoverErr != nil {
 					h.handleGeminiCachedContentFailoverExhausted(c, fs.LastFailoverErr)
@@ -708,7 +724,7 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 				googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
 				return
 			}
-			if len(fs.FailedAccountIDs) == 0 {
+			if len(fs.FailedAccountIDs) == 0 && !capabilityError {
 				diagPlatform := service.PlatformGemini
 				if p := effectiveAPIKeyPlatformForGroup(c, group); p == service.PlatformAntigravity {
 					diagPlatform = service.PlatformAntigravity
@@ -840,6 +856,13 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 			googleError(c, http.StatusServiceUnavailable, "No available Gemini account for a non-streaming image task; no image request was sent")
 			return
 		}
+		if !h.gatewayService.GeminiImageCapabilityAccountEligible(admissionCtx, latest) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			h.handleGeminiCapabilityUnavailable(c, prepared, fs, cachedContentBinding != nil)
+			return
+		}
 		account = latest
 		selection.Account = latest
 		if !actor.checkProbeDispatchGroup(c, h.securityAuditCoordinator, h.contentModerationService, reqModel) {
@@ -916,6 +939,10 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 		if err != nil {
 			if async != nil && async.Dispatched {
 				async.ForwardError = err
+				return
+			}
+			if errors.Is(err, service.ErrGeminiImageCapabilityUnavailable) {
+				h.handleGeminiCapabilityUnavailable(c, prepared, fs, cachedContentBinding != nil)
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError
@@ -1033,6 +1060,18 @@ func parseGeminiModelAction(rest string) (model string, action string, err error
 	}
 
 	return "", "", &pathParseError{"invalid model action path"}
+}
+
+func (h *GatewayHandler) handleGeminiCapabilityUnavailable(c *gin.Context, prepared *preparedGeminiRequest, fs *FailoverState, cachedContentBound bool) {
+	if fs.LastFailoverErr != nil {
+		if cachedContentBound {
+			h.handleGeminiCachedContentFailoverExhausted(c, fs.LastFailoverErr)
+		} else {
+			h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
+		}
+		return
+	}
+	googleErrorWithType(c, http.StatusServiceUnavailable, "api_error", service.GeminiImageCapabilityErrorCode, prepared.capabilities.UnavailableMessage())
 }
 
 func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError) {

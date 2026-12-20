@@ -92,13 +92,18 @@ func (h *AsyncImageHandler) runGemini(id string, taskCtx *gin.Context, recorder 
 	response := &service.GeminiImageTaskResponse{SVG: prepared.svg}
 	gateway.executeGeminiRequest(taskCtx, actor, prepared, response)
 	finishing = true
-	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, stop := context.WithTimeout(context.WithoutCancel(taskCtx.Request.Context()), 5*time.Minute)
 	defer stop()
 	var err error
 	if response.HasResponse() {
 		err = h.tasks.CompleteGeminiBound(ctx, id, response, binding)
 	} else {
 		status, code, detail := geminiImageTaskFailure(recorder, response, taskCtx.Request.Context().Err())
+		if !response.Dispatched && status == http.StatusServiceUnavailable {
+			if _, localCode := service.OpsLocalErrorType(taskCtx); localCode == service.GeminiImageCapabilityErrorCode {
+				code = localCode
+			}
+		}
 		err = h.tasks.FailBound(ctx, id, status, imageTaskErrorPayload(code, detail), binding)
 	}
 	if err != nil {

@@ -690,7 +690,7 @@ func TestVideoRelayRepoOriginalConfigurationControlsProviderRequests(t *testing.
 	ctx := context.Background()
 	task := newVideoRelayTask(t, 10, 0.5)
 	var gets atomic.Int32
-	media := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
+	media := []byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodPost && req.URL.Path == "/v1/videos" {
 			_, _ = io.WriteString(w, `{"id":"audit-bound-video","status":"queued"}`)

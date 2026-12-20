@@ -104,6 +104,18 @@
             </div>
           </template>
         </fieldset>
+        <label class="mb-4 block min-w-0 text-sm text-gray-700 dark:text-gray-300">
+          {{ t('admin.backup.imageStorage.maxDownloadMiB') }}
+          <input
+            v-model.number="imageDownloadLimitMiB"
+            data-testid="image-storage-max-download-mib"
+            type="number"
+            min="1"
+            step="1"
+            class="input mt-1 w-full min-w-0"
+          />
+          <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.backup.imageStorage.maxDownloadHint') }}</span>
+        </label>
         <section class="my-5 border-y border-gray-200 py-4 dark:border-gray-700" data-testid="video-storage-section">
           <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
             {{ t('admin.backup.imageStorage.videoTitle') }}
@@ -585,13 +597,22 @@ const imageStorageForm = ref<ImageStorageConfig>({
   prefix: 'images/',
   public_base_url: '',
   presign_expiry_hours: 24,
-  max_download_bytes: 33554432,
+  max_download_bytes: 209715200,
   endpoint: '',
   region: 'auto',
   access_key_id: '',
   secret_access_key: '',
   force_path_style: false,
 })
+const imageDownloadLimitMiB = computed({
+  get: () => imageStorageForm.value.max_download_bytes / (1024 * 1024),
+  set: (value: number) => {
+    if (Number.isFinite(value) && value > 0) {
+      imageStorageForm.value.max_download_bytes = Math.round(value * 1024 * 1024)
+    }
+  },
+})
+
 const imageStorageSelection = ref<ImageStorageSelection | null>(null)
 const imageStorageLoaded = ref(false)
 const imageStorageLoadFailed = ref(false)
@@ -957,6 +978,7 @@ async function loadImageStorageConfig() {
       ...config,
       video_storage_enabled: config.video_storage_enabled === true,
       prefix: config.prefix || 'images/',
+      max_download_bytes: config.max_download_bytes || 209715200,
       region: config.region || 'auto',
       secret_access_key: '',
     }

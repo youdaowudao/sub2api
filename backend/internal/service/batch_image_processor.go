@@ -505,51 +505,11 @@ func ParseBatchImageResultLine(line []byte, lineNumber int) (*ParsedBatchImageRe
 }
 
 func batchImageFindImageParts(obj map[string]any) (int, string) {
-	count, mimeType := batchImageFindImagePartsInCandidates(batchImageNestedAny(obj, "response", "candidates"))
-	if count > 0 {
-		return count, mimeType
-	}
-	return batchImageFindImagePartsInCandidates(obj["candidates"])
-}
-
-func batchImageFindImagePartsInCandidates(raw any) (int, string) {
-	candidates, ok := raw.([]any)
-	if !ok {
+	images := batchImageOriginals(obj)
+	if len(images) == 0 {
 		return 0, ""
 	}
-	count := 0
-	firstMime := ""
-	for _, candidateRaw := range candidates {
-		candidate, ok := candidateRaw.(map[string]any)
-		if !ok {
-			continue
-		}
-		partsRaw := batchImageNestedAny(candidate, "content", "parts")
-		parts, ok := partsRaw.([]any)
-		if !ok {
-			continue
-		}
-		for _, partRaw := range parts {
-			part, ok := partRaw.(map[string]any)
-			if !ok {
-				continue
-			}
-			inline, ok := firstMap(part["inlineData"], part["inline_data"])
-			if !ok {
-				continue
-			}
-			data := strings.TrimSpace(batchImageMapString(inline, "data"))
-			mime := batchImageFirstNonEmptyString(batchImageMapString(inline, "mimeType"), batchImageMapString(inline, "mime_type"))
-			if data == "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mime)), "image/") {
-				continue
-			}
-			count++
-			if firstMime == "" {
-				firstMime = strings.TrimSpace(mime)
-			}
-		}
-	}
-	return count, firstMime
+	return len(images), images[0].MimeType
 }
 
 func batchImageFailureFromProviderFields(obj map[string]any) (string, string, bool) {
@@ -581,16 +541,7 @@ func batchImageMapFailureCode(code, message string) string {
 }
 
 func batchImageFileExtension(mimeType string) string {
-	switch strings.ToLower(strings.TrimSpace(mimeType)) {
-	case "image/png":
-		return "png"
-	case "image/jpeg", "image/jpg":
-		return "jpg"
-	case "image/webp":
-		return "webp"
-	default:
-		return ""
-	}
+	return strings.TrimPrefix(extensionForContentType(normalizeBatchImageReferenceMimeType(mimeType)), ".")
 }
 
 func batchImageHasCandidates(obj map[string]any) bool {

@@ -280,6 +280,22 @@ describe('admin BackupView', () => {
     document.body.innerHTML = ''
   })
 
+  it('edits the existing image download limit in MiB for either storage mode', async () => {
+    const config = { enabled: true, max_download_bytes: 32 * 1024 * 1024 }
+    const image_storage = { mode: 'local', local_dir: '/app/data/results', local_base_url: 'https://api.example.invalid' }
+    getImageStorageConfig.mockResolvedValueOnce({ config, image_storage })
+      .mockResolvedValueOnce({ config: { ...config, max_download_bytes: 200 * 1024 * 1024 }, image_storage })
+    const view = mountBackupView()
+    await flushPromises()
+    const limit = view.get<HTMLInputElement>('[data-testid="image-storage-max-download-mib"]')
+    expect(limit.element.value).toBe('32')
+    await limit.setValue('200')
+    await view.get('[data-testid="media-storage-save"]').trigger('click')
+    await flushPromises()
+    expect(updateImageStorageConfig).toHaveBeenCalledWith(expect.objectContaining({ enabled: true, max_download_bytes: 200 * 1024 * 1024 }))
+    expect(limit.element.value).toBe('200')
+  })
+
   it('keeps video and image switches independent, defaults legacy settings off, and saves then reloads the original config', async () => {
     const config = { enabled: false, reuse_backup_s3: false, bucket: 'fixture-bucket', prefix: 'media/',
       region: 'auto', endpoint: 'https://objects.example.invalid', access_key_id: 'fixture-id',

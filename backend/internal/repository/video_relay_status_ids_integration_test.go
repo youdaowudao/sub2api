@@ -280,7 +280,7 @@ func TestVideoRelayRepoStatusIDProtocolRealGateway(t *testing.T) {
 			var reply atomic.Value
 			reply.Store(`{"id":"stage-id","status":"in_progress","progress":30}`)
 			var statuses, downloads, unexpected atomic.Int32
-			media := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
+			media := []byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				if req.Header.Get("Authorization") != "Bearer video-status-id-fixture" {
 					unexpected.Add(1)

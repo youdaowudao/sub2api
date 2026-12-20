@@ -4,8 +4,10 @@ package repository
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -53,5 +55,33 @@ func TestS3GeminiSVGUsesOriginalTypeAndAttachment(t *testing.T) {
 	address, err = store.DownloadURL(ctx, "original.svg")
 	require.NoError(t, err)
 	require.Equal(t, "https://cdn.example.invalid/assets/original.svg", address)
+	require.Equal(t, 1, calls)
+}
+
+func TestS3ImageUploaderPreservesAVIFOriginal(t *testing.T) {
+	original, err := os.ReadFile("../pkg/imagecontent/testdata/avif.avif")
+	require.NoError(t, err)
+	calls := 0
+	client := s3.New(s3.Options{
+		BaseEndpoint: aws.String("https://images.example.invalid"), UsePathStyle: true, Region: "us-east-1",
+		Credentials: credentials.NewStaticCredentialsProvider("synthetic-access", "synthetic-secret", ""),
+		HTTPClient: geminiObjectHTTPClient(func(req *http.Request) (*http.Response, error) {
+			calls++
+			require.Equal(t, http.MethodPut, req.Method)
+			require.Equal(t, "/images/originals/task-0.avif", req.URL.Path)
+			require.Equal(t, "image/avif", req.Header.Get("Content-Type"))
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.Equal(t, original, body)
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+		}),
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+	})
+	store := &S3ImageStorage{client: client, bucket: "images", publicBaseURL: "https://cdn.example.invalid", presignExpiry: time.Hour}
+	uploader := service.NewImageResultUploader(store, "originals/", 0, nil)
+	result := []byte(`{"data":[{"url":"data:image/png;base64,` + base64.StdEncoding.EncodeToString(original) + `"}]}`)
+	out, err := uploader.Rewrite(context.Background(), "task", result)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"data":[{"url":"https://cdn.example.invalid/originals/task-0.avif"}]}`, string(out))
 	require.Equal(t, 1, calls)
 }

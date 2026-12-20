@@ -1160,10 +1160,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s.
 	body = ensureGeminiFunctionCallThoughtSignatures(body)
 
-	mappedModel := originalModel
-	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
-		mappedModel = account.GetMappedModel(originalModel)
-	}
+	mappedModel := geminiNativeMappedModel(account, originalModel)
 	if action != "countTokens" && geminiImageGenerationDenied(c, body, originalModel, mappedModel) {
 		return nil, s.writeGoogleError(c, http.StatusBadRequest, ImageGenerationPermissionMessage())
 	}
@@ -1184,26 +1181,34 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	fallbackActive = fallbackActive && !imageIntent && async == nil
 	var fallbackKey geminiFallbackPreferenceKey
 	var fallbackEpoch uint64
+	var capabilitySubstituted bool
 	var completion *geminiFallbackCompletion
 	if fallbackActive {
 		fallbackKey = account.geminiFallbackKey(originalModel)
 		if len(fallbackTargets) == 0 {
 			return nil, &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable, NextAccountAction: NextAccountStop}
 		}
-		mappedModel, fallbackEpoch = s.rateLimitService.geminiFallbackPreferences.choose(fallbackKey, fallbackTargets)
+		allowed := geminiCapabilityFallbackTargets(ctx, account, fallbackTargets)
+		if len(allowed) == 0 {
+			return nil, ErrGeminiImageCapabilityUnavailable
+		}
+		mappedModel, fallbackEpoch, capabilitySubstituted = s.rateLimitService.geminiFallbackPreferences.chooseForImageCapabilities(fallbackKey, fallbackTargets, allowed)
 		completion = &geminiFallbackCompletion{}
 		defer func() {
 			var failure *UpstreamFailoverError
 			if errors.As(retErr, &failure) {
 				failure.NextAccountAction = NextAccountStop
 			}
-			if retErr == nil && forwardResult != nil && !forwardResult.ClientDisconnect && ctx.Err() == nil && completion.healthy() && !account.isRateLimitActiveForKey(mappedModel) {
+			if !capabilitySubstituted && retErr == nil && forwardResult != nil && !forwardResult.ClientDisconnect && ctx.Err() == nil && completion.healthy() && !account.isRateLimitActiveForKey(mappedModel) {
 				s.rateLimitService.geminiFallbackPreferences.success(fallbackKey, mappedModel, fallbackEpoch)
 			}
 			c.Set(geminiFallbackOpsURLKey, "")
 		}()
 	}
 
+	if action != "countTokens" && !geminiImageCapabilityModelAllowed(ctx, account, mappedModel) {
+		return nil, ErrGeminiImageCapabilityUnavailable
+	}
 	if async != nil {
 		if !GeminiImageTaskAccountEligible(account) || action != "generateContent" || useUpstreamStream {
 			return nil, s.writeGoogleError(c, http.StatusBadRequest, "Gemini image task requires a native non-streaming account")
@@ -1453,7 +1458,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					}
 				}
 				fallbackTargets = remaining
-				retry := canSwitch && attempt < maxAttempts && len(remaining) > 0 && ctx.Err() == nil
+				allowed := geminiCapabilityFallbackTargets(ctx, account, remaining)
+				retry := canSwitch && attempt < maxAttempts && len(allowed) > 0 && ctx.Err() == nil
 				kind := "failover"
 				if retry {
 					kind = "retry"
@@ -1463,7 +1469,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				})
 				if retry {
 					_ = resp.Body.Close()
-					mappedModel, fallbackEpoch = s.rateLimitService.geminiFallbackPreferences.choose(fallbackKey, remaining)
+					mappedModel, fallbackEpoch, capabilitySubstituted = s.rateLimitService.geminiFallbackPreferences.chooseForImageCapabilities(fallbackKey, remaining, allowed)
 					continue
 				}
 				_ = resp.Body.Close()

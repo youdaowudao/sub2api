@@ -63,10 +63,17 @@ func ValidateGeminiImageTaskRequest(body []byte) (svg bool, err error) {
 	if gjson.GetBytes(body, "stream").Bool() {
 		return false, errors.New("streaming cannot be submitted as a Gemini image task")
 	}
-	if !geminiModalitiesContainImage(gjson.GetBytes(body, "generationConfig.responseModalities")) {
+	if !geminiRequestAsksForImageOutput(body) {
 		return false, errors.New("generationConfig.responseModalities must include IMAGE")
 	}
-	return gjson.GetBytes(body, "generationConfig.imageConfig.task").String() == "SVG_LAYERING", nil
+	for _, config := range []string{"generationConfig", "generation_config"} {
+		for _, image := range []string{"imageConfig", "image_config"} {
+			if gjson.GetBytes(body, config+"."+image+".task").String() == "SVG_LAYERING" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func geminiNativeUsesCodeAssistStream(account *Account, action string, stream bool) bool {
@@ -146,7 +153,7 @@ func (a *GeminiImageTaskResponse) read(c *gin.Context, resp *http.Response, acco
 		}
 	}
 	if counter := geminiImageOutputCounterFromContext(c); counter != nil {
-		counter.count = countGeminiImageParts(root.Get("candidates"))
+		counter.count = countGeminiAsyncImageParts(root.Get("candidates"), a.SVG)
 	}
 	if sig, ok := detectGeminiResponseObjectSignal(root); ok {
 		sig.Message = RedactGeminiImageTaskError(sig.Message)

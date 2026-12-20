@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -340,12 +341,11 @@ func normalizeReferenceMediaCreate(in *ReferenceMediaCreate) (string, int64, err
 	var total int64
 	for i := range in.Files {
 		f := &in.Files[i]
-		f.ContentType = strings.ToLower(strings.TrimSpace(f.ContentType))
-		switch f.ContentType {
-		case "video/mp4", "video/webm", "video/quicktime", "audio/mpeg", "audio/wav", "audio/mp4":
-		default:
+		contentType, params, err := mime.ParseMediaType(strings.TrimSpace(f.ContentType))
+		if err != nil || !strings.HasPrefix(contentType, "video/") && !strings.HasPrefix(contentType, "audio/") {
 			return "", 0, mediaFault(400, "invalid_metadata", "create", fmt.Sprintf("第%d份素材的类型不受支持。", i+1), false)
 		}
+		f.ContentType = mime.FormatMediaType(contentType, params)
 		if f.SizeBytes <= 0 || f.SizeBytes > ReferenceMediaMaxSafeInteger || total > ReferenceMediaMaxSafeInteger-f.SizeBytes {
 			return "", 0, mediaFault(400, "invalid_metadata", "create", fmt.Sprintf("第%d份素材大小无效或合计超出整数范围。", i+1), false)
 		}
