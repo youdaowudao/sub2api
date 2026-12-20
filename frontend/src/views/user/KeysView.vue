@@ -1280,7 +1280,6 @@ import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 import {
   buildGroupSelectOptionsByCategory, GROUP_DISPLAY_CATEGORY_ICONS, groupCategory, groupGroupsByCategory, groupIconPlatform,
 } from '@/utils/groupDisplay'
-	import { beginGuideAction, completeGuideAction } from '@/features/guide/businessEvents'
 import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'
 	import { useAppStore } from '@/stores/app'
@@ -1755,10 +1754,8 @@ const visibleGroupPickerOptions = computed(() => {
 })
 
 const copyToClipboard = async (text: string, keyId: number) => {
-  const guideTicket = beginGuideAction('key-copy', keyId)
   const success = await clipboardCopy(text, t('keys.copied'))
   if (success) {
-    completeGuideAction(guideTicket, { keyId })
     copiedKeyId.value = keyId
     setTimeout(() => {
       copiedKeyId.value = null
@@ -1983,7 +1980,6 @@ const revealAdvancedSettings = () => {
 }
 
 const handleSubmit = async () => {
-  const guideTicket = beginGuideAction('key-create')
   // 新建时名称可以不填：用占位的「测试」，重名就依次用「测试1」「测试2」……
   if (!showEditModal.value && !formData.value.name.trim()) {
     formData.value.name = nextTestKeyName(apiKeys.value.map((k) => k.name), t('keys.namePlaceholder'))
@@ -2074,7 +2070,6 @@ const handleSubmit = async () => {
         expiresInDays,
         rateLimitData
       )
-      if (guideTicket) completeGuideAction(guideTicket, { keyId: createdKey.id })
       // 创建成功后直接把新密钥复制好，右上角提示去助手里接入；浏览器不让复制时，右上角会提示复制失败，这里照常提示创建成功
       const copied = await clipboardCopy(createdKey.key, t('keys.keyCreatedCopied'))
       if (!copied) appStore.showSuccess(t('keys.keyCreatedSuccess'))

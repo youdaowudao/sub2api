@@ -7182,7 +7182,6 @@
               </button>
             </div>
           </div>
-          <GuideSettingsCard />
 	        </div>
 	        <!-- /Tab: General -->
 
@@ -9275,7 +9274,6 @@ import { adminCheckinAPI, type CheckinConfigSnapshot } from '@/api/admin/checkin
 import type { CaptchaScene, CaptchaScenePolicy } from '@/utils/captchaScenes';
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
-import GuideSettingsCard from '@/features/guide/components/GuideSettingsCard.vue';
 import { ref, reactive, computed, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";

@@ -47,17 +47,10 @@ function selectCommand(event: MouseEvent) {
   event.preventDefault()
   input.select()
 }
-function commandCopied(event: ClipboardEvent) {
-  const input = event.target
-  if (!(input instanceof HTMLTextAreaElement) || input.id !== 'windows-command' || !input.readOnly) return
-  if (input.selectionStart === 0 && input.selectionEnd === input.value.length) {
-    input.dispatchEvent(new CustomEvent('s2o:command-copied', { bubbles: true }))
-  }
-}
 </script>
 
 <template>
-  <div class="s2o-quick-start" @dblclick="selectCommand" @copy="commandCopied">
+  <div class="s2o-quick-start" @dblclick="selectCommand">
     <article v-html="html"></article>
   </div>
 </template>

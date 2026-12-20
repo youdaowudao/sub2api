@@ -891,12 +891,14 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
-  it("places the guide configuration directly after saved custom-menu settings", async () => {
+  it("keeps custom-menu settings available without the retired guide configuration", async () => {
     const wrapper = mountView();
     await flushPromises();
-    const guide = wrapper.get('[data-guide-settings]').element;
-    expect(guide.previousElementSibling?.textContent).toContain('admin.settings.customMenu.add');
-    expect(guide.parentElement?.style.display).not.toBe('none');
+    expect(wrapper.find('[data-guide-settings]').exists()).toBe(false);
+    const addMenu = wrapper.findAll('button').find(button => button.text().includes('admin.settings.customMenu.add'));
+    expect(addMenu?.isVisible()).toBe(true);
+    await addMenu!.trigger('click');
+    expect(wrapper.findAll('[data-testid="custom-menu-hide-open-button"]')).toHaveLength(1);
     wrapper.unmount();
   });
 

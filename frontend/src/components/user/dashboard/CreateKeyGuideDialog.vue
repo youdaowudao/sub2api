@@ -26,9 +26,9 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-// 与新手引导“快速开始”文档共用同一组截图
-import step1Image from '@/features/guide/content/quick-start/images/create-api-key-1.jpg?url'
-import step2Image from '@/features/guide/content/quick-start/images/create-api-key-2.jpg?url'
+// 与内置快速开始文档共用同一组截图
+import step1Image from '@/features/quick-start/content/quick-start/images/create-api-key-1.jpg?url'
+import step2Image from '@/features/quick-start/content/quick-start/images/create-api-key-2.jpg?url'
 
 defineProps<{ show: boolean }>()
 const emit = defineEmits<{ close: [] }>()
