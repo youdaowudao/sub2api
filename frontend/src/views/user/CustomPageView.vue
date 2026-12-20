@@ -169,8 +169,8 @@
 </template>
 
 <script setup lang="ts">
-import QuickStartArticle from '@/features/guide/components/QuickStartArticle.vue'
-import { boundQuickStartMenuId } from '@/features/guide/config'
+import QuickStartArticle from '@/features/quick-start/components/QuickStartArticle.vue'
+import { BUILTIN_QUICK_START_MENU_ID } from '@/features/quick-start/menu'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { canvasMenuMode, CANVAS_URL } from '@/features/canvas/menu'
 import { startCanvasConnection, type CanvasHandoff, type CanvasStatus } from '@/features/canvas/connection'
@@ -281,10 +281,10 @@ const menuItem = computed(() => {
   return null
 })
 
-const isBuiltinQuickStart = computed(() => !!menuItem.value && menuItem.value.id === boundQuickStartMenuId())
+const isBuiltinQuickStart = computed(() => !!menuItem.value && menuItem.value.id === BUILTIN_QUICK_START_MENU_ID)
 
 const canvasMode = computed(() => {
-  const mode = canvasMenuMode(menuItem.value, boundQuickStartMenuId())
+  const mode = canvasMenuMode(menuItem.value, BUILTIN_QUICK_START_MENU_ID)
   return mode === 'canvas' && !publicMenuItem.value ? 'invalid' : mode
 })
 const isCanvasPage = computed(() => canvasMode.value === 'canvas')

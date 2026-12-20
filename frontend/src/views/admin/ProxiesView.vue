@@ -96,6 +96,8 @@
           :server-side-sort="true"
           default-sort-key="id"
           default-sort-order="desc"
+          :controlled-sort="appliedSort.displayed.value"
+          :sort-summary="appliedSort.failed.value ? t('admin.sort.loadFailed') : ''"
           @sort="handleSort"
         >
           <template #header-select>
@@ -119,7 +121,7 @@
           </template>
 
           <template #cell-name="{ value }">
-            <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+            <span class="admin-wrap-text font-medium text-gray-900 dark:text-white" :title="value">{{ value }}</span>
           </template>
 
           <template #cell-protocol="{ value }">
@@ -984,6 +986,7 @@ import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import { useAdminAppliedSort } from '@/composables/useAdminAppliedSort'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -1067,6 +1070,7 @@ const sortState = reactive({
   sort_by: 'id',
   sort_order: 'desc' as 'asc' | 'desc'
 })
+const appliedSort = useAdminAppliedSort(sortState, loading)
 
 const showCreateModal = ref(false)
 const createPasswordVisible = ref(false)
@@ -1204,6 +1208,7 @@ const loadProxies = async () => {
   }
   const currentAbortController = new AbortController()
   abortController = currentAbortController
+  const requestedSort = appliedSort.begin()
   loading.value = true
   try {
     const response = await adminAPI.proxies.list(
@@ -1216,12 +1221,15 @@ const loadProxies = async () => {
       return
     }
     proxies.value = response.items
+    appliedSort.accept(requestedSort)
     pagination.total = response.total
     pagination.pages = response.pages
   } catch (error) {
     if (isAbortError(error)) {
       return
     }
+    if (currentAbortController.signal.aborted || abortController !== currentAbortController) return
+    appliedSort.reject(requestedSort, proxies.value.length > 0)
     appStore.showError(t('admin.proxies.failedToLoad'))
     console.error('Error loading proxies:', error)
   } finally {

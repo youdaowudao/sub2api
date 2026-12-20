@@ -197,7 +197,7 @@
 </template>
 
 <script setup lang="ts">
-import { sidebarTourId } from '@/features/guide/steps'
+import { sidebarTourId } from './sidebarTourId'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { usePluginEntriesStore } from '@/stores/pluginEntries'
 import { pluginEntryPath } from '@/api/plugins'

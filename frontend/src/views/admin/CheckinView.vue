@@ -40,7 +40,7 @@
             <label class="text-sm">{{t('admin.checkin.tier')}}<select v-model="usersFilter.tier" class="input mt-1"><option value="">{{t('admin.checkin.all')}}</option><option v-for="tier in tiers" :key="tier" :value="tier">{{tierText(tier)}}</option></select></label>
             <button class="btn btn-secondary" type="submit">{{t('admin.checkin.filter')}}</button>
           </form>
-          <DataTable admin-layout-key="checkin-users" v-if="!errors.users" :columns="usersColumns" :data="sortedUsers" :loading="pending.users" row-key="user_id" server-side-sort :default-sort-key="usersFilter.sort" :default-sort-order="usersFilter.order" @sort="sortUsers">
+          <DataTable admin-layout-key="checkin-users" v-if="!errors.users" :columns="usersColumns" :data="sortedUsers" :loading="pending.users" row-key="user_id" server-side-sort :controlled-sort="{ key: usersFilter.sort, order: usersFilter.order }" :sort-summary="usersSortSummary" @sort="sortUsers">
             <template #mobile-sort>
             <AdminSortHeader :label="t('admin.sort.pickMetric')" sort-key="" :active-key="usersLocalSort.key.value" :order="usersLocalSort.order.value" :options="usersColumns.filter(column => !column.sortable && column.key !== 'actions')" page-only @sort="usersLocalSort.select" />
           </template>
@@ -201,6 +201,14 @@ const sortedRecords = computed(() => recordsLocalSort.rows(recordRows.value, che
 const sortedIPs = computed(() => ipsLocalSort.rows(ipRows.value, checkinSortValue))
 const col=(key:string,sortable=false):Column=>({key,label:t('admin.checkin.'+key),sortable})
 const usersColumns=computed(()=>['user_id','email','username','status','r','tier','total_days','total_amount','first_checkin','last_checkin','last_ip','shared_ip_users','email_verifications','pending_email','actions'].map(k=>col(k,['total_days','total_amount','last_checkin','shared_ip_users'].includes(k))))
+const usersSortSummary = computed(() => {
+  const local = usersColumns.value.find(column => column.key === usersLocalSort.key.value)
+  const global = usersColumns.value.find(column => column.key === usersFilter.sort)
+  return local && global ? t('admin.sort.pageAndGlobal', {
+    local: local.label, localArrow: usersLocalSort.order.value === 'asc' ? '↑' : '↓',
+    global: global.label, globalArrow: usersFilter.order === 'asc' ? '↑' : '↓'
+  }) : ''
+})
 const recordsColumns=computed(()=>['created_at','date','user_id','email','amount','tier','ip','verification'].map(k=>col(k)))
 const ipsColumns=computed(()=>['ip','usersCount','total_days','total_amount','first_date','last_date','emails'].map(k=>k==='usersCount'?{key:'users',label:t('admin.checkin.usersCount')}:col(k)))
 

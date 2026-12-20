@@ -6,7 +6,7 @@ import hashes from './fixtures/quick-start-sha256.json'
 
 describe('owned quick-start content', () => {
   it('preserves the prototype article and images byte for byte, without an installer or bridge', () => {
-    const base = resolve('src/features/guide/content/quick-start')
+    const base = resolve('src/features/quick-start/content/quick-start')
     for (const [path, digest] of Object.entries(hashes)) expect(createHash('sha256').update(readFileSync(resolve(base, path))).digest('hex')).toBe(digest)
     const markdown = readFileSync(resolve(base, 'quick-start.md'), 'utf8')
     for (const id of ['windows-step', 'windows-run', 'windows-command', 'codex-test', 'models', 'problems', 'support']) expect(markdown.split(`data-onboarding="${id}"`)).toHaveLength(2)

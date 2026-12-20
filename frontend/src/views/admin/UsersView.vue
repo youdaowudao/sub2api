@@ -212,6 +212,7 @@
                   v-if="showColumnDropdown"
                   class="absolute left-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800 lg:left-auto lg:right-0"
                 >
+                  <button type="button" class="flex w-full items-center px-4 py-2 text-left text-sm text-primary-600 dark:text-primary-400" @click="userTableRef?.resetLayout()">{{ t('common.resetColumnLayout') }}</button>
                   <button
                     v-for="col in toggleableColumns"
                     :key="col.key"
@@ -280,6 +281,7 @@
       <!-- Users Table -->
       <template #table>
         <DataTable admin-layout-key="users"
+          ref="userTableRef"
           :columns="columns"
           :data="users"
           :loading="loading"
@@ -289,9 +291,10 @@
           :selection-label="getUserSelectionLabel"
           :actions-count="7"
           :server-side-sort="true"
-          default-sort-key="created_at"
-          default-sort-order="desc"
-          :sort-storage-key="USER_SORT_STORAGE_KEY"
+          :controlled-sort="displayedUserSort"
+          :sort-summary="userSortSummary"
+          top-horizontal-scroll
+          hide-top-horizontal-scroll-hint
           @sort="handleSort"
           @update:selected-keys="handleSelectedKeysUpdate"
         >
@@ -304,22 +307,23 @@
                   {{ value.charAt(0).toUpperCase() }}
                 </span>
               </div>
-              <span class="min-w-0 [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white">{{ value }}</span>
+              <span class="admin-wrap-text min-w-0 [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white" :title="value">{{ value }}</span>
             </div>
           </template>
 
           <template #cell-username="{ value }">
-            <span class="text-sm text-gray-700 dark:text-gray-300">{{ value || '-' }}</span>
+            <span class="admin-wrap-text text-sm text-gray-700 dark:text-gray-300" :title="value || undefined">{{ value || '-' }}</span>
           </template>
 
           <template #cell-notes="{ value }">
-            <div class="max-w-xs">
+            <div class="admin-expand-to-cell max-w-xs">
               <span
                 v-if="value"
-                :title="value.length > 30 ? value : undefined"
+                :title="value"
                 class="block truncate text-sm text-gray-600 dark:text-gray-400"
               >
-                {{ value.length > 30 ? value.substring(0, 25) + '...' : value }}
+                <span class="admin-natural-text">{{ value.length > 30 ? value.substring(0, 25) + '...' : value }}</span>
+                <span class="admin-fixed-text">{{ value }}</span>
               </span>
               <span v-else class="text-sm text-gray-400">-</span>
             </div>
@@ -331,7 +335,7 @@
             :key="def.id"
             #[`cell-attr_${def.id}`]="{ row }"
           >
-            <div class="max-w-xs">
+            <div class="admin-expand-to-cell max-w-xs">
               <span
                 class="block truncate text-sm text-gray-700 dark:text-gray-300"
                 :title="getAttributeValue(row.id, def.id)"
@@ -409,9 +413,10 @@
 
           <template #cell-balance="{ value, row }">
             <div class="flex items-center gap-2">
-              <div class="group relative">
+              <div class="admin-cell-flex group relative">
                 <button
-                  class="font-medium text-gray-900 underline decoration-dashed decoration-gray-300 underline-offset-4 transition-colors hover:text-primary-600 dark:text-white dark:decoration-dark-500 dark:hover:text-primary-400"
+                  class="admin-cell-number font-medium text-gray-900 underline decoration-dashed decoration-gray-300 underline-offset-4 transition-colors hover:text-primary-600 dark:text-white dark:decoration-dark-500 dark:hover:text-primary-400"
+                  :title="formatCurrencyDetail(value)"
                   @click="handleBalanceHistory(row)"
                 >
                   ${{ value.toFixed(2) }}
@@ -457,7 +462,7 @@
                 <button
                   type="button"
                   class="flex items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-gray-200 dark:hover:bg-dark-700"
-                  :class="usageSort && usageSort.key === usageKey
+                  :class="displayedUsageSort && displayedUsageSort.key === usageKey
                     ? 'text-primary-600 dark:text-primary-400'
                     : 'text-gray-400 dark:text-dark-500'"
                   :title="t('admin.users.sortBy')"
@@ -465,13 +470,13 @@
                   @click.stop="toggleUsageSortMenu(usageKey)"
                 >
                   <span
-                    v-if="usageSort && usageSort.key === usageKey"
+                    v-if="displayedUsageSort && displayedUsageSort.key === usageKey"
                     class="text-[10px] normal-case font-medium tracking-normal"
-                  >{{ usageSort.metric === 'today' ? t('admin.users.today') : t('admin.users.total') }}</span>
+                  >{{ displayedUsageSort.metric === 'today' ? t('admin.users.today') : t('admin.users.total') }}</span>
                   <svg
-                    v-if="usageSort && usageSort.key === usageKey"
+                    v-if="displayedUsageSort && displayedUsageSort.key === usageKey"
                     class="h-3.5 w-3.5"
-                    :class="{ 'rotate-180': usageSort.order === 'desc' }"
+                    :class="{ 'rotate-180': displayedUsageSort.order === 'desc' }"
                     fill="currentColor"
                     viewBox="0 0 20 20"
                   >
@@ -851,7 +856,7 @@ import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
-import { formatDateTime } from '@/utils/format'
+import { formatDateTime, formatCurrencyDetail } from '@/utils/format'
 import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
@@ -1111,6 +1116,7 @@ const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' }
   }
 }
 const sortState = reactive(loadInitialSortState())
+const userTableRef = ref<InstanceType<typeof DataTable> | null>(null)
 
 // Groups data for the groups column and the existing "authorised group" filter (active only)
 const allGroups = ref<AdminGroupOption[]>([])
@@ -1303,6 +1309,21 @@ const loadInitialUsageSort = (): UsageSortState => {
   }
 }
 const usageSort = ref<UsageSortState>(loadInitialUsageSort())
+const requestedUserSort = computed(() => usageSort.value
+  ? { key: usageSort.value.key, order: usageSort.value.order, metric: usageSort.value.metric }
+  : { key: sortState.sort_by, order: sortState.sort_order, metric: null })
+const appliedUserSort = ref({ ...requestedUserSort.value })
+const userSortFailed = ref(false)
+const displayedUserSort = computed(() => loading.value ? requestedUserSort.value : appliedUserSort.value)
+const displayedUsageSort = computed(() => displayedUserSort.value.metric
+  ? { key: displayedUserSort.value.key, order: displayedUserSort.value.order, metric: displayedUserSort.value.metric } : null)
+const userSortSummary = computed(() => {
+  const sort = displayedUserSort.value
+  const label = allColumns.value.find(column => column.key === sort.key)?.label
+  const hidden = label && !columns.value.some(column => column.key === sort.key)
+    ? t('admin.sort.hiddenColumn', { column: label + (sort.metric ? ' · ' + t(sort.metric === 'today' ? 'admin.users.today' : 'admin.users.total') : ''), arrow: sort.order === 'asc' ? '↑' : '↓' }) : ''
+  return [userSortFailed.value ? t('admin.sort.loadFailed') : '', hidden].filter(Boolean).join(' · ')
+})
 const persistUsageSort = () => {
   try {
     if (usageSort.value) {
@@ -1322,14 +1343,14 @@ const clearUsageSort = () => {
 }
 
 const isUsageSortActive = (key: string, metric: UsageMetric) =>
-  !!usageSort.value && usageSort.value.key === key && usageSort.value.metric === metric
+  !!displayedUsageSort.value && displayedUsageSort.value.key === key && displayedUsageSort.value.metric === metric
 const getUsageSortOrder = (key: string, metric: UsageMetric): 'asc' | 'desc' | null =>
-  isUsageSortActive(key, metric) ? usageSort.value!.order : null
+  isUsageSortActive(key, metric) ? displayedUsageSort.value!.order : null
 
 // 三态循环：desc → asc → off。选完即关闭菜单（用户大多希望"选中即应用"，
 // 想再切换 order 时重新打开菜单点同一项即可）。
 const toggleUsageSort = (key: string, metric: UsageMetric) => {
-  const cur = usageSort.value
+  const cur = displayedUsageSort.value
   if (cur && cur.key === key && cur.metric === metric) {
     usageSort.value = cur.order === 'desc' ? { key, metric, order: 'asc' } : null
   } else {
@@ -1802,6 +1823,8 @@ const loadUsers = async () => {
   const currentAbortController = new AbortController()
   abortController = currentAbortController
   const { signal } = currentAbortController
+  const requestedSort = { ...requestedUserSort.value }
+  userSortFailed.value = false
   loading.value = true
   try {
     // Build attribute filters from active filters
@@ -1824,8 +1847,8 @@ const loadUsers = async () => {
         attributes: Object.keys(attrFilters).length > 0 ? attrFilters : undefined,
         // 始终请求 subscriptions：列隐藏时仍需用于 UserPlatformQuotaModal 的 active-subscription 警示 banner
         include_subscriptions: true,
-        sort_by: usageSort.value ? `${usageSort.value.key}_${usageSort.value.metric}` : sortState.sort_by,
-        sort_order: usageSort.value?.order ?? sortState.sort_order
+        sort_by: requestedSort.metric ? `${requestedSort.key}_${requestedSort.metric}` : requestedSort.key,
+        sort_order: requestedSort.order
       },
       { signal }
     )
@@ -1833,6 +1856,7 @@ const loadUsers = async () => {
       return
     }
     users.value = response.items
+    appliedUserSort.value = requestedSort
     pagination.total = response.total
     pagination.pages = response.pages
     usageStats.value = {}
@@ -1850,9 +1874,10 @@ const loadUsers = async () => {
     }
   } catch (error: any) {
     const errorInfo = error as { name?: string; code?: string }
-    if (errorInfo?.name === 'AbortError' || errorInfo?.name === 'CanceledError' || errorInfo?.code === 'ERR_CANCELED') {
+    if (signal.aborted || errorInfo?.name === 'AbortError' || errorInfo?.name === 'CanceledError' || errorInfo?.code === 'ERR_CANCELED') {
       return
     }
+    userSortFailed.value = users.value.length > 0 && (requestedSort.key !== appliedUserSort.value.key || requestedSort.order !== appliedUserSort.value.order || requestedSort.metric !== appliedUserSort.value.metric)
     const message = error.response?.data?.detail || error.message || t('admin.users.failedToLoad')
     appStore.showError(message)
     console.error('Error loading users:', error)
@@ -1894,6 +1919,9 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
   clearUsageSort()
   sortState.sort_by = key
   sortState.sort_order = order
+  try {
+    localStorage.setItem(USER_SORT_STORAGE_KEY, JSON.stringify({ key, order }))
+  } catch { /* The current sort still works without browser storage. */ }
   pagination.page = 1
   loadUsers()
 }

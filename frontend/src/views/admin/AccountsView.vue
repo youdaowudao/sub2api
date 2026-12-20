@@ -188,6 +188,7 @@
                           </span>
                           <Icon name="grid" size="sm" class="text-gray-400" />
                         </div>
+                        <button type="button" class="mt-2 text-xs text-primary-600 dark:text-primary-400" @click="dataTableRef?.resetLayout()">{{ t('common.resetColumnLayout') }}</button>
                       </div>
                       <div class="grid grid-cols-1 gap-1">
                         <button
@@ -269,7 +270,8 @@
           row-key="id"
           :server-side-sort="true"
           @sort="handleSort"
-          :controlled-sort="{ key: sortState.sort_by, order: sortState.sort_order }"
+          :controlled-sort="displayedAccountSort"
+          :sort-summary="accountSortSummary"
           top-horizontal-scroll
           hide-top-horizontal-scroll-hint
           :estimate-row-height="156"
@@ -292,27 +294,27 @@
             <span class="font-mono text-xs text-gray-500 dark:text-gray-400">#{{ value }}</span>
           </template>
           <template #cell-name="{ row, value }">
-            <div class="flex flex-col">
-              <div class="flex items-center gap-1">
+            <div class="account-name-stack flex min-w-0 flex-col">
+              <div data-testid="account-name-primary" class="account-name-primary flex min-w-0 items-center gap-1">
                 <HelpTooltip
                   v-if="accountHomepageUrl(row)"
                   :content="accountHomepageUrl(row)"
                   width-class="w-max max-w-sm break-all"
-                  class="-ml-1"
+                  class="admin-wrap-text -ml-1 min-w-0"
                 >
                   <template #trigger>
                     <a
                       :href="accountHomepageUrl(row)"
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-600 dark:text-white"
+                      :title="value"
+                      class="admin-wrap-text border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-600 dark:text-white"
                     >
                       {{ value }}
                     </a>
                   </template>
                 </HelpTooltip>
-                <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
-                <span v-if="newAPIUpstreamSource(row)" class="shrink-0 text-xs text-gray-500 dark:text-gray-400" :title="t('admin.accounts.newAPIUpstream.listHint')">New API</span>
+                <span v-else class="admin-wrap-text min-w-0 font-medium text-gray-900 dark:text-white" :title="value">{{ value }}</span>
                 <button v-if="row.scheduled_test_enabled" type="button" data-testid="scheduled-test-indicator" class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/30" :title="t('admin.scheduledTests.enabledIndicator')" :aria-label="t('admin.scheduledTests.enabledIndicator')" @click.stop="handleSchedule(row)">
                   <Icon name="clock" size="xs" />
                 </button>
@@ -328,13 +330,10 @@
                   <Icon name="refresh" size="xs" :class="{ 'animate-spin': syncingUpstreamGroup.has(row.id) }" />
                 </button>
               </div>
-              <span
-                v-if="accountDisplayEmail(row)"
-                class="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]"
-                :title="accountDisplayEmail(row) + (row.parent_chatgpt_account_id ? ' · ' + row.parent_chatgpt_account_id : '')"
-              >
-                {{ accountDisplayEmail(row) }}
-              </span>
+              <div v-if="newAPIUpstreamSource(row) || accountDisplayEmail(row)" class="account-name-secondary flex min-w-0 items-center gap-1 text-xs text-gray-500 dark:text-gray-400">
+                <span v-if="newAPIUpstreamSource(row)" class="shrink-0" :title="t('admin.accounts.newAPIUpstream.listHint')">New API</span>
+                <span v-if="accountDisplayEmail(row)" class="min-w-0 truncate max-w-[200px]" :title="accountDisplayEmail(row) + (row.parent_chatgpt_account_id ? ' · ' + row.parent_chatgpt_account_id : '')">{{ accountDisplayEmail(row) }}</span>
+              </div>
             </div>
           </template>
           <template #cell-notes="{ value }">
@@ -412,8 +411,8 @@
           <template #header-cache_hit_rate="{ column }">
             <AccountTableSortMenu
               :label="column.label"
-              :active-key="sortState.sort_by === 'cache_hit_rate' ? 'cache_hit_rate' : ''"
-              :order="sortState.sort_order"
+              :active-key="displayedAccountSort.key === 'cache_hit_rate' ? 'cache_hit_rate' : ''"
+              :order="displayedAccountSort.order"
               :options="cacheMenuOptions"
               :detail="statsWindowLabel"
               :warning="windowStatsError || ''"
@@ -426,8 +425,8 @@
           <template #header-today_stats="{ column }">
             <AccountTableSortMenu
               :label="column.label"
-              :active-key="isTodaySort(sortState.sort_by) ? sortState.sort_by : ''"
-              :order="sortState.sort_order"
+              :active-key="isTodaySort(displayedAccountSort.key) ? displayedAccountSort.key : ''"
+              :order="displayedAccountSort.order"
               :options="todayMenuOptions"
               @sort="changeTodaySort"
             />
@@ -487,8 +486,8 @@
             </div>
           </template>
           <template #cell-rate_multiplier="{ row }">
-            <span class="inline-flex items-center gap-1 text-sm font-mono text-gray-700 dark:text-gray-300">
-              <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
+            <span class="admin-cell-flex inline-flex items-center gap-1 text-sm font-mono text-gray-700 dark:text-gray-300">
+              <span class="admin-cell-number" :title="formatMultiplier(row.rate_multiplier ?? 1) + 'x'">{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
               <span
                 v-if="!hasNewAPIGroup(row.extra) && row.extra?.upstream_billing_rate_sync_enabled === true"
                 class="inline-flex cursor-help text-emerald-600 dark:text-emerald-400"
@@ -548,7 +547,7 @@
             <span v-else class="text-sm text-gray-400 dark:text-dark-500">-</span>
           </template>
           <template #cell-last_used_at="{ value }">
-            <span class="text-sm text-gray-500 dark:text-dark-400">{{ formatRelativeTime(value) }}</span>
+            <span class="text-sm text-gray-500 dark:text-dark-400" :title="value ? formatDateTime(value) : undefined">{{ formatRelativeTime(value) }}</span>
           </template>
           <template #cell-created_at="{ value }">
             <span class="text-sm text-gray-500 dark:text-dark-400">{{ formatDateTime(value) }}</span>
@@ -1048,6 +1047,10 @@ const fallbackVisibleSort = (): AccountSortState => hiddenColumns.has('cache_hit
 const metricFailure = ref<{ key: string; message: string; force: boolean } | null>(null)
 const metricListError = computed(() => metricFailure.value?.key === accountListKey() ? metricFailure.value.message : '')
 const lastListKey = ref('')
+const appliedAccountSort = ref({ key: sortState.sort_by, order: sortState.sort_order })
+watch(lastListKey, key => {
+  if (key) appliedAccountSort.value = { key: sortState.sort_by, order: sortState.sort_order }
+}, { flush: 'sync' })
 const initialListPending = ref(true)
 const listPreparationPending = computed(() => initialListPending.value)
 const bulkActionsUnavailable = computed(() => listPreparationPending.value || !!locatedAccountID.value || lastListKey.value !== JSON.stringify([pagination.page, pagination.page_size, params]))
@@ -1693,6 +1696,20 @@ const capacitySortOptions = computed(() => [
   { key: 'running', label: t('admin.sort.running') },
   { key: 'capacity', label: t('admin.sort.capacity') },
 ])
+const displayedAccountSort = computed(() => loading.value ? { key: sortState.sort_by, order: sortState.sort_order } : appliedAccountSort.value)
+const accountSortSummary = computed(() => {
+  const sort = displayedAccountSort.value
+  const globalLabel = todaySortOptions.value.find(option => option.key === sort.key)?.label
+    ?? cols.value.find(column => column.key === sort.key)?.label
+  const local = capacitySortOptions.value.find(option => option.key === capacitySort.key.value)
+  const page = globalLabel && local ? t('admin.sort.pageAndGlobal', {
+    local: local.label, localArrow: capacitySort.order.value === 'asc' ? '↑' : '↓',
+    global: globalLabel, globalArrow: sort.order === 'asc' ? '↑' : '↓'
+  }) : ''
+  const failed = !loading.value && !lastListKey.value && accounts.value.length > 0 &&
+    (sort.key !== sortState.sort_by || sort.order !== sortState.sort_order)
+  return [failed ? t('admin.sort.loadFailed') : '', page].filter(Boolean).join(' · ')
+})
 const capacityMenuOptions = computed(() => [
   { value: 'scope', label: t('admin.sort.currentPage'), kind: 'group' },
   ...capacitySortOptions.value.map(({ key, label }) => ({

@@ -291,7 +291,7 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
-import { boundQuickStartMenuId } from '@/features/guide/config'
+import { BUILTIN_QUICK_START_MENU_ID } from '@/features/quick-start/menu'
 import { canvasMenuMode, CANVAS_URL } from '@/features/canvas/menu'
 import { startCanvasConnection } from '@/features/canvas/connection'
 import { startLocalCanvasGroupHost } from '@/features/canvas/hostEntry'
@@ -308,7 +308,7 @@ const onboardingStore = useOnboardingStore()
 
 const user = computed(() => authStore.user)
 const canvasItems = computed(() => (appStore.cachedPublicSettings?.custom_menu_items ?? [])
-  .filter((item) => canvasMenuMode(item, boundQuickStartMenuId()) === 'canvas'))
+  .filter((item) => canvasMenuMode(item, BUILTIN_QUICK_START_MENU_ID) === 'canvas'))
 const hasCanvas = computed(() => authStore.isAuthenticated && canvasItems.value.length > 0)
 const canvasButtonLabel = computed(() => t(
   route.name === 'CustomPage' && canvasItems.value.some((item) => item.id === route.params.id)

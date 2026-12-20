@@ -322,6 +322,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises()
 
     const input = wrapper.get('[data-testid="grok-custom-base-url-input"]')
     expect((input.element as HTMLInputElement).value).toBe('https://my-relay.example.com')
@@ -346,6 +347,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises()
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await vi.waitFor(() => expect(updateAccountMock).toHaveBeenCalledTimes(1))
@@ -403,6 +405,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises()
     const toggle = wrapper.get('[data-testid="grok-client-tool-cache-toggle"]')
     expect(toggle.attributes('aria-checked')).toBe('true')
 
@@ -427,6 +430,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
+    await flushPromises()
     const toggle = wrapper.get('[data-testid="grok-client-tool-cache-toggle"]')
     expect(toggle.attributes('aria-checked')).toBe('false')
 
@@ -1291,7 +1295,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
     const to = wrapper.get('input[placeholder="admin.accounts.actualModel"]')
     expect(from.attributes('aria-label')).toBeUndefined()
     expect(to.attributes('aria-label')).toBeUndefined()
-    const remove = from.element.parentElement?.querySelector('button')
+    const remove = from.element.parentElement?.querySelector('button.text-red-500')
     expect(remove?.getAttribute('aria-label')).toBeNull()
     expect(remove?.className.split(/\s+/)).toEqual(expect.arrayContaining(['text-red-500']))
     expect(remove?.className.split(/\s+/)).not.toContain('text-gray-500')
@@ -1336,7 +1340,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
       const drop = rows().find(row =>
         (row.get('input[placeholder="admin.accounts.requestModel"]').element as HTMLInputElement).value === 'drop-me'
       )
-      await drop!.get('button').trigger('click')
+      await drop!.get('button[aria-label="admin.accounts.grokModelDiagnostics.removeMappingAria"]').trigger('click')
       expect(rows()).toHaveLength(1)
       expect((rows()[0].get('input[placeholder="admin.accounts.actualModel"]').element as HTMLInputElement).value).toBe(longTarget)
       const preset = wrapper.findAll('button').find(button => button.text() === '+ Grok Latest')
@@ -1372,7 +1376,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
     await rows()[1].get('input[placeholder="admin.accounts.actualModel"]').setValue('only-first')
     expect((rows()[2].get('input[placeholder="admin.accounts.actualModel"]').element as HTMLInputElement).value).toBe('same-target')
     expect((rows()[2].get('input[placeholder="admin.accounts.requestModel"]').element as HTMLInputElement).value).toBe('same-request')
-    await rows()[1].get('button').trigger('click')
+    await rows()[1].get('button[aria-label="admin.accounts.grokModelDiagnostics.removeMappingAria"]').trigger('click')
     expect(rows()).toHaveLength(2)
     expect(rows()[1].element).toBe(secondAdded)
     expect((rows()[1].get('input[placeholder="admin.accounts.actualModel"]').element as HTMLInputElement).value).toBe('same-target')

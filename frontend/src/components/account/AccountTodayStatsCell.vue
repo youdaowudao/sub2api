@@ -19,7 +19,7 @@
         <span class="text-gray-500 dark:text-gray-400"
           >{{ t('admin.accounts.stats.requests') }}:</span
         >
-        <span class="font-medium text-gray-700 dark:text-gray-300">{{
+        <span class="admin-cell-number font-medium text-gray-700 dark:text-gray-300" :title="props.stats.requests.toLocaleString()">{{
           formatNumber(props.stats.requests)
         }}</span>
       </div>
@@ -28,21 +28,21 @@
         <span class="text-gray-500 dark:text-gray-400"
           >{{ t('admin.accounts.stats.tokens') }}:</span
         >
-        <span class="font-medium text-gray-700 dark:text-gray-300">{{
-          formatTokens(props.stats.tokens)
+        <span class="admin-cell-number font-medium text-gray-700 dark:text-gray-300" :title="formatTokensInMillions(props.stats.tokens)">{{
+          formatTokensInMillions(props.stats.tokens)
         }}</span>
       </div>
       <!-- Cost (Account) -->
       <div class="flex items-center gap-1">
         <span class="text-gray-500 dark:text-gray-400">{{ t('usage.accountBilled') }}:</span>
-        <span class="font-medium text-emerald-600 dark:text-emerald-400">{{
+        <span class="admin-cell-number font-medium text-emerald-600 dark:text-emerald-400" :title="formatCurrencyDetail(props.stats.cost)">{{
           formatCurrency(props.stats.cost)
         }}</span>
       </div>
       <!-- Cost (User/API Key) -->
       <div v-if="props.stats.user_cost != null" class="flex items-center gap-1">
         <span class="text-gray-500 dark:text-gray-400">{{ t('usage.userBilled') }}:</span>
-        <span class="font-medium text-gray-700 dark:text-gray-300">{{
+        <span class="admin-cell-number font-medium text-gray-700 dark:text-gray-300" :title="formatCurrencyDetail(props.stats.user_cost)">{{
           formatCurrency(props.stats.user_cost)
         }}</span>
       </div>
@@ -81,7 +81,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { WindowStats } from '@/types'
-import { formatNumber, formatCurrency } from '@/utils/format'
+import { formatNumber, formatCurrency, formatCurrencyDetail, formatTokensInMillions } from '@/utils/format'
 
 const emit = defineEmits<{ history: [] }>()
 const canOpen = computed(() => props.linkEnabled && !props.error && !props.loading && (props.stats?.upstream_errors ?? 0) > 0)
@@ -103,13 +103,4 @@ const props = withDefaults(
 
 const { t } = useI18n()
 
-// Format large token numbers (e.g., 1234567 -> 1.23M)
-const formatTokens = (tokens: number): string => {
-  if (tokens >= 1000000) {
-    return `${(tokens / 1000000).toFixed(2)}M`
-  } else if (tokens >= 1000) {
-    return `${(tokens / 1000).toFixed(1)}K`
-  }
-  return tokens.toString()
-}
 </script>

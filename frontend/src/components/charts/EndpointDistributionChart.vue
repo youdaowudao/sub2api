@@ -120,6 +120,7 @@
               <tr v-if="expandedKey === item.endpoint">
                 <td :colspan="showAccountCost ? 6 : 5" class="p-0">
                   <UserBreakdownSubTable
+                    :tokens-in-millions="tokensInMillions"
                     :items="breakdownItems"
                     :loading="breakdownLoading"
                     :show-account-cost="showAccountCost"
@@ -149,6 +150,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import type { EndpointStat, UserBreakdownItem } from '@/types'
 import { getUserBreakdown } from '@/api/admin/dashboard'
+import { formatTokensInMillions } from '@/utils/format'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -159,6 +161,7 @@ type EndpointSource = 'inbound' | 'upstream' | 'path'
 
 const props = withDefaults(
   defineProps<{ adminLayoutKey?: string;
+    tokensInMillions?: boolean
   stable?: boolean
     endpointStats: EndpointStat[]
     upstreamEndpointStats?: EndpointStat[]
@@ -296,6 +299,7 @@ const doughnutOptions = computed(() => ({
 }))
 
 const formatTokens = (value: number): string => {
+  if (props.tokensInMillions) return formatTokensInMillions(value)
   if (value >= 1_000_000_000) {
     return `${(value / 1_000_000_000).toFixed(2)}B`
   } else if (value >= 1_000_000) {

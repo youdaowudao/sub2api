@@ -28,7 +28,9 @@
         :server-side-sort="true"
         default-sort-key="email"
         default-sort-order="asc"
-        @sort="handleSort"
+        :controlled-sort="appliedSort.displayed.value"
+          :sort-summary="appliedSort.failed.value ? t('admin.sort.loadFailed') : ''"
+          @sort="handleSort"
       >
         <template #cell-email="{ value }">
           <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
@@ -81,6 +83,7 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import { useAdminAppliedSort } from '@/composables/useAdminAppliedSort'
 import Pagination from '@/components/common/Pagination.vue'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -110,6 +113,7 @@ const sortState = reactive({
   sort_by: 'email',
   sort_order: 'asc' as 'asc' | 'desc'
 })
+const appliedSort = useAdminAppliedSort(sortState, loading)
 
 const items = ref<AnnouncementUserReadStatus[]>([])
 
@@ -154,6 +158,7 @@ async function load() {
   const requestController = new AbortController()
   currentController = requestController
   const { signal } = requestController
+  const requestedSort = appliedSort.begin()
 
   try {
     loading.value = true
@@ -172,6 +177,7 @@ async function load() {
     if (signal.aborted || currentController !== requestController) return
 
     items.value = res.items
+    appliedSort.accept(requestedSort)
     pagination.total = res.total
     pagination.pages = res.pages
     pagination.page = res.page
@@ -185,6 +191,7 @@ async function load() {
     ) {
       return
     }
+    appliedSort.reject(requestedSort, items.value.length > 0)
     console.error('Failed to load read status:', error)
     appStore.showError(error.response?.data?.detail || t('admin.announcements.failedToLoadReadStatus'))
   } finally {

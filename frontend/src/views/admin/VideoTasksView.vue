@@ -139,7 +139,7 @@
           <template #cell-billing_state="{ value }">{{ t(`admin.videoTasks.billing.${value}`) }}</template>
           <template #cell-failure_reason="{ row }">
             <span>{{ row.failure_reason ? t(`admin.videoTasks.reasons.${row.failure_reason}`) : '—' }}</span>
-            <p v-if="row.billing_state === 'refunded' && row.failure_message" class="mt-1 max-w-[18rem] whitespace-normal break-words text-xs text-red-600" data-testid="video-task-failure-message">{{ row.failure_message }}</p>
+            <p v-if="row.billing_state === 'refunded' && row.failure_message" class="admin-wrap-text mt-1 max-w-[18rem] whitespace-normal break-words text-xs text-red-600" data-testid="video-task-failure-message" :title="row.failure_message">{{ row.failure_message }}</p>
 
             <span v-if="row.risk && (authStore.isSimpleMode || !row.upstream_charge_check)" class="badge badge-warning mt-1 block w-fit">
               {{ t('admin.videoTasks.providerCostBadge') }}
@@ -417,9 +417,9 @@ const allColumns = computed<Column[]>(() => [
   'task_id', 'user_id', 'group_id', 'account_id', 'model', 'upstream_model', 'seconds',
   'resolution', 'hold_amount', ...(!authStore.isSimpleMode?['upstream_cost','profit']:[]), 'status', 'billing_state', 'failure_reason', 'upstream_task_id',
   'created_at', 'settled_at', 'storage_state'
-].map(key => ({ key, label: t(`admin.videoTasks.columns.${key}`) })))
+].map(key => ({ key, label: t(`admin.videoTasks.columns.${key}`), ...(['user_id', 'group_id', 'account_id'].includes(key) ? { wrapText: true } : {}) })))
 
-const localSort = useAdminLocalSort()
+const localSort = useAdminLocalSort({ user_id: 'asc', group_id: 'asc', account_id: 'asc' })
 const sortedTasks = computed(() => localSort.rows(tasks.value, (row, key) => {
   if (key === 'user_id') return row.user_email || row.user_name || null
   if (key === 'group_id') return row.group_name || null

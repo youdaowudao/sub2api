@@ -37,6 +37,31 @@ func (s *AccountRepoSuite) TestListWithFilters_SortByPriorityDesc() {
 	s.Require().Equal("low-priority", accounts[1].Name)
 }
 
+func (s *AccountRepoSuite) TestListWithFilters_SortByLastUsedAtDescNullsLast() {
+	now := time.Now().UTC().Truncate(time.Second)
+	older := now.Add(-time.Hour)
+	mustCreateAccount(s.T(), s.client, &service.Account{Name: "never-used"})
+	mustCreateAccount(s.T(), s.client, &service.Account{Name: "older-use", LastUsedAt: &older})
+	mustCreateAccount(s.T(), s.client, &service.Account{Name: "latest-use", LastUsedAt: &now})
+
+	for _, tc := range []struct {
+		order string
+		want  []string
+	}{
+		{"desc", []string{"latest-use", "older-use", "never-used"}},
+		{"asc", []string{"older-use", "latest-use", "never-used"}},
+	} {
+		for i, name := range tc.want {
+			rows, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{
+				Page: i + 1, PageSize: 1, SortBy: "last_used_at", SortOrder: tc.order,
+			}, "", "", "", "", 0, "")
+			s.Require().NoError(err)
+			s.Require().Len(rows, 1)
+			s.Equal(name, rows[0].Name)
+		}
+	}
+}
+
 func (s *AccountRepoSuite) TestListWithFilters_SortByUpstreamBillingRateWithMissingLast() {
 	makeAccount := func(name, status string, rate any) {
 		extra := map[string]any{}

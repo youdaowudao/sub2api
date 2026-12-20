@@ -74,6 +74,14 @@ export function formatCurrency(amount: number | null | undefined, currency: stri
   }).format(amount)
 }
 
+/** Existing amount, with the supported additional display precision for inspection. */
+export function formatCurrencyDetail(amount: number | null | undefined, currency: string = 'USD'): string {
+  if (amount == null || !Number.isFinite(amount)) return '—'
+  return new Intl.NumberFormat(getLocale(), {
+    style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: 8
+  }).format(amount)
+}
+
 /**
  * 格式化字节大小
  * @param bytes 字节数
@@ -364,6 +372,16 @@ export function formatTokensK(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
   if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`
   return tokens.toString()
+}
+
+/** Account/group statistics consistently use millions of Tokens, even for small amounts. */
+export function formatTokensInMillions(tokens: number | null | undefined): string {
+  if (tokens == null || !Number.isFinite(tokens)) return '—'
+  const millions = tokens / 1_000_000
+  if (tokens !== 0 && Math.abs(millions) < 0.01) {
+    return `${tokens < 0 ? '-' : ''}<0.01M`
+  }
+  return `${millions.toLocaleString('en-US', { maximumFractionDigits: 2 })}M`
 }
 
 /**

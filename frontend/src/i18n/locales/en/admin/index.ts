@@ -26,7 +26,7 @@ export default {
     groupUpstreamErrors: 'Upstream errors (by operations log group)',
     actualCost: 'Actual charges',
   },
-  sort: { reset: "Restore original order", inputTokens: "Input tokens", outputTokens: "Output tokens", imageCount: "Image count", errorCount: "Error count", currentPage: "Sort current page", pickMetric: "Sort by", reverse: "Reverse sort", capacity: "Total capacity", running: "Current requests", name: "Name", queue: "Queued", load: "Load" },
+  sort: { reset: "Restore original order", inputTokens: "Input tokens", outputTokens: "Output tokens", imageCount: "Image count", errorCount: "Error count", currentPage: "Sort current page", pickMetric: "Sort by", reverse: "Reverse sort", capacity: "Total capacity", running: "Current requests", name: "Name", queue: "Queued", load: "Load", hiddenColumn: "Sorted by {column} {arrow} (hidden column)", pageAndGlobal: "Current page: {local} {localArrow}; pagination: {global} {globalArrow}", loadFailed: "Sorting failed. Showing the previous results." },
   running: {
     title: "Running requests",
     capacityHint: "Running requests / account concurrency capacity (shared capacity is not a dedicated group limit). Click for details.",

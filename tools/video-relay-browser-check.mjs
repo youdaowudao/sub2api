@@ -1489,6 +1489,12 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false})
   await evaluate('localStorage.setItem("admin_guide_1_admin_v4_interactive","true")')
   await navigate('/admin/settings','#settings-tab-backup')
+  await until(()=>evaluate(`Array.from(document.querySelectorAll('button')).some(button=>button.textContent.trim()==='添加菜单项'&&button.getClientRects().length>0)`),'custom-menu settings no longer visible')
+  assert(await evaluate('!document.querySelector("[data-guide-settings]")'),'retired ordinary guide settings card is still mounted')
+  await click('[data-tour="header-user-menu"]')
+  await until(()=>evaluate(`Array.from(document.querySelectorAll('button')).some(button=>button.textContent.trim()==='重新查看新手引导'&&button.getClientRects().length>0)`),'original administrator replay entry is missing')
+  await click('[data-tour="header-user-menu"]')
+  console.log('PASS ordinary guide settings removed; custom-menu settings and administrator replay entry retained')
   const wsCard='[data-testid="ws-ingress-settings"]'
   await click('#settings-tab-gateway')
   await until(()=>evaluate(`document.querySelector(${JSON.stringify(wsCard)}+' #ws-first-timeout')?.placeholder==='120'`),'WS settings not rendered with default')
@@ -1838,6 +1844,7 @@ try {
   // SPA navigation checks in the isolated fixture, NOT server-side JWT or
   // ownership evidence (those belong to the PostgreSQL integration tests).
   Object.assign(settings,{backend_mode_enabled:false,payment_enabled:true,subscription_enabled:true,available_channels_enabled:true,affiliate_enabled:true})
+  const retiredGuideDraft=JSON.stringify({schemaVersion:1,modules:[{id:'keys',enabled:true},{id:'quick-start',enabled:true,menuId:'draft-target'}]})
   const oldSimpleHidden=['/batch-image','/usage','/available-channels','/subscriptions','/purchase','/orders','/redeem','/affiliate']
   const navLink=path=>`aside nav > .sidebar-section > a[href="${path}"]`
   async function ordinaryNavPaths(){
@@ -1856,9 +1863,9 @@ try {
     // Gemini eligibility actually makes Batch Images visible in standard
     // mode. Then let the real auth/me refresh apply simple mode.
     if(mode==='simple')fixtureMeGate=new Promise(resolve=>{releaseMe=resolve})
-    const script=await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token",'+JSON.stringify(fixtureSession)+');localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(cachedUser))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");}'})
+    const script=await send('Page.addScriptToEvaluateOnNewDocument',{source:'if(location.origin==='+JSON.stringify(base)+'){localStorage.setItem("auth_token",'+JSON.stringify(fixtureSession)+');localStorage.setItem("auth_user",'+JSON.stringify(JSON.stringify(cachedUser))+');localStorage.setItem("sub2api_locale","en");localStorage.setItem("theme","light");localStorage.setItem("s2o:configuration-preview:v1",'+JSON.stringify(retiredGuideDraft)+');}'})
     try{
-      await navigate('/keys','[data-tour="key-name"]')
+      await navigate('/keys?onboarding-preview=1','[data-tour="key-name"]')
       assert(await evaluate('location.pathname==="/keys"&&document.querySelector(\'[data-tour="key-name"]\')?.textContent.includes("Fixture Gemini Key")'),'ordinary user did not actually open Keys')
       await until(()=>fixtureMeCalls.includes(fixtureUser.id)&&fixtureKeyCalls.some(call=>call.userID===fixtureUser.id&&call.page_size==='100'&&call.status==='active'),'ordinary user auth/me and batch-image access did not execute')
       await until(async()=>{
@@ -1874,6 +1881,7 @@ try {
         const paths=await ordinaryNavPaths()
         return oldSimpleHidden.every(path=>!paths.includes(path))
       },'simple mode did not hide old standard-only links after auth/me')
+      assert(await evaluate('!document.querySelector("#s2o-launcher,#s2o-continuation,#s2o-replay-picker,[data-s2o-step]")'),'old preview draft restored the retired ordinary user guide')
       const paths=await ordinaryNavPaths()
       assert(paths.includes('/keys')&&paths.includes('/my-videos')&&!paths.some(path=>path.startsWith('/admin/')),'ordinary user needs a top-level My Videos link, not an admin menu')
       assert(await rowText(navLink('/my-videos'),'My Videos'),'ordinary user navigation label is missing')
@@ -1893,6 +1901,17 @@ try {
         await until(()=>rowText('[data-testid="video-specs-table"]','Fixture edited recommendation'),'ordinary user cannot see the same model note')
         assert(videoListCalls.length===before,'opening ordinary user specs requested old tasks')
         await assertCustomerSpecs('A11 ordinary customer')
+        const previousMenus=settings.custom_menu_items
+        const menu=id=>({id,label:'Fixture '+id,url:'https://canvas.usegoodai.com/',icon_svg:'',visibility:'user',sort_order:0})
+        try{
+          settings.custom_menu_items=[menu('onboarding-quick-start')]
+          await navigate('/custom/onboarding-quick-start?onboarding-preview=1','.s2o-quick-start')
+          assert(await evaluate('!document.querySelector(".header-canvas-link,.canvas-page-layout,.canvas-status-trigger,.custom-page-layout iframe")&&!!document.querySelector("#windows-command")'),'built-in article was incorrectly classified as Canvas')
+          settings.custom_menu_items=[menu('draft-target')]
+          await navigate('/custom/draft-target?onboarding-preview=1','.canvas-page-layout iframe')
+          assert(await evaluate('!!document.querySelector(".header-canvas-link")&&!document.querySelector(".s2o-quick-start")'),'ordinary Canvas menu was replaced by the old preview article binding')
+          console.log('PASS real pages ignore retired preview bindings; built-in article and Canvas entries remain distinct')
+        }finally{settings.custom_menu_items=previousMenus}
       }
       console.log('PASS isolated ordinary user sidebar',mode,'actual top-level Keys -> My Videos navigation; auth/me applied; old visibility and order preserved')
     }finally{

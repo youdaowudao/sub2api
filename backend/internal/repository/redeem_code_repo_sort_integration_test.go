@@ -25,6 +25,36 @@ func (s *RedeemCodeRepoSuite) TestListWithFilters_SortByValueAsc() {
 	s.Require().Equal("VALUE-20", codes[1].Code)
 }
 
+func (s *RedeemCodeRepoSuite) TestListWithFilters_SortByUsedAtDescNullsLast() {
+	user := s.createUser("sorted-code@example.com")
+	now := time.Now().UTC().Truncate(time.Second)
+	_, err := s.client.RedeemCode.Create().SetCode("NEVER").SetType(service.RedeemTypeBalance).SetStatus(service.StatusUnused).Save(s.ctx)
+	s.Require().NoError(err)
+	for _, item := range []struct {
+		code string
+		at   time.Time
+	}{{"OLDER", now.Add(-time.Hour)}, {"LATEST", now}} {
+		_, err := s.client.RedeemCode.Create().SetCode(item.code).SetType(service.RedeemTypeBalance).SetStatus(service.StatusUsed).SetUsedBy(user.ID).SetUsedAt(item.at).Save(s.ctx)
+		s.Require().NoError(err)
+	}
+	for _, tc := range []struct {
+		order string
+		want  []string
+	}{
+		{"desc", []string{"LATEST", "OLDER", "NEVER"}},
+		{"asc", []string{"OLDER", "LATEST", "NEVER"}},
+	} {
+		for i, want := range tc.want {
+			rows, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{
+				Page: i + 1, PageSize: 1, SortBy: "used_at", SortOrder: tc.order,
+			}, "", "", "")
+			s.Require().NoError(err)
+			s.Require().Len(rows, 1)
+			s.Equal(want, rows[0].Code)
+		}
+	}
+}
+
 func (s *RedeemCodeRepoSuite) TestHistoryPaginationIsolationAndOrdering() {
 	user := s.createUser("history@example.com")
 	other := s.createUser("other-history@example.com")

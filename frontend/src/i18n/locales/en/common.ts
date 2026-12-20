@@ -44,6 +44,7 @@ export default {
     resizeColumnHint: 'Drag to resize, double-click to reset',
     resizeAdminColumnHint: 'Drag to resize, double-click to reset this column, Shift+double-click to reset all',
     reorderColumnHint: 'Drag to reorder the column, or use the left and right arrow keys',
+    resetColumnLayout: 'Reset column widths and order',
     noData: 'No data',
     expand: 'Expand',
     collapse: 'Collapse',

@@ -230,6 +230,19 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
         })
       }
       const frame=()=>new Promise(done=>requestAnimationFrame(done))
+      const rows=()=>[...wrap.querySelectorAll('tbody tr[data-row-id]')].map(tr=>({
+        id:tr.dataset.rowId,height:tr.getBoundingClientRect().height,locked:tr.hasAttribute('data-admin-row-size')
+      }))
+      async function settle(start) {
+        const before=rows()
+        await new Promise(done=>setTimeout(done,300))
+        await frame();await frame()
+        const after=rows(),end=performance.now()
+        // Give the existing long-task observer time to deliver the last task
+        // before dividing the traces into scrolling and stopped segments.
+        await new Promise(done=>setTimeout(done,0))
+        return {ms:end-start,before,after,tasks:window.__tasks.filter(t=>t[0]>=start&&t[0]<end)}
+      }
       await frame()
       const start=performance.now()
       const scroller=${scrollBox}
@@ -241,11 +254,53 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       }
       scroller.scrollTop=0
       await frame();await frame()
-      result.ms=performance.now()-start
-      result.tasks=window.__tasks.filter(t=>t[0]>=start)
+      const jumpEnd=performance.now()
+      result.ms=jumpEnd-start
+      result.stop=await settle(jumpEnd)
+      result.tasks=window.__tasks.filter(t=>t[0]>=start&&t[0]<jumpEnd)
       result.bootTasks=window.__tasks.filter(t=>t[0]<start)
       return result
     })()`)
+    if(size===100 && shape==='full') {
+      // Two animation frames per step impose a wall-clock floor even when
+      // there is little work. Measure actual main-thread task time separately.
+      await send('Performance.enable')
+      const taskTime=async()=>{
+        const {metrics}=await send('Performance.getMetrics')
+        const seconds=metrics.find(item=>item.name==='TaskDuration')?.value
+        assert(Number.isFinite(seconds),'CDP TaskDuration was unavailable')
+        return seconds*1000
+      }
+      try {
+        const before=await taskTime()
+        const interval=await evaluate(`(async()=>{
+          const w=${scrollBox},frame=()=>new Promise(done=>requestAnimationFrame(done)),start=performance.now()
+          for(let i=0;i<30;i++) {
+            w.scrollTop=Math.min(w.scrollHeight-w.clientHeight,(i+1)*80)
+            await frame();await frame()
+          }
+          return {start,end:performance.now()}
+        })()`)
+        const afterScroll=await taskTime()
+        const stop=await evaluate(`(async()=>{
+          const frame=()=>new Promise(done=>requestAnimationFrame(done))
+          const rows=()=>[...document.querySelectorAll('.accounts-table.table-wrapper tbody tr[data-row-id]')].map(tr=>({
+            id:tr.dataset.rowId,height:tr.getBoundingClientRect().height,locked:tr.hasAttribute('data-admin-row-size')
+          }))
+          const start=${interval.end},before=rows()
+          await new Promise(done=>setTimeout(done,300))
+          await frame();await frame()
+          const after=rows(),end=performance.now()
+          await new Promise(done=>setTimeout(done,0))
+          return {ms:end-start,before,after,tasks:window.__tasks.filter(t=>t[0]>=start&&t[0]<end),
+            scrollTasks:window.__tasks.filter(t=>t[0]>=${interval.start}&&t[0]<start)}
+        })()`)
+        const afterStop=await taskTime()
+        const {scrollTasks,...stopped}=stop
+        metrics.continuous={ms:interval.end-interval.start,taskMs:afterScroll-before,tasks:scrollTasks,
+          stop:{...stopped,taskMs:afterStop-afterScroll}}
+      } finally {await send('Performance.disable')}
+    }
     e.checks.push({key,...metrics})
     assert(metrics.travel>0,'list did not scroll '+key)
     assert.equal(f.reads.length,readCount)
@@ -255,6 +310,14 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
     if(candidate) {
       const prev=baseline.checks.find(r=>r.key===key)
       assert(prev)
+      if (width && size>50) for (const segment of [metrics.stop,metrics.continuous?.stop].filter(Boolean)) {
+        segment.unlockedBefore=segment.before.filter(row=>!row.locked).length
+        const before=new Map(segment.before.map(row=>[row.id,row.height]))
+        const common=segment.after.filter(row=>before.has(row.id))
+        assert(common.length>0,'no shared visible rows after scrolling stopped '+key)
+        assert(segment.after.every(row=>row.locked),'visible rows were not locked after scrolling stopped '+key)
+        for(const row of common) assert.equal(row.height,before.get(row.id),'row height changed when scrolling stopped '+key+' '+row.id)
+      }
       assert(metrics.row<=prev.row+8,'first row grew '+JSON.stringify({key,metrics,prev}))
       if(width!==48 && shape==='full') {
         for(const [i,label] of ['过载中','临时不可调度'].entries()) {
@@ -270,7 +333,9 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
         const repeat=await evaluate(`(async()=>{
           const w=${scrollBox},start=performance.now()
           for(let i=0;i<30;i++){w.scrollTop=(w.scrollHeight-w.clientHeight)*(i%2);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))}
-          w.scrollTop=0;return window.__tasks.filter(t=>t[0]>=start)
+          w.scrollTop=0;const end=performance.now()
+          await new Promise(r=>setTimeout(r,300));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))
+          return window.__tasks.filter(t=>t[0]>=start&&t[0]<end)
         })()`)
         metrics.repeat=repeat
         e.checks.at(-1).repeat=repeat
@@ -294,6 +359,34 @@ export async function checkAccountAvoidance({fixture:f,send,evaluate,navigate,cl
       for(const shape of ['empty','sparse','full']) await compare(size,width,shape)
     }
   })
+  if(candidate && e.checks.length===baseline.checks.length) {
+    const pairs=e.checks.filter(row=>Number(row.key.split('-')[0])>50)
+      .map(row=>({row,base:baseline.checks.find(old=>old.key===row.key)}))
+    const median=values=>{
+      const sorted=[...values].sort((a,b)=>a-b),mid=Math.floor(sorted.length/2)
+      return sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2
+    }
+    const frameFloorMs=median(baseline.checks.filter(row=>Number(row.key.split('-')[0])===20).map(row=>row.ms))
+    const compareGroup=(fixed,metric='jump')=>{
+      const continuous=metric==='continuousTask'||metric==='continuousElapsed'
+      const group=pairs.filter(({row})=>(Number(row.key.split('-')[1])>0)===fixed && (!continuous||row.continuous))
+      const ratios=group.flatMap(({row,base})=>{
+        if(metric==='continuousTask') return row.continuous.taskMs/base.continuous.taskMs
+        if(metric==='continuousElapsed') return row.continuous.ms/base.continuous.ms
+        if(metric==='jumpWithoutFloor') return base.ms>frameFloorMs?(row.ms-frameFloorMs)/(base.ms-frameFloorMs):[]
+        return row.ms/base.ms
+      }).filter(Number.isFinite)
+      return ratios.length?median(ratios):null
+    }
+    e.performanceComparison={
+      frameFloorMs,
+      fixedJumpRatio:compareGroup(true),naturalJumpRatio:compareGroup(false),
+      fixedJumpRatioWithoutFloor:compareGroup(true,'jumpWithoutFloor'),naturalJumpRatioWithoutFloor:compareGroup(false,'jumpWithoutFloor'),
+      fixedContinuousTaskRatio:compareGroup(true,'continuousTask'),naturalContinuousTaskRatio:compareGroup(false,'continuousTask'),
+      fixedContinuousElapsedRatio:compareGroup(true,'continuousElapsed'),naturalContinuousElapsedRatio:compareGroup(false,'continuousElapsed')
+    }
+    console.log('Administrator scroll comparison:',JSON.stringify(e.performanceComparison))
+  }
   if (candidate) {
     const openMenu=async()=>{
       await click(more)

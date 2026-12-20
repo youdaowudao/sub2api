@@ -34,7 +34,9 @@ const TablePageLayoutStub = {
 }
 
 const DataTableStub = {
+  name: 'DataTable',
   props: ['columns', 'data'],
+  emits: ['sort'],
   template: `
     <table>
       <tr v-for="(row, index) in data" :key="index" :data-test="'row-' + index">
@@ -79,6 +81,21 @@ describe('AdminAffiliateRecordsTable', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+  })
+
+  it('preserves the selected sort across a fresh mount', async () => {
+    listTransferRecords.mockResolvedValue(page([]))
+    const wrapper = mountTable('transfers')
+    await flushPromises()
+    wrapper.getComponent({ name: 'DataTable' }).vm.$emit('sort', 'amount', 'desc')
+    await flushPromises()
+    expect(JSON.parse(localStorage.getItem('admin-affiliate-transfers-table-sort')!))
+      .toEqual({ key: 'amount', order: 'desc' })
+    wrapper.unmount()
+    const restored = mountTable('transfers')
+    await flushPromises()
+    expect(listTransferRecords.mock.calls.at(-1)?.[0]).toMatchObject({ sort_by: 'amount', sort_order: 'desc' })
+    restored.unmount()
   })
 
   it('renders non-order rebate accruals with empty order fields', async () => {

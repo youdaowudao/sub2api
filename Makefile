@@ -71,21 +71,13 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/ops/components/__tests__/OpsAlertRulesCard.duration.spec.ts \
 	src/views/admin/orders/__tests__/AdminPaymentPlansView.spec.ts \
 	src/views/admin/orders/__tests__/PlanEditDialog.spec.ts \
-	src/features/guide/__tests__/GuideHost.spec.ts \
-	src/features/guide/__tests__/GuideSettingsCard.spec.ts \
-	src/features/guide/__tests__/QuickStartArticle.spec.ts \
-	src/features/guide/__tests__/attention.spec.ts \
-	src/features/guide/__tests__/businessEvents.spec.ts \
-	src/features/guide/__tests__/config.spec.ts \
-	src/features/guide/__tests__/controller.spec.ts \
-	src/features/guide/__tests__/driver.spec.ts \
-	src/features/guide/__tests__/flow.spec.ts \
-	src/features/guide/__tests__/integrationSurface.spec.ts \
-	src/features/guide/__tests__/quickStartContent.spec.ts \
-	src/features/guide/__tests__/registration.spec.ts \
-	src/features/guide/__tests__/sharedComponents.contract.spec.ts \
-	src/features/guide/__tests__/steps.spec.ts \
-	src/features/guide/__tests__/tourSession.spec.ts \
+	src/features/quick-start/__tests__/QuickStartArticle.spec.ts \
+	src/features/quick-start/__tests__/quickStartContent.spec.ts \
+	src/components/common/__tests__/sharedComponents.contract.spec.ts \
+	src/__tests__/App.guideRemoval.spec.ts \
+	src/components/layout/__tests__/AppHeader.quickStart.spec.ts \
+	src/components/layout/__tests__/AppLayout.plugins.spec.ts \
+	src/components/user/dashboard/__tests__/CreateKeyGuideDialog.spec.ts \
 	src/views/auth/__tests__/RegisterView.spec.ts \
 	src/components/auth/__tests__/PendingOAuthCreateAccountForm.spec.ts \
 	src/views/auth/__tests__/EmailVerifyView.spec.ts \

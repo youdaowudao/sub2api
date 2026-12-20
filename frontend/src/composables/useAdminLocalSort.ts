@@ -1,14 +1,19 @@
 import { ref } from 'vue'
+import { adminFirstSortOrder } from '@/utils/adminSort'
 
 export type AdminSortOrder = 'asc' | 'desc'
 export type AdminSortValue = string | number | boolean | null | undefined
 
 // Only reorder the data that has already been loaded. Never fetch a wider range.
-export function useAdminLocalSort() {
+export function useAdminLocalSort(firstOrders: Record<string, AdminSortOrder> = {}) {
   const key = ref('')
   const order = ref<AdminSortOrder>('desc')
   function select(next: string, direction?: AdminSortOrder) {
-    order.value = direction ?? (key.value === next && order.value === 'desc' ? 'asc' : 'desc')
+    order.value = direction ?? (
+      key.value === next
+        ? (order.value === 'desc' ? 'asc' : 'desc')
+        : firstOrders[next] ?? adminFirstSortOrder(next, 'desc')
+    )
     key.value = next
   }
   function clear() { key.value = '' }

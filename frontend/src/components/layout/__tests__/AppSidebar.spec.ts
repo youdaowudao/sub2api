@@ -1,4 +1,4 @@
-import { sidebarTourId } from '@/features/guide/steps'
+import { sidebarTourId } from '../sidebarTourId'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -82,7 +82,7 @@ describe('AppSidebar subscription feature flag', () => {
   })
 })
 
-describe('ordinary guide sidebar markers', () => {
+describe('stable sidebar markers', () => {
   it('marks supported user routes and retains the original admin expression', () => {
     expect(['/keys', '/purchase', '/orders', '/custom/quick-start', '/usage'].map(sidebarTourId)).toEqual(['sidebar-my-keys', 'sidebar-purchase', 'sidebar-orders', 'sidebar-custom-quick-start', undefined])
     const userSection = componentSource.slice(componentSource.indexOf('v-for="item in userNavItems"'))

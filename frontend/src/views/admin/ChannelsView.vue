@@ -58,14 +58,16 @@
           :server-side-sort="true"
           default-sort-key="created_at"
           default-sort-order="desc"
+          :controlled-sort="appliedSort.displayed.value"
+          :sort-summary="appliedSort.failed.value ? t('admin.sort.loadFailed') : ''"
           @sort="handleSort"
         >
           <template #cell-name="{ value }">
-            <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+            <span class="admin-wrap-text font-medium text-gray-900 dark:text-white" :title="value">{{ value }}</span>
           </template>
 
           <template #cell-description="{ value }">
-            <span class="text-sm text-gray-600 dark:text-gray-400">{{ value || '-' }}</span>
+            <span class="admin-wrap-text text-sm text-gray-600 dark:text-gray-400" :title="value || undefined">{{ value || '-' }}</span>
           </template>
 
           <template #cell-status="{ row }">
@@ -688,6 +690,7 @@ import { listPlatformIds, supportsPricingModelSync } from '@/constants/platformC
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import { useAdminAppliedSort } from '@/composables/useAdminAppliedSort'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -805,6 +808,7 @@ const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc'
 })
+const appliedSort = useAdminAppliedSort(sortState, loading)
 
 // Dialog state
 const showDialog = ref(false)
@@ -1392,6 +1396,7 @@ async function loadChannels() {
   if (abortController) abortController.abort()
   const ctrl = new AbortController()
   abortController = ctrl
+  const requestedSort = appliedSort.begin()
   loading.value = true
 
   try {
@@ -1404,10 +1409,13 @@ async function loadChannels() {
 
     if (ctrl.signal.aborted || abortController !== ctrl) return
     channels.value = response.items || []
+    appliedSort.accept(requestedSort)
     pagination.total = response.total
   } catch (error: unknown) {
     const e = error as { name?: string; code?: string }
     if (e?.name === 'AbortError' || e?.code === 'ERR_CANCELED') return
+    if (ctrl.signal.aborted || abortController !== ctrl) return
+    appliedSort.reject(requestedSort, channels.value.length > 0)
     appStore.showError(extractApiErrorMessage(error, t('admin.channels.loadError', 'Failed to load channels')))
   } finally {
     if (abortController === ctrl) {

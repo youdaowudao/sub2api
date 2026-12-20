@@ -74,23 +74,34 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: pnpm install --frozen-lockfile
-      - name: Frontend typecheck and critical vitest
-        run: make test-frontend
+      - name: Frontend lint and typecheck
+        id: frontend_static
+        run: |
+          pnpm --dir frontend run lint:check
+          pnpm --dir frontend run typecheck
+      - name: Full frontend Vitest
+        run: pnpm --dir frontend run test:run
       - name: Build frontend for video relay browser validation
         id: frontend_build
+        if: ${{ !cancelled() && steps.frontend_static.outcome == 'success' }}
         run: pnpm --dir frontend run build
       - name: Install Chinese fonts for browser validation
         id: browser_fonts
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Check out the pre-avoidance admin page
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
+        id: avoidance_checkout
         uses: actions/checkout@v6
         with:
           ref: 425b310c796065fc069cca64b2d1d68cf063d970
           path: .baseline-accounts
           persist-credentials: false
       - name: Build the frozen comparison page
+        id: avoidance_build
+        if: ${{ !cancelled() && steps.avoidance_checkout.outcome == 'success' }}
         run: |
           test "$(git -C .baseline-accounts rev-parse HEAD)" = 425b310c796065fc069cca64b2d1d68cf063d970
           pnpm --dir .baseline-accounts/frontend install --frozen-lockfile
@@ -99,6 +110,7 @@ jobs:
           test -s backend/internal/web/dist/index.html
       - name: Compare account status, navigation and list rendering
         id: account_browser
+        if: ${{ !cancelled() && steps.avoidance_build.outcome == 'success' }}
         run: |
           node tools/video-relay-browser-check.mjs --avoidance=baseline
           node tools/video-relay-browser-check.mjs --avoidance=candidate
@@ -117,6 +129,29 @@ jobs:
       - name: Group picker real-page layout matrix
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
         run: node tools/group-picker-browser-check.mjs
+      - name: Check out the frozen administrator table comparison baseline
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
+        uses: actions/checkout@v6
+        with:
+          ref: 31dcc73fd0cd6ded4b1c9429a1757aa26fd526fa
+          path: .baseline-admin-list
+          persist-credentials: false
+      - name: Compare administrator row geometry and Token/sort display
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
+        run: |
+          test "$(git -C .baseline-admin-list rev-parse HEAD)" = 31dcc73fd0cd6ded4b1c9429a1757aa26fd526fa
+          pnpm --dir .baseline-admin-list/frontend install --frozen-lockfile
+          pnpm --dir .baseline-admin-list/frontend run build
+          node tools/admin-list-layout-browser-check.mjs
+      - name: Preserve administrator table layout evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: admin-list-layout-${{ github.sha }}
+          path: .local/admin-list-layout-*/artifacts/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
       - name: User account block real-page checks
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
         run: node tools/user-account-block-browser-check.mjs

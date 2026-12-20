@@ -222,10 +222,13 @@
 
     <!-- Antigravity OAuth accounts: fetch usage from API -->
     <template v-else-if="account.platform === 'antigravity' && account.type === 'oauth'">
-      <div v-if="todayStats" class="mb-1 text-[10px] text-gray-500 dark:text-gray-400">
-        {{ formatKeyRequests }} req · {{ formatKeyTokens }} ·
-        <span :title="t('usage.accountBilled')">A ${{ formatKeyCost }}</span>
-        <span v-if="todayStats.user_cost != null" :title="t('usage.userBilled')"> · U ${{ formatKeyUserCost }}</span>
+      <div v-if="todayStats" class="admin-cell-flex mb-1 flex items-center gap-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+        <span class="admin-cell-number" :title="todayStats.requests.toLocaleString() + ' req'">{{ formatKeyRequests }} req</span>
+        <span aria-hidden="true">·</span>
+        <span class="admin-cell-number" :title="formatKeyTokens">{{ formatKeyTokens }}</span>
+        <span aria-hidden="true">·</span>
+        <span class="admin-cell-number" :title="t('usage.accountBilled') + ' · ' + formatCurrencyDetail(todayStats.cost)">A ${{ formatKeyCost }}</span>
+        <span v-if="todayStats.user_cost != null" class="admin-cell-number" :title="t('usage.userBilled') + ' · ' + formatCurrencyDetail(todayStats.user_cost)">· U ${{ formatKeyUserCost }}</span>
       </div>
       <!-- 账户类型徽章 -->
       <div v-if="antigravityTierLabel" class="mb-1 flex items-center gap-1">
@@ -448,7 +451,7 @@
           <UsageProgressBar
             v-if="grokFreeTokenBar"
             label="24h"
-            :title="t('admin.accounts.usageWindow.grokFreeQuota24hHint', { limit: formatCompactNumber(grokFreeTokenBar.limit) })"
+            :title="t('admin.accounts.usageWindow.grokFreeQuota24hHint', { limit: formatTokensInMillions(grokFreeTokenBar.limit) })"
             :utilization="grokFreeTokenBar.utilization"
             :window-stats="grokFreeQuotaUsage"
             :show-now-when-idle="true"
@@ -605,20 +608,20 @@
           v-if="showGeminiTodayStats && todayStats"
           class="mb-0.5 flex items-center"
         >
-          <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
-            <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+          <div class="admin-cell-flex flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
+            <span class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="todayStats?.requests.toLocaleString() + ' req'">
               {{ formatKeyRequests }} req
             </span>
-            <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+            <span class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="formatKeyTokens">
               {{ formatKeyTokens }}
             </span>
-            <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
+            <span class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled') + ' · ' + formatCurrencyDetail(todayStats?.cost)">
               A ${{ formatKeyCost }}
             </span>
             <span
               v-if="todayStats.user_cost != null"
-              class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
-              :title="t('usage.userBilled')"
+              class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
+              :title="t('usage.userBilled') + ' · ' + formatCurrencyDetail(todayStats?.user_cost)"
             >
               U ${{ formatKeyUserCost }}
             </span>
@@ -719,20 +722,20 @@
         v-if="todayStats"
         class="mb-0.5 flex items-center"
       >
-        <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
-          <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+        <div class="admin-cell-flex flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
+          <span class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="todayStats?.requests.toLocaleString() + ' req'">
             {{ formatKeyRequests }} req
           </span>
-          <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+          <span class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="formatKeyTokens">
             {{ formatKeyTokens }}
           </span>
-          <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
+          <span class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled') + ' · ' + formatCurrencyDetail(todayStats?.cost)">
             A ${{ formatKeyCost }}
           </span>
           <span
             v-if="todayStats.user_cost != null"
-            class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
-            :title="t('usage.userBilled')"
+            class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
+            :title="t('usage.userBilled') + ' · ' + formatCurrencyDetail(todayStats?.user_cost)"
           >
             U ${{ formatKeyUserCost }}
           </span>
@@ -786,7 +789,7 @@ import { adminAPI } from '@/api/admin'
 import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
 import { buildAccountUsageRefreshKey, isGeminiThirdPartyUsageKey, showsAccountUsageWindows } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
-import { formatCompactNumber, formatDateTime } from '@/utils/format'
+import { formatCompactNumber, formatCurrencyDetail, formatDateTime, formatTokensInMillions } from '@/utils/format'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import UsageProgressBar from './UsageProgressBar.vue'
 import AccountQuotaInfo from './AccountQuotaInfo.vue'
@@ -1768,7 +1771,7 @@ const formatKeyRequests = computed(() => {
 
 const formatKeyTokens = computed(() => {
   if (!props.todayStats) return ''
-  return formatCompactNumber(props.todayStats.tokens)
+  return formatTokensInMillions(props.todayStats.tokens)
 })
 
 const formatKeyCost = computed(() => {

@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -60,6 +60,155 @@ beforeEach(() => {
 })
 
 describe('admin table shared layout', () => {
+  it('uses the business direction when changing admin sort columns, then reverses it', async () => {
+    const keys = ['created_at', 'schedulable', 'last_used_at', 'priority', 'name', 'balance', 'expires_at']
+    const w = mountData({
+      columns: keys.map(key => ({ key, label: key, sortable: true })),
+      serverSideSort: true
+    })
+    for (const [key, first] of [['created_at', 'desc'], ['schedulable', 'desc'], ['last_used_at', 'desc'], ['priority', 'asc'], ['name', 'asc'], ['balance', 'desc'], ['expires_at', 'asc']]) {
+      const header = w.get(`th[data-col-key="${key}"]`)
+      await header.trigger('click')
+      expect(w.emitted('sort')?.at(-1)).toEqual([key, first])
+      await header.trigger('click')
+      expect(w.emitted('sort')?.at(-1)).toEqual([key, first === 'desc' ? 'asc' : 'desc'])
+    }
+    w.unmount()
+  })
+
+  it('captures the original row height before resizing and restores width and order together', async () => {
+    const w = mountData()
+    const tr = w.get('tbody tr[data-row-id]').element as HTMLElement
+    tr.getBoundingClientRect = () => ({ ...rect(0, 650), height: 72, bottom: 72 })
+    setGeometry(w)
+    drag(w, 'name', 'col-resizer', 100, 200)
+    await nextTick()
+    expect(tr.style.getPropertyValue('--admin-row-height')).toBe('72px')
+    expect(w.get('td[data-col-key="name"] .admin-cell-inner').text()).toBe('N')
+    setGeometry(w)
+    drag(w, 'first', 'col-reorder', 250, 490)
+    await nextTick()
+    ;(w.vm as unknown as { resetLayout: () => void }).resetLayout()
+    await nextTick()
+    expect(JSON.parse(localStorage.getItem(key('accounts', 'widths'))!)).toEqual({})
+    expect(JSON.parse(localStorage.getItem(key('accounts', 'order'))!)).toEqual([])
+    expect(order(w)).toEqual(columns.map(column => column.key))
+    w.unmount()
+  })
+
+  it('sizes a newly mounted data row without remeasuring earlier fixed rows', async () => {
+    const first = { ...row, id: 1 }
+    const second = { ...row, id: 2 }
+    const measures: string[] = []
+    const geometry = vi.spyOn(HTMLTableRowElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLTableRowElement) {
+        if (this.closest('table')?.hasAttribute('data-admin-fixed') &&
+          (this.hasAttribute('data-admin-measuring-row') || !this.hasAttribute('data-admin-row-size'))) measures.push(this.dataset.rowId || '')
+        return { ...rect(0, 600), height: this.dataset.rowId === '2' ? 92 : 72 }
+      })
+    const w = mount(DataTable, {
+      attachTo: document.body,
+      props: { columns, data: [first], adminLayoutKey: 'accounts' },
+      global: { plugins: [pinia] }
+    })
+    try {
+      setGeometry(w)
+      drag(w, 'name', 'col-resizer', 100, 200)
+      await flushPromises()
+      expect(w.get('tr[data-row-id="1"]').element.getAttribute('style')).toContain('--admin-row-height: 72px')
+      measures.length = 0
+      const originalRow = w.get('tr[data-row-id="1"]').element
+      originalRow.setAttribute('class', originalRow.getAttribute('class') || '')
+      await flushPromises()
+      expect(measures).toEqual([])
+      await w.setProps({ data: [first, second] })
+      await flushPromises()
+      expect(measures).toEqual(['2'])
+      expect(w.get('tr[data-row-id="1"]').element.getAttribute('style')).toContain('--admin-row-height: 72px')
+      expect(w.get('tr[data-row-id="2"]').element.getAttribute('style')).toContain('--admin-row-height: 92px')
+      measures.length = 0
+      originalRow.classList.add('height-affecting-content')
+      await flushPromises()
+      expect(measures).toEqual(['1'])
+    } finally {
+      w.unmount()
+      geometry.mockRestore()
+    }
+  })
+
+  it('defers new virtual rows until scrolling stops and measures the latest actual content together', async () => {
+    class TestResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const heights = new Map([['1', 72], ['2', 72], ['3', 92], ['4', 102]])
+    const measured: string[] = []
+    const geometry = vi.spyOn(HTMLTableRowElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLTableRowElement) {
+        const id = this.dataset.rowId || ''
+        if (id) measured.push(id)
+        return { ...rect(0, 600), height: heights.get(id) ?? 72 }
+      })
+    const first = { ...row, id: 1 }
+    const second = { ...row, id: 2 }
+    const w = mount(DataTable, {
+      attachTo: document.body,
+      props: { columns, data: [first, second], adminLayoutKey: 'accounts', virtualizeThreshold: 1 },
+      global: { plugins: [pinia] }
+    })
+    const appendStats = (element: HTMLTableRowElement) => {
+      const stats = document.createElement('div')
+      stats.textContent = 'Loaded additional statistics'
+      element.querySelector('.admin-cell-inner')!.append(stats)
+    }
+    try {
+      setGeometry(w)
+      drag(w, 'name', 'col-resizer', 100, 200)
+      await flushPromises()
+      const virtualizer = (w.vm as any).virtualizer
+      virtualizer.isScrolling = true
+      virtualizer.options.onChange(virtualizer, true)
+      measured.length = 0
+      await w.setProps({ data: [first, second, { ...row, id: 3 }, { ...row, id: 4 }] })
+      await flushPromises()
+      const added = w.get('tr[data-row-id="3"]').element as HTMLTableRowElement
+      const another = w.get('tr[data-row-id="4"]').element as HTMLTableRowElement
+      expect(added.hasAttribute('data-admin-row-size')).toBe(false)
+      expect(another.hasAttribute('data-admin-row-size')).toBe(false)
+      expect(measured).toEqual([])
+
+      // A loading row may acquire additional statistics while it is still
+      // unmeasured. Its natural layout remains visible and is locked later.
+      heights.set('3', 110.5)
+      appendStats(added)
+      await flushPromises()
+      expect(added.hasAttribute('data-admin-row-size')).toBe(false)
+      expect(measured).toEqual([])
+
+      // Already locked rows keep their immediate content-change behavior.
+      const locked = w.get('tr[data-row-id="1"]').element as HTMLTableRowElement
+      heights.set('1', 120.5)
+      appendStats(locked)
+      await flushPromises()
+      expect(locked.style.getPropertyValue('--admin-row-height')).toBe('120.5px')
+      expect(measured).toEqual(['1'])
+
+      measured.length = 0
+      virtualizer.isScrolling = false
+      virtualizer.options.onChange(virtualizer, false)
+      await flushPromises()
+      expect(added.style.getPropertyValue('--admin-row-height')).toBe('110.5px')
+      expect(another.style.getPropertyValue('--admin-row-height')).toBe('102px')
+      expect(measured.sort()).toEqual(['3', '4'])
+    } finally {
+      w.unmount()
+      geometry.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('preserves hidden keys while moving visible fields with fixed slots', () => {
     expect(resolveColumnOrder(['select','first','second','actions'], ['third','second','first'], new Set(['select','actions']))).toEqual(['select','second','first','actions'])
   })
@@ -184,7 +333,10 @@ describe('admin table shared layout', () => {
     await nextTick()
     const saved = JSON.parse(localStorage.getItem(key('native','widths'))!)
     expect(saved.second).toBe(70)
-    expect(w.get('table').attributes('style')).toContain('min-width: 0')
+    // Fixed native widths now use the shared CSS rule, leaving original
+    // inline widths available for natural row-height measurement.
+    expect(w.get('table').attributes('data-admin-fixed')).toBe('')
+    expect(w.get('table').attributes('style')).toContain('--admin-table-width: 470px')
     w.unmount()
     const again = mountNative({ showExtra: false, columns: ['first','second','third'] })
     expect(order(again)).toEqual(['name','second','first','third','select'])

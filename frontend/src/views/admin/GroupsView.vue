@@ -82,6 +82,7 @@
                 v-if="showColumnDropdown"
                 class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
               >
+                <button type="button" class="flex w-full items-center px-4 py-2 text-left text-sm text-primary-600 dark:text-primary-400" @click="groupTableRef?.resetLayout()">{{ t('common.resetColumnLayout') }}</button>
                 <button
                   v-for="col in toggleableColumns"
                   :key="col.key"
@@ -127,16 +128,19 @@
           <button type="button" class="btn btn-secondary btn-sm" data-testid="retry-group-stats" @click="retryGroupWindowStats">{{ t('common.retry') }}</button>
         </div>
         <DataTable admin-layout-key="groups"
+          ref="groupTableRef"
           :columns="columns"
           :data="sortedGroups"
           :loading="loading"
           :server-side-sort="true"
-          default-sort-key="display_order"
-          default-sort-order="asc"
+          :controlled-sort="displayedGroupSort"
+          :sort-summary="groupSortSummary"
+          top-horizontal-scroll
+          hide-top-horizontal-scroll-hint
           @sort="handleSort"
         >
           <template #cell-name="{ value }">
-            <span class="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white">{{
+            <span :title="value" class="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white">{{
               value
             }}</span>
           </template>
@@ -290,9 +294,9 @@
 
           <template #cell-cache_hit_rate="{ row }">
             <div v-if="statsWindowLabel" class="space-y-0.5 text-xs tabular-nums">
-              <div>{{ t('admin.accounts.stats.requests') }} {{ (windowStatsByGroupId[row.id]?.requests ?? 0).toLocaleString() }}</div>
-              <div>{{ t('admin.accounts.stats.tokens') }} {{ (windowStatsByGroupId[row.id]?.total_tokens ?? 0).toLocaleString() }}</div>
-              <div>{{ t('admin.usageTableStats.actualCost') }} {{ formatUsd(windowStatsByGroupId[row.id]?.actual_cost ?? 0) }}</div>
+              <div class="flex items-center gap-1"><span>{{ t('admin.accounts.stats.requests') }}</span><span class="admin-cell-number" :title="(windowStatsByGroupId[row.id]?.requests ?? 0).toLocaleString()">{{ (windowStatsByGroupId[row.id]?.requests ?? 0).toLocaleString() }}</span></div>
+              <div class="flex items-center gap-1"><span>{{ t('admin.accounts.stats.tokens') }}</span><span class="admin-cell-number" :title="formatTokensInMillions(windowStatsByGroupId[row.id]?.total_tokens ?? 0)">{{ formatTokensInMillions(windowStatsByGroupId[row.id]?.total_tokens ?? 0) }}</span></div>
+              <div class="flex items-center gap-1"><span>{{ t('admin.usageTableStats.actualCost') }}</span><span class="admin-cell-number" :title="formatCurrencyDetail(windowStatsByGroupId[row.id]?.actual_cost)">{{ formatUsd(windowStatsByGroupId[row.id]?.actual_cost ?? 0) }}</span></div>
               <div class="flex items-center gap-1">
                 <span>{{ t('admin.groups.columns.cacheHitRate') }}</span>
                 <CacheHitRateCell :item="{ requests: 0, cache_hit_rate: windowStatsByGroupId[row.id]?.cache_hit_rate ?? null }"
@@ -4326,6 +4330,7 @@ import EmptyState from "@/components/common/EmptyState.vue";
 import Select from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import { platformLabel } from "@/utils/platformColors";
+import { formatTokensInMillions, formatCurrencyDetail } from "@/utils/format";
 import Icon from "@/components/icons/Icon.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
@@ -4991,6 +4996,26 @@ const pagination = reactive({
 const sortState = reactive({
   sort_by: "display_order",
   sort_order: "asc" as "asc" | "desc",
+});
+const groupTableRef = ref<InstanceType<typeof DataTable> | null>(null);
+const appliedGroupSort = ref({ key: sortState.sort_by, order: sortState.sort_order });
+const groupSortFailed = ref(false);
+const displayedGroupSort = computed(() => loading.value
+  ? { key: sortState.sort_by, order: sortState.sort_order }
+  : appliedGroupSort.value);
+const groupSortSummary = computed(() => {
+  const sort = displayedGroupSort.value;
+  const label = sort.key === 'display_order' ? t('admin.groups.sortOrder')
+    : allColumns.value.find(column => column.key === sort.key)?.label;
+  const local = [...capacitySortOptions.value, ...usageSortOptions.value, { key: 'cache_hit_rate', label: t('admin.groups.columns.cacheHitRate') }]
+    .find(option => option.key === localSort.key.value);
+  const hidden = label && sort.key !== 'display_order' && !columns.value.some(column => column.key === sort.key)
+    ? t('admin.sort.hiddenColumn', { column: label, arrow: sort.order === 'asc' ? '↑' : '↓' }) : '';
+  const page = label && local ? t('admin.sort.pageAndGlobal', {
+    local: local.label, localArrow: localSort.order.value === 'asc' ? '↑' : '↓',
+    global: label, globalArrow: sort.order === 'asc' ? '↑' : '↓'
+  }) : '';
+  return [groupSortFailed.value ? t('admin.sort.loadFailed') : '', hidden, page].filter(Boolean).join(' · ');
 });
 
 let abortController: AbortController | null = null;
@@ -5947,6 +5972,8 @@ const loadGroups = async (refreshStats = false) => {
   const currentController = new AbortController();
   abortController = currentController;
   const { signal } = currentController;
+  const requestedSort = { key: sortState.sort_by, order: sortState.sort_order };
+  groupSortFailed.value = false;
   const fullRead = !authStore.isSimpleMode && pagination.page === 1 && !filters.platform &&
     !filters.status && !filters.is_exclusive && !searchQuery.value.trim() ? beginCandidateRead() : null;
   loading.value = true;
@@ -5961,13 +5988,14 @@ const loadGroups = async (refreshStats = false) => {
           ? filters.is_exclusive === "true"
           : undefined,
         search: searchQuery.value.trim() || undefined,
-        sort_by: sortState.sort_by,
-        sort_order: sortState.sort_order,
+        sort_by: requestedSort.key,
+        sort_order: requestedSort.order,
       },
       { signal },
     );
     if (signal.aborted) return;
     groups.value = response.items;
+    appliedGroupSort.value = requestedSort;
     if (fullRead && response.page === 1 && (response.pages === 1 || (response.pages === 0 && response.total === 0)) && response.total === response.items.length &&
         response.items.every(group => Number.isSafeInteger(group.id) && group.id > 0) &&
         new Set(response.items.map(group => group.id)).size === response.total) {
@@ -5992,6 +6020,7 @@ const loadGroups = async (refreshStats = false) => {
     ) {
       return;
     }
+    groupSortFailed.value = groups.value.length > 0 && (requestedSort.key !== appliedGroupSort.value.key || requestedSort.order !== appliedGroupSort.value.order);
     appStore.showError(t("admin.groups.failedToLoad"));
     console.error("Error loading groups:", error);
   } finally {

@@ -46,12 +46,14 @@
           :server-side-sort="true"
           default-sort-key="created_at"
           default-sort-order="desc"
+          :controlled-sort="appliedSort.displayed.value"
+          :sort-summary="appliedSort.failed.value ? t('admin.sort.loadFailed') : ''"
           @sort="handleSort"
         >
           <template #cell-title="{ value, row }">
             <div class="min-w-0">
               <div class="flex items-center gap-2">
-                <span class="truncate font-medium text-gray-900 dark:text-white">{{ value }}</span>
+                <span class="truncate font-medium text-gray-900 dark:text-white" :title="value">{{ value }}</span>
               </div>
               <div class="mt-1 flex items-center gap-2 text-xs text-gray-500 dark:text-dark-400">
                 <span>#{{ row.id }}</span>
@@ -275,6 +277,7 @@ import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import { useAdminAppliedSort } from '@/composables/useAdminAppliedSort'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -308,6 +311,7 @@ const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc'
 })
+const appliedSort = useAdminAppliedSort(sortState, loading)
 
 const statusFilterOptions = computed(() => [
   { value: '', label: t('admin.announcements.allStatus') },
@@ -358,6 +362,7 @@ async function loadAnnouncements() {
   const requestController = new AbortController()
   currentController = requestController
   const { signal } = requestController
+  const requestedSort = appliedSort.begin()
 
   try {
     loading.value = true
@@ -371,6 +376,7 @@ async function loadAnnouncements() {
     if (signal.aborted || currentController !== requestController) return
 
     announcements.value = res.items
+    appliedSort.accept(requestedSort)
     pagination.total = res.total
     pagination.pages = res.pages
     pagination.page = res.page
@@ -384,6 +390,7 @@ async function loadAnnouncements() {
     ) {
       return
     }
+    appliedSort.reject(requestedSort, announcements.value.length > 0)
     console.error('Error loading announcements:', error)
     appStore.showError(error.response?.data?.detail || t('admin.announcements.failedToLoad'))
   } finally {

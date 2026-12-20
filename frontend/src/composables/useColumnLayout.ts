@@ -107,6 +107,11 @@ export function useColumnOrder(
     if (!storageKey.value) return
     try { localStorage.setItem(storageKey.value, JSON.stringify(remembered.value)) } catch { /* Keep the current page usable. */ }
   }
+  function reset() {
+    cancelDrag?.()
+    remembered.value = []
+    save()
+  }
   function move(key: string, target: string, after: boolean) {
     if (key === target || !isMovable(key) || !isMovable(target)) return
     const visible = orderedKeys.value.filter(isMovable)
@@ -204,7 +209,7 @@ export function useColumnOrder(
   watch(() => [storageKey.value, contextKey?.value], ([key]) => { cancelDrag?.(); remembered.value = readOrder(key) })
   watch(() => JSON.stringify([enabled.value, keys.value, [...locked.value]]), () => cancelDrag?.(), { flush: 'sync' })
   if (getCurrentScope()) onScopeDispose(() => cancelDrag?.())
-  return { orderedKeys, isMovable, draggingKey, dropTarget, start, moveRelative }
+  return { orderedKeys, isMovable, draggingKey, dropTarget, start, moveRelative, reset }
 }
 
 /** Find the table's existing horizontal scroller, not the page or a nested cell. */

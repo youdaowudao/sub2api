@@ -4,6 +4,7 @@
       <IpGeoBatchToolbar :ips="rows.map((r) => r.client_ip)" @failed="emit('ipGeoBatchFailed')" />
 
       <DataTable :admin-layout-key="adminLayoutKey"
+        ref="layoutTableRef"
         :columns="columns"
         :data="locallySortedRows"
         :column-width-storage-key="columnWidthStorageKey"
@@ -13,6 +14,7 @@
         :default-sort-key="sortBy === 'status_code' ? 'status' : (sortBy || 'created_at')"
         :default-sort-order="sortOrder || 'desc'"
         :controlled-sort="sortBy ? { key: sortBy === 'status_code' ? 'status' : sortBy, order: sortOrder || 'desc' } : undefined"
+        :sort-summary="sortSummary"
         :top-horizontal-scroll="topHorizontalScroll || !!recordMeta"
         @sort="onSort"
         @rowClick="(row) => emit('openErrorDetail', row.id)"
@@ -161,7 +163,7 @@
               <span v-if="recordOf(row)?.recovery" class="max-w-full break-words rounded px-1.5 py-0.5 font-medium" :class="recoveryTone(recordOf(row)!)" :title="recoveryTitle(recordOf(row)!)">{{ recoveryLabel(recordOf(row)!.recovery!, t) }}<template v-if="recordOf(row)?.recovery?.reason === 'unattributed'"> · {{ t('admin.ops.records.recovery.unattributed') }}</template></span>
               <button v-if="(recordOf(row)?.count ?? 0) > 1" type="button" class="ml-1 rounded bg-primary-50 px-1.5 py-0.5 font-semibold text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" @click.stop="emit('openErrorDetail', row.id)">{{ t('admin.ops.records.count', { count: recordOf(row)?.count }) }}</button>
             </div>
-            <span v-if="row.message" class="block text-sm text-gray-700 dark:text-gray-300" :class="recordOf(row) ? 'ops-record-message line-clamp-2 max-w-[340px] break-words' : 'max-w-[280px] truncate'" :title="row.message">{{ formatAdminMessage(row) || '-' }}</span>
+            <span v-if="row.message" class="admin-wrap-text block text-sm text-gray-700 dark:text-gray-300" :class="recordOf(row) ? 'ops-record-message line-clamp-2 max-w-[340px] break-words' : 'max-w-[280px] truncate'" :title="row.message">{{ formatAdminMessage(row) || '-' }}</span>
             <span v-else class="text-sm text-gray-400">{{ excludedAdminError(row, recordOf(row)) ? '-' : t('admin.ops.errorExplanation.unknown') }}</span>
           </div>
         </template>
@@ -233,7 +235,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminSortHeader from '@/components/admin/AdminSortHeader.vue'
 import { useAdminLocalSort, type AdminSortValue } from '@/composables/useAdminLocalSort'
@@ -372,6 +374,7 @@ interface Props {
   columnWidthStorageKey?: string
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
+  sortFailed?: boolean
   emptyMessage?: string
   rows: OpsErrorLog[]
   total: number
@@ -429,9 +432,20 @@ function recoveryTitle(record: OpsErrorRecord) {
   return record.recovery_as_of ? `${message} · ${t('admin.ops.records.recovery.asOf')} ${formatDateTime(record.recovery_as_of)}` : message
 }
 const localSort = useAdminLocalSort()
+const layoutTableRef = ref<InstanceType<typeof DataTable> | null>(null)
+defineExpose({ resetLayout: () => layoutTableRef.value?.resetLayout() })
 const localColumns = computed(() => columns.value.filter(column => !column.sortable && column.key !== 'actions'))
 const messageSortOptions = computed(() => [{ key: 'message', label: t('admin.ops.errorLog.message') }, { key: 'error_count', label: t('admin.sort.errorCount') }])
 const mobileSortOptions = computed(() => localColumns.value.flatMap(column => column.key === 'message' && props.recordMeta ? messageSortOptions.value : [{ key: column.key, label: column.label }]))
+const sortSummary = computed(() => {
+  const local = mobileSortOptions.value.find(option => option.key === localSort.key.value)
+  const global = columns.value.find(column => column.key === (props.sortBy === 'status_code' ? 'status' : props.sortBy || 'created_at'))
+  const page = local && global ? t('admin.sort.pageAndGlobal', {
+    local: local.label, localArrow: localSort.order.value === 'asc' ? '↑' : '↓',
+    global: global.label, globalArrow: props.sortOrder === 'asc' ? '↑' : '↓'
+  }) : ''
+  return [props.sortFailed ? t('admin.sort.loadFailed') : '', page].filter(Boolean).join(' · ')
+})
 watch([localColumns, () => props.recordMeta], ([visible, meta]) => {
   if (localSort.key.value && !visible.some(column => column.key === localSort.key.value || column.key === 'message' && !!meta && localSort.key.value === 'error_count')) localSort.clear()
 })

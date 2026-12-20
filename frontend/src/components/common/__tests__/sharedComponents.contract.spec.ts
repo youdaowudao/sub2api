@@ -5,7 +5,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
-describe('public component structure used by the guide', () => {
+describe('public component structure', () => {
   it('exposes a modal content/header/footer and native close button', async () => {
     const wrapper = mount(BaseDialog, { props: { show: true, title: 'Dialog' }, slots: { default: '<input value="draft" />', footer: '<button>Save</button>' }, global: { stubs: { Icon: true, transition: false } } })
     await flushPromises()

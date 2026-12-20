@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
-import { bindGuideBusinessSession } from '@/features/guide/businessEvents'
 import type { ApiKey, Group } from '@/types'
 import { keysAPI } from '@/api'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -1577,65 +1576,69 @@ describe('user KeysView column settings', () => {
     })
   })
 
-  describe('guide success callbacks', () => {
+  describe('key operations and administrator guide', () => {
     let wrapper: VueWrapper | undefined
-    let release: (() => void) | undefined
-    const complete = vi.fn()
     beforeEach(() => {
-      complete.mockReset()
       getAvailableGroups.mockResolvedValue([{ id: 1, name: 'OpenAI', platform: 'openai', rate_multiplier: 1, subscription_type: 'standard' }])
-      release = bindGuideBusinessSession({ sessionId: {}, userId: 7, accepts: () => true, complete })
     })
-    afterEach(() => { release?.(); wrapper?.unmount(); wrapper = undefined })
+    afterEach(() => { wrapper?.unmount(); wrapper = undefined })
     const prepare = async () => {
       wrapper = await mountView()
       await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
-      await wrapper.get('[data-tour="key-form-name"]').setValue('Guide key')
+      await wrapper.get('[data-tour="key-form-name"]').setValue('New key')
       return wrapper
     }
-    it('reports a successful creation ID before closing and preserves the administrator nextStep callback', async () => {
+    it('copies a newly created key, advances the administrator guide and refreshes the list', async () => {
       const view = await prepare()
       view.findComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 1)
       isCurrentStep.mockReturnValue(true)
       vi.mocked(keysAPI.create).mockResolvedValue({ ...createApiKey(), id: 88, group_id: 1 })
-      complete.mockImplementation(() => { expect(view.find('#key-form').exists()).toBe(true) })
+      copyToClipboard.mockResolvedValue(true)
+      listKeys.mockClear()
       await view.get('#key-form').trigger('submit'); await flushPromises()
-      expect(complete).toHaveBeenCalledWith('key-create', 88)
+      expect(keysAPI.create).toHaveBeenCalledOnce()
+      expect(copyToClipboard).toHaveBeenCalledWith(createApiKey().key, 'keys.keyCreatedCopied')
+      expect(nextStep).toHaveBeenCalledTimes(1)
       expect(nextStep).toHaveBeenCalledWith(500)
       expect(view.find('#key-form').exists()).toBe(false)
+      expect(listKeys).toHaveBeenCalled()
     })
-    it('does not report validation failures, rejected creations or updates as a successful new key', async () => {
+    it('does not advance the administrator guide for invalid submissions, rejected creations or edits', async () => {
       const view = await prepare()
+      isCurrentStep.mockReturnValue(true)
       await view.get('#key-form').trigger('submit'); await flushPromises()
-      expect(keysAPI.create).not.toHaveBeenCalled(); expect(complete).not.toHaveBeenCalled()
+      expect(keysAPI.create).not.toHaveBeenCalled()
+      expect(showError).toHaveBeenCalledWith('keys.groupRequired')
+      expect(nextStep).not.toHaveBeenCalled()
       view.findComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 1)
       vi.mocked(keysAPI.create).mockRejectedValue(new Error('creation failed'))
       await view.get('#key-form').trigger('submit'); await flushPromises()
-      expect(complete).not.toHaveBeenCalled(); expect(nextStep).not.toHaveBeenCalled()
+      expect(keysAPI.create).toHaveBeenCalledOnce()
+      expect(showError).toHaveBeenCalledWith('keys.failedToSave')
+      expect(nextStep).not.toHaveBeenCalled()
+      expect(copyToClipboard).not.toHaveBeenCalled()
       expect(view.find('#key-form').exists()).toBe(true)
       await view.get('[data-test="close-dialog"]').trigger('click')
       await view.get('[data-tour="key-edit"]').trigger('click')
       view.findComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 1)
       updateKey.mockResolvedValue(createApiKey())
       await view.get('#key-form').trigger('submit'); await flushPromises()
-      expect(complete).not.toHaveBeenCalled()
+      expect(updateKey).toHaveBeenCalledOnce()
+      expect(showSuccess).toHaveBeenCalledWith('keys.keyUpdatedSuccess')
+      expect(nextStep).not.toHaveBeenCalled()
+      expect(copyToClipboard).not.toHaveBeenCalled()
+      expect(view.find('#key-form').exists()).toBe(false)
     })
-    it('reports only successful native copies and ignores a copy completed after its session exits', async () => {
+    it('shows successful copy feedback only after the clipboard operation succeeds', async () => {
       wrapper = await mountView()
       copyToClipboard.mockResolvedValue(false)
       await wrapper.get('[data-tour="key-copy"]').trigger('click'); await flushPromises()
-      expect(complete).not.toHaveBeenCalled()
+      expect(copyToClipboard).toHaveBeenCalledWith(createApiKey().key, 'keys.copied')
+      expect(wrapper.get('[data-tour="key-copy"]').attributes('title')).toBe('keys.clickToCopy')
       copyToClipboard.mockResolvedValue(true)
       await wrapper.get('[data-tour="key-copy"]').trigger('click'); await flushPromises()
-      expect(complete).toHaveBeenCalledWith('key-copy', 1)
-      complete.mockClear()
-      let done!: (value: boolean) => void
-      copyToClipboard.mockReturnValueOnce(new Promise(resolve => { done = resolve }))
-      await wrapper.get('[data-tour="key-copy"]').trigger('click')
-      release!()
-      release = bindGuideBusinessSession({ sessionId: {}, userId: 7, accepts: () => true, complete })
-      done(true); await flushPromises()
-      expect(complete).not.toHaveBeenCalled()
+      expect(copyToClipboard).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('[data-tour="key-copy"]').attributes('title')).toBe('keys.copied')
     })
   })
 

@@ -209,6 +209,8 @@
           :server-side-sort="true"
           default-sort-key="created_at"
           default-sort-order="desc"
+          :controlled-sort="appliedSort.displayed.value"
+          :sort-summary="appliedSort.failed.value ? t('admin.sort.loadFailed') : ''"
           @sort="handleSort"
           @update:selected-keys="handleSelectedKeysUpdate"
         >
@@ -864,6 +866,7 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import { useAdminAppliedSort } from '@/composables/useAdminAppliedSort'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -1082,6 +1085,7 @@ const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc'
 })
+const appliedSort = useAdminAppliedSort(sortState, loading)
 
 const pagination = reactive({
   page: 1,
@@ -1151,6 +1155,7 @@ const loadSubscriptions = async () => {
   abortController = requestController
   const { signal } = requestController
 
+  const requestedSort = appliedSort.begin()
   loading.value = true
   try {
     const response = await adminAPI.subscriptions.list(
@@ -1170,6 +1175,7 @@ const loadSubscriptions = async () => {
     )
     if (signal.aborted || abortController !== requestController) return
     subscriptions.value = response.items
+    appliedSort.accept(requestedSort)
     const visibleIds = new Set(response.items.map((subscription) => subscription.id))
     setSelectedIds(selectedIds.value.filter((id) => visibleIds.has(id)))
     pagination.total = response.total
@@ -1178,6 +1184,8 @@ const loadSubscriptions = async () => {
     if (signal.aborted || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') {
       return
     }
+    if (abortController !== requestController) return
+    appliedSort.reject(requestedSort, subscriptions.value.length > 0)
     appStore.showError(t('admin.subscriptions.failedToLoad'))
     console.error('Error loading subscriptions:', error)
   } finally {

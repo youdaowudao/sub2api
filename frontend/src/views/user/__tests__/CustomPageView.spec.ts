@@ -7,6 +7,22 @@ import { apiClient } from '@/api/client'
 import { AxiosHeaders, type InternalAxiosRequestConfig } from 'axios'
 import CustomPageView from '../CustomPageView.vue'
 
+const { oldUrl, oldDraft } = vi.hoisted(() => {
+  const oldUrl = location.href
+  const oldDraft = localStorage.getItem('s2o:configuration-preview:v1')
+  history.replaceState({}, '', '/?onboarding-preview=1')
+  localStorage.setItem('s2o:configuration-preview:v1', JSON.stringify({ schemaVersion: 1, modules: [
+    { id: 'quick-start', enabled: true, menuId: 'draft-target' },
+  ] }))
+  return { oldUrl, oldDraft }
+})
+
+afterAll(() => {
+  history.replaceState({}, '', oldUrl)
+  if (oldDraft === null) localStorage.removeItem('s2o:configuration-preview:v1')
+  else localStorage.setItem('s2o:configuration-preview:v1', oldDraft)
+})
+
 // jsdom 24 has no AbortSignal.any; compose signals in the simulated DOM realm.
 const abortAny = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
 beforeAll(() => {
@@ -777,7 +793,7 @@ describe('custom page open button', () => {
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(wrapper.get('.markdown-page-content h1').text()).toBe('Guide')
   })
-  it('renders the bound built-in quick start without fetching a page or building an iframe URL', async () => {
+  it('renders the built-in quick start without fetching a page or building an iframe URL despite an old preview draft', async () => {
     guideRoute.params.id = 'onboarding-quick-start'
     appStore.cachedPublicSettings.custom_menu_items = [{ id: 'onboarding-quick-start', url: 'md:legacy' }]
     const fetchPage = vi.fn().mockResolvedValue({ ok: true, text: async () => '# Legacy' })
@@ -789,6 +805,22 @@ describe('custom page open button', () => {
     expect(wrapper.find('.custom-open-fab').exists()).toBe(false)
     expect(fetchPage).not.toHaveBeenCalled()
     expect(wrapper.findAll('#windows-command')).toHaveLength(1)
+  })
+
+  it.each([
+    { id: 'onboarding-quick-start', article: true },
+    { id: 'draft-target', article: false },
+  ])('keeps Canvas layout and the built-in article mutually exclusive for $id', async ({ id, article }) => {
+    guideRoute.params.id = id
+    appStore.cachedPublicSettings.custom_menu_items = [
+      { id, url: 'https://canvas.usegoodai.com/', visibility: 'user' } as typeof appStore.cachedPublicSettings.custom_menu_items[number],
+    ]
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('.s2o-quick-start').exists()).toBe(article)
+    expect(wrapper.find('iframe[title="canvas.title"]').exists()).toBe(!article)
+    expect(wrapper.find('.canvas-page-layout').exists()).toBe(!article)
+    expect(wrapper.find('.canvas-status-trigger').exists()).toBe(!article)
   })
 
   it('keeps the built-in article readable with onboarding=off and preserves missing-menu handling', async () => {

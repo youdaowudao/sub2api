@@ -241,6 +241,9 @@ describe('admin AccountsView lite account list', () => {
       await flushPromises()
       expect(wrapper.findAll('[title="admin.accounts.newAPIUpstream.listHint"]')).toHaveLength(1)
       expect(wrapper.get('[title="admin.accounts.newAPIUpstream.listHint"]').text()).toBe('New API')
+      const primary = wrapper.get('[data-testid="account-name-primary"]')
+      expect(primary.find('[title="admin.accounts.newAPIUpstream.listHint"]').exists()).toBe(false)
+      expect(primary.element.nextElementSibling?.textContent).toContain('New API')
     } finally {
       wrapper.unmount()
     }

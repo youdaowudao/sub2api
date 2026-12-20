@@ -1140,7 +1140,7 @@ describe('EmailVerifyView', () => {
       tencent_captcha_randstr: undefined,
     }))
   })
-  it('records email registration success, preserves navigation, and never records a failure', async () => {
+  it('keeps email registration navigation and errors independent of retired guide storage', async () => {
     sessionStorage.setItem('s2o:visit-suppressed:v1', '1')
     sessionStorage.setItem('s2o:progress:v1', 'old progress')
     sessionStorage.setItem('register_data', JSON.stringify({ email: 'guide@example.com', password: 'secret-123' }))
@@ -1153,25 +1153,27 @@ describe('EmailVerifyView', () => {
     await wrapper.get('#code').setValue('654321')
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
-    expect(JSON.parse(sessionStorage.getItem('s2o:registration:v1') || 'null')).toMatchObject({ userId: 43 })
+    expect(sessionStorage.getItem('s2o:registration:v1')).toBeNull()
     expect(pushMock).toHaveBeenCalledWith('/dashboard')
-    expect(sessionStorage.getItem('s2o:visit-suppressed:v1')).toBeNull()
-    expect(sessionStorage.getItem('s2o:progress:v1')).toBeNull()
-    sessionStorage.removeItem('s2o:registration:v1')
-    sessionStorage.setItem('s2o:visit-suppressed:v1', '1')
-    sessionStorage.setItem('s2o:progress:v1', 'preserved progress')
+    expect(showSuccessMock).toHaveBeenCalled()
+    expect(sessionStorage.getItem('register_data')).toBeNull()
+    expect(sessionStorage.getItem('s2o:visit-suppressed:v1')).toBe('1')
+    expect(sessionStorage.getItem('s2o:progress:v1')).toBe('old progress')
     pushMock.mockReset()
+    showSuccessMock.mockClear()
     registerMock.mockRejectedValueOnce(new Error('invalid code'))
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
     expect(sessionStorage.getItem('s2o:registration:v1')).toBeNull()
     expect(pushMock).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalled()
+    expect(showSuccessMock).not.toHaveBeenCalled()
     expect(sessionStorage.getItem('s2o:visit-suppressed:v1')).toBe('1')
-    expect(sessionStorage.getItem('s2o:progress:v1')).toBe('preserved progress')
+    expect(sessionStorage.getItem('s2o:progress:v1')).toBe('old progress')
     wrapper.unmount()
   })
 
-  it('keeps email signup navigation when optional guide storage is unavailable', async () => {
+  it('keeps email signup navigation when optional browser storage is unavailable', async () => {
     sessionStorage.setItem('register_data', JSON.stringify({ email: 'guide@example.com', password: 'secret-123' }))
     registerMock.mockResolvedValue({ id: 43, role: 'user' })
     const wrapper = mount(EmailVerifyView, { global: { stubs: {
