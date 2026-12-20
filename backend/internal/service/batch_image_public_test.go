@@ -253,15 +253,6 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 			{name: "too_many_outputs_per_item", mutate: func(r *BatchImageSubmitRequest) {
 				r.Items[0].OutputCount = 5
 			}, want: ErrBatchImageInvalidItems},
-			{name: "too_many_reference_images_for_flash", mutate: func(r *BatchImageSubmitRequest) {
-				r.Model = "gemini-2.5-flash-image"
-				r.Items[0].ReferenceImages = []BatchImageReferenceInput{
-					{MimeType: "image/png", Data: []byte("1")},
-					{MimeType: "image/png", Data: []byte("2")},
-					{MimeType: "image/png", Data: []byte("3")},
-					{MimeType: "image/png", Data: []byte("4")},
-				}
-			}, want: ErrBatchImageTooManyReferenceImages},
 			{name: "bad_reference_mime", mutate: func(r *BatchImageSubmitRequest) {
 				r.Items[0].ReferenceImages = []BatchImageReferenceInput{{MimeType: "application/octet-stream", Data: []byte("x")}}
 			}, want: ErrBatchImageInvalidReferenceImage},

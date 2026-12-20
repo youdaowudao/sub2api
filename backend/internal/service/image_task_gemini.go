@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagecontent"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/tidwall/gjson"
 )
@@ -24,6 +26,7 @@ func (b ImageTaskBinding) IsGemini() bool { return b.gemini }
 // ForGemini pins a checked download destination without connecting to storage.
 func (b ImageTaskBinding) ForGemini(ctx context.Context, requestHost, frontendURL string, svg bool) (ImageTaskBinding, error) {
 	b.gemini = true
+	b.requestHost, b.frontendURL = requestHost, frontendURL
 	if b.IsLocal() {
 		return b, nil
 	}
@@ -44,17 +47,34 @@ func (b ImageTaskBinding) ForGemini(ctx context.Context, requestHost, frontendUR
 	if b.downloadHost == "" {
 		return b, ErrImageTaskUnavailable
 	}
-	if svg {
-		frontend, err := url.Parse(frontendURL)
-		if err != nil || frontend == nil || (frontend.Scheme != "https" && frontend.Scheme != "http") || frontend.User != nil || frontend.Hostname() == "" {
-			return b, ErrGeminiSVGDownloadUnavailable
-		}
-		frontendHost := imageTaskHostname(frontend.Hostname())
-		if frontendHost == "" || b.downloadHost == frontendHost || b.downloadHost == imageTaskHostname(requestHost) {
-			return b, ErrGeminiSVGDownloadUnavailable
-		}
+	if svg && !safeImageSVGHost(b.downloadHost, requestHost, frontendURL) {
+		return b, ErrGeminiSVGDownloadUnavailable
 	}
+
 	return b, nil
+}
+
+func safeImageSVGHost(downloadHost, requestHost, frontendURL string) bool {
+	frontend, err := url.Parse(frontendURL)
+	if err != nil || frontend == nil || (frontend.Scheme != "https" && frontend.Scheme != "http") || frontend.User != nil || frontend.Hostname() == "" {
+		return false
+	}
+	frontendHost := imageTaskHostname(frontend.Hostname())
+	return downloadHost != "" && frontendHost != "" && downloadHost != frontendHost && downloadHost != imageTaskHostname(requestHost)
+}
+
+func checkImageSVGStorage(ctx context.Context, storage ImageStorage, key, requestHost, frontendURL string) error {
+	linker, ok := storage.(interface {
+		DownloadURL(context.Context, string) (string, error)
+	})
+	if !ok {
+		return ErrGeminiSVGDownloadUnavailable
+	}
+	address, err := linker.DownloadURL(ctx, key)
+	if err != nil || !safeImageSVGHost(geminiImageDownloadHost(address), requestHost, frontendURL) {
+		return ErrGeminiSVGDownloadUnavailable
+	}
+	return nil
 }
 
 func imageTaskHostname(host string) string {
@@ -118,7 +138,7 @@ func (s *ImageTaskService) CompleteGeminiBound(ctx context.Context, id string, r
 			if ctx.Err() != nil {
 				return false
 			}
-			data, contentType := geminiTaskOriginal(part, response.SVG, response.originalMax)
+			data, contentType := geminiTaskOriginal(ctx, part, response.SVG, response.originalMax)
 			if len(data) == 0 {
 				return true
 			}
@@ -127,6 +147,10 @@ func (s *ImageTaskService) CompleteGeminiBound(ctx context.Context, id string, r
 			if local != nil {
 				address, err = local.saveValidated(ctx, contentType, data)
 			} else {
+				if contentType == ImageSVGContentType && !safeImageSVGHost(binding.downloadHost, binding.requestHost, binding.frontendURL) {
+					storageFailed = true
+					return ctx.Err() == nil
+				}
 				address, err = uploader.storage.Save(ctx, uploader.buildKey(id, index, contentType), contentType, data)
 			}
 			index++
@@ -192,20 +216,12 @@ func RedactGeminiImageTaskError(message string) string {
 	return truncateString(logredact.RedactText(sanitizeUpstreamErrorMessage(message), "token", "api_key", "authorization", "secret_access_key"), 512)
 }
 
-func geminiTaskOriginal(part gjson.Result, svg bool, maxOriginal int64) ([]byte, string) {
+func geminiTaskOriginal(ctx context.Context, part gjson.Result, svg bool, maxOriginal int64) ([]byte, string) {
 	if part.Get("thought").Bool() {
 		return nil, ""
 	}
 	for _, field := range []string{"inlineData", "inline_data"} {
 		item := part.Get(field)
-		mime := item.Get("mimeType")
-		if !mime.Exists() {
-			mime = item.Get("mime_type")
-		}
-		contentType := strings.ToLower(strings.TrimSpace(mime.String()))
-		if !isGeminiInlineImageMIMEType(contentType) && (!svg || contentType != ImageSVGContentType) {
-			continue
-		}
 		encoded := item.Get("data")
 		if encoded.Type != gjson.String || encoded.Str == "" || int64(len(encoded.Str)) > (maxOriginal+2)/3*4 {
 			continue
@@ -214,12 +230,28 @@ func geminiTaskOriginal(part gjson.Result, svg bool, maxOriginal int64) ([]byte,
 		if len(decoded) == 0 {
 			continue
 		}
-		if contentType == ImageSVGContentType {
-			if validGeminiSVG(decoded, maxOriginal) {
-				return decoded, contentType
+		f, err := inspectImageStructure(ctx, decoded)
+		if err == nil && f.MIME != ImageSVGContentType {
+			return decoded, f.MIME
+		}
+		// The XML root, not an upstream MIME declaration, decides whether
+		// an SVG original can be delivered.
+		if err != nil && !bytes.HasPrefix(bytes.TrimSpace(bytes.TrimPrefix(decoded, []byte{0xef, 0xbb, 0xbf})), []byte("<")) {
+			continue
+		}
+		scope, release := pkghttputil.WithRequestBodyMemoryScope(ctx)
+		workspace := maxOriginal
+		if !svg {
+			workspace = imageSVGWorkspace(len(decoded), maxOriginal)
+			if pkghttputil.ReserveRequestBodyMemory(scope, workspace) != nil {
+				release()
+				continue
 			}
-		} else if validLocalImage(decoded, contentType) {
-			return decoded, contentType
+		}
+		valid := validGeminiSVG(decoded, workspace)
+		release()
+		if valid {
+			return decoded, ImageSVGContentType
 		}
 	}
 	return nil, ""
@@ -264,6 +296,17 @@ func (r *geminiSVGReader) ReadByte() (byte, error) {
 	}
 	r.tokenBytes--
 	return r.Reader.ReadByte()
+}
+
+// Size the existing token and open-element budgets from actual source bytes.
+// Include the decoder's token allocation and worst-case retained stack
+// (short nested elements). The configured resource bound remains the maximum.
+func imageSVGWorkspace(size int, limit int64) int64 {
+	const workspaceFactor = 512
+	if int64(size) >= limit/workspaceFactor {
+		return limit
+	}
+	return min(limit, max(1<<20, int64(size)*workspaceFactor))
 }
 
 // validGeminiSVG validates without resolving external entities or altering the

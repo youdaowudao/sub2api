@@ -32,9 +32,6 @@ const (
 	GrokMediaEndpointVideosExtensions  GrokMediaEndpoint = "videos_extensions"
 	GrokMediaEndpointVideoStatus       GrokMediaEndpoint = "video_status"
 	GrokMediaEndpointVideoContent      GrokMediaEndpoint = "video_content"
-
-	// Official xAI Imagine image-edit limit.
-	grokMediaMaxEditSourceImages = 5
 )
 
 type GrokMediaInputValidationError struct {
@@ -65,20 +62,30 @@ func (e GrokMediaEndpoint) IsGenerationRequest() bool {
 	}
 }
 
+// A multipart source references already parsed bytes or URLs in wire order.
+type grokMultipartImageRef struct {
+	url         string
+	uploadIndex int
+}
+
 type GrokMediaRequestInfo struct {
-	Model           string
-	Prompt          string
-	N               int
-	Size            string
-	SizeTier        string
-	AspectRatio     string
-	ImageResolution string
-	Resolution      string
-	DurationSeconds int
-	InputImageURLs  []string
-	MaskImageURL    string
-	Uploads         []OpenAIImagesUpload
-	MaskUpload      *OpenAIImagesUpload
+	Model              string
+	Prompt             string
+	N                  int
+	Size               string
+	SizeTier           string
+	AspectRatio        string
+	Quality            string
+	ResponseFormat     string
+	OutputFormat       string
+	ImageResolution    string
+	Resolution         string
+	DurationSeconds    int
+	InputImageURLs     []string
+	MaskImageURL       string
+	Uploads            []OpenAIImagesUpload
+	MaskUpload         *OpenAIImagesUpload
+	multipartImageRefs []grokMultipartImageRef
 }
 
 func (r GrokMediaRequestInfo) ModerationBody() []byte {
@@ -142,7 +149,6 @@ func ParseGrokMediaRequest(contentType string, body []byte) GrokMediaRequestInfo
 	info.Size = strings.TrimSpace(info.Size)
 	info.SizeTier = NormalizeImageBillingTierOrDefault(info.Size)
 	info.AspectRatio = strings.TrimSpace(info.AspectRatio)
-	info.ImageResolution = grokImagineImageResolution(info.ImageResolution)
 	info.Resolution = NormalizeVideoBillingResolutionOrDefault(info.Resolution)
 	info.DurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(info.DurationSeconds)
 	if info.N <= 0 {
@@ -262,6 +268,7 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 			}
 			if name == "image" || strings.HasPrefix(name, "image[") {
 				info.Uploads = append(info.Uploads, upload)
+				info.multipartImageRefs = append(info.multipartImageRefs, grokMultipartImageRef{uploadIndex: len(info.Uploads) - 1})
 			}
 			continue
 		}
@@ -276,6 +283,12 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 			info.Size = value
 		case "aspect_ratio":
 			info.AspectRatio = value
+		case "quality":
+			info.Quality = value
+		case "response_format":
+			info.ResponseFormat = value
+		case "output_format":
+			info.OutputFormat = value
 		case "resolution":
 			assignGrokMediaResolution(value, info)
 		case "duration":
@@ -289,6 +302,7 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 		case "image", "image_url":
 			if value != "" {
 				info.InputImageURLs = append(info.InputImageURLs, value)
+				info.multipartImageRefs = append(info.multipartImageRefs, grokMultipartImageRef{url: value})
 			}
 		case "mask", "mask_image_url":
 			info.MaskImageURL = value
@@ -1029,25 +1043,30 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 	if info.ImageResolution != "" {
 		payload["resolution"] = info.ImageResolution
 	}
+	if info.Quality != "" {
+		payload["quality"] = info.Quality
+	}
+	if info.ResponseFormat != "" {
+		payload["response_format"] = info.ResponseFormat
+	}
+	if info.OutputFormat != "" {
+		payload["output_format"] = info.OutputFormat
+	}
 	if info.AspectRatio != "" {
 		payload["aspect_ratio"] = info.AspectRatio
 	}
 
-	images := make([]map[string]string, 0, len(info.InputImageURLs)+len(info.Uploads))
-	for _, imageURL := range info.InputImageURLs {
-		if imageURL = strings.TrimSpace(imageURL); imageURL != "" {
-			images = append(images, grokMediaImageObject(imageURL))
+	images := make([]map[string]string, 0, len(info.multipartImageRefs))
+	for _, source := range info.multipartImageRefs {
+		if source.url != "" {
+			images = append(images, grokMediaImageObject(source.url))
+			continue
 		}
-	}
-	for _, upload := range info.Uploads {
-		dataURL, err := openAIImageUploadToDataURL(upload)
+		dataURL, err := openAIImageUploadToDataURL(info.Uploads[source.uploadIndex])
 		if err != nil {
 			return nil, "", err
 		}
 		images = append(images, grokMediaImageObject(dataURL))
-	}
-	if len(images) > grokMediaMaxEditSourceImages {
-		return nil, "", &GrokMediaInputValidationError{Reason: fmt.Sprintf("a maximum of %d source images is supported for image edits", grokMediaMaxEditSourceImages)}
 	}
 	if len(images) > 0 {
 		payload["image"] = images[0]
@@ -1076,10 +1095,6 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 }
 
 func normalizeGrokMediaJSONImageRefs(body []byte) ([]byte, error) {
-	info := ParseGrokMediaRequest("application/json", body)
-	if len(info.InputImageURLs) > grokMediaMaxEditSourceImages {
-		return nil, &GrokMediaInputValidationError{Reason: fmt.Sprintf("a maximum of %d source images is supported for image edits", grokMediaMaxEditSourceImages)}
-	}
 	out := body
 	var err error
 	for _, field := range []string{"image", "images", "mask"} {

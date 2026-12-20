@@ -1614,6 +1614,9 @@ func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context
 		}
 		switch {
 		case strings.TrimSpace(item.B64JSON) != "":
+			if detected := openAIImageResultMIMEType(mimeType, item.B64JSON); detected != "application/octet-stream" {
+				mimeType = detected
+			}
 			s.sendEvent(c, TestEvent{
 				Type:     "image",
 				ImageURL: "data:" + mimeType + ";base64," + item.B64JSON,
@@ -3431,10 +3434,11 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 		}
 		if item.B64JSON != "" {
 			foundImage = true
+			mimeType := openAIImageResultMIMEType("", item.B64JSON)
 			s.sendEvent(c, TestEvent{
 				Type:     "image",
-				ImageURL: "data:image/png;base64," + item.B64JSON,
-				MimeType: "image/png",
+				ImageURL: "data:" + mimeType + ";base64," + item.B64JSON,
+				MimeType: mimeType,
 			})
 		} else if explicitImages {
 			if url, valid := normalizeVideoRelayReferenceURL(item.URL); valid {
@@ -3592,7 +3596,7 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 		if item.RevisedPrompt != "" && quickAccountTest(c) == nil {
 			s.sendEvent(c, TestEvent{Type: "content", Text: item.RevisedPrompt})
 		}
-		mimeType := openAIImageOutputMIMEType(item.OutputFormat)
+		mimeType := openAIImageResultMIMEType(item.OutputFormat, item.Result)
 		s.sendEvent(c, TestEvent{
 			Type:     "image",
 			ImageURL: "data:" + mimeType + ";base64," + item.Result,

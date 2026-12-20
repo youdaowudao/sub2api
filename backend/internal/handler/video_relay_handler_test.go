@@ -335,7 +335,7 @@ func TestVideoRelayHandlerDownloadRejectsImplicitlyDecompressed206(t *testing.T)
 	streamClosed := make(chan struct{}, 1)
 	var captureRange atomic.Bool
 	observedRanges := make(chan []string, 2)
-	mp4 := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
+	mp4 := []byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 8, 8, 8, 8}
 	var zipped bytes.Buffer
 	writer := gzip.NewWriter(&zipped)
 	_, err := writer.Write(mp4)

@@ -87,7 +87,7 @@ type VideoRelayDownload struct {
 func validateVideoRelayMedia(resp *http.Response, wanted *videoRelayRange) (*VideoRelayDownload, error) {
 	invalid := errors.New("upstream response does not contain the requested MP4 data")
 	types := resp.Header.Values("Content-Type")
-	if resp.Uncompressed || len(types) != 1 {
+	if resp.Uncompressed {
 		return nil, invalid
 	}
 	for _, raw := range resp.Header.Values("Content-Encoding") {
@@ -95,8 +95,10 @@ func validateVideoRelayMedia(resp *http.Response, wanted *videoRelayRange) (*Vid
 			return nil, invalid
 		}
 	}
-	if mediaType, _, err := mime.ParseMediaType(types[0]); err != nil || mediaType != "video/mp4" {
-		return nil, invalid
+	declaredMP4 := false
+	if len(types) == 1 {
+		mediaType, _, err := mime.ParseMediaType(types[0])
+		declaredMP4 = err == nil && mediaType == "video/mp4"
 	}
 	download := &VideoRelayDownload{Status: resp.StatusCode, Length: resp.ContentLength, Reader: resp.Body}
 	ranges := resp.Header.Values("Content-Range")
@@ -137,10 +139,11 @@ func validateVideoRelayMedia(resp *http.Response, wanted *videoRelayRange) (*Vid
 	if checkSignature {
 		reader := bufio.NewReader(resp.Body)
 		download.Reader = reader
-		prefix, err := reader.Peek(12)
-		if err != nil || string(prefix[4:8]) != "ftyp" {
+		if !checkVideoRelayMP4(reader, download.Status, download.Length, declaredMP4) {
 			return download, invalid
 		}
+	} else if !declaredMP4 {
+		return nil, invalid
 	}
 	return download, nil
 }

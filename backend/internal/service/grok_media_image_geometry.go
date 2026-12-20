@@ -31,7 +31,11 @@ var grokImagineAspectRatioValues = []struct {
 
 func applyGrokImagineImageGeometry(body []byte) ([]byte, error) {
 	size := strings.TrimSpace(gjson.GetBytes(body, "size").String())
-	resolution := grokImagineImageResolution(gjson.GetBytes(body, "resolution").String())
+	rawResolution := strings.TrimSpace(gjson.GetBytes(body, "resolution").String())
+	resolution := grokImagineImageResolution(rawResolution)
+	if resolution == "" {
+		resolution = rawResolution
+	}
 	aspect := strings.TrimSpace(gjson.GetBytes(body, "aspect_ratio").String())
 	out := append([]byte(nil), body...)
 
@@ -79,6 +83,7 @@ func assignGrokMediaResolution(value string, info *GrokMediaRequestInfo) {
 		info.ImageResolution = img
 		return
 	}
+	info.ImageResolution = value
 	info.Resolution = value
 }
 

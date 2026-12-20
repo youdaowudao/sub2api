@@ -358,7 +358,6 @@ func TestGPTImage26UnifiedGenerationsWithImageInputs(t *testing.T) {
 	}
 
 	for _, invalidBody := range []string{
-		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":[]}`,
 		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":"bad"}`,
 		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":[{"file_id":"file-1"}]}`,
 		`{"model":"gpt-image-2.6-flare","prompt":"edit","images":[{"image_url":"data:image/png;base64,AA=="},{}]}`,

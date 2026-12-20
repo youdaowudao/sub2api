@@ -290,12 +290,26 @@ func normalizeVideoRelayReferenceURL(raw string) (string, bool) {
 // constant-space scan, including canonical trailing bits. No decoded image
 // buffer, MIME guessing or network access is needed.
 func videoRelayInlineImage(value string) (int, bool) {
-	for _, prefix := range []string{"data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,"} {
-		if s, ok := strings.CutPrefix(value, prefix); ok {
-			value = s
-			break
+	if len(value) >= len("data:") && strings.EqualFold(value[:len("data:")], "data:") {
+		header, payload, ok := strings.Cut(value[len("data:"):], ",")
+		if !ok {
+			return 0, false
 		}
+		contentType, encoding, ok := strings.Cut(header, ";")
+		if !ok || !strings.EqualFold(encoding, "base64") || len(contentType) <= len("image/") || !strings.EqualFold(contentType[:len("image/")], "image/") {
+			return 0, false
+		}
+		// The existing wire builder writes validated inline strings directly.
+		// A MIME subtype is an ASCII token, so it cannot introduce JSON quotes,
+		// escaping, or queue delimiter characters.
+		for _, c := range contentType[len("image/"):] {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_|~", c)) {
+				return 0, false
+			}
+		}
+		value = payload
 	}
+
 	if len(value) < 4 || len(value)%4 != 0 {
 		return 0, false
 	}

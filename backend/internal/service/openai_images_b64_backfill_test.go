@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -16,8 +17,8 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// 8 字节 PNG 魔数足以让字节嗅探判定为 image/png。
-var b64BackfillPNGBytes = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+// 使用结构完整的 PNG 测试原件回填。
+var b64BackfillPNGBytes = pngBytes
 
 func b64BackfillImageResponse(status int, contentType string, payload []byte) *http.Response {
 	header := http.Header{}
@@ -153,7 +154,7 @@ func TestBackfillOpenAIImagesB64JSON(t *testing.T) {
 			name:          "响应头声明图片但字节不是图片时保留原样",
 			enabled:       true,
 			body:          `{"created":1,"data":[{"url":"https://cdn.example.com/a.png"}]}`,
-			upstream:      &httpUpstreamRecorder{resp: b64BackfillImageResponse(http.StatusOK, "image/svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`))},
+			upstream:      &httpUpstreamRecorder{resp: b64BackfillImageResponse(http.StatusOK, "image/png", []byte("<html>provider error</html>"))},
 			wantB64:       []string{""},
 			wantDownloads: 1,
 		},
@@ -252,27 +253,36 @@ func TestBackfillOpenAIImagesB64JSON_RejectsPrivateHosts(t *testing.T) {
 	require.Len(t, upstream.requests, 1)
 }
 
-func TestIsBackfillImageContent(t *testing.T) {
-	webp := append([]byte("RIFF\x24\x00\x00\x00WEBPVP8 "), make([]byte, 8)...)
+func TestBackfillImageOriginalValidation(t *testing.T) {
+	webp, err := os.ReadFile("../pkg/imagecontent/testdata/webp.webp")
+	require.NoError(t, err)
 	tests := []struct {
 		name string
 		data []byte
 		want bool
 	}{
 		{name: "png", data: b64BackfillPNGBytes, want: true},
-		{name: "jpeg", data: []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}, want: true},
+		{name: "jpeg", data: jpegBytes, want: true},
 		{name: "webp", data: webp, want: true},
-		{name: "gif", data: []byte("GIF89a\x01\x00\x01\x00"), want: true},
-		{name: "bmp 不在允许列表", data: []byte("BM\x00\x00\x00\x00\x00\x00\x00\x00"), want: false},
-		{name: "ico 不在允许列表", data: []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00}, want: false},
-		{name: "svg 文本", data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), want: false},
+		{name: "gif", data: gifBytes, want: true},
+		{name: "截断 bmp", data: []byte("BM\x00\x00\x00\x00\x00\x00\x00\x00"), want: false},
+		{name: "截断 ico", data: []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00}, want: false},
+		{name: "svg 文本", data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), want: true},
 		{name: "html", data: []byte("<html>login required</html>"), want: false},
 		{name: "json", data: []byte(`{"error":"unauthorized"}`), want: false},
 		{name: "空", data: nil, want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, isBackfillImageContent(tt.data))
+			svc := &OpenAIGatewayService{}
+			dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(tt.data)
+			got, err := svc.fetchOpenAIImageURLBase64(context.Background(), b64BackfillAccount(true), dataURL)
+			if tt.want {
+				require.NoError(t, err)
+				require.Equal(t, base64.StdEncoding.EncodeToString(tt.data), got)
+			} else {
+				require.Error(t, err)
+			}
 		})
 	}
 }

@@ -183,7 +183,7 @@
           <input
             ref="imageFileInput"
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept="image/*"
             class="hidden"
             :disabled="requestInFlight"
             @change="onImageFileChange"

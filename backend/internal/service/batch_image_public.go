@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"sort"
 	"strconv"
 	"strings"
@@ -867,20 +868,16 @@ func (s *BatchImagePublicService) validateSubmitRequest(req BatchImageSubmitRequ
 	return req, nil
 }
 
-func normalizeBatchImageReferenceInputs(model string, item *BatchImageSubmitItem) (int, int, error) {
+func normalizeBatchImageReferenceInputs(_ string, item *BatchImageSubmitItem) (int, int, error) {
 	if item == nil || len(item.ReferenceImages) == 0 {
 		return 0, 0, nil
-	}
-	maxRefs := maxBatchImageReferenceImagesForModel(model)
-	if maxRefs <= 0 || len(item.ReferenceImages) > maxRefs {
-		return 0, 0, ErrBatchImageTooManyReferenceImages
 	}
 	out := make([]BatchImageReferenceInput, 0, len(item.ReferenceImages))
 	inlineBytes := 0
 	for _, ref := range item.ReferenceImages {
 		ref.ID = truncateBatchImageMessage(strings.TrimSpace(ref.ID), 80)
 		ref.Type = truncateBatchImageMessage(strings.TrimSpace(ref.Type), 40)
-		ref.MimeType = normalizeBatchImageReferenceMimeType(ref.MimeType)
+		ref.MimeType = batchImageReferenceContentType(ref.MimeType, ref.Data)
 		ref.FileURI = strings.TrimSpace(ref.FileURI)
 		if ref.MimeType == "" {
 			return 0, 0, ErrBatchImageInvalidReferenceImage
@@ -905,16 +902,21 @@ func normalizeBatchImageReferenceInputs(model string, item *BatchImageSubmitItem
 }
 
 func normalizeBatchImageReferenceMimeType(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "image/jpeg", "image/jpg":
-		return "image/jpeg"
-	case "image/png":
-		return "image/png"
-	case "image/webp":
-		return "image/webp"
-	default:
+	kind, _, err := mime.ParseMediaType(strings.TrimSpace(v))
+	if err != nil || !strings.HasPrefix(kind, "image/") {
 		return ""
 	}
+	if kind == "image/jpg" {
+		return "image/jpeg"
+	}
+	return kind
+}
+
+func batchImageReferenceContentType(declared string, data []byte) string {
+	if actual := detectedImageContentType(data); actual != "" {
+		return actual
+	}
+	return normalizeBatchImageReferenceMimeType(declared)
 }
 
 func batchImageRepeatSuffixWidth(count int) int {
@@ -922,17 +924,6 @@ func batchImageRepeatSuffixWidth(count int) int {
 		return 2
 	}
 	return len(strconv.Itoa(count))
-}
-
-func maxBatchImageReferenceImagesForModel(model string) int {
-	model = strings.ToLower(strings.TrimSpace(model))
-	if strings.Contains(model, "pro-image") {
-		return 14
-	}
-	if strings.Contains(model, "flash-image") {
-		return 3
-	}
-	return 0
 }
 
 func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, owner BatchImageOwner, requestedProvider, model string) (BatchImageProvider, *Account, error) {

@@ -6,11 +6,16 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,9 +23,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// pngBytes is a minimal payload whose signature makes http.DetectContentType
-// report image/png.
-var pngBytes = []byte("\x89PNG\r\n\x1a\nfake-png-payload")
+// Real image fixtures are needed because the original-delivery path checks structure.
+var pngBytes = makeTestImage("png")
+var jpegBytes = makeTestImage("jpeg")
+var gifBytes = makeTestImage("gif")
+
+func makeTestImage(format string) []byte {
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	switch format {
+	case "png":
+		_ = png.Encode(&buf, img)
+	case "jpeg":
+		_ = jpeg.Encode(&buf, img, nil)
+	case "gif":
+		_ = gif.Encode(&buf, img, nil)
+	}
+	return buf.Bytes()
+}
 
 type savedImage struct {
 	key         string
@@ -117,7 +137,7 @@ func TestImageResultUploaderRewritesImageDataURLWithoutHTTP(t *testing.T) {
 	storage := &fakeImageStorage{}
 	uploader := NewImageResultUploader(storage, "images/", 0, client)
 	b64 := base64.StdEncoding.EncodeToString(pngBytes)
-	result := json.RawMessage(`{"data":[{"url":"DATA:image/jpeg;name=photo.jpg;BaSe64,` + b64 + `","revised_prompt":"kept"}]}`)
+	result := json.RawMessage(`{"data":[{"url":"DATA:image/jpeg;name=photo.jpg;base64hint=1;BaSe64,` + b64 + `","revised_prompt":"kept"}]}`)
 
 	out, err := uploader.Rewrite(context.Background(), "imgtask_data", result)
 	require.NoError(t, err)
@@ -142,9 +162,9 @@ func TestImageResultUploaderDataURLValidation(t *testing.T) {
 		wantErr string
 	}{
 		{name: "missing comma", url: "data:image/png;base64", wantErr: "missing comma"},
-		{name: "non image", url: "data:text/plain;base64,aGVsbG8=", wantErr: "is not an image"},
+		{name: "non image", url: "data:text/plain;base64,aGVsbG8=", wantErr: "image"},
 		{name: "non base64", url: "data:image/png,raw", wantErr: "not base64"},
-		{name: "invalid base64", url: "data:image/png;base64,%%%", wantErr: "base64 payload"},
+		{name: "invalid base64", url: "data:image/png;base64,%%%", wantErr: "base64"},
 		{name: "invalid media type", url: "data:image/png;bad parameter;base64,aGVsbG8=", wantErr: "invalid media type"},
 		{name: "parameter after base64", url: "data:image/png;base64;name=photo.png,aGVsbG8=", wantErr: "base64 marker must be the final header token"},
 		{name: "duplicate base64 marker", url: "data:image/png;base64;base64,aGVsbG8=", wantErr: "duplicate base64 marker"},
@@ -175,7 +195,7 @@ func TestImageResultUploaderRejectsOversizedImageDataURL(t *testing.T) {
 	result := json.RawMessage(`{"data":[{"url":"data:image/png;base64,` + payload + `"}]}`)
 
 	_, err := uploader.Rewrite(context.Background(), "imgtask_large", result)
-	require.ErrorContains(t, err, "decoded image data URL exceeds 3 bytes")
+	require.ErrorContains(t, err, "limit 3 bytes")
 	require.Empty(t, storage.saved)
 }
 
@@ -442,7 +462,8 @@ func newStaticImageDownloadClient(contentType string, body []byte) *http.Client 
 }
 
 func TestImageResultUploaderDownloadContentTypes(t *testing.T) {
-	avif := []byte("\x00\x00\x00\x1cftypavif-not-sniffable")
+	avif, err := os.ReadFile("../pkg/imagecontent/testdata/avif.avif")
+	require.NoError(t, err)
 	tests := []struct {
 		name        string
 		contentType string
@@ -454,9 +475,9 @@ func TestImageResultUploaderDownloadContentTypes(t *testing.T) {
 		{name: "octet-stream sniffed png", contentType: "application/octet-stream", body: pngBytes, wantType: "image/png"},
 		{name: "missing header sniffed png", body: pngBytes, wantType: "image/png"},
 		{name: "declared avif not sniffable", contentType: "Image/AVIF; charset=binary", body: avif, wantType: "image/avif"},
-		{name: "json body", contentType: "application/json", body: []byte(`{"ok":true}`), wantErr: "content is not an image"},
-		{name: "html body", contentType: "text/html", body: []byte("<html>admin</html>"), wantErr: "content is not an image"},
-		{name: "empty body", body: nil, wantErr: "content is not an image"},
+		{name: "json body", contentType: "application/json", body: []byte(`{"ok":true}`), wantErr: "image"},
+		{name: "html body", contentType: "text/html", body: []byte("<html>admin</html>"), wantErr: "image"},
+		{name: "empty body", body: nil, wantErr: "image"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

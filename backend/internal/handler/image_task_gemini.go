@@ -92,7 +92,7 @@ func (h *AsyncImageHandler) runGemini(id string, taskCtx *gin.Context, recorder 
 	response := &service.GeminiImageTaskResponse{SVG: prepared.svg}
 	gateway.executeGeminiRequest(taskCtx, actor, prepared, response)
 	finishing = true
-	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, stop := context.WithTimeout(context.WithoutCancel(taskCtx.Request.Context()), 5*time.Minute)
 	defer stop()
 	var err error
 	if response.HasResponse() {
