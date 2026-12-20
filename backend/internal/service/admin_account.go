@@ -655,6 +655,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := validateGeminiImageCapabilitiesExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if err := StandardAccountCreateAccess(ctx, input.Platform, input.Type, input.GroupIDs); err != nil {
 		return nil, err
 	}
@@ -804,6 +807,9 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 	}
 
 	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := validateGeminiImageCapabilitiesExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	account, err := s.accountRepo.GetByID(ctx, id)
@@ -1386,6 +1392,9 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 // UpdateAccountExtra 仅对 Extra JSONB 做 key 级合并，避免覆盖其它运行态键
 // （如 model_rate_limits / passive_usage_* 等）。
 func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
+	if err := validateGeminiImageCapabilitiesExtra(updates); err != nil {
+		return err
+	}
 	updates = sanitizedCodexFingerprintExtraUpdates(updates)
 	updates = stripOpenAIAutoResetCreditManagedExtra(updates, true)
 	delete(updates, OpenAIEffortKey)
@@ -1468,6 +1477,9 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 // It merges credentials/extra keys instead of overwriting the whole object.
 func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUpdateAccountsInput) (*BulkUpdateAccountsResult, error) {
 	if err := validateOpenAIAlphaSearchModeExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := validateGeminiImageCapabilitiesExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	if _, present := input.Credentials[GeminiModelFallbacksKey]; present {

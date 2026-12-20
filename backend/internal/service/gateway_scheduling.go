@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	mathrand "math/rand"
@@ -121,7 +122,18 @@ func (s *GatewayService) selectAccountForModelWithExclusions(ctx context.Context
 // SelectAccountWithLoadAwareness selects account with load-awareness and wait plan.
 // metadataUserID: 用于客户端亲和调度，从中提取客户端 ID
 // sub2apiUserID: 系统用户 ID，用于二维亲和调度
-func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, metadataUserID string, sub2apiUserID int64) (*AccountSelectionResult, error) {
+func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, metadataUserID string, sub2apiUserID int64) (selection *AccountSelectionResult, err error) {
+	if geminiImageCapabilitiesFromContext(ctx) != nil {
+		capabilitySelection := &geminiImageCapabilitySelection{}
+		ctx = context.WithValue(ctx, geminiImageCapabilitySelectionKey{}, capabilitySelection)
+		defer func() {
+			if capabilitySelection.rejected && errors.Is(err, ErrNoAvailableAccounts) &&
+				!errors.Is(err, ErrGeminiImageCapabilityUnavailable) &&
+				!strings.Contains(err.Error(), "channel pricing restriction") {
+				err = fmt.Errorf("%w: %s", ErrGeminiImageCapabilityUnavailable, err.Error())
+			}
+		}()
+	}
 	resetAutoCooldownSelection(ctx)
 	excludedIDs = s.userAccountBlocks.withExcludedAccounts(ctx, excludedIDs)
 	// 调试日志：记录调度入口参数
@@ -592,11 +604,14 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 				profitOK := s.isGatewayAccountProfitEligible(ctx, account)
 				modelSupported := requestedModel == "" || s.gatewaySchedulingModelSupported(ctx, account, requestedModel)
 				channelOK := !isChannelRestricted(account)
-				modelSchedulable := s.isAccountSchedulableForModelSelection(ctx, account, requestedModel)
+				modelSchedulable := s.isAccountSchedulableForModelSelectionWithoutImageCapabilities(ctx, account, requestedModel)
 				quotaOK := s.isAccountSchedulableForQuota(account)
 				windowCostOK := s.isAccountSchedulableForWindowCost(ctx, account, true)
 				rpmOK := s.isAccountSchedulableForRPM(ctx, account, true)
 				schedulable := s.isAccountSchedulableForSelection(account)
+				if !clearSticky && schedulable && platformOK && profitOK && modelSupported && channelOK && modelSchedulable && quotaOK && windowCostOK && rpmOK {
+					modelSchedulable = s.isAccountSchedulableForImageCapabilities(ctx, account)
+				}
 
 				slog.Debug("sticky.layer1_5_no_routing_checks",
 					"account_id", accountID,
@@ -1347,6 +1362,23 @@ func (s *GatewayService) isAccountSchedulableForSelection(account *Account) bool
 }
 
 func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Context, account *Account, requestedModel string) bool {
+	if !s.isAccountSchedulableForModelSelectionWithoutImageCapabilities(ctx, account, requestedModel) {
+		return false
+	}
+	return s.isAccountSchedulableForImageCapabilities(ctx, account)
+}
+
+func (s *GatewayService) isAccountSchedulableForImageCapabilities(ctx context.Context, account *Account) bool {
+	if s.GeminiImageCapabilityAccountEligible(ctx, account) {
+		return true
+	}
+	if selection, _ := ctx.Value(geminiImageCapabilitySelectionKey{}).(*geminiImageCapabilitySelection); selection != nil {
+		selection.rejected = true
+	}
+	return false
+}
+
+func (s *GatewayService) isAccountSchedulableForModelSelectionWithoutImageCapabilities(ctx context.Context, account *Account, requestedModel string) bool {
 	if geminiImageTaskResponseFromContext(ctx) != nil && !GeminiImageTaskAccountEligible(account) {
 		return false
 	}
@@ -1756,17 +1788,24 @@ func selectedAccountForRequestedModel(account *Account, requestedModel string) (
 }
 
 func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, groupID *int64, account *Account, requestedModel string) (*Account, error) {
-	if account == nil || s.schedulerSnapshot == nil {
-		return selectedAccountForRequestedModel(account, requestedModel)
+	if account != nil && s.schedulerSnapshot != nil {
+		hydrated, err := s.schedulerSnapshot.hydrateSelectedAccount(ctx, groupID, account)
+		if err != nil {
+			return nil, err
+		}
+		if hydrated == nil {
+			return nil, fmt.Errorf("selected gateway account %d not found during hydration", account.ID)
+		}
+		account = hydrated
 	}
-	hydrated, err := s.schedulerSnapshot.hydrateSelectedAccount(ctx, groupID, account)
+	selected, err := selectedAccountForRequestedModel(account, requestedModel)
 	if err != nil {
 		return nil, err
 	}
-	if hydrated == nil {
-		return nil, fmt.Errorf("selected gateway account %d not found during hydration", account.ID)
+	if !s.GeminiImageCapabilityAccountEligible(ctx, selected) {
+		return nil, ErrGeminiImageCapabilityUnavailable
 	}
-	return selectedAccountForRequestedModel(hydrated, requestedModel)
+	return selected, nil
 }
 
 func (s *GatewayService) newSelectionResult(ctx context.Context, groupID *int64, account *Account, requestedModel string, acquired bool, release func(), waitPlan *AccountWaitPlan) (*AccountSelectionResult, error) {
@@ -2628,15 +2667,16 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 }
 
 type selectionFailureStats struct {
-	Total             int
-	Eligible          int
-	Excluded          int
-	Unschedulable     int
-	PlatformFiltered  int
-	ModelUnsupported  int
-	ModelRateLimited  int
-	ProfitThreshold   int
-	ProfitInvalidRate int
+	Total                   int
+	Eligible                int
+	Excluded                int
+	Unschedulable           int
+	PlatformFiltered        int
+	ModelUnsupported        int
+	ModelRateLimited        int
+	ImageCapabilityMismatch int
+	ProfitThreshold         int
+	ProfitInvalidRate       int
 	// ModelRateLimitedReasons breaks ModelRateLimited down by the persisted
 	// model-level cooldown reason (e.g. upstream_404_model_not_found). Empty or
 	// unrecognized reasons are bucketed as "other" so the key set stays bounded.
@@ -2671,7 +2711,7 @@ func (s *GatewayService) logDetailedSelectionFailure(
 	}
 	logger.LegacyPrintf(
 		"service.gateway",
-		"[SelectAccountDetailed] request_id=%s group_id=%v model=%s platform=%s session=%s total=%d eligible=%d excluded=%d unschedulable=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d model_rate_limited_reasons=%s profit_threshold=%d profit_invalid_account_rate=%d sample_platform_filtered=%v sample_model_unsupported=%v sample_model_rate_limited=%v",
+		"[SelectAccountDetailed] request_id=%s group_id=%v model=%s platform=%s session=%s total=%d eligible=%d excluded=%d unschedulable=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d model_rate_limited_reasons=%s image_capability_mismatch=%d profit_threshold=%d profit_invalid_account_rate=%d sample_platform_filtered=%v sample_model_unsupported=%v sample_model_rate_limited=%v",
 		selectionFailureRequestID(ctx),
 		derefGroupID(groupID),
 		requestedModel,
@@ -2685,6 +2725,7 @@ func (s *GatewayService) logDetailedSelectionFailure(
 		stats.ModelUnsupported,
 		stats.ModelRateLimited,
 		reasonCounts,
+		stats.ImageCapabilityMismatch,
 		stats.ProfitThreshold,
 		stats.ProfitInvalidRate,
 		stats.SamplePlatformIDs,
@@ -2731,6 +2772,8 @@ func (s *GatewayService) collectSelectionFailureStats(
 		case "model_unsupported":
 			stats.ModelUnsupported++
 			stats.SampleMappingIDs = appendSelectionFailureSampleID(stats.SampleMappingIDs, acc.ID)
+		case "image_capability_mismatch":
+			stats.ImageCapabilityMismatch++
 		case "model_rate_limited":
 			stats.ModelRateLimited++
 			reason := strings.TrimSpace(diagnosis.Reason)
@@ -2784,7 +2827,7 @@ func (s *GatewayService) diagnoseSelectionFailure(
 			Detail:   fmt.Sprintf("model=%s", requestedModel),
 		}
 	}
-	if !s.isAccountSchedulableForModelSelection(ctx, acc, requestedModel) {
+	if !s.isAccountSchedulableForModelSelectionWithoutImageCapabilities(ctx, acc, requestedModel) {
 		remaining := acc.GetRateLimitRemainingTimeWithContext(ctx, requestedModel).Truncate(time.Second)
 		reason := modelRateLimitDiagnosticOtherReason
 		if diagnostic, ok := acc.activeModelRateLimitDiagnostic(ctx, requestedModel); ok {
@@ -2796,6 +2839,9 @@ func (s *GatewayService) diagnoseSelectionFailure(
 			Detail:   fmt.Sprintf("remaining=%s reason=%s", remaining, reason),
 			Reason:   reason,
 		}
+	}
+	if !s.GeminiImageCapabilityAccountEligible(ctx, acc) {
+		return selectionFailureDiagnosis{Category: "image_capability_mismatch"}
 	}
 	if vetoed, reason := openAIProfitControlVetoReason(ctx, acc); vetoed {
 		return selectionFailureDiagnosis{Category: reason}
@@ -2853,6 +2899,9 @@ func summarizeSelectionFailureStats(stats selectionFailureStats) string {
 	// only when present and never reuses the "<name>=<n>" form of that key.
 	if reasons := formatSelectionFailureReasonCounts(stats.ModelRateLimitedReasons); reasons != "" {
 		summary += " model_rate_limited_reasons=" + reasons
+	}
+	if stats.ImageCapabilityMismatch > 0 {
+		summary += fmt.Sprintf(" image_capability_mismatch=%d", stats.ImageCapabilityMismatch)
 	}
 	return summary
 }
