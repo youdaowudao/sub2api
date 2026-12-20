@@ -155,6 +155,7 @@
               <tr v-if="expandedKey === `model-${model.model}`">
                 <td :colspan="distributionColspan" class="p-0">
                   <UserBreakdownSubTable
+                    :tokens-in-millions="tokensInMillions"
                     :items="breakdownItems"
                     :loading="breakdownLoading"
                     :show-account-cost="showAccountCost"
@@ -254,6 +255,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import type { ModelStat, UserSpendingRankingItem, UserBreakdownItem } from '@/types'
 import { getUserBreakdown } from '@/api/admin/dashboard'
+import { formatTokensInMillions } from '@/utils/format'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -263,6 +265,7 @@ type DistributionMetric = 'tokens' | 'actual_cost'
 type ModelSource = 'requested' | 'upstream' | 'mapping'
 type RankingDisplayItem = UserSpendingRankingItem & { isOther?: boolean }
 const props = withDefaults(defineProps<{ adminLayoutKey?: string;
+  tokensInMillions?: boolean
   stable?: boolean
   modelStats: ModelStat[]
   upstreamModelStats?: ModelStat[]
@@ -491,6 +494,7 @@ const rankingDoughnutOptions = computed(() => ({
 }))
 
 const formatTokens = (value: number): string => {
+  if (props.tokensInMillions) return formatTokensInMillions(value)
   if (value >= 1_000_000_000) {
     return `${(value / 1_000_000_000).toFixed(2)}B`
   } else if (value >= 1_000_000) {

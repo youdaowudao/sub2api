@@ -125,6 +125,7 @@
                 v-if="showColumnDropdown"
                 class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
               >
+                <button type="button" class="flex w-full items-center px-4 py-2 text-left text-sm text-primary-600 dark:text-primary-400" @click="activeTab === 'usage' ? usageLayoutRef?.resetLayout() : errorLayoutRef?.resetLayout()">{{ t('common.resetColumnLayout') }}</button>
                 <button
                   v-for="col in currentToggleableColumns"
                   :key="col.key"
@@ -149,6 +150,7 @@
 
         <div v-show="activeTab === 'usage'" class="overflow-hidden rounded-b-2xl">
           <UsageTable admin-layout-key="usage-details"
+            ref="usageLayoutRef"
             flat
             column-width-storage-key="admin-usage-column-widths"
             :data="usageLogs"
@@ -157,7 +159,8 @@
             :server-side-sort="true"
             :default-sort-key="'created_at'"
             :default-sort-order="'desc'"
-            :controlled-sort="{ key: sortState.sort_by, order: sortState.sort_order }"
+            :controlled-sort="usageAppliedSort.displayed.value"
+            :sort-failed="usageAppliedSort.failed.value"
             top-horizontal-scroll quick-filters
             @quick-filter="applyQuickFilter" @manage-account="manageAccount"
             @sort="handleSort"
@@ -172,6 +175,7 @@
             <button type="button" class="ml-2 underline" @click="loadErrorRequests">{{ t('admin.ops.records.retry') }}</button>
           </div>
           <OpsErrorLogTable admin-layout-key="usage-errors"
+            ref="errorLayoutRef"
             v-else
             flat
             user-clickable
@@ -186,8 +190,9 @@
             :page="errorPage"
             :page-size="errorPageSize"
             :page-size-options="errorPageSizeOptions"
-            :sort-by="errorSortBy"
-            :sort-order="errorSortOrder"
+            :sort-by="errorListError && activeErrorParams ? activeErrorParams.sort_by || errorSortBy : errorSortBy"
+            :sort-order="errorListError && activeErrorParams ? activeErrorParams.sort_order || errorSortOrder : errorSortOrder"
+            :sort-failed="!!(errorListError && activeErrorParams && errorRows.length && (activeErrorParams.sort_by !== errorSortBy || activeErrorParams.sort_order !== errorSortOrder))"
             :visible-column-keys="errorVisibleColumnKeys"
             @sort="sortErrors"
             @update:page="changeErrorPage"
@@ -262,6 +267,7 @@ import type { UsageQuickFilter } from '@/utils/usageQuickFilter'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import Select from '@/components/common/Select.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import { useAdminUserHistory } from '@/composables/useAdminUserHistory'
+import { useAdminAppliedSort } from '@/composables/useAdminAppliedSort'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
@@ -422,6 +428,7 @@ const startDate = ref(defaultRange.start); const endDate = ref(defaultRange.end)
 const filters = ref<AdminUsageQueryParams>({ user_id: undefined, model: undefined, group_id: undefined, request_type: undefined, native_compaction_v2: null, billing_type: null, start_date: startDate.value, end_date: endDate.value })
 const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0 })
 const sortState = reactive(readUsageSort('usage'))
+const usageAppliedSort = useAdminAppliedSort(sortState, loading)
 
 const getSingleQueryValue = (value: string | null | Array<string | null> | undefined): string | undefined => {
   if (Array.isArray(value)) return value.find((item): item is string => typeof item === 'string' && item.length > 0)
@@ -538,13 +545,19 @@ const loadLogs = async () => {
   const context = currentUsageContext
   if (context) context.detailsReady = false
   abortController?.abort(); const c = new AbortController(); abortController = c; loading.value = true
+  const requestedSort = usageAppliedSort.begin()
   try {
     const res = await adminAPI.usage.list(
       buildUsageListParams(pagination.page, pagination.page_size, false),
       { signal: c.signal }
     )
-    if(!c.signal.aborted) { usageLogs.value = res.items; pagination.total = res.total }
-  } catch (error: any) { if(error?.name !== 'AbortError') console.error('Failed to load usage logs:', error) } finally {
+    if(!c.signal.aborted) { usageLogs.value = res.items; pagination.total = res.total; usageAppliedSort.accept(requestedSort) }
+  } catch (error: any) {
+    if (!c.signal.aborted && error?.name !== 'AbortError') {
+      usageAppliedSort.reject(requestedSort, usageLogs.value.length > 0)
+      console.error('Failed to load usage logs:', error)
+    }
+  } finally {
     if (abortController === c && !c.signal.aborted && context === currentUsageContext && !disposed) {
       loading.value = false
       if (context) {
@@ -1059,6 +1072,8 @@ const loadSavedColumns = () => {
 type DetailTab = 'usage' | 'errors' | 'ranking' | 'running'
 const routeTab = (value: unknown): DetailTab => value === 'running' || value === 'errors' || value === 'ranking' ? value : 'usage'
 const activeTab = ref<DetailTab>(routeTab(route.query.tab))
+const usageLayoutRef = ref<InstanceType<typeof UsageTable> | null>(null)
+const errorLayoutRef = ref<InstanceType<typeof OpsErrorLogTable> | null>(null)
 const runningFilters = ref<RunningFilter>(readRunningFilter(route.query))
 let historyInitialized = activeTab.value !== 'running'
 let historyQuery = { ...route.query }

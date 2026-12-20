@@ -74,8 +74,11 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: pnpm install --frozen-lockfile
-      - name: Frontend typecheck and critical vitest
-        run: make test-frontend
+      - name: Frontend lint, typecheck and full vitest
+        run: |
+          pnpm --dir frontend run lint:check
+          pnpm --dir frontend run typecheck
+          pnpm --dir frontend run test:run
       - name: Build frontend for video relay browser validation
         id: frontend_build
         run: pnpm --dir frontend run build
@@ -117,6 +120,29 @@ jobs:
       - name: Group picker real-page layout matrix
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
         run: node tools/group-picker-browser-check.mjs
+      - name: Check out the frozen administrator table comparison baseline
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
+        uses: actions/checkout@v6
+        with:
+          ref: 31dcc73fd0cd6ded4b1c9429a1757aa26fd526fa
+          path: .baseline-admin-list
+          persist-credentials: false
+      - name: Compare administrator row geometry and Token/sort display
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
+        run: |
+          test "$(git -C .baseline-admin-list rev-parse HEAD)" = 31dcc73fd0cd6ded4b1c9429a1757aa26fd526fa
+          pnpm --dir .baseline-admin-list/frontend install --frozen-lockfile
+          pnpm --dir .baseline-admin-list/frontend run build
+          node tools/admin-list-layout-browser-check.mjs
+      - name: Preserve administrator table layout evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: admin-list-layout-${{ github.sha }}
+          path: .local/admin-list-layout-*/artifacts/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
       - name: User account block real-page checks
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' && steps.browser_fonts.outcome == 'success' }}
         run: node tools/user-account-block-browser-check.mjs

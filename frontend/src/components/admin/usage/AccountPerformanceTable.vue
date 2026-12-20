@@ -58,6 +58,7 @@ import Select from '@/components/common/Select.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { formatCacheHitRate } from '@/utils/format'
 import { formatDuration } from '@/utils/dashboardMetrics'
+import { adminFirstSortOrder } from '@/utils/adminSort'
 import { displayAdminWindow } from '@/utils/adminRecentRange'
 import type { CacheHitRateResult, CacheHitRateItem } from '@/types'
 import type { AdminUsageQueryParams } from '@/api/admin/usage'
@@ -92,7 +93,14 @@ const rows = computed(() => (props.result?.items ?? []).filter(x =>
   const cmp = typeof av === 'string' && typeof bv === 'string' ? av.localeCompare(bv) : Number(av) - Number(bv)
   return (descending.value ? -cmp : cmp) || a.id-b.id
 }))
-function sort(key: SortKey) { if (sortKey.value === key) descending.value = !descending.value; else { sortKey.value = key; descending.value = true } }
+function sort(key: SortKey) {
+  if (sortKey.value === key) {
+    descending.value = !descending.value
+  } else {
+    sortKey.value = key
+    descending.value = adminFirstSortOrder(key, 'desc') === 'desc'
+  }
+}
 function manage(row: CacheHitRateItem) { void router.push({ path: '/admin/accounts', query: { account_id: String(row.id) } }) }
 function details(row: CacheHitRateItem, limit: boolean) {
   if (!props.result?.window_start || !props.result.window_end) return

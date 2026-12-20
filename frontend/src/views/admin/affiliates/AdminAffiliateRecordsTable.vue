@@ -33,6 +33,8 @@
           default-sort-key="created_at"
           default-sort-order="desc"
           :sort-storage-key="sortStorageKey"
+          :controlled-sort="appliedSort.displayed.value"
+          :sort-summary="appliedSort.failed.value ? t('admin.sort.loadFailed') : ''"
           @sort="handleSort"
         >
           <template #cell-inviter="{ row }">
@@ -174,6 +176,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import { useAdminAppliedSort } from '@/composables/useAdminAppliedSort'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -260,6 +263,7 @@ function loadInitialSortState(): { sort_by: string; sort_order: 'asc' | 'desc' }
 }
 
 const sortState = reactive(loadInitialSortState())
+const appliedSort = useAdminAppliedSort(sortState, loading)
 
 function userTimezone(): string {
   try {
@@ -293,12 +297,15 @@ async function fetchRecords(params: ListAffiliateRecordsParams): Promise<Paginat
 }
 
 async function loadRecords() {
+  const requestedSort = appliedSort.begin()
   loading.value = true
   try {
     const res = await fetchRecords(buildParams())
     records.value = res.items || []
+    appliedSort.accept(requestedSort)
     pagination.total = res.total || 0
   } catch (error) {
+    appliedSort.reject(requestedSort, records.value.length > 0)
     appStore.showError(extractI18nErrorMessage(error, t, 'admin.affiliates.errors', t('common.error')))
   } finally {
     loading.value = false
@@ -329,6 +336,11 @@ function handlePageSizeChange(size: number) {
 function handleSort(key: string, order: 'asc' | 'desc') {
   sortState.sort_by = key
   sortState.sort_order = order
+  try {
+    localStorage.setItem(sortStorageKey.value, JSON.stringify({ key, order }))
+  } catch {
+    // The current sort still works if browser storage is unavailable.
+  }
   pagination.page = 1
   void loadRecords()
 }

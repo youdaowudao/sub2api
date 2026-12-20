@@ -165,5 +165,9 @@ export function useOpsErrorRecords(props: OpsErrorRecordGlobals, prefix: () => s
   }, { immediate: true })
 
   onUnmounted(() => { disposed = true; mainSequence++; mainController?.abort() })
-  return { filters, page, pageSize, sortBy, sortOrder, items, total, totalRecords, loading, error, updatedAt, windowRange, recoveryNotice, recoveryOutside, changeFilters, reset, refresh, sort, members, ...members }
+  const sortFailed = computed(() => !!(error.value && items.value.length && activeParams.value &&
+    (activeParams.value.sort_by !== sortBy.value || activeParams.value.sort_order !== sortOrder.value)))
+  const displayedSortBy = computed(() => sortFailed.value ? activeParams.value?.sort_by || sortBy.value : sortBy.value)
+  const displayedSortOrder = computed(() => sortFailed.value ? activeParams.value?.sort_order || sortOrder.value : sortOrder.value)
+  return { filters, page, pageSize, sortBy, sortOrder, displayedSortBy, displayedSortOrder, sortFailed, items, total, totalRecords, loading, error, updatedAt, windowRange, recoveryNotice, recoveryOutside, changeFilters, reset, refresh, sort, members, ...members }
 }

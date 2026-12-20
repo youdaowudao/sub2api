@@ -97,11 +97,13 @@ const createAdminUser = (overrides: Partial<AdminUser> = {}): AdminUser => ({
 })
 
 const DataTableStub = {
-  props: ['columns', 'data', 'selectedKeys'],
+  props: ['columns', 'data', 'selectedKeys', 'controlledSort', 'sortSummary'],
   emits: ['sort', 'update:selectedKeys'],
   template: `
     <div>
       <div data-test="columns">{{ columns.map(col => col.key).join(',') }}</div>
+      <div v-if="controlledSort" data-test="applied-sort">{{ controlledSort.key }}:{{ controlledSort.order }}</div>
+      <div data-test="sort-summary">{{ sortSummary }}</div>
       <div data-test="row-order">{{ data.map(row => row.email).join(',') }}</div>
       <div data-test="row-state">{{ data.map(row => [row.id, row.status, row.current_concurrency].join(':')).join(',') }}</div>
       <div data-test="selected-keys">{{ (selectedKeys || []).join(',') }}</div>
@@ -750,8 +752,15 @@ describe('admin UsersView', () => {
     expect(visibleColumns.slice(-4, -1)).toEqual(['last_active_at', 'last_used_at', 'created_at'])
     expect(visibleColumns).not.toContain('last_login_at')
 
+    listUsers.mockRejectedValueOnce(new Error('temporary sort failure'))
     await wrapper.get('[data-test="sort-last-used"]').trigger('click')
     await flushPromises()
+    expect(wrapper.get('[data-test="applied-sort"]').text()).toBe('created_at:desc')
+    expect(wrapper.get('[data-test="sort-summary"]').text()).toContain('admin.sort.loadFailed')
+    await wrapper.get('[data-test="sort-last-used"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="applied-sort"]').text()).toBe('last_used_at:desc')
+    expect(wrapper.get('[data-test="sort-summary"]').text()).not.toContain('admin.sort.loadFailed')
 
     expect(listUsers).toHaveBeenLastCalledWith(
       1,

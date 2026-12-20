@@ -60,6 +60,42 @@ beforeEach(() => {
 })
 
 describe('admin table shared layout', () => {
+  it('uses the business direction when changing admin sort columns, then reverses it', async () => {
+    const keys = ['created_at', 'schedulable', 'last_used_at', 'priority', 'name', 'balance', 'expires_at']
+    const w = mountData({
+      columns: keys.map(key => ({ key, label: key, sortable: true })),
+      serverSideSort: true
+    })
+    for (const [key, first] of [['created_at', 'desc'], ['schedulable', 'desc'], ['last_used_at', 'desc'], ['priority', 'asc'], ['name', 'asc'], ['balance', 'desc'], ['expires_at', 'asc']]) {
+      const header = w.get(`th[data-col-key="${key}"]`)
+      await header.trigger('click')
+      expect(w.emitted('sort')?.at(-1)).toEqual([key, first])
+      await header.trigger('click')
+      expect(w.emitted('sort')?.at(-1)).toEqual([key, first === 'desc' ? 'asc' : 'desc'])
+    }
+    w.unmount()
+  })
+
+  it('captures the original row height before resizing and restores width and order together', async () => {
+    const w = mountData()
+    const tr = w.get('tbody tr[data-row-id]').element as HTMLElement
+    tr.getBoundingClientRect = () => ({ ...rect(0, 650), height: 72, bottom: 72 })
+    setGeometry(w)
+    drag(w, 'name', 'col-resizer', 100, 200)
+    await nextTick()
+    expect(tr.style.getPropertyValue('--admin-row-height')).toBe('72px')
+    expect(w.get('td[data-col-key="name"] .admin-cell-inner').text()).toBe('N')
+    setGeometry(w)
+    drag(w, 'first', 'col-reorder', 250, 490)
+    await nextTick()
+    ;(w.vm as unknown as { resetLayout: () => void }).resetLayout()
+    await nextTick()
+    expect(JSON.parse(localStorage.getItem(key('accounts', 'widths'))!)).toEqual({})
+    expect(JSON.parse(localStorage.getItem(key('accounts', 'order'))!)).toEqual([])
+    expect(order(w)).toEqual(columns.map(column => column.key))
+    w.unmount()
+  })
+
   it('preserves hidden keys while moving visible fields with fixed slots', () => {
     expect(resolveColumnOrder(['select','first','second','actions'], ['third','second','first'], new Set(['select','actions']))).toEqual(['select','second','first','actions'])
   })
@@ -184,7 +220,10 @@ describe('admin table shared layout', () => {
     await nextTick()
     const saved = JSON.parse(localStorage.getItem(key('native','widths'))!)
     expect(saved.second).toBe(70)
-    expect(w.get('table').attributes('style')).toContain('min-width: 0')
+    // Fixed native widths now use the shared CSS rule, leaving original
+    // inline widths available for natural row-height measurement.
+    expect(w.get('table').attributes('data-admin-fixed')).toBe('')
+    expect(w.get('table').attributes('style')).toContain('--admin-table-width: 470px')
     w.unmount()
     const again = mountNative({ showExtra: false, columns: ['first','second','third'] })
     expect(order(again)).toEqual(['name','second','first','third','select'])

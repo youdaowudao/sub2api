@@ -156,8 +156,10 @@ describe('AccountUsageCell', () => {
     })
     await flushPromises()
     expect(wrapper.text()).toContain('56 req')
-    expect(wrapper.find('[title="usage.accountBilled"]').text()).toBe('A $2.63')
-    expect(wrapper.find('[title="usage.userBilled"]').text()).toBe('· U $0.00')
+    expect(wrapper.get('.admin-cell-number[title^="usage.accountBilled · "]').text()).toBe('A $2.63')
+    expect(wrapper.get('.admin-cell-number[title="56 req"]').text()).toBe('56 req')
+    expect(wrapper.get('.admin-cell-number[title="5.72M"]').text()).toBe('5.72M')
+    expect(wrapper.get('.admin-cell-number[title^="usage.userBilled · "]').text()).toBe('· U $0.00')
     wrapper.unmount()
   })
 
@@ -172,8 +174,8 @@ describe('AccountUsageCell', () => {
     })
     await flushPromises()
     expect(wrapper.text()).toContain('0 req')
-    expect(wrapper.find('[title="usage.accountBilled"]').text()).toBe('A $0.00')
-    expect(wrapper.find('[title="usage.userBilled"]').exists()).toBe(false)
+    expect(wrapper.find('[title^="usage.accountBilled · "]').text()).toBe('A $0.00')
+    expect(wrapper.find('[title^="usage.userBilled · "]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -1560,13 +1562,15 @@ describe('AccountUsageCell', () => {
 		await flushPromises()
 
 		expect(wrapper.text()).toContain('1.0M req')
-		expect(wrapper.text()).toContain('1.0B')
+		expect(wrapper.text()).toContain('1,000M')
+		expect(wrapper.text()).not.toContain('1.0B')
+		expect(wrapper.find('[title="1,000M"]').exists()).toBe(true)
 		expect(wrapper.text()).toContain('A $12.35')
 		expect(wrapper.text()).toContain('U $6.79')
 
 		const badges = wrapper.findAll('span[title]')
-		expect(badges.some(node => node.attributes('title') === 'usage.accountBilled')).toBe(true)
-		expect(badges.some(node => node.attributes('title') === 'usage.userBilled')).toBe(true)
+		expect(badges.some(node => node.attributes('title')?.startsWith('usage.accountBilled · ') && node.attributes('title')?.includes('12.345'))).toBe(true)
+		expect(badges.some(node => node.attributes('title')?.startsWith('usage.userBilled · ') && node.attributes('title')?.includes('6.789'))).toBe(true)
   })
 
   it('Grok OAuth compact UI drops local chips and header quota bars', async () => {
@@ -1774,8 +1778,8 @@ describe('AccountUsageCell', () => {
 
     expect(wrapper.text()).toContain('24h|75|admin.accounts.usageWindow.grokFreeQuota24hHint')
     expect(wrapper.text()).not.toContain('7d|')
-    expect(wrapper.text()).not.toContain('200.0K')
-    expect(wrapper.text()).not.toContain('250.0K')
+    expect(wrapper.text()).not.toContain('0.2M')
+    expect(wrapper.text()).not.toContain('0.25M')
   })
 
   it('Grok Free does not substitute today stats when rolling 24h usage is unavailable', async () => {
@@ -1817,8 +1821,8 @@ describe('AccountUsageCell', () => {
 
     expect(wrapper.findAll('.usage-bar')).toHaveLength(0)
     expect(wrapper.text()).not.toContain('24h|')
-    expect(wrapper.text()).not.toContain('1.0M')
-    expect(wrapper.text()).not.toContain('250.0K')
+    expect(wrapper.text()).not.toContain('1M')
+    expect(wrapper.text()).not.toContain('0.25M')
   })
 
   it('Grok JWT free tier shows 24h bar even when leftover Heavy billing metrics remain', async () => {

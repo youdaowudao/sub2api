@@ -1,6 +1,6 @@
 <template>
-  <div v-if="groups && groups.length > 0" class="relative max-w-56">
-    <div class="flex gap-1" :class="stable ? 'w-48 flex-col' : 'flex-wrap'">
+  <div v-if="groups && groups.length > 0" class="admin-expand-to-cell relative max-w-56">
+    <div class="admin-expand-to-cell flex gap-1" :class="stable ? 'w-48 flex-col' : 'flex-wrap'">
       <GroupBadge
         v-for="group in displayGroups"
         :key="group.id"

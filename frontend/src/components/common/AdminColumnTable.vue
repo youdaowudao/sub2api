@@ -1,8 +1,11 @@
 <script lang="ts">
-import { Comment, Fragment, Text, cloneVNode, computed, createVNode, defineComponent, h, isVNode, ref, shallowRef, toRef, type VNode } from 'vue'
+import { Comment, Fragment, Text, computed, createVNode, defineComponent, h, isVNode, ref, shallowRef, toRef, type VNode } from 'vue'
 import { findColumnScrollContainer, useAdminColumnStorageKey, useColumnOrder } from '@/composables/useColumnLayout'
 import { useResizableColumns } from '@/composables/useResizableColumns'
+import { useAdminRowSizing } from '@/composables/useAdminRowSizing'
+import { isAdminTextColumn } from '@/utils/adminTableCells'
 import ColumnLayoutHandles from './ColumnLayoutHandles.vue'
+import './adminTableLayout.css'
 
 function childNodes(node: VNode): VNode[] {
   return Array.isArray(node.children) ? node.children.filter(isVNode) : []
@@ -52,11 +55,16 @@ export default defineComponent({
     const table = ref<HTMLTableElement | null>(null)
     const keys = shallowRef<string[]>([])
     const locked = shallowRef<ReadonlySet<string>>(new Set())
+    const actionMinimum = ref(0)
     const headers: Record<string, HTMLElement | undefined> = {}
     const enabled = computed(() => !!props.layoutKey)
     const prefix = useAdminColumnStorageKey(toRef(props, 'layoutKey'))
     const order = useColumnOrder(computed(() => prefix.value && prefix.value + ':order'), enabled, keys, locked, () => headers, () => findColumnScrollContainer(table.value), toRef(props, 'layoutKey'))
-    const width = useResizableColumns(computed(() => prefix.value && prefix.value + ':widths'), keys, { enabled, adminMode: enabled, contextKey: toRef(props, 'layoutKey') })
+    const width = useResizableColumns(computed(() => prefix.value && prefix.value + ':widths'), keys, {
+      enabled, adminMode: enabled, contextKey: toRef(props, 'layoutKey'),
+      minimumWidth: key => key === 'actions' ? actionMinimum.value : 0
+    })
+    const sizing = useAdminRowSizing(table, enabled, width.isFixed, actionMinimum)
 
     function renderTable(nodes: VNode[]) {
       const rootProps = { ...attrs, ref: table }
@@ -86,7 +94,10 @@ export default defineComponent({
         const children = Array.isArray(cell.children) ? cell.children as VNode[] : (typeof cell.children === 'string' ? [h(Text, cell.children)] : [])
         const handle = h(ColumnLayoutHandles, {
           movable: order.isMovable(key), resizable: true, resizing: width.resizingKey.value === key, adminMode: true,
-          onResize: (event: PointerEvent) => width.startResize(event, key, () => headers),
+          onResize: (event: PointerEvent) => {
+            if (!fixed) sizing.prepare()
+            width.startResize(event, key, () => headers)
+          },
           onReset: (event: MouseEvent) => width.resetColumn(key, () => headers, event.shiftKey),
           onReorder: (event: PointerEvent) => order.start(event, key),
           onMove: (delta: -1 | 1) => order.moveRelative(key, delta),
@@ -97,13 +108,12 @@ export default defineComponent({
           ref: (value: unknown) => { headers[key] = value instanceof HTMLElement ? value : undefined },
           class: {
             'admin-native-column-header': true,
-            'admin-native-fixed-cell': fixed,
             'col-layout-movable': order.isMovable(key),
             'col-layout-dragging': order.draggingKey.value === key,
             'col-layout-before': target?.key === key && !target.after,
             'col-layout-after': target?.key === key && target.after,
           },
-          style: fixed ? { width: width.widthOf(key) + 'px', minWidth: '0' } : undefined,
+          style: fixed ? { '--admin-column-width': width.widthOf(key) + 'px' } : undefined,
         })
       }
       const head = headRows[0].row
@@ -115,11 +125,17 @@ export default defineComponent({
           const children = arranged.map(key => {
             const cell = byKey.get(key)!
             if (node === head) return header(cell, key)
-            const rendered = cloneVNode(cell, { key, 'data-col-key': key, class: { 'admin-native-fixed-cell': fixed } })
-            rendered.patchFlag = -2
-            return rendered
+            const content = typeof cell.children === 'string' ? cell.children : childNodes(cell)
+            const frame = h('div', { class: 'admin-cell-frame' }, [
+              h('div', { class: 'admin-cell-inner' }, content)
+            ])
+            return replaceChildren(cell, [frame], {
+              key, 'data-col-key': key,
+              ...(typeof content === 'string' && cell.props?.title == null ? { title: content } : {}),
+              class: { 'admin-sized-cell': true, 'admin-text-cell': isAdminTextColumn(key) }
+            })
           })
-          return replaceChildren(node, children)
+          return replaceChildren(node, children, node === head ? null : { 'data-admin-data-row': '' })
         }
         if (node.type === Fragment || node.type === 'thead' || node.type === 'tbody' || node.type === 'tfoot') {
           return replaceChildren(node, childNodes(node).map(transform))
@@ -128,7 +144,9 @@ export default defineComponent({
       }
       return h('table', {
         ...rootProps,
-        style: [attrs.style, fixed ? { tableLayout: 'fixed', minWidth: '0', width: width.tableWidth() + 'px' } : undefined],
+        class: [attrs.class, 'admin-table-layout'],
+        'data-admin-fixed': fixed ? '' : undefined,
+        style: [attrs.style, fixed ? { '--admin-table-width': width.tableWidth() + 'px' } : undefined],
       }, nodes.map(transform))
     }
     return () => renderTable(slots.default?.() ?? [])
@@ -138,8 +156,4 @@ export default defineComponent({
 
 <style>
 .admin-native-column-header:not(.sticky) { position: relative; }
-.admin-native-fixed-cell { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.admin-native-fixed-cell input,
-.admin-native-fixed-cell select,
-.admin-native-fixed-cell textarea { max-width: 100%; min-width: 0; }
 </style>

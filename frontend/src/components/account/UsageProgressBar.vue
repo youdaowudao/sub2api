@@ -5,27 +5,27 @@
       v-if="windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)"
       class="mb-0.5 flex items-center"
     >
-      <div class="flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+      <div class="admin-cell-flex flex items-center gap-1.5 text-[9px] text-gray-500 dark:text-gray-400">
+        <span class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="windowStats?.requests.toLocaleString() + ' req'">
           {{ formatRequests }} req
         </span>
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+        <span class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="formatTokens">
           {{ formatTokens }}
         </span>
-        <span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled')">
+        <span class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800" :title="t('usage.accountBilled') + ' · ' + formatCurrencyDetail(windowStats?.cost)">
           A ${{ formatAccountCost }}
         </span>
         <span
           v-if="windowStats?.user_cost != null"
-          class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
-          :title="t('usage.userBilled')"
+          class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
+          :title="t('usage.userBilled') + ' · ' + formatCurrencyDetail(windowStats?.user_cost)"
         >
           U ${{ formatUserCost }}
         </span>
         <span
           v-if="estimatedTotalCost != null"
           data-test="estimated-total-cost"
-          class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
+          class="admin-cell-number rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800"
           :title="t('admin.accounts.usageWindow.estimatedTotalCostTooltip')"
         >
           {{ t('admin.accounts.usageWindow.estimatedTotalCost', { cost: estimatedTotalCost.toFixed(2) }) }}
@@ -66,7 +66,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import type { WindowStats } from '@/types'
-import { formatCompactNumber } from '@/utils/format'
+import { formatCompactNumber, formatCurrencyDetail, formatTokensInMillions } from '@/utils/format'
 
 const props = withDefaults(
   defineProps<{
@@ -235,7 +235,7 @@ const formatRequests = computed(() => {
 
 const formatTokens = computed(() => {
   if (!props.windowStats) return ''
-  return formatCompactNumber(props.windowStats.tokens)
+  return formatTokensInMillions(props.windowStats.tokens)
 })
 
 const formatAccountCost = computed(() => {

@@ -26,7 +26,7 @@ export default {
     groupUpstreamErrors: '上游错误（按运维记录分组）',
     actualCost: '实扣',
   },
-  sort: { reset: "恢复原顺序", inputTokens: "输入 Token", outputTokens: "输出 Token", imageCount: "图片数量", errorCount: "错误次数", currentPage: "当前页排序", pickMetric: "选择排序指标", reverse: "反转排序", capacity: "总容量", running: "当前请求数", name: "名称", queue: "排队数", load: "负载" },
+  sort: { reset: "恢复原顺序", inputTokens: "输入 Token", outputTokens: "输出 Token", imageCount: "图片数量", errorCount: "错误次数", currentPage: "当前页排序", pickMetric: "选择排序指标", reverse: "反转排序", capacity: "总容量", running: "当前请求数", name: "名称", queue: "排队数", load: "负载", hiddenColumn: "当前按 {column} {arrow} 排序（该列已隐藏）", pageAndGlobal: "本页按 {local} {localArrow} 排序，分页按 {global} {globalArrow} 排序", loadFailed: "排序加载失败，仍显示上次结果" },
   running: {
     title: "运行中请求",
     capacityHint: "真实运行中请求 / 账号并发容量（共享容量不代表本组独享上限），点击查看运行明细",

@@ -33,6 +33,7 @@
 
     <template v-else>
       <slot name="mobile-sort" />
+      <div v-if="sortSummary" class="text-xs text-gray-500 dark:text-gray-400" role="status">{{ sortSummary }}</div>
       <div v-if="selectable" class="flex items-center justify-end gap-2 px-1">
         <label class="flex items-center gap-2 text-sm font-medium text-gray-600 dark:text-gray-300">
           <input
@@ -93,6 +94,7 @@
   </div>
 
   <template v-else>
+    <div v-if="sortSummary" class="px-2 py-1 text-xs text-gray-500 dark:text-gray-400" role="status">{{ sortSummary }}</div>
     <div v-if="topHorizontalScroll && isScrollable" class="shrink-0">
       <div v-if="!hideTopHorizontalScrollHint" class="px-2 text-xs text-gray-500 dark:text-gray-400">{{ t('common.horizontalScrollHint') }}</div>
       <div ref="topScrollRef" tabindex="0" role="region" :aria-label="t('common.horizontalScrollHint')"
@@ -116,8 +118,10 @@
     v-bind="$attrs"
   >
     <table
-      :class="['divide-y divide-gray-200 dark:divide-dark-700', isFixedLayout ? '' : 'w-full min-w-max']"
-      :style="isFixedLayout ? { tableLayout: 'fixed', width: `${columnTableWidth(selectable ? SELECT_COLUMN_WIDTH : 0)}px` } : undefined"
+      ref="tableElement"
+      :class="['divide-y divide-gray-200 dark:divide-dark-700', !isFixedLayout || adminLayoutEnabled ? 'w-full min-w-max' : '', { 'admin-table-layout': adminLayoutEnabled }]"
+      :data-admin-fixed="adminLayoutEnabled && isFixedLayout ? '' : undefined"
+      :style="isFixedLayout ? (adminLayoutEnabled ? { '--admin-table-width': `${columnTableWidth(selectable ? SELECT_COLUMN_WIDTH : 0)}px` } : { tableLayout: 'fixed', width: `${columnTableWidth(selectable ? SELECT_COLUMN_WIDTH : 0)}px` }) : undefined"
     >
       <thead class="table-header bg-gray-50 dark:bg-dark-800">
         <tr>
@@ -146,12 +150,12 @@
               'sticky-header-cell py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-dark-400',
               getAdaptivePaddingClass(),
               { 'cursor-pointer hover:bg-gray-100 dark:hover:bg-dark-700': column.sortable && !column.sortInHeader },
-              { 'overflow-hidden whitespace-nowrap': isFixedLayout },
+              { 'overflow-hidden whitespace-nowrap': isFixedLayout && !adminLayoutEnabled },
               getStickyColumnClass(column, index),
               columnLayoutClass(column.key),
               column.class
             ]"
-            :style="isFixedLayout ? { width: `${columnWidthOf(column.key)}px` } : undefined"
+            :style="isFixedLayout ? (adminLayoutEnabled ? { '--admin-column-width': `${columnWidthOf(column.key)}px` } : { width: `${columnWidthOf(column.key)}px` }) : undefined"
             :data-col-key="column.key"
             @click="column.sortable && !column.sortInHeader && handleSort(column.key)"
           >
@@ -193,7 +197,7 @@
               :resizable="true"
               :resizing="resizingColumnKey === column.key"
               :admin-mode="adminLayoutEnabled"
-              @resize="startColumnResize($event, column.key, () => headerCellRefs)"
+              @resize="resizeColumn($event, column.key)"
               @reset="resetColumn(column.key, () => headerCellRefs, $event.shiftKey)"
               @reorder="columnOrder.start($event, column.key)"
               @move="columnOrder.moveRelative(column.key, $event)"
@@ -246,6 +250,7 @@
             v-for="item in renderRows"
             :key="resolveRowKey(item.row, item.index)"
             :data-row-id="resolveRowKey(item.row, item.index)"
+            :data-admin-data-row="adminLayoutEnabled ? '' : undefined"
             :data-index="item.index"
             :ref="item.measure ? measureElement : undefined"
             class="hover:bg-gray-50 dark:hover:bg-dark-800"
@@ -273,12 +278,24 @@
               :class="[
                 'whitespace-nowrap py-4 text-sm text-gray-900 dark:text-gray-100',
                 getAdaptivePaddingClass(),
-                { 'overflow-hidden text-ellipsis': isFixedLayout, 'admin-select-column': adminLayoutEnabled && column.key === 'select' },
+                { 'overflow-hidden text-ellipsis': isFixedLayout && !adminLayoutEnabled, 'admin-select-column': adminLayoutEnabled && column.key === 'select', 'admin-sized-cell': adminLayoutEnabled, 'admin-text-cell': adminLayoutEnabled && (column.wrapText ?? isAdminTextColumn(column.key)) },
                 getStickyColumnClass(column, colIndex),
                 column.class
               ]"
             >
-              <slot :name="`cell-${column.key}`"
+              <div v-if="adminLayoutEnabled" class="admin-cell-frame">
+                <div class="admin-cell-inner">
+                  <slot :name="`cell-${column.key}`"
+                        :row="item.row"
+                        :value="item.row[column.key]"
+                        :expanded="actionsExpanded">
+                    <span :title="!column.formatter && typeof item.row[column.key] === 'string' ? item.row[column.key] : undefined">
+                      {{ column.formatter ? column.formatter(item.row[column.key], item.row) : item.row[column.key] }}
+                    </span>
+                  </slot>
+                </div>
+              </div>
+              <slot v-else :name="`cell-${column.key}`"
                     :row="item.row"
                     :value="item.row[column.key]"
                     :expanded="actionsExpanded">
@@ -304,11 +321,15 @@
 import { computed, ref, onMounted, onUnmounted, watch, nextTick, toRef } from 'vue'
 import { useResizableColumns } from '@/composables/useResizableColumns'
 import { useAdminColumnStorageKey, useColumnOrder } from '@/composables/useColumnLayout'
+import { useAdminRowSizing } from '@/composables/useAdminRowSizing'
+import { isAdminTextColumn } from '@/utils/adminTableCells'
+import './adminTableLayout.css'
 import ColumnLayoutHandles from './ColumnLayoutHandles.vue'
 import { useVirtualizer, observeElementRect as observeElementRectDefault } from '@tanstack/vue-virtual'
 import { useI18n } from 'vue-i18n'
 import type { Column } from './types'
 import Icon from '@/components/icons/Icon.vue'
+import { adminFirstSortOrder } from '@/utils/adminSort'
 
 // Keep incoming markers, classes and events on the same scroll/card element as before.
 defineOptions({ inheritAttrs: false })
@@ -430,6 +451,7 @@ const checkScrollable = () => {
 
 // 检查操作列是否需要展开
 const checkActionsColumnWidth = () => {
+  if (adminLayoutEnabled.value && isFixedLayout.value) return
   if (!props.expandableActions) {
     actionsColumnNeedsExpanding.value = false
     actionsExpanded.value = false
@@ -569,6 +591,7 @@ interface Props {
    */
   serverSideSort?: boolean
   controlledSort?: { key: string; order: 'asc' | 'desc' }
+  sortSummary?: string
   topHorizontalScroll?: boolean
   hideTopHorizontalScrollHint?: boolean
   /** Emit 'rowClick' on row/card click and show pointer cursor (interactive cells should @click.stop) */
@@ -621,6 +644,8 @@ const setHeaderCellRef = (key: string, el: unknown) => {
   if (key === 'select' && el && adminLayoutEnabled.value) void nextTick(measureSelectColumn)
 }
 const adminLayoutEnabled = computed(() => !!props.adminLayoutKey)
+const tableElement = ref<HTMLTableElement | null>(null)
+const actionMinimum = ref(0)
 const storagePrefix = useAdminColumnStorageKey(toRef(props, 'adminLayoutKey'))
 const widthsKey = computed(() => adminLayoutEnabled.value ? storagePrefix.value && storagePrefix.value + ':widths' : props.columnWidthStorageKey)
 const orderKey = computed(() => storagePrefix.value && storagePrefix.value + ':order')
@@ -658,13 +683,23 @@ const {
   tableWidth: columnTableWidth,
   resizingKey: resizingColumnKey,
   startResize: startColumnResize,
+  resetWidths,
   resetColumn
 } = useResizableColumns(widthsKey, columnKeys, {
   enabled: computed(() => adminLayoutEnabled.value || !!props.columnWidthStorageKey),
   legacyKey: computed(() => adminLayoutEnabled.value ? props.columnWidthStorageKey : undefined),
   adminMode: adminLayoutEnabled,
-  contextKey: toRef(props, 'adminLayoutKey')
+  contextKey: toRef(props, 'adminLayoutKey'),
+  minimumWidth: key => adminLayoutEnabled.value && key === 'actions' ? actionMinimum.value : 0
 })
+function resizeColumn(event: PointerEvent, key: string) {
+  if (adminLayoutEnabled.value && !isFixedLayout.value) adminRowSizing.prepare()
+  startColumnResize(event, key, () => headerCellRefs)
+}
+function resetLayout() {
+  columnOrder.reset()
+  resetWidths()
+}
 const selectColumnOffset = computed(() => isFixedLayout.value ? columnWidthOf('select') : measuredSelectWidth.value)
 
 
@@ -864,7 +899,8 @@ watch(actionsExpanded, async () => {
 })
 
 const handleSort = (key: string) => {
-  let newOrder: 'asc' | 'desc' = 'asc'
+  let newOrder = props.columns.find(column => column.key === key)?.firstSortOrder
+    ?? (adminLayoutEnabled.value ? adminFirstSortOrder(key, 'asc') : 'asc')
   if (sortKey.value === key) {
     newOrder = sortOrder.value === 'asc' ? 'desc' : 'asc'
   }
@@ -990,9 +1026,16 @@ const virtualPaddingBottom = computed(() => {
 
 const measureElement = (el: any) => {
   if (el) {
+    if (adminLayoutEnabled.value && isFixedLayout.value && !el.hasAttribute('data-admin-row-size')) {
+      adminRowSizing.refresh()
+      return
+    }
     rowVirtualizer.value.measureElement(el as Element)
   }
 }
+const adminRowSizing = useAdminRowSizing(tableElement, adminLayoutEnabled, isFixedLayout, actionMinimum, rows => {
+  if (shouldVirtualize.value) rows.forEach(row => rowVirtualizer.value.measureElement(row))
+})
 
 type RowIdentityToken = string | number | object | symbol
 
@@ -1141,6 +1184,7 @@ watch(
 )
 
 defineExpose({
+  resetLayout,
   virtualizer: rowVirtualizer,
   shouldVirtualize,
   sortedData,

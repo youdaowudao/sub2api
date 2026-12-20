@@ -192,6 +192,12 @@ func redeemCodeListOrder(params pagination.PaginationParams) []func(*entsql.Sele
 	if sortOrder == pagination.SortOrderAsc {
 		return []func(*entsql.Selector){dbent.Asc(field), dbent.Asc(redeemcode.FieldID)}
 	}
+	if field == redeemcode.FieldUsedAt {
+		return []func(*entsql.Selector){
+			entsql.OrderByField(field, entsql.OrderDesc(), entsql.OrderNullsLast()).ToFunc(),
+			dbent.Desc(redeemcode.FieldID),
+		}
+	}
 	return []func(*entsql.Selector){dbent.Desc(field), dbent.Desc(redeemcode.FieldID)}
 }
 

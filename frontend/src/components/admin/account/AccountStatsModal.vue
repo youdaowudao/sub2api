@@ -331,7 +331,7 @@
                   t('admin.accounts.stats.dailyAvgTokens')
                 }}</span>
                 <span class="text-sm font-semibold text-gray-900 dark:text-white">{{
-                  formatTokens(Math.round(stats.summary.avg_daily_tokens))
+                  formatTokens(stats.summary.avg_daily_tokens)
                 }}</span>
               </div>
             </div>
@@ -439,15 +439,15 @@
         </div>
 
         <!-- Model Distribution -->
-        <ModelDistributionChart admin-layout-key="account-stats-model" :model-stats="stats.models" :loading="false" />
+        <ModelDistributionChart admin-layout-key="account-stats-model" tokens-in-millions :model-stats="stats.models" :loading="false" />
 
-        <EndpointDistributionChart admin-layout-key="account-stats-inbound"
+        <EndpointDistributionChart admin-layout-key="account-stats-inbound" tokens-in-millions
           :endpoint-stats="stats.endpoints || []"
           :loading="false"
           :title="t('usage.inboundEndpoint')"
         />
 
-        <EndpointDistributionChart admin-layout-key="account-stats-upstream"
+        <EndpointDistributionChart admin-layout-key="account-stats-upstream" tokens-in-millions
           :endpoint-stats="stats.upstream_endpoints || []"
           :loading="false"
           :title="t('usage.upstreamEndpoint')"
@@ -498,6 +498,7 @@ import ModelDistributionChart from '@/components/charts/ModelDistributionChart.v
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { adminAPI } from '@/api/admin'
+import { formatTokensInMillions } from '@/utils/format'
 import type { Account, AccountUsageStatsResponse } from '@/types'
 
 ChartJS.register(
@@ -740,16 +741,7 @@ const formatNumber = (value: number): string => {
   return value.toLocaleString()
 }
 
-const formatTokens = (value: number): string => {
-  if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(2)}B`
-  } else if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(2)}M`
-  } else if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(2)}K`
-  }
-  return value.toLocaleString()
-}
+const formatTokens = formatTokensInMillions
 
 const formatDuration = (ms: number): string => {
   if (ms >= 1000) {

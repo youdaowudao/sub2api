@@ -23,6 +23,20 @@ const baseStats: WindowStats = {
 
 const mountCell = (stats: WindowStats) => mount(AccountTodayStatsCell, { props: { stats } })
 
+describe('AccountTodayStatsCell Token unit', () => {
+  it.each([
+    [0, '0M'],
+    [8000, '<0.01M'],
+    [350000, '0.35M'],
+    [12345678, '12.35M'],
+    [2500000000, '2,500M']
+  ])('always displays %s Tokens in millions', (tokens, expected) => {
+    const wrapper = mountCell({ ...baseStats, tokens })
+    expect(wrapper.text()).toContain(expected)
+    wrapper.unmount()
+  })
+})
+
 describe('AccountTodayStatsCell upstream errors', () => {
   it('highlights a non-zero upstream error count', () => {
     const row = mountCell({ ...baseStats, upstream_errors: 12 }).get('[data-testid="today-upstream-errors"]')

@@ -319,7 +319,8 @@ export async function runBrowserSession(zoom = 1, customCheck) {
   const taskDir = join(root, '.local', customCheck?.name ?? 'group-picker-browser')
   const artifacts = join(taskDir, 'artifacts')
   const profile = join(taskDir, 'profile-' + zoom * 100)
-  const dist = join(root, 'backend/internal/web/dist')
+  const dist = resolve(root, customCheck?.dist ?? 'backend/internal/web/dist')
+  assert(dist.startsWith(root + sep), 'Browser fixture build must belong to this project')
   let server, base, chrome, chromeError, ownedProfile = false
   const results = []
   const runtimeErrors = []
@@ -382,7 +383,7 @@ export async function runBrowserSession(zoom = 1, customCheck) {
     await click(selector)
     await click('[role="option"]:not([aria-disabled="true"])', name)
   }
-  async function navigate(path, { role = 'admin', width = 1366, height = 900, locale = 'en', theme = 'light', group = '11', userUsage = false } = {}) {
+  async function navigate(path, { role = 'admin', width = 1366, height = 900, locale = 'en', theme = 'light', group = '11', userUsage = false, preferences = {} } = {}) {
     fixture.role = role
     fixture.userUsage = userUsage
     current = { role, entry: path, requestedViewport: { width, height }, viewport: { width, height }, rootFont: 16, zoom, locale, theme }
@@ -399,6 +400,7 @@ export async function runBrowserSession(zoom = 1, customCheck) {
       ...(userUsage ? { 'user-hidden-columns': JSON.stringify(['notes', 'concurrency', 'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity', 'balance_platform_quota']) } : {}),
       'user-column-settings-version': '3',
       ...(path === '/admin/ops' ? { 'admin-ops-error-records:1:hidden-columns': JSON.stringify(['api_key', 'platform', 'endpoint', 'type', 'category', 'status', 'user_agent', 'client_ip']) } : {}),
+      ...preferences,
       ...(role === 'public' ? {} : { auth_token: token, auth_user: JSON.stringify(who) }),
     }
     bootstrap = (await send('Page.addScriptToEvaluateOnNewDocument', { source: `if(location.origin===${JSON.stringify(base)}){localStorage.clear();for(const [k,v] of Object.entries(${JSON.stringify(values)}))localStorage.setItem(k,v)}` })).identifier

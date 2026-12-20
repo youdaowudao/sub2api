@@ -46,6 +46,8 @@
           :server-side-sort="true"
           default-sort-key="created_at"
           default-sort-order="desc"
+          :controlled-sort="appliedSort.displayed.value"
+          :sort-summary="appliedSort.failed.value ? t('admin.sort.loadFailed') : ''"
           @sort="handleSort"
         >
           <template #cell-code="{ value }">
@@ -398,6 +400,7 @@ import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import { useAdminAppliedSort } from '@/composables/useAdminAppliedSort'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -429,6 +432,7 @@ const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc'
 })
+const appliedSort = useAdminAppliedSort(sortState, loading)
 
 // Dialogs
 const showCreateDialog = ref(false)
@@ -517,6 +521,7 @@ const loadCodes = async () => {
   }
   const currentController = new AbortController()
   abortController = currentController
+  const requestedSort = appliedSort.begin()
   loading.value = true
 
   try {
@@ -534,6 +539,7 @@ const loadCodes = async () => {
     if (currentController.signal.aborted || abortController !== currentController) return
 
     codes.value = response.items
+    appliedSort.accept(requestedSort)
     pagination.total = response.total
   } catch (error: any) {
     if (
@@ -544,6 +550,7 @@ const loadCodes = async () => {
     ) {
       return
     }
+    appliedSort.reject(requestedSort, codes.value.length > 0)
     appStore.showError(t('admin.promo.failedToLoad'))
     console.error('Error loading promo codes:', error)
   } finally {

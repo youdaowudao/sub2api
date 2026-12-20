@@ -63,6 +63,8 @@
           :server-side-sort="true"
           default-sort-key="id"
           default-sort-order="desc"
+          :controlled-sort="appliedSort.displayed.value"
+          :sort-summary="appliedSort.failed.value ? t('admin.sort.loadFailed') : ''"
           @sort="handleSort"
         >
           <template #header-select>
@@ -645,6 +647,7 @@ import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import { useAdminAppliedSort } from '@/composables/useAdminAppliedSort'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -800,6 +803,7 @@ const sortState = reactive({
   sort_by: 'id',
   sort_order: 'desc' as 'asc' | 'desc'
 })
+const appliedSort = useAdminAppliedSort(sortState, loading)
 
 let abortController: AbortController | null = null
 
@@ -880,6 +884,7 @@ const loadCodes = async () => {
   }
   const currentController = new AbortController()
   abortController = currentController
+  const requestedSort = appliedSort.begin()
   loading.value = true
   try {
     const response = await adminAPI.redeem.list(
@@ -894,6 +899,7 @@ const loadCodes = async () => {
       return
     }
     codes.value = response.items
+    appliedSort.accept(requestedSort)
     pagination.total = response.total
     pagination.pages = response.pages
   } catch (error: any) {
@@ -904,6 +910,8 @@ const loadCodes = async () => {
     ) {
       return
     }
+    if (abortController !== currentController) return
+    appliedSort.reject(requestedSort, codes.value.length > 0)
     appStore.showError(t('admin.redeem.failedToLoad'))
     console.error('Error loading redeem codes:', error)
   } finally {

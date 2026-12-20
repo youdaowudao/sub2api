@@ -14,6 +14,7 @@ interface Options {
   legacyKey?: Ref<string | undefined>
   adminMode?: Ref<boolean>
   contextKey?: Ref<string | undefined>
+  minimumWidth?: (key: string) => number
 }
 
 function decodeWidths(raw: string | null): Widths {
@@ -51,7 +52,9 @@ export function useResizableColumns(storageKey: Ref<string | undefined>, columnK
   const enabled = computed(() => options.enabled?.value ?? !!storageKey.value)
   const isFixed = computed(() => enabled.value && Object.keys(widths.value).length > 0)
   const resizingKey = ref<string | null>(null)
-  const widthOf = (key: string) => widths.value[key] ?? DEFAULT_COLUMN_WIDTH
+  const clampForColumn = (key: string, width: number) =>
+    clampWidth(Math.max(width, options.minimumWidth?.(key) ?? MIN_COLUMN_WIDTH))
+  const widthOf = (key: string) => clampForColumn(key, widths.value[key] ?? DEFAULT_COLUMN_WIDTH)
   const tableWidth = (extra = 0) => columnKeys.value.reduce((sum, key) => sum + widthOf(key), extra)
   let cancelDrag: (() => void) | undefined
   let pendingReset: Widths | null = null
@@ -82,16 +85,16 @@ export function useResizableColumns(storageKey: Ref<string | undefined>, columnK
       const snapshot: Widths = {}
       for (const k of columnKeys.value) {
         const w = cells[k]?.getBoundingClientRect().width
-        if (w) snapshot[k] = clampWidth(Math.ceil(w))
+        if (w) snapshot[k] = clampForColumn(k, Math.ceil(w))
       }
       widths.value = snapshot
     }
     const startX = event.clientX
-    const startWidth = widths.value[key] ?? cells[key]?.getBoundingClientRect().width ?? DEFAULT_COLUMN_WIDTH
+    const startWidth = clampForColumn(key, widths.value[key] ?? cells[key]?.getBoundingClientRect().width ?? DEFAULT_COLUMN_WIDTH)
     resizingKey.value = key
     function cleanup() { resizingKey.value = null; cancelDrag = undefined }
     cancelDrag = bindColumnDrag(event, 'col-resize', {
-      move(e) { widths.value = { ...widths.value, [key]: clampWidth(startWidth + e.clientX - startX) } },
+      move(e) { widths.value = { ...widths.value, [key]: clampForColumn(key, startWidth + e.clientX - startX) } },
       finish() {
         cleanup()
         if (storageKey.value === gestureKey && options.contextKey?.value === gestureContext) save()
@@ -120,7 +123,7 @@ export function useResizableColumns(storageKey: Ref<string | undefined>, columnK
     await nextTick()
     if (token !== revision || !pendingReset || storageKey.value !== resetKey || options.contextKey?.value !== resetContext) return
     const measured = headerCells()[key]?.getBoundingClientRect().width
-    widths.value = { ...before, [key]: clampWidth(measured || DEFAULT_COLUMN_WIDTH) }
+    widths.value = { ...before, [key]: clampForColumn(key, measured || DEFAULT_COLUMN_WIDTH) }
     pendingReset = null
     save()
   }
