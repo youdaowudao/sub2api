@@ -65,7 +65,8 @@ function snapshot(column, native) {
     heights: rows.map((row, index) => [row.dataset.rowId || String(index), row.getBoundingClientRect().height]),
     widths: Object.fromEntries(headers.filter(th => th.dataset.colKey).map(th => [th.dataset.colKey, th.getBoundingClientRect().width])),
     text: rows[0]?.textContent || '',
-    fixed: table.hasAttribute('data-admin-fixed')
+    fixed: table.hasAttribute('data-admin-fixed'),
+    lockedRows: rows.filter(row=>row.hasAttribute('data-admin-row-size')).length
   }
 }
 
@@ -193,6 +194,7 @@ await runBrowserSession(1, {
         const range = await context.call(scrollAccountsToEnd)
         const end = await ready(context, scenario)
         assert(range.top > 0 && range.top >= range.maximum - 2 && end.heights.some(([id]) => id === '80'), 'Candidate did not mount the last virtual row')
+        assert.equal(end.lockedRows,end.heights.length,'Virtual rows did not lock when scrolling stopped')
         const expected = new Map(baseline.get('accounts-virtual-end').heights)
         const common = end.heights.filter(([id]) => expected.has(id))
         assert(common.length > 0, 'No shared virtual rows after scrolling')
@@ -268,5 +270,7 @@ async function scrollAccountsToEnd() {
   for (let i = 0; i < 8; i++) await new Promise(resolve => requestAnimationFrame(resolve))
   scroller.scrollTop = scroller.scrollHeight
   for (let i = 0; i < 4; i++) await new Promise(resolve => requestAnimationFrame(resolve))
+  await new Promise(resolve => setTimeout(resolve,300))
+  for (let i = 0; i < 2; i++) await new Promise(resolve => requestAnimationFrame(resolve))
   return { top: scroller.scrollTop, maximum: scroller.scrollHeight - scroller.clientHeight }
 }

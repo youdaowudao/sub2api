@@ -326,7 +326,7 @@ import { useAdminRowSizing } from '@/composables/useAdminRowSizing'
 import { isAdminTextColumn } from '@/utils/adminTableCells'
 import './adminTableLayout.css'
 import ColumnLayoutHandles from './ColumnLayoutHandles.vue'
-import { useVirtualizer, measureElement as measureVirtualElement, observeElementRect as observeElementRectDefault } from '@tanstack/vue-virtual'
+import { useVirtualizer, observeElementRect as observeElementRectDefault } from '@tanstack/vue-virtual'
 import { useI18n } from 'vue-i18n'
 import type { Column } from './types'
 import Icon from '@/components/icons/Icon.vue'
@@ -1010,9 +1010,6 @@ const rowVirtualizer = useVirtualizer(computed(() => ({
   observeElementRect: observeElementRectNonZero,
   // 把测量类 ResizeObserver 回调批到 rAF,避免滚动中同步 reflow 风暴导致的校正抖动/空白
   useAnimationFrameWithResizeObserver: true,
-  measureElement: (element: Element, entry: ResizeObserverEntry | undefined, instance: Parameters<typeof measureVirtualElement>[2]) =>
-    (element instanceof HTMLTableRowElement ? adminRowSizing.captureVirtualRow(element, entry) : undefined)
-      ?? measureVirtualElement(element, entry, instance),
 })))
 
 const virtualItems = computed(() => rowVirtualizer.value.getVirtualItems())
@@ -1031,9 +1028,10 @@ const virtualPaddingBottom = computed(() => {
 const measureElement = (el: any) => {
   if (el) rowVirtualizer.value.measureElement(el as Element)
 }
+const virtualScrolling = computed(() => shouldVirtualize.value && rowVirtualizer.value.isScrolling)
 const adminRowSizing = useAdminRowSizing(tableElement, adminLayoutEnabled, isFixedLayout, actionMinimum, rows => {
   if (shouldVirtualize.value) rows.forEach(row => rowVirtualizer.value.measureElement(row))
-}, true, shouldVirtualize)
+}, true, virtualScrolling)
 
 type RowIdentityToken = string | number | object | symbol
 

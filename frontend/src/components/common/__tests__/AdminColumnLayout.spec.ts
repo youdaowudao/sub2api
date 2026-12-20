@@ -136,55 +136,72 @@ describe('admin table shared layout', () => {
     }
   })
 
-  it('locks a new virtual row using the virtualizer observer size without reading its geometry again', async () => {
+  it('defers new virtual rows until scrolling stops and measures the latest actual content together', async () => {
     class TestResizeObserver {
       observe() {}
       unobserve() {}
       disconnect() {}
     }
     vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const heights = new Map([['1', 72], ['2', 72], ['3', 92], ['4', 102]])
+    const measured: string[] = []
     const geometry = vi.spyOn(HTMLTableRowElement.prototype, 'getBoundingClientRect')
-      .mockImplementation(() => ({ ...rect(0, 600), height: 72 }))
+      .mockImplementation(function (this: HTMLTableRowElement) {
+        const id = this.dataset.rowId || ''
+        if (id) measured.push(id)
+        return { ...rect(0, 600), height: heights.get(id) ?? 72 }
+      })
     const first = { ...row, id: 1 }
     const second = { ...row, id: 2 }
-    const third = { ...row, id: 3 }
     const w = mount(DataTable, {
       attachTo: document.body,
       props: { columns, data: [first, second], adminLayoutKey: 'accounts', virtualizeThreshold: 1 },
       global: { plugins: [pinia] }
     })
+    const appendStats = (element: HTMLTableRowElement) => {
+      const stats = document.createElement('div')
+      stats.textContent = 'Loaded additional statistics'
+      element.querySelector('.admin-cell-inner')!.append(stats)
+    }
     try {
       setGeometry(w)
       drag(w, 'name', 'col-resizer', 100, 200)
       await flushPromises()
       const virtualizer = (w.vm as any).virtualizer
       virtualizer.isScrolling = true
-      await w.setProps({ data: [first, second, third] })
+      virtualizer.options.onChange(virtualizer, true)
+      measured.length = 0
+      await w.setProps({ data: [first, second, { ...row, id: 3 }, { ...row, id: 4 }] })
       await flushPromises()
       const added = w.get('tr[data-row-id="3"]').element as HTMLTableRowElement
+      const another = w.get('tr[data-row-id="4"]').element as HTMLTableRowElement
       expect(added.hasAttribute('data-admin-row-size')).toBe(false)
-      const read = vi.spyOn(added, 'getBoundingClientRect')
-      const entry = { borderBoxSize: [{ blockSize: 92.5, inlineSize: 600 }] } as unknown as ResizeObserverEntry
-      expect(virtualizer.options.measureElement(added, entry, virtualizer)).toBe(93)
-      expect(read).not.toHaveBeenCalled()
-      expect(added.style.getPropertyValue('--admin-row-height')).toBe('92.5px')
-      expect(added.hasAttribute('data-admin-row-size')).toBe(true)
+      expect(another.hasAttribute('data-admin-row-size')).toBe(false)
+      expect(measured).toEqual([])
 
-      // The observer may have sampled a row before async statistics replace
-      // its loading content. That actual DOM change must win over the stale
-      // entry scheduled for the next animation frame.
-      await w.setProps({ data: [first, second, third, { ...row, id: 4 }] })
+      // A loading row may acquire additional statistics while it is still
+      // unmeasured. Its natural layout remains visible and is locked later.
+      heights.set('3', 110.5)
+      appendStats(added)
       await flushPromises()
-      const changed = w.get('tr[data-row-id="4"]').element as HTMLTableRowElement
-      expect(changed.hasAttribute('data-admin-row-size')).toBe(false)
-      vi.spyOn(changed, 'getBoundingClientRect').mockImplementation(() => ({ ...rect(0, 600), height: 110.5 }))
-      const stats = document.createElement('div')
-      stats.textContent = 'Loaded additional statistics'
-      changed.querySelector('.admin-cell-inner')!.append(stats)
+      expect(added.hasAttribute('data-admin-row-size')).toBe(false)
+      expect(measured).toEqual([])
+
+      // Already locked rows keep their immediate content-change behavior.
+      const locked = w.get('tr[data-row-id="1"]').element as HTMLTableRowElement
+      heights.set('1', 120.5)
+      appendStats(locked)
       await flushPromises()
-      expect(changed.style.getPropertyValue('--admin-row-height')).toBe('110.5px')
-      expect(virtualizer.options.measureElement(changed, entry, virtualizer)).toBe(111)
-      expect(changed.style.getPropertyValue('--admin-row-height')).toBe('110.5px')
+      expect(locked.style.getPropertyValue('--admin-row-height')).toBe('120.5px')
+      expect(measured).toEqual(['1'])
+
+      measured.length = 0
+      virtualizer.isScrolling = false
+      virtualizer.options.onChange(virtualizer, false)
+      await flushPromises()
+      expect(added.style.getPropertyValue('--admin-row-height')).toBe('110.5px')
+      expect(another.style.getPropertyValue('--admin-row-height')).toBe('102px')
+      expect(measured.sort()).toEqual(['3', '4'])
     } finally {
       w.unmount()
       geometry.mockRestore()
