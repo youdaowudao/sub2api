@@ -121,6 +121,7 @@
       ref="tableElement"
       :class="['divide-y divide-gray-200 dark:divide-dark-700', !isFixedLayout || adminLayoutEnabled ? 'w-full min-w-max' : '', { 'admin-table-layout': adminLayoutEnabled }]"
       :data-admin-fixed="adminLayoutEnabled && isFixedLayout ? '' : undefined"
+      :data-admin-independent-rows="adminLayoutEnabled ? '' : undefined"
       :style="isFixedLayout ? (adminLayoutEnabled ? { '--admin-table-width': `${columnTableWidth(selectable ? SELECT_COLUMN_WIDTH : 0)}px` } : { tableLayout: 'fixed', width: `${columnTableWidth(selectable ? SELECT_COLUMN_WIDTH : 0)}px` }) : undefined"
     >
       <thead class="table-header bg-gray-50 dark:bg-dark-800">

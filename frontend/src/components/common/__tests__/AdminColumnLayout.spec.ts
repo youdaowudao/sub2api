@@ -102,7 +102,8 @@ describe('admin table shared layout', () => {
     const measures: string[] = []
     const geometry = vi.spyOn(HTMLTableRowElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function (this: HTMLTableRowElement) {
-        if (this.hasAttribute('data-admin-measuring-row')) measures.push(this.dataset.rowId || '')
+        if (this.closest('table')?.hasAttribute('data-admin-fixed') &&
+          (this.hasAttribute('data-admin-measuring-row') || !this.hasAttribute('data-admin-row-size'))) measures.push(this.dataset.rowId || '')
         return { ...rect(0, 600), height: this.dataset.rowId === '2' ? 92 : 72 }
       })
     const w = mount(DataTable, {
@@ -116,11 +117,19 @@ describe('admin table shared layout', () => {
       await flushPromises()
       expect(w.get('tr[data-row-id="1"]').element.getAttribute('style')).toContain('--admin-row-height: 72px')
       measures.length = 0
+      const originalRow = w.get('tr[data-row-id="1"]').element
+      originalRow.setAttribute('class', originalRow.getAttribute('class') || '')
+      await flushPromises()
+      expect(measures).toEqual([])
       await w.setProps({ data: [first, second] })
       await flushPromises()
       expect(measures).toEqual(['2'])
       expect(w.get('tr[data-row-id="1"]').element.getAttribute('style')).toContain('--admin-row-height: 72px')
       expect(w.get('tr[data-row-id="2"]').element.getAttribute('style')).toContain('--admin-row-height: 92px')
+      measures.length = 0
+      originalRow.classList.add('height-affecting-content')
+      await flushPromises()
+      expect(measures).toEqual(['1'])
     } finally {
       w.unmount()
       geometry.mockRestore()

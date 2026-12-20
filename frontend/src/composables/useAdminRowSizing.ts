@@ -31,7 +31,8 @@ export function useAdminRowSizing(
     for (const body of element.tBodies) {
       bodyObserver.observe(body, {
         subtree: true, childList: true, characterData: true,
-        attributes: true, attributeFilter: ['class', 'open', 'hidden']
+        characterDataOldValue: true,
+        attributes: true, attributeOldValue: true, attributeFilter: ['class', 'open', 'hidden']
       })
     }
   }
@@ -48,11 +49,14 @@ export function useAdminRowSizing(
     const left = scroller?.scrollLeft ?? 0
     const top = scroller?.scrollTop ?? 0
     bodyObserver?.disconnect()
-    if (individual) rows.forEach(row => row.setAttribute('data-admin-measuring-row', ''))
+    // New DataTable rows already render with their intrinsic content width.
+    // Only an existing locked row has to temporarily release its frame.
+    const lockedRows = individual ? rows.filter(row => row.hasAttribute('data-admin-row-size')) : []
+    if (individual) lockedRows.forEach(row => row.setAttribute('data-admin-measuring-row', ''))
     else element.setAttribute('data-admin-measuring', '')
     let minimum = 0
     const measured: HTMLTableRowElement[] = []
-    const columnPadding = new Map<string, { left: string; right: string }>()
+    const columnPadding = new Map<string, { left: string; right: string; vertical: string }>()
     try {
       // Read all geometry before writing it; the temporary natural-layout
       // attribute also disables our clipping/height styles.
@@ -65,7 +69,12 @@ export function useAdminRowSizing(
           const key = cell.dataset.colKey || ''
           const cached = independentRows && key ? columnPadding.get(key) : undefined
           const style = !cached || key === 'actions' ? getComputedStyle(cell) : undefined
-          const padding = cached ?? { left: style?.paddingLeft || '0px', right: style?.paddingRight || '0px' }
+          const verticalSpace = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'] as const
+          const padding = cached ?? {
+            left: style?.paddingLeft || '0px',
+            right: style?.paddingRight || '0px',
+            vertical: verticalSpace.reduce((sum, key) => sum + (parseFloat(style?.[key] || '0') || 0), 0) + 'px'
+          }
           if (independentRows && key && !cached) columnPadding.set(key, padding)
           if (cell.dataset.colKey === 'actions') {
             const buttons = Array.from(cell.querySelectorAll('button, a, [role="button"]'))
@@ -87,9 +96,10 @@ export function useAdminRowSizing(
         }
         row.style.setProperty('--admin-row-height', `${height}px`)
         row.setAttribute('data-admin-row-size', '')
-        for (const { cell, left, right } of cells) {
+        for (const { cell, left, right, vertical } of cells) {
           cell.style.setProperty('--admin-cell-padding-left', left)
           cell.style.setProperty('--admin-cell-padding-right', right)
+          cell.style.setProperty('--admin-cell-vertical-space', vertical)
         }
         measured.push(row)
       }
@@ -97,7 +107,7 @@ export function useAdminRowSizing(
       // discovered minimum while a fixed layout is in use.
       actionMinimum.value = Math.min(2000, fixed.value ? Math.max(actionMinimum.value, minimum) : minimum)
     } finally {
-      if (individual) rows.forEach(row => row.removeAttribute('data-admin-measuring-row'))
+      if (individual) lockedRows.forEach(row => row.removeAttribute('data-admin-measuring-row'))
       else element.removeAttribute('data-admin-measuring')
       if (scroller) {
         if (scroller.scrollLeft !== left) scroller.scrollLeft = left
@@ -143,6 +153,9 @@ export function useAdminRowSizing(
         // row must be measured, but it cannot change the height of other rows.
         // Keep their fixed geometry and only read the rows whose DOM changed.
         for (const record of records) {
+          if (record.type === 'attributes' && record.target instanceof Element &&
+            record.oldValue === record.target.getAttribute(record.attributeName!)) continue
+          if (record.type === 'characterData' && record.oldValue === record.target.nodeValue) continue
           const target = record.target instanceof Element ? record.target : record.target.parentElement
           const row = target?.closest<HTMLTableRowElement>('tr[data-admin-data-row]')
           if (row) {
