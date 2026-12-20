@@ -172,6 +172,7 @@ describe('EditAccountModal 账号自动停调阈值覆盖（套餐平台）', ()
     })
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountModal(account)
+    await flushPromises()
 
     const enabled = wrapper.get<HTMLInputElement>('[data-testid="account-scheduling-threshold-override-enabled"]')
     expect(enabled.element.checked).toBe(true)

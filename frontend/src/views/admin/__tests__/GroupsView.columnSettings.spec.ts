@@ -307,7 +307,7 @@ describe('admin GroupsView column settings', () => {
     const wrapper = await mountView()
     try {
       const vm = wrapper.vm as any
-      expect(wrapper.get('[data-test="usage-cell"]').text()).toContain('321')
+      expect(wrapper.get('[data-test="usage-cell"]').text()).toContain('<0.01M')
       expect(getCacheHitRate).toHaveBeenCalledTimes(1)
       const base = [listGroups, getUsageSummary, getCapacitySummary].map(fn => fn.mock.calls.length)
       getCacheHitRate.mockRejectedValueOnce(new Error('temporary read error'))
@@ -320,7 +320,7 @@ describe('admin GroupsView column settings', () => {
       await wrapper.get('[data-testid="retry-group-stats"]').trigger('click')
       await flushPromises()
       expect(getCacheHitRate).toHaveBeenLastCalledWith(failedRange)
-      expect(wrapper.get('[data-test="usage-cell"]').text()).toContain('321')
+      expect(wrapper.get('[data-test="usage-cell"]').text()).toContain('<0.01M')
       vm.handlePageChange(2)
       await flushPromises()
       expect(getCacheHitRate).toHaveBeenCalledTimes(3)

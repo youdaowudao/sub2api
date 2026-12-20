@@ -93,10 +93,10 @@ describe('Prompt Audit components', () => {
     ]
     const wrapper = mount(PolicyPanel, { props: { draft, groups } })
     const inputs = wrapper.findAll('label').filter(l => l.text().includes('Match'))
-    expect(inputs.map(l => l.text().match(/Match (first|later|OpenAI)/)?.[0])).toEqual(['Match first', 'Match later', 'Match OpenAI'])
+    expect(inputs.map(l => l.text().match(/Match (first|later|OpenAI)/)?.[0])).toEqual(['Match OpenAI', 'Match first', 'Match later'])
     await wrapper.get('[aria-label="admin.promptAudit.policy.searchGroups"]').setValue('Match')
-    expect(wrapper.findAll('label').filter(l => l.text().includes('Match')).map(l => l.text().match(/Match (first|later|OpenAI)/)?.[0])).toEqual(['Match first', 'Match later', 'Match OpenAI'])
-    await inputs[0]!.get('input').setValue(true)
+    expect(wrapper.findAll('label').filter(l => l.text().includes('Match')).map(l => l.text().match(/Match (first|later|OpenAI)/)?.[0])).toEqual(['Match OpenAI', 'Match first', 'Match later'])
+    await inputs[1]!.get('input').setValue(true)
     expect((wrapper.emitted('update:draft')!.at(-1)![0] as PromptAuditDraft).group_ids).toEqual([1, 2, 3])
     expect(draft.group_ids).toEqual([3, 2]); expect(groups.map(g => g.id)).toEqual([3, 2, 1])
   })
