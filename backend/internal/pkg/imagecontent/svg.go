@@ -76,18 +76,19 @@ func skipSVGProlog(reader *bufio.Reader, end string) bool {
 		if err != nil {
 			return false
 		}
-		if b == end[matched] {
+		switch b {
+		case end[matched]:
 			matched++
 			if matched == len(end) {
 				return true
 			}
-		} else if b == end[0] {
+		case end[0]:
 			// A run of '-' in a comment still ends on the next '>'.
 			matched = 1
 			if len(end) == 3 && b == end[1] {
 				matched = 2
 			}
-		} else {
+		default:
 			matched = 0
 		}
 	}

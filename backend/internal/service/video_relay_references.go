@@ -303,7 +303,7 @@ func videoRelayInlineImage(value string) (int, bool) {
 		// A MIME subtype is an ASCII token, so it cannot introduce JSON quotes,
 		// escaping, or queue delimiter characters.
 		for _, c := range contentType[len("image/"):] {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_|~", c)) {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("!#$%&'*+-.^_|~", c) {
 				return 0, false
 			}
 		}

@@ -503,7 +503,7 @@ func (w *localImageWriter) saveValidated(ctx context.Context, contentType string
 		return "", errLocalImageUnavailable
 	}
 	index := len(w.refs)
-	name := strconv.Itoa(index) + extensionForContentType(contentType)
+	name := filepath.Base(strconv.Itoa(index) + extensionForContentType(contentType))
 	if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
 		return "", errLocalImageUnavailable
 	}

@@ -398,7 +398,10 @@ func TestVideoRelayHandlerDownloadRejectsImplicitlyDecompressed206(t *testing.T)
 			w.Header().Set("Content-Range", "bytes 0-15/32")
 			w.WriteHeader(http.StatusPartialContent)
 			if truncated.Load() {
-				body = body[:12]
+				// A beginning Range can end inside the ftyp box. The trusted
+				// MIME allows starting the stream, which must abort on EOF.
+				body = append([]byte(nil), body[:12]...)
+				body[3] = 24
 			}
 		}
 		_, _ = w.Write(body)

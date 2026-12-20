@@ -319,7 +319,7 @@ func TestAsyncImageHandlerStorageBindingSurvivesDisable(t *testing.T) {
 	release := make(chan struct{})
 	h := &AsyncImageHandler{tasks: tasks, execute: func(_ string, c *gin.Context) {
 		<-release
-		c.JSON(http.StatusOK, gin.H{"data": []gin.H{{"b64_json": "aW1hZ2U="}}})
+		c.JSON(http.StatusOK, gin.H{"data": []gin.H{{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}}})
 	}}
 	router := gin.New()
 	router.Use(func(c *gin.Context) {

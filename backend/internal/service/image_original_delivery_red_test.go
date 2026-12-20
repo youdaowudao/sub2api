@@ -52,7 +52,7 @@ func TestImageOriginalDeliveryAcceptsMismatchedDeclaredType(t *testing.T) {
 			require.Contains(t, ref.Key, ".png")
 			download, err := local.openResult(task.ID, 0, ref, store.task.ResultExpiresAt)
 			require.NoError(t, err)
-			defer download.Reader.Close()
+			defer func() { require.NoError(t, download.Reader.Close()) }()
 			actual, err := io.ReadAll(download.Reader)
 			require.NoError(t, err)
 			require.Equal(t, data, actual)
