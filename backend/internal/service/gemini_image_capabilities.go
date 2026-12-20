@@ -21,7 +21,7 @@ const (
 var (
 	ErrGeminiImageCapabilityUnavailable = fmt.Errorf("%w: requested Gemini image capabilities unavailable", ErrNoAvailableAccounts)
 	geminiImageCapabilityID             = regexp.MustCompile("^[a-z0-9_]+$")
-	geminiImageCapabilitySize           = regexp.MustCompile("^[0-9]+(\\.[0-9]+)?k$")
+	geminiImageCapabilitySize           = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?k$`)
 )
 
 // GeminiImageCapabilities carries only facts from this native request. The
@@ -59,7 +59,7 @@ func ParseGeminiImageCapabilities(headers []string, body []byte, model string, i
 				continue
 			}
 			if !geminiImageCapabilityID.MatchString(id) {
-				return nil, errors.New("Invalid X-Image-Capabilities: use lowercase letters, digits and underscores, separated by commas")
+				return nil, errors.New("invalid X-Image-Capabilities: use lowercase letters, digits and underscores, separated by commas")
 			}
 			required[id] = struct{}{}
 		}
