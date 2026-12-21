@@ -2396,6 +2396,7 @@
             <Select v-model="openaiResponsesWebSocketV2Mode" data-testid="edit-openai-ws-mode-select" :options="openAIWSModeOptions" />
           </div>
         </div>
+        <OpenAIAccountWSProbe v-if="wsProbeAvailable" :account-id="account.id" :active="show" :connection-dirty="wsProbeConnectionDirty" />
       </div>
 
       <!-- OpenAI APIKey Responses API support mode -->
@@ -3797,6 +3798,7 @@ import GroupSelector from '@/components/common/GroupSelector.vue'
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import AccountQuickModelTest from '@/components/account/AccountQuickModelTest.vue'
+import OpenAIAccountWSProbe from '@/components/account/OpenAIAccountWSProbe.vue'
 import AccountQuickTestHistory from '@/components/account/AccountQuickTestHistory.vue'
 import { provideAccountQuickTestSession } from '@/composables/useAccountQuickTestSession'
 import WhitelistBatchControls from '@/components/account/WhitelistBatchControls.vue'
@@ -5073,6 +5075,14 @@ function quickConnectionSignature() {
   return JSON.stringify([form.proxy_id, editBaseUrl.value, editApiKey.value, editApiProtocol.value, editAccountMode.value, editOpenCodeAccountMode.value, openAIResponsesMode.value, props.account?.platform === 'openai' && props.account.type === 'apikey' ? [openAIEndpointCapabilities.value, openAIVideoEnabled.value] : null, editAdaptiveBaseUrls.value, editOpenCodeGoProtocolRules.value, editZhipuOrganization.value, editZhipuProject.value, editBedrockAccessKeyId.value, editBedrockSecretAccessKey.value, editBedrockSessionToken.value, editBedrockRegion.value, editBedrockForceGlobal.value, editBedrockApiKeyValue.value, editVertexProjectId.value, editVertexClientEmail.value, editVertexLocation.value, editVertexApiKey.value, antigravityProjectId.value, grokOAuthCustomBaseUrlEnabled.value, grokOAuthBaseUrl.value, customBaseUrlEnabled.value, customBaseUrl.value, headerOverrideEnabled.value, headerOverrideRows.value, tlsFingerprintEnabled.value, tlsFingerprintProfileId.value, anthropicAPIKeyAuthScheme.value])
 }
 const quickTestConnectionDirty = computed(() => !!props.account && quickConnectionSignature() !== savedQuickTestConnection.value)
+const wsProbeAvailable = computed(() => {
+  const account = props.account
+  return account?.platform === 'openai' && account.extra?.synthetic_ui_test !== true &&
+    readNonVideoCapabilities(account.credentials).includes('chat_completions') &&
+    !(isOrdinaryOpenAIAlphaSearchAccount(account) && normalizeOpenAIAlphaSearchMode(account.extra?.openai_alpha_search_mode) === 'only')
+})
+const wsProbeConnectionDirty = computed(() => quickTestConnectionDirty.value || mappingDraftSignature() !== fallbackInitialMappingSignature.value ||
+  (isOrdinaryOpenAIAlphaSearchAccount(props.account) && openAIAlphaSearchMode.value !== normalizeOpenAIAlphaSearchMode(props.account?.extra?.openai_alpha_search_mode)))
 const { results: whitelistBatchResults, running: whitelistBatchRunning, stopping: whitelistBatchStopping, backgroundRunId: immediateBackgroundRunId, run: runWhitelistBatch, stop: stopWhitelistBatch } = useAccountTextBatch(() => props.account?.id)
 const quickTestSession = provideAccountQuickTestSession(computed(() => props.account), key => t(key))
 watch(allowedModels, models => {
